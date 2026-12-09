@@ -24,7 +24,12 @@ fn build_workspace_agent_command(helper: &Path) -> Command {
         }
         cmd
     }
-    #[cfg(not(target_os = "linux"))] { let mut cmd = Command::new(helper); crate::platform_io::configure_hidden_tokio(&mut cmd); cmd }
+    #[cfg(not(target_os = "linux"))] {
+        let mut cmd = Command::new(helper);
+        #[cfg(windows)] cmd.creation_flags(0x0800_0000);
+        cloak_core::configure_child_death_signal(cmd.as_std_mut());
+        cmd
+    }
 }
 
 async fn send(pipe: &mut ChildStdin, value: Value) -> Result<(), String> {

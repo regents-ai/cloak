@@ -354,7 +354,7 @@ fn is_seed_separator(sep: &str) -> bool {
 fn find_bare_bip39_24_spans(text: &str, stop_at_first: bool) -> Vec<(usize, usize)> {
     if text.len() < 95 { return Vec::new(); }
     let (idx, bytes) = (bip39_index(), text.as_bytes());
-    let (mut spans, mut run): (Vec<(usize, usize)>, Vec<(usize, usize, [u8; 8])>) = (Vec::new(), Vec::new());
+    let (mut spans, mut run) = (Vec::<(usize, usize)>::new(), Vec::<(usize, usize, [u8; 8])>::new());
     let flush = |run: &mut Vec<(usize, usize, [u8; 8])>, spans: &mut Vec<(usize, usize)>| -> bool {
         let hit = run.len() >= 24 && run.iter().any(|w| w.2 != run[0].2);
         if hit { spans.push((run[0].0, run[run.len() - 1].1)); }

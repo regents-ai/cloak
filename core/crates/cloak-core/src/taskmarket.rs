@@ -95,7 +95,7 @@ impl TaskmarketApiError {
             "intent_in_flight" | "intent_completion_deferred" | "payment_already_spent" | "facilitator_unavailable" | "idempotency_check_unavailable" => true, "idempotency_key_reused" => matches!(self.intent_status.as_deref(), Some("reserved" | "recorded" | "broadcast" | "completed" | "held") | None), "payment_landed_action_refused" => self.refund_status.as_deref() != Some("refunded"),
             _ => {
                 // Unknown 409/502/503/504 after paid dispatch: fail conservative (hold spend until reconciled)
-                matches!(self.status, 502 | 503 | 504) && !matches!(r, "sponsorship_unavailable" | "verifier_unavailable" | "tap_enrolment_paused")
+                matches!(self.status, 502..=504) && !matches!(r, "sponsorship_unavailable" | "verifier_unavailable" | "tap_enrolment_paused")
             }
         }
     }
@@ -109,7 +109,8 @@ impl TaskmarketApiError {
         ) || (r == "idempotency_key_reused" && self.intent_status.as_deref() == Some("failed")) || (r == "payment_landed_action_refused" && self.refund_status.as_deref() == Some("refunded"))
     }
 }
-impl std::fmt::Display for TaskmarketApiError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "HTTP {} {}", self.status, self.path)?; if let Some(ref r) = self.reason { write!(f, " [{r}]")?; } if let Some(ref st) = self.intent_status { write!(f, " (intentStatus={st})")?; } write!(f, ": {}", self.message) } }
+impl std::fmt::Display for TaskmarketApiError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "HTTP {} {}", self.status, self.path)?; if let Some(ref r) = self.reason { write!(f, " [{r}]")?; }
+if let Some(ref st) = self.intent_status { write!(f, " (intentStatus={st})")?; } write!(f, ": {}", self.message) } }
 #[derive(Debug, Error, Clone, PartialEq, Eq)] pub enum TaskmarketError { #[error("Taskmarket blocked by security profile: {0}")] NetworkGateBlocked(String), #[error("Tor proxy required for Taskmarket (no direct fallback): {0}")] TorRequired(String), #[error("Worker/payer wallet mismatch: worker {worker} != payer {payer}")] WalletMismatch { worker: String, payer: String },
     #[error("Taskmarket action denied: {0}")] AuthorizationDenied(String), #[error("Taskmarket legal acceptance required before writes: {message}")] LegalAcceptanceRequired { message: String, bundle_version: Option<String>, bundle_digest: Option<String> }, #[error("Withdrawal pin mismatch on chain {chain_id}: local {expected}, server {reported}")] WithdrawalPinMismatch { chain_id: u64, expected: String, reported: String },
     #[error("Staged artifact modified after approval: expected {expected_sha256}, actual {actual_sha256}")] ArtifactModified { expected_sha256: String, actual_sha256: String }, #[error("Human approval required: {0}")] ApprovalRequired(String), #[error("Failed to persist Taskmarket journal (halted fail-closed): {0}")] JournalPersistenceFailed(String),
@@ -175,7 +176,8 @@ impl TaskmarketGrant {
 impl FeeAllowance { pub fn remaining_micro_usd(&self) -> u64 { self.rolling_limit_micro_usd .saturating_sub(self.spent_micro_usd) } pub fn is_expired(&self, now: DateTime<Utc>) -> bool { self.expires_at.is_some_and(|exp| now >= exp) } }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct EscrowDecisionAuthority { pub require_per_task_approval: bool, pub max_single_escrow_micro_usd: u64 } impl Default for EscrowDecisionAuthority { fn default() -> Self { Self { require_per_task_approval: true, max_single_escrow_micro_usd: 25_000_000 } } }
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ProjectAuthority { pub project_id: Option<String>, pub budget_expires_at: Option<DateTime<Utc>>, pub revoked: bool, pub active_task_ids: BTreeSet<String> } impl ProjectAuthority {
-    pub fn allows_new_work(&self, now: DateTime<Utc>) -> Result<(), TaskmarketError> { if self.revoked { return Err(TaskmarketError::AuthorizationDenied( "project authority revoked".into(), )); } if self.budget_expires_at.is_some_and(|exp| now >= exp) { return Err(TaskmarketError::AuthorizationDenied( "project budget expired for new work".into(), )); } Ok(()) }
+    pub fn allows_new_work(&self, now: DateTime<Utc>) -> Result<(), TaskmarketError> { if self.revoked { return Err(TaskmarketError::AuthorizationDenied( "project authority revoked".into(), )); }
+    if self.budget_expires_at.is_some_and(|exp| now >= exp) { return Err(TaskmarketError::AuthorizationDenied( "project budget expired for new work".into(), )); } Ok(()) }
     pub fn allows_existing_task(&self, task_id: &str) -> Result<(), TaskmarketError> { if self.revoked { return Err(TaskmarketError::AuthorizationDenied(format!( "project authority revoked; task '{task_id}' requires owner review" ))); } Ok(()) }
 }
 pub fn validate_actor_payment_match(worker_addr: &str, payer_addr: &str,) -> Result<(), TaskmarketError> { let (w, p) = (worker_addr.trim(), payer_addr.trim()); if !is_valid_evm_address(w) || !is_valid_evm_address(p) || !w.eq_ignore_ascii_case(p) { return Err(TaskmarketError::WalletMismatch { worker: w.into(), payer: p.into() }); } Ok(()) }
@@ -200,10 +202,18 @@ impl PendingActionKind {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct AdmissionContext { pub category: String, pub active_commitments: usize, pub local_model_ready: bool, pub free_disk_mb: u64, pub required_disk_mb: u64, pub deadline_remaining_secs: u64, pub min_deadline_secs: u64, pub stake_required_micro_usd: u64, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct AdmissionDecision { pub admitted: bool, pub reasons: Vec<String> } pub fn evaluate_admission( cfg: &TaskmarketConfig, ctx: &AdmissionContext, now: DateTime<Utc>, ) -> AdmissionDecision { let mut r = Vec::new();
-    if !cfg.enabled { r.push("Taskmarket is disabled".into()); } if cfg.paused { r.push("Earning is paused (active commitments remain intact)".into()); } if let Err(e) = validate_network_gate_with_unix(cfg.security_profile, cfg.tor_socks_port, cfg.tor_socks_unix_path.as_deref(), cfg.require_tor,) { r.push(e.to_string()); }
-    if cfg.wallet.wallet_address.as_deref().is_none_or(|a| !is_valid_evm_address(a)) { r.push("Dedicated wallet address not configured".into()); } if !cfg.grant.allowed_categories.contains(&ctx.category) { r.push(format!("Category '{}' not allowlisted", ctx.category)); } if let Err(e) = cfg.project_authority.allows_new_work(now) { r.push(e.to_string()); }
-    if cfg.grant.fee_allowance().is_expired(now) { r.push("Device grant fee allowance expired".into()); } if ctx.active_commitments >= cfg.grant.max_active_commitments { r.push("Active commitment limit reached".into()); } if !ctx.local_model_ready { r.push("Required local model not ready".into()); } if ctx.free_disk_mb < ctx.required_disk_mb { r.push("Insufficient disk space".into()); }
-    if ctx.deadline_remaining_secs < ctx.min_deadline_secs { r.push("Task deadline too tight".into()); } if ctx.stake_required_micro_usd > 0 { r.push("Staked tasks are unsupported in v1".into()); }
+    if !cfg.enabled { r.push("Taskmarket is disabled".into()); }
+    if cfg.paused { r.push("Earning is paused (active commitments remain intact)".into()); }
+    if let Err(e) = validate_network_gate_with_unix(cfg.security_profile, cfg.tor_socks_port, cfg.tor_socks_unix_path.as_deref(), cfg.require_tor,) { r.push(e.to_string()); }
+    if cfg.wallet.wallet_address.as_deref().is_none_or(|a| !is_valid_evm_address(a)) { r.push("Dedicated wallet address not configured".into()); }
+    if !cfg.grant.allowed_categories.contains(&ctx.category) { r.push(format!("Category '{}' not allowlisted", ctx.category)); }
+    if let Err(e) = cfg.project_authority.allows_new_work(now) { r.push(e.to_string()); }
+    if cfg.grant.fee_allowance().is_expired(now) { r.push("Device grant fee allowance expired".into()); }
+    if ctx.active_commitments >= cfg.grant.max_active_commitments { r.push("Active commitment limit reached".into()); }
+    if !ctx.local_model_ready { r.push("Required local model not ready".into()); }
+    if ctx.free_disk_mb < ctx.required_disk_mb { r.push("Insufficient disk space".into()); }
+    if ctx.deadline_remaining_secs < ctx.min_deadline_secs { r.push("Task deadline too tight".into()); }
+    if ctx.stake_required_micro_usd > 0 { r.push("Staked tasks are unsupported in v1".into()); }
     AdmissionDecision { admitted: r.is_empty(), reasons: r }
 }
 fn default_true() -> bool { true }
@@ -245,7 +255,8 @@ pub fn build_create_task_body(
     description: &str, reward_micro_usd: u64, duration_secs: u64, tags: &[String], chain_id: u64, mode: Option<&str>, terms_preset: Option<&str>,
 ) -> Value {
     let mut obj = serde_json::Map::from_iter([("description".into(), json!(description)), ("reward".into(), json!(reward_micro_usd.to_string())), ("duration".into(), json!(duration_secs)), ("tags".into(), json!(tags)), ("chainId".into(), json!(chain_id)),]);
-    if let Some(m) = mode.filter(|s| !s.trim().is_empty()) { obj.insert("mode".into(), json!(m)); } if let Some(t) = terms_preset.filter(|s| !s.trim().is_empty()) { let norm = match t.trim().to_ascii_lowercase().as_str() { "fast" => "fast", "flexible" => "flexible", _ => "standard" }; obj.insert("termsPreset".into(), json!(norm)); }
+    if let Some(m) = mode.filter(|s| !s.trim().is_empty()) { obj.insert("mode".into(), json!(m)); }
+    if let Some(t) = terms_preset.filter(|s| !s.trim().is_empty()) { let norm = match t.trim().to_ascii_lowercase().as_str() { "fast" => "fast", "flexible" => "flexible", _ => "standard" }; obj.insert("termsPreset".into(), json!(norm)); }
     Value::Object(obj)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum OpPhase { Prepared, Approved, ChallengeRequested, PaymentSigned, Dispatched, Reconciling, Completed, Failed, Cancelled } #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum OutcomeTrack { #[default] NotStarted, Pending, Confirmed, Uncertain, Failed, NotApplicable, }
@@ -262,7 +273,8 @@ impl TaskmarketOperation {
         self.phase = OpPhase::Reconciling;
         if self.spend_reservation_id.is_some() { self.payment_outcome = OutcomeTrack::Confirmed; } else { self.payment_outcome = OutcomeTrack::NotApplicable; }
         self.task_action_outcome = OutcomeTrack::Confirmed; self.indexing_outcome = OutcomeTrack::Pending;
-        if tx.is_some() { self.payment_tx_hash = tx; } if intent_id.is_some() { self.remote_intent_id = intent_id; }
+        if tx.is_some() { self.payment_tx_hash = tx; }
+        if intent_id.is_some() { self.remote_intent_id = intent_id; }
         self.remote_intent_status = Some("recording_pending".into()); self.user_message = Some(RECORDING_PENDING_USER_MESSAGE.into()); self.last_error = None; self.response_json = Some(body); self.updated_at = Utc::now();
     }
     fn set_failed(&mut self, payment_failed: bool, err: String) { self.phase = OpPhase::Failed; if payment_failed { self.payment_outcome = OutcomeTrack::Failed; } else { self.task_action_outcome = OutcomeTrack::Failed; } self.last_error = Some(err); self.updated_at = Utc::now(); }
@@ -307,7 +319,8 @@ pub fn scan_artifact_for_leaks(bytes: &[u8]) -> ArtifactLeakScan {
     for f in PrivacyShield::detect_secrets(text) { secret_count += 1; findings.push(format!("secret: {}", f.kind)); }
     let low = text.to_ascii_lowercase();
     if text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-').any(|t| { t.len() == 66 && (t.starts_with("0x") || t.starts_with("0X")) && t[2..].bytes().all(|b| b.is_ascii_hexdigit()) }) && (low.contains("private") || low.contains("secret") || low.contains("privkey") || low.contains("mnemonic")) && !findings.iter().any(|s| s.contains("Private Key")) { secret_count += 1; findings.push("secret: Hex Private Key".into()); }
-    if text.contains("/Users/") || text.contains("/home/") || low.contains("c:\\users\\") { pii_count += 1; findings.push("pii: Local user filesystem path".into()); } if text.split_whitespace().any(|w| { let t = w.trim_matches(|c: char| { matches!(c, '"' | '\'' | '<' | '>' | ',' | ';' | '(' | ')' | '[' | ']') }); t.split_once('@').is_some_and(|(l, d)| !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.')) }) { pii_count += 1; findings.push("pii: Email address".into()); }
+    if text.contains("/Users/") || text.contains("/home/") || low.contains("c:\\users\\") { pii_count += 1; findings.push("pii: Local user filesystem path".into()); }
+    if text.split_whitespace().any(|w| { let t = w.trim_matches(|c: char| { matches!(c, '"' | '\'' | '<' | '>' | ',' | ';' | '(' | ')' | '[' | ']') }); t.split_once('@').is_some_and(|(l, d)| !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.')) }) { pii_count += 1; findings.push("pii: Email address".into()); }
     ArtifactLeakScan { passed: secret_count == 0 && pii_count == 0, secret_count, pii_count, binary_unscanned: false, findings }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct StagedArtifact { pub artifact_id: String, pub task_id: String, pub file_name: String, pub mime_type: String, pub role: String, pub staged_path: PathBuf, pub size_bytes: u64, pub frozen_sha256: String,
@@ -564,7 +577,8 @@ impl TaskmarketAdapter for DirectApiAdapter {
         &'a self, path: &'a str, idem: &'a str, body_json: &'a str, payment: Option<&'a SignedPaymentCredential>, auth: Option<&'a CallerAuth>, legal_receipt: Option<&'a str>, expected_chain_id: Option<u64>,
     ) -> BoxFuture<'a, Result<WriteOutcome, TaskmarketError>> {
         Box::pin(async move {
-            let url = self.url(path); let paid_dispatched = payment.is_some(); let resp = self.send_with_backoff(paid_dispatched, || { let mut rb = self.client.post(&url).header(CONTENT_TYPE, "application/json").header(HEADER_IDEMPOTENCY_KEY, idem).body(body_json.to_string()); if let Some(p) = payment { rb = rb.header(p.header_name.as_str(), p.header_value.as_str()); } if let Some(rec) = legal_receipt { rb = rb.header(HEADER_LEGAL_RECEIPT, rec); } Self::with_auth(rb, auth) }).await?;
+            let url = self.url(path); let paid_dispatched = payment.is_some(); let resp = self.send_with_backoff(paid_dispatched, || { let mut rb = self.client.post(&url).header(CONTENT_TYPE, "application/json").header(HEADER_IDEMPOTENCY_KEY, idem).body(body_json.to_string()); if let Some(p) = payment { rb = rb.header(p.header_name.as_str(), p.header_value.as_str()); }
+            if let Some(rec) = legal_receipt { rb = rb.header(HEADER_LEGAL_RECEIPT, rec); } Self::with_auth(rb, auth) }).await?;
             let (status, headers) = (resp.status().as_u16(), resp.headers().clone()); let text = resp.text().await.map_err(|e| { if paid_dispatched { TaskmarketError::TransportAmbiguous(e.to_string()) } else { TaskmarketError::TransportPreSend(e.to_string()) } })?; let body: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
             if status == 402 {
                 // Distinguish a fresh 402 challenge from a paid-round `payment_rejected` refusal
@@ -666,7 +680,9 @@ impl BundledCliAdapter {
         if debit > self.max_debit_ceiling_micro_usd { return Err(TaskmarketError::SpendGuardRejected(format!( "CLI debit {debit} > ceiling {}", self.max_debit_ceiling_micro_usd ))); }
         #[cfg(unix)] let _bridge: Option<UnixTorBridge>; #[cfg(unix)] let tor_port = if self.require_tor && self.tor_socks_port.is_none() { let sock = self.tor_socks_unix_path.as_deref().ok_or_else(|| TaskmarketError::TorRequired("Tor socket unavailable".into()))?; let b = UnixTorBridge::start(sock.to_string())?; let p = b.loopback_port(); _bridge = Some(b); Some(p) } else { _bridge = None; self.tor_socks_port };
         #[cfg(not(unix))] let tor_port = self.tor_socks_port; let net = self.cli_network_name(); let mut cmd = tokio::process::Command::new(&self.cli_path); cmd.env_clear().env("TASKMARKET_API_URL", self.cli_api_origin()).env("TASKMARKET_HOME", &self.wallet_dir).env("TASKMARKET_NETWORK", net).stdin(std::process::Stdio::null()).kill_on_drop(true).arg("--network").arg(net).arg(group).args(args); for k in ["PATH", "SYSTEMROOT", "WINDIR"] { if let Ok(v) = std::env::var(k) { cmd.env(k, v); } }
-        #[cfg(windows)] { cmd.creation_flags(0x0800_0000); } #[cfg(target_os = "linux")] { crate::configure_child_death_signal(cmd.as_std_mut()); } if let Some(k) = idem { cmd.env("TASKMARKET_IDEMPOTENCY_KEY", k); } if self.require_tor { let p = build_isolated_tor_proxy_url(tor_port.expect("validated")); cmd.env("ALL_PROXY", &p).env("HTTPS_PROXY", &p); }
+        #[cfg(windows)] { cmd.creation_flags(0x0800_0000); } #[cfg(target_os = "linux")] { crate::configure_child_death_signal(cmd.as_std_mut()); }
+        if let Some(k) = idem { cmd.env("TASKMARKET_IDEMPOTENCY_KEY", k); }
+        if self.require_tor { let p = build_isolated_tor_proxy_url(tor_port.expect("validated")); cmd.env("ALL_PROXY", &p).env("HTTPS_PROXY", &p); }
         let out = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await.map_err(|_| TaskmarketError::Adapter(format!("cli '{group}' timed out")))?.map_err(|e| TaskmarketError::Adapter(format!("spawn cli: {e}")))?; let raw_stdout = String::from_utf8_lossy(&out.stdout); let raw_stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() { return Err(TaskmarketError::Adapter(format!("cli '{group}' failed: {}", if !raw_stderr.trim().is_empty() { raw_stderr.trim() } else { raw_stdout.trim() }))); }
         let parsed: Value = serde_json::from_str(raw_stdout.trim()).map_err(|e| TaskmarketError::Adapter(format!("cli '{group}' json: {e}")))?;
@@ -682,7 +698,10 @@ impl TaskmarketAdapter for BundledCliAdapter {
     fn list_tasks<'a>(
         &'a self, f: &'a TaskFilter, _: Option<&'a CallerAuth>,
     ) -> BoxFuture<'a, Result<Value, TaskmarketError>> {
-        Box::pin(async move { let mut a = vec!["list".into()]; if let Some(s) = &f.status { a.extend(["--status".into(), s.clone()]); } if let Some(m) = &f.mode { a.extend(["--mode".into(), m.clone()]); } if let Some(l) = f.limit { a.extend(["--limit".into(), l.to_string()]); } if let Some(q) = &f.q { a.extend(["--q".into(), q.clone()]); } self.run_subcommand("task", &a, None, 0).await })
+        Box::pin(async move { let mut a = vec!["list".into()]; if let Some(s) = &f.status { a.extend(["--status".into(), s.clone()]); }
+        if let Some(m) = &f.mode { a.extend(["--mode".into(), m.clone()]); }
+        if let Some(l) = f.limit { a.extend(["--limit".into(), l.to_string()]); }
+        if let Some(q) = &f.q { a.extend(["--q".into(), q.clone()]); } self.run_subcommand("task", &a, None, 0).await })
     }
     fn get_task<'a>(&'a self, id: &'a str, _: Option<&'a CallerAuth>,) -> BoxFuture<'a, Result<Value, TaskmarketError>> { Box::pin(async move { self.run_subcommand("task", &["get".into(), id.into()], None, 0).await }) }
     fn post_paid_write<'a>(
@@ -692,7 +711,9 @@ impl TaskmarketAdapter for BundledCliAdapter {
             let v: Value = serde_json::from_str(body).unwrap_or_else(|_| json!({}));
             let (group, args, est_debit): (&str, Vec<String>, u64) = if path == "/tasks" {
                 let reward_micro = j_u64(&v, &["reward"]).unwrap_or(0); let mut a = vec!["create".into(), "--description".into(), j_str(&v, &["description"]).unwrap_or_default(), "--reward".into(), micro_to_whole_token_str(reward_micro), "--duration".into(), j_u64(&v, &["duration"]).unwrap_or(86400).to_string(),];
-                if let Some(m) = j_str(&v, &["mode"]) { a.extend(["--mode".into(), m]); } if let Some(tp) = j_str(&v, &["termsPreset"]) { a.extend(["--terms-preset".into(), tp]); } if let Some(tags) = v.get("tags").and_then(Value::as_array) { let joined: Vec<&str> = tags.iter().filter_map(Value::as_str).collect(); if !joined.is_empty() { a.extend(["--tags".into(), joined.join(",")]); } }
+                if let Some(m) = j_str(&v, &["mode"]) { a.extend(["--mode".into(), m]); }
+                if let Some(tp) = j_str(&v, &["termsPreset"]) { a.extend(["--terms-preset".into(), tp]); }
+                if let Some(tags) = v.get("tags").and_then(Value::as_array) { let joined: Vec<&str> = tags.iter().filter_map(Value::as_str).collect(); if !joined.is_empty() { a.extend(["--tags".into(), joined.join(",")]); } }
                 ("task", a, reward_micro)
             } else if path == "/wallet/set-withdrawal-address" {
                 let addr = j_str(&v, &["withdrawalAddress"]).ok_or_else(|| { TaskmarketError::InvalidState("withdrawalAddress required".into()) })?;
@@ -705,7 +726,8 @@ impl TaskmarketAdapter for BundledCliAdapter {
                     ("task", vec!["claim".into(), tid.into()], 0)
                 } else if path.ends_with("/accept") {
                     let mut a = vec!["accept".into(), tid.into()];
-                    if let Some(w) = j_str(&v, &["worker"]) { a.extend(["--worker".into(), w]); } if let Some(sid) = j_str(&v, &["submissionId"]) { a.extend(["--submission".into(), sid]); }
+                    if let Some(w) = j_str(&v, &["worker"]) { a.extend(["--worker".into(), w]); }
+                    if let Some(sid) = j_str(&v, &["submissionId"]) { a.extend(["--submission".into(), sid]); }
                     ("task", a, 1_000)
                 } else if path.ends_with("/release") {
                     ("task", vec!["release".into(), tid.into()], 0)
@@ -805,7 +827,8 @@ impl TaskmarketAdapter for BundledCliAdapter {
             let mut page_new = 0usize; let mut last_ev_id: Option<String> = None;
             for ev in page.events { last_ev_id = Some(ev.id.clone()); if cand.record_event(ev.clone()) { added.push(ev); page_new += 1; } }
             let next_cur = page.next_cursor.or(last_ev_id); let cursor_changed = next_cur.as_deref() != since_cur.as_deref();
-            if let Some(next) = next_cur { cur_state.last_cursor = Some(next.clone()); since_cur = Some(next); } if !page.has_more || !cursor_changed || page_new == 0 { break; }
+            if let Some(next) = next_cur { cur_state.last_cursor = Some(next.clone()); since_cur = Some(next); }
+            if !page.has_more || !cursor_changed || page_new == 0 { break; }
         }
         // Single deduplicated pass over tracked tasks (fixes Bug 13 duplicate get_task calls)
         let unique_tids: BTreeSet<&str> = tracked_task_ids.iter().map(String::as_str).collect();
@@ -853,8 +876,12 @@ fn parse_pending_actions_array(v: &Value) -> Vec<PendingActionKind> {
 }
 pub fn assess_eligibility(raw: &Value, now: DateTime<Utc>) -> EligibilityAssessment {
     let mut r = Vec::new(); let terms = raw.get("terms").filter(|v| v.is_object()); let staked = j_flag(raw, &["stakeRequired", "enforcedClaimStake", "stake_required"]) || terms.is_some_and(|t| j_flag(t, &["stakeRequired", "stakeBps", "stake_required"]));
-    if staked { r.push("Stake required (staked tasks are unsupported)".into()); } if j_flag(raw, &["identity", "requiresIdentity", "erc8004Required"]) { r.push("Requires ERC-8004 identity verification".into()); } if j_flag(raw, &["verifiedBy", "visaTapRequired", "verified_by"]) { r.push("Requires Visa TAP / external verifier".into()); } if j_bool(raw, &["hasAccessPassword", "has_access_password"]).unwrap_or(false) { r.push("Task requires an access password".into()); }
-    if j_bool(raw, &["submissionWindowOpen", "submission_window_open"]) == Some(false) { r.push("Submission window is closed".into()); } if j_epoch_secs(raw, &["expiryTime", "expiresAt", "deadline", "expiry_time"]).is_some_and(|e| e <= now.timestamp()) { r.push("Task has expired".into()); }
+    if staked { r.push("Stake required (staked tasks are unsupported)".into()); }
+    if j_flag(raw, &["identity", "requiresIdentity", "erc8004Required"]) { r.push("Requires ERC-8004 identity verification".into()); }
+    if j_flag(raw, &["verifiedBy", "visaTapRequired", "verified_by"]) { r.push("Requires Visa TAP / external verifier".into()); }
+    if j_bool(raw, &["hasAccessPassword", "has_access_password"]).unwrap_or(false) { r.push("Task requires an access password".into()); }
+    if j_bool(raw, &["submissionWindowOpen", "submission_window_open"]) == Some(false) { r.push("Submission window is closed".into()); }
+    if j_epoch_secs(raw, &["expiryTime", "expiresAt", "deadline", "expiry_time"]).is_some_and(|e| e <= now.timestamp()) { r.push("Task has expired".into()); }
     EligibilityAssessment { eligible: r.is_empty(), reasons: r }
 }
 fn parse_task_checks(raw: &Value) -> Vec<TaskCheckSpec> {
@@ -914,7 +941,8 @@ pub async fn fetch_wallet_balance_with_unix(
     let batch = if gas_sponsored { json!([{ "jsonrpc": "2.0", "id": 2, "method": "eth_call", "params": [{ "to": token, "data": call_data }, "latest"] }]) } else { json!([{ "jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [addr, "latest"] }, { "jsonrpc": "2.0", "id": 2, "method": "eth_call", "params": [{ "to": token, "data": call_data }, "latest"] }]) };
     let resp = match client.post(rpc_url_override.unwrap_or(def_rpc)).json(&batch).send().await { Ok(r) if r.status().is_success() => r, Ok(r) => { out.rpc_error = Some(format!("RPC HTTP {}", r.status().as_u16())); return Ok(out); } Err(e) => { out.rpc_error = Some(format!("RPC request failed: {e}")); return Ok(out); } };
     let body: Value = match resp.json().await { Ok(v) => v, Err(e) => { out.rpc_error = Some(format!("RPC decode: {e}")); return Ok(out); } }; let hex_u128 = |s: &str| { u128::from_str_radix( s.trim() .trim_start_matches("0x") .trim_start_matches("0X") .trim_start_matches('0'), 16, ) .unwrap_or(0) };
-    for item in body.as_array().into_iter().flatten() { if let Some(err) = item.get("error") { out.rpc_error = Some(err.to_string()); continue; } if let Some(res) = item.get("result").and_then(Value::as_str) { match item.get("id").and_then(Value::as_u64) { Some(1) => out.native_wei = hex_u128(res).to_string(), Some(2) => out.stable_micro_usd = hex_u128(res).min(u64::MAX as u128) as u64, _ => {} } } }
+    for item in body.as_array().into_iter().flatten() { if let Some(err) = item.get("error") { out.rpc_error = Some(err.to_string()); continue; }
+    if let Some(res) = item.get("result").and_then(Value::as_str) { match item.get("id").and_then(Value::as_u64) { Some(1) => out.native_wei = hex_u128(res).to_string(), Some(2) => out.stable_micro_usd = hex_u128(res).min(u64::MAX as u128) as u64, _ => {} } } }
     Ok(out)
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct IsolatedWorkspace { pub task_id: String, pub workspace_path: PathBuf, pub brief_path: PathBuf, pub checks_path: PathBuf, pub prompt_seed: String } pub fn create_isolated_workspace_in( tm_dir: &Path, task: &RichTaskDetail, ) -> Result<IsolatedWorkspace, TaskmarketError> {
@@ -988,12 +1016,26 @@ impl TaskmarketController {
     pub fn acknowledge_and_reset_corrupt_spend_ledger(&mut self, carry_forward_spent_today_micro_usd: u64,) -> Result<Option<PathBuf>, TaskmarketError> { let backup = self.spend_ledger.acknowledge_and_reset_corrupt_ledger(carry_forward_spent_today_micro_usd, Utc::now()); self.persisted_spend_error = None; let _ = std::fs::remove_file(self.dir.join(PERSIST_ERROR_FILE)); self.sync_spend_persist_error(); Ok(backup) }
     pub fn update_config(&mut self, p: TaskmarketConfigPatch) -> Result<(), TaskmarketError> {
         let explicit_base = p.base_url.is_some();
-        if let Some(v) = p.enabled { self.config.enabled = v; } if let Some(v) = p.paused { self.config.paused = v; } if let Some(v) = p.adapter { self.config.adapter = v; } if let Some(v) = p.base_url { self.config.base_url = v; } if let Some(v) = p.chain_id { self.config.chain_id = v; if !explicit_base { self.config.align_canonical_base_url(); } } if let Some(v) = p.security_profile { self.config.security_profile = v; }
-        if let Some(v) = p.require_tor { self.config.require_tor = v; } if let Some(v) = p.tor_socks_port { self.config.tor_socks_port = v; } if let Some(v) = p.tor_socks_unix_path { self.config.tor_socks_unix_path = v; } if let Some(v) = p.require_biometric_on_financial_ops { self.config.require_biometric_on_financial_ops = v; } if let Some(v) = p.compute_policy { self.config.compute_policy = v; }
-        if let Some(v) = p.wallet_address { if let Some(ref a) = v && !is_valid_evm_address(a) { return Err(TaskmarketError::InvalidState(format!( "invalid EVM address '{a}'" ))); } self.config.wallet.wallet_address = v; } if let Some(v) = p.bundled_cli_path { self.config.bundled_cli_path = v; } if let Some(v) = p.bundled_cli_wallet_dir { self.config.bundled_cli_wallet_dir = v; }
+        if let Some(v) = p.enabled { self.config.enabled = v; }
+        if let Some(v) = p.paused { self.config.paused = v; }
+        if let Some(v) = p.adapter { self.config.adapter = v; }
+        if let Some(v) = p.base_url { self.config.base_url = v; }
+        if let Some(v) = p.chain_id { self.config.chain_id = v; if !explicit_base { self.config.align_canonical_base_url(); } }
+        if let Some(v) = p.security_profile { self.config.security_profile = v; }
+        if let Some(v) = p.require_tor { self.config.require_tor = v; }
+        if let Some(v) = p.tor_socks_port { self.config.tor_socks_port = v; }
+        if let Some(v) = p.tor_socks_unix_path { self.config.tor_socks_unix_path = v; }
+        if let Some(v) = p.require_biometric_on_financial_ops { self.config.require_biometric_on_financial_ops = v; }
+        if let Some(v) = p.compute_policy { self.config.compute_policy = v; }
+        if let Some(v) = p.wallet_address { if let Some(ref a) = v && !is_valid_evm_address(a) { return Err(TaskmarketError::InvalidState(format!( "invalid EVM address '{a}'" ))); } self.config.wallet.wallet_address = v; }
+        if let Some(v) = p.bundled_cli_path { self.config.bundled_cli_path = v; }
+        if let Some(v) = p.bundled_cli_wallet_dir { self.config.bundled_cli_wallet_dir = v; }
         self.save_config()
     }
-    pub fn update_grant(&mut self, p: DeviceGrantPatch) -> Result<(), TaskmarketError> { if let Some(v) = p.allowed_categories { self.config.grant.allowed_categories = v; } if let Some(v) = p.rolling_fee_allowance_micro_usd { self.config.grant.rolling_fee_allowance_micro_usd = v; } if let Some(v) = p.expires_at { self.config.grant.expires_at = v; } if let Some(v) = p.max_active_commitments { self.config.grant.max_active_commitments = v.max(1); } self.save_config() }
+    pub fn update_grant(&mut self, p: DeviceGrantPatch) -> Result<(), TaskmarketError> { if let Some(v) = p.allowed_categories { self.config.grant.allowed_categories = v; }
+    if let Some(v) = p.rolling_fee_allowance_micro_usd { self.config.grant.rolling_fee_allowance_micro_usd = v; }
+    if let Some(v) = p.expires_at { self.config.grant.expires_at = v; }
+    if let Some(v) = p.max_active_commitments { self.config.grant.max_active_commitments = v.max(1); } self.save_config() }
     pub fn pin_withdrawal(&mut self, chain_id: u64, address: String,) -> Result<WithdrawalPin, TaskmarketError> { if !is_valid_evm_address(&address) { return Err(TaskmarketError::InvalidState(format!( "invalid withdrawal address '{address}'" ))); } let pin = WithdrawalPin { chain_id, pinned_address: address, pinned_at: Utc::now() }; self.config.withdrawal_pins.insert(chain_id, pin.clone()); self.save_config()?; Ok(pin) }
     pub fn verify_withdrawal(&self, chain_id: u64, server_reported: Option<&str>,) -> Result<String, TaskmarketError> { verify_withdrawal_destination(&self.config.withdrawal_pins, chain_id, server_reported) }
     /// Bug 21: Always queries the server `GET /wallet/withdrawal-address?address=<wallet>&chainId=<cid>`
@@ -1150,7 +1192,8 @@ impl TaskmarketController {
                     >= self.config.grant.max_active_commitments { return Err(TaskmarketError::AdmissionDenied(format!("Active commitment limit reached ({}/{})", self.config.project_authority.active_task_ids.len(), self.config.grant.max_active_commitments))); }
         }
         let fee_allow = self.config.grant.fee_allowance();
-        if req.fee_ceiling_micro_usd > 0 { if fee_allow.is_expired(now) { return Err(TaskmarketError::AuthorizationDenied( "Device grant fee allowance has expired; renew grant before preparing paid actions.".into(), )); } if req.fee_ceiling_micro_usd > fee_allow.remaining_micro_usd() { return Err(TaskmarketError::SpendGuardRejected(format!( "Fee ceiling {} exceeds remaining device grant fee allowance {}", req.fee_ceiling_micro_usd, fee_allow.remaining_micro_usd() ))); } }
+        if req.fee_ceiling_micro_usd > 0 { if fee_allow.is_expired(now) { return Err(TaskmarketError::AuthorizationDenied( "Device grant fee allowance has expired; renew grant before preparing paid actions.".into(), )); }
+        if req.fee_ceiling_micro_usd > fee_allow.remaining_micro_usd() { return Err(TaskmarketError::SpendGuardRejected(format!( "Fee ceiling {} exceeds remaining device grant fee allowance {}", req.fee_ceiling_micro_usd, fee_allow.remaining_micro_usd() ))); } }
         if req.kind == OpKind::CreateTask && req.escrow_micro_usd > self.config.escrow_authority.max_single_escrow_micro_usd { return Err(TaskmarketError::SpendGuardRejected(format!( "Single-task escrow {} exceeds EscrowDecisionAuthority ceiling {}", req.escrow_micro_usd, self.config.escrow_authority.max_single_escrow_micro_usd ))); }
         let tid = || { req.task_id .as_deref() .map(str::trim) .filter(|s| !s.is_empty()) .ok_or_else(|| TaskmarketError::InvalidState("taskId is required".into())) };
         let (path, summary, effect) = match req.kind {
@@ -1204,7 +1247,8 @@ impl TaskmarketController {
         let mut hashes = BTreeMap::new();
         for aid in &target_aids {
             let art = self.artifacts.get(aid).ok_or_else(|| { TaskmarketError::InvalidState(format!("artifact '{aid}' not found")) })?;
-            if !art.check_report.passed { return Err(TaskmarketError::ApprovalRequired( "artifact failed structured checks".into(), )); } if art.leak_scan.secret_count > 0 { return Err(TaskmarketError::ApprovalRequired(format!("artifact blocked by PrivacyShield ({} secret(s): {})", art.leak_scan.secret_count, art.leak_scan.findings.join(", ")))); }
+            if !art.check_report.passed { return Err(TaskmarketError::ApprovalRequired( "artifact failed structured checks".into(), )); }
+            if art.leak_scan.secret_count > 0 { return Err(TaskmarketError::ApprovalRequired(format!("artifact blocked by PrivacyShield ({} secret(s): {})", art.leak_scan.secret_count, art.leak_scan.findings.join(", ")))); }
             hashes.insert(aid.clone(), art.frozen_sha256.clone());
         }
         if let Some(first_aid) = target_aids.first().cloned() { op.artifact_id = Some(first_aid.clone()); op.approved_artifact_sha256 = hashes.get(&first_aid).cloned(); op.artifact_ids = target_aids; op.approved_artifact_hashes = hashes; }
@@ -1282,7 +1326,8 @@ impl TaskmarketController {
                 let msg = canonical_set_withdrawal_v2_message(payer, &withdrawal_addr, op.chain_id, &nonce, expires_at,); let sig = signer.sign_personal_message(&msg)?.ok_or_else(|| { TaskmarketError::Adapter("signer could not produce EIP-191 signature for set-withdrawal-address".into(),) })?;
                 o.insert("walletAddress".into(), json!(payer)); o.insert("withdrawalAddress".into(), json!(withdrawal_addr)); o.insert("chainId".into(), json!(op.chain_id)); o.insert("nonce".into(), json!(nonce)); o.insert("expiresAt".into(), json!(expires_at)); o.insert("signature".into(), json!(sig));
             }
-            OpKind::AcceptSubmission | OpKind::RejectSubmission => { if !o.contains_key("taskId") && !tid.is_empty() { o.insert("taskId".into(), json!(tid)); } if !o.contains_key("worker") && let Some(ref w) = op.worker_address { o.insert("worker".into(), json!(w)); } }
+            OpKind::AcceptSubmission | OpKind::RejectSubmission => { if !o.contains_key("taskId") && !tid.is_empty() { o.insert("taskId".into(), json!(tid)); }
+            if !o.contains_key("worker") && let Some(ref w) = op.worker_address { o.insert("worker".into(), json!(w)); } }
             OpKind::CancelTask | OpKind::RefundExpired | OpKind::RequesterTimeout | OpKind::StartReview | OpKind::AcceptSubmissions | OpKind::RateTask => { if !o.contains_key("taskId") && !tid.is_empty() { o.insert("taskId".into(), json!(tid)); } }
             OpKind::CreateTask | OpKind::Withdraw => {}
         }
@@ -1297,13 +1342,16 @@ impl TaskmarketController {
         if let Some(err) = self.effective_spend_persistence_error() { return Err(TaskmarketError::SpendGuardRejected(format!( "prior spend ledger persistence failure ({err})" ))); }
         let mut op = self.journal.get(op_id).cloned().ok_or_else(|| TaskmarketError::InvalidState(format!("op {op_id} not found")))?;
         // Bug 19 & Formal invariant `NoTerminalReentry`: strictly require `OpPhase::Approved`!
-        if op.phase != OpPhase::Approved { return Err(TaskmarketError::InvalidState(format!( "cannot execute op {op_id} in phase {:?} (expected Approved)", op.phase ))); } if !op.approved_by_human { return Err(TaskmarketError::ApprovalRequired(op.approval_summary.clone())); }
+        if op.phase != OpPhase::Approved { return Err(TaskmarketError::InvalidState(format!( "cannot execute op {op_id} in phase {:?} (expected Approved)", op.phase ))); }
+        if !op.approved_by_human { return Err(TaskmarketError::ApprovalRequired(op.approval_summary.clone())); }
         if self.config.require_biometric_on_financial_ops && op.kind.is_financial() && !op.biometric_verified { return Err(TaskmarketError::ApprovalRequired(format!( "biometric / owner verification required for {:?}", op.kind ))); }
         let now = Utc::now();
         // Bug 28: Re-check paused + project authority + fee allowance at execution time
-        if op.kind.is_new_commitment() { if self.config.paused { return Err(TaskmarketError::AuthorizationDenied( "Earning is paused: new claims and task creations are blocked.".into(), )); } self.config.project_authority.allows_new_work(now)?; } if op.fee_ceiling_micro_usd > 0 && self.config.grant.fee_allowance().is_expired(now) { return Err(TaskmarketError::AuthorizationDenied( "Device grant fee allowance has expired.".into(), )); }
+        if op.kind.is_new_commitment() { if self.config.paused { return Err(TaskmarketError::AuthorizationDenied( "Earning is paused: new claims and task creations are blocked.".into(), )); } self.config.project_authority.allows_new_work(now)?; }
+        if op.fee_ceiling_micro_usd > 0 && self.config.grant.fee_allowance().is_expired(now) { return Err(TaskmarketError::AuthorizationDenied( "Device grant fee allowance has expired.".into(), )); }
         // Bug 8: Check BOTH op.worker_address AND body["workerAddress"] against signer.payer_address()
-        if matches!(op.kind, OpKind::ClaimTask | OpKind::SubmitWork) { if let Some(ref w) = op.worker_address { validate_actor_payment_match(w, signer.payer_address())?; } if let Ok(body_val) = serde_json::from_str::<Value>(&op.request_body_json) && let Some(bw) = j_str(&body_val, &["workerAddress"]) { validate_actor_payment_match(&bw, signer.payer_address())?; } }
+        if matches!(op.kind, OpKind::ClaimTask | OpKind::SubmitWork) { if let Some(ref w) = op.worker_address { validate_actor_payment_match(w, signer.payer_address())?; }
+        if let Ok(body_val) = serde_json::from_str::<Value>(&op.request_body_json) && let Some(bw) = j_str(&body_val, &["workerAddress"]) { validate_actor_payment_match(&bw, signer.payer_address())?; } }
         // Bug 2: Canonical read-auth header `taskmarket:read:<lowercaseAddress>`
         let effective_auth = match auth { Some(a) => Some(a.clone()), None => signer.sign_personal_message(&canonical_read_auth_message(signer.payer_address()))?.map(|signature| CallerAuth { address: signer.payer_address().into(), signature }) }; let auth_ref = effective_auth.as_ref(); let legal_receipt = self.active_legal_receipt_for(signer.payer_address()).map(|r| r.receipt);
         if let Some(ref tid) = op.task_id {
@@ -1407,7 +1455,8 @@ impl TaskmarketController {
                         // broadcast, facilitator_unavailable, or unrefunded!
                         if api_err.requires_reconcile_hold() {
                             self.spend_ledger.mark_ambiguous(res_id); self.sync_spend_persist_error(); op.remote_intent_id = api_err.intent_id.clone().or(op.remote_intent_id); op.remote_intent_status = api_err.intent_status.clone().or(op.remote_intent_status);
-                            if api_err.tx_hash.is_some() { op.payment_tx_hash = api_err.tx_hash.clone(); } if let Some(ref rs) = api_err.refund_status { op.refund_outcome = map_refund_outcome(rs); }
+                            if api_err.tx_hash.is_some() { op.payment_tx_hash = api_err.tx_hash.clone(); }
+                            if let Some(ref rs) = api_err.refund_status { op.refund_outcome = map_refund_outcome(rs); }
                             op.set_reconciling(true, Some(api_err.to_string())); self.journal.upsert_and_persist(op.clone())?;
                             Ok(op)
                         } else if api_err.is_definite_pre_settlement_refusal() {
@@ -1458,23 +1507,26 @@ impl TaskmarketController {
         match adapter.get_intent(Some(&op.idempotency_key), op.remote_intent_id.as_deref(), auth_ref,).await {
             Ok(Some(intent)) => {
                 op.remote_intent_id = intent.intent_id.clone().or(op.remote_intent_id); op.remote_intent_status = Some(intent.status.clone());
-                if intent.tx_hash.is_some() { op.payment_tx_hash = intent.tx_hash.clone(); } if intent.task_id.is_some() && op.task_id.is_none() { op.task_id = intent.task_id.clone(); } if let Some(ref rs) = intent.refund_status { op.refund_outcome = map_refund_outcome(rs); } if intent.refund_tx_hash.is_some() { op.refund_tx_hash = intent.refund_tx_hash.clone(); }
+                if intent.tx_hash.is_some() { op.payment_tx_hash = intent.tx_hash.clone(); }
+                if intent.task_id.is_some() && op.task_id.is_none() { op.task_id = intent.task_id.clone(); }
+                if let Some(ref rs) = intent.refund_status { op.refund_outcome = map_refund_outcome(rs); }
+                if intent.refund_tx_hash.is_some() { op.refund_tx_hash = intent.refund_tx_hash.clone(); }
                 match intent.status.as_str() {
-                    "completed" => { if let Some(res_id) = op.spend_reservation_id { let amt = intent.result.as_ref().and_then(|r| j_u64(r, &["chargedMicroUsd"])); let _ = self.spend_ledger.reconcile_reservation(res_id, amt, None, intent.tx_hash.clone(), false,); self.sync_spend_persist_error(); } self.wipe_pending_credential(op.op_id); let body = intent.result.unwrap_or(intent.raw); self.mark_completed(&mut op, body, intent.tx_hash)?; return Ok(op); }
+                    "completed" => { if let Some(res_id) = op.spend_reservation_id { let amt = intent.result.as_ref().and_then(|r| j_u64(r, &["chargedMicroUsd"])); let _ = self.spend_ledger.reconcile_reservation(res_id, amt, None, intent.tx_hash.clone(), false,); self.sync_spend_persist_error(); } self.wipe_pending_credential(op.op_id); let body = intent.result.unwrap_or(intent.raw); self.mark_completed(&mut op, body, intent.tx_hash)?; Ok(op) }
                     "failed" => {
                         // Only release SpendLedger if refund completed OR no payment settled!
                         let refund_done_or_unpaid = matches!(intent.refund_status.as_deref(), Some("refunded") | None);
                         if refund_done_or_unpaid && let Some(res_id) = op.spend_reservation_id { let _ = self.spend_ledger.reconcile_reservation( res_id, None, None, intent.tx_hash.clone(), true, ); self.sync_spend_persist_error(); }
                         self.wipe_pending_credential(op.op_id); let reason = intent.terminal_reason.unwrap_or_else(|| "Remote intent failed".into()); op.set_failed(false, reason); op.user_message = Some(match intent.refund_status.as_deref() { Some("refunded") => "Remote intent failed and payment was refunded.".into(), Some("pending" | "refunding") => { "Remote intent failed; payment refund is still pending.".into() } _ => "Remote intent failed.".into(), });
-                        self.journal.upsert_and_persist(op.clone())?; return Ok(op);
+                        self.journal.upsert_and_persist(op.clone())?; Ok(op)
                     }
-                    "recorded" | "broadcast" | "held" => { op.phase = OpPhase::Reconciling; op.task_action_outcome = OutcomeTrack::Pending; op.user_message = Some(format!("Intent {} is currently '{}' on Taskmarket. Do not pay again — check again shortly.", op.remote_intent_id.as_deref().unwrap_or(&op.idempotency_key), intent.status)); op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?; return Ok(op); }
+                    "recorded" | "broadcast" | "held" => { op.phase = OpPhase::Reconciling; op.task_action_outcome = OutcomeTrack::Pending; op.user_message = Some(format!("Intent {} is currently '{}' on Taskmarket. Do not pay again — check again shortly.", op.remote_intent_id.as_deref().unwrap_or(&op.idempotency_key), intent.status)); op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?; Ok(op) }
                     "reserved" => {
                         // Per raw-api.md:520, safe to re-present the EXACT SAME signed payment credential!
                         if let Ok(Some(cred)) = self.load_pending_credential(op.op_id) { let legal_receipt = self.config.wallet.wallet_address.as_deref().and_then(|w| self.active_legal_receipt_for(w)).map(|r| r.receipt); return self.replay_sealed_credential(&mut op, adapter, &cred, auth_ref, legal_receipt.as_deref(),).await; }
-                        op.phase = OpPhase::Reconciling; op.user_message = Some("Intent is 'reserved' on Taskmarket; waiting for facilitator resolution (never sign a second payment).".into(),); op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?; return Ok(op);
+                        op.phase = OpPhase::Reconciling; op.user_message = Some("Intent is 'reserved' on Taskmarket; waiting for facilitator resolution (never sign a second payment).".into(),); op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?; Ok(op)
                     }
-                    _ => { op.phase = OpPhase::Reconciling; op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?; return Ok(op); }
+                    _ => { op.phase = OpPhase::Reconciling; op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?; Ok(op) }
                 }
             }
             Ok(None) => {
@@ -1510,7 +1562,9 @@ impl TaskmarketController {
         &mut self, op: &mut TaskmarketOperation, status: u16, body: Value, tx: Option<String>, _charged: Option<u64>,
     ) -> Result<(), TaskmarketError> {
         let is_recording_pending = status == 202 || j_str(&body, &["status"]).as_deref() == Some("recording_pending");
-        if op.task_id.is_none() { op.task_id = j_str(&body, &["taskId", "id"]); } if op.submission_id.is_none() { op.submission_id = j_str(&body, &["submissionId"]); } if op.kind == OpKind::SetWithdrawalAddress && let Some(addr) = j_str(&body, &["withdrawalAddress"]) && is_valid_evm_address(&addr) { let _ = self.pin_withdrawal(op.chain_id, addr); }
+        if op.task_id.is_none() { op.task_id = j_str(&body, &["taskId", "id"]); }
+        if op.submission_id.is_none() { op.submission_id = j_str(&body, &["submissionId"]); }
+        if op.kind == OpKind::SetWithdrawalAddress && let Some(addr) = j_str(&body, &["withdrawalAddress"]) && is_valid_evm_address(&addr) { let _ = self.pin_withdrawal(op.chain_id, addr); }
         if is_recording_pending { let intent_id = j_str(&body, &["intentId"]); op.set_recording_pending(body, tx, intent_id); self.journal.upsert_and_persist(op.clone()) } else { self.mark_completed(op, body, tx) }
     }
     fn mark_completed(
@@ -1518,7 +1572,7 @@ impl TaskmarketController {
     ) -> Result<(), TaskmarketError> {
         if op.task_id.is_none() { op.task_id = j_str(&body, &["taskId", "id"]); }
         if let Some(ref tid) = op.task_id {
-            match op.kind { OpKind::ClaimTask | OpKind::CreateTask => { self.config.project_authority.active_task_ids.insert(tid.clone()); let _ = self.save_config(); } OpKind::AcceptSubmission | OpKind::AcceptSubmissions | OpKind::SettleTask | OpKind::ReleaseTask | OpKind::CancelTask | OpKind::RefundExpired | OpKind::RequesterTimeout | OpKind::ForfeitClaim | OpKind::DeclineHire => { if self.config.project_authority.active_task_ids.remove(tid) { let _ = self.save_config(); } } _ => {} }
+            match op.kind { OpKind::ClaimTask | OpKind::CreateTask => { self.config.project_authority.active_task_ids.insert(tid.clone()); let _ = self.save_config(); } OpKind::AcceptSubmission | OpKind::AcceptSubmissions | OpKind::SettleTask | OpKind::ReleaseTask | OpKind::CancelTask | OpKind::RefundExpired | OpKind::RequesterTimeout | OpKind::ForfeitClaim | OpKind::DeclineHire if self.config.project_authority.active_task_ids.remove(tid) => { let _ = self.save_config(); } _ => {} }
         }
         if op.submission_id.is_none() { op.submission_id = j_str(&body, &["submissionId"]); }
         // Note: Do NOT optimistically claim `ApiManifestMatched` here until `inspect_submission_manifest`
@@ -1549,7 +1603,7 @@ impl TaskmarketController {
     pub fn snapshot(&self) -> TaskmarketSnapshot {
         let g = &self.config.grant; let has_legal_receipt = self.config.wallet.wallet_address.as_deref().and_then(|w| self.active_legal_receipt_for(w)).is_some();
         // Bug 31.4: Sort staged artifacts newest-first by `created_at` instead of random UUID BTreeMap order!
-        let mut artifacts: Vec<StagedArtifact> = self.artifacts.values().cloned().collect(); artifacts.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        let mut artifacts: Vec<StagedArtifact> = self.artifacts.values().cloned().collect(); artifacts.sort_by_key(|a| std::cmp::Reverse(a.created_at));
         TaskmarketSnapshot {
             config: self.config.clone(), network_gate: self.config.network_gate_status(),
             capabilities: TaskmarketCapabilities {

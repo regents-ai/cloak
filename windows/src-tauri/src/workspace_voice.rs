@@ -154,7 +154,7 @@ pub async fn transcribe_voice_wav(request: tauri::ipc::Request<'_>) -> Result<St
             if t.is_empty() { return Err("Windows Speech found no words in this recording.".into()); }
             Ok(t.to_owned())
         };
-        return tokio::time::timeout(std::time::Duration::from_secs(240), run).await.map_err(|_| "Offline transcription timed out. Try a shorter recording.")?;
+        tokio::time::timeout(std::time::Duration::from_secs(240), run).await.map_err(|_| "Offline transcription timed out. Try a shorter recording.")?
     }
     #[cfg(not(windows))] Err("Windows Speech is available on Windows.".into())
 }

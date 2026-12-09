@@ -189,7 +189,12 @@ async fn spawn_strict_mock(
                 },
             ),
         ).route(
-            "/api/intents", get(|State(st): State<Arc<Mutex<StrictMockState>>>, uri: Uri| async move { let q = query_map(&uri); let g = st.lock().unwrap(); if let Some(idem) = q.get("idempotencyKey") && let Some(rec) = g.intents.get(idem) { return Json(json!({ "items": [rec] })); } if let Some(iid) = q.get("intentId") { for rec in g.intents.values() { if rec["intentId"].as_str() == Some(iid.as_str()) { return Json(json!({ "items": [rec] })); } } } Json(json!({ "items": [] })) },),
+            "/api/intents", get(|State(st): State<Arc<Mutex<StrictMockState>>>, uri: Uri| async move {
+                let q = query_map(&uri); let g = st.lock().unwrap();
+                if let Some(idem) = q.get("idempotencyKey") && let Some(rec) = g.intents.get(idem) { return Json(json!({ "items": [rec] })); }
+                if let Some(iid) = q.get("intentId") { for rec in g.intents.values() { if rec["intentId"].as_str() == Some(iid.as_str()) { return Json(json!({ "items": [rec] })); } } }
+                Json(json!({ "items": [] }))
+            },),
         ).with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let addr = listener.local_addr().unwrap(); let handle = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
     (format!("http://{addr}/api"), handle)

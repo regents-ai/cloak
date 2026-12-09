@@ -2793,7 +2793,7 @@ fn spawn_os_memory_pressure_monitor(app: AppHandle, rt: Arc<CloakRuntime>) {
     #[cfg(target_os = "linux")]
     tauri::async_runtime::spawn(async move {
         let (mut prev_cgroup, mut last_reclaim) = (None, None::<Instant>);
-        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(5), Duration::from_secs(5));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;

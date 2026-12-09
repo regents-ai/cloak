@@ -82,7 +82,9 @@ pub fn sign_tempo_sponsored_call(
 pub fn parse_mpp_www_authenticate(header: &str) -> Option<MppChallenge> {
     let trimmed = header.trim();
     // Find "Payment " scheme (case-insensitive)
-    let rest = if let Some(idx) = trimmed.to_ascii_lowercase().find("payment ") { &trimmed[idx + "payment ".len()..] } else { return None; }; let mut params = BTreeMap::<String, String>::new(); let bytes = rest.as_bytes(); let mut i = 0usize;
+    let idx = trimmed.to_ascii_lowercase().find("payment ")?;
+    let (rest, mut params, mut i) = (&trimmed[idx + "payment ".len()..], BTreeMap::<String, String>::new(), 0usize);
+    let bytes = rest.as_bytes();
     while i < bytes.len() {
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') { i += 1; } if i >= bytes.len() { break; }
         let key_start = i;
@@ -106,7 +108,7 @@ pub fn format_mpp_tempo_authorization(
     mpp: &MppChallenge, chain_id: u64, from: &str, signed_tx_bytes: &[u8],
 ) -> Result<String, TaskmarketError> {
     let mut echo = serde_json::Map::new(); echo.insert("id".into(), json!(mpp.id)); echo.insert("realm".into(), json!(mpp.realm)); echo.insert("method".into(), json!(mpp.method)); echo.insert("intent".into(), json!(mpp.intent)); echo.insert("request".into(), json!(mpp.request_b64));
-    if let Some(ref exp) = mpp.expires { echo.insert("expires".into(), json!(exp)); } if let Some(ref desc) = mpp.description { echo.insert("description".into(), json!(desc)); } if let Some(ref dig) = mpp.digest { echo.insert("digest".into(), json!(dig)); } if let Some(ref opq) = mpp.opaque { echo.insert("opaque".into(), json!(opq)); }
+    for (k, v) in [("expires", &mpp.expires), ("description", &mpp.description), ("digest", &mpp.digest), ("opaque", &mpp.opaque)] { if let Some(s) = v { echo.insert(k.into(), json!(s)); } }
     let cred = json!({ "challenge": Value::Object(echo), "source": format!("did:pkh:eip155:{chain_id}:{from}"), "payload": { "type": "transaction", "signature": format!("0x{}", hex::encode(signed_tx_bytes)) } }); let encoded = URL_SAFE_NO_PAD.encode(cred.to_string().as_bytes());
     Ok(format!("Payment {encoded}"))
 }
@@ -143,7 +145,11 @@ pub fn validate_presigned_upload_url(raw_url: &str) -> Result<(), TaskmarketErro
     let host = parsed.host_str().ok_or_else(|| TaskmarketError::Http("presigned uploadUrl missing host".into()))?; let host_low = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase(); let is_loopback_host = matches!(host_low.as_str(), "localhost" | "127.0.0.1" | "::1");
     match parsed.scheme() {
         "http" => { if is_loopback_host { Ok(()) } else { Err(TaskmarketError::Http(format!( "refusing non-HTTPS presigned uploadUrl host '{host}'" ))) } }
-        "https" => { if is_loopback_host || host_low.ends_with(".local") || host_low.ends_with(".internal") { return Err(TaskmarketError::Http(format!("refusing internal/loopback HTTPS presigned uploadUrl host '{host}'"))); } if let Ok(ip) = host_low.parse::<IpAddr>() && is_non_public_ip(ip) { return Err(TaskmarketError::Http(format!( "refusing non-public IP presigned uploadUrl host '{host}'" ))); } Ok(()) }
+        "https" => {
+            if is_loopback_host || host_low.ends_with(".local") || host_low.ends_with(".internal") { return Err(TaskmarketError::Http(format!("refusing internal/loopback HTTPS presigned uploadUrl host '{host}'"))); }
+            if let Ok(ip) = host_low.parse::<IpAddr>() && is_non_public_ip(ip) { return Err(TaskmarketError::Http(format!( "refusing non-public IP presigned uploadUrl host '{host}'" ))); }
+            Ok(())
+        }
         other => Err(TaskmarketError::Http(format!("refusing unsupported presigned uploadUrl scheme '{other}'"))),
     }
 }
