@@ -1568,9 +1568,9 @@ impl CloudTurnCtx<'_> {
     fn announce(&self) { self.sent_flag.store(true, Ordering::SeqCst); let _ = self.app.emit(EVENT_CHAT_OUTGOING, self.sent_request); }
     fn stopped(&self, rail: &str, g: Vec<String>) -> CloudReply { CloudReply::stopped(rail, self.sent_flag.load(Ordering::SeqCst), g) }
     fn not_sent(&self, msg: &str, g: Vec<String>, summary: &str) -> CloudReply { CloudReply::failed(ChatTurnFailure::NotSent, msg.into(), g, summary.into()) }
-    async fn sender(&self, rail: &str, g: Vec<String>) -> Result<Arc<SenderSidecarClient>, CloudReply> {
-        if self.cfg.firewall_snapshot.token_tor && self.runtime.vm_sender().is_none() { return Err(self.not_sent(START_CLOAK_WORDS, g, "Cloak isn't running")); }
-        self.runtime.ensure_sender_client().await.map_err(|_| self.not_sent(&format!("{rail} couldn't start on this PC. Restart Cloak, then try again."), g, &format!("{rail} couldn't start")))
+    async fn sender(&self, rail: &str, g: Vec<String>) -> Result<Arc<SenderSidecarClient>, Box<CloudReply>> {
+        if self.cfg.firewall_snapshot.token_tor && self.runtime.vm_sender().is_none() { return Err(Box::new(self.not_sent(START_CLOAK_WORDS, g, "Cloak isn't running"))); }
+        self.runtime.ensure_sender_client().await.map_err(|_| Box::new(self.not_sent(&format!("{rail} couldn't start on this PC. Restart Cloak, then try again."), g, &format!("{rail} couldn't start"))))
     }
     fn finish_json(&self, rail: &str, raw: Vec<u8>, g: Vec<String>, sig: Option<NearSignatureDto>, att: Option<String>, with_tokens: bool) -> CloudReply {
         let tokens = with_tokens.then(|| completion_tokens(&raw)).flatten();
@@ -1629,7 +1629,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
             match pays {
                 VenicePays::Key => {
                     let Some(key) = lock_state(&rt.credentials)?.venice_api_key().map(str::to_string) else { return Ok(ctx.not_sent(VENICE_KEY_WORDS, g, "No Venice key")); };
-                    let sender = match ctx.sender("Venice", g.clone()).await { Ok(s) => s, Err(r) => return Ok(r) };
+                    let sender = match ctx.sender("Venice", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
                     match unless_stopped(ctx.stopped, async { ctx.announce(); VeniceClient::new(sender, identity, fw.token_tor).stream_chat_completions(&key, model, ctx.body, &mut show).await }).await {
                         None => ctx.stopped("Direct Venice", g),
                         Some(Ok(raw)) => answered(raw, g),
@@ -1644,7 +1644,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                     funds::ensure_token_wallet(cfg, rt.vm_sender().is_some())?;
                     let wallet = { let grd = lock_state(&rt.credentials)?; grd.wallet_address_for_kind(WalletKind::Venice).zip(grd.wallet_private_key_for_kind(WalletKind::Venice)).map(|(a, k)| (a.to_string(), Zeroizing::new(k.to_string()))) };
                     let Some((address, key)) = wallet else { return Ok(ctx.not_sent(VENICE_WALLET_WORDS, g, "No Venice wallet")); };
-                    let sender = match ctx.sender("Venice", g.clone()).await { Ok(s) => s, Err(r) => return Ok(r) };
+                    let sender = match ctx.sender("Venice", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
                     let client = VeniceClient::new(Arc::clone(&sender), identity, fw.token_tor);
                     match unless_stopped(ctx.stopped, async { let sign_in = sender.venice_sign_in(&key, &address, &client.chat_url()).await?; ctx.announce(); client.stream_wallet_chat_completions(&sign_in, model, ctx.body, &mut show).await }).await {
                         None => ctx.stopped("Direct Venice", g),
@@ -1663,7 +1663,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
             let Some(key) = lock_state(&rt.credentials)?.wallet_private_key_for_kind(WalletKind::Tempo).map(|k| Zeroizing::new(k.to_string())) else {
                 return Ok(ctx.not_sent("Set up your Boundless Tempo wallet.\n\nCreate a local Tempo wallet in **Private Cloud** and add USDC.e to pay per request through Boundless over Tor.", g, "Boundless Tempo wallet required"));
             };
-            let sender = match ctx.sender("Boundless", g.clone()).await { Ok(s) => s, Err(r) => return Ok(r) };
+            let sender = match ctx.sender("Boundless", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
             let _tempo_lock = rt.tempo_gate.lock().await;
             let (deposit, path, identity) = (rt.load_tempo_deposit(), rt.tempo_deposit_path(), rt.chat_identity(&ctx.request.chat_id, DoorRoute::Tempo)?);
             ctx.announce();
@@ -1685,7 +1685,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
             };
             if cfg.surplus_uncertain_payment.is_some() { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
             if api_key.is_none() && signing_wallet.is_none() && !(fw.token_tor && rt.vm_sender().is_none()) { return Ok(ctx.not_sent(cloak_door::SURPLUS_WALLET_WORDS, g, "No Surplus wallet or key")); }
-            let sender = match ctx.sender("Surplus", g.clone()).await { Ok(s) => s, Err(r) => return Ok(r) };
+            let sender = match ctx.sender("Surplus", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
             let _surplus_lock = rt.surplus_gate.lock().await;
             let live = rt.door_state.config();
             if live.surplus_uncertain_payment.is_some() { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
@@ -2300,7 +2300,7 @@ enum TaskmarketCmd {
 pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, params: Value) -> Result<Value, AppError> {
     let mut c = cloak_core::TaskmarketController::open(rt.data_dir.clone())?;
     let cfg = rt.door_state.config();
-    let (profile, tor_port, tor_unix) = (cfg.security_profile(), rt.tor_manager.socks_addr().map(|a| a.port()), rt.tor_manager.unix_socks_path().map(|p| p.to_string_lossy().into_owned()));
+    let (profile, tor_port, tor_unix) = (cfg.security_profile(), rt.tor_manager.socks_addr().map(|a| a.port()), rt.tor_manager.status().unix_socks_path);
     if c.config.security_profile != profile || c.config.tor_socks_port != tor_port || c.config.tor_socks_unix_path != tor_unix {
         c.config.security_profile = profile; c.config.tor_socks_port = tor_port; c.config.tor_socks_unix_path = tor_unix.clone();
         let _ = c.save_config();
@@ -3042,10 +3042,11 @@ pub fn run() {
                 if let Ok(mut hid) = window.state::<TrayPanelHidden>().0.lock() { *hid = Some(Instant::now()); }
                 hide_and_hibernate(window.app_handle(), "traypanel", None);
             }
-            WindowEvent::Focused(false) if window.label() == "commandwheel" => {
-                if !window.state::<CommandWheelOpenedAt>().0.lock().is_ok_and(|at| at.is_some_and(|t| t.elapsed() < COMMAND_WHEEL_FOCUS_GUARD)) {
-                    hide_and_hibernate(window.app_handle(), "commandwheel", Some(EVENT_COMMAND_WHEEL_HIDDEN));
-                }
+            WindowEvent::Focused(false)
+                if window.label() == "commandwheel"
+                    && !window.state::<CommandWheelOpenedAt>().0.lock().is_ok_and(|at| at.is_some_and(|t| t.elapsed() < COMMAND_WHEEL_FOCUS_GUARD)) =>
+            {
+                hide_and_hibernate(window.app_handle(), "commandwheel", Some(EVENT_COMMAND_WHEEL_HIDDEN));
             }
             _ => {}
         })
