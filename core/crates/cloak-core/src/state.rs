@@ -390,6 +390,8 @@ pub struct CloakConfig {
     pub engy_request_toploc: bool,
     #[serde(default)]
     pub chutes_e2ee_enabled: bool,
+    #[serde(default)]
+    pub offline_session_enforced: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -528,6 +530,7 @@ impl Default for CloakConfig {
             engy_allowed_regions: Vec::new(),
             engy_request_toploc: false,
             chutes_e2ee_enabled: false,
+            offline_session_enforced: false,
         }
     }
 }

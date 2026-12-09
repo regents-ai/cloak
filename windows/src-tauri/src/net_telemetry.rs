@@ -15,12 +15,12 @@ camel_struct!(@ser_eq pub struct NetworkTelemetrySnapshotDto {
     pub direct_total_upload_bytes: u64, pub direct_total_download_bytes: u64, pub tx_history: Vec<u64>, pub rx_history: Vec<u64>,
     pub tor_state: String, pub cloud_tor_running: bool, pub wallet_tor_running: bool, pub policy_profile: String, pub verdict: String,
     pub anomaly_message: Option<String>, pub processes: Vec<NetworkProcessSampleDto>, pub external_sockets: Vec<NetworkExternalSocketDto>,
-    pub watcher_active: bool, pub backend: String,
+    pub watcher_active: bool, pub backend: String, pub provisioning_active: bool, pub offline_session_enforced: bool,
 });
 
 impl Default for NetworkTelemetrySnapshotDto {
     fn default() -> Self {
-        Self { upload_bps: 0, download_bps: 0, tor_upload_bps: 0, tor_download_bps: 0, direct_upload_bps: 0, direct_download_bps: 0, total_upload_bytes: 0, total_download_bytes: 0, tor_total_upload_bytes: 0, tor_total_download_bytes: 0, direct_total_upload_bytes: 0, direct_total_download_bytes: 0, tx_history: vec![0; HISTORY_LEN], rx_history: vec![0; HISTORY_LEN], tor_state: "off".into(), cloud_tor_running: false, wallet_tor_running: false, policy_profile: "privateCloud".into(), verdict: "quiet".into(), anomaly_message: None, processes: Vec::new(), external_sockets: Vec::new(), watcher_active: false, backend: watcher_backend_name().into() }
+        Self { upload_bps: 0, download_bps: 0, tor_upload_bps: 0, tor_download_bps: 0, direct_upload_bps: 0, direct_download_bps: 0, total_upload_bytes: 0, total_download_bytes: 0, tor_total_upload_bytes: 0, tor_total_download_bytes: 0, direct_total_upload_bytes: 0, direct_total_download_bytes: 0, tx_history: vec![0; HISTORY_LEN], rx_history: vec![0; HISTORY_LEN], tor_state: "off".into(), cloud_tor_running: false, wallet_tor_running: false, policy_profile: "privateCloud".into(), verdict: "quiet".into(), anomaly_message: None, processes: Vec::new(), external_sockets: Vec::new(), watcher_active: false, backend: watcher_backend_name().into(), provisioning_active: false, offline_session_enforced: false }
     }
 }
 
@@ -62,7 +62,10 @@ fn pname(names: &HashMap<u32, String>, pid: u32) -> String { names.get(&pid).clo
 fn push_hist(buf: &mut [u64; HISTORY_LEN], v: u64) { buf.rotate_left(1); buf[HISTORY_LEN - 1] = v; }
 
 fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet::ShieldedWalletManager, sampler: &Mutex<SamplerState>) -> NetworkTelemetrySnapshotDto {
-    let profile = runtime.door_state.config().security_profile();
+    let cfg = runtime.door_state.config();
+    let profile = cfg.security_profile();
+    let offline_session_enforced = cfg.offline_session_enforced;
+    let provisioning_active = runtime.downloads.lock().map(|g| !g.is_empty()).unwrap_or(false);
     let profile_str = match profile { SecurityProfile::LocalOnly => "localOnly", SecurityProfile::AnonCloud => "anonCloud", SecurityProfile::PrivateCloud => "privateCloud" };
     let (tor_pid, raw_tor_state) = (runtime.tor_manager.pid(), runtime.tor_manager.status().state);
     let (cloud_tor_running, wallet_tor_running) = (raw_tor_state == TorState::Bootstrapped, shielded_wallet.is_tor_active(runtime));
@@ -97,7 +100,7 @@ fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet:
     add(&mut st.tor_total, tor_step); add(&mut st.direct_total, dir_step);
     let (tx_step, rx_step) = (tor_step.0.saturating_add(dir_step.0), tor_step.1.saturating_add(dir_step.1));
     push_hist(&mut st.tx_history, tx_step); push_hist(&mut st.rx_history, rx_step);
-    let (verdict, anomaly_message) = evaluate_policy_verdict(profile, tor_state, tor_step.0.saturating_add(tor_step.1), dir_step.0.saturating_add(dir_step.1), &sockets);
+    let (verdict, anomaly_message) = evaluate_policy_verdict_with_context(profile, tor_state, tor_step.0.saturating_add(tor_step.1), dir_step.0.saturating_add(dir_step.1), &sockets, provisioning_active, offline_session_enforced);
     if let Some(msg) = &anomaly_message && st.last_verdict != verdict { crate::session_log::note("net-telemetry", format!("[{profile_str}] {msg}")); }
     st.last_verdict = verdict.into();
     proc_samples.sort_by_key(|a| std::cmp::Reverse((a.upload_bps + a.download_bps, a.external_socket_count, a.total_upload + a.total_download)));
@@ -107,19 +110,29 @@ fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet:
         tor_total_upload_bytes: st.tor_total.0, tor_total_download_bytes: st.tor_total.1, direct_total_upload_bytes: st.direct_total.0, direct_total_download_bytes: st.direct_total.1,
         tx_history: st.tx_history.to_vec(), rx_history: st.rx_history.to_vec(), tor_state: tor_state.into(), cloud_tor_running, wallet_tor_running,
         policy_profile: profile_str.into(), verdict: verdict.into(), anomaly_message, processes: proc_samples, external_sockets: sockets, watcher_active: true, backend: watcher_backend_name().into(),
+        provisioning_active, offline_session_enforced,
     }
 }
 
+#[cfg(test)]
 pub fn evaluate_policy_verdict(profile: SecurityProfile, tor_state: &str, tor_bps: u64, direct_bps: u64, sockets: &[NetworkExternalSocketDto]) -> (&'static str, Option<String>) {
-    let (direct_sock, tor_active) = (sockets.iter().find(|s| !s.is_tor), tor_state == "on" || tor_bps > 0 || !sockets.is_empty());
-    let fmt = |s: Option<&NetworkExternalSocketDto>, fb: &str| s.map_or_else(|| fb.into(), |s| format!("{} -> {}:{}", s.process_name, s.remote_address, s.remote_port));
-    match profile {
-        SecurityProfile::LocalOnly if tor_bps > 0 || direct_bps > 0 || !sockets.is_empty() => ("localOnlyLeak", Some(format!("External network activity detected while Local Only is enabled ({}).", fmt(sockets.first(), "Cloak process tree")))),
-        SecurityProfile::LocalOnly => ("quiet", None),
-        SecurityProfile::AnonCloud if direct_bps > 0 || direct_sock.is_some() => ("torOnlyDirectLeak", Some(format!("Non-Tor external traffic detected while Tor Only (zkAPI) is active ({}).", fmt(direct_sock, "non-Tor Cloak process")))),
-        SecurityProfile::AnonCloud => (if tor_active { "torActive" } else { "quiet" }, None),
-        SecurityProfile::PrivateCloud => (if direct_bps > 0 || direct_sock.is_some() { "directActive" } else if tor_active { "torActive" } else { "quiet" }, None),
-    }
+    evaluate_policy_verdict_with_context(profile, tor_state, tor_bps, direct_bps, sockets, false, false)
+}
+
+pub fn evaluate_policy_verdict_with_context(
+    profile: SecurityProfile, tor_state: &str, tor_bps: u64, direct_bps: u64,
+    sockets: &[NetworkExternalSocketDto], provisioning_active: bool, offline_session_enforced: bool,
+) -> (&'static str, Option<String>) {
+    let direct_sock = sockets.iter().find(|s| !s.is_tor);
+    let first_label = sockets.first().map(|s| format!("{} -> {}:{}", s.process_name, s.remote_address, s.remote_port));
+    let direct_label = direct_sock.map(|s| format!("{} -> {}:{}", s.process_name, s.remote_address, s.remote_port));
+    let (verdict, msg) = cloak_core::evaluate_network_policy_verdict(
+        profile, tor_state, tor_bps, direct_bps,
+        !sockets.is_empty(), direct_sock.is_some(),
+        first_label.as_deref(), direct_label.as_deref(),
+        provisioning_active, offline_session_enforced,
+    );
+    (verdict.as_str(), msg)
 }
 
 pub fn is_loopback_or_unspecified(ip: IpAddr) -> bool {
@@ -256,5 +269,7 @@ mod tests {
         for (p, ts, tb, db, s, exp) in [(SecurityProfile::LocalOnly, "off", 0, 0, &[][..], "quiet"), (SecurityProfile::LocalOnly, "off", 0, 512, &dir[..], "localOnlyLeak"), (SecurityProfile::AnonCloud, "on", 1024, 0, &tor[..], "torActive"), (SecurityProfile::AnonCloud, "on", 1024, 256, &dir[..], "torOnlyDirectLeak"), (SecurityProfile::PrivateCloud, "off", 0, 256, &dir[..], "directActive")] {
             assert_eq!(evaluate_policy_verdict(p, ts, tb, db, s).0, exp);
         }
+        assert_eq!(evaluate_policy_verdict_with_context(SecurityProfile::LocalOnly, "off", 0, 4096, &dir[..], true, false).0, "authorizedProvisioning");
+        assert_eq!(evaluate_policy_verdict_with_context(SecurityProfile::LocalOnly, "off", 0, 128, &dir[..], true, true).0, "offlineSessionLeak");
     }
 }

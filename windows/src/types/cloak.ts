@@ -26,7 +26,7 @@ export type AiProfileCategory = "about_me" | "how_i_work" | "my_projects" | "wha
 export type KnowledgeSnapshotKind = "memory" | "profile" | "inbox" | "projects" | "combined";
 export type ContextPermissionScope = "read_library_files" | "read_ai_profile" | "read_memory" | "read_projects" | "write_drafts" | "read_financial_info" | "external_publication";
 export type PermissionDuration = "once" | "one_hour" | "until_revoked";
-export type NetworkPolicyVerdict = "quiet" | "torActive" | "directActive" | "torOnlyDirectLeak" | "localOnlyLeak";
+export type NetworkPolicyVerdict = "quiet" | "torActive" | "directActive" | "authorizedProvisioning" | "torOnlyDirectLeak" | "localOnlyLeak" | "offlineSessionLeak";
 export type TaskmarketActionPolicy = "allowed" | "ask" | "ownerOnly" | "unsupported";
 export type TaskmarketOutcomeTrack = "notStarted" | "pending" | "confirmed" | "uncertain" | "failed" | "notApplicable";
 export type TaskmarketOpKind =
@@ -74,6 +74,7 @@ export interface AppStateSnapshot {
   openrouterRequireZdr?: boolean; openrouterAllowedHosts?: string[]; openrouterAttribution?: boolean;
   engyRequireZdr?: boolean; engyAllowedRegions?: string[]; engyRequestToploc?: boolean;
   chutesE2eeEnabled?: boolean;
+  offlineSessionEnforced?: boolean;
 }
 export interface DetectedCodingTool { id: string; name: string; path: string; wired: boolean; wsl: boolean; }
 export interface WireOutcome { toolId: string; toolName: string; mode: string; configPath: string; summary: string; launchHint: string | null; }
@@ -141,6 +142,42 @@ export interface ModelUpdateInfoDto { modelId: string; repo: string; updateAvail
 export interface UserModelOverridesReportDto { path?: string | null; overrides: Array<{ id: string; displayName?: string | null; pinned: boolean }>; diagnostics: Array<{ line: number; key: string; severity: string; message: string }>; }
 export interface EncryptedKvCacheStatusDto { directory: string; mode: "ephemeral" | "sealed" | string; entryCount: number; usedBytes: number; maxBytes: number; }
 export interface LocalModelsEnhancedDto { catalog: GgufCatalogSnapshotDto; recommendedModelIds: string[]; pinnedModelIds: string[]; userOverrides: UserModelOverridesReportDto; kvCache: EncryptedKvCacheStatusDto; }
+export type CompatibilityVerdictDto = { status: "supported" } | { status: "experimental" | "unsupported" | "metadataIncomplete"; reason: string };
+export interface ArtifactFileEntryDto { path: string; sizeBytes: number | null; sha256: string | null; role: string; }
+export type ArtifactProvenanceDto = { kind: "localFile"; path: string } | { kind: "huggingFace"; repoId: string; revision: string; gated: boolean; browserUrl: string };
+export interface EstimatedMemoryRangeDto {
+  downloadBytesKnown: number | null; hasMissingFileSizes: boolean; minRamBytes: number; maxRamBytes: number;
+  assumedContextTokens: number; assumedKvQuant: string; assumedBackend: string; assumedConcurrency: number;
+  hostRamBytes: number; hostFreeDiskBytes: number | null; fitsRamConservatively: boolean; fitsDisk: boolean | null;
+  fitSummary: string; performanceStatus: string;
+}
+export interface ModelArtifactDto {
+  artifactId: string; displayName: string; format: "gguf" | "mlxSnapshot"; provenance: ArtifactProvenanceDto;
+  files: ArtifactFileEntryDto[]; splitShardCount: number; hasMmprojSibling: boolean;
+  compatibility: CompatibilityVerdictDto; resourceEstimate: EstimatedMemoryRangeDto;
+  localDir: string | null; filesVerified: boolean; installedAt: string | null; badgeText: string;
+}
+export interface ExecutionProfileDto {
+  profileId: string; artifactId: string; engineName: string; engineBuild: string; backend: string;
+  contextLength: number; kvCacheTypeK: string; kvCacheTypeV: string; fingerprint: string;
+}
+export interface EvaluationCheckResultDto { id: string; title: string; outcome: "passed" | "failed" | "skipped" | "inconclusive"; durationMs: number; detail: string; capabilityTag: string | null; }
+export interface EvaluationRunDto {
+  runId: string; artifactId: string; profileId: string; profileFingerprint: string; suiteVersion: string;
+  hardwareSummary: string; coldLoad: boolean; recordedAt: string; loadMs: number | null; ttftMs: number | null; tokPerSec: number | null;
+  checks: EvaluationCheckResultDto[];
+}
+export interface PinnedArtifactStoreDto { artifacts: ModelArtifactDto[]; profiles: ExecutionProfileDto[]; evaluations: EvaluationRunDto[]; activeArtifactId: string | null; }
+export interface ModelFileSpecDto { path: string; remotePath: string; sourceRepo: string; sourceRevision: string; size: number; sha256: string; }
+export interface HfGgufCandidateDto { id: string; filename: string; quantLabel: string; files: ArtifactFileEntryDto[]; totalBytesKnown: number | null; hasMissingSizes: boolean; splitShardCount: number; hasMmprojSibling: boolean; downloadSpecs: ModelFileSpecDto[]; }
+export interface HfRepoInspectionDto {
+  repoId: string; commitSha: string; browserUrl: string; gated: boolean; gatedNotice: string | null; license: string | null;
+  candidates: HfGgufCandidateDto[]; selectedCandidateId: string | null; selectedArtifact: ModelArtifactDto | null;
+  inspectStats: { requestsUsed: number; bytesFetched: number; totalFileSize: number | null } | null;
+  compatibility: CompatibilityVerdictDto; privacyNotice: string;
+}
+export interface HfSearchHitDto { repoId: string; author: string; downloads: number; likes: number; gated: boolean; lastModified: string | null; tags: string[]; browserUrl: string; }
+export interface HfSearchResponseDto { query: string; hits: HfSearchHitDto[]; privacyNotice: string; }
 export interface MeshPeerConfigDto { id: string; name: string; baseUrl: string; spkiSha256Pin: string; ed25519PubkeyHex: string; hmacSecretHex?: string | null; tailscaleHost?: string | null; enabled: boolean; }
 export interface RewordingModelDto { id: string; name: string; state: "installed" | "notInstalled" | "downloading"; totalBytes: number; downloadedBytes: number; needsMemoryGb: number; fits: boolean; blocked: string | null; canReword: boolean; }
 export type RewordOutcomeDto = { outcome: "reworded"; texts: string[] } | { outcome: "stopped"; reason: "tooLong" | "timedOut" | "refused" | "cancelled" | "stopped"; title: string; detail: string };
@@ -194,7 +231,7 @@ export interface SurplusTurnReceipt { requestedModel: string | null; actualModel
 export interface SurplusProviderCatalog { providers: Array<{ id: string; name: string; trusted: boolean; zdr: boolean; privacyLevel: string | null }>; }
 export interface SurplusPermit2Status { address: string; usdcBalanceMicroUsd: number; allowanceMicroUsd: number; approved: boolean; }
 export interface SurplusRouteProbeResult { ok: boolean; model: string; latencyMs: number; receipt: SurplusTurnReceipt | null; summary: string; }
-export type AppSettingsPatch = Partial<Pick<AppStateSnapshot, "doorPaused" | "localVoiceAutoSpeak" | "localUseDownloadedVoice" | "responseEffort" | "freeMemory" | "unfilteredLocal" | "doorModel" | "veniceAllTiers" | "venicePays" | "proofFreshness" | "welcomed" | "completedCodingAgentQuickstart" | "quickBarShortcut" | "checkUpdatesAutomatically" | "autoWithdrawBeforeExpiry" | "localUseMemory" | "localSyncHermesMemory" | "localShareMachineInfo" | "localUseAiProfile" | "surplusPrivacyLevel" | "surplusRequireZdr" | "surplusTrustedOnly" | "surplusRouteObjective" | "surplusMinDiscountPct" | "surplusProviderPin" | "surplusMaxTurnMicroUSD" | "surplusPreferPermit2Upto" | "primeTor" | "primeTeamId" | "primeShowGatewayModels" | "openrouterRequireZdr" | "openrouterAllowedHosts" | "openrouterAttribution" | "engyRequireZdr" | "engyAllowedRegions" | "engyRequestToploc" | "chutesE2eeEnabled">> & { smartPrivatePreset?: SmartPrivatePreset; acceptWalletTerms?: boolean; acceptAnonFundsTerms?: boolean; clearVeniceUncertainTopUp?: boolean; clearSurplusUncertainPayment?: boolean };
+export type AppSettingsPatch = Partial<Pick<AppStateSnapshot, "doorPaused" | "localVoiceAutoSpeak" | "localUseDownloadedVoice" | "responseEffort" | "freeMemory" | "unfilteredLocal" | "doorModel" | "veniceAllTiers" | "venicePays" | "proofFreshness" | "welcomed" | "completedCodingAgentQuickstart" | "quickBarShortcut" | "checkUpdatesAutomatically" | "autoWithdrawBeforeExpiry" | "localUseMemory" | "localSyncHermesMemory" | "localShareMachineInfo" | "localUseAiProfile" | "surplusPrivacyLevel" | "surplusRequireZdr" | "surplusTrustedOnly" | "surplusRouteObjective" | "surplusMinDiscountPct" | "surplusProviderPin" | "surplusMaxTurnMicroUSD" | "surplusPreferPermit2Upto" | "primeTor" | "primeTeamId" | "primeShowGatewayModels" | "openrouterRequireZdr" | "openrouterAllowedHosts" | "openrouterAttribution" | "engyRequireZdr" | "engyAllowedRegions" | "engyRequestToploc" | "chutesE2eeEnabled" | "offlineSessionEnforced">> & { smartPrivatePreset?: SmartPrivatePreset; acceptWalletTerms?: boolean; acceptAnonFundsTerms?: boolean; clearVeniceUncertainTopUp?: boolean; clearSurplusUncertainPayment?: boolean };
 export interface CloudCostEstimate { route: DoorRoute; model: string; approxInputTokens: number; typicalReplyMinTokens: number; typicalReplyMaxTokens: number; fundingSourceLabel: string; availableCapacityNote: string | null; isCapacityWarning: boolean; displayRange: string; }
 export interface CloudActivityExportDto { filename: string; mimeType: string; content: string; }
 export interface PrivateInboxItem extends Timestamped { title: string; content: string; source: "note" | "clipboard" | "file" | "pdf" | "image_ocr" | "audio_transcript"; sourceLabel: string | null; status: PrivateInboxStatus; promotedTo: string[]; }
@@ -214,6 +251,7 @@ export interface PhonePairingInviteDto { url: string; invite: string; tailscaleO
 export type NetworkTelemetrySnapshotDto = Record<"uploadBps" | "downloadBps" | "torUploadBps" | "torDownloadBps" | "directUploadBps" | "directDownloadBps" | "totalUploadBytes" | "totalDownloadBytes" | "torTotalUploadBytes" | "torTotalDownloadBytes" | "directTotalUploadBytes" | "directTotalDownloadBytes", number> & {
   txHistory: number[]; rxHistory: number[]; torState: "on" | "starting" | "off"; cloudTorRunning: boolean; walletTorRunning: boolean;
   policyProfile: SecurityProfile | string; verdict: NetworkPolicyVerdict; anomalyMessage: string | null; watcherActive: boolean; backend: string;
+  provisioningActive?: boolean; offlineSessionEnforced?: boolean;
   processes: Array<{ pid: number; name: string; isTor: boolean; uploadBps: number; downloadBps: number; totalUpload: number; totalDownload: number }>;
   externalSockets: Array<{ pid: number; processName: string; remoteAddress: string; remotePort: number; isTor: boolean }>;
 };

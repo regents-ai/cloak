@@ -43,6 +43,7 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   get_rag_index_size: ZERO_RAG, clear_rag_index: ZERO_RAG, open_user_model_overrides: EMPTY_OVERRIDES,
   get_kv_cache_status: kv("ephemeral"), shred_kv_cache: { shreddedCount: 0, status: kv("ephemeral") }, set_kv_cache_persistent: kv("sealed"),
   get_local_models_enhanced: { catalog: EMPTY_CATALOG, recommendedModelIds: [], pinnedModelIds: [], userOverrides: EMPTY_OVERRIDES, kvCache: kv("ephemeral") } satisfies T.LocalModelsEnhancedDto,
+  list_pinned_model_artifacts: { artifacts: [], profiles: [], evaluations: [], activeArtifactId: null } satisfies T.PinnedArtifactStoreDto,
   get_managed_llama_status: { running: false, modelId: null, modelName: null, baseUrl: null, gpuBackend: "cpu", hasVisionMmproj: false, summary: "Stopped (preview)", stop: null } satisfies T.ManagedLlamaStatusDto,
   get_provider_credentials_status: { hasNearKey: false, hasVeniceKey: false, hasSurplusKey: false, nearSidecarAvailable: false, nearSidecarPath: null, senderSidecarAvailable: false, torSocksAvailable: false, activeLocalServerUrl: null } satisfies T.ProviderCredentialsStatusDto,
   read_local_memory: { userMd: "", memoryMd: "", userLimit: 4000, memoryLimit: 8000, hasHermesMemories: false } satisfies T.LocalMemorySnapshotDto,

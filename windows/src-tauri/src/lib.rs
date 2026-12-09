@@ -568,7 +568,7 @@ impl CloakRuntime {
             prime_tor: cfg.prime_tor, prime_team_id: cfg.prime_team_id, prime_show_gateway_models: cfg.prime_show_gateway_models,
             openrouter_require_zdr: cfg.openrouter_require_zdr, openrouter_allowed_hosts: cfg.openrouter_allowed_hosts, openrouter_attribution: cfg.openrouter_attribution,
             engy_require_zdr: cfg.engy_require_zdr, engy_allowed_regions: cfg.engy_allowed_regions, engy_request_toploc: cfg.engy_request_toploc,
-            chutes_e2ee_enabled: cfg.chutes_e2ee_enabled,
+            chutes_e2ee_enabled: cfg.chutes_e2ee_enabled, offline_session_enforced: cfg.offline_session_enforced,
         }
     }
 
@@ -800,7 +800,9 @@ impl CloakRuntime {
         let _ = self.remove_apps_matching_tool(spec.id, spec.name)?;
         let created = self.create_connected_app_internal(spec.name.into())?;
         if let Ok(id) = Uuid::parse_str(&created.app.id) && let Ok(mut links) = self.tool_app_links.lock() { links.insert(spec.id.into(), id); }
-        AgentAutoWirer::wire(&detected, &base_url, &openai_base_url, &created.one_time_api_key, &self.home_dir, Some(&self.backups_dir())).map_err(logged("apps", AppError::AgentWire))
+        let pin_store = cloak_core::PinnedArtifactStore::open(&self.data_dir);
+        let active_spec = pin_store.data.active_artifact_id.as_deref().and_then(|id| pin_store.export_connected_app_spec(id));
+        AgentAutoWirer::wire_with_model_spec(&detected, &base_url, &openai_base_url, &created.one_time_api_key, &self.home_dir, Some(&self.backups_dir()), cloak_core::TargetShell::current(), active_spec.as_ref()).map_err(logged("apps", AppError::AgentWire))
     }
     pub fn unwire_coding_tool_internal(&self, tool_id: &str) -> Result<bool, AppError> {
         let spec = LocalToolDetector::spec_by_id(tool_id).ok_or_else(|| AppError::NotFound("Cloak doesn't know that coding tool.".into()))?;
@@ -1223,7 +1225,7 @@ async fn update_settings(patch: contract::AppSettingsPatch, app: AppHandle, runt
             surplus_require_zdr, surplus_trusted_only, surplus_route_objective, surplus_min_discount_pct,
             surplus_max_turn_micro_usd, surplus_prefer_permit2_upto, prime_tor, prime_show_gateway_models,
             openrouter_require_zdr, openrouter_allowed_hosts, openrouter_attribution,
-            engy_require_zdr, engy_allowed_regions, engy_request_toploc, chutes_e2ee_enabled
+            engy_require_zdr, engy_allowed_regions, engy_request_toploc, chutes_e2ee_enabled, offline_session_enforced
         );
         if let Some(m) = patch.door_model { cfg.door_model = m.trim().into(); }
         if let Some(at) = now_terms { cfg.wallet_terms_version = cloak_core::CURRENT_WALLET_TERMS_VERSION; cfg.wallet_terms_accepted_at = Some(at); }
@@ -2063,6 +2065,23 @@ rt_cmds! { blocking
     toggle_pin_local_model(model_id: String) -> Vec<String>, |rt| rt.toggle_pin_local_model_internal(&model_id);
     get_user_model_overrides() -> UserModelOverridesReport, |rt| Ok(rt.user_model_overrides_internal());
     set_kv_cache_persistent(persistent: bool) -> EncryptedKvCacheStatus, |rt| rt.set_kv_cache_persistent_internal(persistent);
+    list_pinned_model_artifacts() -> cloak_core::PinnedArtifactStoreData, |rt| Ok(cloak_core::PinnedArtifactStore::open(&rt.data_dir).data);
+    pin_model_artifact(artifact: cloak_core::ModelArtifact) -> cloak_core::PinnedArtifactStoreData, |rt| {
+        let mut store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
+        let prof = cloak_core::ExecutionProfile::default_for_artifact(&artifact, "built-in", format!("{:?}", cloak_core::detect_gpu_backend()).to_ascii_lowercase());
+        store.pin_side_by_side(artifact, prof).map_err(|e| AppError::Storage(e.to_string()))?;
+        Ok(store.data)
+    };
+    remove_pinned_model_artifact(artifact_id: String) -> cloak_core::PinnedArtifactStoreData, |rt| {
+        let mut store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
+        store.remove_artifact(&artifact_id).map_err(|e| AppError::Storage(e.to_string()))?;
+        Ok(store.data)
+    };
+    set_active_pinned_model_artifact(artifact_id: Option<String>) -> cloak_core::PinnedArtifactStoreData, |rt| {
+        let mut store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
+        store.set_active(artifact_id).map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        Ok(store.data)
+    };
     get_phase3_runtime_status() -> Phase3RuntimeStatusDto, |rt| Ok(rt.phase3_runtime_status());
 }
 
@@ -2169,6 +2188,62 @@ rt_cmds! { async
     started_commands() -> Vec<Vec<String>>, |rt| Ok([rt.tor_manager.command(), rt.managed_llama.command()].into_iter().flatten().collect());
     get_managed_llama_status() -> ManagedLlamaStatusDto, |rt| Ok(rt.managed_llama_status_dto(rt.managed_llama.status()));
     taskmarket_action(action: String, params: Value) -> Value, |rt| run_taskmarket_action(rt, &action, params).await;
+    inspect_local_gguf(path: String) -> cloak_core::ModelArtifact, |rt| {
+        let models_dir = default_models_dir(&rt.data_dir);
+        let ram = cloak_core::detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824);
+        let free = memory::available_disk_bytes(&models_dir);
+        tokio::task::spawn_blocking(move || cloak_core::inspect_local_gguf_file(Path::new(&path), ram, free).map_err(|e| AppError::InvalidInput(e.to_string()))).await?
+    };
+    inspect_hf_gguf_repo(repo_ref: String, preferred_file: Option<String>, bearer_token: Option<String>) -> cloak_core::HfRepoInspection, |rt| {
+        let cfg = rt.door_state.config();
+        let models_dir = default_models_dir(&rt.data_dir);
+        let hcfg = cloak_core::HfInspectConfig {
+            security_profile: cfg.security_profile(),
+            offline_session_enforced: cfg.offline_session_enforced,
+            base_url: DEFAULT_HUGGINGFACE_BASE_URL.into(),
+            bearer_token,
+            host_ram_bytes: cloak_core::detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824),
+            host_free_disk_bytes: memory::available_disk_bytes(&models_dir),
+        };
+        cloak_core::inspect_hf_gguf_repo(&repo_ref, preferred_file.as_deref(), &hcfg).await.map_err(|e| match e {
+            cloak_core::StudioError::PolicyBlocked(m) => AppError::SecurityProfileBlocked(m),
+            other => AppError::Runtime(other.to_string()),
+        })
+    };
+    search_hf_gguf_repos(query: String, limit: Option<usize>) -> cloak_core::HfSearchResponse, |rt| {
+        let cfg = rt.door_state.config();
+        let hcfg = cloak_core::HfInspectConfig {
+            security_profile: cfg.security_profile(),
+            offline_session_enforced: cfg.offline_session_enforced,
+            base_url: DEFAULT_HUGGINGFACE_BASE_URL.into(),
+            ..Default::default()
+        };
+        cloak_core::search_hf_gguf_repos(&query, limit.unwrap_or(8), &hcfg).await.map_err(|e| match e {
+            cloak_core::StudioError::PolicyBlocked(m) => AppError::SecurityProfileBlocked(m),
+            other => AppError::Runtime(other.to_string()),
+        })
+    };
+    run_local_model_smoke_check(base_url: String, model_id: String, artifact_id: String, run_json_fixture: Option<bool>) -> cloak_core::EvaluationRun, |rt| {
+        let mut store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
+        let profile = store.data.profiles.iter().find(|p| p.artifact_id == artifact_id).cloned().unwrap_or_else(|| {
+            let mut pr = cloak_core::ExecutionProfile {
+                profile_id: format!("prof-{}", &artifact_id[..artifact_id.len().min(20)]),
+                artifact_id: artifact_id.clone(), engine_name: "llama.cpp".into(), engine_build: "built-in".into(),
+                backend: format!("{:?}", cloak_core::detect_gpu_backend()).to_ascii_lowercase(), context_length: 8_192,
+                kv_cache_type_k: "q8_0".into(), kv_cache_type_v: "q8_0".into(), gpu_offload_layers: Some(-1),
+                parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None,
+                chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95), seed: None, fingerprint: String::new(),
+            };
+            pr.refresh_fingerprint();
+            pr
+        });
+        let run = cloak_core::run_loopback_smoke_check(cloak_core::SmokeCheckRequest {
+            base_url, model_id, artifact_id, profile, hardware_summary: platform_io::platform_wire_name().into(),
+            cold_load: false, timeout_secs: None, run_json_fixture: run_json_fixture.unwrap_or(true),
+        }).await.map_err(|e| AppError::Runtime(e.to_string()))?;
+        store.record_evaluation(run.clone()).map_err(|e| AppError::Storage(e.to_string()))?;
+        Ok(run)
+    };
 }
 tauri_sync_cmd!(list_provider_definitions() -> Value => serde_json::to_value(cloak_core::ProviderRegistry::bundled().list()).unwrap_or_else(|_| json!([])));
 tauri_sync_cmd!(start_openrouter_pkce(callback_port: u16) -> Result<Value, AppError> => {
@@ -2186,9 +2261,33 @@ async fn open_user_model_overrides(app: AppHandle, runtime: State<'_, Arc<CloakR
 
 #[tauri::command]
 async fn download_gguf_model(model_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<GgufModelStatusDto, AppError> {
+    let cfg = runtime.door_state.config();
+    cloak_core::check_provisioning_allowed(cfg.security_profile(), cfg.offline_session_enforced, "Model download").map_err(AppError::SecurityProfileBlocked)?;
     let (spec, dir) = (find_curated_model(model_id.trim(), None).map_err(logged("model", AppError::Model))?, default_models_dir(&runtime.data_dir));
     run_download(&app, &runtime, &spec.id, &spec.display_name, &spec.files, || GgufModelStatusDto::from(&inspect_model_on_disk(&dir, spec.clone())).downloaded_bytes).await?;
     Ok(GgufModelStatusDto::from(&inspect_model_on_disk(&dir, spec)))
+}
+
+#[tauri::command]
+async fn install_hf_model_artifact(
+    mut artifact: cloak_core::ModelArtifact,
+    files: Vec<ModelFileSpec>,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<cloak_core::PinnedArtifactStoreData, AppError> {
+    let cfg = runtime.door_state.config();
+    cloak_core::check_provisioning_allowed(cfg.security_profile(), cfg.offline_session_enforced, "Hugging Face model download").map_err(AppError::SecurityProfileBlocked)?;
+    if files.is_empty() { return Err(AppError::InvalidInput("Selected artifact has no verified downloadable file specs.".into())); }
+    run_download(&app, &runtime, &artifact.artifact_id, &artifact.display_name, &files, || 0).await?;
+    let target_dir = default_models_dir(&runtime.data_dir).join(&artifact.artifact_id);
+    artifact.local_dir = Some(target_dir.to_string_lossy().into_owned());
+    artifact.files_verified = true;
+    artifact.installed_at = Some(Utc::now());
+    artifact.badge_text = cloak_core::PINNED_VERIFIED_BADGE.into();
+    let mut store = cloak_core::PinnedArtifactStore::open(&runtime.data_dir);
+    let prof = cloak_core::ExecutionProfile::default_for_artifact(&artifact, "built-in", format!("{:?}", cloak_core::detect_gpu_backend()).to_ascii_lowercase());
+    store.pin_side_by_side(artifact, prof).map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(store.data)
 }
 
 #[tauri::command]
@@ -3147,6 +3246,7 @@ pub fn run() {
             set_provider_api_key, list_provider_definitions, start_openrouter_pkce,
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault, get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, toggle_pin_local_model, get_user_model_overrides, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
+            list_pinned_model_artifacts, pin_model_artifact, remove_pinned_model_artifact, set_active_pinned_model_artifact, inspect_local_gguf, inspect_hf_gguf_repo, search_hf_gguf_repos, run_local_model_smoke_check, install_hf_model_artifact,
             download_gguf_model, pause_gguf_download, cancel_gguf_download, download_unfiltered_adapter, delete_gguf_model, started_commands, show_gguf_model,
             get_managed_llama_status, start_managed_llama, stop_managed_llama, get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,
             toggle_quick_bar, toggle_command_wheel, open_chat_with_draft, get_pinned_apps, set_pinned_app_cloud, open_main_window, open_new_chat, preview_tripwire_hud, resolve_tripwire_decision, prepare_for_update,

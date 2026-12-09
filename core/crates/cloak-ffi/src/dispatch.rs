@@ -17,6 +17,7 @@ use cloak_core::firewall::{FirewallLevel, FirewallPreset, FirewallSettingsSnapsh
 use cloak_core::firewall_demo::run_secret_firewall_demo;
 use cloak_core::gguf::parse_gguf_header_path;
 use cloak_core::library_archive::{IntelligenceBundle, open_archive_bytes, seal_intelligence_archive};
+use cloak_core::local_models_studio::{ConnectedAppModelSpec, ExecutionProfile, HfInspectConfig, ModelArtifact, PinnedArtifactStore, SmokeCheckRequest, inspect_hf_gguf_repo, inspect_local_gguf_file, run_loopback_smoke_check, search_hf_gguf_repos};
 use cloak_core::mcp_firewall::{MCPFirewallEngine, MCPFirewallPolicy};
 use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, download_files_with_cancel, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_installed_models};
 use cloak_core::neural_pii::{NeuralPiiManager, NeuralSpanDetector};
@@ -29,7 +30,7 @@ use cloak_core::private_inbox::{is_refused_secret_file, safe_library_slug};
 use cloak_core::rag::{LocalFolderRagIndex, MarkdownNoteMetadata, RagHit, extract_safe_query_terms, is_allowed_rag_file};
 use cloak_core::regents_account::{assert_profile_allows_regents_account, canonical_link_poll_message, compute_pkce_s256_challenge, generate_pkce_pair, verify_link_poll_signature};
 use cloak_core::scrub_engine::ScrubEngine;
-use cloak_core::security_profile::{DoorRoute, SecurityProfile};
+use cloak_core::security_profile::{DoorRoute, SecurityProfile, evaluate_network_policy_verdict};
 use cloak_core::spend_guard::{CloudSpendSummary, SpendPolicy, SpendReceipt, export_spend_receipts_csv, export_spend_receipts_json, format_diem, format_micro_usd, parse_usd_to_micro, summarize_spend_receipts};
 use cloak_core::state::SmartPrivatePreset;
 use cloak_core::storage::default_data_dir;
@@ -104,6 +105,26 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
                 "enforcesTorAndCover": p.profile.enforces_tor_and_cover(), "enforcesPromptRewriting": p.profile.enforces_prompt_rewriting(),
                 "routeAllowed": p.route.map(|r| p.profile.allows_route(r)), "routeRefusal": p.route.and_then(|r| p.profile.route_refusal(r)),
             }))
+        }
+        "security_profile.evaluate_network_policy" => {
+            let p = ffi_params!(params;
+                profile: SecurityProfile,
+                tor_state: String,
+                tor_bps: u64,
+                direct_bps: u64,
+                has_external_socket: bool,
+                has_direct_socket: bool,
+                first_socket_label: Option<String>,
+                first_direct_socket_label: Option<String>,
+                #[serde(default)] provisioning_active: bool,
+                #[serde(default)] offline_session_enforced: bool
+            );
+            let (verdict, msg) = evaluate_network_policy_verdict(
+                p.profile, &p.tor_state, p.tor_bps, p.direct_bps, p.has_external_socket, p.has_direct_socket,
+                p.first_socket_label.as_deref(), p.first_direct_socket_label.as_deref(),
+                p.provisioning_active, p.offline_session_enforced,
+            );
+            Ok(json!({ "verdict": verdict, "isAnomaly": verdict.is_anomaly(), "anomalyMessage": msg }))
         }
 
         // ---- Scrub Engine ----
@@ -300,11 +321,16 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
         }
         "agents.wired_api_key" => { let p = ffi_params!(params; tool_id: String, home: PathBuf); Ok(json!({ "apiKey": AgentAutoWirer::wired_api_key(&p.tool_id, &p.home) })) }
         "agents.wire" => {
-            let p = ffi_params!(params; tool: DetectedCodingTool, api_key: String, base_url: String, openai_base_url: String, home: PathBuf, backup_dir: Option<PathBuf>, shell: Option<TargetShell>);
-            let res = match p.shell {
-                Some(sh) => AgentAutoWirer::wire_with_shell(&p.tool, &p.base_url, &p.openai_base_url, &p.api_key, &p.home, p.backup_dir.as_deref(), sh),
-                None => AgentAutoWirer::wire(&p.tool, &p.base_url, &p.openai_base_url, &p.api_key, &p.home, p.backup_dir.as_deref()),
-            };
+            let p = ffi_params!(params; tool: DetectedCodingTool, api_key: String, base_url: String, openai_base_url: String, home: PathBuf, backup_dir: Option<PathBuf>, shell: Option<TargetShell>, data_dir: Option<PathBuf>, model_spec: Option<ConnectedAppModelSpec>);
+            let resolved_spec = p.model_spec.or_else(|| {
+                let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+                store.data.active_artifact_id.as_deref().and_then(|id| store.export_connected_app_spec(id))
+            });
+            let res = AgentAutoWirer::wire_with_model_spec(
+                &p.tool, &p.base_url, &p.openai_base_url, &p.api_key, &p.home,
+                p.backup_dir.as_deref(), p.shell.unwrap_or_else(TargetShell::current),
+                resolved_spec.as_ref(),
+            );
             val(res.map_err(|e| FfiError::failed("agent_error", e))?)
         }
         "agents.unwire" => {
@@ -434,6 +460,145 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let tid = ffi_params!(params; task_id: String).task_id;
             let cancelled = download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&tid).is_some_and(|e| { e.cancel.store(true, Ordering::Relaxed); true });
             Ok(json!({ "cancelled": cancelled }))
+        }
+        "models.inspect_local_gguf" => {
+            let p = ffi_params!(params; path: PathBuf, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>);
+            let ram = p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824));
+            val(inspect_local_gguf_file(&p.path, ram, p.host_free_disk_bytes).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.inspect_hf_repo" => {
+            let p = ffi_params!(params;
+                repo_ref: String,
+                preferred_file: Option<String>,
+                security_profile: Option<SecurityProfile>,
+                #[serde(default)] offline_session_enforced: bool,
+                base_url: Option<String>,
+                bearer_token: Option<String>,
+                host_ram_bytes: Option<u64>,
+                host_free_disk_bytes: Option<u64>
+            );
+            let cfg = HfInspectConfig {
+                security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly),
+                offline_session_enforced: p.offline_session_enforced,
+                base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()),
+                bearer_token: p.bearer_token,
+                host_ram_bytes: p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)),
+                host_free_disk_bytes: p.host_free_disk_bytes,
+            };
+            val(ffi_runtime().block_on(inspect_hf_gguf_repo(&p.repo_ref, p.preferred_file.as_deref(), &cfg)).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.search_hf_gguf" => {
+            let p = ffi_params!(params;
+                query: String,
+                limit: Option<usize>,
+                security_profile: Option<SecurityProfile>,
+                #[serde(default)] offline_session_enforced: bool,
+                base_url: Option<String>
+            );
+            let cfg = HfInspectConfig {
+                security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly),
+                offline_session_enforced: p.offline_session_enforced,
+                base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()),
+                ..Default::default()
+            };
+            val(ffi_runtime().block_on(search_hf_gguf_repos(&p.query, p.limit.unwrap_or(10), &cfg)).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.list_pinned_artifacts" => {
+            let dir = ffi_params!(default params; data_dir: Option<PathBuf>).data_dir.unwrap_or_else(default_data_dir);
+            val(PinnedArtifactStore::open(&dir).data)
+        }
+        "models.pin_artifact" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact: ModelArtifact, profile: Option<ExecutionProfile>, engine_build: Option<String>, backend: Option<String>);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let mut store = PinnedArtifactStore::open(&dir);
+            let prof = p.profile.unwrap_or_else(|| ExecutionProfile::default_for_artifact(
+                &p.artifact,
+                p.engine_build.unwrap_or_else(|| "built-in".into()),
+                p.backend.unwrap_or_else(|| format!("{:?}", detect_gpu_backend()).to_ascii_lowercase()),
+            ));
+            let added = store.pin_side_by_side(p.artifact, prof).map_err(|e| FfiError::failed("studio_error", e))?;
+            Ok(json!({ "addedSideBySide": added, "store": store.data }))
+        }
+        "models.remove_pinned_artifact" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact_id: String);
+            let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+            let removed = store.remove_artifact(&p.artifact_id).map_err(|e| FfiError::failed("studio_error", e))?;
+            Ok(json!({ "removed": removed, "store": store.data }))
+        }
+        "models.set_active_pinned_artifact" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact_id: Option<String>);
+            let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+            store.set_active(p.artifact_id).map_err(|e| FfiError::failed("studio_error", e))?;
+            val(store.data)
+        }
+        "models.smoke_check_loopback" => {
+            let p = ffi_params!(params;
+                data_dir: Option<PathBuf>,
+                base_url: String,
+                model_id: String,
+                artifact_id: String,
+                profile: Option<ExecutionProfile>,
+                hardware_summary: Option<String>,
+                #[serde(default)] cold_load: bool,
+                timeout_secs: Option<u64>,
+                #[serde(default)] run_json_fixture: bool,
+                #[serde(default = "default_true")] persist: bool
+            );
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let mut store = PinnedArtifactStore::open(&dir);
+            let profile = match p.profile {
+                Some(pr) => pr,
+                None => store.data.profiles.iter().find(|pr| pr.artifact_id == p.artifact_id).cloned().unwrap_or_else(|| {
+                    let mut pr = ExecutionProfile {
+                        profile_id: format!("prof-{}", &p.artifact_id[..p.artifact_id.len().min(20)]),
+                        artifact_id: p.artifact_id.clone(), engine_name: "llama.cpp".into(), engine_build: "built-in".into(),
+                        backend: format!("{:?}", detect_gpu_backend()).to_ascii_lowercase(), context_length: 8_192,
+                        kv_cache_type_k: "q8_0".into(), kv_cache_type_v: "q8_0".into(), gpu_offload_layers: Some(-1),
+                        parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None,
+                        chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95), seed: None, fingerprint: String::new(),
+                    };
+                    pr.refresh_fingerprint();
+                    pr
+                }),
+            };
+            let run = ffi_runtime().block_on(run_loopback_smoke_check(SmokeCheckRequest {
+                base_url: p.base_url, model_id: p.model_id, artifact_id: p.artifact_id.clone(),
+                profile, hardware_summary: p.hardware_summary.unwrap_or_else(|| "This device".into()),
+                cold_load: p.cold_load, timeout_secs: p.timeout_secs, run_json_fixture: p.run_json_fixture,
+            })).map_err(|e| FfiError::failed("studio_error", e))?;
+            if p.persist { store.record_evaluation(run.clone()).map_err(|e| FfiError::failed("studio_error", e))?; }
+            let spec = store.export_connected_app_spec(&p.artifact_id);
+            Ok(json!({ "run": run, "connectedAppSpec": spec }))
+        }
+        "models.connected_app_spec" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>, artifact_id: Option<String>);
+            let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+            let target_id = p.artifact_id.or(store.data.active_artifact_id.clone());
+            val(target_id.as_deref().and_then(|id| store.export_connected_app_spec(id)))
+        }
+        "agents.wire_with_model_spec" => {
+            let p = ffi_params!(params;
+                tool: DetectedCodingTool,
+                base_url: String,
+                openai_base_url: String,
+                api_key: String,
+                home_dir: PathBuf,
+                backup_dir: Option<PathBuf>,
+                shell: Option<TargetShell>,
+                data_dir: Option<PathBuf>,
+                artifact_id: Option<String>,
+                model_spec: Option<ConnectedAppModelSpec>
+            );
+            let resolved_spec = p.model_spec.or_else(|| {
+                let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+                let target_id = p.artifact_id.or(store.data.active_artifact_id.clone());
+                target_id.as_deref().and_then(|id| store.export_connected_app_spec(id))
+            });
+            val(AgentAutoWirer::wire_with_model_spec(
+                &p.tool, &p.base_url, &p.openai_base_url, &p.api_key, &p.home_dir,
+                p.backup_dir.as_deref(), p.shell.unwrap_or_else(TargetShell::current),
+                resolved_spec.as_ref(),
+            ).map_err(|e| FfiError::failed("agent_error", e))?)
         }
 
         // ---- Attachments, RAG, Archive, Inbox ----

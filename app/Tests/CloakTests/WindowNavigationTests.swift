@@ -189,6 +189,8 @@ struct WindowNavigationTests {
         let torSock = NetworkTrafficMonitor.ExternalSocket(pid: 11, processName: "tor", remoteAddress: "185.220.101.1", remotePort: 9001, isTor: true)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "localOnly", torState: .off, torBps: 0, directBps: 0, externalSockets: []).0 == .quiet)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "localOnly", torState: .off, torBps: 0, directBps: 256, externalSockets: [dirSock]).0 == .localOnlyLeak)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "localOnly", torState: .off, torBps: 0, directBps: 4096, externalSockets: [dirSock], provisioningActive: true, offlineSessionEnforced: false).0 == .authorizedProvisioning)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "localOnly", torState: .off, torBps: 0, directBps: 256, externalSockets: [dirSock], provisioningActive: true, offlineSessionEnforced: true).0 == .offlineSessionLeak)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "anonCloud", torState: .on, torBps: 1024, directBps: 0, externalSockets: [torSock]).0 == .torActive)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "anonCloud", torState: .on, torBps: 1024, directBps: 64, externalSockets: [dirSock]).0 == .torOnlyDirectLeak)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 128, externalSockets: [dirSock]).0 == .directActive)

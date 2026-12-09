@@ -40,6 +40,7 @@ pub mod hyperv_guest;
 mod hyperv_boot_files;
 pub mod knowledge_history;
 pub mod linux_sandbox;
+pub mod local_models_studio;
 pub mod mcp_firewall;
 pub mod memory_governor;
 pub mod models;
@@ -119,6 +120,19 @@ pub use linux_sandbox::{
     build_bwrap_args, configure_command_landlock, locate_bwrap_binary,
     probe_linux_sandbox_capabilities, wrap_command_with_bwrap,
 };
+pub use local_models_studio::{
+    ArtifactFileEntry, ArtifactFormat, ArtifactProvenance, BoundedRemoteRangeReader, CheckOutcome,
+    CompatibilityVerdict, ConnectedAppModelSpec, DEFAULT_SMOKE_TIMEOUT_SECS, EstimatedMemoryRange,
+    EvaluationCheckResult, EvaluationRun, ExecutionProfile, FOLLOWUP_RANGE_BYTES, HF_GATED_NOTICE,
+    HF_PRIVACY_NOTICE, HfGgufCandidate, HfInspectConfig, HfRepoInspection, HfSearchHit,
+    HfSearchResponse, INITIAL_RANGE_BYTES, MAX_REMOTE_INSPECT_BYTES, MAX_REMOTE_RANGE_REQUESTS,
+    ModelArtifact, PINNED_VERIFIED_BADGE, PinnedArtifactStore, PinnedArtifactStoreData,
+    REMOTE_INSPECT_TIMEOUT_SECS, RangeFetcher, RangeInspectStats, RangeResponse, RemoteRangeError,
+    SmokeCheckRequest, StudioError, classify_gguf_compatibility, detect_split_gguf_shard,
+    estimate_gguf_memory_range, inspect_hf_gguf_repo, inspect_local_gguf_file,
+    inspect_remote_gguf_with_fetcher, normalize_hf_repo_id, parse_content_range_header,
+    run_loopback_smoke_check, search_hf_gguf_repos,
+};
 pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
     McpSemanticRisk, evaluate_mcp_semantic_risk,
@@ -179,7 +193,10 @@ pub use regents_account::{
     verify_link_poll_signature,
 };
 pub use scrub_engine::{GitHookInstallResult, ScrubEngine, ScrubError, ScrubSecretHit, ScrubTextResult};
-pub use security_profile::{DoorRoute, PlatformKind, SecurityProfile};
+pub use security_profile::{
+    DoorRoute, NetworkPolicyVerdict, PlatformKind, SecurityProfile, check_provisioning_allowed,
+    evaluate_network_policy_verdict,
+};
 pub use spend_guard::{
     AppSpendSummary, CloudSpendProviderBreakdown, CloudSpendSummary, CorruptLedgerState,
     PaymentNetworkId, SpendCostSource, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy,

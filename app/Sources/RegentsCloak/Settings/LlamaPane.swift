@@ -132,6 +132,7 @@ struct LlamaPane: View {
             }
 
             if hardware.isM5OrNewer || hardware.canRunInkling2Small { smallQuantsSection(hardware: hardware, guidance: guidance) }
+            LocalModelStudioSection(settings: settings, discovered: discovered, freeDiskBytes: freeDiskBytes)
             localServersSection(externalSelection: externalSelection)
 
             Section {

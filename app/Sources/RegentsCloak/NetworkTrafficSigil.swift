@@ -13,13 +13,19 @@ struct NetworkTrafficSigil: View {
     private var snap: NetworkTrafficMonitor.Snapshot { monitor.snapshot }
 
     private var badge: (icon: String, label: String, color: Color) {
-        switch snap.verdict {
+        if !snap.watcherActive && !snap.verdict.isAnomaly {
+            return ("antenna.radiowaves.left.and.right.slash", "No watch", .secondary)
+        }
+        return switch snap.verdict {
         case .localOnlyLeak: ("exclamationmark.shield.fill", "Leak!", .red)
+        case .offlineSessionLeak: ("exclamationmark.shield.fill", "Offline!", .red)
         case .torOnlyDirectLeak: ("exclamationmark.shield.fill", "Direct!", .red)
+        case .authorizedProvisioning: ("arrow.down.circle.fill", "Download", .blue)
         case .directActive: (snap.torState == .on ? "network.badge.shield.half.filled" : "network", snap.torState == .on ? "Tor+Dir" : "Direct", .orange)
         case .torActive: ("lock.shield.fill", "Tor", .green)
         case .quiet:
-            if snap.torState == .on { ("lock.shield", "Tor", .green) }
+            if snap.offlineSessionEnforced { ("airplane.circle", "Offline", .secondary) }
+            else if snap.torState == .on { ("lock.shield", "Tor", .green) }
             else if snap.torState == .starting { ("network", "Tor…", .blue) }
             else if snap.policyRaw == "localOnly" { ("lock.laptopcomputer", "Local", .secondary) }
             else { ("network.slash", "No Tor", .secondary) }
@@ -134,13 +140,24 @@ private struct LiveDualWaveCanvas: View {
 private struct NetworkTrafficInspectorPopover: View {
     let snapshot: NetworkTrafficMonitor.Snapshot; let onOpenSecuritySettings: () -> Void
     @State private var copied = false
-    private var policyLabel: String { snapshot.policyRaw == "localOnly" ? "Local only" : (snapshot.policyRaw == "anonCloud" ? "Tor only (zkAPI)" : "Cloud allowed") }
+    private var policyLabel: String {
+        let base = snapshot.policyRaw == "localOnly" ? "Local only" : (snapshot.policyRaw == "anonCloud" ? "Tor only (zkAPI)" : "Cloud allowed")
+        return snapshot.offlineSessionEnforced ? "\(base) · Offline" : base
+    }
     private var verdictText: String {
+        if !snapshot.watcherActive && !snapshot.verdict.isAnomaly {
+            return "Monitoring unavailable or starting — external traffic cannot be verified yet."
+        }
         switch snapshot.verdict {
-        case .quiet: snapshot.policyRaw == "localOnly" ? "Silent — no external traffic detected (loopback excluded)." : "Idle — watching Cloak’s process tree for external traffic."
-        case .torActive: "External traffic is routed through Tor."
-        case .directActive: "Direct clearnet traffic active (permitted under Cloud allowed)."
-        case .localOnlyLeak, .torOnlyDirectLeak: snapshot.anomalyMessage ?? "Policy mismatch detected."
+        case .quiet:
+            if snapshot.offlineSessionEnforced { return "Offline session active — no external traffic observed from monitored Cloak processes." }
+            return snapshot.policyRaw == "localOnly"
+                ? "No external traffic observed from monitored Cloak processes during this interval (loopback excluded)."
+                : "Watching Cloak’s process tree — no external traffic observed right now."
+        case .authorizedProvisioning: return "Authorized model or offline-data download in progress (permitted under Local only)."
+        case .torActive: return "External traffic is routed through Tor."
+        case .directActive: return "Direct clearnet traffic active (permitted under Cloud allowed)."
+        case .localOnlyLeak, .torOnlyDirectLeak, .offlineSessionLeak: return snapshot.anomalyMessage ?? "Policy mismatch detected."
         }
     }
 
@@ -149,7 +166,7 @@ private struct NetworkTrafficInspectorPopover: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Live Network Watcher").font(.headline)
-                    Text(snapshot.watcherActive ? snapshot.backend : "Starting OS watcher…").font(.caption2).foregroundStyle(.secondary)
+                    Text(snapshot.watcherActive ? snapshot.backend : "Monitoring unavailable or starting…").font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Text(policyLabel).font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.08), in: Capsule())

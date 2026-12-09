@@ -5,7 +5,7 @@ export const IDLE_NETWORK_TELEMETRY: NetworkTelemetrySnapshotDto = {
   totalUploadBytes: 0, totalDownloadBytes: 0, torTotalUploadBytes: 0, torTotalDownloadBytes: 0,
   directTotalUploadBytes: 0, directTotalDownloadBytes: 0, txHistory: Array(16).fill(0), rxHistory: Array(16).fill(0),
   torState: "off", cloudTorRunning: false, walletTorRunning: false, policyProfile: "privateCloud", verdict: "quiet", anomalyMessage: null,
-  processes: [], externalSockets: [], watcherActive: false, backend: "OS watcher",
+  processes: [], externalSockets: [], watcherActive: false, backend: "OS watcher", provisioningActive: false, offlineSessionEnforced: false,
 };
 
 export function formatCompactRate(bps: number): string {
@@ -26,16 +26,20 @@ export function formatCompactBytes(bytes: number): string {
 }
 
 export function isPolicyAnomaly(verdict: NetworkPolicyVerdict): boolean {
-  return verdict === "localOnlyLeak" || verdict === "torOnlyDirectLeak";
+  return verdict === "localOnlyLeak" || verdict === "torOnlyDirectLeak" || verdict === "offlineSessionLeak";
 }
 
 export function sigilPresentation(snap: NetworkTelemetrySnapshotDto): { label: string; tone: "ok" | "warn" | "err" | "info" | "neutral" } {
+  if (!snap.watcherActive && !isPolicyAnomaly(snap.verdict)) return { label: "No watch", tone: "neutral" };
   switch (snap.verdict) {
     case "localOnlyLeak": return { label: "Leak!", tone: "err" };
+    case "offlineSessionLeak": return { label: "Offline!", tone: "err" };
     case "torOnlyDirectLeak": return { label: "Direct!", tone: "err" };
+    case "authorizedProvisioning": return { label: "Download", tone: "info" };
     case "directActive": return { label: snap.torState === "on" ? "Tor+Dir" : "Direct", tone: "warn" };
     case "torActive": return { label: "Tor", tone: "ok" };
     default:
+      if (snap.offlineSessionEnforced) return { label: "Offline", tone: "neutral" };
       if (snap.torState === "on") return { label: "Tor", tone: "ok" };
       if (snap.torState === "starting") return { label: "Tor…", tone: "info" };
       if (snap.policyProfile === "localOnly") return { label: "Local", tone: "neutral" };

@@ -102,7 +102,7 @@ pub_dtos! {
         prime_tor: bool, prime_team_id: Option<String>, prime_show_gateway_models: bool,
         openrouter_require_zdr: bool, openrouter_allowed_hosts: Vec<String>, openrouter_attribution: bool,
         engy_require_zdr: bool, engy_allowed_regions: Vec<String>, engy_request_toploc: bool,
-        chutes_e2ee_enabled: bool,
+        chutes_e2ee_enabled: bool, offline_session_enforced: bool,
     }
     struct ConnectedAppDto {
         id: String, name: String, key_prefix: String, route: Option<DoorRoute>, effective_route: DoorRoute, local_only: bool, model_override: Option<String>,
@@ -189,7 +189,7 @@ pub_dtos!(@plain
         openrouter_require_zdr: Option<bool>, openrouter_allowed_hosts: Option<Vec<String>>,
         openrouter_attribution: Option<bool>, engy_require_zdr: Option<bool>,
         engy_allowed_regions: Option<Vec<String>>, engy_request_toploc: Option<bool>,
-        chutes_e2ee_enabled: Option<bool>,
+        chutes_e2ee_enabled: Option<bool>, offline_session_enforced: Option<bool>,
     }
 );
 

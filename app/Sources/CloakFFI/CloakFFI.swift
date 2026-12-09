@@ -155,9 +155,192 @@ public struct CatalogModelPick: Codable, Equatable, Sendable {
 }
 public struct EncryptedKVCacheStatus: Codable, Equatable, Sendable { public let directory, mode: String; public let entryCount: Int; public let usedBytes, maxBytes: UInt64 }
 
+public struct CompatibilityVerdictDTO: Codable, Equatable, Sendable {
+    public let status: String
+    public let reason: String?
+    public var label: String {
+        switch status {
+        case "supported": "Supported"
+        case "experimental": "Experimental"
+        case "unsupported": "Unsupported"
+        case "metadataIncomplete": "Metadata incomplete"
+        default: status
+        }
+    }
+    public var isInstallable: Bool { status != "unsupported" }
+}
+public struct ArtifactFileEntryDTO: Codable, Equatable, Sendable, Identifiable {
+    public let path: String; public let sizeBytes: UInt64?; public let sha256: String?; public let role: String
+    public var id: String { path }
+}
+public struct ArtifactProvenanceDTO: Codable, Equatable, Sendable {
+    public let kind: String
+    public let path: String?
+    public let repoId, revision, browserUrl: String?
+    public let gated: Bool?
+}
+public struct EstimatedMemoryRangeDTO: Codable, Equatable, Sendable {
+    public let downloadBytesKnown: UInt64?; public let hasMissingFileSizes: Bool
+    public let minRamBytes, maxRamBytes: UInt64; public let assumedContextTokens: UInt32
+    public let assumedKvQuant, assumedBackend: String; public let assumedConcurrency: UInt32
+    public let hostRamBytes: UInt64; public let hostFreeDiskBytes: UInt64?
+    public let fitsRamConservatively: Bool; public let fitsDisk: Bool?
+    public let fitSummary, performanceStatus: String
+}
+public struct ModelArtifactDTO: Codable, Equatable, Sendable, Identifiable {
+    public let artifactId, displayName, format: String
+    public let provenance: ArtifactProvenanceDTO
+    public let files: [ArtifactFileEntryDTO]
+    public let ggufMetadata: GGUFMetadata?
+    public let splitShardCount: UInt32
+    public let hasMmprojSibling: Bool
+    public let compatibility: CompatibilityVerdictDTO
+    public let resourceEstimate: EstimatedMemoryRangeDTO
+    public let localDir: String?
+    public let filesVerified: Bool
+    public let installedAt: String?
+    public let badgeText: String
+    public var id: String { artifactId }
+    public func markedInstalled(localDir: String, installedAt: String) -> ModelArtifactDTO {
+        ModelArtifactDTO(
+            artifactId: artifactId, displayName: displayName, format: format, provenance: provenance,
+            files: files, ggufMetadata: ggufMetadata, splitShardCount: splitShardCount,
+            hasMmprojSibling: hasMmprojSibling, compatibility: compatibility, resourceEstimate: resourceEstimate,
+            localDir: localDir, filesVerified: true, installedAt: installedAt,
+            badgeText: "Pinned model version · Files verified · Installed for offline use"
+        )
+    }
+}
+public struct ExecutionProfileDTO: Codable, Equatable, Sendable, Identifiable {
+    public let profileId, artifactId, engineName, engineBuild, backend: String
+    public let contextLength: UInt32; public let kvCacheTypeK, kvCacheTypeV: String
+    public let gpuOffloadLayers: Int32?; public let parallelSlots: UInt32
+    public let adapterPaths: [String]; public let speculativeDraftId, chatTemplateHash: String?
+    public let temperature, topP: Float?; public let seed: UInt64?; public let fingerprint: String
+    public var id: String { profileId }
+}
+public struct EvaluationCheckResultDTO: Codable, Equatable, Sendable, Identifiable {
+    public let id, title, outcome: String; public let durationMs: UInt64; public let detail: String; public let capabilityTag: String?
+}
+public struct EvaluationRunDTO: Codable, Equatable, Sendable, Identifiable {
+    public let runId, artifactId, profileId, profileFingerprint, suiteVersion, hardwareSummary: String
+    public let coldLoad: Bool; public let recordedAt: String
+    public let loadMs, ttftMs: UInt64?; public let tokPerSec: Double?
+    public let checks: [EvaluationCheckResultDTO]
+    public var id: String { runId }
+}
+public struct ConnectedAppModelSpecDTO: Codable, Equatable, Sendable {
+    public let modelId, displayName, artifactId: String; public let sourceRevision: String?
+    public let contextWindow, maxOutputTokens: UInt32; public let inputModalities: [String]
+    public let supportsToolUse, supportsJsonSchema: Bool; public let verifiedChecks: [String]; public let evidenceNote: String
+}
+public struct PinnedArtifactStoreDTO: Codable, Equatable, Sendable {
+    public let artifacts: [ModelArtifactDTO]; public let profiles: [ExecutionProfileDTO]
+    public let evaluations: [EvaluationRunDTO]; public let activeArtifactId: String?
+}
+public struct RangeInspectStatsDTO: Codable, Equatable, Sendable {
+    public let requestsUsed: Int; public let bytesFetched: UInt64; public let totalFileSize: UInt64?
+}
+public struct ModelFileSpecDTO: Codable, Equatable, Sendable {
+    public let path, remotePath, sourceRepo, sourceRevision: String; public let size: UInt64; public let sha256: String
+}
+public struct HfGgufCandidateDTO: Codable, Equatable, Sendable, Identifiable {
+    public let id, filename, quantLabel: String; public let files: [ArtifactFileEntryDTO]
+    public let totalBytesKnown: UInt64?; public let hasMissingSizes: Bool
+    public let splitShardCount: UInt32; public let hasMmprojSibling: Bool
+    public let downloadSpecs: [ModelFileSpecDTO]
+}
+public struct HfRepoInspectionDTO: Codable, Equatable, Sendable {
+    public let repoId, commitSha, browserUrl: String; public let gated: Bool; public let gatedNotice, license: String?
+    public let candidates: [HfGgufCandidateDTO]; public let selectedCandidateId: String?
+    public let selectedArtifact: ModelArtifactDTO?; public let inspectStats: RangeInspectStatsDTO?
+    public let compatibility: CompatibilityVerdictDTO; public let privacyNotice: String
+}
+public struct HfSearchHitDTO: Codable, Equatable, Sendable, Identifiable {
+    public let repoId, author: String; public let downloads, likes: UInt64; public let gated: Bool
+    public let lastModified: String?; public let tags: [String]; public let browserUrl: String
+    public var id: String { repoId }
+}
+public struct HfSearchResponseDTO: Codable, Equatable, Sendable {
+    public let query: String; public let hits: [HfSearchHitDTO]; public let privacyNotice: String
+}
+public struct SmokeCheckResponseDTO: Codable, Equatable, Sendable {
+    public let run: EvaluationRunDTO; public let connectedAppSpec: ConnectedAppModelSpecDTO?
+}
+public struct ModelDownloadStartDTO: Codable, Equatable, Sendable {
+    public let taskId, modelId: String; public let totalBytes: UInt64
+}
+public struct ModelDownloadProgressDetailDTO: Codable, Equatable, Sendable {
+    public let modelId, filePath: String; public let fileIndex, totalFiles: Int
+    public let fileBytesDownloaded, fileTotalBytes, overallBytesDownloaded, overallTotalBytes: UInt64; public let reused: Bool
+}
+public struct ModelDownloadTaskSnapshotDTO: Codable, Equatable, Sendable {
+    public let taskId, modelId, status: String; public let progress: ModelDownloadProgressDetailDTO?; public let error: String?
+}
+
 public extension CloakFFI {
     static func inspectGGUF(at path: String) throws -> GGUFMetadata {
         struct R: Encodable { let path: String }; return try invoke("gguf.inspect", params: R(path: path))
+    }
+    static func inspectLocalGGUF(at path: String, hostRamBytes: UInt64, hostFreeDiskBytes: UInt64? = nil) throws -> ModelArtifactDTO {
+        struct R: Encodable { let path: String; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }
+        return try invoke("models.inspect_local_gguf", params: R(path: path, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes))
+    }
+    static func inspectHFRepo(
+        repoRef: String, preferredFile: String? = nil, securityProfile: String,
+        offlineSessionEnforced: Bool, bearerToken: String? = nil, hostRamBytes: UInt64, hostFreeDiskBytes: UInt64? = nil
+    ) throws -> HfRepoInspectionDTO {
+        struct R: Encodable {
+            let repoRef: String; let preferredFile: String?; let securityProfile: String
+            let offlineSessionEnforced: Bool; let bearerToken: String?; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64?
+        }
+        return try invoke("models.inspect_hf_repo", params: R(
+            repoRef: repoRef, preferredFile: preferredFile, securityProfile: securityProfile,
+            offlineSessionEnforced: offlineSessionEnforced, bearerToken: bearerToken,
+            hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes
+        ))
+    }
+    static func searchHFGGUF(query: String, limit: Int = 10, securityProfile: String, offlineSessionEnforced: Bool) throws -> HfSearchResponseDTO {
+        struct R: Encodable { let query: String; let limit: Int; let securityProfile: String; let offlineSessionEnforced: Bool }
+        return try invoke("models.search_hf_gguf", params: R(query: query, limit: limit, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced))
+    }
+    static func listPinnedArtifacts(dataDir: String? = nil) throws -> PinnedArtifactStoreDTO {
+        struct R: Encodable { let dataDir: String? }; return try invoke("models.list_pinned_artifacts", params: R(dataDir: dataDir))
+    }
+    static func pinArtifact(_ artifact: ModelArtifactDTO, dataDir: String? = nil) throws -> PinnedArtifactStoreDTO {
+        struct R: Encodable { let dataDir: String?; let artifact: ModelArtifactDTO }
+        struct O: Decodable { let addedSideBySide: Bool; let store: PinnedArtifactStoreDTO }
+        return try (invoke("models.pin_artifact", params: R(dataDir: dataDir, artifact: artifact)) as O).store
+    }
+    static func removePinnedArtifact(id: String, dataDir: String? = nil) throws -> PinnedArtifactStoreDTO {
+        struct R: Encodable { let dataDir: String?; let artifactId: String }
+        struct O: Decodable { let removed: Bool; let store: PinnedArtifactStoreDTO }
+        return try (invoke("models.remove_pinned_artifact", params: R(dataDir: dataDir, artifactId: id)) as O).store
+    }
+    static func setActivePinnedArtifact(id: String?, dataDir: String? = nil) throws -> PinnedArtifactStoreDTO {
+        struct R: Encodable { let dataDir: String?; let artifactId: String? }
+        return try invoke("models.set_active_pinned_artifact", params: R(dataDir: dataDir, artifactId: id))
+    }
+    static func smokeCheckLoopback(
+        baseURL: String, modelID: String, artifactID: String, hardwareSummary: String,
+        runJSONFixture: Bool = true, dataDir: String? = nil
+    ) throws -> SmokeCheckResponseDTO {
+        struct R: Encodable { let dataDir: String?; let baseUrl, modelId, artifactId, hardwareSummary: String; let runJsonFixture: Bool }
+        return try invoke("models.smoke_check_loopback", params: R(
+            dataDir: dataDir, baseUrl: baseURL, modelId: modelID, artifactId: artifactID,
+            hardwareSummary: hardwareSummary, runJsonFixture: runJSONFixture
+        ))
+    }
+    static func startCustomModelDownload(modelsDir: String, modelID: String, files: [ModelFileSpecDTO]) throws -> ModelDownloadStartDTO {
+        struct R: Encodable { let modelsDir, modelId: String; let files: [ModelFileSpecDTO] }
+        return try invoke("models.download_start", params: R(modelsDir: modelsDir, modelId: modelID, files: files))
+    }
+    static func pollCustomModelDownload(taskID: String) throws -> ModelDownloadTaskSnapshotDTO {
+        struct R: Encodable { let taskId: String }; return try invoke("models.download_progress", params: R(taskId: taskID))
+    }
+    static func cancelCustomModelDownload(taskID: String) throws -> Bool {
+        struct R: Encodable { let taskId: String }; struct O: Decodable { let cancelled: Bool }
+        return try (invoke("models.download_cancel", params: R(taskId: taskID)) as O).cancelled
     }
     static func recommendedModels(ramBytes: UInt64, engineBuild: UInt32? = nil) throws -> [CatalogModelPick] {
         struct R: Encodable { let ramBytes: UInt64; let engineBuild: UInt32? }; return try invoke("models.recommended", params: R(ramBytes: ramBytes, engineBuild: engineBuild))

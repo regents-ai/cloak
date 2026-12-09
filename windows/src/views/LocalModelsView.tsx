@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ArrowUpRight, BookOpen, CheckCircle2, Cpu, Download, FileCode2, FolderPlus, HardDrive, Hash, Link2, MemoryStick, Pause, Pin, Play, RefreshCw, Search, Server, ShieldAlert, Square, Trash2, X } from "lucide-react";
-import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type ManagedLlamaStatusDto, type ModelDownloadProgressEvent, type ModelUpdateInfoDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
+import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type HfRepoInspectionDto, type HfSearchResponseDto, type ManagedLlamaStatusDto, type ModelArtifactDto, type ModelDownloadProgressEvent, type ModelUpdateInfoDto, type PinnedArtifactStoreDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
 import { downloadWord, errText, formatBytes, formatBytesProgress, formatGib } from "../lib/format";
 export { downloadWord, formatBytesProgress } from "../lib/format";
 import { useKeyedAsync, useTauriEvent } from "../lib/hooks";
-import { cloakIpc, isTauriRuntime, pickFolderDialog, plural } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime, pickFolderDialog, pickLocalFile, plural } from "../lib/ipc";
 import { MODEL_CANDIDATES, candidateResources } from "../lib/modelCandidates";
 import { ConfirmModal, Disclosure, Modal, SegmentedControl, StatusPill } from "../components/Controls";
 import { AlertBanner, ConfirmActionBar, FormRow, ProgressBar, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
@@ -224,6 +224,8 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
         {catalog?.modelsDir && <p className="font-mono-cloak text-[11px] truncate text-muted">Models folder: {catalog.modelsDir}</p>}
       </SectionCard>
 
+      <ModelStudioSection state={state} localServers={localServers} onStateUpdated={onStateUpdated} onAnnounce={onAnnounce} />
+
       <SectionCard headingId="rewriter-heading" title="Prompt Rewriter" className="p-5 space-y-4">
         {rewording && (() => {
           const underWay = rewOp.busy || rewording.state === "downloading", prog = underWay ? progress[rewording.id] : undefined;
@@ -297,6 +299,142 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
 
       <ConfirmModal open={cancelling !== null} title="Cancel download?" confirmLabel="Cancel Download" cancelLabel="Keep Downloading" danger body="What has downloaded so far is deleted from this PC." onClose={() => setCancelling(null)} onConfirm={() => { const m = cancelling; setCancelling(null); if (m) void cloakIpc.cancelGgufDownload(m.id).then((ok) => ok && onAnnounce(`Cancelled ${m.name}`), (e) => catOp.setError(errText(e))); }} />
     </div>
+  );
+}
+
+function ModelStudioSection({ state, localServers, onStateUpdated, onAnnounce }: {
+  state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[];
+  onStateUpdated: (next: AppStateSnapshot) => void; onAnnounce: (msg: string) => void;
+}) {
+  const [repoInput, setRepoInput] = useState(""), [searchQuery, setSearchQuery] = useState("");
+  const [inspection, setInspection] = useState<HfRepoInspectionDto | null>(null), [selectedCand, setSelectedCand] = useState<string>("");
+  const [searchRes, setSearchRes] = useState<HfSearchResponseDto | null>(null), [pins, setPins] = useState<PinnedArtifactStoreDto | null>(null);
+  const [msg, setMsg] = useState<string | null>(null), op = useKeyedAsync();
+  const offline = Boolean(state.offlineSessionEnforced), onlineAllowed = !offline && state.securityProfile !== "anonCloud";
+
+  const refreshPins = useCallback(async () => { try { setPins(await cloakIpc.listPinnedModelArtifacts()); } catch { /* preview */ } }, []);
+  useEffect(() => { void refreshPins(); }, [refreshPins]);
+
+  const inspectRepo = (ref: string, preferred?: string | null) => {
+    const trimmed = ref.trim();
+    if (!trimmed || !onlineAllowed) return;
+    void op.run("inspect", async () => {
+      setMsg(null);
+      const res = await cloakIpc.inspectHfGgufRepo(trimmed, preferred ?? null);
+      setInspection(res); setSelectedCand(res.selectedCandidateId ?? "");
+    });
+  };
+  const importLocal = async () => {
+    op.clearError(); setMsg(null);
+    const picked = await pickLocalFile("Import Local GGUF", ["gguf"]);
+    if (!picked) return;
+    await op.run("local", async () => {
+      const art = await cloakIpc.inspectLocalGguf(picked);
+      const store = await cloakIpc.pinModelArtifact(art);
+      setPins(store); setMsg(`Pinned ${art.displayName} side-by-side (local file verified offline).`);
+      onAnnounce(`Pinned ${art.displayName}`);
+    });
+  };
+  const verdictTone = (s: string): "green" | "amber" | "neutral" => (s === "supported" ? "green" : s === "unsupported" ? "neutral" : "amber");
+  const verdictLabel = (s: string) => ({ supported: "Supported", experimental: "Experimental", unsupported: "Unsupported", metadataIncomplete: "Metadata incomplete" }[s] ?? s);
+  const activeSmokeServer = localServers.find((s) => s.active && s.models.length > 0) ?? localServers.find((s) => s.models.length > 0) ?? null;
+
+  return (
+    <SectionCard headingId="studio-heading" title="Import & Pin GGUF Models" className="p-5 space-y-4" actions={
+      <button type="button" disabled={op.busyKey === "local"} onClick={() => void importLocal()} className="cloak-btn-secondary inline-flex items-center gap-1.5">
+        <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "local" ? "Inspecting…" : "Import Local GGUF…"}
+      </button>
+    }>
+      <ToggleRow title="Strict Offline Session" description="Blocks Hugging Face lookup and downloads while keeping installed models, cached metadata, and local GGUF import usable." checked={offline} onChange={(next) => void op.run("offline", async () => { onStateUpdated(await cloakIpc.updateSettings({ offlineSessionEnforced: next })); onAnnounce(next ? "Offline Session enabled" : "Offline Session disabled"); })} />
+      <div className="grid gap-2 sm:grid-cols-2">
+        <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); inspectRepo(repoInput); }}>
+          <input value={repoInput} onChange={(e) => setRepoInput(e.target.value)} disabled={!onlineAllowed || op.busy} placeholder="Inspect HF repo (e.g. Qwen/Qwen3-8B-GGUF)" className="cloak-input flex-1" />
+          <button type="submit" disabled={!onlineAllowed || op.busy || !repoInput.trim()} className="cloak-btn-primary">{op.busyKey === "inspect" ? "Inspecting…" : "Inspect"}</button>
+        </form>
+        <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); const q = searchQuery.trim(); if (!q || !onlineAllowed) return; void op.run("search", async () => { setSearchRes(await cloakIpc.searchHfGgufRepos(q, 8)); }); }}>
+          <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} disabled={!onlineAllowed || op.busy} placeholder="Search GGUF repos on Hugging Face…" className="cloak-input flex-1" />
+          <button type="submit" disabled={!onlineAllowed || op.busy || !searchQuery.trim()} className="cloak-btn-secondary inline-flex items-center gap-1"><Search aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "search" ? "Searching…" : "Search"}</button>
+        </form>
+      </div>
+      <p className="text-[11.5px] text-sec">{offline ? "Offline Session is enabled. Turn it off above to access Hugging Face; local GGUF import remains available." : state.securityProfile === "anonCloud" ? "Direct Hugging Face lookups are paused under zkAPI only. Switch to Local PC only or Cloud allowed, or import a local GGUF." : "Direct HTTPS lookup to huggingface.co. Chat prompts are never sent."}</p>
+      {op.error && <p role="alert" className="text-[12.5px] text-err">{op.error}</p>}
+      {msg && <p className="text-[12px] text-sec">{msg}</p>}
+
+      {searchRes && searchRes.hits.length > 0 && (
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted">Hugging Face GGUF Results ({searchRes.hits.length})</p>
+          <div className="cloak-subtle divide-y divide-hairline">{searchRes.hits.slice(0, 6).map((h) => (
+            <div key={h.repoId} className="flex items-center justify-between gap-2 px-3 py-2 text-[12px]">
+              <div className="min-w-0"><span className="font-medium">{h.repoId}</span>{h.gated && <span className="ml-2"><StatusPill tone="amber">Gated</StatusPill></span>}<span className="block text-[11px] text-sec tabular-nums">{h.downloads.toLocaleString()} downloads · {h.likes.toLocaleString()} likes</span></div>
+              <button type="button" disabled={!onlineAllowed || op.busy} onClick={() => { setRepoInput(h.repoId); inspectRepo(h.repoId); }} className="cloak-btn-secondary shrink-0">Inspect</button>
+            </div>
+          ))}</div>
+        </div>
+      )}
+
+      {inspection && (
+        <SubtlePanel className="p-3.5 space-y-2.5 text-[12px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2"><span className="font-semibold text-[13px]">{inspection.repoId}</span><StatusPill tone={verdictTone(inspection.compatibility.status)}>{verdictLabel(inspection.compatibility.status)}</StatusPill>{inspection.commitSha && <code className="font-mono-cloak text-[11px] text-sec">commit {inspection.commitSha.slice(0, 10)}</code>}</div>
+            <HfLink repo={inspection.repoId} label={`Open ${inspection.repoId} on Hugging Face`} />
+          </div>
+          {inspection.gatedNotice && <p className="text-warn">{inspection.gatedNotice}</p>}
+          {"reason" in inspection.compatibility && <p className="text-sec">{inspection.compatibility.reason}</p>}
+          {inspection.candidates.length > 1 && (
+            <select aria-label="GGUF variant" value={selectedCand} onChange={(e) => { setSelectedCand(e.target.value); inspectRepo(inspection.repoId, e.target.value); }} className="cloak-input w-full">
+              {inspection.candidates.map((c) => <option key={c.id} value={c.id}>{c.quantLabel} · {c.filename}{c.splitShardCount > 1 ? ` (${c.splitShardCount} shards)` : ""}</option>)}
+            </select>
+          )}
+          {inspection.selectedArtifact && (() => {
+            const art = inspection.selectedArtifact, cand = inspection.candidates.find((c) => c.id === (selectedCand || inspection.selectedCandidateId));
+            return (
+              <div className="space-y-1.5">
+                {art.resourceEstimate.downloadBytesKnown != null && <p className="text-sec tabular-nums">Download size: <strong>{formatBytes(art.resourceEstimate.downloadBytesKnown)}</strong>{art.resourceEstimate.hasMissingFileSizes ? " (partial sizes)" : ""}{art.splitShardCount > 1 ? ` · ${art.splitShardCount} split shards` : ""}{art.hasMmprojSibling ? " + vision mmproj" : ""}</p>}
+                <p className="text-sec tabular-nums">{art.resourceEstimate.fitSummary}</p>
+                <p className="text-[11px] text-muted">Performance: {art.resourceEstimate.performanceStatus}{inspection.inspectStats ? ` · Bounded inspection: ${inspection.inspectStats.requestsUsed} Range req (${formatBytes(inspection.inspectStats.bytesFetched)})` : ""}</p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {cand && cand.downloadSpecs.length > 0 && inspection.compatibility.status !== "unsupported" && !inspection.gated ? (
+                    <button type="button" disabled={op.busy || !onlineAllowed} onClick={() => void op.run("install", async () => { const store = await cloakIpc.installHfModelArtifact(art, cand.downloadSpecs); setPins(store); setMsg(`Installed & verified ${art.displayName} side-by-side.`); onAnnounce(`Installed ${art.displayName}`); })} className="cloak-btn-primary inline-flex items-center gap-1.5">
+                      <Download aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "install" ? "Installing…" : "Install & Pin Side-by-Side"}
+                    </button>
+                  ) : inspection.compatibility.status !== "unsupported" && (
+                    <button type="button" disabled={op.busy} onClick={() => void op.run("pin", async () => { setPins(await cloakIpc.pinModelArtifact(art)); setMsg(`Pinned ${art.displayName} side-by-side.`); })} className="cloak-btn-secondary">Pin Metadata Side-by-Side</button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </SubtlePanel>
+      )}
+
+      {pins && pins.artifacts.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted">Pinned Configurations ({pins.artifacts.length})</p>
+          {pins.artifacts.map((art: ModelArtifactDto) => {
+            const active = pins.activeArtifactId === art.artifactId;
+            const prof = pins.profiles.find((p) => p.artifactId === art.artifactId);
+            const run = [...pins.evaluations].reverse().find((e) => e.artifactId === art.artifactId && (!prof || e.profileFingerprint === prof.fingerprint));
+            return (
+              <div key={art.artifactId} className={`rounded-[8px] border p-3 space-y-1.5 text-[12px] ${active ? "bg-subtle border-strong" : "bg-card border-hairline"}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{art.displayName}</span><StatusPill tone={verdictTone(art.compatibility.status)}>{verdictLabel(art.compatibility.status)}</StatusPill>{active && <StatusPill tone="green">Active for Connected Apps</StatusPill>}</div>
+                  <div className="flex items-center gap-1.5">
+                    {!active && <button type="button" onClick={() => void op.run(`act:${art.artifactId}`, async () => { setPins(await cloakIpc.setActivePinnedModelArtifact(art.artifactId)); onAnnounce(`Active Connected Apps model set to ${art.displayName}`); })} className="cloak-btn-secondary">Set Active</button>}
+                    <button type="button" disabled={!activeSmokeServer || op.busy} title={activeSmokeServer ? `Run Quick Smoke Check on ${activeSmokeServer.baseUrl}` : "Start a local server first"} onClick={() => activeSmokeServer && void op.run(`smoke:${art.artifactId}`, async () => { await cloakIpc.runLocalModelSmokeCheck(activeSmokeServer.baseUrl, activeSmokeServer.models[0], art.artifactId, true); await refreshPins(); onAnnounce(`Smoke check recorded for ${art.displayName}`); })} className="cloak-btn-secondary">{op.busyKey === `smoke:${art.artifactId}` ? "Checking…" : "Quick Smoke Check"}</button>
+                    <button type="button" aria-label={`Remove pin ${art.displayName}`} onClick={() => void op.run(`rm:${art.artifactId}`, async () => { setPins(await cloakIpc.removePinnedModelArtifact(art.artifactId)); })} className="cloak-btn-secondary"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" /></button>
+                  </div>
+                </div>
+                <p className={`text-[11.5px] ${art.filesVerified ? "text-ok" : "text-sec"}`}>{art.badgeText}</p>
+                <p className="text-[11.5px] text-sec tabular-nums">{art.resourceEstimate.fitSummary}</p>
+                {run ? (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">{run.checks.map((c) => <StatusPill key={c.id} tone={c.outcome === "passed" ? "green" : c.outcome === "failed" ? "amber" : "neutral"}>{c.title}: {c.outcome}</StatusPill>)}{run.tokPerSec != null && <span className="text-[11px] tabular-nums text-sec">{run.tokPerSec.toFixed(1)} tok/s</span>}</div>
+                ) : <p className="text-[11px] text-muted">Performance: Not measured on this device under current profile.</p>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </SectionCard>
   );
 }
 

@@ -301,9 +301,142 @@ impl SecurityProfile {
     }
 }
 
+/// Normalized network-watcher verdict separating inference policy, active user-initiated
+/// provisioning downloads, and strict offline-session enforcement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NetworkPolicyVerdict {
+    Quiet,
+    TorActive,
+    DirectActive,
+    AuthorizedProvisioning,
+    TorOnlyDirectLeak,
+    LocalOnlyLeak,
+    OfflineSessionLeak,
+}
+
+impl NetworkPolicyVerdict {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quiet => "quiet",
+            Self::TorActive => "torActive",
+            Self::DirectActive => "directActive",
+            Self::AuthorizedProvisioning => "authorizedProvisioning",
+            Self::TorOnlyDirectLeak => "torOnlyDirectLeak",
+            Self::LocalOnlyLeak => "localOnlyLeak",
+            Self::OfflineSessionLeak => "offlineSessionLeak",
+        }
+    }
+
+    pub const fn is_anomaly(self) -> bool {
+        matches!(self, Self::TorOnlyDirectLeak | Self::LocalOnlyLeak | Self::OfflineSessionLeak)
+    }
+}
+
+/// Checks whether a user-initiated online provisioning action (model/dataset lookup or download)
+/// is permitted under the active inference profile and strict offline-session state.
+///
+/// Preserves existing `LocalOnly` semantics (blocks cloud inference/wallets/serving while allowing
+/// explicit model/data downloads), while enforcing strict offline sessions when enabled.
+pub fn check_provisioning_allowed(
+    profile: SecurityProfile,
+    offline_session_enforced: bool,
+    action: &str,
+) -> Result<(), String> {
+    if offline_session_enforced {
+        return Err(format!(
+            "{action} is disabled while Offline Session is enabled. Turn off Offline Session to access Hugging Face, or import a local GGUF file instead."
+        ));
+    }
+    if matches!(profile, SecurityProfile::AnonCloud) {
+        return Err(format!(
+            "{action} connects directly over HTTPS and is paused under zkAPI only. Use Local Mac/PC only or Cloud allowed for explicit model downloads, or import a local GGUF file."
+        ));
+    }
+    Ok(())
+}
+
+/// Evaluates observed process-tree traffic against inference profile, explicit active provisioning,
+/// and strict offline-session enforcement.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_network_policy_verdict(
+    profile: SecurityProfile,
+    tor_state: &str,
+    tor_bps: u64,
+    direct_bps: u64,
+    has_external_socket: bool,
+    has_direct_socket: bool,
+    first_socket_label: Option<&str>,
+    first_direct_socket_label: Option<&str>,
+    provisioning_active: bool,
+    offline_session_enforced: bool,
+) -> (NetworkPolicyVerdict, Option<String>) {
+    let any_external = tor_bps > 0 || direct_bps > 0 || has_external_socket;
+    let any_direct = direct_bps > 0 || has_direct_socket;
+    let tor_active = tor_state == "on" || tor_bps > 0 || has_external_socket;
+    let target = first_socket_label.unwrap_or("Cloak process tree");
+    let direct_target = first_direct_socket_label.unwrap_or("non-Tor Cloak process");
+
+    if offline_session_enforced {
+        if any_external {
+            return (
+                NetworkPolicyVerdict::OfflineSessionLeak,
+                Some(format!("External network activity observed while Offline Session is enabled ({target}).")),
+            );
+        }
+        return (NetworkPolicyVerdict::Quiet, None);
+    }
+
+    match profile {
+        SecurityProfile::LocalOnly if any_external && provisioning_active => (NetworkPolicyVerdict::AuthorizedProvisioning, None),
+        SecurityProfile::LocalOnly if any_external => (
+            NetworkPolicyVerdict::LocalOnlyLeak,
+            Some(format!("Unexpected external network activity observed while Local Only is enabled ({target}).")),
+        ),
+        SecurityProfile::LocalOnly => (NetworkPolicyVerdict::Quiet, None),
+        SecurityProfile::AnonCloud if any_direct => (
+            NetworkPolicyVerdict::TorOnlyDirectLeak,
+            Some(format!("Non-Tor external traffic observed while Tor Only (zkAPI) is active ({direct_target}).")),
+        ),
+        SecurityProfile::AnonCloud => (
+            if tor_active { NetworkPolicyVerdict::TorActive } else { NetworkPolicyVerdict::Quiet },
+            None,
+        ),
+        SecurityProfile::PrivateCloud => (
+            if any_direct { NetworkPolicyVerdict::DirectActive }
+            else if tor_active { NetworkPolicyVerdict::TorActive }
+            else { NetworkPolicyVerdict::Quiet },
+            None,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_policy_verdict_separates_local_only_provisioning_and_offline_session() {
+        // LocalOnly quiet when idle
+        assert_eq!(evaluate_network_policy_verdict(SecurityProfile::LocalOnly, "off", 0, 0, false, false, None, None, false, false).0, NetworkPolicyVerdict::Quiet);
+        // LocalOnly flags unexpected external activity when no download is active
+        let (v, msg) = evaluate_network_policy_verdict(SecurityProfile::LocalOnly, "off", 0, 512, true, true, Some("cloak -> 1.1.1.1:443"), Some("cloak -> 1.1.1.1:443"), false, false);
+        assert_eq!(v, NetworkPolicyVerdict::LocalOnlyLeak);
+        assert!(v.is_anomaly() && msg.is_some());
+        // LocalOnly permits explicit user-initiated model/data provisioning without false leak alert
+        let (v, msg) = evaluate_network_policy_verdict(SecurityProfile::LocalOnly, "off", 0, 4096, true, true, Some("cloak -> huggingface.co:443"), Some("cloak -> huggingface.co:443"), true, false);
+        assert_eq!(v, NetworkPolicyVerdict::AuthorizedProvisioning);
+        assert!(!v.is_anomaly() && msg.is_none());
+        // Strict Offline Session flags ANY external traffic even if provisioning_active is true
+        let (v, msg) = evaluate_network_policy_verdict(SecurityProfile::LocalOnly, "off", 0, 128, true, true, Some("cloak -> 1.1.1.1:443"), Some("cloak -> 1.1.1.1:443"), true, true);
+        assert_eq!(v, NetworkPolicyVerdict::OfflineSessionLeak);
+        assert!(v.is_anomaly() && msg.is_some());
+        // Offline session blocks online HF actions; LocalOnly allows explicit provisioning when online
+        assert!(check_provisioning_allowed(SecurityProfile::LocalOnly, false, "Hugging Face lookup").is_ok());
+        assert!(check_provisioning_allowed(SecurityProfile::LocalOnly, true, "Hugging Face lookup").is_err());
+        assert!(check_provisioning_allowed(SecurityProfile::PrivateCloud, true, "Hugging Face lookup").is_err());
+        assert!(check_provisioning_allowed(SecurityProfile::AnonCloud, false, "Hugging Face lookup").is_err());
+    }
 
     #[test]
     fn serde_raw_values_match_macos_v063() {

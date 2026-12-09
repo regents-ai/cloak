@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
+use crate::local_models_studio::ConnectedAppModelSpec;
 use crate::storage;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -385,6 +386,19 @@ impl AgentAutoWirer {
         backup_dir: Option<&Path>,
         shell: TargetShell,
     ) -> Result<WireOutcome, AgentError> {
+        Self::wire_with_model_spec(tool, base_url, openai_base_url, api_key, home, backup_dir, shell, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn wire_with_model_spec(
+        tool: &DetectedCodingTool,
+        base_url: &str,
+        openai_base_url: &str,
+        api_key: &str,
+        home: &Path,
+        backup_dir: Option<&Path>,
+        shell: TargetShell,
+        model_spec: Option<&ConnectedAppModelSpec>,
+    ) -> Result<WireOutcome, AgentError> {
         let default_backups = home.join(".cloak/agent-backups");
         let backups = backup_dir.unwrap_or(&default_backups);
         storage::make_owner_only_dir(backups)?;
@@ -458,12 +472,13 @@ impl AgentAutoWirer {
             }
             "pi" => {
                 let target = home.join(".pi/agent/models.json");
+                let model_entry = connected_app_model_json(model_spec);
                 merge_provider_entry(
                     &target,
                     "providers",
                     json!({
                         "name": "Regents Cloak", "baseUrl": openai_base_url, "api": "openai-completions",
-                        "apiKey": api_key, "models": [{ "id": "cloak", "name": "Cloak (Active Rail)" }],
+                        "apiKey": api_key, "models": [model_entry],
                     }),
                     &backups.join("pi.json"),
                 )?;
@@ -475,12 +490,13 @@ impl AgentAutoWirer {
             }
             "prime-agent" => {
                 let target = home.join(".prime/agent/models.json");
+                let model_entry = connected_app_model_json(model_spec);
                 merge_provider_entry(
                     &target,
                     "providers",
                     json!({
                         "name": "Regents Cloak", "baseUrl": openai_base_url, "api": "openai-completions",
-                        "apiKey": api_key, "models": [{ "id": "cloak", "name": "Cloak (Active Rail)" }]
+                        "apiKey": api_key, "models": [model_entry]
                     }),
                     &backups.join("prime-agent.json"),
                 )?;
@@ -497,13 +513,16 @@ impl AgentAutoWirer {
                     &[("CLOAK_FX_API_KEY", api_key), ("OPENAI_BASE_URL", openai_base_url), ("OPENAI_API_KEY", api_key)],
                     home, shell,
                 )?;
+                let (ctx, max_out, tools) = model_spec
+                    .map(|s| (s.context_window, s.max_output_tokens, s.supports_tool_use))
+                    .unwrap_or((128_000, 8_192, true));
                 merge_provider_entry(
                     &target,
                     "providers",
                     json!({
                         "protocol": "openai-chat-completions", "base_url": openai_base_url,
                         "auth": { "type": "bearer", "env": "CLOAK_FX_API_KEY" }, "fetch_models": false,
-                        "model_defaults": { "context_window": 128_000, "max_output_tokens": 8_192, "supports_tool_use": true }
+                        "model_defaults": { "context_window": ctx, "max_output_tokens": max_out, "supports_tool_use": tools }
                     }),
                     &backups.join("fx.json"),
                 )?;
@@ -729,6 +748,24 @@ impl AgentAutoWirer {
         }
         Ok(true)
     }
+}
+
+fn connected_app_model_json(spec: Option<&ConnectedAppModelSpec>) -> Value {
+    let Some(s) = spec else {
+        return json!({ "id": "cloak", "name": "Cloak (Active Rail)" });
+    };
+    json!({
+        "id": s.model_id,
+        "name": format!("{} (Cloak)", s.display_name),
+        "contextWindow": s.context_window,
+        "maxTokens": s.max_output_tokens,
+        "input": s.input_modalities,
+        "supportsToolUse": s.supports_tool_use,
+        "supportsJsonSchema": s.supports_json_schema,
+        "pinnedArtifactId": s.artifact_id,
+        "sourceRevision": s.source_revision,
+        "evidenceNote": s.evidence_note,
+    })
 }
 
 fn goose_config_path(home: &Path, shell: TargetShell) -> PathBuf {
@@ -1104,5 +1141,40 @@ mod tests {
             assert!(AgentAutoWirer::unwire_context_mcp(id, home, None).unwrap(), "{id} mcp unwire");
             assert!(!AgentAutoWirer::is_context_mcp_wired(id, mcp_url, home), "{id} mcp unwired");
         }
+    }
+    #[test]
+    fn prime_agent_pi_and_fx_export_accurate_pinned_model_limits_and_modalities() {
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = home_dir.path();
+        let (base_url, openai_url, api_key) = ("http://127.0.0.1:8742", "http://127.0.0.1:8742/v1", format!("cloak-{}", "d".repeat(64)));
+        let spec = ConnectedAppModelSpec {
+            model_id: "cloak".into(),
+            display_name: "Qwen3 8B Q4_K_M".into(),
+            artifact_id: "hf-qwen-qwen3-8b-gguf-abc123".into(),
+            source_revision: Some("abc123def456".into()),
+            context_window: 32_768,
+            max_output_tokens: 8_192,
+            input_modalities: vec!["text".into(), "image".into()],
+            supports_tool_use: false,
+            supports_json_schema: true,
+            verified_checks: vec!["basic_response".into(), "json_fixture".into()],
+            evidence_note: "Declared context 32768 tokens; passed checks: basic_response, json_fixture.".into(),
+        };
+        let prime = mk_tool("prime-agent", "Prime Agent", "/usr/local/bin/prime-agent");
+        AgentAutoWirer::wire_with_model_spec(&prime, base_url, openai_url, &api_key, home, None, TargetShell::Unix, Some(&spec)).unwrap();
+        let prime_json: Value = serde_json::from_str(&fs::read_to_string(home.join(".prime/agent/models.json")).unwrap()).unwrap();
+        let m = &prime_json["providers"]["cloak"]["models"][0];
+        assert_eq!(m["contextWindow"], 32_768);
+        assert_eq!(m["maxTokens"], 8_192);
+        assert_eq!(m["input"], json!(["text", "image"]));
+        assert_eq!(m["supportsToolUse"], false);
+        assert_eq!(m["supportsJsonSchema"], true);
+        assert_eq!(m["pinnedArtifactId"], "hf-qwen-qwen3-8b-gguf-abc123");
+
+        let fx = mk_tool("fx", "fx", "/usr/local/bin/fx");
+        AgentAutoWirer::wire_with_model_spec(&fx, base_url, openai_url, &api_key, home, None, TargetShell::Unix, Some(&spec)).unwrap();
+        let fx_json: Value = serde_json::from_str(&fs::read_to_string(home.join(".fx/settings.json")).unwrap()).unwrap();
+        assert_eq!(fx_json["providers"]["cloak"]["model_defaults"]["context_window"], 32_768);
+        assert_eq!(fx_json["providers"]["cloak"]["model_defaults"]["supports_tool_use"], false);
     }
 }

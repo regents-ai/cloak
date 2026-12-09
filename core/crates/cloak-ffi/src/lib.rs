@@ -496,4 +496,53 @@ mod tests {
         let cat = call("catalog.load_verified", json!({}));
         assert_eq!(cat["result"]["schemaVersion"], 1);
     }
+
+    #[test]
+    fn local_model_studio_and_network_policy_ffi_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        // 1. Network policy verdict distinguishes LocalOnly provisioning vs leak vs offline session
+        let prov = call("security_profile.evaluate_network_policy", json!({
+            "profile": "localOnly", "torState": "off", "torBps": 0, "directBps": 4096,
+            "hasExternalSocket": true, "hasDirectSocket": true,
+            "firstSocketLabel": "cloak -> huggingface.co:443", "provisioningActive": true, "offlineSessionEnforced": false
+        }));
+        assert_eq!(prov["ok"], true);
+        assert_eq!(prov["result"]["verdict"], "authorizedProvisioning");
+        assert_eq!(prov["result"]["isAnomaly"], false);
+
+        let off = call("security_profile.evaluate_network_policy", json!({
+            "profile": "localOnly", "torState": "off", "torBps": 0, "directBps": 256,
+            "hasExternalSocket": true, "hasDirectSocket": true,
+            "provisioningActive": true, "offlineSessionEnforced": true
+        }));
+        assert_eq!(off["result"]["verdict"], "offlineSessionLeak");
+        assert_eq!(off["result"]["isAnomaly"], true);
+
+        // 2. Local GGUF offline inspection, side-by-side pinning, and Connected App spec export
+        let mut raw = [b"GGUF".as_slice(), &3u32.to_le_bytes(), &16u64.to_le_bytes(), &2u64.to_le_bytes()].concat();
+        let ps = |b: &mut Vec<u8>, s: &str| { b.extend_from_slice(&(s.len() as u64).to_le_bytes()); b.extend_from_slice(s.as_bytes()); };
+        ps(&mut raw, "general.architecture"); raw.extend_from_slice(&8u32.to_le_bytes()); ps(&mut raw, "qwen3");
+        ps(&mut raw, "qwen3.context_length"); raw.extend_from_slice(&4u32.to_le_bytes()); raw.extend_from_slice(&16_384u32.to_le_bytes());
+        let gguf_path = tmp.path().join("local-qwen3-q4_k_m.gguf");
+        std::fs::write(&gguf_path, &raw).unwrap();
+
+        let inspected = call("models.inspect_local_gguf", json!({ "path": gguf_path, "hostRamBytes": 34_359_738_368u64 }));
+        assert_eq!(inspected["ok"], true);
+        assert_eq!(inspected["result"]["compatibility"]["status"], "supported");
+        let artifact = inspected["result"].clone();
+        let art_id = artifact["artifactId"].as_str().unwrap().to_string();
+
+        let pinned = call("models.pin_artifact", json!({ "dataDir": tmp.path(), "artifact": artifact }));
+        assert_eq!(pinned["ok"], true);
+        assert_eq!(pinned["result"]["addedSideBySide"], true);
+
+        let spec = call("models.connected_app_spec", json!({ "dataDir": tmp.path(), "artifactId": art_id }));
+        assert_eq!(spec["ok"], true);
+        assert_eq!(spec["result"]["contextWindow"], 16_384);
+
+        // 3. Offline session blocks online HF search cleanly via FFI
+        let blocked = call("models.search_hf_gguf", json!({ "query": "qwen3", "securityProfile": "localOnly", "offlineSessionEnforced": true }));
+        assert_eq!(blocked["ok"], false);
+        assert!(blocked["error"]["message"].as_str().unwrap().contains("Offline Session"));
+    }
 }

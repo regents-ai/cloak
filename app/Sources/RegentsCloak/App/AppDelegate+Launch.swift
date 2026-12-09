@@ -83,19 +83,24 @@ extension AppDelegate {
             Launch.stop("Cloak can't open.", "Quit Cloak, then open it again.")
         }
         startLaunchObservers()
-        Launch.networkMonitor.start {
+        Launch.networkMonitor.start { [weak self] in
             let sup = Launch.supervisor, wallet = ShieldedWallet.shared
             var torPIDs: Set<pid_t> = []
             if let p = sup.torPID { torPIDs.insert(p) }
             if let p = wallet.torPID { torPIDs.insert(p) }
             let cloudTorStarting: Bool = if case .preparing = sup.phase { sup.startStep == .tor } else { false }
+            let modelDownloading = (self?.downloads.contains(where: \.isUnderWay) ?? false)
+                || (self?.adapterDownloads.values.contains(where: \.isUnderWay) ?? false)
+                || !OfflineDataManager.shared.activeDownloads.isEmpty
             return NetworkTrafficMonitor.PolicyInput(
                 profileRaw: AppSettings.standard.securityProfile.rawValue,
                 cloudTorRunning: sup.torSocket != nil,
                 cloudTorStarting: cloudTorStarting,
                 walletTorRunning: wallet.torPosture == .connected,
                 walletTorStarting: wallet.torPosture == .bootstrapping,
-                knownTorPIDs: torPIDs
+                knownTorPIDs: torPIDs,
+                provisioningActive: modelDownloading,
+                offlineSessionEnforced: AppSettings.standard.offlineSessionEnforced
             )
         }
         if PerfBench.isActive { PerfBench.menuBarReadyMs = Speed.millisecondsSinceLaunch() }

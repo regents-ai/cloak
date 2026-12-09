@@ -8,8 +8,8 @@ import os
 public final class NetworkTrafficMonitor {
     public enum TorState: String, Sendable, Equatable { case on, starting, off }
     public enum PolicyVerdict: String, Sendable, Equatable {
-        case quiet, torActive, directActive, torOnlyDirectLeak, localOnlyLeak
-        public var isAnomaly: Bool { self == .localOnlyLeak || self == .torOnlyDirectLeak }
+        case quiet, torActive, directActive, authorizedProvisioning, torOnlyDirectLeak, localOnlyLeak, offlineSessionLeak
+        public var isAnomaly: Bool { self == .localOnlyLeak || self == .torOnlyDirectLeak || self == .offlineSessionLeak }
     }
     public struct ExternalSocket: Sendable, Equatable, Identifiable {
         public let pid: pid_t; public let processName, remoteAddress: String; public let remotePort: UInt16; public let isTor: Bool
@@ -24,10 +24,15 @@ public final class NetworkTrafficMonitor {
         public var id: pid_t { pid }
     }
     public struct PolicyInput: Sendable, Equatable {
-        public let profileRaw: String; public let cloudTorRunning, cloudTorStarting, walletTorRunning, walletTorStarting: Bool; public let knownTorPIDs: Set<pid_t>
-        public init(profileRaw: String, cloudTorRunning: Bool, cloudTorStarting: Bool, walletTorRunning: Bool, walletTorStarting: Bool, knownTorPIDs: Set<pid_t>) {
+        public let profileRaw: String; public let cloudTorRunning, cloudTorStarting, walletTorRunning, walletTorStarting: Bool
+        public let knownTorPIDs: Set<pid_t>; public let provisioningActive, offlineSessionEnforced: Bool
+        public init(
+            profileRaw: String, cloudTorRunning: Bool, cloudTorStarting: Bool, walletTorRunning: Bool,
+            walletTorStarting: Bool, knownTorPIDs: Set<pid_t>, provisioningActive: Bool = false, offlineSessionEnforced: Bool = false
+        ) {
             self.profileRaw = profileRaw; self.cloudTorRunning = cloudTorRunning; self.cloudTorStarting = cloudTorStarting
             self.walletTorRunning = walletTorRunning; self.walletTorStarting = walletTorStarting; self.knownTorPIDs = knownTorPIDs
+            self.provisioningActive = provisioningActive; self.offlineSessionEnforced = offlineSessionEnforced
         }
     }
     public struct Snapshot: Sendable, Equatable {
@@ -40,12 +45,14 @@ public final class NetworkTrafficMonitor {
         public let verdict: PolicyVerdict; public let anomalyMessage: String?
         public let processes: [ProcessSample]; public let externalSockets: [ExternalSocket]
         public let watcherActive: Bool; public let backend: String
+        public let provisioningActive, offlineSessionEnforced: Bool
         public static let idle = Snapshot(
             timestamp: .distantPast, uploadBps: 0, downloadBps: 0, torUploadBps: 0, torDownloadBps: 0, directUploadBps: 0, directDownloadBps: 0,
             totalUploadBytes: 0, totalDownloadBytes: 0, torTotalUploadBytes: 0, torTotalDownloadBytes: 0, directTotalUploadBytes: 0, directTotalDownloadBytes: 0,
             txHistory: Array(repeating: 0, count: historyLength), rxHistory: Array(repeating: 0, count: historyLength),
             torState: .off, cloudTorRunning: false, walletTorRunning: false, policyRaw: "privateCloud",
-            verdict: .quiet, anomalyMessage: nil, processes: [], externalSockets: [], watcherActive: false, backend: "nettop -t external + Darwin sockets"
+            verdict: .quiet, anomalyMessage: nil, processes: [], externalSockets: [], watcherActive: false, backend: "nettop -t external + Darwin sockets",
+            provisioningActive: false, offlineSessionEnforced: false
         )
     }
     public struct NettopRow: Sendable, Equatable { public let name: String; public let pid: pid_t; public let bytesIn, bytesOut: UInt64 }
@@ -69,6 +76,10 @@ public final class NetworkTrafficMonitor {
     @ObservationIgnored private var txHistory = Array(repeating: UInt64(0), count: Snapshot.historyLength)
     @ObservationIgnored private var rxHistory = Array(repeating: UInt64(0), count: Snapshot.historyLength)
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "net-telemetry")
+
+    @ObservationIgnored private var customProvisioningCount: Int = 0
+    public func beginProvisioning() { customProvisioningCount += 1 }
+    public func endProvisioning() { customProvisioningCount = max(0, customProvisioningCount - 1) }
 
     public init() {}
 
@@ -175,7 +186,11 @@ public final class NetworkTrafficMonitor {
         txHistory.removeFirst(); txHistory.append(txStep); rxHistory.removeFirst(); rxHistory.append(rxStep)
 
         let torState: TorState = (policy.cloudTorRunning || policy.walletTorRunning) ? .on : ((policy.cloudTorStarting || policy.walletTorStarting) ? .starting : .off)
-        let (verdict, anomaly) = Self.evaluatePolicy(profileRaw: policy.profileRaw, torState: torState, torBps: torTxStep &+ torRxStep, directBps: dirTxStep &+ dirRxStep, externalSockets: sockets)
+        let effProvisioning = policy.provisioningActive || customProvisioningCount > 0
+        let (verdict, anomaly) = Self.evaluatePolicy(
+            profileRaw: policy.profileRaw, torState: torState, torBps: torTxStep &+ torRxStep, directBps: dirTxStep &+ dirRxStep,
+            externalSockets: sockets, provisioningActive: effProvisioning, offlineSessionEnforced: policy.offlineSessionEnforced
+        )
         if verdict.isAnomaly, let anomaly, snapshot.verdict != verdict {
             logger.warning("network policy alert [\(policy.profileRaw, privacy: .public)]: \(anomaly, privacy: .public)")
         }
@@ -186,7 +201,8 @@ public final class NetworkTrafficMonitor {
             torTotalUploadBytes: torTxTotal, torTotalDownloadBytes: torRxTotal, directTotalUploadBytes: directTxTotal, directTotalDownloadBytes: directRxTotal,
             txHistory: txHistory, rxHistory: rxHistory, torState: torState, cloudTorRunning: policy.cloudTorRunning, walletTorRunning: policy.walletTorRunning,
             policyRaw: policy.profileRaw, verdict: verdict, anomalyMessage: anomaly, processes: procSamples, externalSockets: sockets,
-            watcherActive: nettopProcess?.isRunning == true || gotFrame, backend: "nettop -t external + Darwin proc_pidfdinfo"
+            watcherActive: nettopProcess?.isRunning == true || gotFrame, backend: "nettop -t external + Darwin proc_pidfdinfo",
+            provisioningActive: effProvisioning, offlineSessionEnforced: policy.offlineSessionEnforced
         )
     }
 
@@ -203,19 +219,31 @@ public final class NetworkTrafficMonitor {
         let l = name.lowercased(); return l == "tor" || l == "tor.real"
     }
 
-    public nonisolated static func evaluatePolicy(profileRaw: String, torState: TorState, torBps: UInt64, directBps: UInt64, externalSockets: [ExternalSocket]) -> (PolicyVerdict, String?) {
+    public nonisolated static func evaluatePolicy(
+        profileRaw: String, torState: TorState, torBps: UInt64, directBps: UInt64, externalSockets: [ExternalSocket],
+        provisioningActive: Bool = false, offlineSessionEnforced: Bool = false
+    ) -> (PolicyVerdict, String?) {
         let directSockets = externalSockets.filter { !$0.isTor }
-        if profileRaw == "localOnly" {
-            if torBps > 0 || directBps > 0 || !externalSockets.isEmpty {
+        let anyExternal = torBps > 0 || directBps > 0 || !externalSockets.isEmpty
+        if offlineSessionEnforced {
+            if anyExternal {
                 let t = externalSockets.first.map { "\($0.processName) → \($0.remoteAddress):\($0.remotePort)" } ?? "Cloak process tree"
-                return (.localOnlyLeak, "External network activity detected while Local Only is enabled (\(t)).")
+                return (.offlineSessionLeak, "External network activity observed while Offline Session is enabled (\(t)).")
+            }
+            return (.quiet, nil)
+        }
+        if profileRaw == "localOnly" {
+            if anyExternal {
+                if provisioningActive { return (.authorizedProvisioning, nil) }
+                let t = externalSockets.first.map { "\($0.processName) → \($0.remoteAddress):\($0.remotePort)" } ?? "Cloak process tree"
+                return (.localOnlyLeak, "Unexpected external network activity observed while Local Only is enabled (\(t)).")
             }
             return (.quiet, nil)
         }
         if profileRaw == "anonCloud" {
             if directBps > 0 || !directSockets.isEmpty {
                 let t = directSockets.first.map { "\($0.processName) → \($0.remoteAddress):\($0.remotePort)" } ?? "non-Tor Cloak process"
-                return (.torOnlyDirectLeak, "Non-Tor external traffic detected while Tor Only (zkAPI) is active (\(t)).")
+                return (.torOnlyDirectLeak, "Non-Tor external traffic observed while Tor Only (zkAPI) is active (\(t)).")
             }
             return (torState == .on || torBps > 0 || !externalSockets.isEmpty) ? (.torActive, nil) : (.quiet, nil)
         }
