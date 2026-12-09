@@ -173,6 +173,12 @@ impl Parity070State {
                 (src, note, cfg.surplus_uncertain_payment.is_some())
             }
             DoorRoute::Zkapi => ("zkAPI one-time key deposit".to_string(), Some("Anonymous single-use key".to_string()), false),
+            DoorRoute::PrimeInference => ("Prime Inference account (local spend cap)".to_string(), Some(cloak_core::PRIME_LOCAL_SPEND_CAP_DISCLAIMER.to_string()), false),
+            DoorRoute::OpenRouter => ("OpenRouter account (API key / PKCE)".to_string(), Some(cloak_door::OpenRouterZdrStatus::evaluate(cfg.openrouter_require_zdr, None).badge().to_string()), false),
+            DoorRoute::Engy => ("Engy (SN53) account credits".to_string(), Some(if cfg.engy_require_zdr { "ZDR required (fail-closed 503)" } else { "Standard Engy worker pool" }.to_string()), false),
+            DoorRoute::DeepInfra => ("DeepInfra direct account".to_string(), Some("Direct serving host (no gateway)".to_string()), false),
+            DoorRoute::AkashMl => ("AkashML direct account".to_string(), Some("Transient with up to 30-day error-log exception".to_string()), false),
+            DoorRoute::Chutes => ("Chutes (SN64) account".to_string(), Some(cloak_door::CHUTES_STANDARD_HTTPS_WARNING.to_string()), false),
         };
         estimate_cloud_cost(route, model, messages, in_p, out_p, funding_source, capacity_note, is_warning)
     }

@@ -4,7 +4,7 @@ import {
   VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime,
   type AppStateSnapshot, type ChainBalanceSummaryDto, type FirewallRulePatch,
   type MemoryDto, type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness,
-  type ProviderCredentialsStatusDto, type StartupCheck, type VaultExportResultDto, type VaultImportResultDto,
+  type ProviderCredentialsStatusDto, type ProviderDefinitionDto, type StartupCheck, type VaultExportResultDto, type VaultImportResultDto,
   type VaultInspectResultDto, type VaultWalletDto, type VaultWalletKind, type VeniceConnectionCheckDto,
   type VeniceCreditBalanceDto, type VenicePays,
 } from "../types/cloak";
@@ -21,6 +21,7 @@ import { AlertBanner, ConfirmActionBar, CopyButton, FormRow, MetricStrip, Progre
 import { BridgeModal } from "../components/BridgeModal";
 import { CloudSpendActivitySection } from "../components/CloudSpendActivitySection";
 import { NearTracesModal } from "../components/NearTracesModal";
+import { PrivacyFactMatrix } from "../components/PrivacyFactMatrix";
 import { SurplusProviderSection } from "../components/SurplusProviderSection";
 import { VeniceAccountCreditSection } from "../components/VeniceAccountCreditSection";
 import { WalletTermsGateCard, WalletTermsModal } from "../components/WalletTermsGate";
@@ -87,6 +88,8 @@ export function PrivateCloudView({
   const [daemonBusy, setDaemonBusy] = useState<{ tor?: boolean; vm?: boolean }>({}), [phase3Error, setPhase3Error] = useState<string | null>(null), [memory, setMemory] = useState<MemoryDto | null>(null);
   const [nearKeyDraft, setNearKeyDraft] = useState(""), [nearModel, setNearModel] = useState(NEAR_DEFAULT_MODEL), [nearBusy, setNearBusy] = useState<"key" | "verify" | null>(null), [nearProof, setNearProof] = useState<NearAttestationResultDto | null>(null), [nearError, setNearError] = useState<string | null>(null);
   const [veniceKeyDraft, setVeniceKeyDraft] = useState(""), [veniceBusy, setVeniceBusy] = useState<"key" | "test" | null>(null), [veniceCheck, setVeniceCheck] = useState<VeniceConnectionCheckDto | null>(null), [veniceError, setVeniceError] = useState<string | null>(null);
+  const [providerDefs, setProviderDefs] = useState<ProviderDefinitionDto[]>([]), [compatDraft, setCompatDraft] = useState(""), [compatBusy, setCompatBusy] = useState(false), [compatNote, setCompatNote] = useState<string | null>(null);
+  const [primeTeamDraft, setPrimeTeamDraft] = useState(state.primeTeamId ?? ""), [orHostsDraft, setOrHostsDraft] = useState((state.openrouterAllowedHosts ?? []).join(", ")), [engyRegionsDraft, setEngyRegionsDraft] = useState((state.engyAllowedRegions ?? []).join(", "));
   const [newWallet, setNewWallet] = useState<{ kind: VaultWalletKind; label: string; busy: boolean; error: string | null }>({ kind: "venice", label: "", busy: false, error: null });
   const [exp, setExp] = useState<{ path: string; pass: string; confirm: string; busy: boolean; error: string | null; res: VaultExportResultDto | null }>({ path: "regents-cloak-backup.cloakvault", pass: "", confirm: "", busy: false, error: null, res: null });
   const [imp, setImp] = useState<{ path: string; pass: string; busy: boolean; error: string | null; inspect: VaultInspectResultDto | null; res: VaultImportResultDto | null }>({ path: "", pass: "", busy: false, error: null, inspect: null, res: null });
@@ -114,6 +117,7 @@ export function PrivateCloudView({
   }, [onCredentialsUpdated, onPhase3StatusUpdated, termsAccepted, profile]);
 
   useEffect(() => { void refreshCloudState(); }, [refreshCloudState, profile, termsAccepted]);
+  useEffect(() => { void cloakIpc.listProviderDefinitions().then(setProviderDefs).catch(() => {}); }, []);
   useEffect(() => {
     if (activeTab !== "zkapi") return;
     let live = true, timer: number | undefined;
@@ -435,6 +439,47 @@ export function PrivateCloudView({
               </Disclosure>
             </div>
           )}
+
+          {(activeTab === "prime_inference" || activeTab === "openrouter" || activeTab === "engy" || activeTab === "deepinfra" || activeTab === "akashml" || activeTab === "chutes") && (() => {
+            const def = providerDefs.find((d) => d.id === activeTab);
+            const hasKey = Boolean(creds?.configuredProviders?.includes(activeTab));
+            const saveCompat = async (val: string | null) => {
+              setCompatBusy(true); setCompatNote(null);
+              try { const next = await cloakIpc.setProviderApiKey(activeTab, val); setCreds(next); onCredentialsUpdated(next); setCompatDraft(""); onAnnounce(val ? "Provider key saved" : "Provider key cleared"); }
+              catch (e) { setCompatNote(errText(e)); } finally { setCompatBusy(false); }
+            };
+            const disclaimer = activeTab === "prime_inference" ? "This cap is enforced locally by Regents Cloak. Prime Inference API keys do not expose an automatic remote spend cap; review billing in your Prime Intellect account."
+              : activeTab === "chutes" ? `Standard HTTPS — selecting a TEE model here does NOT enable client-side encryption.${state.platform === "windows" ? " Chutes Attested E2EE is unavailable on Windows." : ""}` : null;
+            return (
+              <ProviderCard title={def?.displayName ?? activeTab} rail={def?.baseUrl ?? ""} summary={activeTab === "prime_inference" ? "Prime Hosted vs Prime Gateway models are kept strictly separate. Local spend caps are enforced on-device." : activeTab === "openrouter" ? "Hard provider allowlist (allow_fallbacks: false), plugins disabled by default, zero attribution headers by default, honest ZDR/Safety Retention disclosure." : activeTab === "engy" ? "Independent ZDR, region, and TOPLOC proof toggles. Fails closed on 503; TOPLOC proofs are tagged unverified." : activeTab === "akashml" ? "Direct AkashML host. Transient inputs with up to 30-day error-log exception; verification status: none." : activeTab === "chutes" ? "Standard HTTPS is strictly separated from Attested ML-KEM-768 E2EE (zero silent fallback to HTTPS)." : "Direct OpenAI-compatible serving host with no gateway intermediary."}
+                status={hasKey ? <StatusPill tone="green" icon={<KeyRound aria-hidden="true" className="h-3 w-3" />}>Key saved</StatusPill> : <StatusPill tone="neutral">No key saved</StatusPill>}
+                advancedOpen={Boolean(openAdvanced[activeTab])} onToggleAdvanced={() => toggleAdv(activeTab)}
+                advancedContent={
+                  <div className="space-y-3">
+                    {activeTab === "prime_inference" && <>
+                      <ToggleRow title="Show Prime Gateway models" description="Shows third-party gateway models alongside Prime Hosted models (labeled separately)." checked={state.primeShowGatewayModels ?? true} onChange={(v) => void cloakIpc.updateSettings({ primeShowGatewayModels: v }).then(onStateUpdated)} />
+                      <ToggleRow bordered title="Route Prime through Tor (experimental)" description="Off by default. Hides your IP via Sealed VM Tor." disabled={profile !== "privateCloud"} checked={state.primeTor ?? false} onChange={(v) => void cloakIpc.updateSettings({ primeTor: v }).then(onStateUpdated)} />
+                      <div className="flex gap-2 items-center"><input value={primeTeamDraft} onChange={(e) => setPrimeTeamDraft(e.target.value)} placeholder="Optional X-Prime-Team-ID" className="cloak-input flex-1" /><button type="button" className="cloak-btn-secondary" onClick={() => void cloakIpc.updateSettings({ primeTeamId: primeTeamDraft.trim() || null }).then(onStateUpdated)}>Save Team ID</button></div>
+                    </>}
+                    {activeTab === "openrouter" && <>
+                      <ToggleRow title="Request ZDR endpoints" description="Sets provider.zdr = true. Verify Safety Retention is disabled in your OpenRouter account for strict ZDR." checked={state.openrouterRequireZdr ?? false} onChange={(v) => void cloakIpc.updateSettings({ openrouterRequireZdr: v }).then(onStateUpdated)} />
+                      <div className="flex gap-2 items-center"><input value={orHostsDraft} onChange={(e) => setOrHostsDraft(e.target.value)} placeholder="Hard host allowlist (comma-separated, allow_fallbacks: false)" className="cloak-input flex-1" /><button type="button" className="cloak-btn-secondary" onClick={() => void cloakIpc.updateSettings({ openrouterAllowedHosts: orHostsDraft.split(",").map((s) => s.trim()).filter(Boolean) }).then(onStateUpdated)}>Save Allowlist</button></div>
+                      <button type="button" className="cloak-btn-secondary" onClick={() => void cloakIpc.startOpenRouterPkce(45123).then((p) => setCompatNote(`OpenRouter PKCE ready: ${p.authUrl}`)).catch((e) => setCompatNote(errText(e)))}>Connect via OpenRouter PKCE…</button>
+                    </>}
+                    {activeTab === "engy" && <>
+                      <ToggleRow title="Require Certified ZDR (fail-closed 503)" description="Refuses to relax constraints if no eligible ZDR worker is available." checked={state.engyRequireZdr ?? false} onChange={(v) => void cloakIpc.updateSettings({ engyRequireZdr: v }).then(onStateUpdated)} />
+                      <ToggleRow bordered title="Request TOPLOC proof (unverified)" description="Requests TOPLOC receipt metadata; verifying TOPLOC requires rerunning the model on suitable hardware." checked={state.engyRequestToploc ?? false} onChange={(v) => void cloakIpc.updateSettings({ engyRequestToploc: v }).then(onStateUpdated)} />
+                      <div className="flex gap-2 items-center"><input value={engyRegionsDraft} onChange={(e) => setEngyRegionsDraft(e.target.value)} placeholder="Allowed regions (comma-separated, e.g. eu-west, us-east)" className="cloak-input flex-1" /><button type="button" className="cloak-btn-secondary" onClick={() => void cloakIpc.updateSettings({ engyAllowedRegions: engyRegionsDraft.split(",").map((s) => s.trim()).filter(Boolean) }).then(onStateUpdated)}>Save Regions</button></div>
+                    </>}
+                    {activeTab !== "prime_inference" && activeTab !== "openrouter" && activeTab !== "engy" && <p className="text-[12px] text-sec">Origin-pinned direct HTTPS transport (`redirect::Policy::none()`). Interrupted streams mark usage CostPending/unresolved.</p>}
+                  </div>
+                }>
+                {def && <PrivacyFactMatrix def={def} disclaimer={disclaimer} />}
+                <ApiKeyForm id={`${activeTab}-api-key`} label={`${def?.displayName ?? activeTab} API key`} hasKey={hasKey} draft={compatDraft} busy={compatBusy} onChange={setCompatDraft} onSave={() => saveCompat(compatDraft.trim())} onClear={() => saveCompat(null)} />
+                {compatNote && <p className="text-[12px] text-sec break-all">{compatNote}</p>}
+              </ProviderCard>
+            );
+          })()}
 
           {activeTab === "zkapi" && (
             <ProviderCard title="Anon Inference (zkAPI)" rail="Ethereum Mainnet ETH · unlinkable ZK proofs" summary={`Runs in a sealed virtual machine on this ${deviceNoun(state.platform)} with no network card of its own. All its traffic goes over Tor, and its payment disk is encrypted.`}

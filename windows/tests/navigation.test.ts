@@ -50,8 +50,10 @@ test("Local pillars and sub-pages map cleanly without nested sidebars", () => {
 test("Cloud & Credits tabs filter live by security profile", () => {
   assert.deepEqual(allowedCloudTabsForProfile("localOnly"), []);
   assert.deepEqual(allowedCloudTabsForProfile("anonCloud"), ["wallets", "zkapi"]);
-  assert.deepEqual(allowedCloudTabsForProfile("privateCloud"), ["wallets", "near", "boundless", "venice", "surplus", "zkapi"]);
+  assert.deepEqual(allowedCloudTabsForProfile("privateCloud"), ["wallets", "near", "boundless", "venice", "surplus", "prime_inference", "openrouter", "engy", "deepinfra", "akashml", "chutes", "zkapi"]);
   assert.equal(resolveCloudTab("near", "anonCloud"), "wallets");
+  assert.equal(resolveCloudTab("prime_inference", "anonCloud"), "wallets");
+  assert.equal(resolveCloudTab("openrouter", "anonCloud"), "wallets");
   assert.equal(resolveCloudTab("zkapi", "anonCloud"), "zkapi");
   assert.equal(resolveCloudTab("surplus", "privateCloud"), "surplus");
 });

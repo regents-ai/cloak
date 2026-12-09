@@ -14,6 +14,7 @@ extension AppDelegate {
             case .local: true
             case .near: !settings.nearTor
             case .venice, .surplus: !settings.tokenTor
+            case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: true
             case .tempo, .zkapi: false
             }
         }

@@ -74,6 +74,12 @@ struct PrivateCloudPane: View {
                         case .surplus: tokenRail(.surplus, ready: tokenReady) { SurplusFundsSections(surplus: surplusMode, settings: settings, running: tokenReady) }
                         case .venice: tokenRail(.venice, ready: tokenReady) { VeniceFundsSections(venice: veniceMode, settings: settings, running: tokenReady) }
                         case .near: nearSections
+                        case .primeInference: compatSections(providerID: "prime_inference", keychain: .prime, note: "Prime Hosted vs Prime Gateway provenance is kept separate. Tor is opt-in experimental.")
+                        case .openRouter: compatSections(providerID: "openrouter", keychain: .openrouter, note: "Hard provider allowlist (allow_fallbacks: false), plugins disabled by default, zero attribution headers by default, honest ZDR/Safety Retention disclosure.")
+                        case .engy: compatSections(providerID: "engy", keychain: .engy, note: "Independent ZDR, region, and TOPLOC proof toggles. Fails closed on 503; TOPLOC proofs are tagged unverified.")
+                        case .deepInfra: compatSections(providerID: "deepinfra", keychain: .deepinfra, note: "Direct OpenAI-compatible serving host with no gateway intermediary.")
+                        case .akashMl: compatSections(providerID: "akashml", keychain: .akashml, note: "Direct AkashML host. Transient inputs with up to 30-day error-log exception; verification status: none.")
+                        case .chutes: compatSections(providerID: "chutes", keychain: .chutes, note: "Standard HTTPS — selecting a TEE model here does NOT enable client-side encryption. Attested ML-KEM-768 E2EE fails closed with zero fallback to HTTPS.")
                         case .zkapi:
                             PrivateCloudBrandHeader(spec: .zkapi, showFunds: showFunds)
                             if !settings.walletTermsAccepted { Section { walletTermsPrompt } }
@@ -226,7 +232,34 @@ struct PrivateCloudPane: View {
         case .surplus: if settings.walletTermsAccepted && tokenReady { Task { await surplusMode.refresh() } }
         case .venice: if settings.walletTermsAccepted && tokenReady { Task { await veniceMode.refresh() } }
         case .zkapi: if settings.walletTermsAccepted && running { payer.follow() }
+        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: break
         }
+    }
+
+    @ViewBuilder private func compatSections(providerID: String, keychain: ProviderKeychain, note: String) -> some View {
+        Section { PrivacyFactMatrixView(providerID: providerID) }
+        Section { CompatKeyRow(keychain: keychain, providerLabel: activeProvider.title) } footer: { Text(note) }
+    }
+}
+
+private struct CompatKeyRow: View {
+    let keychain: ProviderKeychain; let providerLabel: String
+    @State private var hasKey = false; @State private var draft = ""; @State private var busy = false
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("\(providerLabel) API Key")
+            Spacer()
+            if hasKey && draft.isEmpty {
+                StatusPill("Saved", .ready)
+                Button("Remove", role: .destructive) { busy = true; Task { try? await keychain.remove(); hasKey = false; busy = false } }.controlSize(.small).disabled(busy)
+            } else {
+                SecureField("Paste key", text: $draft).frame(width: 200).disabled(busy)
+                Button("Save") {
+                    let k = draft.trimmingCharacters(in: .whitespacesAndNewlines); guard !k.isEmpty else { return }
+                    busy = true; Task { try? await keychain.store(k); draft = ""; hasKey = true; busy = false }
+                }.controlSize(.small).disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.task(id: providerLabel) { hasKey = (try? await keychain.has()) ?? false }
     }
 }
 

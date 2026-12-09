@@ -13,7 +13,7 @@ export type LocalPage =
   | "datasets" | "archive" | "localAccess" | "overview";
 
 /** Unified Cloud & Credits sub-tabs, matching macOS SettingsView.CloudProviderTab. */
-export type CloudProviderTab = "wallets" | "near" | "boundless" | "venice" | "surplus" | "zkapi";
+export type CloudProviderTab = "wallets" | "near" | "boundless" | "venice" | "surplus" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "zkapi";
 
 /** Slim Settings tabs, matching macOS SettingsView.GeneralSubTab. */
 export type SettingsTab = "preferences" | "status" | "advanced" | "feedback";
@@ -120,6 +120,12 @@ export const CLOUD_PROVIDER_TABS: ReadonlyArray<{ id: CloudProviderTab; label: s
   { id: "boundless", label: "Boundless" },
   { id: "venice", label: "Venice" },
   { id: "surplus", label: "Surplus" },
+  { id: "prime_inference", label: "Prime" },
+  { id: "openrouter", label: "OpenRouter" },
+  { id: "engy", label: "Engy" },
+  { id: "deepinfra", label: "DeepInfra" },
+  { id: "akashml", label: "AkashML" },
+  { id: "chutes", label: "Chutes" },
   { id: "zkapi", label: "Anon Inference" },
 ];
 

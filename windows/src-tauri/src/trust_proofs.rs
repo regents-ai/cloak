@@ -229,6 +229,8 @@ pub fn build_turn_usage(
         DoorRoute::Tempo => unresolved("wallet_payment", "Tempo USDC.e wallet (Boundless)", "Paid from your Tempo USDC.e channel.", "Turn stopped or failed before Boundless settled."),
         DoorRoute::Surplus => unresolved("wallet_payment", "Surplus Intelligence (Base USDC / API key)", "Routed through Surplus Intelligence (see per-turn routing receipt).", "Turn stopped or failed before Surplus Intelligence settled."),
         DoorRoute::Zkapi => unresolved("wallet_payment", "Ethereum ETH deposit (zkAPI)", "Deducted from your 30-day zkAPI ETH deposit.", "Turn stopped or failed before zkAPI settled."),
+        DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes =>
+            unresolved("account_credit", &format!("{} account (API key)", route.display_name()), "Billed to your provider account; per-turn USD cost pending reconciliation.", "Turn stopped or failed — exact provider charge is CostPending/unresolved."),
         DoorRoute::Local => TrustUsageSummary {
             compute_value_micro_usd: Some(0), cost_source: "reported".to_string(), diem_credits_micro_usd: None,
             eth_spent_gwei: None, funding_kind: "account_credit".to_string(), note: "Local inference on this PC.".to_string(),

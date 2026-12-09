@@ -3,7 +3,7 @@ export type SecurityProfile = "localOnly" | "anonCloud" | "privateCloud";
 export type FirewallPreset = "standard" | "strict" | "paranoid";
 export type FirewallLevel = "standard" | "strict" | "paranoid" | "custom";
 export type FirewallRewriteMode = "review" | "automatic" | "off";
-export type DoorRoute = "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi";
+export type DoorRoute = "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes";
 export type TripwireDecision = "block" | "scrubAndSend" | "rerouteLocal";
 export type ProjectRoutePreference = "keepCurrent" | DoorRoute;
 export type OfflineVoiceState = "notDownloaded" | "downloading" | "paused" | "installed" | "failed";
@@ -93,6 +93,10 @@ export interface AppStateSnapshot {
   surplusProviderPin?: string | null; surplusMaxTurnMicroUSD?: number; surplusPreferPermit2Upto?: boolean;
   surplusUncertainPayment?: SurplusPaymentGuard | null; veniceUncertainTopUp?: VeniceTopUpGuard | null;
   localUseAiProfile?: boolean; trayCreditGlance?: CloudCreditGlance | null;
+  primeTor?: boolean; primeTeamId?: string | null; primeShowGatewayModels?: boolean;
+  openrouterRequireZdr?: boolean; openrouterAllowedHosts?: string[]; openrouterAttribution?: boolean;
+  engyRequireZdr?: boolean; engyAllowedRegions?: string[]; engyRequestToploc?: boolean;
+  chutesE2eeEnabled?: boolean;
 }
 export interface DetectedCodingTool { id: string; name: string; path: string; wired: boolean; wsl: boolean; }
 export interface WireOutcome { toolId: string; toolName: string; mode: string; configPath: string; summary: string; launchHint: string | null; }
@@ -166,8 +170,20 @@ export const RESPONSE_EFFORT_META: Record<ResponseEffort, { title: string; detai
 export interface RagFolderDto { id: string; path: string; name: string; fileCount: number; chunkCount: number; tagCount: number; wikilinkCount: number; lastIndexedAt: string | null; watching: boolean; }
 export interface RagIndexSize { fileCount: number; chunkCount: number; bytes: number; }
 export interface RagHitDto { folderId: string; relativePath: string; citation: string; snippet: string; score: number; title: string | null; tags: string[]; wikilinks: string[]; }
+export interface ProviderKeyMetadataDto { label?: string | null; creditLimitMicroUsd?: number | null; usageMicroUsd?: number | null; expiresAt?: string | null; isFreeTier?: boolean | null; checkedAt?: string | null; }
+export interface ProviderDefinitionDto {
+  id: string; displayName: string; doorRoute: DoorRoute; baseUrl: string; torSupport: string; cancellationSemantics: string;
+  supportedPlatforms: { macos: boolean; linux: boolean; windows: boolean };
+  privacyMatrix: {
+    executionLocation: string; accountLinkage: string; plaintextAccess: string; verificationStatus: string;
+    retentionPolicy: { kind: string | { transientWithErrorLogException: { days: number } }; policySource: string; checkedAt: string };
+  };
+}
+export interface OpenRouterPkceDto { authUrl: string; callbackUrl: string; state: string; challenge: string; expiresAt: string; }
 export interface ProviderCredentialsStatusDto {
-  hasNearKey: boolean; hasVeniceKey: boolean; hasSurplusKey?: boolean; nearSidecarAvailable: boolean; nearSidecarPath: string | null;
+  hasNearKey: boolean; hasVeniceKey: boolean; hasSurplusKey?: boolean;
+  configuredProviders?: string[]; providerKeyMeta?: Record<string, ProviderKeyMetadataDto>;
+  nearSidecarAvailable: boolean; nearSidecarPath: string | null;
   senderSidecarAvailable: boolean; torSocksAvailable: boolean; torSocksAddr: string | null; activeLocalServerUrl: string | null;
 }
 export interface SmartPrivateSuggestionDto { preset: SmartPrivatePreset; route: Exclude<DoorRoute, "local">; ready: boolean; }
@@ -334,6 +350,9 @@ export const DOOR_ROUTE_META: Record<DoorRoute, { label: string; shortLabel: str
   local: { label: "Local AI", shortLabel: "On this PC" }, near: { label: "NEAR TEE", shortLabel: "NEAR" },
   venice: { label: "Direct Venice", shortLabel: "Venice" }, tempo: { label: "Boundless Tempo", shortLabel: "Boundless" },
   surplus: { label: "Surplus", shortLabel: "Surplus" }, zkapi: { label: "zkAPI", shortLabel: "zkAPI" },
+  prime_inference: { label: "Prime Inference", shortLabel: "Prime" }, openrouter: { label: "OpenRouter", shortLabel: "OpenRouter" },
+  engy: { label: "Engy (SN53)", shortLabel: "Engy" }, deepinfra: { label: "DeepInfra", shortLabel: "DeepInfra" },
+  akashml: { label: "AkashML", shortLabel: "AkashML" }, chutes: { label: "Chutes (SN64)", shortLabel: "Chutes" },
 };
 export const routeAllowedInProfile = (route: DoorRoute, profile: SecurityProfile) => route === "local" || (route === "zkapi" ? profile !== "localOnly" : profile === "privateCloud");
 export const routeRewords = (route: DoorRoute) => route === "zkapi" || route === "venice" || route === "tempo" || route === "surplus";
@@ -481,6 +500,10 @@ export interface AppSettingsPatch {
   surplusPrivacyLevel?: SurplusPrivacyLevel; surplusRequireZdr?: boolean; surplusTrustedOnly?: boolean;
   surplusRouteObjective?: SurplusRouteObjective; surplusMinDiscountPct?: number | null;
   surplusProviderPin?: string | null; surplusMaxTurnMicroUSD?: number; surplusPreferPermit2Upto?: boolean;
+  primeTor?: boolean; primeTeamId?: string | null; primeShowGatewayModels?: boolean;
+  openrouterRequireZdr?: boolean; openrouterAllowedHosts?: string[]; openrouterAttribution?: boolean;
+  engyRequireZdr?: boolean; engyAllowedRegions?: string[]; engyRequestToploc?: boolean;
+  chutesE2eeEnabled?: boolean;
 }
 export interface CloudCostEstimate {
   route: DoorRoute; model: string; approxInputTokens: number; typicalReplyMinTokens: number; typicalReplyMaxTokens: number;

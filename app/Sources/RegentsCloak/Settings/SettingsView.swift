@@ -41,24 +41,29 @@ struct SettingsView: View {
 
     /// Unified Cloud & Credits tabs: AI Credits first, then each cloud model provider.
     enum CloudProviderTab: String, CaseIterable, Identifiable {
-        case wallets, near, boundless, venice, surplus, zkapi
+        case wallets, near, boundless, venice, surplus, primeInference, openRouter, engy, deepInfra, akashMl, chutes, zkapi
         var id: Self { self }
         var title: String {
             switch self {
             case .wallets: "AI Credits"; case .boundless: "Boundless"; case .near: "NEAR AI"
             case .surplus: "Surplus"; case .venice: "Venice"; case .zkapi: "Anon Inference"
+            case .primeInference: "Prime"; case .openRouter: "OpenRouter"; case .engy: "Engy"
+            case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"
             }
         }
         var symbol: String {
             switch self {
             case .wallets: "creditcard"; case .boundless: "arrow.triangle.branch"; case .near: "cpu"
             case .surplus: "chart.line.downtrend.xyaxis"; case .venice: "bolt.shield"; case .zkapi: "theatermasks"
+            case .primeInference: "sparkles"; case .openRouter: "point.3.connected.trianglepath.dotted"
+            case .engy: "bolt.horizontal.circle"; case .deepInfra: "server.rack"
+            case .akashMl: "cloud"; case .chutes: "lock.shield"
             }
         }
         func isAllowed(in profile: SecurityProfile) -> Bool {
             switch self {
             case .wallets: profile.allowsAnyCloud
-            case .boundless, .surplus, .venice: profile.allowsTokenInference
+            case .boundless, .surplus, .venice, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: profile.allowsTokenInference
             case .near: profile.allowsNear
             case .zkapi: profile.allowsZkAPI
             }

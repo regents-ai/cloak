@@ -62,11 +62,30 @@ const STARTS_FRESH = "The agent won't remember the earlier tasks here.";
 const EFFORT_ICONS: Record<ResponseEffort, typeof Zap> = { low: Zap, medium: Gauge, high: Brain };
 const VISION_NAME_HINTS = ["vision", "-vl", "vl:", "llava", "gemma-3", "gemma3", "qwen3.5", "qwen3.8", "inkling"];
 const PRESETS: ReadonlyArray<{ preset: SmartPrivatePreset; label: string; Icon: typeof Zap }> = [{ preset: "coding", label: "Coding", Icon: CodeXml }, { preset: "reasoning", label: "Reasoning", Icon: Brain }, { preset: "fast", label: "Quick", Icon: Zap }];
-const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = { near: "NEAR TEE · Hardware-attested TEE", surplus: "Surplus · Discounted ZDR · Base USDC", tempo: "Boundless · Local rewrite · Tempo USDC.e", zkapi: "zkAPI · Unlinkable ZK proofs · Tor" };
+const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = {
+  near: "NEAR TEE · Hardware-attested TEE", surplus: "Surplus · Discounted ZDR · Base USDC", tempo: "Boundless · Local rewrite · Tempo USDC.e", zkapi: "zkAPI · Unlinkable ZK proofs · Tor",
+  prime_inference: "Prime Inference · API key (local spend cap)", openrouter: "OpenRouter · Hard host allowlist", engy: "Engy (SN53) · ZDR / Region / TOPLOC",
+  deepinfra: "DeepInfra · Direct serving host", akashml: "AkashML · Direct host (30d error-log exception)", chutes: "Chutes (SN64) · Standard HTTPS / E2EE",
+};
 const SUGGESTED_VENICE: Record<VenicePays, string> = { wallet: "Venice · Zero-retention · Base USDC", key: "Venice · Zero-retention · Venice API key" };
 
-interface ModelLists { near: NearModel[] | null; venice: VeniceModel[] | null; surplus: SurplusModel[] | null; tempo: BoundlessModel[] | null; zkapi: ZkapiModel[] | null; }
-const MODEL_PARSERS: { [R in CloudRoute]: (raw: unknown) => NonNullable<ModelLists[R]> } = { near: parseNearModels, venice: parseVeniceModels, surplus: parseSurplusModels, tempo: parseBoundlessModels, zkapi: parseZkapiModels };
+const parseCompatModels = (raw: unknown): ModelRow[] => {
+  const data = typeof raw === "object" && raw !== null && Array.isArray((raw as { data?: unknown }).data) ? (raw as { data: unknown[] }).data : [];
+  return data.flatMap((v): ModelRow[] => {
+    const e = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null;
+    if (!e || typeof e.id !== "string") return [];
+    const badge = typeof e.hostBadge === "string" ? e.hostBadge : typeof e.owned_by === "string" ? e.owned_by : "Cloud";
+    return [{ id: e.id, name: typeof e.name === "string" ? e.name : e.id, detail: badge }];
+  });
+};
+interface ModelLists {
+  near: NearModel[] | null; venice: VeniceModel[] | null; surplus: SurplusModel[] | null; tempo: BoundlessModel[] | null; zkapi: ZkapiModel[] | null;
+  prime_inference: ModelRow[] | null; openrouter: ModelRow[] | null; engy: ModelRow[] | null; deepinfra: ModelRow[] | null; akashml: ModelRow[] | null; chutes: ModelRow[] | null;
+}
+const MODEL_PARSERS: { [R in CloudRoute]: (raw: unknown) => NonNullable<ModelLists[R]> } = {
+  near: parseNearModels, venice: parseVeniceModels, surplus: parseSurplusModels, tempo: parseBoundlessModels, zkapi: parseZkapiModels,
+  prime_inference: parseCompatModels, openrouter: parseCompatModels, engy: parseCompatModels, deepinfra: parseCompatModels, akashml: parseCompatModels, chutes: parseCompatModels,
+};
 interface DraftTurn { question: ChatMessage; resend: ChatResend; }
 type BoxBack = NonNullable<RewordStop["back"]>;
 interface BoxDraft { prompt: string; text: string; files: ChatAttachment[]; allowScrubAndSend: boolean; back: BoxBack; }
@@ -266,7 +285,7 @@ export function ChatView({
   const boxHeld = chat.unsent !== null || (rewordsHere && (rewordingChat !== undefined || !canReword));
   const [switching, setSwitching] = useState<{ to: DoorRoute; from: DoorRoute; turns: number; go: (chatId: string, fresh: boolean) => void } | null>(null);
   const [suggesting, setSuggesting] = useState(false), [suggestions, setSuggestions] = useState<SmartPrivateSuggestionDto[] | null>(null);
-  const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, surplus: null, tempo: null, zkapi: null });
+  const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, surplus: null, tempo: null, zkapi: null, prime_inference: null, openrouter: null, engy: null, deepinfra: null, akashml: null, chutes: null });
   const [surplusFilter, setSurplusFilter] = useState(""), [nearFailed, setNearFailed] = useState(false), loads = useRef(new Map<CloudRoute, Promise<unknown>>());
   const [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null), [builtIns, setBuiltIns] = useState<GgufModelStatusDto[]>([]), [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set());
   const [looking, setLooking] = useState(false), lookGen = useRef(0), [useRag, setUseRag] = useState(true), [prompt, setPrompt] = useState("");
@@ -310,9 +329,14 @@ export function ChatView({
       { route: "surplus", label: "Surplus", enabled: ok("surplus"), tooltip: ok("surplus") ? "Discounted zero-retention routing across 500+ models via isolated Base USDC or Surplus API key." : ROUTE_OFF },
     ];
     if (tempoAvailable) modes.push({ route: "tempo", label: "Boundless", enabled: ok("tempo"), tooltip: ok("tempo") ? "Boundless, paid per prompt in USDC.e." : ROUTE_OFF });
+    for (const r of ["prime_inference", "openrouter", "engy", "deepinfra", "akashml", "chutes"] as const) {
+      if (credentialsStatus?.configuredProviders?.includes(r)) {
+        modes.push({ route: r, label: DOOR_ROUTE_META[r].shortLabel, enabled: ok(r), tooltip: ok(r) ? SUGGESTED_PROVIDER[r] : ROUTE_OFF });
+      }
+    }
     modes.push({ route: "zkapi", label: "zkAPI", enabled: ok("zkapi"), badge: zkapiReady ? "Live" : "VM stopped", tooltip: !ok("zkapi") ? ROUTE_OFF : cloakRunning ? `Anonymous, over Tor through the ${sealedVmName(state.platform)}.` : `Anonymous, over Tor through the ${sealedVmName(state.platform)}. Cloak starts when you send.` });
     return modes;
-  }, [state.securityProfile, state.platform, tempoAvailable, zkapiReady, cloakRunning]);
+  }, [state.securityProfile, state.platform, tempoAvailable, zkapiReady, cloakRunning, credentialsStatus?.configuredProviders]);
 
   const loadModels = <R extends CloudRoute>(listRoute: R): Promise<NonNullable<ModelLists[R]>> => {
     const running = loads.current.get(listRoute) as Promise<NonNullable<ModelLists[R]>> | undefined;
@@ -360,6 +384,10 @@ export function ChatView({
     if (route === "venice") { const rows = cloudChoices("venice", veniceRows(lists.venice ?? [], state.veniceAllTiers)); return { rows, red: [], status: rows.length ? null : "Venice models will appear when Cloak can reach Venice.", note: null }; }
     if (route === "surplus") { const all = lists.surplus ?? SURPLUS_CATALOG, q = surplusFilter.trim().toLowerCase(), rows = cloudChoices("surplus", surplusRows(q ? all.filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)) : all)); return { rows, red: [], status: rows.length ? null : "No Surplus models match that search.", note: null }; }
     if (route === "tempo") { const rows = cloudChoices("tempo", boundlessRows(lists.tempo ?? [])); return { rows, red: [], status: rows.length ? null : "Set up Boundless in Cloud & Credits to load its model list.", note: null }; }
+    if (route === "prime_inference" || route === "openrouter" || route === "engy" || route === "deepinfra" || route === "akashml" || route === "chutes") {
+      const rows = cloudChoices(route, lists[route] ?? []);
+      return { rows, red: [], status: rows.length ? null : `Save your ${DOOR_ROUTE_META[route].label} key in Cloud & Credits to load models.`, note: null };
+    }
     const rows = cloudChoices("zkapi", zkapiRows(lists.zkapi ?? []));
     return { rows, red: [], status: rows.length ? null : "Start Cloak to load zkAPI models.", note: null };
   }, [route, looking, managed, builtIns, downloading, localServers, lists, nearFailed, state.veniceAllTiers, surplusFilter]);

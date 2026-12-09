@@ -38,6 +38,12 @@ public struct ProviderKeychain: Sendable {
     public static let near = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.near"), account: "near", label: "Regents Cloak NEAR key")
     public static let venice = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.venice"), account: "venice", label: "Regents Cloak Venice key")
     public static let surplus = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.surplus"), account: "surplus", label: "Regents Cloak Surplus key")
+    public static let prime = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.prime"), account: "prime_inference", label: "Regents Cloak Prime Inference key")
+    public static let openrouter = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.openrouter"), account: "openrouter", label: "Regents Cloak OpenRouter key")
+    public static let engy = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.engy"), account: "engy", label: "Regents Cloak Engy key")
+    public static let deepinfra = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.deepinfra"), account: "deepinfra", label: "Regents Cloak DeepInfra key")
+    public static let akashml = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.akashml"), account: "akashml", label: "Regents Cloak AkashML key")
+    public static let chutes = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.chutes"), account: "chutes", label: "Regents Cloak Chutes key")
 
     private var item: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]

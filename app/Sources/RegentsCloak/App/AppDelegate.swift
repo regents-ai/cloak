@@ -2,10 +2,11 @@ import AppKit
 import CloakChat
 import CloakControl
 import CloakDarkbloom
+import CloakDoor
+import CloakFFI
+import CloakSupervisor
 import CoreGraphics
 import IOKit.ps
-import CloakDoor
-import CloakSupervisor
 import os
 import SwiftUI
 
@@ -250,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AppSettings.standard.nearTor ? supervisor.torSocket.map { .tor(socket: $0, near: Chat.newIdentity(), intel: Chat.newIdentity()) } : .direct
         }
         let mapRail: @Sendable (Door.MacRoute) -> PrivateCloudRail? = {
-            switch $0 { case .near: .near; case .venice: .venice; case .surplus: .surplus; case .tempo: .boundless; case .zkapi: .zkapi; case .local: nil }
+            switch $0 { case .near: .near; case .venice: .venice; case .surplus: .surplus; case .tempo: .boundless; case .zkapi: .zkapi; default: nil }
         }
 
         let localComplete: @Sendable (Data) async throws -> Data = { body in
@@ -488,6 +489,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 preferredSurplusModel: {
                     UserDefaults.standard.data(forKey: AppSettings.Key.surplusModel.rawValue).flatMap { try? JSONDecoder().decode(SurplusChoice.self, from: $0) }?.id ?? Surplus.defaultModelID
                 },
+                compatModels: { route in try await Self.compatDoorHTTP(route: route, suffix: "/models", method: "GET", body: nil) },
+                compatComplete: { route, body, _ in try await Self.compatDoorHTTP(route: route, suffix: "/chat/completions", method: "POST", body: body) },
                 preferredModel: { payment in
                     switch payment {
                     case .zkapi: AppSettings.vModel(in: .standard)
@@ -511,6 +514,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .surplus: "\(tokenTor ? "Tor" : "Direct HTTPS") · Surplus Intelligence"
                     case .tempo: "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless (Tempo USDC.e)\(AppSettings.boundlessAttribution(in: d) ? " · User-Agent: Cloak" : "")"
                     case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
+                    case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
+                        "Direct HTTPS · \(route.providerName)"
                     }
                 },
                 boundlessAttribution: { AppSettings.boundlessAttribution(in: .standard) },
@@ -549,5 +554,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return await PermissionPromptHUDController.shared.decide(for: prompt)
         }
         return instance
+    }
+
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
+    private nonisolated static func compatDoorHTTP(route: Door.MacRoute, suffix: String, method: String, body: Data?) async throws -> Data {
+        struct ValReq: Encodable { let providerId, url: String }; struct ValRes: Decodable { let allowed: Bool; let reason: String? }
+        let spec: (id: String, base: String, kc: ProviderKeychain)? = switch route {
+        case .primeInference: ("prime_inference", "https://api.pinference.ai/api/v1", .prime)
+        case .openRouter: ("openrouter", "https://openrouter.ai/api/v1", .openrouter)
+        case .engy: ("engy", "https://api.engy.ai/v1", .engy)
+        case .deepInfra: ("deepinfra", "https://api.deepinfra.com/v1/openai", .deepinfra)
+        case .akashMl: ("akashml", "https://api.akashml.com/v1", .akashml)
+        case .chutes: ("chutes", "https://llm.chutes.ai/v1", .chutes)
+        default: nil
+        }
+        guard let spec else { throw LocalServerDiscovery.DiscoveryError.unreachable("Unsupported compat route \(route.rawValue)") }
+        let urlStr = spec.base + suffix
+        let check: ValRes = try CloakFFI.invoke("providers.validate_url", params: ValReq(providerId: spec.id, url: urlStr))
+        guard check.allowed, let url = URL(string: urlStr) else { throw LocalServerDiscovery.DiscoveryError.unreachable(check.reason ?? "Origin not in compiled allowlist.") }
+        var req = URLRequest(url: url); req.httpMethod = method; req.httpBody = body; req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        if let key = try? spec.kc.key(), !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        else if method == "POST" { throw LocalServerDiscovery.DiscoveryError.unreachable("Save a \(route.providerName) API key in Settings → Cloud first.") }
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, resp) = try await session.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 502
+        guard (200..<300).contains(code) else { throw LocalServerDiscovery.DiscoveryError.unreachable("\(route.providerName) returned HTTP \(code).") }
+        return data
     }
 }

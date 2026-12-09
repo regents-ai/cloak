@@ -452,4 +452,22 @@ mod tests {
         let ex = call("taskmarket.export_lora_jsonl", json!({ "dataDir": tm_dir, "outputPath": tmp.path().join("out.jsonl") }));
         assert_eq!(ex["result"]["exportedCount"], 1);
     }
+
+    #[test]
+    fn provider_registry_prime_catalog_openrouter_and_grants_ffi_roundtrip() {
+        let defs = call("providers.list_definitions", json!({}));
+        assert_eq!(defs["ok"], true);
+        assert_eq!(defs["result"].as_array().unwrap().len(), 12);
+        let prime_m = call("providers.privacy_matrix", json!({ "providerId": "prime_inference" }));
+        assert!(prime_m["result"]["localSpendCapDisclaimer"].as_str().unwrap().contains("enforced locally"));
+        let bad_url = call("providers.validate_url", json!({ "providerId": "prime_inference", "url": "https://evil.example/api/v1/models" }));
+        assert_eq!(bad_url["result"]["allowed"], false);
+        let parsed = call("prime.parse_models", json!({ "body": r#"{"data":[{"id":"qwen/qwen3-235b-a22b","owned_by":"prime-intellect"},{"id":"openai/gpt-5","owned_by":"openai"}]}"# }));
+        assert_eq!(parsed["result"][0]["hostClass"], "primeHosted");
+        assert_eq!(parsed["result"][1]["hostClass"], "primeGateway");
+        let zdr = call("openrouter.zdr_status", json!({ "zdrRequested": true, "safetyRetentionDisabled": null }));
+        assert_eq!(zdr["result"]["status"], "safetyRetentionPossible");
+        let cat = call("catalog.load_verified", json!({}));
+        assert_eq!(cat["result"]["schemaVersion"], 1);
+    }
 }

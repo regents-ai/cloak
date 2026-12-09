@@ -163,6 +163,10 @@ camel_struct!(pub struct AppStateSnapshot {
     pub surplus_prefer_permit2_upto: bool, pub surplus_uncertain_payment: Option<SurplusPaymentGuard>,
     pub venice_uncertain_top_up: Option<cloak_core::VeniceTopUpGuard>,
     pub local_use_ai_profile: bool, pub tray_credit_glance: Option<CloudCreditGlance>,
+    pub prime_tor: bool, pub prime_team_id: Option<String>, pub prime_show_gateway_models: bool,
+    pub openrouter_require_zdr: bool, pub openrouter_allowed_hosts: Vec<String>, pub openrouter_attribution: bool,
+    pub engy_require_zdr: bool, pub engy_allowed_regions: Vec<String>, pub engy_request_toploc: bool,
+    pub chutes_e2ee_enabled: bool,
 });
 
 camel_struct!(pub struct ConnectedAppDto {
@@ -375,6 +379,8 @@ impl RagFolderDto {
 
 camel_struct!(pub struct ProviderCredentialsStatusDto {
     pub has_near_key: bool, pub has_venice_key: bool, pub has_surplus_key: bool,
+    pub configured_providers: Vec<String>,
+    pub provider_key_meta: BTreeMap<String, cloak_core::ProviderKeyMetadata>,
     pub near_sidecar_available: bool, pub near_sidecar_path: Option<String>,
     pub sender_sidecar_available: bool, pub tor_socks_available: bool,
     pub tor_socks_addr: Option<String>, pub active_local_server_url: Option<String>,
@@ -415,6 +421,13 @@ camel_struct!(@plain #[derive(Default)] pub struct AppSettingsPatch {
     #[serde(default, deserialize_with = "deserialize_some")] pub surplus_provider_pin: Option<Option<String>>,
     #[serde(rename = "surplusMaxTurnMicroUSD", alias = "surplusMaxTurnMicroUsd")] pub surplus_max_turn_micro_usd: Option<u64>,
     pub surplus_prefer_permit2_upto: Option<bool>,
+    pub prime_tor: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_some")] pub prime_team_id: Option<Option<String>>,
+    pub prime_show_gateway_models: Option<bool>,
+    pub openrouter_require_zdr: Option<bool>, pub openrouter_allowed_hosts: Option<Vec<String>>,
+    pub openrouter_attribution: Option<bool>, pub engy_require_zdr: Option<bool>,
+    pub engy_allowed_regions: Option<Vec<String>>, pub engy_request_toploc: Option<bool>,
+    pub chutes_e2ee_enabled: Option<bool>,
 });
 
 camel_struct!(pub struct UnifiedActivityEntryDto {

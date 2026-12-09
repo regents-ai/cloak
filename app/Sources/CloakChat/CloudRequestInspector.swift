@@ -105,6 +105,7 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
     }
 
     public static func unresolvedZkAPI(reason: String? = nil) -> CloudUsageReceipt { unresolved(fundingKind: .walletPayment, rail: "Ethereum ETH deposit (zkAPI)", subject: "zkAPI ETH charge", reason: reason) }
+    public static func unresolvedProvider(rail: String, reason: String? = nil) -> CloudUsageReceipt { unresolved(fundingKind: .accountCredit, rail: rail, subject: "provider charge", reason: reason) }
 
     public var spendingSummaryMethod: String { railLabel.flatMap { $0.isEmpty ? nil : $0 } ?? (fundingKind == .accountCredit ? "Venice account — DIEM / credits" : "Base USDC wallet (Venice x402)") }
     public var fundingLabel: String {

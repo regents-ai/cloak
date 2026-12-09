@@ -97,13 +97,21 @@ public final class Door {
 
     public enum MacRoute: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
         case local, near, venice, surplus, tempo, zkapi
+        case primeInference = "prime_inference", openRouter = "openrouter", engy, deepInfra = "deepinfra", akashMl = "akashml", chutes
         public var id: Self { self }; public var isCloud: Bool { self != .local }
-        public var providerName: String { switch self { case .local: "Local"; case .near: "NEAR AI"; case .venice: "Venice"; case .surplus: "Surplus"; case .tempo: "Boundless"; case .zkapi: "Anon Inference" } }
+        public var isCompatCloud: Bool { switch self { case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: true; default: false } }
+        public var providerName: String { switch self {
+        case .local: "Local"; case .near: "NEAR AI"; case .venice: "Venice"; case .surplus: "Surplus"; case .tempo: "Boundless"; case .zkapi: "Anon Inference"
+        case .primeInference: "Prime Inference"; case .openRouter: "OpenRouter"; case .engy: "Engy"; case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"
+        } }
         public var title: String { switch self {
         case .local: "Local · Free"; case .near: "NEAR AI"; case .venice: "Venice · DIEM / Credits or Base USDC"
         case .surplus: "Surplus · Base USDC x402 / Key"; case .tempo: "Boundless · Tempo USDC.e"; case .zkapi: "Anon Inference · Unlinkable ETH"
+        case .primeInference: "Prime Inference · API Key"; case .openRouter: "OpenRouter · API Key / PKCE"
+        case .engy: "Engy (SN53) · API Key"; case .deepInfra: "DeepInfra · Direct API Key"
+        case .akashMl: "AkashML · Direct API Key"; case .chutes: "Chutes (SN64) · API Key"
         } }
-        public var usesSpendLedger: Bool { switch self { case .zkapi, .tempo, .venice, .surplus: true; case .local, .near: false } }
+        public var usesSpendLedger: Bool { self != .local && self != .near }
     }
 
     public struct Parts: Sendable {
@@ -113,6 +121,8 @@ public final class Door {
         let localModels, nearModels, veniceModels, surplusModels: @Sendable () async throws -> Data
         let localComplete, localEmbeddings, nearComplete: @Sendable (Data) async throws -> Data
         let veniceComplete, surplusComplete: @Sendable (Data, String) async throws -> Data
+        let compatModels: @Sendable (MacRoute) async throws -> Data
+        let compatComplete: @Sendable (MacRoute, Data, String) async throws -> Data
         let decisionServerURL, preferredVeniceModel, preferredSurplusModel, forcedModel: @Sendable () -> String?
         let venicePays: @Sendable () -> VeniceChat.Pays, preferredModel: @Sendable (Payment) -> String?
         let spendLedger: SpendLedger, spendPolicy: @Sendable () -> SpendPolicy, requestMaxMicroUSD: @Sendable (Payment) -> UInt64
@@ -134,6 +144,8 @@ public final class Door {
             veniceComplete: (@Sendable (Data, String) async throws -> Data)? = nil, venicePays: @escaping @Sendable () -> VeniceChat.Pays = { .wallet },
             preferredVeniceModel: @escaping @Sendable () -> String? = { nil }, surplusModels: (@Sendable () async throws -> Data)? = nil,
             surplusComplete: (@Sendable (Data, String) async throws -> Data)? = nil, preferredSurplusModel: @escaping @Sendable () -> String? = { nil },
+            compatModels: (@Sendable (MacRoute) async throws -> Data)? = nil,
+            compatComplete: (@Sendable (MacRoute, Data, String) async throws -> Data)? = nil,
             preferredModel: @escaping @Sendable (Payment) -> String? = { _ in nil }, forcedModel: @escaping @Sendable () -> String? = { nil },
             spendLedger: SpendLedger = SpendLedger(), spendPolicy: @escaping @Sendable () -> SpendPolicy = { .disabled },
             requestMaxMicroUSD: @escaping @Sendable (Payment) -> UInt64 = { _ in 50_000 },
@@ -155,12 +167,16 @@ public final class Door {
             self.venicePays = venicePays; self.preferredVeniceModel = preferredVeniceModel
             self.surplusModels = surplusModels ?? { throw Failure(503, "surplus_unavailable", "Surplus Intelligence is not configured for Connected Apps.") }
             self.surplusComplete = surplusComplete ?? { _, _ in throw Failure(503, "surplus_unavailable", "Surplus Intelligence is not configured for Connected Apps.") }
+            self.compatModels = compatModels ?? { r in throw Failure(503, "provider_unavailable", "\(r.providerName) is not configured for Connected Apps.") }
+            self.compatComplete = compatComplete ?? { r, _, _ in throw Failure(503, "provider_unavailable", "\(r.providerName) is not configured for Connected Apps.") }
             self.preferredSurplusModel = preferredSurplusModel; self.preferredModel = preferredModel; self.forcedModel = forcedModel
             self.spendLedger = spendLedger; self.spendPolicy = spendPolicy; self.requestMaxMicroUSD = requestMaxMicroUSD
             self.privacyPolicy = privacyPolicy; self.privacyPolicyForProject = privacyPolicyForProject ?? { _ in (privacyPolicy(), nil) }
             self.routeTransportDescription = routeTransportDescription ?? { switch $0 {
             case .local: "On this Mac"; case .near: "Hardware-attested NEAR enclave · \(Near.encryptionLabel)"; case .venice: "Venice AI"
             case .surplus: "Surplus Intelligence"; case .tempo: "Tor · Boundless (Tempo USDC.e)"; case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
+            case .primeInference: "Direct HTTPS · Prime Inference"; case .openRouter: "Direct HTTPS · OpenRouter"; case .engy: "Direct HTTPS · Engy (SN53)"
+            case .deepInfra: "Direct HTTPS · DeepInfra"; case .akashMl: "Direct HTTPS · AkashML"; case .chutes: "Standard HTTPS · Chutes (SN64)"
             } }
             self.boundlessAttribution = boundlessAttribution; self.neuralDetector = neuralDetector
             self.autoFailoverRoutes = autoFailoverRoutes; self.onRailOutcome = onRailOutcome; self.contextProvider = contextProvider
@@ -183,8 +199,8 @@ public final class Door {
     private struct ModelPricing: Sendable, Equatable { let protocolCapMicroUSD: UInt64?, inputPerMillionUSD, outputPerMillionUSD: Double? }
     private struct Ready: Sendable {
         enum Way: Sendable {
-            case payer, wallet(DepositStore), local, near, venice(VeniceChat.Pays), surplus
-            var route: MacRoute { switch self { case .payer: .zkapi; case .wallet: .tempo; case .local: .local; case .near: .near; case .venice: .venice; case .surplus: .surplus } }
+            case payer, wallet(DepositStore), local, near, venice(VeniceChat.Pays), surplus, compat(MacRoute)
+            var route: MacRoute { switch self { case .payer: .zkapi; case .wallet: .tempo; case .local: .local; case .near: .near; case .venice: .venice; case .surplus: .surplus; case .compat(let r): r } }
         }
         enum WireFormat: Sendable { case chatCompletions, anthropic(model: String), responses(model: String) }
         let app: UUID, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
@@ -593,6 +609,8 @@ public final class Door {
         case .near: fresh = try await fetch("near_unavailable", parts.nearModels)
         case .venice: fresh = try await fetch("venice_unavailable", parts.veniceModels)
         case .surplus: fresh = try await fetch("surplus_unavailable", parts.surplusModels)
+        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
+            fresh = try await fetch("provider_unavailable") { try await parts.compatModels(route) }
         }
         if route != .local { modelsCache[route] = (fresh, .now) }; return fresh
     }
@@ -600,7 +618,7 @@ public final class Door {
     private func resolveModel(route: MacRoute, askedModel: String, ordered: [String], forced: String?, side: Side, anthropic: Bool) throws(Failure) -> String {
         let ids = Set(ordered)
         switch route {
-        case .local, .near, .venice, .surplus:
+        case .local, .near, .venice, .surplus, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
             let pref: String? = route == .venice ? parts.preferredVeniceModel() : (route == .surplus ? parts.preferredSurplusModel() : nil)
             if let forced, ids.contains(forced) { return forced }; if ids.contains(askedModel) { return askedModel }
             if let pref, ids.contains(pref) { return pref }; if let first = ordered.first { return first }
@@ -608,7 +626,8 @@ public final class Door {
             case .local: ("local_unavailable", "No local model is ready on this Mac. Download one in Settings → Local Models.")
             case .near: ("near_unavailable", "NEAR AI lists no models right now.")
             case .venice: ("venice_unavailable", "Venice lists no private models right now.")
-            default: ("surplus_unavailable", "Surplus Intelligence lists no models right now.")
+            case .surplus: ("surplus_unavailable", "Surplus Intelligence lists no models right now.")
+            default: ("provider_unavailable", "\(route.providerName) lists no models right now.")
             }
             throw Failure(503, msg.0, msg.1)
         case .tempo, .zkapi:
@@ -672,6 +691,7 @@ public final class Door {
         let way: Ready.Way
         switch route {
         case .local: way = .local; case .near: way = .near; case .venice: way = .venice(parts.venicePays()); case .surplus: way = .surplus; case .zkapi: way = .payer
+        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: way = .compat(route)
         case .tempo:
             let key = try await sealing()
             do { guard try await parts.wallet() != nil else { throw Failure(402, "no_wallet", "Cloak has no wallet yet. Create one in Chat, under Funds.") } }
@@ -738,8 +758,8 @@ public final class Door {
         let plan = Self.planSpendAndCapOutput(body: outboundBody, pricing: pricing, fallbackMinMicroUSD: route == .near ? 1_000 : parts.requestMaxMicroUSD(route == .zkapi ? .zkapi : .tempo), policyEnabled: !caps.isEmpty, effectiveCapMicroUSD: caps.min() ?? .max)
         outboundBody = plan.body; let est = plan.estimatedMaxMicroUSD, estStr = ArcUSDC(microUnits: est).formattedUSD
         let venicePays: VeniceChat.Pays? = if case .venice(let p) = way { p } else { nil }
-        let funding: SpendFundingKind = (route == .near || venicePays == .key) ? .accountCredit : .walletPayment
-        let netID: PaymentNetwork.ID? = switch route { case .zkapi: .ethereum; case .venice: venicePays == .key ? nil : .base; case .surplus: .base; case .near: nil; case .tempo, .local: .tempo }
+        let funding: SpendFundingKind = (route == .near || route.isCompatCloud || venicePays == .key) ? .accountCredit : .walletPayment
+        let netID: PaymentNetwork.ID? = switch route { case .zkapi: .ethereum; case .venice: venicePays == .key ? nil : .base; case .surplus: .base; case .near, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: nil; case .tempo, .local: .tempo }
         let spec = netID.map(PaymentNetwork.network(for:))
         let (slug, asset, method, detail): (String, String, String, String) = switch route {
         case .zkapi: ("zkapi", "ETH", "Ethereum ETH deposit (zkAPI)", "Reserved up to \(estStr) (pending settlement).")
@@ -747,6 +767,8 @@ public final class Door {
                        funding == .accountCredit ? "Reserved up to \(estStr) compute budget (Venice account credits)." : "Reserved up to \(estStr) (pending settlement).")
         case .surplus: ("surplus", spec?.stableAsset ?? "USDC", "Surplus · Base USDC x402 / API key", "Reserved up to \(estStr) (Surplus Base USDC x402 / API key).")
         case .near: ("near", "NEAR credits", "NEAR AI account (API key)", "Reserved up to \(estStr) compute budget (NEAR AI account · \(Near.encryptionLabel)).")
+        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
+            (route.rawValue, "\(route.providerName) credits", "\(route.providerName) account (API key)", "Reserved up to \(estStr) local spend budget (\(route.providerName) account).")
         case .tempo, .local: ("boundless", spec?.stableAsset ?? "USDC.e", "Tempo USDC.e wallet (Boundless)", "Reserved up to \(estStr) (pending settlement).")
         }
         let leaves = route == .near ? (effectivePolicy.maskEntities ? "E2EE & alias-shielded prompt" : "E2EE prompt (\(Near.encryptionLabel))") : (effectivePolicy.maskEntities ? "Rewritten & alias-shielded prompt" : "Rewritten prompt only")
@@ -839,6 +861,11 @@ public final class Door {
                     throw Failure(s.sent ? 502 : 503, "surplus_\(s.kind.rawValue)", s.text)
                 } catch let f as Failure { if f.code == "surplus_unavailable" { definitePreCharge = true }; throw f }
                 catch { logger.error("door Surplus completion failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "surplus_failed", error.localizedDescription) }
+            case .compat(let r):
+                dispatchedPaid = true
+                do { completion = try await parts.compatComplete(r, ready.body, ready.identity) }
+                catch let f as Failure { if f.code == "provider_unavailable" || f.code == "engy_no_eligible_worker" || f.code == "chutes_attestation_failed" { definitePreCharge = true }; throw f }
+                catch { logger.error("door \(r.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "provider_failed", error.localizedDescription) }
             }
             providerResponded = true; var completionData = completion
             if ready.restoreAliases, let map = redactionMaps[ready.app], !map.isEmpty {
@@ -902,6 +929,10 @@ public final class Door {
         case .payer, .local:
             await commitEstOrUnres(.walletPayment, rail: "Ethereum ETH deposit (zkAPI)", noteFn: { "Estimated \($0) compute value from token counts (settled in ETH from your zkAPI deposit)." }, detailFn: { "Estimated \($0) compute usage from zkAPI ETH deposit (reserved up to \(resStr))." },
                                    unres: .unresolvedZkAPI(reason: "provider omitted token counts"), unresDetail: "Usage unknown — Anon Inference omitted token counts (conservatively counted up to \(resStr)).")
+        case .compat(let r):
+            let rail = "\(r.providerName) account (API key)"
+            await commitEstOrUnres(.accountCredit, rail: rail, noteFn: { "Estimated \($0) compute value from \(r.providerName) token counts (no wallet transfer)." }, detailFn: { "Estimated \($0) compute usage on \(r.providerName) (reserved up to \(resStr))." },
+                                   unres: .unresolvedProvider(rail: rail, reason: "provider omitted cost or token counts"), unresDetail: "Usage unknown — \(r.providerName) omitted cost/tokens (conservatively counted up to \(resStr)).")
         }
         let entry = requests.first(where: { $0.id == ready.listed })
         if let holdID = ready.permissionHoldID {
@@ -924,7 +955,7 @@ public final class Door {
                 switch ready.way {
                 case .venice(let p): e.sentReceipt?.usage = .unresolvedVenice(pays: p); case .surplus: e.sentReceipt?.usage = .unresolvedSurplus()
                 case .wallet: e.sentReceipt?.usage = .unresolvedBoundless(); case .near: e.sentReceipt?.usage = .unresolvedNear()
-                case .payer: e.sentReceipt?.usage = .unresolvedZkAPI(); case .local: break
+                case .payer: e.sentReceipt?.usage = .unresolvedZkAPI(); case .compat(let r): e.sentReceipt?.usage = .unresolvedProvider(rail: "\(r.providerName) account (API key)"); case .local: break
                 }
             }
             if let existing = e.sentReceipt?.spending {

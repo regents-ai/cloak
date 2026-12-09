@@ -20,7 +20,11 @@ use cloak_core::library_archive::{IntelligenceBundle, open_archive_bytes, seal_i
 use cloak_core::mcp_firewall::{MCPFirewallEngine, MCPFirewallPolicy};
 use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, download_files_with_cancel, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_installed_models};
 use cloak_core::neural_pii::{NeuralPiiManager, NeuralSpanDetector};
+use cloak_core::prime::{PRIME_LOCAL_SPEND_CAP_DISCLAIMER, parse_prime_models};
 use cloak_core::privacy_shield::{PrivacyShield, PrivacyShieldPolicy};
+use cloak_core::provider_catalog::{CatalogStore, SignedCatalog};
+use cloak_core::provider_registry::ProviderRegistry;
+use cloak_core::task_grant::{GrantEvaluationRequest, TaskGrant};
 use cloak_core::private_inbox::{is_refused_secret_file, safe_library_slug};
 use cloak_core::rag::{LocalFolderRagIndex, MarkdownNoteMetadata, RagHit, extract_safe_query_terms, is_allowed_rag_file};
 use cloak_core::regents_account::{assert_profile_allows_regents_account, canonical_link_poll_message, compute_pkce_s256_challenge, generate_pkce_pair, verify_link_poll_signature};
@@ -517,6 +521,56 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
         }
         "ai_profile.validate_snapshot" => val(parse_params::<AiProfileData>(params)?),
         op if op.starts_with("taskmarket.") => dispatch_taskmarket(op, params),
+        // ---- Cloud Provider Registry, Signed Catalog, Prime, OpenRouter & Task Grants ----
+        "providers.list_definitions" => val(ProviderRegistry::bundled().list()),
+        "providers.privacy_matrix" => {
+            let p = ffi_params!(params; provider_id: String);
+            let def = ProviderRegistry::bundled().get(&p.provider_id).ok_or_else(|| FfiError::invalid(format!("unknown provider '{}'", p.provider_id)))?;
+            Ok(json!({ "providerId": def.id, "displayName": def.display_name, "privacyMatrix": def.privacy_matrix, "cancellationSemantics": def.cancellation_semantics, "supportedPlatforms": def.supported_platforms, "torSupport": def.tor_support, "localSpendCapDisclaimer": (def.id == "prime_inference").then_some(PRIME_LOCAL_SPEND_CAP_DISCLAIMER) }))
+        }
+        "providers.validate_url" => {
+            let p = ffi_params!(params; provider_id: String, url: String);
+            match ProviderRegistry::bundled().validate_url(&p.provider_id, &p.url) {
+                Ok(_) => Ok(json!({ "allowed": true })),
+                Err(e) => Ok(json!({ "allowed": false, "reason": e.to_string() })),
+            }
+        }
+        "prime.parse_models" => {
+            let p = ffi_params!(params; body: Option<String>, body_base64: Option<String>);
+            let raw = match (p.body, p.body_base64) {
+                (Some(s), _) => s.into_bytes(),
+                (None, Some(b64)) => b64_decode(&b64)?,
+                (None, None) => return Err(FfiError::invalid("provide body or bodyBase64")),
+            };
+            let cat = SignedCatalog::bundled();
+            val(parse_prime_models(&raw, Some(&cat)).map_err(|e| FfiError::failed("prime_models_error", e))?)
+        }
+        "catalog.load_verified" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>);
+            let cat = p.data_dir.as_deref().map(CatalogStore::new).map(|s| s.load_verified()).unwrap_or_else(SignedCatalog::bundled);
+            val(cat)
+        }
+        "catalog.verify_and_store" => {
+            let p = ffi_params!(params; data_dir: PathBuf, catalog_json: String, signature_base64: String);
+            let sig = b64_decode(&p.signature_base64)?;
+            let cat = CatalogStore::new(&p.data_dir).verify_and_store(p.catalog_json.as_bytes(), &sig)
+                .map_err(|e| FfiError::failed("catalog_error", e))?;
+            val(cat)
+        }
+        "openrouter.zdr_status" => {
+            let p = ffi_params!(params; zdr_requested: bool, safety_retention_disabled: Option<bool>);
+            let status = cloak_door::OpenRouterZdrStatus::evaluate(p.zdr_requested, p.safety_retention_disabled);
+            Ok(json!({ "status": status, "badge": status.badge() }))
+        }
+        "openrouter.start_pkce" => {
+            let p = ffi_params!(params; callback_port: u16);
+            let sess = cloak_door::OpenRouterPkceSession::start(p.callback_port, Utc::now()).map_err(|e| FfiError::failed("pkce_error", e))?;
+            Ok(json!({ "authUrl": sess.auth_url, "callbackUrl": sess.callback_url, "state": sess.state, "challenge": sess.challenge, "expiresAt": sess.expires_at.to_rfc3339() }))
+        }
+        "grants.evaluate" => {
+            let p = ffi_params!(params; grant: TaskGrant, request: GrantEvaluationRequest, now: Option<String>);
+            val(p.grant.evaluate(&p.request, parse_timestamp(p.now.as_deref())?))
+        }
         _ => Err(FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}"))),
     }
 }

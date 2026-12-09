@@ -23,6 +23,12 @@ const CONTINUE_DETAILS: Record<CloudRoute, string> = {
   near: "Encrypted to sealed, verified hardware. Uses your NEAR key.", venice: "Venice promises not to keep your messages. Uses your Venice key.",
   surplus: "Discounted zero-retention routing across 500+ models via isolated Base USDC or Surplus API key.", tempo: "Paid from your Tempo wallet.",
   zkapi: "Each message uses a fresh pass that can't be linked to your deposit or to each other. Sent through Tor.",
+  prime_inference: "Prime Inference API key (Prime Hosted vs Gateway labeled separately; local spend cap).",
+  openrouter: "OpenRouter API key / PKCE with hard host allowlist and honest ZDR/Safety Retention disclosure.",
+  engy: "Engy (SN53) with independent ZDR, region, and unverified TOPLOC proof controls.",
+  deepinfra: "Direct DeepInfra serving host with no gateway intermediary.",
+  akashml: "Direct AkashML host (transient with up to 30-day error-log exception).",
+  chutes: "Chutes (SN64) — standard HTTPS is NOT client-encrypted; Attested E2EE fails closed.",
 };
 
 export const signatureBorder = (signature: NearSignature): CSSProperties["border"] => (signatureVerified(signature) ? "2px solid var(--status-blue)" : "2px dashed var(--status-red)");
