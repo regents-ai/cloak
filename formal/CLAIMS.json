@@ -5,10 +5,16 @@
   "checker": "everystate@0.4.4",
   "pinnedBaselineCommit": "50123b1d",
   "suiteSummary": {
-    "tlaModelCount": 27,
-    "tlaConfigCount": 128,
+    "tlaModelCount": 33,
+    "tlaConfigCount": 158,
     "z3PolicyCheckCount": 6,
-    "z3UnsupportedCount": 0
+    "z3UnsupportedCount": 0,
+    "lean4TheoremCount": 13,
+    "lean4Toolchain": "leanprover/lean4:v4.36.0",
+    "lean4AllowedAxioms": [
+      "propext",
+      "Quot.sound"
+    ]
   },
   "upstreamPins": {
     "daisugiDevnets": "abc42c6527e77abca7b601b770322fea0e7f16cb",
@@ -19,7 +25,8 @@
     "executionSpecs": "95094cfed21c2397c2da6b5f51f64cfaf19e7d37",
     "ethrex": "efe722b2ee37951106fdbaf63c712e84a9510eba",
     "kohakuRs": "a1936eb6dfe7ec505f9c939a2a789da79883ac12",
-    "privacyPoolsV2Sdk": "@0xbow/privacy-pools-v2-sdk@1.1.0 (b0b9917d1484dc77ae31f2b51dc12407cd64696f)"
+    "privacyPoolsV2Sdk": "@0xbow/privacy-pools-v2-sdk@1.1.0 (b0b9917d1484dc77ae31f2b51dc12407cd64696f)",
+    "privacyPoolsV2Monorepo": "0xbow-io/privacy-pools-v2-monorepo@61fac03acd1fc306164ddc234f7fac4147d04493"
   },
   "claims": [
     {
@@ -223,6 +230,32 @@
       ],
       "bounds": "3 security profiles, boolean Tor/paused/wallet/pin states",
       "notClaimed": "Does not prevent host compromise or OS keychain tampering outside Cloak's process boundary"
+    },
+    {
+      "id": "CLOAK-PP-LEAN-01",
+      "model": "formal/lean/CloakPPv2/ValueConservation.lean",
+      "layer": "lean4_machine_checked_protocol_property",
+      "property": "integer_value_conservation, output_label_inheritance, zero_value_output_cannot_forge_label, binary_field_xor_breaks_integer_addition, arithmetic_relation_correspondence",
+      "codeMapped": [
+        "0xbow-io/privacy-pools-v2-monorepo@61fac03:packages/circuits/circuits/templates/helpers/ValueConservation.circom",
+        "wallet/privacy-pools-worker/src/adapter.mjs",
+        "wallet/engine/tests/ppv2_compat_vectors.rs"
+      ],
+      "bounds": "Unbounded over Nat for abstract 1x2 spends with Num2Bits(128) range checks, BN254_FR modulus, and widened 130-bit BitVec addition specification; 0 sorryAx, axioms subset {propext, Quot.sound}",
+      "notClaimed": "Does not implement a binary-field carry-witness gate circuit, extract Lean automatically from Circom R1CS, or prove Groth16/WHIR soundness or Poseidon collision resistance"
+    },
+    {
+      "id": "CLOAK-PP-LEAN-02",
+      "model": "formal/lean/CloakPPv2/SpentNullifierMonotonicity.lean",
+      "layer": "lean4_machine_checked_protocol_property",
+      "property": "spent_set_monotone, verifier_upgrade_cannot_revive_spent_note, spend_then_upgrade_rejects_replay, domain_changing_nullifier_allows_double_spend",
+      "codeMapped": [
+        "0xbow-io/privacy-pools-v2-monorepo@61fac03:packages/contracts/src/contracts/PoolVault.sol",
+        "wallet/engine/src/privacy_pools_live.rs",
+        "wallet/engine/tests/ppv2_recovery_demo_e2e.rs"
+      ],
+      "bounds": "Unbounded over arbitrary histories in a hand-written abstract transition model assuming canonical version-invariant NF(n) and shared spentNullifiers; 0 sorryAx, axioms subset {propext}",
+      "notClaimed": "Does not prove deployed PoolVault Solidity contracts preserve upgrade invariants, extract Lean from Solidity bytecode, verify ERC-7201 storage slots, or prove Poseidon preimage/collision security"
     }
   ]
 }

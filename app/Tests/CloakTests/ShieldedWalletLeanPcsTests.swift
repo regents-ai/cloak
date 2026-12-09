@@ -113,6 +113,7 @@ struct ShieldedWalletLeanPcsTests {
             #expect(prove.verifiedLocally)
             #expect(!prove.isZeroKnowledge)
             #expect(prove.hidingMode == "non_zk_prototype_gf192")
+            #expect(prove.evidenceLevel == "synthetic_fixture")
 
             // 5. Real wallet note MUST fail closed with non-zk-prototype-guard.
             let realErr = try sendAndRead([
@@ -138,6 +139,8 @@ struct ShieldedWalletLeanPcsTests {
             #expect(whir.committedWords == 32_768)
             #expect(whir.claimWireBytes == 442)
             #expect(whir.hidingMode == "non_zk_prototype_gf192")
+            #expect(whir.evidenceLevel == "pcs_opening_verified")
+            #expect(whir.backendRevision?.hasPrefix("db77697f") == true)
 
             // 7. WHIR MUST also fail closed on real_wallet_note.
             let whirRealErr = try sendAndRead([

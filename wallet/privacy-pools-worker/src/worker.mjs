@@ -121,6 +121,7 @@ const OPS = {
   get_commitment_timestamps: (p) => adapter.getCommitmentTimestamps({ ...p, brokerHttp }),
   compute_label_hashes: (p) => adapter.computeLabelHashes(p),
   decrypt_note_data: (p) => adapter.decryptNoteData({ ...p, volatileKeys: volatileSessionKeys }),
+  scan_notes_for_account: (p) => adapter.scanNotesForAccount({ ...p, volatileKeys: volatileSessionKeys, brokerHttp }),
   quote_yield_deposit: (p) => adapter.quoteYieldDeposit({ ...p, brokerHttp }),
   quote_yield_withdraw: (p) => adapter.quoteYieldWithdraw({ ...p, brokerHttp }),
   verify_relayer_details: (p) => adapter.verifyRelayerDetails({ ...p, brokerHttp }),
@@ -128,6 +129,10 @@ const OPS = {
     adapter.checkNullifiersSpent({ ...p, nullifiers: p.nullifiers ?? [], brokerHttp }),
   compute_note_commitment: (p) =>
     adapter.computeNoteCommitmentAndNullifier({ ...p, volatileKeys: volatileSessionKeys }),
+  validate_1x2_compat_witness: (p) =>
+    adapter.validateAndBuild1x2CompatibilityWitness({ ...p, volatileKeys: volatileSessionKeys }),
+  recover_recipient_note: (p) =>
+    adapter.recoverRecipientNoteFromNoteData({ ...p, volatileKeys: volatileSessionKeys }),
   probe_direct_network: (p) => adapter.probeDirectNetwork(p.host, p.port),
   probe_disk_write: (p) => adapter.probeDiskWrite(p.path),
 };

@@ -75,6 +75,8 @@ pub struct PrivacyPoolsLiveState {
     pub per_tx_tor_isolated: bool, pub routes: Vec<AssetRoute>, pub notes: Vec<PrivacyPoolsNoteView>,
     pub in_flight_ops: Vec<PrivacyPoolsRecoveryRowView>, pub spendable_by_asset: BTreeMap<String, String>, pub pending_by_asset: BTreeMap<String, String>,
     #[serde(default)] pub asp_leaf_count: u64,
+    #[serde(default)] pub keystore_registered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub viewing_public_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub pool_stats: Option<PoolStatsSnapshot>,
 }
 
@@ -234,7 +236,7 @@ pub fn unsupported_chain_state(chain_id: u64, chain_name: &str) -> PrivacyPoolsL
         synced_block: 0, last_verified_asp_root: String::new(), verifier_codehash_verified: false,
         relayer_processor_verified: false, per_tx_tor_isolated: has_https_proxy(), routes: Vec::new(),
         notes: Vec::new(), in_flight_ops: Vec::new(), spendable_by_asset: BTreeMap::new(),
-        pending_by_asset: BTreeMap::new(), asp_leaf_count: 0, pool_stats: None,
+        pending_by_asset: BTreeMap::new(), asp_leaf_count: 0, keystore_registered: false, viewing_public_key: None, pool_stats: None,
     }
 }
 
@@ -382,7 +384,9 @@ impl PrivacyPoolsLiveSession {
             per_tx_tor_isolated: has_https_proxy(), routes: self.manifest.asset_routes.clone(), notes, in_flight_ops,
             spendable_by_asset: spendable_raw.into_iter().map(|(k, (v, d))| (k, format_units_decimal(v, d))).collect(),
             pending_by_asset: pending_raw.into_iter().map(|(k, (v, d))| (k, format_units_decimal(v, d))).collect(),
-            asp_leaf_count: self.state.last_asp_leaf_count, pool_stats: self.cached_pool_stats.clone(),
+            asp_leaf_count: self.state.last_asp_leaf_count, keystore_registered: self.state.keystore_registered,
+            viewing_public_key: (!self.state.viewing_public_key.is_empty()).then(|| self.state.viewing_public_key.clone()),
+            pool_stats: self.cached_pool_stats.clone(),
         }
     }
 
@@ -458,6 +462,9 @@ impl PrivacyPoolsLiveSession {
             && ks["authPolicyMatchesLocal"] == Value::Bool(true)
             && ks["viewingKeyRegistered"] == Value::Bool(true)
             && ks["viewingKeyMatchesLocal"] == Value::Bool(true);
+        if let Some(vk) = ks["viewingPublicKey"].as_str().filter(|s| s.starts_with("0x")) {
+            self.state.viewing_public_key = vk.to_owned();
+        }
 
         let tracked: Vec<String> = self.state.notes.iter()
             .filter(|n| n.status == PrivacyPoolsNoteStatus::AspScreeningPending)
@@ -482,7 +489,44 @@ impl PrivacyPoolsLiveSession {
             .unwrap_or_default();
         let leaf_count = asp["leafCount"].as_u64().unwrap_or(self.cached_asp_leaves.len() as u64);
         if leaf_count > 0 { self.state.last_asp_leaf_count = leaf_count; }
-        self.refresh_merkle_trees(&op_id, latest_block).await?;
+        let snapshot_block = self.refresh_merkle_trees(&op_id, latest_block).await?;
+        let scan_from = if self.state.last_note_scan_block > 0 { self.state.last_note_scan_block.saturating_add(1) } else { self.manifest.from_block };
+        let known_comms: Vec<String> = self.state.notes.iter().map(|n| n.commitment.clone()).collect();
+        if let Ok(scan) = self.call_worker("scan_notes_for_account", json!({
+            "aspBaseUrl": self.asp_base_url, "rpcUrl": self.rpc_url, "chainId": self.manifest.chain_id,
+            "entrypoint": self.manifest.entrypoint, "poolVault": self.manifest.pool_vault,
+            "ownerAddress": owner_checksum, "fromBlock": scan_from, "snapshotBlock": snapshot_block,
+            "toBlock": latest_block, "knownCommitments": known_comms, "opId": op_id,
+        })).await {
+            for item in scan["discoveredNotes"].as_array().into_iter().flatten() {
+                if let (Some(c), Some(nf), Some(lbl), Some(sec), Some(tok), Some(val)) = (
+                    item["commitment"].as_str(), item["nullifier"].as_str(), item["label"].as_str(),
+                    item["noteSecret"].as_str(), item["tokenId"].as_str(),
+                    item["value"].as_str().and_then(|s| s.parse::<u128>().ok()),
+                ) && !self.state.notes.iter().any(|n| n.commitment == c) {
+                    if let Some(lh) = item["labelHash"].as_str().filter(|s| !s.is_empty()) {
+                        self.state.note_label_hashes.insert(c.to_owned(), lh.to_owned());
+                    }
+                    let ts = item["createdAtTimestamp"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    if ts >= MIN_PLAUSIBLE_NOTE_TIMESTAMP_SECS { self.state.note_created_timestamps.insert(c.to_owned(), ts); }
+                    self.state.note_secrets.insert(c.to_owned(), sec.to_owned());
+                    let status = if item["spent"] == Value::Bool(true) { PrivacyPoolsNoteStatus::Spent }
+                        else if self.is_commitment_label_in_asp(c, Some(lbl)) { PrivacyPoolsNoteStatus::AspApprovedSpendable }
+                        else { PrivacyPoolsNoteStatus::AspScreeningPending };
+                    self.state.notes.push(PrivacyPoolsNoteRecord {
+                        commitment: c.to_owned(), nullifier: nf.to_owned(), label: lbl.to_owned(),
+                        asset_symbol: self.symbol_for_pool_asset(tok), pool_asset_address: tok.to_owned(), amount_raw: val,
+                        status, deposit_tx_hash: item["txHash"].as_str().map(str::to_owned),
+                        created_at_unix: if ts >= MIN_PLAUSIBLE_NOTE_TIMESTAMP_SECS { ts as i64 } else { unix_now() },
+                    });
+                }
+            }
+            if scan["scanComplete"] == Value::Bool(true)
+                && let Some(blk) = scan["scannedToBlock"].as_str().and_then(|s| s.parse::<u64>().ok())
+            {
+                self.state.last_note_scan_block = blk;
+            }
+        }
 
         let approved: BTreeSet<String> = asp["approvedLabels"].as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
@@ -548,7 +592,7 @@ impl PrivacyPoolsLiveSession {
         Ok(self.live_state())
     }
 
-    async fn refresh_merkle_trees(&mut self, op_id: &str, to_block: u64) -> Result<(), Failure> {
+    async fn refresh_merkle_trees(&mut self, op_id: &str, to_block: u64) -> Result<u64, Failure> {
         let trees = self.call_worker("sync_merkle_trees", json!({
             "aspBaseUrl": self.asp_base_url, "rpcUrl": self.rpc_url, "chainId": self.manifest.chain_id,
             "entrypoint": self.manifest.entrypoint,
@@ -567,7 +611,7 @@ impl PrivacyPoolsLiveSession {
         self.cached_keystore_leaves = trees["keystoreLeavesHex"].as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
-        Ok(())
+        Ok(trees["snapshotBlockNumber"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0))
     }
 
     pub async fn prepare(
@@ -652,22 +696,7 @@ impl PrivacyPoolsLiveSession {
                     hex_address(raw).ok_or_else(|| Failure::invalid_request("Enter a valid destination 0x address.", "pp prepare recipient"))?
                 };
                 let recipient_checked = recipient_addr.to_checksum(None);
-                let note = self.state.notes.iter().find(|n| {
-                    n.pool_asset_address.eq_ignore_ascii_case(&pool_asset_addr)
-                        && n.status == PrivacyPoolsNoteStatus::AspApprovedSpendable
-                        && n.amount_raw >= parsed_input_raw
-                        && self.state.note_secrets.contains_key(&n.commitment)
-                }).cloned().ok_or_else(|| {
-                    let has_pending = self.state.notes.iter().any(|n| {
-                        n.pool_asset_address.eq_ignore_ascii_case(&pool_asset_addr)
-                            && n.status == PrivacyPoolsNoteStatus::AspScreeningPending
-                    });
-                    if has_pending {
-                        Failure::rejected("Your deposit is still in ASP Screening Pending. Wait for ASP approval or initiate an explicit Ragequit.", "pp note asp_pending")
-                    } else {
-                        Failure::rejected("No single ASP-approved note covers this amount.", "pp insufficient_balance")
-                    }
-                })?;
+                let note = self.select_spendable_note(&pool_asset_addr, parsed_input_raw, req.note_commitment.as_deref())?;
 
                 self.ensure_worker_unlocked(signer).await?;
 
@@ -1568,6 +1597,9 @@ impl PrivacyPoolsLiveSession {
             report(Progress::Step { step: Step::Sending });
         }
         self.state.keystore_registered = true;
+        if let Some(vk) = ks["viewingPublicKey"].as_str().filter(|s| s.starts_with("0x")) {
+            self.state.viewing_public_key = vk.to_owned();
+        }
         Ok(KeystoreCheckOutcome { keystore_leaf, sent_tx })
     }
 
@@ -1710,6 +1742,33 @@ impl PrivacyPoolsLiveSession {
         (ok(&w, pin.wasm_sha256) && ok(&z, pin.proving_key_sha256) && ok(&v, pin.verification_key_sha256)).then(|| VerifiedCircuitFiles {
             circuit: circuit.to_owned(), ceremony_tier: tier, wasm_path: w, wasm_sha256: pin.wasm_sha256.to_owned(),
             proving_key_path: z, proving_key_sha256: pin.proving_key_sha256.to_owned(), verification_key_path: v, verification_key_sha256: pin.verification_key_sha256.to_owned(),
+        })
+    }
+
+    fn symbol_for_pool_asset(&self, token_addr: &str) -> String {
+        self.manifest.asset_routes.iter().find_map(|r| match r {
+            AssetRoute::DirectPoolAsset { symbol, pool_asset_address, .. } if pool_asset_address.eq_ignore_ascii_case(token_addr) => Some(symbol.clone()),
+            AssetRoute::YieldShareWrapped { external_symbol, share_token_address, .. } if share_token_address.eq_ignore_ascii_case(token_addr) => Some(external_symbol.clone()),
+            _ => None,
+        }).unwrap_or_else(|| "TOKEN".to_owned())
+    }
+
+    fn select_spendable_note(&self, pool_asset_addr: &str, min_raw: u128, requested_commitment: Option<&str>) -> Result<PrivacyPoolsNoteRecord, Failure> {
+        let mut eligible = self.state.notes.iter().filter(|n| {
+            n.pool_asset_address.eq_ignore_ascii_case(pool_asset_addr)
+                && n.status == PrivacyPoolsNoteStatus::AspApprovedSpendable
+                && n.amount_raw >= min_raw
+                && self.state.note_secrets.contains_key(&n.commitment)
+        });
+        if let Some(comm) = requested_commitment.map(str::trim).filter(|s| !s.is_empty()) {
+            return eligible.find(|n| n.commitment == comm).cloned().ok_or_else(|| {
+                Failure::rejected("Selected note is not ASP-approved spendable or does not cover this amount.", "pp note unavailable")
+            });
+        }
+        eligible.min_by_key(|n| n.amount_raw).cloned().ok_or_else(|| {
+            let has_pending = self.state.notes.iter().any(|n| n.pool_asset_address.eq_ignore_ascii_case(pool_asset_addr) && n.status == PrivacyPoolsNoteStatus::AspScreeningPending);
+            if has_pending { Failure::rejected("Your deposit is still in ASP Screening Pending. Wait for ASP approval or initiate an explicit Ragequit.", "pp note asp_pending") }
+            else { Failure::rejected("No single ASP-approved note covers this amount.", "pp insufficient_balance") }
         })
     }
 
@@ -2020,6 +2079,30 @@ mod tests {
         sess.reconcile_rows_inner(None).await.unwrap();
         assert_eq!(sess.state.recovery_rows["stale-dep"].status, "in_flight", "ambiguous deposit without nonce consumption must stay in_flight");
         assert!(sess.state.note_secrets.contains_key("44444444444444444444"), "note_secrets MUST NEVER be purged on ambiguous timeout");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn note_selection_honors_explicit_commitment_and_prefers_smallest_sufficient_note() {
+        let dir = std::env::temp_dir().join(format!("pp-select-{}", random_hex_tag()));
+        let mut sess = PrivacyPoolsLiveSession::open_if_supported(8453, "http://127.0.0.1:1".to_owned(), &dir, &[0x77u8; 32]).unwrap().unwrap();
+        let eth = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
+        for (c, amt) in [("big", 500u128), ("small", 120u128), ("tiny", 40u128)] {
+            sess.state.notes.push(PrivacyPoolsNoteRecord {
+                commitment: c.into(), nullifier: format!("nf-{c}"), label: "99".into(), asset_symbol: "ETH".into(),
+                pool_asset_address: eth.into(), amount_raw: amt, status: PrivacyPoolsNoteStatus::AspApprovedSpendable,
+                deposit_tx_hash: None, created_at_unix: unix_now(),
+            });
+            sess.state.note_secrets.insert(c.into(), format!("0x{}", "11".repeat(32)));
+        }
+        sess.state.keystore_registered = true;
+        sess.state.viewing_public_key = format!("0x{}", "aa".repeat(32));
+        assert_eq!(sess.select_spendable_note(eth, 100, None).unwrap().commitment, "small");
+        assert_eq!(sess.select_spendable_note(eth, 100, Some("big")).unwrap().commitment, "big");
+        assert_eq!(sess.select_spendable_note(eth, 100, Some("tiny")).unwrap_err().place, "pp note unavailable");
+        let view = sess.live_state();
+        assert!(view.keystore_registered);
+        assert_eq!(view.viewing_public_key.as_deref(), Some(format!("0x{}", "aa".repeat(32)).as_str()));
         let _ = fs::remove_dir_all(&dir);
     }
 }

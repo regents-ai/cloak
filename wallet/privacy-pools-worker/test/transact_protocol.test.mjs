@@ -5,10 +5,13 @@ import {
   NoteComputationService, CryptoService, PoseidonHashService, bigintToHex,
 } from "@0xbow/privacy-pools-v2-sdk";
 import { encodeAbiParameters, encodeEventTopics } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import {
-  checkNullifiersSpent, decryptNoteData, fetchLiveRelayerQuote, proveAndEncodeDeposit,
-  proveAndEncodeTransact, resolveCanonicalTransactParams, restructureTransactPubSignals,
-  syncBulkAspAndVerifyOnChain, syncMerkleTrees,
+  buildReferenceSecretDerivationPayload, checkNullifiersSpent, decryptNoteData,
+  deriveAccountFromSignature, fetchLiveRelayerQuote, proveAndEncodeDeposit,
+  proveAndEncodeTransact, recoverRecipientNoteFromNoteData, resolveCanonicalTransactParams,
+  restructureTransactPubSignals, scanNotesForAccount, syncBulkAspAndVerifyOnChain,
+  syncMerkleTrees, validateAndBuild1x2CompatibilityWitness,
 } from "../src/adapter.mjs";
 
 const PROCESSOR = "0x38941e779407748844c546e4b84c714346c4b8f1";
@@ -157,4 +160,80 @@ test("decryptNoteData decrypts with recipient viewing key and rejects sender vie
   const bobDec = await decryptNoteData({ noteData, volatileKeys: { viewingPrivateKey: bobKp.privateKey } });
   const aliceDec = await decryptNoteData({ noteData, volatileKeys: { viewingPrivateKey: aliceKp.privateKey } });
   assert.deepEqual([bobDec.matched, bobDec.value, aliceDec.matched], [true, "5000000000000000", false]);
+});
+
+test("scanNotesForAccount discovers verified ASP + on-chain Note logs and skips unmined spoofs", async () => {
+  const hashService = new PoseidonHashService(); await hashService.initialize();
+  const cryptoService = new CryptoService(), ncs = new NoteComputationService({ hashService, cryptoService });
+  const [bobKp, otherKp] = [cryptoService.generateEphemeralKeyPair(), cryptoService.generateEphemeralKeyPair()];
+  const [secA, secB, secSpoof] = [`0x00${"11".repeat(31)}`, `0x00${"22".repeat(31)}`, `0x00${"33".repeat(31)}`];
+  const ndA = ncs.generateNoteData({ noteSecret: secA, value: "0x11c37937e08000", tokenId: TOKEN, label: bigintToHex(0x101n) }, bobKp.publicKey);
+  const ndB = ncs.generateNoteData({ noteSecret: secB, value: "0x2386f26fc10000", tokenId: TOKEN, label: bigintToHex(0x202n) }, bobKp.publicKey);
+  const ndSpoof = ncs.generateNoteData({ noteSecret: secSpoof, value: "0xde0b6b3a7640000", tokenId: TOKEN, label: bigintToHex(0x303n) }, bobKp.publicKey);
+  const ndOther = ncs.generateNoteData({ noteSecret: secA, value: "0x11c37937e08000", tokenId: TOKEN, label: bigintToHex(0x404n) }, otherKp.publicKey);
+  const commA = BigInt(ncs.computeFullCommitment({ noteAddressHash: ncs.computeNoteAddressHash(RECIPIENT, secA), tokenId: TOKEN, value: "0x11c37937e08000", label: bigintToHex(0x101n) }));
+  const commB = BigInt(ncs.computeFullCommitment({ noteAddressHash: ncs.computeNoteAddressHash(RECIPIENT, secB), tokenId: TOKEN, value: "0x2386f26fc10000", label: bigintToHex(0x202n) }));
+  const noteAbi = [{ type: "event", name: "Note", inputs: [{ name: "_hint", type: "bytes32", indexed: true }, { name: "_data", type: "bytes", indexed: false }] }];
+  const res = await scanNotesForAccount({
+    aspBaseUrl: "https://asp.example", rpcUrl: "https://rpc.example", chainId: 8453, entrypoint: PROCESSOR, poolVault: PROCESSOR,
+    ownerAddress: RECIPIENT, fromBlock: 100, snapshotBlock: 100, toBlock: 110, knownCommitments: [],
+    volatileKeys: { viewingPrivateKey: bobKp.privateKey, privateNullifyingKey: `0x00${"99".repeat(31)}` }, opId: "test-scan",
+    brokerHttp: async ({ role, url, bodyBase64 }) => {
+      if (role === "pp_asp" && url.includes("/public/note-events")) {
+        return b64Json([
+          { blockNumber: "105", txHash: `0x${"aa".repeat(32)}`, hint: ndA.hint, ephemeralPubKey: `0x${ndA.data.slice(2, 66)}`, encryptedPayload: `0x${ndA.data.slice(66)}` },
+          { blockNumber: "105", txHash: `0x${"bb".repeat(32)}`, hint: ndSpoof.hint, ephemeralPubKey: `0x${ndSpoof.data.slice(2, 66)}`, encryptedPayload: `0x${ndSpoof.data.slice(66)}` },
+          { blockNumber: "105", txHash: `0x${"cc".repeat(32)}`, hint: ndOther.hint, ephemeralPubKey: `0x${ndOther.data.slice(2, 66)}`, encryptedPayload: `0x${ndOther.data.slice(66)}` },
+        ]);
+      }
+      const rpc = JSON.parse(Buffer.from(bodyBase64, "base64").toString("utf8"));
+      if (rpc.method === "eth_getLogs") {
+        return b64Json({ jsonrpc: "2.0", id: rpc.id, result: [{ topics: encodeEventTopics({ abi: noteAbi, eventName: "Note", args: { _hint: ndB.hint } }), data: encodeAbiParameters([{ type: "bytes" }], [ndB.data]), transactionHash: `0x${"dd".repeat(32)}` }] });
+      }
+      const callData = rpc.params[0].data;
+      if (callData.startsWith("0x839df945") || callData.startsWith("0x")) {
+        const arg = BigInt(`0x${callData.slice(10)}`);
+        const ts = arg === commA || arg === commB ? 1_796_841_574n : 0n;
+        return b64Json({ jsonrpc: "2.0", id: rpc.id, result: encodeAbiParameters([{ type: "uint256" }], [ts]) });
+      }
+      throw new Error(`unexpected ${url}`);
+    },
+  });
+  assert.equal(res.scanComplete, true);
+  assert.equal(res.scannedToBlock, "110");
+  assert.deepEqual(res.discoveredNotes.map((n) => n.value), ["5000000000000000", "10000000000000000"]);
+});
+
+test("validateAndBuild1x2CompatibilityWitness enforces AW-L-01, integer conservation, and independent recipient restore", async () => {
+  const sA = privateKeyToAccount("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
+  const rA = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+  const derive = async (a) => { const p = buildReferenceSecretDerivationPayload(a.address); return deriveAccountFromSignature({ signature: await a.signTypedData(p), signerAddress: a.address, addressHash: p.addressHash }); };
+  const [sender, recipient] = await Promise.all([derive(sA), derive(rA)]);
+  const eth = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
+  const base = {
+    volatileKeys: sender.volatileKeys, ownerAddress: sA.address, tokenId: eth,
+    inputValueHex: bigintToHex(10n ** 18n), output0ValueHex: bigintToHex(312_500_000_000_000_000n), output1ValueHex: bigintToHex(6n * 10n ** 17n), amountOutHex: bigintToHex(87_500_000_000_000_000n),
+    inputLabelHex: "0x123456789abcdef0", inputNoteSecretHex: `0x${"11".repeat(32)}`, output0NoteSecretHex: `0x${"22".repeat(32)}`, output1NoteSecretHex: `0x${"33".repeat(32)}`,
+    recipientAddress: rA.address, recipientViewingPublicKey: recipient.volatileKeys.viewingPublicKey, processorAddress: PROCESSOR,
+    signedFeeCommitment: makeSignedFeeCommitment({ recipient: rA.address, feeAmount: 87_500_000_000_000_000n, asset: eth }),
+    payoutRecipientAddress: rA.address, feeAmount: "87500000000000000", isWithdraw: true, createdAtTimestampHex: "0x67570000",
+  };
+  const valid = await validateAndBuild1x2CompatibilityWitness(base);
+  assert.equal(valid.outputs.length, 2);
+  assert.equal(valid.amountOut, "87500000000000000");
+
+  const h = new PoseidonHashService(); await h.initialize();
+  const { COMMITMENT_LEAF_TAG } = await import("@0xbow/privacy-pools-v2-sdk");
+  const recovered = await recoverRecipientNoteFromNoteData({
+    volatileKeys: recipient.volatileKeys, recipientAddress: rA.address, noteData: valid.noteData[1],
+    stateLeavesHex: [valid.input.stateLeafHex, h.hash([COMMITMENT_LEAF_TAG, valid.outputs[1].commitmentHex, "0x67570010"])],
+    aspLeavesHex: [valid.input.labelHashHex], createdAtTimestampHex: "0x67570010",
+  });
+  assert.equal(recovered.value, "600000000000000000");
+  assert.equal(recovered.commitment, valid.outputs[1].commitment);
+  assert.equal(recovered.inStateTree && recovered.inAspTree, true);
+
+  await assert.rejects(() => validateAndBuild1x2CompatibilityWitness({ ...base, output0ValueHex: bigintToHex(912_500_000_000_000_000n), output1ValueHex: "0x0", output1LabelHex: "0x99999999" }), /label_inheritance_violation/);
+  await assert.rejects(() => validateAndBuild1x2CompatibilityWitness({ ...base, output1ValueHex: "0x853a0d2313c0001" }), /value_conservation_violation/);
+  await assert.rejects(() => validateAndBuild1x2CompatibilityWitness({ ...base, inputValueHex: `0x${(1n << 128n).toString(16)}` }), /amount_bound_violation/);
 });

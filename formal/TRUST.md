@@ -2,9 +2,10 @@
 
 This file lists the explicit trust assumptions behind Cloak's formal verification suite (`./formal/check.sh`). Any external reviewer auditing `formal/CLAIMS.json` should treat the items below as **assumed, not proven**:
 
-1. **Model Checker & SMT Solver Correctness:**
-   - `everystate@0.4.4` (MIT, native Rust TLA+ model checker) faithfully evaluates TLA+ safety invariants, temporal liveness properties, and JSONL conformance traces across all 19 models (89 configs).
+1. **Model Checker, SMT Solver & Theorem Prover Kernel Correctness:**
+   - `everystate@0.4.4` (MIT, native Rust TLA+ model checker) faithfully evaluates TLA+ safety invariants, temporal liveness properties, and JSONL conformance traces across all 33 models (158 configs).
    - `openshell-prover` (Z3 SMT containment checker) faithfully checks all 6 YAML sandbox containment policies (`0` undecided).
+   - Lean 4 (`leanprover/lean4:v4.36.0`) kernel faithfully typechecks `formal/lean/CloakPPv2/*.lean` (zero external dependencies, zero `sorryAx`, `#print axioms` restricted to `{propext, Quot.sound}`). Manual correspondence review is still required between Lean abstract models and pinned PPv2 `.circom` / `.sol` sources (`61fac03`).
 2. **Model-to-Code Fidelity:**
    - Each TLA+ action (`LocalProveAndVerify`, `SubmitAckOnly`, `VerifyReturnedAggregate`, `PersistStatefulReservation`, `ApproveFramesIntent`, `ReconcileFrameReceipts`, etc.) is an abstract model of the corresponding Rust/Swift/TypeScript transition. Conformance JSONL traces and Rust/Swift chaos tests narrow—but do not eliminate—the abstraction gap.
 3. **Host OS & Hardware Isolation:**

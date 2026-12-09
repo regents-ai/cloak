@@ -39,6 +39,22 @@ public enum PrivacyPoolsOperationKind: String, Codable, Equatable, Sendable {
     }
 }
 
+public enum PrivacyPoolsStatusLabel {
+    public static func display(_ raw: String) -> String {
+        switch raw {
+        case "in_flight", "in_flight_submitted": "Confirming on-chain"
+        case "deposit_asp_screening_pending", "asp_screening_pending": "Pending ASP screening"
+        case "confirmed_on_chain": "Confirmed on-chain"
+        case "ragequit_confirmed": "Ragequit confirmed"
+        case "ragequit_in_flight": "Ragequit confirming"
+        case "ragequit_reverted", "deposit_reverted", "reverted_on_chain": "Reverted on-chain"
+        case "deposit_dropped", "dropped_on_chain": "Dropped (not mined)"
+        case "expired_not_spent": "Quote expired (restored)"
+        default: raw.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+}
+
 public enum PrivacyPoolsDisclosure {
     public static let custodyModel = "host_enforced_per_op_with_volatile_worker_keys"
     public static let custodySummary = "Host-enforced per-operation authorization with volatile worker RAM keys: Cloak requires Touch ID / device authentication before each operation while a zero-network, read-only sandboxed worker holds EIP-712-derived protocol keys strictly in volatile memory until lock or teardown."
@@ -157,6 +173,8 @@ public struct PrivacyPoolsLiveState: ShieldedRPCModel, Equatable, Sendable {
     public let inFlightOps: [PrivacyPoolsRecoveryRowView]
     public let spendableByAsset, pendingByAsset: [String: String]
     public let aspLeafCount: UInt64?
+    public let keystoreRegistered: Bool?
+    public let viewingPublicKey: String?
     public let poolStats: PoolAnonymitySnapshot?
 
     public init(
@@ -165,7 +183,7 @@ public struct PrivacyPoolsLiveState: ShieldedRPCModel, Equatable, Sendable {
         lastVerifiedAspRoot: String, verifierCodehashVerified: Bool, relayerProcessorVerified: Bool, perTxTorIsolated: Bool,
         routes: [PrivacyPoolsAssetRoute], notes: [PrivacyPoolsNoteView], inFlightOps: [PrivacyPoolsRecoveryRowView],
         spendableByAsset: [String: String], pendingByAsset: [String: String],
-        aspLeafCount: UInt64? = nil, poolStats: PoolAnonymitySnapshot? = nil
+        aspLeafCount: UInt64? = nil, keystoreRegistered: Bool? = nil, viewingPublicKey: String? = nil, poolStats: PoolAnonymitySnapshot? = nil
     ) {
         self.supportedOnChain = supportedOnChain; self.chainId = chainId; self.chainName = chainName
         self.workerAvailable = workerAvailable; self.workerHint = workerHint; self.artifactsReady = artifactsReady
@@ -174,7 +192,8 @@ public struct PrivacyPoolsLiveState: ShieldedRPCModel, Equatable, Sendable {
         self.relayerProcessorVerified = relayerProcessorVerified; self.perTxTorIsolated = perTxTorIsolated
         self.routes = routes; self.notes = notes; self.inFlightOps = inFlightOps
         self.spendableByAsset = spendableByAsset; self.pendingByAsset = pendingByAsset
-        self.aspLeafCount = aspLeafCount; self.poolStats = poolStats
+        self.aspLeafCount = aspLeafCount; self.keystoreRegistered = keystoreRegistered
+        self.viewingPublicKey = viewingPublicKey; self.poolStats = poolStats
     }
 }
 
