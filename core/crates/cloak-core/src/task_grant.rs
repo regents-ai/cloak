@@ -136,7 +136,9 @@ pub const fn may_emit_to_public_payment_stream(rail_is_private: bool, policy: Re
     !rail_is_private && matches!(policy, ReceiptVisibilityPolicy::PublicStreamAllowed)
 }
 
-/// Bounded authority bridge from a `TaskGrant` to a scoped private-payment request (zero note secrets/witnesses).
+/// Bounded stateless policy bridge from a `TaskGrant` to a scoped private-payment request.
+/// Note: `evaluate_spend` evaluates caller-supplied budget/approval fields only; atomic budget
+/// reservation/decrement and plan-bound owner-approval authentication belong in the execution ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct ShieldedAuthorityScope {
     pub grant_id: Uuid, pub rail_id: String, pub asset_symbol: String, pub max_single_spend_atomic: u128,

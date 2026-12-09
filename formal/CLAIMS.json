@@ -5,8 +5,8 @@
   "checker": "everystate@0.4.4",
   "pinnedBaselineCommit": "50123b1d",
   "suiteSummary": {
-    "tlaModelCount": 31,
-    "tlaConfigCount": 144,
+    "tlaModelCount": 32,
+    "tlaConfigCount": 151,
     "z3PolicyCheckCount": 6,
     "z3UnsupportedCount": 0,
     "lean4TheoremCount": 13,
@@ -241,8 +241,8 @@
         "wallet/privacy-pools-worker/src/adapter.mjs",
         "wallet/engine/tests/ppv2_compat_vectors.rs"
       ],
-      "bounds": "Unbounded over Nat for 1-input, 2-output spends with Num2Bits(128) range checks and BN254_FR modulus; 0 sorryAx, axioms subset {propext, Quot.sound}",
-      "notClaimed": "Does not extract Lean automatically from Circom R1CS or prove Groth16/WHIR soundness or Poseidon collision resistance"
+      "bounds": "Unbounded over Nat for abstract 1x2 spends with Num2Bits(128) range checks, BN254_FR modulus, and widened 130-bit BitVec addition specification; 0 sorryAx, axioms subset {propext, Quot.sound}",
+      "notClaimed": "Does not implement a binary-field carry-witness gate circuit, extract Lean automatically from Circom R1CS, or prove Groth16/WHIR soundness or Poseidon collision resistance"
     },
     {
       "id": "CLOAK-PP-LEAN-02",
@@ -254,8 +254,8 @@
         "wallet/engine/src/privacy_pools_live.rs",
         "wallet/engine/tests/ppv2_recovery_demo_e2e.rs"
       ],
-      "bounds": "Unbounded over arbitrary transition histories and Note/Nullifier/VerifierVersion/Root types assuming canonical version-invariant NF(n) and shared spentNullifiers; 0 sorryAx, axioms subset {propext}",
-      "notClaimed": "Does not extract Lean from Solidity bytecode, verify ERC-7201 storage slots, or prove Poseidon preimage/collision security"
+      "bounds": "Unbounded over arbitrary histories in a hand-written abstract transition model assuming canonical version-invariant NF(n) and shared spentNullifiers; 0 sorryAx, axioms subset {propext}",
+      "notClaimed": "Does not prove deployed PoolVault Solidity contracts preserve upgrade invariants, extract Lean from Solidity bytecode, verify ERC-7201 storage slots, or prove Poseidon preimage/collision security"
     }
   ]
 }

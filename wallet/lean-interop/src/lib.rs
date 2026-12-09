@@ -20,7 +20,10 @@ pub mod spec_profile;
 pub mod traits;
 pub mod verifier;
 
-pub use traits::{EvidenceLevel, HidingAttestation, ProofClass, VerificationEvidence};
+pub use traits::{
+    EvidenceLevel, HidingAttestation, HidingAttestationReport, ProofClass, VerificationEvidence,
+    VerificationEvidenceReport, VerifiedProperties,
+};
 
 #[cfg(feature = "leanvm-native")]
 pub use lean_sphincs;

@@ -16,9 +16,19 @@ pub const WHIR_AGGREGATE_WIRE_MAGIC: &[u8; 6] = b"LWHIR1";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AuthorizationRequirement { #[default] Required, ExplicitUnsignedDraft }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifiedAggregateClaim {
+    pub digest: [u8; 32],
+    pub verified_level: EvidenceLevel,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AggregateVerificationOutcome {
     AckOnly { evidence: VerificationEvidence },
+    /// A metadata-bound PCS opening fixture (`LWHIR1`) verified via `pcs_claim::verify` over
+    /// synthetic words bound to `(spec_digest, covered_deps_hashes)` — does NOT prove dependency validity.
+    MetadataBoundOpeningVerified { opening_digest: [u8; 32], evidence: VerificationEvidence },
+    /// A real dependency-validating aggregate proof cryptographically verified all covered dependencies.
     Verified { aggregate_digest: [u8; 32], evidence: VerificationEvidence },
 }
 
@@ -26,7 +36,7 @@ pub trait AggregateProofVerifier: Send + Sync {
     fn backend_id(&self) -> &'static str;
     fn backend_revision(&self) -> &'static str;
     fn compiled_hiding_mode(&self) -> HidingMode;
-    fn verify_aggregate(&self, expected_spec: &SpecFingerprint, expected_deps_hash: &[u8; 32], ack: &AggregatorAck, agg_bytes: &[u8]) -> Result<[u8; 32], InteropError>;
+    fn verify_aggregate(&self, expected_spec: &SpecFingerprint, expected_deps_hash: &[u8; 32], ack: &AggregatorAck, agg_bytes: &[u8]) -> Result<VerifiedAggregateClaim, InteropError>;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -36,7 +46,7 @@ impl AggregateProofVerifier for FailClosedAggregateVerifier {
     fn backend_id(&self) -> &'static str { "fail-closed-no-aggregate-verifier" }
     fn backend_revision(&self) -> &'static str { "none" }
     fn compiled_hiding_mode(&self) -> HidingMode { HidingMode::NonZkPrototypeGf192 }
-    fn verify_aggregate(&self, _: &SpecFingerprint, _: &[u8; 32], _: &AggregatorAck, _: &[u8]) -> Result<[u8; 32], InteropError> {
+    fn verify_aggregate(&self, _: &SpecFingerprint, _: &[u8; 32], _: &AggregatorAck, _: &[u8]) -> Result<VerifiedAggregateClaim, InteropError> {
         Err(InteropError::AggregateVerificationFailed("no real aggregate proof verifier is compiled/configured (fail-closed; refusing unverified aggregate bytes)".into()))
     }
 }
@@ -75,7 +85,7 @@ pub mod whir_aggregate {
         fn backend_revision(&self) -> &'static str { UPSTREAM_WHIR_BACKEND_REV }
         fn compiled_hiding_mode(&self) -> HidingMode { HidingMode::NonZkPrototypeGf192 }
 
-        fn verify_aggregate(&self, expected_spec: &SpecFingerprint, expected_deps_hash: &[u8; 32], ack: &AggregatorAck, agg_bytes: &[u8]) -> Result<[u8; 32], InteropError> {
+        fn verify_aggregate(&self, expected_spec: &SpecFingerprint, expected_deps_hash: &[u8; 32], ack: &AggregatorAck, agg_bytes: &[u8]) -> Result<VerifiedAggregateClaim, InteropError> {
             let Some(json_body) = agg_bytes.strip_prefix(WHIR_AGGREGATE_WIRE_MAGIC) else {
                 return Err(InteropError::AggregateVerificationFailed("returned aggregate missing LWHIR1 proof wire framing (header-only/mock aggregates rejected)".into()));
             };
@@ -115,7 +125,9 @@ pub mod whir_aggregate {
                     return Err(InteropError::AggregateVerificationFailed(format!("claim[{idx}] failed real upstream pcs_claim::verify")));
                 }
             }
-            Ok(Keccak256::digest(agg_bytes).into())
+            // Honest evidence boundary: `LWHIR1` verifies a real WHIR PCS opening over synthetic words
+            // bound to `(spec_digest, covered_deps_hashes)` — it does NOT verify dependency or app-relation validity.
+            Ok(VerifiedAggregateClaim { digest: Keccak256::digest(agg_bytes).into(), verified_level: EvidenceLevel::PcsOpeningVerified })
         }
     }
 }
@@ -201,6 +213,7 @@ impl LocalVerifier {
     pub fn verify_aggregator_response(&self, expected_deps_hash: &[u8; 32], ack: &AggregatorAck) -> Result<Option<[u8; 32]>, InteropError> {
         match self.verify_aggregator_response_with_evidence(expected_deps_hash, ack)? {
             AggregateVerificationOutcome::AckOnly { .. } => Ok(None),
+            AggregateVerificationOutcome::MetadataBoundOpeningVerified { opening_digest, .. } => Ok(Some(opening_digest)),
             AggregateVerificationOutcome::Verified { aggregate_digest, .. } => Ok(Some(aggregate_digest)),
         }
     }
@@ -228,12 +241,19 @@ impl LocalVerifier {
         }
         let agg_bytes = hex::decode(agg_hex.strip_prefix("0x").unwrap_or(agg_hex))
             .map_err(|e| InteropError::AggregateVerificationFailed(format!("invalid aggregate hex: {e}")))?;
-        let digest = self.aggregate_verifier.verify_aggregate(&self.expected_spec, expected_deps_hash, ack, &agg_bytes)?;
-        let evidence = VerificationEvidence::new(
-            EvidenceLevel::AggregateVerified, expected_spec_hex, format!("0x{}", hex::encode(digest)),
-            HidingAttestation::new(self.aggregate_verifier.compiled_hiding_mode(), self.aggregate_verifier.backend_id(), self.aggregate_verifier.backend_revision(), Some(self.expected_spec.artifact_manifest_digest.clone())),
-            "Returned aggregate proof cryptographically verified over spec and covered deps hashes",
-        );
-        Ok(AggregateVerificationOutcome::Verified { aggregate_digest: digest, evidence })
+        let claim = self.aggregate_verifier.verify_aggregate(&self.expected_spec, expected_deps_hash, ack, &agg_bytes)?;
+        let hiding = HidingAttestation::new(self.aggregate_verifier.compiled_hiding_mode(), self.aggregate_verifier.backend_id(), self.aggregate_verifier.backend_revision(), Some(self.expected_spec.artifact_manifest_digest.clone()));
+        let digest_hex = format!("0x{}", hex::encode(claim.digest));
+        match claim.verified_level {
+            EvidenceLevel::AggregateVerified => Ok(AggregateVerificationOutcome::Verified {
+                aggregate_digest: claim.digest,
+                evidence: VerificationEvidence::new(EvidenceLevel::AggregateVerified, expected_spec_hex, digest_hex, hiding, "Returned aggregate proof cryptographically verified all covered dependencies"),
+            }),
+            EvidenceLevel::PcsOpeningVerified => Ok(AggregateVerificationOutcome::MetadataBoundOpeningVerified {
+                opening_digest: claim.digest,
+                evidence: VerificationEvidence::new(EvidenceLevel::PcsOpeningVerified, expected_spec_hex, digest_hex, hiding, "Metadata-bound WHIR PCS opening fixture verified via pcs_claim::verify (NOT application-relation or dependency-validity aggregation)"),
+            }),
+            other => Err(InteropError::InsufficientEvidence { required: EvidenceLevel::PcsOpeningVerified, actual: other }),
+        }
     }
 }

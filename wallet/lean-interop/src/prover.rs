@@ -281,7 +281,7 @@ fn keccak_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
 /// `GF(2^192)^n` point, encodes the exact `82 + 24*n`-byte wire `PCS_claim`, and verifies
 /// via `pcs_claim::verify`.
 #[cfg(feature = "leanpcs-whir")]
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamWhirProofTelemetry {
     pub num_variables: u8,
@@ -507,7 +507,7 @@ mod tests {
         assert!(!bundle.is_zero_knowledge);
         assert_eq!(bundle.hiding_mode, HidingMode::NonZkPrototypeGf192);
         assert_eq!(bundle.proof_class, ProofClass::SyntheticPrototypeFixture);
-        assert_eq!(bundle.evidence.level, EvidenceLevel::SyntheticFixture);
+        assert_eq!(bundle.evidence.level(), EvidenceLevel::SyntheticFixture);
         assert!(matches!(
             bundle.assert_application_relation_verified(),
             Err(InteropError::InsufficientEvidence {

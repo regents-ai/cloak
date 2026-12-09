@@ -579,7 +579,10 @@ def run_json(cmd: list[str], cwd: Path) -> tuple[int, dict, float]:
 def check_lean_theorems(require_lean: bool, failures: list[str]) -> None:
     lean_dir = HERE / "lean"
     lake = os.environ.get("LAKE_BIN") or shutil.which("lake")
-    if not lean_dir.is_dir(): return
+    if not lean_dir.is_dir():
+        if require_lean:
+            failures.append(f"Lean 4 directory missing at {lean_dir} (--require-lean set)")
+        return
     if not lake or not Path(lake).is_file():
         failures.append("lake binary not found (--require-lean set)") if require_lean else print("\nRegents Cloak — Lean 4 theorems: SKIPPED (lake not on PATH)")
         return

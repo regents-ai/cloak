@@ -1,7 +1,7 @@
 {
   "schema": "cloak-ppv2-compat/benchmark-report/v1",
-  "generatedAtUnix": 1796843578,
-  "sourceCommitSha": "1433200a191a5b42e55ac948160e127eb4d3fc13",
+  "generatedAtUnix": 1796845941,
+  "sourceCommitSha": "07ab981a104eaafe38c30bb386594fb1999a9e70",
   "pinnedRefs": {
     "ppv2Monorepo": "0xbow-io/privacy-pools-v2-monorepo@61fac03acd1fc306164ddc234f7fac4147d04493",
     "ppv2Sdk": "@0xbow/privacy-pools-v2-sdk@1.1.0",
@@ -26,39 +26,41 @@
     "status": "measured",
     "sdkPackage": "@0xbow/privacy-pools-v2-sdk@1.1.0",
     "nodeVersion": "v26.8.1",
-    "workload": "ppv2-1x2-native-eth-witness-poseidon-merkle-notedata",
-    "hidingMode": "groth16_bn254_classical (witness + X25519 note encryption; Groth16 zkey optional)",
-    "groth16ArtifactsLocallyCached": false,
+    "workload": "ppv2-1x2-native-eth-witness-and-note-encryption-no-groth16",
+    "measurementScope": "Component baseline: SDK Poseidon/Merkle witness preparation + X25519 note encryption + recipient restore; Groth16 proof generation is NOT measured here.",
+    "hidingMode": "groth16_bn254_classical (witness + X25519 note encryption only; no Groth16 proof run)",
+    "groth16ProofExecuted": false,
     "runs": 5,
-    "coldWitnessPrepMs": 157.143,
+    "coldWitnessPrepMs": 152.962,
     "warmWitnessPrepRunsMs": [
-      7.333,
-      4.728,
-      5.393,
-      5.245,
-      6.831
+      5.303,
+      9.061,
+      7.642,
+      4.829,
+      4.459
     ],
     "recipientRestoreRunsMs": [
-      1.567,
-      1.123,
-      1.077,
-      1.058,
-      1.061
+      1.864,
+      2.155,
+      1.22,
+      1.267,
+      1.15
     ],
-    "peakRssBytes": 261160960,
+    "maxRssBytes": 327680000,
+    "sampledRssBytes": 327696384,
     "noteDataCiphertextBytes": [
       196,
       196
     ],
-    "warmWitnessPrepMedianMs": 5.393,
-    "recipientRestoreMedianMs": 1.077
+    "warmWitnessPrepMedianMs": 5.303,
+    "recipientRestoreMedianMs": 1.267
   },
   "track2_leanPcsCandidateCpu": {
     "status": "measured",
-    "wallSeconds": 4.077,
-    "evidenceNote": "leanPCS WHIR n=15 is EvidenceLevel::PcsOpeningVerified (NOT hiding, NOT ApplicationRelationVerified); leanSPHINCS is real upstream leanVM 5e77be1c",
+    "wallSeconds": 1.648,
+    "evidenceNote": "Component baselines only (NOT full PPv2 relation proving): leanPCS WHIR n=15 is EvidenceLevel::PcsOpeningVerified (NOT hiding, NOT ApplicationRelationVerified; 442 B is PCS_claim wire bytes, not full opening proof bytes); leanSPHINCS is real upstream leanVM 5e77be1c",
     "leanBenchReport": {
-      "generatedAtUnix": 1796843578,
+      "generatedAtUnix": 1796845941,
       "cloakCrate": "cloak-lean-interop@0.1.0",
       "specProfiles": [
         {
@@ -149,19 +151,20 @@
           "evidenceLevel": "synthetic_fixture",
           "securityBitsTarget": 128,
           "runs": 5,
-          "coldProveMs": 0.018,
-          "warmProveMedianMs": 0.008,
+          "coldProveMs": 0.01,
+          "warmProveMedianMs": 0.009,
           "warmProveRunsMs": [
-            0.008,
-            0.008,
-            0.008,
             0.009,
-            0.008
+            0.009,
+            0.009,
+            0.01,
+            0.01
           ],
           "verifyMedianMs": 0.0,
           "proofCalldataBytes": 276,
+          "payloadBytesKind": "synthetic_frame_calldata_not_full_proof",
           "preprocessingDownloadBytes": 0,
-          "peakRssBytes": 6225920,
+          "peakRssBytes": 6258688,
           "hardware": {
             "os": "macos",
             "arch": "aarch64",
@@ -181,15 +184,16 @@
           "evidenceLevel": "pcs_opening_verified",
           "securityBitsTarget": 128,
           "runs": 1,
-          "coldProveMs": 6.701,
-          "warmProveMedianMs": 5.762,
+          "coldProveMs": 21.577,
+          "warmProveMedianMs": 10.767,
           "warmProveRunsMs": [
-            5.762
+            10.767
           ],
-          "verifyMedianMs": 0.876,
+          "verifyMedianMs": 0.823,
           "proofCalldataBytes": 442,
+          "payloadBytesKind": "pcs_claim_wire_bytes_only_not_full_whir_opening_proof",
           "preprocessingDownloadBytes": 0,
-          "peakRssBytes": 10043392,
+          "peakRssBytes": 9961472,
           "hardware": {
             "os": "macos",
             "arch": "aarch64",
@@ -216,6 +220,16 @@
           },
           "evidence": {
             "level": "pcs_opening_verified",
+            "properties": {
+              "syntheticFixture": false,
+              "structurallyValid": false,
+              "signatureVerified": false,
+              "pcsOpeningVerified": true,
+              "applicationRelationVerified": false,
+              "aggregateVerified": false,
+              "included": false,
+              "finalized": false
+            },
             "specDigestHex": "0x8eaf6a3182035910a754cb3d7fc1690839e45f85276947464824b8d58e525438",
             "targetDigestHex": "0x6dd4151410c85991fce1d02db73e7fa977af389fa16792744d17ffd2b44cceb8",
             "hiding": {
@@ -229,13 +243,13 @@
           },
           "claimWireBytes": 442,
           "claimHashHex": "0x6dd4151410c85991fce1d02db73e7fa977af389fa16792744d17ffd2b44cceb8",
-          "commitTimeUs": 939,
-          "openTimeUs": 5762,
-          "verifyTimeUs": 876,
+          "commitTimeUs": 10810,
+          "openTimeUs": 10767,
+          "verifyTimeUs": 823,
           "streamElements": 75,
           "merkleBatchCount": 2,
           "verifiedByUpstreamWhir": true,
-          "peakRssBytes": 10043392
+          "peakRssBytes": 9961472
         }
       ],
       "leanBench": [
@@ -245,22 +259,22 @@
           "algorithmParamSet": "eip-8288/leanSPHINCS-leanvm-v0",
           "derivationProfileId": "erc8499-bip39-hash-v1",
           "upstreamLeanVmRev": "5e77be1c5fc2d4dbade2092993260b10bae593ae",
-          "keygenMs": 49.58,
-          "erc8499RestoreMs": 0.664,
-          "coldSignMs": 87.516,
-          "warmSignMedianMs": 94.038,
+          "keygenMs": 62.054,
+          "erc8499RestoreMs": 0.665,
+          "coldSignMs": 93.91,
+          "warmSignMedianMs": 93.191,
           "warmSignRunsMs": [
-            88.183,
-            94.038,
-            85.865,
-            96.017,
-            97.091
+            84.828,
+            95.096,
+            93.374,
+            93.191,
+            88.721
           ],
-          "verifyMedianMs": 0.088,
+          "verifyMedianMs": 0.089,
           "signatureBytes": 7740,
           "publicKeyBytes": 32,
           "cacheBytes": 0,
-          "peakRssBytes": 10420224,
+          "peakRssBytes": 10289152,
           "hardware": {
             "os": "macos",
             "arch": "aarch64",
@@ -281,8 +295,8 @@
     "hashTrackDecomposition": {
       "trackA_preservePoseidonOverBn254": {
         "stateCompatibility": "Preserves existing PPv2 commitments, LeanIMT state/keystore/ASP trees, and canonical nullifiers",
-        "dominantBottleneckHypothesis": "Non-native 254-bit prime modular multiplication inside binary-field GF(2^128) PIOP constraints (50-200x constraint blowup per Poseidon permutation vs. native BN254 R1CS)",
-        "binaryFieldArithmeticNote": "Proven in CloakPPv2.ValueConservation.binary_field_xor_breaks_integer_addition: 1x2 amounts also require explicit 128-bit bit/carry constraints"
+        "dominantBottleneckHypothesis": "Unmeasured hypothesis to benchmark: non-native 254-bit prime modular multiplication inside binary-field GF(2^128) PIOP constraints vs. native BN254 R1CS",
+        "binaryFieldArithmeticNote": "Modeled in CloakPPv2.ValueConservation.binary_field_xor_breaks_integer_addition: 1x2 amounts require explicit bit/carry integer constraints rather than native XOR"
       },
       "trackB_conservativeKeccak256": {
         "stateCompatibility": "Requires new versioned note profile or new deployment (cannot preserve Poseidon commitments/nullifiers directly)",
@@ -298,7 +312,7 @@
       "cudaVersion": null
     },
     "track2Status": "measured",
-    "recommendedAction": "Run single-payment CPU flamegraph first; only allocate Colab GPU credits if WHIR folding/NTT (not non-native BN254 Poseidon emulation or H2D copy) exceeds 50% of single-payment wall time.",
+    "recommendedAction": "Profile single-payment CPU flamegraph first; evaluate Colab GPU acceleration only where measured NTT/WHIR-folding dominates end-to-end latency over non-native field emulation and host-to-device transfer.",
     "referenceKernelRepo": "https://github.com/IrreducibleOSS/binius-gpu/blob/293cd240f0f73b37fa03f3082d616dc81d8cb3e5/README.md",
     "compatibilityCaveat": "IrreducibleOSS/binius-gpu is NOT an integrated leanPCS GPU backend; any accelerator must match leanPCS GF(2^128) basis/encoding and pass CPU verification."
   }

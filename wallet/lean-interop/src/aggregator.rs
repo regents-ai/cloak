@@ -17,7 +17,7 @@ use crate::{
     clear_sign::ClearSigningRecord,
     envelope::DependencyEnvelope,
     spec_profile::SpecFingerprint,
-    traits::{AggregatorAck, EvidenceLevel, SyncAggregatorTransport, VerificationEvidence},
+    traits::{AggregatorAck, EvidenceLevel, SyncAggregatorTransport, VerificationEvidence, VerifiedProperties},
     verifier::{AggregateVerificationOutcome, LocalVerifier},
 };
 
@@ -32,6 +32,11 @@ pub enum AggregationStage {
     SubmittedToAggregator {
         receipt_id: String,
         endpoint: String,
+        deps_hash_hex: String,
+    },
+    ReturnedMetadataOpeningVerified {
+        receipt_id: String,
+        opening_digest_hex: String,
         deps_hash_hex: String,
     },
     ReturnedAggregateVerified {
@@ -59,6 +64,7 @@ impl AggregationStage {
             Self::LocalAuthAndProofVerified { .. } | Self::SubmittedToAggregator { .. } => {
                 EvidenceLevel::SignatureVerified
             }
+            Self::ReturnedMetadataOpeningVerified { .. } => EvidenceLevel::PcsOpeningVerified,
             Self::ReturnedAggregateVerified { .. } => EvidenceLevel::AggregateVerified,
             Self::IncludedInBlock { .. } => EvidenceLevel::Included,
             Self::FinalizedUnderChainPolicy { .. } => EvidenceLevel::Finalized,
@@ -66,19 +72,24 @@ impl AggregationStage {
     }
 }
 
-/// Stateful tracker enforcing monotonic, evidence-gated transitions for one submission.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Stateful tracker enforcing monotonic, orthogonal property-gated transitions (Serialize-only).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AggregationLifecycle {
     pub profile_id: String,
     pub spec_digest_hex: String,
     pub stage: AggregationStage,
     pub evidence_level: EvidenceLevel,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_evidence: Option<VerificationEvidence>,
+    verified_properties: VerifiedProperties,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_evidence: Option<VerificationEvidence>,
 }
 
 impl AggregationLifecycle {
+    pub const fn verified_properties(&self) -> VerifiedProperties { self.verified_properties }
+    pub const fn satisfies(&self, required: EvidenceLevel) -> bool { self.verified_properties.has(required) }
+    pub fn last_evidence(&self) -> Option<&VerificationEvidence> { self.last_evidence.as_ref() }
+
     /// Step 1: requires `LocalVerifier::verify_envelope_with_evidence` to achieve `SignatureVerified`.
     pub fn start_verified(
         verifier: &LocalVerifier,
@@ -106,6 +117,7 @@ impl AggregationLifecycle {
             profile_id: envelope.spec.profile_id.clone(),
             spec_digest_hex: format!("0x{}", hex::encode(envelope.spec.canonical_digest())),
             evidence_level: stage.evidence_level(),
+            verified_properties: evidence.properties(),
             last_evidence: Some(evidence),
             stage,
         };
@@ -141,6 +153,20 @@ impl AggregationLifecycle {
                 };
                 self.evidence_level = EvidenceLevel::SignatureVerified;
             }
+            AggregateVerificationOutcome::MetadataBoundOpeningVerified {
+                opening_digest,
+                evidence,
+            } => {
+                evidence.require(EvidenceLevel::PcsOpeningVerified)?;
+                self.stage = AggregationStage::ReturnedMetadataOpeningVerified {
+                    receipt_id: ack.receipt_id.clone(),
+                    opening_digest_hex: format!("0x{}", hex::encode(opening_digest)),
+                    deps_hash_hex,
+                };
+                self.evidence_level = EvidenceLevel::PcsOpeningVerified;
+                self.verified_properties = self.verified_properties.union(evidence.properties());
+                self.last_evidence = Some(evidence);
+            }
             AggregateVerificationOutcome::Verified {
                 aggregate_digest,
                 evidence,
@@ -152,6 +178,7 @@ impl AggregationLifecycle {
                     deps_hash_hex,
                 };
                 self.evidence_level = EvidenceLevel::AggregateVerified;
+                self.verified_properties = self.verified_properties.union(evidence.properties());
                 self.last_evidence = Some(evidence);
             }
         }
@@ -167,6 +194,7 @@ impl AggregationLifecycle {
     ) -> Result<(), InteropError> {
         let deps_hash_hex = match &self.stage {
             AggregationStage::SubmittedToAggregator { deps_hash_hex, .. }
+            | AggregationStage::ReturnedMetadataOpeningVerified { deps_hash_hex, .. }
             | AggregationStage::ReturnedAggregateVerified { deps_hash_hex, .. } => {
                 deps_hash_hex.clone()
             }
@@ -182,6 +210,7 @@ impl AggregationLifecycle {
             deps_hash_hex,
         };
         self.evidence_level = EvidenceLevel::Included;
+        self.verified_properties = self.verified_properties.union(VerifiedProperties::only(EvidenceLevel::Included));
         Ok(())
     }
 
@@ -214,6 +243,7 @@ impl AggregationLifecycle {
             tx_hash_hex,
         };
         self.evidence_level = EvidenceLevel::Finalized;
+        self.verified_properties = self.verified_properties.union(VerifiedProperties::only(EvidenceLevel::Finalized));
         Ok(())
     }
 }

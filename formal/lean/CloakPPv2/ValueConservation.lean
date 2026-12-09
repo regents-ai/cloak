@@ -15,10 +15,11 @@
     - Proves a constructive `GF(2^128)` (XOR) counterexample demonstrating why a
       binary-field `leanPCS` replacement must constrain integer bits/carries
       explicitly rather than using native field addition.
-    - Formalizes the arithmetic sub-relation correspondence `R_PPv2 ↔ R_new`
-      between BN254-mod-p constraints and explicit 128-bit bitvector constraints.
-    - Does NOT prove Circom-to-Lean extraction, Poseidon collision resistance,
-      or Groth16 / WHIR cryptographic soundness.
+    - Formalizes an abstract sub-relation correspondence `R_PPv2 ↔ R_new`
+      between BN254-mod-p constraints and widened 130-bit `BitVec` addition
+      (NOT an implemented binary-field carry-witness gate circuit).
+    - Does NOT prove Circom-to-Lean extraction, binary-field gate soundness,
+      Poseidon collision resistance, or Groth16 / WHIR cryptographic soundness.
 -/
 
 namespace CloakPPv2.ValueConservation
@@ -150,8 +151,9 @@ theorem binary_field_xor_breaks_integer_addition :
 /-
   Arithmetic Sub-Relation Correspondence (`R_PPv2 ↔ R_new`):
   Demonstrates the relation-correspondence pattern `R_PPv2(x, w) ↔ R_new(E_x(x), E_w(w))`
-  for the 1x2 accounting constraints, mapping canonical 128-bit amounts into explicit
-  128-bit bitvectors evaluated via 130-bit zero-extended integer addition (carry-explicit).
+  for the 1x2 accounting constraints, mapping canonical 128-bit amounts into 128-bit
+  bitvectors evaluated via Lean's widened 130-bit `BitVec` addition (abstract bit-width
+  specification, not an implemented binary-field carry-witness circuit).
 -/
 
 structure BitEncodedSpend1x2 where
@@ -175,8 +177,9 @@ def encodeSpend1x2 (tx : Spend1x2) : BitEncodedSpend1x2 :=
     amountOutBits := BitVec.ofNat 128 tx.amountOut }
 
 /--
-  Replacement carry-explicit bitvector arithmetic relation `R_new` using 130-bit
-  zero-extended addition (no silent wraparound) + explicit label inheritance.
+  Replacement abstract bitvector arithmetic relation `R_new` using Lean's widened 130-bit
+  `BitVec` addition (no silent wraparound) + explicit label inheritance.
+  Note: This is an abstract bitvector specification, NOT an implemented carry-witness gate circuit.
 -/
 def BitEncodedConservation1x2 (enc : BitEncodedSpend1x2) : Prop :=
   let lhs : BitVec 130 := enc.inValBits.setWidth 130
@@ -190,7 +193,7 @@ def BitEncodedConservation1x2 (enc : BitEncodedSpend1x2) : Prop :=
 
 /--
   Within the declared 128-bit value domain, the original BN254 `ValueConservation(1, 2)`
-  relation is logically equivalent to the carry-explicit bitvector relation `R_new`.
+  relation is logically equivalent to the widened 130-bit `BitVec` specification `R_new`.
 -/
 theorem arithmetic_relation_correspondence
     (tx : Spend1x2)

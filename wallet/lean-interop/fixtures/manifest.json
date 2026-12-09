@@ -2,7 +2,7 @@
   "schema": "cloak-lean-interop/conformance-manifest/v1",
   "exportManifestSchema": "cloak-lean-interop/export-manifest/v1",
   "checkedDateUtc": "2026-12-09",
-  "evidenceLadder": [
+  "evidenceProperties": [
     "synthetic_fixture",
     "structurally_valid",
     "signature_verified",
@@ -12,6 +12,7 @@
     "included",
     "finalized"
   ],
+  "evidenceOrdering": "orthogonal_set_not_scalar_rank",
   "license": "MIT OR Apache-2.0",
   "profiles": [
     {

@@ -93,8 +93,8 @@ async fn engine_lean_pcs_status_prototype_guard_and_chaos_aggregator_modes() {
     assert!(matches!(handle_prove_prototype(31_337, false, &LeanPcsProveRequest { synthetic_seed_tag: 12, witness_classification: "synthetic_test_fixture".into() }).unwrap_err().code, Code::IncompleteRecovery));
 
     let ok_agg = handle_build_envelope(&k, 31_337, true, &env_req("leanpcs-draft-pr15", Some(9), spawn_mock_aggregator("honest", 31_337).await)).await.unwrap();
-    assert_eq!(ok_agg.lifecycle_stage, "returned_aggregate_verified");
-    assert_eq!(ok_agg.evidence_level, "aggregate_verified");
+    assert_eq!(ok_agg.lifecycle_stage, "returned_metadata_opening_verified");
+    assert_eq!(ok_agg.evidence_level, "pcs_opening_verified");
 
     let ack_only = handle_build_envelope(&k, 31_337, true, &env_req("daisugi-devnet-0", None, spawn_mock_aggregator("ack-only", 31_337).await)).await.unwrap();
     assert_eq!(ack_only.lifecycle_stage, "submitted_to_aggregator");

@@ -52,7 +52,7 @@ const warm = []; for (let i = 0; i < RUNS; i++) { const t0 = performance.now(); 
 const h = new PoseidonHashService(); await h.initialize();
 const leaf = h.hash([COMMITMENT_LEAF_TAG, coldRes.outputs[1].commitmentHex, "0x67570010"]);
 const rest = []; for (let i = 0; i < RUNS; i++) { const t0 = performance.now(); await adapter.recoverRecipientNoteFromNoteData({ volatileKeys: recipient.volatileKeys, recipientAddress: rA.address, noteData: coldRes.noteData[1], stateLeavesHex: [coldRes.input.stateLeafHex, leaf], aspLeavesHex: [coldRes.input.labelHashHex], createdAtTimestampHex: "0x67570010" }); rest.push(Number((performance.now() - t0).toFixed(3))); }
-console.log(JSON.stringify({ status: "measured", sdkPackage: "@0xbow/privacy-pools-v2-sdk@1.1.0", nodeVersion: process.version, workload: "ppv2-1x2-native-eth-witness-poseidon-merkle-notedata", hidingMode: "groth16_bn254_classical (witness + X25519 note encryption; Groth16 zkey optional)", groth16ArtifactsLocallyCached: false, runs: RUNS, coldWitnessPrepMs: Number(coldMs.toFixed(3)), warmWitnessPrepRunsMs: warm, recipientRestoreRunsMs: rest, peakRssBytes: process.memoryUsage.rss(), noteDataCiphertextBytes: coldRes.noteData.map((nd) => (nd.data.length - 2) / 2) }));
+console.log(JSON.stringify({ status: "measured", sdkPackage: "@0xbow/privacy-pools-v2-sdk@1.1.0", nodeVersion: process.version, workload: "ppv2-1x2-native-eth-witness-and-note-encryption-no-groth16", measurementScope: "Component baseline: SDK Poseidon/Merkle witness preparation + X25519 note encryption + recipient restore; Groth16 proof generation is NOT measured here.", hidingMode: "groth16_bn254_classical (witness + X25519 note encryption only; no Groth16 proof run)", groth16ProofExecuted: false, runs: RUNS, coldWitnessPrepMs: Number(coldMs.toFixed(3)), warmWitnessPrepRunsMs: warm, recipientRestoreRunsMs: rest, maxRssBytes: process.resourceUsage().maxRSS * 1024, sampledRssBytes: process.memoryUsage.rss(), noteDataCiphertextBytes: coldRes.noteData.map((nd) => (nd.data.length - 2) / 2) }));
 """
     proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=WORKER_DIR, capture_output=True, text=True, env={**os.environ, "BENCH_RUNS": str(runs)})
     if proc.returncode != 0:
@@ -74,13 +74,13 @@ def run_track2_leanpcs_candidate(runs: int) -> dict:
             return {"status": "failed", "wallSeconds": wall_s, "error": proc.stderr[-1500:]}
         return {
             "status": "measured", "wallSeconds": wall_s,
-            "evidenceNote": "leanPCS WHIR n=15 is EvidenceLevel::PcsOpeningVerified (NOT hiding, NOT ApplicationRelationVerified); leanSPHINCS is real upstream leanVM 5e77be1c",
+            "evidenceNote": "Component baselines only (NOT full PPv2 relation proving): leanPCS WHIR n=15 is EvidenceLevel::PcsOpeningVerified (NOT hiding, NOT ApplicationRelationVerified; 442 B is PCS_claim wire bytes, not full opening proof bytes); leanSPHINCS is real upstream leanVM 5e77be1c",
             "leanBenchReport": json.loads(tmp.read_text(encoding="utf-8")),
             "hashTrackDecomposition": {
                 "trackA_preservePoseidonOverBn254": {
                     "stateCompatibility": "Preserves existing PPv2 commitments, LeanIMT state/keystore/ASP trees, and canonical nullifiers",
-                    "dominantBottleneckHypothesis": "Non-native 254-bit prime modular multiplication inside binary-field GF(2^128) PIOP constraints (50-200x constraint blowup per Poseidon permutation vs. native BN254 R1CS)",
-                    "binaryFieldArithmeticNote": "Proven in CloakPPv2.ValueConservation.binary_field_xor_breaks_integer_addition: 1x2 amounts also require explicit 128-bit bit/carry constraints",
+                    "dominantBottleneckHypothesis": "Unmeasured hypothesis to benchmark: non-native 254-bit prime modular multiplication inside binary-field GF(2^128) PIOP constraints vs. native BN254 R1CS",
+                    "binaryFieldArithmeticNote": "Modeled in CloakPPv2.ValueConservation.binary_field_xor_breaks_integer_addition: 1x2 amounts require explicit bit/carry integer constraints rather than native XOR",
                 },
                 "trackB_conservativeKeccak256": {
                     "stateCompatibility": "Requires new versioned note profile or new deployment (cannot preserve Poseidon commitments/nullifiers directly)",
@@ -101,7 +101,7 @@ def main() -> int:
     t1, t2 = run_track1_ppv2_baseline(args.runs), run_track2_leanpcs_candidate(args.runs)
     t3 = {
         "gpuDetected": bool(hw["gpu"]["available"]), "gpuInfo": hw["gpu"], "track2Status": t2.get("status"),
-        "recommendedAction": "Run single-payment CPU flamegraph first; only allocate Colab GPU credits if WHIR folding/NTT (not non-native BN254 Poseidon emulation or H2D copy) exceeds 50% of single-payment wall time.",
+        "recommendedAction": "Profile single-payment CPU flamegraph first; evaluate Colab GPU acceleration only where measured NTT/WHIR-folding dominates end-to-end latency over non-native field emulation and host-to-device transfer.",
         "referenceKernelRepo": "https://github.com/IrreducibleOSS/binius-gpu/blob/293cd240f0f73b37fa03f3082d616dc81d8cb3e5/README.md",
         "compatibilityCaveat": "IrreducibleOSS/binius-gpu is NOT an integrated leanPCS GPU backend; any accelerator must match leanPCS GF(2^128) basis/encoding and pass CPU verification.",
     }

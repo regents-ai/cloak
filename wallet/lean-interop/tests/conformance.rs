@@ -378,8 +378,9 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
             &[&witness],
         )
         .unwrap();
-    assert_eq!(sig_ev.level, EvidenceLevel::SignatureVerified);
+    assert_eq!(sig_ev.level(), EvidenceLevel::SignatureVerified);
     assert!(sig_ev.require(EvidenceLevel::ApplicationRelationVerified).is_err());
+    assert!(sig_ev.require(EvidenceLevel::PcsOpeningVerified).is_err());
 
     let mut unsigned_env = env.clone();
     unsigned_env.authorization_signature.clear();
@@ -395,7 +396,7 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
             &[],
         )
         .unwrap();
-    assert_eq!(draft_ev.level, EvidenceLevel::StructurallyValid);
+    assert_eq!(draft_ev.level(), EvidenceLevel::StructurallyValid);
     assert!(draft_ev.require(EvidenceLevel::SignatureVerified).is_err());
 
     // Case A: Ack-only (builder aggregates later at block build time) -> SubmittedToAggregator
@@ -434,6 +435,12 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
         AggregationStage::FinalizedUnderChainPolicy { .. }
     ));
     assert_eq!(lc.evidence_level, EvidenceLevel::Finalized);
+    // Orthogonal property check: Inclusion/Finality MUST NOT imply ApplicationRelationVerified or AggregateVerified!
+    assert!(lc.satisfies(EvidenceLevel::SignatureVerified));
+    assert!(lc.satisfies(EvidenceLevel::Included));
+    assert!(lc.satisfies(EvidenceLevel::Finalized));
+    assert!(!lc.satisfies(EvidenceLevel::ApplicationRelationVerified));
+    assert!(!lc.satisfies(EvidenceLevel::AggregateVerified));
 
     // Case B: Legacy header-only fake aggregate MUST ALWAYS fail closed!
     let fake_header_agg =
@@ -460,7 +467,8 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
         Err(InteropError::AggregateVerificationFailed(_))
     ));
 
-    // Case C: Real WHIR LWHIR1 aggregate proof succeeds ONLY when cryptographically verified.
+    // Case C: Real WHIR LWHIR1 metadata-bound PCS opening fixture verifies ONLY as PcsOpeningVerified
+    // (NEVER promotes to ApplicationRelationVerified or AggregateVerified!).
     #[cfg(feature = "leanpcs-whir")]
     {
         let valid_agg = cloak_lean_interop::aggregator::build_whir_aggregate_proof_hex(
@@ -489,9 +497,13 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
         .unwrap();
         assert!(matches!(
             lc2.stage,
-            AggregationStage::ReturnedAggregateVerified { .. }
+            AggregationStage::ReturnedMetadataOpeningVerified { .. }
         ));
-        assert_eq!(lc2.evidence_level, EvidenceLevel::AggregateVerified);
+        assert_eq!(lc2.evidence_level, EvidenceLevel::PcsOpeningVerified);
+        assert!(lc2.satisfies(EvidenceLevel::SignatureVerified));
+        assert!(lc2.satisfies(EvidenceLevel::PcsOpeningVerified));
+        assert!(!lc2.satisfies(EvidenceLevel::ApplicationRelationVerified));
+        assert!(!lc2.satisfies(EvidenceLevel::AggregateVerified));
     }
 
     // Case D: Corrupt aggregate returned -> rejected fail-closed!
@@ -566,7 +578,7 @@ fn real_upstream_leanpcs_whir_commit_open_verify_and_non_zk_guard() {
     assert!(tel.verified_by_upstream_whir);
     assert!(!tel.is_zero_knowledge);
     assert_eq!(tel.evidence_level, EvidenceLevel::PcsOpeningVerified);
-    assert_eq!(tel.evidence.level, EvidenceLevel::PcsOpeningVerified);
+    assert_eq!(tel.evidence.level(), EvidenceLevel::PcsOpeningVerified);
     assert!(
         tel.evidence
             .require(EvidenceLevel::ApplicationRelationVerified)

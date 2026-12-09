@@ -37,11 +37,11 @@ pub struct MembershipProofRequest {
     pub leaf_preimage: Vec<u8>, pub siblings: Vec<[u8; 32]>, pub expected_root: [u8; 32],
 }
 
-/// Mechanically distinct 8-level verification evidence ladder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]
+/// Mechanically distinct verification evidence property tags (non-ordinal: no level implies another).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]
 pub enum EvidenceLevel {
-    SyntheticFixture = 0, StructurallyValid = 1, SignatureVerified = 2, PcsOpeningVerified = 3,
-    ApplicationRelationVerified = 4, AggregateVerified = 5, Included = 6, Finalized = 7,
+    SyntheticFixture, StructurallyValid, SignatureVerified, PcsOpeningVerified,
+    ApplicationRelationVerified, AggregateVerified, Included, Finalized,
 }
 impl EvidenceLevel {
     pub const fn as_str(self) -> &'static str {
@@ -54,36 +54,107 @@ impl EvidenceLevel {
     }
 }
 
+/// Orthogonal verified properties (never inferred by scalar rank; Serialize-only, unforgeable externally).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)] #[serde(rename_all = "camelCase")]
+pub struct VerifiedProperties {
+    synthetic_fixture: bool, structurally_valid: bool, signature_verified: bool, pcs_opening_verified: bool,
+    application_relation_verified: bool, aggregate_verified: bool, included: bool, finalized: bool,
+}
+impl VerifiedProperties {
+    pub(crate) const fn only(level: EvidenceLevel) -> Self {
+        let mut s = Self { synthetic_fixture: false, structurally_valid: false, signature_verified: false, pcs_opening_verified: false, application_relation_verified: false, aggregate_verified: false, included: false, finalized: false };
+        match level {
+            EvidenceLevel::SyntheticFixture => s.synthetic_fixture = true,
+            EvidenceLevel::StructurallyValid => s.structurally_valid = true,
+            EvidenceLevel::SignatureVerified => s.signature_verified = true,
+            EvidenceLevel::PcsOpeningVerified => s.pcs_opening_verified = true,
+            EvidenceLevel::ApplicationRelationVerified => s.application_relation_verified = true,
+            EvidenceLevel::AggregateVerified => s.aggregate_verified = true,
+            EvidenceLevel::Included => s.included = true,
+            EvidenceLevel::Finalized => s.finalized = true,
+        }
+        s
+    }
+    pub(crate) const fn union(self, o: Self) -> Self {
+        Self {
+            synthetic_fixture: self.synthetic_fixture || o.synthetic_fixture, structurally_valid: self.structurally_valid || o.structurally_valid,
+            signature_verified: self.signature_verified || o.signature_verified, pcs_opening_verified: self.pcs_opening_verified || o.pcs_opening_verified,
+            application_relation_verified: self.application_relation_verified || o.application_relation_verified,
+            aggregate_verified: self.aggregate_verified || o.aggregate_verified, included: self.included || o.included, finalized: self.finalized || o.finalized,
+        }
+    }
+    pub const fn has(&self, level: EvidenceLevel) -> bool {
+        match level {
+            EvidenceLevel::SyntheticFixture => self.synthetic_fixture, EvidenceLevel::StructurallyValid => self.structurally_valid,
+            EvidenceLevel::SignatureVerified => self.signature_verified, EvidenceLevel::PcsOpeningVerified => self.pcs_opening_verified,
+            EvidenceLevel::ApplicationRelationVerified => self.application_relation_verified, EvidenceLevel::AggregateVerified => self.aggregate_verified,
+            EvidenceLevel::Included => self.included, EvidenceLevel::Finalized => self.finalized,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "snake_case")]
 pub enum ProofClass { SyntheticPrototypeFixture, PcsOpeningOnly, VerifiedApplicationProof }
 
+/// Untrusted serialized display DTO for [`HidingAttestation`] (cannot be upgraded into trusted evidence).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub struct HidingAttestation {
+pub struct HidingAttestationReport {
     pub compiled_hiding_mode: HidingMode, pub is_zero_knowledge: bool, pub backend_id: String, pub backend_revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub artifact_manifest_sha256: Option<String>,
+}
+
+/// Trusted compile-time backend hiding attestation (private fields, Serialize-only, unforgeable externally).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)] #[serde(rename_all = "camelCase")]
+pub struct HidingAttestation {
+    compiled_hiding_mode: HidingMode, is_zero_knowledge: bool, backend_id: String, backend_revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")] artifact_manifest_sha256: Option<String>,
 }
 impl HidingAttestation {
     pub(crate) fn new(compiled_hiding_mode: HidingMode, backend_id: impl Into<String>, backend_revision: impl Into<String>, artifact_manifest_sha256: Option<String>) -> Self {
         Self { compiled_hiding_mode, is_zero_knowledge: compiled_hiding_mode.is_zero_knowledge(), backend_id: backend_id.into(), backend_revision: backend_revision.into(), artifact_manifest_sha256 }
     }
+    pub const fn compiled_hiding_mode(&self) -> HidingMode { self.compiled_hiding_mode }
+    pub const fn is_zero_knowledge(&self) -> bool { self.is_zero_knowledge }
+    pub fn backend_id(&self) -> &str { &self.backend_id }
+    pub fn backend_revision(&self) -> &str { &self.backend_revision }
+    pub fn artifact_manifest_sha256(&self) -> Option<&str> { self.artifact_manifest_sha256.as_deref() }
+    pub fn to_report(&self) -> HidingAttestationReport {
+        HidingAttestationReport { compiled_hiding_mode: self.compiled_hiding_mode, is_zero_knowledge: self.is_zero_knowledge, backend_id: self.backend_id.clone(), backend_revision: self.backend_revision.clone(), artifact_manifest_sha256: self.artifact_manifest_sha256.clone() }
+    }
 }
 
-#[non_exhaustive]
+/// Untrusted serialized display DTO for [`VerificationEvidence`] (deserializable for logs/UI only).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct VerificationEvidenceReport {
+    pub level: EvidenceLevel, pub spec_digest_hex: String, pub target_digest_hex: String, pub hiding: HidingAttestationReport, pub summary: String,
+}
+
+/// Trusted verification evidence produced exclusively by crate verifiers (private fields, Serialize-only).
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)] #[serde(rename_all = "camelCase")]
 pub struct VerificationEvidence {
-    pub level: EvidenceLevel, pub spec_digest_hex: String, pub target_digest_hex: String, pub hiding: HidingAttestation, pub summary: String,
+    level: EvidenceLevel, properties: VerifiedProperties, spec_digest_hex: String, target_digest_hex: String, hiding: HidingAttestation, summary: String,
 }
 impl VerificationEvidence {
     pub(crate) fn new(level: EvidenceLevel, spec_digest_hex: impl Into<String>, target_digest_hex: impl Into<String>, hiding: HidingAttestation, summary: impl Into<String>) -> Self {
-        Self { level, spec_digest_hex: spec_digest_hex.into(), target_digest_hex: target_digest_hex.into(), hiding, summary: summary.into() }
+        Self { level, properties: VerifiedProperties::only(level), spec_digest_hex: spec_digest_hex.into(), target_digest_hex: target_digest_hex.into(), hiding, summary: summary.into() }
     }
-    pub const fn satisfies(&self, required: EvidenceLevel) -> bool { (self.level as u8) >= (required as u8) }
+    pub const fn level(&self) -> EvidenceLevel { self.level }
+    pub const fn properties(&self) -> VerifiedProperties { self.properties }
+    pub fn spec_digest_hex(&self) -> &str { &self.spec_digest_hex }
+    pub fn target_digest_hex(&self) -> &str { &self.target_digest_hex }
+    pub fn hiding(&self) -> &HidingAttestation { &self.hiding }
+    pub fn summary(&self) -> &str { &self.summary }
+    pub const fn satisfies(&self, required: EvidenceLevel) -> bool { self.properties.has(required) }
     pub fn require(&self, required: EvidenceLevel) -> Result<(), InteropError> {
         if self.satisfies(required) { Ok(()) } else { Err(InteropError::InsufficientEvidence { required, actual: self.level }) }
     }
+    pub fn to_report(&self) -> VerificationEvidenceReport {
+        VerificationEvidenceReport { level: self.level, spec_digest_hex: self.spec_digest_hex.clone(), target_digest_hex: self.target_digest_hex.clone(), hiding: self.hiding.to_report(), summary: self.summary.clone() }
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)] #[serde(rename_all = "camelCase")]
 pub struct LocalProofBundle {
     pub spec: SpecFingerprint, pub hiding_mode: HidingMode, pub is_zero_knowledge: bool, pub proof_class: ProofClass,
     pub hiding_attestation: HidingAttestation, pub evidence: VerificationEvidence, pub statement: [u8; 32],
@@ -93,7 +164,7 @@ pub struct LocalProofBundle {
 impl LocalProofBundle {
     pub fn assert_application_relation_verified(&self) -> Result<(), InteropError> {
         if self.proof_class != ProofClass::VerifiedApplicationProof {
-            return Err(InteropError::InsufficientEvidence { required: EvidenceLevel::ApplicationRelationVerified, actual: self.evidence.level });
+            return Err(InteropError::InsufficientEvidence { required: EvidenceLevel::ApplicationRelationVerified, actual: self.evidence.level() });
         }
         self.evidence.require(EvidenceLevel::ApplicationRelationVerified)
     }
