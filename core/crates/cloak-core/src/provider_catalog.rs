@@ -1,9 +1,11 @@
 //! Ed25519-signed versioned provider/model catalog (`ring`), dual-key rotation,
 //! anti-rollback monotonic revisions, origin allowlist enforcement, and offline fallback.
 
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use chrono::{DateTime, Utc};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -40,6 +42,7 @@ pub enum CatalogError {
     #[error("invalid catalog JSON: {0}")] InvalidJson(String),
     #[error("unsupported catalog schema version {0}")] UnsupportedSchema(u32),
     #[error("catalog signature verification failed")] InvalidSignature,
+    #[error("catalog expired at '{expires_at}'")] Expired { expires_at: String },
     #[error("catalog revision rollback rejected: incoming '{incoming}' <= current '{current}'")] RevisionRollback { incoming: String, current: String },
     #[error("catalog entry '{0}' violates compiled origin allowlist: '{1}'")] UnallowlistedOrigin(String, String),
     #[error("invalid catalog pricing or bounds for '{0}'")] InvalidBounds(String),
@@ -54,6 +57,8 @@ impl SignedCatalog {
     pub fn validate_invariants(&self) -> Result<(), CatalogError> {
         if self.schema_version != 1 { return Err(CatalogError::UnsupportedSchema(self.schema_version)); }
         if self.providers.is_empty() || self.catalog_revision.trim().is_empty() { return Err(CatalogError::InvalidBounds("empty providers or revision".into())); }
+        DateTime::parse_from_rfc3339(self.expires_at.trim())
+            .map_err(|_| CatalogError::InvalidBounds("invalid expiresAt timestamp".into()))?;
         for p in &self.providers {
             let compiled = ProviderRegistry::compiled_origins_for(&p.id).ok_or_else(|| CatalogError::UnallowlistedOrigin(p.id.clone(), p.base_url.clone()))?;
             for o in &p.allowed_origins { if !compiled.contains(&o.as_str()) { return Err(CatalogError::UnallowlistedOrigin(p.id.clone(), o.clone())); } }
@@ -80,7 +85,27 @@ pub fn verify_catalog_signature(canonical_json: &[u8], sig_bytes: &[u8], pubkeys
     }
     Err(CatalogError::InvalidSignature)
 }
+/// Compares catalog revisions numerically across `.`, `-`, and `_` segments so `2026-12-09.10 > 2026-12-09.2`.
+pub fn compare_catalog_revisions(a: &str, b: &str) -> Ordering {
+    let pa: Vec<&str> = a.trim().split(['.', '-', '_']).collect();
+    let pb: Vec<&str> = b.trim().split(['.', '-', '_']).collect();
+    for (sa, sb) in pa.iter().zip(pb.iter()) {
+        let ord = match (sa.parse::<u64>(), sb.parse::<u64>()) {
+            (Ok(na), Ok(nb)) => na.cmp(&nb),
+            _ => sa.cmp(sb),
+        };
+        if ord != Ordering::Equal { return ord; }
+    }
+    pa.len().cmp(&pb.len())
+}
+
 pub fn verify_catalog_bytes(canonical_json: &[u8], sig_b64_or_raw: &[u8], pubkeys: &[[u8; 32]; 2], min_revision: Option<&str>) -> Result<SignedCatalog, CatalogError> {
+    verify_catalog_bytes_at(canonical_json, sig_b64_or_raw, pubkeys, min_revision, Utc::now())
+}
+
+pub fn verify_catalog_bytes_at(
+    canonical_json: &[u8], sig_b64_or_raw: &[u8], pubkeys: &[[u8; 32]; 2], min_revision: Option<&str>, now: DateTime<Utc>,
+) -> Result<SignedCatalog, CatalogError> {
     if canonical_json.len() > MAX_CATALOG_BYTES { return Err(CatalogError::TooLarge); }
     let sig = if sig_b64_or_raw.len() == 64 { sig_b64_or_raw.to_vec() } else {
         B64.decode(std::str::from_utf8(sig_b64_or_raw).map_err(|_| CatalogError::InvalidSignature)?.trim()).map_err(|_| CatalogError::InvalidSignature)?
@@ -88,11 +113,21 @@ pub fn verify_catalog_bytes(canonical_json: &[u8], sig_b64_or_raw: &[u8], pubkey
     verify_catalog_signature(canonical_json, &sig, pubkeys)?;
     let catalog: SignedCatalog = serde_json::from_slice(canonical_json).map_err(|e| CatalogError::InvalidJson(e.to_string()))?;
     catalog.validate_invariants()?;
-    if let Some(cur) = min_revision && catalog.catalog_revision.as_str() <= cur {
+    let expires = DateTime::parse_from_rfc3339(catalog.expires_at.trim())
+        .map_err(|_| CatalogError::InvalidBounds("invalid expiresAt timestamp".into()))?
+        .with_timezone(&Utc);
+    if expires <= now {
+        return Err(CatalogError::Expired { expires_at: catalog.expires_at });
+    }
+    if let Some(cur) = min_revision && compare_catalog_revisions(&catalog.catalog_revision, cur) != Ordering::Greater {
         return Err(CatalogError::RevisionRollback { incoming: catalog.catalog_revision, current: cur.into() });
     }
     Ok(catalog)
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredCatalogBundle { catalog_b64: String, sig_b64: String }
 
 pub struct CatalogStore { cache_dir: PathBuf, pubkeys: [[u8; 32]; 2] }
 impl CatalogStore {
@@ -104,8 +139,26 @@ impl CatalogStore {
         Self::may_fetch_remote(profile).then_some(()).ok_or(CatalogError::ProfileBlocked(profile))
     }
     fn paths(&self) -> (PathBuf, PathBuf) { (self.cache_dir.join("provider-catalog.v1.json"), self.cache_dir.join("provider-catalog.v1.sig")) }
+    fn bundle_path(&self) -> PathBuf { self.cache_dir.join("provider-catalog.v1.bundle.json") }
+    fn min_revision_path(&self) -> PathBuf { self.cache_dir.join("provider-catalog.min-revision") }
+    fn stored_min_revision(&self) -> Option<String> {
+        fs::read_to_string(self.min_revision_path()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+    fn effective_min_revision(&self, current_rev: &str) -> String {
+        match self.stored_min_revision() {
+            Some(saved) if compare_catalog_revisions(&saved, current_rev) == Ordering::Greater => saved,
+            _ => current_rev.to_string(),
+        }
+    }
     pub fn load_verified(&self) -> SignedCatalog {
         let bundled = SignedCatalog::bundled();
+        if let Ok(bundle_raw) = fs::read(self.bundle_path())
+            && let Ok(bundle) = serde_json::from_slice::<StoredCatalogBundle>(&bundle_raw)
+            && let (Ok(raw), Ok(sig)) = (B64.decode(bundle.catalog_b64.trim()), B64.decode(bundle.sig_b64.trim()))
+            && let Ok(cached) = verify_catalog_bytes(&raw, &sig, &self.pubkeys, Some(&bundled.catalog_revision))
+        {
+            return cached;
+        }
         let (jp, sp) = self.paths();
         if let (Ok(raw), Ok(sig)) = (fs::read(jp), fs::read(sp))
             && let Ok(cached) = verify_catalog_bytes(&raw, &sig, &self.pubkeys, Some(&bundled.catalog_revision)) { return cached; }
@@ -113,11 +166,16 @@ impl CatalogStore {
     }
     pub fn verify_and_store(&self, canonical_json: &[u8], sig_bytes: &[u8]) -> Result<SignedCatalog, CatalogError> {
         let cur = self.load_verified();
-        let verified = verify_catalog_bytes(canonical_json, sig_bytes, &self.pubkeys, Some(&cur.catalog_revision))?;
+        let floor = self.effective_min_revision(&cur.catalog_revision);
+        let verified = verify_catalog_bytes(canonical_json, sig_bytes, &self.pubkeys, Some(&floor))?;
         make_owner_only_dir(&self.cache_dir).map_err(|e| CatalogError::Storage(e.to_string()))?;
-        let (jp, sp) = self.paths();
-        write_owner_only_atomically(&jp, canonical_json).map_err(|e| CatalogError::Storage(e.to_string()))?;
-        write_owner_only_atomically(&sp, sig_bytes).map_err(|e| CatalogError::Storage(e.to_string()))?;
+        let bundle = StoredCatalogBundle {
+            catalog_b64: B64.encode(canonical_json),
+            sig_b64: B64.encode(sig_bytes),
+        };
+        let bundle_bytes = serde_json::to_vec(&bundle).map_err(|e| CatalogError::Storage(e.to_string()))?;
+        write_owner_only_atomically(&self.bundle_path(), &bundle_bytes).map_err(|e| CatalogError::Storage(e.to_string()))?;
+        write_owner_only_atomically(&self.min_revision_path(), verified.catalog_revision.as_bytes()).map_err(|e| CatalogError::Storage(e.to_string()))?;
         Ok(verified)
     }
 }
@@ -148,5 +206,22 @@ mod tests {
         evil.providers[0].allowed_origins.push("https://evil.example".into());
         let eb = serde_json::to_vec(&evil).unwrap(); let es = kp.sign(&catalog_signing_message(&eb));
         assert!(matches!(store.verify_and_store(&eb, es.as_ref()), Err(CatalogError::UnallowlistedOrigin(..))));
+
+        // Numeric dot-separated revision comparison: .10 > .2.
+        let mut r2 = SignedCatalog::bundled(); r2.catalog_revision = "2026-12-10.2".into();
+        let r2b = serde_json::to_vec(&r2).unwrap(); let r2s = kp.sign(&catalog_signing_message(&r2b));
+        assert_eq!(store.verify_and_store(&r2b, r2s.as_ref()).unwrap().catalog_revision, "2026-12-10.2");
+        let mut r10 = SignedCatalog::bundled(); r10.catalog_revision = "2026-12-10.10".into();
+        let r10b = serde_json::to_vec(&r10).unwrap(); let r10s = kp.sign(&catalog_signing_message(&r10b));
+        assert_eq!(store.verify_and_store(&r10b, r10s.as_ref()).unwrap().catalog_revision, "2026-12-10.10");
+        // Expired catalog is rejected even with valid signature.
+        let mut expired = SignedCatalog::bundled();
+        expired.catalog_revision = "2026-12-10.11".into();
+        expired.expires_at = "2020-01-01T00:00:00Z".into();
+        let exb = serde_json::to_vec(&expired).unwrap(); let exs = kp.sign(&catalog_signing_message(&exb));
+        assert!(matches!(store.verify_and_store(&exb, exs.as_ref()), Err(CatalogError::Expired { .. })));
+        // Deleting the cached bundle does not lower the anti-rollback floor.
+        fs::remove_file(store.bundle_path()).unwrap();
+        assert!(matches!(store.verify_and_store(&r2b, r2s.as_ref()), Err(CatalogError::RevisionRollback { .. })));
     }
 }

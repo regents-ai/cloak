@@ -3,6 +3,7 @@ import CloakChat
 import CloakControl
 import Foundation
 import Observation
+import os
 
 /// Manages progressive, resumable direct HTTPS downloads for `OfflineDataset` collections.
 @MainActor @Observable
@@ -23,6 +24,24 @@ final class OfflineDataManager {
     private(set) var errors: [OfflineDatasetID: String] = [:]
     @ObservationIgnored private var tasks: [OfflineDatasetID: Task<Void, Never>] = [:]
     @ObservationIgnored private var activeTokens: [OfflineDatasetID: UUID] = [:]
+    @ObservationIgnored private var tarTrackers: [OfflineDatasetID: ProcessTracker] = [:]
+
+    private final class ProcessTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var active: Process?
+        func set(_ proc: Process?) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if cancelled { if let proc, proc.isRunning { proc.terminate() }; return false }
+            active = proc
+            return true
+        }
+        func cancel() {
+            let proc: Process? = lock.withLock { cancelled = true; let p = active; active = nil; return p }
+            if let proc, proc.isRunning { proc.terminate() }
+        }
+        var isCancelled: Bool { lock.withLock { cancelled } }
+    }
 
     init(rootFolder: URL = OfflineDataManager.defaultRootFolder, defaults: UserDefaults = .standard) {
         self.rootFolder = rootFolder; self.defaults = defaults
@@ -95,13 +114,15 @@ final class OfflineDataManager {
 
         let totalBytes = missing.reduce(Int64(0)) { $0 + $1.expectedBytes }
         let dir = folder(for: dataset.id), id = dataset.id, runToken = UUID()
+        let tracker = ProcessTracker()
         activeDownloads[id] = ProgressState(currentFileName: missing[0].filename, completedBytes: 0, totalBytes: totalBytes, completedFiles: 0, totalFiles: missing.count)
         activeTokens[id] = runToken
+        tarTrackers[id] = tracker
         tasks[id] = Task { [weak self] in
             guard let self else { return }
             defer {
                 if self.activeTokens[id] == runToken {
-                    self.tasks[id] = nil; self.activeDownloads[id] = nil; self.activeTokens[id] = nil; self.refreshFromDisk()
+                    self.tasks[id] = nil; self.activeDownloads[id] = nil; self.activeTokens[id] = nil; self.tarTrackers[id] = nil; self.refreshFromDisk()
                 }
             }
             do {
@@ -120,7 +141,9 @@ final class OfflineDataManager {
                     }
                     try Task.checkCancellation()
                     if file.extractTarGz {
-                        try await Task.detached(priority: .userInitiated) { try Self.extractTarGz(archive: dest, into: dir) }.value
+                        try await withTaskCancellationHandler {
+                            try await Task.detached(priority: .userInitiated) { try Self.extractTarGz(archive: dest, into: dir, tracker: tracker) }.value
+                        } onCancel: { tracker.cancel() }
                         try? FileManager.default.removeItem(at: dest)
                     }
                     finishedPrior += file.expectedBytes; self.refreshFromDisk()
@@ -134,13 +157,29 @@ final class OfflineDataManager {
     }
 
     func cancel(_ id: OfflineDatasetID) {
-        activeTokens[id] = nil; tasks[id]?.cancel(); tasks[id] = nil; activeDownloads[id] = nil; refreshFromDisk()
+        activeTokens[id] = nil
+        tarTrackers.removeValue(forKey: id)?.cancel()
+        tasks[id]?.cancel(); tasks[id] = nil; activeDownloads[id] = nil; refreshFromDisk()
     }
 
     func remove(_ dataset: OfflineDataset) {
-        cancel(dataset.id); try? FileManager.default.removeItem(at: folder(for: dataset.id))
-        errors[dataset.id] = nil; defaults.set(0, forKey: downloadedKey(for: dataset.id))
-        defaults.set(dataset.minLevel, forKey: selectedKey(for: dataset.id)); refreshFromDisk()
+        let id = dataset.id
+        let previous = tasks[id]
+        cancel(id)
+        errors[id] = nil; defaults.set(0, forKey: downloadedKey(for: id))
+        defaults.set(dataset.minLevel, forKey: selectedKey(for: id))
+        let targetDir = folder(for: id)
+        if let previous {
+            Task { @MainActor [weak self] in
+                await previous.value
+                guard let self, self.tasks[id] == nil else { return }
+                try? FileManager.default.removeItem(at: targetDir)
+                self.refreshFromDisk()
+            }
+        } else {
+            try? FileManager.default.removeItem(at: targetDir)
+            refreshFromDisk()
+        }
     }
 
     func revealFolder(for id: OfflineDatasetID) {
@@ -159,29 +198,37 @@ final class OfflineDataManager {
         NSError(domain: "sh.regents.cloak.offline", code: code, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    nonisolated private static func extractTarGz(archive: URL, into directory: URL) throws {
-        let modeList = Process(); modeList.executableURL = URL(filePath: "/usr/bin/tar"); modeList.arguments = ["-tvzf", archive.path]
-        let modeOut = Pipe(); modeList.standardOutput = modeOut; try modeList.run()
-        let modeText = String(data: modeOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""; modeList.waitUntilExit()
-        guard modeList.terminationStatus == 0 else { throw offlineError(Int(modeList.terminationStatus), "Couldn't inspect \(archive.lastPathComponent).") }
-        for line in modeText.split(whereSeparator: \.isNewline) {
+    nonisolated private static func extractTarGz(archive: URL, into directory: URL, tracker: ProcessTracker) throws {
+        func runTar(_ arguments: [String], captureStderr: Bool = false) throws -> (status: Int32, text: String) {
+            if tracker.isCancelled { throw CancellationError() }
+            let proc = Process(); proc.executableURL = URL(filePath: "/usr/bin/tar"); proc.arguments = arguments
+            let pipe = Pipe()
+            proc.standardInput = FileHandle.nullDevice
+            if captureStderr { proc.standardError = pipe } else { proc.standardOutput = pipe }
+            guard tracker.set(proc) else { throw CancellationError() }
+            defer { _ = tracker.set(nil) }
+            try proc.run()
+            let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            proc.waitUntilExit()
+            if tracker.isCancelled { throw CancellationError() }
+            return (proc.terminationStatus, text)
+        }
+        let modeRes = try runTar(["-tvzf", archive.path])
+        guard modeRes.status == 0 else { throw offlineError(Int(modeRes.status), "Couldn't inspect \(archive.lastPathComponent).") }
+        for line in modeRes.text.split(whereSeparator: \.isNewline) {
             guard let first = line.first, first == "-" || first == "d" else {
                 throw offlineError(1, "Refused a link or special entry in \(archive.lastPathComponent).")
             }
         }
-        let list = Process(); list.executableURL = URL(filePath: "/usr/bin/tar"); list.arguments = ["-tzf", archive.path]
-        let listOut = Pipe(); list.standardOutput = listOut; try list.run()
-        let listed = String(data: listOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""; list.waitUntilExit()
-        guard list.terminationStatus == 0 else { throw offlineError(Int(list.terminationStatus), "Couldn't inspect \(archive.lastPathComponent).") }
-        for entry in listed.split(whereSeparator: \.isNewline) {
+        let listRes = try runTar(["-tzf", archive.path])
+        guard listRes.status == 0 else { throw offlineError(Int(listRes.status), "Couldn't inspect \(archive.lastPathComponent).") }
+        for entry in listRes.text.split(whereSeparator: \.isNewline) {
             let p = String(entry)
             if p.hasPrefix("/") || p.split(separator: "/").contains("..") { throw offlineError(1, "Refused an unsafe file path in \(archive.lastPathComponent).") }
         }
-        let proc = Process(); proc.executableURL = URL(filePath: "/usr/bin/tar"); proc.arguments = ["-xzf", archive.path, "-C", directory.path]
-        let stderr = Pipe(); proc.standardInput = FileHandle.nullDevice; proc.standardError = stderr; try proc.run()
-        let errText = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""; proc.waitUntilExit()
-        guard proc.terminationStatus == 0 else {
-            throw offlineError(Int(proc.terminationStatus), "Couldn't unpack \(archive.lastPathComponent): \(errText.trimmingCharacters(in: .whitespacesAndNewlines))")
+        let unpack = try runTar(["-xzf", archive.path, "-C", directory.path], captureStderr: true)
+        guard unpack.status == 0 else {
+            throw offlineError(Int(unpack.status), "Couldn't unpack \(archive.lastPathComponent): \(unpack.text.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
     }
 
@@ -211,7 +258,7 @@ private final class ResumableDownloadDelegate: NSObject, URLSessionDataDelegate,
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, any Error>?
     private var task: URLSessionDataTask?; private var handle: FileHandle?
-    private var written: Int64 = 0; private var lastReported: Int64 = 0; private var cancelled = false; private var failed = false
+    private var written: Int64 = 0; private var lastReported: Int64 = 0; private var cancelled = false; private var failed = false; private var writeError: (any Error)?
 
     init(destination: URL, partURL: URL, validatorURL: URL, existingBytes: Int64, onBytes: @escaping @Sendable (Int64) -> Void) {
         self.destination = destination; self.partURL = partURL; self.validatorURL = validatorURL; self.existingBytes = existingBytes; self.onBytes = onBytes
@@ -265,18 +312,22 @@ private final class ResumableDownloadDelegate: NSObject, URLSessionDataDelegate,
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let report: Int64? = lock.withLock {
-            guard !cancelled, !failed, let handle else { return nil }
+        let outcome: (report: Int64?, failure: (any Error)?) = lock.withLock {
+            guard !cancelled, !failed, let handle else { return (nil, nil) }
             do {
                 try handle.write(contentsOf: data); written += Int64(data.count)
-                if written - lastReported >= 128 * 1024 { lastReported = written; return written }
-                return nil
-            } catch { failed = true; task?.cancel(); return nil }
+                if written - lastReported >= 128 * 1024 { lastReported = written; return (written, nil) }
+                return (nil, nil)
+            } catch {
+                failed = true; writeError = error; task?.cancel(); return (nil, error)
+            }
         }
-        if let report { onBytes(report) }
+        if let err = outcome.failure { finish(.failure(err)) }
+        else if let report = outcome.report { onBytes(report) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        if let diskErr = lock.withLock({ writeError }) { finish(.failure(diskErr)); return }
         if let error { finish(.failure((error as NSError).code == NSURLErrorCancelled ? CancellationError() : error)); return }
         let total = lock.withLock { () -> Int64 in try? handle?.close(); handle = nil; return written }
         onBytes(total)

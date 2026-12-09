@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -31,10 +31,10 @@ use cloak_core::regents_account::{assert_profile_allows_regents_account, canonic
 use cloak_core::scrub_engine::ScrubEngine;
 use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::spend_guard::{CloudSpendSummary, SpendPolicy, SpendReceipt, export_spend_receipts_csv, export_spend_receipts_json, format_diem, format_micro_usd, parse_usd_to_micro, summarize_spend_receipts};
-use cloak_core::state::SmartPrivatePreset;
+use cloak_core::state::{DEFAULT_DOOR_PORT, SmartPrivatePreset};
 use cloak_core::storage::default_data_dir;
 use cloak_core::surplus::{SurplusChatPolicy, SurplusEip3009Transfer, SurplusPaymentResponse, SurplusPaymentScheme, SurplusPermit2Transfer, SurplusProviderCatalog, SurplusRouteObjective, SurplusTurnReceipt, SurplusX402Terms, build_surplus_chat_headers, build_surplus_model_id, eip3009_signing_digest, encode_exact_payment_signature_header, encode_permit2_payment_signature_header, filter_surplus_request_headers, is_allowed_surplus_url, permit2_signing_digest, recover_eth_signer, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path, validate_permit2_approval_cap};
-use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, recommend_model_for_task};
+use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, dispatch_taskmarket_mcp_tool, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, recommend_model_for_task, taskmarket_agent_config_snippet, taskmarket_mcp_tool_definitions};
 use cloak_core::trust_bundle::{AttestationSummary, BuildPosture, ReceiptBundle, ReceiptEntry, formal_verification_catalog, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file};
 use cloak_core::vault::{VaultEntry, WalletRecoveryVault, derive_evm_address_from_key, is_valid_evm_address};
 use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, TargetShell};
@@ -54,13 +54,42 @@ fn ffi_runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("cloak-ffi tokio runtime"))
 }
+const MAX_FINISHED_DOWNLOAD_TASKS: usize = 32;
+const MAX_OPENROUTER_PKCE_SESSIONS: usize = 32;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DownloadTaskSnapshot { task_id: String, model_id: String, status: String, progress: Option<ModelDownloadProgress>, error: Option<String> }
-struct DownloadTaskEntry { cancel: Arc<AtomicBool>, snapshot: Mutex<DownloadTaskSnapshot> }
+struct DownloadTaskEntry { cancel: Arc<AtomicBool>, finished_seq: AtomicU64, snapshot: Mutex<DownloadTaskSnapshot> }
 fn download_tasks() -> &'static Mutex<HashMap<String, Arc<DownloadTaskEntry>>> {
     static T: OnceLock<Mutex<HashMap<String, Arc<DownloadTaskEntry>>>> = OnceLock::new();
     T.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn next_download_finish_seq() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+fn prune_finished_download_tasks(map: &mut HashMap<String, Arc<DownloadTaskEntry>>) {
+    let mut finished: Vec<(u64, String)> = map.iter()
+        .filter_map(|(k, v)| {
+            let seq = v.finished_seq.load(Ordering::Acquire);
+            (seq > 0).then(|| (seq, k.clone()))
+        })
+        .collect();
+    if finished.len() <= MAX_FINISHED_DOWNLOAD_TASKS { return; }
+    finished.sort_by_key(|(seq, _)| *seq);
+    let drop_count = finished.len() - MAX_FINISHED_DOWNLOAD_TASKS;
+    for (_, k) in finished.into_iter().take(drop_count) {
+        map.remove(&k);
+    }
+}
+fn shared_provider_health() -> &'static Mutex<ProviderHealth> {
+    static H: OnceLock<Mutex<ProviderHealth>> = OnceLock::new();
+    H.get_or_init(|| Mutex::new(ProviderHealth::default()))
+}
+fn openrouter_pkce_sessions() -> &'static Mutex<HashMap<String, cloak_door::OpenRouterPkceSession>> {
+    static S: OnceLock<Mutex<HashMap<String, cloak_door::OpenRouterPkceSession>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashMap::new()))
 }
 fn neural_pii_cache() -> &'static Mutex<HashMap<PathBuf, Arc<NeuralPiiManager>>> {
     static C: OnceLock<Mutex<HashMap<PathBuf, Arc<NeuralPiiManager>>>> = OnceLock::new();
@@ -401,9 +430,14 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let (total_bytes, task_id, cancel) = (files.iter().map(|f| f.size).sum::<u64>(), Uuid::new_v4().to_string(), Arc::new(AtomicBool::new(false)));
             let entry = Arc::new(DownloadTaskEntry {
                 cancel: Arc::clone(&cancel),
+                finished_seq: AtomicU64::new(0),
                 snapshot: Mutex::new(DownloadTaskSnapshot { task_id: task_id.clone(), model_id: p.model_id.clone(), status: "running".into(), progress: None, error: None }),
             });
-            download_tasks().lock().unwrap_or_else(|e| e.into_inner()).insert(task_id.clone(), Arc::clone(&entry));
+            {
+                let mut tasks = download_tasks().lock().unwrap_or_else(|e| e.into_inner());
+                prune_finished_download_tasks(&mut tasks);
+                tasks.insert(task_id.clone(), Arc::clone(&entry));
+            }
             let (base, roots, threshold, mid, mdir) = (
                 p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()),
                 p.reuse_roots.unwrap_or_else(|| local_weight_search_roots(&p.models_dir)),
@@ -422,6 +456,9 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
                         Err(e) => { s.status = "failed".into(); s.error = Some(e.to_string()); }
                     }
                 }
+                entry.finished_seq.store(next_download_finish_seq(), Ordering::Release);
+                let mut tasks = download_tasks().lock().unwrap_or_else(|e| e.into_inner());
+                prune_finished_download_tasks(&mut tasks);
             });
             Ok(json!({ "taskId": task_id, "modelId": p.model_id, "totalBytes": total_bytes }))
         }
@@ -501,9 +538,16 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; route: DoorRoute, error_code: String, retry_after_secs: Option<u64>, #[serde(default)] accepted_paid_work: bool);
             val(classify_routing_outcome(p.route, &p.error_code, p.retry_after_secs, p.accepted_paid_work))
         }
+        "failover.record_outcome" => {
+            let p = ffi_params!(params; route: DoorRoute, model_id: Option<String>, failure: Option<String>, #[serde(default)] accepted_paid_work: bool);
+            let mut h = shared_provider_health().lock().unwrap_or_else(|e| e.into_inner());
+            h.record_for_model(p.route, p.model_id.as_deref(), p.failure.as_deref(), p.accepted_paid_work, Instant::now());
+            Ok(json!({ "recorded": true }))
+        }
         "failover.select_route" => {
             let p = ffi_params!(params; preset: SmartPrivatePreset, profile: SecurityProfile, prompt: Option<String>, #[serde(default)] local_ready: bool, ready_routes: Option<Vec<DoorRoute>>, decision_url: Option<String>);
-            let (health, engine, ready) = (ProviderHealth::default(), DecisionEngine::new(p.decision_url), p.ready_routes);
+            let health = shared_provider_health().lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let (engine, ready) = (DecisionEngine::new(p.decision_url), p.ready_routes);
             let (routes, decision) = ffi_runtime().block_on(select_auto_routes(&health, &engine, p.prompt.as_deref(), p.preset, p.profile, p.local_ready, |r| ready.as_ref().is_none_or(|l| l.contains(&r)), Instant::now()));
             Ok(json!({ "routes": routes, "decision": decision }))
         }
@@ -573,8 +617,29 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
         }
         "openrouter.start_pkce" => {
             let p = ffi_params!(params; callback_port: u16);
-            let sess = cloak_door::OpenRouterPkceSession::start(p.callback_port, Utc::now()).map_err(|e| FfiError::failed("pkce_error", e))?;
+            let now = Utc::now();
+            let sess = cloak_door::OpenRouterPkceSession::start(p.callback_port, now).map_err(|e| FfiError::failed("pkce_error", e))?;
+            {
+                let mut sessions = openrouter_pkce_sessions().lock().unwrap_or_else(|e| e.into_inner());
+                sessions.retain(|_, s| s.expires_at > now);
+                while sessions.len() >= MAX_OPENROUTER_PKCE_SESSIONS {
+                    let Some(oldest) = sessions.iter().min_by_key(|(_, s)| s.expires_at).map(|(k, _)| k.clone()) else { break };
+                    sessions.remove(&oldest);
+                }
+                sessions.insert(sess.state.clone(), sess.clone());
+            }
             Ok(json!({ "authUrl": sess.auth_url, "callbackUrl": sess.callback_url, "state": sess.state, "challenge": sess.challenge, "expiresAt": sess.expires_at.to_rfc3339() }))
+        }
+        "openrouter.consume_pkce" => {
+            let p = ffi_params!(params; state: String, code: String);
+            let now = Utc::now();
+            let sess = {
+                let mut sessions = openrouter_pkce_sessions().lock().unwrap_or_else(|e| e.into_inner());
+                sessions.retain(|_, s| s.expires_at > now);
+                sessions.remove(&p.state)
+            }.ok_or_else(|| FfiError::new("pkce_not_found", "Unknown or expired OpenRouter PKCE state."))?;
+            let verified_code = sess.verify_callback(&p.state, &p.code, now).map_err(|e| FfiError::new("pkce_invalid", e))?;
+            Ok(json!({ "exchangeBody": sess.exchange_request_body(&verified_code), "callbackUrl": sess.callback_url }))
         }
         "grants.evaluate" => {
             let p = ffi_params!(params; grant: TaskGrant, request: GrantEvaluationRequest, now: Option<String>);
@@ -691,8 +756,7 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid, caller_auth: Option<CallerAuth>);
             let mut c = open(p.data_dir)?;
             let adp = c.build_adapter(c.journal.get(p.op_id).map(|o| o.approved_max_micro_usd).unwrap_or(0)).map_err(tm_err)?;
-            let fallback_auth = if p.caller_auth.is_none() { c.load_vault_signer().ok().flatten().and_then(|s| s.caller_auth(&format!("taskmarket:resume:{}", p.op_id)).ok()) } else { None };
-            val(ffi_runtime().block_on(c.resume_operation(p.op_id, adp.as_ref(), p.caller_auth.as_ref().or(fallback_auth.as_ref()))).map_err(tm_err)?)
+            val(ffi_runtime().block_on(c.resume_operation(p.op_id, adp.as_ref(), p.caller_auth.as_ref())).map_err(tm_err)?)
         }
         "taskmarket.cancel_op" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid); val(open(p.data_dir)?.cancel_op(p.op_id).map_err(tm_err)?) }
         "taskmarket.legal_status" => { let c = open(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?; val(ffi_runtime().block_on(c.get_legal_status(adp.as_ref())).map_err(tm_err)?) }
@@ -712,6 +776,40 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             let adp = c.build_adapter(0).map_err(tm_err)?;
             let added = ffi_runtime().block_on(c.poll_events(adp.as_ref(), &p.tracked_task_ids, p.caller_auth.as_ref())).map_err(tm_err)?;
             Ok(json!({ "added": added, "snapshot": c.snapshot() }))
+        }
+        "taskmarket.mcp_tools" => Ok(json!({ "tools": taskmarket_mcp_tool_definitions() })),
+        "taskmarket.agent_config" => {
+            let port = ffi_params!(default params; door_port: Option<u16>).door_port.unwrap_or(DEFAULT_DOOR_PORT);
+            Ok(taskmarket_agent_config_snippet(port))
+        }
+        "taskmarket.mcp_call" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, name: String, #[serde(default)] arguments: Value, caller_label: Option<String>, security_profile: Option<SecurityProfile>, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<String>);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let rt_sync = p.security_profile.map(|sp| (sp, p.tor_socks_port, p.tor_socks_unix_path));
+            ffi_runtime().block_on(dispatch_taskmarket_mcp_tool(&dir, &p.name, &p.arguments, p.caller_label.as_deref(), rt_sync))
+                .map_err(|(_st, code, msg)| FfiError::new(code, msg))
+        }
+        "taskmarket.companion_status" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>, security_profile: Option<SecurityProfile>, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<String>, active_model: Option<String>, #[serde(default)] paused_by_qos: bool);
+            val(cloak_core::companion_taskmarket_status(&p.data_dir.unwrap_or_else(default_data_dir), p.security_profile.unwrap_or(SecurityProfile::LocalOnly), p.tor_socks_port, p.tor_socks_unix_path, p.active_model.as_deref(), p.paused_by_qos).map_err(tm_err)?)
+        }
+        "taskmarket.companion_control" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, security_profile: SecurityProfile, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<String>, action: Option<String>, auto_accept: Option<bool>, active_model: Option<String>, #[serde(default)] paused_by_qos: bool);
+            val(cloak_core::companion_taskmarket_control(&p.data_dir.unwrap_or_else(default_data_dir), p.security_profile, p.tor_socks_port, p.tor_socks_unix_path, p.action.as_deref(), p.auto_accept, p.active_model.as_deref(), p.paused_by_qos).map_err(tm_err)?)
+        }
+        "taskmarket.companion_task_action" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, security_profile: SecurityProfile, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<String>, task_id: String, action: String, active_model: Option<String>, #[serde(default)] paused_by_qos: bool);
+            val(cloak_core::companion_taskmarket_task_action(&p.data_dir.unwrap_or_else(default_data_dir), p.security_profile, p.tor_socks_port, p.tor_socks_unix_path, &p.task_id, &p.action, p.active_model.as_deref(), p.paused_by_qos).map_err(tm_err)?)
+        }
+        "taskmarket.companion_tasks" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>, limit: Option<usize>, cursor: Option<String>);
+            val(open(p.data_dir)?.companion_tasks_page(p.limit.unwrap_or(25), p.cursor.as_deref()))
+        }
+        "taskmarket.companion_resolve_approval" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, approval_id: String, decision: String, #[serde(default)] biometric_verified: bool, spend_policy: Option<SpendPolicy>);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let pol = p.spend_policy.unwrap_or_default();
+            Ok(json!({ "resolved": ffi_runtime().block_on(cloak_core::companion_resolve_taskmarket_approval(&dir, &p.approval_id, &p.decision, p.biometric_verified, &pol)).map_err(tm_err)? }))
         }
         _ => Err(FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}"))),
     }

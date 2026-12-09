@@ -81,22 +81,24 @@ impl LocalVerifier {
             ));
         }
 
-        // 5. Verify signature byte length matches EIPs#12502 committed length and verify PQ sig.
-        if !envelope.authorization_signature.is_empty() {
-            if envelope.authorization_signature.len() != envelope.tx.signature_byte_length as usize
-            {
-                return Err(InteropError::InvalidSignature(format!(
-                    "signature byte length {} != committed tx.signature_byte_length {}",
-                    envelope.authorization_signature.len(),
-                    envelope.tx.signature_byte_length
-                )));
-            }
-            verify_leansphincs_signature(
-                &envelope.canonical_signing_hash,
-                &envelope.authorization_public_key,
-                &envelope.authorization_signature,
-            )?;
+        // 5. Require non-empty PQ authorization signature matching committed length (fail closed).
+        if envelope.authorization_signature.is_empty() {
+            return Err(InteropError::InvalidSignature(
+                "missing authorization_signature (empty signature rejected fail-closed)".to_string(),
+            ));
         }
+        if envelope.authorization_signature.len() != envelope.tx.signature_byte_length as usize {
+            return Err(InteropError::InvalidSignature(format!(
+                "signature byte length {} != committed tx.signature_byte_length {}",
+                envelope.authorization_signature.len(),
+                envelope.tx.signature_byte_length
+            )));
+        }
+        verify_leansphincs_signature(
+            &envelope.canonical_signing_hash,
+            &envelope.authorization_public_key,
+            &envelope.authorization_signature,
+        )?;
 
         // 6. Verify clear-signing review binding if supplied.
         if let Some(record) = clear_sign {

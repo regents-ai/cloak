@@ -1,0 +1,9 @@
+{"state":{"gwPhase":"idle","attestationSaved":false,"depositDisk":"clean","tempoChannels":1,"tempoLockHeld":false,"writerActive":false,"cancelled":false,"attestationLostViol":false,"dupChannelViol":false,"cancelWriteViol":false}}
+{"action":"ReceiveGatewayAttestation","state":{"gwPhase":"attested","attestationSaved":true}}
+{"action":"AttemptGatewayMint","state":{"gwPhase":"minting"}}
+{"action":"GatewayMintFails","state":{"gwPhase":"mintFailedRecoverable"}}
+{"action":"GatewayMintSucceeds","state":{"gwPhase":"minted"}}
+{"action":"StartTempoWrite","state":{"tempoLockHeld":true,"writerActive":true,"cancelled":false}}
+{"action":"CancelTempoRequest","state":{"tempoLockHeld":false,"writerActive":false,"cancelled":false}}
+{"action":"CorruptTempoDepositDisk","state":{"depositDisk":"corrupt"}}
+{"action":"LoadTempoAndOpenChannel","state":{}}

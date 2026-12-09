@@ -196,7 +196,10 @@ pub fn verify_leansphincs_signature(
     #[cfg(not(feature = "leanvm-native"))]
     {
         let _ = canonical_signing_hash;
-        Ok(())
+        Err(InteropError::InvalidSignature(
+            "leanSPHINCS verification requires the `leanvm-native` feature; refusing unverified signatures"
+                .to_string(),
+        ))
     }
 }
 
@@ -237,10 +240,11 @@ impl StatefulFewTimeProvider {
         persist_before_release: impl FnOnce(&StatefulReservationLedger) -> Result<(), InteropError>,
     ) -> Result<AuthArtifact, InteropError> {
         let start = Instant::now();
-        let reserved_idx = self
-            .ledger
-            .reserve_before_sign(&self.key_id, self.observed_min_epoch)?;
-        persist_before_release(&self.ledger)?;
+        let mut next_ledger = self.ledger.clone();
+        let reserved_idx =
+            next_ledger.reserve_before_sign(&self.key_id, self.observed_min_epoch)?;
+        persist_before_release(&next_ledger)?;
+        self.ledger = next_ledger;
         self.observed_min_epoch = self.ledger.persistence_epoch;
 
         let mut h = Sha256::new();
@@ -327,5 +331,7 @@ mod tests {
             ))
         });
         assert!(err.is_err());
+        assert_eq!(signer.ledger.persistence_epoch, 0, "RAM epoch must not advance on persist failure");
+        assert_eq!(signer.ledger.next_index.values().copied().next(), Some(0), "RAM index must not advance on persist failure");
     }
 }

@@ -49,6 +49,7 @@ public final class NeuralPIIManager {
     @ObservationIgnored private let store: PIIModelStore
     @ObservationIgnored private let redactorBox: RedactorBox
     @ObservationIgnored private var activeTask: Task<Void, Never>?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "neural-pii")
 
     public init(directory: URL, size: PIISize = .medium, variant: PIIVariant? = nil) {
@@ -145,19 +146,20 @@ public final class NeuralPIIManager {
         }
     }
 
-    private func clearTaskAndRedactor() { activeTask?.cancel(); activeTask = nil; redactorBox.storage.withLock { $0.redactor = nil; $0.lastUsed = nil } }
+    private func clearTaskAndRedactor() { loadGeneration &+= 1; activeTask?.cancel(); activeTask = nil; redactorBox.storage.withLock { $0.redactor = nil; $0.lastUsed = nil } }
 
     private func runLoadTask(initialStatus: Status, errorPrefix: String, logSuccess: Bool, resolveDir: @escaping @Sendable () async throws -> URL) {
-        activeTask?.cancel(); status = initialStatus; let size = self.size, variant = self.variant
+        activeTask?.cancel(); loadGeneration &+= 1; let gen = loadGeneration
+        status = initialStatus; let size = self.size, variant = self.variant
         activeTask = Task { [weak self] in
             do {
                 let dir = try await resolveDir(); try Task.checkCancellation()
                 let loaded = try await PIIRedactor(size: size, variant: variant, sensitivity: 0, labels: Self.trackedLabels, regex: false, keepEmoji: false, wholeWords: true, strictShortNames: false, allow: Self.developerAllowList, listsId: "cloak-dev-v1", modelDirectory: dir)
-                try Task.checkCancellation(); guard let self else { return }
+                try Task.checkCancellation(); guard let self, self.loadGeneration == gen else { return }
                 self.redactorBox.storage.withLock { $0.redactor = loaded }; self.status = .ready
                 if logSuccess { self.logger.notice("loaded NewmeanPII \(size.rawValue, privacy: .public) (\(variant.rawValue, privacy: .public), \(PIIRedactor.buildInfo, privacy: .public))") }
             } catch is CancellationError { return } catch {
-                guard let self else { return }
+                guard let self, self.loadGeneration == gen else { return }
                 self.redactorBox.storage.withLock { $0.redactor = nil }; self.status = .failed("\(errorPrefix)\(error.localizedDescription)")
                 self.logger.error("NewmeanPII load failed: \(error.localizedDescription, privacy: .public)")
             }

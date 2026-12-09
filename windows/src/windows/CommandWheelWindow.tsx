@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Activity, AudioLines, BadgeCheck, BookOpen, Cable, Cloud, CreditCard, Eraser, EyeOff,
   FlaskConical, Globe, Laptop, LayoutGrid, Lock, MessageSquare, PauseCircle, PlayCircle,
@@ -12,7 +11,7 @@ import {
   ring2SliceAngles, type CommandWheelActionId, type CommandWheelHit, type CommandWheelItem,
   type CommandWheelQuadrant, type CommandWheelSnapshot,
 } from "../lib/commandWheel";
-import { useTauriEvent } from "../lib/hooks";
+import { useTauriEvent, useWindowReady } from "../lib/hooks";
 import { cloakIpc, isTauriRuntime, type TrayScreen } from "../lib/ipc";
 import type { AppStateSnapshot } from "../types/cloak";
 
@@ -29,19 +28,32 @@ const DEFAULT_SNAPSHOT = buildCommandWheelSnapshot({ profile: "privateCloud", lo
 export function CommandWheelWindow({ onCloseBrowserPreview, onBrowserAction }: { onCloseBrowserPreview?: () => void; onBrowserAction?: (actionId: CommandWheelActionId) => void | Promise<void> }) {
   const [state, setState] = useState<AppStateSnapshot | null>(null), [snapshot, setSnapshot] = useState<CommandWheelSnapshot>(DEFAULT_SNAPSHOT);
   const [hit, setHit] = useState<CommandWheelHit>({ kind: "center" }), [lockedQuadrant, setLockedQuadrant] = useState<CommandWheelQuadrant | null>(null);
-  const svgRef = useRef<SVGSVGElement | null>(null), refs = useRef({ state, snapshot, hit, lockedQuadrant, holdMode: false, openedAt: performance.now() });
+  const svgRef = useRef<SVGSVGElement | null>(null), refs = useRef({ state, snapshot, hit, lockedQuadrant, holdMode: false, openedAt: performance.now(), isOpen: false });
+  const hydratedRef = useRef(false), hydrationRef = useRef<Promise<void> | null>(null), refreshSeqRef = useRef(0);
   refs.current.state = state; refs.current.snapshot = snapshot; refs.current.hit = hit; refs.current.lockedQuadrant = lockedQuadrant;
 
   const refreshSnapshot = useCallback(async () => {
-    try {
-      const [snap, connected, catalog, managed] = await Promise.all([cloakIpc.getAppState(), cloakIpc.listConnectedApps().catch(() => []), cloakIpc.listGgufCatalog().catch(() => null), cloakIpc.getManagedLlamaStatus().catch(() => null)]);
-      setState(snap); setSnapshot(buildCommandWheelSnapshot({ profile: snap.securityProfile, localReady: Boolean(managed?.running || snap.localServerUrl || catalog?.models.some((m) => m.installed)), connectedAppsCount: connected.length, appsPaused: snap.doorPaused, balanceSummary: snap.trayCreditGlance && snap.securityProfile !== "localOnly" ? snap.trayCreditGlance.headline : null }));
-    } catch { /* retain last known snapshot */ }
+    const seq = ++refreshSeqRef.current;
+    const job = (async () => {
+      try {
+        const [snap, connected, catalog, managed] = await Promise.all([cloakIpc.getAppState(), cloakIpc.listConnectedApps().catch(() => []), cloakIpc.listGgufCatalog().catch(() => null), cloakIpc.getManagedLlamaStatus().catch(() => null)]);
+        if (refreshSeqRef.current !== seq) return;
+        const nextSnap = buildCommandWheelSnapshot({ profile: snap.securityProfile, localReady: Boolean(managed?.running || snap.localServerUrl || catalog?.models.some((m) => m.installed)), connectedAppsCount: connected.length, appsPaused: snap.doorPaused, balanceSummary: snap.trayCreditGlance && snap.securityProfile !== "localOnly" ? snap.trayCreditGlance.headline : null });
+        refs.current.state = snap; refs.current.snapshot = nextSnap; hydratedRef.current = true;
+        setState(snap); setSnapshot(nextSnap);
+      } catch { /* retain last known snapshot */ }
+    })();
+    hydrationRef.current = job;
+    await job;
   }, []);
-  const resetWheel = useCallback(() => { refs.current.holdMode = false; setHit({ kind: "center" }); setLockedQuadrant(null); }, []);
-  const dismiss = useCallback(() => { resetWheel(); if (onCloseBrowserPreview) onCloseBrowserPreview(); else if (isTauriRuntime()) void getCurrentWindow().hide(); }, [onCloseBrowserPreview, resetWheel]);
+  const resetWheel = useCallback(() => { refs.current.isOpen = false; refs.current.holdMode = false; setHit({ kind: "center" }); setLockedQuadrant(null); }, []);
+  const dismiss = useCallback(() => { resetWheel(); if (onCloseBrowserPreview) onCloseBrowserPreview(); else if (isTauriRuntime()) void cloakIpc.hideUtilityWindow("commandwheel"); }, [onCloseBrowserPreview, resetWheel]);
 
   const executeAction = useCallback(async (actionId: CommandWheelActionId) => {
+    if (!hydratedRef.current && !onBrowserAction) {
+      await (hydrationRef.current ?? refreshSnapshot());
+      if (!hydratedRef.current) return;
+    }
     if (!findCommandWheelItem(refs.current.snapshot, actionId)?.isEnabled) return;
     dismiss();
     if (onBrowserAction) { await onBrowserAction(actionId); return; }
@@ -54,10 +66,14 @@ export function CommandWheelWindow({ onCloseBrowserPreview, onBrowserAction }: {
       testSecretBlock: () => cloakIpc.runSecretFirewallDemo().then(() => cloakIpc.openMainWindow("activity")),
     } as Record<string, () => Promise<unknown>>)[actionId];
     try { await run?.(); } catch { /* ignore transient IPC errors during hide */ }
-  }, [dismiss, onBrowserAction]);
+  }, [dismiss, onBrowserAction, refreshSnapshot]);
 
+  const onListenerReady = useWindowReady("commandwheel", 3, cloakIpc.windowReady);
   useEffect(() => { void refreshSnapshot(); }, [refreshSnapshot]);
-  useTauriEvent(cloakIpc.onCommandWheelOpened, ({ holdMode }) => { resetWheel(); refs.current.holdMode = holdMode; refs.current.openedAt = performance.now(); void refreshSnapshot(); });
+  useTauriEvent(cloakIpc.onCommandWheelOpened, ({ holdMode }) => {
+    if (refs.current.isOpen && refs.current.holdMode === holdMode && performance.now() - refs.current.openedAt < 500) return;
+    resetWheel(); refs.current.isOpen = true; refs.current.holdMode = holdMode; refs.current.openedAt = performance.now(); void refreshSnapshot();
+  }, onListenerReady);
   useTauriEvent(cloakIpc.onCommandWheelReleased, () => {
     if (!refs.current.holdMode) return;
     const cur = refs.current.hit;
@@ -65,8 +81,8 @@ export function CommandWheelWindow({ onCloseBrowserPreview, onBrowserAction }: {
     refs.current.holdMode = false;
     const item = cur.kind === "ring2" ? getCommandWheelItem(refs.current.snapshot, cur.quadrant, cur.sliceIndex) : null;
     if (item?.isEnabled) void executeAction(item.id); else dismiss();
-  });
-  useTauriEvent(cloakIpc.onCommandWheelHidden, resetWheel);
+  }, onListenerReady);
+  useTauriEvent(cloakIpc.onCommandWheelHidden, resetWheel, onListenerReady);
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") { e.preventDefault(); dismiss(); return; }

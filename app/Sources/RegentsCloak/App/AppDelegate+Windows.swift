@@ -141,12 +141,12 @@ extension AppDelegate {
 
     func showCredits() {
         mainWindow.show()
-        mainSelection.showingCreditsSheet = true
+        mainSelection.activeSheet = .credits
     }
 
     func showTrustProofs() {
         mainWindow.show()
-        mainSelection.showingTrustProofsSheet = true
+        mainSelection.activeSheet = .trustProofs
     }
 
     func showShieldedWallet() {

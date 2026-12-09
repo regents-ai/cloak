@@ -1,13 +1,22 @@
+import { useEffect } from "react";
 import { Eraser, Hand, Laptop, ShieldAlert } from "lucide-react";
 import type { TripwireDecision, TripwirePromptEvent } from "../types/cloak";
-import { cloakIpc } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 import { FailClosedHudShell, useHudPrompt } from "./FailClosedHudShell";
 
 const DEFAULT_SAMPLE_PROMPT: TripwirePromptEvent = { id: "preview-sample", appName: "Claude Code", destination: "Direct Venice", secretKinds: ["OpenAI API Key", "Env Secret"], canRerouteLocal: true, timeoutSeconds: 8 };
 const resolveTripwire = (p: TripwirePromptEvent, d: TripwireDecision) => cloakIpc.resolveTripwireDecision(p.id, d);
 
 export function TripwireHudWindow({ initialPrompt, onResolvedBrowserPreview }: { initialPrompt?: TripwirePromptEvent; onResolvedBrowserPreview?: (decision: TripwireDecision) => void }) {
-  const { prompt, decide, failClosed } = useHudPrompt({ initialPrompt, samplePrompt: DEFAULT_SAMPLE_PROMPT, subscribe: cloakIpc.onTripwirePrompt, resolveIpc: resolveTripwire, failClosedDecision: "block", onResolvedBrowserPreview });
+  const { prompt, acceptPrompt, decide, failClosed } = useHudPrompt({ initialPrompt, samplePrompt: DEFAULT_SAMPLE_PROMPT, subscribe: cloakIpc.onTripwirePrompt, resolveIpc: resolveTripwire, failClosedDecision: "block", windowLabel: "tripwire", onResolvedBrowserPreview });
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    void cloakIpc.getActiveTripwirePrompt().then((cur) => { if (active && cur) acceptPrompt(cur); });
+    return () => { active = false; };
+  }, [acceptPrompt]);
+
   if (!prompt) return null;
   return (
     <FailClosedHudShell promptKey={prompt.id} ariaLabel={`Secret detected in ${prompt.appName}`} timeoutSeconds={prompt.timeoutSeconds} borderClass="border-warn-border" barColorVar="var(--status-amber)" onFailClosed={failClosed}

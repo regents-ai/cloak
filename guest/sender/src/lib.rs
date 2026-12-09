@@ -7,7 +7,7 @@ use std::future::Future;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alloy::network::{EthereumWallet, ReceiptResponse};
 use alloy::primitives::{address, keccak256, Address, Bytes, TxKind, B256, U256};
@@ -525,6 +525,7 @@ pub struct Deposit {
     opened: bool,
     #[serde(skip_serializing_if = "Option::is_none")] pending_open: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] close_requested_at: Option<u64>,
 }
 
 impl Deposit {
@@ -533,6 +534,7 @@ impl Deposit {
             key: key.to_owned(), channel_id: e.channel_id, cumulative_amount: Amount(e.cumulative_amount),
             deposit: Amount(e.deposit), descriptor: e.descriptor.clone(), settlement_route: e.settlement_route.clone(),
             escrow: e.escrow, chain_id: e.chain_id, opened: e.opened, pending_open: e.pending_open.clone(), origin: e.origin.clone(),
+            close_requested_at: None,
         }
     }
     fn entry(&self) -> StoredChannelEntry {
@@ -542,7 +544,12 @@ impl Deposit {
             chain_id: self.chain_id, opened: self.opened, pending_open: self.pending_open.clone(), origin: self.origin.clone(),
         }
     }
-    fn usable(&self) -> bool { self.deposit > self.cumulative_amount }
+    fn usable(&self) -> bool {
+        self.opened
+            && self.pending_open.is_none()
+            && self.close_requested_at.is_none_or(|ts| ts == 0)
+            && self.deposit > self.cumulative_amount
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1189,15 +1196,28 @@ impl Send {
         let rpc = network.client(&fresh())?;
         if !self.deposit.as_ref().is_some_and(Deposit::usable) {
             let tempo_rpc = network.rpc(&rpc)?;
-            if balance(&tempo_rpc, pk.address()).await? < DEPOSIT {
-                return Err(Stop::new(Code::NoFunds, "the balance is below one deposit"));
-            }
-            let commitment = config_commitment(&tempo_rpc, pk.address()).await;
-            if !commitment.is_zero() {
-                return Err(Stop::new(
-                    Code::RootKeyRetired,
-                    format!("Tempo address {:#x} was upgraded to a T14 configurable account ({commitment:#x}); original single key is retired", pk.address()),
-                ));
+            let opening_landed = if let Some(dep) = self.deposit.as_ref().filter(|d| {
+                (!d.opened || d.pending_open.is_some())
+                    && d.close_requested_at.is_none_or(|ts| ts == 0)
+                    && d.deposit > d.cumulative_amount
+            }) {
+                channel_state_live(network, &tempo_rpc, dep.channel_id)
+                    .await
+                    .is_ok_and(|st| st.deposit > dep.cumulative_amount.0 && st.close_requested_at == 0)
+            } else {
+                false
+            };
+            if !opening_landed {
+                if balance(&tempo_rpc, pk.address()).await? < DEPOSIT {
+                    return Err(Stop::new(Code::NoFunds, "the balance is below one deposit"));
+                }
+                let commitment = config_commitment(&tempo_rpc, pk.address()).await;
+                if !commitment.is_zero() {
+                    return Err(Stop::new(
+                        Code::RootKeyRetired,
+                        format!("Tempo address {:#x} was upgraded to a T14 configurable account ({commitment:#x}); original single key is retired", pk.address()),
+                    ));
+                }
             }
         }
         let client = network.boundless_client(&self.identity, self.attribute_cloak)?;
@@ -1280,6 +1300,17 @@ async fn close<S: Read + Write + std::marker::Send + 'static>(
     Ok(json!({}))
 }
 
+fn check_withdraw_grace(close_requested_at: u64, now_secs: u64) -> Result<(), Stop> {
+    let withdraw_at = close_requested_at.saturating_add(CLOSE_GRACE);
+    if now_secs < withdraw_at {
+        let remaining = withdraw_at - now_secs;
+        return Err(Stop::failed(format!(
+            "Tempo channel close grace period has not elapsed ({remaining}s remaining; withdrawable at {withdraw_at})"
+        )));
+    }
+    Ok(())
+}
+
 async fn withdraw(network: &Network, key: B256, deposit: Deposit) -> Result<Value, Stop> {
     let pk = signer(key)?;
     let rpc = network.rpc(&network.rpc_client(&fresh())?)?;
@@ -1287,6 +1318,14 @@ async fn withdraw(network: &Network, key: B256, deposit: Deposit) -> Result<Valu
     let (step, input) = if st.close_requested_at == 0 {
         ("requested", encode_precompile_request_close_call(&deposit.descriptor)?)
     } else {
+        let now = match rpc.get_block_by_number(alloy::eips::BlockNumberOrTag::Latest).await {
+            Ok(Some(block)) => block.header.inner.inner.inner.timestamp,
+            _ => SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| Stop::failed("system clock before unix epoch"))?
+                .as_secs(),
+        };
+        check_withdraw_grace(st.close_requested_at, now)?;
         ("withdrawn", encode_precompile_withdraw_call(&deposit.descriptor)?)
     };
     let tx = submit_tempo_call(&rpc, &pk, TIP20_CHANNEL_RESERVE_ADDRESS, input, "Tempo channel transaction").await?;
@@ -1611,5 +1650,48 @@ mod tests {
             assert!(run(&net, req, Arc::clone(&frames)).await.is_err(), "should reject {url}");
         }
         assert_eq!(PROVIDER_PROXY_SPECS.len(), 6);
+    }
+
+    #[test]
+    fn deposit_usable_requires_opened_no_pending_open_and_not_closing() {
+        let addr = address!("0000000000000000000000000000000000000001");
+        let base = Deposit {
+            key: "k".into(),
+            channel_id: B256::repeat_byte(1),
+            cumulative_amount: Amount(0),
+            deposit: Amount(1_000_000),
+            descriptor: ChannelDescriptor {
+                payer: addr.to_string(), payee: addr.to_string(), operator: addr.to_string(), token: usdc().to_string(),
+                salt: B256::ZERO.to_string(), authorized_signer: addr.to_string(), expiring_nonce_hash: B256::ZERO.to_string(),
+            },
+            settlement_route: None,
+            escrow: TIP20_CHANNEL_RESERVE_ADDRESS,
+            chain_id: CHAIN_ID,
+            opened: true,
+            pending_open: None,
+            origin: None,
+            close_requested_at: None,
+        };
+        assert!(base.usable());
+        let mut not_opened = base.clone();
+        not_opened.opened = false;
+        assert!(!not_opened.usable());
+        let mut pending = base.clone();
+        pending.pending_open = Some("challenge".into());
+        assert!(!pending.usable());
+        let mut closing = base.clone();
+        closing.close_requested_at = Some(1_700_000_000);
+        assert!(!closing.usable());
+        let mut depleted = base.clone();
+        depleted.cumulative_amount = Amount(1_000_000);
+        assert!(!depleted.usable());
+    }
+
+    #[test]
+    fn withdraw_grace_enforces_900s_cooldown() {
+        let req_at = 1_800_000_000u64;
+        assert!(check_withdraw_grace(req_at, req_at).is_err());
+        assert!(check_withdraw_grace(req_at, req_at + CLOSE_GRACE - 1).is_err());
+        assert!(check_withdraw_grace(req_at, req_at + CLOSE_GRACE).is_ok());
     }
 }

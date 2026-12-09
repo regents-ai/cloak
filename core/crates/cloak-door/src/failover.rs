@@ -8,7 +8,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::decisions::{DecisionEngine, SmartRouteDecision};
 
-const fn preferred_order(preset: SmartPrivatePreset) -> [DoorRoute; 4] {
+const fn preferred_order(preset: SmartPrivatePreset) -> [DoorRoute; 11] {
+    match preset {
+        SmartPrivatePreset::Fast => [
+            DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Zkapi,
+            DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter,
+            DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
+        ],
+        SmartPrivatePreset::Coding => [
+            DoorRoute::Near, DoorRoute::Tempo, DoorRoute::Venice, DoorRoute::Zkapi,
+            DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter,
+            DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
+        ],
+        SmartPrivatePreset::Reasoning => [
+            DoorRoute::Zkapi, DoorRoute::Near, DoorRoute::Tempo, DoorRoute::Venice,
+            DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter,
+            DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
+        ],
+    }
+}
+
+const fn core_preset_order(preset: SmartPrivatePreset) -> [DoorRoute; 4] {
     match preset {
         SmartPrivatePreset::Fast => [DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Zkapi],
         SmartPrivatePreset::Coding => [DoorRoute::Near, DoorRoute::Tempo, DoorRoute::Venice, DoorRoute::Zkapi],
@@ -72,8 +92,15 @@ pub fn classify_routing_outcome(
             vendor_detail: vendor_detail.clone(),
         }
     };
-    if accepted_paid_work
-        || ["accepted_outcome_uncertain", "payment_outcome_uncertain", "settlement_ambiguous"].iter().any(|k| low.contains(k))
+    // Transport / reachability / Tor / pre-dispatch failures MUST enter cooldown instead of 0s AcceptedOutcomeUncertain.
+    let pre_dispatch_transport = [
+        "tor_down", "tor_exit_blocked", "unreachable", "unavailable", "sender_unreachable",
+        "sender_sidecar_unavailable", "provider_unreachable", "provider_unavailable",
+        "near_unreachable", "surplus_unreachable", "zkapi_unreachable",
+    ].iter().any(|k| low.contains(k));
+    if !pre_dispatch_transport
+        && (accepted_paid_work
+            || ["accepted_outcome_uncertain", "payment_outcome_uncertain", "settlement_ambiguous"].iter().any(|k| low.contains(k)))
     {
         return mk(RoutingOutcomeKind::AcceptedOutcomeUncertain, 0, false, false, false, true);
     }
@@ -121,7 +148,7 @@ pub fn classify_routing_outcome(
     mk(RoutingOutcomeKind::Unavailable, 0, false, true, false, false)
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ProviderHealth {
     resting_until: HashMap<DoorRoute, (Instant, RoutingOutcomeKind)>,
     model_busy_until: HashMap<(DoorRoute, String), Instant>,
@@ -164,13 +191,24 @@ impl ProviderHealth {
         outcome: &NormalizedRoutingOutcome,
         now: Instant,
     ) {
+        self.prune_expired(now);
         if !route.is_cloud() || outcome.cooldown_secs == 0 { return; }
         let until = now + Duration::from_secs(outcome.cooldown_secs);
         if outcome.model_scoped_cooldown && let Some(m) = model_id.filter(|s| !s.trim().is_empty()) {
-            self.model_busy_until.insert((route, m.to_string()), until);
+            let key = (route, m.to_string());
+            if self.model_busy_until.get(&key).is_none_or(|&prev| until > prev) {
+                self.model_busy_until.insert(key, until);
+            }
             return;
         }
-        self.resting_until.insert(route, (until, outcome.kind));
+        if self.resting_until.get(&route).is_none_or(|&(prev_until, _)| until > prev_until) {
+            self.resting_until.insert(route, (until, outcome.kind));
+        }
+    }
+
+    pub fn prune_expired(&mut self, now: Instant) {
+        self.resting_until.retain(|_, (u, _)| *u > now);
+        self.model_busy_until.retain(|_, u| *u > now);
     }
 
     pub fn active_outcome(&self, route: DoorRoute, now: Instant) -> Option<RoutingOutcomeKind> {
@@ -181,17 +219,40 @@ impl ProviderHealth {
         self.model_busy_until.get(&(route, model_id.to_string())).is_some_and(|&u| u > now)
     }
 
-    pub fn plan(&self, preset: SmartPrivatePreset, profile: SecurityProfile, ready: impl Fn(DoorRoute) -> bool, now: Instant) -> Vec<DoorRoute> {
+    pub fn plan_for_model(
+        &self,
+        preset: SmartPrivatePreset,
+        profile: SecurityProfile,
+        model_id: Option<&str>,
+        ready: impl Fn(DoorRoute) -> bool,
+        now: Instant,
+    ) -> Vec<DoorRoute> {
         let (healthy, resting): (Vec<_>, Vec<_>) = preferred_order(preset)
             .into_iter()
             .filter(|&r| profile.allows_route(r) && ready(r))
-            .partition(|r| self.resting_until.get(r).is_none_or(|&(u, _)| u <= now));
+            .partition(|&r| {
+                let route_ok = self.resting_until.get(&r).is_none_or(|&(u, _)| u <= now);
+                let model_ok = model_id.is_none_or(|m| !self.is_model_busy(r, m, now));
+                route_ok && model_ok
+            });
         healthy.into_iter().chain(resting).collect()
+    }
+
+    pub fn plan(&self, preset: SmartPrivatePreset, profile: SecurityProfile, ready: impl Fn(DoorRoute) -> bool, now: Instant) -> Vec<DoorRoute> {
+        self.plan_for_model(preset, profile, None, ready, now)
     }
 
     pub fn failover(&self, primary: DoorRoute, preset: SmartPrivatePreset, profile: SecurityProfile, now: Instant) -> Vec<DoorRoute> {
         if !primary.is_cloud() { return Vec::new(); }
-        let mut routes = self.plan(preset, profile, |_| true, now);
+        let core = core_preset_order(preset);
+        let mut routes = self.plan(preset, profile, |r| core.contains(&r), now);
+        routes.retain(|&r| r != primary);
+        routes
+    }
+
+    pub fn failover_all(&self, primary: DoorRoute, preset: SmartPrivatePreset, profile: SecurityProfile, ready: impl Fn(DoorRoute) -> bool, now: Instant) -> Vec<DoorRoute> {
+        if !primary.is_cloud() { return Vec::new(); }
+        let mut routes = self.plan(preset, profile, ready, now);
         routes.retain(|&r| r != primary);
         routes
     }
@@ -217,6 +278,9 @@ pub async fn select_auto_routes(
     }
     if let Some(text) = prompt.filter(|s| !s.trim().is_empty()) {
         let decision = decisions.classify_smart_route(text, profile, preset, local_ready).await;
+        if decision.bucket == "local_required_unavailable" {
+            return (Vec::new(), Some(decision));
+        }
         let pick = decision.recommended_route;
         if profile.allows_route(pick) && (pick == DoorRoute::Local && local_ready || pick != DoorRoute::Local && ready(pick)) {
             ordered.retain(|&r| r != pick);
@@ -305,5 +369,23 @@ mod tests {
         let post_accept_timeout = classify_routing_outcome(DoorRoute::Tempo, "timed_out", None, true);
         assert_eq!(post_accept_timeout.kind, RoutingOutcomeKind::AcceptedOutcomeUncertain);
         assert!(post_accept_timeout.requires_reconciliation && !post_accept_timeout.allows_fallback);
+
+        // P0: Transport/Tor errors ALWAYS trigger cooldown even if accepted_paid_work was mistakenly set.
+        let tor_err = classify_routing_outcome(DoorRoute::Tempo, "tor_down", None, true);
+        assert_eq!((tor_err.kind, tor_err.cooldown_secs), (RoutingOutcomeKind::Unavailable, OUTAGE_SECS));
+
+        // P0: Longer FundingRequired (300s) MUST NOT be overwritten by shorter Unavailable (120s).
+        health.record(DoorRoute::OpenRouter, Some("insufficient_funds"), now);
+        health.record(DoorRoute::OpenRouter, Some("provider_unavailable"), now + Duration::from_secs(10));
+        assert_eq!(health.active_outcome(DoorRoute::OpenRouter, now + Duration::from_secs(200)), Some(RoutingOutcomeKind::FundingRequired));
+
+        // P0: plan_for_model enforces model_busy_until and supports all cloud routes (e.g. OpenRouter/Surplus).
+        let planned = health.plan_for_model(
+            SmartPrivatePreset::Fast, SecurityProfile::PrivateCloud, Some("qwen3-235b"),
+            |r| matches!(r, DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::OpenRouter),
+            now,
+        );
+        // Surplus is healthy; Venice (model busy) and OpenRouter (funding cooldown) are moved behind Surplus.
+        assert_eq!(planned[0], DoorRoute::Surplus);
     }
 }

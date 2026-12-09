@@ -32,6 +32,11 @@
         { "url": "https://devdocs.io/" },
         { "url": "https://www.courtlistener.com/help/api/bulk/" },
         { "url": "https://registry.opendata.aws/ncbi-pmc/" },
+        { "url": "https://taskmarket.dev/*" },
+        { "url": "https://*.taskmarket.dev/*" },
+        { "url": "https://*.daydreams.systems/*" },
+        { "url": "https://darkbloom.dev" },
+        { "url": "https://darkbloom.dev/*" },
         { "url": "mailto:build@regents.sh?subject=*" }
       ]
     },

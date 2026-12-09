@@ -185,7 +185,7 @@ mod checks {
         let tls = Some(TlsSession {
             protocol: "TLS 1.3".into(), cipher_suite: "TLS13_AES_256_GCM_SHA384".into(), key_exchange: "X25519MLKEM768".into(),
         });
-        kept.keep(true, MODEL, &test_passed(now - 5, 3, tls), 600);
+        kept.keep(true, MODEL, &pins, &test_passed(now - 5, 3, tls), 600);
 
         let check = json!({"request": "check", "model": MODEL, "route": route, "proof_age": 600});
         let ans: Value = serde_json::from_str(&respond(check.to_string().as_bytes(), &pins, &mut kept)).unwrap();

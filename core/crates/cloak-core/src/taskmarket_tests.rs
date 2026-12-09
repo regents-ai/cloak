@@ -378,4 +378,47 @@ fn handle_paid_write_mock(
     assert!(OpKind::ClaimTask.is_financial()); assert!(OpKind::CancelTask.is_financial()); assert!(OpKind::RejectDelivery.is_financial()); assert!(OpKind::SettleTask.is_financial()); assert!(OpKind::AcceptSubmission.is_financial());
     // Bug 25.4: AcceptSubmission does NOT inflate approved_max_micro_usd with escrow_micro_usd!
     let acc = c.prepare_op(PrepareOpRequest { kind: OpKind::AcceptSubmission, task_id: Some("t1".into()), worker_address: Some(WORKER_ADDR.into()), submission_id: Some("s1".into()), artifact_id: None, artifact_ids: vec![], body: json!({ "worker": WORKER_ADDR }), escrow_micro_usd: 5_000_000, fee_ceiling_micro_usd: 10_000, }).unwrap(); assert_eq!(acc.approved_max_micro_usd, 10_000);
+
+    // Failed op with a pending refund hold must NOT be cancelled until reconciled.
+    let mut pending_refund = acc.clone();
+    pending_refund.op_id = Uuid::new_v4();
+    pending_refund.phase = OpPhase::Failed;
+    pending_refund.refund_outcome = OutcomeTrack::Pending;
+    c.journal.upsert_and_persist(pending_refund.clone()).unwrap();
+    assert!(c.cancel_op(pending_refund.op_id).is_err());
+
+    // Lockfile Drop verifies ownership token so it never deletes another holder's lockfile.
+    let lock_dir = tmp.path().join("lock-test");
+    {
+        let _lock = crate::taskmarket_tempo::TaskmarketScopedLock::acquire(&lock_dir).unwrap();
+        std::fs::write(lock_dir.join(".taskmarket.lock"), "pid=999999\ntoken=other-owner\n").unwrap();
+    }
+    assert!(lock_dir.join(".taskmarket.lock").exists(), "Drop must not delete a lockfile owned by another token");
+    let _ = std::fs::remove_file(lock_dir.join(".taskmarket.lock"));
+
+    // §7.2, §7.4, §7.5, §19.2: Rolling 24h fee window + clock watermark, grant intersection, approval expiry & typed errors
+    let mut g = TaskmarketGrant::default();
+    assert_eq!(g.policy_for(ActionKind::Submit), ActionPolicy::Ask);
+    g.ask_submit = false;
+    assert_eq!(g.policy_for(ActionKind::Submit), ActionPolicy::Ask, "auto_publish_artifacts=false must intersect with ask_submit");
+    g.auto_publish_artifacts = true;
+    assert_eq!(g.policy_for(ActionKind::Submit), ActionPolicy::Allowed);
+    let t0 = Utc::now();
+    g.record_fee_spend(t0, 100_000);
+    assert_eq!(g.rolling_24h_fee_spent(t0 - chrono::Duration::hours(30)), 100_000, "clock rollback must not reset allowance");
+    assert_eq!(g.rolling_24h_fee_spent(t0 + chrono::Duration::hours(25)), 0, "rolling 24h window expires legitimately");
+    assert_eq!(acc.acceptance_scope.as_deref(), Some("workerTask"));
+    assert_eq!(TaskmarketError::LegalAcceptanceRequired { message: "terms".into(), bundle_version: None, bundle_digest: None }.error_class(), TaskmarketErrorClass::LegalAcceptanceRequired);
+    assert_eq!(TaskmarketError::TransportAmbiguous("eof".into()).financial_certainty(), FinancialCertainty::PossiblySent);
+
+    // Companion API status, fail-closed security profile, Face ID approval enqueue, and cancel/decline
+    let st0 = companion_taskmarket_status(tmp.path(), SecurityProfile::LocalOnly, None, None, Some("Qwen 3.8 27B"), false).unwrap();
+    assert_eq!(st0.status, "not_set_up");
+    assert_eq!(companion_taskmarket_control(tmp.path(), SecurityProfile::LocalOnly, None, None, Some("start"), None, None, false).unwrap().status_code, 403);
+    assert_eq!(companion_taskmarket_control(tmp.path(), SecurityProfile::AnonCloud, None, None, Some("configure"), Some(true), None, false).unwrap().status_code, 403);
+    assert_eq!(companion_taskmarket_control(tmp.path(), SecurityProfile::LocalOnly, None, None, Some("pause"), Some(false), None, false).unwrap().status_code, 200);
+    assert_eq!(companion_taskmarket_task_action(tmp.path(), SecurityProfile::LocalOnly, None, None, &acc.op_id.to_string(), "accept", None, false).unwrap().status_code, 403);
+    let cancelled = companion_taskmarket_task_action(tmp.path(), SecurityProfile::LocalOnly, None, None, &acc.op_id.to_string(), "decline", None, false).unwrap();
+    assert_eq!(cancelled.status_code, 200);
+    assert_eq!(companion_taskmarket_task_action(tmp.path(), SecurityProfile::LocalOnly, None, None, &acc.op_id.to_string(), "cancel", None, false).unwrap().status_code, 409);
 }

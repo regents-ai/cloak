@@ -85,13 +85,19 @@ final class ShieldedWalletTor: Sendable {
 
     func stop() {
         guard !stopped.withLock({ let prev = $0; $0 = true; return prev }) else { return }
-        if process.isRunning {
-            process.terminate()
-            let deadline = Date.now.addingTimeInterval(2)
-            while process.isRunning, Date.now < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        let proc = process, folder = socketFolder, pid = process.processIdentifier
+        try? FileManager.default.removeItem(atPath: socketPath)
+        if proc.isRunning {
+            proc.terminate()
+            DispatchQueue.global(qos: .utility).async {
+                let deadline = Date.now.addingTimeInterval(2)
+                while proc.isRunning, Date.now < deadline { Thread.sleep(forTimeInterval: 0.05) }
+                if proc.isRunning { kill(pid, SIGKILL) }
+                try? FileManager.default.removeItem(at: folder)
+            }
+        } else {
+            try? FileManager.default.removeItem(at: folder)
         }
-        try? FileManager.default.removeItem(at: socketFolder)
     }
 
     private static func makeOwnerOnlySocketFolder() throws -> URL {

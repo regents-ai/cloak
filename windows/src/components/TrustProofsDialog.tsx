@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Bell, CheckCircle2, Cpu, FileCheck2, FileDown, FileSearch, FunctionSquare, LoaderCircle, RefreshCw, ShieldCheck, Signature, TriangleAlert, XCircle } from "lucide-react";
 import { cloakIpc, plural } from "../lib/ipc";
 import { errText, shortMiddle } from "../lib/format";
@@ -57,10 +57,11 @@ const receiptUsage = (u: CloudReceipt["usage"]) => !u ? null : u.diemCreditsMicr
 export default function TrustProofsDialog({ platform, onClose, onAnnounce }: { platform?: string; onClose: () => void; onAnnounce?: (msg: string) => void }) {
   const isLinux = platform === "linux", [snapshot, setSnapshot] = useState<TrustProofsSnapshotDto | null>(null), [account, setAccount] = useState<RegentsAccountStatusDto | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null), [openDisc, setOpenDisc] = useState({ cmds: false, checks: false }), [notes, setNotes] = useState<Partial<Record<"hw" | "exp" | "rcpt", Note | null>>>({});
-  const act = useKeyedAsync();
+  const act = useKeyedAsync(), refreshSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
-    try { const [next, acc] = await Promise.all([cloakIpc.getTrustProofsSnapshot(), cloakIpc.getRegentsAccountState().catch(() => null)]); setSnapshot(next); setAccount(acc); setLoadError(null); } catch (err) { setLoadError(errText(err)); }
+    const seq = ++refreshSeqRef.current;
+    try { const [next, acc] = await Promise.all([cloakIpc.getTrustProofsSnapshot(), cloakIpc.getRegentsAccountState().catch(() => null)]); if (refreshSeqRef.current !== seq) return; setSnapshot(next); setAccount(acc); setLoadError(null); } catch (err) { if (refreshSeqRef.current === seq) setLoadError(errText(err)); }
   }, []);
   useEffect(() => { void refresh(); }, [refresh]);
   useTauriEvent(cloakIpc.onTorChanged, () => { void refresh(); });
@@ -84,7 +85,7 @@ export default function TrustProofsDialog({ platform, onClose, onAnnounce }: { p
           <div className="space-y-3.5">
             <div className="flex justify-end"><StatusPill tone={snapshot.profile === "localOnly" ? "green" : "neutral"} icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>{title}</StatusPill></div>
             <SectionCard title="Hardware" icon={<Cpu aria-hidden="true" className="h-3.5 w-3.5 text-sec" />} className="space-y-2.5"
-              actions={hw.allowsNear && (<>{torStopped && <ActionBtn busy={act.busyKey === "tor"} label="Start Tor" busyLabel="Starting…" onClick={() => runSlot("tor", "hw", async () => { await cloakIpc.startTorDaemon(); await refresh(); })} />}<ActionBtn busy={act.busyKey === "check"} disabled={!hw.helperInstalled || torStopped} icon={<RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />} label="Check" busyLabel="Checking…" onClick={() => runSlot("check", "hw", async () => { await cloakIpc.verifyNearTee(hw.model); await refresh(); })} /></>)}>
+              actions={hw.allowsNear && (<>{torStopped && <ActionBtn busy={act.isBusy("tor")} label="Start Tor" busyLabel="Starting…" onClick={() => runSlot("tor", "hw", async () => { await cloakIpc.startTorDaemon(); await refresh(); })} />}<ActionBtn busy={act.isBusy("check")} disabled={!hw.helperInstalled || torStopped} icon={<RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />} label="Check" busyLabel="Checking…" onClick={() => runSlot("check", "hw", async () => { await cloakIpc.verifyNearTee(hw.model); await refresh(); })} /></>)}>
               {!hw.allowsNear ? <p className="text-[12px] text-sec">{title} turns off NEAR AI, so Cloak makes no hardware checks.</p> : (<>
                 <div className="flex flex-wrap items-center gap-2">{check ? <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>Verified</StatusPill> : hw.helperInstalled ? <StatusPill tone="neutral">Not checked</StatusPill> : <StatusPill tone="amber">Helper missing</StatusPill>}<span className="min-w-0 truncate text-[12px] text-sec">{check ? `${hw.model} · ${plural(check.modelServers, "server", "servers")}, ${plural(check.gpus, "GPU", "GPUs")} · checked ${formatRelativeTime(check.checkedAt)}` : hw.model}</span></div>
                 <NoteLine note={notes.hw ?? (hw.checkStop ? { tone: "amber", text: hw.checkStop } : hwHint)} />
@@ -117,7 +118,7 @@ export default function TrustProofsDialog({ platform, onClose, onAnnounce }: { p
                 label: "Account",
                 value: account?.connected ? (account.suspendedByProfile ? "Linked (paused outside All modes)" : "Linked (All modes only)") : "Cloak needs no Regents account.",
                 badge: <StatusPill tone={account?.connected ? (account.suspendedByProfile ? "amber" : "green") : "neutral"}>{account?.connected ? (account.suspendedByProfile ? "Paused" : "Linked") : "Not linked"}</StatusPill>,
-                actions: account?.connected && <ActionBtn busy={act.busyKey === "disconnect"} label="Disconnect" busyLabel="Disconnecting…" onClick={() => runSlot("disconnect", null, async () => { try { setAccount(await cloakIpc.disconnectRegentsAccount()); onAnnounce?.("Disconnected Regents account"); } catch { await refresh(); } })} />,
+                actions: account?.connected && <ActionBtn busy={act.isBusy("disconnect")} label="Disconnect" busyLabel="Disconnecting…" onClick={() => runSlot("disconnect", null, async () => { try { setAccount(await cloakIpc.disconnectRegentsAccount()); onAnnounce?.("Disconnected Regents account"); } catch { await refresh(); } })} />,
               }]} />
               <p className="text-[12px] leading-relaxed text-sec">Everystate TLA+ and OpenShell Z3 checks run in the repository&apos;s formal/ suite at build and review time, not inside this app at runtime. Bounded models verify stated invariants within each spec&apos;s bounds across shared core, Sealed VM, and Mac components; they do not prove the compiled code bug-free or replace a security audit.</p>
               <Disclosure title="Details" open={openDisc.checks} onToggle={() => setOpenDisc((p) => ({ ...p, checks: !p.checks }))}>
@@ -125,7 +126,7 @@ export default function TrustProofsDialog({ platform, onClose, onAnnounce }: { p
               </Disclosure>
             </SectionCard>
 
-            <SectionCard title="Expiry" icon={<Bell aria-hidden="true" className="h-3.5 w-3.5 text-sec" />} className="space-y-2.5" actions={<ActionBtn busy={act.busyKey === "expiry"} label="Test Alert" busyLabel="Testing…" onClick={() => runSlot("expiry", "exp", async () => { const res = await cloakIpc.sendExpiryTestAlert(); setNotes((p) => ({ ...p, exp: { tone: res.ok ? "green" : "amber", text: res.message } })); if (res.ok) await refresh(); })} />}>
+            <SectionCard title="Expiry" icon={<Bell aria-hidden="true" className="h-3.5 w-3.5 text-sec" />} className="space-y-2.5" actions={<ActionBtn busy={act.isBusy("expiry")} label="Test Alert" busyLabel="Testing…" onClick={() => runSlot("expiry", "exp", async () => { const res = await cloakIpc.sendExpiryTestAlert(); setNotes((p) => ({ ...p, exp: { tone: res.ok ? "green" : "amber", text: res.message } })); if (res.ok) await refresh(); })} />}>
               <div className="flex flex-wrap items-center gap-2"><StatusPill tone={expTone}>{expPill}</StatusPill><span className="min-w-0 text-[12px] text-sec [overflow-wrap:anywhere]">{expText}</span></div>
               <KvList rows={[{ label: "Reminders", value: care.detail, badge: <StatusPill tone={schedTone}>{schedLabel}</StatusPill> }, { label: "Auto-withdraw", value: care.autoWithdrawBeforeExpiry ? "3 days before expiry while running" : "Off (enable in zkAPI wallet)", badge: <StatusPill tone={care.autoWithdrawBeforeExpiry ? "green" : "neutral"}>{care.autoWithdrawBeforeExpiry ? "On (3 days before)" : "Off"}</StatusPill> }]} />
               <ReminderList items={care.reminders} />
@@ -136,8 +137,8 @@ export default function TrustProofsDialog({ platform, onClose, onAnnounce }: { p
 
             <SectionCard title="Receipts" icon={<FileCheck2 aria-hidden="true" className="h-3.5 w-3.5 text-sec" />} className="space-y-2.5"
               actions={<>
-                <ActionBtn busy={act.busyKey === "verify"} icon={<FileSearch aria-hidden="true" className="h-3.5 w-3.5" />} label="Verify…" busyLabel="Checking…" onClick={() => runSlot("verify", "rcpt", async () => { const res = await cloakIpc.verifyTrustReceiptFile(); if (res) setNotes((p) => ({ ...p, rcpt: verifyNote(res) })); })} />
-                <ActionBtn busy={act.busyKey === "export"} primary icon={<FileDown aria-hidden="true" className="h-3.5 w-3.5" />} label="Export…" busyLabel="Saving…" onClick={() => runSlot("export", "rcpt", async () => { const saved = await cloakIpc.exportTrustReceiptBundle(); if (saved) { setNotes((p) => ({ ...p, rcpt: { tone: "green", text: `Saved ${saved.fileName} with ${plural(saved.entryCount, "receipt", "receipts")}, fingerprint ${saved.bundleSha256.slice(0, 12)}…` } })); onAnnounce?.(`Saved ${saved.fileName}`); } })} />
+                <ActionBtn busy={act.isBusy("verify")} icon={<FileSearch aria-hidden="true" className="h-3.5 w-3.5" />} label="Verify…" busyLabel="Checking…" onClick={() => runSlot("verify", "rcpt", async () => { const res = await cloakIpc.verifyTrustReceiptFile(); if (res) setNotes((p) => ({ ...p, rcpt: verifyNote(res) })); })} />
+                <ActionBtn busy={act.isBusy("export")} primary icon={<FileDown aria-hidden="true" className="h-3.5 w-3.5" />} label="Export…" busyLabel="Saving…" onClick={() => runSlot("export", "rcpt", async () => { const saved = await cloakIpc.exportTrustReceiptBundle(); if (saved) { setNotes((p) => ({ ...p, rcpt: { tone: "green", text: `Saved ${saved.fileName} with ${plural(saved.entryCount, "receipt", "receipts")}, fingerprint ${saved.bundleSha256.slice(0, 12)}…` } })); onAnnounce?.(`Saved ${saved.fileName}`); } })} />
               </>}>
               <div><p className="text-[13px] font-medium">{plural(snapshot.receipts.length, "cloud receipt", "cloud receipts")} since Cloak started</p><p className="text-[12px] text-sec">Each receipt says where a message went and how, with a fingerprint of what was sent. Never the message, secrets or masked details. Receipts are kept until Cloak quits.</p></div>
               {snapshot.receipts.length > 0 && (

@@ -1,0 +1,4 @@
+{"state":{"profile":"privateCloud","phase":"closed","workerCount":0,"gen":0,"syncStartGen":0,"persistedTx":false,"multiWorkerViol":false,"outcomeLossViol":false,"lockRevertViol":false}}
+{"action":"OpenWallet","state":{"workerCount":1,"phase":"ready"}}
+{"action":"SignAndPersist","state":{"persistedTx":true}}
+{"action":"BroadcastError","state":{"phase":"ready","persistedTx":false,"outcomeLossViol":true}}

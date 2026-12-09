@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, BookOpen, CheckCircle2, Cpu, Download, FileCode2, FolderPlus, HardDrive, Hash, Link2, MemoryStick, Pause, Pin, Play, RefreshCw, Search, Server, ShieldAlert, Square, Trash2, X } from "lucide-react";
 import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type ManagedLlamaStatusDto, type ModelDownloadProgressEvent, type ModelUpdateInfoDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
 import { downloadWord, errText, formatBytes, formatBytesProgress, formatGib } from "../lib/format";
@@ -36,8 +36,19 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
   const catOp = useKeyedAsync(), srvOp = useKeyedAsync(), rewOp = useKeyedAsync();
 
   const refreshCatalog = useCallback(async () => {
-    try { const [e, l] = await Promise.all([cloakIpc.getLocalModelsEnhanced(), cloakIpc.getManagedLlamaStatus()]); setCatalog(e.catalog); setLlama(l); setMeta({ rec: e.recommendedModelIds ?? [], pin: e.pinnedModelIds ?? [], ovr: e.userOverrides ?? null, kv: e.kvCache ?? null }); catOp.clearError(); }
-    catch (err) { catOp.setError(errText(err)); } finally { setLoading(false); }
+    try {
+      const [e, l] = await Promise.all([cloakIpc.getLocalModelsEnhanced(), cloakIpc.getManagedLlamaStatus()]);
+      const activeSet = new Set(e.catalog.activeDownloads ?? []);
+      setCatalog(e.catalog); setLlama(l); setMeta({ rec: e.recommendedModelIds ?? [], pin: e.pinnedModelIds ?? [], ovr: e.userOverrides ?? null, kv: e.kvCache ?? null });
+      setProgress((prev) => {
+        let changed = false; const next = { ...prev };
+        for (const [id, ev] of Object.entries(prev)) {
+          if (["complete", "paused", "cancelled", "failed"].includes(ev.phase) && activeSet.has(id)) { delete next[id]; changed = true; }
+        }
+        return changed ? next : prev;
+      });
+      catOp.clearError();
+    } catch (err) { catOp.setError(errText(err)); } finally { setLoading(false); }
   }, []);
   const refreshRewording = useCallback(async () => { try { setRewording(await cloakIpc.getRewordingModel()); } catch (err) { rewOp.setError(errText(err)); } }, []);
   useEffect(() => { void Promise.all([onRefreshServers(), refreshCatalog(), refreshRewording()]).then(() => setLastScannedAt(new Date().toLocaleTimeString()), (e) => srvOp.setError(errText(e))); }, [onRefreshServers, refreshCatalog, refreshRewording]);
@@ -48,16 +59,17 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
   const pinnedModels = allModels.filter(isPinned), unpinned = allModels.filter((m) => !isPinned(m)), hardwarePicks = unpinned.filter((m) => Boolean(m.hardwareRecommended || recSet.has(m.id))), hwIds = new Set(hardwarePicks.map((m) => m.id));
   const primaryModels = unpinned.filter((m) => m.role !== "specialist" && !hwIds.has(m.id)), specialistModels = unpinned.filter((m) => m.role === "specialist" && !hwIds.has(m.id));
   const canCheckUpdates = state.securityProfile === "privateCloud", activeDl = new Set<string>(catalog?.activeDownloads ?? []);
-  if (catOp.busyKey?.startsWith("dl:")) activeDl.add(catOp.busyKey.slice(3));
+  for (const k of catOp.busyKeys) if (k.startsWith("dl:")) activeDl.add(k.slice(3));
   for (const [id, ev] of Object.entries(progress)) ev.phase === "downloading" || ev.phase === "verifying" ? activeDl.add(id) : ["complete", "paused", "cancelled", "failed"].includes(ev.phase) && activeDl.delete(id);
   const anyDownloading = allModels.some((m) => activeDl.has(m.id)), unfilteredModel = allModels.find((m) => m.unfiltered) ?? null;
   const builtInToStart = allModels.find((m) => m.recommended && m.installed) ?? allModels.find((m) => m.installed) ?? null, canUseBuiltIn = Boolean(llama?.running) || builtInToStart !== null;
-  const llamaBusy = catOp.busyKey === "llama", kvBusy = catOp.busyKey === "kv", adapterBusy = catOp.busyKey === "adapter";
-  const llamaStop = llama?.stop ?? null, repairModel = llamaStop?.fix === "repair" && catOp.busyKey !== `dl:${llamaStop.modelId}` ? (allModels.find((m) => m.id === llamaStop.modelId) ?? null) : null;
+  const llamaBusy = catOp.isBusy("llama"), kvBusy = catOp.isBusy("kv"), adapterBusy = catOp.isBusy("adapter");
+  const llamaStop = llama?.stop ?? null, repairModel = llamaStop?.fix === "repair" && !catOp.isBusy(`dl:${llamaStop.modelId}`) ? (allModels.find((m) => m.id === llamaStop.modelId) ?? null) : null;
 
   const pauseById = (id: string, label: string, onErr: (e: string) => void) => void cloakIpc.pauseGgufDownload(id).then((ok) => ok && onAnnounce(`Paused ${label}`), (e) => onErr(errText(e)));
-  const downloadModel = (m: GgufModelStatusDto) => void catOp.run(`dl:${m.id}`, async () => { try { if ((await cloakIpc.downloadGgufModel(m.id)).installed) onAnnounce(`Downloaded and checked ${m.name}`); } finally { await refreshCatalog(); } });
-  const downloadAdapter = (m: GgufModelStatusDto) => void catOp.run("adapter", async () => { try { if ((await cloakIpc.downloadUnfilteredAdapter(m.id)).installed) onAnnounce("Downloaded and checked the Unfiltered adapter"); } finally { await refreshCatalog(); } });
+  const clearProg = (id: string) => setProgress((p) => { if (!(id in p)) return p; const n = { ...p }; delete n[id]; return n; });
+  const downloadModel = (m: GgufModelStatusDto) => { clearProg(m.id); void catOp.run(`dl:${m.id}`, async () => { try { if ((await cloakIpc.downloadGgufModel(m.id)).installed) onAnnounce(`Downloaded and checked ${m.name}`); } finally { await refreshCatalog(); } }); };
+  const downloadAdapter = (m: GgufModelStatusDto) => { if (m.unfiltered) clearProg(m.unfiltered.id); void catOp.run("adapter", async () => { try { if ((await cloakIpc.downloadUnfilteredAdapter(m.id)).installed) onAnnounce("Downloaded and checked the Unfiltered adapter"); } finally { await refreshCatalog(); } }); };
   const startLlama = (m: GgufModelStatusDto) => void catOp.run("llama", async () => { try { const st = await cloakIpc.startManagedLlama(m.id); setLlama(st); onStateUpdated(await cloakIpc.getAppState()); await onRefreshServers(); onAnnounce(st.summary); } catch (err) { const st = await cloakIpc.getManagedLlamaStatus(); setLlama(st); if (!st.stop) throw err; } });
   const stopLlama = () => void catOp.run("llama", async () => { setLlama(await cloakIpc.stopManagedLlama()); await onRefreshServers(); onAnnounce("Stopped the local model"); });
 
@@ -73,7 +85,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
 
   const renderModelCard = (model: GgufModelStatusDto) => {
     const running = llama?.running && llama.modelId === model.id, selected = model.installed && state.localServerUrl === null && state.defaultModel === model.name;
-    const downloading = activeDl.has(model.id), deleting = catOp.busyKey === `del:${model.id}`, prog = downloading ? progress[model.id] : undefined;
+    const downloading = activeDl.has(model.id), deleting = catOp.isBusy(`del:${model.id}`), prog = downloading ? progress[model.id] : undefined;
     const paused = !model.installed && !downloading && model.downloadedBytes > 0, bytes = prog?.downloadedBytes ?? model.downloadedBytes, word = downloadWord(paused ? "paused" : prog?.phase);
     const pinned = isPinned(model), update = updates[model.id], ggufBadges = (model.ggufCapabilities ?? []).filter((c) => c in GGUF_BADGE);
     const deleteModel = () => void catOp.run(`del:${model.id}`, async () => { await cloakIpc.deleteGgufModel(model.id); setProgress((p) => { const n = { ...p }; delete n[model.id]; return n; }); await refreshCatalog(); onAnnounce(`Deleted ${model.name} from this PC`); });
@@ -92,8 +104,8 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
             <p className="text-[12px] text-sec">{model.quant}{model.sha256Prefix ? ` · sha256:${model.sha256Prefix}` : ""}{!model.isUserOverride && <> · <HfLink repo={model.repo} label={`View ${model.name} on Hugging Face`} /></>}</p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            <button type="button" aria-label={`${pinned ? "Unpin" : "Pin"} ${model.name}`} title={pinned ? "Unpin favorite" : "Pin to top"}
-              onClick={() => void catOp.run("pin", async () => { const next = await cloakIpc.togglePinLocalModel(model.id); setMeta((p) => ({ ...p, pin: next })); onAnnounce(`${next.includes(model.id) ? "Pinned" : "Unpinned"} ${model.name}`); await refreshCatalog(); })}
+            <button type="button" disabled={catOp.isBusy(`pin:${model.id}`)} aria-label={`${pinned ? "Unpin" : "Pin"} ${model.name}`} title={pinned ? "Unpin favorite" : "Pin to top"}
+              onClick={() => void catOp.run(`pin:${model.id}`, async () => { const next = await cloakIpc.togglePinLocalModel(model.id); setMeta((p) => ({ ...p, pin: next })); onAnnounce(`${next.includes(model.id) ? "Pinned" : "Unpinned"} ${model.name}`); await refreshCatalog(); })}
               className={`cloak-btn-secondary inline-flex items-center gap-1 ${pinned ? "border-strong text-ink" : ""}`}>
               <Pin aria-hidden="true" className="h-3 w-3" />{pinned ? "Pinned" : "Pin"}
             </button>
@@ -143,7 +155,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
         {catalog?.memoryGb != null && <StatusPill tone="neutral" icon={<MemoryStick aria-hidden="true" className="h-3 w-3" />}>{catalog.memoryGb} GB RAM</StatusPill>}
         {catalog?.freeDiskBytes != null && <StatusPill tone="neutral" icon={<HardDrive aria-hidden="true" className="h-3 w-3" />}>{formatGib(catalog.freeDiskBytes)} Disk Free</StatusPill>}
         <StatusPill tone={catalog?.llamaServerAvailable ? "green" : "amber"}>{catalog?.llamaServerAvailable ? "Engine ready" : "Engine unavailable"}</StatusPill>
-        <button type="button" disabled={!canCheckUpdates || catOp.busyKey === "updates"}
+        <button type="button" disabled={!canCheckUpdates || catOp.isBusy("updates")}
           title={canCheckUpdates ? "Check Hugging Face blob SHA-256 for updates" : "Blocked in LocalOnly / zkAPI-only security profile"}
           onClick={() => canCheckUpdates && void catOp.run("updates", async () => {
             setUpdateMsg(null); const map: Record<string, ModelUpdateInfoDto> = {};
@@ -151,14 +163,14 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
             setUpdates(map); const c = Object.keys(map).length, msg = c ? `${plural(c, "model update", "model updates")} available` : "All installed models match upstream SHA-256.";
             setUpdateMsg(msg); onAnnounce(msg);
           })} className="cloak-btn-secondary inline-flex items-center gap-1">
-          <RefreshCw aria-hidden="true" className={`h-3 w-3 ${catOp.busyKey === "updates" ? "animate-spin" : ""}`} />{catOp.busyKey === "updates" ? "Checking…" : "Check Updates"}
+          <RefreshCw aria-hidden="true" className={`h-3 w-3 ${catOp.isBusy("updates") ? "animate-spin" : ""}`} />{catOp.isBusy("updates") ? "Checking…" : "Check Updates"}
         </button>
       </>}>
         {llama && (
           <SubtlePanel className="flex min-h-[54px] items-center justify-between gap-3 px-3.5 py-2.5 text-[12.5px]">
             <div className="flex items-center gap-2 min-w-0"><span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${llamaStop ? "bg-warn" : llama.running ? "bg-ok" : "bg-muted"}`} />{llamaStop ? <p className="min-w-0 leading-4 line-clamp-2" title={`${llamaStop.title} ${llamaStop.remedy}`}><span className="font-medium">{llamaStop.title}</span> <span className="text-sec">{llamaStop.remedy}</span></p> : <span className="truncate">{llama.summary}</span>}</div>
             <div className="flex shrink-0 items-center gap-2">
-              {repairModel && (<><button type="button" onClick={() => void cloakIpc.showGgufModel(repairModel.id).catch((e) => catOp.setError(errText(e)))} className="cloak-btn-secondary shrink-0">Show in File Explorer</button><button type="button" disabled={catOp.busyKey?.startsWith("dl:")} onClick={() => downloadModel(repairModel)} className="cloak-btn-primary shrink-0">Repair Model</button></>)}
+              {repairModel && (<><button type="button" onClick={() => void cloakIpc.showGgufModel(repairModel.id).catch((e) => catOp.setError(errText(e)))} className="cloak-btn-secondary shrink-0">Show in File Explorer</button><button type="button" disabled={catOp.hasBusyPrefix("dl:")} onClick={() => downloadModel(repairModel)} className="cloak-btn-primary shrink-0">Repair Model</button></>)}
               {llama.running && <button type="button" disabled={llamaBusy} onClick={stopLlama} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1"><Square aria-hidden="true" className="h-3 w-3" />Stop Model</button>}
             </div>
           </SubtlePanel>
@@ -255,7 +267,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
         {state.localServerUrl !== null && (
           <>
             {!canUseBuiltIn && <span className="text-[12px] text-muted">Download a model first</span>}
-            <button type="button" disabled={!canUseBuiltIn || srvOp.busyKey === "builtin" || llamaBusy} className="cloak-btn-secondary"
+            <button type="button" disabled={!canUseBuiltIn || srvOp.isBusy("builtin") || llamaBusy} className="cloak-btn-secondary"
               onClick={() => void srvOp.run("builtin", async () => {
                 try {
                   if (llama?.running && llama.modelName) { onStateUpdated(await cloakIpc.setLocalServer(null, llama.modelName)); onAnnounce(`Using built-in model ${llama.modelName}`); }
@@ -265,7 +277,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
               })}>Use Built-in</button>
           </>
         )}
-        <button type="button" disabled={srvOp.busyKey === "scan"} className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void srvOp.run("scan", async () => { const found = await onRefreshServers(); setLastScannedAt(new Date().toLocaleTimeString()); onAnnounce(found.length ? `Found ${plural(found.length, "local AI server", "local AI servers")}` : "No local AI servers found"); })}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${srvOp.busyKey === "scan" ? "animate-spin" : ""}`} />{srvOp.busyKey === "scan" ? "Scanning…" : "Rescan"}</button>
+        <button type="button" disabled={srvOp.isBusy("scan")} className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void srvOp.run("scan", async () => { const found = await onRefreshServers(); setLastScannedAt(new Date().toLocaleTimeString()); onAnnounce(found.length ? `Found ${plural(found.length, "local AI server", "local AI servers")}` : "No local AI servers found"); })}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${srvOp.isBusy("scan") ? "animate-spin" : ""}`} />{srvOp.isBusy("scan") ? "Scanning…" : "Rescan"}</button>
       </>}>
         <p className="text-[12px] text-sec">Looks only on this PC, never your network or the internet. {lastScannedAt ? `Last scanned at ${lastScannedAt}.` : ""}</p>
         {srvOp.error && <p role="alert" className="text-[12.5px] text-err">{srvOp.error}</p>}
@@ -278,7 +290,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
               {srv.localityNote && <p className="text-[11.5px] text-sec">{srv.localityNote}</p>}
               {!srv.models.length ? <p className="text-[12px] text-muted">This server has no models loaded yet.</p> : (
                 <div className="flex flex-wrap gap-2">{srv.models.map((m) => {
-                  const active = srv.active && state.defaultModel === m, key = `${srv.baseUrl}::${m}`, busy = srvOp.busyKey === key;
+                  const active = srv.active && state.defaultModel === m, key = `${srv.baseUrl}::${m}`, busy = srvOp.isBusy(key);
                   return (
                     <div key={m} className={`inline-flex items-center gap-2 rounded-[7px] border bg-card pl-2.5 pr-1.5 py-1 text-[12px] ${active ? "border-ok-border" : "border-hairline"}`}>
                       <code className="font-mono-cloak">{m}</code>
@@ -303,7 +315,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
 /** Approved Local Folders (RAG) manager, hosted inside Local -> Offline Packs -> Local Access. */
 export function LocalFoldersSection({ platform, ragFolders, onRefreshRag, onAnnounce }: { platform: AppStateSnapshot["platform"]; ragFolders: RagFolderDto[]; onRefreshRag: () => Promise<RagFolderDto[]>; onAnnounce: (msg: string) => void }) {
   const [showManual, setShowManual] = useState(false), [manualPath, setManualPath] = useState(""), [ragSize, setRagSize] = useState<RagIndexSize | null>(null);
-  const [query, setQuery] = useState(""), [hits, setHits] = useState<RagHitDto[] | null>(null), op = useKeyedAsync();
+  const [query, setQuery] = useState(""), [hits, setHits] = useState<RagHitDto[] | null>(null), op = useKeyedAsync(), searchSeqRef = useRef(0);
   useEffect(() => { void cloakIpc.getRagIndexSize().then(setRagSize, (e) => op.setError(errText(e))); }, [ragFolders]);
   const addByPath = (raw: string) => { const t = raw.trim(); if (!t) return op.setError("Enter a valid folder path on this PC."); void op.run("add", async () => { const a = await cloakIpc.addRagFolder(t); await onRefreshRag(); setManualPath(""); setShowManual(false); onAnnounce(`Indexed ${a.name} (${a.fileCount} files, ${a.chunkCount} passages)`); }); };
 
@@ -311,18 +323,18 @@ export function LocalFoldersSection({ platform, ragFolders, onRefreshRag, onAnno
     <>
       <SectionCard headingId="rag-heading" title="Local Folders" className="p-5 space-y-4" actions={<>
         <button type="button" onClick={() => { op.clearError(); setShowManual(true); }} className="cloak-btn-secondary">Enter path…</button>
-        <button type="button" disabled={op.busyKey === "add"} className="cloak-btn-primary inline-flex items-center gap-1.5" onClick={async () => { op.clearError(); if (!isTauriRuntime()) return setShowManual(true); try { const p = await pickFolderDialog(); if (p) addByPath(p); } catch (e) { op.setError(errText(e)); } }}><FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "add" ? "Indexing…" : "Add folder…"}</button>
+        <button type="button" disabled={op.isBusy("add")} className="cloak-btn-primary inline-flex items-center gap-1.5" onClick={async () => { op.clearError(); if (!isTauriRuntime()) return setShowManual(true); try { const p = await pickFolderDialog(); if (p) addByPath(p); } catch (e) { op.setError(errText(e)); } }}><FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />{op.isBusy("add") ? "Indexing…" : "Add folder…"}</button>
       </>}>
         <p className="text-[12.5px] text-sec">Indexes Markdown and plain-text notes, with their tags and links. Skips <code className="font-mono-cloak">.env</code> files, keys, <code className="font-mono-cloak">.git</code> and <code className="font-mono-cloak">.obsidian</code>. Your files never leave this PC.</p>
         {op.error && <p role="alert" className="text-[12.5px] text-err">{op.error}</p>}
         {!ragFolders.length ? <SubtlePanel className="p-4 text-[12.5px] text-sec">No folders yet. Click <strong>Add folder…</strong> so Local Chat can answer from your notes and cite the exact lines.</SubtlePanel> : (
-          <div className="cloak-subtle divide-y divide-hairline">{ragFolders.map((f) => { const busy = op.busyKey === `re:${f.id}`; return (
+          <div className="cloak-subtle divide-y divide-hairline">{ragFolders.map((f) => { const busy = op.isBusy(`re:${f.id}`), removing = op.isBusy(`rm:${f.id}`); return (
             <div key={f.id} className="p-3.5 space-y-2">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1 space-y-0.5"><div className="flex flex-wrap items-center gap-2"><BookOpen aria-hidden="true" className="h-4 w-4 shrink-0 text-sec" /><span className="text-[13.5px] font-semibold">{f.name}</span>{f.watching && <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>Watching</StatusPill>}</div><p className="font-mono-cloak truncate text-[11.5px] text-muted" title={f.path}>{f.path}</p></div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <button type="button" disabled={busy} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run(`re:${f.id}`, async () => { const u = await cloakIpc.reindexRagFolder(f.id); await onRefreshRag(); onAnnounce(`Reindexed ${u.name} (${u.chunkCount} passages)`); })}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />{busy ? "Reindexing…" : "Reindex"}</button>
-                  <button type="button" aria-label={`Remove ${f.name}`} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run(`rm:${f.id}`, async () => { await cloakIpc.removeRagFolder(f.id); await onRefreshRag(); setHits(null); onAnnounce(`Removed ${f.name} from local index`); })}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Remove</button>
+                  <button type="button" disabled={busy || removing} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run(`re:${f.id}`, async () => { const u = await cloakIpc.reindexRagFolder(f.id); await onRefreshRag(); onAnnounce(`Reindexed ${u.name} (${u.chunkCount} passages)`); })}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />{busy ? "Reindexing…" : "Reindex"}</button>
+                  <button type="button" disabled={removing || busy} aria-label={`Remove ${f.name}`} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run(`rm:${f.id}`, async () => { searchSeqRef.current += 1; await cloakIpc.removeRagFolder(f.id); await onRefreshRag(); setHits(null); onAnnounce(`Removed ${f.name} from local index`); })}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Remove</button>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-3.5 text-[11.5px] tabular-nums text-sec"><span><strong>{f.fileCount}</strong> files</span><span><strong>{f.chunkCount}</strong> passages</span><span className="inline-flex items-center gap-1"><Hash aria-hidden="true" className="h-3 w-3" /><strong>{f.tagCount}</strong> tags</span><span className="inline-flex items-center gap-1"><Link2 aria-hidden="true" className="h-3 w-3" /><strong>{f.wikilinkCount}</strong> links</span>{f.lastIndexedAt && <span className="text-muted">Indexed {formatRelativeTime(f.lastIndexedAt)}</span>}</div>
@@ -332,13 +344,13 @@ export function LocalFoldersSection({ platform, ragFolders, onRefreshRag, onAnno
         {(ragFolders.length > 0 || (ragSize?.chunkCount ?? 0) > 0) && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[12px] tabular-nums text-sec">Index: {ragSize ? <><strong>{ragSize.fileCount}</strong> files · <strong>{ragSize.chunkCount}</strong> passages · <strong>{formatBytes(ragSize.bytes)}</strong></> : "…"}</p>
-            <button type="button" disabled={op.busyKey === "clear" || !ragSize || ragSize.chunkCount === 0} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run("clear", async () => { setRagSize(await cloakIpc.clearRagIndex()); await onRefreshRag(); setHits(null); onAnnounce("Cleared the folder index"); })}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "clear" ? "Clearing…" : "Clear Index"}</button>
+            <button type="button" disabled={op.isBusy("clear") || !ragSize || ragSize.chunkCount === 0} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run("clear", async () => { searchSeqRef.current += 1; setRagSize(await cloakIpc.clearRagIndex()); await onRefreshRag(); setHits(null); onAnnounce("Cleared the folder index"); })}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{op.isBusy("clear") ? "Clearing…" : "Clear Index"}</button>
           </div>
         )}
         <div className="space-y-3 border-t border-hairline pt-3">
-          <form className="space-y-1.5" onSubmit={(e) => { e.preventDefault(); const q = query.trim(); if (!q) return setHits(null); void op.run("search", async () => setHits(await cloakIpc.searchRag(q, 6))); }}>
+          <form className="space-y-1.5" onSubmit={(e) => { e.preventDefault(); const q = query.trim(); if (!q) { searchSeqRef.current += 1; return setHits(null); } const seq = ++searchSeqRef.current; void op.run("search", async () => { const res = await cloakIpc.searchRag(q, 6); if (searchSeqRef.current === seq) setHits(res); }); }}>
             <label htmlFor="rag-search-input" className="text-[12.5px] font-semibold block">Search notes</label>
-            <div className="flex gap-2"><input id="rag-search-input" type="search" value={query} onChange={(e) => setQuery(e.target.value)} disabled={!ragFolders.length} placeholder={ragFolders.length ? "Search words, #tags or [[links]]…" : "Add a folder to search it…"} className="cloak-input flex-1" /><button type="submit" disabled={op.busyKey === "search" || !ragFolders.length || !query.trim()} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Search aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "search" ? "Searching…" : "Search"}</button></div>
+            <div className="flex gap-2"><input id="rag-search-input" type="search" value={query} onChange={(e) => setQuery(e.target.value)} disabled={!ragFolders.length} placeholder={ragFolders.length ? "Search words, #tags or [[links]]…" : "Add a folder to search it…"} className="cloak-input flex-1" /><button type="submit" disabled={op.isBusy("search") || !ragFolders.length || !query.trim()} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Search aria-hidden="true" className="h-3.5 w-3.5" />{op.isBusy("search") ? "Searching…" : "Search"}</button></div>
           </form>
           {hits !== null && (
             <div className="space-y-2">{!hits.length ? <p className="text-[12px] text-muted">No matches for &ldquo;{query}&rdquo;.</p> : hits.map((h, idx) => (
@@ -354,7 +366,7 @@ export function LocalFoldersSection({ platform, ragFolders, onRefreshRag, onAnno
       <Modal open={showManual} title="Add Folder" subtitle="Indexed on this PC. Skips .env files, private keys and .git." onClose={() => setShowManual(false)}>
         <form onSubmit={(e) => { e.preventDefault(); addByPath(manualPath); }} className="space-y-4">
           <FormRow label="Folder path" htmlFor="manual-rag-path" error={op.error}><input id="manual-rag-path" type="text" data-autofocus value={manualPath} onChange={(e) => setManualPath(e.target.value)} placeholder={platform === "linux" ? "/home/you/Documents/ObsidianVault" : "C:\\Users\\you\\Documents\\ObsidianVault"} className="cloak-input font-mono-cloak w-full" /></FormRow>
-          <ConfirmActionBar confirmLabel="Index Folder" busyLabel="Indexing…" busy={op.busyKey === "add"} submitType="submit" onCancel={() => setShowManual(false)} />
+          <ConfirmActionBar confirmLabel="Index Folder" busyLabel="Indexing…" busy={op.isBusy("add")} submitType="submit" onCancel={() => setShowManual(false)} />
         </form>
       </Modal>
     </>

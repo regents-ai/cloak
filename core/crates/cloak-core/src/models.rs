@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
@@ -495,6 +495,7 @@ pub fn partial_downloaded_bytes(part_path: &Path, max_size: u64) -> u64 {
     let ckpt_path = checkpoint_file_path(part_path);
     if let Ok(bytes) = fs::read(&ckpt_path)
         && let Ok(ckpt) = serde_json::from_slice::<ParallelCheckpoint>(&bytes)
+        && is_valid_checkpoint_bounds(&ckpt)
     {
         return ckpt.segments.iter().map(|s| s.completed).sum::<u64>().min(max_size);
     }
@@ -580,6 +581,14 @@ pub async fn download_files<F: FnMut(ModelDownloadProgress)>(
     download_files_from_base(models_dir, id, files, DEFAULT_HUGGINGFACE_BASE_URL, &local_weight_search_roots(models_dir), progress_cb).await
 }
 
+fn model_download_lock(target_dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+    let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(g.entry(key).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))))
+}
+
 /// Downloads pinned model files using up to 8 parallel HTTP Range streams when a file meets
 /// `parallel_threshold` (default 32 MiB) and the server confirms `Accept-Ranges: bytes`.
 #[allow(clippy::too_many_arguments)]
@@ -596,6 +605,7 @@ pub async fn download_files_with_cancel<F: FnMut(ModelDownloadProgress)>(
     if !is_safe_model_id(id) { return Err(ModelError::UnsafePath(id.into())); }
     let target_dir = models_dir.join(id);
     make_owner_only_dir(&target_dir)?;
+    let _download_guard = model_download_lock(&target_dir).lock_owned().await;
     let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).no_proxy().user_agent("curl/8.7.1").build()
         .map_err(|e| ModelError::Download { path: id.into(), detail: e.to_string() })?;
     let total_files = files.len();
@@ -628,6 +638,12 @@ pub async fn download_files_with_cancel<F: FnMut(ModelDownloadProgress)>(
                 completed_bytes, overall_total_bytes, cancel.clone(), &mut progress_cb,
             ).await?
         } else {
+            // Falling back to single-stream download: discard any stale parallel checkpoint
+            // and sparse pre-allocated `.part` file so single-stream does not hash sparse holes.
+            if ckpt_path.is_file() {
+                let _ = fs::remove_file(&ckpt_path);
+                let _ = fs::remove_file(&part_path);
+            }
             stream_verified_file(
                 &client, &url, &part_path, file, id, idx, total_files,
                 completed_bytes, overall_total_bytes, cancel.as_deref(), &mut progress_cb,
@@ -683,10 +699,30 @@ fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> {
     Some((s.parse().ok()?, e.parse().ok()?, total.parse().ok()?))
 }
 
+fn is_valid_checkpoint_bounds(ckpt: &ParallelCheckpoint) -> bool {
+    if ckpt.total_bytes == 0 || ckpt.segments.is_empty() {
+        return false;
+    }
+    let mut expected_pos = 0u64;
+    for s in &ckpt.segments {
+        if s.start != expected_pos || s.start > s.end || s.end >= ckpt.total_bytes {
+            return false;
+        }
+        let seg_len = s.end - s.start + 1;
+        if s.completed > seg_len {
+            return false;
+        }
+        let Some(next) = s.end.checked_add(1) else { return false };
+        expected_pos = next;
+    }
+    expected_pos == ckpt.total_bytes
+}
+
 fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileSpec) -> io::Result<ParallelCheckpoint> {
     if part_path.is_file() && fs::metadata(part_path).is_ok_and(|m| m.len() == file.size)
         && let Ok(existing) = fs::read(ckpt_path).ok().and_then(|b| serde_json::from_slice::<ParallelCheckpoint>(&b).ok()).ok_or(())
-        && existing.total_bytes == file.size && existing.sha256.eq_ignore_ascii_case(&file.sha256) && !existing.segments.is_empty()
+        && existing.total_bytes == file.size && existing.sha256.eq_ignore_ascii_case(&file.sha256)
+        && is_valid_checkpoint_bounds(&existing)
     { return Ok(existing); }
     File::create(part_path)?.set_len(file.size)?;
     let n = PARALLEL_DOWNLOAD_STREAMS.min(file.size.max(1) as usize).max(1);
@@ -1047,8 +1083,8 @@ pub struct ModelUpdateInfo {
 pub async fn check_model_updates(
     profile: SecurityProfile, installed: &[InstalledModelStatus], base_url: &str,
 ) -> Result<Vec<ModelUpdateInfo>, ModelError> {
-    if profile == SecurityProfile::LocalOnly {
-        return Err(ModelError::ProfileBlocked("LocalOnly profile forbids HF model update checks.".into()));
+    if !matches!(profile, SecurityProfile::PrivateCloud) {
+        return Err(ModelError::ProfileBlocked(format!("{profile:?} profile forbids clearnet HF model update checks.")));
     }
     let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(30))
         .user_agent("regents-cloak/0.10").build().map_err(|e| ModelError::Download { path: "updates".into(), detail: e.to_string() })?;
@@ -1443,6 +1479,20 @@ mod tests {
         let rec = recommended_for_hardware(&catalog, 24 * 1024 * 1024 * 1024, 13_000);
         assert!(!rec.is_empty() && rec.len() <= 5);
         assert!(matches!(check_model_updates(SecurityProfile::LocalOnly, &[], &ok_base).await, Err(ModelError::ProfileBlocked(_))));
+        assert!(matches!(check_model_updates(SecurityProfile::AnonCloud, &[], &ok_base).await, Err(ModelError::ProfileBlocked(_))));
+        // Corrupt checkpoint segment bounds must be rejected and reinitialized cleanly.
+        let bad_part = dir.path().join("bad-ckpt.part");
+        let bad_ckpt = checkpoint_file_path(&bad_part);
+        File::create(&bad_part).unwrap().set_len(file.size).unwrap();
+        let corrupt = ParallelCheckpoint {
+            total_bytes: file.size,
+            sha256: sha.clone(),
+            segments: vec![SegmentCheckpoint { start: 10, end: 5, completed: 999 }],
+        };
+        fs::write(&bad_ckpt, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        let rebuilt = load_or_init_checkpoint(&bad_part, &bad_ckpt, &file).unwrap();
+        assert!(is_valid_checkpoint_bounds(&rebuilt));
+        assert_eq!(rebuilt.segments[0].start, 0);
         // Ref-counted delete preserves mmproj still referenced by another installed model.
         let shared_mmproj = ModelFileSpec {
             path: "mmproj-f16.gguf".into(), remote_path: "mmproj-f16.gguf".into(),

@@ -350,12 +350,25 @@ pub async fn circle_gateway_deposit(network: &Network, key: B256, source_domain:
     let value = U256::from(amount.0);
     check_balance_with_arc_gas(IERC20::new(token, &provider).balanceOf(owner).call().await?, value, source_domain == ARC_DOMAIN, "Gateway deposit")?;
     ensure_allowance(token, owner, GATEWAY_WALLET, value, &provider).await?;
-    let receipt = require_success_receipt(
-        IGatewayWallet::new(GATEWAY_WALLET, &provider).deposit(token, value).send().await?.get_receipt().await
-            .map_err(|e| Stop::failed(format!("GatewayWallet deposit receipt: {e}")))?,
-        "GatewayWallet deposit",
-    )?;
-    Ok(json!({ "depositTxHash": format!("{:#x}", receipt.transaction_hash), "sourceDomain": source_domain, "amount": amount }))
+    let pending = IGatewayWallet::new(GATEWAY_WALLET, &provider).deposit(token, value).send().await?;
+    let deposit_tx_hash = *pending.tx_hash();
+    let (confirmed, receipt_error) = match pending.get_receipt().await {
+        Ok(r) => {
+            require_success_receipt(r, "GatewayWallet deposit")?;
+            (true, None)
+        }
+        Err(e) => (false, Some(format!("GatewayWallet deposit receipt: {e}"))),
+    };
+    let mut out = json!({
+        "depositTxHash": format!("{deposit_tx_hash:#x}"),
+        "sourceDomain": source_domain,
+        "amount": amount,
+        "confirmed": confirmed,
+    });
+    if let Some(err) = receipt_error {
+        out["receiptError"] = json!(err);
+    }
+    Ok(out)
 }
 
 #[derive(Deserialize)] struct GatewayInfoResponse { domains: Vec<GatewayInfoDomain> }
@@ -405,6 +418,77 @@ fn gateway_endpoint(path: &str, forwarder: bool) -> String {
     if forwarder { format!("{CIRCLE_GATEWAY_API}{path}?enableForwarder=true") } else { format!("{CIRCLE_GATEWAY_API}{path}") }
 }
 
+async fn execute_gateway_mint_after_attestation(
+    network: &Network,
+    key: B256,
+    destination_domain: u32,
+    attested: &GatewayTransferAPIResponse,
+) -> Result<String, (Option<String>, String)> {
+    let att: Bytes = attested
+        .attestation
+        .as_deref()
+        .ok_or_else(|| (None, "Circle Gateway response omitted attestation for manual mint".to_owned()))?
+        .parse()
+        .map_err(|e| (None, format!("invalid attestation hex: {e}")))?;
+    let sig: Bytes = attested
+        .signature
+        .as_deref()
+        .ok_or_else(|| (None, "Circle Gateway response omitted operator signature for manual mint".to_owned()))?
+        .parse()
+        .map_err(|e| (None, format!("invalid operator signature hex: {e}")))?;
+    let (_, _, _, provider) = connect_domain_signer(network, key, destination_domain)
+        .await
+        .map_err(|e| (None, e.detail))?;
+    let pending = IGatewayMinter::new(GATEWAY_MINTER, &provider)
+        .gatewayMint(att, sig)
+        .send()
+        .await
+        .map_err(|e| (None, format!("GatewayMinter gatewayMint send: {e}")))?;
+    let tx_hash = format!("{:#x}", *pending.tx_hash());
+    let receipt = pending
+        .get_receipt()
+        .await
+        .map_err(|e| (Some(tx_hash.clone()), format!("GatewayMinter gatewayMint receipt: {e}")))?;
+    require_success_receipt(receipt, "GatewayMinter gatewayMint")
+        .map_err(|e| (Some(tx_hash.clone()), e.detail))?;
+    Ok(tx_hash)
+}
+
+fn build_gateway_transfer_payload(
+    attested: GatewayTransferAPIResponse,
+    source_domain: u32,
+    destination_domain: u32,
+    amount: Amount,
+    mint_result: Option<Result<String, (Option<String>, String)>>,
+) -> Value {
+    let total_fee = attested.fees.and_then(|f| f.total);
+    let mut out = json!({
+        "transferId": attested.transfer_id,
+        "attestation": attested.attestation,
+        "operatorSignature": attested.signature,
+        "totalFeeUSDC": total_fee,
+        "mintTxHash": Value::Null,
+        "sourceDomain": source_domain,
+        "destinationDomain": destination_domain,
+        "amount": amount,
+    });
+    match mint_result {
+        Some(Ok(tx_hash)) => {
+            out["mintTxHash"] = json!(tx_hash);
+            out["mintConfirmed"] = json!(true);
+        }
+        Some(Err((attempt_tx_hash, mint_err))) => {
+            out["mintConfirmed"] = json!(false);
+            out["mintError"] = json!(mint_err);
+            if let Some(tx_hash) = attempt_tx_hash {
+                out["mintAttemptTxHash"] = json!(tx_hash);
+            }
+        }
+        None => {}
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn circle_gateway_transfer(
     network: &Network, key: B256, source_domain: u32, destination_domain: u32,
@@ -431,27 +515,14 @@ pub async fn circle_gateway_transfer(
         return Err(Stop::failed(format!("Circle Gateway transfer HTTP {status}: {text}")));
     }
     let attested: GatewayTransferAPIResponse = resp.json().await.map_err(|e| Stop::failed(format!("Circle Gateway transfer response JSON: {e}")))?;
-    let mut mint_tx_hash = None;
-    if execute_mint && !enable_forwarder {
-        let att: Bytes = attested.attestation.as_deref()
-            .ok_or_else(|| Stop::failed("Circle Gateway response omitted attestation for manual mint"))?
-            .parse().map_err(|e| Stop::failed(format!("invalid attestation hex: {e}")))?;
-        let sig: Bytes = attested.signature.as_deref()
-            .ok_or_else(|| Stop::failed("Circle Gateway response omitted operator signature for manual mint"))?
-            .parse().map_err(|e| Stop::failed(format!("invalid operator signature hex: {e}")))?;
-        let (_, _, _, provider) = connect_domain_signer(network, key, destination_domain).await?;
-        let receipt = require_success_receipt(
-            IGatewayMinter::new(GATEWAY_MINTER, &provider).gatewayMint(att, sig).send().await?.get_receipt().await
-                .map_err(|e| Stop::failed(format!("GatewayMinter gatewayMint receipt: {e}")))?,
-            "GatewayMinter gatewayMint",
-        )?;
-        mint_tx_hash = Some(format!("{:#x}", receipt.transaction_hash));
-    }
-    Ok(json!({
-        "transferId": attested.transfer_id, "attestation": attested.attestation, "operatorSignature": attested.signature,
-        "totalFeeUSDC": attested.fees.and_then(|f| f.total), "mintTxHash": mint_tx_hash,
-        "sourceDomain": source_domain, "destinationDomain": destination_domain, "amount": amount,
-    }))
+    // Never discard the burn attestation/signature once Circle /v1/transfer has accepted it:
+    // return them alongside `mintError` so the caller can persist and retry `gatewayMint`.
+    let mint_result = if execute_mint && !enable_forwarder {
+        Some(execute_gateway_mint_after_attestation(network, key, destination_domain, &attested).await)
+    } else {
+        None
+    };
+    Ok(build_gateway_transfer_payload(attested, source_domain, destination_domain, amount, mint_result))
 }
 
 fn parse_gateway_estimate_value(raw: Value, fallback_max_height: String) -> Result<Value, Stop> {
@@ -653,5 +724,29 @@ mod tests {
         let mut v1 = msg.clone();
         v1[0..4].copy_from_slice(&0u32.to_be_bytes());
         assert_eq!((cctp_v2_message_nonce(&v1), cctp_v2_message_nonce(&msg[..43])), (None, None));
+    }
+
+    #[test]
+    fn gateway_transfer_preserves_attestation_and_signature_when_mint_fails() {
+        let attested = GatewayTransferAPIResponse {
+            transfer_id: Some("gw-transfer-recover-1".into()),
+            attestation: Some("0xdeadbeef".into()),
+            signature: Some("0xcafebabe".into()),
+            fees: Some(GatewayFeesJSON { total: Some("0.05".into()) }),
+        };
+        let payload = build_gateway_transfer_payload(
+            attested,
+            ARC_DOMAIN,
+            BASE_DOMAIN,
+            Amount(5_000_000),
+            Some(Err((Some("0x1111".into()), "GatewayMinter gatewayMint receipt: timeout".into()))),
+        );
+        assert_eq!(payload["transferId"], "gw-transfer-recover-1");
+        assert_eq!(payload["attestation"], "0xdeadbeef");
+        assert_eq!(payload["operatorSignature"], "0xcafebabe");
+        assert!(payload["mintTxHash"].is_null());
+        assert_eq!(payload["mintConfirmed"], false);
+        assert_eq!(payload["mintAttemptTxHash"], "0x1111");
+        assert!(payload["mintError"].as_str().unwrap().contains("timeout"));
     }
 }

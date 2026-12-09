@@ -145,9 +145,19 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         #if DARKBLOOM
         Task { [weak self] in
             while !Task.isCancelled {
-                let serving = await Self.probeDarkbloomServing()
                 guard let self else { break }
-                if self.indicator.isDarkbloomServing != serving { self.indicator.isDarkbloomServing = serving }
+                if let dm = AppDelegate.current?.madeDarkbloomMode {
+                    let serving = dm.state == .serving
+                    if self.indicator.isDarkbloomServing != serving { self.indicator.isDarkbloomServing = serving }
+                } else {
+                    let allowsNetwork = self.settings.securityProfile.allowsNetworkServing
+                    let serving = allowsNetwork ? await Self.probeDarkbloomServing() : false
+                    guard AppDelegate.current?.madeDarkbloomMode == nil else {
+                        try? await Task.sleep(for: .seconds(8))
+                        continue
+                    }
+                    if self.indicator.isDarkbloomServing != serving { self.indicator.isDarkbloomServing = serving }
+                }
                 try? await Task.sleep(for: .seconds(8))
             }
         }

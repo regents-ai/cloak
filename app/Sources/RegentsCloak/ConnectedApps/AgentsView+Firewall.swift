@@ -46,7 +46,7 @@ extension AgentsView {
                 }
                 Text(firewall.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
-                    Button { showingFirewallTest = true } label: { Label("Test Firewall…", systemImage: "shield.lefthalf.filled") }
+                    Button { activeSheet = .firewallTest } label: { Label("Test Firewall…", systemImage: "shield.lefthalf.filled") }
                         .controlSize(.small)
                         .tip("Open the interactive local Firewall tester using your active rules (0 bytes leave this Mac).")
                 }

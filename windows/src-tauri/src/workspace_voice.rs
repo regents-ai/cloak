@@ -143,7 +143,7 @@ pub async fn transcribe_voice_wav(request: tauri::ipc::Request<'_>) -> Result<St
         let mut cmd = tokio::process::Command::new(crate::platform_io::system_powershell()?);
         crate::platform_io::configure_hidden_tokio(&mut cmd);
         let mut child = cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", include_str!("voice-transcribe.ps1")])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| "Windows Speech could not start.")?;
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().map_err(|_| "Windows Speech could not start.")?;
         let mut input = child.stdin.take().ok_or("Windows Speech did not accept audio.")?;
         let run = async {
             input.write_all(&data).await.map_err(|_| "Windows Speech did not accept this recording.")?; drop(input);

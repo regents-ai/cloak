@@ -157,18 +157,51 @@ pub fn validate_presigned_upload_url(raw_url: &str) -> Result<(), TaskmarketErro
 static DIR_MUTEXES: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 fn dir_mutex(dir: &Path) -> Arc<Mutex<()>> { let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()); let mut map = DIR_MUTEXES.lock().unwrap_or_else(|e| e.into_inner()); map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))).clone() }
 /// RAII exclusive lock coordinating concurrent FFI / Tauri / MCP / CLI access to `<data_dir>/taskmarket/`.
-pub struct TaskmarketScopedLock { _arc: Arc<Mutex<()>>, lock_file: PathBuf }
+pub struct TaskmarketScopedLock { _arc: Arc<Mutex<()>>, lock_file: PathBuf, token: String }
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 { return false; }
+    if pid == std::process::id() { return true; }
+    unsafe extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
+    let Ok(pid_i32) = i32::try_from(pid) else { return false };
+    // SAFETY: POSIX `kill(pid, 0)` performs only an existence/permission probe without sending a signal.
+    let rc = unsafe { kill(pid_i32, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1) // EPERM => alive under another user
+}
+#[cfg(not(unix))]
+fn is_pid_alive(pid: u32) -> bool { pid != 0 && pid == std::process::id() }
+fn parse_lock_pid(content: &str) -> Option<u32> {
+    content.lines().find_map(|l| l.trim().strip_prefix("pid=").and_then(|v| v.trim().parse::<u32>().ok()))
+}
+fn parse_lock_token(content: &str) -> Option<&str> {
+    content.lines().find_map(|l| l.trim().strip_prefix("token=").map(str::trim).filter(|s| !s.is_empty()))
+}
 impl TaskmarketScopedLock {
-    /// Acquires an exclusive cross-process lockfile (stale-lock safe after 60s) under `tm_dir`.
+    /// Acquires an exclusive cross-process lockfile (stale-lock safe after 60s when owner PID is dead) under `tm_dir`.
     pub fn acquire(tm_dir: &Path) -> Result<Self, TaskmarketError> {
-        storage::make_owner_only_dir(tm_dir).map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("lock dir: {e}")))?; let arc = dir_mutex(tm_dir); let lock_file = tm_dir.join(".taskmarket.lock"); let deadline = Instant::now() + Duration::from_secs(10);
+        storage::make_owner_only_dir(tm_dir).map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("lock dir: {e}")))?;
+        let arc = dir_mutex(tm_dir);
+        let lock_file = tm_dir.join(".taskmarket.lock");
+        let token = uuid::Uuid::new_v4().to_string();
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let _guard = arc.lock().unwrap_or_else(|e| e.into_inner());
             match OpenOptions::new().write(true).create_new(true).open(&lock_file) {
-                Ok(mut f) => { let _ = writeln!(f, "pid={}", std::process::id()); let _ = f.sync_all(); drop(_guard); return Ok(Self { _arc: arc, lock_file }); }
+                Ok(mut f) => {
+                    let _ = writeln!(f, "pid={}\ntoken={}", std::process::id(), token);
+                    let _ = f.sync_all();
+                    drop(_guard);
+                    return Ok(Self { _arc: arc, lock_file, token });
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(&lock_file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(60));
-                    if stale { let _ = std::fs::remove_file(&lock_file); continue; }
+                    let stale_age = std::fs::metadata(&lock_file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(60));
+                    if stale_age {
+                        let owner_alive = std::fs::read_to_string(&lock_file).ok().and_then(|s| parse_lock_pid(&s)).is_some_and(is_pid_alive);
+                        if !owner_alive {
+                            let _ = std::fs::remove_file(&lock_file);
+                            continue;
+                        }
+                    }
                     drop(_guard);
                     if Instant::now() >= deadline { return Err(TaskmarketError::JournalPersistenceFailed(format!( "timed out acquiring Taskmarket state lock at {}", lock_file.display() ))); }
                     std::thread::sleep(Duration::from_millis(15));
@@ -178,7 +211,17 @@ impl TaskmarketScopedLock {
         }
     }
 }
-impl Drop for TaskmarketScopedLock { fn drop(&mut self) { let _ = std::fs::remove_file(&self.lock_file); } }
+impl Drop for TaskmarketScopedLock {
+    fn drop(&mut self) {
+        let _guard = self._arc.lock().unwrap_or_else(|e| e.into_inner());
+        let owns_lock = std::fs::read_to_string(&self.lock_file)
+            .ok()
+            .is_some_and(|s| parse_lock_token(&s) == Some(self.token.as_str()));
+        if owns_lock {
+            let _ = std::fs::remove_file(&self.lock_file);
+        }
+    }
+}
 /// Runs a short synchronous critical section under the exclusive cross-process lock.
 pub fn with_taskmarket_lock<T>(tm_dir: &Path, f: impl FnOnce() -> Result<T, TaskmarketError>,) -> Result<T, TaskmarketError> { let _lock = TaskmarketScopedLock::acquire(tm_dir)?; f() }
 // ---- Loopback TCP -> Unix Domain Socket Bridge for macOS/Linux Bundled Tor ----

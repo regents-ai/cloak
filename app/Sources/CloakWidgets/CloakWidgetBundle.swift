@@ -69,9 +69,9 @@ struct CloakWidgetConfigIntent: WidgetConfigurationIntent {
 }
 
 private func dispatchCommand(_ cmd: WidgetCommand, openApp: Bool = true) async {
-    WidgetBridge.sendCommand(cmd)
+    let commandID = WidgetBridge.sendCommand(cmd)
     if openApp {
-        let url = WidgetBridge.actionURL(for: cmd)
+        let url = WidgetBridge.actionURL(for: cmd, id: commandID)
         await MainActor.run { _ = NSWorkspace.shared.open(url) }
     }
 }

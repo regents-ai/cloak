@@ -279,21 +279,41 @@ private struct CompatExternalURL: Identifiable {
 private struct CompatKeyRow: View {
     let keychain: ProviderKeychain; let providerLabel: String
     @State private var hasKey = false; @State private var draft = ""; @State private var busy = false
+    @State private var errorMessage: String?
     var body: some View {
-        HStack(spacing: 8) {
-            Text("\(providerLabel) API Key")
-            Spacer()
-            if hasKey && draft.isEmpty {
-                StatusPill("Saved", .ready)
-                Button("Remove", role: .destructive) { busy = true; Task { try? await keychain.remove(); hasKey = false; busy = false } }.controlSize(.small).disabled(busy)
-            } else {
-                SecureField("Paste key", text: $draft).frame(width: 200).disabled(busy)
-                Button("Save") {
-                    let k = draft.trimmingCharacters(in: .whitespacesAndNewlines); guard !k.isEmpty else { return }
-                    busy = true; Task { try? await keychain.store(k); draft = ""; hasKey = true; busy = false }
-                }.controlSize(.small).disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 8) {
+                Text("\(providerLabel) API Key")
+                Spacer()
+                if hasKey && draft.isEmpty {
+                    StatusPill("Saved", .ready)
+                    Button("Remove", role: .destructive) {
+                        busy = true; errorMessage = nil
+                        Task {
+                            defer { busy = false }
+                            do { try await keychain.remove(); hasKey = false }
+                            catch { errorMessage = "Couldn't remove key from Keychain." }
+                        }
+                    }.controlSize(.small).disabled(busy)
+                } else {
+                    SecureField("Paste key", text: $draft).frame(width: 200).disabled(busy)
+                    Button("Save") {
+                        let k = draft.trimmingCharacters(in: .whitespacesAndNewlines); guard !k.isEmpty else { return }
+                        busy = true; errorMessage = nil
+                        Task {
+                            defer { busy = false }
+                            do { try await keychain.store(k); draft = ""; hasKey = true }
+                            catch { errorMessage = "Couldn't save key to Keychain." }
+                        }
+                    }.controlSize(.small).disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
-        }.task(id: providerLabel) { hasKey = (try? await keychain.has()) ?? false }
+            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
+        }.task(id: providerLabel) {
+            errorMessage = nil
+            do { hasKey = try await keychain.has() }
+            catch { hasKey = false; errorMessage = "Couldn't read Keychain status." }
+        }
     }
 }
 

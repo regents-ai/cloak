@@ -59,9 +59,8 @@ impl EncryptedKvCache {
         Ok(Self { dir, max_bytes: max_bytes.max(4096), key: Mutex::new(KeyMaterial { ephemeral, key }) })
     }
 
-    pub fn prefix_hash_hex(&self, model_sha: &str, prefix_key: &[u8]) -> String {
-        let km = self.key.lock().unwrap_or_else(|e| e.into_inner());
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(&km.key).expect("32-byte key");
+    fn prefix_hash_hex_with_key(key: &[u8; 32], model_sha: &str, prefix_key: &[u8]) -> String {
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("32-byte key");
         mac.update(b"cloak-kv-name-v1:");
         mac.update(model_sha.as_bytes());
         mac.update(b":");
@@ -69,18 +68,21 @@ impl EncryptedKvCache {
         hex::encode(mac.finalize().into_bytes())
     }
 
+    pub fn prefix_hash_hex(&self, model_sha: &str, prefix_key: &[u8]) -> String {
+        let km = self.key.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prefix_hash_hex_with_key(&km.key, model_sha, prefix_key)
+    }
+
     pub fn put(&self, model_sha: &str, prefix_key: &[u8], plaintext: &[u8]) -> Result<String, KvCacheError> {
         if (plaintext.len() as u64).saturating_add(64) > self.max_bytes { return Err(KvCacheError::OversizedBlob); }
-        let hash = self.prefix_hash_hex(model_sha, prefix_key);
-        let aad = format!("cloak-kv-cache-v1:{model_sha}:{hash}");
         let mut nonce = [0u8; 24];
         OsRng.fill_bytes(&mut nonce);
-        let ct = {
-            let km = self.key.lock().unwrap_or_else(|e| e.into_inner());
-            XChaCha20Poly1305::new((&km.key).into())
-                .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad: aad.as_bytes() })
-                .map_err(|_| KvCacheError::Encrypt)?
-        };
+        let km = self.key.lock().unwrap_or_else(|e| e.into_inner());
+        let hash = Self::prefix_hash_hex_with_key(&km.key, model_sha, prefix_key);
+        let aad = format!("cloak-kv-cache-v1:{model_sha}:{hash}");
+        let ct = XChaCha20Poly1305::new((&km.key).into())
+            .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad: aad.as_bytes() })
+            .map_err(|_| KvCacheError::Encrypt)?;
         let blob = [MAGIC_V1.as_slice(), &nonce, &ct].concat();
         self.evict_lru_for(blob.len() as u64)?;
         write_owner_only_atomically(&self.dir.join(format!("{hash}.ekv")), &blob)?;
@@ -88,13 +90,13 @@ impl EncryptedKvCache {
     }
 
     pub fn get(&self, model_sha: &str, prefix_key: &[u8]) -> Result<Option<Vec<u8>>, KvCacheError> {
-        let hash = self.prefix_hash_hex(model_sha, prefix_key);
+        let km = self.key.lock().unwrap_or_else(|e| e.into_inner());
+        let hash = Self::prefix_hash_hex_with_key(&km.key, model_sha, prefix_key);
         let path = self.dir.join(format!("{hash}.ekv"));
         if !path.is_file() { return Ok(None); }
         let blob = fs::read(&path)?;
         if blob.len() < 44 || &blob[..4] != MAGIC_V1 { return Err(KvCacheError::Decrypt); }
         let aad = format!("cloak-kv-cache-v1:{model_sha}:{hash}");
-        let km = self.key.lock().unwrap_or_else(|e| e.into_inner());
         XChaCha20Poly1305::new((&km.key).into())
             .decrypt(XNonce::from_slice(&blob[4..28]), Payload { msg: &blob[28..], aad: aad.as_bytes() })
             .map(Some)
@@ -102,21 +104,23 @@ impl EncryptedKvCache {
     }
 
     pub fn delete(&self, model_sha: &str, prefix_key: &[u8]) -> Result<bool, KvCacheError> {
-        let path = self.dir.join(format!("{}.ekv", self.prefix_hash_hex(model_sha, prefix_key)));
+        let km = self.key.lock().unwrap_or_else(|e| e.into_inner());
+        let path = self.dir.join(format!("{}.ekv", Self::prefix_hash_hex_with_key(&km.key, model_sha, prefix_key)));
         if !path.is_file() { return Ok(false); }
         shred_file(&path)?;
         Ok(true)
     }
 
     pub fn shred_all(&self) -> Result<usize, KvCacheError> {
+        let mut km = self.key.lock().unwrap_or_else(|e| e.into_inner());
         let mut removed = 0;
         for (p, _, _) in self.ekv_entries() {
             let _ = shred_file(&p);
             removed += 1;
         }
-        let mut km = self.key.lock().unwrap_or_else(|e| e.into_inner());
         km.key.zeroize();
         km.key = random_key();
+        km.ephemeral = true;
         Ok(removed)
     }
 
@@ -186,5 +190,12 @@ mod tests {
         assert!(cache.status().used_bytes <= 8192);
         let prev = cache.prefix_hash_hex("m", b"k3");
         assert!(cache.shred_all().unwrap() >= 1 && cache.status().entry_count == 0 && cache.prefix_hash_hex("m", b"k3") != prev);
+
+        let sealed_dir = tempfile::tempdir().unwrap();
+        let sealed = EncryptedKvCache::open(sealed_dir.path(), 8192, KvCacheKeyMode::Sealed([7u8; 32])).unwrap();
+        assert_eq!(sealed.status().mode, "sealed");
+        sealed.put("m", b"p", b"payload").unwrap();
+        sealed.shred_all().unwrap();
+        assert_eq!(sealed.status().mode, "ephemeral", "rotating a sealed key to random memory key must report ephemeral");
     }
 }

@@ -1,0 +1,3 @@
+{"state":{"dlState":"idle","dlTaskAlive":false,"senderProcs":0,"senderStarting":false,"doorOpening":false,"doorListeners":0,"dlWedgeViol":false,"dupSenderViol":false,"dupDoorViol":false}}
+{"action":"StartModelDownload","state":{"dlState":"downloading","dlTaskAlive":true}}
+{"action":"DownloadFfiOrCancelError","state":{"dlTaskAlive":false,"dlState":"downloading","dlWedgeViol":true}}

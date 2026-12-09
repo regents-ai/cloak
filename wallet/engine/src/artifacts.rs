@@ -309,6 +309,8 @@ const MAX_RELAY_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RELAY_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum HTTP header block read on a loopback connection (16 KiB).
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+/// Per-read timeout on loopback artifact/relay sockets to prevent wedged handler tasks.
+const LOOPBACK_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Default)]
 struct RelayConfig {
@@ -334,6 +336,7 @@ pub struct ArtifactServer {
     poi_relay_url: Option<String>,
     sync_cache_relay_url: Option<String>,
     task: JoinHandle<()>,
+    handlers: Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
 }
 
 impl ArtifactServer {
@@ -404,6 +407,9 @@ impl ArtifactServer {
             sync_cache,
         });
         let store = Arc::new(store);
+        let handlers: Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let accept_handlers = Arc::clone(&handlers);
         let task = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -411,9 +417,13 @@ impl ArtifactServer {
                 };
                 let store = Arc::clone(&store);
                 let relay = Arc::clone(&relay);
-                tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     let _ = handle_connection(stream, store, relay).await;
                 });
+                if let Ok(mut list) = accept_handlers.lock() {
+                    list.retain(|h| !h.is_finished());
+                    list.push(handle.abort_handle());
+                }
             }
         });
         Ok(Self {
@@ -422,6 +432,7 @@ impl ArtifactServer {
             poi_relay_url,
             sync_cache_relay_url,
             task,
+            handlers,
         })
     }
 
@@ -445,7 +456,18 @@ impl ArtifactServer {
 impl Drop for ArtifactServer {
     fn drop(&mut self) {
         self.task.abort();
+        if let Ok(mut list) = self.handlers.lock() {
+            for handle in list.drain(..) {
+                handle.abort();
+            }
+        }
     }
+}
+
+async fn read_with_timeout(stream: &mut TcpStream, buf: &mut [u8]) -> std::io::Result<usize> {
+    tokio::time::timeout(LOOPBACK_READ_TIMEOUT, stream.read(buf))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "loopback socket read timed out"))?
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
@@ -483,7 +505,7 @@ async fn read_chunked_body(
     loop {
         while find_subslice_crlf(&raw[cursor..]).is_none() {
             let mut chunk = [0u8; 4096];
-            let n = stream.read(&mut chunk).await?;
+            let n = read_with_timeout(stream, &mut chunk).await?;
             if n == 0 {
                 return Ok(None);
             }
@@ -507,7 +529,7 @@ async fn read_chunked_body(
         }
         while raw.len() < cursor + chunk_len + 2 {
             let mut chunk = [0u8; 4096];
-            let n = stream.read(&mut chunk).await?;
+            let n = read_with_timeout(stream, &mut chunk).await?;
             if n == 0 {
                 return Ok(None);
             }
@@ -533,7 +555,7 @@ async fn handle_connection(
     let mut raw = Vec::with_capacity(2048);
     let header_end = loop {
         let mut tmp = [0u8; 2048];
-        let n = stream.read(&mut tmp).await?;
+        let n = read_with_timeout(&mut stream, &mut tmp).await?;
         if n == 0 {
             return Ok(());
         }
@@ -657,7 +679,7 @@ async fn handle_connection(
         let mut body = raw[body_start..].to_vec();
         while body.len() < len {
             let mut chunk = vec![0u8; (len - body.len()).min(16_384)];
-            let n = stream.read(&mut chunk).await?;
+            let n = read_with_timeout(&mut stream, &mut chunk).await?;
             if n == 0 {
                 return write_response(&mut stream, "400 Bad Request", None, b"").await;
             }
@@ -826,6 +848,34 @@ mod tests {
         assert!(text.contains("\"ok\":true"));
 
         up_task.await.unwrap();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn artifact_server_drop_aborts_idle_connection_handlers() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "cloak-artifact-drop-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let store = ArtifactStore::new(&dir, true).unwrap();
+        let server = ArtifactServer::start(store).await.unwrap();
+        let addr = server
+            .base_url()
+            .strip_prefix("http://")
+            .unwrap()
+            .to_owned();
+        let mut idle_conn = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(server);
+        let mut buf = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(2), idle_conn.read(&mut buf))
+            .await
+            .expect("peer should observe EOF quickly on ArtifactServer::Drop")
+            .unwrap();
+        assert_eq!(n, 0);
         let _ = fs::remove_dir_all(dir);
     }
 }

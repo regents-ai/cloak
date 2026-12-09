@@ -1,0 +1,4 @@
+{"state":{"profile":"privateCloud","controlPhase":"running","zcashOnline":false,"handoffRunning":false,"meshLocked":false,"shieldedPhase":"closed","zcashLeakViol":false,"handoffRespawnViol":false,"silentUnlockViol":false}}
+{"action":"StartNetworkedRails","state":{"zcashOnline":true,"handoffRunning":true,"shieldedPhase":"ready"}}
+{"action":"TriggerEmergencyLocalOnly","state":{"profile":"localOnly","controlPhase":"draining","meshLocked":true,"handoffRunning":false}}
+{"action":"LateCompanionCallback","state":{"handoffRunning":true,"handoffRespawnViol":true}}

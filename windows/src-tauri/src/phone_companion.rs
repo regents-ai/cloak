@@ -10,8 +10,9 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use chrono::{SecondsFormat, Utc};
 use cloak_core::{
-    DoorRoute as CoreDoorRoute, ProcessJobObject, SecurityProfile, VaultEntry, VaultEnvelope, VenicePays,
-    WalletKind, WalletRecoveryVault, format_micro_usd, is_valid_evm_address, write_owner_only_atomically,
+    DoorRoute as CoreDoorRoute, ProcessJobObject, SecurityProfile, TaskmarketController, VaultEntry, VaultEnvelope, VenicePays,
+    WalletKind, WalletRecoveryVault, companion_resolve_taskmarket_approval, companion_taskmarket_control,
+    companion_taskmarket_status, companion_taskmarket_task_action, format_micro_usd, is_valid_evm_address, write_owner_only_atomically,
 };
 use cloak_door::{LocalLoopbackClient, MeshPeerConfig, locate_handoff_sidecar};
 use serde_json::{Value, json};
@@ -72,10 +73,16 @@ camel_struct!(@de struct GoChatTurnRequest {
 camel_struct!(@de struct GoControlAppsRequest { paused: bool });
 camel_struct!(@de struct GoControlEarnRequest { provider: String, action: String });
 camel_struct!(@de struct GoControlSecurityProfileRequest { security_profile: String });
+camel_struct!(@de #[derive(Default)] #[serde(default)] struct GoControlTaskmarketRequest { action: Option<String>, auto_accept: Option<bool> });
+camel_struct!(@de struct GoControlTaskmarketTaskActionRequest { task_id: String, action: String });
+camel_struct!(@de #[derive(Default)] #[serde(default)] struct GoControlTaskmarketTasksRequest { limit: usize, cursor: Option<String> });
 camel_struct!(@de struct GoCompanionRequest {
     ticket: String, operation: String, #[serde(default)] chat_turn: Option<GoChatTurnRequest>,
     #[serde(default)] control_apps: Option<GoControlAppsRequest>, #[serde(default)] control_earn: Option<GoControlEarnRequest>,
     #[serde(default)] control_security_profile: Option<GoControlSecurityProfileRequest>,
+    #[serde(default)] control_taskmarket: Option<GoControlTaskmarketRequest>,
+    #[serde(default)] control_taskmarket_task_action: Option<GoControlTaskmarketTaskActionRequest>,
+    #[serde(default)] control_taskmarket_tasks: Option<GoControlTaskmarketTasksRequest>,
     #[serde(default)] raw_payload: Option<Value>, #[serde(default)] yield_darkbloom: bool,
 });
 camel_struct!(@de struct GoCompanionDelivery { request: Option<GoCompanionRequest> });
@@ -145,10 +152,12 @@ impl PhoneCompanionRuntime {
         }
         located.ok_or_else(|| "Bundled iPhone companion service (`cloak-handoff`) is not installed in this build.".into())
     }
-    fn exchange_with_helper(&self, request: &Value) -> Result<Value, String> {
+    fn is_helper_running(&self) -> bool { self.helper.lock().ok().is_some_and(|s| s.is_some()) }
+    fn exchange_with_helper(&self, request: &Value, spawn_if_missing: bool) -> Result<Value, String> {
         let mut slot = self.helper.lock().map_err(|_| "iPhone companion service is busy.".to_string())?;
         if let Some(proc) = slot.as_mut() && proc.child.try_wait().map_err(|e| e.to_string())?.is_some() { *slot = None; }
         if slot.is_none() {
+            if !spawn_if_missing { return Err("iPhone companion helper is stopped.".into()); }
             let (binary, mut key, device, store_path) = (self.resolve_verified_binary()?, self.load_or_create_key()?, device_display_name(), self.data_dir.join(STORE_FILE));
             if let Some(parent) = store_path.parent() { let _ = fs::create_dir_all(parent); }
             let mut cmd = Command::new(&binary);
@@ -181,27 +190,55 @@ impl PhoneCompanionRuntime {
             loop { companion.wake.notified().await; companion.drain_pending_callbacks(&runtime).await; if let Some(emit) = companion.emit_callback.get() { emit(); } }
         });
     }
-    async fn drain_pending_callbacks(&self, runtime: &Arc<CloakRuntime>) {
+    async fn run_if_running(self: &Arc<Self>, payload: Value) -> Option<Value> {
+        if !self.is_helper_running() { return None; }
+        let c = Arc::clone(self);
+        tokio::task::spawn_blocking(move || c.exchange_with_helper(&payload, false)).await.ok()?.ok()
+    }
+    async fn drain_pending_callbacks(self: &Arc<Self>, runtime: &Arc<CloakRuntime>) {
+        let mut hit_cap = true;
         for _ in 0..16 {
             let mut handled = false;
-            if let Ok(raw) = self.helper_command(json!({ "command": "companion-next" })) && let Ok(GoCompanionDelivery { request: Some(req) }) = serde_json::from_value(raw) {
+            if let Some(raw) = self.run_if_running(json!({ "command": "companion-next" })).await
+                && let Ok(GoCompanionDelivery { request: Some(req) }) = serde_json::from_value(raw)
+            {
                 handled = true;
-                let (code, body) = handle_companion_callback(runtime, &req).await;
-                let mut resp = json!({ "code": code });
-                if let Some(bytes) = body { resp["body"] = Value::String(BASE64.encode(bytes)); }
-                let _ = self.helper_command(json!({ "command": "companion-reply", "id": req.ticket, "companionResponse": resp }));
+                let (code, body, replied) = handle_companion_callback(runtime, &req).await;
+                if !replied && self.is_helper_running() {
+                    let mut resp = json!({ "code": code });
+                    if let Some(bytes) = body { resp["body"] = Value::String(BASE64.encode(bytes)); }
+                    let _ = self.run_if_running(json!({ "command": "companion-reply", "id": req.ticket, "companionResponse": resp })).await;
+                }
             }
-            if let Ok(raw) = self.helper_command(json!({ "command": "screens-next" })) && let Ok(GoScreenDelivery { request: Some(req) }) = serde_json::from_value(raw) {
+            if !self.is_helper_running() { hit_cap = false; break; }
+            if let Some(raw) = self.run_if_running(json!({ "command": "screens-next" })).await
+                && let Ok(GoScreenDelivery { request: Some(req) }) = serde_json::from_value(raw)
+            {
                 handled = true;
                 let resp = if req.operation == "folders" { json!({ "code": 200, "body": BASE64.encode(br#"{"folders":[]}"#) }) } else { json!({ "code": 404 }) };
-                let _ = self.helper_command(json!({ "command": "screens-reply", "id": req.ticket, "response": resp }));
+                let _ = self.run_if_running(json!({ "command": "screens-reply", "id": req.ticket, "response": resp })).await;
             }
-            if !handled { break; }
+            if !handled { hit_cap = false; break; }
+        }
+        self.reconcile_decided_taskmarket_approvals(runtime).await;
+        if hit_cap && self.is_helper_running() { self.wake.notify_one(); }
+    }
+    async fn reconcile_decided_taskmarket_approvals(self: &Arc<Self>, runtime: &Arc<CloakRuntime>) {
+        let Some(val) = self.run_if_running(json!({ "command": "approval-list" })).await else { return; };
+        let Some(list) = val.get("approvals").and_then(Value::as_array) else { return; };
+        let policy = runtime.door_state.config().spend_policy;
+        for rec in list {
+            if rec.get("kind").and_then(Value::as_str) != Some("taskmarket_action") { continue; }
+            let Some(status) = rec.get("status").and_then(Value::as_str).filter(|s| *s != "pending") else { continue; };
+            let Some(id) = rec.get("id").and_then(Value::as_str) else { continue; };
+            let bio = rec.get("biometricVerified").and_then(Value::as_bool).unwrap_or(false);
+            let _tm_lock = runtime.taskmarket_gate.lock().await;
+            let _ = companion_resolve_taskmarket_approval(&runtime.data_dir, id, status, bio, &policy).await;
         }
     }
-    fn helper_command(&self, payload: Value) -> Result<Value, String> { self.exchange_with_helper(&payload) }
+    fn helper_command(&self, payload: Value) -> Result<Value, String> { self.exchange_with_helper(&payload, true) }
     pub fn send_stream_chunk(&self, ticket: &str, text: &str) -> bool {
-        text.is_empty() || self.helper_command(json!({ "command": "companion-stream-chunk", "id": ticket, "text": text })).ok().and_then(|v| v.get("ok").and_then(Value::as_bool)).unwrap_or(false)
+        text.is_empty() || self.exchange_with_helper(&json!({ "command": "companion-stream-chunk", "id": ticket, "text": text }), false).ok().and_then(|v| v.get("ok").and_then(Value::as_bool)).unwrap_or(false)
     }
     async fn run_cmd(self: &Arc<Self>, payload: Value) -> Result<Value, AppError> {
         let c = Arc::clone(self);
@@ -247,8 +284,8 @@ fn guarded_resp(code: u16, bytes: Vec<u8>, msg: &str) -> (u16, Option<Vec<u8>>) 
     if contains_forbidden_leak(&String::from_utf8_lossy(&bytes)) { err_resp(500, msg) } else { (code, Some(bytes)) }
 }
 
-async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanionRequest) -> (u16, Option<Vec<u8>>) {
-    match req.operation.as_str() {
+async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanionRequest) -> (u16, Option<Vec<u8>>, bool) {
+    let (code, body) = match req.operation.as_str() {
         "wallets-summary" => build_redacted_wallet_summary(runtime).await.map_or((503, None), |s| json_resp(200, &s)),
         "chat-turn" | "chat-stream" => match req.chat_turn.as_ref() {
             Some(turn) => { note_darkbloom_yield_for_mesh_turn(&req.operation, req.yield_darkbloom); handle_remote_local_chat_turn(runtime, &req.ticket, req.operation == "chat-stream", turn).await }
@@ -261,29 +298,56 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
             note_darkbloom_yield_for_mesh_turn(op, req.yield_darkbloom);
             handle_mesh_door_bridge(runtime, op, req.raw_payload.as_ref()).await
         }
-        "control-status" => json_resp(200, &build_control_status_json(runtime)),
+        "control-status" => json_resp(200, &build_control_status_json(runtime).await),
         "control-apps" => match req.control_apps.as_ref() {
             Some(body) => {
                 let updated = runtime.door_state.update_config(|cfg| cfg.door_paused = body.paused);
-                if runtime.save_config_and_sync(&updated).is_err() { return (500, None); }
+                if runtime.save_config_and_sync(&updated).is_err() { return (500, None, false); }
                 runtime.door_nudge.notify_one();
                 if let Some(app) = runtime.phone_companion.app_handle() { crate::emit_snapshot(app, runtime); }
-                json_resp(200, &build_control_status_json(runtime))
+                json_resp(200, &build_control_status_json(runtime).await)
             }
             None => (400, None),
         },
         "control-earn" => match req.control_earn.as_ref() {
-            Some(b) if matches!(b.action.as_str(), "start" | "stop") => json_resp(501, &json!({
-                "error": "provider_not_enabled",
-                "message": if b.provider == "antseed" { "Antseed P2P serving is not enabled in this Cloak Desktop version yet." } else { "Idle compute earning is currently available on macOS 27+ Apple silicon." },
-            })),
+            Some(b) if b.provider == "taskmarket" && matches!(b.action.as_str(), "start" | "stop") => {
+                handle_control_taskmarket(runtime, Some(b.action.as_str()), None).await
+            }
+            Some(b) if matches!(b.action.as_str(), "start" | "stop") => {
+                let msg = if b.provider == "antseed" { "Antseed P2P serving is not enabled in this Cloak Desktop version yet." } else { "Idle compute earning is currently available on macOS 27+ Apple silicon." };
+                json_resp(501, &json!({ "error": "provider_not_enabled", "message": msg, "detail": msg }))
+            }
             _ => (400, None),
+        },
+        "control-taskmarket" => match req.control_taskmarket.as_ref() {
+            Some(b) => handle_control_taskmarket(runtime, b.action.as_deref(), b.auto_accept).await,
+            None => (400, None),
+        },
+        "control-taskmarket-task-action" => match req.control_taskmarket_task_action.as_ref() {
+            Some(b) => handle_control_taskmarket_task_action(runtime, &b.task_id, &b.action).await,
+            None => (400, None),
+        },
+        "control-taskmarket-tasks" => match req.control_taskmarket_tasks.as_ref() {
+            Some(b) => {
+                let _tm_lock = runtime.taskmarket_gate.lock().await;
+                match TaskmarketController::open(runtime.data_dir.clone()) {
+                    Ok(c) => json_resp(200, &json!(c.companion_tasks_page(b.limit.max(1), b.cursor.as_deref()))),
+                    Err(_) => err_resp(500, "Could not load Taskmarket tasks."),
+                }
+            }
+            None => (400, None),
         },
         "control-security-profile" => match req.control_security_profile.as_ref() {
             Some(b) if b.security_profile == "localOnly" => {
                 let updated = runtime.door_state.update_config(|cfg| { cfg.set_security_profile(SecurityProfile::LocalOnly); crate::enforce_core_profile_invariants(cfg); });
                 runtime.trust_state.clear_checks();
-                if runtime.save_config_and_sync(&updated).is_err() { return (500, None); }
+                if runtime.save_config_and_sync(&updated).is_err() { return (500, None, false); }
+                { let _tm_lock = runtime.taskmarket_gate.lock().await; let _ = companion_taskmarket_control(&runtime.data_dir, SecurityProfile::LocalOnly, None, None, Some("pause"), None, None, false); }
+                // Send 200 ACK before force_local_only tears down cloak-handoff so emergency lockdown never respawns it.
+                let (code, body) = json_resp(200, &build_control_status_json(runtime).await);
+                let mut resp = json!({ "code": code });
+                if let Some(bytes) = body { resp["body"] = Value::String(BASE64.encode(bytes)); }
+                let _ = runtime.phone_companion.run_if_running(json!({ "command": "companion-reply", "id": req.ticket, "companionResponse": resp })).await;
                 if let Some(app) = runtime.phone_companion.app_handle() && let Some(control) = app.try_state::<Arc<crate::control::Control>>() {
                     control.force_local_only().await;
                 } else {
@@ -292,32 +356,66 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
                     runtime.invalidate_sender_client().await;
                     let _ = runtime.shred_kv_cache_internal();
                     runtime.phone_companion.lock_mesh_on_emergency();
+                    runtime.phone_companion.shutdown();
                     runtime.door_nudge.notify_one();
                 }
-                json_resp(200, &build_control_status_json(runtime))
+                return (200, None, true);
             }
             Some(_) => json_resp(403, &json!({ "error": "security_profile_escalation_blocked", "message": "Remote mobile control can only lock Cloak Desktop to Local only." })),
             None => (400, None),
         },
         _ => (404, None),
-    }
+    };
+    (code, body, false)
 }
 
 pub fn local_chat_route_wire_name() -> &'static str {
     if cfg!(windows) { "cloak_windows_local" } else if cfg!(target_os = "linux") { "cloak_linux_local" } else { "cloak_mac_local" }
 }
-fn build_control_status_json(runtime: &Arc<CloakRuntime>) -> Value {
+fn taskmarket_runtime_inputs(runtime: &Arc<CloakRuntime>) -> (SecurityProfile, Option<u16>, Option<String>, Option<String>) {
+    let (cfg, tor) = (runtime.door_state.config(), runtime.tor_manager.status());
+    let tor_port = tor.socks_addr.and_then(|s| s.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()));
+    let model = runtime.managed_llama.status().model_name.or_else(|| cfg.chat_models.get(&CoreDoorRoute::Local).cloned()).map(|m| sanitize_model_label(&m));
+    (cfg.security_profile(), tor_port, tor.unix_socks_path, model)
+}
+async fn handle_control_taskmarket(runtime: &Arc<CloakRuntime>, action: Option<&str>, auto_accept: Option<bool>) -> (u16, Option<Vec<u8>>) {
+    let (profile, tor_port, tor_unix, model) = taskmarket_runtime_inputs(runtime);
+    let out = { let _tm_lock = runtime.taskmarket_gate.lock().await; companion_taskmarket_control(&runtime.data_dir, profile, tor_port, tor_unix, action, auto_accept, model.as_deref(), false) };
+    match out {
+        Ok(res) if res.status_code == 200 => json_resp(200, &build_control_status_json(runtime).await),
+        Ok(res) => json_resp(res.status_code, &json!({ "error": res.error.unwrap_or_else(|| "taskmarket_error".into()), "message": res.message.clone().unwrap_or_default(), "detail": res.detail.or(res.message).unwrap_or_default() })),
+        Err(_) => err_resp(500, "Could not update Taskmarket state."),
+    }
+}
+async fn handle_control_taskmarket_task_action(runtime: &Arc<CloakRuntime>, task_id: &str, action: &str) -> (u16, Option<Vec<u8>>) {
+    let (profile, tor_port, tor_unix, model) = taskmarket_runtime_inputs(runtime);
+    let out = { let _tm_lock = runtime.taskmarket_gate.lock().await; companion_taskmarket_task_action(&runtime.data_dir, profile, tor_port, tor_unix, task_id, action, model.as_deref(), false) };
+    match out {
+        Ok(res) if res.status_code == 200 => {
+            if let Some(draft) = res.enqueue_approval { let _ = runtime.phone_companion.run_if_running(json!({ "command": "approval-create", "approval": draft })).await; }
+            if let Some(cid) = res.cancel_approval_id { let _ = runtime.phone_companion.run_if_running(json!({ "command": "approval-cancel", "id": cid })).await; }
+            json_resp(200, &build_control_status_json(runtime).await)
+        }
+        Ok(res) => json_resp(res.status_code, &json!({ "error": res.error.unwrap_or_else(|| "taskmarket_error".into()), "message": res.message.clone().unwrap_or_default(), "detail": res.detail.or(res.message).unwrap_or_default() })),
+        Err(_) => err_resp(500, "Could not process Taskmarket task action."),
+    }
+}
+async fn build_control_status_json(runtime: &Arc<CloakRuntime>) -> Value {
     let cfg = runtime.door_state.config();
-    json!({
+    let (profile, tor_port, tor_unix, model) = taskmarket_runtime_inputs(runtime);
+    let tm = { let _tm_lock = runtime.taskmarket_gate.lock().await; companion_taskmarket_status(&runtime.data_dir, profile, tor_port, tor_unix, model.as_deref(), false).ok() };
+    let mut payload = json!({
         "version": 1, "platform": platform_io::platform_wire_name(), "deviceName": device_display_name(),
-        "securityProfile": security_profile_wire_name(cfg.security_profile()),
+        "securityProfile": security_profile_wire_name(profile),
         "appsPaused": cfg.door_paused, "connectedAppCount": runtime.door_state.list_apps().len(),
         "earn": { "providers": [
             { "id": "darkbloom", "name": "Darkbloom", "status": "unavailable", "canControl": false, "pausedByQoS": false, "requestsServed": 0, "settlement": "0% Regents cut · EigenLayer", "detail": "Idle compute serving currently requires macOS 27+ Apple silicon" },
             { "id": "antseed", "name": "Antseed", "status": "coming_soon", "canControl": false, "pausedByQoS": false, "requestsServed": 0, "settlement": "P2P USDC on Base", "detail": "Peer-to-peer AI inference marketplace" },
         ]},
         "updatedAt": now_rfc3339(),
-    })
+    });
+    if let Some(tm_val) = tm.and_then(|t| serde_json::to_value(t).ok()) { payload["taskmarket"] = tm_val; }
+    payload
 }
 pub fn note_darkbloom_yield_for_mesh_turn(operation: &str, requested: bool) -> bool {
     if requested { session_log::note("mesh", format!("Darkbloom idle-earn yield hook invoked for mesh {operation}")); }

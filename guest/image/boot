@@ -64,20 +64,26 @@ if [ -e /run/cloak/pay-disk-key ]; then
 fi
 
 # The adapter, the Tor port and the daemon each print "ready" once they
-# listen. One that exits first ends its line empty.
+# listen. One that exits first ends its line empty. If a critical service exits
+# while serving, notify /run/cloak/served so boot tears down cleanly instead of
+# leaving a half-dead guest running.
+notify_exit() {
+	[ -p /run/cloak/served ] && echo "$1" > /run/cloak/served
+}
+
 mkfifo /run/cloak/adapter-ready
-su -s /bin/sh adapter -c 'exec /usr/bin/cloak-adapter' > /run/cloak/adapter-ready &
+{ su -s /bin/sh adapter -c 'exec /usr/bin/cloak-adapter' > /run/cloak/adapter-ready; notify_exit "adapter exited $?"; } &
 read -r ready < /run/cloak/adapter-ready
 [ "$ready" = ready ] || { echo "cloak-guest: adapter did not start"; poweroff -f; }
 
 mkfifo /run/cloak/tor-port-ready
-su -s /bin/sh torport -c 'exec /usr/bin/cloak-port 9050' > /run/cloak/tor-port-ready &
+{ su -s /bin/sh torport -c 'exec /usr/bin/cloak-port 9050' > /run/cloak/tor-port-ready; notify_exit "tor-port exited $?"; } &
 read -r ready < /run/cloak/tor-port-ready
 [ "$ready" = ready ] || { echo "cloak-guest: Tor port did not start"; poweroff -f; }
 
 mkfifo /run/cloak/daemon-ready
-su -s /bin/sh zkapi -c "exec /usr/bin/cloak-daemon $(cat /etc/cloak/model) /run/cloak/rewriter-key" \
-	> /run/cloak/daemon-ready 2> /run/cloak/daemon.log &
+{ su -s /bin/sh zkapi -c "exec /usr/bin/cloak-daemon $(cat /etc/cloak/model) /run/cloak/rewriter-key" \
+	> /run/cloak/daemon-ready 2> /run/cloak/daemon.log; notify_exit "daemon exited $?"; } &
 read -r ready < /run/cloak/daemon-ready
 [ "$ready" = ready ] || { echo "cloak-guest: daemon did not start"; cat /run/cloak/daemon.log; poweroff -f; }
 
@@ -95,8 +101,8 @@ echo "cloak-guest: agent check exited $?"
 # requests go, to the app's door on the Mac; the runner, which runs each of
 # the owner's agent tasks in the reference sandbox as the agent user; and
 # the sender as its own user, Development mode's one way to a remote model,
-# out through the Tor port only. The runner or the sender ending ends the
-# guest: each notes its end as one line on the pipe the boot then reads.
+# out through the Tor port only. Any critical sidecar ending ends the guest:
+# each notes its end as one line on the pipe the boot then reads.
 if [ -e /etc/cloak/serve ]; then
 	# Remove test/probe binaries from the writable tmpfs before any user agent
 	# sandbox runs, so a compromised tool never inherits raw vsock/routing probes.
@@ -104,20 +110,20 @@ if [ -e /etc/cloak/serve ]; then
 
 	mkfifo /run/cloak/door-port-ready /run/cloak/runner-ready /run/cloak/sender-ready /run/cloak/served
 	if [ -n "$pay_pid" ]; then
-		{ read -r pay_end < /run/cloak/pay-ended && echo "$pay_end" > /run/cloak/served; } &
+		{ read -r pay_end < /run/cloak/pay-ended && notify_exit "$pay_end"; } &
 	fi
-	su -s /bin/sh door -c 'exec /usr/bin/cloak-port 8742' > /run/cloak/door-port-ready &
+	{ su -s /bin/sh door -c 'exec /usr/bin/cloak-port 8742' > /run/cloak/door-port-ready; notify_exit "door-port exited $?"; } &
 	read -r ready < /run/cloak/door-port-ready
-	[ "$ready" = ready ] || { echo "cloak-guest: door port did not start"; poweroff -f; }
+	[ "$ready" = ready ] || { rm -f /run/cloak/served; echo "cloak-guest: door port did not start"; poweroff -f; }
 
-	{ /usr/bin/cloak-runner > /run/cloak/runner-ready; echo "runner exited $?" > /run/cloak/served; } &
+	{ /usr/bin/cloak-runner > /run/cloak/runner-ready; notify_exit "runner exited $?"; } &
 	read -r ready < /run/cloak/runner-ready
-	[ "$ready" = ready ] || { echo "cloak-guest: runner did not start"; poweroff -f; }
+	[ "$ready" = ready ] || { rm -f /run/cloak/served; echo "cloak-guest: runner did not start"; poweroff -f; }
 	echo "cloak-guest: runner ready"
 
-	{ su -s /bin/sh sender -c 'exec /usr/bin/cloak-sender' > /run/cloak/sender-ready; echo "sender exited $?" > /run/cloak/served; } &
+	{ su -s /bin/sh sender -c 'exec /usr/bin/cloak-sender' > /run/cloak/sender-ready; notify_exit "sender exited $?"; } &
 	read -r ready < /run/cloak/sender-ready
-	[ "$ready" = ready ] || { echo "cloak-guest: sender did not start"; poweroff -f; }
+	[ "$ready" = ready ] || { rm -f /run/cloak/served; echo "cloak-guest: sender did not start"; poweroff -f; }
 	echo "cloak-guest: sender ready"
 	# This process is the guest's first, so a process orphaned in the guest
 	# ends here: a stopped task's sandbox leaves one, its inner bubblewrap,
@@ -126,16 +132,25 @@ if [ -e /etc/cloak/serve ]; then
 	# loses no line, and is read again.
 	exec 3<> /run/cloak/served
 	until read -r ended <&3; do :; done
+	exec 3>&-
+	rm -f /run/cloak/served
 	echo "cloak-guest: $ended"
 fi
 if [ -n "$pay_pid" ]; then
-	# Give cloak-pay a brief chance to settle cleanly and flush before poweroff.
+	# Give cloak-pay >= 10s (exceeding its 5s WaitDelay + active journal flush)
+	# to exit cleanly before syncing and unmounting the encrypted payment disk.
 	pkill -TERM -x cloak-pay 2>/dev/null || true
 	waited=0
-	while [ "$waited" -lt 30 ] && pgrep -x cloak-pay >/dev/null 2>&1; do
+	while [ "$waited" -lt 100 ] && { pgrep -x cloak-pay >/dev/null 2>&1 || kill -0 "$pay_pid" 2>/dev/null; }; do
 		sleep 0.1
 		waited=$((waited + 1))
 	done
+	if pgrep -x cloak-pay >/dev/null 2>&1; then
+		echo "cloak-guest: cloak-pay did not exit within 10s; sending SIGKILL"
+		pkill -KILL -x cloak-pay 2>/dev/null || true
+		sleep 0.2
+	fi
+	wait "$pay_pid" 2>/dev/null || true
 	sync
 	umount /var/lib/cloak-pay 2>/dev/null || true
 fi

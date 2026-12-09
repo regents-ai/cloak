@@ -143,7 +143,10 @@ final class AppSettings {
             profile.allowsTokenInference ? nil : profile.refusalMessage(for: route.providerName)
         }
     }
-    var review: Bool { get { bool(\.review, .review, default: true) } set { write(\.review, .review, newValue); if newValue { neverReword = false } } }
+    var review: Bool {
+        get { neverReword ? false : bool(\.review, .review, default: true) }
+        set { write(\.review, .review, newValue); if newValue { neverReword = false } }
+    }
     var savedChats: Bool { get { bool(\.savedChats, .savedChats, default: true) } set { write(\.savedChats, .savedChats, newValue) } }
     var nearTor: Bool { get { bool(\.nearTor, .nearTor) } set { write(\.nearTor, .nearTor, newValue) } }
     var nearModel: String {
@@ -526,7 +529,7 @@ final class AppSettings {
             case .servingPauseOnHighThermal: reset(key, \.servingPauseOnHighThermal); case .servingQuietHoursEnabled: reset(key, \.servingQuietHoursEnabled); case .servingQuietStartHour: reset(key, \.servingQuietStartHour)
             case .servingQuietEndHour: reset(key, \.servingQuietEndHour); case .servingInUseComputePercent: reset(key, \.servingInUseComputePercent); case .servingInUseMaxRAMGB: reset(key, \.servingInUseMaxRAMGB)
             case .servingIdleComputePercent: reset(key, \.servingIdleComputePercent); case .servingIdleMaxRAMGB: reset(key, \.servingIdleMaxRAMGB); case .servingIdleAfterMinutes: reset(key, \.servingIdleAfterMinutes)
-            case .darkbloomLocalHandoff: reset(key, \.darkbloomLocalHandoff); case .activeProjectProfileID: reset(key, \.activeProjectProfileID); case .securityProfile: reset(key, \.securityProfile); ShieldedWallet.shared.securityProfileChanged(); NotificationCenter.default.post(name: .cloakSecurityProfileChanged, object: self)
+            case .darkbloomLocalHandoff: reset(key, \.darkbloomLocalHandoff); case .activeProjectProfileID: reset(key, \.activeProjectProfileID); case .securityProfile: reset(key, \.securityProfile); ShieldedWallet.shared.securityProfileChanged(); ZcashWallet.shared.securityProfileChanged(); NotificationCenter.default.post(name: .cloakSecurityProfileChanged, object: self)
             case .doorPaused: reset(key, \.doorPaused); case .notifyWhenReady: reset(key, \.notifyWhenReady); case .persistEncryptedKVCache: reset(key, \.persistEncryptedKVCache); case .yukonRunnerConfig: reset(key, \.yukonRunnerConfig)
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed, .trioOnboardingClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
             }

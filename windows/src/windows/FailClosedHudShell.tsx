@@ -1,24 +1,53 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { isTauriRuntime } from "../lib/ipc";
-import { useTauriEvent } from "../lib/hooks";
+import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { useTauriEvent, useWindowReady } from "../lib/hooks";
+import { createHudPromptTracker } from "../lib/stateHelpers";
 
-/** Shared state machine for fail-closed HUD windows (single-decision latch + Tauri event wiring). */
+const getPromptId = (p: { id?: string; promptId?: string }): string => p.id ?? p.promptId ?? "";
+
+/** Shared state machine for fail-closed HUD windows (ID-deduped single-decision latch + Tauri handshake). */
 export function useHudPrompt<P extends { id?: string; promptId?: string }, D>({
-  initialPrompt, samplePrompt, subscribe, resolveIpc, failClosedDecision, onIncoming, onResolvedBrowserPreview,
+  initialPrompt, samplePrompt, subscribe, resolveIpc, failClosedDecision, windowLabel, onIncoming, onResolvedBrowserPreview,
 }: {
   initialPrompt?: P; samplePrompt: P; subscribe: (cb: (p: P) => void) => Promise<() => void>; resolveIpc: (p: P, decision: D) => Promise<void>;
-  failClosedDecision: D; onIncoming?: (p: P) => void; onResolvedBrowserPreview?: (decision: D) => void;
+  failClosedDecision: D; windowLabel?: string; onIncoming?: (p: P) => void; onResolvedBrowserPreview?: (decision: D) => void;
 }) {
-  const [prompt, setPrompt] = useState<P | null>(() => initialPrompt ?? (isTauriRuntime() ? null : samplePrompt));
-  const resolvedRef = useRef(false), onResolvedRef = useRef(onResolvedBrowserPreview);
-  onResolvedRef.current = onResolvedBrowserPreview;
-  const acceptPrompt = useCallback((incoming: P) => { resolvedRef.current = false; setPrompt(incoming); onIncoming?.(incoming); }, [onIncoming]);
+  const initPrompt = initialPrompt ?? (isTauriRuntime() ? null : samplePrompt);
+  const [prompt, setPrompt] = useState<P | null>(() => initPrompt);
+  const promptRef = useRef<P | null>(initPrompt);
+  promptRef.current = prompt;
+  const trackerRef = useRef(createHudPromptTracker(initPrompt ? getPromptId(initPrompt) : null));
+  const onIncomingRef = useRef(onIncoming), onResolvedRef = useRef(onResolvedBrowserPreview);
+  onIncomingRef.current = onIncoming; onResolvedRef.current = onResolvedBrowserPreview;
+
+  const acceptPrompt = useCallback((incoming: P) => {
+    const id = getPromptId(incoming);
+    if (!trackerRef.current.accept(id)) return;
+    promptRef.current = incoming;
+    setPrompt(incoming);
+    onIncomingRef.current?.(incoming);
+  }, []);
+
   const decide = useCallback(async (decision: D) => {
-    if (!prompt || resolvedRef.current) return;
-    resolvedRef.current = true;
-    try { await resolveIpc(prompt, decision); if (isTauriRuntime()) setPrompt(null); onResolvedRef.current?.(decision); } catch { resolvedRef.current = false; }
-  }, [prompt, resolveIpc]);
-  useTauriEvent(subscribe, acceptPrompt);
+    const target = promptRef.current;
+    if (!target) return;
+    const targetId = getPromptId(target);
+    if (!trackerRef.current.beginResolve(targetId)) return;
+    try {
+      await resolveIpc(target, decision);
+      const { shouldClearActive } = trackerRef.current.finishResolve(targetId, true);
+      if (isTauriRuntime() && shouldClearActive) {
+        promptRef.current = null;
+        setPrompt((cur) => (cur && getPromptId(cur) === targetId ? null : cur));
+      }
+      onResolvedRef.current?.(decision);
+    } catch {
+      trackerRef.current.finishResolve(targetId, false);
+    }
+  }, [resolveIpc]);
+
+  const onListenerReady = useWindowReady(windowLabel, 1, cloakIpc.windowReady);
+  useTauriEvent(subscribe, acceptPrompt, onListenerReady);
   const failClosed = useCallback(() => { void decide(failClosedDecision); }, [decide, failClosedDecision]);
   return { prompt, acceptPrompt, decide, failClosed };
 }

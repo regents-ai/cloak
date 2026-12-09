@@ -213,9 +213,10 @@ public final class Door {
 
     private var opened: UInt16?; private var serving: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var access = Access.unread; @ObservationIgnored private var listener: NWListener?; @ObservationIgnored private var openWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var openingTask: Task<Void, Never>?; @ObservationIgnored private var openingPort: UInt16?; @ObservationIgnored private var openGeneration: UInt64 = 0
     @ObservationIgnored private let file: URL; @ObservationIgnored private let walletFolder: URL; @ObservationIgnored private let parts: Parts; @ObservationIgnored private let chosen: () -> UInt16; @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "door")
     @ObservationIgnored private var preparingCancels: [UUID: (app: UUID, cancel: () -> Void, blockCloud: () -> Void)] = [:]
-    @ObservationIgnored private var memories: [UUID: Memory] = [:]; @ObservationIgnored private var redactionMaps: [UUID: RedactionMap] = [:]; @ObservationIgnored private var probeFingerprint: Data?
+    @ObservationIgnored private var memories: [UUID: Memory] = [:]; @ObservationIgnored private var redactionMaps: [UUID: RedactionMap] = [:]; @ObservationIgnored private var probeFingerprints: Set<Data> = []
     @ObservationIgnored private var memoryTurns: [UUID: Task<Void, Never>] = [:]; @ObservationIgnored private var appFlush: Task<Void, Never>?; @ObservationIgnored private var modelsCache: [MacRoute: (data: Data, at: Date)] = [:]
     @ObservationIgnored private var boxes: [UUID: (pass: String, fingerprint: Data, payment: Payment)] = [:]
 
@@ -322,18 +323,37 @@ public final class Door {
     }
 
     public func open() async {
-        if listener != nil && opened == chosen() { if state == .closed { await withCheckedContinuation { openWaiters.append($0) } }; return }
-        listener?.cancel(); listener = nil; resumeOpenWaiters(); await load()
-        guard case .read = access else { state = .refused(.appsUnread); return }
-        let port = chosen(); guard let ep = NWEndpoint.Port(rawValue: port) else { opened = nil; state = .refused(.address); return }
-        opened = port; state = .closed
-        let params = NWParameters.tcp; params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: ep); params.allowLocalEndpointReuse = false; params.acceptLocalOnly = true
-        let listener: NWListener
-        do { listener = try NWListener(using: params) } catch { logger.error("door cannot listen: \(String(describing: error), privacy: .public)"); opened = nil; state = .refused(.address); return }
-        listener.stateUpdateHandler = { [weak self, weak listener] change in MainActor.assumeIsolated { guard let self, let listener, self.listener === listener else { return }; self.changed(change) } }
-        listener.newConnectionHandler = { [weak self] conn in MainActor.assumeIsolated { guard let self else { return conn.cancel() }; conn.start(queue: .main); self.accept(conn, from: .mac) } }
-        self.listener = listener; listener.start(queue: .main)
-        if self.listener === listener && state == .closed { await withCheckedContinuation { openWaiters.append($0) } }
+        let targetPort = chosen()
+        if let activeOpen = openingTask, openingPort == targetPort { await activeOpen.value; return }
+        if listener != nil && opened == targetPort {
+            if state == .closed { await withCheckedContinuation { openWaiters.append($0) } }
+            return
+        }
+        openingTask?.cancel(); openGeneration &+= 1; let gen = openGeneration
+        openingPort = targetPort
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if self.openGeneration == gen { self.openingTask = nil; self.openingPort = nil } }
+            self.listener?.cancel(); self.listener = nil; self.resumeOpenWaiters()
+            await self.load()
+            guard self.openGeneration == gen, !Task.isCancelled else { return }
+            guard case .read = self.access else { self.state = .refused(.appsUnread); return }
+            let port = self.chosen()
+            guard let ep = NWEndpoint.Port(rawValue: port) else { self.opened = nil; self.state = .refused(.address); return }
+            self.opened = port; self.state = .closed
+            let params = NWParameters.tcp; params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: ep); params.allowLocalEndpointReuse = false; params.acceptLocalOnly = true
+            let listener: NWListener
+            do { listener = try NWListener(using: params) } catch {
+                self.logger.error("door cannot listen: \(String(describing: error), privacy: .public)")
+                self.opened = nil; self.state = .refused(.address); return
+            }
+            listener.stateUpdateHandler = { [weak self, weak listener] change in MainActor.assumeIsolated { guard let self, let listener, self.listener === listener else { return }; self.changed(change) } }
+            listener.newConnectionHandler = { [weak self] conn in MainActor.assumeIsolated { guard let self else { return conn.cancel() }; conn.start(queue: .main); self.accept(conn, from: .mac) } }
+            self.listener = listener; listener.start(queue: .main)
+            if self.listener === listener && self.state == .closed { await withCheckedContinuation { self.openWaiters.append($0) } }
+        }
+        openingTask = task
+        await task.value
     }
 
     private func resumeOpenWaiters() { let w = openWaiters; openWaiters = []; w.forEach { $0.resume() } }
@@ -352,10 +372,11 @@ public final class Door {
     }
 
     public func close() async {
+        openGeneration &+= 1; openingTask?.cancel(); openingTask = nil; openingPort = nil
         listener?.cancel(); listener = nil; if state == .open { logger.info("door closed") }
         state = .closed; opened = nil; resumeOpenWaiters()
         for c in boxes.keys { memories[c] = nil; memoryTurns[c] = nil }
-        redactionMaps = [:]; probeFingerprint = nil; boxes = [:]
+        redactionMaps = [:]; probeFingerprints.removeAll(); boxes = [:]
         let active = Array(serving.values); active.forEach { $0.cancel() }; for t in active { await t.value }
         if let pending = appFlush { pending.cancel(); appFlush = nil; if case .read(let key?) = access { try? AgentStore(file: file, key: key).save(apps) } }
     }
@@ -393,7 +414,9 @@ public final class Door {
     public func verifyConnection(using apiKey: String? = nil) async -> ConnectionCheck {
         guard state == .open else { return ConnectionCheck(ok: false, summary: "Door is closed. Start Cloak to open 127.0.0.1:\(port).") }
         let usedProbe = apiKey?.isEmpty ?? true, pass = usedProbe ? Pass.make() : apiKey!, currentPort = port
-        if usedProbe { probeFingerprint = Pass.fingerprint(pass) }; defer { if usedProbe { probeFingerprint = nil } }
+        let probeFP: Data? = usedProbe ? Pass.fingerprint(pass) : nil
+        if let probeFP { probeFingerprints.insert(probeFP) }
+        defer { if let probeFP { probeFingerprints.remove(probeFP) } }
         guard let url = URL(string: "http://127.0.0.1:\(currentPort)/v1/models"), url.user == nil, url.password == nil, url.host()?.lowercased() == "127.0.0.1" else {
             return ConnectionCheck(ok: false, summary: "Invalid local door address.")
         }
@@ -443,7 +466,9 @@ public final class Door {
             if side == .mac && app != Self.probeAppID {
                 preparingCancels[preparingID] = (app: app, cancel: { [weak self] in pausedWhilePreparing = true; routeTask.cancel(); connection.cancel(); _ = self }, blockCloud: { cloudBlockedWhilePreparing = true })
             }
-            group.addTask { await routeTask.value }
+            group.addTask {
+                await withTaskCancellationHandler { await routeTask.value } onCancel: { routeTask.cancel() }
+            }
             var stage = Routing.preparing, activeSendTask: Task<Routed, Never>?, activeSendIsLocal = false
             while let routed = await group.next() {
                 switch routed {
@@ -476,7 +501,10 @@ public final class Door {
                     if let refusal { await releaseBeforeSend(ready, endStage: .stopped(refusal.message), clearReceipt: true); await finish(refusal.response(anthropic: isAnthropic), at: &stage); continue }
                     guard stage == .preparing else { await releaseBeforeSend(ready, endStage: .left(paid: false), clearReceipt: false); continue }
                     stage = .sending; activeSendIsLocal = (ready.way.route == .local); note(ready.listed) { $0.stage = .sending }
-                    let sendTask = Task { await self.send(ready) }; activeSendTask = sendTask; group.addTask { await sendTask.value }
+                    let sendTask = Task { await self.send(ready) }; activeSendTask = sendTask
+                    group.addTask {
+                        await withTaskCancellationHandler { await sendTask.value } onCancel: { sendTask.cancel() }
+                    }
                 case .sent(let listed, .success(let res)):
                     activeSendTask = nil; note(listed) { $0.end(stage == .unread ? .left(paid: true) : (stage == .dropped ? .left(paid: false) : .answered)) }; await finish(res, at: &stage)
                 case .sent(let listed, .failure(let f)):
@@ -507,7 +535,7 @@ public final class Door {
             }
             guard let found else { throw .pass }; return found
         }
-        if let probe = probeFingerprint, Pass.same(probe, presented) {
+        if probeFingerprints.contains(where: { Pass.same($0, presented) }) {
             guard request.method == "GET", request.path == "/v1/models" else { throw .pass }; return (Self.probeAppID, parts.macRoute())
         }
         if isPaused { throw Failure(503, "connected_apps_paused", "Connected apps are paused in Cloak. Resume connected apps to allow new requests.") }

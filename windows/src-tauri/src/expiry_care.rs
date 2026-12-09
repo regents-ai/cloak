@@ -19,6 +19,8 @@ const ZKAPI_GROUP: &str = "expiry";
 const VENICE_KEY_GROUP: &str = "venice-key-expiry";
 const ATTENTION_TITLE: &str = "Auto-withdraw";
 const CLEARED_ZKAPI_MSG: &str = "No upcoming zkAPI deposit expiry reminders are scheduled.";
+const CLEARED_VENICE_MSG: &str = "No upcoming Venice API key expiry reminders are scheduled.";
+fn cleared_msg_for(group: &str) -> &'static str { if group == VENICE_KEY_GROUP { CLEARED_VENICE_MSG } else { CLEARED_ZKAPI_MSG } }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)] #[serde(rename_all = "camelCase")]
 pub enum ExpiryScheduleStatus { Scheduled, Cleared, Refused, Failed, Unverified }
@@ -34,13 +36,17 @@ camel_struct!(@ser_eq pub struct ExpiryCareDto {
     #[serde(skip_serializing_if = "Option::is_none")] pub venice_key_expiry: Option<VeniceKeyExpiryCareDto>,
 });
 
-#[derive(Debug, Default)] struct TrackerInner { last_outcome: Option<ScheduleOutcome>, retry_requested: bool, venice_key_expiry: Option<u64>, venice_key_outcome: Option<ScheduleOutcome> }
-#[derive(Debug, Default)] pub struct ExpiryScheduleTracker { inner: Mutex<TrackerInner> }
+#[derive(Debug, Default)] struct TrackerInner { last_outcome: Option<ScheduleOutcome>, retry_requested: bool, retry_gen: u64, venice_key_expiry: Option<u64>, venice_key_outcome: Option<ScheduleOutcome> }
+#[derive(Debug, Default)] pub struct ExpiryScheduleTracker { inner: Mutex<TrackerInner>, venice_sync_gate: tokio::sync::Mutex<()> }
 impl ExpiryScheduleTracker {
     fn lock(&self) -> std::sync::MutexGuard<'_, TrackerInner> { self.inner.lock().unwrap_or_else(PoisonError::into_inner) }
-    pub(crate) fn record(&self, outcome: ScheduleOutcome) { let mut i = self.lock(); i.last_outcome = Some(outcome); i.retry_requested = false; }
-    pub(crate) fn request_retry(&self) { self.lock().retry_requested = true; }
-    fn take_retry_requested(&self) -> bool { std::mem::take(&mut self.lock().retry_requested) }
+    pub(crate) fn record_for_gen(&self, outcome: ScheduleOutcome, seen_gen: u64) {
+        let mut i = self.lock();
+        i.last_outcome = Some(outcome);
+        if i.retry_gen == seen_gen { i.retry_requested = false; }
+    }
+    pub(crate) fn request_retry(&self) { let mut i = self.lock(); i.retry_gen = i.retry_gen.wrapping_add(1); i.retry_requested = true; }
+    fn take_retry_requested(&self) -> (bool, u64) { let mut i = self.lock(); (std::mem::take(&mut i.retry_requested), i.retry_gen) }
     fn last_outcome(&self) -> Option<ScheduleOutcome> { self.lock().last_outcome.clone() }
     fn venice_key_state(&self) -> (Option<u64>, Option<ScheduleOutcome>) { let i = self.lock(); (i.venice_key_expiry, i.venice_key_outcome.clone()) }
     fn record_venice_key(&self, expiry: Option<u64>, outcome: ScheduleOutcome) { let mut i = self.lock(); i.venice_key_expiry = expiry; i.venice_key_outcome = Some(outcome); }
@@ -53,6 +59,7 @@ pub(crate) fn parse_iso_expiry_secs(raw: Option<&str>) -> Option<u64> {
         .or_else(|| chrono::NaiveDate::parse_from_str(t, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).and_then(|dt| u64::try_from(dt.and_utc().timestamp()).ok()))
 }
 pub(crate) async fn sync_venice_key_expiry(runtime: &CloakRuntime, expiration_raw: Option<&str>) {
+    let _sync = runtime.expiry_schedule.venice_sync_gate.lock().await;
     let expiry = parse_iso_expiry_secs(expiration_raw);
     let (prev_expiry, prev_outcome) = runtime.expiry_schedule.venice_key_state();
     if prev_expiry == expiry && prev_outcome.as_ref().is_some_and(|o| !matches!(o.status, ExpiryScheduleStatus::Refused | ExpiryScheduleStatus::Failed)) { return; }
@@ -115,9 +122,10 @@ impl Guard {
     }
     async fn look(&mut self, runtime: &CloakRuntime) {
         let cfg = runtime.door_state.config();
-        if runtime.expiry_schedule.take_retry_requested() || self.scheduled != cfg.deposit_expires {
+        let (retry, retry_gen) = runtime.expiry_schedule.take_retry_requested();
+        if retry || self.scheduled != cfg.deposit_expires {
             self.scheduled = cfg.deposit_expires;
-            runtime.expiry_schedule.record(schedule_reminders(&reminders(cfg.deposit_expires, now())).await);
+            runtime.expiry_schedule.record_for_gen(schedule_reminders(&reminders(cfg.deposit_expires, now())).await, retry_gen);
         }
         let Some(expiry) = withdrawal_due(&cfg, now(), self.attempted) else { self.told_paused = false; return; };
         let Ok(client) = funds::zkapi_client(runtime) else { return; };
@@ -136,9 +144,13 @@ impl Guard {
         let Ok(quote) = client.quote_withdrawal(&wallet).await else { return self.notify_once(expiry, 4, &wallet.funding.eth_balance, &Notice::NotPrepared).await; };
         if short_of_fee(&wallet, &quote) { return self.notify_once(expiry, 5, &wallet.funding.eth_balance, &Notice::NeedsFee).await; }
         if !opted_in(&runtime.door_state.config(), expiry) { return; }
-        self.attempted = Some(expiry);
-        if !client.approve_withdrawal(&quote.id).await.is_ok_and(|s| s.phase != "waiting_funds") { show_attention(&Notice::Attention).await; }
+        let sent = client.approve_withdrawal(&quote.id).await.is_ok_and(|s| s.phase != "waiting_funds");
+        if !apply_withdraw_outcome(&mut self.attempted, expiry, sent) { self.notify_once(expiry, 8, &wallet.funding.eth_balance, &Notice::Attention).await; }
     }
+}
+fn apply_withdraw_outcome(attempted: &mut Option<u64>, expiry: u64, sent: bool) -> bool {
+    if sent { *attempted = Some(expiry); }
+    sent
 }
 
 fn now() -> u64 { u64::try_from(Utc::now().timestamp()).unwrap_or(0) }
@@ -211,7 +223,7 @@ impl Notice {
 async fn schedule_reminders(reminders: &[Reminder]) -> ScheduleOutcome { schedule_reminders_in_group(ZKAPI_GROUP, reminders).await }
 async fn schedule_reminders_in_group(group: &'static str, reminders: &[Reminder]) -> ScheduleOutcome {
     #[cfg(target_os = "linux")] { schedule_linux_reminders(group, reminders).await }
-    #[cfg(not(target_os = "linux"))] { run_schedule_script(SCHEDULE_SCRIPT, &json!({ "group": group, "reminders": reminders }).to_string(), reminders.len()).await }
+    #[cfg(not(target_os = "linux"))] { run_schedule_script(SCHEDULE_SCRIPT, group, &json!({ "group": group, "reminders": reminders }).to_string(), reminders.len()).await }
 }
 async fn show_attention(notice: &Notice) {
     #[cfg(target_os = "linux")] { let _ = send_linux_notice(ATTENTION_TITLE, &notice.words()).await; }
@@ -224,8 +236,8 @@ const SCHEDULE_SCRIPT: &str = "$ErrorActionPreference='Stop';try{[Windows.UI.Not
 const ATTENTION_SCRIPT: &str = "$ErrorActionPreference='Stop';try{[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;$n=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak');$d=ConvertFrom-Json $env:CLOAK_NOTICES;$x=New-Object Windows.Data.Xml.Dom.XmlDocument;$x.LoadXml('<toast><visual><binding template=''ToastGeneric''><text></text><text></text></binding></visual></toast>');$t=$x.GetElementsByTagName('text');$t.Item(0).AppendChild($x.CreateTextNode([string]$d.title))|Out-Null;$t.Item(1).AppendChild($x.CreateTextNode([string]$d.body))|Out-Null;$toast=[Windows.UI.Notifications.ToastNotification]::new($x);$toast.Tag='autowithdraw';$toast.Group='expiry';$n.Show($toast);'Done'}catch{'Error: '+$_.Exception.Message}";
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn parse_schedule_outcome(answer: &str, expected: usize) -> ScheduleOutcome {
-    if answer == "Cleared" && expected == 0 { return ScheduleOutcome::new(ExpiryScheduleStatus::Cleared, 0, 0, CLEARED_ZKAPI_MSG); }
+fn parse_schedule_outcome(answer: &str, group: &str, expected: usize) -> ScheduleOutcome {
+    if answer == "Cleared" && expected == 0 { return ScheduleOutcome::new(ExpiryScheduleStatus::Cleared, 0, 0, cleared_msg_for(group)); }
     if let Some(count) = answer.strip_prefix("Scheduled:").and_then(|r| r.trim().parse::<usize>().ok()) {
         return if expected > 0 && count >= expected {
             ScheduleOutcome::new(ExpiryScheduleStatus::Scheduled, count, expected, format!("Windows verified {count} of {expected} scheduled expiry reminders (delivered even when Cloak is closed)."))
@@ -237,10 +249,10 @@ fn parse_schedule_outcome(answer: &str, expected: usize) -> ScheduleOutcome {
 }
 
 #[cfg(windows)]
-async fn run_schedule_script(script: &'static str, input: &str, expected: usize) -> ScheduleOutcome {
+async fn run_schedule_script(script: &'static str, group: &'static str, input: &str, expected: usize) -> ScheduleOutcome {
     match crate::platform_io::run_powershell(script, Some(("CLOAK_NOTICES", std::ffi::OsStr::new(input)))).await {
         Ok(answer) => {
-            let outcome = parse_schedule_outcome(&answer, expected);
+            let outcome = parse_schedule_outcome(&answer, group, expected);
             if matches!(outcome.status, ExpiryScheduleStatus::Refused | ExpiryScheduleStatus::Failed) { session_log::note("expiry", outcome.detail.as_str()); }
             outcome
         }
@@ -248,8 +260,8 @@ async fn run_schedule_script(script: &'static str, input: &str, expected: usize)
     }
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-async fn run_schedule_script(_script: &'static str, _input: &str, expected: usize) -> ScheduleOutcome {
-    if expected == 0 { ScheduleOutcome::new(ExpiryScheduleStatus::Cleared, 0, 0, CLEARED_ZKAPI_MSG) } else { ScheduleOutcome::new(ExpiryScheduleStatus::Unverified, 0, expected, "Scheduled expiry alerts run natively on Windows and Linux.") }
+async fn run_schedule_script(_script: &'static str, group: &'static str, _input: &str, expected: usize) -> ScheduleOutcome {
+    if expected == 0 { ScheduleOutcome::new(ExpiryScheduleStatus::Cleared, 0, 0, cleared_msg_for(group)) } else { ScheduleOutcome::new(ExpiryScheduleStatus::Unverified, 0, expected, "Scheduled expiry alerts run natively on Windows and Linux.") }
 }
 #[cfg(windows)] async fn run_notice_script(script: &'static str, input: &str) {
     match crate::platform_io::run_powershell(script, Some(("CLOAK_NOTICES", std::ffi::OsStr::new(input)))).await { Ok(a) if a == "Done" => {} Ok(a) | Err(a) => session_log::note("expiry", a) }
@@ -290,7 +302,7 @@ async fn schedule_linux_reminders(group: &'static str, reminders: &[Reminder]) -
             if name.ends_with(".timer") || name.ends_with(".service") { let _ = std::fs::remove_file(&path); }
         }
     }
-    if expected == 0 { let _ = run_systemctl_user(&["daemon-reload"]).await; return ScheduleOutcome::new(ExpiryScheduleStatus::Cleared, 0, 0, CLEARED_ZKAPI_MSG); }
+    if expected == 0 { let _ = run_systemctl_user(&["daemon-reload"]).await; return ScheduleOutcome::new(ExpiryScheduleStatus::Cleared, 0, 0, cleared_msg_for(group)); }
     let Some(notify_bin) = linux_notify_send_path() else { return outcome(ExpiryScheduleStatus::Failed, 0, "Install libnotify (notify-send) so Linux can deliver scheduled expiry alerts.".into()); };
     if let Err(err) = cloak_core::make_owner_only_dir(&unit_dir) { return outcome(ExpiryScheduleStatus::Failed, 0, format!("Couldn't create systemd user timer folder: {err}")); }
     let mut timer_names = Vec::with_capacity(expected);
@@ -388,11 +400,19 @@ mod tests {
             ("Scheduled:4", 4, ExpiryScheduleStatus::Scheduled, 4), ("Scheduled:2", 4, ExpiryScheduleStatus::Failed, 2), ("Cleared", 0, ExpiryScheduleStatus::Cleared, 0),
             ("DisabledForApplication", 4, ExpiryScheduleStatus::Refused, 0), ("DisabledForUser", 4, ExpiryScheduleStatus::Refused, 0),
             ("DisabledByGroupPolicy", 4, ExpiryScheduleStatus::Refused, 0), ("DisabledByManifest", 4, ExpiryScheduleStatus::Refused, 0),
-        ] { let o = parse_schedule_outcome(ans, exp); assert_eq!((o.status, o.scheduled_count, o.expected_count), (status, sched, exp), "{ans}"); }
-        let err = parse_schedule_outcome("Error: Access denied.", 4);
+        ] { let o = parse_schedule_outcome(ans, ZKAPI_GROUP, exp); assert_eq!((o.status, o.scheduled_count, o.expected_count), (status, sched, exp), "{ans}"); }
+        assert_eq!(parse_schedule_outcome("Cleared", VENICE_KEY_GROUP, 0).detail, CLEARED_VENICE_MSG);
+        let err = parse_schedule_outcome("Error: Access denied.", ZKAPI_GROUP, 4);
         assert!(err.status == ExpiryScheduleStatus::Failed && err.detail.contains("Access denied."));
-        let tracker = ExpiryScheduleTracker::default(); tracker.record(err); assert!(!tracker.take_retry_requested());
-        tracker.request_retry(); assert!(tracker.take_retry_requested() && !tracker.take_retry_requested());
+        let tracker = ExpiryScheduleTracker::default();
+        let (_, g0) = tracker.take_retry_requested();
+        tracker.request_retry(); // Concurrent retry while async schedule is in flight must not be swallowed.
+        tracker.record_for_gen(err, g0);
+        let (retry, g1) = tracker.take_retry_requested();
+        assert!(retry && !tracker.take_retry_requested().0 && g1 > g0);
+        let mut attempted = None;
+        assert!(!apply_withdraw_outcome(&mut attempted, EXPIRY, false) && withdrawal_due(&cfg, at, attempted) == Some(EXPIRY));
+        assert!(apply_withdraw_outcome(&mut attempted, EXPIRY, true) && withdrawal_due(&cfg, at, attempted).is_none());
 
         let r = Reminder { tag: "10d", at: EXPIRY, title: "Deposit 100% \"urgent\"", body: "Line1\nLine2 \\path".into() };
         let (stem, svc, timer) = render_linux_systemd_units("expiry/../bad", &r, "/usr/bin/notify-send").unwrap();

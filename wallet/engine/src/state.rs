@@ -285,6 +285,9 @@ pub struct Saved {
     pub pq_key_reservations: BTreeMap<String, u64>,
     #[serde(default = "default_true")]
     pub recovery_complete: bool,
+    /// True when a mid-sync checkpoint was saved without a matching up-to-date `snapshot`.
+    #[serde(default)]
+    pub snapshot_stale: bool,
     /// Encrypted ERC-5564 stealth scan start block (stored inside CSW2, never as a plaintext dotfile).
     #[serde(default)]
     pub stealth_start_block: Option<u64>,

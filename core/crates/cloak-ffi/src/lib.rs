@@ -495,5 +495,26 @@ mod tests {
         assert_eq!(zdr["result"]["status"], "safetyRetentionPossible");
         let cat = call("catalog.load_verified", json!({}));
         assert_eq!(cat["result"]["schemaVersion"], 1);
+
+        // P0: openrouter.start_pkce retains verifier in bounded session map for consume_pkce (single-use).
+        let pkce = call("openrouter.start_pkce", json!({ "callbackPort": 45123 }));
+        assert_eq!(pkce["ok"], true);
+        let state = pkce["result"]["state"].as_str().unwrap().to_string();
+        let consumed = call("openrouter.consume_pkce", json!({ "state": state, "code": "auth-code-1" }));
+        assert_eq!(consumed["ok"], true);
+        assert!(!consumed["result"]["exchangeBody"]["code_verifier"].as_str().unwrap().is_empty());
+        let replay = call("openrouter.consume_pkce", json!({ "state": state, "code": "auth-code-1" }));
+        assert_eq!(replay["ok"], false);
+
+        // P0: failover.select_route uses shared persistent ProviderHealth across calls.
+        let rec = call("failover.record_outcome", json!({ "route": "near", "failure": "near_unavailable" }));
+        assert_eq!(rec["ok"], true);
+        let sel = call("failover.select_route", json!({
+            "preset": "fast", "profile": "privateCloud", "localReady": false,
+            "readyRoutes": ["near", "venice"]
+        }));
+        assert_eq!(sel["ok"], true);
+        assert_eq!(sel["result"]["routes"][0], "venice", "cooled-down near must sort behind healthy venice");
+        let _ = call("failover.record_outcome", json!({ "route": "near" }));
     }
 }

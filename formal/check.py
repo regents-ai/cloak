@@ -33,7 +33,15 @@ sandbox/mode isolation, and fail-closed proof before sending):
   29. DarkbloomAndSglQoS        — SecurityProfile earn gate, burst yield preservation, install close liveness
   30. MemoryGovernorAndKvCache  — single-acquire heavy eviction, sweep_idle_all non-orphan, non-zero sealed KV shred key
   31. ParallelDownloadLifecycle — manifest-accurate paused progress, Range task abort on stop, SHA-256 before commit
-  32. OpenShell Z3 Policies     — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
+  32. EmergencyLockdownPropagation — LocalOnly lockdown across Control, ShieldedWallet, ZcashWallet & Handoff + drain liveness
+  33. ZcashWalletLifecycle — single SQLCipher worker, SignAndPersist->Broadcast->outcomeUnknown, lock generation guard, LocalOnly
+  34. McpFirewallAndBudgetGrants — JSON-RPC batch/split-frame block, secret scrub + prompt-injection scan, exhausted budget retention
+  35. CircleGatewayAndTempoPersistence — burn attestation before gatewayMint, corrupt tempo-deposit fail-closed, cancel write exclusion
+  36. MultiWindowHudAndHibernation — WindowReadyState handshake across hibernation, live vs preview isolation, ID-deduped HUD prompts
+  37. MacOsModelDownloadAndDirectSender — ModelDownload non-wedge on FFI/cancel, tokenized DirectSender spawn, coalesced Door.open()
+  38. PhoneCompanionBrokerAndLock — non-HOL-blocked emergency lock, unpair preserves meshLocked, verified pubkey sig + non-evict pending
+  39. ChatTurnAndDraftLifecycle — delete-vs-save non-resurrection fence, per-chat review scoping, single-submit QuickBar
+  40. OpenShell Z3 Policies     — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
@@ -197,6 +205,38 @@ MODEL_CHECKS = [
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafePreallocPercent", 12, "invariant", "PausedProgressReflectsCompletedSegments"),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeTaskLeak", 12, "invariant", "NoLeakedRangeTasksAfterStop"),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeUnverifiedCommit", 12, "invariant", "NoCommitWithoutSha256"),
+    ("EmergencyLockdownPropagation", "EmergencyLockdownPropagation", 0, "ok", None),
+    ("EmergencyLockdownPropagation", "EmergencyLockdownUnsafeZcashLeak", 12, "invariant", "NoZcashOnlineUnderLocalOnly"),
+    ("EmergencyLockdownPropagation", "EmergencyLockdownUnsafeHandoffRespawn", 12, "invariant", "NoHandoffRespawnAfterLockdown"),
+    ("EmergencyLockdownPropagation", "EmergencyLockdownUnsafeSilentUnlock", 12, "invariant", "NoSilentUnlockOfLockedShieldedWallet"),
+    ("ZcashWalletLifecycle", "ZcashWalletLifecycle", 0, "ok", None),
+    ("ZcashWalletLifecycle", "ZcashWalletUnsafeDualWorker", 12, "invariant", "SingleSqlcipherWorker"),
+    ("ZcashWalletLifecycle", "ZcashWalletUnsafeOutcomeDrop", 12, "invariant", "BroadcastErrorPreservesOutcomeUnknown"),
+    ("ZcashWalletLifecycle", "ZcashWalletUnsafeLockRevert", 12, "invariant", "LockedNeverRevertsToReady"),
+    ("McpFirewallAndBudgetGrants", "McpFirewallAndBudgetGrants", 0, "ok", None),
+    ("McpFirewallAndBudgetGrants", "McpFirewallUnsafeBatchBypass", 12, "invariant", "NoBatchOrSplitFrameBypass"),
+    ("McpFirewallAndBudgetGrants", "McpFirewallUnsafeInjectionSkip", 12, "invariant", "SecretScrubNeverSkipsInjectionScan"),
+    ("McpFirewallAndBudgetGrants", "McpFirewallUnsafeBudgetFailOpen", 12, "invariant", "ExhaustedBudgetNeverFailsOpen"),
+    ("CircleGatewayAndTempoPersistence", "CircleGatewayAndTempoPersistence", 0, "ok", None),
+    ("CircleGatewayAndTempoPersistence", "CircleGatewayUnsafeLostAttestation", 12, "invariant", "AttestationPersistedBeforeMint"),
+    ("CircleGatewayAndTempoPersistence", "CircleGatewayUnsafeDuplicateTempo", 12, "invariant", "CorruptDepositNeverOpensSecondChannel"),
+    ("CircleGatewayAndTempoPersistence", "CircleGatewayUnsafeCancelWriteRace", 12, "invariant", "NoConcurrentDepositWriteAfterCancel"),
+    ("MultiWindowHudAndHibernation", "MultiWindowHudAndHibernation", 0, "ok", None),
+    ("MultiWindowHudAndHibernation", "MultiWindowHudUnsafeLostBootEvent", 12, "invariant", "NoLostEventOnColdBoot"),
+    ("MultiWindowHudAndHibernation", "MultiWindowHudUnsafePreviewClobber", 12, "invariant", "PreviewNeverClobbersLivePrompt"),
+    ("MultiWindowHudAndHibernation", "MultiWindowHudUnsafePromptResurrect", 12, "invariant", "ResolvedPromptNeverResurrects"),
+    ("MacOsModelDownloadAndDirectSender", "MacOsModelDownloadAndDirectSender", 0, "ok", None),
+    ("MacOsModelDownloadAndDirectSender", "MacOsLifecycleUnsafeDownloadWedge", 12, "invariant", "NoPermanentDownloadingWedge"),
+    ("MacOsModelDownloadAndDirectSender", "MacOsLifecycleUnsafeDualDirectSender", 12, "invariant", "SingleActiveDirectSender"),
+    ("MacOsModelDownloadAndDirectSender", "MacOsLifecycleUnsafeDualDoorListener", 12, "invariant", "NoDuplicateDoorListener"),
+    ("PhoneCompanionBrokerAndLock", "PhoneCompanionBrokerAndLock", 0, "ok", None),
+    ("PhoneCompanionBrokerAndLock", "PhoneCompanionUnsafeHolBlock", 12, "invariant", "EmergencyLockNotBlockedByChat"),
+    ("PhoneCompanionBrokerAndLock", "PhoneCompanionUnsafeUnpairUnlock", 12, "invariant", "UnpairPreservesMeshLock"),
+    ("PhoneCompanionBrokerAndLock", "PhoneCompanionUnsafeApprovalBypass", 12, "invariant", "ApprovalRequiresVerifiedPubkeyAndNoPendingEvict"),
+    ("ChatTurnAndDraftLifecycle", "ChatTurnAndDraftLifecycle", 0, "ok", None),
+    ("ChatTurnAndDraftLifecycle", "ChatLifecycleUnsafeResurrect", 12, "invariant", "DeletedChatNeverResurrects"),
+    ("ChatTurnAndDraftLifecycle", "ChatLifecycleUnsafeCrossReview", 12, "invariant", "SwitchNeverCrossesChatReview"),
+    ("ChatTurnAndDraftLifecycle", "ChatLifecycleUnsafeDoubleSubmit", 12, "invariant", "NoDoubleSubmitWhileCheckingCloud"),
 ]
 
 CONFORM_CHECKS = [
@@ -495,6 +535,30 @@ CONFORM_CHECKS = [
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafePreallocPercent", "parallel-download-prealloc-bug.jsonl", 12, "PausedProgressReflectsCompletedSegments"),
     ("ParallelDownloadLifecycle", "ParallelDownloadLifecycle", "parallel-download-leak-bug.jsonl", 20, None),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeTaskLeak", "parallel-download-leak-bug.jsonl", 12, "NoLeakedRangeTasksAfterStop"),
+    ("EmergencyLockdownPropagation", "EmergencyLockdownPropagation", "emergency-lockdown-valid.jsonl", 0, None),
+    ("EmergencyLockdownPropagation", "EmergencyLockdownPropagation", "emergency-lockdown-handoff-respawn-bug.jsonl", 20, None),
+    ("EmergencyLockdownPropagation", "EmergencyLockdownUnsafeHandoffRespawn", "emergency-lockdown-handoff-respawn-bug.jsonl", 12, "NoHandoffRespawnAfterLockdown"),
+    ("ZcashWalletLifecycle", "ZcashWalletLifecycle", "zcash-wallet-valid.jsonl", 0, None),
+    ("ZcashWalletLifecycle", "ZcashWalletLifecycle", "zcash-wallet-outcome-drop-bug.jsonl", 20, None),
+    ("ZcashWalletLifecycle", "ZcashWalletUnsafeOutcomeDrop", "zcash-wallet-outcome-drop-bug.jsonl", 12, "BroadcastErrorPreservesOutcomeUnknown"),
+    ("McpFirewallAndBudgetGrants", "McpFirewallAndBudgetGrants", "mcp-firewall-budget-valid.jsonl", 0, None),
+    ("McpFirewallAndBudgetGrants", "McpFirewallAndBudgetGrants", "mcp-firewall-injection-skip-bug.jsonl", 20, None),
+    ("McpFirewallAndBudgetGrants", "McpFirewallUnsafeInjectionSkip", "mcp-firewall-injection-skip-bug.jsonl", 12, "SecretScrubNeverSkipsInjectionScan"),
+    ("CircleGatewayAndTempoPersistence", "CircleGatewayAndTempoPersistence", "circle-gateway-tempo-valid.jsonl", 0, None),
+    ("CircleGatewayAndTempoPersistence", "CircleGatewayAndTempoPersistence", "circle-gateway-corrupt-tempo-bug.jsonl", 20, None),
+    ("CircleGatewayAndTempoPersistence", "CircleGatewayUnsafeDuplicateTempo", "circle-gateway-corrupt-tempo-bug.jsonl", 12, "CorruptDepositNeverOpensSecondChannel"),
+    ("MultiWindowHudAndHibernation", "MultiWindowHudAndHibernation", "multi-window-hud-valid.jsonl", 0, None),
+    ("MultiWindowHudAndHibernation", "MultiWindowHudAndHibernation", "multi-window-hud-resurrect-bug.jsonl", 20, None),
+    ("MultiWindowHudAndHibernation", "MultiWindowHudUnsafePromptResurrect", "multi-window-hud-resurrect-bug.jsonl", 12, "ResolvedPromptNeverResurrects"),
+    ("MacOsModelDownloadAndDirectSender", "MacOsModelDownloadAndDirectSender", "macos-download-sender-valid.jsonl", 0, None),
+    ("MacOsModelDownloadAndDirectSender", "MacOsModelDownloadAndDirectSender", "macos-download-wedge-bug.jsonl", 20, None),
+    ("MacOsModelDownloadAndDirectSender", "MacOsLifecycleUnsafeDownloadWedge", "macos-download-wedge-bug.jsonl", 12, "NoPermanentDownloadingWedge"),
+    ("PhoneCompanionBrokerAndLock", "PhoneCompanionBrokerAndLock", "phone-companion-valid.jsonl", 0, None),
+    ("PhoneCompanionBrokerAndLock", "PhoneCompanionBrokerAndLock", "phone-companion-unpair-unlock-bug.jsonl", 20, None),
+    ("PhoneCompanionBrokerAndLock", "PhoneCompanionUnsafeUnpairUnlock", "phone-companion-unpair-unlock-bug.jsonl", 12, "UnpairPreservesMeshLock"),
+    ("ChatTurnAndDraftLifecycle", "ChatTurnAndDraftLifecycle", "chat-turn-draft-valid.jsonl", 0, None),
+    ("ChatTurnAndDraftLifecycle", "ChatTurnAndDraftLifecycle", "chat-turn-resurrect-bug.jsonl", 20, None),
+    ("ChatTurnAndDraftLifecycle", "ChatLifecycleUnsafeResurrect", "chat-turn-resurrect-bug.jsonl", 12, "DeletedChatNeverResurrects"),
 ]
 
 POLICY_BOUNDARY = "cloak-guest-boundary.yaml"

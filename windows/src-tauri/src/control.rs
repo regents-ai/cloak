@@ -162,7 +162,18 @@ impl Control {
         self.settled().await;
         let _parts = self.parts.write().await;
         self.abort_watches();
+        {
+            let mut work = self.work();
+            if let Some(p) = work.preparation.take() { p.abort(); }
+            work.problem = None;
+            let prev = *self.phase.borrow();
+            if prev != Phase::Paused {
+                self.phase.send_replace(Phase::Paused);
+                session_log::note("control", format!("{prev:?} --ForceLocalOnly--> Paused"));
+            }
+        }
         if let Some(active) = self.app.try_state::<crate::websites::ActiveImport>() { active.cancel_all(); }
+        if let Some(od) = self.app.try_state::<crate::offline_data::OfflineData>() { od.cancel_all(); }
         self.stop_vm_and_tor().await;
         self.runtime.invalidate_sender_client().await;
         cloak_door::shutdown_near_helper();
@@ -170,6 +181,7 @@ impl Control {
         self.runtime.phone_companion.lock_mesh_on_emergency();
         self.runtime.phone_companion.shutdown();
         if let Some(w) = self.app.try_state::<Arc<crate::shielded_wallet::ShieldedWalletManager>>() { w.stop_session().await; }
+        if let Some(z) = self.app.try_state::<Arc<crate::zcash_wallet::ZcashWalletManager>>() { z.stop_session().await; }
         self.runtime.door_nudge.notify_one();
         crate::emit_snapshot(&self.app, &self.runtime);
         let _ = self.app.emit(crate::EVENT_TOR_CHANGED, ());
@@ -182,7 +194,11 @@ impl Control {
         let status = match part { Part::Tor => run_tor(&self.app, &self.runtime, start).await, Part::SealedVm => run_vm(&self.app, &self.runtime, start).await }?;
         if status.tor_state == "running" && status.vm_state == "running" {
             if self.apply(Event::BothUp, None).is_none() { self.watch_tor(); self.watch_vm(); }
-        } else if self.apply(Event::NotBothUp, None).is_none() && let Some(w) = self.work().vm_watch.take() { w.abort(); }
+        } else {
+            if part == Part::Tor && start && status.tor_state == "running" { self.watch_tor(); }
+            else if part == Part::Tor && !start && let Some(w) = self.work().tor_watch.take() { w.abort(); }
+            if (self.apply(Event::NotBothUp, None).is_none() || (part == Part::SealedVm && !start)) && let Some(w) = self.work().vm_watch.take() { w.abort(); }
+        }
         Ok(status)
     }
     fn watch_tor(self: &Arc<Self>) {
@@ -192,12 +208,18 @@ impl Control {
         work.tor_watch = Some(tauri::async_runtime::spawn(async move {
             let rt = Arc::clone(&control.runtime);
             let Ok(tor) = tokio::task::spawn_blocking(move || rt.tor_manager.wait_for_exit()).await else { return; };
-            if let Some(reason) = tor.stop_reason { control.fail(reason, format!("tor ended: {}", tor.last_error.unwrap_or_default())); }
+            if let Some(reason) = tor.stop_reason {
+                crate::emit_snapshot(&control.app, &control.runtime);
+                let _ = control.app.emit(crate::EVENT_TOR_CHANGED, ());
+                control.fail(reason, format!("tor ended: {}", tor.last_error.unwrap_or_default()));
+            }
         }));
     }
     fn watch_vm(self: &Arc<Self>) {
+        let mut work = self.work();
+        if let Some(prev) = work.vm_watch.take() { prev.abort(); }
         let control = Arc::clone(self);
-        self.work().vm_watch = Some(tauri::async_runtime::spawn(async move {
+        work.vm_watch = Some(tauri::async_runtime::spawn(async move {
             let mut reads = tokio::time::interval(Duration::from_secs(2));
             reads.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -205,8 +227,7 @@ impl Control {
                 let rt = Arc::clone(&control.runtime);
                 let Ok(vm) = tokio::task::spawn_blocking(move || rt.hyperv_supervisor.status()).await else { return; };
                 if let Some(reason) = vm.stop_reason {
-                    control.runtime.agent_tasks.vm_stopped(); control.runtime.guest_tor.vm_stopped();
-                    control.runtime.composite_upstream.set_vm_sender_client(None);
+                    control.runtime.reset_vm_clients();
                     return control.fail(reason, format!("the Sealed VM ended: {}", vm.summary));
                 }
             }

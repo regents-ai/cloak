@@ -42,6 +42,7 @@ pub enum ChutesE2eeError {
     #[error("chutes attestation does not bind the supplied ML-KEM-768 public key")] KemKeyBindingMismatch,
     #[error("invalid ML-KEM-768 encapsulation key or KEM failure: {0}")] KemError(String),
     #[error("chutes E2EE AEAD encryption/decryption failed")] AeadFailed,
+    #[error("chutes E2EE request encryption already consumed for this session (one-shot seq=0)")] RequestAlreadyEncrypted,
     #[error("chutes E2EE stream sequence error (expected {expected}, got {got})")] StreamSequenceMismatch { expected: u64, got: u64 },
 }
 
@@ -116,6 +117,7 @@ pub struct ChutesAttestedE2eeSession {
     measurement: String,
     kem_ct_bytes: Vec<u8>,
     session_key: Zeroizing<[u8; 32]>,
+    request_encrypted: bool,
     next_rx_seq: u64,
 }
 
@@ -151,10 +153,14 @@ impl ChutesAttestedE2eeSession {
         let ek = ml_kem_768::EncapsKey::try_from_bytes(ek_arr).map_err(|e| ChutesE2eeError::KemError(format!("{e:?}")))?;
         let (ssk, ct) = ek.try_encaps().map_err(|e| ChutesE2eeError::KemError(format!("{e:?}")))?;
         let session_key = derive_session_key(&ssk.into_bytes(), &bundle.nonce_hex, &actual_ek_sha);
-        Ok(Self { nonce_hex: bundle.nonce_hex.clone(), measurement: meas_l, kem_ct_bytes: ct.into_bytes().to_vec(), session_key, next_rx_seq: 0 })
+        Ok(Self { nonce_hex: bundle.nonce_hex.clone(), measurement: meas_l, kem_ct_bytes: ct.into_bytes().to_vec(), session_key, request_encrypted: false, next_rx_seq: 0 })
     }
 
-    pub fn encrypt_request(&self, plaintext_json: &[u8]) -> Result<EncryptedE2eeRequest, ChutesE2eeError> {
+    pub fn encrypt_request(&mut self, plaintext_json: &[u8]) -> Result<EncryptedE2eeRequest, ChutesE2eeError> {
+        if self.request_encrypted {
+            return Err(ChutesE2eeError::RequestAlreadyEncrypted);
+        }
+        self.request_encrypted = true;
         let cipher = ChaCha20Poly1305::new((&*self.session_key).into());
         let mut nonce_bytes = [0u8; 12];
         rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
@@ -189,7 +195,7 @@ impl ChutesAttestedE2eeSession {
         now: DateTime<Utc>, plaintext_json: &[u8], send_encrypted: F,
     ) -> Result<(Self, Vec<EncryptedE2eeChunk>), DoorFailure>
     where F: FnOnce(&EncryptedE2eeRequest) -> Result<Vec<EncryptedE2eeChunk>, DoorFailure> {
-        let session = Self::verify_and_establish(expected_nonce_hex, bundle, policy, now).map_err(DoorFailure::from)?;
+        let mut session = Self::verify_and_establish(expected_nonce_hex, bundle, policy, now).map_err(DoorFailure::from)?;
         let enc = session.encrypt_request(plaintext_json).map_err(DoorFailure::from)?;
         let chunks = send_encrypted(&enc)?;
         Ok((session, chunks))
@@ -249,6 +255,7 @@ mod tests {
         let decrypted: String = chunks.iter().map(|c| String::from_utf8(session.decrypt_stream_chunk(c).unwrap()).unwrap()).collect();
         assert!(decrypted.contains("Hello ") && decrypted.contains("[DONE]"));
         assert_eq!(session.decrypt_stream_chunk(&chunks[0]).unwrap_err(), ChutesE2eeError::StreamSequenceMismatch { expected: 2, got: 0 });
+        assert_eq!(session.encrypt_request(b"{}").unwrap_err(), ChutesE2eeError::RequestAlreadyEncrypted);
     }
 
     #[test]

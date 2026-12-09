@@ -1,6 +1,7 @@
 import CloakControl
 import CloakFFI
 import Foundation
+import os
 
 public struct PrivateInboxItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     public enum Source: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
@@ -54,6 +55,8 @@ public struct PrivateInboxError: LocalizedError, Equatable, Sendable {
 }
 
 enum PrivateJSONDirectory {
+    private static let logger = Logger(subsystem: "sh.regents.cloak.chat", category: "private-json")
+
     static func prepare(_ folder: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -62,12 +65,39 @@ enum PrivateJSONDirectory {
         let neverIndex = folder.appending(path: ".metadata_never_index")
         if !fm.fileExists(atPath: neverIndex.path) { fm.createFile(atPath: neverIndex.path, contents: Data(), attributes: [.posixPermissions: 0o600]) }
     }
+
     static func load<T: Decodable>(_ type: T.Type, from file: URL, default fallback: T) -> T {
+        guard FileManager.default.fileExists(atPath: file.path) else { return fallback }
         guard let data = try? Data(contentsOf: file) else { return fallback }
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601; return (try? dec.decode(T.self, from: data)) ?? fallback
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        do { return try dec.decode(T.self, from: data) }
+        catch {
+            let backup = CorruptFileQuarantine.save(data, beside: file)
+            logger.error("corrupt \(file.lastPathComponent, privacy: .public) quarantined as \(backup?.lastPathComponent ?? "none", privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return fallback
+        }
     }
+
+    static func loadForMutation<T: Decodable>(_ type: T.Type, from file: URL, default fallback: T) throws -> T {
+        guard FileManager.default.fileExists(atPath: file.path) else { return fallback }
+        let data = try Data(contentsOf: file)
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        do { return try dec.decode(T.self, from: data) }
+        catch {
+            let backup = CorruptFileQuarantine.save(data, beside: file)
+            logger.error("refusing overwrite of corrupt \(file.lastPathComponent, privacy: .public); quarantined as \(backup?.lastPathComponent ?? "none", privacy: .public)")
+            let note = backup.map { " A backup was saved as \($0.lastPathComponent)." } ?? ""
+            throw PrivateInboxError("Cloak couldn't read \(file.lastPathComponent) without risking data loss.\(note)")
+        }
+    }
+
     static func save<T: Encodable>(_ value: T, to file: URL, in folder: URL) throws {
         try prepare(folder)
+        if FileManager.default.fileExists(atPath: file.path),
+           let existing = try? Data(contentsOf: file),
+           (try? JSONSerialization.jsonObject(with: existing)) == nil {
+            _ = CorruptFileQuarantine.save(existing, beside: file)
+        }
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try Places.writeOwnerOnlyAtomically(try enc.encode(value), to: file, excludeFromBackup: true)
     }
@@ -151,7 +181,7 @@ public final class PrivateInboxStore: @unchecked Sendable {
     }
 
     private func mutate(_ edit: (inout [PrivateInboxItem]) -> Bool) throws {
-        try lock.withLock { var items = PrivateJSONDirectory.load([PrivateInboxItem].self, from: fileURL, default: []); if edit(&items) { try PrivateJSONDirectory.save(items, to: fileURL, in: folder) } }
+        try lock.withLock { var items = try PrivateJSONDirectory.loadForMutation([PrivateInboxItem].self, from: fileURL, default: []); if edit(&items) { try PrivateJSONDirectory.save(items, to: fileURL, in: folder) } }
     }
 
     private static func safeFilenameSlug(from title: String) -> String {

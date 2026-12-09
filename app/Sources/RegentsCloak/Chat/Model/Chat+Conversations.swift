@@ -137,18 +137,22 @@ extension Chat {
         let conversation = conversations[removedIndex]
         if pendingProviderSwitch?.conversation == id { pendingProviderSwitch = nil }
         if autoStarting?.conversation == id { stopAutoStart() }
-        if rewording?.conversation == id { rewording?.task.cancel() }
+        if rewording?.conversation == id { rewording?.task.cancel(); rewording = nil }
         stops[id] = nil
         answering.removeValue(forKey: id)?.task.cancel()
         veniceMode.stop(in: conversation)
         agent.stop(id)
         identities[id] = nil
         privacyMaps[id] = nil
+        deletedConversationIDs.withLock { _ = $0.insert(id) }
         if !ephemeralSession {
             do { try store.delete(id) } catch {
+                deletedConversationIDs.withLock { _ = $0.remove(id) }
                 logger.error("cannot delete a conversation: \(String(describing: error), privacy: .public)")
                 problem = .delete; return
             }
+            // Fence behind any in-flight async draft write so a deleted conversation can never be resurrected on disk.
+            draftPersistenceQueue.async { try? store.delete(id) }
         }
         forget(id)
         if quickBarOffer?.conversation == id { quickBarOffer = nil }
@@ -222,9 +226,18 @@ extension Chat {
     private func saveDraftAsync(_ conversation: Conversation) {
         guard case .open(let store) = access else { return }
         guard !ephemeralSession, settings.savedChats, !unsaved.contains(conversation.id) else { unsaved.insert(conversation.id); return }
-        Task.detached(priority: .utility) {
+        let deletedIDs = deletedConversationIDs
+        let convID = conversation.id
+        draftPersistenceQueue.async { [weak self] in
+            guard !deletedIDs.withLock({ $0.contains(convID) }) else { return }
             do { try store.save(conversation) }
-            catch { await MainActor.run { self.logger.error("cannot save a conversation: \(String(describing: error), privacy: .public)"); self.problem = .save } }
+            catch {
+                Task { @MainActor [weak self] in
+                    guard let self, !deletedIDs.withLock({ $0.contains(convID) }) else { return }
+                    self.logger.error("cannot save a conversation: \(String(describing: error), privacy: .public)")
+                    self.problem = .save
+                }
+            }
         }
     }
 

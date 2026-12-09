@@ -99,7 +99,15 @@ struct ShieldedWalletNetworkConfig {
 @Observable
 final class ShieldedWallet {
     static let shared = ShieldedWallet()
-    enum Phase { case closed, noWallet, needsTestChain, opening, locked(String), ready(ShieldedWalletOpened), failed(String) }
+    enum Phase {
+        case closed, noWallet, needsTestChain, opening, locked(String), ready(ShieldedWalletOpened), failed(String)
+        var gateKind: ShieldedWalletSessionGate.PhaseKind {
+            switch self {
+            case .closed: .closed; case .noWallet: .noWallet; case .needsTestChain: .needsTestChain
+            case .opening: .opening; case .locked: .locked; case .ready: .ready; case .failed: .failed
+            }
+        }
+    }
     enum TorPosture: Equatable { case offline, bootstrapping, connected, directClearnet, failed(String) }
     enum Place { case sync, testFunds, testChain, recoveryPhrase, forget, artifacts, privacyPools }
     enum PPBusyKind: Equatable { case prewarm, sync, reconcile }
@@ -281,6 +289,7 @@ final class ShieldedWallet {
             defer { unlocking = false }
             do {
                 try await authenticateOwner(reason: "Unlock Cloak Private Funds")
+                if case .locked = phase { phase = .closed }
                 touchActivity(); reopen()
             } catch {
                 lockError = Self.message(for: error) ?? "Unlock was canceled."
@@ -323,16 +332,27 @@ final class ShieldedWallet {
         guard let p = testChain else { return }
         testChain = nil; try? testChainInput?.close(); testChainInput = nil
         if p.isRunning {
-            let deadline = Date.now.addingTimeInterval(2)
-            while p.isRunning, Date.now < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if p.isRunning { p.terminate(); p.waitUntilExit() }
+            let pid = p.processIdentifier
+            p.terminate()
+            DispatchQueue.global(qos: .utility).async {
+                let deadline = Date.now.addingTimeInterval(2)
+                while p.isRunning, Date.now < deadline { Thread.sleep(forTimeInterval: 0.05) }
+                if p.isRunning { kill(pid, SIGKILL) }
+            }
         }
     }
 
     func endSession() {
+        sessionGeneration += 1
+        syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; ppRefreshing = false
+        syncProgress = nil; artifactProgress = nil; ppProgress = nil
         ShieldedWalletClipboard.shared.clearNowIfOwned(); stopEngine()
         if transportDecision != .torRequired { stopTor() }
-        if case .opening = phase { reopen() }
+        if ShieldedWalletSessionGate.phaseAfterEndSession(phase.gateKind) == .closed {
+            let wasOpening: Bool = if case .opening = phase { true } else { false }
+            phase = .closed
+            if wasOpening { reopen() }
+        }
     }
 
     func newPhrase() async throws -> String {
@@ -414,11 +434,13 @@ final class ShieldedWallet {
     func send(_ quote: ShieldedQuote, progress: @escaping (ShieldedWalletSendStep) -> Void) async throws -> [String] {
         guard online else { throw ShieldedWalletProblem.offline }
         let gen = sessionGeneration
-        let kind = quote.terms.action.kind
-        if kind == .send || kind == .withdraw {
-            try await authenticateOwner(reason: kind == .send ? "approve this private Cloak Private Funds send" : "approve this Cloak Private Funds withdrawal")
-            guard showing, sessionGeneration == gen else { throw CancellationError() }
+        let reason: String = switch quote.terms.action.kind {
+        case .deposit: "approve this Cloak Private Funds deposit"
+        case .send: "approve this private Cloak Private Funds send"
+        case .withdraw: "approve this Cloak Private Funds withdrawal"
         }
+        try await authenticateOwner(reason: reason)
+        guard showing, sessionGeneration == gen else { throw CancellationError() }
         let sent = try await engine().send(quote, progress: progress)
         if showing, sessionGeneration == gen {
             apply(sent.snapshot, justSaved: true); await refreshPhase2ReadModelsQuietly()
@@ -449,12 +471,21 @@ final class ShieldedWallet {
 
     private func syncAfterMutation(generation gen: Int, reloadVaults: Bool = false) async {
         guard showing, sessionGeneration == gen else { return }
-        do {
-            let snap = try await engine().sync(progress: { _ in })
-            guard showing, sessionGeneration == gen else { return }
-            apply(snap, justSaved: true)
-        } catch {
-            if showing, sessionGeneration == gen { show(error, at: .sync) }
+        if syncs == 0 {
+            syncs += 1
+            defer {
+                if self.sessionGeneration == gen {
+                    self.syncs = max(0, self.syncs - 1)
+                    if self.syncs == 0 { self.syncProgress = nil }
+                }
+            }
+            do {
+                let snap = try await engine().sync(progress: { _ in })
+                guard showing, sessionGeneration == gen else { return }
+                apply(snap, justSaved: true)
+            } catch {
+                if showing, sessionGeneration == gen { show(error, at: .sync) }
+            }
         }
         guard showing, sessionGeneration == gen else { return }
         await refreshPhase2ReadModelsQuietly()
@@ -647,7 +678,7 @@ final class ShieldedWallet {
     }
 
     func reopen() {
-        guard showing else { return }
+        guard ShieldedWalletSessionGate.allowsReopen(isShowing: showing, phase: phase.gateKind) else { return }
         sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; ppRefreshing = false; artifactProgress = nil; ppProgress = nil
         stopEngine(); resetSnapshots(); testChainMetadata = nil
         do {

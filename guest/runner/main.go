@@ -113,7 +113,7 @@ var (
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("cloak-runner: ")
-	if err := os.Mkdir(copies, 0o711); err != nil {
+	if err := ensureCopiesDir(copies); err != nil {
 		log.Fatal(err)
 	}
 	ln, err := vsock.Listen(port, nil)
@@ -150,10 +150,10 @@ func serve(conn net.Conn) {
 		out.send('N', []byte("busy"))
 		return
 	}
+	// Release the session slot only after the 'X' exit frame has been sent (or on error).
+	defer release(task.Session)
 	started := time.Now()
 	ended, err := run(conn, out, task)
-	// The conversation takes its next task as soon as the host has this one's end.
-	release(task.Session)
 	if err != nil {
 		log.Printf("cannot run a task: %v", err)
 		return
@@ -161,6 +161,24 @@ func serve(conn net.Conn) {
 	payload, _ := json.Marshal(ended)
 	out.send('X', payload)
 	log.Printf("task ended (%s) after %.1f s", ended, time.Since(started).Seconds())
+}
+
+func ensureCopiesDir(dir string) error {
+	return os.MkdirAll(dir, 0o700)
+}
+
+func resetRunDir(copiesRoot, session string) (string, error) {
+	if !sessionID.MatchString(session) {
+		return "", fmt.Errorf("invalid session id")
+	}
+	folder := filepath.Join(copiesRoot, session)
+	if filepath.Dir(folder) != filepath.Clean(copiesRoot) {
+		return "", fmt.Errorf("run dir escapes copies root")
+	}
+	if err := os.RemoveAll(folder); err != nil {
+		return "", err
+	}
+	return folder, nil
 }
 
 func claim(session string) bool {
@@ -271,7 +289,10 @@ func prepare(task request) (home, workspace, copied string, err error) {
 			return
 		}
 	}
-	folder := filepath.Join(copies, task.Session)
+	folder, err := resetRunDir(copies, task.Session)
+	if err != nil {
+		return
+	}
 	if err = agentFolder(folder); err != nil {
 		return
 	}

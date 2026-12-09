@@ -185,75 +185,86 @@ impl DoorState {
             decision_engine: Arc::new(DecisionEngine::default()),
         }
     }
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, DoorInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn try_lock_inner(&self) -> Result<std::sync::MutexGuard<'_, DoorInner>, DoorFailure> {
+        self.inner.lock().map_err(|_| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "door_state_poisoned", "CloakDoor internal state is corrupted; refusing request fail-closed."))
+    }
     pub fn decision_engine(&self) -> Arc<DecisionEngine> { Arc::clone(&self.decision_engine) }
     pub fn set_decision_model_url(&self, url: Option<String>) -> bool { self.decision_engine.set_local_url(url) }
     pub fn set_context_backend(&self, b: Arc<dyn ContextBackend>) { let _ = self.context_backend.set(b); }
     pub fn set_neural_pii(&self, d: Arc<dyn NeuralSpanDetector>) { let _ = self.neural_pii.set(d); }
     pub fn set_reworder(&self, r: Reworder) { let _ = self.reworder.set(r); }
-    pub fn config(&self) -> CloakConfig { self.inner.lock().unwrap().config.clone() }
-    pub fn update_config(&self, f: impl FnOnce(&mut CloakConfig)) -> CloakConfig { let mut g = self.inner.lock().unwrap(); f(&mut g.config); g.config.clone() }
-    pub fn spend_snapshot(&self) -> SpendSnapshot { self.inner.lock().unwrap().spend_ledger.snapshot(Utc::now()) }
-    pub fn all_spend_receipts(&self) -> Vec<SpendReceipt> { self.inner.lock().unwrap().spend_ledger.all_receipts() }
-    pub fn clear_spend_receipts(&self) { self.inner.lock().unwrap().spend_ledger.clear_history(); }
-    pub fn quarantined_spend_ledger(&self) -> Option<PathBuf> { self.inner.lock().unwrap().spend_ledger.quarantined_file_path().map(Path::to_path_buf) }
+    pub fn config(&self) -> CloakConfig { self.lock_inner().config.clone() }
+    pub fn update_config(&self, f: impl FnOnce(&mut CloakConfig)) -> CloakConfig {
+        let mut g = self.lock_inner();
+        f(&mut g.config);
+        g.models_cache.clear();
+        g.config.clone()
+    }
+    pub fn spend_snapshot(&self) -> SpendSnapshot { self.lock_inner().spend_ledger.snapshot(Utc::now()) }
+    pub fn all_spend_receipts(&self) -> Vec<SpendReceipt> { self.lock_inner().spend_ledger.all_receipts() }
+    pub fn clear_spend_receipts(&self) { self.lock_inner().spend_ledger.clear_history(); }
+    pub fn quarantined_spend_ledger(&self) -> Option<PathBuf> { self.lock_inner().spend_ledger.quarantined_file_path().map(Path::to_path_buf) }
     pub fn recover_corrupt_spend_ledger(&self, carry_forward_micro_usd: u64) -> Option<String> {
-        self.inner.lock().unwrap().spend_ledger.acknowledge_and_reset_corrupt_ledger(carry_forward_micro_usd, Utc::now()).map(|p| p.to_string_lossy().into_owned())
+        self.lock_inner().spend_ledger.acknowledge_and_reset_corrupt_ledger(carry_forward_micro_usd, Utc::now()).map(|p| p.to_string_lossy().into_owned())
     }
     pub fn create_app(&self, name: impl Into<String>) -> CreatedAppResponse {
         let clean = name.into().trim().to_string();
         let one_time_api_key = generate_app_api_key();
         let record = ConnectedAppRecord::new(if clean.is_empty() { "Connected App".into() } else { clean }, &one_time_api_key);
         let app = record.to_dto();
-        self.inner.lock().unwrap().apps.push(record);
+        self.lock_inner().apps.push(record);
         CreatedAppResponse { app, one_time_api_key }
     }
-    pub fn insert_app_record(&self, record: ConnectedAppRecord) { self.inner.lock().unwrap().apps.push(record); }
-    pub fn list_apps(&self) -> Vec<ConnectedAppDto> { self.inner.lock().unwrap().apps.iter().map(ConnectedAppRecord::to_dto).collect() }
+    pub fn insert_app_record(&self, record: ConnectedAppRecord) { self.lock_inner().apps.push(record); }
+    pub fn list_apps(&self) -> Vec<ConnectedAppDto> { self.lock_inner().apps.iter().map(ConnectedAppRecord::to_dto).collect() }
     pub fn set_app_policy(&self, app_id: Uuid, policy: ConnectedAppPolicy) {
-        if let Some(app) = self.inner.lock().unwrap().apps.iter_mut().find(|a| a.id == app_id) { app.policy = policy; }
+        if let Some(app) = self.lock_inner().apps.iter_mut().find(|a| a.id == app_id) { app.policy = policy; }
     }
     pub fn remove_app(&self, app_id: Uuid) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         let before = g.apps.len();
         g.apps.retain(|a| a.id != app_id);
         g.redaction_maps.remove(&app_id);
         g.memories.remove(&app_id);
         g.apps.len() != before
     }
-    pub fn list_recent_activity(&self) -> Vec<ActivityEntryDto> { self.inner.lock().unwrap().activity.iter().cloned().collect() }
+    pub fn list_recent_activity(&self) -> Vec<ActivityEntryDto> { self.lock_inner().activity.iter().cloned().collect() }
     fn record_activity(&self, entry: ActivityEntryDto) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         g.activity.push_front(entry);
         while g.activity.len() > MAX_ACTIVITY_ENTRIES { g.activity.pop_back(); }
     }
     pub fn smart_private_plan(&self, preset: SmartPrivatePreset, ready: impl Fn(DoorRoute) -> bool) -> Vec<DoorRoute> {
-        let g = self.inner.lock().unwrap();
+        let g = self.lock_inner();
         g.provider_health.plan(preset, g.config.security_profile(), ready, Instant::now())
     }
     fn record_outcome(&self, route: DoorRoute, model: Option<&str>, failure: Option<&str>, accepted_paid_work: bool) {
-        self.inner.lock().unwrap().provider_health.record_for_model(route, model, failure, accepted_paid_work, Instant::now());
+        self.lock_inner().provider_health.record_for_model(route, model, failure, accepted_paid_work, Instant::now());
     }
     fn app_policy(&self, app_id: Uuid) -> Option<ConnectedAppPolicy> {
-        self.inner.lock().unwrap().apps.iter().find(|a| a.id == app_id).map(|a| a.policy.clone())
+        self.lock_inner().apps.iter().find(|a| a.id == app_id).map(|a| a.policy.clone())
     }
     fn app_local_only(&self, app_id: Uuid) -> bool { self.app_policy(app_id).is_some_and(|p| p.local_only) }
     pub fn invalidate_models_cache(&self, route: Option<DoorRoute>) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         match route { Some(r) => { g.models_cache.remove(&r); } None => g.models_cache.clear() }
     }
     async fn models(&self, route: DoorRoute) -> Result<Vec<u8>, DoorFailure> {
-        if let Some(list) = self.inner.lock().unwrap().models_cache.get(&route).filter(|(at, _)| at.elapsed() < MODELS_CACHE_TTL).map(|(_, l)| l.clone()) {
+        if let Some(list) = self.try_lock_inner()?.models_cache.get(&route).filter(|(at, _)| at.elapsed() < MODELS_CACHE_TTL).map(|(_, l)| l.clone()) {
             return Ok(list);
         }
         let fresh = self.upstream.list_models(route).await?;
-        if route.is_cloud() { self.inner.lock().unwrap().models_cache.insert(route, (Instant::now(), fresh.clone())); }
+        if route.is_cloud() { self.lock_inner().models_cache.insert(route, (Instant::now(), fresh.clone())); }
         Ok(fresh)
     }
     async fn resolve_route_and_models(&self, app: &AdmittedApp) -> Result<Resolved, DoorFailure> {
         let (mut first_refusal, mut first_failure) = (None, None);
         for (idx, &route) in app.candidates.iter().enumerate() {
             if route.is_cloud() && self.app_local_only(app.id) { continue; }
-            let profile = self.inner.lock().unwrap().config.security_profile();
+            let profile = self.try_lock_inner()?.config.security_profile();
             if let Some(refusal) = profile.route_refusal(route) { first_refusal.get_or_insert(refusal); continue; }
             let loaded = match self.models(route).await {
                 Ok(_) if route.is_cloud() && self.app_local_only(app.id) => Err(cloud_switched_off()),
@@ -281,10 +292,10 @@ impl DoorState {
         anthropic: bool,
     ) -> Result<(DoorRoute, Vec<u8>, String), DoorFailure> {
         let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let (mut first_refusal, mut first_failure, mut first_incompat) = (None, None, None);
+        let (mut first_refusal, mut first_failure, mut first_incompat, mut first_busy) = (None, None, None, None);
         for (idx, &route) in app.candidates.iter().enumerate() {
             if route.is_cloud() && self.app_local_only(app.id) { continue; }
-            let profile = self.inner.lock().unwrap().config.security_profile();
+            let profile = self.try_lock_inner()?.config.security_profile();
             if let Some(refusal) = profile.route_refusal(route) { first_refusal.get_or_insert(refusal); continue; }
             let loaded = match self.models(route).await {
                 Ok(_) if route.is_cloud() && self.app_local_only(app.id) => Err(cloud_switched_off()),
@@ -315,10 +326,17 @@ impl DoorState {
                             }
                         }
                     }
+                    if idx + 1 < app.candidates.len() && self.lock_inner().provider_health.is_model_busy(route, &model, Instant::now()) {
+                        first_busy.get_or_insert((route, list, model));
+                        continue;
+                    }
                     return Ok((route, list, model));
                 }
                 Err(e) => { first_failure.get_or_insert(e); }
             }
+        }
+        if let Some(busy_fallback) = first_busy {
+            return Ok(busy_fallback);
         }
         Err(first_incompat
             .or(first_failure)
@@ -326,7 +344,7 @@ impl DoorState {
             .unwrap_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", "No configured route is available for this app.")))
     }
     fn refusal_before_send(&self, app_id: Uuid, route: DoorRoute) -> Option<DoorFailure> {
-        let paused = self.inner.lock().unwrap().config.door_paused;
+        let paused = self.lock_inner().config.door_paused;
         let policy = self.app_policy(app_id);
         if paused {
             Some(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "connected_apps_paused", "Connected apps are paused in Cloak. Resume connected apps to send new requests."))
@@ -339,7 +357,7 @@ impl DoorState {
     async fn reworded(&self, id: Uuid, asked: &Asked) -> Result<(String, Vec<Value>), DoorFailure> {
         let Some(reword) = self.reworder.get() else { return Err(RewriteStop::Stopped.into()); };
         let mem = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.try_lock_inner()?;
             if g.apps.iter().any(|a| a.id == id) || g.boxes.contains_key(&id) {
                 Arc::clone(g.memories.entry(id).or_default())
             } else { Arc::default() }
@@ -347,7 +365,7 @@ impl DoorState {
         mem.lock().await.rewrite(asked, reword).await
     }
     async fn rotate_identity(&self, id: Uuid) {
-        let mem = self.inner.lock().unwrap().memories.get(&id).cloned();
+        let mem = self.lock_inner().memories.get(&id).cloned();
         if let Some(m) = mem { m.lock().await.rotate_identity(); }
     }
 }
@@ -460,19 +478,19 @@ impl GuestDoor {
         Self { state, line: GuestLine { connections, runtime: tokio::runtime::Handle::current(), open: Arc::new(AtomicUsize::new(0)) }, closed }
     }
     pub fn pass(&self, conversation: Uuid, route: DoorRoute) -> String {
-        self.state.inner.lock().unwrap().boxes.entry(conversation).or_insert_with(|| {
+        self.state.lock_inner().boxes.entry(conversation).or_insert_with(|| {
             let pass = generate_app_api_key();
             AgentBox { fingerprint: hash_api_key(&pass), pass, route }
         }).pass.clone()
     }
     pub fn reworded(&self, conversation: Uuid) -> Option<String> {
-        let g = self.state.inner.lock().unwrap();
+        let g = self.state.lock_inner();
         g.boxes.contains_key(&conversation).then(|| g.memories.get(&conversation)?.try_lock().ok()?.reworded()).flatten()
     }
     pub fn line(&self) -> GuestLine { self.line.clone() }
     pub fn close(self) {
         {
-            let mut g = self.state.inner.lock().unwrap();
+            let mut g = self.state.lock_inner();
             let inner = &mut *g;
             for (conv, _) in inner.boxes.drain() { inner.redaction_maps.remove(&conv); inner.memories.remove(&conv); }
         }
@@ -659,7 +677,7 @@ impl AdmittedApp {
 fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<AdmittedApp, DoorFailure> {
     check_browser_origin(headers)?;
     let presented = extract_bearer_or_api_key(headers)?;
-    let mut g = state.inner.lock().unwrap();
+    let mut g = state.try_lock_inner()?;
     if side == Side::Guest {
         let fp = hash_api_key(&presented);
         let mut found = None;
@@ -952,7 +970,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     };
     let neural = state.neural_pii.get().cloned();
     let (protected_bytes, masked_count, degraded_reason) = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = match state.try_lock_inner() { Ok(g) => g, Err(e) => return e.into_http_response(anthropic) };
         let map = g.redaction_maps.entry(admitted.id).or_default();
         match PrivacyShield::protect_request_json_with_neural(&shield_input, map, &shield_policy, neural.as_deref()) {
             Ok(p) => (p.data, p.masked_count, p.degraded_privacy_reason),
@@ -983,7 +1001,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             return err.into_http_response(anthropic);
         }
         let (decision, held_micro_usd) = {
-            let mut g = state.inner.lock().unwrap();
+            let mut g = match state.try_lock_inner() { Ok(g) => g, Err(e) => return e.into_http_response(anthropic) };
             let (funding_kind, network, provider, asset) = match (route, g.config.venice_pays) {
                 (DoorRoute::Zkapi, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Ethereum), "zkapi", "ETH"),
                 (DoorRoute::Venice, VenicePays::Key) => (SpendFundingKind::AccountCredit, None, "venice", "Venice credits"),
@@ -1029,7 +1047,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                         }
                         Ok(None) => {}
                         Err(msg) => {
-                            state.inner.lock().unwrap().spend_ledger.release(id, false);
+                            state.lock_inner().spend_ledger.release(id, false);
                             let err = DoorFailure::new(StatusCode::FORBIDDEN, "permission_budget_exhausted", msg);
                             log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
                             return err.into_http_response(anthropic);
@@ -1050,29 +1068,30 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     }
     // Re-check live SecurityProfile right before send for ALL callers (including guest agents).
     if let Some(refusal) = state.config().security_profile().route_refusal(route) {
-        if let Some(res_id) = reservation_id { state.inner.lock().unwrap().spend_ledger.release(res_id, false); }
+        if let Some(res_id) = reservation_id { state.lock_inner().spend_ledger.release(res_id, false); }
         if let Some(ref mut ph) = perm_hold { ph.release(); }
         let err = DoorFailure::security_profile_blocked(refusal);
         log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
         return err.into_http_response(anthropic);
     }
     if !admitted.agent && let Some(err) = state.refusal_before_send(admitted.id, route) {
-        if let Some(res_id) = reservation_id { state.inner.lock().unwrap().spend_ledger.release(res_id, false); }
+        if let Some(res_id) = reservation_id { state.lock_inner().spend_ledger.release(res_id, false); }
         if let Some(ref mut ph) = perm_hold { ph.release(); }
         log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
         return err.into_http_response(anthropic);
     }
     let is_streaming_compat = streaming && matches!(wire, WireFormat::ChatCompletions) && matches!(route, DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes);
     if is_streaming_compat {
-        let map = shield_policy.mask_entities.then(|| state.inner.lock().unwrap().redaction_maps.get(&admitted.id).cloned()).flatten();
+        let map = shield_policy.mask_entities.then(|| state.lock_inner().redaction_maps.get(&admitted.id).cloned()).flatten();
         let mut rx = match state.upstream.complete_stream(route, outbound_bytes, &identity, map).await {
             Ok(rx) => rx,
             Err(err) => {
                 let uncharged = hold::nothing_charged(&err);
-                if let Some(res_id) = reservation_id { let mut g = state.inner.lock().unwrap(); if uncharged { g.spend_ledger.release(res_id, true); } else { g.spend_ledger.mark_ambiguous(res_id); } }
+                if let Some(res_id) = reservation_id { let mut g = state.lock_inner(); if uncharged { g.spend_ledger.release(res_id, true); } else { g.spend_ledger.mark_ambiguous(res_id); } }
                 if let Some(ref mut ph) = perm_hold { if uncharged { ph.release(); } else { ph.charge_ambiguous(); } }
-                state.record_outcome(route, Some(&model), Some(err.code), reservation_id.is_some() && !uncharged);
+                state.record_outcome(route, Some(&model), Some(err.code), is_accepted_paid_work_uncertain(err.code, reservation_id.is_some()));
                 log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), format!("Upstream error ({}).", err.code), started);
+                if leaves_tor_circuit_in_doubt(err.code) { state.rotate_identity(admitted.id).await; }
                 return err.into_http_response(anthropic);
             }
         };
@@ -1083,22 +1102,31 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             let mut ph = perm_hold;
             let mut settled = false;
             while let Some(ev) = rx.recv().await {
-                if let StreamEvent::Completed { ref usage, .. } = ev {
+                if let StreamEvent::Failed { ref code, .. } = ev {
+                    st.record_outcome(route, Some(&m_id), Some(code), is_accepted_paid_work_uncertain(code, reservation_id.is_some()));
+                    if leaves_tor_circuit_in_doubt(code) { st.rotate_identity(admitted.id).await; }
+                }
+                if let StreamEvent::Completed { ref usage, cost, .. } = ev {
                     if let Some(res_id) = reservation_id {
-                        let synth = serde_json::to_vec(&json!({"usage": usage.as_ref().map(|u| json!({"prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens}))})).unwrap_or_default();
-                        let mut g = st.inner.lock().unwrap();
-                        match hold::charge_detailed(&synth, pricing, route) {
-                            hold::ChargeOutcome::Reported { compute_micro_usd, diem_micro_usd, usd_micro_usd } => {
-                                g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Reported), diem_micro_usd, usd_micro_usd);
-                                if let Some(ref mut h) = ph { h.settle(compute_micro_usd); }
-                            }
-                            hold::ChargeOutcome::Estimated { compute_micro_usd } => {
-                                g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Estimated), None, None);
-                                if let Some(ref mut h) = ph { h.settle(compute_micro_usd); }
-                            }
-                            hold::ChargeOutcome::Unknown => {
-                                g.spend_ledger.mark_ambiguous_with_source(res_id, SpendCostSource::Unknown);
-                                if let Some(ref mut h) = ph { h.charge_ambiguous(); }
+                        let mut g = st.lock_inner();
+                        if let Some(vc) = cost && let Some(compute_micro_usd) = vc.total_compute_micro_usd() {
+                            g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Reported), vc.diem_micro_units(), vc.usd_micro_units());
+                            if let Some(ref mut h) = ph { h.settle(compute_micro_usd); }
+                        } else {
+                            let synth = serde_json::to_vec(&json!({"usage": usage.as_ref().map(|u| json!({"prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens}))})).unwrap_or_default();
+                            match hold::charge_detailed(&synth, pricing, route) {
+                                hold::ChargeOutcome::Reported { compute_micro_usd, diem_micro_usd, usd_micro_usd } => {
+                                    g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Reported), diem_micro_usd, usd_micro_usd);
+                                    if let Some(ref mut h) = ph { h.settle(compute_micro_usd); }
+                                }
+                                hold::ChargeOutcome::Estimated { compute_micro_usd } => {
+                                    g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Estimated), None, None);
+                                    if let Some(ref mut h) = ph { h.settle(compute_micro_usd); }
+                                }
+                                hold::ChargeOutcome::Unknown => {
+                                    g.spend_ledger.mark_ambiguous_with_source(res_id, SpendCostSource::Unknown);
+                                    if let Some(ref mut h) = ph { h.charge_ambiguous(); }
+                                }
                             }
                         }
                     }
@@ -1114,7 +1142,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 if let Some(frame) = crate::provider_stream::encode_openai_sse_chunk(&m_id, &ev) && tx.send(Ok(bytes::Bytes::from(frame))).await.is_err() { break; }
             }
             if !settled {
-                if let Some(res_id) = reservation_id { st.inner.lock().unwrap().spend_ledger.mark_ambiguous_with_source(res_id, SpendCostSource::Unknown); }
+                if let Some(res_id) = reservation_id { st.lock_inner().spend_ledger.mark_ambiguous_with_source(res_id, SpendCostSource::Unknown); }
                 if let Some(ref mut h) = ph { h.charge_ambiguous(); }
             }
         });
@@ -1136,13 +1164,13 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         Err(err) => {
             let uncharged = hold::nothing_charged(&err);
             if let Some(res_id) = reservation_id {
-                let mut g = state.inner.lock().unwrap();
+                let mut g = state.lock_inner();
                 if uncharged { g.spend_ledger.release(res_id, true); } else { g.spend_ledger.mark_ambiguous(res_id); }
             }
             if let Some(ref mut ph) = perm_hold {
                 if uncharged { ph.release(); } else { ph.charge_ambiguous(); }
             }
-            state.record_outcome(route, Some(&model), Some(err.code), reservation_id.is_some() && !uncharged);
+            state.record_outcome(route, Some(&model), Some(err.code), is_accepted_paid_work_uncertain(err.code, reservation_id.is_some()));
             log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), format!("Upstream error ({}).", err.code), started);
             if leaves_tor_circuit_in_doubt(err.code) { state.rotate_identity(admitted.id).await; }
             return err.into_http_response(anthropic);
@@ -1152,7 +1180,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     let answered = if route == DoorRoute::Venice && names_other_model(&raw_completion, &model) {
         Err(venice_other_model())
     } else {
-        let map = shield_policy.mask_entities.then(|| state.inner.lock().unwrap().redaction_maps.get(&admitted.id).cloned()).flatten();
+        let map = shield_policy.mask_entities.then(|| state.lock_inner().redaction_maps.get(&admitted.id).cloned()).flatten();
         let (final_openai, restored) = match map {
             Some(m) => PrivacyShield::restore_completion_json(&raw_completion, &m),
             None => (raw_completion, 0),
@@ -1169,7 +1197,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             if let Some((res_id, outcome)) = settlement {
                 let mut is_unknown = false;
                 let settled = {
-                    let mut g = state.inner.lock().unwrap();
+                    let mut g = state.lock_inner();
                     match outcome {
                         hold::ChargeOutcome::Reported { compute_micro_usd, diem_micro_usd, usd_micro_usd } => {
                             g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Reported), diem_micro_usd, usd_micro_usd);
@@ -1208,12 +1236,21 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             resp
         }
         Err(err) => {
-            if let Some((res_id, _)) = settlement { state.inner.lock().unwrap().spend_ledger.mark_ambiguous(res_id); }
+            if let Some((res_id, _)) = settlement { state.lock_inner().spend_ledger.mark_ambiguous(res_id); }
             if let Some(ref mut ph) = perm_hold { ph.charge_ambiguous(); }
             log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), err.message.clone(), started);
             err.into_http_response(anthropic)
         }
     }
+}
+
+fn is_accepted_paid_work_uncertain(code: &str, has_reservation: bool) -> bool {
+    has_reservation && matches!(
+        code,
+        "accepted_outcome_uncertain" | "payment_outcome_uncertain" | "settlement_ambiguous"
+            | "surplus_payment_uncertain" | "deposit_persist_failed"
+            | "pay_invalid_held" | "pay_invalid_answer" | "pay_stream_closed"
+    )
 }
 
 fn leaves_tor_circuit_in_doubt(code: &str) -> bool {

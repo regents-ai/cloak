@@ -4,7 +4,7 @@
 use cloak_core::{NormalizedTokenUsage, RedactionMap, StreamingUnscrubber};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use crate::{chat_stream::{ChatStream, ChatStreamError, StreamToolCall, VeniceCost}, error::DoorFailure};
+use crate::{chat_stream::{ChatStream, ChatStreamError, MAX_STREAM_TOOL_CALL_INDEX, StreamToolCall, VeniceCost}, error::DoorFailure};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(tag = "type", rename_all = "camelCase")]
 pub enum StreamEvent {
@@ -18,16 +18,54 @@ pub enum StreamEvent {
     Cancelled { upstream_confirmed: bool },
 }
 
-/// Drives incremental OpenAI-compatible SSE bytes into [`StreamEvent`]s (text-only alias restoration).
+/// Drives incremental OpenAI-compatible SSE bytes into [`StreamEvent`]s (text & reasoning alias restoration, never tool_calls).
 pub struct IncrementalSseTranslator {
-    parser: ChatStream, unscrubber: Option<StreamingUnscrubber>, served_host: String,
-    started: bool, finished: bool, emitted_tool_len: Vec<usize>,
+    parser: ChatStream,
+    unscrubber: Option<StreamingUnscrubber>,
+    reasoning_unscrubber: Option<StreamingUnscrubber>,
+    served_host: String,
+    started: bool,
+    finished: bool,
+    emitted_tool_state: Vec<(bool, usize)>,
 }
 
 impl IncrementalSseTranslator {
     pub fn new(served_host: impl Into<String>, model: Option<String>, redaction_map: Option<RedactionMap>) -> Self {
-        Self { parser: ChatStream::new(model), unscrubber: redaction_map.map(StreamingUnscrubber::new), served_host: served_host.into(), started: false, finished: false, emitted_tool_len: Vec::new() }
+        let reasoning_unscrubber = redaction_map.clone().map(StreamingUnscrubber::new);
+        Self {
+            parser: ChatStream::new(model),
+            unscrubber: redaction_map.map(StreamingUnscrubber::new),
+            reasoning_unscrubber,
+            served_host: served_host.into(),
+            started: false,
+            finished: false,
+            emitted_tool_state: Vec::new(),
+        }
     }
+
+    pub fn is_finished(&self) -> bool { self.finished }
+
+    fn flush_unscrubbers(&mut self, out: &mut Vec<StreamEvent>) {
+        if let Some(u) = &mut self.unscrubber {
+            let tail = u.finish();
+            if !tail.is_empty() { out.push(StreamEvent::TextDelta { text: tail }); }
+        }
+        if let Some(u) = &mut self.reasoning_unscrubber {
+            let tail = u.finish();
+            if !tail.is_empty() { out.push(StreamEvent::ReasoningDelta { text: tail }); }
+        }
+    }
+
+    /// Flushes any buffered aliases and emits `stream_unfinished` when upstream hits EOF before `[DONE]`.
+    pub fn finish_eof(&mut self) -> Vec<StreamEvent> {
+        if self.finished { return Vec::new(); }
+        self.finished = true;
+        let mut out = Vec::new();
+        self.flush_unscrubbers(&mut out);
+        out.push(stream_error_event(&ChatStreamError::Unfinished));
+        out
+    }
+
     pub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<StreamEvent> {
         if self.finished { return Vec::new(); }
         let (mut out, prev_r, prev_u) = (Vec::new(), self.parser.reasoning_text().len(), self.parser.normalized_usage().cloned());
@@ -42,13 +80,20 @@ impl IncrementalSseTranslator {
                     if !safe.is_empty() { out.push(StreamEvent::TextDelta { text: safe }); }
                 }
                 let r_all = self.parser.reasoning_text();
-                if r_all.len() > prev_r { out.push(StreamEvent::ReasoningDelta { text: r_all[prev_r..].to_string() }); }
+                if r_all.len() > prev_r {
+                    let raw_r = &r_all[prev_r..];
+                    let safe_r = match &mut self.reasoning_unscrubber { Some(u) => u.push(raw_r), None => raw_r.to_string() };
+                    if !safe_r.is_empty() { out.push(StreamEvent::ReasoningDelta { text: safe_r }); }
+                }
                 for tc in self.parser.tool_calls() {
-                    if self.emitted_tool_len.len() <= tc.index { self.emitted_tool_len.resize(tc.index + 1, 0); }
-                    let prev = self.emitted_tool_len[tc.index];
-                    if tc.arguments.len() > prev || (prev == 0 && (tc.id.is_some() || !tc.name.is_empty())) {
-                        let arguments_delta = tc.arguments[prev..].to_string();
-                        self.emitted_tool_len[tc.index] = tc.arguments.len();
+                    if tc.index > MAX_STREAM_TOOL_CALL_INDEX { continue; }
+                    if self.emitted_tool_state.len() <= tc.index {
+                        self.emitted_tool_state.resize(tc.index + 1, (false, 0));
+                    }
+                    let (header_emitted, prev_len) = self.emitted_tool_state[tc.index];
+                    if tc.arguments.len() > prev_len || (!header_emitted && (tc.id.is_some() || !tc.name.is_empty())) {
+                        let arguments_delta = tc.arguments[prev_len..].to_string();
+                        self.emitted_tool_state[tc.index] = (true, tc.arguments.len());
                         out.push(StreamEvent::ToolCallDelta { index: tc.index, id: tc.id.clone(), name: (!tc.name.is_empty()).then(|| tc.name.clone()), arguments_delta });
                     }
                 }
@@ -57,11 +102,15 @@ impl IncrementalSseTranslator {
                 }
                 if self.parser.is_done() {
                     self.finished = true;
-                    if let Some(u) = &mut self.unscrubber { let tail = u.finish(); if !tail.is_empty() { out.push(StreamEvent::TextDelta { text: tail }); } }
+                    self.flush_unscrubbers(&mut out);
                     out.push(StreamEvent::Completed { finish_reason: self.parser.finish_reason().unwrap_or("stop").into(), usage: self.parser.normalized_usage().cloned(), cost: self.parser.cost(), tool_calls: self.parser.tool_calls().to_vec() });
                 }
             }
-            Err(err) => { self.finished = true; out.push(stream_error_event(&err)); }
+            Err(err) => {
+                self.finished = true;
+                self.flush_unscrubbers(&mut out);
+                out.push(stream_error_event(&err));
+            }
         }
         out
     }
@@ -114,5 +163,25 @@ mod tests {
         if let StreamEvent::Completed { finish_reason, usage, tool_calls, .. } = done[0] {
             assert_eq!((finish_reason.as_str(), usage.as_ref().unwrap().cached_prompt_tokens, tool_calls[0].arguments.as_str()), ("tool_calls", Some(4), "{\"to\":\"[EMAIL_1]\"}"));
         }
+    }
+
+    #[test]
+    fn unscrubs_reasoning_deltas_dedups_empty_arg_tool_calls_and_flushes_on_eof() {
+        let mut map = RedactionMap::new();
+        let _ = map.mask("Email alice@example.com", &[]);
+        let mut tr = IncrementalSseTranslator::new("openrouter.ai", Some("m".into()), Some(map));
+        let mut events = Vec::new();
+        events.extend(tr.push_bytes(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Check [EM\"}}]}\n\n"));
+        events.extend(tr.push_bytes(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"AIL_1]\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"\"}}]}}]}\n\n"));
+        // Subsequent chunk MUST NOT re-emit empty-args ToolCallDelta!
+        events.extend(tr.push_bytes(b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi [EM\"}}]}\n\n"));
+        events.extend(tr.push_bytes(b"data: {\"choices\":[{\"delta\":{\"content\":\"AIL_1]\"}}]}\n\n"));
+        // Premature EOF before [DONE] MUST flush unscrubber and emit stream_unfinished!
+        events.extend(tr.finish_eof());
+        let reasoning: String = events.iter().filter_map(|e| match e { StreamEvent::ReasoningDelta { text } => Some(text.as_str()), _ => None }).collect();
+        assert_eq!(reasoning, "Check alice@example.com");
+        let tc_deltas: Vec<_> = events.iter().filter(|e| matches!(e, StreamEvent::ToolCallDelta { .. })).collect();
+        assert_eq!(tc_deltas.len(), 1, "empty-args tool call must emit exactly once");
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Failed { code, .. } if code == "stream_unfinished")));
     }
 }

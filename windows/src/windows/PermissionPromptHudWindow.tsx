@@ -12,7 +12,7 @@ const respondPermission = (p: ContextPermissionPrompt, d: ContextPermissionDecis
 export function PermissionPromptHudWindow({ initialPrompt, onResolvedBrowserPreview }: { initialPrompt?: ContextPermissionPrompt; onResolvedBrowserPreview?: (decision: ContextPermissionDecision) => void }) {
   const [selected, setSelected] = useState<AiProfileCategory[]>(ALL_CATEGORIES);
   const reset = useCallback(() => setSelected(ALL_CATEGORIES), []);
-  const { prompt, acceptPrompt, decide, failClosed } = useHudPrompt({ initialPrompt, samplePrompt: SAMPLE_PROMPT, subscribe: cloakIpc.onPermissionPrompt, resolveIpc: respondPermission, failClosedDecision: DENY_DECISION, onIncoming: reset, onResolvedBrowserPreview });
+  const { prompt, acceptPrompt, decide, failClosed } = useHudPrompt({ initialPrompt, samplePrompt: SAMPLE_PROMPT, subscribe: cloakIpc.onPermissionPrompt, resolveIpc: respondPermission, failClosedDecision: DENY_DECISION, windowLabel: "permission", onIncoming: reset, onResolvedBrowserPreview });
 
   useEffect(() => {
     if (!isTauriRuntime()) return;

@@ -1,0 +1,2 @@
+{"state":{"frameKind":"none","reqVerdict":"idle","respSecretScrubbed":false,"respInjectionBlocked":false,"budgetRemaining":1,"grantRetained":true,"batchBypassViol":false,"injectionSkipViol":false,"budgetFailOpenViol":false}}
+{"action":"InspectDualServerResponse","state":{"frameKind":"respSecretAndInjection","respSecretScrubbed":true,"respInjectionBlocked":false,"reqVerdict":"forwarded","injectionSkipViol":true}}

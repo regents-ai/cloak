@@ -7,7 +7,7 @@ struct TaskmarketFFITests {
     private struct DirReq: Encodable { let dataDir: String }
     private struct ConfigDTO: Decodable { let enabled, paused, requireTor: Bool; let baseUrl: String; let chainId: UInt64; let torSocksUnixPath: String? }
     private struct GateDTO: Decodable { let allowed, requireTor: Bool; let torSocksUnixPath: String? }
-    private struct WalletStatusDTO: Decodable { let configured, keyStoredInVault: Bool; let walletAddress: String? }
+    private struct WalletStatusDTO: Decodable { let configured, keyStoredInVault: Bool; let walletAddress: String?; let secretBacking: String?; let secretBackingOsManaged: Bool? }
     private struct LeakScanDTO: Decodable { let passed: Bool; let secretCount, piiCount: Int; let binaryUnscanned: Bool? }
     private struct CheckReportDTO: Decodable { let passed: Bool }
     private struct ArtifactDTO: Decodable { let artifactId, taskId, role, frozenSha256: String; let frozenKeccak256: String?; let checkReport: CheckReportDTO; let leakScan: LeakScanDTO }
@@ -90,5 +90,16 @@ struct TaskmarketFFITests {
         let policy = SpendPolicy(enabled: true, dailyLimitMicroUSD: 15_000_000, monthlyLimitMicroUSD: 100_000_000, perCallLimitMicroUSD: 5_000_000, allowedNetworks: [.base, .tempo]); let encoded = try JSONEncoder().encode(policy); let json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(json["perCallLimitMicroUSD"] as? UInt64 == 5_000_000)
         #expect(json["dailyLimitMicroUSD"] as? UInt64 == 15_000_000)
+        // Companion Golden JSON contract decode + redaction (allowing txHash while blocking path leaks) + FFI fail-closed
+        let golden = """
+        {"version":1,"platform":"macos","deviceName":"Sean's Mac Studio","securityProfile":"privateCloud","appsPaused":false,"connectedAppCount":2,"earn":{"providers":[{"id":"darkbloom","name":"Darkbloom","status":"serving","canControl":true,"activeModel":"Qwen 3.8 27B","pausedByQoS":false,"requestsServed":42,"earnedMicroUSD":3400000,"formattedEarnedUSD":"$3.40","settlement":"0% Regents cut · EigenLayer","detail":"Serving idle compute"},{"id":"antseed","name":"Antseed","status":"coming_soon","canControl":false,"pausedByQoS":false,"requestsServed":0,"settlement":"P2P USDC on Base","detail":"Peer-to-peer AI inference marketplace"}]},"taskmarket":{"status":"running","canControl":true,"workerEnabled":true,"autoAccept":false,"pausedByQoS":false,"activeTaskCount":1,"queuedTaskCount":1,"completedTaskCount":14,"totalEarnedMicroUSD":42500000,"formattedEarnedUSD":"$42.50","pendingEscrowMicroUSD":12000000,"formattedPendingUSD":"$12.00","settlement":"Tempo OUSD · MPP","activeModel":"Qwen 3.8 27B","detail":"1 active · 1 awaiting approval","activeTasks":[{"id":"6f9619ff-8b86-d011-b42d-00cf4fc964ff","title":"Claim task TM-8942","requester":"daydreams-ops","status":"offered","rewardMicroUSD":4500000,"formattedRewardUSD":"$4.50","progress":null,"canCancel":true,"canAccept":true,"createdAt":"2026-12-09T19:40:00Z","expiresAt":"2026-12-09T19:55:00Z","txHash":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","detail":"Awaiting Face ID","pendingApprovalId":"6f9619ff-8b86-d011-b42d-00cf4fc964fe","opKind":"claimTask"}]},"updatedAt":"2026-12-09T19:55:00Z"}
+        """
+        let decoded = try JSONDecoder().decode(CloakCompanionControlStatus.self, from: Data(golden.utf8))
+        #expect(decoded.taskmarket?.activeTasks.first?.pendingApprovalId == "6f9619ff-8b86-d011-b42d-00cf4fc964fe")
+        #expect((try? CloakCompanionRedactor.validatedControlStatusData(decoded)) != nil)
+        struct TmCtrlReq: Encodable { let dataDir, securityProfile, action: String }
+        struct TmCtrlOut: Decodable { let statusCode: Int; let error: String? }
+        let blocked: TmCtrlOut = try CloakFFI.invoke("taskmarket.companion_control", params: TmCtrlReq(dataDir: dir.path, securityProfile: "localOnly", action: "start"))
+        #expect(blocked.statusCode == 403 && blocked.error == "security_profile_blocked")
     }
 }

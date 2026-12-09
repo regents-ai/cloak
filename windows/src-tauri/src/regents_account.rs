@@ -42,6 +42,9 @@ impl RegentsAccountRuntime {
         Self { manager: RegentsAccountManager::with_api_base(data_dir, SecretStore::with_local_key_file(data_dir), api_base, true).expect("test manager"), pending: Mutex::new(None) }
     }
     pub fn clear_pending(&self) { if let Ok(mut s) = self.pending.lock() { *s = None; } }
+    fn clear_pending_if_matches(&self, link_id: &str) {
+        if let Ok(mut s) = self.pending.lock() && s.as_ref().is_some_and(|p| p.link_id == link_id) { *s = None; }
+    }
     pub fn status(&self, profile: SecurityProfile) -> Result<RegentsAccountStatusDto, AppError> {
         if !profile.allows_cloud_integrations() { self.clear_pending(); }
         self.manager.status(profile).map_err(map_err)
@@ -58,10 +61,10 @@ impl RegentsAccountRuntime {
         let pending = lock_state(&self.pending)?.clone().ok_or_else(|| AppError::InvalidInput("No active Regents device link challenge. Start a new QR code.".into()))?;
         match self.manager.poll_device_link(profile, &pending).await {
             Ok(outcome) => {
-                if !matches!(outcome, DeviceLinkPollStatus::Pending { .. }) { self.clear_pending(); }
+                if !matches!(outcome, DeviceLinkPollStatus::Pending { .. }) { self.clear_pending_if_matches(&pending.link_id); }
                 Ok(RegentsAccountPollResultDto { poll: outcome.into(), status: self.manager.status(profile).map_err(map_err)? })
             }
-            Err(err @ RegentsAccountError::ChallengeExpired) => { self.clear_pending(); Err(map_err(err)) }
+            Err(err @ RegentsAccountError::ChallengeExpired) => { self.clear_pending_if_matches(&pending.link_id); Err(map_err(err)) }
             Err(err) => Err(map_err(err)),
         }
     }

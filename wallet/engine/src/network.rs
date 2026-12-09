@@ -402,6 +402,26 @@ impl Railgun {
         }
     }
 
+    pub fn unspent_note_nullifiers(
+        &self,
+        address: RailgunAddress,
+    ) -> std::collections::BTreeMap<(u32, u32), String> {
+        let notes = match self {
+            Railgun::Poi(w) => w.account_state(address).map(|s| s.notes).unwrap_or_default(),
+            Railgun::Core(w) => w.account_state(address).map(|s| s.notes).unwrap_or_default(),
+            Railgun::None { .. } => Vec::new(),
+        };
+        notes
+            .into_iter()
+            .map(|n| {
+                (
+                    (n.tree_number, n.leaf_index),
+                    format!("{:#x}", alloy::primitives::B256::from(n.nullifier)),
+                )
+            })
+            .collect()
+    }
+
     pub fn shield(&self) -> Result<ShieldBuilder, Failure> {
         match self {
             Railgun::Poi(w) => Ok(w.shield()),

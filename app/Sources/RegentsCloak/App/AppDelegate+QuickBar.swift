@@ -2,6 +2,7 @@ import AppKit
 import CloakChat
 import CloakDoor
 import CloakSupervisor
+import os
 
 /// The Quick Bar and its answers.
 extension AppDelegate {
@@ -112,7 +113,7 @@ extension AppDelegate {
                         outgoingText = try redactionMap.maskStrict(text, privateTerms: privacyPolicy.privateTerms, neuralDetector: detector, failurePolicy: privacyPolicy.neuralPIIFailurePolicy, degradedReason: &degraded).masked
                     }
                     let payload: [String: Any] = ["messages": [["role": "user", "content": outgoingText]], "stream": false]
-                    let spendLedger = SpendLedger(file: Launch.layout.wallet.appending(path: "spend-receipts.json")), spendPolicy = AppSettings.spendPolicy(in: .standard)
+                    let spendLedger = self.spendLedger, spendPolicy = AppSettings.spendPolicy(in: .standard)
                     let providerSlug = provider == "NEAR AI" ? "near" : (provider == "Surplus" ? "surplus" : "venice")
                     let isAccountCredit = provider == "NEAR AI" || (provider == "Venice" && settings.venicePays == .key) || (provider == "Surplus" && settings.surplusPays == .key)
                     let networkID: PaymentNetwork.ID? = isAccountCredit ? nil : .base, spec = networkID.map(PaymentNetwork.network(for:))
@@ -184,14 +185,26 @@ extension AppDelegate {
             let transport = Remote.surplusTransport(identity: identity) {
                 useTor ? try await self.supervisor.surplus($0) : try await self.supervisor.surplusDirect($0)
             }
+            let spendPolicy = AppSettings.spendPolicy(in: .standard)
+            let capMicro = spendPolicy.enabled ? min(settings.surplusMaxTurnMicroUSD, spendPolicy.perCallLimitMicroUSD) : settings.surplusMaxTurnMicroUSD
             let auth: SurplusAuth
+            var allowanceMicro: UInt64 = 0, walletAddress: String?, beforeFunds: Amount?
             switch settings.surplusPays {
             case .key: auth = .key(try ProviderKeychain.surplus.key())
             case .wallet:
+                if let existingGuard = settings.surplusUncertainPayment, existingGuard.expiresAt > .now {
+                    throw SurplusStop(.uncertainPaymentPending, sent: false, "Earlier signed Surplus payment is still pending verification.")
+                }
                 guard let address = try await SurplusWalletKeychain.address() else {
                     throw LocalServerDiscovery.DiscoveryError.unreachable("Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
                 }
-                auth = .wallet(Remote.veniceSigner(address: address, key: { try SurplusWalletKeychain.key() }, exchange: exchange))
+                walletAddress = address
+                if let status = try? await Remote.surplusPermit2Status(address: address, exchange: exchange) {
+                    allowanceMicro = status.permit2Allowance.units; beforeFunds = status.usdcBalance
+                }
+                auth = .wallet(
+                    Remote.veniceSigner(address: address, key: { try SurplusWalletKeychain.key() }, exchange: exchange),
+                    permit2Typed: { try await Remote.surplusPermit2Typed($0, key: { try SurplusWalletKeychain.key() }, exchange: exchange) })
             }
             let modelID = settings.surplusModel?.id.trimmingCharacters(in: .whitespacesAndNewlines)
             let chosenModel = (modelID?.isEmpty == false ? modelID! : Surplus.defaultModelID)
@@ -201,8 +214,31 @@ extension AppDelegate {
                 model: chosenModel, pays: settings.surplusPays, privacyLevel: settings.surplusPrivacyLevel,
                 requireZDR: settings.surplusRequireZDR, trustedOnly: settings.surplusTrustedOnly, routeObjective: settings.surplusRouteObjective)
             let catalog = try? await Surplus.providers(transport: transport)
-            let surplusResult = try await Surplus(auth: auth, transport: transport).complete(
-                body: surplusData, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: settings.surplusMaxTurnMicroUSD)
+            let signedFlag = OSAllocatedUnfairLock(initialState: false)
+            let surplusResult: (data: Data, receipt: SurplusTurnReceipt)
+            do {
+                surplusResult = try await Surplus(auth: auth, transport: transport).complete(
+                    body: surplusData, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: capMicro,
+                    preferPermit2Upto: settings.surplusPreferExactUsage && allowanceMicro > 0, permit2AllowanceMicroUSD: allowanceMicro,
+                    onSigning: { terms in
+                        signedFlag.withLock { $0 = true }
+                        await MainActor.run {
+                            settings.surplusUncertainPayment = SurplusPaymentGuard(
+                                address: walletAddress, amount: terms.amount, beforeUsdc: beforeFunds, submittedAt: .now,
+                                timeoutSeconds: terms.maxTimeoutSeconds, scheme: terms.scheme, nonce: terms.signedNonce)
+                        }
+                    })
+                if signedFlag.withLock({ $0 }) { settings.surplusUncertainPayment = nil }
+            } catch {
+                if signedFlag.withLock({ $0 }) {
+                    switch error.kind {
+                    case .badKey, .noFunds, .zdrUnavailable, .privacyLevelUnavailable, .modelGone, .notUSDC, .exceedsTurnSpendCap, .permit2AllowanceRequired:
+                        settings.surplusUncertainPayment = nil
+                    default: break
+                    }
+                }
+                throw error
+            }
             let receipt = surplusResult.receipt.buyerCostMicro.map { micro in
                 CloudUsageReceipt(
                     fundingKind: settings.surplusPays == .key ? .accountCredit : .walletPayment, costSource: .reported,

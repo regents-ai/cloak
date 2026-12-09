@@ -13,7 +13,8 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecurit
 }) {
   const [version, setVersion] = useState(""), [available, setAvailable] = useState(""), [status, setStatus] = useState(""), [busy, setBusy] = useState(false);
   const mounted = useRef(false), running = useRef(false), candidate = useRef<Update | null>(null), sectionRef = useRef<HTMLElement | null>(null);
-  const clearnetAllowed = securityProfile === "privateCloud", pausedTitle = updatesPausedTitle(securityProfile);
+  const clearnetAllowed = securityProfile === "privateCloud", clearnetAllowedRef = useRef(clearnetAllowed), pausedTitle = updatesPausedTitle(securityProfile);
+  clearnetAllowedRef.current = clearnetAllowed;
   const blockedMessage = `Update checks connect directly over clearnet HTTPS and are paused while ${securityProfile === "localOnly" ? "Local PC only" : "zkAPI only"} is active. Switch Allowed connections to Cloud allowed to check for updates.`;
 
   useEffect(() => {
@@ -29,8 +30,14 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecurit
     running.current = true; setBusy(true);
     const update = candidate.current;
     try {
-      if (update) { setStatus("Stopping local helpers and installing the update…"); await cloakIpc.prepareForUpdate().catch(() => {}); await update.downloadAndInstall(); }
-      else {
+      if (update) {
+        setStatus("Downloading and verifying the update…");
+        await update.download();
+        if (!mounted.current || !clearnetAllowedRef.current) { await update.close().catch(() => {}); candidate.current = null; if (mounted.current) setAvailable(""); return; }
+        setStatus("Stopping local helpers and installing the update…");
+        await cloakIpc.prepareForUpdate().catch(() => {});
+        await update.install();
+      } else {
         setStatus(updatesCheckingLabel(platform));
         const next = await check({ timeout: 15000 });
         if (!mounted.current) { await next?.close(); return; }

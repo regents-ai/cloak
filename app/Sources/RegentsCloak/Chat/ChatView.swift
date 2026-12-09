@@ -190,8 +190,32 @@ private struct ChatDetailPane: View {
     let isPopout: Bool
     let showDetails, showAgents, showNearSettings, showLlamaSettings, showLocalAccessSettings: () -> Void
 
-    @State private var showingPhone = false
-    @State private var showingCodingAgentQuickstart = false
+    private enum LocalSheet: String { case phone, codingAgentQuickstart }
+
+    private enum ActiveSheet: Identifiable {
+        case wallet
+        case tour
+        case phone
+        case codingAgentQuickstart
+        case cloudReview(Chat.CloudReviewSession)
+        case sentReceipt(SentCloudReceipt)
+        case cloudContinuation(Chat.PendingCloudContinuation)
+
+        var id: String {
+            switch self {
+            case .wallet: "wallet"
+            case .tour: "tour"
+            case .phone: "phone"
+            case .codingAgentQuickstart: "coding-agent-quickstart"
+            case .cloudReview(let s): "cloud-review-\(s.id.uuidString)"
+            case .sentReceipt(let r): "sent-receipt-\(r.id.uuidString)"
+            case .cloudContinuation(let p): "cloud-continuation-\(p.id.uuidString)"
+            }
+        }
+    }
+
+    @State private var localSheet: LocalSheet?
+    @State private var deferredLocalSheet: LocalSheet?
     @State private var deletingUnreadable: UUID?
     @State private var nearTab: NearGatewayTab = .chat
     @State private var retryingKeychain = false
@@ -202,7 +226,41 @@ private struct ChatDetailPane: View {
     }
 
     private var kind: Chat.Kind { activeConversation.map(chat.kind(of:)) ?? .llama }
-    private var ownsChatSheets: Bool { isPopout ? (selection.poppedOutConversationID == chat.selection) : (selection.poppedOutConversationID != chat.selection) }
+    private var ownsGlobalSheets: Bool { isPopout ? (selection.poppedOutConversationID == chat.selection) : (selection.poppedOutConversationID != chat.selection) }
+    private func ownsConversation(_ id: UUID) -> Bool { isPopout ? (fixedConversationID == id) : (selection.poppedOutConversationID != id) }
+    private func ownsReceipt(_ receipt: SentCloudReceipt) -> Bool {
+        if let ownerID = chat.conversations.first(where: { $0.turns.contains(where: { $0.id == receipt.turnID }) })?.id {
+            return ownsConversation(ownerID)
+        }
+        return ownsGlobalSheets
+    }
+
+    private var currentActiveSheet: ActiveSheet? {
+        if let pending = chat.pendingCloudContinuation, ownsConversation(pending.sourceConversationID) { return .cloudContinuation(pending) }
+        if let review = chat.reviewingCloudRequest, ownsConversation(review.prepared.conversationID) { return .cloudReview(review) }
+        if let receipt = chat.inspectingSentReceipt, ownsReceipt(receipt) { return .sentReceipt(receipt) }
+        if ownsGlobalSheets && chat.showingWallet { return .wallet }
+        if ownsGlobalSheets && chat.showingTour { return .tour }
+        if let local = localSheet { return local == .phone ? .phone : .codingAgentQuickstart }
+        return nil
+    }
+
+    private var activeSheetBinding: Binding<ActiveSheet?> {
+        Binding(
+            get: { currentActiveSheet },
+            set: { next in
+                guard next == nil, let dismissed = currentActiveSheet else { return }
+                switch dismissed {
+                case .wallet: chat.showingWallet = false; chat.requestedWalletTab = nil
+                case .tour: chat.showingTour = false
+                case .phone, .codingAgentQuickstart: localSheet = nil
+                case .cloudReview: chat.reviewingCloudRequest = nil; chat.cloudReviewStaleNotice = nil
+                case .sentReceipt: chat.inspectingSentReceipt = nil
+                case .cloudContinuation: chat.pendingCloudContinuation = nil
+                }
+            }
+        )
+    }
 
     private func openModeSettings() {
         let returnTo = CloakReturnLink(sphere: .chat, label: "Chat")
@@ -224,29 +282,41 @@ private struct ChatDetailPane: View {
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .sheet(isPresented: Binding(get: { ownsChatSheets && chat.showingWallet }, set: { if !$0 { chat.showingWallet = false } }), onDismiss: { chat.requestedWalletTab = nil }) {
-            WalletView(
-                wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: chat.settings,
-                nearMode: chat.nearMode, download: chat.rewordingDownload, kind: kind, tokens: activeConversation?.tokens, conversations: chat.conversations,
-                spendReceipts: AppDelegate.current?.door.spendSnapshot.recentReceipts ?? [],
-                loadAllSpendReceipts: { await AppDelegate.current?.door.allSpendReceipts() ?? [] },
-                initialTab: chat.requestedWalletTab, showDetails: showDetails, showNearSettings: showNearSettings)
-        }
-        .sheet(isPresented: Binding(get: { ownsChatSheets && chat.showingTour }, set: { if !$0 { chat.showingTour = false } })) {
-            TourView(chat: chat, showConnectedApps: showAgents, showPhonePairing: { showingPhone = true })
-        }
-        .sheet(isPresented: $showingPhone) { PhoneHandoffView(chat: chat) }
-        .sheet(isPresented: $showingCodingAgentQuickstart) {
-            CodingAgentQuickstartSheet(settings: chat.settings, showConnectedApps: showAgents, showLiveTraffic: { AppDelegate.current?.showActivityDashboard() })
-        }
-        .sheet(item: Binding(get: { ownsChatSheets ? chat.reviewingCloudRequest : nil }, set: { if $0 == nil { chat.reviewingCloudRequest = nil } })) { s in
-            CloudRequestReviewSheet(prepared: s.prepared, staleNotice: chat.cloudReviewStaleNotice, onRefresh: { chat.refreshCloudReview() }, onSend: { chat.sendReviewedCloudRequest() }, onCancel: { chat.reviewingCloudRequest = nil; chat.cloudReviewStaleNotice = nil })
-        }
-        .sheet(item: Binding(get: { ownsChatSheets ? chat.inspectingSentReceipt : nil }, set: { if $0 == nil { chat.inspectingSentReceipt = nil } })) { r in
-            SentCloudReceiptSheet(receipt: chat.sentCloudReceipts[r.turnID] ?? r, onClose: { chat.inspectingSentReceipt = nil })
-        }
-        .sheet(item: Binding(get: { ownsChatSheets ? chat.pendingCloudContinuation : nil }, set: { if $0 == nil { chat.pendingCloudContinuation = nil } })) { pending in
-            CloudContinuationSheet(chat: chat, pending: pending, showNearSettings: showNearSettings, onCancel: { chat.pendingCloudContinuation = nil })
+        .sheet(item: activeSheetBinding, onDismiss: {
+            if !chat.showingWallet { chat.requestedWalletTab = nil }
+            if let deferred = deferredLocalSheet {
+                deferredLocalSheet = nil
+                localSheet = deferred
+            }
+            if chat.pendingDraftReviewAfterContinuation {
+                chat.pendingDraftReviewAfterContinuation = false
+                chat.openDraftCloudReview()
+            }
+        }) { sheet in
+            switch sheet {
+            case .wallet:
+                WalletView(
+                    wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: chat.settings,
+                    nearMode: chat.nearMode, download: chat.rewordingDownload, kind: kind, tokens: activeConversation?.tokens, conversations: chat.conversations,
+                    spendReceipts: AppDelegate.current?.door.spendSnapshot.recentReceipts ?? [],
+                    loadAllSpendReceipts: { await AppDelegate.current?.door.allSpendReceipts() ?? [] },
+                    initialTab: chat.requestedWalletTab, showDetails: showDetails, showNearSettings: showNearSettings)
+            case .tour:
+                TourView(chat: chat, showConnectedApps: showAgents, showPhonePairing: {
+                    deferredLocalSheet = .phone
+                    chat.showingTour = false
+                })
+            case .phone:
+                PhoneHandoffView(chat: chat)
+            case .codingAgentQuickstart:
+                CodingAgentQuickstartSheet(settings: chat.settings, showConnectedApps: showAgents, showLiveTraffic: { AppDelegate.current?.showActivityDashboard() })
+            case .cloudReview(let s):
+                CloudRequestReviewSheet(prepared: s.prepared, staleNotice: chat.cloudReviewStaleNotice, onRefresh: { chat.refreshCloudReview() }, onSend: { chat.sendReviewedCloudRequest() }, onCancel: { chat.reviewingCloudRequest = nil; chat.cloudReviewStaleNotice = nil })
+            case .sentReceipt(let r):
+                SentCloudReceiptSheet(receipt: chat.sentCloudReceipts[r.turnID] ?? r, onClose: { chat.inspectingSentReceipt = nil })
+            case .cloudContinuation(let pending):
+                CloudContinuationSheet(chat: chat, pending: pending, showNearSettings: showNearSettings, onCancel: { chat.pendingCloudContinuation = nil })
+            }
         }
         .task(id: chat.supervisor.phase == .running) {
             if chat.settings.payProvider == .boundless, chat.settings.securityProfile.allowsTokenInference, chat.settings.walletTermsAccepted { await chat.wallet.refresh() }
@@ -312,7 +382,7 @@ private struct ChatDetailPane: View {
 
             if !isPopout {
                 phonePairingHeaderButton
-                CodingAgentQuickstartButton(completed: chat.settings.completedCodingAgentQuickstart) { showingCodingAgentQuickstart = true }
+                CodingAgentQuickstartButton(completed: chat.settings.completedCodingAgentQuickstart) { localSheet = .codingAgentQuickstart }
             }
 
             if isPopout {
@@ -351,14 +421,14 @@ private struct ChatDetailPane: View {
 
     @ViewBuilder private var phonePairingHeaderButton: some View {
         if let pairedName = chat.phone.state.name {
-            Button { showingPhone = true } label: {
+            Button { localSheet = .phone } label: {
                 Image(systemName: "iphone").font(.body).foregroundStyle(.green).frame(width: 26, height: 26)
             }
             .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93))
             .tip("Paired with \(pairedName) · Review chat handoff or sync .cloakvault")
             .accessibilityLabel("iPhone paired: \(pairedName)")
         } else if chat.phone.state.pending != nil {
-            Button { showingPhone = true } label: {
+            Button { localSheet = .phone } label: {
                 Label("Approve iPhone", systemImage: "iphone.badge.exclamationmark")
                     .font(.caption.weight(.medium))
             }
@@ -369,7 +439,7 @@ private struct ChatDetailPane: View {
             .accessibilityLabel("Approve pending iPhone pairing")
         } else {
             ViewThatFits(in: .horizontal) {
-                Button { showingPhone = true } label: {
+                Button { localSheet = .phone } label: {
                     Label("Pair iPhone", systemImage: "iphone")
                         .font(.caption.weight(.medium))
                         .fixedSize(horizontal: true, vertical: false)
@@ -379,7 +449,7 @@ private struct ChatDetailPane: View {
                 .tip("Pair Regents Mobile on iPhone over Wi-Fi or Tailscale (optional)")
                 .accessibilityLabel("Pair iPhone")
 
-                Button { showingPhone = true } label: {
+                Button { localSheet = .phone } label: {
                     Image(systemName: "iphone").font(.body).frame(width: 26, height: 26)
                 }
                 .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93))
@@ -445,7 +515,7 @@ private struct ChatDetailPane: View {
                     } else if kind == .near && !isPopout && nearTab == .insights {
                         NearGatewayInsightsView(chat: chat, showNearSettings: showNearSettings, openChat: { if let id = $0 { chat.selection = id }; nearTab = .chat }, openTraces: { nearTab = .traces })
                     } else {
-                        Turns(chat: chat, conversation: conversation, showAgents: showAgents, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showPhonePairing: { showingPhone = true })
+                        Turns(chat: chat, conversation: conversation, showAgents: showAgents, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showPhonePairing: { localSheet = .phone })
                         Divider()
                         Compose(chat: chat, fixedConversationID: fixedConversationID, showDetails: showDetails, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showLocalAccessSettings: showLocalAccessSettings)
                     }

@@ -2,6 +2,7 @@ import CloakChat
 import CloakControl
 import Foundation
 import Observation
+import os
 
 public enum AgentPermissionScope: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case readLibraryFiles = "read_library_files", readAIProfile = "read_ai_profile", readMemory = "read_memory"
@@ -155,18 +156,44 @@ public final class PermissionCenter {
 
     public private(set) var grants: [PermissionGrant] = []
     public private(set) var auditLog: [PermissionAuditEvent] = []
+    public private(set) var lastPersistenceError: String?
     @ObservationIgnored public var onRequestPermission: (@MainActor (PermissionRequestPrompt) async -> PermissionDecision)?
     @ObservationIgnored public let folder: URL
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private var activeBudgetHolds: [UUID: ActiveBudgetHold] = [:]
+    @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.door", category: "permissions")
     private var grantsURL: URL { folder.appending(path: "grants.json") }
     private var auditURL: URL { folder.appending(path: "audit.json") }
 
     public init(folder: URL = PermissionCenter.defaultFolder, now: @escaping @Sendable () -> Date = { .now }) {
         self.folder = folder; self.now = now
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        if let d = try? Data(contentsOf: grantsURL), let g = try? dec.decode([PermissionGrant].self, from: d) { grants = g }
-        if let d = try? Data(contentsOf: auditURL), let a = try? dec.decode([PermissionAuditEvent].self, from: d) { auditLog = a }
+        if FileManager.default.fileExists(atPath: grantsURL.path) {
+            do {
+                let d = try Data(contentsOf: grantsURL)
+                do { grants = try dec.decode([PermissionGrant].self, from: d) }
+                catch {
+                    let backup = CorruptFileQuarantine.save(d, beside: grantsURL)
+                    logger.error("corrupt permission grants quarantined at \(backup?.lastPathComponent ?? "none", privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    lastPersistenceError = "Corrupt permission grants file was quarantined."
+                }
+            } catch {
+                logger.error("unreadable permission grants file: \(error.localizedDescription, privacy: .public)")
+                lastPersistenceError = error.localizedDescription
+            }
+        }
+        if FileManager.default.fileExists(atPath: auditURL.path) {
+            do {
+                let d = try Data(contentsOf: auditURL)
+                do { auditLog = try dec.decode([PermissionAuditEvent].self, from: d) }
+                catch {
+                    let backup = CorruptFileQuarantine.save(d, beside: auditURL)
+                    logger.error("corrupt permission audit log quarantined at \(backup?.lastPathComponent ?? "none", privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
+            } catch {
+                logger.error("unreadable permission audit log: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     private func heldMicroUSD(for grantID: UUID) -> UInt64 {
@@ -273,12 +300,20 @@ public final class PermissionCenter {
 
     public func revoke(grantID: UUID) {
         guard let idx = grants.firstIndex(where: { $0.id == grantID }) else { return }
-        let target = grants[idx]; grants[idx].revokedAt = now(); persist(grants, to: grantsURL)
+        let target = grants[idx]; grants[idx].revokedAt = now()
+        activeBudgetHolds = activeBudgetHolds.filter { !$0.value.grantIDs.contains(grantID) }
+        persist(grants, to: grantsURL)
         if let first = target.scopes.first { recordAudit(appID: target.appID, appName: target.appName, endpoint: "permission_center", scope: first, purpose: target.purpose, verdict: .revoked, detail: "Grant revoked by user.") }
     }
 
-    public func revokeAll(for appID: UUID) { revokeMatching { $0.appID == appID } }
-    public func revokeAll() { revokeMatching { _ in true } }
+    public func revokeAll(for appID: UUID) {
+        activeBudgetHolds = activeBudgetHolds.filter { $0.value.appID != appID }
+        revokeMatching { $0.appID == appID }
+    }
+    public func revokeAll() {
+        activeBudgetHolds.removeAll()
+        revokeMatching { _ in true }
+    }
     public func clearAuditLog() { auditLog = []; persist(auditLog, to: auditURL) }
 
     public func appendOutcomeAudit(appID: UUID, appName: String, endpoint: String, scope: AgentPermissionScope, purpose: String?, detail: String) {
@@ -329,6 +364,10 @@ public final class PermissionCenter {
             if !fm.fileExists(atPath: marker.path) { fm.createFile(atPath: marker.path, contents: Data(), attributes: [.posixPermissions: 0o600]) }
             let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.prettyPrinted, .sortedKeys]
             try Places.writeOwnerOnlyAtomically(try enc.encode(value), to: url, excludeFromBackup: true)
-        } catch {}
+            lastPersistenceError = nil
+        } catch {
+            logger.error("failed to persist \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            lastPersistenceError = "Couldn't save \(url.lastPathComponent): \(error.localizedDescription)"
+        }
     }
 }

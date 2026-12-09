@@ -665,30 +665,57 @@ impl SenderSidecarClient {
             configure_child_death_signal(&mut cmd);
             path
         };
-        let mut child = cmd.spawn().map_err(|e| {
-            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_spawn_failed", HELPER_START_WORDS)
-                .with_detail(format!("starting cloak-sender: {e}"))
-        })?;
-        let job = ProcessJobObject::attach_pid(child.id()).ok();
+        struct SpawnCleanup {
+            child: Option<Child>,
+            #[cfg(unix)]
+            socket_path: Option<PathBuf>,
+        }
+        impl Drop for SpawnCleanup {
+            fn drop(&mut self) {
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                #[cfg(unix)]
+                if let Some(p) = self.socket_path.take() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let mut cleanup = SpawnCleanup {
+            child: Some(cmd.spawn().map_err(|e| {
+                #[cfg(unix)]
+                let _ = std::fs::remove_file(&sock_path);
+                DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_spawn_failed", HELPER_START_WORDS)
+                    .with_detail(format!("starting cloak-sender: {e}"))
+            })?),
+            #[cfg(unix)]
+            socket_path: Some(sock_path.clone()),
+        };
+        let child_ref = cleanup.child.as_mut().unwrap();
+        let job = ProcessJobObject::attach_pid(child_ref.id()).ok();
         let io_err = |d: &str| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "sender_io_error", HELPER_START_WORDS).with_detail(d);
-        let stdin_keepalive = child.stdin.take().ok_or_else(|| io_err("no stdin pipe to cloak-sender"))?;
-        let stdout = child.stdout.take().ok_or_else(|| io_err("no stdout pipe from cloak-sender"))?;
-        let mut line = String::new();
-        let n = BufReader::new(stdout).read_line(&mut line).map_err(|e| {
-            let _ = child.kill();
-            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_boot_failed", HELPER_START_WORDS)
-                .with_detail(format!("waiting for cloak-sender's ready line: {e}"))
-        })?;
+        let stdin_keepalive = child_ref.stdin.take().ok_or_else(|| io_err("no stdin pipe to cloak-sender"))?;
+        let stdout = child_ref.stdout.take().ok_or_else(|| io_err("no stdout pipe from cloak-sender"))?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let res = BufReader::new(stdout).read_line(&mut line).map(|n| (n, line));
+            let _ = tx.send(res);
+        });
+        let (n, line) = rx.recv_timeout(Duration::from_secs(10))
+            .map_err(|_| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_boot_timeout", HELPER_START_WORDS)
+                .with_detail("timed out waiting for cloak-sender's ready line"))?
+            .map_err(|e| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_boot_failed", HELPER_START_WORDS)
+                .with_detail(format!("waiting for cloak-sender's ready line: {e}")))?;
         let trimmed = line.trim();
         #[cfg(windows)]
         let opener = {
             let addr: SocketAddr = (n > 0).then(|| trimmed.strip_prefix("ready")).flatten().and_then(|s| s.trim().parse().ok()).ok_or_else(|| {
-                let _ = child.kill();
                 DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_boot_failed", HELPER_START_WORDS)
                     .with_detail("cloak-sender announced no address to connect to")
             })?;
             if !addr.ip().is_loopback() {
-                let _ = child.kill();
                 return Err(DoorFailure::invalid(HELPER_START_WORDS)
                     .with_detail(format!("cloak-sender announced an address off this device: {addr}")));
             }
@@ -697,7 +724,6 @@ impl SenderSidecarClient {
         #[cfg(unix)]
         let opener: SenderStreamOpener = {
             if n == 0 || !trimmed.starts_with("ready") {
-                let _ = child.kill();
                 return Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_boot_failed", HELPER_START_WORDS)
                     .with_detail("cloak-sender exited before its ready line"));
             }
@@ -711,11 +737,14 @@ impl SenderSidecarClient {
                 Ok(PayConnection { stream: Box::new(stream), hang_up: Box::new(move || { let _ = peer.shutdown(Shutdown::Both); }) })
             })
         };
+        let child = cleanup.child.take().unwrap();
+        #[cfg(unix)]
+        let managed_sock = cleanup.socket_path.take();
         Ok(Self {
             opener,
             _managed: Mutex::new(Some(ManagedSenderProcess {
                 child, _stdin_keepalive: stdin_keepalive, job,
-                #[cfg(unix)] socket_path: Some(sock_path),
+                #[cfg(unix)] socket_path: managed_sock,
             })),
         })
     }
@@ -723,13 +752,19 @@ impl SenderSidecarClient {
         let opener = Arc::clone(&self.opener);
         let req_bytes = serde_json::to_vec(&request)
             .map_err(|_| DoorFailure::unreadable_request("the cloak-sender request did not serialize"))?;
+        let line = VeniceLine(Arc::new(Mutex::new(PayLine::default())));
+        let thread_line = Arc::clone(&line.0);
         let raw = tokio::task::spawn_blocking(move || {
-            let PayConnection { mut stream, .. } = opener()?;
+            let PayConnection { mut stream, hang_up } = opener()?;
+            if !thread_line.lock().unwrap_or_else(PoisonError::into_inner).opened(hang_up) {
+                return Err(DoorFailure::new(StatusCode::REQUEST_TIMEOUT, "request_cancelled", "The request was cancelled before contacting cloak-sender."));
+            }
             exchange_sender_frames(&mut stream, &req_bytes, on_keep)
         })
         .await
         .map_err(|_| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "sender_task_failed", HELPER_STOPPED_WORDS)
             .with_detail("the cloak-sender exchange task ended without a result"))??;
+        drop(line);
         unwrap_sender_answer(&raw)
     }
     async fn call_json<T: DeserializeOwned>(&self, request: Value) -> Result<T, DoorFailure> {
@@ -839,6 +874,16 @@ impl SenderSidecarClient {
             "validBefore": permit.valid_before, "nonce": permit.nonce,
         })).await
     }
+    fn expected_atomic_for_micros(origin: BridgeAsset, amount_micros: u64) -> Option<String> {
+        if !origin.is_stablecoin() || amount_micros == 0 {
+            return None;
+        }
+        let extra_zeros = origin.relay_decimals().checked_sub(6)?;
+        let mut out = amount_micros.to_string();
+        out.extend(std::iter::repeat_n('0', extra_zeros));
+        Some(out)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn execute_validated_bridge(
         &self, profile: SecurityProfile, spend_policy: &SpendPolicy, origin: BridgeAsset,
@@ -846,6 +891,12 @@ impl SenderSidecarClient {
     ) -> Result<ValidatedBridgeExecution, DoorFailure> {
         CrossRailBridgePolicy::validate(profile, spend_policy, origin, destination, recipient, quote)
             .map_err(|v| DoorFailure::new(StatusCode::FORBIDDEN, "bridge_policy_blocked", v.to_string()))?;
+        if origin.is_stablecoin() {
+            let expected_atomic = Self::expected_atomic_for_micros(origin, amount_micros);
+            if expected_atomic.as_deref() != Some(quote.amount_in_atomic.trim()) {
+                return Err(DoorFailure::new(StatusCode::BAD_REQUEST, "bridge_amount_mismatch", BAD_QUOTE_WORDS));
+            }
+        }
         match (origin, quote.execution_kind) {
             (BridgeAsset::ArcUsdc, BridgeExecutionKind::DepositAddress) => {
                 let dep = quote.deposit_address.as_deref().ok_or_else(|| DoorFailure::invalid(BAD_QUOTE_WORDS))?;
@@ -1027,14 +1078,42 @@ impl SenderSidecarClient {
         read_venice_top_up_terms(&body)
     }
     pub async fn add_venice_credit(&self, key: &str, address: &str, amount: u64, identity: &str) -> Result<VeniceTopUp, VeniceStop> {
+        self.add_venice_credit_with_guard(key, address, amount, identity, None, None, |_| Ok(())).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_venice_credit_with_guard<F>(
+        &self,
+        key: &str,
+        address: &str,
+        amount: u64,
+        identity: &str,
+        before_usdc_micro_usd: Option<u64>,
+        before_credit_micro_usd: Option<u64>,
+        mut on_signing: F,
+    ) -> Result<VeniceTopUp, VeniceStop>
+    where
+        F: FnMut(cloak_core::VeniceTopUpGuard) -> Result<(), String>,
+    {
         let terms = self.venice_top_up_terms(identity).await
             .map_err(|s| VeniceStop::new(s.kind, false, format!("the terms stopped: {}", s.detail)))?;
         if amount < terms.least { return Err(VeniceStop::new(VeniceStopKind::BelowLeast, false, "below Venice's least")); }
         let mut nonce = [0u8; 32];
         OsRng.fill_bytes(&mut nonce);
-        let transfer = VeniceTransfer::new(address, &terms, amount, Utc::now().timestamp(), nonce);
+        let now_i64 = Utc::now().timestamp();
+        let transfer = VeniceTransfer::new(address, &terms, amount, now_i64, nonce);
         let sig = self.venice_signature("venice_typed", key, "typed", transfer.typed_data(&terms)).await
             .ok_or_else(|| VeniceStop::new(VeniceStopKind::Signing, false, "the signer did not sign the payment"))?;
+        let now_u64 = now_i64.max(0) as u64;
+        let guard = cloak_core::VeniceTopUpGuard {
+            address: address.into(),
+            amount_micro_usd: amount,
+            started_at_unix: now_u64,
+            expires_at_unix: now_u64.saturating_add(terms.timeout.max(60) as u64).saturating_add(30),
+            before_usdc_micro_usd,
+            before_credit_micro_usd,
+        };
+        on_signing(guard).map_err(|e| VeniceStop::new(VeniceStopKind::Failed, false, format!("refused to transmit Venice top-up before persisting guard: {e}")))?;
         let hdrs = BTreeMap::from([("payment-signature", transfer.payment_header(&sig))]);
         let (status, body) = self.venice_whole(identity, "POST", &format!("{VENICE_API}x402/top-up"), hdrs, None).await?;
         read_venice_top_up_answer(status, &body)
@@ -1224,6 +1303,7 @@ mod tests {
         let quote = client.relay_quote(BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, WALLET, WALLET, "5000000000000000000").await.unwrap();
         assert_eq!(quote.execution_kind, BridgeExecutionKind::DepositAddress);
         assert_eq!(client.execute_validated_bridge(SecurityProfile::LocalOnly, &SpendPolicy::default(), BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, WALLET, &quote, KEY, 5_000_000).await.unwrap_err().code, "bridge_policy_blocked");
+        assert_eq!(client.execute_validated_bridge(SecurityProfile::PrivateCloud, &SpendPolicy::default(), BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, WALLET, &quote, KEY, 9_999_999).await.unwrap_err().code, "bridge_amount_mismatch");
         assert!(matches!(client.execute_validated_bridge(SecurityProfile::PrivateCloud, &SpendPolicy::default(), BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, WALLET, &quote, KEY, 5_000_000).await.unwrap(), ValidatedBridgeExecution::Deposit(_)));
     }
     #[test]

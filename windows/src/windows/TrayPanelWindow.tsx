@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -7,13 +7,13 @@ import {
 } from "lucide-react";
 import {
   DOOR_ROUTE_META, firstStop, formatMicroUsd, modelFixTitle, type ActivityEntryDto,
-  type AppStateSnapshot, type ConnectedAppDto, type GgufModelStatusDto,
+  type AppStateSnapshot, type ConnectedAppDto, type GgufCatalogSnapshotDto, type GgufModelStatusDto,
   type ManagedLlamaStatusDto, type ModelDownloadProgressEvent, type Phase3RuntimeStatusDto,
   type PinnedAppDto, type SecurityProfile, type StopPart,
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, type TrayScreen } from "../lib/ipc";
 import { downloadWord, errText, formatBytesProgress } from "../lib/format";
-import { useAsyncAction, useTauriEvent } from "../lib/hooks";
+import { useAsyncAction, useTauriEvent, useWindowReady } from "../lib/hooks";
 import { CloakTileLogo } from "../components/BrandMark";
 import { Switch } from "../components/Controls";
 import { ProgressBar } from "../components/primitives";
@@ -32,27 +32,59 @@ const StopBanner = ({ title, remedy, action }: { title: string; remedy: string; 
   </section>
 );
 
+const syncActiveDownloads = (prev: Record<string, ModelDownloadProgressEvent>, catalog: GgufCatalogSnapshotDto): Record<string, ModelDownloadProgressEvent> => {
+  const activeIds = new Set(catalog.activeDownloads ?? []), next: Record<string, ModelDownloadProgressEvent> = {};
+  for (const [id, ev] of Object.entries(prev)) {
+    if ((ev.phase === "downloading" || ev.phase === "verifying") && (catalog.activeDownloads === undefined || activeIds.has(id))) next[id] = ev;
+  }
+  for (const id of activeIds) {
+    if (next[id]) continue;
+    const model = catalog.models.find((m) => m.id === id);
+    const adapter = !model ? catalog.models.find((m) => m.unfiltered?.id === id)?.unfiltered : undefined;
+    const downloadedBytes = model?.downloadedBytes ?? adapter?.downloadedBytes ?? 0;
+    const totalBytes = Math.max(1, model?.totalBytes ?? adapter?.totalBytes ?? 1);
+    next[id] = { modelId: id, fileName: model?.filename ?? "", downloadedBytes, totalBytes, percent: Math.min(100, (downloadedBytes / totalBytes) * 100), phase: "downloading", message: "" };
+  }
+  return next;
+};
+
 export function TrayPanelWindow() {
   const [state, setState] = useState<AppStateSnapshot | null>(null), [apps, setApps] = useState<ConnectedAppDto[]>([]), [pinned, setPinned] = useState<PinnedAppDto[]>([]), [activity, setActivity] = useState<ActivityEntryDto[]>([]);
   const [phase3, setPhase3] = useState<Phase3RuntimeStatusDto | null>(null), [llama, setLlama] = useState<ManagedLlamaStatusDto | null>(null), [models, setModels] = useState<GgufModelStatusDto[]>([]), [downloads, setDownloads] = useState<Record<string, ModelDownloadProgressEvent>>({});
-  const [version, setVersion] = useState(""), [draft, setDraft] = useState(""), [choosingFor, setChoosingFor] = useState<string | null>(null), [problem, setProblem] = useState<string | null>(null);
+  const [version, setVersion] = useState(""), [draft, setDraft] = useState(""), [choosingFor, setChoosingFor] = useState<string | null>(null), [problem, setProblem] = useState<string | null>(null), [submittingDraft, setSubmittingDraft] = useState(false);
+  const refreshSeqRef = useRef(0), submittingDraftRef = useRef(false);
 
   const fail = (e: unknown) => setProblem(errText(e)), run = <T,>(p: Promise<T>, onOk?: (v: T) => void) => { setProblem(null); p.then(onOk, fail); };
-  const refresh = useEffectEvent(() => run(
-    Promise.all([cloakIpc.getAppState(), cloakIpc.listConnectedApps(), cloakIpc.getPinnedApps(), cloakIpc.listRecentActivity(), cloakIpc.getPhase3RuntimeStatus(), cloakIpc.getManagedLlamaStatus(), cloakIpc.listGgufCatalog()]),
-    ([snap, connected, pins, recent, p3, managed, catalog]) => { setState(snap); setApps(connected); setPinned(pins); setActivity(recent); setPhase3(p3); setLlama(managed); setModels(catalog.models); },
-  ));
-  const dismiss = async () => { if (isTauriRuntime()) await getCurrentWindow().hide(); };
+  const refresh = useEffectEvent(() => {
+    const seq = ++refreshSeqRef.current;
+    run(
+      Promise.all([cloakIpc.getAppState(), cloakIpc.listConnectedApps(), cloakIpc.getPinnedApps(), cloakIpc.listRecentActivity(), cloakIpc.getPhase3RuntimeStatus(), cloakIpc.getManagedLlamaStatus(), cloakIpc.listGgufCatalog()]),
+      ([snap, connected, pins, recent, p3, managed, catalog]) => {
+        if (refreshSeqRef.current !== seq) return;
+        setState(snap); setApps(connected); setPinned(pins); setActivity(recent); setPhase3(p3); setLlama(managed); setModels(catalog.models);
+        setDownloads((prev) => syncActiveDownloads(prev, catalog));
+      },
+    );
+  });
+  const dismiss = async () => { setChoosingFor(null); if (isTauriRuntime()) await cloakIpc.hideUtilityWindow("traypanel"); };
   const onKeyDown = useEffectEvent((e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); void dismiss(); } });
 
-  useTauriEvent(cloakIpc.onStateChanged, setState);
-  useTauriEvent(cloakIpc.onAppsChanged, () => { Promise.all([cloakIpc.listConnectedApps(), cloakIpc.getPinnedApps()]).then(([c, p]) => { setApps(c); setPinned(p); }, fail); });
-  useTauriEvent(cloakIpc.onActivityChanged, () => { cloakIpc.listRecentActivity().then(setActivity, fail); });
-  useTauriEvent(cloakIpc.onTorChanged, () => { cloakIpc.getPhase3RuntimeStatus().then(setPhase3, fail); });
-  useTauriEvent(cloakIpc.onModelDownloadProgress, (ev) => setDownloads((prev) => ({ ...prev, [ev.modelId]: ev })));
+  const onListenerReady = useWindowReady("traypanel", 5, cloakIpc.windowReady);
+  useTauriEvent(cloakIpc.onStateChanged, setState, onListenerReady);
+  useTauriEvent(cloakIpc.onAppsChanged, () => { Promise.all([cloakIpc.listConnectedApps(), cloakIpc.getPinnedApps()]).then(([c, p]) => { setApps(c); setPinned(p); }, fail); }, onListenerReady);
+  useTauriEvent(cloakIpc.onActivityChanged, () => { cloakIpc.listRecentActivity().then(setActivity, fail); }, onListenerReady);
+  useTauriEvent(cloakIpc.onTorChanged, () => { cloakIpc.getPhase3RuntimeStatus().then(setPhase3, fail); }, onListenerReady);
+  useTauriEvent(cloakIpc.onModelDownloadProgress, (ev) => setDownloads((prev) => {
+    if (ev.phase === "downloading" || ev.phase === "verifying") return { ...prev, [ev.modelId]: ev };
+    if (!(ev.modelId in prev)) return prev;
+    const next = { ...prev }; delete next[ev.modelId]; return next;
+  }), onListenerReady);
+  useEffect(() => {
+    if (choosingFor && !pinned.some((a) => a.id === choosingFor && a.cloud.kind === "chooseProvider")) setChoosingFor(null);
+  }, [choosingFor, pinned]);
   useEffect(() => {
     refresh(); let stopFocus: (() => void) | undefined, live = true;
-    if (isTauriRuntime()) { void getCurrentWindow().onFocusChanged(({ payload: f }) => { if (f) refresh(); }).then((u) => { if (live) stopFocus = u; else u(); }); getVersion().then(setVersion, fail); }
+    if (isTauriRuntime()) { void getCurrentWindow().onFocusChanged(({ payload: f }) => { if (f) refresh(); else setChoosingFor(null); }).then((u) => { if (live) stopFocus = u; else u(); }); getVersion().then(setVersion, fail); }
     const onKey = (e: KeyboardEvent) => onKeyDown(e); window.addEventListener("keydown", onKey);
     return () => { live = false; stopFocus?.(); window.removeEventListener("keydown", onKey); };
   }, []);
@@ -64,7 +96,15 @@ export function TrayPanelWindow() {
     catch (err) { const r = await cloakIpc.getPhase3RuntimeStatus(); setPhase3(r); if (!(part === "tor" ? r.torStop : r.vmStop)) fail(err); }
   });
   const openCloudChat = (profile: SecurityProfile) => { dismiss().then(() => cloakIpc.openNewChat(profile === "anonCloud" ? "zkapi" : "near")).catch(fail); };
-  const submitDraft = (e: FormEvent) => { e.preventDefault(); const text = draft.trim(); if (!text) return; setDraft(""); dismiss().then(() => cloakIpc.openChatWithDraft(text)).catch(fail); };
+  const submitDraft = async (e: FormEvent) => {
+    e.preventDefault();
+    const text = draft.trim();
+    if (!text || submittingDraftRef.current) return;
+    submittingDraftRef.current = true; setSubmittingDraft(true); setProblem(null);
+    try { await cloakIpc.openChatWithDraft(text); setDraft(""); await dismiss(); }
+    catch (err) { fail(err); }
+    finally { submittingDraftRef.current = false; setSubmittingDraft(false); }
+  };
 
   const active = Object.values(downloads).filter((d) => d.phase === "downloading" || d.phase === "verifying");
   const modelNames = Object.fromEntries(models.flatMap((m) => (m.unfiltered ? [[m.id, m.name], [m.unfiltered.id, "Unfiltered"]] : [[m.id, m.name]])));
@@ -124,7 +164,7 @@ export function TrayPanelWindow() {
       <form onSubmit={submitDraft} className={`${CARD} mx-3 mb-2 flex h-10 shrink-0 items-center gap-2 px-3 focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--focus-ring)]`}>
         <Lock aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sec" /><label htmlFor="traypanel-ask" className="sr-only">Ask Cloak</label>
         <input id="traypanel-ask" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Ask Cloak…" autoComplete="off" className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-muted" />
-        {draft.trim() ? <button type="submit" aria-label="Open Draft in Chat" className="cloak-icon-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-ink cursor-pointer"><CircleArrowUp aria-hidden="true" className="h-[18px] w-[18px]" /></button> : <span aria-hidden="true" className="w-[22px] shrink-0 text-center text-[12px] text-muted">↵</span>}
+        {draft.trim() ? <button type="submit" disabled={submittingDraft} aria-label="Open Draft in Chat" className="cloak-icon-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-ink cursor-pointer disabled:opacity-45"><CircleArrowUp aria-hidden="true" className="h-[18px] w-[18px]" /></button> : <span aria-hidden="true" className="w-[22px] shrink-0 text-center text-[12px] text-muted">↵</span>}
       </form>
       <footer className="flex h-10 shrink-0 items-center gap-2 border-t border-hairline px-3 text-[12px]">
         <button type="button" onClick={() => openMain("tour")} className="rounded-[6px] px-2 py-1 font-medium text-sec cursor-pointer hover:bg-hover hover:text-ink">Tour</button>

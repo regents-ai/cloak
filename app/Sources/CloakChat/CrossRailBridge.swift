@@ -151,6 +151,107 @@ public struct CrossRailBridgeJournal: Sendable {
     @discardableResult public func acknowledgeAndResetCorruptJournal() -> URL? { store.acknowledgeAndResetCorruptJournal() }
 }
 
+public struct CrossRailQuoteParams: Equatable, Sendable {
+    public let origin: BridgeAsset
+    public let destination: BridgeAsset
+    public let amountText: String
+    public let recipient: String
+
+    public init(origin: BridgeAsset, destination: BridgeAsset, amountText: String, recipient: String) {
+        self.origin = origin; self.destination = destination; self.amountText = amountText; self.recipient = recipient
+    }
+}
+
+public enum CrossRailQuoteState: Equatable, Sendable {
+    case idle
+    case quoting(id: UUID, params: CrossRailQuoteParams)
+    case quoted(id: UUID, params: CrossRailQuoteParams, quote: RelayBridgeQuote, fetchedAt: Date)
+    case executing(id: UUID, params: CrossRailQuoteParams, quote: RelayBridgeQuote)
+
+    public static let maxQuoteAgeSeconds: TimeInterval = 60
+
+    public var isQuoting: Bool { if case .quoting = self { true } else { false } }
+    public var isExecuting: Bool { if case .executing = self { true } else { false } }
+    public var activeQuote: (params: CrossRailQuoteParams, quote: RelayBridgeQuote)? {
+        switch self {
+        case .quoted(_, let params, let quote, _), .executing(_, let params, let quote): (params, quote)
+        case .idle, .quoting: nil
+        }
+    }
+
+    @discardableResult
+    public mutating func beginQuoting(_ params: CrossRailQuoteParams) -> UUID {
+        let id = UUID()
+        self = .quoting(id: id, params: params)
+        return id
+    }
+
+    @discardableResult
+    public mutating func acceptQuote(_ quote: RelayBridgeQuote, id: UUID, params: CrossRailQuoteParams, now: Date = .now) -> Bool {
+        guard case .quoting(let activeID, let activeParams) = self, activeID == id, activeParams == params else { return false }
+        self = .quoted(id: id, params: params, quote: quote, fetchedAt: now)
+        return true
+    }
+
+    public mutating func failQuoting(id: UUID) -> Bool {
+        guard case .quoting(let activeID, _) = self, activeID == id else { return false }
+        self = .idle
+        return true
+    }
+
+    public mutating func invalidateIfInputsChanged(currentParams: CrossRailQuoteParams) {
+        switch self {
+        case .idle, .executing: break
+        case .quoting(_, let params) where params != currentParams: self = .idle
+        case .quoted(_, let params, _, _) where params != currentParams: self = .idle
+        default: break
+        }
+    }
+
+    public enum ExecutionRejection: Error, Equatable, Sendable {
+        case notQuoted
+        case inputsChanged
+        case expired
+        case permitExpired
+
+        public var message: String {
+            switch self {
+            case .notQuoted: "Request a fresh live quote before bridging."
+            case .inputsChanged: "Bridge route, amount, or recipient changed after quoting. Fetch a fresh quote before confirming."
+            case .expired: "This bridge quote has expired. Fetch a fresh quote before confirming."
+            case .permitExpired: "The Base USDC permit on this quote has expired. Fetch a fresh quote before confirming."
+            }
+        }
+    }
+
+    public func validateReadyToExecute(currentParams: CrossRailQuoteParams, now: Date = .now) -> Result<(id: UUID, params: CrossRailQuoteParams, quote: RelayBridgeQuote), ExecutionRejection> {
+        guard case .quoted(let id, let boundParams, let quote, let fetchedAt) = self else {
+            return .failure(.notQuoted)
+        }
+        guard boundParams == currentParams else {
+            return .failure(.inputsChanged)
+        }
+        if now.timeIntervalSince(fetchedAt) > Self.maxQuoteAgeSeconds {
+            return .failure(.expired)
+        }
+        if let permit = quote.basePermit, Int64(now.timeIntervalSince1970) >= Int64(permit.validBefore) {
+            return .failure(.permitExpired)
+        }
+        return .success((id, boundParams, quote))
+    }
+
+    public mutating func beginExecuting(currentParams: CrossRailQuoteParams, now: Date = .now) -> Result<(id: UUID, params: CrossRailQuoteParams, quote: RelayBridgeQuote), ExecutionRejection> {
+        switch validateReadyToExecute(currentParams: currentParams, now: now) {
+        case .success(let bound):
+            self = .executing(id: bound.id, params: bound.params, quote: bound.quote)
+            return .success(bound)
+        case .failure(let rejection):
+            if case .quoted = self { self = .idle }
+            return .failure(rejection)
+        }
+    }
+}
+
 public enum CrossRailBridgeClient {
     public static func quote(from origin: BridgeAsset, to destination: BridgeAsset, user: String, recipient: String, amountAtomic: String, exchange: Exchange) async throws(RemoteStop) -> RelayBridgeQuote {
         guard origin != destination else { throw RemoteStop(code: .failed, detail: "Origin and destination networks must be different.") }

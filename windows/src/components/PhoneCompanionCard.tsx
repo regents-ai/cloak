@@ -21,9 +21,17 @@ const ItemList = ({ title, rows }: { title?: string; rows: Array<{ key: string; 
 export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 }: { platform: CloakPlatform; onAnnounce: (msg: string) => void; openPairModalSeq?: number }) {
   const [status, setStatus] = useState<PhoneCompanionStatusDto | null>(null), [meshPeers, setMeshPeers] = useState<MeshPeerConfigDto[]>([]);
   const [modal, setModal] = useState<null | "pair" | "guardian" | "mesh">(null), [invite, setInvite] = useState<PhonePairingInviteDto | null>(null);
-  const [tailscale, setTailscale] = useState(""), [confirmDisconnect, setConfirmDisconnect] = useState(false), [guardian, setGuardian] = useState({ pass: "", confirm: "" }), [meshForm, setMeshForm] = useState(EMPTY_MESH), pollingRef = useRef(false);
+  const [tailscale, setTailscale] = useState(""), [confirmDisconnect, setConfirmDisconnect] = useState(false), [guardian, setGuardian] = useState({ pass: "", confirm: "" }), [meshForm, setMeshForm] = useState(EMPTY_MESH), pollingRef = useRef(false), statusSeqRef = useRef(0), inviteGenRef = useRef(0);
 
-  const loadStatus = useCallback(async (sync = false) => { try { const next = await cloakIpc.getPhoneCompanionStatus(sync); setStatus(next); setTailscale((p) => p || (next.savedTailscaleOrigin ?? "")); if (!next.inviting && !next.pendingDeviceName) setInvite(null); } catch { /* keep last */ } }, []);
+  const loadStatus = useCallback(async (sync = false) => {
+    const seq = ++statusSeqRef.current, invGen = inviteGenRef.current;
+    try {
+      const next = await cloakIpc.getPhoneCompanionStatus(sync);
+      if (statusSeqRef.current !== seq) return;
+      setStatus(next); setTailscale((p) => p || (next.savedTailscaleOrigin ?? ""));
+      if (!next.inviting && !next.pendingDeviceName && inviteGenRef.current === invGen) setInvite(null);
+    } catch { /* keep last */ }
+  }, []);
   const loadPeers = useCallback(async () => { try { setMeshPeers(await cloakIpc.listMeshPeers()); } catch { /* keep last */ } }, []);
   useEffect(() => { void loadStatus(false); void loadPeers(); }, [loadStatus, loadPeers]);
   useEffect(() => { if (openPairModalSeq > 0) { cardAct.clearError(); setModal("pair"); } }, [openPairModalSeq]);
@@ -39,10 +47,16 @@ export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 
     if (guardian.pass !== guardian.confirm) throw new Error("Passphrases do not match.");
     setStatus(await cloakIpc.stagePhoneGuardianVault(guardian.pass)); setGuardian({ pass: "", confirm: "" }); setModal(null); onAnnounce("Encrypted .cloakvault recovery envelope staged for iPhone Guardian.");
   });
-  const runPhone = (fn: () => Promise<PhoneCompanionStatusDto>, msg: string, after?: () => void) => void cardAct.run(async () => { setStatus(await fn()); after?.(); onAnnounce(msg); });
-  const createInvite = () => void cardAct.run(async () => { setInvite(await cloakIpc.createPhonePairingInvite(tailscale.trim() || null)); await loadStatus(false); });
-  const revoke = () => runPhone(() => cloakIpc.revokePhonePairing(), "Disconnected iPhone companion.", () => { setInvite(null); setConfirmDisconnect(false); });
-  const approve = () => runPhone(() => cloakIpc.approvePhonePairing(status!.requestId!), `Paired ${pendingName} as Cloak Companion.`, () => { setInvite(null); setModal(null); });
+  const runPhone = (fn: () => Promise<PhoneCompanionStatusDto>, msg: string, after?: () => void) => void cardAct.run(async () => { const seq = ++statusSeqRef.current; const next = await fn(); if (statusSeqRef.current === seq) setStatus(next); after?.(); onAnnounce(msg); });
+  const createInvite = () => void cardAct.run(async () => {
+    const gen = ++inviteGenRef.current; statusSeqRef.current += 1;
+    const created = await cloakIpc.createPhonePairingInvite(tailscale.trim() || null);
+    if (inviteGenRef.current !== gen) return;
+    setInvite(created); await loadStatus(false);
+  });
+  const revoke = () => runPhone(() => cloakIpc.revokePhonePairing(), "Disconnected iPhone companion.", () => { inviteGenRef.current += 1; setInvite(null); setConfirmDisconnect(false); });
+  const approve = () => runPhone(() => cloakIpc.approvePhonePairing(status!.requestId!), `Paired ${pendingName} as Cloak Companion.`, () => { inviteGenRef.current += 1; setInvite(null); setModal(null); });
+  const closePairModal = () => { statusSeqRef.current += 1; setModal(null); };
   const closeGuardian = () => { setModal(null); setGuardian({ pass: "", confirm: "" }); guardianAct.clearError(); };
   const noun = deviceNoun(platform), pendingApprovals = (status?.approvals ?? []).filter((a) => a.status === "pending");
 
@@ -98,7 +112,7 @@ export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 
         </div>
       </Modal>
 
-      <Modal open={modal === "pair"} title="Pair Regents Mobile (iPhone)" onClose={() => setModal(null)} maxWidth="max-w-md">
+      <Modal open={modal === "pair"} title="Pair Regents Mobile (iPhone)" onClose={closePairModal} maxWidth="max-w-md">
         <div className="space-y-4">
           <ol className="list-decimal space-y-1 pl-4 text-[12.5px] leading-relaxed text-sec"><li>Open <strong>Regents Mobile</strong> on your iPhone on the same Wi-Fi (or add a Tailscale HTTPS address below for remote access).</li><li>Click <strong>Create five-minute pairing QR</strong> below.</li><li>Tap <strong>Scan QR</strong> in Regents Mobile, then click <strong>Allow iPhone</strong> here.</li></ol>
           <FormRow label="Optional Tailscale HTTPS address" htmlFor="phone-tailscale-origin"><input id="phone-tailscale-origin" type="url" value={tailscale} onChange={(e) => setTailscale(e.target.value)} placeholder="https://my-pc.tailnet.ts.net:8443" className="cloak-input font-mono-cloak w-full" /></FormRow>
@@ -117,7 +131,7 @@ export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 
           )}
           {pendingName && status?.requestId && <AlertBanner tone="warn" actions={<button type="button" className="cloak-btn-primary" disabled={cardAct.busy} onClick={approve}>Allow iPhone</button>}><span className="text-[12.5px] font-medium">Approve {pendingName}?</span></AlertBanner>}
           {cardAct.error && <p role="alert" className="text-[12px] text-err">{cardAct.error}</p>}
-          <div className="flex items-center justify-end gap-2 pt-1">{invite && <button type="button" className="cloak-btn-secondary" disabled={cardAct.busy} onClick={createInvite}>Regenerate QR</button>}<button type="button" className="cloak-btn-secondary" onClick={() => setModal(null)}>Close</button></div>
+          <div className="flex items-center justify-end gap-2 pt-1">{invite && <button type="button" className="cloak-btn-secondary" disabled={cardAct.busy} onClick={createInvite}>Regenerate QR</button>}<button type="button" className="cloak-btn-secondary" onClick={closePairModal}>Close</button></div>
         </div>
       </Modal>
 

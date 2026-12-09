@@ -75,7 +75,7 @@ final class PermissionPromptHUDController {
         state.selectedCategories = next.prompt.requestedCategories.isEmpty ? Set(AIProfileCategory.allCases) : next.prompt.requestedCategories
         state.selectedInferenceBudgetMicroUSD = next.prompt.requestedInferenceBudgetMicroUSD
         state.totalSeconds = total; state.remainingSeconds = total
-        panel.presentTopRight(hosting: hosting, width: 412, minHeight: 220, maxHeight: 460, fitHeight: 480)
+        panel.presentTopRight(hosting: hosting, width: 412, minHeight: 220, maxHeight: 460, fitHeight: 480, priority: .interactive)
 
         let promptID = next.prompt.id
         countdownTask = Task { [weak self] in

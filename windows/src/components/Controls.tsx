@@ -67,12 +67,12 @@ export function CopySnippet({ value, label, onCopied, multiline = false, autoFoc
   );
 }
 
-export const StatusPill = ({ tone, icon, children }: { tone: keyof typeof PILL_CLASS; icon?: ReactNode; children: ReactNode }) => (
-  <span title={typeof children === "string" ? children : undefined} className={`inline-flex max-w-full min-w-0 shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight ${PILL_CLASS[tone]}`}>{icon && <span className="shrink-0">{icon}</span>}<span className="truncate">{children}</span></span>
+export const StatusPill = ({ tone, icon, title, children }: { tone: keyof typeof PILL_CLASS; icon?: ReactNode; title?: string; children: ReactNode }) => (
+  <span title={title ?? (typeof children === "string" ? children : undefined)} className={`inline-flex max-w-full min-w-0 shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight ${PILL_CLASS[tone]}`}>{icon && <span className="shrink-0">{icon}</span>}<span className="truncate">{children}</span></span>
 );
 
-export function Modal({ open, title, subtitle, onClose, children, maxWidth = "max-w-lg", id, hideHeader = false, bodyClassName, variant = "modal", titleIcon, headerActions, closeLabel = "Close dialog" }: {
-  open: boolean; title?: string; subtitle?: string; onClose: () => void; children: ReactNode; maxWidth?: string; id?: string;
+export function Modal({ open, title, subtitle, onClose, children, footer, maxWidth = "max-w-lg", id, hideHeader = false, bodyClassName, variant = "modal", titleIcon, headerActions, closeLabel = "Close dialog" }: {
+  open: boolean; title?: string; subtitle?: string; onClose: () => void; children: ReactNode; footer?: ReactNode; maxWidth?: string; id?: string;
   hideHeader?: boolean; bodyClassName?: string; variant?: "modal" | "drawer"; titleIcon?: ReactNode; headerActions?: ReactNode; closeLabel?: string;
 }) {
   const titleId = useId(), dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -85,22 +85,23 @@ export function Modal({ open, title, subtitle, onClose, children, maxWidth = "ma
     return () => opener?.focus();
   }, [open]);
   if (!open) return null;
-  const drawer = variant === "drawer";
-  const frame = drawer ? `cloak-drawer m-0 ml-auto h-screen max-h-screen w-full ${maxWidth} overflow-hidden border-l p-0` : `cloak-modal m-auto w-[calc(100vw-2rem)] ${maxWidth} max-h-[85vh] overflow-y-auto overscroll-contain rounded-[12px] border ${hideHeader ? "flex flex-col p-0" : "p-5"}`;
+  const drawer = variant === "drawer", stickyModal = !drawer && Boolean(footer);
+  const frame = drawer ? `cloak-drawer m-0 ms-auto h-screen max-h-screen w-full ${maxWidth} overflow-hidden border-s p-0` : `cloak-modal m-auto w-[calc(100vw-2rem)] ${maxWidth} max-h-[85vh] ${stickyModal ? "overflow-hidden p-0" : `overflow-y-auto ${hideHeader ? "flex flex-col p-0" : "p-5"}`} overscroll-contain rounded-[12px] border`;
   return (
     <dialog id={id} ref={dialogRef} aria-labelledby={hideHeader ? undefined : titleId} tabIndex={-1}
       onCancel={(e) => { e.preventDefault(); onClose(); }} onClose={onClose}
       onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w") { e.preventDefault(); e.stopPropagation(); onClose(); } }}
       onMouseDown={(e) => { const b = e.currentTarget.getBoundingClientRect(); if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) onClose(); }}
       className={`${frame} bg-card text-ink border-strong shadow-[var(--shadow-float)] backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}>
-      <div className={drawer ? "flex h-full flex-col" : ""}>
+      <div className={drawer ? "flex h-full flex-col" : stickyModal ? "flex max-h-[85vh] flex-col" : ""}>
         {!hideHeader && (
-          <div className={`flex items-start justify-between gap-3 border-b border-hairline ${drawer ? "px-5 py-4 shrink-0" : "pb-3"}`}>
-            <div className="min-w-0"><h2 id={titleId} className="flex items-center gap-2 text-[15px] font-semibold tracking-tight">{titleIcon}<span>{title}</span></h2>{subtitle && <p className="mt-0.5 text-[12px] text-sec">{subtitle}</p>}</div>
+          <div className={`flex items-start justify-between gap-3 border-b border-hairline ${drawer || stickyModal ? "px-5 py-3.5 shrink-0" : "pb-3"}`}>
+            <div className="min-w-0"><h2 id={titleId} dir="auto" className="flex items-center gap-2 text-[15px] font-semibold tracking-tight">{titleIcon}<span>{title}</span></h2>{subtitle && <p dir="auto" className="mt-0.5 text-[12px] text-sec break-words">{subtitle}</p>}</div>
             <div className="flex shrink-0 items-center gap-1.5">{headerActions}<button type="button" onClick={onClose} aria-label={closeLabel} className="cloak-icon-btn inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] cursor-pointer text-sec bg-hover"><X aria-hidden="true" className="h-4 w-4" /></button></div>
           </div>
         )}
-        <div className={bodyClassName ?? (drawer ? "min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4" : hideHeader ? "" : "pt-4")}>{children}</div>
+        <div className={bodyClassName ?? (drawer || stickyModal ? "min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4" : hideHeader ? "" : "pt-4")}>{children}</div>
+        {footer && <div className="shrink-0 border-t border-hairline bg-card px-5 py-3">{footer}</div>}
       </div>
     </dialog>
   );

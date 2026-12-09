@@ -5,7 +5,7 @@ use cloak_core::{HeavyModelKind, MemoryGovernor, default_models_dir, detect_syst
 use cloak_door::{ChatTemplate, DoorFailure, ManagedLlamaConfig, ManagedLlamaRuntime, RewriteStop, Reworder, locate_llama_server, rewrite};
 use reqwest::StatusCode;
 use tauri::{AppHandle, State};
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 use crate::contract::{RewordOutcomeDto, RewordingModelDto, RewordingModelState};
 use crate::{AppError, CloakRuntime, lock_state, logged, pins, run_download, session_log, stop_pressed};
@@ -13,15 +13,19 @@ use crate::{AppError, CloakRuntime, lock_state, logged, pins, run_download, sess
 const KEPT_FOR_WINDOWS_GIB: u64 = 4;
 const DISK_SPARE: u64 = 1 << 30;
 
-#[derive(Default)]
 pub struct Rewording {
     worker: Arc<ManagedLlamaRuntime>, starting: tokio::sync::Mutex<()>,
-    runs: Mutex<HashMap<Uuid, watch::Sender<bool>>>, stopped: Notify, closed: AtomicBool, governor: Option<Arc<MemoryGovernor>>,
+    runs: Mutex<HashMap<Uuid, watch::Sender<bool>>>, stop_tx: watch::Sender<u64>, closed: AtomicBool, governor: Option<Arc<MemoryGovernor>>,
+}
+impl Default for Rewording {
+    fn default() -> Self {
+        Self { worker: Arc::default(), starting: tokio::sync::Mutex::new(()), runs: Mutex::default(), stop_tx: watch::channel(0).0, closed: AtomicBool::new(false), governor: None }
+    }
 }
 impl Rewording {
     pub fn with_governor(governor: Arc<MemoryGovernor>) -> Self { Self { governor: Some(governor), ..Self::default() } }
     pub fn stop(&self) {
-        self.stopped.notify_waiters(); stop_worker(&self.worker);
+        self.stop_tx.send_modify(|n| *n = n.wrapping_add(1)); stop_worker(&self.worker);
         if let Some(gov) = &self.governor { gov.clear_heavy(Some(HeavyModelKind::Rewriter)); }
     }
     pub fn close(&self) { self.closed.store(true, Ordering::SeqCst); self.stop(); }
@@ -37,16 +41,20 @@ fn stop_worker(worker: &ManagedLlamaRuntime) {
 
 impl CloakRuntime {
     pub async fn reword(&self, texts: &[String], cancel: impl Future<Output = ()>) -> Result<Vec<String>, RewriteStop> {
+        if self.rewording.closed.load(Ordering::SeqCst) { return Err(RewriteStop::Stopped); }
+        let mut stop_rx = self.rewording.stop_tx.subscribe();
         let (characters, began) = (rewrite::characters(texts), Instant::now());
         let deadline = rewrite::deadline(characters);
         let (model_id, est_bytes) = rewording_model().map_or_else(|_| ("rewording-model".into(), 2_147_483_648), |p| (p.name, p.total_bytes.max(1_073_741_824)));
         let (_lease, plan) = crate::HeavyLeaseGuard::acquire_with_plan(Arc::clone(&self.memory_governor), HeavyModelKind::Rewriter, &model_id, est_bytes);
         if plan.evict_previous == Some(HeavyModelKind::LocalChat) || plan.evict_models.iter().any(|(k, _)| *k == HeavyModelKind::LocalChat) {
             let _ = self.managed_llama.stop(); self.memory_governor.clear_heavy(Some(HeavyModelKind::LocalChat));
+            let _ = self.point_local_upstream();
         }
+        if self.rewording.closed.load(Ordering::SeqCst) || stop_rx.has_changed().unwrap_or(true) { return Err(RewriteStop::Stopped); }
         let outcome = tokio::select! {
             biased;
-            () = self.rewording.stopped.notified() => Err(RewriteStop::Stopped),
+            _ = stop_rx.changed() => Err(RewriteStop::Stopped),
             o = rewrite::reword(texts, self.rewording_worker(deadline), deadline, cancel) => o,
         };
         if matches!(outcome, Err(RewriteStop::Cancelled | RewriteStop::TimedOut | RewriteStop::Stopped)) { self.rewording.stop_unfinished_start().await; }

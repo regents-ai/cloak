@@ -66,5 +66,7 @@ final class DarkbloomQoSMonitor {
         settingsTask?.cancel(); settingsTask = nil; continuation?.finish(); continuation = nil
         mode?.stopBackgroundQoSMonitoring()
     }
+
+    isolated deinit { stop() }
 }
 #endif

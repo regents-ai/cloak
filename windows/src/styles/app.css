@@ -87,6 +87,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 .cloak-modal[open] { transform-origin: center; opacity: 1; transform: scale(1); transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out); @starting-style { opacity: 0; transform: scale(0.96); } }
 .cloak-modal[open]::backdrop { opacity: 1; transition: opacity 220ms var(--ease-out); @starting-style { opacity: 0; } }
 .cloak-drawer[open] { transform: translateX(0); transition: transform 350ms var(--ease-drawer); @starting-style { transform: translateX(100%); } }
+:dir(rtl) .cloak-drawer[open] { @starting-style { transform: translateX(-100%); } }
 .cloak-drawer[open]::backdrop { opacity: 1; transition: opacity 250ms var(--ease-out); @starting-style { opacity: 0; } }
 .cloak-toast { opacity: 1; transform: translateY(0); transition: opacity 360ms ease, transform 360ms ease; @starting-style { opacity: 0; transform: translateY(-100%); } }
 .cloak-toast[data-exiting="true"] { opacity: 0; transform: translateY(-100%); transition: opacity 220ms ease, transform 220ms ease; pointer-events: none; }

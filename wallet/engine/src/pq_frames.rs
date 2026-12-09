@@ -1075,6 +1075,14 @@ impl PqTxJournal {
             ));
         }
         let key = self.entry_key(op_id);
+        if let Some(existing) = self.state.entries.get(&key)
+            && existing.status != PqJournalEntryStatus::Aborted
+        {
+            return Err(Failure::rejected(
+                "A PQ journal entry with this operation ID already exists.",
+                "pq journal duplicate_op_id",
+            ));
+        }
         self.state.entries.insert(
             key,
             PqJournalEntry {
@@ -1101,6 +1109,15 @@ impl PqTxJournal {
         tx_hash: &str,
     ) -> Result<(), Failure> {
         let entry = self.get_mut_or_err(op_id, "No reserved PQ journal entry for this operation ID.")?;
+        if !matches!(
+            entry.status,
+            PqJournalEntryStatus::Reserved | PqJournalEntryStatus::Submitted
+        ) {
+            return Err(Failure::rejected(
+                "Cannot record a submission attempt on a finalized or aborted PQ journal entry.",
+                "pq journal invalid_transition",
+            ));
+        }
         if entry.approved_intent_sha256 != rebuilt_intent_sha256 {
             return Err(Failure::rejected(
                 "Rebuilt PQ Frames intent differs from owner-approved intent SHA-256; renewed review required.",
@@ -1136,6 +1153,12 @@ impl PqTxJournal {
         outcome: &FramesExecutionOutcome,
     ) -> Result<PqJournalEntryStatus, Failure> {
         let entry = self.get_mut_or_err(op_id, "No PQ journal entry found to reconcile.")?;
+        if entry.status != PqJournalEntryStatus::Submitted {
+            return Err(Failure::rejected(
+                "Only a Submitted PQ journal entry can be reconciled to a confirmed outcome.",
+                "pq journal invalid_transition",
+            ));
+        }
         entry.status = match outcome {
             FramesExecutionOutcome::AllSucceeded { .. } => PqJournalEntryStatus::ConfirmedAllSucceeded,
             FramesExecutionOutcome::PartialRevert { .. } => PqJournalEntryStatus::ConfirmedPartialRevert,
@@ -1434,6 +1457,56 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reopened.get("pq-abort-2").unwrap().status, PqJournalEntryStatus::Reserved);
+
+        // Strict state-machine transition guards:
+        // 1) Duplicate active op_id cannot overwrite an existing entry.
+        let dup_id_err = reopened
+            .reserve_nonce(
+                "pq-abort-2",
+                DAISUGI_DEVNET_CHAIN_ID,
+                FramesProfile::DaisugiDemo,
+                PINNED_LEAN_VM_PROTOCOL_VERSION,
+                routing,
+                8,
+                "intent-sha-3",
+                1_765_000_102,
+            )
+            .unwrap_err();
+        assert_eq!(dup_id_err.place, "pq journal duplicate_op_id");
+
+        // 2) Cannot reconcile a Reserved entry before submission.
+        let rec_reserved = reopened
+            .reconcile_outcome("pq-abort-2", &FramesExecutionOutcome::AllSucceeded { frame_count: 1 })
+            .unwrap_err();
+        assert_eq!(rec_reserved.place, "pq journal invalid_transition");
+
+        // 3) Cannot record_attempt or reconcile an Aborted entry.
+        let att_aborted = reopened.record_attempt("pq-abort-1", "intent-sha-1", "0x1").unwrap_err();
+        assert_eq!(att_aborted.place, "pq journal invalid_transition");
+        let rec_aborted = reopened
+            .reconcile_outcome("pq-abort-1", &FramesExecutionOutcome::AllSucceeded { frame_count: 1 })
+            .unwrap_err();
+        assert_eq!(rec_aborted.place, "pq journal invalid_transition");
+
+        // 4) Cannot overwrite a Confirmed entry via record_attempt or reconcile_outcome.
+        reopened.record_attempt("pq-abort-2", "intent-sha-2", "0x2").unwrap();
+        reopened
+            .reconcile_outcome("pq-abort-2", &FramesExecutionOutcome::AllSucceeded { frame_count: 1 })
+            .unwrap();
+        assert_eq!(
+            reopened.record_attempt("pq-abort-2", "intent-sha-2", "0x3").unwrap_err().place,
+            "pq journal invalid_transition"
+        );
+        assert_eq!(
+            reopened
+                .reconcile_outcome(
+                    "pq-abort-2",
+                    &FramesExecutionOutcome::AllFailed { reverted_indices: vec![0], skipped_indices: vec![] },
+                )
+                .unwrap_err()
+                .place,
+            "pq journal invalid_transition"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

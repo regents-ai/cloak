@@ -43,7 +43,7 @@ final class ArcMode {
     private(set) var journalCorruption: CorruptLedgerState?
 
     @ObservationIgnored private let journal: ArcBridgeJournal?
-    @ObservationIgnored private let claimedBurnsFile: URL?
+    @ObservationIgnored private let claimedBurnsJournal: ArcClaimedBurnsJournal?
     @ObservationIgnored private var claimedCCTPBurnHashes: Set<String> = []
     @ObservationIgnored private var deduplicator = ArcTransferDeduplicator()
     @ObservationIgnored private var refreshGeneration: UInt64 = 0
@@ -52,12 +52,13 @@ final class ArcMode {
     init(supervisor: Supervisor, settings: AppSettings, walletFolder: URL? = nil) {
         self.supervisor = supervisor; self.settings = settings
         self.journal = walletFolder.map { ArcBridgeJournal(file: $0.appending(path: "arc-bridge-journal.json")) }
-        self.claimedBurnsFile = walletFolder.map { $0.appending(path: "arc-claimed-burns.json") }
-        if let f = claimedBurnsFile, let data = try? Data(contentsOf: f), let saved = try? JSONDecoder().decode([String].self, from: data) {
-            claimedCCTPBurnHashes = Set(saved.map { $0.lowercased() })
+        self.claimedBurnsJournal = walletFolder.map { ArcClaimedBurnsJournal(file: $0.appending(path: "arc-claimed-burns.json")) }
+        if let loadedClaims = claimedBurnsJournal?.loadChecked() {
+            claimedCCTPBurnHashes = loadedClaims.hashes
+            if let c = loadedClaims.corruption { journalCorruption = c }
         }
         if let loaded = journal?.loadChecked() {
-            journalCorruption = loaded.corruption
+            if let c = loaded.corruption { journalCorruption = c }
             queuedCCTPBurns = loaded.snapshot.pendingCCTPBurns.filter { !claimedCCTPBurnHashes.contains($0.burnTxHash.lowercased()) }
             recentGatewayTransfers = loaded.snapshot.recentGatewayTransfers
             syncPendingHead()
@@ -79,10 +80,18 @@ final class ArcMode {
     func clearSensitiveState() { refreshGeneration &+= 1; reading = false; status = nil; stop = nil; lastNotice = nil }
 
     func acknowledgeAndResetCorruptJournal() {
-        guard let journal else { return }
-        _ = journal.acknowledgeAndResetCorruptJournal()
-        let reloaded = journal.loadChecked()
-        journalCorruption = reloaded.corruption; queuedCCTPBurns = reloaded.snapshot.pendingCCTPBurns; recentGatewayTransfers = reloaded.snapshot.recentGatewayTransfers
+        _ = journal?.acknowledgeAndResetCorruptJournal()
+        _ = claimedBurnsJournal?.acknowledgeAndResetCorruptJournal()
+        journalCorruption = nil
+        if let loadedClaims = claimedBurnsJournal?.loadChecked() {
+            claimedCCTPBurnHashes = loadedClaims.hashes
+            if let c = loadedClaims.corruption { journalCorruption = c }
+        }
+        if let reloaded = journal?.loadChecked() {
+            if let c = reloaded.corruption { journalCorruption = c }
+            queuedCCTPBurns = reloaded.snapshot.pendingCCTPBurns
+            recentGatewayTransfers = reloaded.snapshot.recentGatewayTransfers
+        }
         syncPendingHead(); stop = nil
         lastNotice = "Arc bridge journal reset. The quarantined backup remains on disk."
     }
@@ -98,9 +107,12 @@ final class ArcMode {
         journal.save(ArcBridgeJournal.Snapshot(pendingCCTPBurns: queuedCCTPBurns, recentGatewayTransfers: recentGatewayTransfers))
     }
     private func persistClaimedBurns() {
-        guard let f = claimedBurnsFile else { return }
-        try? Places.makeOwnerOnly(f.deletingLastPathComponent())
-        if let data = try? JSONEncoder().encode(Array(claimedCCTPBurnHashes).sorted()) { try? Places.writeOwnerOnlyAtomically(data, to: f) }
+        guard let claimedBurnsJournal, journalCorruption == nil else { return }
+        do { try claimedBurnsJournal.save(claimedCCTPBurnHashes) }
+        catch {
+            logger.error("cannot persist Arc claimed burns journal: \(error.localizedDescription, privacy: .public)")
+            stop = RemoteStop(code: .failed, detail: "Couldn't save claimed CCTP burn record: \(error.localizedDescription)")
+        }
     }
     private func recordPendingCCTPBurn(_ burn: PendingCCTPBurn) {
         pendingCCTPBurn = burn

@@ -69,7 +69,34 @@ pub struct Kept {
     collateral: Vec<Collateral>,
     keys_at: u64,
     keys: Vec<u8>,
-    proofs: HashMap<(bool, String), Passed>,
+    proofs: HashMap<(bool, String, [u8; 32]), Passed>,
+}
+
+fn pins_key(pins: &Pins) -> [u8; 32] {
+    let mut ctx = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    let write_bytes = |c: &mut aws_lc_rs::digest::Context, b: &[u8]| {
+        c.update(&(b.len() as u64).to_le_bytes());
+        c.update(b);
+    };
+    ctx.update(&(pins.gateway.len() as u64).to_le_bytes());
+    for g in &pins.gateway {
+        for f in [
+            &g.mrtd, &g.rtmr0, &g.rtmr1, &g.rtmr2,
+            &g.app_id, &g.key_provider, &g.mr_kms, &g.os_image_hash,
+        ] {
+            write_bytes(&mut ctx, f);
+        }
+    }
+    ctx.update(&(pins.model.len() as u64).to_le_bytes());
+    for m in &pins.model {
+        for f in [
+            &m.mrtd, &m.rtmr0, &m.rtmr1, &m.rtmr2, &m.compose_sha256_without_label,
+            &m.app_id, &m.key_provider, &m.mr_kms, &m.os_image_hash,
+        ] {
+            write_bytes(&mut ctx, f);
+        }
+    }
+    ctx.finish().as_ref().try_into().expect("SHA-256 is 32 bytes")
 }
 
 #[derive(Clone, Debug)]
@@ -93,25 +120,41 @@ impl Kept {
 
     fn route_uses_tor(routes: &Routes) -> bool { !matches!(routes.near, Route::Direct) }
 
-    fn proof_for(&self, via_tor: bool, model: &str, proof_age: u64, now: u64) -> Option<Passed> {
+    fn proof_for(&self, via_tor: bool, model: &str, pins: &Pins, proof_age: u64, now: u64) -> Option<Passed> {
         self.proofs
-            .get(&(via_tor, model.to_owned()))
+            .get(&(via_tor, model.to_owned(), pins_key(pins)))
             .filter(|p| proof_age > 0 && p.at <= now && now - p.at <= proof_age)
             .cloned()
     }
 
-    pub(crate) fn keep(&mut self, via_tor: bool, model: &str, passed: &Passed, proof_age: u64) {
+    pub(crate) fn keep(&mut self, via_tor: bool, model: &str, pins: &Pins, passed: &Passed, proof_age: u64) {
         if proof_age > 0 {
-            self.proofs.insert((via_tor, model.to_owned()), passed.clone());
+            self.proofs.insert((via_tor, model.to_owned(), pins_key(pins)), passed.clone());
+        }
+    }
+
+    fn merge_collateral(&mut self, fetched: Vec<Collateral>, expired: bool, now: u64) {
+        if expired {
+            self.collateral = fetched;
+            self.collateral_at = now;
+        } else {
+            for item in fetched {
+                if let Some(slot) = self.collateral.iter_mut().find(|c| c.fmspc == item.fmspc && c.ca == item.ca) {
+                    *slot = item;
+                } else {
+                    self.collateral.push(item);
+                }
+            }
         }
     }
 
     fn collateral_for(&mut self, intel: &Route, report: &[u8], now: u64) -> Result<&[Collateral], Stop> {
-        let covered = families(report).map_err(Stop::Fetch)?.iter()
+        let expired = self.collateral.is_empty() || self.collateral_at > now || now - self.collateral_at > self.max_age;
+        let covered = !expired && families(report).map_err(Stop::Fetch)?.iter()
             .all(|(f, ca)| self.collateral.iter().any(|c| &c.fmspc == f && &c.ca == ca));
-        if !covered || self.collateral_at > now || now - self.collateral_at > self.max_age {
-            self.collateral = fetch_collateral(intel, report).map_err(Stop::Fetch)?;
-            self.collateral_at = now;
+        if !covered {
+            let fetched = fetch_collateral(intel, report).map_err(Stop::Fetch)?;
+            self.merge_collateral(fetched, expired, now);
         }
         Ok(&self.collateral)
     }
@@ -151,12 +194,13 @@ pub fn ask_with_options(
     checked(body, model, api_key)?;
     let passed = check_with_policy(routes, model, pins, kept, proof_age, require_pq)?;
     let via_tor = Kept::route_uses_tor(routes);
+    let pk = pins_key(pins);
     let (reply, tls_session, signature) = send_with_options(
         &passed.proof, &routes.near, &mozilla(), model, api_key, body, require_pq, require_signature,
     )
     .inspect_err(|stop| {
-        if matches!(stop, Stop::Pin | Stop::Reply(_)) {
-            kept.proofs.remove(&(via_tor, model.to_owned()));
+        if matches!(stop, Stop::Pin | Stop::Reply(_) | Stop::Connect(_)) {
+            kept.proofs.remove(&(via_tor, model.to_owned(), pk));
         }
     })?;
     Ok(Answered { proof: passed.proof, proof_passed_at: passed.at, tls: Some(tls_session), signature: Some(signature), reply })
@@ -174,14 +218,14 @@ pub fn check_with_policy(
     }
     let age = proof_age.as_secs();
     let via_tor = Kept::route_uses_tor(routes);
-    if let Some(p) = kept.proof_for(via_tor, model, age, seconds()?) {
+    if let Some(p) = kept.proof_for(via_tor, model, pins, age, seconds()?) {
         if !require_pq || p.tls.as_ref().is_some_and(TlsSession::is_hybrid_pqc) {
             return Ok(p);
         }
     }
-    kept.proofs.remove(&(via_tor, model.to_owned()));
+    kept.proofs.remove(&(via_tor, model.to_owned(), pins_key(pins)));
     let passed = prove_with_policy(routes, model, pins, kept, require_pq)?;
-    kept.keep(via_tor, model, &passed, age);
+    kept.keep(via_tor, model, pins, &passed, age);
     Ok(passed)
 }
 
@@ -413,19 +457,24 @@ mod proof_age {
 
     use super::{ask, check_request, checked, seconds, Answered, Kept, Stop, DAY, HOUR};
     use crate::gate::{test_passed, MODEL};
-    use crate::{Pins, Proxy, Route, Routes, SocksAddr};
+    use crate::{Collateral, GatewayMeasurements, Pins, Proxy, QuoteCollateralV3, Route, Routes, SocksAddr};
 
     const OTHER: &str = "Qwen/Qwen3.8-27B";
     const TEN_MIN: Duration = Duration::from_secs(600);
 
-    fn attempt(kept: &mut Kept, model: &str, proof_age: Duration) -> Result<Answered, Stop> {
+    fn empty_pins() -> Pins { Pins { gateway: Vec::new(), model: Vec::new() } }
+
+    fn attempt_with_pins(kept: &mut Kept, model: &str, pins: &Pins, proof_age: Duration) -> Result<Answered, Stop> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr: SocketAddr = listener.local_addr().unwrap();
         thread::spawn(move || { for c in listener.incoming() { drop(c); } });
         let route = Route::Tor(Proxy { addr: SocksAddr::Tcp(addr), user: "proof", password: "age" });
         let body = json!({"model": model, "messages": [{"role": "user", "content": "ping"}]}).to_string();
-        let pins = Pins { gateway: Vec::new(), model: Vec::new() };
-        ask(&Routes { near: route, intel: route }, model, "sk-stand-in", body.as_bytes(), &pins, kept, proof_age)
+        ask(&Routes { near: route, intel: route }, model, "sk-stand-in", body.as_bytes(), pins, kept, proof_age)
+    }
+
+    fn attempt(kept: &mut Kept, model: &str, proof_age: Duration) -> Result<Answered, Stop> {
+        attempt_with_pins(kept, model, &empty_pins(), proof_age)
     }
 
     fn reuses(kept: &mut Kept, model: &str, proof_age: Duration) -> bool {
@@ -439,63 +488,120 @@ mod proof_age {
     #[test]
     fn a_proof_older_than_the_proof_age_is_not_used() {
         let now = seconds().unwrap();
+        let pins = empty_pins();
         let mut kept = Kept::new(DAY).unwrap();
-        kept.keep(true, MODEL, &test_passed(now - 590, 1, None), 600);
+        kept.keep(true, MODEL, &pins, &test_passed(now - 590, 1, None), 600);
         assert!(reuses(&mut kept, MODEL, TEN_MIN));
+        kept.keep(true, MODEL, &pins, &test_passed(now - 590, 1, None), 600);
         assert!(!reuses(&mut kept, MODEL, Duration::from_secs(589)));
-        kept.keep(true, MODEL, &test_passed(now - 601, 1, None), 600);
+        kept.keep(true, MODEL, &pins, &test_passed(now - 601, 1, None), 600);
         assert!(!reuses(&mut kept, MODEL, TEN_MIN));
-        kept.keep(true, MODEL, &test_passed(now + 60, 1, None), 600);
+        kept.keep(true, MODEL, &pins, &test_passed(now + 60, 1, None), 600);
         assert!(!reuses(&mut kept, MODEL, TEN_MIN));
-        kept.keep(true, MODEL, &test_passed(1_000_000, 1, None), 600);
-        assert!(kept.proof_for(true, MODEL, 600, 1_000_600).is_some());
-        assert!(kept.proof_for(true, MODEL, 600, 1_000_601).is_none());
-        assert!(kept.proof_for(true, MODEL, 600, 999_999).is_none());
+        kept.keep(true, MODEL, &pins, &test_passed(1_000_000, 1, None), 600);
+        assert!(kept.proof_for(true, MODEL, &pins, 600, 1_000_600).is_some());
+        assert!(kept.proof_for(true, MODEL, &pins, 600, 1_000_601).is_none());
+        assert!(kept.proof_for(true, MODEL, &pins, 600, 999_999).is_none());
     }
 
     #[test]
     fn a_direct_proof_is_never_reused_for_tor() {
         let now = seconds().unwrap();
+        let pins = empty_pins();
         let mut kept = Kept::new(DAY).unwrap();
-        kept.keep(false, MODEL, &test_passed(now, 1, None), 600);
-        assert!(kept.proof_for(false, MODEL, 600, now).is_some());
-        assert!(kept.proof_for(true, MODEL, 600, now).is_none());
+        kept.keep(false, MODEL, &pins, &test_passed(now, 1, None), 600);
+        assert!(kept.proof_for(false, MODEL, &pins, 600, now).is_some());
+        assert!(kept.proof_for(true, MODEL, &pins, 600, now).is_none());
         assert!(!reuses(&mut kept, MODEL, TEN_MIN));
     }
 
     #[test]
     fn a_new_check_that_fails_leaves_no_proof_kept() {
         let now = seconds().unwrap();
+        let pins = empty_pins();
         let mut kept = Kept::new(DAY).unwrap();
-        kept.keep(true, MODEL, &test_passed(now - 590, 1, None), 600);
+        kept.keep(true, MODEL, &pins, &test_passed(now - 590, 1, None), 600);
         assert!(!reuses(&mut kept, MODEL, Duration::from_secs(60)));
         assert!(!reuses(&mut kept, MODEL, HOUR));
     }
 
     #[test]
     fn a_proof_kept_for_one_model_is_never_used_for_another() {
+        let pins = empty_pins();
         let mut kept = Kept::new(DAY).unwrap();
-        kept.keep(true, MODEL, &test_passed(seconds().unwrap(), 1, None), 3600);
+        kept.keep(true, MODEL, &pins, &test_passed(seconds().unwrap(), 1, None), 3600);
         assert!(!reuses(&mut kept, OTHER, HOUR));
         assert!(reuses(&mut kept, MODEL, HOUR));
     }
 
     #[test]
     fn a_proof_age_of_zero_uses_and_keeps_nothing() {
+        let pins = empty_pins();
         let mut kept = Kept::new(DAY).unwrap();
-        kept.keep(true, MODEL, &test_passed(seconds().unwrap(), 1, None), 0);
+        kept.keep(true, MODEL, &pins, &test_passed(seconds().unwrap(), 1, None), 0);
         assert!(kept.proofs.is_empty());
-        kept.keep(true, MODEL, &test_passed(seconds().unwrap(), 1, None), 600);
+        kept.keep(true, MODEL, &pins, &test_passed(seconds().unwrap(), 1, None), 600);
         assert!(!reuses(&mut kept, MODEL, Duration::ZERO));
         assert!(kept.proofs.is_empty());
     }
 
     #[test]
     fn a_proof_age_over_an_hour_is_refused_before_anything_is_fetched() {
+        let pins = empty_pins();
         let mut kept = Kept::new(DAY).unwrap();
-        kept.keep(true, MODEL, &test_passed(seconds().unwrap(), 1, None), 3600);
+        kept.keep(true, MODEL, &pins, &test_passed(seconds().unwrap(), 1, None), 3600);
         assert!(matches!(attempt(&mut kept, MODEL, HOUR + Duration::from_secs(1)), Err(Stop::Request(_))));
         assert!(reuses(&mut kept, MODEL, HOUR));
+    }
+
+    #[test]
+    fn changing_pins_misses_cache_and_connect_error_evicts_cached_proof() {
+        let now = seconds().unwrap();
+        let pins_a = empty_pins();
+        let pins_b = Pins {
+            gateway: vec![GatewayMeasurements {
+                mrtd: vec![1], rtmr0: vec![2], rtmr1: vec![3], rtmr2: vec![4],
+                app_id: vec![5], key_provider: vec![6], mr_kms: vec![7], os_image_hash: vec![8],
+            }],
+            model: Vec::new(),
+        };
+        let mut kept = Kept::new(DAY).unwrap();
+        kept.keep(true, MODEL, &pins_a, &test_passed(now, 1, None), 3600);
+        // Different pins must NOT hit cached proof (goes straight to fetch -> Stop::Fetch).
+        assert!(matches!(attempt_with_pins(&mut kept, MODEL, &pins_b, HOUR), Err(Stop::Fetch(_))));
+        // Matching pins hit once, fail with Stop::Connect, and evict the cached proof.
+        assert!(matches!(attempt_with_pins(&mut kept, MODEL, &pins_a, HOUR), Err(Stop::Connect(_))));
+        assert!(kept.proof_for(true, MODEL, &pins_a, 3600, now).is_none());
+        assert!(matches!(attempt_with_pins(&mut kept, MODEL, &pins_a, HOUR), Err(Stop::Fetch(_))));
+    }
+
+    #[test]
+    fn collateral_merge_preserves_other_families_until_cache_expires() {
+        let dummy = |fmspc: &str, ca: &str| Collateral {
+            fmspc: fmspc.into(),
+            ca: ca.into(),
+            intel: QuoteCollateralV3 {
+                pck_certificate_chain: None,
+                tcb_info_issuer_chain: String::new(),
+                tcb_info: String::new(),
+                tcb_info_signature: Vec::new(),
+                qe_identity_issuer_chain: String::new(),
+                qe_identity: String::new(),
+                qe_identity_signature: Vec::new(),
+                pck_crl_issuer_chain: String::new(),
+                root_ca_crl: Vec::new(),
+                pck_crl: Vec::new(),
+            },
+        };
+        let mut kept = Kept::new(DAY).unwrap();
+        kept.merge_collateral(vec![dummy("001122334455", "platform")], true, 100);
+        kept.merge_collateral(vec![dummy("aabbccddeeff", "processor")], false, 150);
+        assert_eq!(kept.collateral.len(), 2);
+        assert_eq!(kept.collateral_at, 100);
+        kept.merge_collateral(vec![dummy("ffeeddccbbaa", "platform")], true, 90_000);
+        assert_eq!(kept.collateral.len(), 1);
+        assert_eq!(kept.collateral[0].fmspc, "ffeeddccbbaa");
+        assert_eq!(kept.collateral_at, 90_000);
     }
 
     #[test]

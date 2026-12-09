@@ -66,6 +66,8 @@ interface ModelLists {
 interface ModelChoice { key: string; label: string; detail: string; model: string; serverBaseUrl?: string; builtInId?: string; effort?: boolean; }
 interface ModelPicker { rows: ModelChoice[]; red: ModelChoice[]; status: string | null; note: string | null; }
 interface DraftTurn { question: ChatMessage; resend: ChatResend; }
+interface ChatDraft { text: string; files: ChatAttachment[]; notice: string | null; }
+const EMPTY_DRAFT: ChatDraft = { text: "", files: [], notice: null };
 
 const WINDOW_STEP = 40, ROUTE_OFF = "Off under Allowed connections in Settings.", STARTS_FRESH = "The agent won't remember the earlier tasks here.";
 const CLOUD_DROP_NOTICE = "Attachments stay on this PC. Drop files in a Local AI chat, or paste a reviewed text excerpt here.";
@@ -221,9 +223,10 @@ export function ChatView({
   useEffect(() => { setVisibleLimit(WINDOW_STEP); }, [chat.id]);
 
   const [readingModels, setReadingModels] = useState(false), sending = chat.pending !== null || readingModels, [starting, setStarting] = useState<string | null>(null);
-  const modelStart = useRef<Promise<ManagedLlamaStatusDto> | null>(null), [cloakStart, setCloakStart] = useState<{ chat: string; started: number; stop: AbortController } | null>(null);
-  const busy = sending || history.busy || cloakStart !== null, [putBack, setPutBack] = useState<{ chat: string; back: BoxBack } | null>(null);
-  const stoppable = chat.pending !== null && (chat.pending.steps !== undefined || chat.pending.route !== "tempo") && starting === null && cloakStart?.chat !== chat.id;
+  const modelStart = useRef<Promise<ManagedLlamaStatusDto> | null>(null), [cloakStarts, setCloakStarts] = useState<Record<string, { started: number; stop: AbortController }>>({});
+  const cloakStart = cloakStarts[chat.id] ?? null;
+  const busy = sending || history.busy || cloakStart !== null;
+  const stoppable = chat.pending !== null && (chat.pending.steps !== undefined || chat.pending.route !== "tempo") && starting === null && cloakStart === null;
   const [providerSwitch, setProviderSwitch] = useState<{ chat: string; route: DoorRoute } | null>(null), chatStarted = messages.length > 0 || chat.unsent !== null || chat.rewording !== null;
   const route = (providerSwitch?.chat === chat.id ? providerSwitch.route : undefined) ?? messages.at(-1)?.route ?? chat.unsent?.resend.route ?? chat.rewording?.route ?? pickedRoute;
   const chatModel = route === "local" ? undefined : (messages.filter((m) => m.route === route).at(-1)?.model ?? (chat.unsent?.resend.route === route ? chat.unsent.resend.model : undefined));
@@ -239,14 +242,25 @@ export function ChatView({
   const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, surplus: null, tempo: null, zkapi: null, prime_inference: null, openrouter: null, engy: null, deepinfra: null, akashml: null, chutes: null });
   const [surplusFilter, setSurplusFilter] = useState(""), [nearFailed, setNearFailed] = useState(false);
   const loads = useRef(new Map<CloudRoute, Promise<ModelLists[CloudRoute]>>()), [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null), [builtIns, setBuiltIns] = useState<GgufModelStatusDto[]>([]), [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set());
-  const [looking, setLooking] = useState(false), lookGen = useRef(0), [useRag, setUseRag] = useState(true), [prompt, setPrompt] = useState(""), [deleting, setDeleting] = useState<string | null>(null), [focusAfterDelete, setFocusAfterDelete] = useState<{ chat: string | null } | null>(null);
-  const [sentFor, setSentFor] = useState<string | null>(null), [review, setReview] = useState<{ of: "box" | "unsent"; ready: ReadyReview; stale: boolean } | null>(null), [reviewBusy, setReviewBusy] = useState(false);
-  const [continuing, setContinuing] = useState<ContinueSource | null>(null), reviewChat = useRef<string | null>(null), [modelFocus, setModelFocus] = useState(0), [preview, setPreview] = useState<ScrubPreviewResult | null>(null), [error, setError] = useState<{ chat: string; text: string } | null>(null);
+  const [looking, setLooking] = useState(false), lookGen = useRef(0), [useRag, setUseRag] = useState(true), [deleting, setDeleting] = useState<string | null>(null), [focusAfterDelete, setFocusAfterDelete] = useState<{ chat: string | null } | null>(null);
+  const [sentFor, setSentFor] = useState<string | null>(null), [review, setReview] = useState<{ chatId: string; of: "box" | "unsent"; ready: ReadyReview; stale: boolean } | null>(null), [reviewBusy, setReviewBusy] = useState(false);
+  const [continuing, setContinuing] = useState<ContinueSource | null>(null), reviewChat = useRef<string | null>(null), reviewSeqRef = useRef(0), activeChatIdRef = useRef(chat.id), [modelFocus, setModelFocus] = useState(0), [preview, setPreview] = useState<ScrubPreviewResult | null>(null), [error, setError] = useState<{ chat: string; text: string } | null>(null);
+  activeChatIdRef.current = chat.id;
   const endRef = useRef<HTMLDivElement | null>(null), modelSelectRef = useRef<HTMLSelectElement | null>(null), composerRef = useRef<HTMLTextAreaElement | null>(null), composerFormRef = useRef<HTMLFormElement | null>(null), wasAnswering = useRef(false), onScreen = useRef(false), readingId = useReading();
-  const [sentCount, setSentCount] = useState(0), draftKey = `${chat.id}:${route}:${sentCount}`, draftKeyRef = useRef(draftKey), [drafts, setDrafts] = useState<{ key: string; files: ChatAttachment[]; notice: string | null }>({ key: draftKey, files: [], notice: null });
+  const [draftsByChat, setDraftsByChat] = useState<Record<string, ChatDraft>>({}), draftsByChatRef = useRef(draftsByChat);
+  draftsByChatRef.current = draftsByChat;
+  const curDraft = draftsByChat[chat.id] ?? EMPTY_DRAFT, prompt = curDraft.text, draftFiles = curDraft.files, draftNotice = curDraft.notice;
+  const setDraftFor = useCallback((chatId: string, updater: (d: ChatDraft) => ChatDraft) => { setDraftsByChat((prev) => ({ ...prev, [chatId]: updater(prev[chatId] ?? EMPTY_DRAFT) })); }, []);
+  const setPromptFor = useCallback((chatId: string, next: string | ((cur: string) => string)) => { setDraftFor(chatId, (d) => ({ ...d, text: typeof next === "function" ? next(d.text) : next })); }, [setDraftFor]);
+  const setPrompt = useCallback((next: string | ((cur: string) => string)) => setPromptFor(activeChatIdRef.current, next), [setPromptFor]);
+  const draftKey = `${chat.id}:${route}`, draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
-  if (drafts.key !== draftKey) setDrafts({ key: draftKey, files: [], notice: null });
-  const { files: draftFiles, notice: draftNotice } = drafts;
+  const prevRouteRef = useRef<{ chatId: string; route: DoorRoute }>({ chatId: chat.id, route });
+  useEffect(() => {
+    const prev = prevRouteRef.current; prevRouteRef.current = { chatId: chat.id, route };
+    if (prev.chatId === chat.id && prev.route !== route && route !== "local") setDraftFor(chat.id, (d) => (d.files.length || d.notice ? { ...d, files: [], notice: null } : d));
+  }, [chat.id, route, setDraftFor]);
+  useEffect(() => { setReview((r) => (r && r.chatId !== chat.id ? null : r)); }, [chat.id]);
   const [attaching, setAttaching] = useState(0), [attachingRecordings, setAttachingRecordings] = useState(0), [dropping, setDropping] = useState(false);
   useEffect(() => { setAttaching(0); setAttachingRecordings(0); }, [draftKey]);
   const [modal, setModal] = useState<null | "projects" | "quickstart">(null), [exportedTraceIds, setExportedTraceIds] = useState<Set<string>>(() => new Set()), [traceBusy, setTraceBusy] = useState(false), [phonePairedName, setPhonePairedName] = useState<string | null>(null);
@@ -260,8 +274,8 @@ export function ChatView({
     : rewordingModel.blocked !== null ? `${rewordingModel.blocked} Free up space to download the Prompt Rewriter.` : "Download the Prompt Rewriter to send. Rewording is on, so nothing goes as written.";
 
   const { dictating, transcribing, toggle: toggleDictation, cancel: cancelDictation } = useDictation({
-    onStart: () => setError(null), draft: () => prompt, onDraft: (text, done) => { setPrompt(text); if (done) composerRef.current?.focus(); },
-    onNoSpeech: () => onAnnounce("No speech heard. Try again."), onError: (text) => setError({ chat: chat.id, text }),
+    onStart: () => setError(null), draft: () => (draftsByChatRef.current[activeChatIdRef.current]?.text ?? ""), onDraft: (text, done) => { setPrompt(text); if (done) composerRef.current?.focus(); },
+    onNoSpeech: () => onAnnounce("No speech heard. Try again."), onError: (text) => setError({ chat: activeChatIdRef.current, text }),
   });
 
   useEffect(() => { stopReading(); cancelDictation(); }, [chat.id, route, cancelDictation]);
@@ -337,29 +351,35 @@ export function ChatView({
   const onRanChanged = useEffectEvent(() => { if (isLocalProfile) return; const id = chat.id; cloakIpc.ranAgentChats().then((ids) => setRanChats(new Set(ids)), (e: unknown) => fail(e, id)); });
   useEffect(() => { onRanChanged(); }, [isLocalProfile, chat.id, answering, vmRunning]);
 
-  const openedRequest = useRef<ChatOpenRequest | null>(null);
+  const openedRequest = useRef<ChatOpenRequest | null>(null), lastComposeHandled = useRef<{ text: string; at: number } | null>(null);
   const onOpenRequest = useEffectEvent((req: ChatOpenRequest) => {
     if (openedRequest.current === req) return; openedRequest.current = req;
-    if (req.kind === "compose") { history.setAgentOn(false); history.newChat(); if (req.route) setPickedRoute(req.route); setPrompt((d) => (d.trim() === "" ? req.text : `${d}\n\n${req.text}`)); requestAnimationFrame(() => composerRef.current?.focus()); }
-    else if (req.route === null) startNewChat(); else openNewChat(req.route);
+    if (req.kind === "compose") {
+      const now = performance.now(), prev = lastComposeHandled.current;
+      if (prev && prev.text === req.text && now - prev.at < 600) { onOpenRequestHandled(); return; }
+      lastComposeHandled.current = { text: req.text, at: now };
+      history.setAgentOn(false); const opened = history.newChat(); if (req.route) setPickedRoute(req.route);
+      if (opened) setPromptFor(opened, (d) => (d.trim() === "" ? req.text : `${d}\n\n${req.text}`));
+      requestAnimationFrame(() => composerRef.current?.focus());
+    } else if (req.route === null) startNewChat(); else openNewChat(req.route);
     onOpenRequestHandled();
   });
   useEffect(() => { if (openRequest) onOpenRequest(openRequest); }, [openRequest]);
 
-  const onAttached = useEffectEvent((key: string, files: ChatAttachment[], errors: string[]) => { if (key === draftKey) setDrafts((d) => ({ key, files: [...d.files.filter((f) => !files.some((nf) => nf.name === f.name)), ...files], notice: errors.length ? errors.join(" ") : null })); });
+  const onAttached = useEffectEvent((chatId: string, key: string, files: ChatAttachment[], errors: string[]) => { if (key === draftKey) setDraftFor(chatId, (d) => ({ ...d, files: [...d.files.filter((f) => !files.some((nf) => nf.name === f.name)), ...files], notice: errors.length ? errors.join(" ") : null })); });
   const attachFiles = async (paths: string[]) => {
     if (!paths.length) return;
-    const key = draftKey, recs = paths.filter(isRecording).length; setAttaching((n) => n + 1); setAttachingRecordings((n) => n + recs);
+    const targetChatId = chat.id, key = draftKey, recs = paths.filter(isRecording).length; setAttaching((n) => n + 1); setAttachingRecordings((n) => n + recs);
     const read = await Promise.allSettled(paths.map(async (p) => photoForLocalModel(await cloakIpc.readChatAttachment(p))));
     if (draftKeyRef.current === key) { setAttaching((n) => Math.max(0, n - 1)); setAttachingRecordings((n) => Math.max(0, n - recs)); }
-    onAttached(key, read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])), read.flatMap((r) => (r.status === "rejected" ? [errText(r.reason)] : [])));
+    onAttached(targetChatId, key, read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])), read.flatMap((r) => (r.status === "rejected" ? [errText(r.reason)] : [])));
   };
   const onDragDrop = useEffectEvent((ev: DragDropEvent) => {
     if (ev.type === "leave") { setDropping(false); return; }
     const ratio = window.devicePixelRatio, under = document.elementFromPoint(ev.position.x / ratio, ev.position.y / ratio), onComp = under !== null && composerFormRef.current?.contains(under) === true;
     if (ev.type !== "drop") { setDropping(onComp && route === "local"); return; }
     setDropping(false); if (!onComp) return;
-    if (route === "local") void attachFiles(ev.paths); else setDrafts((d) => ({ ...d, notice: CLOUD_DROP_NOTICE }));
+    if (route === "local") void attachFiles(ev.paths); else setDraftFor(chat.id, (d) => ({ ...d, notice: CLOUD_DROP_NOTICE }));
   });
   useEffect(() => { if (!isTauriRuntime()) return; let live = true, stop = () => {}; void getCurrentWebview().onDragDropEvent((e) => onDragDrop(e.payload)).then((u) => { if (live) stop = u; else u(); }); return () => { live = false; stop(); }; }, []);
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
@@ -388,8 +408,12 @@ export function ChatView({
     if (deleting === null) return;
     const id = deleting, at = listedChats.findIndex((c) => c.id === id); setFocusAfterDelete({ chat: listedChats[at + 1]?.id ?? listedChats[at - 1]?.id ?? null }); setDeleting(null);
     if (listedChats[at]?.pending?.steps) cloakIpc.stopAgentTask(id).catch((e) => fail(e));
-    cancelRewrite(listedChats[at]?.rewording?.id); if (cloakStart?.chat === id) cloakStart.stop.abort();
-    if (await history.remove(id)) { if (listedChats[at]?.messages[0]?.route === "near") { try { syncTraces(await cloakIpc.removeNearTrace(id)); } catch (e) { fail(e); } } onAnnounce("Chat deleted"); }
+    cancelRewrite(listedChats[at]?.rewording?.id); cloakStarts[id]?.stop.abort();
+    if (await history.remove(id)) {
+      setDraftsByChat((p) => { if (!(id in p)) return p; const n = { ...p }; delete n[id]; return n; });
+      if (listedChats[at]?.messages[0]?.route === "near") { try { syncTraces(await cloakIpc.removeNearTrace(id)); } catch (e) { fail(e); } }
+      onAnnounce("Chat deleted");
+    }
   };
 
   const activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId) ?? null, deferredPendingText = useDeferredValue(chat.pending && !chat.pending.steps ? chat.pending.text : "");
@@ -442,10 +466,11 @@ export function ChatView({
   const cloakFirst = async (chatId: string, sendRoute: DoorRoute, task = false): Promise<{ stop: string | null } | null> => {
     const need = cloakNeed(sendRoute, task); if (need !== "start") return need;
     const stop = new AbortController(), stopped = new Promise<{ stop: string | null }>((res) => stop.signal.addEventListener("abort", () => res({ stop: null })));
-    setCloakStart({ chat: chatId, started: Date.now(), stop });
-    try { return await Promise.race([onStartCloak(stop.signal).then(() => null), stopped]); } catch (err) { return { stop: errText(err) }; } finally { setCloakStart(null); }
+    setCloakStarts((prev) => ({ ...prev, [chatId]: { started: Date.now(), stop } }));
+    try { return await Promise.race([onStartCloak(stop.signal).then(() => null), stopped]); } catch (err) { return { stop: errText(err) }; }
+    finally { setCloakStarts((prev) => (prev[chatId]?.stop === stop ? (() => { const next = { ...prev }; delete next[chatId]; return next; })() : prev)); }
   };
-  useEffect(() => { if (isLocalProfile) cloakStart?.stop.abort(); }, [isLocalProfile, cloakStart]);
+  useEffect(() => { if (isLocalProfile) Object.values(cloakStarts).forEach((s) => s.stop.abort()); }, [isLocalProfile, cloakStarts]);
 
   const ask = async (chatId: string, resend: ChatResend, question: ChatMessage, before: ChatMessage[], fresh: boolean, continued: boolean, reviewed?: string) => {
     const turnId = crypto.randomUUID(), turn = history.beginTurn(chatId, turnId, resend.route, resend.model);
@@ -491,8 +516,11 @@ export function ChatView({
   const boxModel = async (): Promise<string | { stop: string }> => {
     if (route === "local" && stoppedBuiltIn && starting === null) {
       setStarting(stoppedBuiltIn.name);
-      try { const st = await cloakIpc.startManagedLlama(stoppedBuiltIn.id); setManaged(st); await onRefreshState(); return st.modelName ?? (activeModel || stoppedBuiltIn.name); }
-      catch (err) { return { stop: errText(err) }; } finally { setStarting(null); }
+      try {
+        modelStart.current ??= cloakIpc.startManagedLlama(stoppedBuiltIn.id).finally(() => { modelStart.current = null; });
+        const st = await modelStart.current; setManaged(st); await onRefreshState();
+        return st.modelName ?? (activeModel || stoppedBuiltIn.name);
+      } catch (err) { return { stop: errText(err) }; } finally { setStarting(null); }
     }
     if (activeModel !== "" || (route !== "venice" && route !== "zkapi")) return activeModel;
     setReadingModels(true);
@@ -502,13 +530,21 @@ export function ChatView({
     } catch (err) { return { stop: route === "zkapi" ? "Cloak couldn't read zkAPI's models. Try again." : errText(err) }; }
     finally { setReadingModels(false); }
   };
-  const emptyComposer = () => { setPrompt(""); setPreview(null); setSentCount((n) => n + 1); };
+  const emptyComposer = (chatId = activeChatIdRef.current) => { setDraftFor(chatId, () => EMPTY_DRAFT); setPreview(null); };
+  const putInBox = useCallback((chatId: string, back: BoxBack) => {
+    setDraftFor(chatId, (d) => ({
+      ...d,
+      text: back.text ? (d.text.trim() === "" ? back.text : `${d.text}\n\n${back.text}`) : d.text,
+      files: [...d.files.filter((f) => !back.files.some((bf) => bf.name === f.name)), ...back.files],
+    }));
+  }, [setDraftFor]);
   const startFromBox = async (chatId: string, task: boolean, back: BoxBack): Promise<string | null> => {
     const model = (await cloakFirst(chatId, route, task)) ?? (await boxModel());
     if (typeof model === "string") return model;
-    setPutBack({ chat: chatId, back }); if (model.stop !== null) setError({ chat: chatId, text: model.stop }); return null;
+    if (history.current(chatId)) putInBox(chatId, back);
+    if (model.stop !== null) setError({ chat: chatId, text: model.stop }); return null;
   };
-  const submitTask = async () => { cancelDictation(); const text = prompt.trim(); if (!text || busy || runBlock !== null || !hasAgent(route)) return; const chatId = chat.id, back = { text, files: draftFiles }; emptyComposer(); const model = await startFromBox(chatId, true, back); if (model !== null) await runTask(chatId, route, model, text); };
+  const submitTask = async () => { cancelDictation(); const text = prompt.trim(); if (!text || busy || runBlock !== null || !hasAgent(route)) return; const chatId = chat.id, back = { text, files: draftFiles }; emptyComposer(chatId); const model = await startFromBox(chatId, true, back); if (model !== null) await runTask(chatId, route, model, text); };
   const runAgain = async (taskRoute: "zkapi" | "tempo" | "venice", model: string, text: string) => { const chatId = chat.id, s = await cloakFirst(chatId, taskRoute, true); if (s === null) await runTask(chatId, taskRoute, model, text); else if (s.stop !== null) setError({ chat: chatId, text: s.stop }); };
   const boxDraft = (allowScrubAndSend: boolean) => {
     cancelDictation(); const files = draftFiles; if (visionBlocked) return null;
@@ -541,36 +577,38 @@ export function ChatView({
   const sendUnsent = (wording: TurnWording, reviewed?: string) => { const u = chat.unsent; if (!u) return; const left = chat.id; send(u.resend.route, (chatId, fresh) => { if (!fresh) return sendWaiting(chatId, u, wording, reviewed); history.reword(left, { unsent: null, stop: null }); sendWaiting(chatId, asNewChat(u), wording); }); };
   const sendTurn = (allowScrubAndSend: boolean) => {
     if (boxHeld) return; const box = boxDraft(allowScrubAndSend); if (!box) return;
-    const go = async (chatId: string, fresh: boolean) => { emptyComposer(); const model = await startFromBox(chatId, false, box.back); if (model === null) return; const draft = draftTurn(box, model); if (!rewordsHere) askDraft(chatId, fresh, draft); else void rewordFlow(chatId, fresh ? asNewChat(draft) : draft, { again: false, back: box.back, sends: !reviewsRewrites }); };
+    const sourceChatId = chat.id;
+    const go = async (chatId: string, fresh: boolean) => { emptyComposer(sourceChatId); const model = await startFromBox(chatId, false, box.back); if (model === null) return; const draft = draftTurn(box, model); if (!rewordsHere) askDraft(chatId, fresh, draft); else void rewordFlow(chatId, fresh ? asNewChat(draft) : draft, { again: false, back: box.back, sends: !reviewsRewrites }); };
     if (rewordsHere && reviewsRewrites) void go(chat.id, false); else send(route, (chatId, fresh) => void go(chatId, fresh));
   };
 
   const runReview = async (of: "box" | "unsent", expectedFp?: string) => {
+    const targetChatId = chat.id, seq = ++reviewSeqRef.current;
     setReviewBusy(true);
     try {
       const turn = await (async () => {
         if (of === "unsent") { const u = chat.unsent; if (!u) return null; const wording: TurnWording = { kind: "reworded", text: u.reworded }; return { resend: { ...u.resend, wording }, send: (fp: string) => sendUnsent(wording, fp) }; }
         const box = boxDraft(false); if (!box) return null;
-        const listed = activeModel === "" && (route === "venice" || route === "zkapi"), model = (listed ? await cloakFirst(chat.id, route) : null) ?? (await boxModel());
-        if (typeof model !== "string") { if (model.stop !== null) setError({ chat: chat.id, text: model.stop }); return null; }
-        const draft = draftTurn(box, model); return { resend: draft.resend, send: (fp: string) => send(route, (chatId, fresh) => { emptyComposer(); askDraft(chatId, fresh, draft, fp); }) };
+        const listed = activeModel === "" && (route === "venice" || route === "zkapi"), model = (listed ? await cloakFirst(targetChatId, route) : null) ?? (await boxModel());
+        if (typeof model !== "string") { if (model.stop !== null) setError({ chat: targetChatId, text: model.stop }); return null; }
+        const draft = draftTurn(box, model); return { resend: draft.resend, send: (fp: string) => send(route, (chatId, fresh) => { emptyComposer(targetChatId); askDraft(chatId, fresh, draft, fp); }) };
       })();
-      const res = turn ? await cloakIpc.reviewChatTurn(turnRequest(chat.id, turn.resend, messages, crypto.randomUUID(), chat.continuedFrom !== null)) : null;
-      if (res && res.state !== "ready") setError({ chat: chat.id, text: res.reason });
+      if (reviewSeqRef.current !== seq || activeChatIdRef.current !== targetChatId) return;
+      const res = turn ? await cloakIpc.reviewChatTurn(turnRequest(targetChatId, turn.resend, messages, crypto.randomUUID(), chat.continuedFrom !== null)) : null;
+      if (reviewSeqRef.current !== seq || activeChatIdRef.current !== targetChatId) return;
+      if (res && res.state !== "ready") setError({ chat: targetChatId, text: res.reason });
       const ready = res?.state === "ready" ? res : null;
-      if (!turn || !ready) setReview(null); else if (expectedFp !== undefined && ready.fingerprint === expectedFp) { setReview(null); turn.send(ready.fingerprint); } else setReview({ of, ready, stale: expectedFp !== undefined });
-    } catch (err) { setReview(null); fail(err); } finally { setReviewBusy(false); }
+      if (!turn || !ready) setReview(null); else if (expectedFp !== undefined && ready.fingerprint === expectedFp) { setReview(null); turn.send(ready.fingerprint); } else setReview({ chatId: targetChatId, of, ready, stale: expectedFp !== undefined });
+    } catch (err) { if (reviewSeqRef.current === seq) { setReview(null); fail(err, targetChatId); } }
+    finally { if (reviewSeqRef.current === seq) setReviewBusy(false); }
   };
 
   const tryCloud = useCallback((at: number) => { const q = messages.slice(0, at).reverse().find((m) => m.role === "user"); if (q) setContinuing({ chatId: chat.id, title: chatTitle(chat), question: q.text, answer: messages[at].text, earlierTurns: messages.filter((m) => m.role === "user").length > 1, attachments: (q.attachments?.length ?? 0) > 0 }); }, [chat, messages]);
-  const continueInCloud = (option: ContinueOption, text: string) => { const from = continuing; setContinuing(null); if (!from) return; const opened = history.continueChat({ id: from.chatId, title: from.title }); if (opened !== null) { history.setAgentOn(false); reviewChat.current = opened; setPickedRoute(option.route); setPrompt(text); } };
+  const continueInCloud = (option: ContinueOption, text: string) => { const from = continuing; setContinuing(null); if (!from) return; const opened = history.continueChat({ id: from.chatId, title: from.title }); if (opened !== null) { history.setAgentOn(false); reviewChat.current = opened; setPickedRoute(option.route); setPromptFor(opened, text); } };
   const onChatOpened = useEffectEvent(() => { if (reviewChat.current !== chat.id) return; reviewChat.current = null; if (!rewordsHere) void runReview("box"); });
   useEffect(() => { onChatOpened(); }, [chat.id]);
-  const putInBox = (back: BoxBack) => { if (back.text) setPrompt((d) => (d.trim() === "" ? back.text : `${d}\n\n${back.text}`)); setDrafts((d) => ({ ...d, files: [...d.files.filter((f) => !back.files.some((bf) => bf.name === f.name)), ...back.files] })); };
-  const giveBack = useEffectEvent(() => { const stop = history.current(chat.id)?.stop, back = stop?.back; if (stop && back) { history.reword(chat.id, { stop: { ...stop, back: null } }); putInBox(back); } });
+  const giveBack = useEffectEvent(() => { const stop = history.current(chat.id)?.stop, back = stop?.back; if (stop && back) { history.reword(chat.id, { stop: { ...stop, back: null } }); putInBox(chat.id, back); } });
   useEffect(() => { giveBack(); }, [chat.id, chat.stop]);
-  const restoreDraft = useEffectEvent(() => { if (putBack === null) return; setPutBack(null); if (putBack.chat === chat.id && history.current(chat.id)) putInBox(putBack.back); });
-  useEffect(() => { restoreDraft(); }, [putBack]);
   const retry = async (failedId: string, failure: ChatFailure) => { history.dismiss(chat.id, failedId); await ask(chat.id, failure.resend, failure.question, messages.filter((m) => m.id !== failedId), false, chat.continuedFrom !== null); };
   const handleToggleRead = useCallback((id: string, text: string) => { toggleReading(id, text).catch((err) => setError({ chat: chat.id, text: errText(err) })); }, [chat.id]);
 
@@ -647,7 +685,7 @@ export function ChatView({
                   {agentChat ? windowedMessages.map((msg, idx) => { const i = hiddenCount + idx; if (msg.role !== "user") return null; const next = messages[i + 1], reply = next?.role === "assistant" ? next : null, newest = i === lastTask; return <TaskCard key={msg.id} task={msg} reply={reply} running={newest && reply === null && chat.pending?.steps ? chat.pending : null} newest={newest} block={runBlock} busy={busy} onStop={stopTurn} answerTools={reply && <ReadAloudButton reading={readingId === reply.id} onClick={() => handleToggleRead(reply.id, reply.text)} />} onRunAgain={() => { if (hasAgent(msg.route)) void runAgain(msg.route, msg.model, msg.text); }} />; })
                     : windowedMessages.map((msg, idx) => { const i = hiddenCount + idx; return msg.failure ? <FailedReply key={msg.id} msg={msg} failure={msg.failure} newest={i === messages.length - 1} busy={busy} onRetry={(f) => void retry(msg.id, f)} onDismiss={() => history.dismiss(chat.id, msg.id)} onShowSent={() => setSentFor(msg.sentRequest?.turnId ?? null)} /> : <ChatMessageCard key={msg.id} msg={msg} index={i} canContinueCloud={continueOptions.length > 0} reading={readingId === msg.id} onTryCloud={tryCloud} onShowSent={setSentFor} onToggleRead={handleToggleRead} onAnnounce={onAnnounce} />; })}
                   {chat.pending && !chat.pending.steps && deferredPendingText !== "" && <article aria-label="Assistant reply" aria-busy="true" className="mr-6 rounded-[9px] border border-hairline bg-card p-3.5 space-y-2"><div className="text-[11.5px] font-semibold">{DOOR_ROUTE_META[chat.pending.route].label} · {chat.pending.model}</div><AnswerText text={deferredPendingText} /></article>}
-                  {chat.pending && !chat.pending.steps && <PendingTurnRow key={chat.pending.turnId} pending={chat.pending} cloakStarted={cloakStart?.chat === chat.id ? cloakStart.started : null} onShowSent={() => setSentFor(chat.pending?.turnId ?? null)} />}
+                  {chat.pending && !chat.pending.steps && <PendingTurnRow key={chat.pending.turnId} pending={chat.pending} cloakStarted={cloakStart?.started ?? null} onShowSent={() => setSentFor(chat.pending?.turnId ?? null)} />}
                   {chat.rewording && !chat.rewording.again && <article aria-label="Your message" aria-busy="true" className="ml-10 rounded-[9px] border border-strong bg-subtle p-3.5 space-y-2"><div className="text-[11.5px] font-semibold">You</div><Pane title="Original"><MessageText text={chat.rewording.original} /></Pane><RewritingRow started={chat.rewording.started} onCancel={() => cancelRewrite(chat.rewording?.id)} /></article>}
                   {chat.unsent && (
                     <article aria-label="Your message, not sent" className="ml-10 rounded-[9px] border border-strong bg-subtle p-3.5 space-y-3">
@@ -684,12 +722,12 @@ export function ChatView({
 
             <form ref={composerFormRef} onSubmit={(e) => { e.preventDefault(); void (agentChat ? submitTask() : sendTurn(false)); }} className={`cloak-card relative p-3 space-y-2.5 ${dropping ? "!border-info shadow-[0_0_0_1px_var(--status-blue)]" : ""}`}>
               {dropping && <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[10px]" style={{ background: "color-mix(in srgb, var(--bg-card) 85%, transparent)" }}><span className="inline-flex items-center gap-1.5 rounded-full border border-strong bg-card px-3 py-1 text-[12px] font-medium"><Paperclip aria-hidden="true" className="h-3.5 w-3.5" />Drop files to attach</span></div>}
-              <AttachmentChips files={draftFiles.map((f) => ({ ...f, file: f }))} onRemove={(name) => setDrafts((d) => ({ ...d, files: d.files.filter((x) => x.name !== name) }))} />
+              <AttachmentChips files={draftFiles.map((f) => ({ ...f, file: f }))} onRemove={(name) => setDraftFor(chat.id, (d) => ({ ...d, files: d.files.filter((x) => x.name !== name) }))} />
               {stoppedBuiltIn && starting === null && <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 py-2 text-[12px] text-sec"><span><strong>{stoppedBuiltIn.name}</strong> is installed on this PC and stopped. Cloak starts it automatically when you send, or start it now.</span><button type="button" onClick={() => void handleModelChange(`builtin::${stoppedBuiltIn.id}`)} className="cloak-btn-secondary shrink-0 text-[11.5px]">Start model</button></SubtlePanel>}
               {visionBlocked && <AlertBanner tone="warn" role="status" actions={<>{installedVisionBuiltIn && <button type="button" onClick={() => void handleModelChange(`builtin::${installedVisionBuiltIn.id}`)} className="cloak-btn-primary text-[11.5px]">Switch to {installedVisionBuiltIn.name.split(" (")[0]}</button>}<button type="button" onClick={onOpenLocalModels} className="cloak-btn-secondary text-[11.5px]">Models…</button></>}><span><strong>{localModelName(activeModel)}</strong> can’t see photos, and Cloak found no text in one you attached. Switch to a Vision model to send it.</span></AlertBanner>}
               {photoTextOnly && <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 py-2 text-[12px] text-muted"><span><strong className="text-ink">{localModelName(activeModel)}</strong> gets the text Cloak read in your photos, not the pictures.</span><button type="button" onClick={() => installedVisionBuiltIn ? void handleModelChange(`builtin::${installedVisionBuiltIn.id}`) : onOpenLocalModels()} className="cloak-btn-secondary shrink-0 text-[11.5px]">{installedVisionBuiltIn ? `Use ${installedVisionBuiltIn.name.split(" (")[0]}` : "Models…"}</button></SubtlePanel>}
               {(dictating || transcribing) && <div role="status" className="cloak-tone-ok flex items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-[12px] text-ok"><span className="font-medium">{dictating ? "Listening offline on this PC…" : "Transcribing locally…"}</span>{dictating && <button type="button" onClick={() => void toggleDictation()} className="cloak-btn-secondary text-[11.5px]">Finish</button>}</div>}
-              {draftNotice !== null && <AlertBanner tone="warn" role="status" actions={<DismissX onClick={() => setDrafts((d) => ({ ...d, notice: null }))} />}><span>{draftNotice}</span></AlertBanner>}
+              {draftNotice !== null && <AlertBanner tone="warn" role="status" actions={<DismissX onClick={() => setDraftFor(chat.id, (d) => ({ ...d, notice: null }))} />}><span>{draftNotice}</span></AlertBanner>}
               <label htmlFor="chat-composer" className="sr-only">{agentChat ? "Task" : "Message prompt"}</label>
               <textarea id="chat-composer" ref={composerRef} rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); void (agentChat ? submitTask() : sendTurn(false)); } }} placeholder={agentChat ? "Give the agent a task… (Ctrl+Enter to run)" : route === "local" ? "Ask anything locally on this PC… (Ctrl+Enter to send)" : `Message ${DOOR_ROUTE_META[route].label} behind Cloak Privacy Shield… (Ctrl+Enter to send)`} className="cloak-input w-full resize-none" />
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -735,7 +773,7 @@ export function ChatView({
       <Modal open={suggesting && state.securityProfile === "privateCloud"} title="Suggestions" onClose={() => setSuggesting(false)} maxWidth="max-w-xl">
         <div className="space-y-1.5">{PRESETS.map(({ preset, label, Icon }) => { const s = suggestions?.find((x) => x.preset === preset), line = !s ? "Checking…" : s.ready ? (s.route === "venice" ? SUGGESTED_VENICE[state.venicePays] : SUGGESTED_PROVIDER[s.route]) : `Add funds or a NEAR API key to use ${label.toLowerCase()} cloud routing.`; return <button key={preset} type="button" disabled={!s} onClick={() => { if (!s) return; setSuggesting(false); history.setAgentOn(false); chooseRoute(s.route); cloakIpc.updateSettings({ smartPrivatePreset: s.preset }).catch((e: unknown) => fail(e)); }} className="flex w-full items-center gap-3 rounded-[10px] border border-hairline bg-card px-3 py-2.5 text-left cursor-pointer transition-colors hover:bg-hover disabled:cursor-default disabled:hover:bg-card"><span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-hover text-sec"><Icon aria-hidden="true" className="h-4 w-4" /></span><span className="min-w-0 flex-1"><span className="block text-[13px] font-medium">{label}</span><span className="block h-[18px] truncate text-[12px] leading-[18px] text-sec" title={line}>{line}</span></span></button>; })}</div>
       </Modal>
-      <ReviewDialog review={review?.ready ?? null} stale={review?.stale ?? false} busy={reviewBusy} onRefresh={() => void runReview(review?.of ?? "box")} onSend={() => review && void runReview(review.of, review.ready.fingerprint)} onClose={() => setReview(null)} />
+      <ReviewDialog review={review && review.chatId === chat.id ? review.ready : null} stale={review?.stale ?? false} busy={reviewBusy} onRefresh={() => review && review.chatId === chat.id && void runReview(review.of)} onSend={() => review && review.chatId === chat.id && void runReview(review.of, review.ready.fingerprint)} onClose={() => setReview(null)} />
       <ContinueDialog source={continuing} options={continueOptions} nearKey={Boolean(credentialsStatus?.hasNearKey)} onAddNearKey={() => { setContinuing(null); onOpenPrivateCloud(); }} onContinue={continueInCloud} onClose={() => setContinuing(null)} />
       <SentDialog key={sentFor} request={sentShown} signature={sentReply?.nearSignature} surplusReceipt={sentReply?.surplusReceipt} restoredCount={sentReply?.restoredCount} waiting={sentReply === undefined} onClose={() => setSentFor(null)} />
       {modal === "projects" && <Suspense fallback={null}><ProjectsModal open state={state} ragFolders={ragFolders} onStateUpdated={onStateUpdated} onAnnounce={onAnnounce} onClose={() => setModal(null)} /></Suspense>}

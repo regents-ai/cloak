@@ -1,5 +1,5 @@
 //! Always-on OS-level network traffic watcher for Cloak's process tree (Windows + Linux).
-use std::{collections::{HashMap, HashSet}, net::{IpAddr, Ipv4Addr, Ipv6Addr}, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::{HashMap, HashSet}, net::{IpAddr, Ipv4Addr, Ipv6Addr}, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use cloak_core::TorState;
 use tauri::{AppHandle, Emitter, Manager};
 use crate::{CloakRuntime, contract::SecurityProfile};
@@ -35,6 +35,11 @@ tauri_sync_cmd!(pub get_network_telemetry(state: tauri::State<'_, Arc<NetworkTel
 struct SamplerState {
     prev_io: HashMap<u32, (u64, u64)>, session_io: HashMap<u32, (u64, u64)>, has_baseline: bool,
     tor_total: (u64, u64), direct_total: (u64, u64), tx_history: [u64; HISTORY_LEN], rx_history: [u64; HISTORY_LEN], last_verdict: String,
+    last_sample_at: Option<Instant>, last_profile: Option<SecurityProfile>,
+}
+pub(crate) fn bytes_to_bps(delta_bytes: u64, elapsed: Duration) -> u64 {
+    let secs = elapsed.as_secs_f64();
+    if secs <= 1.0 { delta_bytes } else { (delta_bytes as f64 / secs).round() as u64 }
 }
 
 pub fn spawn_network_telemetry_watcher(app: AppHandle, runtime: Arc<CloakRuntime>, shielded_wallet: Arc<crate::shielded_wallet::ShieldedWalletManager>, state: Arc<NetworkTelemetryState>) {
@@ -76,6 +81,14 @@ fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet:
     for s in &sockets { *sock_counts.entry(s.pid).or_insert(0) += 1; }
 
     let mut st = sampler.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if st.last_profile.is_some_and(|p| p != profile) {
+        st.has_baseline = false; st.prev_io.clear(); st.tx_history = [0; HISTORY_LEN]; st.rx_history = [0; HISTORY_LEN];
+        st.last_verdict.clear(); st.last_sample_at = None;
+    }
+    st.last_profile = Some(profile);
+    let elapsed = st.last_sample_at.map_or(Duration::from_secs(1), |t| now.saturating_duration_since(t));
+    st.last_sample_at = Some(now);
     let (mut tor_step, mut dir_step, mut proc_samples) = ((0u64, 0u64), (0u64, 0u64), Vec::new());
     let add = |a: &mut (u64, u64), b: (u64, u64)| { a.0 = a.0.saturating_add(b.0); a.1 = a.1.saturating_add(b.1); };
     for &pid in &pids {
@@ -89,20 +102,22 @@ fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet:
         let (tot_rx, tot_tx) = *sess;
         add(if tor_owned { &mut tor_step } else { &mut dir_step }, (d_tx, d_rx));
         if d_rx > 0 || d_tx > 0 || sc > 0 || tot_rx > 0 || tot_tx > 0 || tor_owned {
-            proc_samples.push(NetworkProcessSampleDto { pid, name: pname(&names, pid), is_tor: tor_owned, upload_bps: d_tx, download_bps: d_rx, total_upload: tot_tx, total_download: tot_rx, external_socket_count: sc });
+            proc_samples.push(NetworkProcessSampleDto { pid, name: pname(&names, pid), is_tor: tor_owned, upload_bps: bytes_to_bps(d_tx, elapsed), download_bps: bytes_to_bps(d_rx, elapsed), total_upload: tot_tx, total_download: tot_rx, external_socket_count: sc });
         }
     }
     st.has_baseline = true;
     st.prev_io.retain(|p, _| pid_set.contains(p)); st.session_io.retain(|p, _| pid_set.contains(p));
     add(&mut st.tor_total, tor_step); add(&mut st.direct_total, dir_step);
-    let (tx_step, rx_step) = (tor_step.0.saturating_add(dir_step.0), tor_step.1.saturating_add(dir_step.1));
-    push_hist(&mut st.tx_history, tx_step); push_hist(&mut st.rx_history, rx_step);
-    let (verdict, anomaly_message) = evaluate_policy_verdict(profile, tor_state, tor_step.0.saturating_add(tor_step.1), dir_step.0.saturating_add(dir_step.1), &sockets);
+    let (tor_tx_bps, tor_rx_bps) = (bytes_to_bps(tor_step.0, elapsed), bytes_to_bps(tor_step.1, elapsed));
+    let (dir_tx_bps, dir_rx_bps) = (bytes_to_bps(dir_step.0, elapsed), bytes_to_bps(dir_step.1, elapsed));
+    let (tx_bps, rx_bps) = (tor_tx_bps.saturating_add(dir_tx_bps), tor_rx_bps.saturating_add(dir_rx_bps));
+    push_hist(&mut st.tx_history, tx_bps); push_hist(&mut st.rx_history, rx_bps);
+    let (verdict, anomaly_message) = evaluate_policy_verdict(profile, tor_state, tor_tx_bps.saturating_add(tor_rx_bps), dir_tx_bps.saturating_add(dir_rx_bps), &sockets);
     if let Some(msg) = &anomaly_message && st.last_verdict != verdict { crate::session_log::note("net-telemetry", format!("[{profile_str}] {msg}")); }
     st.last_verdict = verdict.into();
     proc_samples.sort_by_key(|a| std::cmp::Reverse((a.upload_bps + a.download_bps, a.external_socket_count, a.total_upload + a.total_download)));
     NetworkTelemetrySnapshotDto {
-        upload_bps: tx_step, download_bps: rx_step, tor_upload_bps: tor_step.0, tor_download_bps: tor_step.1, direct_upload_bps: dir_step.0, direct_download_bps: dir_step.1,
+        upload_bps: tx_bps, download_bps: rx_bps, tor_upload_bps: tor_tx_bps, tor_download_bps: tor_rx_bps, direct_upload_bps: dir_tx_bps, direct_download_bps: dir_rx_bps,
         total_upload_bytes: st.tor_total.0.saturating_add(st.direct_total.0), total_download_bytes: st.tor_total.1.saturating_add(st.direct_total.1),
         tor_total_upload_bytes: st.tor_total.0, tor_total_download_bytes: st.tor_total.1, direct_total_upload_bytes: st.direct_total.0, direct_total_download_bytes: st.direct_total.1,
         tx_history: st.tx_history.to_vec(), rx_history: st.rx_history.to_vec(), tor_state: tor_state.into(), cloud_tor_running, wallet_tor_running,
@@ -256,5 +271,6 @@ mod tests {
         for (p, ts, tb, db, s, exp) in [(SecurityProfile::LocalOnly, "off", 0, 0, &[][..], "quiet"), (SecurityProfile::LocalOnly, "off", 0, 512, &dir[..], "localOnlyLeak"), (SecurityProfile::AnonCloud, "on", 1024, 0, &tor[..], "torActive"), (SecurityProfile::AnonCloud, "on", 1024, 256, &dir[..], "torOnlyDirectLeak"), (SecurityProfile::PrivateCloud, "off", 0, 256, &dir[..], "directActive")] {
             assert_eq!(evaluate_policy_verdict(p, ts, tb, db, s).0, exp);
         }
+        assert_eq!((bytes_to_bps(5_000, Duration::from_secs(5)), bytes_to_bps(1_024, Duration::from_secs(1)), bytes_to_bps(500, Duration::from_millis(500))), (1_000, 1_024, 500));
     }
 }

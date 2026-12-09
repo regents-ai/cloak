@@ -24,7 +24,7 @@ const PHASE_STATUS: Record<Phase, string> = { idle: "", reading: "Reading the we
 const pageCount = (n: number) => plural(n, "page", "pages");
 const stripHash = (href: string, base?: string) => { try { const u = new URL(href, base); u.hash = ""; return u.href; } catch { return null; } };
 const websiteUrl = (raw: string) => { const i = raw.trim(), u = new URL(/^[a-z][a-z\d+.-]*:/i.test(i) ? i : `https://${i}`); if (!u.hostname || !["http:", "https:"].includes(u.protocol) || u.username || u.password) throw new Error("Enter an http or https address without login details."); return u.href; };
-const cancelJob = (j: Job | null) => { if (!j) return; j.cancelled = true; if (j.id) void rpc("control_website_import", { id: j.id, action: "cancel" }).catch(() => {}); };
+const cancelJob = (j: Job | null): Promise<void> => { if (!j) return Promise.resolve(); j.cancelled = true; return j.id ? rpc("control_website_import", { id: j.id, action: "cancel" }).then(() => undefined, () => undefined) : Promise.resolve(); };
 
 function PageQuestion({ model, page }: { model: string; page: Page }) {
   const [prompt, setPrompt] = useState(""), [answer, setAnswer] = useState(""), [failed, setFailed] = useState(false);
@@ -70,32 +70,44 @@ function Reader({ pages, localModel }: { pages: Page[]; localModel?: string }) {
 export default function WebsitesView({ localModel }: { localModel: string }) {
   const [entries, setEntries] = useState<Entry[]>([]), [loading, setLoading] = useState(true), [url, setUrl] = useState(""), [mode, setMode] = useState<Mode>("page"), [phase, setPhase] = useState<Phase>("idle");
   const [draft, setDraft] = useState<{ id: string; preview: Preview } | null>(null), [open, setOpen] = useState<{ entry: Entry; pages: Page[] } | null>(null), [removing, setRemoving] = useState(false), [notice, setNotice] = useState("");
-  const job = useRef<Job | null>(null), mounted = useRef(false), title = useRef<HTMLHeadingElement>(null), field = useRef<HTMLInputElement>(null), native = isTauriRuntime(), op = useAsyncAction(async (fn: () => Promise<void>) => fn());
+  const job = useRef<Job | null>(null), importSeqRef = useRef(0), cancellingRef = useRef<Promise<void> | null>(null), mounted = useRef(false), title = useRef<HTMLHeadingElement>(null), field = useRef<HTMLInputElement>(null), native = isTauriRuntime(), op = useAsyncAction(async (fn: () => Promise<void>) => fn());
 
   useEffect(() => {
     mounted.current = true;
     if (native) void rpc<Entry[]>("list_websites").then(setEntries, (e) => op.setError(errText(e))).finally(() => setLoading(false)); else setLoading(false);
-    return () => { mounted.current = false; cancelJob(job.current); job.current = null; };
+    return () => { mounted.current = false; importSeqRef.current += 1; void cancelJob(job.current); job.current = null; };
   }, [native]);
   useEffect(() => { if (open || draft) title.current?.focus(); }, [open, draft]);
+
+  const stopActiveImport = () => {
+    importSeqRef.current += 1;
+    const p = cancelJob(job.current);
+    cancellingRef.current = p.finally(() => { if (cancellingRef.current === p) cancellingRef.current = null; });
+    job.current = null;
+  };
 
   async function start(event: FormEvent) {
     event.preventDefault(); if (job.current || op.busy) return;
     let normalized: string; try { normalized = websiteUrl(url); } catch { op.setError("Enter an http or https website address without login details."); field.current?.focus(); return; }
-    const current: Job = { cancelled: false }, events = new Channel<ImportEvent>();
+    const seq = ++importSeqRef.current, current: Job = { cancelled: false }, events = new Channel<ImportEvent>();
     job.current = current; op.clearError(); setNotice(""); setPhase(mode === "browse" ? "opening" : "reading");
     events.onmessage = (msg) => {
-      if (!mounted.current || job.current !== current || current.cancelled) return;
+      if (!mounted.current || job.current !== current || current.cancelled || importSeqRef.current !== seq) return;
       if (msg.kind === "ready") return setPhase("browsing");
       job.current = null; setPhase("idle");
       if (msg.kind === "preview") setDraft({ id: crypto.randomUUID(), preview: msg.preview }); else op.setError(msg.message);
     };
-    try { current.id = await invoke<string>("start_website_import", { url: normalized, mode, events }); if (current.cancelled) cancelJob(current); }
-    catch (err) { if (job.current === current) { job.current = null; setPhase("idle"); op.setError(errText(err)); } }
+    try {
+      if (cancellingRef.current) await cancellingRef.current;
+      if (!mounted.current || job.current !== current || current.cancelled || importSeqRef.current !== seq) return;
+      current.id = await invoke<string>("start_website_import", { url: normalized, mode, events });
+      if (current.cancelled || importSeqRef.current !== seq) void cancelJob(current);
+    } catch (err) { if (job.current === current && importSeqRef.current === seq) { job.current = null; setPhase("idle"); op.setError(errText(err)); } }
   }
   async function capture() {
-    if (!job.current?.id) return; const current = job.current; setPhase("capturing");
-    try { await rpc("control_website_import", { id: current.id, action: "capture" }); } catch (err) { if (job.current === current) { cancelJob(current); job.current = null; op.setError(errText(err)); setPhase("idle"); } }
+    if (!job.current?.id) return; const current = job.current, seq = importSeqRef.current; setPhase("capturing");
+    try { await rpc("control_website_import", { id: current.id, action: "capture" }); }
+    catch (err) { if (job.current === current && importSeqRef.current === seq) { stopActiveImport(); op.setError(errText(err)); setPhase("idle"); } }
   }
   const back = () => { setDraft(null); setOpen(null); setRemoving(false); op.clearError(); setNotice(""); requestAnimationFrame(() => field.current?.focus()); };
 
@@ -122,7 +134,7 @@ export default function WebsitesView({ localModel }: { localModel: string }) {
             <FormRow label="Website address" htmlFor="web-import-url"><input id="web-import-url" ref={field} className="cloak-input w-full min-w-0 font-normal" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="https://example.com/guide" value={url} disabled={phase !== "idle"} required onChange={(e) => setUrl(e.target.value)} /></FormRow>
             <fieldset disabled={phase !== "idle"} className="w-full max-w-[29rem] min-w-0"><legend className="sr-only">Import method</legend><SegmentedControl options={MODES} value={mode} onChange={setMode} ariaLabel="Import method" /></fieldset>
             <p className="text-[13px] leading-[1.55] text-sec">{MODE_HELP[mode]}</p>
-            <div className="flex flex-wrap items-center gap-2">{phase === "idle" ? <button className="cloak-btn-primary" disabled={!native || !url.trim() || op.busy}>{mode === "browse" ? "Open browser" : mode === "site" ? "Preview linked pages" : "Preview page"}</button> : (<>{phase === "browsing" && <button type="button" className="cloak-btn-primary" onClick={capture}>Capture page</button>}<button type="button" className="cloak-btn-secondary" onClick={() => { cancelJob(job.current); job.current = null; setPhase("idle"); setNotice("Import cancelled."); requestAnimationFrame(() => field.current?.focus()); }}>Cancel</button></>)}</div>
+            <div className="flex flex-wrap items-center gap-2">{phase === "idle" ? <button className="cloak-btn-primary" disabled={!native || !url.trim() || op.busy}>{mode === "browse" ? "Open browser" : mode === "site" ? "Preview linked pages" : "Preview page"}</button> : (<>{phase === "browsing" && <button type="button" className="cloak-btn-primary" onClick={capture}>Capture page</button>}<button type="button" className="cloak-btn-secondary" onClick={() => { stopActiveImport(); setPhase("idle"); setNotice("Import cancelled."); requestAnimationFrame(() => field.current?.focus()); }}>Cancel</button></>)}</div>
             {PHASE_STATUS[phase] && <p role="status" className="flex items-center gap-2 text-[13px]">{phase !== "browsing" && <LoaderCircle size={16} aria-hidden="true" className="motion-safe:animate-spin" />}{PHASE_STATUS[phase]}</p>}
           </form>
         </SectionCard>

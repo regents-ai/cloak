@@ -292,6 +292,12 @@ impl ActiveLlamaInner {
                 self.gpu_backend.label(),
                 if self.has_vision_mmproj { " + Vision" } else { "" }
             )
+        } else if self.child.is_some() {
+            format!(
+                "Starting {} ({})...",
+                self.model_name.as_deref().unwrap_or("local model"),
+                self.gpu_backend.label()
+            )
         } else if self.binary_path.is_some() {
             "Local engine ready. Start a downloaded model to chat offline.".to_owned()
         } else { "The local engine is missing. Reinstall Cloak, or connect a local server.".to_owned() };
@@ -380,24 +386,52 @@ impl ManagedLlamaRuntime {
             s.binary_path = Some(binary.to_path_buf());
             s.gpu_backend = backend;
         }
+        struct LaunchGuard<'a> {
+            inner: &'a Mutex<ActiveLlamaInner>,
+            generation: u64,
+            armed: bool,
+        }
+        impl Drop for LaunchGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.generation == self.generation && !s.ready {
+                        s.clear();
+                    }
+                }
+            }
+        }
+        let mut launch_guard = LaunchGuard { inner: &self.inner, generation, armed: true };
         let deadline = Instant::now() + cfg.startup_timeout;
         loop {
             let healthy = client.get(&health_url).send().await.is_ok_and(|r| r.status().is_success());
             {
                 let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if s.generation != generation { return Err(LlamaRuntimeError::Cancelled); }
+                if s.generation != generation {
+                    launch_guard.armed = false;
+                    return Err(LlamaRuntimeError::Cancelled);
+                }
                 match s.child.as_mut() {
                     Some(c) => {
                         if let Ok(Some(exit)) = c.try_wait() {
                             s.clear();
+                            launch_guard.armed = false;
                             return Err(LlamaRuntimeError::ExitedEarly(exit.to_string()));
                         }
                     }
-                    None => return Err(LlamaRuntimeError::ExitedEarly("process stopped".into())),
+                    None => {
+                        launch_guard.armed = false;
+                        return Err(LlamaRuntimeError::ExitedEarly("process stopped".into()));
+                    }
                 }
-                if healthy { s.ready = true; return Ok(s.status()); }
+                if healthy {
+                    s.ready = true;
+                    launch_guard.armed = false;
+                    return Ok(s.status());
+                }
                 if Instant::now() >= deadline {
                     s.clear();
+                    launch_guard.armed = false;
                     return Err(LlamaRuntimeError::HealthTimeout(cfg.startup_timeout.as_secs()));
                 }
             }

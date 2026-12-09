@@ -615,7 +615,7 @@ struct LiveSession {
     opened: ShieldedOpenedDto, snapshot: Option<Value>, state_file_v2: PathBuf, state_file: PathBuf, pending_quote: Option<(String, Value)>,
 }
 
-fn force_kill_pid(pid: u32) {
+pub(crate) fn force_kill_pid(pid: u32) {
     if pid == 0 { return; }
     #[cfg(windows)] unsafe {
         use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess}};
@@ -643,8 +643,11 @@ impl ShieldedWalletManager {
     pub fn clear_lock(&self) { if let Ok(mut g) = self.locked_reason.lock() { *g = None; } self.touch_activity(); }
     pub async fn lock_session(&self, app: Option<&AppHandle>, reason: impl Into<String>) {
         let reason = reason.into();
-        if self.session.lock().await.is_none() { return; }
+        let has_active = self.active_child_pid.load(Ordering::SeqCst) != 0 || self.session.try_lock().map_or(true, |g| g.is_some());
+        if !has_active { return; }
         if let Ok(mut g) = self.locked_reason.lock() { *g = Some(reason.clone()); }
+        // Kill hung sidecar handles BEFORE awaiting session.lock() so sleep/idle lock never deadlocks.
+        self.terminate_active_handles();
         self.stop_session().await;
         if let Some(a) = app { let _ = a.emit(EVENT_SHIELDED_WALLET_PROGRESS, ShieldedProgressEventDto::Locked { reason }); }
     }
@@ -674,14 +677,22 @@ impl ShieldedWalletManager {
         let pid = self.active_child_pid.swap(0, Ordering::SeqCst);
         if pid != 0 { force_kill_pid(pid); }
     }
-    pub fn attach_clipboard(&self, app: AppHandle) { if let Ok(mut s) = self.clipboard.lock() { *s = Some(Arc::new(AutoClearClipboard::new(Arc::new(SystemClipboardBacking::new(app)), CLIPBOARD_CLEAR_DELAY))); } }
+    pub fn attach_clipboard(&self, app: AppHandle, guard_state: Arc<crate::clipboard_guard::ClipboardGuardState>) {
+        if let Ok(mut s) = self.clipboard.lock() { *s = Some(Arc::new(AutoClearClipboard::new(Arc::new(SystemClipboardBacking::with_guard(app, guard_state)), CLIPBOARD_CLEAR_DELAY))); }
+    }
     fn clipboard_guard(&self) -> Result<Arc<AutoClearClipboard>, AppError> { self.clipboard.lock().ok().and_then(|g| g.clone()).ok_or_else(|| AppError::Runtime("Clipboard guard is not initialized.".into())) }
     pub fn clear_clipboard_if_owned(&self) -> bool { self.clipboard.lock().ok().and_then(|g| g.clone()).is_some_and(|c| c.clear_now_if_owned()) }
     pub fn dev_toggle_available(&self) -> bool { false }
     pub fn is_dev_enabled(&self) -> (bool, String) { (true, "public-beta".into()) }
     pub fn current_network(&self) -> ShieldedWalletNetwork { self.network.lock().map(|g| *g).unwrap_or(ShieldedChainId::Ethereum) }
-    pub fn set_network(&self, next: ShieldedWalletNetwork) {
+    pub async fn switch_network(&self, next: ShieldedWalletNetwork) {
         self.session_generation.fetch_add(1, Ordering::SeqCst);
+        self.terminate_active_handles();
+        let mut guard = self.session.lock().await;
+        if let Some(mut live) = guard.take() { live.client.stop(); }
+        self.terminate_active_handles();
+        self.phase3_ledger.clear_pending();
+        self.clear_clipboard_if_owned();
         if let Ok(mut g) = self.network.lock() { *g = next; }
         let _ = write_owner_only_atomically(&self.data_dir.join("Shielded Wallet").join("network.txt"), next.network_name().as_bytes());
     }
@@ -723,8 +734,10 @@ impl ShieldedWalletManager {
         self.terminate_active_handles(); self.phase3_ledger.clear_pending(); self.clear_clipboard_if_owned();
     }
     pub fn stop_session_blocking(&self) {
+        self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.terminate_active_handles();
         if let Ok(mut g) = self.session.try_lock() && let Some(mut live) = g.take() { live.client.stop(); }
+        self.phase3_ledger.clear_pending();
         self.clear_clipboard_if_owned();
     }
     async fn spawn_engine_for_network(&self, rt: &CloakRuntime, config: Option<&ShieldedWalletNetworkConfig>, require_online: bool) -> Result<(ShieldedEngineClient, TransportModeDto), AppError> {
@@ -769,6 +782,7 @@ impl ShieldedWalletManager {
         let Some(mut live) = guard.take() else { return Err(AppError::Runtime("Wallet session is not open.".into())); };
         let (mut live, res) = tokio::task::spawn_blocking(move || { let out = f(&mut live); (live, out) }).await.map_err(|e| AppError::Runtime(format!("{label} worker failed: {e}")))?;
         if live.client.is_alive() { *guard = Some(live); }
+        else { self.active_child_pid.store(0, Ordering::SeqCst); if let Ok(mut s) = self.active_tunnel_shutdown.lock() { *s = None; } }
         res
     }
     async fn run_live_op<T: Send + 'static>(&self, rt: &CloakRuntime, label: &str, require_online: bool, f: impl FnOnce(&mut LiveSession) -> Result<T, AppError> + Send + 'static) -> Result<T, AppError> {
@@ -817,6 +831,7 @@ fn check_phase3_ok(ok: bool, prefix: &str, reasons: &[Phase3RejectionItemDto]) -
 fn unavail_phase3(reason: impl Into<String>) -> Value { json!({ "status": Phase2DataStatus::Unavailable, "reason": reason.into(), "quote": null, "verification": null }) }
 
 async fn handle_phase3_quote(w: &ShieldedWalletManager, rt: &CloakRuntime, is_ai: bool, p: Value) -> Result<Value, AppError> {
+    if let Some(err) = w.phase3_ledger.corruption_error() { return Err(AppError::Storage(err)); }
     let (cfg, now) = (rt.door_state.config(), chrono::Utc::now().timestamp());
     let (profile, tor) = (cfg.security_profile(), cfg.firewall_snapshot.token_tor);
     if !is_ai {
@@ -842,16 +857,21 @@ async fn handle_phase3_quote(w: &ShieldedWalletManager, rt: &CloakRuntime, is_ai
 }
 
 async fn handle_phase3_execute(w: &ShieldedWalletManager, rt: &CloakRuntime, app: &AppHandle, is_ai: bool, p: Value) -> Result<Value, AppError> {
+    if let Some(err) = w.phase3_ledger.corruption_error() { return Err(AppError::Storage(err)); }
     let (prompt, cancel, label) = if is_ai { ("Confirm it's you to fund Private AI from your Cloak Private Funds.", "Owner verification was canceled, so Private AI funding was not executed.", "Private AI fund execute") }
         else { ("Confirm it's you to execute this verified Private Swap.", "Owner verification was canceled, so the Private Swap was not executed.", "Private swap execute") };
     let (qid_in, hash_in, eph_in) = if is_ai { let r: PrivateAiFundExecuteRequestDto = parse_payload(Some(p))?; (r.quote_id, r.exact_quote_sha256, Some(r.fresh_ephemeral_address)) }
         else { let r: PrivateSwapExecuteRequestDto = parse_payload(Some(p))?; (r.quote_id, r.exact_quote_sha256, None) };
+    let (pre_gen, pre_net) = (w.session_generation(), w.current_network());
     require_owner(app, prompt, cancel).await?;
+    if w.session_generation() != pre_gen || w.current_network() != pre_net {
+        return Err(AppError::InvalidInput("Network or wallet session changed during verification. Request a fresh quote.".into()));
+    }
     w.ensure_open_session(rt, true).await?;
     let pub_addr = w.session.lock().await.as_ref().and_then(|l| l.opened.public_address.clone());
     let (cfg, now) = (rt.door_state.config(), chrono::Utc::now().timestamp());
     let (profile, tor) = (cfg.security_profile(), cfg.firewall_snapshot.token_tor);
-    let (quote_id, hash, ephemeral, ops, err, unavail, body): (_, _, _, &'static [&'static str], &'static str, &'static str, Value) = match (is_ai, w.phase3_ledger.get_pending(&qid_in)) {
+    let (quote_id, hash, ephemeral, ops, err, unavail, body): (_, _, _, &'static [&'static str], &'static str, &'static str, Value) = match (is_ai, w.phase3_ledger.take_pending(&qid_in)) {
         (false, Some(PendingPhase3Quote::Swap(creq, cq))) => {
             if !cq.exact_quote_sha256.eq_ignore_ascii_case(hash_in.trim()) { return Err(AppError::InvalidInput("Submitted swap quote hash does not match the verified quote.".into())); }
             let v = verify_private_swap_quote(&cq, &creq, profile, tor, &w.phase3_ledger.consumed_quote_hashes(), now, SwapVerificationPolicy::default());
@@ -873,8 +893,8 @@ async fn handle_phase3_execute(w: &ShieldedWalletManager, rt: &CloakRuntime, app
         (false, _) => return Err(AppError::InvalidInput("This swap quote is missing, unverified, or already used. Request a fresh quote.".into())),
         (true, _) => return Err(AppError::InvalidInput("This Private AI funding quote is missing, unverified, or already used. Request a fresh quote.".into())),
     };
+    w.phase3_ledger.try_mark_consumed(&quote_id, &hash, ephemeral.as_deref()).map_err(AppError::Storage)?;
     let receipt = w.with_live_session(label, move |l| l.client.call_method(ops, &body, None, err)?.ok_or_else(|| AppError::Runtime(unavail.into()))).await?;
-    w.phase3_ledger.mark_consumed(&quote_id, &hash, ephemeral.as_deref());
     Ok(receipt)
 }
 
@@ -901,7 +921,7 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
                 "setNetwork" => {
                     let s = p.get("network").and_then(Value::as_str).ok_or_else(|| AppError::InvalidInput("Missing network.".into()))?;
                     let net = ShieldedChainId::from_str_loose(s).ok_or_else(|| AppError::InvalidInput(format!("Unknown network '{s}'.")))?;
-                    w.stop_session().await; w.set_network(net);
+                    w.switch_network(net).await;
                 }
                 "create" | "import" => {
                     let secret = if op == "create" { ShieldedSecret::normalized_phrase(p.get("phrase").and_then(Value::as_str).unwrap_or_default()).map_err(vault_err)? } else {
@@ -1036,7 +1056,13 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
             Ok(receipt)
         }
         "prewarmArtifacts" | "privacyPoolsPrewarm" | "privacyPoolsSync" | "privacyPoolsPrepare" | "privacyPoolsExecute" | "privacyPoolsReconcile" => {
-            if op == "privacyPoolsExecute" { require_owner(&app, "Confirm it's you to authorize this Privacy Pools v2 operation.", "Owner verification was canceled, so the Privacy Pools operation was not executed.").await?; }
+            if op == "privacyPoolsExecute" {
+                let (pre_gen, pre_net) = (w.session_generation(), w.current_network());
+                require_owner(&app, "Confirm it's you to authorize this Privacy Pools v2 operation.", "Owner verification was canceled, so the Privacy Pools operation was not executed.").await?;
+                if w.session_generation() != pre_gen || w.current_network() != pre_net {
+                    return Err(AppError::InvalidInput("Network or wallet session changed during verification. Prepare the Privacy Pools operation again.".into()));
+                }
+            }
             let (engine_op, with_prog, params) = match op.as_str() {
                 "prewarmArtifacts" => ("prewarm", true, json!({})),
                 "privacyPoolsPrewarm" => ("privacyPoolsPrewarm", true, p.get("circuits").and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok()).map_or_else(|| json!({}), |c| json!({ "circuits": c }))),

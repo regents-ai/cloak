@@ -94,6 +94,7 @@ public final class ExpiryGuard {
     private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "expiry")
     private var watchTask: Task<Void, Never>?
     private var autoWithdrawTask: Task<Void, Never>?
+    private var autoWithdrawTaskID: UUID?
     private var scheduledKey: (expiry: Date, paused: Bool, fundingBalanceWei: String?)?
     private var deferredExpiry: Date?
     private var deferredAt: Date?
@@ -144,7 +145,7 @@ public final class ExpiryGuard {
         scheduleAutoWithdraw(snapshot)
     }
 
-    public func cancelPendingAutoWithdraw() { autoWithdrawTask?.cancel(); autoWithdrawTask = nil; scheduledKey = nil }
+    public func cancelPendingAutoWithdraw() { autoWithdrawTask?.cancel(); autoWithdrawTask = nil; autoWithdrawTaskID = nil; scheduledKey = nil }
     public func waitForAutoWithdraw() async { await autoWithdrawTask?.value }
 
     public static func defaultFormatWei(_ wei: String) -> String? {
@@ -173,14 +174,16 @@ public final class ExpiryGuard {
         }
 
         cancelPendingAutoWithdraw()
+        let taskID = UUID()
+        autoWithdrawTaskID = taskID
         scheduledKey = (expiry, snapshot.paused, snapshot.fundingBalanceWei)
         let withdrawAt = expiry.addingTimeInterval(-Self.autoWithdrawLead)
         let capturedBalanceWei = snapshot.fundingBalanceWei
         autoWithdrawTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.scheduledKey?.expiry == expiry, !self.isExecutingAutoWithdraw {
-                    self.autoWithdrawTask = nil; self.scheduledKey = nil
+                if self.autoWithdrawTaskID == taskID {
+                    self.autoWithdrawTask = nil; self.autoWithdrawTaskID = nil; self.scheduledKey = nil
                 }
             }
             if initialRetryDelay > 0 { guard await self.parts.sleep(initialRetryDelay), !Task.isCancelled else { return } }
@@ -238,18 +241,23 @@ public final class ExpiryGuard {
             defer { isExecutingAutoWithdraw = false }
             logger.notice("auto-withdrawing zkAPI deposit approaching expiry")
             guard await parts.quoteWithdrawal() else {
-                parts.notifyAttention("Cloak couldn't prepare your automatic Anon Inference withdrawal. Open Funds to withdraw before expiry.")
+                deferredExpiry = expiry; deferredAt = parts.now(); deferredBalanceWei = capturedBalanceWei ?? estimate.balanceWei
+                parts.notifyAttention("Cloak couldn't prepare your automatic Anon Inference withdrawal. Cloak will retry automatically, or open Funds to withdraw before expiry.")
                 return
             }
-            attemptedExpiry = expiry
             if let block = parts.withdrawalConfirmBlock() {
                 parts.cancelReview()
+                deferredExpiry = expiry; deferredAt = parts.now(); deferredBalanceWei = capturedBalanceWei ?? estimate.balanceWei
                 logger.notice("auto-withdraw blocked: \(String(describing: block), privacy: .public)")
                 parts.notifyAttention("Add a small amount of ETH for Ethereum gas in Cloak Funds, then withdraw your expiring Anon Inference deposit.")
                 return
             }
-            if await parts.confirmWithdrawal() {
+            let needsAttention = await parts.confirmWithdrawal()
+            if needsAttention {
+                deferredExpiry = expiry; deferredAt = parts.now(); deferredBalanceWei = capturedBalanceWei ?? estimate.balanceWei
                 parts.notifyAttention("Automatic Anon Inference withdrawal needs your attention in Cloak Funds before the 30-day limit.")
+            } else {
+                attemptedExpiry = expiry
             }
             return
         }

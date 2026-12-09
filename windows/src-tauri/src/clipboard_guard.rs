@@ -63,10 +63,13 @@ pub trait ClipboardBacking: Send + Sync {
     fn current_marker(&self) -> u64;
     fn clear(&self) -> Result<(), String>;
 }
-pub struct SystemClipboardBacking { app: AppHandle }
-impl SystemClipboardBacking { pub fn new(app: AppHandle) -> Self { Self { app } } }
+pub struct SystemClipboardBacking { app: AppHandle, guard_state: Option<Arc<ClipboardGuardState>> }
+impl SystemClipboardBacking {
+    pub fn with_guard(app: AppHandle, guard_state: Arc<ClipboardGuardState>) -> Self { Self { app, guard_state: Some(guard_state) } }
+}
 impl ClipboardBacking for SystemClipboardBacking {
     fn write_secret(&self, text: &str, sensitive: bool) -> Result<u64, String> {
+        if let Some(g) = &self.guard_state { g.mark_seen(text); }
         write_text_raw(&self.app, text.to_string(), sensitive)?;
         #[cfg(windows)] { Ok(u64::from(clipboard_change_count())) }
         #[cfg(not(windows))] { Ok(hash_marker(text)) }
@@ -75,7 +78,10 @@ impl ClipboardBacking for SystemClipboardBacking {
         #[cfg(windows)] { u64::from(clipboard_change_count()) }
         #[cfg(not(windows))] { self.app.clipboard().read_text().map(|t| hash_marker(&t)).unwrap_or(0) }
     }
-    fn clear(&self) -> Result<(), String> { self.app.clipboard().clear().map_err(|e| e.to_string()) }
+    fn clear(&self) -> Result<(), String> {
+        if let Some(g) = &self.guard_state { g.mark_seen(""); }
+        self.app.clipboard().clear().map_err(|e| e.to_string())
+    }
 }
 
 struct TrackedCopy { generation: u64, marker: u64 }
@@ -85,9 +91,12 @@ impl AutoClearClipboard {
         Self { backing, clear_delay, generation: AtomicU64::new(0), tracked: Mutex::new(None) }
     }
     pub fn copy_with_auto_clear(self: &Arc<Self>, text: &str, sensitive: bool) -> Result<u64, AppError> {
-        let marker = self.backing.write_secret(text, sensitive).map_err(AppError::Runtime)?;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Ok(mut g) = self.tracked.lock() { *g = Some(TrackedCopy { generation, marker }); }
+        if let Ok(mut g) = self.tracked.lock() { *g = None; }
+        let marker = self.backing.write_secret(text, sensitive).map_err(AppError::Runtime)?;
+        if self.generation.load(Ordering::SeqCst) == generation && let Ok(mut g) = self.tracked.lock() {
+            *g = Some(TrackedCopy { generation, marker });
+        }
         let (this, delay) = (Arc::clone(self), self.clear_delay);
         tokio::spawn(async move { tokio::time::sleep(delay).await; this.clear_if_match(generation); });
         Ok(self.clear_delay.as_secs())
@@ -123,9 +132,9 @@ pub fn spawn_clipboard_secret_guard(app: AppHandle, runtime: Arc<CloakRuntime>, 
         loop {
             interval.tick().await;
             if !runtime.door_state.config().firewall_snapshot.clipboard_secret_guard { if was_enabled { guard_state.clear_seen(); was_enabled = false; } continue; }
-            if clipboard_is_concealed() { was_enabled = true; continue; }
+            if clipboard_is_concealed() { continue; }
             let app_read = app.clone();
-            let Ok(Ok(text)) = tokio::task::spawn_blocking(move || app_read.clipboard().read_text()).await else { was_enabled = true; continue; };
+            let Ok(Ok(text)) = tokio::task::spawn_blocking(move || app_read.clipboard().read_text()).await else { continue; };
             if !was_enabled { guard_state.mark_seen(&text); was_enabled = true; continue; }
             if !guard_state.is_new(&text) { continue; }
             let kinds = detect_clipboard_secret_kinds(&text);

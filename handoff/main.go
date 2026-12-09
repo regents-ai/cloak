@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -97,14 +98,20 @@ func main() {
 	if watchTS {
 		watchCtx, watchCancel := context.WithCancel(context.Background())
 		defer watchCancel()
-		go func() {
-			if origin, tsIP, tsErr := ResolveTailscaleOrigin(watchCtx, store.data.TailscaleOrigin, nil, 2*time.Second); tsErr == nil && tsIP != "" {
-				_ = s.persistTailscaleOrigin(origin)
-				if tsLn, lErr := net.Listen("tcp", net.JoinHostPort(tsIP, listenPort)); lErr == nil {
-					_ = httpd.Serve(wrap(tsLn))
-				}
-			}
-		}()
+		go serveTailscaleWithBackoff(
+			watchCtx,
+			store.data.TailscaleOrigin,
+			nil,
+			s.persistTailscaleOrigin,
+			func(tsIP string) (net.Listener, error) {
+				return net.Listen("tcp", net.JoinHostPort(tsIP, listenPort))
+			},
+			func(tsLn net.Listener) error {
+				return httpd.Serve(wrap(tsLn))
+			},
+			2*time.Second,
+			30*time.Second,
+		)
 	}
 	_ = out.Encode(struct{}{})
 	for lines.Scan() {
@@ -118,5 +125,48 @@ func main() {
 		} else {
 			_ = out.Encode(res)
 		}
+	}
+}
+
+func serveTailscaleWithBackoff(
+	ctx context.Context,
+	savedOrigin string,
+	probe TailscaleProbe,
+	persist func(string) error,
+	listen func(string) (net.Listener, error),
+	serve func(net.Listener) error,
+	initialBackoff, maxBackoff time.Duration,
+) {
+	if initialBackoff <= 0 {
+		initialBackoff = time.Second
+	}
+	if maxBackoff < initialBackoff {
+		maxBackoff = 30 * time.Second
+	}
+	backoff := initialBackoff
+	for ctx.Err() == nil {
+		origin, tsIP, tsErr := ResolveTailscaleOrigin(ctx, savedOrigin, probe, backoff)
+		if tsErr != nil || tsIP == "" {
+			return
+		}
+		if persist != nil {
+			_ = persist(origin)
+		}
+		tsLn, lErr := listen(tsIP)
+		if lErr == nil {
+			backoff = initialBackoff
+			err := serve(tsLn)
+			if ctx.Err() != nil || errors.Is(err, http.ErrServerClosed) {
+				return
+			}
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, maxBackoff)
 	}
 }

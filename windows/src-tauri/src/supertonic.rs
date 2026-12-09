@@ -40,14 +40,14 @@ camel_struct!(pub struct OfflineVoiceStatusDto {
 });
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum VoiceDownloadStop { Pause, Cancel }
 struct DownloadProgressState { state: OfflineVoiceState, downloaded_bytes: u64, current_file: Option<String>, error: Option<String>, stop_tx: Option<oneshot::Sender<VoiceDownloadStop>> }
-pub struct SupertonicVoiceManager { root_dir: PathBuf, progress: Mutex<DownloadProgressState>, engine: Mutex<Option<LoadedSupertonicEngine>>, last_used: Mutex<Option<Instant>> }
+pub struct SupertonicVoiceManager { root_dir: PathBuf, progress: Mutex<DownloadProgressState>, engine: Mutex<Option<LoadedSupertonicEngine>>, last_used: Mutex<Option<Instant>>, download_gate: tokio::sync::Mutex<()> }
 fn file_matches_size(root: &Path, p: &SupertonicFilePin) -> bool { fs::metadata(root.join(p.rel_path)).is_ok_and(|m| m.is_file() && m.len() == p.bytes) }
 
 impl SupertonicVoiceManager {
     pub fn new(root_dir: impl Into<PathBuf>) -> Self {
         let root_dir = root_dir.into();
         let (state, downloaded_bytes) = scan_disk_state(&root_dir);
-        Self { root_dir, engine: Mutex::new(None), last_used: Mutex::new(None), progress: Mutex::new(DownloadProgressState { state, downloaded_bytes, current_file: None, error: None, stop_tx: None }) }
+        Self { root_dir, engine: Mutex::new(None), last_used: Mutex::new(None), download_gate: tokio::sync::Mutex::new(()), progress: Mutex::new(DownloadProgressState { state, downloaded_bytes, current_file: None, error: None, stop_tx: None }) }
     }
     fn lock_progress(&self) -> MutexGuard<'_, DownloadProgressState> { self.progress.lock().unwrap_or_else(PoisonError::into_inner) }
     fn send_stop(&self, stop: VoiceDownloadStop) -> bool { self.lock_progress().stop_tx.take().is_some_and(|tx| { let _ = tx.send(stop); true }) }
@@ -77,19 +77,28 @@ impl SupertonicVoiceManager {
     pub fn verify_installed_pins(&self) -> bool {
         SUPERTONIC_PINS.iter().all(|p| file_matches_size(&self.root_dir, p) && sha256_file_hex(&self.root_dir.join(p.rel_path)).is_ok_and(|h| h == p.sha256))
     }
-    pub fn pause_download(&self) -> OfflineVoiceStatusDto { self.send_stop(VoiceDownloadStop::Pause); self.status() }
-    pub fn cancel_download(&self) -> OfflineVoiceStatusDto {
-        if !self.send_stop(VoiceDownloadStop::Cancel) { delete_partial_files(&self.root_dir); let (st, b) = scan_disk_state(&self.root_dir); self.finish_stopped(st, b); }
+    pub async fn pause_download_async(&self) -> OfflineVoiceStatusDto {
+        self.send_stop(VoiceDownloadStop::Pause);
+        let _dl = self.download_gate.lock().await;
         self.status()
     }
-    pub fn remove_voice(&self) -> OfflineVoiceStatusDto {
+    pub async fn cancel_download_async(&self) -> OfflineVoiceStatusDto {
+        let signalled = self.send_stop(VoiceDownloadStop::Cancel);
+        let _dl = self.download_gate.lock().await;
+        if !signalled { delete_partial_files(&self.root_dir); let (st, b) = scan_disk_state(&self.root_dir); self.finish_stopped(st, b); }
+        self.status()
+    }
+    pub async fn remove_voice_async(&self) -> OfflineVoiceStatusDto {
         self.send_stop(VoiceDownloadStop::Cancel);
+        let _dl = self.download_gate.lock().await;
         if let Ok(mut eng) = self.engine.lock() { *eng = None; }
+        if let Ok(mut u) = self.last_used.lock() { *u = None; }
         let _ = fs::remove_dir_all(&self.root_dir);
         self.finish_stopped(OfflineVoiceState::NotDownloaded, 0);
         self.status()
     }
     pub async fn download<F: FnMut(&OfflineVoiceStatusDto)>(self: &Arc<Self>, mut on_progress: F) -> Result<OfflineVoiceStatusDto, String> {
+        let Ok(_dl) = self.download_gate.try_lock() else { return Err("Supertonic 3 is already downloading.".into()); };
         let (stop_tx, mut stop_rx) = oneshot::channel::<VoiceDownloadStop>();
         {
             let mut g = self.lock_progress();
@@ -353,12 +362,12 @@ tauri_rt_cmd!(pub get_offline_voice_status() -> OfflineVoiceStatusDto, |rt| Ok(r
     let (voice, emit_app) = (Arc::clone(&runtime.supertonic_voice), app.clone());
     emit_voice(&app, voice.download(move |p| { let _ = emit_app.emit(EVENT_VOICE_DOWNLOAD_PROGRESS, p); }).await.map_err(AppError::Model)?)
 }
-#[tauri::command] pub async fn pause_offline_voice_download(app: AppHandle, runtime: tauri::State<'_, Arc<CloakRuntime>>) -> Result<OfflineVoiceStatusDto, AppError> { emit_voice(&app, runtime.supertonic_voice.pause_download()) }
-#[tauri::command] pub async fn cancel_offline_voice_download(app: AppHandle, runtime: tauri::State<'_, Arc<CloakRuntime>>) -> Result<OfflineVoiceStatusDto, AppError> { emit_voice(&app, runtime.supertonic_voice.cancel_download()) }
+#[tauri::command] pub async fn pause_offline_voice_download(app: AppHandle, runtime: tauri::State<'_, Arc<CloakRuntime>>) -> Result<OfflineVoiceStatusDto, AppError> { emit_voice(&app, runtime.supertonic_voice.pause_download_async().await) }
+#[tauri::command] pub async fn cancel_offline_voice_download(app: AppHandle, runtime: tauri::State<'_, Arc<CloakRuntime>>) -> Result<OfflineVoiceStatusDto, AppError> { emit_voice(&app, runtime.supertonic_voice.cancel_download_async().await) }
 #[tauri::command] pub async fn remove_offline_voice(app: AppHandle, runtime: tauri::State<'_, Arc<CloakRuntime>>) -> Result<OfflineVoiceStatusDto, AppError> {
     let cfg = runtime.door_state.update_config(|c| c.local_use_downloaded_voice = false);
     runtime.save_config_and_sync(&cfg)?;
-    emit_voice(&app, runtime.supertonic_voice.remove_voice())
+    emit_voice(&app, runtime.supertonic_voice.remove_voice_async().await)
 }
 
 #[cfg(windows)]

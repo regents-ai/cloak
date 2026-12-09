@@ -127,6 +127,8 @@ pub struct MemoryGovernorSnapshot {
 struct GovernorState {
     heavy_slots: Vec<HeavySlot>,
     auxiliaries: BTreeMap<AuxiliaryRuntimeKind, AuxiliarySlot>,
+    evicted_in_flight_heavy: BTreeMap<(HeavyModelKind, String), u32>,
+    evicted_in_flight_aux: BTreeMap<AuxiliaryRuntimeKind, u32>,
     heavy_idle_timeout: Option<Duration>,
     memory_budget_bytes: Option<u64>,
     pressure_evictions: u64,
@@ -162,24 +164,33 @@ impl MemoryGovernor {
         }
         let (mut evict_models, mut evict_auxiliaries, mut blocked_by_in_flight) = (Vec::new(), Vec::new(), None);
         if let Some(budget) = g.memory_budget_bytes {
-            let mut heavy_b: u64 = g.heavy_slots.iter().map(|s| s.estimated_bytes).sum();
-            let mut aux_b: u64 = g.auxiliaries.values().map(|s| s.estimated_bytes).sum();
-            while heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
-                let Some(idx) = g.heavy_slots.iter().enumerate().filter(|(_, s)| s.in_flight == 0).min_by_key(|(_, s)| s.last_used).map(|(i, _)| i) else { break };
-                let rem = g.heavy_slots.remove(idx);
-                heavy_b = heavy_b.saturating_sub(rem.estimated_bytes);
-                evict_models.push((rem.kind, rem.model_id));
-            }
-            if heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
-                g.auxiliaries.retain(|k, s| if s.in_flight == 0 && heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
-                    aux_b = aux_b.saturating_sub(s.estimated_bytes); evict_auxiliaries.push(*k); false
-                } else { true });
-                if heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
-                    blocked_by_in_flight = g.heavy_slots.iter().find(|s| s.in_flight > 0).map(|s| s.kind);
+            let in_flight_heavy_b: u64 = g.heavy_slots.iter().filter(|s| s.in_flight > 0).map(|s| s.estimated_bytes).sum();
+            let in_flight_aux_b: u64 = g.auxiliaries.values().filter(|s| s.in_flight > 0).map(|s| s.estimated_bytes).sum();
+            if in_flight_heavy_b.saturating_add(in_flight_aux_b).saturating_add(estimated_bytes) > budget {
+                blocked_by_in_flight = Some(
+                    g.heavy_slots.iter().find(|s| s.in_flight > 0).map_or(kind, |s| s.kind),
+                );
+            } else {
+                let mut heavy_b: u64 = g.heavy_slots.iter().map(|s| s.estimated_bytes).sum();
+                let mut aux_b: u64 = g.auxiliaries.values().map(|s| s.estimated_bytes).sum();
+                while heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
+                    let Some(idx) = g.heavy_slots.iter().enumerate().filter(|(_, s)| s.in_flight == 0).min_by_key(|(_, s)| s.last_used).map(|(i, _)| i) else { break };
+                    let rem = g.heavy_slots.remove(idx);
+                    heavy_b = heavy_b.saturating_sub(rem.estimated_bytes);
+                    evict_models.push((rem.kind, rem.model_id));
                 }
-            }
-            if blocked_by_in_flight.is_none() {
-                g.heavy_slots.push(HeavySlot { kind, model_id, estimated_bytes, in_flight: 1, last_used: now });
+                if heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
+                    g.auxiliaries.retain(|k, s| if s.in_flight == 0 && heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
+                        aux_b = aux_b.saturating_sub(s.estimated_bytes); evict_auxiliaries.push(*k); false
+                    } else { true });
+                }
+                if heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
+                    blocked_by_in_flight = Some(
+                        g.heavy_slots.iter().find(|s| s.in_flight > 0).map_or(kind, |s| s.kind),
+                    );
+                } else {
+                    g.heavy_slots.push(HeavySlot { kind, model_id, estimated_bytes, in_flight: 1, last_used: now });
+                }
             }
         } else if let Some(busy) = g.heavy_slots.iter().find(|s| s.in_flight > 0) {
             blocked_by_in_flight = Some(busy.kind);
@@ -196,6 +207,13 @@ impl MemoryGovernor {
 
     pub fn release_heavy(&self, kind: HeavyModelKind, now: Instant) {
         let mut g = self.state.lock().expect("memory governor lock");
+        if let Some(evicted_key) = g.evicted_in_flight_heavy.iter().find(|((k, _), c)| *k == kind && **c > 0).map(|(k, _)| k.clone()) {
+            if let Some(cnt) = g.evicted_in_flight_heavy.get_mut(&evicted_key) {
+                *cnt = cnt.saturating_sub(1);
+                if *cnt == 0 { g.evicted_in_flight_heavy.remove(&evicted_key); }
+            }
+            return;
+        }
         if let Some(s) = g.heavy_slots.iter_mut().filter(|s| s.kind == kind && s.in_flight > 0).max_by_key(|s| s.last_used) {
             s.in_flight = s.in_flight.saturating_sub(1);
             s.last_used = now;
@@ -204,6 +222,14 @@ impl MemoryGovernor {
 
     pub fn release_heavy_model(&self, kind: HeavyModelKind, model_id: &str, now: Instant) {
         let mut g = self.state.lock().expect("memory governor lock");
+        let key = (kind, model_id.to_string());
+        if let Some(cnt) = g.evicted_in_flight_heavy.get_mut(&key)
+            && *cnt > 0
+        {
+            *cnt = cnt.saturating_sub(1);
+            if *cnt == 0 { g.evicted_in_flight_heavy.remove(&key); }
+            return;
+        }
         if let Some(s) = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id) {
             s.in_flight = s.in_flight.saturating_sub(1);
             s.last_used = now;
@@ -212,7 +238,16 @@ impl MemoryGovernor {
 
     pub fn clear_heavy(&self, kind: Option<HeavyModelKind>) {
         let mut g = self.state.lock().expect("memory governor lock");
-        match kind { Some(t) => g.heavy_slots.retain(|s| s.kind != t), None => g.heavy_slots.clear() }
+        match kind {
+            Some(t) => {
+                g.heavy_slots.retain(|s| s.kind != t);
+                g.evicted_in_flight_heavy.retain(|(k, _), _| *k != t);
+            }
+            None => {
+                g.heavy_slots.clear();
+                g.evicted_in_flight_heavy.clear();
+            }
+        }
     }
 
     pub fn acquire_auxiliary(&self, kind: AuxiliaryRuntimeKind, estimated_bytes: u64, now: Instant) {
@@ -225,6 +260,13 @@ impl MemoryGovernor {
 
     pub fn release_auxiliary(&self, kind: AuxiliaryRuntimeKind, now: Instant) -> bool {
         let mut g = self.state.lock().expect("memory governor lock");
+        if let Some(cnt) = g.evicted_in_flight_aux.get_mut(&kind)
+            && *cnt > 0
+        {
+            *cnt = cnt.saturating_sub(1);
+            if *cnt == 0 { g.evicted_in_flight_aux.remove(&kind); }
+            return false;
+        }
         let remove = g.auxiliaries.get_mut(&kind).is_some_and(|s| {
             s.in_flight = s.in_flight.saturating_sub(1);
             s.last_used = now;
@@ -262,12 +304,22 @@ impl MemoryGovernor {
         if level == MemoryPressureLevel::Normal { return (Vec::new(), Vec::new()); }
         let mut g = self.state.lock().expect("memory governor lock");
         let (mut evicted_heavy, mut evicted_aux) = (Vec::new(), Vec::new());
+        let mut newly_evicted_heavy: Vec<((HeavyModelKind, String), u32)> = Vec::new();
+        let mut newly_evicted_aux: Vec<(AuxiliaryRuntimeKind, u32)> = Vec::new();
         g.heavy_slots.retain(|s| if level == MemoryPressureLevel::Critical || s.in_flight == 0 {
+            if s.in_flight > 0 { newly_evicted_heavy.push(((s.kind, s.model_id.clone()), s.in_flight)); }
             evicted_heavy.push(s.kind); false
         } else { true });
         g.auxiliaries.retain(|k, s| if level == MemoryPressureLevel::Critical || s.in_flight == 0 {
+            if s.in_flight > 0 { newly_evicted_aux.push((*k, s.in_flight)); }
             evicted_aux.push(*k); false
         } else { true });
+        for (key, cnt) in newly_evicted_heavy {
+            *g.evicted_in_flight_heavy.entry(key).or_insert(0) += cnt;
+        }
+        for (key, cnt) in newly_evicted_aux {
+            *g.evicted_in_flight_aux.entry(key).or_insert(0) += cnt;
+        }
         if !evicted_heavy.is_empty() || !evicted_aux.is_empty() { g.pressure_evictions = g.pressure_evictions.saturating_add(1); }
         (evicted_heavy, evicted_aux)
     }
@@ -568,5 +620,42 @@ mod tests {
         let ot = moe_offload_override_arg(&meta, 16 * gib, 20 * gib, Some(0.5)).unwrap();
         assert!(ot.starts_with(r"blk\.(16|17|") && ot.ends_with(r"31)\.ffn_.*_exps\.=CPU"));
         assert!(moe_offload_override_arg(&GgufMetadata::default(), 16 * gib, 20 * gib, None).is_none());
+    }
+
+    #[test]
+    fn budget_blocks_auxiliary_contention_oversized_models_and_guards_critical_stale_release() {
+        let gov = MemoryGovernor::default();
+        let gib = 1024u64 * 1024 * 1024;
+        // 10 GiB budget
+        gov.set_memory_budget(10 * gib, 0, 0, 0);
+        let t0 = Instant::now();
+
+        // Single oversized model (> 10 GiB budget) must be blocked without being pushed.
+        let over = gov.acquire_heavy(HeavyModelKind::LocalChat, "huge-32b", 12 * gib, t0);
+        assert!(over.blocked_by_in_flight.is_some());
+        assert!(gov.snapshot().resident_heavy_slots.is_empty());
+
+        // In-flight auxiliary (4 GiB) + incoming heavy (8 GiB) > 10 GiB must block without pushing.
+        gov.acquire_auxiliary(AuxiliaryRuntimeKind::RagEmbedder, 4 * gib, t0);
+        let blocked_aux = gov.acquire_heavy(HeavyModelKind::LocalChat, "chat-8b", 8 * gib, t0);
+        assert!(blocked_aux.blocked_by_in_flight.is_some());
+        assert!(gov.snapshot().resident_heavy_slots.is_empty());
+        gov.release_auxiliary(AuxiliaryRuntimeKind::RagEmbedder, t0);
+
+        // Critical pressure stale-decrement guard: evict in-flight heavy, load new heavy,
+        // stale release from old task must not decrement new task's in_flight to 0.
+        let p_old = gov.acquire_heavy(HeavyModelKind::LocalChat, "chat-4b", 4 * gib, t0);
+        assert!(p_old.blocked_by_in_flight.is_none());
+        let (evicted, _) = gov.handle_memory_pressure_all(MemoryPressureLevel::Critical);
+        assert_eq!(evicted, vec![HeavyModelKind::LocalChat]);
+
+        let p_new = gov.acquire_heavy(HeavyModelKind::LocalChat, "chat-4b", 4 * gib, t0 + Duration::from_secs(1));
+        assert!(p_new.blocked_by_in_flight.is_none());
+        // Old request unwinds and releases -> absorbed by evicted_in_flight_heavy.
+        gov.release_heavy_model(HeavyModelKind::LocalChat, "chat-4b", t0 + Duration::from_secs(2));
+        assert_eq!(gov.snapshot().resident_heavy_slots[0].in_flight, 1);
+        // New request finishes and releases -> now 0.
+        gov.release_heavy_model(HeavyModelKind::LocalChat, "chat-4b", t0 + Duration::from_secs(3));
+        assert_eq!(gov.snapshot().resident_heavy_slots[0].in_flight, 0);
     }
 }

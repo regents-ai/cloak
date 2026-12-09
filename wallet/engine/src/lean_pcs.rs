@@ -444,13 +444,29 @@ mod enabled {
 
         let deps_hash = compute_deps_hash(spec.dialect, &deps).map_err(map_err)?;
         let sender_bytes = keys.public.as_ref().map_or([0x11u8; 20], |s| s.address().into_array());
+        let (recipient_bytes, recipient_display) = match req.recipient.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                let addr = crate::action::hex_address(raw).ok_or_else(|| {
+                    Failure::invalid_request("Invalid 0x recipient address for leanPCS envelope.", "lean_pcs recipient")
+                })?;
+                (addr.into_array(), addr.to_checksum(None))
+            }
+            None => ([0x22u8; 20], "0x2222222222222222222222222222222222222222".into()),
+        };
+        let (value_wei, amount_decimal) = match req.amount_decimal.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                let wei = crate::phase3_swap_ai::parse_decimal_to_units(raw, 18)?;
+                (wei.to_string(), raw.to_owned())
+            }
+            None => ("0".into(), "0".into()),
+        };
         let tx = FrameTransactionPayload {
             chain_id: spec.chain_id,
             nonce_key: [0u8; 24],
             nonce_seq: 0,
             sender: sender_bytes,
-            recipient: [0x22u8; 20],
-            value_wei: "0".into(),
+            recipient: recipient_bytes,
+            value_wei,
             calldata: vec![],
             max_fee_per_gas: 10_000_000_000,
             max_priority_fee_per_gas: 1_000_000_000,
@@ -485,9 +501,9 @@ mod enabled {
         let intent = HumanReadableIntent {
             action_summary: format!("Experimental {} envelope", spec.profile_id),
             chain_id: spec.chain_id,
-            recipient_display: req.recipient.clone().unwrap_or_else(|| "0x2222222222222222222222222222222222222222".into()),
+            recipient_display,
             asset_symbol: "ETH".into(),
-            amount_decimal: req.amount_decimal.clone().unwrap_or_else(|| "0".into()),
+            amount_decimal,
             max_network_fee_wei: "5000000000000000".into(),
             protocol_profile_id: spec.profile_id.clone(),
             crypto_posture: posture.clone(),

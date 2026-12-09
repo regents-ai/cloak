@@ -26,12 +26,12 @@ const SnippetBlock = ({ title, code, buttonLabel, announceMsg, caption, onAnnoun
 export function CodingAgentQuickstartModal({ open, state, onStateUpdated, onOpenConnectedApps, onOpenLiveTraffic, onAnnounce, onClose }: CodingAgentQuickstartModalProps) {
   const [step, setStep] = useState<QuickstartStepId>("connect"), [shell, setShell] = useState<QuickstartShell>(() => defaultQuickstartShell(state.platform));
   const [featuredTools, setFeaturedTools] = useState<DetectedCodingTool[]>([]), [wireMessage, setWireMessage] = useState<string | null>(null), [demoReport, setDemoReport] = useState<SecretFirewallDemoResult | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null), op = useKeyedAsync(), doorPort = state.doorPort || 8742, device = deviceNoun(state.platform);
+  const contentRef = useRef<HTMLDivElement | null>(null), demoAutoRef = useRef(false), op = useKeyedAsync(), doorPort = state.doorPort || 8742, device = deviceNoun(state.platform);
   const scanTools = useCallback(() => void op.run("scan", async () => { try { setFeaturedTools(selectFeaturedCodingTools(await cloakIpc.detectCodingTools())); } catch { setFeaturedTools([]); } }), [op.run]);
   const runDemo = useCallback(() => void op.run("demo", async () => setDemoReport(await cloakIpc.runSecretFirewallDemo())), [op.run]);
 
-  useEffect(() => { if (!open) return; setStep("connect"); setShell(defaultQuickstartShell(state.platform)); setWireMessage(null); op.clearError(); scanTools(); }, [open, state.platform, scanTools]);
-  useEffect(() => { if (!open) return; contentRef.current?.closest("dialog")?.scrollTo({ top: 0 }); if ((step === "verifySecret" || step === "inspectOutbound") && !demoReport && op.busyKey !== "demo") runDemo(); }, [open, step, demoReport, op.busyKey, runDemo]);
+  useEffect(() => { if (!open) { demoAutoRef.current = false; return; } setStep("connect"); setShell(defaultQuickstartShell(state.platform)); setWireMessage(null); op.clearError(); scanTools(); }, [open, state.platform, scanTools]);
+  useEffect(() => { if (!open) return; contentRef.current?.closest("dialog")?.scrollTo({ top: 0 }); if ((step === "verifySecret" || step === "inspectOutbound") && !demoReport && !demoAutoRef.current && !op.isBusy("demo")) { demoAutoRef.current = true; runDemo(); } }, [open, step, demoReport, op.isBusy, runDemo]);
 
   const stepIndex = QUICKSTART_STEPS.findIndex((s) => s.id === step), currentStep = QUICKSTART_STEPS[stepIndex] ?? QUICKSTART_STEPS[0];
   const prevStep = stepIndex > 0 ? QUICKSTART_STEPS[stepIndex - 1] : null, nextStep = stepIndex < QUICKSTART_STEPS.length - 1 ? QUICKSTART_STEPS[stepIndex + 1] : null;
@@ -64,7 +64,7 @@ export function CodingAgentQuickstartModal({ open, state, onStateUpdated, onOpen
             <StepHeader n={1} title={`Connect Your Coding Agent (127.0.0.1:${doorPort})`} desc="Point your coding CLI at Cloak's localhost gateway so every outbound request goes through secret blocking and PII masking." />
             <SubtlePanel className="rounded-[10px] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2"><span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-sec"><Terminal aria-hidden="true" className="h-3.5 w-3.5" />Detected Coding CLIs on PATH</span><button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]" onClick={() => { onClose(); onOpenConnectedApps(); }}>Open Connected Apps<ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" /></button></div>
-              {op.busyKey === "scan" ? <p className="flex items-center gap-2 text-[12px] text-sec"><LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />Scanning PATH for claude, codex, opencode, goose, and grok…</p> : !featuredTools.length ? <p className="text-[12px] text-sec">No featured coding CLIs found on PATH yet (checked claude, codex, opencode, goose, grok). You can still copy an env snippet below or connect any app in Connected Apps.</p> : (
+              {op.isBusy("scan") ? <p className="flex items-center gap-2 text-[12px] text-sec"><LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />Scanning PATH for claude, codex, opencode, goose, and grok…</p> : !featuredTools.length ? <p className="text-[12px] text-sec">No featured coding CLIs found on PATH yet (checked claude, codex, opencode, goose, grok). You can still copy an env snippet below or connect any app in Connected Apps.</p> : (
                 <ul className="space-y-2">{featuredTools.map((t) => (
                   <li key={t.id} className="flex items-center justify-between gap-3 rounded-[8px] bg-card border border-hairline px-3 py-2">
                     <div className="min-w-0">
@@ -73,7 +73,7 @@ export function CodingAgentQuickstartModal({ open, state, onStateUpdated, onOpen
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <StatusPill tone={t.wired ? "green" : "neutral"}>{t.wired ? "Connected" : "Detected"}</StatusPill>
-                      {!t.wired && <button type="button" className="cloak-btn-secondary text-[11.5px]" disabled={op.busyKey === `wire:${t.id}`} onClick={() => void op.run(`wire:${t.id}`, async () => { setWireMessage(null); const out = await cloakIpc.wireCodingTool(t.id); setWireMessage(out.summary); onAnnounce(`Connected ${t.name} through Cloak`); scanTools(); })}>{op.busyKey === `wire:${t.id}` ? "Connecting…" : "Connect"}</button>}
+                      {!t.wired && <button type="button" className="cloak-btn-secondary text-[11.5px]" disabled={op.isBusy(`wire:${t.id}`)} onClick={() => void op.run(`wire:${t.id}`, async () => { setWireMessage(null); const out = await cloakIpc.wireCodingTool(t.id); setWireMessage(out.summary); onAnnounce(`Connected ${t.name} through Cloak`); scanTools(); })}>{op.isBusy(`wire:${t.id}`) ? "Connecting…" : "Connect"}</button>}
                     </div>
                   </li>
                 ))}</ul>
@@ -90,8 +90,8 @@ export function CodingAgentQuickstartModal({ open, state, onStateUpdated, onOpen
             <StepHeader n={2} title="Verify Secret Interception" desc="Run Cloak's local firewall check with sample Stripe and AWS keys, then optionally test your localhost gateway." />
             <SubtlePanel className="rounded-[10px] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2"><FlaskConical aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-info" /><span className="text-[12.5px] font-semibold">In-App Secret Check · Zero Network</span>{demoReport ? <StatusPill tone={demoReport.secretBlocked && demoReport.bytesSent === 0 ? "green" : "red"}>{demoReport.secretBlocked && demoReport.bytesSent === 0 ? "Blocked · 0 bytes sent" : "Check failed"}</StatusPill> : <StatusPill tone="neutral">{op.busyKey === "demo" ? "Running…" : "Ready"}</StatusPill>}</div>
-                <button type="button" className="cloak-btn-secondary shrink-0 text-[11.5px]" disabled={op.busyKey === "demo"} onClick={runDemo}>{op.busyKey === "demo" ? "Running…" : demoReport ? "Run Again" : "Run Check"}</button>
+                <div className="flex min-w-0 flex-wrap items-center gap-2"><FlaskConical aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-info" /><span className="text-[12.5px] font-semibold">In-App Secret Check · Zero Network</span>{demoReport ? <StatusPill tone={demoReport.secretBlocked && demoReport.bytesSent === 0 ? "green" : "red"}>{demoReport.secretBlocked && demoReport.bytesSent === 0 ? "Blocked · 0 bytes sent" : "Check failed"}</StatusPill> : <StatusPill tone="neutral">{op.isBusy("demo") ? "Running…" : "Ready"}</StatusPill>}</div>
+                <button type="button" className="cloak-btn-secondary shrink-0 text-[11.5px]" disabled={op.isBusy("demo")} onClick={runDemo}>{op.isBusy("demo") ? "Running…" : demoReport ? "Run Again" : "Run Check"}</button>
               </div>
               {demoReport && <div role="status" className="rounded-[8px] bg-card border border-hairline p-3 space-y-2 text-[12px]"><div className="flex flex-wrap items-center gap-1.5"><span className="font-semibold text-sec">Detected:</span>{demoReport.detectedSecretKinds.map((k) => <StatusPill key={k} tone="red">{k}</StatusPill>)}<code className="font-mono-cloak text-[11px] ml-auto text-muted">secret_blocked</code></div><p className="text-[12px] text-sec">{demoReport.summary}</p></div>}
               {op.error && <p role="alert" className="text-[12px] text-err">{op.error}</p>}
@@ -130,10 +130,10 @@ export function CodingAgentQuickstartModal({ open, state, onStateUpdated, onOpen
           {nextStep ? (
             <button type="button" data-autofocus="" className="cloak-btn-primary" onClick={() => setStep(nextStep.id)}>Next</button>
           ) : (
-            <button type="button" data-autofocus="" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={op.busyKey === "complete"}
+            <button type="button" data-autofocus="" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={op.isBusy("complete")}
               onClick={() => state.completedCodingAgentQuickstart ? onClose() : void op.run("complete", async () => { onStateUpdated(await cloakIpc.updateSettings({ completedCodingAgentQuickstart: true })); onAnnounce("Coding-Agent Protection Quickstart completed"); onClose(); })}>
               <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
-              {state.completedCodingAgentQuickstart ? "Done" : op.busyKey === "complete" ? "Saving…" : "Mark Complete"}
+              {state.completedCodingAgentQuickstart ? "Done" : op.isBusy("complete") ? "Saving…" : "Mark Complete"}
             </button>
           )}
         </div>

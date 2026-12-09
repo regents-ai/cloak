@@ -160,7 +160,7 @@ export function GeneralView({
           <SectionCard headingId="runtime-status-heading" title="Runtime Status" subtitle="Tor and the local rewriter start automatically when you send a Tor chat." className="p-5 space-y-3">
             <div className="cloak-subtle divide-y divide-hairline">
               {daemonRows.map((d) => {
-                const run = d.state === "running", busy = daemonAct.busyKey === d.kind;
+                const run = d.state === "running", busy = daemonAct.isBusy(d.kind);
                 return (
                   <div key={d.kind} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
                     <div className="flex items-center gap-2"><span className="text-[13px] font-medium">{d.label}</span><StatusPill tone={run ? "green" : d.state === "error" ? "red" : "neutral"}>{d.text}</StatusPill></div>
@@ -207,7 +207,7 @@ export function GeneralView({
           <SectionCard headingId="adv-port-heading" title="Connected Apps Port" className="p-5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0"><label htmlFor="settings-door-port-input" className="text-[13px] font-medium block">Port</label>{portAct.error ? <p role="alert" className="text-[12px] text-err">{portAct.error}</p> : <p className="text-[12px] text-sec">The loopback port Connected Apps use. Only apps on this {deviceNoun(state.platform)} can connect.</p>}</div>
-              <div className="flex items-center gap-1.5"><input id="settings-door-port-input" type="text" inputMode="numeric" value={portDraft} onChange={(e) => { setPortDraft(e.target.value); portAct.clearError(); }} onKeyDown={(e) => { if (e.key === "Enter") void portAct.run(); }} placeholder="8742" aria-invalid={portAct.error !== null} className="cloak-input font-mono-cloak tabular-nums w-[82px] text-right" /><button type="button" disabled={portDraft.trim() === String(state.doorPort)} onClick={() => void portAct.run()} className="cloak-btn-secondary">Save</button></div>
+              <div className="flex items-center gap-1.5"><input id="settings-door-port-input" type="text" inputMode="numeric" value={portDraft} onChange={(e) => { setPortDraft(e.target.value); portAct.clearError(); }} onKeyDown={(e) => { if (e.key === "Enter") void portAct.run(); }} placeholder="8742" aria-invalid={portAct.error !== null} className="cloak-input font-mono-cloak tabular-nums w-[82px] text-right" /><button type="button" disabled={portAct.busy || portDraft.trim() === String(state.doorPort)} onClick={() => void portAct.run()} className="cloak-btn-secondary">Save</button></div>
             </div>
           </SectionCard>
           <StartedCommands onAnnounce={onAnnounce} />
@@ -229,25 +229,25 @@ function OfflineVoiceRow({ useDownloadedVoice, onAnnounce, onStateUpdated }: { u
   const [status, setStatus] = useState<OfflineVoiceStatusDto | null>(null), refresh = useCallback(async () => { try { setStatus(await cloakIpc.getOfflineVoiceStatus()); } catch { /* keep last */ } }, []);
   useEffect(() => { void refresh(); }, [refresh]);
   useTauriEvent(cloakIpc.onVoiceDownloadProgress, setStatus);
-  const act = useAsyncAction(async (fn: () => Promise<void>) => fn());
+  const op = useKeyedAsync();
   const st = status?.state ?? "notDownloaded", downloaded = status?.downloadedBytes ?? 0, total = status?.totalBytes ?? 398_653_248, pct = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
-  const dl = () => void act.run(async () => { try { const snap = await cloakIpc.downloadOfflineVoice(); setStatus(snap); if (snap.state === "installed") { onStateUpdated(await cloakIpc.updateSettings({ localUseDownloadedVoice: true })); onAnnounce("Supertonic 3 offline voice downloaded and verified"); } } catch (err) { await refresh(); throw err; } });
-  const runV = (fn: () => Promise<OfflineVoiceStatusDto>, msg: string, reload = false) => void act.run(async () => { setStatus(await fn()); if (reload) onStateUpdated(await cloakIpc.getAppState()); onAnnounce(msg); });
+  const dl = () => void op.run("dl", async () => { try { const snap = await cloakIpc.downloadOfflineVoice(); setStatus(snap); if (snap.state === "installed") { onStateUpdated(await cloakIpc.updateSettings({ localUseDownloadedVoice: true })); onAnnounce("Supertonic 3 offline voice downloaded and verified"); } } catch (err) { await refresh(); throw err; } });
+  const runV = (key: string, fn: () => Promise<OfflineVoiceStatusDto>, msg: string, reload = false) => void op.run(key, async () => { setStatus(await fn()); if (reload) onStateUpdated(await cloakIpc.getAppState()); onAnnounce(msg); });
   const pill: ["green" | "amber" | "red" | "neutral", string] = st === "installed" ? [useDownloadedVoice ? "green" : "neutral", useDownloadedVoice ? "Active · Verified" : "Installed · Off"] : st === "downloading" ? ["amber", `Downloading ${pct}%`] : st === "paused" ? ["amber", `Paused (${pct}%)`] : st === "failed" ? ["red", "Failed"] : ["neutral", "Not downloaded"];
   return (
     <div className="space-y-2.5 border-t border-hairline pt-3">
-      <ToggleRow title="Use downloaded neural voice (Supertonic 3)" checked={useDownloadedVoice} disabled={st !== "installed" && !useDownloadedVoice} description={`Natural offline 44.1 kHz voice (~${formatBytes(total)} ONNX, pinned by SHA-256). Downloaded only when you click Download; never sends text off this PC.`} onChange={(enabled) => void act.run(async () => { onStateUpdated(await cloakIpc.updateSettings({ localUseDownloadedVoice: enabled })); onAnnounce(enabled ? "Switched read-aloud to Supertonic 3 offline voice" : "Switched read-aloud back to built-in system voice"); })} />
+      <ToggleRow title="Use downloaded neural voice (Supertonic 3)" checked={useDownloadedVoice} disabled={op.isBusy("toggle") || (st !== "installed" && !useDownloadedVoice)} description={`Natural offline 44.1 kHz voice (~${formatBytes(total)} ONNX, pinned by SHA-256). Downloaded only when you click Download; never sends text off this PC.`} onChange={(enabled) => void op.run("toggle", async () => { onStateUpdated(await cloakIpc.updateSettings({ localUseDownloadedVoice: enabled })); onAnnounce(enabled ? "Switched read-aloud to Supertonic 3 offline voice" : "Switched read-aloud back to built-in system voice"); })} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2"><StatusPill tone={pill[0]}>{pill[1]}</StatusPill><span className="tabular-nums text-[11.5px] text-muted">{st === "downloading" || st === "paused" ? `${formatBytes(downloaded)} / ${formatBytes(total)}` : `Voice F1 · ${formatBytes(total)}`}</span></div>
         <div className="flex flex-wrap items-center gap-2">
-          {(st === "notDownloaded" || st === "failed") && <button type="button" disabled={act.busy} onClick={dl} className="cloak-btn-secondary">{st === "failed" ? "Retry Download" : `Download ${formatBytes(total)}`}</button>}
-          {st === "paused" && (<><button type="button" disabled={act.busy} onClick={dl} className="cloak-btn-primary">Resume</button><button type="button" disabled={act.busy} onClick={() => runV(() => cloakIpc.cancelOfflineVoiceDownload(), "Cancelled Supertonic 3 download")} className="cloak-btn-secondary">Cancel</button></>)}
-          {st === "downloading" && (<><button type="button" onClick={() => runV(() => cloakIpc.pauseOfflineVoiceDownload(), "Paused Supertonic 3 download")} className="cloak-btn-secondary">Pause</button><button type="button" onClick={() => runV(() => cloakIpc.cancelOfflineVoiceDownload(), "Cancelled Supertonic 3 download")} className="cloak-btn-secondary">Cancel</button></>)}
-          {st === "installed" && <button type="button" disabled={act.busy} onClick={() => runV(() => cloakIpc.removeOfflineVoice(), "Removed Supertonic 3 offline voice", true)} className="cloak-btn-secondary">Remove</button>}
+          {(st === "notDownloaded" || st === "failed") && <button type="button" disabled={op.isBusy("dl") || op.isBusy("remove")} onClick={dl} className="cloak-btn-secondary">{st === "failed" ? "Retry Download" : `Download ${formatBytes(total)}`}</button>}
+          {st === "paused" && (<><button type="button" disabled={op.isBusy("dl") || op.isBusy("cancel")} onClick={dl} className="cloak-btn-primary">Resume</button><button type="button" disabled={op.isBusy("cancel") || op.isBusy("dl")} onClick={() => runV("cancel", () => cloakIpc.cancelOfflineVoiceDownload(), "Cancelled Supertonic 3 download")} className="cloak-btn-secondary">Cancel</button></>)}
+          {st === "downloading" && (<><button type="button" disabled={op.isBusy("pause") || op.isBusy("cancel")} onClick={() => runV("pause", () => cloakIpc.pauseOfflineVoiceDownload(), "Paused Supertonic 3 download")} className="cloak-btn-secondary">Pause</button><button type="button" disabled={op.isBusy("cancel") || op.isBusy("pause")} onClick={() => runV("cancel", () => cloakIpc.cancelOfflineVoiceDownload(), "Cancelled Supertonic 3 download")} className="cloak-btn-secondary">Cancel</button></>)}
+          {st === "installed" && <button type="button" disabled={op.isBusy("remove") || op.isBusy("dl")} onClick={() => runV("remove", () => cloakIpc.removeOfflineVoice(), "Removed Supertonic 3 offline voice", true)} className="cloak-btn-secondary">Remove</button>}
         </div>
       </div>
       {(st === "downloading" || st === "paused") && <div className="space-y-1"><ProgressBar percent={pct} tone={st === "paused" ? "warn" : "cta"} height="h-1.5" />{status?.currentFile && <p className="font-mono-cloak text-[11px] text-muted">{status.currentFile}</p>}</div>}
-      {(act.error || status?.error) && <p role="alert" className="text-[12px] text-err">{act.error ?? status?.error}</p>}
+      {(op.error || status?.error) && <p role="alert" className="text-[12px] text-err">{op.error ?? status?.error}</p>}
     </div>
   );
 }

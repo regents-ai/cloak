@@ -4,9 +4,18 @@ import CloakSupervisor
 import SwiftUI
 
 struct ZcashWalletView: View {
+    private enum ActiveSheet: Identifiable {
+        case create, restore, send, endpoints, recovery, revealedSeed(ZcashSeedRecord)
+        var id: String {
+            switch self {
+            case .create: "create"; case .restore: "restore"; case .send: "send"
+            case .endpoints: "endpoints"; case .recovery: "recovery"; case .revealedSeed: "revealedSeed"
+            }
+        }
+    }
     @Bindable var wallet: ZcashWallet = .shared
-    @State private var creating = false; @State private var restoring = false; @State private var showingSend = false; @State private var showingRecovery = false; @State private var showingEndpoints = false
-    @State private var confirmForget = false; @State private var confirmDisableTor = false; @State private var revealedSeed: ZcashSeedRecord?
+    @State private var activeSheet: ActiveSheet?
+    @State private var confirmForget = false; @State private var confirmDisableTor = false
 
     var body: some View {
         let packState = Launch.supervisor.runtimePacks.state(for: .zcash), hasPack = Launch.supervisor.manifest.pack(.zcash) != nil
@@ -41,7 +50,7 @@ struct ZcashWalletView: View {
                         Image(systemName: "shield.lefthalf.filled").font(.system(size: 32)).foregroundStyle(.tint)
                         Text("Hold and send Zcash (ZEC) in a shielded-only wallet over Tor.").multilineTextAlignment(.center)
                         Text("Uses a dedicated 24-word Zcash seed. Existing 12-word EVM phrases and .cloakvault v1 backups never apply to Zcash.").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        HStack(spacing: 10) { Button("Create 24-word Wallet") { creating = true }.buttonStyle(.cloakProminent); Button("Restore 24-word Seed…") { restoring = true } }.controlSize(.large)
+                        HStack(spacing: 10) { Button("Create 24-word Wallet") { activeSheet = .create }.buttonStyle(.cloakProminent); Button("Restore 24-word Seed…") { activeSheet = .restore } }.controlSize(.large)
                     }.frame(maxWidth: .infinity).padding(.vertical, 22)
                 }
             } else if wallet.opened == nil {
@@ -53,23 +62,28 @@ struct ZcashWalletView: View {
                 }
             } else { balanceSection; receiveSection; historySection; privacySection; recoverySection }
         }.formStyle(.grouped)
-        .sheet(isPresented: $creating) { ZcashCreateSheet(wallet: wallet) }.sheet(isPresented: $restoring) { ZcashRestoreSheet(wallet: wallet) }
-        .sheet(isPresented: $showingSend) { ZcashSendSheet(wallet: wallet) }.sheet(isPresented: $showingEndpoints) { ZcashEndpointSheet(wallet: wallet) }.sheet(isPresented: $showingRecovery) { ZcashRecoveryExportSheet(wallet: wallet) }
-        .sheet(item: Binding(get: { revealedSeed.map { IdentifiableSeed(record: $0) } }, set: { if $0 == nil { revealedSeed = nil } })) { item in
-            ActionSheetChrome(title: "Zcash 24-Word Recovery Seed", width: 520) {
-                VStack(alignment: .leading, spacing: 10) {
-                    ZcashPhraseGrid(words: item.record.mnemonic24.split(separator: " ").map(String.init))
-                    Text("Network: \(item.record.metadata.network.title) · Birthday: \(item.record.metadata.birthdayHeight) · use_qsk: \(item.record.metadata.useQsk ? "true" : "false")").font(.caption.monospaced()).foregroundStyle(.secondary)
-                    Text("Not included in EVM .cloakvault v1 exports. Copied secrets clear after 30s.").font(.caption).foregroundStyle(.secondary)
-                }.padding(20)
-            } footer: {
-                ShieldedCopyButton(text: item.record.mnemonic24, sensitive: true, label: "Copy 24-word seed"); Spacer()
-                Button("Done") { ShieldedWalletClipboard.shared.clearNowIfOwned(); revealedSeed = nil }.keyboardShortcut(.defaultAction)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .create: ZcashCreateSheet(wallet: wallet)
+            case .restore: ZcashRestoreSheet(wallet: wallet)
+            case .send: ZcashSendSheet(wallet: wallet)
+            case .endpoints: ZcashEndpointSheet(wallet: wallet)
+            case .recovery: ZcashRecoveryExportSheet(wallet: wallet)
+            case .revealedSeed(let record):
+                ActionSheetChrome(title: "Zcash 24-Word Recovery Seed", width: 520) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ZcashPhraseGrid(words: record.mnemonic24.split(separator: " ").map(String.init))
+                        Text("Network: \(record.metadata.network.title) · Birthday: \(record.metadata.birthdayHeight) · use_qsk: \(record.metadata.useQsk ? "true" : "false")").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text("Not included in EVM .cloakvault v1 exports. Copied secrets clear after 30s.").font(.caption).foregroundStyle(.secondary)
+                    }.padding(20)
+                } footer: {
+                    ShieldedCopyButton(text: record.mnemonic24, sensitive: true, label: "Copy 24-word seed"); Spacer()
+                    Button("Done") { ShieldedWalletClipboard.shared.clearNowIfOwned(); activeSheet = nil }.keyboardShortcut(.defaultAction)
+                }
             }
         }
     }
 
-    private struct IdentifiableSeed: Identifiable { let id = UUID(); let record: ZcashSeedRecord }
     private var stateColor: Color { switch wallet.state { case .ready: .green; case .synchronizing, .pendingIncoming, .pendingOutgoing: .blue; case .outcomeUnknown, .migrationRequired, .networkDisagreement: .orange; case .locked, .offline: .gray } }
     @ViewBuilder private var transportPill: some View {
         switch wallet.transportDecision { case .offline: ShieldedWalletPill(words: "Offline", color: .gray); case .directClearnetOptIn: ShieldedWalletPill(words: "Direct · no Tor", color: .orange); case .torRequired: ShieldedWalletPill(words: wallet.torBootstrapping ? "Tor connecting…" : "Tor", color: .blue) }
@@ -82,7 +96,7 @@ struct ZcashWalletView: View {
                 HStack(spacing: 14) { Text("Total: \(ZcashZatoshis.format(b?.totalZatoshis ?? 0))"); Text("Pending: \(ZcashZatoshis.format(b?.pendingZatoshis ?? 0))"); Text("Locked: \(ZcashZatoshis.format(b?.lockedZatoshis ?? 0))") }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
             HStack(spacing: 10) {
-                Button { showingSend = true } label: { Label("Send ZEC", systemImage: "paperplane.fill") }.buttonStyle(.cloakProminent).disabled(!wallet.online)
+                Button { activeSheet = .send } label: { Label("Send ZEC", systemImage: "paperplane.fill") }.buttonStyle(.cloakProminent).disabled(!wallet.online)
                 if case .synchronizing = wallet.state { Button("Pause Sync") { Task { await wallet.pauseSync() } } } else { Button("Sync") { Task { await wallet.startSync() } }.disabled(!wallet.online) }
                 Spacer(); if let s = wallet.syncState { Text("Height \(s.syncedHeight.formatted()) / \(s.chainTipHeight.formatted())").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
             }
@@ -122,7 +136,7 @@ struct ZcashWalletView: View {
     @ViewBuilder private var privacySection: some View {
         let torOn = Binding(get: { !wallet.allowDirectWithoutTor }, set: { on in if on { wallet.allowDirectWithoutTor = false } else { confirmDisableTor = true } })
         Section("Transport & Server") {
-            LabeledContent("lightwalletd / Zaino") { HStack(spacing: 8) { Text(wallet.activeEndpoint.map { "\($0.host):\($0.port)" } ?? "Invalid").font(.caption.monospaced()).foregroundStyle(.secondary); Button("Configure…") { showingEndpoints = true }.controlSize(.small) } }
+            LabeledContent("lightwalletd / Zaino") { HStack(spacing: 8) { Text(wallet.activeEndpoint.map { "\($0.host):\($0.port)" } ?? "Invalid").font(.caption.monospaced()).foregroundStyle(.secondary); Button("Configure…") { activeSheet = .endpoints }.controlSize(.small) } }
             if wallet.online && !wallet.isTorLocked {
                 Toggle("Require Tor for Zcash", isOn: torOn)
                     .alert("Disable Tor for Zcash?", isPresented: $confirmDisableTor) { Button("Disable Tor", role: .destructive) { wallet.allowDirectWithoutTor = true }; Button("Keep Tor On", role: .cancel) {} } message: { Text("Direct mode exposes your IP address to the Zcash lightwalletd/Zaino server. Only disable Tor for troubleshooting.") }
@@ -132,8 +146,8 @@ struct ZcashWalletView: View {
     @ViewBuilder private var recoverySection: some View {
         Section("Isolated Zcash Recovery") {
             HStack(spacing: 10) {
-                Button("Reveal 24-word Seed") { Task { do { revealedSeed = try await wallet.revealRecoveryPhrase() } catch { wallet.lastError = error.localizedDescription } } }
-                Button("Export Encrypted Recovery…") { showingRecovery = true }; Spacer()
+                Button("Reveal 24-word Seed") { Task { do { activeSheet = .revealedSeed(try await wallet.revealRecoveryPhrase()) } catch { wallet.lastError = error.localizedDescription } } }
+                Button("Export Encrypted Recovery…") { activeSheet = .recovery }; Spacer()
                 Button(role: .destructive) { confirmForget = true } label: { Text("Forget Zcash Wallet").foregroundStyle(.red) }
                     .alert("Forget Zcash wallet?", isPresented: $confirmForget) { Button("Forget Wallet", role: .destructive) { wallet.forgetWallet() }; Button("Cancel", role: .cancel) {} } message: { Text("Removes local SQLCipher state and Keychain items for \(wallet.network.title). You need your 24-word Zcash seed to restore.") }
             }

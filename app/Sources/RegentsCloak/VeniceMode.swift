@@ -95,6 +95,8 @@ final class VeniceMode {
 
     func clearSensitiveState() {
         modelsGeneration &+= 1; balancesGeneration &+= 1; keyAccountGeneration &+= 1; holdingsGeneration &+= 1
+        for byPress in tasks.values { for t in byPress.values { t.cancel() } }
+        tasks.removeAll(); partial.removeAll(); stops.removeAll()
         models = nil; modelsFetchedAt = nil; keyAccount = nil; keyAccountStop = nil; checkingKeyAccount = false
         onChainHoldings = nil; checkingHoldings = false; holdingsError = nil
         VeniceKeyExpiryReminders.sync(expiration: nil)

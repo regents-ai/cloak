@@ -272,6 +272,28 @@ fn hostile_single_field_mutations_all_fail_closed() {
         verifier.verify_envelope(&base_env, Some(&bad_clear), &[]),
         Err(InteropError::ReviewMutationDetected(_))
     ));
+
+    // 18. Empty authorization_signature must fail closed (never skipped)
+    let mut e = base_env.clone();
+    e.authorization_signature.clear();
+    assert!(matches!(
+        verifier.verify_envelope(&e, Some(&clear_sign), &[]),
+        Err(InteropError::InvalidSignature(_))
+    ));
+
+    // 19. ClearSigningRecord::bind must reject spoofed recipient_display or amount_decimal
+    let mut spoofed_recipient = clear_sign.intent.clone();
+    spoofed_recipient.recipient_display = "0x3333333333333333333333333333333333333333".to_string();
+    assert!(matches!(
+        ClearSigningRecord::bind(spoofed_recipient, &base_env),
+        Err(InteropError::ReviewMutationDetected(_))
+    ));
+    let mut spoofed_amount = clear_sign.intent.clone();
+    spoofed_amount.amount_decimal = "9.999".to_string();
+    assert!(matches!(
+        ClearSigningRecord::bind(spoofed_amount, &base_env),
+        Err(InteropError::ReviewMutationDetected(_))
+    ));
 }
 
 #[test]
@@ -379,9 +401,12 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
         lc.stage,
         AggregationStage::SubmittedToAggregator { .. }
     ));
-    // Cannot jump straight to finalized before inclusion
+    // Cannot jump straight to finalized before inclusion or include block 0 / empty tx hash
     assert!(lc.mark_finalized(12, 2).is_err());
+    assert!(lc.mark_included(0, "0xdeadbeef".to_string()).is_err());
+    assert!(lc.mark_included(100, "   ".to_string()).is_err());
     lc.mark_included(100, "0xdeadbeef".to_string()).unwrap();
+    assert!(lc.mark_finalized(0, 0).is_err());
     assert!(lc.mark_finalized(1, 2).is_err());
     lc.mark_finalized(2, 2).unwrap();
     assert!(matches!(

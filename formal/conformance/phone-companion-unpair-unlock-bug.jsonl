@@ -1,0 +1,4 @@
+{"state":{"chatInFlight":false,"paired":true,"meshLocked":false,"emergencyProcessed":false,"approvalState":"none","devHasPubkey":false,"sigVerified":false,"holBlockViol":false,"unpairUnlockViol":false,"approvalViol":false}}
+{"action":"StartPhoneChatTurn","state":{"chatInFlight":true}}
+{"action":"DeliverEmergencyLock","state":{"chatInFlight":false,"meshLocked":true,"emergencyProcessed":true}}
+{"action":"UnpairDevice","state":{"paired":false,"chatInFlight":false,"meshLocked":false,"unpairUnlockViol":true}}

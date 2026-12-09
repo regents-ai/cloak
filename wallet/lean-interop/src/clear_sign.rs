@@ -43,18 +43,7 @@ impl ClearSigningRecord {
         intent: HumanReadableIntent,
         envelope: &DependencyEnvelope,
     ) -> Result<Self, InteropError> {
-        if intent.chain_id != envelope.tx.chain_id {
-            return Err(InteropError::ReviewMutationDetected(format!(
-                "reviewed chain_id {} != envelope chain_id {}",
-                intent.chain_id, envelope.tx.chain_id
-            )));
-        }
-        if intent.protocol_profile_id != envelope.spec.profile_id {
-            return Err(InteropError::ReviewMutationDetected(format!(
-                "reviewed profile {} != envelope profile {}",
-                intent.protocol_profile_id, envelope.spec.profile_id
-            )));
-        }
+        validate_intent_matches_envelope(&intent, envelope)?;
         let digest = compute_local_clear_signing_digest(&intent, &envelope.canonical_signing_hash);
         Ok(Self {
             intent,
@@ -72,13 +61,7 @@ impl ClearSigningRecord {
                     .to_string(),
             ));
         }
-        if self.intent.chain_id != envelope.tx.chain_id
-            || self.intent.protocol_profile_id != envelope.spec.profile_id
-        {
-            return Err(InteropError::ReviewMutationDetected(
-                "chain_id or protocol profile mutated after user review".to_string(),
-            ));
-        }
+        validate_intent_matches_envelope(&self.intent, envelope)?;
         let recomputed =
             compute_local_clear_signing_digest(&self.intent, &envelope.canonical_signing_hash);
         if recomputed != self.local_clear_signing_digest {
@@ -88,6 +71,80 @@ impl ClearSigningRecord {
         }
         Ok(())
     }
+}
+
+fn validate_intent_matches_envelope(
+    intent: &HumanReadableIntent,
+    envelope: &DependencyEnvelope,
+) -> Result<(), InteropError> {
+    if intent.chain_id != envelope.tx.chain_id {
+        return Err(InteropError::ReviewMutationDetected(format!(
+            "reviewed chain_id {} != envelope chain_id {}",
+            intent.chain_id, envelope.tx.chain_id
+        )));
+    }
+    if intent.protocol_profile_id != envelope.spec.profile_id {
+        return Err(InteropError::ReviewMutationDetected(format!(
+            "reviewed profile {} != envelope profile {}",
+            intent.protocol_profile_id, envelope.spec.profile_id
+        )));
+    }
+    let expected_recipient = format!("0x{}", hex::encode(envelope.tx.recipient));
+    if !intent
+        .recipient_display
+        .trim()
+        .eq_ignore_ascii_case(&expected_recipient)
+    {
+        return Err(InteropError::ReviewMutationDetected(format!(
+            "reviewed recipient {} != envelope recipient {expected_recipient}",
+            intent.recipient_display
+        )));
+    }
+    let tx_wei = envelope.tx.value_wei.trim().parse::<u128>().map_err(|_| {
+        InteropError::ReviewMutationDetected("malformed envelope tx.value_wei".to_string())
+    })?;
+    if intent.asset_symbol.trim().eq_ignore_ascii_case("ETH") {
+        let displayed_wei = parse_decimal_wei(&intent.amount_decimal).ok_or_else(|| {
+            InteropError::ReviewMutationDetected(format!(
+                "invalid ETH amount_decimal: {}",
+                intent.amount_decimal
+            ))
+        })?;
+        if displayed_wei != tx_wei {
+            return Err(InteropError::ReviewMutationDetected(format!(
+                "reviewed ETH amount ({} -> {displayed_wei} wei) != envelope value_wei {tx_wei}",
+                intent.amount_decimal
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_decimal_wei(raw: &str) -> Option<u128> {
+    let s = raw.trim();
+    if s.is_empty() || s.starts_with('-') || s.starts_with('+') {
+        return None;
+    }
+    let (whole_str, frac_str) = match s.split_once('.') {
+        Some((w, f)) => (w, f),
+        None => (s, ""),
+    };
+    if whole_str.is_empty() && frac_str.is_empty() {
+        return None;
+    }
+    if !whole_str.bytes().all(|b| b.is_ascii_digit()) || !frac_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if frac_str.len() > 18 {
+        return None;
+    }
+    let whole = if whole_str.is_empty() { 0u128 } else { whole_str.parse::<u128>().ok()? };
+    let mut padded = frac_str.to_owned();
+    while padded.len() < 18 {
+        padded.push('0');
+    }
+    let frac = padded.parse::<u128>().ok()?;
+    whole.checked_mul(1_000_000_000_000_000_000u128)?.checked_add(frac)
 }
 
 pub fn compute_local_clear_signing_digest(

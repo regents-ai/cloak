@@ -548,7 +548,27 @@ impl CloakConfig {
     }
 
     pub fn load_or_default(path: &Path) -> Self {
-        fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        match fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(cfg) => cfg,
+                Err(_) => {
+                    let _ = storage::quarantine_corrupt_file(path, &bytes, "config.json");
+                    Self::corrupt_fail_closed()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(_) => {
+                let _ = storage::quarantine_corrupt_file(path, b"", "config.json");
+                Self::corrupt_fail_closed()
+            }
+        }
+    }
+
+    fn corrupt_fail_closed() -> Self {
+        let mut cfg = Self::default();
+        cfg.set_security_profile(SecurityProfile::LocalOnly);
+        cfg.default_route = DoorRoute::Local;
+        cfg
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -563,6 +583,10 @@ impl CloakConfig {
 
     pub fn set_security_profile(&mut self, profile: SecurityProfile) {
         self.firewall_snapshot.security_profile = profile;
+        if profile == SecurityProfile::AnonCloud {
+            self.firewall_snapshot.token_tor = true;
+            self.firewall_snapshot.cover = true;
+        }
         if !profile.allows_boundless_attribution() {
             self.firewall_snapshot.boundless_attribution = false;
         }
@@ -680,5 +704,29 @@ mod tests {
         let app = ConnectedAppRecord::new("Claude Code", &key);
         assert!(app.matches_key(&key) && !app.matches_key("cloak-0000"));
         assert!(!serde_json::to_string(&app).unwrap().contains(&key));
+    }
+
+    #[test]
+    fn corrupt_config_quarantines_and_fails_closed_to_local_only_and_anon_cloud_enforces_tor_cover() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        fs::write(&cfg_path, b"{truncated-config").unwrap();
+        let loaded = CloakConfig::load_or_default(&cfg_path);
+        assert_eq!(loaded.security_profile(), SecurityProfile::LocalOnly);
+        assert_eq!(loaded.default_route, DoorRoute::Local);
+        let quarantined = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains("corrupt"));
+        assert!(quarantined, "corrupt config.json should be quarantined");
+
+        let mut cfg = CloakConfig::default();
+        cfg.firewall_snapshot.token_tor = false;
+        cfg.firewall_snapshot.cover = false;
+        cfg.firewall_snapshot.boundless_attribution = true;
+        cfg.set_security_profile(SecurityProfile::AnonCloud);
+        assert!(cfg.firewall_snapshot.token_tor);
+        assert!(cfg.firewall_snapshot.cover);
+        assert!(!cfg.firewall_snapshot.boundless_attribution);
     }
 }

@@ -1,0 +1,11 @@
+{"state":{"dlState":"idle","dlTaskAlive":false,"senderProcs":0,"senderStarting":false,"doorOpening":false,"doorListeners":0,"dlWedgeViol":false,"dupSenderViol":false,"dupDoorViol":false}}
+{"action":"StartModelDownload","state":{"dlState":"downloading","dlTaskAlive":true}}
+{"action":"DownloadFfiOrCancelError","state":{"dlTaskAlive":false,"dlState":"stopped"}}
+{"action":"StartModelDownload","state":{"dlState":"downloading","dlTaskAlive":true}}
+{"action":"DownloadComplete","state":{"dlState":"installed","dlTaskAlive":false}}
+{"action":"BeginDirectSenderLaunch","state":{"senderStarting":true}}
+{"action":"ConcurrentDirectSenderRequest","state":{}}
+{"action":"FinishDirectSenderLaunch","state":{"senderStarting":false,"senderProcs":1}}
+{"action":"BeginDoorOpen","state":{"doorOpening":true}}
+{"action":"ConcurrentDoorOpen","state":{}}
+{"action":"FinishDoorOpen","state":{"doorOpening":false,"doorListeners":1}}

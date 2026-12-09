@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+pub const MAX_STREAM_TOOL_CALL_INDEX: usize = 128;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
     pub input: u64,
@@ -219,7 +221,11 @@ impl ChatStream {
             }
             if let Some(tcs) = choice.pointer("/delta/tool_calls").and_then(Value::as_array) {
                 for tc in tcs {
-                    let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(self.tool_calls.len() as u64) as usize;
+                    let raw_idx = tc.get("index").and_then(Value::as_u64).unwrap_or(self.tool_calls.len() as u64);
+                    if raw_idx > MAX_STREAM_TOOL_CALL_INDEX as u64 {
+                        return Err(ChatStreamError::Unreadable);
+                    }
+                    let idx = raw_idx as usize;
                     while self.tool_calls.len() <= idx {
                         self.tool_calls.push(StreamToolCall { index: self.tool_calls.len(), id: None, kind: "function".into(), name: String::new(), arguments: String::new() });
                     }
@@ -298,6 +304,11 @@ mod tests {
         assert!(matches!(read_chat_stream(response("data: [DONE]\n\n"), None, |_| {}).await, Err(ChatStreamError::Failed(_))));
         assert!(matches!(read_chat_stream(response("data: {\"error\":{\"message\":\"rate limited\"}}\n\n"), None, |_| {}).await, Err(ChatStreamError::Failed(_))));
         assert_eq!(read_chat_stream(response("data: {\"choices\":\n\n"), None, |_| {}).await, Err(ChatStreamError::Unreadable));
+        // P0: Unbounded tool_calls index (> 128) must fail closed without OOM allocation!
+        assert_eq!(
+            read_chat_stream(response("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":999999999,\"function\":{\"name\":\"boom\"}}]}}]}\n\n"), None, |_| {}).await,
+            Err(ChatStreamError::Unreadable)
+        );
         let named = "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
         assert!(read_chat_stream(response(named), Some("m"), |_| {}).await.is_ok());
         assert_eq!(read_chat_stream(response(named), Some("M"), |_| {}).await, Err(ChatStreamError::OtherModel));

@@ -11,6 +11,7 @@ use alloy::{
     eips::BlockId,
     network::TransactionBuilder,
     primitives::{Address, B256, Bytes, U256},
+    providers::Provider,
     rpc::types::TransactionRequest,
     signers::local::PrivateKeySigner,
 };
@@ -317,6 +318,7 @@ struct WalletMeta {
     lean_pcs_submissions: Vec<LeanPcsSubmissionRecord>,
     pq_key_reservations: BTreeMap<String, u64>,
     recovery_complete: bool,
+    snapshot_stale: bool,
     stealth_start_block: Option<u64>,
 }
 
@@ -325,7 +327,7 @@ impl WalletMeta {
         match saved {
             Some(s) => (
                 Some(s.checkpoint),
-                Some(s.snapshot),
+                (!s.snapshot_stale).then_some(s.snapshot),
                 Self {
                     tokens: s.tokens,
                     recovery_rows: s.recovery_rows,
@@ -338,6 +340,7 @@ impl WalletMeta {
                     lean_pcs_submissions: s.lean_pcs_submissions,
                     pq_key_reservations: s.pq_key_reservations,
                     recovery_complete: s.recovery_complete,
+                    snapshot_stale: s.snapshot_stale,
                     stealth_start_block: s.stealth_start_block,
                 },
             ),
@@ -356,6 +359,7 @@ impl WalletMeta {
                     lean_pcs_submissions: Vec::new(),
                     pq_key_reservations: BTreeMap::new(),
                     recovery_complete: true,
+                    snapshot_stale: false,
                     stealth_start_block: None,
                 },
             ),
@@ -377,6 +381,7 @@ impl WalletMeta {
             lean_pcs_submissions: self.lean_pcs_submissions.clone(),
             pq_key_reservations: self.pq_key_reservations.clone(),
             recovery_complete: self.recovery_complete,
+            snapshot_stale: self.snapshot_stale,
             stealth_start_block: self.stealth_start_block,
         }
     }
@@ -392,6 +397,7 @@ impl WalletMeta {
         saved.lean_pcs_submissions = self.lean_pcs_submissions.clone();
         saved.pq_key_reservations = self.pq_key_reservations.clone();
         saved.recovery_complete = self.recovery_complete;
+        saved.snapshot_stale = self.snapshot_stale;
         saved.stealth_start_block = self.stealth_start_block;
     }
 }
@@ -407,8 +413,8 @@ struct Wallet {
     railgun: Railgun,
     last_snapshot: Option<Snapshot>,
     meta: WalletMeta,
-    /// Single unconsumed quote issued by `quote()` (enforces exact binding & single-use).
-    pending_quote: Option<Quote>,
+    /// Single unconsumed quote issued by `quote()` with expiry timestamp (exact binding & TTL).
+    pending_quote: Option<(Quote, i64)>,
     pending_swap_quotes: BTreeMap<String, PrivateSwapQuote>,
     pending_across_quotes: BTreeMap<String, AcrossQuoteMeta>,
     pending_ai_fund_quotes: BTreeMap<String, PrivateAIFundingQuote>,
@@ -651,8 +657,22 @@ impl Wallet {
             oracle_sanity,
             retry_recovery_key: options.retry_recovery_key.clone(),
         };
-        self.pending_quote = Some(quote.clone());
+        self.sweep_expired_pending_quote(unix_now() as i64);
+        self.pending_quote = Some((quote.clone(), (unix_now() as i64).saturating_add(QUOTE_LIFETIME_SECS)));
         Ok(quote)
+    }
+
+    fn sweep_expired_pending_quote(&mut self, now_unix: i64) {
+        if self.pending_quote.as_ref().is_some_and(|(_, exp)| now_unix >= *exp) {
+            self.pending_quote = None;
+        }
+    }
+
+    fn sweep_expired_phase3_quotes(&mut self, now_unix: i64) {
+        self.pending_swap_quotes.retain(|_, q| now_unix < q.expires_at_unix);
+        let live_swaps: BTreeSet<String> = self.pending_swap_quotes.keys().cloned().collect();
+        self.pending_across_quotes.retain(|id, _| live_swaps.contains(id));
+        self.pending_ai_fund_quotes.retain(|_, q| now_unix < q.expires_at_unix);
     }
 
     /// Recomputes everything from the quote's action and enforces single-use exact quote
@@ -698,8 +718,14 @@ impl Wallet {
             }
         }
 
-        if self.pending_quote.as_ref() != Some(quote) {
-            return Err(out_of_date());
+        let now_unix = unix_now() as i64;
+        self.sweep_expired_pending_quote(now_unix);
+        match &self.pending_quote {
+            Some((pending, expires_at)) if pending == quote && now_unix < *expires_at => {}
+            _ => {
+                self.pending_quote = None;
+                return Err(out_of_date());
+            }
         }
         // Consume single-use quote before proving/submitting so replay can never double-broadcast.
         self.pending_quote = None;
@@ -739,14 +765,40 @@ impl Wallet {
                             .max_priority_fee_per_gas(g.priority_fee)
                     })
                     .collect();
+                let recovery_key = if !operations.is_empty() {
+                    let (tree, primary_nullifiers) = extract_nullifiers(&operations);
+                    if !primary_nullifiers.is_empty() {
+                        Some(
+                            self.commit_recovery_row(
+                                &quote.action,
+                                BroadcastMode::SelfEoa,
+                                tree,
+                                primary_nullifiers,
+                                None,
+                                None,
+                                None,
+                                &operations,
+                            )
+                            .await?,
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let outcome = self.submit(&signer, priced, report).await;
                 if let Err(ref err) = outcome
                     && matches!(err.code, Code::Rejected | Code::Reverted)
                 {
-                    self.railgun.discard(&operations).await;
+                    if let Some(ref key) = recovery_key {
+                        self.abort_recovery_row(key, &operations).await;
+                    } else {
+                        self.railgun.discard(&operations).await;
+                    }
                 }
                 let hashes: Vec<String> = outcome?.iter().map(ToString::to_string).collect();
-                self.finalize_sent(quote, &quote.protocol_fee, hashes, BroadcastMode::SelfEoa, None, None, 0).await
+                self.finalize_sent(quote, &quote.protocol_fee, hashes, BroadcastMode::SelfEoa, recovery_key, None, 0).await
             }
 
             BroadcastMode::PublicBroadcaster => {
@@ -894,6 +946,10 @@ impl Wallet {
                         return Err(err);
                     }
                 };
+                if let Some(row) = self.meta.recovery_rows.get_mut(&recovery_key) {
+                    row.expected_tx_hash = Some(format!("{tx_hash:#x}"));
+                }
+                let _ = self.persist_metadata_if_saved();
                 report(Progress::Step { step: Step::Confirming });
                 let confirmed = self
                     .confirm_or_abort(tx_hash, None, &recovery_key, &proved.proved_operations)
@@ -1275,6 +1331,8 @@ impl Wallet {
         self.prune_confirmed_recovery_rows().await;
         let block = self.railgun.synced_block();
         let snapshot = self.snapshot(block, target).await?;
+        self.meta.recovery_complete = true;
+        self.meta.snapshot_stale = false;
         self.last_snapshot = Some(snapshot.clone());
         self.save_state(&snapshot)?;
         Ok(snapshot)
@@ -1284,13 +1342,32 @@ impl Wallet {
         if self.meta.recovery_rows.is_empty() {
             return;
         }
-        let mut confirmed = Vec::new();
+        let now = unix_now();
+        let mut prune_keys = Vec::new();
         for (key, row) in &self.meta.recovery_rows {
             if matches!(self.any_nullifier_spent_hex(row.tree, &row.nullifiers).await, Ok(true)) {
-                confirmed.push(key.clone());
+                prune_keys.push(key.clone());
+                continue;
+            }
+            if let Some(txh_hex) = row.expected_tx_hash.as_deref()
+                && let Ok(tx_hash) = txh_hex.parse::<B256>()
+            {
+                match self.rpc.transaction_receipt(tx_hash).await {
+                    // Verified on-chain revert: safe to prune zombie InFlightBroadcast row.
+                    Ok(Some(receipt)) if !receipt.status() => {
+                        prune_keys.push(key.clone());
+                    }
+                    // No receipt after 1h and tx absent from mempool with unspent nullifiers: dropped tx.
+                    Ok(None) if now.saturating_sub(row.created_at_unix) >= 3_600 => {
+                        if matches!(self.rpc.primary().get_transaction_by_hash(tx_hash).await, Ok(None)) {
+                            prune_keys.push(key.clone());
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
-        for key in confirmed {
+        for key in prune_keys {
             self.meta.recovery_rows.remove(&key);
         }
     }
@@ -1301,13 +1378,15 @@ impl Wallet {
 
     /// Atomically persists the current Merkle/POI checkpoint mid-sync so switching networks,
     /// cancelling, quitting, or transient Tor errors never reset sync progress back to 0.
-    fn save_checkpoint_progress(&self) {
+    /// Flags `snapshot_stale = true` so reload never presents a stale/empty snapshot as current.
+    fn save_checkpoint_progress(&mut self) {
         let synced = self.railgun.synced_block();
         if synced == 0 {
             return;
         }
+        self.meta.snapshot_stale = true;
         let snapshot = self.last_snapshot.clone().unwrap_or(Snapshot {
-            block: synced,
+            block: 0,
             private: Vec::new(),
             public: Vec::new(),
         });
@@ -1502,6 +1581,18 @@ impl Wallet {
         let addr = self.keys.railgun.address();
         let unspent = self.railgun.notes(addr).await;
         let spent = self.railgun.spent_notes(addr);
+        let in_flight_nfs: BTreeSet<String> = self
+            .meta
+            .recovery_rows
+            .values()
+            .flat_map(|r| r.nullifiers.iter().map(|nf| nf.to_ascii_lowercase()))
+            .collect();
+        let locked_utxos: BTreeSet<(u32, u32)> = self
+            .railgun
+            .unspent_note_nullifiers(addr)
+            .into_iter()
+            .filter_map(|(pos, nf)| in_flight_nfs.contains(&nf.to_ascii_lowercase()).then_some(pos))
+            .collect();
         phase2_views::build_notes_snapshot(
             self.network.chain_id(),
             self.railgun.synced_block(),
@@ -1511,6 +1602,7 @@ impl Wallet {
             self.last_snapshot.as_ref(),
             &self.meta.tokens,
             &self.meta.recovery_rows,
+            &locked_utxos,
         )
     }
 
@@ -1583,8 +1675,16 @@ impl Wallet {
                 .ok_or_else(|| Failure::internal(place))?;
             let addr = candidate.address();
             let lower = format!("{addr:#x}");
+            let reserved_pending = self.pending_ai_fund_quotes.values().any(|q| {
+                q.address_index == idx || q.fresh_ephemeral_address.eq_ignore_ascii_case(&lower)
+            });
+            let recorded_vault = self.meta.ephemeral_vaults.iter().any(|v| {
+                v.address_index == idx || v.ephemeral_address.eq_ignore_ascii_case(&lower)
+            });
             if addr != main_eoa
                 && exclude != Some(addr)
+                && !reserved_pending
+                && !recorded_vault
                 && !self.meta.used_ephemeral_addresses.iter().any(|u| u.eq_ignore_ascii_case(&lower))
             {
                 return Ok((idx, candidate));
@@ -1849,6 +1949,7 @@ impl Wallet {
         };
         quote.exact_quote_sha256 = compute_swap_quote_sha256(&quote);
         verify_swap_quote(req, &quote, now_unix, &self.meta.consumed_quote_hashes)?;
+        self.sweep_expired_phase3_quotes(now_unix);
         if let Some(meta) = across_meta {
             self.pending_across_quotes.insert(quote_id.clone(), meta);
         }
@@ -1863,15 +1964,16 @@ impl Wallet {
     ) -> Result<PrivateSwapExecuteResponse, Failure> {
         self.sender()?;
         crate::privacy_rail::ensure_recovery_complete(self.meta.recovery_complete)?;
+        self.rpc.check_chain(self.network.chain_id()).await?;
+        let block = self.rpc.block_number().await?;
+        let now_unix = self.rpc.block_timestamp(block).await? as i64;
+        self.sweep_expired_phase3_quotes(now_unix);
         let quote = self.pending_swap_quotes.get(&req.quote_id).cloned().ok_or_else(|| {
             Failure::rejected(
                 "That swap quote is missing or already consumed. Request a fresh quote.",
                 "swap missing",
             )
         })?;
-        self.rpc.check_chain(self.network.chain_id()).await?;
-        let block = self.rpc.block_number().await?;
-        let now_unix = self.rpc.block_timestamp(block).await? as i64;
         verify_swap_execute(req, &quote, now_unix, &self.meta.consumed_quote_hashes)?;
 
         let router_str = quote
@@ -2025,12 +2127,15 @@ impl Wallet {
             None
         };
 
+        self.rpc.check_chain(self.network.chain_id()).await?;
+        let (eth_reading, usdc_reading, now_unix) = self.read_chainlink_feeds().await?;
+        self.sweep_expired_phase3_quotes(now_unix);
         let exclude_dest = destination_deposit_address.as_deref().and_then(hex_address);
         let (idx, fresh_signer) = self.next_fresh_ephemeral(main_eoa, exclude_dest, "ephemeral hd")?;
         let fresh_addr = fresh_signer.address();
-
-        self.rpc.check_chain(self.network.chain_id()).await?;
-        let (eth_reading, usdc_reading, now_unix) = self.read_chainlink_feeds().await?;
+        // Reserve monotonic ephemeral index on quote issuance so concurrent/repeated quotes
+        // can never derive the same ephemeral HD address.
+        self.meta.next_ephemeral_index = self.meta.next_ephemeral_index.max(idx.saturating_add(1));
         let (rate_e8, pair_label, feed_addr) =
             compute_pair_rate_e8(&req.source_token_symbol, dest_symbol, &eth_reading, &usdc_reading)?;
         let eth_usd_e8: u128 = eth_reading.answer.try_into().unwrap_or(0);
@@ -2099,12 +2204,13 @@ impl Wallet {
     ) -> Result<PrivateAIFundingExecuteResponse, Failure> {
         crate::privacy_rail::ensure_recovery_complete(self.meta.recovery_complete)?;
         let main_eoa = self.sender()?.address();
-        let quote = self.pending_ai_fund_quotes.get(&req.quote_id).cloned().ok_or_else(|| {
-            Failure::rejected("That Private AI funding quote is missing or already consumed.", "ai missing")
-        })?;
         self.rpc.check_chain(self.network.chain_id()).await?;
         let block = self.rpc.block_number().await?;
         let now_unix = self.rpc.block_timestamp(block).await? as i64;
+        self.sweep_expired_phase3_quotes(now_unix);
+        let quote = self.pending_ai_fund_quotes.get(&req.quote_id).cloned().ok_or_else(|| {
+            Failure::rejected("That Private AI funding quote is missing or already consumed.", "ai missing")
+        })?;
 
         let ephemeral = verify_ai_fund_execute(
             req,
@@ -2138,11 +2244,28 @@ impl Wallet {
             ));
         }
 
-        // Permanently consume quote & burn ephemeral index BEFORE broadcasting.
+        // Permanently consume quote, burn ephemeral index, AND persist EphemeralVaultRecord
+        // BEFORE broadcasting Hop-1 unshield so a crash mid-unshield can never strand funds.
         self.pending_ai_fund_quotes.remove(&req.quote_id);
         self.meta.used_ephemeral_addresses.push(format!("{ephemeral:#x}"));
         self.meta.next_ephemeral_index = self.meta.next_ephemeral_index.max(quote.address_index.saturating_add(1));
         self.meta.consumed_quote_hashes.push(quote.exact_quote_sha256.clone());
+        let vault_idx = self.push_ephemeral_vault(
+            quote.address_index,
+            quote.fresh_ephemeral_address.clone(),
+            quote.target.clone(),
+            quote.destination_chain_id,
+            quote.source_token_symbol.clone(),
+            quote.source_amount_decimal.clone(),
+            quote.exact_quote_sha256.clone(),
+            String::new(),
+            quote.destination_deposit_address.clone(),
+            now_unix,
+        );
+        if let Some(vault) = self.meta.ephemeral_vaults.get_mut(vault_idx) {
+            vault.status = "funding_in_flight".to_owned();
+            vault.activation_status = Some("funding_in_flight".to_owned());
+        }
         self.persist_metadata_if_saved()?;
 
         let (tx_hash, mode) = self
@@ -2154,20 +2277,12 @@ impl Wallet {
             .and_then(|t| t.ai_fund_url.as_deref())
             .map(|u| format!("{}/credit", u.trim_end_matches('/')));
 
-        // Persist EphemeralVaultRecord immediately after on-chain unshield before external calls.
-        let vault_idx = self.push_ephemeral_vault(
-            quote.address_index,
-            quote.fresh_ephemeral_address.clone(),
-            quote.target.clone(),
-            quote.destination_chain_id,
-            quote.source_token_symbol.clone(),
-            quote.source_amount_decimal.clone(),
-            quote.exact_quote_sha256.clone(),
-            tx_hash.clone(),
-            quote.destination_deposit_address.clone(),
-            now_unix,
-        );
-        let _ = self.persist_metadata_if_saved();
+        if let Some(vault) = self.meta.ephemeral_vaults.get_mut(vault_idx) {
+            vault.funding_tx_hash = tx_hash.clone();
+            vault.status = "funded".to_owned();
+            vault.activation_status = Some("funded_ephemeral_only".to_owned());
+        }
+        self.persist_metadata_if_saved()?;
 
         if let Some(credit_url) = credit_url_opt
             && let Err(err) = phase3_swap_ai::post_isolated_settlement_notice(
@@ -2198,6 +2313,13 @@ impl Wallet {
                 .await
             {
                 Ok(act_hash) => (Some(act_hash), "activated".to_owned(), "activated".to_owned()),
+                Err(err) if matches!(err.code, Code::Network) => {
+                    eprintln!(
+                        "cloak-wallet: Hop-2 AI activation outcome unknown ({}): preserving order_submitted on vault #{}",
+                        err.place, quote.address_index
+                    );
+                    (None, "order_submitted".to_owned(), "order_submitted".to_owned())
+                }
                 Err(err) => {
                     eprintln!(
                         "cloak-wallet: Hop-2 AI activation deferred ({}): funds remain recoverable in ephemeral vault #{}",
@@ -2211,9 +2333,13 @@ impl Wallet {
         };
 
         if let Some(vault) = self.meta.ephemeral_vaults.get_mut(vault_idx) {
-            vault.activation_tx_hash = activation_tx_hash.clone();
-            vault.activation_status = Some(activation_status.clone());
-            vault.status = vault_status;
+            if activation_tx_hash.is_some() {
+                vault.activation_tx_hash = activation_tx_hash.clone();
+            }
+            if vault.status != "order_submitted" && vault.status != "activated" {
+                vault.activation_status = Some(activation_status.clone());
+                vault.status = vault_status;
+            }
         }
         let counterparty = match &quote.destination_deposit_address {
             Some(dest) => format!("{} ({} -> {dest})", quote.target, quote.fresh_ephemeral_address),
@@ -2738,11 +2864,7 @@ impl Wallet {
         let ephemeral_addr = ephemeral_signer.address();
         self.meta.used_ephemeral_addresses.push(format!("{ephemeral_addr:#x}"));
         self.meta.next_ephemeral_index = self.meta.next_ephemeral_index.max(idx.saturating_add(1));
-
-        let (unshield_hash, mode) = self
-            .execute_testchain_unshield(sell_token_addr, sell_units, ephemeral_addr, report)
-            .await?;
-        self.push_ephemeral_vault(
+        let swap_vault_idx = self.push_ephemeral_vault(
             idx,
             ephemeral_addr.to_checksum(None),
             format!("swap:{}", quote.rail),
@@ -2750,10 +2872,24 @@ impl Wallet {
             quote.sell_token_symbol.clone(),
             quote.sell_amount_decimal.clone(),
             quote.exact_quote_sha256.clone(),
-            unshield_hash.clone(),
+            String::new(),
             quote.recipient_address.clone(),
             now_unix,
         );
+        if let Some(vault) = self.meta.ephemeral_vaults.get_mut(swap_vault_idx) {
+            vault.status = "funding_in_flight".to_owned();
+            vault.activation_status = Some("funding_in_flight".to_owned());
+        }
+        self.persist_metadata_if_saved()?;
+
+        let (unshield_hash, mode) = self
+            .execute_testchain_unshield(sell_token_addr, sell_units, ephemeral_addr, report)
+            .await?;
+        if let Some(vault) = self.meta.ephemeral_vaults.get_mut(swap_vault_idx) {
+            vault.funding_tx_hash = unshield_hash.clone();
+            vault.status = "funded".to_owned();
+            vault.activation_status = Some("funded_ephemeral_only".to_owned());
+        }
         self.persist_metadata_if_saved()?;
 
         let (buy_token_addr, buy_decimals) = if quote.rail == "across" {

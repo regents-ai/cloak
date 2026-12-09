@@ -1,4 +1,5 @@
 import CloakChat
+import CloakFFI
 import Foundation
 
 public struct LocalContextSnapshot: Sendable {
@@ -10,18 +11,25 @@ public struct LocalContextSnapshot: Sendable {
     public let scopedProject: ProjectProfile?
     public let ragIndex: LocalFolderRAGIndex
     public let inboxStore: PrivateInboxStore
+    public let taskmarketDataDir: String?
+    public let taskmarketSecurityProfile: String?
+    public let taskmarketTorSocketProvider: (@MainActor @Sendable () -> String?)?
 
     public init(
         approvedFolders: [String] = [], profile: PortableAIProfile = .empty,
         sharedProfileCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases),
         memoryEnabled: Bool = false, memory: LocalMemoryStore.Contents = .init(),
         scopedProject: ProjectProfile? = nil, ragIndex: LocalFolderRAGIndex = .shared,
-        inboxStore: PrivateInboxStore = .shared
+        inboxStore: PrivateInboxStore = .shared,
+        taskmarketDataDir: String? = nil, taskmarketSecurityProfile: String? = nil,
+        taskmarketTorSocketProvider: (@MainActor @Sendable () -> String?)? = nil
     ) {
         self.approvedFolders = approvedFolders.map(LocalFolderRAGIndex.canonicalPath).filter { !$0.isEmpty }
         self.profile = profile; self.sharedProfileCategories = sharedProfileCategories
         self.memoryEnabled = memoryEnabled; self.memory = memory; self.scopedProject = scopedProject
         self.ragIndex = ragIndex; self.inboxStore = inboxStore
+        self.taskmarketDataDir = taskmarketDataDir; self.taskmarketSecurityProfile = taskmarketSecurityProfile
+        self.taskmarketTorSocketProvider = taskmarketTorSocketProvider
     }
 
     public static let empty = LocalContextSnapshot()
@@ -95,6 +103,7 @@ enum LocalContextAPI {
             "endpoints": ["capabilities": "/v1/context/capabilities", "profile": "/v1/context/profile", "memory": "/v1/context/memory", "projects": "/v1/context/projects", "search": "/v1/context/search", "drafts": "/v1/context/drafts", "mcp": "/v1/context/mcp"],
             "active_grants": grants, "hard_blocked_scopes": AgentPermissionScope.hardBlockedScopes.map(\.rawValue),
             "approved_folder_names": snapshot.approvedFolders.map { URL(filePath: $0).lastPathComponent },
+            "mcp_tools": allMcpToolDefinitions().compactMap { $0["name"] as? String },
         ]
         if let rem = pc.activeInferenceBudgetRemainingMicroUSD(for: app.id) { payload["remaining_inference_budget_micro_usd"] = rem }
         return okJSON(payload)
@@ -216,7 +225,7 @@ enum LocalContextAPI {
         case "notifications/initialized":
             return HTTPResponse(status: 202, body: Data())
         case "tools/list":
-            return mcpResult(id: id, result: ["tools": mcpToolDefinitions])
+            return mcpResult(id: id, result: ["tools": allMcpToolDefinitions()])
         case "tools/call":
             guard let name = params["name"] as? String else { return mcpError(id: id, code: -32602, message: "Missing tool name.") }
             let args = (params["arguments"] as? [String: Any]) ?? [:]
@@ -235,13 +244,15 @@ enum LocalContextAPI {
                 outcome = await projectsData(app: app, endpoint: endpoint, purpose: purpose, pc: pc, snapshot: snapshot)
             case "cloak_write_draft":
                 outcome = await writeDraftData(title: (args["title"] as? String) ?? "", content: (args["content"] as? String) ?? "", folderName: args["folder_name"] as? String, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot)
+            case let tm where tm.hasPrefix("cloak_tm_"):
+                outcome = await taskmarketToolData(name: tm, args: args, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot)
             default:
                 return mcpError(id: id, code: -32601, message: "Unknown Cloak Context tool: \(name)")
             }
             switch outcome {
             case .success(let payload):
                 let text = (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-                return mcpResult(id: id, result: ["content": [["type": "text", "text": text]], "isError": false])
+                return mcpResult(id: id, result: ["content": [["type": "text", "text": text]], "structuredContent": payload, "isError": false])
             case .failure(let err):
                 return mcpError(id: id, code: err.status == 403 ? -32003 : -32602, message: err.message)
             }
@@ -256,6 +267,50 @@ enum LocalContextAPI {
         var schema: [String: Any] = ["type": "object", "properties": allProps]
         if !required.isEmpty { schema["required"] = required }
         return ["name": name, "description": desc, "inputSchema": schema]
+    }
+
+    private static func taskmarketToolData(name: String, args: [String: Any], purpose: String?, endpoint: String, app: AgentApp, pc: PermissionCenter, snapshot: LocalContextSnapshot) async -> Result<[String: Any], APIError> {
+        let scope: AgentPermissionScope = switch name {
+        case "cloak_tm_stage_and_check": .readLibraryFiles
+        case "cloak_tm_propose_action": .writeDrafts
+        case "cloak_tm_get_task" where (args["createWorkspace"] as? Bool) == true: .writeDrafts
+        default: .readProjects
+        }
+        switch await pc.authorize(appID: app.id, appName: app.name, scope: scope, endpoint: endpoint, purpose: purpose ?? "Taskmarket MCP tool \(name)") {
+        case .denied(let c, let m): return .failure(APIError(status: 403, code: c, message: m))
+        case .allowed:
+            var payload: [String: Any] = ["name": name, "arguments": args, "callerLabel": app.name]
+            if let dir = snapshot.taskmarketDataDir, !dir.isEmpty { payload["dataDir"] = dir }
+            if let prof = snapshot.taskmarketSecurityProfile, !prof.isEmpty { payload["securityProfile"] = prof }
+            if let sock = snapshot.taskmarketTorSocketProvider?(), !sock.isEmpty { payload["torSocksUnixPath"] = sock }
+            guard let reqData = try? JSONSerialization.data(withJSONObject: payload), let reqJSON = String(data: reqData, encoding: .utf8) else {
+                return .failure(APIError(status: 400, code: "invalid_request", message: "Could not encode Taskmarket MCP arguments."))
+            }
+            let rawResult: Result<Data, CloakFFIError> = await Task.detached(priority: .userInitiated) {
+                do { return .success(try CloakFFI.invokeRawJSONData("taskmarket.mcp_call", rawParamsJSON: reqJSON)) }
+                catch let e as CloakFFIError { return .failure(e) }
+                catch { return .failure(CloakFFIError(code: "taskmarket_error", message: error.localizedDescription)) }
+            }.value
+            switch rawResult {
+            case .success(let data):
+                let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? ["ok": true]
+                pc.appendOutcomeAudit(appID: app.id, appName: app.name, endpoint: endpoint, scope: scope, purpose: purpose, detail: "Invoked \(name).")
+                return .success(obj)
+            case .failure(let err):
+                let status = (err.code == "permission_forbidden" || err.code == "taskmarket_disabled") ? 403 : 400
+                return .failure(APIError(status: status, code: err.code, message: err.message))
+            }
+        }
+    }
+
+    private static func allMcpToolDefinitions() -> [[String: Any]] {
+        var list = mcpToolDefinitions
+        if let data = try? CloakFFI.invokeRawJSONData("taskmarket.mcp_tools"),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let tmTools = obj["tools"] as? [[String: Any]] {
+            list.append(contentsOf: tmTools)
+        }
+        return list
     }
 
     private static let mcpToolDefinitions: [[String: Any]] = [

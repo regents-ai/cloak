@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, SecondsFormat, TimeZone, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
 const APPLE_REF_EPOCH_UNIX_SECS: f64 = 978_307_200.0;
@@ -517,8 +517,14 @@ impl SpendLedger {
                 SpendReceiptStatus::Released | SpendReceiptStatus::Failed => {}
             }
         }
-        if let Some(reason) = &self.last_persistence_error {
-            return SpendDecision::Rejected(SpendRejection::PersistenceFailed { reason: reason.clone() });
+        if self.last_persistence_error.is_some() {
+            match self.persist() {
+                Ok(()) => { self.last_persistence_error = None; }
+                Err(reason) => {
+                    self.last_persistence_error = Some(reason.clone());
+                    return SpendDecision::Rejected(SpendRejection::PersistenceFailed { reason });
+                }
+            }
         }
         let has_app_cap = quote.app_id.is_some() && (app_daily_limit_micro_usd.is_some() || app_monthly_limit_micro_usd.is_some() || app_per_call_limit_micro_usd.is_some());
         if policy.enabled || has_app_cap {
@@ -586,6 +592,37 @@ impl SpendLedger {
         SpendDecision::Approved { reservation_id: id }
     }
 
+    fn snapshot_ram_state(&self) -> (Vec<SpendReceipt>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, Option<DateTime<Utc>>) {
+        (
+            self.receipts.clone(),
+            self.daily_committed_micro_usd.clone(),
+            self.daily_committed_by_app_micro_usd.clone(),
+            self.monthly_committed_micro_usd.clone(),
+            self.monthly_committed_by_app_micro_usd.clone(),
+            self.high_water_timestamp,
+        )
+    }
+
+    fn restore_ram_state(&mut self, snap: (Vec<SpendReceipt>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, Option<DateTime<Utc>>)) {
+        self.receipts = snap.0;
+        self.daily_committed_micro_usd = snap.1;
+        self.daily_committed_by_app_micro_usd = snap.2;
+        self.monthly_committed_micro_usd = snap.3;
+        self.monthly_committed_by_app_micro_usd = snap.4;
+        self.high_water_timestamp = snap.5;
+    }
+
+    fn commit_or_rollback(&mut self, prev: (Vec<SpendReceipt>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, Option<DateTime<Utc>>)) -> Result<(), String> {
+        let res = self.trim_and_persist();
+        if let Err(ref e) = res {
+            self.restore_ram_state(prev);
+            self.last_persistence_error = Some(e.clone());
+        } else {
+            self.last_persistence_error = None;
+        }
+        res
+    }
+
     pub fn settle(&mut self, reservation_id: Uuid, actual_micro_usd: u64, network_fee_micro_usd: Option<u64>, tx_hash: Option<String>) {
         self.settle_detailed(reservation_id, actual_micro_usd, network_fee_micro_usd, tx_hash, None, None, None);
     }
@@ -601,6 +638,8 @@ impl SpendLedger {
         diem_credits_micro_usd: Option<u64>,
         usd_credits_micro_usd: Option<u64>,
     ) {
+        if !self.receipts.iter().any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved) { return; }
+        let prev = self.snapshot_ram_state();
         let Some(r) = self.find_reserved_mut(reservation_id) else { return };
         r.actual_charge_micro_usd = Some(actual_micro_usd);
         r.network_fee_micro_usd = network_fee_micro_usd;
@@ -611,18 +650,20 @@ impl SpendLedger {
         r.usd_credits_micro_usd = usd_credits_micro_usd;
         let (committed, ts, app_id) = (actual_micro_usd.saturating_add(network_fee_micro_usd.unwrap_or(0)), r.timestamp, r.app_id);
         self.record_committed_spend(committed, ts, app_id);
-        self.last_persistence_error = self.trim_and_persist().err();
+        let _ = self.commit_or_rollback(prev);
     }
 
     pub fn mark_ambiguous(&mut self, reservation_id: Uuid) { self.mark_ambiguous_with_source(reservation_id, SpendCostSource::Unknown); }
 
     pub fn mark_ambiguous_with_source(&mut self, reservation_id: Uuid, cost_source: SpendCostSource) {
+        if !self.receipts.iter().any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved) { return; }
+        let prev = self.snapshot_ram_state();
         let Some(r) = self.find_reserved_mut(reservation_id) else { return };
         r.status = SpendReceiptStatus::Ambiguous;
         r.cost_source = Some(cost_source);
         let (ceiling, ts, app_id) = (r.authorized_max_micro_usd, r.timestamp, r.app_id);
         self.record_committed_spend(ceiling, ts, app_id);
-        self.last_persistence_error = self.trim_and_persist().err();
+        let _ = self.commit_or_rollback(prev);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -633,6 +674,7 @@ impl SpendLedger {
         leaves_this_device: String, now: DateTime<Utc>,
     ) {
         if self.corrupt_state.is_some() || self.receipts.iter().any(|r| r.idempotency_key == idempotency_key) { return; }
+        let prev = self.snapshot_ram_state();
         let effective_now = self.high_water_timestamp.filter(|&h| now < h).unwrap_or(now);
         let is_credit = funding_kind == SpendFundingKind::AccountCredit;
         let chain_id = if is_credit { None } else { network.map(PaymentNetworkId::chain_id) };
@@ -645,13 +687,15 @@ impl SpendLedger {
             leaves_this_device, funding_kind: Some(funding_kind), cost_source: Some(cost_source), diem_credits_micro_usd, usd_credits_micro_usd,
         });
         if let Some(c) = compute_micro_usd.filter(|&c| c > 0) { self.record_committed_spend(c, effective_now, None); }
-        self.last_persistence_error = self.trim_and_persist().err();
+        let _ = self.commit_or_rollback(prev);
     }
 
     pub fn release(&mut self, reservation_id: Uuid, failed: bool) {
+        if !self.receipts.iter().any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved) { return; }
+        let prev = self.snapshot_ram_state();
         let Some(r) = self.find_reserved_mut(reservation_id) else { return };
         r.status = if failed { SpendReceiptStatus::Failed } else { SpendReceiptStatus::Released };
-        self.last_persistence_error = self.trim_and_persist().err();
+        let _ = self.commit_or_rollback(prev);
     }
 
     /// Idempotently reconciles a `Reserved` or post-crash `Ambiguous` reservation to `Settled` or `Failed`
@@ -665,8 +709,9 @@ impl SpendLedger {
         failed: bool,
     ) -> Result<bool, String> {
         let Some(idx) = self.receipts.iter().position(|r| r.id == reservation_id) else { return Ok(false); };
-        let prev = self.receipts[idx].status;
-        if !matches!(prev, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous) { return Ok(false); }
+        let prev_status = self.receipts[idx].status;
+        if !matches!(prev_status, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous) { return Ok(false); }
+        let snap = self.snapshot_ram_state();
         let (ts, app_id, max_amt) = (self.receipts[idx].timestamp, self.receipts[idx].app_id, self.receipts[idx].authorized_max_micro_usd);
         let new_committed = if failed {
             self.receipts[idx].status = SpendReceiptStatus::Failed;
@@ -679,7 +724,7 @@ impl SpendLedger {
             self.receipts[idx].status = SpendReceiptStatus::Settled;
             actual.saturating_add(network_fee_micro_usd.unwrap_or(0))
         };
-        match prev {
+        match prev_status {
             SpendReceiptStatus::Reserved if new_committed > 0 => self.record_committed_spend(new_committed, ts, app_id),
             SpendReceiptStatus::Ambiguous => {
                 if new_committed > max_amt {
@@ -696,9 +741,7 @@ impl SpendLedger {
             }
             _ => {}
         }
-        let res = self.trim_and_persist();
-        self.last_persistence_error = res.as_ref().err().cloned();
-        res.map(|()| true)
+        self.commit_or_rollback(snap).map(|()| true)
     }
 
     pub fn snapshot(&self, now: DateTime<Utc>) -> SpendSnapshot {
@@ -732,8 +775,14 @@ impl SpendLedger {
 
     pub fn clear_history(&mut self) {
         if self.corrupt_state.is_some() { return; }
-        self.receipts.retain(|r| r.status == SpendReceiptStatus::Reserved);
-        self.last_persistence_error = self.persist().err();
+        let prev = self.receipts.clone();
+        self.receipts.retain(|r| matches!(r.status, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous));
+        if let Err(err) = self.persist() {
+            self.receipts = prev;
+            self.last_persistence_error = Some(err);
+        } else {
+            self.last_persistence_error = None;
+        }
     }
 
     fn find_reserved_mut(&mut self, id: Uuid) -> Option<&mut SpendReceipt> {
@@ -791,7 +840,7 @@ impl SpendLedger {
 
     fn trim_and_persist(&mut self) -> Result<(), String> {
         while self.receipts.len() > self.max_stored_receipts {
-            let Some(idx) = self.receipts.iter().rposition(|r| r.status != SpendReceiptStatus::Reserved) else { break };
+            let Some(idx) = self.receipts.iter().rposition(|r| !matches!(r.status, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous)) else { break };
             self.receipts.remove(idx);
         }
         self.persist()
@@ -821,17 +870,15 @@ fn committed_amount_for_receipt(r: &SpendReceipt) -> u64 {
     }
 }
 
-fn day_key(dt: DateTime<Utc>) -> String { let l = dt.with_timezone(&Local); format!("{:04}-{:02}-{:02}", l.year(), l.month(), l.day()) }
+fn day_key(dt: DateTime<Utc>) -> String { format!("{:04}-{:02}-{:02}", dt.year(), dt.month(), dt.day()) }
 fn date_from_day_key(key: &str) -> Option<DateTime<Utc>> {
-    let naive = NaiveDate::parse_from_str(key, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0)?;
-    Local.from_local_datetime(&naive).earliest().map(|d| d.with_timezone(&Utc))
+    Some(NaiveDate::parse_from_str(key, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0)?.and_utc())
 }
-fn month_key(dt: DateTime<Utc>) -> String { let l = dt.with_timezone(&Local); format!("{:04}-{:02}", l.year(), l.month()) }
+fn month_key(dt: DateTime<Utc>) -> String { format!("{:04}-{:02}", dt.year(), dt.month()) }
 fn app_day_key(dt: DateTime<Utc>, app_id: Uuid) -> String { format!("{}|{app_id}", day_key(dt)) }
 fn app_month_key(dt: DateTime<Utc>, app_id: Uuid) -> String { format!("{}|{app_id}", month_key(dt)) }
 fn start_of_local_day(dt: DateTime<Utc>) -> DateTime<Utc> {
-    let naive = dt.with_timezone(&Local).date_naive().and_hms_opt(0, 0, 0).unwrap();
-    Local.from_local_datetime(&naive).earliest().map(|d| d.with_timezone(&Utc)).unwrap_or(dt)
+    dt.date_naive().and_hms_opt(0, 0, 0).map_or(dt, |n| n.and_utc())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1128,5 +1175,26 @@ mod tests {
         assert!(ledger.all_receipts().is_empty(), "failed reservation must be rolled back");
         assert_eq!(ledger.snapshot(now).reserved_micro_usd, 0);
         assert!(ledger.last_persistence_error().is_some());
+
+        // P0: Once disk path becomes writable again, authorize() recovers instead of wedging forever!
+        fs::remove_file(&file_as_dir).unwrap();
+        fs::create_dir_all(&file_as_dir).unwrap();
+        let recovered_id = approve(&mut ledger, &sample_quote("q-recovered", 100_000, None), &policy, None, now);
+        assert!(ledger.last_persistence_error().is_none());
+        ledger.mark_ambiguous(recovered_id);
+
+        // P0: clear_history() and trim_and_persist() MUST retain Ambiguous receipts!
+        ledger.clear_history();
+        assert_eq!(ledger.all_receipts().len(), 1);
+        assert_eq!(ledger.all_receipts()[0].status, SpendReceiptStatus::Ambiguous);
+
+        // P0: settle/release/reconcile roll back RAM state when persist fails!
+        let r2 = approve(&mut ledger, &sample_quote("q-rollback-settle", 50_000, None), &policy, None, now);
+        let blocked_dir = dir.path().join("blocked-dir-2");
+        fs::write(&blocked_dir, b"file").unwrap();
+        ledger.file = Some(blocked_dir.join("spend-ledger.json"));
+        ledger.settle(r2, 40_000, None, None);
+        assert!(ledger.last_persistence_error().is_some());
+        assert_eq!(ledger.all_receipts().iter().find(|r| r.id == r2).unwrap().status, SpendReceiptStatus::Reserved);
     }
 }

@@ -3,9 +3,65 @@ import CloakDoor
 import Observation
 import SwiftUI
 
+/// Coordinates vertical stacking of simultaneous top-right floating HUD panels so
+/// transient toasts never obscure live interactive countdown prompts (Tripwire / Permissions).
+@MainActor
+private final class HUDStackCoordinator {
+    static let shared = HUDStackCoordinator()
+    private static let topMargin: CGFloat = 12
+    private static let rightMargin: CGFloat = 16
+    private static let verticalGap: CGFloat = 10
+
+    private struct Entry {
+        weak var panel: FloatingGlassHUDPanel?
+        var priority: FloatingGlassHUDPanel.StackPriority
+        var size: NSSize
+    }
+
+    private var entries: [Entry] = []
+
+    func register(_ panel: FloatingGlassHUDPanel, size: NSSize, priority: FloatingGlassHUDPanel.StackPriority, screen: NSScreen?) {
+        entries.removeAll { $0.panel == nil || $0.panel === panel }
+        entries.append(Entry(panel: panel, priority: priority, size: size))
+        entries.sort { $0.priority.rawValue < $1.priority.rawValue }
+        relayout(anchorScreen: screen, animatePanelsExcept: panel)
+    }
+
+    func unregister(_ panel: FloatingGlassHUDPanel) {
+        let had = entries.contains { $0.panel === panel }
+        entries.removeAll { $0.panel == nil || $0.panel === panel }
+        if had { relayout(anchorScreen: panel.screen ?? NSScreen.main, animatePanelsExcept: nil) }
+    }
+
+    private func relayout(anchorScreen: NSScreen?, animatePanelsExcept immediatePanel: FloatingGlassHUDPanel?) {
+        let visible = (anchorScreen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var nextTop = visible.maxY - Self.topMargin
+        for entry in entries {
+            guard let p = entry.panel else { continue }
+            let size = entry.size
+            let targetY = max(visible.minY + Self.topMargin, nextTop - size.height)
+            let origin = NSPoint(x: visible.maxX - size.width - Self.rightMargin, y: targetY)
+            if p === immediatePanel || !p.isVisible {
+                p.setFrameOrigin(origin)
+            } else {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.16
+                    p.animator().setFrameOrigin(origin)
+                }
+            }
+            nextTop = targetY - Self.verticalGap
+        }
+    }
+}
+
 /// Shared non-activating Liquid Glass floating HUD panel anchored below the macOS
-/// menu bar (used by both `PrivacyTripwireHUDController` and `PermissionPromptHUDController`).
+/// menu bar (used by `PrivacyTripwireHUDController`, `PermissionPromptHUDController`, and `CommandActionHUD`).
 final class FloatingGlassHUDPanel: NSPanel {
+    enum StackPriority: Int {
+        case interactive = 0
+        case toast = 1
+    }
+
     var onEscape: (() -> Void)?
 
     init(width: CGFloat, height: CGFloat) {
@@ -44,19 +100,22 @@ final class FloatingGlassHUDPanel: NSPanel {
         self.onEscape = onEscape
     }
 
-    func presentTopRight<V: View>(hosting: NSHostingController<V>, width: CGFloat, minHeight: CGFloat, maxHeight: CGFloat, fitHeight: CGFloat, fadeIn: TimeInterval = 0.16) {
+    func presentTopRight<V: View>(
+        hosting: NSHostingController<V>, width: CGFloat, minHeight: CGFloat, maxHeight: CGFloat,
+        fitHeight: CGFloat, fadeIn: TimeInterval = 0.16, priority: StackPriority = .interactive
+    ) {
         let fitting = hosting.sizeThatFits(in: CGSize(width: width, height: fitHeight))
         let size = NSSize(width: width, height: min(max(fitting.height, minHeight), maxHeight))
         setContentSize(size)
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        setFrameOrigin(NSPoint(x: visible.maxX - size.width - 16, y: visible.maxY - size.height - 12))
+        HUDStackCoordinator.shared.register(self, size: size, priority: priority, screen: screen)
         alphaValue = 0
         orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { ctx in ctx.duration = fadeIn; animator().alphaValue = 1 }
     }
 
     func fadeOutIfVisible(isStillInactive: @escaping @MainActor () -> Bool) {
+        HUDStackCoordinator.shared.unregister(self)
         guard isVisible else { return }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.12
@@ -262,7 +321,7 @@ final class CommandActionHUD {
     func show(symbol: String, tint: Color, title: String, detail: String, duration: Duration = .seconds(2.1)) {
         dismissTask?.cancel()
         state.symbol = symbol; state.tint = tint; state.title = title; state.detail = detail; state.visible = true
-        panel.presentTopRight(hosting: hosting, width: 344, minHeight: 54, maxHeight: 92, fitHeight: 96, fadeIn: 0.14)
+        panel.presentTopRight(hosting: hosting, width: 344, minHeight: 54, maxHeight: 92, fitHeight: 96, fadeIn: 0.14, priority: .toast)
         AccessibilityNotification.Announcement("\(title). \(detail)").post()
         dismissTask = Task { [weak self] in
             try? await Task.sleep(for: duration)

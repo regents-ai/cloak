@@ -48,13 +48,14 @@ struct StatusPill: View {
             if let shown = symbol ?? (withoutColor ? tone.symbol : nil) {
                 Image(systemName: shown).imageScale(.small).accessibilityHidden(true)
             }
-            Text(text).lineLimit(1)
+            Text(text).lineLimit(1).truncationMode(.tail)
         }
         .font(.caption.weight(.medium))
         .foregroundStyle(tone.ink(in: scheme))
         .padding(.horizontal, 8).padding(.vertical, 3)
         .background(tone.color.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule())
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
+        .help(text)
         .accessibilityElement(children: .combine)
     }
 }

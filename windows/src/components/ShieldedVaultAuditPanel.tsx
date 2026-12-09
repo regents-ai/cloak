@@ -49,7 +49,7 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
           : !vaultsData?.vaults.length ? <p className="text-[12.5px] py-2 text-sec">No ephemeral funding vaults recorded yet. Vaults created by 1-Click Fund Private AI will appear here with their live sweepable balances.</p> : (
             <ul className="space-y-2.5" aria-label="Ephemeral funding vaults">
               {vaultsData.vaults.map((v) => {
-                const isSwept = v.status === "swept", isSweeping = sweepAct.busyKey === String(v.addressIndex);
+                const isSwept = v.status === "swept", isSweeping = sweepAct.isBusy(String(v.addressIndex));
                 return (
                   <li key={`${v.addressIndex}-${v.ephemeralAddress}`} className="cloak-subtle p-3.5 space-y-2.5">
                     <div className="flex flex-wrap items-start justify-between gap-2">

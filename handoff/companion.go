@@ -177,6 +177,12 @@ func loadOptionalTLSConfig(certPath, keyPath string) (*tls.Config, string, error
 
 func decodeKeyOrSigBytes(raw string) ([]byte, error) {
 	trimmed := strings.TrimSpace(raw)
+	for _, prefix := range []string{"p256-der-base64:", "p256-raw-base64:", "p256-x963-base64:", "p256-spki-base64:", "ed25519-base64:"} {
+		if strings.HasPrefix(strings.ToLower(trimmed), prefix) {
+			trimmed = strings.TrimSpace(trimmed[len(prefix):])
+			break
+		}
+	}
 	if trimmed == "" {
 		return nil, errors.New("empty")
 	}
@@ -434,6 +440,7 @@ var (
 	allowedApprovalKinds    = map[string]bool{
 		"arc_bridge": true, "shielded_withdrawal": true, "spend_cap_override": true, "wallet_transfer": true,
 		"railgun_shielded": true, "privacy_pools_v2": true, "zkapi_credential": true, "pq_frame_tx": true,
+		"taskmarket_action": true,
 	}
 	allowedASPStatuses = map[string]bool{"": true, "verified": true, "pending": true, "not_applicable": true}
 	allowedVaultWalletKinds = map[string]bool{"venice": true, "surplus": true, "tempo": true, "arc": true}
@@ -587,22 +594,61 @@ func (s *server) nowTime() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *server) sweepExpiredApprovalsLocked(now time.Time) bool {
+func validateApprovalTransition(from, to string) error {
+	if from != "pending" {
+		return fmt.Errorf("invalid approval transition from %q to %q", from, to)
+	}
+	switch to {
+	case "approved", "rejected", "expired", "cancelled":
+		return nil
+	default:
+		return fmt.Errorf("invalid approval target state %q", to)
+	}
+}
+
+func sweepExpiredApprovalsCopy(list []approvalRecord, now time.Time) ([]approvalRecord, bool) {
+	out := slices.Clone(list)
 	changed := false
-	for i := range s.store.data.Approvals {
-		if rec := &s.store.data.Approvals[i]; rec.Status == "pending" {
+	for i := range out {
+		if rec := &out[i]; rec.Status == "pending" {
 			if exp, err := time.Parse(time.RFC3339, rec.ExpiresAt); err != nil || !now.Before(exp) {
-				rec.Status, changed = "expired", true
+				if validateApprovalTransition(rec.Status, "expired") == nil {
+					rec.Status, changed = "expired", true
+				}
 			}
 		}
 	}
-	return changed
+	return out, changed
 }
 
-func (s *server) sweepAndSaveApprovalsLocked(now time.Time) {
-	if s.sweepExpiredApprovalsLocked(now) {
-		_ = s.store.save(s.store.data)
+func capApprovals(approvals []approvalRecord, limit int) ([]approvalRecord, error) {
+	if len(approvals) <= limit {
+		return approvals, nil
 	}
+	excess := len(approvals) - limit
+	kept := make([]approvalRecord, 0, len(approvals))
+	for _, rec := range approvals {
+		if excess > 0 && rec.Status != "pending" {
+			excess--
+			continue
+		}
+		kept = append(kept, rec)
+	}
+	if len(kept) > limit {
+		return nil, errors.New("maximum pending approvals reached")
+	}
+	return kept, nil
+}
+
+// sweepAndSaveApprovalsLocked never mutates RAM state unless disk persistence succeeds.
+func (s *server) sweepAndSaveApprovalsLocked(now time.Time) error {
+	nextApprovals, changed := sweepExpiredApprovalsCopy(s.store.data.Approvals, now)
+	if !changed {
+		return nil
+	}
+	db := s.store.data
+	db.Approvals = nextApprovals
+	return s.store.save(db)
 }
 
 func findApproval(list []approvalRecord, id string) int {
@@ -635,9 +681,10 @@ func (s *server) createApprovalLocked(in *approvalCreateInput) (*approvalRecord,
 		return nil, errors.New("approval TTL must be between 30 and 900 seconds")
 	}
 	now := s.nowTime()
-	s.sweepExpiredApprovalsLocked(now)
+	db := s.store.data
+	approvals, _ := sweepExpiredApprovalsCopy(db.Approvals, now)
 	idLower := strings.ToLower(in.ID)
-	if findApproval(s.store.data.Approvals, idLower) >= 0 {
+	if findApproval(approvals, idLower) >= 0 {
 		return nil, errors.New("approval ID already exists")
 	}
 	rec := approvalRecord{
@@ -652,12 +699,11 @@ func (s *server) createApprovalLocked(in *approvalCreateInput) (*approvalRecord,
 	if _, err := marshalRedacted(rec, "approval failed redaction check"); err != nil {
 		return nil, err
 	}
-	db := s.store.data
-	approvals := append(slices.Clone(db.Approvals), rec)
-	if len(approvals) > 64 {
-		approvals = approvals[len(approvals)-64:]
+	capped, err := capApprovals(append(approvals, rec), 64)
+	if err != nil {
+		return nil, err
 	}
-	db.Approvals = approvals
+	db.Approvals = capped
 	if err := s.store.save(db); err != nil {
 		return nil, err
 	}
@@ -669,14 +715,13 @@ func (s *server) cancelApprovalLocked(id string) error {
 		return errors.New("invalid approval ID")
 	}
 	now := s.nowTime()
-	s.sweepExpiredApprovalsLocked(now)
 	db := s.store.data
-	approvals := slices.Clone(db.Approvals)
+	approvals, _ := sweepExpiredApprovalsCopy(db.Approvals, now)
 	idx := findApproval(approvals, id)
 	if idx < 0 {
 		return errors.New("approval not found")
 	}
-	if approvals[idx].Status != "pending" {
+	if err := validateApprovalTransition(approvals[idx].Status, "cancelled"); err != nil {
 		return errors.New("approval is no longer pending")
 	}
 	ts := now.Format(time.RFC3339)
@@ -691,7 +736,7 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 			return
 		}
 		defer s.mu.Unlock()
-		s.sweepAndSaveApprovalsLocked(s.nowTime())
+		_ = s.sweepAndSaveApprovalsLocked(s.nowTime())
 		pendingList := []approvalRecord{}
 		for _, rec := range s.store.data.Approvals {
 			if rec.Status == "pending" {
@@ -741,8 +786,8 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 	}
 	defer s.mu.Unlock()
 	now := s.nowTime()
-	s.sweepAndSaveApprovalsLocked(now)
-	approvals := slices.Clone(s.store.data.Approvals)
+	_ = s.sweepAndSaveApprovalsLocked(now)
+	approvals, _ := sweepExpiredApprovalsCopy(s.store.data.Approvals, now)
 	idx := findApproval(approvals, parts[0])
 	if idx < 0 {
 		http.Error(w, "approval not found", 404)
@@ -753,22 +798,24 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 	case target.Status == "expired":
 		http.Error(w, "approval expired", 410)
 		return
-	case target.Status != "pending":
+	case validateApprovalTransition(target.Status, req.Decision) != nil:
 		http.Error(w, "approval already finalized", 409)
 		return
 	case subtle.ConstantTimeCompare([]byte(req.ChallengeNonce), []byte(target.ChallengeNonce)) != 1:
 		http.Error(w, "challenge nonce mismatch", 403)
 		return
 	}
-	if dev.PublicKey != "" {
-		if req.Signature == nil || strings.TrimSpace(*req.Signature) == "" {
-			http.Error(w, "approval signature required", 403)
-			return
-		}
-		if !verifyApprovalSignature(dev.PublicKey, *req.Signature, target.ID, target.ChallengeNonce, req.Decision) {
-			http.Error(w, "invalid approval signature", 403)
-			return
-		}
+	if strings.TrimSpace(dev.PublicKey) == "" {
+		http.Error(w, "device public key required for approval decisions", 403)
+		return
+	}
+	if req.Signature == nil || strings.TrimSpace(*req.Signature) == "" {
+		http.Error(w, "approval signature required", 403)
+		return
+	}
+	if !verifyApprovalSignature(dev.PublicKey, *req.Signature, target.ID, target.ChallengeNonce, req.Decision) {
+		http.Error(w, "invalid approval signature", 403)
+		return
 	}
 	decidedAt, deviceName := now.Format(time.RFC3339), req.DecidedByDevice
 	if deviceName == "" {
@@ -924,14 +971,17 @@ type chatTurnResponse struct {
 }
 
 type companionRequest struct {
-	Ticket                 string                         `json:"ticket"`
-	Operation              string                         `json:"operation"`
-	ChatTurn               *chatTurnRequest               `json:"chatTurn,omitempty"`
-	ControlApps            *controlAppsRequest            `json:"controlApps,omitempty"`
-	ControlEarn            *controlEarnRequest            `json:"controlEarn,omitempty"`
-	ControlSecurityProfile *controlSecurityProfileRequest `json:"controlSecurityProfile,omitempty"`
-	RawPayload             json.RawMessage                `json:"rawPayload,omitempty"`
-	YieldDarkbloom         bool                           `json:"yieldDarkbloom,omitempty"`
+	Ticket                     string                             `json:"ticket"`
+	Operation                  string                             `json:"operation"`
+	ChatTurn                   *chatTurnRequest                   `json:"chatTurn,omitempty"`
+	ControlApps                *controlAppsRequest                `json:"controlApps,omitempty"`
+	ControlEarn                *controlEarnRequest                `json:"controlEarn,omitempty"`
+	ControlSecurityProfile     *controlSecurityProfileRequest     `json:"controlSecurityProfile,omitempty"`
+	ControlTaskmarket          *controlTaskmarketRequest          `json:"controlTaskmarket,omitempty"`
+	ControlTaskmarketTaskAction *controlTaskmarketTaskActionRequest `json:"controlTaskmarketTaskAction,omitempty"`
+	ControlTaskmarketTasks     *controlTaskmarketTasksRequest     `json:"controlTaskmarketTasks,omitempty"`
+	RawPayload                 json.RawMessage                    `json:"rawPayload,omitempty"`
+	YieldDarkbloom             bool                               `json:"yieldDarkbloom,omitempty"`
 }
 
 type companionResponse struct {
@@ -940,20 +990,29 @@ type companionResponse struct {
 }
 
 func (s *server) cancelActiveStreamsLocked() {
-	for id, cancel := range s.activeStreams {
-		cancel()
+	for id, st := range s.activeStreams {
+		st.cancel()
 		delete(s.activeStreams, id)
 	}
 }
 
-func (s *server) registerStreamLocked(parent context.Context) (context.Context, func()) {
+func (s *server) cancelDeviceStreamsLocked(deviceHash string) {
+	for id, st := range s.activeStreams {
+		if st.deviceHash == deviceHash {
+			st.cancel()
+			delete(s.activeStreams, id)
+		}
+	}
+}
+
+func (s *server) registerStreamLocked(parent context.Context, deviceHash string) (context.Context, func()) {
 	if s.activeStreams == nil {
-		s.activeStreams = make(map[uint64]context.CancelFunc)
+		s.activeStreams = make(map[uint64]activeStream)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	s.nextStreamID++
 	id := s.nextStreamID
-	s.activeStreams[id] = cancel
+	s.activeStreams[id] = activeStream{deviceHash: deviceHash, cancel: cancel}
 	return ctx, func() {
 		cancel()
 		s.mu.Lock()
@@ -978,7 +1037,9 @@ func (s *server) isMeshLocked() bool {
 
 func (s *server) resetCompanionLocked() {
 	s.walletCache = nil
-	s.meshLocked = false
+	s.walletCacheAt = time.Time{}
+	// Never clear s.meshLocked during unpair/disconnect; only explicit local
+	// desktop "mesh-unlock" may lift an active emergency lockdown.
 	s.cancelActiveStreamsLocked()
 	s.companion.reset(companionResponse{Code: 403})
 }
@@ -993,10 +1054,14 @@ func (s *server) serveWalletsSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(s.walletCache) > 0 {
-		cached := append([]byte(nil), s.walletCache...)
-		s.mu.Unlock()
-		writeSignedJSON(w, 200, deviceHash, cached)
-		return
+		if !s.walletCacheAt.IsZero() && s.nowTime().Sub(s.walletCacheAt) < walletCacheTTL {
+			cached := append([]byte(nil), s.walletCache...)
+			s.mu.Unlock()
+			writeSignedJSON(w, 200, deviceHash, cached)
+			return
+		}
+		s.walletCache = nil
+		s.walletCacheAt = time.Time{}
 	}
 	ticket := token()
 	res, ok := dispatchCallLocked(s, &s.companion, w, r, 4, 8*time.Second, 503, "Cloak is unavailable", "companion session changed",
@@ -1095,7 +1160,8 @@ func (s *server) serveChatTurn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	if _, ok := s.requirePairedLocked(w, r); !ok {
+	deviceHash, ok := s.requirePairedLocked(w, r)
+	if !ok {
 		return
 	}
 	if s.meshLocked {
@@ -1110,7 +1176,7 @@ func (s *server) serveChatTurn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	turnCtx, endStream := s.registerStreamLocked(r.Context())
+	turnCtx, endStream := s.registerStreamLocked(r.Context(), deviceHash)
 	defer endStream()
 	yieldFn := s.YieldDarkbloomForMeshTurn
 	s.mu.Unlock()
@@ -1154,13 +1220,25 @@ func (s *server) serveChatTurn(w http.ResponseWriter, r *http.Request) {
 // --- Remote Desktop Control & Idle Earn (CloakDoor Pause, Darkbloom/Antseed, Emergency Lock) ---
 
 var (
-	allowedDesktopPlatforms = map[string]bool{"macos": true, "windows": true, "linux": true, "unknown": true}
-	allowedEarnProviders    = map[string]bool{"darkbloom": true, "antseed": true}
-	allowedEarnActions      = map[string]bool{"start": true, "stop": true}
-	allowedEarnStatuses     = map[string]bool{
+	allowedDesktopPlatforms    = map[string]bool{"macos": true, "windows": true, "linux": true, "unknown": true}
+	allowedEarnProviders       = map[string]bool{"darkbloom": true, "antseed": true, "taskmarket": true}
+	allowedEarnActions         = map[string]bool{"start": true, "stop": true}
+	allowedEarnStatuses        = map[string]bool{
 		"serving": true, "starting": true, "stopping": true, "stopped": true,
 		"paused_qos": true, "not_set_up": true, "coming_soon": true, "unavailable": true, "error": true,
 	}
+	allowedTaskmarketStatuses  = map[string]bool{
+		"running": true, "starting": true, "stopping": true, "stopped": true,
+		"paused_qos": true, "not_set_up": true, "coming_soon": true, "unavailable": true, "error": true,
+	}
+	allowedTaskmarketTaskStats = map[string]bool{
+		"offered": true, "queued": true, "running": true, "verifying": true,
+		"completed": true, "paid": true, "failed": true, "cancelled": true, "expired": true,
+	}
+	allowedTaskmarketActions     = map[string]bool{"": true, "start": true, "stop": true, "pause": true, "resume": true, "configure": true}
+	allowedTaskmarketTaskActions = map[string]bool{"accept": true, "decline": true, "cancel": true}
+	txHashRegex                  = regexp.MustCompile(`^0x[0-9a-fA-F]{64}$`)
+	txHashFieldRegex             = regexp.MustCompile(`"txHash":"0x[0-9a-fA-F]{64}"`)
 )
 
 type earnProviderStatus struct {
@@ -1171,6 +1249,7 @@ type earnProviderStatus struct {
 	ActiveModel        *string `json:"activeModel,omitempty"`
 	PausedByQoS        bool    `json:"pausedByQoS"`
 	RequestsServed     int     `json:"requestsServed"`
+	EarnedMicroUSD     *uint64 `json:"earnedMicroUSD,omitempty"`
 	FormattedEarnedUSD *string `json:"formattedEarnedUSD,omitempty"`
 	Settlement         string  `json:"settlement"`
 	Detail             string  `json:"detail"`
@@ -1180,15 +1259,58 @@ type earnStatus struct {
 	Providers []earnProviderStatus `json:"providers"`
 }
 
+type taskmarketTask struct {
+	ID                 string   `json:"id"`
+	Title              string   `json:"title"`
+	Requester          *string  `json:"requester,omitempty"`
+	Status             string   `json:"status"`
+	RewardMicroUSD     uint64   `json:"rewardMicroUSD"`
+	FormattedRewardUSD string   `json:"formattedRewardUSD"`
+	Progress           *float64 `json:"progress"`
+	CanCancel          bool     `json:"canCancel"`
+	CanAccept          bool     `json:"canAccept"`
+	CreatedAt          string   `json:"createdAt"`
+	ExpiresAt          *string  `json:"expiresAt"`
+	TxHash             *string  `json:"txHash"`
+	Detail             string   `json:"detail"`
+	PendingApprovalID  *string  `json:"pendingApprovalId,omitempty"`
+	OpKind             *string  `json:"opKind,omitempty"`
+}
+
+type taskmarketStatus struct {
+	Status                string           `json:"status"`
+	CanControl            bool             `json:"canControl"`
+	WorkerEnabled         bool             `json:"workerEnabled"`
+	AutoAccept            bool             `json:"autoAccept"`
+	PausedByQoS           bool             `json:"pausedByQoS"`
+	ActiveTaskCount       int              `json:"activeTaskCount"`
+	QueuedTaskCount       int              `json:"queuedTaskCount"`
+	CompletedTaskCount    int              `json:"completedTaskCount"`
+	TotalEarnedMicroUSD   uint64           `json:"totalEarnedMicroUSD"`
+	FormattedEarnedUSD    string           `json:"formattedEarnedUSD"`
+	PendingEscrowMicroUSD uint64           `json:"pendingEscrowMicroUSD"`
+	FormattedPendingUSD   string           `json:"formattedPendingUSD"`
+	Settlement            string           `json:"settlement"`
+	ActiveModel           *string          `json:"activeModel,omitempty"`
+	Detail                string           `json:"detail"`
+	ActiveTasks           []taskmarketTask `json:"activeTasks"`
+}
+
+type taskmarketTasksPage struct {
+	Tasks      []taskmarketTask `json:"tasks"`
+	NextCursor *string          `json:"nextCursor"`
+}
+
 type remoteControlStatus struct {
-	Version           int        `json:"version"`
-	Platform          string     `json:"platform"`
-	DeviceName        string     `json:"deviceName"`
-	SecurityProfile   string     `json:"securityProfile"`
-	AppsPaused        bool       `json:"appsPaused"`
-	ConnectedAppCount int        `json:"connectedAppCount"`
-	Earn              earnStatus `json:"earn"`
-	UpdatedAt         string     `json:"updatedAt"`
+	Version           int               `json:"version"`
+	Platform          string            `json:"platform"`
+	DeviceName        string            `json:"deviceName"`
+	SecurityProfile   string            `json:"securityProfile"`
+	AppsPaused        bool              `json:"appsPaused"`
+	ConnectedAppCount int               `json:"connectedAppCount"`
+	Earn              earnStatus        `json:"earn"`
+	Taskmarket        *taskmarketStatus `json:"taskmarket,omitempty"`
+	UpdatedAt         string            `json:"updatedAt"`
 }
 
 type controlAppsRequest struct {
@@ -1202,6 +1324,98 @@ type controlEarnRequest struct {
 
 type controlSecurityProfileRequest struct {
 	SecurityProfile string `json:"securityProfile"`
+}
+
+type controlTaskmarketRequest struct {
+	Action     string `json:"action,omitempty"`
+	AutoAccept *bool  `json:"autoAccept,omitempty"`
+}
+
+type controlTaskmarketTaskActionRequest struct {
+	TaskID string `json:"taskId,omitempty"`
+	Action string `json:"action"`
+}
+
+type controlTaskmarketTasksRequest struct {
+	Limit  int    `json:"limit"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+func validTaskmarketID(raw string) bool {
+	if raw == "" || len(raw) > 128 || strings.Contains(raw, "..") {
+		return false
+	}
+	return !strings.ContainsAny(raw, `/\?#.`+" \t\r\n")
+}
+
+func validRFC3339(s string) bool { _, err := time.Parse(time.RFC3339, s); return err == nil }
+
+func validateTaskmarketTask(t *taskmarketTask) error {
+	switch {
+	case !validTaskmarketID(t.ID) || !nonEmptyBounded(t.Title, 120) || !allowedTaskmarketTaskStats[t.Status]:
+		return errors.New("invalid taskmarket task header")
+	case (t.Requester != nil && len(*t.Requester) > 60) || !nonEmptyBounded(t.FormattedRewardUSD, 32) || len(t.Detail) > 240:
+		return errors.New("invalid task metadata")
+	case (t.Progress != nil && (*t.Progress < 0 || *t.Progress > 1)) || !validRFC3339(t.CreatedAt) || (t.ExpiresAt != nil && !validRFC3339(*t.ExpiresAt)):
+		return errors.New("invalid task progress or timestamps")
+	case (t.TxHash != nil && !txHashRegex.MatchString(*t.TxHash)) || (t.PendingApprovalID != nil && !uuid.MatchString(*t.PendingApprovalID)) || (t.OpKind != nil && len(*t.OpKind) > 64):
+		return errors.New("invalid task hash, approval id, or opKind")
+	}
+	return nil
+}
+
+func marshalRedactedAllowingValidatedTxHash(v any, errMsg string) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	scrubbed := txHashFieldRegex.ReplaceAllString(string(raw), `"txHash":"<tx>"`)
+	if len(raw) > maxBody || containsForbiddenLeak(scrubbed) {
+		return nil, errors.New(errMsg)
+	}
+	return raw, nil
+}
+
+func validateTaskmarketStatus(tm *taskmarketStatus) error {
+	if tm == nil {
+		return nil
+	}
+	switch {
+	case !allowedTaskmarketStatuses[tm.Status] || tm.ActiveTaskCount < 0 || tm.QueuedTaskCount < 0 || tm.CompletedTaskCount < 0:
+		return errors.New("invalid taskmarket status or counts")
+	case !nonEmptyBounded(tm.FormattedEarnedUSD, 32) || !nonEmptyBounded(tm.FormattedPendingUSD, 32) || !nonEmptyBounded(tm.Settlement, 128) || len(tm.Detail) > 240:
+		return errors.New("invalid taskmarket summary fields")
+	case (tm.ActiveModel != nil && len(*tm.ActiveModel) > 128) || len(tm.ActiveTasks) > 10:
+		return errors.New("invalid taskmarket model or activeTasks cap")
+	}
+	if tm.ActiveTasks == nil {
+		tm.ActiveTasks = []taskmarketTask{}
+	}
+	for i := range tm.ActiveTasks {
+		if err := validateTaskmarketTask(&tm.ActiveTasks[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateTaskmarketTasksPage(body []byte) ([]byte, error) {
+	var page taskmarketTasksPage
+	if err := strict(strings.NewReader(string(body)), &page); err != nil {
+		return nil, err
+	}
+	if page.Tasks == nil {
+		page.Tasks = []taskmarketTask{}
+	}
+	if len(page.Tasks) > 100 || (page.NextCursor != nil && len(*page.NextCursor) > 128) {
+		return nil, errors.New("invalid taskmarket tasks page")
+	}
+	for i := range page.Tasks {
+		if err := validateTaskmarketTask(&page.Tasks[i]); err != nil {
+			return nil, err
+		}
+	}
+	return marshalRedactedAllowingValidatedTxHash(page, "taskmarket tasks failed redaction check")
 }
 
 func validateControlStatus(body []byte) ([]byte, error) {
@@ -1248,7 +1462,10 @@ func validateControlStatus(body []byte) ([]byte, error) {
 			return nil, errors.New("invalid formattedEarnedUSD")
 		}
 	}
-	return marshalRedacted(st, "control status failed redaction check")
+	if err := validateTaskmarketStatus(st.Taskmarket); err != nil {
+		return nil, err
+	}
+	return marshalRedactedAllowingValidatedTxHash(st, "control status failed redaction check")
 }
 
 func (s *server) serveControl(w http.ResponseWriter, r *http.Request, subpath string) {
@@ -1281,6 +1498,53 @@ func (s *server) serveControl(w http.ResponseWriter, r *http.Request, subpath st
 		}
 		op = "control-earn"
 		reqPayload.ControlEarn = &body
+	case r.Method == "POST" && subpath == "taskmarket":
+		var body controlTaskmarketRequest
+		if !decode(w, r, &body) {
+			return
+		}
+		body.Action = strings.ToLower(strings.TrimSpace(body.Action))
+		if !allowedTaskmarketActions[body.Action] || (body.Action == "" && body.AutoAccept == nil) {
+			http.Error(w, "invalid taskmarket control request", 400)
+			return
+		}
+		op = "control-taskmarket"
+		reqPayload.ControlTaskmarket = &body
+	case r.Method == "POST" && strings.HasPrefix(subpath, "taskmarket/tasks/") && strings.HasSuffix(subpath, "/action"):
+		taskID := strings.TrimSuffix(strings.TrimPrefix(subpath, "taskmarket/tasks/"), "/action")
+		if !validTaskmarketID(taskID) {
+			http.Error(w, "invalid task id", 400)
+			return
+		}
+		var body controlTaskmarketTaskActionRequest
+		if !decode(w, r, &body) {
+			return
+		}
+		body.Action = strings.ToLower(strings.TrimSpace(body.Action))
+		if !allowedTaskmarketTaskActions[body.Action] {
+			http.Error(w, "invalid taskmarket task action", 400)
+			return
+		}
+		body.TaskID = taskID
+		op = "control-taskmarket-task-action"
+		reqPayload.ControlTaskmarketTaskAction = &body
+	case r.Method == "GET" && subpath == "taskmarket/tasks":
+		limit := 25
+		if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+			var parsed int
+			if _, err := fmt.Sscanf(rawLim, "%d", &parsed); err != nil || parsed < 1 || parsed > 100 {
+				http.Error(w, "invalid limit", 400)
+				return
+			}
+			limit = parsed
+		}
+		cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
+		if len(cursor) > 128 || strings.ContainsAny(cursor, `/\?#`+" \t\r\n") {
+			http.Error(w, "invalid cursor", 400)
+			return
+		}
+		op = "control-taskmarket-tasks"
+		reqPayload.ControlTaskmarketTasks = &controlTaskmarketTasksRequest{Limit: limit, Cursor: cursor}
 	case r.Method == "POST" && subpath == "security-profile":
 		var body controlSecurityProfileRequest
 		if !decode(w, r, &body) {
@@ -1321,10 +1585,26 @@ func (s *server) serveControl(w http.ResponseWriter, r *http.Request, subpath st
 		http.Error(w, http.StatusText(res.Code), res.Code)
 		return
 	}
+	if op == "control-taskmarket-tasks" {
+		clean, err := validateTaskmarketTasksPage(res.Body)
+		if err != nil {
+			http.Error(w, "taskmarket tasks invalid", 500)
+			return
+		}
+		writeSignedJSON(w, 200, deviceHash, clean)
+		return
+	}
 	clean, err := validateControlStatus(res.Body)
 	if err != nil {
 		http.Error(w, "control status invalid", 500)
 		return
+	}
+	if op == "control-security-profile" {
+		var st remoteControlStatus
+		if json.Unmarshal(clean, &st) != nil || st.SecurityProfile != "localOnly" {
+			http.Error(w, "desktop did not confirm localOnly emergency lock", 502)
+			return
+		}
 	}
 	writeSignedJSON(w, 200, deviceHash, clean)
 }
@@ -1502,7 +1782,7 @@ func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cb, yieldFn := s.ChatStreamCallback, s.YieldDarkbloomForMeshTurn
-	turnCtx, endStream := s.registerStreamLocked(r.Context())
+	turnCtx, endStream := s.registerStreamLocked(r.Context(), deviceHash)
 	defer endStream()
 	s.mu.Unlock()
 
@@ -1519,7 +1799,7 @@ func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(200)
 	flusher, _ := w.(http.Flusher)
 
-	start, route, model := time.Now(), desktopLocalRoute(), "local"
+	start, route, model := s.nowTime(), desktopLocalRoute(), "local"
 	if req.Model != nil && strings.TrimSpace(*req.Model) != "" {
 		model = strings.TrimSpace(*req.Model)
 	}
@@ -1598,7 +1878,7 @@ func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	done := chatStreamDoneEvent{
 		Reply: replyBuf.String(), Route: route, Model: model,
-		UsedFolderIDs: usedFolders, LatencyMs: max(time.Since(start).Milliseconds(), 0),
+		UsedFolderIDs: usedFolders, LatencyMs: max(s.nowTime().Sub(start).Milliseconds(), 0),
 	}
 	unsigned, err := marshalRedacted(done, errStreamLeakBlocked.Error())
 	if err != nil {
@@ -1632,8 +1912,8 @@ func (s *server) serveBrokerChatStream(
 	wakeDesktop()
 	s.mu.Unlock()
 	defer func() {
-		close(call.closed)
 		s.mu.Lock()
+		close(call.closed)
 		s.companion.calls = slices.DeleteFunc(s.companion.calls, func(p *pendingCall[companionRequest, companionResponse]) bool { return p == call })
 		s.mu.Unlock()
 	}()
@@ -1838,7 +2118,7 @@ func (s *server) serveModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	modelsCB, bridgeCB, door := s.ModelsCallback, s.ModelBridgeCallback, s.doorBaseURL()
-	turnCtx, endStream := s.registerStreamLocked(r.Context())
+	turnCtx, endStream := s.registerStreamLocked(r.Context(), deviceHash)
 	defer endStream()
 	s.mu.Unlock()
 
@@ -1902,7 +2182,7 @@ func (s *server) serveModelBridge(w http.ResponseWriter, r *http.Request, op str
 		return
 	}
 	bridgeCB, yieldFn, door := s.ModelBridgeCallback, s.YieldDarkbloomForMeshTurn, s.doorBaseURL()
-	turnCtx, endStream := s.registerStreamLocked(r.Context())
+	turnCtx, endStream := s.registerStreamLocked(r.Context(), deviceHash)
 	defer endStream()
 	s.mu.Unlock()
 

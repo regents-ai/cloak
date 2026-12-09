@@ -51,10 +51,13 @@ struct WalletView: View {
     let showNearSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private enum ActiveSheet: String, Identifiable {
+        case crossRailBridge, terms, recovery
+        var id: Self { self }
+    }
+
     @State private var tab: FundsTab
-    @State private var showingTerms = false
-    @State private var showingRecovery = false
-    @State private var showingCrossRailBridge = false
+    @State private var activeSheet: ActiveSheet?
     @State private var refreshingTab = false
     @State private var lastRefreshedAt: Date?
 
@@ -100,16 +103,17 @@ struct WalletView: View {
                 fundsContent(running: running, tokenReady: tokenReady, visibleTabs: visibleTabs)
             }
         }
-        .sheet(isPresented: $showingCrossRailBridge) {
-            CrossRailBridgeSheet(
-                supervisor: wallet.supervisor, settings: settings, wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
-                openZkAPITab: { showingCrossRailBridge = false; tab = .zkapi }, onClose: { showingCrossRailBridge = false })
-        }
-        .sheet(isPresented: $showingTerms) {
-            WalletTermsGateView(settings: settings, readOnly: true) { showingTerms = false }.frame(width: 640, height: 580)
-        }
-        .sheet(isPresented: $showingRecovery) {
-            WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .crossRailBridge:
+                CrossRailBridgeSheet(
+                    supervisor: wallet.supervisor, settings: settings, wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
+                    openZkAPITab: { activeSheet = nil; tab = .zkapi }, onClose: { activeSheet = nil })
+            case .terms:
+                WalletTermsGateView(settings: settings, readOnly: true) { activeSheet = nil }.frame(width: 640, height: 580)
+            case .recovery:
+                WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode)
+            }
         }
     }
 
@@ -163,7 +167,7 @@ struct WalletView: View {
             UnifiedBalanceCard(
                 summary: unified,
                 primaryActionTitle: settings.securityProfile == .privateCloud ? "Bridge Funds…" : nil,
-                primaryAction: settings.securityProfile == .privateCloud ? { showingCrossRailBridge = true } : nil)
+                primaryAction: settings.securityProfile == .privateCloud ? { activeSheet = .crossRailBridge } : nil)
             if settings.securityProfile.allowsTokenInference && settings.venicePays == .key && veniceMode.hasKey == true {
                 VeniceAccountCreditSection(venice: veniceMode, running: tokenReady, compact: true) { tab = .venice }
             }
@@ -234,9 +238,9 @@ struct WalletView: View {
                 Text("Updated \(lastRefreshedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer()
-            Button { showingRecovery = true } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
+            Button { activeSheet = .recovery } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
                 .controlSize(.small).tip("Back up or restore your wallet keys with a password.")
-            Button("Terms & Privacy") { showingTerms = true }.buttonStyle(.link).font(.callout)
+            Button("Terms & Privacy") { activeSheet = .terms }.buttonStyle(.link).font(.callout)
             if canRefresh {
                 SymbolButton(tab == .overview ? "Refresh All" : "Refresh", symbol: "arrow.clockwise") {
                     Task { await refreshActiveTab(running: running, tokenReady: tokenReady, ensureLoaded: false) }

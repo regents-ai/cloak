@@ -25,11 +25,14 @@ public final class ModelDownload {
     public let model: Manifest.Model; public let rewords: Bool; public let fits: Bool; public let total: Int; public let hosts: [String]
     static let diskSpare = 1 << 30
     @ObservationIgnored public var onWillStart: (@MainActor () -> Void)?
+    @ObservationIgnored var fetchOverride: (@MainActor (Manifest.Model.File) async throws -> Void)?
     @ObservationIgnored private let files: [Manifest.Model.File]; @ObservationIgnored private let folder: URL
     private static let waits: [Duration] = [.seconds(2), .seconds(4), .seconds(8)]; private static let speedWindow = Duration.seconds(5)
     @ObservationIgnored private var work: Task<Void, Never>?; @ObservationIgnored private var watch: Task<Void, Never>?
     @ObservationIgnored private var online = true; @ObservationIgnored private var samples: [(at: ContinuousClock.Instant, bytes: Int)] = []
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "download")
+
+    isolated deinit { work?.cancel(); watch?.cancel() }
 
     public init(model: Manifest.Model, manifest: Manifest, layout: Layout) {
         self.model = model; rewords = model.name == manifest.model; fits = model.memory == 0 ? true : manifest.answerCheck(model, hardware: .current).1 == nil
@@ -126,27 +129,50 @@ public final class ModelDownload {
     }
 
     private func download() async {
+        defer {
+            if state == .downloading || (state != .waitingForNetwork && isUnderWay) {
+                state = .stopped(nil)
+            }
+        }
         var failures = 0
         while let file = files.first(where: { !Checks.isInPlace($0, in: folder) }) {
-            if await LocalWeightCacheReuse.tryImportVerified(file: file, into: folder) { guard !Task.isCancelled else { return }; read(); resetSpeed(); failures = 0; continue }
+            if await LocalWeightCacheReuse.tryImportVerified(file: file, into: folder) {
+                guard !Task.isCancelled else { return }
+                read(); resetSpeed(); failures = 0; continue
+            }
             let before = Self.size(of: Self.partial(for: file, in: folder))
-            do { try await fetchViaFFI(file); failures = 0 }
-            catch let fault as Fault {
+            do {
+                if let fetchOverride { try await fetchOverride(file) } else { try await fetchViaFFI(file) }
+                failures = 0
+            } catch let fault as Fault {
                 guard !Task.isCancelled else { return }; read()
                 switch fault {
-                case .mismatch: logger.error("\(file.path, privacy: .public) does not match its pin; its partial is deleted"); state = .stopped(.mismatch(file.path)); return
+                case .mismatch:
+                    logger.error("\(file.path, privacy: .public) does not match its pin; its partial is deleted")
+                    state = .stopped(.mismatch(file.path)); return
                 case .problem(let p):
                     logger.error("\(file.path, privacy: .public): \(String(describing: p), privacy: .public)")
                     if p == .network, !online { state = .waitingForNetwork; return }
                     let retryable = switch p { case .write: false; case .status(let c): c == 429 || c >= 500; case .network, .other: true }
                     if Self.size(of: Self.partial(for: file, in: folder)) > before { failures = 0 }
                     guard retryable, failures < Self.waits.count else { state = .stopped(.failed(p)); return }
-                    state = .retrying(failures: failures + 1); do { try await Task.sleep(for: Self.waits[failures]) } catch { return }; failures += 1; state = .downloading
+                    state = .retrying(failures: failures + 1)
+                    do { try await Task.sleep(for: Self.waits[failures]) } catch { return }
+                    failures += 1; state = .downloading
                 }
-            } catch { return }
+            } catch is CancellationError {
+                if state == .downloading { state = .stopped(nil) }
+                return
+            } catch {
+                guard !Task.isCancelled else { return }; read()
+                logger.error("\(file.path, privacy: .public) unexpected error: \(error.localizedDescription, privacy: .public)")
+                state = .stopped(.failed(.other(error.localizedDescription))); return
+            }
         }
         guard !Task.isCancelled else { return }; read(); state = .installed
     }
+
+    func waitForWork() async { await work?.value }
 
     private func fetchViaFFI(_ file: Manifest.Model.File) async throws {
         struct FFile: Encodable { let path, remotePath, sourceRepo, sourceRevision, sha256: String; let size: UInt64 }

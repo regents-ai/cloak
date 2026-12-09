@@ -36,6 +36,28 @@ enum TaskmarketArtifactRole: String, CaseIterable, Identifiable, Sendable {
     case preview, source
     var id: String { rawValue }
 }
+/// Unified duration presets for device grant expiry across all 3 desktop clients.
+enum TaskmarketGrantExpiryPreset: String, CaseIterable, Identifiable, Sendable {
+    case h24 = "24h"
+    case d7 = "7d"
+    case d30 = "30d"
+    case never = "Never"
+    case custom = "Custom"
+    var id: String { rawValue }
+}
+/// Task-oriented Taskmarket workspace sub-tabs (consistent across macOS, Windows, and Linux).
+enum TaskmarketSubTab: String, CaseIterable, Identifiable, Sendable {
+    case earn = "Earn"
+    case request = "Request"
+    case agents = "Agents & Activity"
+    case settings = "Wallet & Settings"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .earn: "sparkles"; case .request: "paperplane"; case .agents: "cpu"; case .settings: "wallet.bifold"
+        }
+    }
+}
 /// Mutually exclusive modal sheet state — eliminates overlapping `.sheet` modifiers & 60ms sleep hacks.
 enum TaskmarketSheet: Identifiable {
     case approval(TMOp)
@@ -106,19 +128,29 @@ struct TMSpendSnapshot: Codable, Sendable { let spentTodayMicroUSD: UInt64?; let
 struct TMSnapshot: Codable, Sendable {
     let config: TMConfig; let networkGate: TMGate; let capabilities: TMCaps; let walletStatus: TMWalletStatus?; let operations: [TMOp]; let artifacts: [TMArtifact]; let events: [TMEvent]; let queuedNotificationIds: [String]?; let spendSnapshot: TMSpendSnapshot?; let lastSpendPersistenceError: String?; let modelLeaderboard: [TMModelTrack]; let playbookCount: Int; let hasLegalReceipt: Bool?
 }
-struct TMWalletStatus: Codable, Sendable { let configured, keyStoredInVault, dedicatedTaskmarketWallet: Bool; let walletAddress: String?; let secretBacking: String }
+struct TMWalletStatus: Codable, Sendable {
+    let configured, keyStoredInVault, dedicatedTaskmarketWallet: Bool
+    let walletAddress: String?
+    let secretBacking: String
+    let secretBackingOsManaged: Bool?
+    var isOsManagedBacking: Bool {
+        if let managed = secretBackingOsManaged { return managed }
+        return secretBacking == "macOS Keychain" || secretBacking == "Windows DPAPI" || secretBacking == "Linux Secret Service"
+    }
+}
 struct TMConfig: Codable, Sendable { let enabled, paused, requireTor, requireBiometricOnFinancialOps: Bool; let adapter, baseUrl, securityProfile, computePolicy: String; let chainId: UInt64; let torSocksPort: UInt16?; let torSocksUnixPath: String?; let wallet: TMWallet; let grant: TMGrant; let withdrawalPins: [String: TMPin]; let bundledCliPath, bundledCliWalletDir: String? }
 struct TMSubmissionSummary: Codable, Identifiable, Sendable { let submissionId, workerAddress, status, rejectedAt, submittedAt: String?; let isRejected: Bool?; let artifactCount: Int?; var id: String { submissionId ?? "\(workerAddress ?? "sub")-\(submittedAt ?? "")" }; var rejected: Bool { isRejected == true || rejectedAt != nil || status == "rejected" } }
 struct TMSubmissionsRes: Codable, Sendable { let taskId: String; let count: Int; let submissions: [TMSubmissionSummary] }
 struct TMManifestArtifact: Codable, Identifiable, Sendable { let key, fileName, mimeType, role, kind, sha256, keccak256: String?; let sizeBytes: UInt64?; let hasSha256: Bool; var id: String { key ?? fileName ?? sha256 ?? "art" } }
 struct TMSubmissionManifest: Codable, Sendable { let taskId, submissionId: String; let artifacts: [TMManifestArtifact]; let allArtifactsHaveSha256: Bool; let deliverableHash, computedManifestHash, hashFunction, submitTxHash, verificationLevel: String?; let commitmentVerified: Bool? }
 struct TMWallet: Codable, Sendable { let walletAddress: String?; let singleAuthoritativeComputer, dedicatedTaskmarketWallet: Bool }
-struct TMGrant: Codable, Sendable { let allowedCategories: [String]; let rollingFeeAllowanceMicroUsd, feeSpentMicroUsd: UInt64; let expiresAt: String?; let maxActiveCommitments: Int }
+struct TMGrant: Codable, Sendable { let allowedCategories: [String]; let rollingFeeAllowanceMicroUsd, feeSpentMicroUsd: UInt64; let expiresAt: String?; let maxActiveCommitments: Int; let autoPublishArtifacts: Bool? }
 struct TMPin: Codable, Sendable { let chainId: UInt64; let pinnedAddress, pinnedAt: String }
 struct TMGate: Codable, Sendable { let allowed, requireTor: Bool; let securityProfile, computePolicy: String; let torSocksPort: UInt16?; let torSocksUnixPath: String?; let reason: String? }
 struct TMCaps: Codable, Sendable { let browse, prepare, claim, submit, fund, accept, reject, release, stake, paidBid, withdraw: String; let xmtpEnabled: Bool }
 struct TMOp: Codable, Identifiable, Sendable {
     let opId, kind, phase, idempotencyKey, approvalSummary, exactEffect: String; let chainId, approvedMaxMicroUsd, escrowMicroUsd, feeCeilingMicroUsd: UInt64; let taskId, workerAddress, submissionId, artifactId, approvedArtifactSha256: String?; let paymentTxHash, remoteIntentId, remoteIntentStatus, refundTxHash, userMessage, lastError: String?
+    let approvalExpiresAt, inspectedTermsDigest, acceptanceScope, proposedBy, errorClass, financialCertainty: String?; let retryAfterSecs: UInt64?
     let approvedByHuman, biometricVerified: Bool; let paymentOutcome, taskActionOutcome, indexingOutcome, refundOutcome: String; var id: String { opId }
 }
 struct TMCheckResult: Codable, Identifiable, Sendable { let check, status, detail: String; var id: String { "\(check)-\(detail)" } }
@@ -203,16 +235,64 @@ enum TaskmarketHelpers {
         let addr = resp["withdrawalAddress"] as? String; return (clean, addr)
     }
     static func nonEmpty(_ s: String) -> String? { let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? nil : trimmed }
-    static func parseMicro(_ s: String) -> UInt64 { UInt64(((Double(s.trimmingCharacters(in: .whitespaces)) ?? 0) * 1_000_000).rounded()) }
-    static func formatMicro(_ v: UInt64) -> String { ArcUSDC(microUnits: v).formattedUSD }
-    static func formatSignedMicro(_ v: Int64) -> String { (v < 0 ? "-" : "") + ArcUSDC(microUnits: UInt64(v.magnitude)).formattedUSD }
-    static func formatWei(_ wei: String) -> String { String(format: "%.4f", (Double(wei) ?? 0) / 1e18) }
-    static func formatExpiry(_ secs: Int64) -> String { guard secs > 0 else { return "Expired" }; let h = secs / 3600, m = (secs % 3600) / 60; return h >= 24 ? "\(h / 24)d \(h % 24)h left" : (h > 0 ? "\(h)h \(m)m left" : "\(max(1, m))m left") }
+    /// Safe USD decimal parser (never traps `UInt64(Double)` on negative, NaN, Inf, or overflow).
+    static func parseMicro(_ s: String) -> UInt64 { ArcUSDC.parseUSD(s)?.microUnits ?? 0 }
+    /// Safe positive duration hours -> seconds parser (`60s` min, `87,600h` max; never traps).
+    static func parseDurationSeconds(_ hoursText: String) -> UInt64? {
+        guard let h = Double(hoursText.trimmingCharacters(in: .whitespacesAndNewlines)), h.isFinite, h > 0, h <= 87_600 else { return nil }
+        return max(60, UInt64((h * 3600).rounded()))
+    }
+    /// Strict HTTPS-only URL validator for untrusted Taskmarket API links before `NSWorkspace.shared.open`.
+    static func safeHttpsURL(_ raw: String?) -> URL? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+              let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty
+        else { return nil }
+        return url
+    }
+    static func formatCount(_ n: UInt64) -> String { n.formatted(.number.locale(Locale(identifier: "en_US"))) }
+    static func formatCount(_ n: Int) -> String { n.formatted(.number.locale(Locale(identifier: "en_US"))) }
+    static func formatCompactCount(_ n: UInt64) -> String {
+        n < 1_000 ? String(n) : n.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(Locale(identifier: "en_US")))
+    }
+    static func formatMicro(_ v: UInt64) -> String {
+        if v == 0 { return "$0.00" }
+        if v < 100 { return "<$0.0001" }
+        let dollars = v / 1_000_000, rem = v % 1_000_000
+        let whole = dollars.formatted(.number.locale(Locale(identifier: "en_US")))
+        if rem % 10_000 == 0 { return "$\(whole)." + String(format: "%02llu", rem / 10_000) }
+        var frac = String(format: "%06llu", rem)
+        while frac.count > 2 && frac.last == "0" { frac.removeLast() }
+        return "$\(whole).\(frac)"
+    }
+    static func formatSignedMicro(_ v: Int64) -> String { (v < 0 ? "-" : "") + formatMicro(UInt64(v.magnitude)) }
+    static func formatSignedUsdPerHour(_ v: Double) -> String {
+        guard v.isFinite else { return "$0.00/hr" }
+        let sign = v < 0 ? "-" : ""
+        let mag = abs(v).formatted(.number.precision(.fractionLength(2)).locale(Locale(identifier: "en_US")))
+        return "\(sign)$\(mag)/hr"
+    }
+    static func formatWei(_ wei: String) -> String {
+        guard let raw = Double(wei), raw.isFinite else { return "0.0000" }
+        return (raw / 1e18).formatted(.number.precision(.fractionLength(4)).locale(Locale(identifier: "en_US")))
+    }
+    static func formatExpiry(_ secs: Int64) -> String { guard secs > 0 else { return "Expired" }; let h = secs / 3600, m = (secs % 3600) / 60; return h >= 24 ? "\(formatCount(UInt64(h / 24)))d \(h % 24)h left" : (h > 0 ? "\(h)h \(m)m left" : "\(max(1, m))m left") }
+    static func formatIsoShort(_ iso: String?) -> String {
+        guard let raw = iso?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return "Never" }
+        let frac = ISO8601DateFormatter(); frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter(); plain.formatOptions = [.withInternetDateTime]
+        guard let date = frac.date(from: raw) ?? plain.date(from: raw) else { return raw }
+        return date.formatted(.dateTime.month(.abbreviated).day().year().hour().minute().locale(Locale(identifier: "en_US")))
+    }
+    static func formatReviewWindow(_ secs: UInt64) -> String {
+        secs < 3600 ? "\(max(1, (secs + 30) / 60))m" : "\(max(1, (secs + 1800) / 3600))h"
+    }
     static func settlementSummaryText(_ s: TMSettlement) -> String {
         var parts: [String] = []
-        if let n = s.requesterDisplayName ?? s.requester { parts.append("Req: \(n.prefix(14))") }
-        if let rw = s.reviewWindowSecs { parts.append("Review: \(max(1, rw / 3600))h") }
-        if let mr = s.maxRevisions { parts.append("Rev: \(mr)") }
+        if let n = s.requesterDisplayName ?? s.requester { parts.append("Req: \(n.prefix(18))") }
+        if let rw = s.reviewWindowSecs, rw > 0 { parts.append("Review: \(formatReviewWindow(rw))") }
+        if let mr = s.maxRevisions { parts.append("Rev: \(formatCount(mr))") }
         if let rel = s.releaseAllowed { parts.append(rel ? "Release OK" : "No release") }
         if s.evaluator != nil { parts.append("Evaluator") }
         return parts.joined(separator: " · ")

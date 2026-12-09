@@ -217,12 +217,13 @@ fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
 /// Honest reporting of the cryptographic backing protecting `SecretStore` at rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SecretBacking { WindowsDpapi, SecretService, PassphraseDerived, LocalKeyFile }
+pub enum SecretBacking { WindowsDpapi, MacOsKeychain, SecretService, PassphraseDerived, LocalKeyFile }
 
 impl SecretBacking {
     pub const fn label(self) -> &'static str {
         match self {
             Self::WindowsDpapi => "Windows DPAPI",
+            Self::MacOsKeychain => "macOS Keychain",
             Self::SecretService => "Linux Secret Service",
             Self::PassphraseDerived => "Passphrase-derived key",
             Self::LocalKeyFile => "Owner-only key file (0600)",
@@ -231,12 +232,13 @@ impl SecretBacking {
     pub const fn description(self) -> &'static str {
         match self {
             Self::WindowsDpapi => "Protected by Windows DPAPI bound to the current Windows user account.",
+            Self::MacOsKeychain => "Master key stored in your macOS Keychain (device-only, non-iCloud).",
             Self::SecretService => "Master key stored in your Linux desktop keyring (org.freedesktop.secrets).",
             Self::PassphraseDerived => "Master key derived on demand from your recovery passphrase (PBKDF2-HMAC-SHA512).",
             Self::LocalKeyFile => "Encrypted with an owner-only (0600) local key file on disk (no OS keyring active).",
         }
     }
-    pub const fn is_os_managed(self) -> bool { matches!(self, Self::WindowsDpapi | Self::SecretService) }
+    pub const fn is_os_managed(self) -> bool { matches!(self, Self::WindowsDpapi | Self::MacOsKeychain | Self::SecretService) }
 }
 
 #[cfg(not(windows))]
@@ -295,6 +297,10 @@ impl SecretStore {
         #[cfg(all(target_os = "linux", feature = "linux-keyring"))] { linux_keyring_impl::probe_available() }
         #[cfg(not(all(target_os = "linux", feature = "linux-keyring")))] { false }
     }
+    pub fn is_macos_keychain_available() -> bool {
+        #[cfg(target_os = "macos")] { macos_keychain_impl::probe_available() }
+        #[cfg(not(target_os = "macos"))] { false }
+    }
     pub fn backing(&self) -> SecretBacking {
         #[cfg(windows)] { SecretBacking::WindowsDpapi }
         #[cfg(not(windows))]
@@ -302,7 +308,11 @@ impl SecretStore {
             UnixSecretMode::LocalKeyFile => SecretBacking::LocalKeyFile,
             UnixSecretMode::Passphrase { .. } => SecretBacking::PassphraseDerived,
             UnixSecretMode::RequireSecretService => SecretBacking::SecretService,
-            UnixSecretMode::Auto => if Self::is_secret_service_available() { SecretBacking::SecretService } else { SecretBacking::LocalKeyFile },
+            UnixSecretMode::Auto => {
+                if Self::is_macos_keychain_available() { SecretBacking::MacOsKeychain }
+                else if Self::is_secret_service_available() { SecretBacking::SecretService }
+                else { SecretBacking::LocalKeyFile }
+            }
         }
     }
     pub fn protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
@@ -316,6 +326,7 @@ impl SecretStore {
     #[cfg(not(windows))] const UNIX_MAGIC_LOCAL: &'static [u8; 8] = b"CLKSEC01";
     #[cfg(not(windows))] const UNIX_MAGIC_SECRET_SERVICE: &'static [u8; 8] = b"CLKSEC02";
     #[cfg(not(windows))] const UNIX_MAGIC_PASSPHRASE: &'static [u8; 8] = b"CLKSEC03";
+    #[cfg(not(windows))] const UNIX_MAGIC_MACOS_KEYCHAIN: &'static [u8; 8] = b"CLKSEC04";
     #[cfg(not(windows))]
     fn load_or_create_unix_key(&self) -> Result<[u8; 32], StorageError> {
         let path = self.key_dir.join(".cloak-secret-key");
@@ -332,6 +343,12 @@ impl SecretStore {
         #[cfg(all(target_os = "linux", feature = "linux-keyring"))] { linux_keyring_impl::load_or_create_master_key(&self.key_dir) }
         #[cfg(not(all(target_os = "linux", feature = "linux-keyring")))]
         { Err(StorageError::Crypto("Freedesktop Secret Service (org.freedesktop.secrets) is unavailable in this session; choose a passphrase or owner-only local key file explicitly.".into())) }
+    }
+    #[cfg(not(windows))]
+    fn load_or_create_macos_keychain_key(&self) -> Result<[u8; 32], StorageError> {
+        #[cfg(target_os = "macos")] { macos_keychain_impl::load_or_create_master_key(&self.key_dir) }
+        #[cfg(not(target_os = "macos"))]
+        { Err(StorageError::Crypto("macOS Keychain envelope can only be unlocked on macOS.".into())) }
     }
     #[cfg(not(windows))]
     fn seal_envelope(prefix: &[u8], key: &mut [u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, StorageError> {
@@ -368,6 +385,9 @@ impl SecretStore {
             UnixSecretMode::LocalKeyFile => Self::seal_envelope(Self::UNIX_MAGIC_LOCAL, &mut self.load_or_create_unix_key()?, plaintext, entropy),
             UnixSecretMode::RequireSecretService => Self::seal_envelope(Self::UNIX_MAGIC_SECRET_SERVICE, &mut self.load_or_create_secret_service_key()?, plaintext, entropy),
             UnixSecretMode::Auto => {
+                if Self::is_macos_keychain_available() && let Ok(mut key) = self.load_or_create_macos_keychain_key() {
+                    return Self::seal_envelope(Self::UNIX_MAGIC_MACOS_KEYCHAIN, &mut key, plaintext, entropy);
+                }
                 if Self::is_secret_service_available() && let Ok(mut key) = self.load_or_create_secret_service_key() {
                     return Self::seal_envelope(Self::UNIX_MAGIC_SECRET_SERVICE, &mut key, plaintext, entropy);
                 }
@@ -388,9 +408,15 @@ impl SecretStore {
         let invalid = || StorageError::Crypto("invalid secret envelope header".into());
         if ciphertext.len() < 8 { return Err(invalid()); }
         match &ciphertext[..8] {
-            m if m == Self::UNIX_MAGIC_LOCAL || m == Self::UNIX_MAGIC_SECRET_SERVICE => {
+            m if m == Self::UNIX_MAGIC_LOCAL || m == Self::UNIX_MAGIC_SECRET_SERVICE || m == Self::UNIX_MAGIC_MACOS_KEYCHAIN => {
                 if ciphertext.len() < 36 { return Err(invalid()); }
-                let mut key = if m == Self::UNIX_MAGIC_LOCAL { self.load_or_create_unix_key()? } else { self.load_or_create_secret_service_key()? };
+                let mut key = if m == Self::UNIX_MAGIC_LOCAL {
+                    self.load_or_create_unix_key()?
+                } else if m == Self::UNIX_MAGIC_MACOS_KEYCHAIN {
+                    self.load_or_create_macos_keychain_key()?
+                } else {
+                    self.load_or_create_secret_service_key()?
+                };
                 Self::open_with_key(&mut key, &ciphertext[8..20], &ciphertext[20..], entropy)
             }
             m if m == Self::UNIX_MAGIC_PASSPHRASE => {
@@ -409,6 +435,110 @@ impl SecretStore {
             }
             _ => Err(invalid()),
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_keychain_impl {
+    use std::ffi::c_void;
+    use std::path::Path;
+    use chacha20poly1305::aead::OsRng;
+    use rand::RngCore;
+    use sha2::{Digest, Sha256};
+    use super::StorageError;
+
+    const SERVICE: &[u8] = b"sh.regents.cloak.secret-store";
+    const ERR_SEC_SUCCESS: i32 = 0;
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        fn SecKeychainFindGenericPassword(
+            keychain_or_array: *const c_void,
+            service_name_length: u32,
+            service_name: *const u8,
+            account_name_length: u32,
+            account_name: *const u8,
+            password_length: *mut u32,
+            password_data: *mut *mut c_void,
+            item_ref: *mut *mut c_void,
+        ) -> i32;
+        fn SecKeychainAddGenericPassword(
+            keychain: *const c_void,
+            service_name_length: u32,
+            service_name: *const u8,
+            account_name_length: u32,
+            account_name: *const u8,
+            password_length: u32,
+            password_data: *const c_void,
+            item_ref: *mut *mut c_void,
+        ) -> i32;
+        fn SecKeychainItemFreeContent(attr_list: *mut c_void, data: *mut c_void) -> i32;
+    }
+
+    fn store_account(key_dir: &Path) -> String {
+        let canonical = key_dir.canonicalize().unwrap_or_else(|_| key_dir.to_path_buf());
+        hex::encode(Sha256::digest(canonical.to_string_lossy().as_bytes()))
+    }
+
+    pub fn probe_available() -> bool {
+        if cfg!(test) || std::env::var("CLOAK_DEV_NO_KEYCHAIN").ok().as_deref() == Some("1") {
+            return false;
+        }
+        let Some(home) = super::user_home_dir() else { return false; };
+        let dir = home.join("Library").join("Keychains");
+        dir.join("login.keychain-db").is_file() || dir.join("login.keychain").is_file()
+    }
+
+    pub fn load_or_create_master_key(key_dir: &Path) -> Result<[u8; 32], StorageError> {
+        let acct = store_account(key_dir);
+        let acct_bytes = acct.as_bytes();
+        let mut pw_len: u32 = 0;
+        let mut pw_data: *mut c_void = std::ptr::null_mut();
+        let status = unsafe {
+            SecKeychainFindGenericPassword(
+                std::ptr::null(),
+                SERVICE.len() as u32,
+                SERVICE.as_ptr(),
+                acct_bytes.len() as u32,
+                acct_bytes.as_ptr(),
+                &mut pw_len,
+                &mut pw_data,
+                std::ptr::null_mut(),
+            )
+        };
+        if status == ERR_SEC_SUCCESS {
+            let res = if pw_len == 32 && !pw_data.is_null() {
+                let mut key = [0u8; 32];
+                unsafe { std::ptr::copy_nonoverlapping(pw_data.cast::<u8>(), key.as_mut_ptr(), 32); }
+                Ok(key)
+            } else {
+                Err(StorageError::Crypto("macOS Keychain master key has invalid length".into()))
+            };
+            if !pw_data.is_null() { unsafe { let _ = SecKeychainItemFreeContent(std::ptr::null_mut(), pw_data); } }
+            return res;
+        }
+        if status != ERR_SEC_ITEM_NOT_FOUND {
+            return Err(StorageError::Crypto(format!("macOS Keychain lookup failed (OSStatus {status})")));
+        }
+        let mut key = [0u8; 32];
+        OsRng.fill_bytes(&mut key);
+        let add_status = unsafe {
+            SecKeychainAddGenericPassword(
+                std::ptr::null(),
+                SERVICE.len() as u32,
+                SERVICE.as_ptr(),
+                acct_bytes.len() as u32,
+                acct_bytes.as_ptr(),
+                32,
+                key.as_ptr().cast::<c_void>(),
+                std::ptr::null_mut(),
+            )
+        };
+        if add_status != ERR_SEC_SUCCESS {
+            return Err(StorageError::Crypto(format!("macOS Keychain write failed (OSStatus {add_status})")));
+        }
+        Ok(key)
     }
 }
 
@@ -798,6 +928,9 @@ mod tests {
     fn secret_backing_reports_honestly_and_supports_passphrase_and_migration() {
         let dir = tempfile::tempdir().unwrap();
         let (entropy, payload) = (b"cloak-backing-test", b"sensitive-key-material-0x1234");
+        assert!(SecretBacking::WindowsDpapi.is_os_managed() && SecretBacking::MacOsKeychain.is_os_managed() && SecretBacking::SecretService.is_os_managed());
+        assert_eq!(SecretBacking::MacOsKeychain.label(), "macOS Keychain");
+        assert!(!SecretBacking::LocalKeyFile.is_os_managed() && !SecretBacking::PassphraseDerived.is_os_managed());
         let local = SecretStore::with_local_key_file(dir.path());
         #[cfg(windows)] assert_eq!(local.backing(), SecretBacking::WindowsDpapi);
         #[cfg(not(windows))] assert_eq!(local.backing(), SecretBacking::LocalKeyFile);

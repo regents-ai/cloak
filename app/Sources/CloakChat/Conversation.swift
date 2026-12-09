@@ -17,12 +17,62 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     public var continuedFromTitle: String?
     public var draft: String?
 
+    public enum Mode: Equatable, Sendable {
+        case llama, near, token, zkapi
+    }
+
     public init(
         id: UUID = UUID(), created: Date = .now, turns: [Turn] = [],
         continuedFromLocalID: UUID? = nil, continuedFromTitle: String? = nil
     ) {
         self.id = id; self.created = created; self.turns = turns
         self.continuedFromLocalID = continuedFromLocalID; self.continuedFromTitle = continuedFromTitle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        created = try c.decode(Date.self, forKey: .created)
+        turns = try c.decode([Turn].self, forKey: .turns)
+        handoffThreadID = try c.decodeIfPresent(UUID.self, forKey: .handoffThreadID)
+        handoffTitle = try c.decodeIfPresent(String.self, forKey: .handoffTitle)
+        let decodedToken = try c.decodeIfPresent(Bool.self, forKey: .token)
+        let decodedNear = try c.decodeIfPresent(Bool.self, forKey: .near)
+        let decodedLlama = try c.decodeIfPresent(Bool.self, forKey: .llama)
+        token = decodedToken == true ? true : nil
+        near = decodedNear == true ? true : nil
+        llama = decodedLlama == true ? true : nil
+        venice = try c.decodeIfPresent(VeniceChat.self, forKey: .venice)
+        surplus = try c.decodeIfPresent(SurplusChat.self, forKey: .surplus)
+        tokenProvider = try c.decodeIfPresent(String.self, forKey: .tokenProvider)
+        nearModel = try c.decodeIfPresent(String.self, forKey: .nearModel)
+        continuedFromLocalID = try c.decodeIfPresent(UUID.self, forKey: .continuedFromLocalID)
+        continuedFromTitle = try c.decodeIfPresent(String.self, forKey: .continuedFromTitle)
+        draft = try c.decodeIfPresent(String.self, forKey: .draft)
+
+        let activeModeCount = [token == true, near == true, llama == true].count(where: { $0 })
+        if activeModeCount > 1 {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath,
+                debugDescription: "Conversation cannot combine multiple mutually exclusive modes (token/near/llama)."))
+        }
+        let hasTokenMetadata = venice != nil || surplus != nil || (tokenProvider?.isEmpty == false)
+        if hasTokenMetadata && token != true {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath,
+                debugDescription: "Conversation carries token-provider metadata without token mode enabled."))
+        }
+        if nearModel != nil && near != true {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath,
+                debugDescription: "Conversation carries nearModel without NEAR mode enabled."))
+        }
+    }
+
+    public var mode: Mode {
+        if isNear { return .near }
+        if isLlama { return .llama }
+        return isToken ? .token : .zkapi
     }
 
     public var title: String {

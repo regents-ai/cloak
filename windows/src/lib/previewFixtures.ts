@@ -1,6 +1,7 @@
 // Dev-only browser preview fixtures (`pnpm dev` outside Tauri); dynamically imported behind `import.meta.env.DEV`.
 import type * as T from "../types/cloak";
 import { IDLE_NETWORK_TELEMETRY } from "./networkTelemetry";
+import { buildTaskmarketFixtureBundle, readBreakUiFromUrl, type BreakUiState, type TaskmarketFixtureBundle } from "../dev/taskmarketBreakUiFixtures";
 
 const EMPTY_SPEND = { spentTodayMicroUsd: 0, reservedMicroUsd: 0, spentThisMonthMicroUsd: 0, reservedThisMonthMicroUsd: 0, corruptLedgerReason: null, quarantinedFile: null, recentReceipts: [] };
 const EMPTY_CATALOG: T.GgufCatalogSnapshotDto = { gpuBackend: "cpu", modelsDir: "", llamaServerAvailable: false, memoryGb: 16, freeDiskBytes: 256_000_000_000, models: [], activeDownloads: [] };
@@ -19,19 +20,27 @@ const BASE_STATE: T.AppStateSnapshot = {
   surplusPrivacyLevel: "zero_retention", surplusRequireZdr: true, surplusTrustedOnly: true, surplusRouteObjective: "price", surplusMinDiscountPct: null,
   surplusProviderPin: null, surplusMaxTurnMicroUSD: 250_000, surplusPreferPermit2Upto: false, surplusUncertainPayment: null, veniceUncertainTopUp: null, localUseAiProfile: false, trayCreditGlance: null,
 };
-let state: T.AppStateSnapshot = structuredClone(BASE_STATE);
+let breakUi: BreakUiState = readBreakUiFromUrl();
+let tmBundle: TaskmarketFixtureBundle = buildTaskmarketFixtureBundle(breakUi.dataset, breakUi.platform);
+let state: T.AppStateSnapshot = { ...structuredClone(BASE_STATE), platform: breakUi.platform, securityProfile: tmBundle.snapshot.networkGate.securityProfile };
 let aiProfile: T.AiProfileData = { entries: [], enabledCategories: ["about_me", "how_i_work"] };
-const tmSnap: T.TaskmarketSnapshotDto = {
-  config: { enabled: false, paused: false, adapter: "directApi", baseUrl: "https://api.taskmarket.dev/api", chainId: 84532, securityProfile: "privateCloud", requireTor: false, torSocksPort: null, requireBiometricOnFinancialOps: true, computePolicy: "localOnly", wallet: { walletAddress: null, singleAuthoritativeComputer: true, dedicatedTaskmarketWallet: true }, grant: { rollingFeeAllowanceMicroUsd: 500_000, expiresAt: null, maxActiveCommitments: 1 }, withdrawalPins: {}, bundledCliPath: null, bundledCliWalletDir: null },
-  networkGate: { allowed: true, securityProfile: "privateCloud", requireTor: false, torSocksPort: null, computePolicy: "localOnly", reason: null },
-  capabilities: { browse: "allowed", prepare: "allowed", claim: "ask", submit: "ask", fund: "ask", accept: "ask", reject: "ask", release: "ask", stake: "unsupported", paidBid: "unsupported", withdraw: "ownerOnly", xmtpEnabled: false },
-  walletStatus: { configured: false, walletAddress: null, keyStoredInVault: false, secretBacking: "Preview Vault" },
-  operations: [], artifacts: [], events: [], queuedNotificationIds: [], spendSnapshot: structuredClone(EMPTY_SPEND), lastSpendPersistenceError: null, modelLeaderboard: [], playbookCount: 0,
-  platformIsolation: { platform: "windows", available: ["browse", "post", "review", "pureFileChecks"], note: "Browsing, posting, review, and pure CSV/JSON/text file checks are available. Untrusted command checks are disabled unless packaged sandbox verification passes — never host shell." },
-};
+let tmSnap: T.TaskmarketSnapshotDto = structuredClone(tmBundle.snapshot);
+
+export function setPreviewBreakUiState(next: BreakUiState): { appState: T.AppStateSnapshot } {
+  breakUi = next;
+  tmBundle = buildTaskmarketFixtureBundle(next.dataset, next.platform);
+  tmSnap = structuredClone(tmBundle.snapshot);
+  state = {
+    ...structuredClone(BASE_STATE),
+    platform: next.platform,
+    securityProfile: tmSnap.networkGate.securityProfile,
+    firewallSnapshot: { ...BASE_STATE.firewallSnapshot, securityProfile: tmSnap.networkGate.securityProfile },
+  };
+  return { appState: structuredClone(state) };
+}
 
 const ARRAY_CMDS = new Set(["detect_coding_tools", "list_connected_apps", "get_pinned_apps", "list_recent_activity", "discover_local_servers", "list_rag_folders", "search_rag", "list_vault_wallets", "list_bridge_transfers", "started_commands", "get_cover_log", "clear_cover_log", "get_offline_data", "read_session_log", "list_voice_notes", "ran_agent_chats", "smart_private_suggestions", "list_private_inbox", "list_knowledge_snapshots", "list_unified_activity", "list_permission_grants", "list_permission_audit", "list_mesh_peers", "list_provider_definitions", "check_local_model_updates", "toggle_pin_local_model"]);
-const NULL_CMDS = new Set(["check_latest_crash", "reveal_wallet_private_key", "export_chat_receipt", "export_trust_receipt_bundle", "verify_trust_receipt_file", "export_cloud_spend_report", "get_active_permission_prompt"]);
+const NULL_CMDS = new Set(["check_latest_crash", "reveal_wallet_private_key", "export_chat_receipt", "export_trust_receipt_bundle", "verify_trust_receipt_file", "export_cloud_spend_report", "get_active_permission_prompt", "get_active_tripwire_prompt"]);
 const STATE_CMDS = new Set(["get_app_state", "set_door_port", "clear_spend_receipts", "reset_spend_ledger", "set_chat_model", "set_local_server", "upsert_project_profile", "delete_project_profile", "set_active_project_profile"]);
 const PHASE3_STOPPED: T.Phase3RuntimeStatusDto = { torState: "stopped", torBootstrapPercent: 0, torSummary: "Tor stopped (preview)", torBinaryPath: null, coverTargetCount: 12, hypervPreflight: { ready: false, remediationPowershell: null, summary: "Preview mode", checks: [] }, vmState: "stopped", vmSummary: "Sealed VM stopped", zkapiReady: false, torStop: null, vmStop: null, vmLastCheck: null };
 const REWORDING_MODEL: T.RewordingModelDto = { id: "small-lead-gguf-grammar", name: "Rewriter", state: "notInstalled", totalBytes: 1_500_000_000, downloadedBytes: 0, needsMemoryGb: 2, fits: true, blocked: null, canReword: false };
@@ -72,22 +81,61 @@ const defined = (o: Record<string, unknown>, skip?: Set<string>) => Object.fromE
 function handleTaskmarket(action: string, p: Record<string, unknown>): unknown {
   const now = new Date().toISOString();
   tmSnap.config.securityProfile = state.securityProfile;
-  tmSnap.networkGate = { allowed: state.securityProfile === "privateCloud" && !tmSnap.config.requireTor, securityProfile: state.securityProfile, requireTor: tmSnap.config.requireTor, torSocksPort: null, computePolicy: tmSnap.config.computePolicy, reason: state.securityProfile !== "privateCloud" ? "Cloud allowed required" : tmSnap.config.requireTor ? "Tor SOCKS5 unavailable (preview)" : null };
+  const torOk = !tmSnap.config.requireTor || tmBundle.torRunning || Boolean(tmSnap.config.torSocksPort || tmSnap.config.torSocksUnixPath);
+  tmSnap.networkGate = {
+    allowed: state.securityProfile === "privateCloud" && torOk,
+    securityProfile: state.securityProfile,
+    requireTor: tmSnap.config.requireTor,
+    torSocksPort: tmSnap.config.torSocksPort,
+    torSocksUnixPath: tmSnap.config.torSocksUnixPath ?? null,
+    computePolicy: tmSnap.config.computePolicy,
+    reason: state.securityProfile !== "privateCloud" ? "Cloud allowed required" : !torOk ? "Tor SOCKS5 unavailable (preview)" : null,
+  };
   const handlers: Record<string, () => unknown> = {
     update_config: () => { Object.assign(tmSnap.config, defined(p, new Set(["securityProfile", "torSocksPort", "walletAddress"]))); if ("walletAddress" in p) tmSnap.config.wallet.walletAddress = (p.walletAddress as string | null) ?? null; return structuredClone(tmSnap); },
     update_grant: () => { Object.assign(tmSnap.config.grant, defined(p)); return structuredClone(tmSnap); },
     pin_withdrawal: () => { const pin = { chainId: Number(p.chainId), pinnedAddress: String(p.address ?? "") }; tmSnap.config.withdrawalPins[String(pin.chainId)] = pin; return structuredClone(pin); },
-    verify_withdrawal: () => { const pin = tmSnap.config.withdrawalPins[String(p.chainId)]; return pin && (!p.serverReported || pin.pinnedAddress.toLowerCase() === String(p.serverReported).toLowerCase()) ? { verified: true, pinnedAddress: pin.pinnedAddress } : { verified: false, reason: "Withdrawal pin missing or mismatched" }; },
-    create_wallet: () => { const addr = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F"; tmSnap.config.wallet.walletAddress = addr; tmSnap.walletStatus = { configured: true, walletAddress: addr, keyStoredInVault: true, secretBacking: "Preview Vault" }; return structuredClone(tmSnap.walletStatus); },
-    list_submissions: () => ({ taskId: String(p.taskId ?? "task-1"), count: 1, submissions: [{ submissionId: "sub-preview-1", workerAddress: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", status: "submitted", artifactCount: 1, artifacts: [] }] } satisfies T.TaskmarketSubmissionListDto),
-    get_submission_manifest: () => ({ taskId: String(p.taskId ?? "task-1"), submissionId: String(p.submissionId ?? "sub-preview-1"), artifacts: [{ key: "deliverables/result.csv", fileName: "result.csv", mimeType: "text/csv", sizeBytes: 1024, role: "deliverable", sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", hasSha256: true }], allArtifactsHaveSha256: true } satisfies T.TaskmarketSubmissionManifestDto),
-    browse_tasks: () => ({ raw: { tasks: [] }, tasks: [] }),
-    wallet_balance: () => ({ chainId: tmSnap.config.chainId, walletAddress: String(p.walletAddress ?? tmSnap.config.wallet.walletAddress ?? "0x0"), nativeSymbol: "ETH", nativeWei: "0", stableSymbol: "USDC", stableMicroUsd: 0, rpcError: "Preview mode" }),
-    create_isolated_workspace: () => { const tid = String((p.task as { id?: string } | undefined)?.id ?? p.taskId ?? "task"); return { taskId: tid, workspacePath: `preview/workspaces/${tid}`, promptSeed: `Work strictly inside preview/workspaces/${tid}. Read TASK_BRIEF.md (untrusted brief) and satisfy CHECKS.json.` }; },
-    recommend_model: () => ({ category: "docs-writing", modelId: "inkling-mini-ora-2.6bpw", adapterId: null, rationale: "Balanced local writing & synthesis", fitsHardware: true, installed: false, missingCapability: null }),
+    verify_withdrawal: () => { const pin = tmSnap.config.withdrawalPins[String(p.chainId)]; return pin && (!p.serverReported || pin.pinnedAddress.toLowerCase() === String(p.serverReported).toLowerCase()) ? { verified: true, pinnedAddress: pin.pinnedAddress } : { verified: false, reason: "Withdrawal pin missing or mismatched against live server" }; },
+    create_wallet: () => { const addr = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F"; tmSnap.config.wallet.walletAddress = addr; tmSnap.walletStatus = { configured: true, walletAddress: addr, keyStoredInVault: true, secretBacking: breakUi.platform === "linux" ? "Linux Secret Service" : "Windows DPAPI" }; return structuredClone(tmSnap.walletStatus); },
+    list_submissions: () => {
+      const tid = String(p.taskId ?? "");
+      if (tmBundle.submissionsByTask[tid]) return structuredClone(tmBundle.submissionsByTask[tid]);
+      const first = Object.values(tmBundle.submissionsByTask)[0];
+      return first ? structuredClone({ ...first, taskId: tid || first.taskId }) : ({ taskId: tid || "task-1", count: 0, submissions: [] } satisfies T.TaskmarketSubmissionListDto);
+    },
+    get_submission_manifest: () => {
+      const sid = String(p.submissionId ?? "");
+      if (tmBundle.manifestsBySubmission[sid]) return structuredClone(tmBundle.manifestsBySubmission[sid]);
+      const first = Object.values(tmBundle.manifestsBySubmission)[0];
+      return first ? structuredClone({ ...first, submissionId: sid || first.submissionId }) : ({ taskId: String(p.taskId ?? "task-1"), submissionId: sid || "sub-1", artifacts: [], allArtifactsHaveSha256: true } satisfies T.TaskmarketSubmissionManifestDto);
+    },
+    browse_tasks: () => {
+      const q = String((p.filter as { q?: string } | undefined)?.q ?? "").trim().toLowerCase();
+      const filtered = q ? tmBundle.tasks.filter((t) => `${t.title} ${t.descriptionPreview} ${t.referenceCode ?? ""} ${t.tags.join(" ")}`.toLowerCase().includes(q)) : tmBundle.tasks;
+      return { raw: { tasks: filtered }, tasks: structuredClone(filtered) };
+    },
+    get_task: () => {
+      const tid = String(p.taskId ?? "");
+      const detail = tmBundle.taskDetails[tid] ?? Object.values(tmBundle.taskDetails)[0];
+      if (!detail) throw new Error(`Task ${tid} not found`);
+      return structuredClone(detail);
+    },
+    wallet_balance: () => structuredClone({ ...tmBundle.balance, chainId: Number(p.chainId ?? tmSnap.config.chainId) }),
+    create_isolated_workspace: () => { const tid = String((p.task as { id?: string } | undefined)?.id ?? p.taskId ?? "task"); return { taskId: tid, workspacePath: breakUi.platform === "linux" ? `/home/dev/.local/share/regents-cloak/taskmarket/workspaces/${tid}` : `C:\\Users\\dev\\AppData\\Local\\Regents\\Cloak\\taskmarket\\workspaces\\${tid}`, promptSeed: `Work strictly inside isolated workspace for ${tid}. Read TASK_BRIEF.md (untrusted brief) and satisfy CHECKS.json.` }; },
+    recommend_model: () => {
+      const rawTask = (p.task ?? p.rawTask) as { id?: string } | undefined;
+      if (rawTask?.id && tmBundle.recommendations[rawTask.id]) return structuredClone(tmBundle.recommendations[rawTask.id]);
+      return { category: "docs-writing", modelId: "inkling-mini-ora-2.6bpw", adapterId: null, rationale: "Balanced local writing & synthesis", fitsHardware: true, installed: false, missingCapability: null };
+    },
     record_outcome: () => { tmSnap.playbookCount += 1; return { entry: p, leaderboard: tmSnap.modelLeaderboard, playbookCount: tmSnap.playbookCount }; },
-    match_playbook: () => ({ matches: [], leaderboard: tmSnap.modelLeaderboard }),
-    export_lora_jsonl: () => ({ outputPath: "preview/lora-training.jsonl", exportedCount: tmSnap.playbookCount }),
+    match_playbook: () => ({ matches: structuredClone(tmBundle.playbookMatches), leaderboard: structuredClone(tmSnap.modelLeaderboard) }),
+    export_lora_jsonl: () => ({ outputPath: tmBundle.exportPath, exportedCount: tmSnap.playbookCount }),
+    legal_status: () => structuredClone(tmBundle.legalStatus),
+    legal_accept: () => { tmBundle.legalStatus = { ...tmBundle.legalStatus, accepted: true, hasLocalReceipt: true, localBundleDigest: tmBundle.legalStatus.currentBundleDigest }; tmSnap.hasLegalReceipt = true; return structuredClone(tmBundle.legalStatus); },
+    action_queue: () => structuredClone(tmBundle.actionQueue),
+    ack_notifications: () => { const cleared = tmSnap.queuedNotificationIds.length; tmSnap.queuedNotificationIds = []; return { cleared, snapshot: structuredClone(tmSnap) }; },
+    reset_corrupt_spend_ledger: () => { tmSnap.lastSpendPersistenceError = null; tmSnap.spendSnapshot.corruptLedgerReason = null; tmSnap.spendSnapshot.quarantinedFile = null; return structuredClone(tmSnap); },
+    cancel_op: () => { const op = tmSnap.operations.find((o) => o.opId === p.opId); if (op) { op.phase = "cancelled"; op.updatedAt = now; } return structuredClone(op ?? null); },
     prepare_op: () => {
       const kind = (p.kind as T.TaskmarketOpKind) ?? "createTask", escrow = Number(p.escrowMicroUsd ?? 0), fee = Number(p.feeCeilingMicroUsd ?? 0);
       const op: T.TaskmarketOperationDto = { opId: `preview-op-${Date.now()}`, kind, phase: "prepared", chainId: tmSnap.config.chainId, taskId: (p.taskId as string) ?? null, workerAddress: (p.workerAddress as string) ?? null, submissionId: (p.submissionId as string) ?? null, artifactId: (p.artifactId as string) ?? null, approvedArtifactSha256: null, idempotencyKey: `idem-${Date.now()}`, approvalSummary: `${kind} (${p.taskId ?? "new"})`, exactEffect: kind === "acceptSubmission" ? "Pay this worker for this task" : `Execute ${kind}`, approvedByHuman: false, biometricVerified: false, approvedMaxMicroUsd: escrow + fee, escrowMicroUsd: escrow, feeCeilingMicroUsd: fee, paymentOutcome: "notStarted", taskActionOutcome: "notStarted", indexingOutcome: "notStarted", refundOutcome: "notApplicable", userMessage: null, lastError: null, createdAt: now, updatedAt: now };
@@ -98,7 +146,16 @@ function handleTaskmarket(action: string, p: Record<string, unknown>): unknown {
   if (action === "import_wallet") return handlers.create_wallet();
   if (action === "approve_op" || action === "execute_op" || action === "retry_op") {
     const op = tmSnap.operations.find((o) => o.opId === p.opId);
-    if (op) Object.assign(op, action === "approve_op" ? { approvedByHuman: true, biometricVerified: Boolean(p.biometricVerified), phase: "approved", updatedAt: now } : { phase: "completed", paymentOutcome: "confirmed", taskActionOutcome: "confirmed", indexingOutcome: "confirmed", updatedAt: now });
+    if (op) {
+      if (action === "approve_op") {
+        Object.assign(op, { approvedByHuman: true, biometricVerified: Boolean(p.biometricVerified), phase: "approved", updatedAt: now });
+      } else {
+        Object.assign(op, {
+          phase: "completed", paymentOutcome: "confirmed", taskActionOutcome: "confirmed", indexingOutcome: "confirmed", updatedAt: now,
+          ...(op.kind === "setWithdrawalAddress" ? { responseJson: { accountRecoveryCode: tmBundle.recoveryCode, withdrawalAddress: op.workerAddress ?? tmSnap.config.withdrawalPins[String(op.chainId)]?.pinnedAddress ?? "" } } : {}),
+        });
+      }
+    }
     return structuredClone(op ?? null);
   }
   return handlers[action] ? handlers[action]() : structuredClone(tmSnap);
@@ -123,6 +180,7 @@ const RPC_HANDLERS: Record<string, (args?: Record<string, unknown>) => unknown> 
   add_ai_profile_entry: (a) => { const now = new Date().toISOString(), entry: T.AiProfileEntry = { id: `preview-${Date.now()}`, category: (a?.category as T.AiProfileCategory) ?? "about_me", text: String(a?.text ?? ""), status: "approved", source: "manual", createdAt: now, updatedAt: now }; aiProfile = { ...aiProfile, entries: [entry, ...aiProfile.entries] }; return structuredClone(entry); },
   scrub_preview: (a) => { const raw = String(a?.text ?? ""), has = /sk-[A-Za-z0-9_-]{8,}/.test(raw); return { scrubbed: raw.replace(/sk-[A-Za-z0-9_-]{8,}/g, "[REDACTED_SECRET]"), secretCount: has ? 1 : 0, secretKinds: has ? ["OpenAI API Key"] : [], entityCount: 0 } satisfies T.ScrubPreviewResult; },
   send_chat_turn: (a) => { const req = a?.request as T.ChatTurnRequest | undefined; return { id: req?.turnId ?? "preview-turn", route: req?.route ?? "local", model: req?.model ?? "cloak-local", reply: "Preview mode: start the Regents Cloak desktop app to run live local or cloud inference.", blocked: false, blockReason: null, failure: null, stopped: false, secretKinds: [], entitiesMasked: 0, costMicroUsd: 0, tokens: null, restoredCount: 0, nearSignature: null, sentRequest: null, guarantees: ["Preview only"], timestamp: new Date().toISOString() } satisfies T.ChatTurnResponse; },
+  get_phase3_runtime_status: () => ({ ...PHASE3_STOPPED, torState: tmBundle.torRunning ? "running" : "stopped", torBootstrapPercent: tmBundle.torRunning ? 100 : 0, torSummary: tmBundle.torRunning ? "Tor running (preview)" : "Tor stopped (preview)" } satisfies T.Phase3RuntimeStatusDto),
   taskmarket_action: (a) => handleTaskmarket(String(a?.action ?? ""), (a?.params ?? {}) as Record<string, unknown>),
 };
 

@@ -1,0 +1,3 @@
+{"state":{"gwPhase":"idle","attestationSaved":false,"depositDisk":"clean","tempoChannels":1,"tempoLockHeld":false,"writerActive":false,"cancelled":false,"attestationLostViol":false,"dupChannelViol":false,"cancelWriteViol":false}}
+{"action":"CorruptTempoDepositDisk","state":{"depositDisk":"corrupt"}}
+{"action":"LoadTempoAndOpenChannel","state":{"tempoChannels":2,"dupChannelViol":true}}

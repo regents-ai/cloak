@@ -1,7 +1,7 @@
 diff --git a/crates/zkapi-clientd/src/indexer.rs b/crates/zkapi-clientd/src/indexer.rs
 --- a/crates/zkapi-clientd/src/indexer.rs
 +++ b/crates/zkapi-clientd/src/indexer.rs
-@@ -1,95 +1,438 @@
+@@ -1,95 +1,460 @@
 +//! Uniform whole-tree indexer client (backported from upstream zkAPI uniform
 +//! snapshot sync to eliminate per-note tree-path and zero-path
 +//! note-selection disclosure).
@@ -379,6 +379,28 @@ diff --git a/crates/zkapi-clientd/src/indexer.rs b/crates/zkapi-clientd/src/inde
 +                    return Err(AuthError::Indexer(
 +                        "tree snapshot root does not match vault currentRoot() at snapshot block".into(),
 +                    ));
++                }
++                let block_num = self
++                    .rpc_call(&anchor.rpc_url, "eth_getBlockByHash", json!([hash, false]))
++                    .await
++                    .ok()
++                    .and_then(|b| b.get("number").cloned())
++                    .and_then(|n| parse_rpc_u64(&n).ok());
++                let latest_num =
++                    parse_rpc_u64(&self.rpc_call(&anchor.rpc_url, "eth_blockNumber", json!([])).await?)?;
++                let lagged = match block_num {
++                    Some(number) => number.saturating_add(INDEXER_MAX_LAG_BLOCKS) < latest_num,
++                    None => true,
++                };
++                if lagged {
++                    let at_latest = self
++                        .call_current_root(&anchor.rpc_url, &vault, json!("latest"))
++                        .await?;
++                    if at_latest != snapshot.root {
++                        return Err(AuthError::Indexer(
++                            "tree snapshot trails latest block and vault currentRoot() has moved".into(),
++                        ));
++                    }
 +                }
 +            }
 +            _ => {

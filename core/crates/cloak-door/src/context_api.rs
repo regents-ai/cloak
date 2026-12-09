@@ -7,10 +7,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use cloak_core::{
-    AiProfileCategory, AiProfileEntry, CheckStatus, ContextPermissionScope, OpKind,
-    PermissionCheckOutcome, PermissionDuration, PrepareOpRequest, PrivacyShield, ProjectProfile,
-    TaskCheckSpec, TaskFilter, TaskmarketController, detect_system_memory_gib,
-    parse_rich_task_detail, parse_rich_task_list, recommend_model_for_task, storage,
+    AiProfileCategory, AiProfileEntry, ContextPermissionScope, PermissionCheckOutcome,
+    PermissionDuration, PrivacyShield, ProjectProfile, SecurityProfile,
+    dispatch_taskmarket_mcp_tool, storage, taskmarket_mcp_tool_definitions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -103,6 +102,8 @@ pub trait ContextBackend: Send + Sync {
     fn release_inference_budget_hold(&self, _hold_id: Uuid) {}
     fn record_inference_spend(&self, _app_id: Uuid, _micro_usd: u64) {}
     fn taskmarket_data_dir(&self) -> PathBuf { storage::default_data_dir() }
+    fn taskmarket_runtime_context(&self) -> Option<(SecurityProfile, Option<u16>, Option<String>)> { None }
+    fn taskmarket_gate(&self) -> Option<Arc<tokio::sync::Mutex<()>>> { None }
 }
 
 pub async fn authorize_scope_grant(
@@ -185,7 +186,7 @@ pub fn capabilities_json() -> Value {
         },
         "grantableScopes": ["read_library_files", "read_ai_profile", "read_memory", "read_projects", "write_drafts"],
         "hardBlockedScopes": ["read_financial_info", "external_publication"],
-        "mcpTools": ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action"]
+        "mcpTools": ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft", "cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op", "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op"]
     })
 }
 
@@ -212,18 +213,17 @@ pub async fn handle_mcp_jsonrpc(backend: &Arc<dyn ContextBackend>, app_id: Uuid,
             "serverInfo": {"name": "regents-cloak-context", "version": "0.8.0"},
             "capabilities": {"tools": {}}
         })),
-        "tools/list" => rpc_ok(id, json!({"tools": [
-            {"name": "cloak_get_profile", "description": "Read approved categories from the user's local Portable AI Profile.", "inputSchema": {"type": "object", "properties": {}}},
-            {"name": "cloak_search_library", "description": "Search approved local Library files on this PC.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, "required": ["query"]}},
-            {"name": "cloak_get_memory", "description": "Read local USER.md and MEMORY.md notes.", "inputSchema": {"type": "object", "properties": {}}},
-            {"name": "cloak_get_projects", "description": "Read saved local Cloak project profiles.", "inputSchema": {"type": "object", "properties": {}}},
-            {"name": "cloak_write_draft", "description": "Write a new non-overwriting Markdown draft into Private Inbox or an approved output Library folder (secrets are blocked).", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "content": {"type": "string"}, "destination": {"type": "string", "enum": ["inbox", "folder"]}, "folderPath": {"type": "string"}}, "required": ["title", "content"]}},
-            {"name": "cloak_tm_list_tasks", "description": "Read-only: list live Taskmarket tasks with economics, eligibility, and prompt-injection safety.", "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}, "mode": {"type": "string"}, "tags": {"type": "string"}, "q": {"type": "string"}, "limit": {"type": "integer"}, "chainId": {"type": "integer"}}}},
-            {"name": "cloak_tm_get_task", "description": "Read-only: inspect a Taskmarket task, get local model recommendation & playbook hints, and optionally create an isolated workspace.", "inputSchema": {"type": "object", "properties": {"taskId": {"type": "string"}, "createWorkspace": {"type": "boolean"}}, "required": ["taskId"]}},
-            {"name": "cloak_tm_list_submissions", "description": "Read-only: list submissions and artifact metadata for a Taskmarket task.", "inputSchema": {"type": "object", "properties": {"taskId": {"type": "string"}}, "required": ["taskId"]}},
-            {"name": "cloak_tm_stage_and_check", "description": "Local-only: stage a deliverable artifact, run narrow structured checks + PrivacyShield leak scan, and return exact failing checks for self-repair.", "inputSchema": {"type": "object", "properties": {"taskId": {"type": "string"}, "sourcePath": {"type": "string"}, "fileName": {"type": "string"}, "mimeType": {"type": "string"}, "role": {"type": "string"}, "checks": {"type": "array"}}, "required": ["taskId", "sourcePath"]}},
-            {"name": "cloak_tm_propose_action", "description": "Propose-only: prepare an unapproved Taskmarket operation awaiting human + biometric approval in Cloak GUI. Never executes or accesses wallet keys.", "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "taskId": {"type": "string"}, "workerAddress": {"type": "string"}, "submissionId": {"type": "string"}, "artifactId": {"type": "string"}, "body": {"type": "object"}, "escrowMicroUsd": {"type": "integer"}, "feeCeilingMicroUsd": {"type": "integer"}}, "required": ["kind"]}},
-        ]})),
+        "tools/list" => {
+            let mut tools = vec![
+                json!({"name": "cloak_get_profile", "description": "Read approved categories from the user's local Portable AI Profile.", "inputSchema": {"type": "object", "properties": {}}}),
+                json!({"name": "cloak_search_library", "description": "Search approved local Library files on this PC.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, "required": ["query"]}}),
+                json!({"name": "cloak_get_memory", "description": "Read local USER.md and MEMORY.md notes.", "inputSchema": {"type": "object", "properties": {}}}),
+                json!({"name": "cloak_get_projects", "description": "Read saved local Cloak project profiles.", "inputSchema": {"type": "object", "properties": {}}}),
+                json!({"name": "cloak_write_draft", "description": "Write a new non-overwriting Markdown draft into Private Inbox or an approved output Library folder (secrets are blocked).", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "content": {"type": "string"}, "destination": {"type": "string", "enum": ["inbox", "folder"]}, "folderPath": {"type": "string"}}, "required": ["title", "content"]}}),
+            ];
+            tools.extend(taskmarket_mcp_tool_definitions());
+            rpc_ok(id, json!({"tools": tools}))
+        }
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or(Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -255,8 +255,23 @@ pub async fn handle_mcp_jsonrpc(backend: &Arc<dyn ContextBackend>, app_id: Uuid,
                         Err(e) => Err(e),
                     }
                 }
-                "cloak_tm_list_tasks" | "cloak_tm_get_task" | "cloak_tm_list_submissions" | "cloak_tm_stage_and_check" | "cloak_tm_propose_action" => {
-                    handle_tm_mcp_tool(&backend.taskmarket_data_dir(), name, &args).await
+                n if n.starts_with("cloak_tm_") => {
+                    let required_scope = match n {
+                        "cloak_tm_stage_and_check" => ContextPermissionScope::ReadLibraryFiles,
+                        "cloak_tm_propose_action" => ContextPermissionScope::WriteDrafts,
+                        "cloak_tm_get_task" if args.get("createWorkspace").and_then(Value::as_bool).unwrap_or(false) => ContextPermissionScope::WriteDrafts,
+                        _ => ContextPermissionScope::ReadProjects,
+                    };
+                    match authorize_scope(backend, app_id, app_name, required_scope, &format!("MCP tool {n}")).await {
+                        Ok(_) => {
+                            let gate = backend.taskmarket_gate();
+                            let _guard = match gate { Some(ref g) => Some(g.lock().await), None => None };
+                            dispatch_taskmarket_mcp_tool(&backend.taskmarket_data_dir(), n, &args, Some(app_name), backend.taskmarket_runtime_context())
+                                .await
+                                .map_err(|(st, code, msg)| DoorFailure::new(StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST), code, msg))
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 _ => return rpc_err(id, -32601, format!("Unknown tool '{name}'"), None),
             };
@@ -269,131 +284,25 @@ pub async fn handle_mcp_jsonrpc(backend: &Arc<dyn ContextBackend>, app_id: Uuid,
     }
 }
 
-fn tm_door_err(e: impl std::fmt::Display) -> DoorFailure { DoorFailure::new(StatusCode::BAD_REQUEST, "taskmarket_error", e.to_string()) }
-fn tm_req_str<'a>(args: &'a Value, k: &str) -> Result<&'a str, DoorFailure> {
-    args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", format!("{k} is required")))
-}
-
-fn is_sensitive_staging_path(data_dir: &std::path::Path, candidate: &std::path::Path) -> bool {
-    let Ok(canon) = std::fs::canonicalize(candidate) else {
-        return true;
-    };
-    if let Ok(tm_dir) = std::fs::canonicalize(data_dir.join("taskmarket")) {
-        let workspaces_dir = tm_dir.join("workspaces");
-        if canon.starts_with(&tm_dir) && !canon.starts_with(&workspaces_dir) {
-            return true;
-        }
-    }
-    let low = canon.to_string_lossy().to_ascii_lowercase();
-    let fname = canon
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    const BLOCKED_SUBSTRS: &[&str] = &[
-        "wallet.seal",
-        "legal-receipts.seal",
-        "pending-pay-",
-        "spend-ledger",
-        "credentials",
-        ".cloakvault",
-        "cli-wallet",
-        "/.ssh/",
-        "\\.ssh\\",
-        "/.aws/",
-        "\\.aws\\",
-        "/.gnupg/",
-        "\\.gnupg\\",
-        "keychain",
-    ];
-    if BLOCKED_SUBSTRS.iter().any(|p| low.contains(p)) {
-        return true;
-    }
-    fname == ".env"
-        || fname.starts_with(".env.")
-        || fname == "id_rsa"
-        || fname == "id_ed25519"
-        || fname == "id_ecdsa"
-        || fname.ends_with(".pem")
-        || fname.ends_with(".p12")
-        || fname.ends_with(".pfx")
-        || fname.ends_with(".seal")
-}
-
-async fn handle_tm_mcp_tool(data_dir: &std::path::Path, name: &str, args: &Value) -> Result<Value, DoorFailure> {
-    let mut c = TaskmarketController::open(data_dir.to_path_buf()).map_err(tm_door_err)?;
-    if !c.config.enabled {
-        return Err(DoorFailure::new(
-            StatusCode::FORBIDDEN,
-            "taskmarket_disabled",
-            "Taskmarket is disabled in Cloak settings; enable Taskmarket before invoking MCP Taskmarket tools.",
-        ));
-    }
-    match name {
-        "cloak_tm_list_tasks" => {
-            let mut filter: TaskFilter = serde_json::from_value(args.clone()).unwrap_or_default();
-            if filter.chain_id.is_none() {
-                filter.chain_id = Some(c.config.chain_id);
-            }
-            let auth = c.resolve_read_auth(None);
-            let raw = c.build_adapter(0).map_err(tm_door_err)?.list_tasks(&filter, auth.as_ref()).await.map_err(tm_door_err)?;
-            let tasks = parse_rich_task_list(&raw, Utc::now());
-            Ok(json!({ "count": tasks.len(), "tasks": tasks }))
-        }
-        "cloak_tm_get_task" => {
-            let auth = c.resolve_read_auth(None);
-            let raw = c.build_adapter(0).map_err(tm_door_err)?.get_task(tm_req_str(args, "taskId")?, auth.as_ref()).await.map_err(tm_door_err)?;
-            let detail = parse_rich_task_detail(&raw, Utc::now());
-            let workspace = if args.get("createWorkspace").and_then(Value::as_bool).unwrap_or(false) { Some(c.create_isolated_workspace(&detail).map_err(tm_door_err)?) } else { None };
-            let rec = recommend_model_for_task(&detail, detect_system_memory_gib().unwrap_or(16), &[]);
-            let examples = c.match_playbook_examples(detail.summary.category.as_deref().unwrap_or(""), &detail.summary.tags, 3);
-            Ok(json!({ "task": detail, "workspace": workspace, "recommendation": rec, "playbookExamples": examples }))
-        }
-        "cloak_tm_list_submissions" => c.list_submissions_and_verify(tm_req_str(args, "taskId")?, None).await.map_err(tm_door_err),
-        "cloak_tm_stage_and_check" => {
-            let (tid, src) = (tm_req_str(args, "taskId")?, tm_req_str(args, "sourcePath")?);
-            let path = PathBuf::from(src);
-            if is_sensitive_staging_path(data_dir, &path) {
-                return Err(DoorFailure::new(StatusCode::FORBIDDEN, "permission_forbidden", "Refusing to stage sensitive credential, key, or Taskmarket internal paths."));
-            }
-            let fname = args.get("fileName").and_then(Value::as_str).map(str::to_string).or_else(|| path.file_name().and_then(|n| n.to_str()).map(str::to_string)).unwrap_or_else(|| "artifact.bin".into());
-            let checks: Vec<TaskCheckSpec> = args.get("checks").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-            let art = c.stage_artifact(tid, &path, &fname, args.get("mimeType").and_then(Value::as_str).unwrap_or("application/octet-stream"), args.get("role").and_then(Value::as_str).unwrap_or("final"), &checks).map_err(tm_door_err)?;
-            let failing: Vec<_> = art.check_report.results.iter().filter(|r| r.status != CheckStatus::Passed).cloned().collect();
-            Ok(json!({
-                "artifact": art,
-                "passedChecks": art.check_report.passed,
-                "failingChecks": failing,
-                "leakScan": art.leak_scan,
-                "binaryUnscanned": art.leak_scan.binary_unscanned,
-                "readyToPropose": art.check_report.passed && art.leak_scan.passed && art.leak_scan.secret_count == 0
-            }))
-        }
-        "cloak_tm_propose_action" => {
-            let req: PrepareOpRequest = serde_json::from_value(args.clone()).map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", format!("invalid propose args: {e}")))?;
-            if matches!(req.kind, OpKind::Withdraw | OpKind::SetWithdrawalAddress) { return Err(DoorFailure::new(StatusCode::FORBIDDEN, "permission_forbidden", "Owner-only withdrawal actions cannot be proposed via MCP.")); }
-            let op = c.prepare_op(req).map_err(tm_door_err)?;
-            Ok(json!({ "operation": op, "status": "awaiting_human_approval", "note": "Proposed only. Human + biometric approval in Cloak GUI is required before execution." }))
-        }
-        _ => Err(DoorFailure::new(StatusCode::BAD_REQUEST, "unknown_tool", format!("Unknown tool '{name}'"))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    struct DummyBackend(PathBuf);
+    use cloak_core::TaskmarketController;
+    struct DummyBackend { dir: PathBuf, allow: bool }
     impl ContextBackend for DummyBackend {
         fn check_permission(&self, _: Uuid, _: &str, _: ContextPermissionScope) -> PermissionCheckOutcome { PermissionCheckOutcome::NeedsPrompt }
-        fn prompt_user<'a>(&'a self, _: Uuid, _: &'a str, _: ContextPermissionScope, _: &'a str) -> BoxFuture<'a, ContextPermissionDecision> { Box::pin(async { ContextPermissionDecision { allowed: false, duration: None, allowed_profile_categories: vec![] } }) }
+        fn prompt_user<'a>(&'a self, _: Uuid, _: &'a str, _: ContextPermissionScope, _: &'a str) -> BoxFuture<'a, ContextPermissionDecision> {
+            let allow = self.allow;
+            Box::pin(async move { ContextPermissionDecision { allowed: allow, duration: None, allowed_profile_categories: vec![] } })
+        }
         fn record_grant_and_consume(&self, _: Uuid, _: &str, _: ContextPermissionScope, _: &ContextPermissionDecision) -> Result<Vec<AiProfileCategory>, String> { Ok(vec![]) }
         fn record_denial(&self, _: Uuid, _: &str, _: ContextPermissionScope, _: &str) {}
         fn read_profile(&self, _: Option<&[AiProfileCategory]>) -> Vec<AiProfileEntry> { vec![] }
         fn read_memory(&self) -> ContextMemorySnapshot { ContextMemorySnapshot { user_md: String::new(), memory_md: String::new() } }
         fn read_projects(&self) -> Vec<ProjectProfile> { vec![] }
         fn search_library(&self, _: &str, _: usize) -> Vec<ContextSearchHit> { vec![] }
-        fn taskmarket_data_dir(&self) -> PathBuf { self.0.clone() }
+        fn taskmarket_data_dir(&self) -> PathBuf { self.dir.clone() }
     }
     async fn call_mcp(b: &Arc<dyn ContextBackend>, body: Value) -> Value {
         let resp = handle_mcp_jsonrpc(b, Uuid::nil(), "test-agent", body.to_string().as_bytes()).await;
@@ -402,10 +311,19 @@ mod tests {
     #[tokio::test]
     async fn mcp_taskmarket_tools_are_read_and_propose_only_with_leak_scan() {
         let tmp = tempfile::tempdir().unwrap();
-        let b: Arc<dyn ContextBackend> = Arc::new(DummyBackend(tmp.path().to_path_buf()));
+        // Unauthorized app MUST be denied before reaching any Taskmarket tool handler.
+        let denied_b: Arc<dyn ContextBackend> = Arc::new(DummyBackend { dir: tmp.path().to_path_buf(), allow: false });
+        for tool in ["cloak_tm_list_tasks", "cloak_tm_stage_and_check", "cloak_tm_propose_action"] {
+            let resp = call_mcp(&denied_b, json!({"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":tool,"arguments":{}}})).await;
+            assert_eq!(resp["error"]["data"]["code"], json!("permission_denied"), "tool {tool} bypassed PermissionCenter");
+        }
+
+        let b: Arc<dyn ContextBackend> = Arc::new(DummyBackend { dir: tmp.path().to_path_buf(), allow: true });
         let list = call_mcp(&b, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        for n in ["cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action"] { assert!(names.contains(&n)); }
+        for n in ["cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op", "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op"] { assert!(names.contains(&n), "missing MCP tool {n}"); }
+        let st = &call_mcp(&b, json!({"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"cloak_tm_status","arguments":{}}})).await["result"]["structuredContent"];
+        assert_eq!(st["enabled"], json!(false));
         // Disabled by default -> MCP tools fail closed!
         let disabled = call_mcp(&b, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"claimTask","taskId":"t1","body":{}}}})).await;
         assert_eq!(disabled["error"]["data"]["code"], json!("taskmarket_disabled"));
@@ -443,7 +361,11 @@ mod tests {
         let sc = &call_mcp(&b, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t1","sourcePath":leak,"checks":[{"kind":"jsonValid"}]}}})).await["result"]["structuredContent"];
         assert_eq!((sc["passedChecks"].clone(), sc["readyToPropose"].clone(), sc["leakScan"]["secretCount"].as_u64().unwrap() >= 1), (json!(true), json!(false), true));
         let op = &call_mcp(&b, json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"claimTask","taskId":"t1","body":{"workerAddress":"0x000000000000000000000000000000000000dEaD"}}}})).await["result"]["structuredContent"]["operation"];
-        assert_eq!((op["phase"].clone(), op["approvedByHuman"].clone(), op["biometricVerified"].clone()), (json!("prepared"), json!(false), json!(false)));
+        assert_eq!((op["phase"].clone(), op["approvedByHuman"].clone(), op["biometricVerified"].clone(), op["proposedBy"].clone()), (json!("prepared"), json!(false), json!(false), json!("test-agent")));
+        let op_id = op["opId"].as_str().unwrap();
+        assert_eq!(call_mcp(&b, json!({"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"cloak_tm_get_op","arguments":{"opId":op_id}}})).await["result"]["structuredContent"]["operation"]["opId"], json!(op_id));
+        assert_eq!(call_mcp(&b, json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"cloak_tm_list_ops","arguments":{"phase":"prepared"}}})).await["result"]["structuredContent"]["count"], json!(1));
+        assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"cloak_tm_reconcile_op","arguments":{"opId":op_id}}})).await.get("error").is_some());
         assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"withdraw","body":{}}}})).await.get("error").is_some());
 
         // Paused blocks new claims via MCP!

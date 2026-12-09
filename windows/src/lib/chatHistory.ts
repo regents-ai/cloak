@@ -104,7 +104,7 @@ export function useChatHistory() {
       reworded: (text: string) => patch((p) => ({ ...p, reworded: text })),
       answer: (m: ChatMessage) => updateChat(chatId, (c) => ({ ...c, messages: [...c.messages, m], pending: c.pending?.turnId === turnId ? { ...c.pending, text: "" } : c.pending })),
       async save(m: ChatMessage) { if (saving) try { if (await keep(chatId)) await write(() => cloakIpc.saveChatMessage(chatId, m)); } catch { if (find(chatId)) setError("Cloak couldn’t save this message. It will stay in memory."); } },
-      end: () => updateChat(chatId, (c) => ({ ...c, pending: null })),
+      end: () => updateChat(chatId, (c) => (c.pending?.turnId === turnId ? { ...c, pending: null } : c)),
     };
   }
 
@@ -112,9 +112,19 @@ export function useChatHistory() {
     const chat = find(id);
     if (!chat || latest.current.busy) return false;
     if (chat.pending) void cloakIpc.stopChatTurn(chat.pending.turnId).catch(() => {});
-    const turnIds = receiptTurnIds(chat); commit((s) => without(s, id));
+    if (chat.pending?.steps) void cloakIpc.stopAgentTask(chat.id).catch(() => {});
+    if (chat.rewording) void cloakIpc.cancelReword(chat.rewording.id).catch(() => {});
+    const prevOpenId = latest.current.openId, turnIds = receiptTurnIds(chat);
+    commit((s) => without(s, id));
     try { await write(() => cloakIpc.deleteChat(id, turnIds)); forgetAttachments([chat]); return true; }
-    catch { commit((s) => ({ ...s, list: [...s.list, { ...chat, pending: null }].sort((a, b) => b.created - a.created) })); setError("Cloak couldn’t delete this chat. Try again."); return false; }
+    catch {
+      commit((s) => {
+        const list = s.list.some((c) => c.id === id) ? s.list : [...s.list, { ...chat, pending: null, rewording: null }].sort((a, b) => b.created - a.created);
+        return { ...s, list, openId: prevOpenId === id ? id : s.openId };
+      });
+      setError("Cloak couldn’t delete this chat. Try again.");
+      return false;
+    }
   }
 
   async function change(saving: boolean): Promise<boolean> {
@@ -123,6 +133,7 @@ export function useChatHistory() {
     stored.forEach((c) => {
       if (c.pending) void cloakIpc.stopChatTurn(c.pending.turnId).catch(() => {});
       if (c.pending?.steps) void cloakIpc.stopAgentTask(c.id).catch(() => {});
+      if (c.rewording) void cloakIpc.cancelReword(c.rewording.id).catch(() => {});
     });
     try {
       await write(() => cloakIpc.setChatSaving(saving, turnIds));

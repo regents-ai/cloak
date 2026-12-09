@@ -1,6 +1,8 @@
 //! Cross-rail bridging via Relay Protocol (`https://api.relay.link`) across
 //! Arc (5042), Base (8453), Tempo (4217), and Ethereum (1) with zero arbitrary calldata.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use alloy::network::TransactionBuilder;
 use alloy::primitives::{Address, Bytes, B256, U256};
 use alloy::providers::{Provider, ProviderBuilder};
@@ -245,6 +247,25 @@ pub async fn relay_tempo_deposit(network: &Network, key: B256, to: Address, amou
     Ok(json!({ "txHash": format!("{tx_hash:#x}"), "chainId": TEMPO_CHAIN_ID, "from": format!("{from:#x}"), "to": format!("{to:#x}"), "amountMicros": amount_micros, "confirmed": true }))
 }
 
+const PERMIT_MAX_FUTURE_VALID_AFTER_SECS: u64 = 300;
+const PERMIT_MAX_LIFETIME_SECS: u64 = 86_400;
+
+fn validate_permit_window(valid_after: u64, valid_before: u64, now_secs: u64) -> Result<(), Stop> {
+    if valid_before <= valid_after {
+        return Err(Stop::failed("Relay permit validBefore must exceed validAfter"));
+    }
+    if valid_before <= now_secs {
+        return Err(Stop::failed("Relay permit has already expired (validBefore <= now)"));
+    }
+    if valid_after > now_secs.saturating_add(PERMIT_MAX_FUTURE_VALID_AFTER_SECS) {
+        return Err(Stop::failed("Relay permit validAfter is too far in the future"));
+    }
+    if valid_before.saturating_sub(now_secs) > PERMIT_MAX_LIFETIME_SECS {
+        return Err(Stop::failed("Relay permit validBefore exceeds 24h safety bound"));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn relay_base_permit(
     network: &Network, key: B256, request_id: &str, permit_api: &str,
@@ -254,12 +275,18 @@ pub async fn relay_base_permit(
     if to.is_zero() { return Err(Stop::failed("Relay permit recipient cannot be zero")); }
     if !is_valid_request_id(request_id) { return Err(Stop::failed("invalid Relay requestId")); }
     if permit_api != "swap" && permit_api != "bridge" { return Err(Stop::failed(format!("unsupported Relay permit api '{permit_api}'"))); }
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Stop::failed("system clock before unix epoch"))?
+        .as_secs();
+    validate_permit_window(valid_after, valid_before, now_secs)?;
     let pk = signer(key)?;
     let from = pk.address();
-    if let Ok(bal) = with_base_rpc(network, |base| async move { Ok(IERC20::new(BASE_USDC, &base).balanceOf(from).call().await?) }).await {
-        if bal < U256::from(amount_micros.0) {
-            return Err(Stop::new(Code::NoFunds, "insufficient Base USDC balance for gasless Relay permit"));
-        }
+    let bal = with_base_rpc(network, |base| async move {
+        Ok(IERC20::new(BASE_USDC, &base).balanceOf(from).call().await?)
+    }).await?;
+    if bal < U256::from(amount_micros.0) {
+        return Err(Stop::new(Code::NoFunds, "insufficient Base USDC balance for gasless Relay permit"));
     }
     let digest = base_receive_with_authorization_digest(from, to, amount_micros.0, valid_after, valid_before, nonce);
     let sig_hex = sign_hash_hex(&pk, &digest, Some("EIP-3009 sign failed"))?;
@@ -302,6 +329,17 @@ mod tests {
         for bad in ["not-hex", "0x1234", "0xdeadbeef&extra=1", "../etc/passwd"] {
             assert!(!is_valid_request_id(bad));
         }
+    }
+
+    #[test]
+    fn permit_window_rejects_inverted_expired_and_unbounded_bounds() {
+        let now = 1_800_000_000u64;
+        assert!(validate_permit_window(now - 60, now + 600, now).is_ok());
+        assert!(validate_permit_window(now + 600, now + 600, now).is_err());
+        assert!(validate_permit_window(now + 601, now + 600, now).is_err());
+        assert!(validate_permit_window(now - 600, now, now).is_err());
+        assert!(validate_permit_window(now + 301, now + 900, now).is_err());
+        assert!(validate_permit_window(now, now + PERMIT_MAX_LIFETIME_SECS + 1, now).is_err());
     }
 
     #[test]

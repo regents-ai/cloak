@@ -12,6 +12,7 @@ import { isQuoteExpired, shortShieldedAddress } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import { errText } from "../lib/format";
 import { useAsyncAction, useKeyedAsync, useTauriEvent } from "../lib/hooks";
+import { createRefreshLock } from "../lib/stateHelpers";
 
 const OP_META: Record<PrivacyPoolsOpKind, { title: string; verb: string; btn: string; Icon: typeof Send; needsRcpt: boolean; primary?: boolean }> = {
   deposit: { title: "Privacy Pools Deposit", verb: "Deposit", btn: "Deposit", Icon: ArrowDownLeft, needsRcpt: false, primary: true },
@@ -35,7 +36,7 @@ export function PrivacyPoolsPanel({
   const [opModal, setOpModal] = useState<{ kind: PrivacyPoolsOpKind; asset?: string; amount?: string; noteCommitment?: string } | null>(null);
   const [form, setForm] = useState({ asset: "ETH", amount: "", recipient: "", preferYield: false, ragequitAck: false });
   const [plan, setPlan] = useState<PrivacyPoolsPreparedPlanDto | null>(null), [executed, setExecuted] = useState<PrivacyPoolsExecutedReplyDto | null>(null);
-  const id = useId(), refreshSeqRef = useRef(0), refreshingRef = useRef(false), syncingRef = useRef(syncing);
+  const id = useId(), refreshLockRef = useRef(createRefreshLock()), syncingRef = useRef(syncing);
   syncingRef.current = syncing;
   const { nowUnix, secondsLeft } = useQuoteCountdown(plan?.expiresAtUnix), planExpired = plan ? isQuoteExpired(plan.expiresAtUnix, nowUnix) : false;
 
@@ -57,18 +58,22 @@ export function PrivacyPoolsPanel({
   });
 
   const refreshAll = useCallback(async (force = false) => {
-    if (refreshingRef.current && !force) return;
-    refreshingRef.current = true;
-    const seq = ++refreshSeqRef.current; setLoading(true); setLoadingPoolStats(false); setErrorMsg(null);
+    const seq = refreshLockRef.current.beginRefresh(force);
+    if (seq === null) return;
+    setLoading(true); setLoadingPoolStats(false); setErrorMsg(null);
     try {
       const st = await shieldedWalletIpc.privacyPoolsState();
-      if (refreshSeqRef.current !== seq) return;
-      setState(st); setLoading(false); refreshingRef.current = false;
+      if (!refreshLockRef.current.isCurrent(seq)) return;
+      setState(st);
       if (st.supportedOnChain && onlineAllowed && !syncingRef.current) {
         setLoadingPoolStats(true);
-        void shieldedWalletIpc.poolStats("privacy_pools_v2").then((ps) => { if (refreshSeqRef.current === seq && ps) setPoolStats(ps); }).catch(() => {}).finally(() => { if (refreshSeqRef.current === seq) setLoadingPoolStats(false); });
+        void shieldedWalletIpc.poolStats("privacy_pools_v2").then((ps) => { if (refreshLockRef.current.isCurrent(seq) && ps) setPoolStats(ps); }).catch(() => {}).finally(() => { if (refreshLockRef.current.isCurrent(seq)) setLoadingPoolStats(false); });
       }
-    } catch (err) { if (refreshSeqRef.current === seq) { setErrorMsg(errText(err)); setLoading(false); refreshingRef.current = false; } }
+    } catch (err) {
+      if (refreshLockRef.current.isCurrent(seq)) setErrorMsg(errText(err));
+    } finally {
+      if (refreshLockRef.current.endRefresh(seq)) setLoading(false);
+    }
   }, [onlineAllowed]);
 
   useEffect(() => { setPlan(null); setExecuted(null); setForm((f) => ({ ...f, ragequitAck: false })); prepareAct.clearError(); execAct.clearError(); setOpModal((p) => (execAct.busy ? p : null)); void refreshAll(true); }, [network, refreshAll]);
@@ -81,15 +86,15 @@ export function PrivacyPoolsPanel({
     setPlan(null); setExecuted(null); setStepLabel(null); prepareAct.clearError(); execAct.clearError();
   };
   const runOp = (kind: "prewarm" | "sync" | "reconcile", fn: () => Promise<PrivacyPoolsLiveStateDto>, msg: string) => {
-    const seq = ++refreshSeqRef.current;
+    const seq = refreshLockRef.current.bump();
     return void panelOp.run(kind, async () => {
       setErrorMsg(null); setArtifactProg(null);
       try {
         const next = await fn();
-        if (refreshSeqRef.current !== seq) return;
+        if (!refreshLockRef.current.isCurrent(seq)) return;
         setState(next); onAnnounce(msg);
-        if (kind === "sync") { const ps = await shieldedWalletIpc.poolStats("privacy_pools_v2").catch(() => null); if (refreshSeqRef.current === seq && ps) setPoolStats(ps); }
-      } finally { if (refreshSeqRef.current === seq) setArtifactProg(null); }
+        if (kind === "sync") { const ps = await shieldedWalletIpc.poolStats("privacy_pools_v2").catch(() => null); if (refreshLockRef.current.isCurrent(seq) && ps) setPoolStats(ps); }
+      } finally { if (refreshLockRef.current.isCurrent(seq)) setArtifactProg(null); }
     });
   };
 
@@ -112,8 +117,8 @@ export function PrivacyPoolsPanel({
         badge={<StatusPill tone={state?.perTxTorIsolated && transportMode === "tor" ? "green" : "amber"} icon={<Lock aria-hidden="true" className="h-3 w-3" />}>{transportMode === "tor" ? "Per-tx Tor circuit" : "Tor required for isolation"}</StatusPill>}
         subtitle={`${state?.chainName ?? network} · Bulk-only ASP firewall · Groth16 BN254`}
         actions={<>
-          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!onlineAllowed || !sidecarVerified || panelOp.busy} onClick={() => runOp("sync", () => shieldedWalletIpc.privacyPoolsSync(), "Privacy Pools v2 ASP state synced")}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${panelOp.busyKey === "sync" ? "animate-spin" : ""}`} /><span>{panelOp.busyKey === "sync" ? "Syncing ASP…" : "Sync ASP"}</span></button>
-          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!onlineAllowed || !sidecarVerified || panelOp.busy} onClick={() => runOp("prewarm", () => shieldedWalletIpc.privacyPoolsPrewarm(), "Privacy Pools v2 circuits verified & cached")}><Download aria-hidden="true" className="h-3.5 w-3.5" /><span>{panelOp.busyKey === "prewarm" ? (artifactProg ? `Circuit ${artifactProg.done}/${artifactProg.total}…` : "Pre-warming…") : state?.artifactsReady ? "Verify circuits" : "Pre-warm circuits"}</span></button>
+          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!onlineAllowed || !sidecarVerified || panelOp.busy} onClick={() => runOp("sync", () => shieldedWalletIpc.privacyPoolsSync(), "Privacy Pools v2 ASP state synced")}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${panelOp.isBusy("sync") ? "animate-spin" : ""}`} /><span>{panelOp.isBusy("sync") ? "Syncing ASP…" : "Sync ASP"}</span></button>
+          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!onlineAllowed || !sidecarVerified || panelOp.busy} onClick={() => runOp("prewarm", () => shieldedWalletIpc.privacyPoolsPrewarm(), "Privacy Pools v2 circuits verified & cached")}><Download aria-hidden="true" className="h-3.5 w-3.5" /><span>{panelOp.isBusy("prewarm") ? (artifactProg ? `Circuit ${artifactProg.done}/${artifactProg.total}…` : "Pre-warming…") : state?.artifactsReady ? "Verify circuits" : "Pre-warm circuits"}</span></button>
         </>}>
         {state && !state.workerAvailable && (
           <AlertBanner tone="warn" title="Privacy Pools v2 proving worker not ready on this device" actions={syncing || loading || loadingPoolStats ? <span className="inline-flex items-center gap-1.5 text-[12px] text-sec"><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />{syncing ? "Waiting for sync…" : "Refreshing…"}</span> : <button type="button" className="cloak-btn-secondary" onClick={() => void refreshAll()}>Refresh</button>}>
@@ -151,7 +156,7 @@ export function PrivacyPoolsPanel({
 
       {inFlight.length > 0 && (
         <SectionCard title="In-Flight Recovery" icon={<Wrench aria-hidden="true" className="h-4 w-4" />} className="p-5 space-y-2.5"
-          actions={<button type="button" className="cloak-btn-secondary" disabled={!onlineAllowed || panelOp.busy} onClick={() => runOp("reconcile", () => shieldedWalletIpc.privacyPoolsReconcile(), "Reconciled in-flight Privacy Pools operations")}>{panelOp.busyKey === "reconcile" ? "Reconciling…" : "Reconcile all"}</button>}>
+          actions={<button type="button" className="cloak-btn-secondary" disabled={!onlineAllowed || panelOp.busy} onClick={() => runOp("reconcile", () => shieldedWalletIpc.privacyPoolsReconcile(), "Reconciled in-flight Privacy Pools operations")}>{panelOp.isBusy("reconcile") ? "Reconciling…" : "Reconcile all"}</button>}>
           <ul className="divide-y divide-hairline text-[12px]">{inFlight.map((row) => (
             <li key={row.opId} className="flex flex-wrap items-center justify-between gap-2 py-2">
               <div><span className="font-semibold">{row.kind}</span> · <code className="font-mono-cloak text-sec">{row.opId}</code>{row.txHash && <> · <code className="font-mono-cloak">{shortShieldedAddress(row.txHash)}</code></>}</div>

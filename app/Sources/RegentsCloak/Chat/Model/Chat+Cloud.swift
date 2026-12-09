@@ -251,7 +251,9 @@ extension Chat {
         conversations.insert(built.conversation, at: 0)
         selection = built.conversation.id
         draft = built.draft
-        openDraftCloudReview()
+        // Defer presenting the cloud review sheet until CloudContinuationSheet finishes dismissing
+        // so AppKit never drops a same-tick sibling sheet swap.
+        pendingDraftReviewAfterContinuation = true
     }
 
     func openCloudReview(for turn: UUID, in id: UUID, allowDegradedNeural: Bool = false) {

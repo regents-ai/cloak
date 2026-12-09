@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, ArrowLeftRight, ArrowUpRight, CheckCircle2, Cloud, Download, FolderOpen, KeyRound, Lock, Play, Plus, QrCode, RefreshCw, ShieldCheck, Slash, Square, Upload, Wallet, XCircle } from "lucide-react";
 import { PROOF_FRESHNESS_OPTS, VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime, type AppStateSnapshot, type ChainBalanceSummaryDto, type FirewallRulePatch, type MemoryDto, type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness, type ProviderCredentialsStatusDto, type ProviderDefinitionDto, type VaultExportResultDto, type VaultImportResultDto, type VaultInspectResultDto, type VaultWalletDto, type VaultWalletKind, type VeniceConnectionCheckDto, type VeniceCreditBalanceDto, type VenicePays } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
@@ -139,18 +139,26 @@ export function PrivateCloudView({
   const [nearModel, setNearModel] = useState(NEAR_DEFAULT_MODEL), [nearProof, setNearProof] = useState<NearAttestationResultDto | null>(null), [veniceCheck, setVeniceCheck] = useState<VeniceConnectionCheckDto | null>(null);
   const fw = state.firewallSnapshot, profile = state.securityProfile, termsAccepted = state.walletTermsAccepted;
   const allowedTabs = allowedCloudTabsForProfile(profile), activeTab = resolveCloudTab(selectedTab, profile), daemonAct = useKeyedAsync();
+  const balSeqRef = useRef(0), cloudSeqRef = useRef(0);
 
   const refreshBalAct = useAsyncAction(async (): Promise<VeniceCreditBalanceDto | null> => {
     const canReadVenice = profile === "privateCloud" && (termsAccepted || Boolean(creds?.hasVeniceKey));
     if (!termsAccepted && !canReadVenice) return null;
+    const seq = ++balSeqRef.current;
     const [next, vc] = await Promise.all([termsAccepted ? cloakIpc.getWalletBalances().catch(() => null) : Promise.resolve(null), canReadVenice ? cloakIpc.getVeniceCreditBalance().catch(() => null) : Promise.resolve(null)]);
+    if (balSeqRef.current !== seq) return null;
     if (next) setBalances(next); if (vc) setVeniceCredit(vc); return vc;
   });
   const refreshBalances = useCallback(async () => (await refreshBalAct.run()) ?? null, [refreshBalAct.run]);
   const refreshCloudState = useCallback(async () => {
+    const seq = ++cloudSeqRef.current, balSeq = ++balSeqRef.current;
     const [status, list, bal, p3] = await Promise.all([cloakIpc.getProviderCredentialsStatus(), cloakIpc.listVaultWallets(), termsAccepted ? cloakIpc.getWalletBalances().catch(() => null) : Promise.resolve(null), cloakIpc.getPhase3RuntimeStatus().catch(() => null)]);
+    if (cloudSeqRef.current !== seq) return;
     const vc = profile === "privateCloud" && (termsAccepted || status.hasVeniceKey) ? await cloakIpc.getVeniceCreditBalance().catch(() => null) : null;
-    setCreds(status); onCredentialsUpdated(status); setWallets(list); if (bal) setBalances(bal); if (vc) setVeniceCredit(vc); if (p3) onPhase3StatusUpdated(p3);
+    if (cloudSeqRef.current !== seq) return;
+    setCreds(status); onCredentialsUpdated(status); setWallets(list);
+    if (balSeqRef.current === balSeq) { if (bal) setBalances(bal); if (vc) setVeniceCredit(vc); }
+    if (p3) onPhase3StatusUpdated(p3);
   }, [onCredentialsUpdated, onPhase3StatusUpdated, termsAccepted, profile]);
   useEffect(() => { void refreshCloudState(); }, [refreshCloudState, profile, termsAccepted]);
   useEffect(() => { void cloakIpc.listProviderDefinitions().then((list) => { if (Array.isArray(list)) setProviderDefs(list); }).catch(() => {}); }, []);
@@ -403,7 +411,7 @@ export function PrivateCloudView({
               <SubtlePanel className="p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2"><span className="text-[13px] font-semibold">Tor</span><StatusPill tone={phase3Status?.torState === "running" ? "green" : phase3Status?.torState === "error" ? "red" : "neutral"}>{phase3Status?.torState === "running" ? "Connected" : phase3Status?.torState === "bootstrapping" ? `Connecting ${phase3Status.torBootstrapPercent}%` : "Stopped"}</StatusPill></div>
-                  <DaemonToggleBtn running={phase3Status?.torState === "running"} busy={daemonAct.busyKey === "tor"} disabled={daemonAct.busyKey === "tor" || (torStop !== null && !torStop.startAgain)} stopLabel="Stop Tor" startLabel={torStop?.startAgain ? "Start Again" : "Start Tor"} onClick={() => toggleDaemon("tor")} />
+                  <DaemonToggleBtn running={phase3Status?.torState === "running"} busy={daemonAct.isBusy("tor")} disabled={daemonAct.isBusy("tor") || (torStop !== null && !torStop.startAgain)} stopLabel="Stop Tor" startLabel={torStop?.startAgain ? "Start Again" : "Start Tor"} onClick={() => toggleDaemon("tor")} />
                 </div>
                 <div className="space-y-1"><ProgressBar percent={phase3Status?.torBootstrapPercent ?? 0} label="Tor connection progress" /><div className="flex items-start justify-between gap-3 text-[11.5px]"><p className="h-12 min-w-0 leading-4 line-clamp-3 text-sec" title={torWords}>{torStop ? <><span className="font-medium text-ink">{torStop.title}</span> {torStop.remedy}</> : torWords}</p><span className="inline-flex shrink-0 items-center gap-1 leading-4 font-medium text-ok"><Lock aria-hidden="true" className="h-3 w-3" />Cover traffic always on ({phase3Status?.coverTargetCount ?? 0} pages)</span></div></div>
               </SubtlePanel>
@@ -414,13 +422,13 @@ export function PrivateCloudView({
                     <p className="h-12 text-[11.5px] leading-4 line-clamp-3 text-sec" title={vmWords}>{vmStop ? <><span className="font-medium text-ink">{vmStop.title}</span> {vmStop.remedy}</> : vmWords}</p>
                     <KvList className="space-y-0.5 text-[11.5px]" rows={[{ label: "Memory", value: memory ? (memory.total === null ? "Can't be measured" : formatBytes(memory.total)) : "Measuring…" }, { label: "Last check", value: lastCheckText(phase3Status?.vmLastCheck ?? null) }]} />
                   </div>
-                  <DaemonToggleBtn running={phase3Status?.vmState === "running"} busy={daemonAct.busyKey === "vm"} disabled={daemonAct.busyKey === "vm" || (phase3Status?.vmState !== "running" && !preflight?.ready)} stopLabel="Stop VM" startLabel={vmStop?.startAgain ? "Start Again" : "Start Sealed VM"} onClick={() => toggleDaemon("vm")} />
+                  <DaemonToggleBtn running={phase3Status?.vmState === "running"} busy={daemonAct.isBusy("vm")} disabled={daemonAct.isBusy("vm") || (phase3Status?.vmState !== "running" && !preflight?.ready)} stopLabel="Stop VM" startLabel={vmStop?.startAgain ? "Start Again" : "Start Sealed VM"} onClick={() => toggleDaemon("vm")} />
                 </div>
                 {(preflight?.checks.length ?? 0) > 0 && <ul className="grid gap-1.5 sm:grid-cols-2">{preflight!.checks.map((item) => <li key={item.id} className="flex items-start gap-2 rounded-[6px] border border-hairline bg-card px-2.5 py-2 text-[11.5px]">{item.ok ? <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" /> : <XCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" />}<div className="min-w-0"><p className="font-medium leading-tight">{item.label}</p><p className="truncate text-[11px] text-muted">{item.detail}</p></div></li>)}</ul>}
                 {remediation && <div className="space-y-1.5"><p className="text-[11.5px] font-medium text-warn">{remediation[0]}</p><CopySnippet value={remediation[1]} label={remediation[2]} onCopied={onAnnounce} /></div>}
                 {phase3Error && <p role="alert" className="text-[12px] text-err">{phase3Error}</p>}
               </SubtlePanel>
-              {termsAccepted ? <Suspense fallback={null}><ZkApiFundsSection vmRunning={phase3Status?.vmState === "running"} stop={cloudStop?.stop ?? null} starting={daemonAct.busyKey === (cloudStop?.part === "tor" ? "tor" : "vm")} onStartAgain={() => toggleDaemon(cloudStop?.part === "tor" ? "tor" : "vm")} autoWithdraw={state.autoWithdrawBeforeExpiry} onStateUpdated={onStateUpdated} onBalancesChanged={refreshBalances} onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })} onAnnounce={onAnnounce} /></Suspense> : termsPrompt}
+              {termsAccepted ? <Suspense fallback={null}><ZkApiFundsSection vmRunning={phase3Status?.vmState === "running"} stop={cloudStop?.stop ?? null} starting={daemonAct.isBusy(cloudStop?.part === "tor" ? "tor" : "vm")} onStartAgain={() => toggleDaemon(cloudStop?.part === "tor" ? "tor" : "vm")} autoWithdraw={state.autoWithdrawBeforeExpiry} onStateUpdated={onStateUpdated} onBalancesChanged={refreshBalances} onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })} onAnnounce={onAnnounce} /></Suspense> : termsPrompt}
             </ProviderCard>
           )}
         </>

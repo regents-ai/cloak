@@ -276,11 +276,11 @@ impl NearSidecarClient {
                 .with_detail(format!("starting cloak-near: {e}"))
         })?;
         let pid = child.id().unwrap_or(0);
-        NEAR_HELPER_PID.store(pid, std::sync::atomic::Ordering::SeqCst);
         let _job = child.id().and_then(|pid| cloak_core::ProcessJobObject::attach_pid(pid).ok());
         let stdin = child.stdin.take().ok_or_else(|| io_err("stdin"))?;
         let stdout = BufReader::new(child.stdout.take().ok_or_else(|| io_err("stdout"))?);
-        Ok(RunningHelper { path: self.sidecar_path.clone(), child, stdin, stdout, _job })
+        NEAR_HELPER_PID.store(pid, std::sync::atomic::Ordering::SeqCst);
+        Ok(RunningHelper { path: self.sidecar_path.clone(), pid, child, stdin, stdout, _job })
     }
 }
 
@@ -311,10 +311,25 @@ static NEAR_HELPER: tokio::sync::Mutex<Option<RunningHelper>> = tokio::sync::Mut
 
 struct RunningHelper {
     path: PathBuf,
+    pid: u32,
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     _job: Option<cloak_core::ProcessJobObject>,
+}
+
+impl Drop for RunningHelper {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+        if self.pid > 0 {
+            let _ = NEAR_HELPER_PID.compare_exchange(
+                self.pid,
+                0,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        }
+    }
 }
 
 fn fresh_tor_identity() -> String {
@@ -1022,9 +1037,29 @@ impl CompositeUpstreamAdapter {
         src().await.map_err(|s| unavail(s.message).with_detail(s.detail))
     }
 
-    fn load_tempo_deposit(&self) -> Option<Value> {
-        let val: Value = serde_json::from_slice(&std::fs::read(self.tempo_deposit_path.as_ref()?).ok()?).ok()?;
-        (!val.is_null()).then_some(val)
+    fn load_tempo_deposit(&self) -> Result<Option<Value>, DoorFailure> {
+        let Some(path) = self.tempo_deposit_path.as_ref() else {
+            return Ok(None);
+        };
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(DoorFailure::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "tempo_deposit_corrupt",
+                    "Could not read Tempo deposit state; refusing to open a duplicate Tempo channel.",
+                ).with_detail(format!("reading {}: {e}", path.display())));
+            }
+        };
+        let val: Value = serde_json::from_slice(&bytes).map_err(|e| {
+            DoorFailure::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tempo_deposit_corrupt",
+                "Tempo deposit state file is corrupted; refusing to open a duplicate Tempo channel.",
+            ).with_detail(format!("parsing {}: {e}", path.display()))
+        })?;
+        Ok((!val.is_null()).then_some(val))
     }
 
     fn require_compat_key(&self, route: DoorRoute) -> Result<String, DoorFailure> {
@@ -1124,10 +1159,17 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     };
                     let _lock = self.tempo_gate.lock().await;
                     let sender = self.vm_sender_client().ok_or_else(cloak_stopped)?;
+                    let deposit = self.load_tempo_deposit()?;
                     let deposit_path = self.tempo_deposit_path.clone();
-                    sender.boundless_chat_completion(&key, self.load_tempo_deposit(), &openai_body, identity, false, move |new_state| {
-                        if let Some(p) = &deposit_path { write_owner_only_atomically(p, new_state).map_err(|e| e.to_string())?; }
-                        Ok(())
+                    sender.boundless_chat_completion(&key, deposit, &openai_body, identity, false, move |new_state| {
+                        if let Some(p) = &deposit_path {
+                            write_owner_only_atomically(p, new_state).map_err(|e| e.to_string())?;
+                            Ok(())
+                        } else if !new_state.is_empty() && new_state.trim_ascii() != b"null" {
+                            Err("tempo_deposit_path is not configured; refusing to acknowledge unpersisted Tempo channel deposit".into())
+                        } else {
+                            Ok(())
+                        }
                     }).await
                 }
                 DoorRoute::Surplus => {
@@ -1155,7 +1197,11 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             Ok(())
                         },
                     ).await?;
-                    if signed && let Some(w) = &writer { let _ = w(None); }
+                    if signed && let Some(w) = &writer
+                        && let Err(err) = w(None)
+                    {
+                        eprintln!("SurplusPaymentGuard failed to clear after settled turn: {err}");
+                    }
                     Ok(res.body)
                 }
                 DoorRoute::Zkapi => {
@@ -1390,5 +1436,27 @@ mod tests {
         assert_eq!(NearRoute::pick(true, None), None);
         assert_eq!(NearRoute::pick(true, Some(socks)), Some(NearRoute::Tor(socks)));
         assert_eq!(NearRoute::pick(false, None), Some(NearRoute::Direct));
+        shutdown_near_helper();
+        assert_eq!(NEAR_HELPER_PID.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn p0_tempo_corrupt_deposit_and_missing_path_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let dep_path = dir.path().join("tempo-deposit.json");
+        std::fs::write(&dep_path, b"{corrupt-tempo-json").unwrap();
+        let mut creds = EncryptedCredentialStore::open(dir.path().join("creds.sealed"), SecretStore::new(dir.path())).unwrap();
+        creds.create_wallet(WalletKind::Tempo, "Tempo").unwrap();
+        let creds = Arc::new(Mutex::new(creds));
+        let settings = Arc::new(Mutex::new(CloudRouteSettings::default()));
+        let (vm_addr, _) = fake_sender("vm", venice_named("vm"));
+        let opened = Arc::new(AtomicUsize::new(0));
+        let adapter = CompositeUpstreamAdapter::new(Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()), Arc::clone(&creds), Arc::clone(&settings))
+            .with_tempo_deposit_path(Some(dep_path));
+        adapter.set_vm_sender_client(Some(counted(vm_addr, &opened)));
+
+        let err = adapter.complete(DoorRoute::Tempo, br#"{"model":"m","messages":[]}"#.to_vec(), &fresh_64_hex_identity()).await.unwrap_err();
+        assert_eq!(err.code, "tempo_deposit_corrupt");
+        assert_eq!(opened.load(Ordering::SeqCst), 0, "must never contact sender when deposit state is corrupt");
     }
 }

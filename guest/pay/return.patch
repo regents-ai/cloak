@@ -1,14 +1,6 @@
 --- a/internal/zkapi/address_return.go
 +++ b/internal/zkapi/address_return.go
-@@ -7,6 +7,7 @@
- 	"math/big"
- 	"os"
- 	"strings"
-+	"time"
- )
- 
- type addressReturnRecord struct {
-@@ -71,7 +72,7 @@
+@@ -71,7 +71,7 @@
  	_, _, status, err := h.returnSnapshot(ctx)
  	return status, err
  }
@@ -17,7 +9,7 @@
  	if record.Pending != nil {
  		return errors.New("recover the saved transaction before returning public ETH")
  	}
-@@ -85,13 +86,25 @@
+@@ -85,13 +85,24 @@
  	var wallet struct {
  		HasNote *bool `json:"has_note"`
  		Pending bool  `json:"pending_request"`
@@ -34,17 +26,16 @@
  		return errors.New("withdraw the private balance and finish settlement before returning public ETH")
  	}
 +	if *wallet.HasNote {
-+		// Only query on-chain note status when the note has reached its 30-day
-+		// expiry so closed/expired notes never strand remaining public ETH.
-+		expired := wallet.Note != nil && wallet.Note.ExpiryTs > 0 && time.Now().Unix() >= int64(wallet.Note.ExpiryTs)
-+		if !expired || !h.isClosedNoteOnChain(ctx, config, wallet.Note.NoteID) {
++		// Always query on-chain note status when note metadata is present so
++		// already-closed or expired notes never strand remaining public ETH.
++		if wallet.Note == nil || !h.isClosedNoteOnChain(ctx, config, wallet.Note.NoteID) {
 +			return errors.New("withdraw the private balance and finish settlement before returning public ETH")
 +		}
 +	}
  	return nil
  }
  func (h *FundingHandler) QuoteAddressReturn(ctx context.Context, destination, amountWei string) (AddressPaymentQuote, error) {
-@@ -112,7 +125,7 @@
+@@ -112,7 +123,7 @@
  	if strings.EqualFold(destination, record.Address) {
  		return quote, errors.New("return destination must differ from the funding address")
  	}
@@ -53,7 +44,7 @@
  		return quote, err
  	}
  	sweep := amountWei == ""
-@@ -141,7 +154,7 @@
+@@ -141,7 +152,7 @@
  	if err != nil {
  		return status, err
  	}

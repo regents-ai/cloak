@@ -55,6 +55,8 @@ final class Updates: NSObject {
                 UserDefaults.standard.set(updater.automaticallyChecksForUpdates, forKey: Self.savedAutoCheckKey)
             }
             updater.automaticallyChecksForUpdates = false
+            if updaterStarted { userDriver.dismissUpdateInstallation() }
+            statusPresenter.dismiss()
         }
     }
 
@@ -104,6 +106,9 @@ final class Updates: NSObject {
 }
 
 extension Updates: @preconcurrency SPUUpdaterDelegate {
+    func updaterMayCheck(forUpdates updater: SPUUpdater) -> Bool {
+        updatesEnabled && profileAllowsClearnetUpdates
+    }
     func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
         let error = error as NSError
         guard !(error.domain == SUSparkleErrorDomain && error.code == Int(SUError.noUpdateError.rawValue)) else { return }
@@ -130,6 +135,9 @@ private final class CloakUpdateUserDriver: SPUStandardUserDriver {
     }
 
     override func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        guard AppSettings.securityProfile(in: .standard) == .privateCloud else {
+            super.dismissUpdateInstallation(); acknowledgement(); return
+        }
         let nsError = error as NSError
         let reason = (nsError.userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber)?.intValue
         let isUpToDate = reason == Int(SPUNoUpdateFoundReason.onLatestVersion.rawValue)
@@ -150,6 +158,9 @@ private final class CloakUpdateUserDriver: SPUStandardUserDriver {
     }
 
     override func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        guard AppSettings.securityProfile(in: .standard) == .privateCloud else {
+            super.dismissUpdateInstallation(); acknowledgement(); return
+        }
         let nsError = error as NSError
         super.dismissUpdateInstallation()
         let title = nsError.localizedDescription.isEmpty ? "Update Error" : nsError.localizedDescription

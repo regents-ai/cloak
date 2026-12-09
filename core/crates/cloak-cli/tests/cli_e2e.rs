@@ -124,7 +124,7 @@ fn binary_rag_index_search_and_vault_export_inspect_work_end_to_end() {
     let cred_dir = dir.path().join("creds");
     let cred_path = cred_dir.join("credentials.enc");
     let mut store =
-        cloak_core::EncryptedCredentialStore::open(&cred_path, cloak_core::SecretStore::new(&cred_dir))
+        cloak_core::EncryptedCredentialStore::open(&cred_path, cloak_core::SecretStore::with_local_key_file(&cred_dir))
             .unwrap();
     let wallet = store
         .create_wallet(cloak_core::WalletKind::Tempo, "CLI Tempo")
@@ -132,6 +132,7 @@ fn binary_rag_index_search_and_vault_export_inspect_work_end_to_end() {
 
     let vault_path = dir.path().join("cli-backup.cloakvault");
     let export_out = Command::new(bin)
+        .env("CLOAK_DEV_NO_KEYCHAIN", "1")
         .env("CLOAK_TEST_VAULT_PASS", "cli-vault-passphrase-2026")
         .args([
             "vault",
@@ -505,7 +506,8 @@ fn binary_trust_status_and_verify_mac_0613_receipt_bundle_end_to_end() {
     );
     assert_eq!(posture_json["formalVerification"]["tlaModelCount"], 19);
 
-    // 5. `cloak verify-release` validates installer SHA-256 + feed signature and fails closed on tampering.
+    // 5. `cloak verify-release` NEVER reports verified:true for unverified feed signatures,
+    //    succeeds on explicit --expected-sha256, and fails closed on tampering.
     let fake_exe = dir.path().join("Regents.Cloak_0.7.3_x64-setup.exe");
     fs::write(&fake_exe, b"synthetic-windows-installer-bytes").unwrap();
     let expected_sha = cloak_core::sha256_file_hex(&fake_exe).unwrap();
@@ -522,7 +524,7 @@ fn binary_trust_status_and_verify_mac_0613_receipt_bundle_end_to_end() {
     });
     fs::write(&feed_path, serde_json::to_vec_pretty(&feed).unwrap()).unwrap();
 
-    let rel_ok = Command::new(bin)
+    let rel_feed = Command::new(bin)
         .args([
             "verify-release",
             "--feed",
@@ -533,15 +535,33 @@ fn binary_trust_status_and_verify_mac_0613_receipt_bundle_end_to_end() {
         ])
         .output()
         .unwrap();
+    assert_eq!(rel_feed.status.code(), Some(2));
+    let rel_feed_json: serde_json::Value = serde_json::from_slice(&rel_feed.stdout).unwrap();
+    assert_eq!(rel_feed_json["verified"], false);
+    assert_eq!(rel_feed_json["sha256Matches"], true);
+    assert_eq!(rel_feed_json["signatureVerified"], false);
+    assert_eq!(rel_feed_json["platformKey"], "windows-x86_64-nsis");
+    assert_eq!(rel_feed_json["feedSignaturePresent"], true);
+
+    let rel_sha = Command::new(bin)
+        .args([
+            "verify-release",
+            "--expected-sha256",
+            &expected_sha,
+            "--installer",
+            fake_exe.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
     assert!(
-        rel_ok.status.success(),
-        "cloak verify-release failed on intact installer: {}",
-        String::from_utf8_lossy(&rel_ok.stderr)
+        rel_sha.status.success(),
+        "cloak verify-release --expected-sha256 failed on intact installer: {}",
+        String::from_utf8_lossy(&rel_sha.stderr)
     );
-    let rel_ok_json: serde_json::Value = serde_json::from_slice(&rel_ok.stdout).unwrap();
-    assert_eq!(rel_ok_json["verified"], true);
-    assert_eq!(rel_ok_json["platformKey"], "windows-x86_64-nsis");
-    assert_eq!(rel_ok_json["feedSignaturePresent"], true);
+    let rel_sha_json: serde_json::Value = serde_json::from_slice(&rel_sha.stdout).unwrap();
+    assert_eq!(rel_sha_json["verified"], true);
+    assert_eq!(rel_sha_json["sha256Matches"], true);
 
     // Tampering a single byte must exit 2 with verified: false.
     fs::write(&fake_exe, b"synthetic-windows-installer-byte!").unwrap();

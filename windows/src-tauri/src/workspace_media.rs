@@ -114,7 +114,7 @@ pub async fn search_windows_media(runtime: State<'_, Arc<CloakRuntime>>, folder_
         super::platform_io::configure_hidden_tokio(&mut child);
         child.env("CLOAK_MEDIA_PACK", pack).env("CLOAK_MEDIA_SCRATCH", scratch.path())
             .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("media-appcontainer.ps1")])
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let status = tokio::select! { _ = revoked.changed() => return Err("The selected collection changed.".into()), s = child.status() => s.map_err(|_| "Windows couldn't start media search. Try again.")? };
         if !status.success() {
             return Err(match status.code() {

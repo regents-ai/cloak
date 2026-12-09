@@ -221,16 +221,17 @@ impl ZkApiClient {
             wallet.funding = ans;
         }
         let withdrawal_moving = |p: &str| matches!(p, "withdrawal_pending" | "confirming");
-        if withdrawal_moving(&wallet.withdrawal.phase)
+        if (withdrawal_moving(&wallet.withdrawal.phase) || (allow_revert_reset && wallet.withdrawal.phase == "reverted"))
             && let (Some(dest), Some(note)) = (wallet.withdrawal.destination.clone(), wallet.withdrawal.note_id)
         {
             let ans: WithdrawalStatus = self.call_as("POST", "/admin/withdrawal", Some(json!({"destination": dest, "note_id": note}))).await?;
             transitioned |= ans.phase != wallet.withdrawal.phase && !withdrawal_moving(&ans.phase);
             wallet.withdrawal = ans;
         }
-        if wallet.returning.phase == "return_pending" {
+        let return_moving = |p: &str| matches!(p, "return_pending" | "confirming");
+        if return_moving(&wallet.returning.phase) || (allow_revert_reset && wallet.returning.phase == "reverted") {
             let ans: ReturnStatus = self.call_as("POST", "/admin/return", None).await?;
-            transitioned |= ans.phase != "return_pending";
+            transitioned |= ans.phase != wallet.returning.phase && !return_moving(&ans.phase);
             wallet.returning = ans;
         }
         Ok(transitioned)
@@ -353,6 +354,13 @@ impl ZkApiWallet {
             "waiting_settlement" if withdrawal.destination.is_none() => {}
             "waiting_settlement" | "quoted" | "waiting_funds" | "withdrawal_pending" | "confirming" | "reverted" => {
                 return ZkApiState::Withdrawing { phase: withdrawal.phase.clone() };
+            }
+            other => return ZkApiState::Failed { phase: other.into() },
+        }
+        match self.returning.phase.as_str() {
+            "ready" | "complete" | "idle" | "" => {}
+            "quoted" | "waiting_funds" | "return_pending" | "confirming" | "reverted" => {
+                return ZkApiState::Withdrawing { phase: self.returning.phase.clone() };
             }
             other => return ZkApiState::Failed { phase: other.into() },
         }
@@ -652,5 +660,22 @@ mod tests {
         assert_eq!(w("active", None, "waiting_settlement", Some(FUNDING), false, false).state(), ZkApiState::Withdrawing { phase: "waiting_settlement".into() });
         assert_eq!(w("active", None, "complete", None, false, true).state(), ZkApiState::Taken);
         assert_eq!(w("active", None, "ready", None, false, false).state(), ZkApiState::Ready);
+
+        // Returning phases must surface instead of being hidden as Ready.
+        let mut ret_w = w("active", None, "ready", None, false, false);
+        ret_w.returning.phase = "return_pending".into();
+        assert_eq!(ret_w.state(), ZkApiState::Withdrawing { phase: "return_pending".into() });
+        ret_w.returning.phase = "reverted".into();
+        assert_eq!(ret_w.state(), ZkApiState::Withdrawing { phase: "reverted".into() });
+        ret_w.returning.phase = "unknown_err".into();
+        assert_eq!(ret_w.state(), ZkApiState::Failed { phase: "unknown_err".into() });
+    }
+
+    #[tokio::test]
+    async fn follow_wallet_retry_advances_reverted_withdrawal_and_return() {
+        let (addr, calls) = spawn_wallet_payer("active", "reverted");
+        let c = ZkApiClient::connect_tcp(addr).unwrap();
+        let _ = c.follow_wallet(true).await.unwrap();
+        assert!(calls.lock().unwrap().iter().any(|(m, p, _)| m == "POST" && p == "/admin/withdrawal"));
     }
 }

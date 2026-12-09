@@ -20,13 +20,13 @@ const formatNoteMd = (n: VoiceNoteDto) => [`# ${n.title}`, ...(n.localSummary ? 
 function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void }) {
   const [notes, setNotes] = useState<VoiceNoteDto[]>([]), [search, setSearch] = useState(""), [selected, select] = useState("");
   const [recording, setRecording] = useState(false), [ready, setReady] = useState<boolean | null>(null), [status, setStatus] = useState("");
-  const stop = useRef<((keep: boolean) => void) | null>(null), input = useRef<HTMLInputElement>(null), op = useKeyedAsync();
+  const stop = useRef<((keep: boolean) => void) | null>(null), startingRecRef = useRef(false), input = useRef<HTMLInputElement>(null), op = useKeyedAsync();
 
   const checkReady = () => Promise.all([cloakIpc.getProviderCredentialsStatus(), cloakIpc.listGgufCatalog()]).then(([c, cat]) => setReady(c.activeLocalServerUrl !== null || cat.models.some((m) => m.installed)), (e) => op.setError(errText(e)));
   useEffect(() => { void cloakIpc.listVoiceNotes().then((rows) => { setNotes(rows); select(rows[0]?.id ?? ""); }, (e) => op.setError(errText(e))); void checkReady(); return () => { stop.current?.(false); }; }, []);
 
   const filtered = useMemo(() => { const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean); return !terms.length ? notes : notes.filter((n) => terms.every((t) => [n.title, n.transcript, n.localSummary ?? "", ...n.actionItems].join("\n").toLowerCase().includes(t))); }, [notes, search]);
-  const active = filtered.find((n) => n.id === selected) ?? filtered[0], transcribing = op.busyKey === "transcribe", summarizing = Boolean(active && op.busyKey === `sum:${active.id}`);
+  const active = filtered.find((n) => n.id === selected) ?? filtered[0], transcribing = op.isBusy("transcribe"), summarizing = Boolean(active && op.isBusy(`sum:${active.id}`)), deleting = Boolean(active && op.isBusy(`del:${active.id}`));
 
   const saveNote = (audio: () => Promise<Uint8Array>, title: string, source: VoiceNoteSource, saved: string) => {
     setStatus("");
@@ -34,11 +34,13 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
   };
   async function toggleRec() {
     if (recording) return stop.current?.(true);
-    op.clearError(); setStatus("");
+    if (startingRecRef.current) return;
+    startingRecRef.current = true; op.clearError(); setStatus("");
     try {
       stop.current = await recordVoice((wav) => { stop.current = null; setRecording(false); const when = new Date().toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }); saveNote(async () => wav, `Voice Note · ${when}`, "liveMic", "Saved offline voice note locally."); }, (e) => { stop.current = null; setRecording(false); if (e) op.setError(e); });
       setRecording(true);
     } catch (e) { op.setError(errText(e)); }
+    finally { startingRecRef.current = false; }
   }
 
   return (
@@ -63,7 +65,7 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
             <button type="button" className="cloak-btn-primary min-w-[164px]" disabled={summarizing || ready === false} title={ready === false ? NO_LOCAL_MODEL : "Generate a summary and action items on this PC."} onClick={() => { setStatus(""); void op.run(`sum:${active.id}`, async () => { try { await startAnswerModel(); const note = await cloakIpc.summarizeVoiceNote(active.id); setNotes((p) => p.map((n) => (n.id === note.id ? note : n))); setStatus(`Summarized locally with ${note.modelUsed}.`); } finally { void checkReady(); } }); }}>{summarizing ? "Summarizing…" : active.localSummary === null ? "Summarize Locally" : "Re-summarize"}</button>
             {onOpenInChat && <button type="button" className="cloak-btn-secondary" onClick={() => onOpenInChat(`Here is my offline voice note transcript ("${active.title}"):\n\n${active.transcript}\n\n`)}>Open in Chat</button>}
             <CopyButton value={formatNoteMd(active)} label="Copy Markdown" className="cloak-btn-secondary min-w-[140px] justify-center" />
-            <button type="button" className="cloak-btn-danger" onClick={() => void op.run("del", async () => { await cloakIpc.deleteVoiceNote(active.id); setNotes((p) => p.filter((n) => n.id !== active.id)); })}>Delete</button>
+            <button type="button" className="cloak-btn-danger" disabled={deleting || summarizing} onClick={() => void op.run(`del:${active.id}`, async () => { await cloakIpc.deleteVoiceNote(active.id); setNotes((p) => p.filter((n) => n.id !== active.id)); })}>{deleting ? "Deleting…" : "Delete"}</button>
           </div>
           <p className="h-5 truncate text-[12.5px] text-sec">{summarizing ? "Summarizing locally on this PC…" : ready === false ? NO_LOCAL_MODEL : ""}</p>
           <section aria-label="Local Summary" className="h-48 space-y-2 overflow-y-auto rounded-lg border border-hairline bg-subtle p-3">

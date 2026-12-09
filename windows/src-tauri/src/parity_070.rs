@@ -24,7 +24,7 @@ use cloak_door::{
 };
 use reqwest::StatusCode;
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -87,15 +87,12 @@ impl Parity070State {
     }
     pub fn attach_app_handle(&self, handle: AppHandle) {
         let cb: PermissionHudCallback = Arc::new(move |prompt: Option<&ContextPermissionPrompt>| match prompt {
-            Some(prompt) => if let Some((win, created)) = crate::ensure_permission_window(&handle) {
+            Some(prompt) => if let Some((win, _)) = crate::ensure_permission_window(&handle) {
                 crate::position_hud_window(&win, 290.0);
                 let _ = win.show();
-                crate::emit_with_retry(&handle, None, EVENT_PERMISSION_PROMPT, prompt.clone(), created, 300);
+                crate::emit_when_ready(&handle, "permission", EVENT_PERMISSION_PROMPT, prompt.clone());
             },
-            None => if let Some(win) = handle.get_webview_window("permission") {
-                let _ = win.hide();
-                crate::schedule_window_hibernation(&handle, "permission");
-            },
+            None => crate::hide_and_hibernate(&handle, "permission", None),
         });
         if let Ok(mut g) = self.hud_callback.lock() { *g = Some(cb); }
     }
@@ -192,10 +189,14 @@ camel_struct!(@plain struct MemorySnapshotPayload { user_md: String, memory_md: 
 
 pub struct TauriContextBackend {
     parity: Arc<Parity070State>, door_state: cloak_door::DoorState, rag_index: Arc<Mutex<cloak_core::LocalFolderRagIndex>>,
+    tor_manager: Option<Arc<cloak_core::TorManager>>, taskmarket_gate: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 impl TauriContextBackend {
     pub fn new(parity: Arc<Parity070State>, door_state: cloak_door::DoorState, rag_index: Arc<Mutex<cloak_core::LocalFolderRagIndex>>) -> Self {
-        Self { parity, door_state, rag_index }
+        Self { parity, door_state, rag_index, tor_manager: None, taskmarket_gate: None }
+    }
+    pub fn with_taskmarket_runtime(mut self, tor_manager: Arc<cloak_core::TorManager>, taskmarket_gate: Arc<tokio::sync::Mutex<()>>) -> Self {
+        self.tor_manager = Some(tor_manager); self.taskmarket_gate = Some(taskmarket_gate); self
     }
 }
 
@@ -277,6 +278,12 @@ impl ContextBackend for TauriContextBackend {
         if let Ok(mut p) = self.parity.permissions.lock() { p.record_inference_spend(app_id, micro_usd, Utc::now()); }
     }
     fn taskmarket_data_dir(&self) -> PathBuf { self.parity.data_dir.clone() }
+    fn taskmarket_runtime_context(&self) -> Option<(cloak_core::SecurityProfile, Option<u16>, Option<String>)> {
+        let profile = self.door_state.config().security_profile();
+        let (port, unix) = self.tor_manager.as_ref().map_or((None, None), |tm| (tm.socks_addr().map(|a| a.port()), tm.status().unix_socks_path));
+        Some((profile, port, unix))
+    }
+    fn taskmarket_gate(&self) -> Option<Arc<tokio::sync::Mutex<()>>> { self.taskmarket_gate.clone() }
 }
 
 // Pillar 1 Commands: Surplus Intelligence (`@AskSurplus`)
@@ -301,6 +308,7 @@ tauri_rt_cmd!(pub list_surplus_providers() -> SurplusProviderCatalog, |rt| {
     make_surplus_client(rt, "Start Cloak to load Surplus providers over Tor.").await?.1.fetch_providers().await.map_err(map_surplus_err)
 });
 tauri_rt_cmd!(pub surplus_permit2_status() -> SurplusPermit2Status, |rt| {
+    let _lock = rt.surplus_gate.lock().await;
     let cfg = rt.door_state.config();
     crate::funds::ensure_token_wallet(&cfg, rt.vm_sender().is_some())?;
     let address = lock_state(&rt.credentials)?.wallet_address_for_kind(WalletKind::Surplus).map(str::to_string)
@@ -312,10 +320,10 @@ tauri_rt_cmd!(pub surplus_permit2_status() -> SurplusPermit2Status, |rt| {
             sender.surplus_payment_nonce_status(&address, scheme, nonce).await.ok().map(|r| r.settled)
         } else { None };
         let res = guard.evaluate_with_nonce(status.usdc_balance_micro_usd, nonce_settled, Utc::now().timestamp().max(0) as u64);
-        let _ = update_surplus_guard(rt, |slot| match res {
+        if let Err(e) = update_surplus_guard(rt, |slot| match res {
             cloak_core::SurplusPaymentGuardResolution::Settled | cloak_core::SurplusPaymentGuardResolution::ExpiredUnchanged => *slot = None,
             cloak_core::SurplusPaymentGuardResolution::StillPending => if let Some(g) = slot { g.checked_unchanged = true; },
-        });
+        }) { crate::session_log::note("surplus", format!("failed persisting Surplus guard resolution: {e}")); }
     }
     Ok(status)
 });
@@ -348,7 +356,7 @@ tauri_rt_cmd!(pub probe_surplus_route(model: Option<String>) -> SurplusRouteProb
         signing_wallet.as_ref().map(|(a, k)| (a.as_str(), k)), cfg.surplus_prefer_permit2_upto, Some(&cfg.spend_policy),
         |guard| { signed_guard = true; update_surplus_guard(rt, |s| *s = Some(guard)).map_err(|e| e.to_string()) },
     ).await.map_err(map_surplus_err)?;
-    if signed_guard { let _ = update_surplus_guard(rt, |s| *s = None); }
+    if signed_guard && let Err(e) = update_surplus_guard(rt, |s| *s = None) { crate::session_log::note("surplus", format!("failed clearing Surplus guard: {e}")); }
     Ok(probe)
 });
 

@@ -42,8 +42,12 @@ final class MainWindowSelection {
             if localWorkTab != oldValue { Speed.untilDrawn("local work tab") }
         }
     }
-    var showingCreditsSheet = false
-    var showingTrustProofsSheet = false
+    enum ActiveSheet: String, Identifiable {
+        case credits, trustProofs
+        var id: Self { self }
+    }
+
+    var activeSheet: ActiveSheet?
 
     init() {
         let savedDrawer = UserDefaults.standard.object(forKey: Self.drawerKey) as? Bool ?? true
@@ -257,17 +261,19 @@ struct MainWorkspaceView: View {
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .buttonStyle(.cloakPush)
-        .sheet(isPresented: $selection.showingCreditsSheet) {
-            CreditsView(onClose: { selection.showingCreditsSheet = false })
-                .frame(minWidth: 520, minHeight: 460)
-        }
-        .sheet(isPresented: $selection.showingTrustProofsSheet) {
-            TrustProofsSheet(
-                supervisor: supervisor, near: near, door: door, payer: chat.payer, settings: settings,
-                chatReceipts: { AppDelegate.current?.chatSentCloudReceipts ?? [] },
-                onClose: { selection.showingTrustProofsSheet = false }
-            )
-            .frame(minWidth: 640, minHeight: 500)
+        .sheet(item: $selection.activeSheet) { sheet in
+            switch sheet {
+            case .credits:
+                CreditsView(onClose: { selection.activeSheet = nil })
+                    .frame(minWidth: 520, minHeight: 460)
+            case .trustProofs:
+                TrustProofsSheet(
+                    supervisor: supervisor, near: near, door: door, payer: chat.payer, settings: settings,
+                    chatReceipts: { AppDelegate.current?.chatSentCloudReceipts ?? [] },
+                    onClose: { selection.activeSheet = nil }
+                )
+                .frame(minWidth: 640, minHeight: 500)
+            }
         }
         .bugReportCornerButton()
     }

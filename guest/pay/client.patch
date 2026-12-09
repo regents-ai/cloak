@@ -17,7 +17,7 @@
  	KeyReuseWindow   time.Duration `json:"-"` // fixed, in-memory window; zero disables reuse
  }
  
-@@ -242,6 +243,95 @@
+@@ -242,6 +243,102 @@
  	return nil
  }
  
@@ -53,15 +53,25 @@
 +// error from held ends the hold with it. A cancelled caller asks nothing
 +// more, leaving the settlement to the journal; a lost or failed reply is
 +// returned, never retried.
-+func (c *Client) WaitSettled(ctx context.Context, held func(bool) error) error {
++func (c *Client) WaitSettled(ctx context.Context, held func(bool) error) (retErr error) {
 +	holding := false
 +	hold := func() error {
 +		if holding {
 +			return nil
 +		}
++		if err := held(true); err != nil {
++			return err
++		}
 +		holding = true
-+		return held(true)
++		return nil
 +	}
++	defer func() {
++		if holding {
++			if err := held(false); err != nil && retErr == nil {
++				retErr = err
++			}
++		}
++	}()
 +	select {
 +	case c.requestSlot <- struct{}{}:
 +	default:
@@ -104,16 +114,13 @@
 +			return err
 +		}
 +	}
-+	if holding {
-+		return held(false)
-+	}
 +	return nil
 +}
 +
  // Complete passes the caller's JSON unchanged over the anonymous HTTP client.
  // Raw SSE bytes remain available to the gateway immediately; no fake streaming
  // or complete-response buffering occurs in either Go or the proof companion.
-@@ -277,7 +367,8 @@
+@@ -277,7 +374,8 @@
  		c.cachedLease = nil
  		return nil, err
  	}

@@ -18,6 +18,7 @@ final class Chat {
     var keychainErrorStatus: OSStatus?
 
     struct Rewording {
+        let id: UUID
         let conversation: UUID
         let original: String
         let asked: Asked
@@ -105,6 +106,7 @@ final class Chat {
     }
 
     struct AutoStart {
+        let id: UUID
         let conversation: UUID
         let started: Date
         let task: Task<Void, Never>
@@ -257,11 +259,14 @@ final class Chat {
     var problem: Problem?
     @ObservationIgnored var identities: [UUID: String] = [:]
     @ObservationIgnored var privacyMaps: [UUID: RedactionMap] = [:]
+    @ObservationIgnored let draftPersistenceQueue = DispatchQueue(label: "sh.regents.cloak.chat.draft-save", qos: .utility)
+    @ObservationIgnored let deletedConversationIDs = OSAllocatedUnfairLock<Set<UUID>>(initialState: [])
     var reviewingCloudRequest: CloudReviewSession?
     var cloudReviewStaleNotice: String?
     var cloudComposerNotice: String?
     var inspectingSentReceipt: SentCloudReceipt?
     var pendingCloudContinuation: PendingCloudContinuation?
+    @ObservationIgnored var pendingDraftReviewAfterContinuation = false
     var sentCloudReceipts: [UUID: SentCloudReceipt] = [:]
     var shieldedCounts: [UUID: Int] = [:]
     var degradedPrivacyTurns: [UUID: String] = [:]

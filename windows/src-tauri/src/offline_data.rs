@@ -2,8 +2,8 @@
 //! into `<data dir>/offline-data/<dataset id>`, with resumable `.part` downloads and safe `.tar.gz` extraction.
 
 use std::{
-    collections::{BTreeSet, HashMap}, fs::{self, File, OpenOptions}, io::{self, Write},
-    path::{Component, Path, PathBuf}, sync::{Arc, LazyLock, Mutex, MutexGuard}, time::{Duration, Instant},
+    collections::{BTreeSet, HashMap, HashSet}, fs::{self, File, OpenOptions}, io::{self, Write},
+    path::{Component, Path, PathBuf}, sync::{Arc, LazyLock, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant},
 };
 use cloak_core::{make_owner_only_dir, models::OFFLINE_DATASETS_JSON, set_owner_only_file_permissions};
 use flate2::read::GzDecoder;
@@ -55,10 +55,17 @@ camel_struct!(@ser pub struct OfflineDatasetDto {
 camel_struct!(@ser pub struct OfflineTierDto { level: u8, label: &'static str, summary: &'static str, total_bytes: u64, missing_bytes: u64 });
 camel_struct!(@ser pub struct OfflineProgressDto { file_name: &'static str, completed_bytes: u64, total_bytes: u64, completed_files: usize, total_files: usize });
 
-struct Active { run: Uuid, task: JoinHandle<()>, progress: OfflineProgressDto }
-#[derive(Default)] struct Runs { active: HashMap<&'static str, Active>, errors: HashMap<&'static str, String> }
+struct Active { run: Uuid, task: JoinHandle<()>, cancel: Arc<AtomicBool>, extract_lock: Arc<tokio::sync::Mutex<()>>, progress: OfflineProgressDto }
+#[derive(Default)] struct Runs { active: HashMap<&'static str, Active>, removing: HashSet<&'static str>, errors: HashMap<&'static str, String> }
 #[derive(Default)] pub struct OfflineData(Mutex<Runs>);
-impl OfflineData { fn runs(&self) -> Result<MutexGuard<'_, Runs>, AppError> { lock_state(&self.0) } }
+impl OfflineData {
+    fn runs(&self) -> Result<MutexGuard<'_, Runs>, AppError> { lock_state(&self.0) }
+    pub fn cancel_all(&self) {
+        if let Ok(mut runs) = self.0.lock() {
+            for (_, a) in runs.active.drain() { a.cancel.store(true, Ordering::SeqCst); a.task.abort(); }
+        }
+    }
+}
 
 fn datasets(runtime: &CloakRuntime, data: &OfflineData) -> Result<Vec<OfflineDatasetDto>, AppError> {
     let cfg = runtime.door_state.config();
@@ -95,31 +102,40 @@ fn save_level(runtime: &CloakRuntime, dataset: &Dataset, level: Option<u8>) -> R
 }
 #[tauri::command] pub async fn download_offline_data(dataset_id: String, level: u8, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>, data: State<'_, OfflineData>) -> Result<Vec<OfflineDatasetDto>, AppError> {
     let dataset = find(&dataset_id)?;
-    if data.runs()?.active.contains_key(dataset.id.as_str()) { return datasets(&runtime, &data); }
+    { let runs = data.runs()?; if runs.active.contains_key(dataset.id.as_str()) || runs.removing.contains(dataset.id.as_str()) { return datasets(&runtime, &data); } }
     let level = dataset.clamp(level);
     save_level(&runtime, dataset, Some(level))?;
     let dir = folder(&runtime.data_dir, &dataset.id);
     let missing = dataset.missing(level, &installed_names(&dir));
     {
         let mut runs = data.runs()?;
+        if runs.removing.contains(dataset.id.as_str()) { return datasets(&runtime, &data); }
         runs.errors.remove(dataset.id.as_str());
         if let Some(first) = missing.first() && !runs.active.contains_key(dataset.id.as_str()) {
             let progress = OfflineProgressDto { file_name: &first.filename, completed_bytes: 0, total_bytes: missing.iter().map(|f| f.bytes).sum(), completed_files: 0, total_files: missing.len() };
-            let run = Uuid::new_v4();
-            let task = tauri::async_runtime::spawn(run_download(app.clone(), &dataset.id, run, dir, missing));
-            runs.active.insert(&dataset.id, Active { run, task, progress });
+            let (run, cancel, extract_lock) = (Uuid::new_v4(), Arc::new(AtomicBool::new(false)), Arc::new(tokio::sync::Mutex::new(())));
+            let task = tauri::async_runtime::spawn(run_download(app.clone(), &dataset.id, run, dir, missing, Arc::clone(&cancel), Arc::clone(&extract_lock)));
+            runs.active.insert(&dataset.id, Active { run, task, cancel, extract_lock, progress });
         }
     }
     datasets(&runtime, &data)
 }
 #[tauri::command] pub async fn cancel_offline_data(dataset_id: String, runtime: State<'_, Arc<CloakRuntime>>, data: State<'_, OfflineData>) -> Result<Vec<OfflineDatasetDto>, AppError> {
-    if let Some(active) = data.runs()?.active.remove(find(&dataset_id)?.id.as_str()) { active.task.abort(); }
+    if let Some(active) = data.runs()?.active.remove(find(&dataset_id)?.id.as_str()) { active.cancel.store(true, Ordering::SeqCst); active.task.abort(); }
     datasets(&runtime, &data)
 }
 #[tauri::command] pub async fn remove_offline_data(dataset_id: String, runtime: State<'_, Arc<CloakRuntime>>, data: State<'_, OfflineData>) -> Result<Vec<OfflineDatasetDto>, AppError> {
     let dataset = find(&dataset_id)?;
-    let active = { let mut runs = data.runs()?; runs.errors.remove(dataset.id.as_str()); runs.active.remove(dataset.id.as_str()) };
-    if let Some(active) = active { active.task.abort(); let _ = active.task.await; }
+    struct RemovingGuard<'a> { data: &'a OfflineData, id: &'static str }
+    impl Drop for RemovingGuard<'_> { fn drop(&mut self) { if let Ok(mut r) = self.data.0.lock() { r.removing.remove(self.id); } } }
+    let active = { let mut runs = data.runs()?; runs.removing.insert(&dataset.id); runs.errors.remove(dataset.id.as_str()); runs.active.remove(dataset.id.as_str()) };
+    let _removing = RemovingGuard { data: &data, id: &dataset.id };
+    if let Some(active) = active {
+        active.cancel.store(true, Ordering::SeqCst);
+        active.task.abort();
+        let _ = active.task.await;
+        let _ = active.extract_lock.lock().await;
+    }
     let dir = folder(&runtime.data_dir, &dataset.id);
     if let Ok(canonical) = fs::canonicalize(&dir) {
         let path = canonical.to_string_lossy();
@@ -146,25 +162,31 @@ impl Reporter {
         if self.emitted.elapsed() >= EMIT_EVERY { self.emitted = Instant::now(); emit_changed(&self.app); }
     }
 }
-async fn run_download(app: AppHandle, id: &'static str, run: Uuid, dir: PathBuf, missing: Vec<&'static DataFile>) {
+async fn run_download(app: AppHandle, id: &'static str, run: Uuid, dir: PathBuf, missing: Vec<&'static DataFile>, cancel: Arc<AtomicBool>, extract_lock: Arc<tokio::sync::Mutex<()>>) {
     let mut reporter = Reporter { app: app.clone(), id, run, emitted: Instant::now() };
-    let result = download_all(&mut reporter, &dir, &missing).await;
+    let result = download_all(&mut reporter, &dir, &missing, &cancel, &extract_lock).await;
     if let Ok(mut runs) = app.state::<OfflineData>().0.lock() && runs.active.get(id).is_some_and(|a| a.run == run) {
         runs.active.remove(id);
         if let Err(msg) = result { runs.errors.insert(id, msg); }
     }
     emit_changed(&app);
 }
-async fn download_all(reporter: &mut Reporter, dir: &Path, missing: &[&'static DataFile]) -> Result<(), String> {
+async fn download_all(reporter: &mut Reporter, dir: &Path, missing: &[&'static DataFile], cancel: &Arc<AtomicBool>, extract_lock: &Arc<tokio::sync::Mutex<()>>) -> Result<(), String> {
     make_owner_only_dir(dir).map_err(|e| save_error(e, "this dataset"))?;
     let (client, total, mut finished) = (platform_io::http_client()?, missing.iter().map(|f| f.bytes).sum::<u64>(), 0u64);
     for (index, file) in missing.iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) { return Err("Download cancelled.".into()); }
         reporter.update(|p| { p.file_name = &file.filename; p.completed_bytes = finished; p.completed_files = index; });
         let dest = dir.join(&file.filename);
         fetch(client, file, &dest, |rx| reporter.update(|p| p.completed_bytes = (finished + rx).min(total))).await?;
         if file.extract_tar_gz {
-            let (archive, into) = (dest.clone(), dir.to_path_buf());
-            tokio::task::spawn_blocking(move || { extract_tar_gz(&archive, &into)?; let _ = fs::remove_file(&archive); Ok::<_, String>(()) }).await.map_err(|e| e.to_string())??;
+            let (archive, into, c, lock) = (dest.clone(), dir.to_path_buf(), Arc::clone(cancel), Arc::clone(extract_lock));
+            tokio::task::spawn_blocking(move || {
+                let _guard = lock.blocking_lock();
+                extract_tar_gz(&archive, &into, &c)?;
+                let _ = fs::remove_file(&archive);
+                Ok::<_, String>(())
+            }).await.map_err(|e| e.to_string())??;
         }
         finished += file.bytes;
     }
@@ -213,16 +235,22 @@ async fn fetch(client: &reqwest::Client, file: &DataFile, destination: &Path, mu
     let _ = fs::remove_file(&val_path);
     Ok(())
 }
-fn extract_tar_gz(archive: &Path, dir: &Path) -> Result<(), String> {
+fn extract_tar_gz(archive: &Path, dir: &Path, cancel: &AtomicBool) -> Result<(), String> {
     let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let open = || File::open(archive).map(|f| tar::Archive::new(GzDecoder::new(f)));
     let inspect_err = |_| format!("Couldn't inspect {name}.");
     for entry in open().map_err(inspect_err)?.entries().map_err(inspect_err)? {
+        if cancel.load(Ordering::SeqCst) { return Err("Cancelled.".into()); }
         if entry.map_err(inspect_err)?.path().map_err(inspect_err)?.components().any(|c| matches!(c, Component::RootDir | Component::Prefix(_) | Component::ParentDir)) {
             return Err(format!("Refused unsafe archive path in {name}."));
         }
     }
-    open().and_then(|mut a| a.unpack(dir)).map_err(|e| format!("Couldn't unpack {name}: {e}"))
+    let mut arch = open().map_err(|e| format!("Couldn't unpack {name}: {e}"))?;
+    for entry in arch.entries().map_err(|e| format!("Couldn't unpack {name}: {e}"))? {
+        if cancel.load(Ordering::SeqCst) { return Err("Cancelled.".into()); }
+        entry.map_err(|e| format!("Couldn't unpack {name}: {e}"))?.unpack_in(dir).map_err(|e| format!("Couldn't unpack {name}: {e}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -245,9 +273,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (dir, outside, archive) = (root.path().join("tinfoilkit"), root.path().join("outside"), root.path().join("kit.tar.gz"));
         fs::create_dir_all(&dir).unwrap(); fs::create_dir_all(&outside).unwrap();
+        let no_cancel = AtomicBool::new(false);
         for evil in [&b"TinfoilKit/../../outside/up.txt"[..], b"/cloak-offline-absolute.txt"] {
             tar_gz(&archive, |b| { raw_file(b, b"TinfoilKit/first.txt", b"first"); raw_file(b, evil, b"owned"); });
-            assert_eq!(extract_tar_gz(&archive, &dir), Err("Refused unsafe archive path in kit.tar.gz.".into()));
+            assert_eq!(extract_tar_gz(&archive, &dir, &no_cancel), Err("Refused unsafe archive path in kit.tar.gz.".into()));
             assert!(fs::read_dir(&dir).unwrap().next().is_none());
         }
         tar_gz(&archive, |b| {
@@ -255,6 +284,6 @@ mod tests {
             b.append_link(&mut link, "TinfoilKit/out", &outside).unwrap();
             raw_file(b, b"TinfoilKit/out/owned.txt", b"owned");
         });
-        assert!(extract_tar_gz(&archive, &dir).is_err() && fs::read_dir(&outside).unwrap().next().is_none());
+        assert!(extract_tar_gz(&archive, &dir, &no_cancel).is_err() && fs::read_dir(&outside).unwrap().next().is_none());
     }
 }

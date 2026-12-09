@@ -1,0 +1,6 @@
+{"state":{"frameKind":"none","reqVerdict":"idle","respSecretScrubbed":false,"respInjectionBlocked":false,"budgetRemaining":1,"grantRetained":true,"batchBypassViol":false,"injectionSkipViol":false,"budgetFailOpenViol":false}}
+{"action":"InspectBatchRequest","state":{"frameKind":"batchMutating","reqVerdict":"blocked"}}
+{"action":"ResetFrame","state":{"frameKind":"none","reqVerdict":"idle","respSecretScrubbed":false,"respInjectionBlocked":false}}
+{"action":"InspectDualServerResponse","state":{"frameKind":"respSecretAndInjection","respSecretScrubbed":true,"respInjectionBlocked":true,"reqVerdict":"blocked"}}
+{"action":"ExhaustBudget","state":{"budgetRemaining":0,"grantRetained":true}}
+{"action":"EvaluateInferenceBudget","state":{}}

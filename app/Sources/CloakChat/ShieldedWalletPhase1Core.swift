@@ -21,6 +21,15 @@ public enum ShieldedWalletTransportPolicy {
         switch profile { case .localOnly: .offline; case .anonCloud: .torRequired; case .privateCloud: allowDirectWithoutTor ? .directClearnetOptIn : .torRequired }
     }
 }
+public enum ShieldedWalletSessionGate {
+    public enum PhaseKind: Equatable, Sendable { case closed, noWallet, needsTestChain, opening, locked, ready, failed }
+    public static func allowsReopen(isShowing: Bool, phase: PhaseKind) -> Bool {
+        isShowing && phase != .locked
+    }
+    public static func phaseAfterEndSession(_ current: PhaseKind) -> PhaseKind {
+        current == .locked ? .locked : .closed
+    }
+}
 public enum ShieldedEIP55 {
     public enum Validation: Equatable, Sendable { case valid(checksummed: String), invalidChecksum(expected: String), invalidFormat }
     public static func validate(_ raw: String) -> Validation {
@@ -70,8 +79,31 @@ public struct ShieldedWalletEndpoint: Hashable, Sendable {
 }
 public final class ShieldedWalletTunnel: Sendable {
     public let port: UInt16; public let transport: ShieldedWalletTransport; private let listener: NWListener
+    private let tracker: ConnectionTracker
     private static let queue = DispatchQueue(label: "sh.regents.cloak.shielded-wallet.tunnel"), headLimit = 8192
-    private init(port: UInt16, transport: ShieldedWalletTransport, listener: NWListener) { self.port = port; self.transport = transport; self.listener = listener }
+
+    private final class ConnectionTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stopped = false
+        private var active: [ObjectIdentifier: NWConnection] = [:]
+        func track(_ conn: NWConnection) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard !stopped else { return false }
+            active[ObjectIdentifier(conn)] = conn
+            return true
+        }
+        func untrack(_ conn: NWConnection) {
+            lock.lock(); active.removeValue(forKey: ObjectIdentifier(conn)); lock.unlock()
+        }
+        func stopAll() {
+            lock.lock(); stopped = true; let conns = Array(active.values); active.removeAll(); lock.unlock()
+            for c in conns { c.stateUpdateHandler = nil; c.cancel() }
+        }
+    }
+
+    private init(port: UInt16, transport: ShieldedWalletTransport, listener: NWListener, tracker: ConnectionTracker) {
+        self.port = port; self.transport = transport; self.listener = listener; self.tracker = tracker
+    }
     public static func start(allowing hosts: Set<String>, transport: ShieldedWalletTransport) async throws -> ShieldedWalletTunnel { try await start(allowingEndpoints: Set(hosts.map { ShieldedWalletEndpoint(host: $0, port: 443) }), transport: transport) }
     public static func start(allowingEndpoints endpoints: Set<ShieldedWalletEndpoint>, transport: ShieldedWalletTransport) async throws -> ShieldedWalletTunnel {
         let normalized = Set(endpoints.compactMap { ep -> ShieldedWalletEndpoint? in
@@ -81,7 +113,12 @@ public final class ShieldedWalletTunnel: Sendable {
         })
         let allowedPorts = Set(normalized.map(\.port)), params = NWParameters.tcp; params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener: NWListener; do { listener = try NWListener(using: params) } catch { throw ShieldedWalletProblem.tunnel }
-        listener.newConnectionHandler = { client in client.start(queue: queue); readHead(of: client, buffered: Data(), allowing: normalized, allowedPorts: allowedPorts, transport: transport) }
+        let tracker = ConnectionTracker()
+        listener.newConnectionHandler = { client in
+            guard tracker.track(client) else { client.cancel(); return }
+            client.start(queue: queue)
+            readHead(of: client, buffered: Data(), allowing: normalized, allowedPorts: allowedPorts, transport: transport, tracker: tracker)
+        }
         let port = try await withCheckedThrowingContinuation { (ready: CheckedContinuation<UInt16, any Error>) in
             listener.stateUpdateHandler = { state in
                 switch state {
@@ -92,9 +129,9 @@ public final class ShieldedWalletTunnel: Sendable {
             }
             listener.start(queue: queue)
         }
-        return ShieldedWalletTunnel(port: port, transport: transport, listener: listener)
+        return ShieldedWalletTunnel(port: port, transport: transport, listener: listener, tracker: tracker)
     }
-    public func stop() { listener.cancel() }
+    public func stop() { listener.cancel(); tracker.stopAll() }
     public struct ConnectRequest: Equatable, Sendable { public let host: String; public let port: UInt16; public let circuitTag: String? }
     public static func parseConnect(in head: Data, allowedPorts: Set<UInt16> = [443]) -> ConnectRequest? {
         guard let text = String(data: head, encoding: .utf8) else { return nil }
@@ -113,59 +150,62 @@ public final class ShieldedWalletTunnel: Sendable {
         let nonce = bytes.map { String(format: "%02x", $0) }.joined()
         return (Data("sw-\((tag ?? "cloak").prefix(40))-\(nonce.prefix(16))".utf8.prefix(250)), Data(nonce.suffix(16).utf8))
     }
-    private static func readHead(of client: NWConnection, buffered: Data, allowing endpoints: Set<ShieldedWalletEndpoint>, allowedPorts: Set<UInt16>, transport: ShieldedWalletTransport) {
+    private static func readHead(of client: NWConnection, buffered: Data, allowing endpoints: Set<ShieldedWalletEndpoint>, allowedPorts: Set<UInt16>, transport: ShieldedWalletTransport, tracker: ConnectionTracker) {
         client.receive(minimumIncompleteLength: 1, maximumLength: headLimit - buffered.count) { content, _, isComplete, error in
             var buf = buffered; if let content { buf.append(content) }
             if let end = buf.range(of: Data("\r\n\r\n".utf8)) {
-                guard let parsed = parseConnect(in: Data(buf[..<end.lowerBound]), allowedPorts: allowedPorts), endpoints.contains(ShieldedWalletEndpoint(host: parsed.host, port: parsed.port)) else { replyAndClose(client, status: "403 Forbidden"); return }
+                guard let parsed = parseConnect(in: Data(buf[..<end.lowerBound]), allowedPorts: allowedPorts), endpoints.contains(ShieldedWalletEndpoint(host: parsed.host, port: parsed.port)) else { replyAndClose(client, status: "403 Forbidden", tracker: tracker); return }
                 let early = Data(buf[end.upperBound...])
                 switch transport {
-                case .tor(let sock): connectViaTorSocks5(client, socketPath: sock, host: parsed.host, port: parsed.port, circuitTag: parsed.circuitTag, early: early)
-                case .directClearnet: connectDirect(client, to: parsed.host, port: parsed.port, early: early)
+                case .tor(let sock): connectViaTorSocks5(client, socketPath: sock, host: parsed.host, port: parsed.port, circuitTag: parsed.circuitTag, early: early, tracker: tracker)
+                case .directClearnet: connectDirect(client, to: parsed.host, port: parsed.port, early: early, tracker: tracker)
                 }
-            } else if error != nil || isComplete || buf.count >= headLimit { replyAndClose(client, status: "403 Forbidden") }
-            else { readHead(of: client, buffered: buf, allowing: endpoints, allowedPorts: allowedPorts, transport: transport) }
+            } else if error != nil || isComplete || buf.count >= headLimit { replyAndClose(client, status: "403 Forbidden", tracker: tracker) }
+            else { readHead(of: client, buffered: buf, allowing: endpoints, allowedPorts: allowedPorts, transport: transport, tracker: tracker) }
         }
     }
-    private static func replyAndClose(_ client: NWConnection, status: String) { client.send(content: Data("HTTP/1.1 \(status)\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in client.cancel() }) }
-    private static func establishAndPump(client: NWConnection, upstream: NWConnection, early: Data) {
+    private static func replyAndClose(_ client: NWConnection, status: String, tracker: ConnectionTracker) {
+        client.send(content: Data("HTTP/1.1 \(status)\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in tracker.untrack(client); client.cancel() })
+    }
+    private static func establishAndPump(client: NWConnection, upstream: NWConnection, early: Data, tracker: ConnectionTracker) {
         client.send(content: Data("HTTP/1.1 200 Connection established\r\n\r\n".utf8), isComplete: false, completion: .contentProcessed { err in
-            guard err == nil else { close(client, upstream); return }
+            guard err == nil else { close(client, upstream, tracker: tracker); return }
             if !early.isEmpty { upstream.send(content: early, isComplete: false, completion: .contentProcessed { _ in }) }
-            pump(from: client, to: upstream); pump(from: upstream, to: client)
+            pump(from: client, to: upstream, tracker: tracker); pump(from: upstream, to: client, tracker: tracker)
         })
     }
-    private static func connectViaTorSocks5(_ client: NWConnection, socketPath: String, host: String, port: UInt16, circuitTag: String?, early: Data) {
-        guard FileManager.default.fileExists(atPath: socketPath) else { replyAndClose(client, status: "502 Bad Gateway"); return }
+    private static func connectViaTorSocks5(_ client: NWConnection, socketPath: String, host: String, port: UInt16, circuitTag: String?, early: Data, tracker: ConnectionTracker) {
+        guard FileManager.default.fileExists(atPath: socketPath) else { replyAndClose(client, status: "502 Bad Gateway", tracker: tracker); return }
         let upstream = NWConnection(to: .unix(path: socketPath), using: .tcp)
-        upstream.stateUpdateHandler = { state in switch state { case .ready: upstream.stateUpdateHandler = nil; performSocks5Handshake(client: client, upstream: upstream, host: host, port: port, circuitTag: circuitTag, early: early); case .failed, .waiting, .cancelled: failTor(client, upstream); default: break } }
+        guard tracker.track(upstream) else { failTor(client, upstream, tracker: tracker); return }
+        upstream.stateUpdateHandler = { state in switch state { case .ready: upstream.stateUpdateHandler = nil; performSocks5Handshake(client: client, upstream: upstream, host: host, port: port, circuitTag: circuitTag, early: early, tracker: tracker); case .failed, .waiting, .cancelled: failTor(client, upstream, tracker: tracker); default: break } }
         upstream.start(queue: queue)
     }
-    private static func performSocks5Handshake(client: NWConnection, upstream: NWConnection, host: String, port: UInt16, circuitTag: String?, early: Data) {
+    private static func performSocks5Handshake(client: NWConnection, upstream: NWConnection, host: String, port: UInt16, circuitTag: String?, early: Data, tracker: ConnectionTracker) {
         upstream.send(content: Data([0x05, 0x01, 0x02]), completion: .contentProcessed { err in
-            guard err == nil else { failTor(client, upstream); return }
+            guard err == nil else { failTor(client, upstream, tracker: tracker); return }
             receiveExact(from: upstream, count: 2) { reply in
-                guard reply == Data([0x05, 0x02]) else { failTor(client, upstream); return }
+                guard reply == Data([0x05, 0x02]) else { failTor(client, upstream, tracker: tracker); return }
                 let (user, pass) = isolationCredentials(tag: circuitTag); var auth = Data([0x01, UInt8(user.count)]); auth.append(user); auth.append(UInt8(pass.count)); auth.append(pass)
                 upstream.send(content: auth, completion: .contentProcessed { err in
-                    guard err == nil else { failTor(client, upstream); return }
+                    guard err == nil else { failTor(client, upstream, tracker: tracker); return }
                     receiveExact(from: upstream, count: 2) { authReply in
-                        let hostBytes = Data(host.utf8); guard authReply == Data([0x01, 0x00]), hostBytes.count <= 255 else { failTor(client, upstream); return }
+                        let hostBytes = Data(host.utf8); guard authReply == Data([0x01, 0x00]), hostBytes.count <= 255 else { failTor(client, upstream, tracker: tracker); return }
                         var req = Data([0x05, 0x01, 0x00, 0x03, UInt8(hostBytes.count)]); req.append(hostBytes); req.append(UInt8((port >> 8) & 0xFF)); req.append(UInt8(port & 0xFF))
-                        upstream.send(content: req, completion: .contentProcessed { err in guard err == nil else { failTor(client, upstream); return }; readSocks5ConnectReply(client: client, upstream: upstream, early: early) })
+                        upstream.send(content: req, completion: .contentProcessed { err in guard err == nil else { failTor(client, upstream, tracker: tracker); return }; readSocks5ConnectReply(client: client, upstream: upstream, early: early, tracker: tracker) })
                     }
                 })
             }
         })
     }
-    private static func readSocks5ConnectReply(client: NWConnection, upstream: NWConnection, early: Data) {
+    private static func readSocks5ConnectReply(client: NWConnection, upstream: NWConnection, early: Data, tracker: ConnectionTracker) {
         receiveExact(from: upstream, count: 4) { hdr in
-            guard let hdr, hdr.count == 4, hdr[0] == 0x05, hdr[1] == 0x00 else { failTor(client, upstream); return }
-            let drain: @Sendable (Int) -> Void = { n in receiveExact(from: upstream, count: n) { tail in guard tail != nil else { failTor(client, upstream); return }; establishAndPump(client: client, upstream: upstream, early: early) } }
-            switch hdr[3] { case 0x01: drain(6); case 0x04: drain(18); case 0x03: receiveExact(from: upstream, count: 1) { len in guard let b = len?.first else { failTor(client, upstream); return }; drain(Int(b) + 2) }; default: failTor(client, upstream) }
+            guard let hdr, hdr.count == 4, hdr[0] == 0x05, hdr[1] == 0x00 else { failTor(client, upstream, tracker: tracker); return }
+            let drain: @Sendable (Int) -> Void = { n in receiveExact(from: upstream, count: n) { tail in guard tail != nil else { failTor(client, upstream, tracker: tracker); return }; establishAndPump(client: client, upstream: upstream, early: early, tracker: tracker) } }
+            switch hdr[3] { case 0x01: drain(6); case 0x04: drain(18); case 0x03: receiveExact(from: upstream, count: 1) { len in guard let b = len?.first else { failTor(client, upstream, tracker: tracker); return }; drain(Int(b) + 2) }; default: failTor(client, upstream, tracker: tracker) }
         }
     }
-    private static func failTor(_ client: NWConnection, _ upstream: NWConnection) { upstream.stateUpdateHandler = nil; upstream.cancel(); replyAndClose(client, status: "502 Bad Gateway") }
+    private static func failTor(_ client: NWConnection, _ upstream: NWConnection, tracker: ConnectionTracker) { upstream.stateUpdateHandler = nil; tracker.untrack(upstream); upstream.cancel(); replyAndClose(client, status: "502 Bad Gateway", tracker: tracker) }
     private static func receiveExact(from conn: NWConnection, count: Int, accumulated: Data = Data(), completion: @escaping @Sendable (Data?) -> Void) {
         let rem = count - accumulated.count; guard rem > 0 else { completion(accumulated); return }
         conn.receive(minimumIncompleteLength: 1, maximumLength: rem) { data, _, isComplete, error in
@@ -173,19 +213,20 @@ public final class ShieldedWalletTunnel: Sendable {
             if next.count == count { completion(next) } else if isComplete { completion(nil) } else { receiveExact(from: conn, count: count, accumulated: next, completion: completion) }
         }
     }
-    private static func connectDirect(_ client: NWConnection, to host: String, port: UInt16, early: Data) {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else { replyAndClose(client, status: "400 Bad Request"); return }
+    private static func connectDirect(_ client: NWConnection, to host: String, port: UInt16, early: Data, tracker: ConnectionTracker) {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { replyAndClose(client, status: "400 Bad Request", tracker: tracker); return }
         let upstream = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
-        upstream.stateUpdateHandler = { state in switch state { case .ready: upstream.stateUpdateHandler = nil; establishAndPump(client: client, upstream: upstream, early: early); case .failed, .waiting, .cancelled: failTor(client, upstream); default: break } }
+        guard tracker.track(upstream) else { failTor(client, upstream, tracker: tracker); return }
+        upstream.stateUpdateHandler = { state in switch state { case .ready: upstream.stateUpdateHandler = nil; establishAndPump(client: client, upstream: upstream, early: early, tracker: tracker); case .failed, .waiting, .cancelled: failTor(client, upstream, tracker: tracker); default: break } }
         upstream.start(queue: queue)
     }
-    private static func pump(from src: NWConnection, to dst: NWConnection) {
+    private static func pump(from src: NWConnection, to dst: NWConnection, tracker: ConnectionTracker) {
         src.receive(minimumIncompleteLength: 1, maximumLength: 65536) { content, _, isComplete, error in
-            guard error == nil, content != nil || isComplete else { close(src, dst); return }
-            dst.send(content: content, contentContext: isComplete ? .finalMessage : .defaultMessage, isComplete: isComplete, completion: .contentProcessed { err in if err != nil || isComplete { close(src, dst) } else { pump(from: src, to: dst) } })
+            guard error == nil, content != nil || isComplete else { close(src, dst, tracker: tracker); return }
+            dst.send(content: content, contentContext: isComplete ? .finalMessage : .defaultMessage, isComplete: isComplete, completion: .contentProcessed { err in if err != nil || isComplete { close(src, dst, tracker: tracker) } else { pump(from: src, to: dst, tracker: tracker) } })
         }
     }
-    private static func close(_ first: NWConnection, _ second: NWConnection) { for c in [first, second] { c.stateUpdateHandler = nil; c.cancel() } }
+    private static func close(_ first: NWConnection, _ second: NWConnection, tracker: ConnectionTracker) { for c in [first, second] { c.stateUpdateHandler = nil; tracker.untrack(c); c.cancel() } }
 }
 @MainActor public protocol ShieldedPasteboardBacking: AnyObject { var changeCount: Int { get }; func write(_ text: String, concealed: Bool) -> Int; func clear() }
 @MainActor public final class SystemShieldedPasteboard: ShieldedPasteboardBacking {
@@ -210,7 +251,10 @@ public final class ShieldedWalletTunnel: Sendable {
         }
     }
     public func copy(_ text: String, sensitive: Bool = true) {
-        clearTask?.cancel(); trackedChangeCount = backing.write(text, concealed: sensitive); let delay = clearDelay
+        clearTask?.cancel(); clearTask = nil
+        let count = backing.write(text, concealed: sensitive)
+        guard sensitive else { trackedChangeCount = nil; return }
+        trackedChangeCount = count; let delay = clearDelay
         clearTask = Task { [weak self] in do { try await Task.sleep(for: delay) } catch { return }; self?.clearNowIfOwned() }
     }
     public func clearNowIfOwned() { clearTask?.cancel(); clearTask = nil; guard let expected = trackedChangeCount else { return }; trackedChangeCount = nil; if backing.changeCount == expected { backing.clear() } }

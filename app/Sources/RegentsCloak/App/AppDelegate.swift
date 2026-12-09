@@ -204,6 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     var menu: StatusMenu?
     lazy var updates = Updates()
+    let spendLedger = SpendLedger(file: Launch.layout.wallet.appending(path: "spend-receipts.json"))
     lazy var door: Door = makeDoor()
     var doorTurn: Task<Void, Never>?
     var server: ControlServer?
@@ -464,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 },
                 forcedModel: { AppSettings.doorModel(in: .standard) },
-                spendLedger: SpendLedger(file: Launch.layout.wallet.appending(path: "spend-receipts.json")),
+                spendLedger: spendLedger,
                 spendPolicy: { AppSettings.spendPolicy(in: .standard) },
                 privacyPolicy: { AppSettings.doorPrivacyPolicy(in: .standard) },
                 privacyPolicyForProject: { AppSettings.doorPrivacyPolicy(forProjectID: $0, in: .standard) },
@@ -502,7 +503,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         SmartRouterHealthTracker.shared.recordOutcome(for: rail, modelID: modelID, outcome: outcome)
                     }
                 },
-                contextProvider: { appProjectID in
+                contextProvider: { [weak self, tmDataDir = Launch.layout.support.path] appProjectID in
                     let d = UserDefaults.standard
                     let scoped = appProjectID.flatMap { id in AppSettings.projectProfiles(in: d).first { $0.id == id } } ?? AppSettings.activeProjectProfile(in: d)
                     let memoryOn = AppSettings.localUseMemory(in: d)
@@ -510,7 +511,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         approvedFolders: ProjectProfileResolver.effectiveApprovedFolders(active: scoped, globalFolders: AppSettings.localApprovedFolders(in: d)),
                         profile: PortableAIProfileStore.shared.load(), sharedProfileCategories: AppSettings.localSharedProfileCategories(in: d),
                         memoryEnabled: memoryOn, memory: memoryOn ? LocalMemoryStore().load(syncHermes: AppSettings.localSyncHermesMemory(in: d)) : .init(),
-                        scopedProject: scoped, ragIndex: .shared)
+                        scopedProject: scoped, ragIndex: .shared,
+                        taskmarketDataDir: tmDataDir,
+                        taskmarketSecurityProfile: AppSettings.securityProfile(in: d).rawValue,
+                        taskmarketTorSocketProvider: { [weak self] in self?.supervisor.torSocket })
                 }),
             port: { AppSettings.standard.doorPort })
         instance.onSecretTripwire = { prompt in

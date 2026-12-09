@@ -727,6 +727,18 @@ fn make_focused_snippet(content: &str, terms: &[String], max_chars: usize) -> St
     out
 }
 
+fn match_watched_folder<'a>(path: &Path, folders: &'a [(String, PathBuf)]) -> Option<&'a str> {
+    for (id, root) in folders {
+        if let Ok(rel) = path.strip_prefix(root) {
+            if rel.components().any(|c| c.as_os_str().to_str().is_some_and(is_excluded_dir_name)) {
+                continue;
+            }
+            return Some(id.as_str());
+        }
+    }
+    None
+}
+
 pub struct RagWatcher { watcher: RecommendedWatcher, watched: Arc<Mutex<HashMap<String, PathBuf>>> }
 
 impl RagWatcher {
@@ -741,8 +753,9 @@ impl RagWatcher {
             let folders: Vec<(String, PathBuf)> = guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             drop(guard);
             for path in event.paths {
-                if path.components().any(|c| c.as_os_str().to_str().is_some_and(is_excluded_dir_name)) { continue; }
-                if let Some((id, _)) = folders.iter().find(|(_, root)| path.starts_with(root)) { callback(id.clone(), path); }
+                if let Some(id) = match_watched_folder(&path, &folders) {
+                    callback(id.to_string(), path);
+                }
             }
         }).map_err(|e| RagError::Watch(e.to_string()))?;
         Ok(Self { watcher, watched })
@@ -750,12 +763,32 @@ impl RagWatcher {
     pub fn watch_folder(&mut self, folder_id: impl Into<String>, path: &Path) -> Result<(), RagError> {
         let canonical = fs::canonicalize(path).map_err(|_| RagError::InvalidFolder(path.display().to_string()))?;
         if !canonical.is_dir() { return Err(RagError::InvalidFolder(canonical.display().to_string())); }
-        self.watcher.watch(&canonical, RecursiveMode::Recursive).map_err(|e| RagError::Watch(e.to_string()))?;
-        if let Ok(mut guard) = self.watched.lock() { guard.insert(folder_id.into(), canonical); }
+        let id = folder_id.into();
+        let (prev_to_unwatch, already_watched_path) = {
+            let guard = self.watched.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = guard.get(&id).cloned().filter(|p| p != &canonical);
+            let already = guard.values().any(|p| p == &canonical);
+            (prev, already)
+        };
+        if !already_watched_path {
+            self.watcher.watch(&canonical, RecursiveMode::Recursive).map_err(|e| RagError::Watch(e.to_string()))?;
+        }
+        let unwatch_old = {
+            let mut guard = self.watched.lock().unwrap_or_else(|e| e.into_inner());
+            guard.insert(id, canonical);
+            prev_to_unwatch.filter(|old| !guard.values().any(|p| p == old))
+        };
+        if let Some(old) = unwatch_old {
+            let _ = self.watcher.unwatch(&old);
+        }
         Ok(())
     }
     pub fn unwatch_folder(&mut self, folder_id: &str) {
-        if let Some(path) = self.watched.lock().ok().and_then(|mut g| g.remove(folder_id)) { let _ = self.watcher.unwatch(&path); }
+        let unwatch_path = {
+            let mut guard = self.watched.lock().unwrap_or_else(|e| e.into_inner());
+            guard.remove(folder_id).filter(|old| !guard.values().any(|p| p == old))
+        };
+        if let Some(path) = unwatch_path { let _ = self.watcher.unwatch(&path); }
     }
     pub fn is_watching(&self, folder_id: &str) -> bool { self.watched.lock().ok().is_some_and(|g| g.contains_key(folder_id)) }
     pub fn watched_folder_ids(&self) -> Vec<String> {
@@ -838,9 +871,19 @@ mod tests {
         }).unwrap();
         watcher.watch_folder("folder-1", dir.path()).unwrap();
         assert!(watcher.is_watching("folder-1"));
+        let dir2 = tempfile::tempdir().unwrap();
+        watcher.watch_folder("folder-1", dir2.path()).unwrap();
+        assert!(watcher.is_watching("folder-1"));
         drop(dir);
+        drop(dir2);
         watcher.unwatch_folder("folder-1");
         assert!(!watcher.is_watching("folder-1"));
+
+        // Excluded dir check applies only to components relative to the watched folder root.
+        let folders = vec![("f1".to_string(), PathBuf::from("/tmp/.hidden/target/notes"))];
+        assert_eq!(match_watched_folder(Path::new("/tmp/.hidden/target/notes/spec.md"), &folders), Some("f1"));
+        assert_eq!(match_watched_folder(Path::new("/tmp/.hidden/target/notes/node_modules/a.md"), &folders), None);
+        assert_eq!(match_watched_folder(Path::new("/tmp/.hidden/target/notes/.git/HEAD"), &folders), None);
     }
     #[test]
     fn hybrid_rrf_rag_ranks_semantic_vector_matches_and_falls_back_cleanly() {

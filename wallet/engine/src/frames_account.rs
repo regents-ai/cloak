@@ -97,6 +97,8 @@ pub struct PreparedFramesPlan {
     pub account_deployed: bool,
     pub includes_first_use_deployment: bool,
     pub nonce: u64,
+    #[serde(default)]
+    pub nonce_keys: Vec<String>,
     pub atomic_batch: bool,
     pub fee_payer: String,
     pub max_fee_per_gas_wei: u128,
@@ -109,6 +111,17 @@ pub struct PreparedFramesPlan {
     pub sig_hash_hex: String,
     pub approved_intent_sha256: String,
     pub honest_label: String,
+}
+
+impl PreparedFramesPlan {
+    pub fn with_nonce_keys(mut self, nonce_keys: &[[u8; 32]]) -> Result<Self, Failure> {
+        self.nonce_keys = nonce_keys
+            .iter()
+            .map(|k| format!("0x{}", hex::encode(k)))
+            .collect();
+        self.approved_intent_sha256 = compute_plan_intent_sha256(&self)?;
+        Ok(self)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -508,19 +521,28 @@ impl FramesAccountAdapter {
                     json!([tx_hash]),
                 )
                 .await?;
-            if !sec_receipt.is_null() {
-                let sec_statuses = parse_frame_receipt_statuses(&sec_receipt)?;
-                let primary_bh = receipt.get("blockHash").and_then(Value::as_str);
-                let sec_bh = sec_receipt.get("blockHash").and_then(Value::as_str);
-                if sec_statuses != frame_statuses
-                    || (primary_bh.is_some() && sec_bh.is_some() && primary_bh != sec_bh)
-                {
-                    return Err(Failure::new(
-                        Code::Network,
-                        "Primary and secondary RPC endpoints disagreed on the EIP-8141 frame receipt.",
-                        "frames dual_receipt_mismatch",
-                    ));
-                }
+            if sec_receipt.is_null() {
+                // Strict 2-of-2 dual-RPC quorum: do NOT collapse to 1-of-1 when secondary
+                // has not indexed the receipt yet; return pending/inconclusive.
+                return Ok(ReconciledFramesReceipt {
+                    op_id: op_id.to_owned(),
+                    tx_hash,
+                    journal_status: entry.status,
+                    outcome: None,
+                    frame_statuses: Vec::new(),
+                });
+            }
+            let sec_statuses = parse_frame_receipt_statuses(&sec_receipt)?;
+            let primary_bh = receipt.get("blockHash").and_then(Value::as_str);
+            let sec_bh = sec_receipt.get("blockHash").and_then(Value::as_str);
+            if sec_statuses != frame_statuses
+                || (primary_bh.is_some() || sec_bh.is_some()) && primary_bh != sec_bh
+            {
+                return Err(Failure::new(
+                    Code::Network,
+                    "Primary and secondary RPC endpoints disagreed on the EIP-8141 frame receipt.",
+                    "frames dual_receipt_mismatch",
+                ));
             }
         }
         let outcome = interpret_frame_receipts(&frame_statuses)?;
@@ -543,6 +565,7 @@ impl FramesAccountAdapter {
         nonce_keys: Vec<[u8; 32]>,
     ) -> Result<SubmittedFramesTx, Failure> {
         let recomputed_intent = self.validate_authorized_plan(plan, auth, true)?;
+        verify_plan_nonce_keys(plan, &nonce_keys)?;
         let sender_arr: [u8; 20] = *self.signer.routing_address().as_ref();
         let (daisugi_frames, total_exec_gas) =
             map_plan_frames_to_daisugi(&plan.unsigned_tx.frames, sender_arr, true);
@@ -617,6 +640,25 @@ impl FramesAccountAdapter {
         nonce_keys: Vec<[u8; 32]>,
     ) -> Result<SubmittedFramesTx, Failure> {
         let recomputed_intent = self.validate_authorized_plan(plan, auth, true)?;
+        verify_plan_nonce_keys(plan, &nonce_keys)?;
+        let approved_ceiling = if plan.max_fee_ceiling_wei > 0 {
+            plan.max_fee_ceiling_wei
+        } else {
+            plan.estimated_fee_ceiling_wei
+        };
+        let total_gas: u128 = plan
+            .unsigned_tx
+            .frames
+            .iter()
+            .map(|f| u128::from(f.limits.execution).saturating_add(u128::from(f.limits.state)))
+            .sum();
+        let computed_total_fee = total_gas.saturating_mul(plan.max_fee_per_gas_wei);
+        if computed_total_fee > approved_ceiling || plan.estimated_fee_ceiling_wei > approved_ceiling {
+            return Err(Failure::rejected(
+                "Computed Daisugi proof wrapper total fee exceeds owner-approved maximum fee ceiling.",
+                "frames fee_exceeds_ceiling",
+            ));
+        }
         self.reserve_plan_nonce(plan, auth)?;
 
         let sender_arr: [u8; 20] = *self.signer.routing_address().as_ref();
@@ -726,7 +768,19 @@ impl FramesAccountAdapter {
             .ok_or_else(|| Failure::network("frames rpc base64"))?;
         let parsed: Value =
             serde_json::from_slice(&body).map_err(|_| Failure::network("frames rpc json"))?;
-        if parsed.get("error").is_some_and(|e| !e.is_null()) {
+        if let Some(err_obj) = parsed.get("error").filter(|e| !e.is_null()) {
+            let msg = err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if msg.contains("already known") || msg.contains("known transaction") {
+                return Err(Failure::new(
+                    Code::Network,
+                    "Devnet RPC reported transaction already known; keeping journal entry Submitted for reconciliation.",
+                    "frames rpc already_known",
+                ));
+            }
             return Err(Failure::rejected(
                 "Devnet RPC rejected the Frames request.",
                 "frames rpc error",
@@ -1038,6 +1092,7 @@ fn build_frames_plan(
         account_deployed,
         includes_first_use_deployment,
         nonce,
+        nonce_keys: Vec::new(),
         atomic_batch,
         fee_payer: routing_checksum,
         max_fee_per_gas_wei: max_fee_per_gas,
@@ -1064,6 +1119,7 @@ pub fn compute_plan_intent_sha256(plan: &PreparedFramesPlan) -> Result<String, F
         "authorizedPqPubkeyHex": plan.authorized_pq_pubkey_hex,
         "includesFirstUseDeployment": plan.includes_first_use_deployment,
         "nonce": plan.nonce,
+        "nonceKeys": plan.nonce_keys,
         "atomicBatch": plan.atomic_batch,
         "feePayer": plan.fee_payer,
         "maxFeePerGasWei": plan.max_fee_per_gas_wei,
@@ -1130,10 +1186,198 @@ fn parse_hex_u128(raw: &str, place: &'static str) -> Result<u128, Failure> {
     u128::from_str_radix(trimmed, 16).map_err(|_| Failure::network(place))
 }
 
+fn verify_plan_nonce_keys(plan: &PreparedFramesPlan, nonce_keys: &[[u8; 32]]) -> Result<(), Failure> {
+    let submitted: Vec<String> = nonce_keys
+        .iter()
+        .map(|k| format!("0x{}", hex::encode(k)))
+        .collect();
+    let matches = submitted.len() == plan.nonce_keys.len()
+        && submitted
+            .iter()
+            .zip(&plan.nonce_keys)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b));
+    if !matches {
+        return Err(Failure::rejected(
+            "Submitted Daisugi nonce_keys differ from owner-approved plan nonce_keys; renewed review required.",
+            "pq journal intent_changed_review_required",
+        ));
+    }
+    Ok(())
+}
+
 fn decode_hex_32(raw: &str) -> Result<[u8; 32], Failure> {
     let trimmed = raw.trim().strip_prefix("0x").unwrap_or(raw.trim());
     hex::decode(trimmed)
         .map_err(|_| Failure::invalid_request("Invalid 32-byte hex public key.", "pq pubkey"))?
         .try_into()
         .map_err(|_| Failure::invalid_request("PQ public key must be 32 bytes.", "pq pubkey"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_single_rpc(response_json: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        response_json.len(),
+                        response_json
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn nonce_keys_intent_binding_and_dual_rpc_quorum_and_already_known() {
+        use crate::privacy_pools::BrokerPolicy;
+        use std::time::Duration;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("cloak-frames-unit-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault_key = [0x99u8; 32];
+
+        let primary_rpc = spawn_single_rpc(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"blockHash":"0x1111111111111111111111111111111111111111111111111111111111111111","frameReceipts":[{"status":"0x1"}]}}"#,
+        )
+        .await;
+        let secondary_null_rpc = spawn_single_rpc(r#"{"jsonrpc":"2.0","id":1,"result":null}"#).await;
+        let already_known_rpc =
+            spawn_single_rpc(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"already known"}}"#).await;
+
+        let factory = Address::repeat_byte(0x11);
+        let verifier = Address::repeat_byte(0x12);
+        let signer = LeanSphincsAccountSigner::from_seed([0x42u8; 32], factory, B256::repeat_byte(0x22));
+        let pubkey = signer.public_key();
+        let plan = build_frames_plan(
+            "op_nonce_bind",
+            DAISUGI_DEVNET_CHAIN_ID,
+            FramesProfile::DaisugiDemo,
+            verifier,
+            factory,
+            signer.routing_address(),
+            pubkey,
+            true,
+            0,
+            10_000_000_000,
+            1_000_000_000,
+            u128::MAX,
+            &[FramesActionCall {
+                target: Address::repeat_byte(0x33),
+                value_wei: U256::from(1u64),
+                data: vec![],
+                label: "call".into(),
+            }],
+            false,
+        )
+        .unwrap();
+        let base_hash = plan.approved_intent_sha256.clone();
+        let nk = [0xabu8; 32];
+        let plan_with_nk = plan.clone().with_nonce_keys(&[nk]).unwrap();
+        assert_ne!(plan_with_nk.approved_intent_sha256, base_hash);
+        verify_plan_nonce_keys(&plan_with_nk, &[nk]).unwrap();
+        assert!(verify_plan_nonce_keys(&plan_with_nk, &[[0xcdu8; 32]]).is_err());
+
+        // Dual-RPC reconciliation must stay pending when secondary returns null.
+        let mut policy = BrokerPolicy::new(Duration::from_secs(5));
+        policy.allow_loopback_http_for_tests = true;
+        policy.allow_url(BrokerRole::PpRpc, &primary_rpc).unwrap();
+        policy.allow_url(BrokerRole::PpRpc, &secondary_null_rpc).unwrap();
+        policy.allow_url(BrokerRole::PpRpc, &already_known_rpc).unwrap();
+        let mut journal = PqTxJournal::open(&dir.join("dual"), DAISUGI_DEVNET_CHAIN_ID, &vault_key).unwrap();
+        let routing_hex = signer.routing_address().to_checksum(None);
+        journal
+            .reserve_nonce(
+                "op_dual",
+                DAISUGI_DEVNET_CHAIN_ID,
+                FramesProfile::DaisugiDemo,
+                PINNED_LEAN_VM_PROTOCOL_VERSION,
+                &routing_hex,
+                0,
+                "intent_1",
+                1_700_000_000,
+            )
+            .unwrap();
+        journal
+            .record_attempt(
+                "op_dual",
+                "intent_1",
+                "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            )
+            .unwrap();
+        let mut adapter = FramesAccountAdapter {
+            chain_id: DAISUGI_DEVNET_CHAIN_ID,
+            frames_profile: FramesProfile::DaisugiDemo,
+            rpc_url: primary_rpc,
+            verifier_address: verifier,
+            factory_address: factory,
+            signer,
+            journal,
+            broker: PrivacyPoolsBroker::new(policy.clone()),
+        };
+        let rec = adapter.reconcile_dual("op_dual", Some(&secondary_null_rpc)).await.unwrap();
+        assert!(rec.outcome.is_none());
+        assert_eq!(rec.journal_status, PqJournalEntryStatus::Submitted);
+
+        // "already known" RPC response must NOT abort the Submitted journal entry.
+        let mut adapter2 = FramesAccountAdapter {
+            chain_id: DAISUGI_DEVNET_CHAIN_ID,
+            frames_profile: FramesProfile::DaisugiDemo,
+            rpc_url: already_known_rpc,
+            verifier_address: verifier,
+            factory_address: factory,
+            signer: LeanSphincsAccountSigner::from_seed([0x42u8; 32], factory, B256::repeat_byte(0x22)),
+            journal: PqTxJournal::open(&dir.join("ak"), DAISUGI_DEVNET_CHAIN_ID, &vault_key).unwrap(),
+            broker: PrivacyPoolsBroker::new(policy),
+        };
+        adapter2
+            .journal
+            .reserve_nonce(
+                &plan.op_id,
+                DAISUGI_DEVNET_CHAIN_ID,
+                FramesProfile::DaisugiDemo,
+                PINNED_LEAN_VM_PROTOCOL_VERSION,
+                &routing_hex,
+                0,
+                &plan.approved_intent_sha256,
+                1_700_000_000,
+            )
+            .unwrap();
+        let err = adapter2
+            .broadcast_and_record(
+                &plan,
+                &plan.approved_intent_sha256,
+                "submit",
+                "eth_sendRawTransaction",
+                "0x06".into(),
+                "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                None,
+                plan.sig_hash_hex.clone(),
+                LEAN_SPHINCS_SIGNATURE_LEN,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err.code, Code::Network));
+        assert_eq!(
+            adapter2.journal.get(&plan.op_id).unwrap().status,
+            PqJournalEntryStatus::Submitted
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

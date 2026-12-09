@@ -56,6 +56,8 @@ pub enum CloudUsageStatus {
     Settled,
     Estimated,
     Unresolved,
+    Released,
+    Failed,
 }
 
 impl CloudUsageStatus {
@@ -64,6 +66,8 @@ impl CloudUsageStatus {
             Self::Settled => "settled",
             Self::Estimated => "estimated",
             Self::Unresolved => "unresolved",
+            Self::Released => "released",
+            Self::Failed => "failed",
         }
     }
 }
@@ -567,12 +571,33 @@ impl CloudActivityEvent {
     }
 
     pub fn from_spend_receipt_with_app_name(receipt: &SpendReceipt, app_name: Option<&str>) -> Self {
-        let status = match receipt.status {
-            SpendReceiptStatus::Settled => CloudUsageStatus::Settled,
-            SpendReceiptStatus::Reserved => CloudUsageStatus::Estimated,
-            SpendReceiptStatus::Ambiguous | SpendReceiptStatus::Failed | SpendReceiptStatus::Released => CloudUsageStatus::Unresolved,
+        let (status, cost_source, amount) = match receipt.status {
+            SpendReceiptStatus::Settled => (
+                CloudUsageStatus::Settled,
+                if receipt.actual_charge_micro_usd.is_some() { CloudCostSource::Reported } else { CloudCostSource::Estimated },
+                receipt.actual_charge_micro_usd.or(Some(receipt.authorized_max_micro_usd)),
+            ),
+            SpendReceiptStatus::Reserved => (
+                CloudUsageStatus::Estimated,
+                CloudCostSource::Estimated,
+                Some(receipt.authorized_max_micro_usd),
+            ),
+            SpendReceiptStatus::Ambiguous => (
+                CloudUsageStatus::Unresolved,
+                CloudCostSource::Unknown,
+                receipt.actual_charge_micro_usd,
+            ),
+            SpendReceiptStatus::Released => (
+                CloudUsageStatus::Released,
+                CloudCostSource::Reported,
+                Some(0),
+            ),
+            SpendReceiptStatus::Failed => (
+                CloudUsageStatus::Failed,
+                CloudCostSource::Reported,
+                Some(0),
+            ),
         };
-        let amount = receipt.actual_charge_micro_usd.or(Some(receipt.authorized_max_micro_usd));
         let is_eth = receipt.provider.eq_ignore_ascii_case("zkapi");
         Self {
             id: receipt.id.to_string(),
@@ -585,7 +610,7 @@ impl CloudActivityEvent {
             provider: receipt.provider.clone(),
             model: if receipt.service.trim().is_empty() { "auto".into() } else { receipt.service.clone() },
             funding_kind: CloudFundingKind::WalletPayment,
-            cost_source: if receipt.actual_charge_micro_usd.is_some() { CloudCostSource::Reported } else { CloudCostSource::Estimated },
+            cost_source,
             status,
             prompt_tokens: None,
             completion_tokens: None,
@@ -656,6 +681,9 @@ pub fn build_cloud_spend_analytics(
     let mut by_provider: BTreeMap<String, (usize, u64, u64)> = BTreeMap::new();
 
     for ev in &filtered {
+        if matches!(ev.status, CloudUsageStatus::Released | CloudUsageStatus::Failed) {
+            continue;
+        }
         if ev.status == CloudUsageStatus::Unresolved {
             unresolved += 1;
         }
@@ -875,5 +903,20 @@ mod tests {
         let csv = format_cloud_activity_csv(&[ev]);
         assert!(csv.contains("'=CMD|'calc'!A0"));
         assert_eq!(csv.lines().next().unwrap().split(',').count(), 15);
+
+        // Released/Failed SpendReceipts must map to 0 cost and Released/Failed status (never Unresolved with max ceiling).
+        let mk_receipt = |status| SpendReceipt {
+            id: uuid::Uuid::new_v4(), idempotency_key: "k".into(), app_id: None, timestamp: Utc::now(),
+            service: "chat".into(), provider: "venice".into(), recipient: None, network: None, chain_id: None,
+            asset: "USDC".into(), authorized_max_micro_usd: 500_000, actual_charge_micro_usd: None,
+            network_fee_micro_usd: None, tx_hash: None, status, leaves_this_device: String::new(),
+            funding_kind: None, cost_source: None, diem_credits_micro_usd: None, usd_credits_micro_usd: None,
+        };
+        let rel = CloudActivityEvent::from_spend_receipt(&mk_receipt(SpendReceiptStatus::Released));
+        let fail = CloudActivityEvent::from_spend_receipt(&mk_receipt(SpendReceiptStatus::Failed));
+        assert_eq!((rel.status, rel.compute_value_micro_usd), (CloudUsageStatus::Released, Some(0)));
+        assert_eq!((fail.status, fail.compute_value_micro_usd), (CloudUsageStatus::Failed, Some(0)));
+        let analytics = build_cloud_spend_analytics(&[rel, fail], ActivityRangeFilter::All, None, Utc::now());
+        assert_eq!((analytics.unresolved_turns, analytics.wallet_stablecoins_micro_usd), (0, 0));
     }
 }

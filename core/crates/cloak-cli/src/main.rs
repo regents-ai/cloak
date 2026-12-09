@@ -285,6 +285,9 @@ enum TaskmarketAction {
     ExportLora { output: PathBuf, #[arg(long)] json: bool },
     Wallet { #[command(subcommand)] action: TaskmarketWalletAction },
     Submissions { task_id: String, #[arg(long)] manifest: Option<String>, #[arg(long)] json: bool },
+    OpStatus { op_id: String, #[arg(long)] json: bool },
+    LegalStatus { #[arg(long)] json: bool },
+    AgentConfig { #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16, #[arg(long)] json: bool },
 }
 
 #[derive(Debug, Subcommand)]
@@ -293,6 +296,7 @@ enum TaskmarketWalletAction {
     Create { #[arg(long)] json: bool },
 }
 
+#[derive(Debug)]
 struct CliErr(ExitCode, String);
 impl CliErr {
     fn fail(msg: impl Into<String>) -> Self { Self(ExitCode::FAILURE, msg.into()) }
@@ -599,61 +603,102 @@ fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
     let max_bytes = policy.max_message_bytes;
     let engine = Arc::new(MCPFirewallEngine::new(policy, &server_name));
     let logger = (!args.no_audit_log).then(|| Arc::new(MCPAuditLogger::new(args.audit_log.unwrap_or_else(MCPAuditLogger::default_log_path))));
-    let mut child = Command::new(executable).args(child_args)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
-        .spawn().map_err(|e| CliErr::fail(format!("cloak mcp-proxy: failed to launch '{executable}': {e}")))?;
-    let mut child_stdin = child.stdin.take().unwrap();
-    let child_stdout = child.stdout.take().unwrap();
-    let stdout_lock = Arc::new(Mutex::new(()));
-
-    let (eng_in, log_in, lock_in) = (Arc::clone(&engine), logger.clone(), Arc::clone(&stdout_lock));
-    let t_in = thread::spawn(move || {
-        pump_lines(BufReader::new(io::stdin()), max_bytes, |line| {
-            match eng_in.inspect_client_message(line) {
-                MCPFirewallDecision::Forward { payload, audit } => {
-                    if let Some(a) = &audit { log_mcp(&log_in, a); }
-                    child_stdin.write_all(&payload).and_then(|()| child_stdin.write_all(b"\n")).and_then(|()| child_stdin.flush()).is_ok()
-                }
-                MCPFirewallDecision::BlockWithResponse { response, audit } => {
-                    log_mcp(&log_in, &audit);
-                    eprintln!("cloak mcp-proxy: blocked {} on {}", audit.verdict, audit.tool_name.as_deref().unwrap_or(&audit.method));
-                    write_locked_line(&lock_in, &response);
-                    true
-                }
-                MCPFirewallDecision::Drop { audit } => {
-                    log_mcp(&log_in, &audit);
-                    eprintln!("cloak mcp-proxy: dropped {} on {}", audit.verdict, audit.tool_name.as_deref().unwrap_or(&audit.method));
-                    true
-                }
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
             }
-        });
+        }
+    }
+
+    let mut child = ChildGuard(Some(
+        Command::new(executable).args(child_args)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
+            .spawn().map_err(|e| CliErr::fail(format!("cloak mcp-proxy: failed to launch '{executable}': {e}")))?,
+    ));
+    let mut child_stdin = child.0.as_mut().unwrap().stdin.take().unwrap();
+    let child_stdout = child.0.as_mut().unwrap().stdout.take().unwrap();
+    let stdout_lock = Arc::new(Mutex::new(()));
+    let child_exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let (eng_in, log_in, lock_in, exited_in) = (Arc::clone(&engine), logger.clone(), Arc::clone(&stdout_lock), Arc::clone(&child_exited));
+    let t_in = thread::spawn(move || {
+        pump_lines(
+            BufReader::new(io::stdin()),
+            max_bytes,
+            |line| {
+                if exited_in.load(std::sync::atomic::Ordering::Acquire) { return false; }
+                match eng_in.inspect_client_message(line) {
+                    MCPFirewallDecision::Forward { payload, audit } => {
+                        if let Some(a) = &audit { log_mcp(&log_in, a); }
+                        child_stdin.write_all(&payload).and_then(|()| child_stdin.write_all(b"\n")).and_then(|()| child_stdin.flush()).is_ok()
+                    }
+                    MCPFirewallDecision::BlockWithResponse { response, audit } => {
+                        log_mcp(&log_in, &audit);
+                        eprintln!("cloak mcp-proxy: blocked {} on {}", audit.verdict, audit.tool_name.as_deref().unwrap_or(&audit.method));
+                        write_locked_line(&lock_in, &response);
+                        true
+                    }
+                    MCPFirewallDecision::Drop { audit } => {
+                        log_mcp(&log_in, &audit);
+                        eprintln!("cloak mcp-proxy: dropped {} on {}", audit.verdict, audit.tool_name.as_deref().unwrap_or(&audit.method));
+                        true
+                    }
+                }
+            },
+            || {
+                if let MCPFirewallDecision::Drop { audit } = eng_in.drop_oversized("request") {
+                    log_mcp(&log_in, &audit);
+                    eprintln!("cloak mcp-proxy: dropped oversized request (> {max_bytes} bytes)");
+                }
+                !exited_in.load(std::sync::atomic::Ordering::Acquire)
+            },
+        );
         drop(child_stdin);
     });
 
     let (eng_out, log_out, lock_out) = (Arc::clone(&engine), logger, Arc::clone(&stdout_lock));
     let t_out = thread::spawn(move || {
-        pump_lines(BufReader::new(child_stdout), max_bytes, |line| {
-            match eng_out.inspect_server_message(line) {
-                MCPFirewallDecision::Forward { payload, audit } => {
-                    if let Some(a) = &audit {
-                        log_mcp(&log_out, a);
-                        eprintln!("cloak mcp-proxy: {} ({} redactions)", a.verdict, a.redaction_count);
+        pump_lines(
+            BufReader::new(child_stdout),
+            max_bytes,
+            |line| {
+                match eng_out.inspect_server_message(line) {
+                    MCPFirewallDecision::Forward { payload, audit } => {
+                        if let Some(a) = &audit {
+                            log_mcp(&log_out, a);
+                            eprintln!("cloak mcp-proxy: {} ({} redactions)", a.verdict, a.redaction_count);
+                        }
+                        write_locked_line(&lock_out, &payload);
                     }
-                    write_locked_line(&lock_out, &payload);
+                    MCPFirewallDecision::BlockWithResponse { response, audit } => {
+                        log_mcp(&log_out, &audit);
+                        eprintln!("cloak mcp-proxy: blocked response {}", audit.verdict);
+                        write_locked_line(&lock_out, &response);
+                    }
+                    MCPFirewallDecision::Drop { audit } => log_mcp(&log_out, &audit),
                 }
-                MCPFirewallDecision::BlockWithResponse { response, audit } => {
+                true
+            },
+            || {
+                if let MCPFirewallDecision::Drop { audit } = eng_out.drop_oversized("response") {
                     log_mcp(&log_out, &audit);
-                    eprintln!("cloak mcp-proxy: blocked response {}", audit.verdict);
-                    write_locked_line(&lock_out, &response);
+                    eprintln!("cloak mcp-proxy: dropped oversized response (> {max_bytes} bytes)");
                 }
-                MCPFirewallDecision::Drop { audit } => log_mcp(&log_out, &audit),
-            }
-            true
-        });
+                true
+            },
+        );
     });
 
-    let status = child.wait();
-    let _ = (t_in.join(), t_out.join());
+    let status = child.0.take().unwrap().wait();
+    child_exited.store(true, std::sync::atomic::Ordering::Release);
+    // Join stdout reader (closes promptly when child exits); avoid deadlocking on t_in if stdin remains open.
+    let _ = t_out.join();
+    if t_in.is_finished() {
+        let _ = t_in.join();
+    }
     Ok(match status {
         Ok(s) if s.success() => ExitCode::SUCCESS,
         Ok(s) => ExitCode::from(s.code().unwrap_or(1).clamp(1, 255) as u8),
@@ -661,10 +706,18 @@ fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
     })
 }
 
-fn pump_lines<R: BufRead>(mut reader: R, max_bytes: usize, mut on_line: impl FnMut(&[u8]) -> bool) {
+fn pump_lines<R: BufRead>(mut reader: R, max_bytes: usize, mut on_line: impl FnMut(&[u8]) -> bool, mut on_oversized: impl FnMut() -> bool) {
     let mut line = Vec::new();
-    while read_bounded_line(&mut reader, &mut line, max_bytes) {
-        if !line.is_empty() && !on_line(&line) { break; }
+    loop {
+        match read_bounded_line(&mut reader, &mut line, max_bytes) {
+            BoundedLine::Eof => break,
+            BoundedLine::Oversized => {
+                if !on_oversized() { break; }
+            }
+            BoundedLine::Ok => {
+                if !line.is_empty() && !on_line(&line) { break; }
+            }
+        }
     }
 }
 
@@ -804,7 +857,15 @@ fn run_models(action: ModelsAction) -> CliRes {
             let doc = json!({ "modelId": spec.id, "weightsPath": weights, "autoFit": auto, "ctxSize": ctx, "kvType": kv_type, "parallel": parallel, "moeTensorOverride": ot, "capabilities": gguf.as_ref().map(|m| &m.capabilities) });
             Ok(emit_json_or(json, &doc, |_| println!("Load plan {}: ctx={ctx} kv={kv_type} parallel={parallel} ot={ot:?}", spec.id)))
         }
-        ModelsAction::Unload { json } => Ok(emit_json_or(json, &json!({ "unloaded": true }), |_| println!("Unloaded local model slot."))),
+        ModelsAction::Unload { json } => {
+            let msg = "cloak models unload: no managed llama-server runtime is attached to this one-shot CLI process; stop `cloak serve` or unload via the desktop app.";
+            if json {
+                let _ = emit_json_or(true, &json!({ "unloaded": false, "error": msg }), |_| {});
+                Ok(ExitCode::FAILURE)
+            } else {
+                Err(CliErr::fail(msg))
+            }
+        }
         ModelsAction::Rm { model_id, models_dir, json } => {
             let out = delete_model_preserving_shared_sidecars(&mdir(models_dir), &model_id, &load_curated_catalog(None).ctx("cloak models rm")?).ctx("cloak models rm")?;
             Ok(emit_json_or(json, &out, |o| println!("Removed {} file(s), preserved {} shared sidecar(s).", o.removed_files.len(), o.preserved_sidecars.len())))
@@ -949,6 +1010,7 @@ struct VerifyReleaseCliDocument {
     expected_sha256: Option<String>,
     sha256_matches: bool,
     feed_signature_present: Option<bool>,
+    signature_verified: bool,
     verified: bool,
     error: Option<String>,
 }
@@ -1025,11 +1087,22 @@ fn run_verify_release(args: VerifyReleaseArgs) -> ExitCode {
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_string)
             .ok_or("expected SHA-256 digest is missing or malformed (must be 64 hex chars)")?;
         doc.sha256_matches = constant_time_eq(actual.as_bytes(), expected.as_bytes());
-        let sig_ok = doc.feed_signature_present.unwrap_or(true);
-        doc.verified = doc.sha256_matches && sig_ok;
-        if !doc.sha256_matches { Err(format!("SHA-256 mismatch: expected {expected}, got {actual}")) }
-        else if !sig_ok { Err("release feed entry is missing a Tauri Minisign signature".into()) }
-        else { Ok(()) }
+        doc.signature_verified = false;
+        if let Some(sig_present) = doc.feed_signature_present {
+            // Never claim `verified: true` for a release feed without cryptographic Minisign verification.
+            doc.verified = false;
+            if !doc.sha256_matches {
+                Err(format!("SHA-256 mismatch: expected {expected}, got {actual}"))
+            } else if !sig_present {
+                Err("release feed entry is missing a Tauri Minisign signature".into())
+            } else {
+                Err("SHA-256 matched release feed, but cryptographic Minisign Ed25519 signature verification is not performed by `cloak verify-release`; verify the signature with minisign or the desktop updater".into())
+            }
+        } else {
+            doc.verified = doc.sha256_matches;
+            if !doc.sha256_matches { Err(format!("SHA-256 mismatch: expected {expected}, got {actual}")) }
+            else { Ok(()) }
+        }
     })().err();
 
     let _ = emit_json_or(args.json, &doc, |d| if d.verified {
@@ -1206,15 +1279,63 @@ fn run_desktop_overlay(
     Ok(emit(false, "none", None, format!("No running Regents Cloak desktop instance or regents-cloak binary found. Start Regents Cloak and bind `{cli_hint}` to a compositor shortcut.")))
 }
 
-fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: usize) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoundedLine {
+    Ok,
+    Oversized,
+    Eof,
+}
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: usize) -> BoundedLine {
     out.clear();
-    match reader.take((max_bytes + 2) as u64).read_until(b'\n', out) {
-        Ok(0) | Err(_) => false,
-        Ok(_) => {
-            if out.ends_with(b"\n") { out.pop(); }
-            if out.ends_with(b"\r") { out.pop(); }
-            true
+    let mut oversized = false;
+    let mut read_any = false;
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return BoundedLine::Eof,
+        };
+        read_any = true;
+        if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+            if !oversized {
+                let seg = &buf[..nl];
+                if out.len().saturating_add(seg.len()) > max_bytes.saturating_add(1) {
+                    oversized = true;
+                    out.clear();
+                } else {
+                    out.extend_from_slice(seg);
+                    if out.ends_with(b"\r") { out.pop(); }
+                    if out.len() > max_bytes {
+                        oversized = true;
+                        out.clear();
+                    }
+                }
+            }
+            reader.consume(nl + 1);
+            return if oversized { BoundedLine::Oversized } else { BoundedLine::Ok };
         }
+        let len = buf.len();
+        if !oversized {
+            if out.len().saturating_add(len) > max_bytes.saturating_add(1) {
+                oversized = true;
+                out.clear();
+            } else {
+                out.extend_from_slice(buf);
+            }
+        }
+        reader.consume(len);
+    }
+    if !read_any {
+        return BoundedLine::Eof;
+    }
+    if out.ends_with(b"\r") { out.pop(); }
+    if oversized || out.len() > max_bytes {
+        out.clear();
+        BoundedLine::Oversized
+    } else {
+        BoundedLine::Ok
     }
 }
 
@@ -1446,6 +1567,16 @@ fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
             };
             emit(out)
         }
+        TaskmarketAction::OpStatus { op_id, .. } => {
+            let id = parse_uuid_arg(&op_id, "op ")?;
+            let op = c.journal.get(id).cloned().ok_or_else(|| CliErr::fail(format!("Operation {id} not found")))?;
+            emit(val(&op)?)
+        }
+        TaskmarketAction::LegalStatus { .. } => {
+            let adp = c.build_adapter(0).ctx("legal-status")?;
+            emit(val(&rt()?.block_on(c.get_legal_status(adp.as_ref())).ctx("legal-status")?)?)
+        }
+        TaskmarketAction::AgentConfig { port, .. } => emit(cloak_core::taskmarket_agent_config_snippet(port)),
     }
 }
 
@@ -1495,6 +1626,7 @@ mod tests {
             &["cloak", "taskmarket", "export-lora", "train.jsonl"],
             &["cloak", "taskmarket", "wallet", "status"], &["cloak", "taskmarket", "wallet", "create"],
             &["cloak", "taskmarket", "submissions", "tm-1"], &["cloak", "taskmarket", "submissions", "tm-1", "--manifest", "sub-1"],
+            &["cloak", "taskmarket", "op-status", "00000000-0000-0000-0000-000000000001"], &["cloak", "taskmarket", "legal-status"], &["cloak", "taskmarket", "agent-config"],
         ];
         for argv in cases { Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {argv:?}: {e}")); }
     }
@@ -1508,5 +1640,24 @@ mod tests {
         ] {
             assert!(unit.contains(needle), "missing {needle}");
         }
+    }
+
+    #[test]
+    fn p0_read_bounded_line_drains_oversized_tail_without_splitting_frames() {
+        let input = b"{\"pad\":\"0123456789\"}{\"smuggled\":true}\n{\"legit\":1}\r\n";
+        let mut cursor = BufReader::new(&input[..]);
+        let mut out = Vec::new();
+        assert_eq!(read_bounded_line(&mut cursor, &mut out, 16), BoundedLine::Oversized);
+        assert!(out.is_empty());
+        assert_eq!(read_bounded_line(&mut cursor, &mut out, 16), BoundedLine::Ok);
+        assert_eq!(out, b"{\"legit\":1}");
+        assert_eq!(read_bounded_line(&mut cursor, &mut out, 16), BoundedLine::Eof);
+    }
+
+    #[test]
+    fn p0_models_unload_does_not_lie_success() {
+        let res = run_models(ModelsAction::Unload { json: false });
+        assert!(res.is_err());
+        assert_eq!(run_models(ModelsAction::Unload { json: true }).unwrap(), ExitCode::FAILURE);
     }
 }

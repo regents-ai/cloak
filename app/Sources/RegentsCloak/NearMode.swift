@@ -26,6 +26,7 @@ final class NearMode {
     private(set) var checkStop: NearStop?
     @ObservationIgnored private var checks = 0
     @ObservationIgnored private var checkGeneration = 0
+    @ObservationIgnored private var keyGeneration: UInt64 = 0
     private var nearIdentity = Chat.newIdentity()
     private var intelIdentity = Chat.newIdentity()
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "near")
@@ -70,15 +71,20 @@ final class NearMode {
         return supervisor.torSocket.map { .tor(socket: $0, near: nearIdentity, intel: intelIdentity) }
     }
 
-    func clearSensitiveState() { checkGeneration += 1; proofsByModel = [:]; checkStop = nil; checking = nil; keyVerification = .unchecked; cryptoSessions = [] }
+    func clearSensitiveState() { checkGeneration += 1; checks = 0; proofsByModel = [:]; checkStop = nil; checking = nil; keyVerification = .unchecked; cryptoSessions = []; modelsError = nil; hasLoadedLiveModels = false; models = NearModel.defaultCatalog }
     func noteKeyVerified() { if hasKey == true { keyVerification = .verified } }
     func noteKeyRejected() { if hasKey == true { keyVerification = .rejected } }
 
     func refreshModels(force: Bool = false) async {
         guard let route, !loadingModels, (!hasLoadedLiveModels || force) else { return }
+        let gen = checkGeneration
         loadingModels = true; modelsError = nil; defer { loadingModels = false }
-        do throws(NearStop) { models = try await near.models(route: route); hasLoadedLiveModels = true; modelsError = nil }
-        catch {
+        do throws(NearStop) {
+            let live = try await near.models(route: route)
+            guard gen == checkGeneration, self.route != nil, !Task.isCancelled else { return }
+            models = live; hasLoadedLiveModels = true; modelsError = nil
+        } catch {
+            guard gen == checkGeneration, self.route != nil, !Task.isCancelled else { return }
             logger.error("NEAR model catalog refresh stopped: \(error.kind.rawValue, privacy: .public) \(error.text, privacy: .private)")
             modelsError = "Couldn't refresh live NEAR catalog; showing verified default models."
         }
@@ -97,7 +103,7 @@ final class NearMode {
         let target = model ?? selectedModelID, proofAge: ProofFreshness = fresh ? .everyMessage : settings.proofFreshness
         checkGeneration += 1; let gen = checkGeneration
         if checking == nil { checking = .now }; checks += 1
-        defer { checks -= 1; if checks == 0 { checking = nil } }
+        defer { if checks > 0 { checks -= 1 }; if checks == 0 { checking = nil } }
         do throws(NearStop) {
             let verified = try await near.check(model: target, route: route, proofAge: proofAge)
             guard gen == checkGeneration, !Task.isCancelled else { return }
@@ -133,19 +139,22 @@ final class NearMode {
     }
 
     func find() async throws(Keychain.Failure) {
-        do throws(Keychain.Failure) { hasKey = try await NearKeychain.has() }
-        catch { logger.error("cannot read whether a NEAR key is kept: \(error.description, privacy: .public)"); throw error }
+        keyGeneration &+= 1; let gen = keyGeneration
+        do throws(Keychain.Failure) {
+            let found = try await NearKeychain.has()
+            if keyGeneration == gen { hasKey = found }
+        } catch { logger.error("cannot read whether a NEAR key is kept: \(error.description, privacy: .public)"); throw error }
     }
 
     func save(_ key: String) async throws(Keychain.Failure) {
         do throws(Keychain.Failure) {
-            try await NearKeychain.store(key); checkGeneration += 1; rotateTorIdentities(); hasKey = true; keyVerification = .unchecked; checkStop = nil
+            try await NearKeychain.store(key); keyGeneration &+= 1; checkGeneration += 1; rotateTorIdentities(); hasKey = true; keyVerification = .unchecked; checkStop = nil
         } catch { logger.error("cannot keep the NEAR key: \(error.description, privacy: .public)"); throw error }
     }
 
     func remove() async throws(Keychain.Failure) {
         do throws(Keychain.Failure) {
-            try await NearKeychain.remove(); checkGeneration += 1; rotateTorIdentities(); hasKey = false; keyVerification = .unchecked; proofsByModel = [:]; checkStop = nil
+            try await NearKeychain.remove(); keyGeneration &+= 1; checkGeneration += 1; rotateTorIdentities(); hasKey = false; keyVerification = .unchecked; proofsByModel = [:]; checkStop = nil
         } catch { logger.error("cannot remove the NEAR key: \(error.description, privacy: .public)"); throw error }
     }
 }

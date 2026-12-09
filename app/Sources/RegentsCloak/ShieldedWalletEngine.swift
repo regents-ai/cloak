@@ -9,9 +9,20 @@ final class ShieldedWalletEngine {
     private let process: Process
     private let input: FileHandle
     private let tunnel: ShieldedWalletTunnel?
-    private var waiting: [Request] = []
+    private var active: ActiveRequest?
+    private var pending: [QueuedRequest] = []
     private var stoppedWith: any Error = ShieldedWalletProblem.stopped
-    private struct Request { let progress: (Data) throws -> Void; let answer: CheckedContinuation<Data, any Error> }
+    private struct ActiveRequest {
+        let id: UUID
+        var progress: ((Data) throws -> Void)?
+        var answer: CheckedContinuation<Data, any Error>?
+    }
+    private struct QueuedRequest {
+        let id: UUID
+        var line: Data
+        let progress: (Data) throws -> Void
+        let answer: CheckedContinuation<Data, any Error>
+    }
 
     static func start(network: ShieldedWalletNetworkConfig?, transport: ShieldedWalletTransport? = nil, allowArtifactLoopback: Bool = false) async throws -> ShieldedWalletEngine {
         let artifactPort = allowArtifactLoopback ? reserveLoopbackPort() : nil
@@ -168,10 +179,47 @@ final class ShieldedWalletEngine {
 
     private func writeAndAwait(_ line: inout Data, progress: @escaping (Data) throws -> Void) async throws -> Data {
         let outbound = line; Places.zeroize(&line)
-        return try await withCheckedThrowingContinuation { answer in
-            var copy = outbound; defer { Places.zeroize(&copy) }
-            waiting.append(Request(progress: progress, answer: answer))
-            do { try input.write(contentsOf: copy) } catch { stop(with: ShieldedWalletProblem.stopped) }
+        let requestID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { answer in
+                if Task.isCancelled {
+                    var copy = outbound; Places.zeroize(&copy)
+                    answer.resume(throwing: CancellationError())
+                    return
+                }
+                guard isRunning else {
+                    var copy = outbound; Places.zeroize(&copy)
+                    answer.resume(throwing: stoppedWith)
+                    return
+                }
+                pending.append(QueuedRequest(id: requestID, line: outbound, progress: progress, answer: answer))
+                pumpNext()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancelRequest(id: requestID) }
+        }
+    }
+
+    private func pumpNext() {
+        guard isRunning, active == nil, !pending.isEmpty else { return }
+        var next = pending.removeFirst()
+        active = ActiveRequest(id: next.id, progress: next.progress, answer: next.answer)
+        defer { Places.zeroize(&next.line) }
+        do { try input.write(contentsOf: next.line) } catch { stop(with: ShieldedWalletProblem.stopped) }
+    }
+
+    private func cancelRequest(id: UUID) {
+        if let idx = pending.firstIndex(where: { $0.id == id }) {
+            var removed = pending.remove(at: idx)
+            Places.zeroize(&removed.line)
+            removed.answer.resume(throwing: CancellationError())
+            return
+        }
+        if active?.id == id {
+            let cont = active?.answer
+            active?.answer = nil
+            active?.progress = nil
+            cont?.resume(throwing: CancellationError())
         }
     }
 
@@ -182,11 +230,18 @@ final class ShieldedWalletEngine {
         guard isRunning else { return }
         guard let (key, value) = ShieldedWalletJSON.split(line) else { stop(with: ShieldedWalletProblem.unreadable); return }
         switch key {
-        case "progress": do { try waiting.first?.progress(value) } catch { stop(with: ShieldedWalletProblem.unreadable) }
-        case "ok" where !waiting.isEmpty: waiting.removeFirst().answer.resume(returning: value)
-        case "error" where !waiting.isEmpty:
+        case "progress":
+            guard let progress = active?.progress else { return }
+            do { try progress(value) } catch { stop(with: ShieldedWalletProblem.unreadable) }
+        case "ok" where active != nil:
+            let done = active; active = nil
+            done?.answer?.resume(returning: value)
+            pumpNext()
+        case "error" where active != nil:
             guard let f = try? JSONDecoder().decode(ShieldedWalletFailure.self, from: value) else { stop(with: ShieldedWalletProblem.unreadable); return }
-            waiting.removeFirst().answer.resume(throwing: f)
+            let done = active; active = nil
+            done?.answer?.resume(throwing: f)
+            pumpNext()
         default: stop(with: ShieldedWalletProblem.unreadable)
         }
     }
@@ -196,8 +251,13 @@ final class ShieldedWalletEngine {
         isRunning = false; stoppedWith = error
         if process.isRunning { process.terminate() }
         try? input.close(); tunnel?.stop()
-        let unanswered = waiting; waiting = []
-        unanswered.forEach { $0.answer.resume(throwing: error) }
+        let activeAnswer = active?.answer; active = nil
+        var queued = pending; pending = []
+        activeAnswer?.resume(throwing: error)
+        for idx in queued.indices {
+            Places.zeroize(&queued[idx].line)
+            queued[idx].answer.resume(throwing: error)
+        }
     }
 
     private func decode<A: Decodable>(_ type: A.Type, from data: Data) throws -> A { do { return try JSONDecoder().decode(type, from: data) } catch { throw ShieldedWalletProblem.unreadable } }

@@ -13,6 +13,7 @@ struct MemoryProjectsView: View {
     @State private var editingProfile: ProjectProfile?; @State private var creatingProject = false
     @State private var deletingProfile: ProjectProfile?; @State private var showingHistory = false
     @State private var checkpointNotice: String?; @State private var restoringSnapshot: LocalKnowledgeSnapshot?
+    @State private var reloadGeneration: UInt64 = 0
 
     var body: some View {
         ScrollView {
@@ -42,7 +43,7 @@ struct MemoryProjectsView: View {
             }
         }
         .sheet(isPresented: $showingHistory) {
-            KnowledgeHistorySheet(settings: settings) { _ in reloadAll(); memoryStatus = ("Restored", .ready) }
+            KnowledgeHistorySheet(settings: settings) { _ in reloadAll(force: true); memoryStatus = ("Restored", .ready) }
         }
         .confirmationDialog("Delete “\(deletingProfile?.name ?? "")”", isPresented: Binding(get: { deletingProfile != nil }, set: { if !$0 { deletingProfile = nil } }), presenting: deletingProfile) { target in
             Button("Delete Project", role: .destructive) {
@@ -179,11 +180,17 @@ struct MemoryProjectsView: View {
         }
     }
 
-    private func reloadAll() {
+    private func reloadAll(force: Bool = false) {
+        reloadGeneration &+= 1
+        let gen = reloadGeneration
         let store = memoryStore, syncHermes = settings.localSyncHermesMemory
         Task {
             let (loaded, snaps) = await Task.detached(priority: .userInitiated) { (store.load(syncHermes: syncHermes), LocalKnowledgeHistoryStore.shared.list()) }.value
-            userMemory = loaded.user; notesMemory = loaded.memory; memoryDirty = false; recentSnapshots = snaps
+            guard reloadGeneration == gen else { return }
+            recentSnapshots = snaps
+            if force || !memoryDirty {
+                userMemory = loaded.user; notesMemory = loaded.memory; memoryDirty = false
+            }
         }
     }
 
@@ -213,7 +220,7 @@ struct MemoryProjectsView: View {
     }
 
     private func restoreSnapshot(_ snap: LocalKnowledgeSnapshot) {
-        do { _ = try KnowledgeSnapshotCoordinator.restore(snapshotID: snap.id, settings: settings); reloadAll(); memoryStatus = ("Restored", .ready) }
+        do { _ = try KnowledgeSnapshotCoordinator.restore(snapshotID: snap.id, settings: settings); reloadAll(force: true); memoryStatus = ("Restored", .ready) }
         catch { memoryStatus = ("Restore failed", .blocked) }
     }
 

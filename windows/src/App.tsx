@@ -8,7 +8,7 @@ import {
 } from "./types/cloak";
 import { cloakIpc, isTauriRuntime } from "./lib/ipc";
 import { errText } from "./lib/format";
-import { useTauriEvent } from "./lib/hooks";
+import { useTauriEvent, useWindowReady } from "./lib/hooks";
 import { platformLabel } from "./lib/platform";
 import { CloakTileLogo } from "./components/BrandMark";
 import type { AppsViewTab } from "./views/AppsFirewallView";
@@ -30,10 +30,13 @@ const WelcomeTour = named(() => import("./components/WelcomeTour"), "WelcomeTour
 const LocalWorkView = named(() => import("./views/LocalWorkView"), "LocalWorkView"), FeedbackBugReportModal = lazy(() => import("./components/FeedbackBugReportModal"));
 
 type BrowserPreviewKind = null | "quickbar" | "tripwire" | "permission" | "commandwheel";
+type ActiveOverlay = null | { kind: "preview"; preview: Exclude<BrowserPreviewKind, null> } | { kind: "tour" } | { kind: "bugReport" };
+type ThemePref = "system" | "light" | "dark";
 interface TabReqs { apps: { tab: AppsViewTab; seq: number } | null; local: { page: LocalPage; seq: number } | null; cloud: { tab: CloudProviderTab; seq: number } | null; localWork: { tab: LocalWorkTab; seq: number } | null; settings: { tab: SettingsTab; seq: number } | null; }
-const DRAWER_KEY = "sh.regents.cloak.chatDrawerOpen";
+const DRAWER_KEY = "sh.regents.cloak.chatDrawerOpen", THEME_KEY = "sh.regents.cloak.theme";
 const SPHERE_ICONS: Record<CloakSphere, typeof MessageSquare> = { chat: MessageSquare, local: Laptop, cloud: Cloud, apps: Cable, privateFunds: Lock, localWork: Briefcase, settings: Settings };
 const readSavedChatDrawer = () => { try { const r = window.localStorage.getItem(DRAWER_KEY); return r === null ? true : r === "true"; } catch { return true; } };
+const readSavedTheme = (): ThemePref => { try { const r = window.localStorage.getItem(THEME_KEY); return r === "dark" || r === "light" || r === "system" ? r : "system"; } catch { return "system"; } };
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
   state: { error: string | null } = { error: null };
@@ -74,11 +77,14 @@ function MainShell() {
   }, []);
   const [state, setState] = useState<AppStateSnapshot | null>(null), [tools, setTools] = useState<DetectedCodingTool[]>([]), [apps, setApps] = useState<ConnectedAppDto[]>([]), [activity, setActivity] = useState<ActivityEntryDto[]>([]);
   const [localServers, setLocalServers] = useState<DiscoveredLocalServerDto[]>([]), [ragFolders, setRagFolders] = useState<RagFolderDto[]>([]), [credentialsStatus, setCredentialsStatus] = useState<ProviderCredentialsStatusDto | null>(null), [phase3Status, setPhase3Status] = useState<Phase3RuntimeStatusDto | null>(null);
-  const history = useChatHistory(), [theme, setTheme] = useState<"system" | "light" | "dark">("system"), [statusMessage, setStatusMessage] = useState(""), [loadError, setLoadError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<BrowserPreviewKind>(null), [tourOpen, setTourOpen] = useState(false), [bugReportOpen, setBugReportOpen] = useState(false), [checkUpdates, setCheckUpdates] = useState(false);
+  const history = useChatHistory(), [theme, setTheme] = useState<ThemePref>(readSavedTheme), [statusMessage, setStatusMessage] = useState(""), [loadError, setLoadError] = useState<string | null>(null);
+  const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null), [checkUpdates, setCheckUpdates] = useState(false);
+  const preview: BrowserPreviewKind = activeOverlay?.kind === "preview" ? activeOverlay.preview : null;
+  const tourOpen = activeOverlay?.kind === "tour", bugReportOpen = activeOverlay?.kind === "bugReport";
   const [trustProofsRequestSeq, setTrustProofsRequestSeq] = useState(0), [phonePairRequestSeq, setPhonePairRequestSeq] = useState(0), [chatRequest, setChatRequest] = useState<ChatOpenRequest | null>(null);
   const [tabReqs, setTabReqs] = useState<TabReqs>({ apps: null, local: null, cloud: null, localWork: null, settings: null });
   const mainRef = useRef<HTMLElement | null>(null), toastTimerRef = useRef<number | null>(null), toastRafRef = useRef<number | null>(null), cloakStarts = useRef<Promise<unknown>>(Promise.resolve());
+  const tourOfferedRef = useRef(false), lastComposeRef = useRef<{ text: string; at: number } | null>(null), lastNewChatRef = useRef<{ route: DoorRoute; at: number } | null>(null);
 
   const navigateTo = useCallback((next: CloakSphere, opts?: { returnTo?: ReturnLink | null; localPage?: LocalPage; cloudTab?: CloudProviderTab; appsTab?: AppsViewTab; localWorkTab?: LocalWorkTab; settingsTab?: SettingsTab }) => {
     setSphere(next); setReturnLink(opts?.returnTo ?? null);
@@ -110,42 +116,69 @@ function MainShell() {
   }, []);
   const refreshAll = useCallback(async () => { try { const [snap] = await Promise.all([cloakIpc.getAppState(), hydrateSecondary()]); setLoadError(null); setState(snap); } catch (err) { setLoadError(errText(err)); } }, [hydrateSecondary]);
 
-  const [tourOffered, setTourOffered] = useState(false);
-  if (state && !state.welcomed && !tourOffered) { setTourOffered(true); setTourOpen(true); }
-  useEffect(() => { if (tourOffered) cloakIpc.updateSettings({ welcomed: true }).then(setState, (err) => announce(String(err))); }, [tourOffered, announce]);
+  useEffect(() => {
+    if (!state || state.welcomed || tourOfferedRef.current) return;
+    tourOfferedRef.current = true;
+    setActiveOverlay({ kind: "tour" });
+    void cloakIpc.updateSettings({ welcomed: true }).then(setState, (err) => announce(String(err)));
+  }, [state, announce]);
   useEffect(() => {
     let active = true;
     cloakIpc.getAppState().then((snap) => { if (!active) return; setLoadError(null); setState(snap); window.setTimeout(() => { if (active) void hydrateSecondary(() => active); }, 0); }, (err) => { if (active) setLoadError(errText(err)); });
     return () => { active = false; };
   }, [hydrateSecondary]);
 
-  useTauriEvent(cloakIpc.onStateChanged, setState);
-  useTauriEvent(cloakIpc.onAppsChanged, () => { cloakIpc.listConnectedApps().then(setApps, () => {}); });
-  useTauriEvent(cloakIpc.onActivityChanged, () => { cloakIpc.listRecentActivity().then(setActivity, () => {}); });
+  const onListenerReady = useWindowReady("main", 7, cloakIpc.windowReady);
+  useTauriEvent(cloakIpc.onStateChanged, setState, onListenerReady);
+  useTauriEvent(cloakIpc.onAppsChanged, () => { cloakIpc.listConnectedApps().then(setApps, () => {}); }, onListenerReady);
+  useTauriEvent(cloakIpc.onActivityChanged, () => { cloakIpc.listRecentActivity().then(setActivity, () => {}); }, onListenerReady);
   useEffect(() => { if (sphere === "apps") void hydrateApps(); else if (sphere === "local") void refreshLocalServers().catch(() => {}); }, [sphere, hydrateApps, refreshLocalServers]);
   useEffect(() => { if (tourOpen) { void hydrateApps(); void refreshLocalServers().catch(() => {}); } }, [tourOpen, hydrateApps, refreshLocalServers]);
-  useTauriEvent(cloakIpc.onChatCompose, (text) => { setChatRequest({ kind: "compose", text }); navigateTo("chat"); });
-  useTauriEvent(cloakIpc.onChatNew, (route) => { setChatRequest({ kind: "new", route }); navigateTo("chat"); });
-  useTauriEvent(cloakIpc.onTorChanged, () => { cloakIpc.getPhase3RuntimeStatus().then(setPhase3Status, () => {}); cloakIpc.getProviderCredentialsStatus().then(setCredentialsStatus, () => {}); });
+  useTauriEvent(cloakIpc.onChatCompose, (text) => {
+    const now = performance.now(), prev = lastComposeRef.current;
+    if (prev && prev.text === text && now - prev.at < 600) return;
+    lastComposeRef.current = { text, at: now };
+    setChatRequest({ kind: "compose", text }); navigateTo("chat");
+  }, onListenerReady);
+  useTauriEvent(cloakIpc.onChatNew, (route) => {
+    const now = performance.now(), prev = lastNewChatRef.current;
+    if (prev && prev.route === route && now - prev.at < 600) return;
+    lastNewChatRef.current = { route, at: now };
+    setChatRequest({ kind: "new", route }); navigateTo("chat");
+  }, onListenerReady);
+  useTauriEvent(cloakIpc.onTorChanged, () => { cloakIpc.getPhase3RuntimeStatus().then(setPhase3Status, () => {}); cloakIpc.getProviderCredentialsStatus().then(setCredentialsStatus, () => {}); }, onListenerReady);
   useTauriEvent(cloakIpc.onOpenScreen, (screen) => {
     const dest = resolveScreenRoute(screen); if (!dest) return;
-    if (dest.openTour) { setTourOpen(true); return; }
+    if (dest.openTour) { setActiveOverlay({ kind: "tour" }); return; }
     navigateTo(dest.sphere, { localPage: dest.localPage, cloudTab: dest.cloudTab, appsTab: dest.appsTab, localWorkTab: dest.localWorkTab, settingsTab: dest.settingsTab });
     if (dest.checkUpdates) setCheckUpdates(true); if (dest.openTrustProofs) setTrustProofsRequestSeq((n) => n + 1);
-  });
-  useEffect(() => { const root = document.documentElement; root.dataset.themePref = theme; root.dataset.theme = theme === "system" ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme; }, [theme]);
+  }, onListenerReady);
+  useEffect(() => {
+    try { window.localStorage.setItem(THEME_KEY, theme); } catch { /* ignore */ }
+    const root = document.documentElement;
+    root.dataset.themePref = theme;
+    if (theme !== "system") { root.dataset.theme = theme; return; }
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const apply = () => { root.dataset.theme = mq?.matches ? "dark" : "light"; };
+    apply();
+    mq?.addEventListener?.("change", apply);
+    return () => mq?.removeEventListener?.("change", apply);
+  }, [theme]);
   useEffect(() => { document.title = `${sphere === "privateFunds" ? "Cloak Private Funds" : sphereFullTitle(sphere)} · Regents Cloak`; }, [sphere]);
 
   const runState = async (fn: () => Promise<AppStateSnapshot>, msg?: string) => { try { setState(await fn()); if (msg) announce(msg); } catch (err) { announce(String(err)); } };
   const handleUpdateSettings = (patch: AppSettingsPatch, msg?: string) => runState(() => cloakIpc.updateSettings(patch), msg);
   const handleSelectProfile = (profile: SecurityProfile) => runState(() => cloakIpc.setSecurityProfile(profile), `Allowed connections set to ${SECURITY_PROFILE_META[profile].title}`);
   const handleUpdateRule = async (patch: FirewallRulePatch) => { await runState(() => cloakIpc.updateFirewallRule(patch)); if (patch.tokenTor !== undefined) cloakIpc.getProviderCredentialsStatus().then(setCredentialsStatus, () => {}); };
-  const runOrPreview = async (ipcFn: () => Promise<unknown>, kind: Exclude<BrowserPreviewKind, null>, toggle = false) => { if (isTauriRuntime()) { try { await ipcFn(); } catch (err) { announce(String(err)); } } else setPreview((cur) => (toggle && cur === kind ? null : kind)); };
+  const runOrPreview = async (ipcFn: () => Promise<unknown>, kind: Exclude<BrowserPreviewKind, null>, toggle = false) => {
+    if (isTauriRuntime()) { try { await ipcFn(); } catch (err) { announce(String(err)); } }
+    else setActiveOverlay((cur) => (toggle && cur?.kind === "preview" && cur.preview === kind ? null : { kind: "preview", preview: kind }));
+  };
   const handleOpenQuickBar = () => runOrPreview(() => cloakIpc.toggleQuickBar(), "quickbar", true);
   const handlePreviewTripwire = () => runOrPreview(() => cloakIpc.previewTripwireHud(), "tripwire");
   const handlePreviewPermissionHud = () => runOrPreview(() => cloakIpc.previewPermissionHud(), "permission");
-  const handleTripwireResolved = useCallback((d: TripwireDecision) => { setPreview(null); announce(`Tripwire decision: ${d}`); }, [announce]);
-  const handlePermissionResolved = useCallback((d: ContextPermissionDecision) => { setPreview(null); announce(d.allowed ? `Permission allowed (${d.duration ?? "once"})` : "Permission denied"); }, [announce]);
+  const handleTripwireResolved = useCallback((d: TripwireDecision) => { setActiveOverlay(null); announce(`Tripwire decision: ${d}`); }, [announce]);
+  const handlePermissionResolved = useCallback((d: ContextPermissionDecision) => { setActiveOverlay(null); announce(d.allowed ? `Permission allowed (${d.duration ?? "once"})` : "Permission denied"); }, [announce]);
   const openChat = (route: ShortcutRoute | null) => { setChatRequest({ kind: "new", route }); navigateTo("chat"); };
   const openCompose = (text: string, route?: DoorRoute) => { setChatRequest({ kind: "compose", text, ...(route ? { route } : {}) }); navigateTo("chat"); };
   const goSettings = (from: CloakSphere, label = sphereFullTitle(from)) => navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere: from, label } });
@@ -191,19 +224,15 @@ function MainShell() {
 
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "Space") { e.preventDefault(); void runOrPreview(() => cloakIpc.toggleCommandWheel(), "commandwheel", true); return; }
-    if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
-      if (preview) { e.preventDefault(); setPreview(null); return; }
-      if (bugReportOpen) { e.preventDefault(); setBugReportOpen(false); return; }
-      if (tourOpen) { e.preventDefault(); setTourOpen(false); return; }
+    if (e.key === "Escape" && !document.querySelector("dialog[open]") && activeOverlay) {
+      e.preventDefault(); setActiveOverlay(null); return;
     }
     const sc = shortcutFor(e);
     if (!sc || !state) return;
     if (sc.kind === "close") {
       if (document.querySelector("dialog[open]")) return;
       e.preventDefault();
-      if (preview) { setPreview(null); return; }
-      if (bugReportOpen) { setBugReportOpen(false); return; }
-      if (tourOpen) { setTourOpen(false); return; }
+      if (activeOverlay) { setActiveOverlay(null); return; }
       if (isTauriRuntime()) void import("@tauri-apps/api/window").then((m) => m.getCurrentWindow().close()).catch(() => {});
       return;
     }
@@ -227,7 +256,7 @@ function MainShell() {
     if (sc.kind === "settings") navigateTo("settings", { settingsTab: "preferences" });
     else if (sc.kind === "sphere") navigateTo(sc.sphere);
     else if (sc.kind === "toggleChatDrawer") { if (sphere !== "chat") navigateTo("chat"); toggleChatDrawer(); }
-    else if (sc.kind === "tour") setTourOpen(true);
+    else if (sc.kind === "tour") setActiveOverlay({ kind: "tour" });
     else if (sc.kind === "sealedVm") void handleToggleSealedVm();
     else { const blocked = sc.route && chatBlockedReason(sc.route, state.securityProfile); if (blocked) announce(blocked); else openChat(sc.route); }
   });
@@ -265,7 +294,7 @@ function MainShell() {
         <main id="main-content" ref={mainRef} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
           {(sphere === "settings" || sphere === "chat") && history.error && <p role="alert" className="mb-3 text-sm">{history.error}</p>}
           <Suspense fallback={<p role="status">Loading…</p>}>
-            {sphere === "settings" && <GeneralView state={state} phase3Status={phase3Status} requestedTab={tabReqs.settings} saveChatHistory={history.saving} historyBusy={history.busy} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onUpdateSettings={handleUpdateSettings} onUpdateRule={handleUpdateRule} onChangeSaveChatHistory={async (v: boolean) => { if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted"); }} onSelectProfile={handleSelectProfile} onSelectPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onOpenAppsFirewall={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "settings", label: "Settings" } })} onOpenQuickBar={handleOpenQuickBar} onPreviewTripwire={handlePreviewTripwire} onRestoreDefaults={async () => { await runState(() => cloakIpc.restoreDefaults(), "Settings restored"); await refreshRagFolders(); }} onOpenTour={() => setTourOpen(true)} onAnnounce={announce} checkUpdates={checkUpdates} onUpdatesChecked={() => setCheckUpdates(false)} trustProofsRequestSeq={trustProofsRequestSeq} phonePairRequestSeq={phonePairRequestSeq} />}
+            {sphere === "settings" && <GeneralView state={state} phase3Status={phase3Status} requestedTab={tabReqs.settings} saveChatHistory={history.saving} historyBusy={history.busy} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onUpdateSettings={handleUpdateSettings} onUpdateRule={handleUpdateRule} onChangeSaveChatHistory={async (v: boolean) => { if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted"); }} onSelectProfile={handleSelectProfile} onSelectPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onOpenAppsFirewall={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "settings", label: "Settings" } })} onOpenQuickBar={handleOpenQuickBar} onPreviewTripwire={handlePreviewTripwire} onRestoreDefaults={async () => { await runState(() => cloakIpc.restoreDefaults(), "Settings restored"); await refreshRagFolders(); }} onOpenTour={() => setActiveOverlay({ kind: "tour" })} onAnnounce={announce} checkUpdates={checkUpdates} onUpdatesChecked={() => setCheckUpdates(false)} trustProofsRequestSeq={trustProofsRequestSeq} phonePairRequestSeq={phonePairRequestSeq} />}
             {sphere === "apps" && <AppsFirewallView state={state} tools={tools} apps={apps} activity={activity} requestedTab={tabReqs.apps} onRefreshAll={refreshAll} onApplyPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onUpdateRule={handleUpdateRule} onUpdateSpend={(patch: SpendPolicyPatch) => runState(() => cloakIpc.updateSpendPolicy(patch))} onSetPaused={(doorPaused: boolean) => handleUpdateSettings({ doorPaused }, doorPaused ? "Connected apps paused" : "Connected apps resumed")} onSetDefaultRoute={(route: DoorRoute, smartAutoFailover?: boolean) => runState(() => cloakIpc.setDefaultRoute(route, smartAutoFailover))} onPreviewTripwire={handlePreviewTripwire} onPreviewPermissionHud={handlePreviewPermissionHud} onOpenFunds={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "apps", label: "Connected Apps" } })} phase3Status={phase3Status} onStartCloak={handleStartCloak} onAnnounce={announce} />}
             {sphere === "local" && <LocalWorkspaceView state={state} localServers={localServers} folders={ragFolders} refreshServers={refreshLocalServers} refreshFolders={refreshRagFolders} requestedPage={tabReqs.local} onStateUpdated={setState} onUpdateSettings={handleUpdateSettings} onOpenInChat={openCompose} onOpenAppsTab={(tab: AppsViewTab) => navigateTo("apps", { appsTab: tab, returnTo: { sphere: "local", localPage: "overview", label: "Local" } })} onAnnounce={announce} />}
             {sphere === "chat" && <ChatView history={history} state={state} localServers={localServers} ragFolders={ragFolders} credentialsStatus={credentialsStatus} phase3Status={phase3Status} drawerOpen={chatDrawerOpen} drawerOverlay={isNarrowViewport} onToggleDrawer={toggleChatDrawer} onRefreshState={refreshAll} onStateUpdated={setState} onRefreshLocalServers={refreshLocalServers} onUpdateRule={handleUpdateRule} onUpdateSettings={handleUpdateSettings} onOpenGeneral={() => goSettings("chat", "Chat")} onOpenConnectedApps={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLiveTraffic={() => navigateTo("apps", { appsTab: "activity", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLocalModels={() => navigateTo("local", { localPage: "models", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPhonePairing={openPhonePairing} onStartAgain={handleStartAgain} onStartCloak={handleStartCloak} onAnnounce={announce} openRequest={chatRequest} onOpenRequestHandled={() => setChatRequest(null)} />}
@@ -278,11 +307,11 @@ function MainShell() {
 
       <ClipboardGuardToast onAnnounce={announce} />
       <div role="status" aria-live="polite" className="fixed bottom-14 right-4 z-50 pointer-events-none">{statusMessage && <div className="rounded-[8px] bg-cta text-cta-text shadow-[var(--shadow-float)] px-3 py-1.5 text-[12px] font-medium">{statusMessage}</div>}</div>
-      {tourOpen && <Suspense fallback={null}><WelcomeTour state={state} tools={tools} localServers={localServers} boundless={Boolean(credentialsStatus?.senderSidecarAvailable)} onSelectProfile={handleSelectProfile} onOpenLocalChat={() => { setTourOpen(false); openChat("local"); }} onOpen={(dest: CloakSphere) => { setTourOpen(false); navigateTo(dest); }} onOpenPhonePairing={() => { setTourOpen(false); openPhonePairing(); }} onOpenQuickBar={() => { setTourOpen(false); void handleOpenQuickBar(); }} onClose={() => setTourOpen(false)} /></Suspense>}
-      {(preview === "quickbar" || preview === "commandwheel") && <div className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${preview === "quickbar" ? "bg-black/35" : "bg-black/20"}`} onMouseDown={(e) => { if (e.target === e.currentTarget) setPreview(null); }}><div className={preview === "quickbar" ? "h-[420px] w-[640px] max-w-full" : "h-[464px] w-[464px] max-w-full"}><Suspense fallback={null}>{preview === "quickbar" ? <QuickBarWindow onCloseBrowserPreview={() => setPreview(null)} /> : <CommandWheelWindow onCloseBrowserPreview={() => setPreview(null)} onBrowserAction={handleBrowserWheelAction} />}</Suspense></div></div>}
+      {tourOpen && <Suspense fallback={null}><WelcomeTour state={state} tools={tools} localServers={localServers} boundless={Boolean(credentialsStatus?.senderSidecarAvailable)} onSelectProfile={handleSelectProfile} onOpenLocalChat={() => { setActiveOverlay(null); openChat("local"); }} onOpen={(dest: CloakSphere) => { setActiveOverlay(null); navigateTo(dest); }} onOpenPhonePairing={() => { setActiveOverlay(null); openPhonePairing(); }} onOpenQuickBar={() => { setActiveOverlay(null); void handleOpenQuickBar(); }} onClose={() => setActiveOverlay(null)} /></Suspense>}
+      {(preview === "quickbar" || preview === "commandwheel") && <div className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${preview === "quickbar" ? "bg-black/35" : "bg-black/20"}`} onMouseDown={(e) => { if (e.target === e.currentTarget) setActiveOverlay(null); }}><div className={preview === "quickbar" ? "h-[420px] w-[640px] max-w-full" : "h-[464px] w-[464px] max-w-full"}><Suspense fallback={null}>{preview === "quickbar" ? <QuickBarWindow onCloseBrowserPreview={() => setActiveOverlay(null)} /> : <CommandWheelWindow onCloseBrowserPreview={() => setActiveOverlay(null)} onBrowserAction={handleBrowserWheelAction} />}</Suspense></div></div>}
       {(preview === "tripwire" || preview === "permission") && <div className={`fixed right-4 bottom-4 z-50 w-[440px] max-w-[calc(100vw-2rem)] ${preview === "tripwire" ? "h-[170px]" : ""}`}><Suspense fallback={null}>{preview === "tripwire" ? <TripwireHudWindow onResolvedBrowserPreview={handleTripwireResolved} /> : <PermissionPromptHudWindow onResolvedBrowserPreview={handlePermissionResolved} />}</Suspense></div>}
-      <button type="button" onClick={() => setBugReportOpen(true)} aria-label="Feedback & Bug Report" title="Feedback & Bug Report" className="cloak-icon-btn fixed right-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] backdrop-blur hover:border-ink/30 hover:text-ink cursor-pointer"><Bug aria-hidden="true" className="h-4 w-4" /></button>
-      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.9.4" currentScreenLabel={sphereFullTitle(sphere)} onClose={() => setBugReportOpen(false)} onAnnounce={announce} /></Suspense>}
+      <button type="button" onClick={() => setActiveOverlay({ kind: "bugReport" })} aria-label="Feedback & Bug Report" title="Feedback & Bug Report" className="cloak-icon-btn fixed right-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] backdrop-blur hover:border-ink/30 hover:text-ink cursor-pointer"><Bug aria-hidden="true" className="h-4 w-4" /></button>
+      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.9.4" currentScreenLabel={sphereFullTitle(sphere)} onClose={() => setActiveOverlay(null)} onAnnounce={announce} /></Suspense>}
     </div>
   );
 }

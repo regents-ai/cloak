@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { BellRing, KeyRound, Lock, Plus, RefreshCw, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
 import { formatMicroUsd, formatRelativeTime, parseUsdToMicro, type ConnectedAppDto, type ContextPermissionScope, type PermissionAuditEntry, type PermissionDuration, type PermissionGrant, type RagFolderDto } from "../types/cloak";
 import { errText } from "../lib/format";
-import { useAsyncAction } from "../lib/hooks";
+import { useKeyedAsync } from "../lib/hooks";
 import { cloakIpc } from "../lib/ipc";
 import { CopySnippet, StatusPill } from "./Controls";
 import { SectionCard } from "./primitives";
@@ -25,14 +25,19 @@ const ScopeList = ({ title, icon, items, blocked = false }: { title: string; ico
 export function PermissionsCenterPanel({ doorPort, apps, onPreviewHud, onAnnounce }: { doorPort: number; apps: ConnectedAppDto[]; onPreviewHud: () => Promise<void>; onAnnounce: (msg: string) => void }) {
   const [grants, setGrants] = useState<PermissionGrant[]>([]), [audit, setAudit] = useState<PermissionAuditEntry[]>([]), [folders, setFolders] = useState<RagFolderDto[]>([]);
   const [form, setForm] = useState({ appId: apps[0]?.id ?? "app-claude-code", scope: "read_ai_profile" as ContextPermissionScope, duration: "one_hour" as PermissionDuration, folder: "", budget: "" });
-  const load = useCallback(async () => { const [g, a] = await Promise.all([cloakIpc.listPermissionGrants(), cloakIpc.listPermissionAudit()]); setGrants(g); setAudit(a); }, []);
-  const act = useAsyncAction(async (fn: () => Promise<void>) => fn());
+  const loadSeqRef = useRef(0), op = useKeyedAsync();
+  const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    const [g, a] = await Promise.all([cloakIpc.listPermissionGrants(), cloakIpc.listPermissionAudit()]);
+    if (loadSeqRef.current !== seq) return;
+    setGrants(g); setAudit(a);
+  }, []);
 
   useEffect(() => { void cloakIpc.listRagFolders().then(setFolders).catch(() => {}); }, []);
   useEffect(() => { if (apps.length > 0 && !apps.some((a) => a.id === form.appId)) setForm((p) => ({ ...p, appId: apps[0].id })); }, [apps, form.appId]);
-  useEffect(() => { void load().catch((e) => act.setError(errText(e))); }, [load]);
+  useEffect(() => { void load().catch((e) => op.setError(errText(e))); }, [load]);
 
-  const handleGrant = () => void act.run(async () => {
+  const handleGrant = () => void op.run("grant", async () => {
     let budgetMicroUsd: number | null = null;
     if (form.budget.trim()) { const parsed = parseUsdToMicro(form.budget.trim()); if (parsed === null || parsed <= 0) throw new Error("Enter a valid positive USD cap (e.g. 0.50) or leave blank."); budgetMicroUsd = parsed; }
     const appName = apps.find((a) => a.id === form.appId)?.name ?? "Connected App";
@@ -45,7 +50,7 @@ export function PermissionsCenterPanel({ doorPort, apps, onPreviewHud, onAnnounc
       <SectionCard headingId="context-api-heading" title="Personal Permission Center & Local Context API" icon={<KeyRound aria-hidden="true" className="h-4 w-4 text-info" />}
         badge={<StatusPill tone="green">Host Loopback Only</StatusPill>} className="p-5 space-y-3.5"
         subtitle="Connected coding agents can read approved local context over REST or Streamable HTTP MCP with your explicit approval. Never exposed inside the Sealed VM."
-        actions={<><button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void onPreviewHud()}><BellRing aria-hidden="true" className="h-3.5 w-3.5" />Test Permission HUD</button><button type="button" className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void act.run(load)}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />Refresh</button></>}>
+        actions={<><button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void onPreviewHud()}><BellRing aria-hidden="true" className="h-3.5 w-3.5" />Test Permission HUD</button><button type="button" disabled={op.isBusy("load")} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run("load", load)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${op.isBusy("load") ? "animate-spin" : ""}`} />Refresh</button></>}>
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <CopySnippet label="Local Context REST base" value={`http://127.0.0.1:${doorPort}/v1/context/capabilities`} />
           <CopySnippet label="Streamable HTTP MCP endpoint" value={`http://127.0.0.1:${doorPort}/v1/context/mcp`} />
@@ -63,9 +68,9 @@ export function PermissionsCenterPanel({ doorPort, apps, onPreviewHud, onAnnounc
           <select aria-label="Permission duration" value={form.duration} onChange={(e) => setForm((p) => ({ ...p, duration: e.target.value as PermissionDuration }))} className="cloak-input"><option value="once">Once (5m / 1 use)</option><option value="one_hour">1 hour</option><option value="until_revoked">Until revoked</option></select>
           {form.scope === "write_drafts" && <select aria-label="Approved draft output folder" value={form.folder} onChange={(e) => setForm((p) => ({ ...p, folder: e.target.value }))} className="cloak-input"><option value="">Drafts → Private Inbox</option>{folders.map((f) => <option key={f.id} value={f.path}>Drafts → {f.name}</option>)}</select>}
           <input aria-label="Temporary inference spend cap in USD (optional)" value={form.budget} onChange={(e) => setForm((p) => ({ ...p, budget: e.target.value }))} placeholder="Temp cap $ (e.g. 0.50)" className="cloak-input w-[150px] tabular-nums" />
-          <button type="button" className="cloak-btn-primary inline-flex items-center gap-1" disabled={act.busy} onClick={handleGrant}><Plus aria-hidden="true" className="h-3.5 w-3.5" />Grant</button>
+          <button type="button" className="cloak-btn-primary inline-flex items-center gap-1" disabled={op.isBusy("grant")} onClick={handleGrant}><Plus aria-hidden="true" className="h-3.5 w-3.5" />Grant</button>
         </div>
-        {act.error && <p role="alert" className="text-[12px] text-err">{act.error}</p>}
+        {op.error && <p role="alert" className="text-[12px] text-err">{op.error}</p>}
         {!grants.length ? <p className="py-3 text-[12.5px] text-muted">No active grants. Connected apps must request permission interactively.</p> : (
           <ul className="space-y-2">{grants.map((g) => (
             <li key={g.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] bg-subtle border border-hairline p-3">
@@ -79,7 +84,7 @@ export function PermissionsCenterPanel({ doorPort, apps, onPreviewHud, onAnnounc
                 </div>
                 <p className="text-[11.5px] text-sec">Granted {formatRelativeTime(g.grantedAt)}{g.expiresAt ? ` · Expires ${new Date(g.expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : " · Active until revoked"}</p>
               </div>
-              <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]" onClick={() => void act.run(async () => { await cloakIpc.revokeContextPermission(g.id); await load(); onAnnounce(`Revoked ${g.scope.replaceAll("_", " ")} for ${g.appName}.`); })}><Trash2 aria-hidden="true" className="h-3 w-3" />Revoke</button>
+              <button type="button" disabled={op.isBusy(`revoke:${g.id}`) || op.isBusy("grant")} className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]" onClick={() => void op.run(`revoke:${g.id}`, async () => { await cloakIpc.revokeContextPermission(g.id); await load(); onAnnounce(`Revoked ${g.scope.replaceAll("_", " ")} for ${g.appName}.`); })}><Trash2 aria-hidden="true" className="h-3 w-3" />Revoke</button>
             </li>
           ))}</ul>
         )}

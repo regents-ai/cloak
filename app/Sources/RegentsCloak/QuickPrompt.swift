@@ -67,6 +67,7 @@ final class QuickPrompt {
     @ObservationIgnored private let hand: (String) -> Void
     @ObservationIgnored private let instantAnswer: InstantAnswerHandler?
     @ObservationIgnored private var answerTask: Task<Void, Never>?
+    @ObservationIgnored private var answerGeneration: UInt64 = 0
     @ObservationIgnored private var resizeTask: Task<Void, Never>?
     @ObservationIgnored private var presentedAt: ContinuousClock.Instant?
 
@@ -176,6 +177,7 @@ final class QuickPrompt {
     }
 
     func dismiss() {
+        answerGeneration &+= 1
         answerTask?.cancel(); answerTask = nil; resizeTask?.cancel(); resizeTask = nil
         if voice.isListening { voice.stopDictation() }
         madePanel?.orderOut(nil); state.reset()
@@ -265,6 +267,8 @@ final class QuickPrompt {
         state.route = activeRoute
         let foldersForRAG = (activeRoute == .local && state.searchFoldersEnabled) ? settings.localApprovedFolders : []
 
+        answerGeneration &+= 1
+        let gen = answerGeneration
         answerTask?.cancel()
         state.isAnswering = true
         state.statusNote = !foldersForRAG.isEmpty ? "Searching indexed folders…" : (activeRoute == .privateCloud ? "Asking \(caps.privateCloudProvider ?? "Private Cloud")…" : "Thinking on this Mac…")
@@ -284,13 +288,14 @@ final class QuickPrompt {
                     let hits = await Task.detached(priority: .userInitiated) {
                         LocalFolderRAGIndex.shared.search(query: fullPrompt, folders: foldersForRAG, limit: 4, maxTotalCharacters: 4_000)
                     }.value
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.answerGeneration == gen else { return }
                     if !hits.isEmpty {
                         ragHitCount = hits.count
                         let excerpts = hits.map { "### \($0.formattedHeader)\n\($0.snippet)" }.joined(separator: "\n\n")
                         enrichedPrompt = "[Local Folder Context (RAG)]\n\(excerpts)\n[/Local Folder Context]\n\n\(enrichedPrompt)"
                     }
                 }
+                guard !Task.isCancelled, self.answerGeneration == gen else { return }
                 let outgoingPrompt: String; let localScrubCount: Int
                 if activeRoute == .privateCloud {
                     let (scrubbed, count) = ClipboardSecretGuard.scrubText(enrichedPrompt)
@@ -304,13 +309,13 @@ final class QuickPrompt {
                 }
                 let result = try await handler(outgoingPrompt, activeRoute, { [weak self] stage in
                     Task { @MainActor in
-                        guard let self, self.state.isAnswering, activeRoute == .local else { return }
+                        guard let self, self.answerGeneration == gen, self.state.isAnswering, activeRoute == .local else { return }
                         self.state.statusNote = stage == .startingModel ? "Loading local model…" : "Answering on this Mac…"
                     }
                 }, { [weak self] partial in
-                    Task { @MainActor in guard let self, self.state.isAnswering else { return }; self.state.answerText = partial }
+                    Task { @MainActor in guard let self, self.answerGeneration == gen, self.state.isAnswering else { return }; self.state.answerText = partial }
                 })
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.answerGeneration == gen else { return }
                 self.state.isAnswering = false; self.state.statusNote = nil
                 if let result {
                     self.state.answerText = result.text
@@ -327,12 +332,17 @@ final class QuickPrompt {
                         self.state.answerFooter = "\(engine)\(profileSuffix)\(ragSuffix)"
                     }
                 } else { self.dismiss(); self.hand(fullPrompt) }
-            } catch is CancellationError { self.state.isAnswering = false; self.state.statusNote = nil }
-            catch { self.state.isAnswering = false; self.state.statusNote = nil; self.state.errorText = error.localizedDescription }
+            } catch is CancellationError {
+                guard self.answerGeneration == gen else { return }
+                self.state.isAnswering = false; self.state.statusNote = nil
+            } catch {
+                guard self.answerGeneration == gen else { return }
+                self.state.isAnswering = false; self.state.statusNote = nil; self.state.errorText = error.localizedDescription
+            }
         }
     }
 
-    private func stopAnswering() { answerTask?.cancel(); answerTask = nil; state.isAnswering = false; state.statusNote = nil }
+    private func stopAnswering() { answerGeneration &+= 1; answerTask?.cancel(); answerTask = nil; state.isAnswering = false; state.statusNote = nil }
     private func copyAnswerAndDismiss() {
         let text = state.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }; Clipboard.copy(text); dismiss()

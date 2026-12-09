@@ -13,7 +13,6 @@ use cloak_core::{
 use cloak_door::{NearAttestationProof, VeniceCost, locate_near_sidecar};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
-use tokio::sync::OnceCell;
 use crate::contract::{DoorRoute, NearSignatureDto, NearSignedDto, SecurityProfile, SentRequestDto, VenicePays};
 use crate::{AppError, CloakRuntime, DEFAULT_NEAR_MODEL, platform_io};
 
@@ -30,29 +29,36 @@ impl PassedCheck {
     }
 }
 
-#[derive(Debug, Default)] struct TrustSession { checks: HashMap<String, PassedCheck>, check_stop: Option<&'static str>, receipts: Vec<ReceiptEntry>, sessions: VecDeque<CryptoSessionDto> }
-#[derive(Debug, Default)] pub struct TrustState { session: Mutex<TrustSession>, release: OnceCell<ReleaseDto> }
+#[derive(Debug, Default)] struct TrustSession { checks: HashMap<String, PassedCheck>, check_stops: HashMap<String, &'static str>, receipts: Vec<ReceiptEntry>, sessions: VecDeque<CryptoSessionDto> }
+#[derive(Debug, Default)] pub struct TrustState { session: Mutex<TrustSession>, release: tokio::sync::Mutex<Option<ReleaseDto>> }
 impl TrustState {
     fn session(&self) -> MutexGuard<'_, TrustSession> { self.session.lock().unwrap_or_else(PoisonError::into_inner) }
     pub fn check_passed(&self, model: &str, proof: &NearAttestationProof, via_tor: bool) {
         let mut s = self.session();
         s.checks.insert(model.into(), PassedCheck { proof: proof.clone(), via_tor });
-        s.check_stop = None;
+        s.check_stops.remove(model);
         if let Some(kex) = &proof.tls_key_exchange {
             s.sessions.push_front(CryptoSessionDto { recorded_at: Utc::now(), via_tor, tls_key_exchange: kex.clone(), tls_protocol: proof.tls_protocol.clone().unwrap_or_else(|| "TLS".into()) });
             s.sessions.truncate(MAX_CRYPTO_SESSIONS);
         }
     }
     fn sessions(&self) -> Vec<CryptoSessionDto> { self.session().sessions.iter().cloned().collect() }
-    pub fn check_stopped(&self, model: &str, code: &str) { let mut s = self.session(); s.checks.remove(model); s.check_stop = Some(stop_reason(code)); }
-    pub fn clear_checks(&self) { let mut s = self.session(); s.checks.clear(); s.check_stop = None; }
+    pub fn check_stopped(&self, model: &str, code: &str) { let mut s = self.session(); s.checks.remove(model); s.check_stops.insert(model.into(), stop_reason(code)); }
+    pub fn clear_checks(&self) { let mut s = self.session(); s.checks.clear(); s.check_stops.clear(); }
     pub fn record_receipt(&self, entry: ReceiptEntry) { let mut s = self.session(); s.receipts.retain(|k| k.receipt_id != entry.receipt_id); s.receipts.push(entry); }
     pub fn remove_receipts_by_str(&self, raw_ids: &[String]) {
         let parsed: Vec<ReceiptId> = raw_ids.iter().filter_map(|s| ReceiptId::parse(s)).collect();
         if !parsed.is_empty() { self.session().receipts.retain(|k| !parsed.contains(&k.receipt_id)); }
     }
     fn receipt(&self, id: ReceiptId) -> Option<ReceiptEntry> { self.session().receipts.iter().find(|k| k.receipt_id == id).cloned() }
-    fn view(&self, model: &str) -> (Option<PassedCheck>, Option<&'static str>, Vec<ReceiptEntry>) { let s = self.session(); (s.checks.get(model).cloned(), s.check_stop, s.receipts.clone()) }
+    fn view(&self, model: &str) -> (Option<PassedCheck>, Option<&'static str>, Vec<ReceiptEntry>) { let s = self.session(); (s.checks.get(model).cloned(), s.check_stops.get(model).copied(), s.receipts.clone()) }
+    async fn release_facts_cached(&self, app: &AppHandle) -> ReleaseDto {
+        let mut slot = self.release.lock().await;
+        if let Some(cached) = slot.as_ref() { return cached.clone(); }
+        let fresh = release_facts(app).await;
+        if fresh.signature.status != SignatureStatus::Unverified && fresh.binary_sha256.is_some() { *slot = Some(fresh.clone()); }
+        fresh
+    }
 }
 
 fn known_stop_reason(code: &str) -> Option<&'static str> {
@@ -358,7 +364,7 @@ pub async fn get_trust_proofs_snapshot(app: AppHandle, runtime: State<'_, Arc<Cl
         require_signature: cfg.firewall_snapshot.near_require_signature, freshness: cfg.proof_freshness,
         check: check.as_ref().and_then(PassedCheck::details), check_stop, sessions: runtime.trust_state.sessions(),
     };
-    let release = runtime.trust_state.release.get_or_init(|| release_facts(&app)).await.clone();
+    let release = runtime.trust_state.release_facts_cached(&app).await;
     let expiry = deposit_expiry(&runtime, profile.allows_zkapi()).await;
     let observed = match &expiry {
         ExpiryDto::Deposit { expires_at } => { let ts = u64::try_from(expires_at.timestamp()).ok(); if ts.is_some() { crate::expiry_care::sync_observed_expiry(&runtime, ts); } ts }
@@ -372,7 +378,7 @@ pub async fn export_trust_receipt_bundle(app: AppHandle, runtime: State<'_, Arc<
     let cfg = runtime.door_state.config();
     let model = selected_near_model(&cfg);
     let (check, _, receipts) = runtime.trust_state.view(&model);
-    let release = runtime.trust_state.release.get_or_init(|| release_facts(&app)).await;
+    let release = runtime.trust_state.release_facts_cached(&app).await;
     let build = windows_build_posture(release.version.clone(), cfg.security_profile().title(), release.binary_sha256.clone());
     let exported_at = Utc::now();
     let file_name = format!("cloak-trust-receipts-{}.json", exported_at.format("%Y-%m-%dT%H-%M-%SZ"));
@@ -539,7 +545,7 @@ mod tests {
         state.check_passed("a", &proof(1_796_500_740), true); state.check_passed("b", &proof(1_796_500_000), false);
         assert_eq!(state.view("a").0.map(|c| c.via_tor), Some(true));
         state.check_stopped("a", "attestation_failed");
-        assert!(state.view("a").0.is_none() && state.view("a").1 == Some(stop_reason("attestation_failed")) && state.view("b").0.is_some());
+        assert!(state.view("a").0.is_none() && state.view("a").1 == Some(stop_reason("attestation_failed")) && state.view("b").0.is_some() && state.view("b").1.is_none());
         state.check_passed("a", &proof(1_796_500_800), true); assert_eq!(state.view("a").1, None);
         state.check_stopped("a", "near_unreachable"); state.clear_checks();
         assert_eq!((state.view("a").0, state.view("a").1, state.view("b").0), (None, None, None));

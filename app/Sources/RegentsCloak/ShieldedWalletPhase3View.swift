@@ -52,7 +52,7 @@ struct ShieldedChainPickerStrip: View {
 struct ShieldedPrivateSwapView: View {
     let dataSource: any ShieldedWalletPhase3DataSource; let securityProfile: SecurityProfile; let ledger: ConsumedSwapQuoteLedger
     let poolSnapshot: PoolAnonymitySnapshot?; let recentActivity: [ShieldedActivityEntry]; let spendableNotes: [ShieldedNoteRecord]
-    let transport: ShieldedTransportPosture; let networkHeader: AnyView?; let onAuthenticateOwner: @MainActor (_ reason: String) async -> Bool
+    let transport: ShieldedTransportPosture; let networkHeader: AnyView?; let onAuthenticateOwner: (@MainActor (_ reason: String) async -> Bool)?
     let onSubmitted: ((PrivateSwapExecuteResponse) -> Void)?
 
     @State private var chains: [SupportedChainInfo] = []; @State private var chainsError: String?
@@ -73,7 +73,7 @@ struct ShieldedPrivateSwapView: View {
         recentActivity: [ShieldedActivityEntry] = [], spendableNotes: [ShieldedNoteRecord] = [],
         transport: ShieldedTransportPosture = .tor, initialSourceChainId: ShieldedChainId = .ethereum,
         networkHeader: AnyView? = nil,
-        onAuthenticateOwner: @escaping @MainActor (_ reason: String) async -> Bool = ShieldedOwnerAuthenticator.authenticate,
+        onAuthenticateOwner: (@MainActor (_ reason: String) async -> Bool)? = ShieldedOwnerAuthenticator.authenticate,
         onSubmitted: ((PrivateSwapExecuteResponse) -> Void)? = nil
     ) {
         self.dataSource = dataSource; self.securityProfile = securityProfile; self.ledger = ledger
@@ -131,7 +131,7 @@ struct ShieldedPrivateSwapView: View {
             if let errorMessage { Section { ShieldedWalletProblemText(message: errorMessage) } }
             if let quote = activeQuote, let request = activeRequest {
                 let v = PrivateSwapQuoteVerifier.verify(quote: quote, against: request, securityProfile: securityProfile, consumedQuoteHashes: consumedHashesSnapshot, nowUnix: nowUnix)
-                quoteReviewSection(quote: quote, verification: v, nowUnix: nowUnix)
+                quoteReviewSection(quote: quote, request: request, verification: v, nowUnix: nowUnix)
             }
             if let submitted = submittedResponse {
                 Section("Submitted") {
@@ -143,7 +143,7 @@ struct ShieldedPrivateSwapView: View {
             .onChange(of: "\(sourceChainId)-\(destinationChainId)-\(sellTokenSymbol)-\(buyTokenSymbol)-\(sellAmount)-\(maxSlippageBps)-\(preferredRail)") { invalidateQuote() }
     }
 
-    private func quoteReviewSection(quote: PrivateSwapQuote, verification: PrivateSwapVerificationResult, nowUnix: Int64) -> some View {
+    private func quoteReviewSection(quote: PrivateSwapQuote, request: PrivateSwapQuoteRequest, verification: PrivateSwapVerificationResult, nowUnix: Int64) -> some View {
         Section("Review") {
             HStack(spacing: 8) {
                 Label(quote.rail.title, systemImage: quote.rail.systemImage).font(.headline); Spacer()
@@ -175,7 +175,7 @@ struct ShieldedPrivateSwapView: View {
             HStack {
                 if isSubmitting { ProgressView().controlSize(.small); Text(isAuthenticating ? "Waiting for Touch ID…" : "Submitting verified swap…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
-                Button("Confirm with Touch ID") { confirmSwap(quote: quote, request: currentRequest) }.buttonStyle(.cloakProminent).disabled(!verification.isApproved || isSubmitting)
+                Button("Confirm with Touch ID") { confirmSwap(quote: quote, request: request) }.buttonStyle(.cloakProminent).disabled(!verification.isApproved || isSubmitting)
             }
         }
     }
@@ -199,23 +199,39 @@ struct ShieldedPrivateSwapView: View {
         }
     }
 
+    private static func isConfirmedPreBroadcastRefusal(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let p = error as? ShieldedWalletProblem {
+            return p == .authenticationCancelled || p == .offline || p == .noWallet || p == .cannotStart
+        }
+        return false
+    }
+
     private func confirmSwap(quote: PrivateSwapQuote, request: PrivateSwapQuoteRequest) {
         guard !isSubmitting else { return }
-        errorMessage = nil; isSubmitting = true; isAuthenticating = true
+        errorMessage = nil; isSubmitting = true; isAuthenticating = (onAuthenticateOwner != nil)
         Task {
             defer { isSubmitting = false; isAuthenticating = false }
-            let authed = await onAuthenticateOwner("confirm private swap of \(ShieldedDecimalParser.formattedDisplay(quote.sellAmountDecimal)) \(quote.sellTokenSymbol) to \(quote.buyTokenSymbol)")
-            isAuthenticating = false
-            guard authed else { return }
-            let preCheck = PrivateSwapQuoteVerifier.verify(quote: quote, against: request, securityProfile: securityProfile, consumedQuoteHashes: await ledger.snapshotConsumedHashes(), nowUnix: Int64(Date().timeIntervalSince1970))
+            if let authenticate = onAuthenticateOwner {
+                let authed = await authenticate("confirm private swap of \(ShieldedDecimalParser.formattedDisplay(quote.sellAmountDecimal)) \(quote.sellTokenSymbol) to \(quote.buyTokenSymbol)")
+                isAuthenticating = false
+                guard authed else { return }
+            }
+            let preCheck = await ledger.verifyAndConsumeSwap(quote: quote, against: request, securityProfile: securityProfile, nowUnix: Int64(Date().timeIntervalSince1970))
+            consumedHashesSnapshot = await ledger.snapshotConsumedHashes()
             guard preCheck.isApproved, let sha = preCheck.verifiedQuoteSha256 else { errorMessage = preCheck.reasons.first?.message ?? "Quote failed fail-closed verification."; return }
             do {
                 let res = try await dataSource.executePrivateSwap(PrivateSwapExecuteRequest(quoteId: quote.quoteId, exactQuoteSha256: sha, isolatedTorCircuitId: quote.isolatedTorCircuitId))
-                _ = await ledger.consumeQuoteHash(sha); consumedHashesSnapshot = await ledger.snapshotConsumedHashes()
                 activeQuote = nil; activeRequest = nil
                 submittedResponse = res; onSubmitted?(res)
-            } catch let p as ShieldedWalletProblem where p.message == ShieldedWalletProblem.authenticationCancelled.message { return }
-            catch { errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription }
+            } catch let p as ShieldedWalletProblem where p.message == ShieldedWalletProblem.authenticationCancelled.message {
+                await ledger.releaseQuoteHash(sha); consumedHashesSnapshot = await ledger.snapshotConsumedHashes(); return
+            } catch {
+                if Self.isConfirmedPreBroadcastRefusal(error) {
+                    await ledger.releaseQuoteHash(sha); consumedHashesSnapshot = await ledger.snapshotConsumedHashes()
+                }
+                errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
+            }
         }
     }
 }
@@ -224,7 +240,7 @@ struct ShieldedFundPrivateAIView: View {
     let dataSource: any ShieldedWalletPhase3DataSource; let securityProfile: SecurityProfile; let ledger: ConsumedSwapQuoteLedger
     let knownPublicEOAs: Set<String>; let sourceChainId: ShieldedChainId; let networkHeader: AnyView?
     let suggestedDestination: (@MainActor (PrivateAIFundingTarget) async -> String?)?
-    let onAuthenticateOwner: @MainActor (_ reason: String) async -> Bool
+    let onAuthenticateOwner: (@MainActor (_ reason: String) async -> Bool)?
     let onFunded: ((PrivateAIFundingExecuteResponse) -> Void)?
 
     @State private var selectedTarget: PrivateAIFundingTarget = .zkapiEth; @State private var amountText = "0.025"; @State private var destinationDepositAddress = ""
@@ -238,7 +254,7 @@ struct ShieldedFundPrivateAIView: View {
         dataSource: any ShieldedWalletPhase3DataSource, securityProfile: SecurityProfile = .privateCloud,
         ledger: ConsumedSwapQuoteLedger = ConsumedSwapQuoteLedger(), knownPublicEOAs: Set<String> = [],
         sourceChainId: ShieldedChainId = .ethereum, networkHeader: AnyView? = nil, suggestedDestination: (@MainActor (PrivateAIFundingTarget) async -> String?)? = nil,
-        onAuthenticateOwner: @escaping @MainActor (_ reason: String) async -> Bool = ShieldedOwnerAuthenticator.authenticate,
+        onAuthenticateOwner: (@MainActor (_ reason: String) async -> Bool)? = ShieldedOwnerAuthenticator.authenticate,
         onFunded: ((PrivateAIFundingExecuteResponse) -> Void)? = nil
     ) {
         self.dataSource = dataSource; self.securityProfile = securityProfile; self.ledger = ledger; self.knownPublicEOAs = knownPublicEOAs
@@ -301,7 +317,7 @@ struct ShieldedFundPrivateAIView: View {
             if let errorMessage { Section { ShieldedWalletProblemText(message: errorMessage) } }
             if let quote = activeQuote, let request = activeRequest {
                 let v = PrivateAIFundingVerifier.verify(quote: quote, against: request, securityProfile: securityProfile, previouslyUsedEphemeralAddresses: usedEphemeralsSnapshot, knownPublicEOAs: knownPublicEOAs, consumedQuoteHashes: consumedHashesSnapshot, nowUnix: nowUnix)
-                fundingReviewSection(quote: quote, verification: v, nowUnix: nowUnix)
+                fundingReviewSection(quote: quote, request: request, verification: v, nowUnix: nowUnix)
             }
             if let f = fundedResponse {
                 Section("Funding submitted") {
@@ -320,7 +336,7 @@ struct ShieldedFundPrivateAIView: View {
         }.formStyle(.grouped)
     }
 
-    private func fundingReviewSection(quote: PrivateAIFundingQuote, verification: PrivateAIFundingVerificationResult, nowUnix: Int64) -> some View {
+    private func fundingReviewSection(quote: PrivateAIFundingQuote, request: PrivateAIFundingQuoteRequest, verification: PrivateAIFundingVerificationResult, nowUnix: Int64) -> some View {
         Section("Review") {
             HStack(spacing: 8) {
                 Label(quote.target.title, systemImage: quote.target.systemImage).font(.headline); Spacer()
@@ -359,7 +375,7 @@ struct ShieldedFundPrivateAIView: View {
             HStack {
                 if isSubmitting { ProgressView().controlSize(.small); Text(isAuthenticating ? "Waiting for Touch ID…" : "Funding \(quote.target.shortTitle)…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
-                Button("Fund \(quote.target.shortTitle) with Touch ID") { confirmFunding(quote: quote, request: currentRequest) }.buttonStyle(.cloakProminent).disabled(!verification.isApproved || isSubmitting)
+                Button("Fund \(quote.target.shortTitle) with Touch ID") { confirmFunding(quote: quote, request: request) }.buttonStyle(.cloakProminent).disabled(!verification.isApproved || isSubmitting)
             }
         }
     }
@@ -396,27 +412,44 @@ struct ShieldedFundPrivateAIView: View {
         }
     }
 
+    private static func isConfirmedPreBroadcastRefusal(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let p = error as? ShieldedWalletProblem {
+            return p == .authenticationCancelled || p == .offline || p == .noWallet || p == .cannotStart
+        }
+        return false
+    }
+
     private func confirmFunding(quote: PrivateAIFundingQuote, request: PrivateAIFundingQuoteRequest) {
         guard !isSubmitting else { return }
-        errorMessage = nil; isSubmitting = true; isAuthenticating = true
+        errorMessage = nil; isSubmitting = true; isAuthenticating = (onAuthenticateOwner != nil)
         Task {
             defer { isSubmitting = false; isAuthenticating = false }
-            let authed = await onAuthenticateOwner("fund \(quote.target.title) with \(ShieldedDecimalParser.formattedDisplay(quote.sourceAmountDecimal)) \(quote.sourceTokenSymbol) from shielded pool")
-            isAuthenticating = false
-            guard authed else { return }
-            let preCheck = PrivateAIFundingVerifier.verify(quote: quote, against: request, securityProfile: securityProfile,
-                previouslyUsedEphemeralAddresses: await ledger.snapshotUsedEphemeralAddresses(), knownPublicEOAs: knownPublicEOAs,
-                consumedQuoteHashes: await ledger.snapshotConsumedHashes(), nowUnix: Int64(Date().timeIntervalSince1970))
+            if let authenticate = onAuthenticateOwner {
+                let authed = await authenticate("fund \(quote.target.title) with \(ShieldedDecimalParser.formattedDisplay(quote.sourceAmountDecimal)) \(quote.sourceTokenSymbol) from shielded pool")
+                isAuthenticating = false
+                guard authed else { return }
+            }
+            let preCheck = await ledger.verifyAndConsumePrivateAIFunding(quote: quote, against: request, securityProfile: securityProfile, knownPublicEOAs: knownPublicEOAs, nowUnix: Int64(Date().timeIntervalSince1970))
+            consumedHashesSnapshot = await ledger.snapshotConsumedHashes(); usedEphemeralsSnapshot = await ledger.snapshotUsedEphemeralAddresses()
             guard preCheck.isApproved, let sha = preCheck.verifiedQuoteSha256 else { errorMessage = preCheck.reasons.first?.message ?? "Private AI funding quote failed verification."; return }
             do {
                 let res = try await dataSource.executePrivateAIFunding(PrivateAIFundingExecuteRequest(quoteId: quote.quoteId, exactQuoteSha256: sha, freshEphemeralAddress: quote.freshEphemeralAddress, isolatedTorCircuitId: quote.isolatedTorCircuitId))
-                _ = await ledger.consumeQuoteHash(sha)
-                if let eph = preCheck.normalizedEphemeralAddress { _ = await ledger.recordUsedEphemeralAddress(eph) }
-                consumedHashesSnapshot = await ledger.snapshotConsumedHashes(); usedEphemeralsSnapshot = await ledger.snapshotUsedEphemeralAddresses()
                 activeQuote = nil; activeRequest = nil
                 fundedResponse = res; onFunded?(res)
-            } catch let p as ShieldedWalletProblem where p.message == ShieldedWalletProblem.authenticationCancelled.message { return }
-            catch { errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription }
+            } catch let p as ShieldedWalletProblem where p.message == ShieldedWalletProblem.authenticationCancelled.message {
+                await ledger.releaseQuoteHash(sha)
+                if let eph = preCheck.normalizedEphemeralAddress { await ledger.releaseEphemeralAddress(eph) }
+                consumedHashesSnapshot = await ledger.snapshotConsumedHashes(); usedEphemeralsSnapshot = await ledger.snapshotUsedEphemeralAddresses()
+                return
+            } catch {
+                if Self.isConfirmedPreBroadcastRefusal(error) {
+                    await ledger.releaseQuoteHash(sha)
+                    if let eph = preCheck.normalizedEphemeralAddress { await ledger.releaseEphemeralAddress(eph) }
+                    consumedHashesSnapshot = await ledger.snapshotConsumedHashes(); usedEphemeralsSnapshot = await ledger.snapshotUsedEphemeralAddresses()
+                }
+                errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
+            }
         }
     }
 }

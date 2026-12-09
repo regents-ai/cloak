@@ -97,6 +97,8 @@ func dispatchCallLocked[Req, Res any](
 		b.calls = slices.DeleteFunc(b.calls, func(p *pendingCall[Req, Res]) bool { return p == call })
 		s.mu.Unlock()
 	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case res := <-call.done:
 		s.mu.Lock()
@@ -114,7 +116,7 @@ func dispatchCallLocked[Req, Res any](
 		return res, true
 	case <-r.Context().Done():
 		return zero, false
-	case <-time.After(timeout):
+	case <-timer.C:
 		http.Error(w, timeoutMsg, timeoutCode)
 		return zero, false
 	}

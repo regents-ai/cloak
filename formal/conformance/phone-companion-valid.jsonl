@@ -1,0 +1,8 @@
+{"state":{"chatInFlight":false,"paired":true,"meshLocked":false,"emergencyProcessed":false,"approvalState":"none","devHasPubkey":false,"sigVerified":false,"holBlockViol":false,"unpairUnlockViol":false,"approvalViol":false}}
+{"action":"StartPhoneChatTurn","state":{"chatInFlight":true}}
+{"action":"CreatePendingApproval","state":{"approvalState":"pending","devHasPubkey":false,"sigVerified":false}}
+{"action":"ApprovalCapacityPressure","state":{}}
+{"action":"ApproveWithoutValidPubkeySig","state":{}}
+{"action":"ApproveWithVerifiedSig","state":{"devHasPubkey":true,"sigVerified":true,"approvalState":"approved"}}
+{"action":"DeliverEmergencyLock","state":{"chatInFlight":false,"meshLocked":true,"emergencyProcessed":true}}
+{"action":"UnpairDevice","state":{"paired":false,"chatInFlight":false}}

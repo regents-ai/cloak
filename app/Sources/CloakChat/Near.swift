@@ -269,7 +269,11 @@ public actor Near {
         return Tokens(input: u.prompt_tokens, output: u.completion_tokens)
     }
 
-    public nonisolated func stop() { current.withLock { $0?.terminate() } }
+    public nonisolated func stop() {
+        let proc: Process? = current.withLock { let p = $0; $0 = nil; return p }
+        proc?.terminate()
+        if let proc { Task { await self.dropIfMatching(proc) } }
+    }
 
     private func exchange(asking: Bool, build: () throws(NearStop) -> [String: Any]) throws(NearStop) -> Data {
         let running = try start(), req = try build()
@@ -287,7 +291,10 @@ public actor Near {
     }
 
     private func start() throws(NearStop) -> Running {
-        if let running { return running }
+        if let running {
+            if running.process.isRunning { return running }
+            drop()
+        }
         let digest: String
         do { digest = SHA256.hash(data: try Data(contentsOf: helper, options: .mappedIfSafe)).map { String(format: "%02x", $0) }.joined() }
         catch { throw NearStop(kind: .helper, sent: false, text: "cannot read the helper: \(error)") }
@@ -299,9 +306,17 @@ public actor Near {
         let started = Running(process: process, input: input.fileHandleForWriting, output: output.fileHandleForReading); running = started; return started
     }
 
+    private func dropIfMatching(_ proc: Process) {
+        if running?.process === proc { drop() }
+    }
+
     private func drop() {
         guard let running else { return }
-        running.process.terminate(); try? running.input.close(); try? running.output.close(); self.running = nil; current.withLock { $0 = nil }
+        if running.process.isRunning { running.process.terminate() }
+        try? running.input.close(); try? running.output.close()
+        let droppedProc = running.process
+        self.running = nil
+        current.withLock { if $0 === droppedProc { $0 = nil } }
     }
 
     private final class Running {

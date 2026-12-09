@@ -350,7 +350,7 @@ pub fn verify_private_ai_fund_quote(quote: &PrivateAiFundQuoteDto, req: &Private
 camel_struct!(@default struct PersistedPhase3Ledger { #[serde(default)] consumed_quote_hashes: Vec<String>, #[serde(default)] used_ephemeral_addresses: Vec<String> });
 #[derive(Debug, Clone)]
 pub enum PendingPhase3Quote { Swap(PrivateSwapQuoteRequestDto, PrivateSwapQuoteDto), AiFund(PrivateAiFundQuoteRequestDto, PrivateAiFundQuoteDto) }
-struct LedgerInner { consumed_quote_hashes: HashSet<String>, used_ephemeral_addresses: HashSet<String>, pending: HashMap<String, PendingPhase3Quote> }
+struct LedgerInner { consumed_quote_hashes: HashSet<String>, used_ephemeral_addresses: HashSet<String>, pending: HashMap<String, PendingPhase3Quote>, corruption_error: Option<String> }
 pub struct Phase3ExecutionLedger { file_path: PathBuf, inner: Mutex<LedgerInner> }
 
 fn clean_set(items: Vec<String>) -> HashSet<String> { items.into_iter().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect() }
@@ -358,25 +358,40 @@ fn sorted_vec(set: &HashSet<String>) -> Vec<String> { let mut v: Vec<_> = set.it
 impl Phase3ExecutionLedger {
     pub fn open(data_dir: &Path) -> Self {
         let file_path = data_dir.join("Shielded Wallet").join("phase3-ledger.json");
-        let p: PersistedPhase3Ledger = fs::read(&file_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { file_path, inner: Mutex::new(LedgerInner { consumed_quote_hashes: clean_set(p.consumed_quote_hashes), used_ephemeral_addresses: clean_set(p.used_ephemeral_addresses), pending: HashMap::new() }) }
+        let (p, corruption_error) = match fs::read(&file_path) {
+            Ok(bytes) => match serde_json::from_slice::<PersistedPhase3Ledger>(&bytes) {
+                Ok(parsed) => (parsed, None),
+                Err(_) => {
+                    let backup = file_path.with_file_name(format!("phase3-ledger.corrupt-{}.json", chrono::Utc::now().timestamp()));
+                    let _ = fs::rename(&file_path, &backup);
+                    (PersistedPhase3Ledger::default(), Some("Phase 3 replay-protection ledger was corrupt and quarantined. Reset Shielded Wallet to reinitialize it safely.".into()))
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (PersistedPhase3Ledger::default(), None),
+            Err(e) => (PersistedPhase3Ledger::default(), Some(format!("Could not read Phase 3 replay-protection ledger: {e}"))),
+        };
+        Self { file_path, inner: Mutex::new(LedgerInner { consumed_quote_hashes: clean_set(p.consumed_quote_hashes), used_ephemeral_addresses: clean_set(p.used_ephemeral_addresses), pending: HashMap::new(), corruption_error }) }
     }
+    pub fn corruption_error(&self) -> Option<String> { self.inner.lock().ok().and_then(|g| g.corruption_error.clone()) }
     pub fn consumed_quote_hashes(&self) -> HashSet<String> { self.inner.lock().map(|g| g.consumed_quote_hashes.clone()).unwrap_or_default() }
     pub fn used_ephemeral_addresses(&self) -> HashSet<String> { self.inner.lock().map(|g| g.used_ephemeral_addresses.clone()).unwrap_or_default() }
     pub fn cache_pending(&self, quote_id: String, entry: PendingPhase3Quote) { if let Ok(mut g) = self.inner.lock() { g.pending.insert(quote_id, entry); } }
-    pub fn get_pending(&self, quote_id: &str) -> Option<PendingPhase3Quote> { self.inner.lock().ok().and_then(|g| g.pending.get(quote_id).cloned()) }
+    pub fn take_pending(&self, quote_id: &str) -> Option<PendingPhase3Quote> { self.inner.lock().ok().and_then(|mut g| g.pending.remove(quote_id)) }
     pub fn clear_pending(&self) { if let Ok(mut g) = self.inner.lock() { g.pending.clear(); } }
-    pub fn mark_consumed(&self, quote_id: &str, quote_sha256: &str, ephemeral: Option<&str>) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.pending.remove(quote_id);
-            g.consumed_quote_hashes.insert(quote_sha256.trim().to_ascii_lowercase());
-            if let Some(addr) = ephemeral { g.used_ephemeral_addresses.insert(addr.trim().to_ascii_lowercase()); }
-            let doc = PersistedPhase3Ledger { consumed_quote_hashes: sorted_vec(&g.consumed_quote_hashes), used_ephemeral_addresses: sorted_vec(&g.used_ephemeral_addresses) };
-            if let Ok(bytes) = serde_json::to_vec_pretty(&doc) { let _ = write_owner_only_atomically(&self.file_path, &bytes); }
-        }
+    pub fn try_mark_consumed(&self, quote_id: &str, quote_sha256: &str, ephemeral: Option<&str>) -> Result<(), String> {
+        let mut g = self.inner.lock().map_err(|_| "Phase 3 ledger lock failed.".to_string())?;
+        if let Some(err) = &g.corruption_error { return Err(err.clone()); }
+        g.pending.remove(quote_id);
+        g.consumed_quote_hashes.insert(quote_sha256.trim().to_ascii_lowercase());
+        if let Some(addr) = ephemeral { g.used_ephemeral_addresses.insert(addr.trim().to_ascii_lowercase()); }
+        let doc = PersistedPhase3Ledger { consumed_quote_hashes: sorted_vec(&g.consumed_quote_hashes), used_ephemeral_addresses: sorted_vec(&g.used_ephemeral_addresses) };
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
+        write_owner_only_atomically(&self.file_path, &bytes).map_err(|e| e.to_string())
     }
+    #[cfg(test)]
+    pub fn mark_consumed(&self, quote_id: &str, quote_sha256: &str, ephemeral: Option<&str>) { let _ = self.try_mark_consumed(quote_id, quote_sha256, ephemeral); }
     pub fn reset(&self) {
-        if let Ok(mut g) = self.inner.lock() { g.consumed_quote_hashes.clear(); g.used_ephemeral_addresses.clear(); g.pending.clear(); }
+        if let Ok(mut g) = self.inner.lock() { g.consumed_quote_hashes.clear(); g.used_ephemeral_addresses.clear(); g.pending.clear(); g.corruption_error = None; }
         let _ = fs::remove_file(&self.file_path);
     }
 }
@@ -439,9 +454,15 @@ mod tests {
         assert!(check(&eoa_col, &areq, CoreSecurityProfile::PrivateCloud, &empty).reasons.iter().any(|r| r.code == "ephemeral_address_matches_public_eoa"));
 
         let dir = tempfile::tempdir().unwrap();
-        Phase3ExecutionLedger::open(dir.path()).mark_consumed(&agood.quote_id, &agood.exact_quote_sha256, Some(EPH));
+        let ledger = Phase3ExecutionLedger::open(dir.path());
+        ledger.cache_pending(agood.quote_id.clone(), PendingPhase3Quote::AiFund(areq.clone(), agood.clone()));
+        assert!(ledger.take_pending(&agood.quote_id).is_some() && ledger.take_pending(&agood.quote_id).is_none());
+        ledger.mark_consumed(&agood.quote_id, &agood.exact_quote_sha256, Some(EPH));
         let reopened = Phase3ExecutionLedger::open(dir.path());
-        assert!(reopened.consumed_quote_hashes().contains(&agood.exact_quote_sha256) && reopened.used_ephemeral_addresses().contains(&EPH.to_ascii_lowercase()));
+        assert!(reopened.corruption_error().is_none() && reopened.consumed_quote_hashes().contains(&agood.exact_quote_sha256) && reopened.used_ephemeral_addresses().contains(&EPH.to_ascii_lowercase()));
+        fs::write(dir.path().join("Shielded Wallet").join("phase3-ledger.json"), b"{corrupt").unwrap();
+        let corrupt = Phase3ExecutionLedger::open(dir.path());
+        assert!(corrupt.corruption_error().is_some() && corrupt.try_mark_consumed("q", "h", None).is_err());
 
         let hash_24 = agood.compute_canonical_sha256();
         for (dest, expect_ok, code) in [(COW, true, ""), (EOA, false, "destination_deposit_matches_public_eoa")] {

@@ -23,9 +23,12 @@ camel_struct!(@ser pub struct SavedWebsite { id: String, url: String, title: Str
 #[derive(Serialize)] #[serde(tag = "kind", rename_all = "camelCase")] pub enum ImportEvent { Ready, Preview { preview: Preview }, Failed { message: String } }
 #[derive(Deserialize)] #[serde(rename_all = "camelCase")] pub enum ImportAction { Capture, Cancel }
 
-#[derive(Default)] pub struct ActiveImport(Mutex<Option<(String, mpsc::UnboundedSender<ImportAction>)>>);
+#[derive(Default)] pub struct ActiveImport(Mutex<Option<(String, mpsc::UnboundedSender<ImportAction>, Arc<tokio::sync::Notify>)>>);
 impl ActiveImport {
-    pub fn cancel_all(&self) { if let Ok(mut slot) = self.0.lock() && let Some((_, tx)) = slot.take() { let _ = tx.send(ImportAction::Cancel); } }
+    pub fn cancel_all(&self) { if let Ok(mut slot) = self.0.lock() && let Some((_, tx, _)) = slot.take() { let _ = tx.send(ImportAction::Cancel); } }
+    fn take_previous(&self) -> Option<(mpsc::UnboundedSender<ImportAction>, Arc<tokio::sync::Notify>)> {
+        self.0.lock().ok()?.take().map(|(_, tx, done)| (tx, done))
+    }
 }
 
 fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
@@ -85,18 +88,23 @@ pub async fn start_website_import(
         ImportMode::Browse => vec!["browse".into()],
     };
     args.extend(["--url".into(), url.as_str().to_string()]);
+    if let Some((prev_tx, prev_done)) = active.take_previous() {
+        let _ = prev_tx.send(ImportAction::Cancel);
+        let _ = tokio::time::timeout(Duration::from_secs(5), prev_done.notified()).await;
+    }
     let child = build_web_command(&helper, &args, matches!(mode, ImportMode::Browse)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|err| {
         session_log::note("websites", format!("starting cloak-web: {err:?}"));
         if err.kind() == ErrorKind::NotFound { TOOLS_MISSING } else { TOOLS_UNOPENED }
     })?;
     let job = child.id().and_then(|pid| cloak_core::ProcessJobObject::attach_pid(pid).ok());
-    let ((tx, rx), id) = (mpsc::unbounded_channel(), Uuid::new_v4().to_string());
-    *active.0.lock().map_err(noted("websites", RESTART))? = Some((id.clone(), tx));
+    let ((tx, rx), id, done) = (mpsc::unbounded_channel(), Uuid::new_v4().to_string(), Arc::new(tokio::sync::Notify::new()));
+    *active.0.lock().map_err(noted("websites", RESTART))? = Some((id.clone(), tx, Arc::clone(&done)));
     let task_id = id.clone();
     tauri::async_runtime::spawn(async move {
         let _job = job;
         let result = read_preview(child, rx, &events).await;
-        if let Ok(mut slot) = app.state::<ActiveImport>().0.lock() && slot.as_ref().is_some_and(|(cur, _)| cur == &task_id) { slot.take(); }
+        if let Ok(mut slot) = app.state::<ActiveImport>().0.lock() && slot.as_ref().is_some_and(|(cur, _, _)| cur == &task_id) { slot.take(); }
+        done.notify_waiters();
         match result {
             Ok(Some(preview)) => { let _ = events.send(ImportEvent::Preview { preview }); }
             Ok(None) => (),
@@ -116,11 +124,15 @@ async fn read_preview(mut child: Child, mut actions: mpsc::UnboundedReceiver<Imp
         Ok(last)
     };
     let wait = async {
+        let mut captured = false;
         loop {
             tokio::select! {
                 status = child.wait() => return status.map(Some),
                 action = actions.recv() => match action {
-                    Some(ImportAction::Capture) => input.write_all(b"save\n").await?,
+                    Some(ImportAction::Capture) => if !captured {
+                        captured = true;
+                        if let Err(e) = input.write_all(b"save\n").await && e.kind() != ErrorKind::BrokenPipe { return Err(e); }
+                    },
                     Some(ImportAction::Cancel) | None => { drop(input); if tokio::time::timeout(Duration::from_secs(5), child.wait()).await.is_err() { child.kill().await?; } return Ok(None); }
                 }
             }
@@ -137,7 +149,7 @@ async fn read_preview(mut child: Child, mut actions: mpsc::UnboundedReceiver<Imp
 #[tauri::command]
 pub fn control_website_import(active: State<'_, ActiveImport>, id: String, action: ImportAction) -> Result<(), String> {
     let slot = active.0.lock().map_err(noted("websites", RESTART))?;
-    if let Some((cur, tx)) = slot.as_ref() && cur == &id { return tx.send(action).map_err(|_| "The website session has ended.".into()); }
+    if let Some((cur, tx, _)) = slot.as_ref() && cur == &id { return tx.send(action).map_err(|_| "The website session has ended.".into()); }
     match action { ImportAction::Cancel => Ok(()), ImportAction::Capture => Err("The website session has ended.".into()) }
 }
 

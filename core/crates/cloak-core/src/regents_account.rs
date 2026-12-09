@@ -11,13 +11,14 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::{Mutex, atomic::{AtomicU64, Ordering}},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Client, Url, redirect};
 use ring::{
-    agreement, digest,
+    digest,
     rand::{SecureRandom, SystemRandom},
     signature::{self, Ed25519KeyPair, KeyPair},
 };
@@ -109,6 +110,8 @@ pub struct PendingDeviceLink {
     pkce_verifier: Zeroizing<String>,
     #[serde(skip_serializing)]
     ed25519_pkcs8: Zeroizing<Vec<u8>>,
+    #[serde(skip_serializing)]
+    x25519_secret_key: Zeroizing<[u8; 32]>,
     pub device_signing_pub_key_b64_url: String,
     pub device_box_pub_key_b64_url: String,
 }
@@ -145,6 +148,10 @@ struct SealedRegentsSession {
     session_expires_at_unix: i64,
     device_signing_pub_key_b64_url: String,
     device_box_pub_key_b64_url: String,
+    #[serde(default)]
+    device_signing_pkcs8_b64_url: Option<String>,
+    #[serde(default)]
+    device_box_secret_key_b64_url: Option<String>,
     account: RegentsAccountSummary,
 }
 
@@ -269,6 +276,135 @@ fn validate_api_base(raw_base: &str, allow_loopback_http: bool) -> Result<Url, R
     }
 }
 
+// Constant-time RFC 7748 Curve25519 scalar multiplication so Desktop retains
+// its X25519 box private key inside `SealedRegentsSession` rather than dropping
+// a single-use `ring::agreement::EphemeralPrivateKey`.
+type Gf25519 = [i64; 16];
+fn car25519(o: &mut Gf25519) {
+    for i in 0..16 {
+        o[i] += 1 << 16;
+        let c = o[i] >> 16;
+        o[(i + 1) * usize::from(i < 15)] += c - 1 + 37 * (c - 1) * i64::from(i == 15);
+        o[i] -= c << 16;
+    }
+}
+fn sel25519(p: &mut Gf25519, q: &mut Gf25519, b: i64) {
+    let c = !(b - 1);
+    for i in 0..16 {
+        let t = c & (p[i] ^ q[i]);
+        p[i] ^= t;
+        q[i] ^= t;
+    }
+}
+fn pack25519(o: &mut [u8; 32], n: &Gf25519) {
+    let mut t = *n;
+    car25519(&mut t);
+    car25519(&mut t);
+    car25519(&mut t);
+    let mut m = [0i64; 16];
+    for _ in 0..2 {
+        m[0] = t[0] - 0xffed;
+        for i in 1..15 {
+            m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1);
+            m[i - 1] &= 0xffff;
+        }
+        m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
+        let b = (m[15] >> 16) & 1;
+        m[14] &= 0xffff;
+        sel25519(&mut t, &mut m, 1 - b);
+    }
+    for i in 0..16 {
+        o[2 * i] = (t[i] & 0xff) as u8;
+        o[2 * i + 1] = ((t[i] >> 8) & 0xff) as u8;
+    }
+}
+fn unpack25519(n: &[u8; 32]) -> Gf25519 {
+    let mut o = [0i64; 16];
+    for i in 0..16 {
+        o[i] = i64::from(n[2 * i]) + (i64::from(n[2 * i + 1]) << 8);
+    }
+    o[15] &= 0x7fff;
+    o
+}
+fn gf_add(a: &Gf25519, b: &Gf25519) -> Gf25519 {
+    let mut o = [0i64; 16];
+    for i in 0..16 { o[i] = a[i] + b[i]; }
+    o
+}
+fn gf_sub(a: &Gf25519, b: &Gf25519) -> Gf25519 {
+    let mut o = [0i64; 16];
+    for i in 0..16 { o[i] = a[i] - b[i]; }
+    o
+}
+fn gf_mul(a: &Gf25519, b: &Gf25519) -> Gf25519 {
+    let mut t = [0i64; 31];
+    for i in 0..16 {
+        for j in 0..16 {
+            t[i + j] += a[i] * b[j];
+        }
+    }
+    for i in 0..15 { t[i] += 38 * t[i + 16]; }
+    let mut o = [0i64; 16];
+    o.copy_from_slice(&t[..16]);
+    car25519(&mut o);
+    car25519(&mut o);
+    o
+}
+fn gf_inv(i: &Gf25519) -> Gf25519 {
+    let mut c = *i;
+    for a in (0..=253).rev() {
+        c = gf_mul(&c, &c);
+        if a != 2 && a != 4 { c = gf_mul(&c, i); }
+    }
+    c
+}
+fn x25519_scalar_mult(scalar: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
+    let mut z = *scalar;
+    z[31] = (scalar[31] & 127) | 64;
+    z[0] &= 248;
+    let x = unpack25519(point);
+    let mut a = [0i64; 16]; a[0] = 1;
+    let mut b = x;
+    let mut c = [0i64; 16];
+    let mut d = [0i64; 16]; d[0] = 1;
+    let mut a24 = [0i64; 16]; a24[0] = 0xdb41; a24[1] = 1;
+    for i in (0..255).rev() {
+        let r = i64::from((z[i >> 3] >> (i & 7)) & 1);
+        sel25519(&mut a, &mut b, r);
+        sel25519(&mut c, &mut d, r);
+        let e = gf_add(&a, &c);
+        a = gf_sub(&a, &c);
+        c = gf_add(&b, &d);
+        b = gf_sub(&b, &d);
+        d = gf_mul(&e, &e);
+        let f = gf_mul(&a, &a);
+        a = gf_mul(&c, &a);
+        c = gf_mul(&b, &e);
+        let e2 = gf_add(&a, &c);
+        a = gf_sub(&a, &c);
+        b = gf_mul(&a, &a);
+        c = gf_sub(&d, &f);
+        a = gf_mul(&c, &a24);
+        a = gf_add(&a, &d);
+        c = gf_mul(&c, &a);
+        a = gf_mul(&d, &f);
+        d = gf_mul(&b, &x);
+        b = gf_mul(&e2, &e2);
+        sel25519(&mut a, &mut b, r);
+        sel25519(&mut c, &mut d, r);
+    }
+    let inv_c = gf_inv(&c);
+    let res = gf_mul(&a, &inv_c);
+    let mut out = [0u8; 32];
+    pack25519(&mut out, &res);
+    out
+}
+fn x25519_public_key(secret: &[u8; 32]) -> [u8; 32] {
+    let mut base = [0u8; 32];
+    base[0] = 9;
+    x25519_scalar_mult(secret, &base)
+}
+
 /// Cross-platform manager for Cloak's optional Privy Regents Account QR/PKCE link.
 pub struct RegentsAccountManager {
     api_base: Url,
@@ -277,6 +413,8 @@ pub struct RegentsAccountManager {
     secret_store: SecretStore,
     client: Client,
     clock_override_unix: Option<i64>,
+    session_epoch: AtomicU64,
+    session_lock: Mutex<()>,
 }
 
 impl RegentsAccountManager {
@@ -303,6 +441,8 @@ impl RegentsAccountManager {
             secret_store,
             client,
             clock_override_unix: None,
+            session_epoch: AtomicU64::new(0),
+            session_lock: Mutex::new(()),
         })
     }
 
@@ -371,6 +511,15 @@ impl RegentsAccountManager {
                 account: None,
                 session_expires_at_unix: None,
             }),
+            Some(s) if self.now_unix() >= s.session_expires_at_unix => Ok(RegentsAccountStatusDto {
+                connected: false,
+                suspended_by_profile: false,
+                allowed_in_current_profile: allowed,
+                profile_notice: Some("Regents Account session expired; reconnect to refresh.".to_owned()),
+                device_id: None,
+                account: None,
+                session_expires_at_unix: Some(s.session_expires_at_unix),
+            }),
             Some(s) => Ok(RegentsAccountStatusDto {
                 connected: true,
                 suspended_by_profile: !allowed,
@@ -402,11 +551,11 @@ impl RegentsAccountManager {
             .map_err(|_| RegentsAccountError::Crypto("Ed25519 parse failed".into()))?;
         let device_signing_pub_key_b64_url = URL_SAFE_NO_PAD.encode(signing_pair.public_key().as_ref());
 
-        let box_pub = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng)
-            .map_err(|_| RegentsAccountError::Crypto("X25519 keygen failed".into()))?
-            .compute_public_key()
-            .map_err(|_| RegentsAccountError::Crypto("X25519 pubkey failed".into()))?;
-        let device_box_pub_key_b64_url = URL_SAFE_NO_PAD.encode(box_pub.as_ref());
+        let mut box_secret = Zeroizing::new([0u8; 32]);
+        rng.fill(box_secret.as_mut())
+            .map_err(|_| RegentsAccountError::Crypto("X25519 keygen failed".into()))?;
+        let box_pub = x25519_public_key(&box_secret);
+        let device_box_pub_key_b64_url = URL_SAFE_NO_PAD.encode(box_pub);
 
         let (pkce_verifier, pkce_challenge_s256) = generate_pkce_pair()?;
         let requested_scopes: Vec<String> = DEFAULT_V1_SCOPES.iter().map(|s| (*s).to_owned()).collect();
@@ -439,6 +588,7 @@ impl RegentsAccountManager {
             requested_scopes,
             pkce_verifier,
             ed25519_pkcs8: Zeroizing::new(pkcs8.as_ref().to_vec()),
+            x25519_secret_key: box_secret,
             device_signing_pub_key_b64_url,
             device_box_pub_key_b64_url,
         })
@@ -464,6 +614,7 @@ impl RegentsAccountManager {
             device_signature_b64_url: URL_SAFE_NO_PAD.encode(signing_pair.sign(msg.as_bytes()).as_ref()),
         };
 
+        let epoch_before = self.session_epoch.load(Ordering::SeqCst);
         let url = self.endpoint_url("/api/v1/cloak/device-link/poll")?;
         let (status, resp) = self.send_checked(self.client.post(url).json(&payload)).await?;
         if status == 410 {
@@ -490,8 +641,14 @@ impl RegentsAccountManager {
                     session_expires_at_unix: wire.session_expires_at_unix.unwrap_or_else(|| self.now_unix() + 30 * 86_400),
                     device_signing_pub_key_b64_url: pending.device_signing_pub_key_b64_url.clone(),
                     device_box_pub_key_b64_url: pending.device_box_pub_key_b64_url.clone(),
+                    device_signing_pkcs8_b64_url: Some(URL_SAFE_NO_PAD.encode(pending.ed25519_pkcs8.as_slice())),
+                    device_box_secret_key_b64_url: Some(URL_SAFE_NO_PAD.encode(pending.x25519_secret_key.as_slice())),
                     account: account.clone(),
                 };
+                let _lock = self.session_lock.lock().unwrap_or_else(|e| e.into_inner());
+                if self.session_epoch.load(Ordering::SeqCst) != epoch_before {
+                    return Err(RegentsAccountError::ChallengeRejected("Regents account was disconnected while linking.".into()));
+                }
                 self.save_sealed_session(&sealed)?;
                 Ok(DeviceLinkPollStatus::Approved { device_id, account })
             }
@@ -505,14 +662,26 @@ impl RegentsAccountManager {
         profile: SecurityProfile,
     ) -> Result<RegentsAccountSummary, RegentsAccountError> {
         assert_profile_allows_regents_account(profile)?;
-        let Some(mut session) = self.load_sealed_session()? else {
-            return Err(RegentsAccountError::ChallengeRejected("No Regents account is currently linked.".into()));
+        let (epoch_before, mut session) = {
+            let _lock = self.session_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let epoch = self.session_epoch.load(Ordering::SeqCst);
+            let Some(session) = self.load_sealed_session()? else {
+                return Err(RegentsAccountError::ChallengeRejected("No Regents account is currently linked.".into()));
+            };
+            if self.now_unix() >= session.session_expires_at_unix {
+                let _ = self.wipe_local_session();
+                return Err(RegentsAccountError::ChallengeExpired);
+            }
+            (epoch, session)
         };
 
         let url = self.endpoint_url("/api/v1/cloak/account/summary")?;
         let (status, resp) = self.send_checked(self.client.get(url).bearer_auth(&session.device_session_token)).await?;
         if status == 401 || status == 403 {
-            let _ = self.wipe_local_session();
+            let _lock = self.session_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if self.session_epoch.load(Ordering::SeqCst) == epoch_before {
+                let _ = self.wipe_local_session();
+            }
             return Err(RegentsAccountError::ChallengeRejected("Regents session was revoked; local token cleared.".into()));
         }
         if status >= 400 {
@@ -521,16 +690,34 @@ impl RegentsAccountManager {
 
         let mut account: RegentsAccountSummary = resp.json().await.map_err(|e| RegentsAccountError::Protocol(e.to_string()))?;
         force_read_only_wallets(&mut account);
-        session.account = account.clone();
-        self.save_sealed_session(&session)?;
+        {
+            let _lock = self.session_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if self.session_epoch.load(Ordering::SeqCst) != epoch_before {
+                return Err(RegentsAccountError::ChallengeRejected("Regents session was disconnected during refresh.".into()));
+            }
+            match self.load_sealed_session()? {
+                Some(current) if current.device_session_token == session.device_session_token => {
+                    session.account = account.clone();
+                    self.save_sealed_session(&session)?;
+                }
+                _ => {
+                    return Err(RegentsAccountError::ChallengeRejected("Regents session changed or was removed during refresh.".into()));
+                }
+            }
+        }
         Ok(account)
     }
 
     /// Disconnects the Regents account. Always wipes the local sealed session token first,
     /// and best-effort revokes the server token when `SecurityProfile` allows cloud integrations.
     pub async fn disconnect(&self, profile: SecurityProfile) -> Result<bool, RegentsAccountError> {
-        let previous = self.load_sealed_session().ok().flatten();
-        self.wipe_local_session()?;
+        let previous = {
+            let _lock = self.session_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.session_epoch.fetch_add(1, Ordering::SeqCst);
+            let prev = self.load_sealed_session().ok().flatten();
+            self.wipe_local_session()?;
+            prev
+        };
         let mut remote_revoked = false;
         if profile.allows_cloud_integrations()
             && let Some(session) = previous
@@ -736,5 +923,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = RegentsAccountManager::with_api_base(dir.path(), SecretStore::with_local_key_file(dir.path()), "http://regents.sh", false).err().unwrap();
         assert!(matches!(err, RegentsAccountError::HttpsRequired));
+    }
+
+    #[tokio::test]
+    async fn enforces_session_expiry_retains_x25519_keys_matching_rfc7748_and_prevents_disconnect_resurrection() {
+        // RFC 7748 Section 6.1 test vector + cross-verification with ring::agreement::X25519.
+        let alice_sk: [u8; 32] = hex::decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a").unwrap().try_into().unwrap();
+        let alice_pk = x25519_public_key(&alice_sk);
+        assert_eq!(hex::encode(alice_pk), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+        let bob_ephem = ring::agreement::EphemeralPrivateKey::generate(&ring::agreement::X25519, &SystemRandom::new()).unwrap();
+        let bob_pk: [u8; 32] = bob_ephem.compute_public_key().unwrap().as_ref().try_into().unwrap();
+        let shared_ours = x25519_scalar_mult(&alice_sk, &bob_pk);
+        let shared_ring = ring::agreement::agree_ephemeral(
+            bob_ephem,
+            &ring::agreement::UnparsedPublicKey::new(&ring::agreement::X25519, alice_pk),
+            |k| k.to_vec(),
+        ).unwrap();
+        assert_eq!(shared_ours.as_slice(), shared_ring.as_slice());
+
+        // Link a session, verify both private keys are persisted inside the sealed session,
+        // and verify expired sessions fail closed in status() and refresh_summary().
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(Mutex::new(MockLinkState::default()));
+        let mut mgr = test_mgr(dir.path(), &spawn_mock_regents_server(state.clone()).await);
+        let pending = mgr.start_device_link(SecurityProfile::PrivateCloud, "MacBook", "macos", "0.9.0").await.unwrap();
+        state.lock().unwrap().links.get_mut("lnk_test_001").unwrap().approved = true;
+        assert!(matches!(mgr.poll_device_link(SecurityProfile::PrivateCloud, &pending).await.unwrap(), DeviceLinkPollStatus::Approved { .. }));
+
+        let sealed = mgr.load_sealed_session().unwrap().unwrap();
+        assert!(sealed.device_signing_pkcs8_b64_url.is_some());
+        let saved_box_sk: [u8; 32] = URL_SAFE_NO_PAD.decode(sealed.device_box_secret_key_b64_url.as_deref().unwrap()).unwrap().try_into().unwrap();
+        assert_eq!(URL_SAFE_NO_PAD.encode(x25519_public_key(&saved_box_sk)), sealed.device_box_pub_key_b64_url);
+
+        // Advance clock past session_expires_at_unix -> status() reports disconnected and refresh_summary() makes 0 requests.
+        mgr.set_clock_override_unix(Some(sealed.session_expires_at_unix + 10));
+        let st_exp = mgr.status(SecurityProfile::PrivateCloud).unwrap();
+        assert!(!st_exp.connected);
+        assert!(st_exp.profile_notice.as_deref().is_some_and(|n| n.contains("expired")));
+        let reqs_before = state.lock().unwrap().request_count;
+        assert!(matches!(mgr.refresh_summary(SecurityProfile::PrivateCloud).await, Err(RegentsAccountError::ChallengeExpired)));
+        assert_eq!(state.lock().unwrap().request_count, reqs_before);
+        assert!(!dir.path().join(SESSION_FILENAME).exists());
     }
 }

@@ -257,10 +257,16 @@ export function VeniceTopUpModal({ open, credit, uncertainTopUp = null, onStateU
   open: boolean; credit: VeniceCreditBalanceDto | null; uncertainTopUp?: VeniceTopUpGuard | null;
   onStateUpdated?: (next: AppStateSnapshot) => void; onRefresh: () => Promise<VeniceCreditBalanceDto | null>; onAnnounce: (msg: string) => void; onClose: () => void;
 }) {
-  const [amountUsd, setAmountUsd] = useState("5"), [sent, setSent] = useState<SentTopUp | null>(null);
+  const [amountUsd, setAmountUsd] = useState("5"), [sent, setSent] = useState<SentTopUp | null>(null), prevUncertainRef = useRef(uncertainTopUp);
   const { note, setNote, confirming, setConfirming, busy, busyRef, run } = useBusyNote();
+  useEffect(() => {
+    if (prevUncertainRef.current && !uncertainTopUp) setSent(null);
+    prevUncertainRef.current = uncertainTopUp;
+  }, [uncertainTopUp]);
+  useEffect(() => { if (!open && !busy && !uncertainTopUp) setSent(null); }, [open, busy, uncertainTopUp]);
   const least = credit?.topUpLeastMicroUsd ?? null, funds = credit?.walletBaseUsdcMicro ?? null;
-  const activeUncertain = sent ?? (uncertainTopUp ? { amountMicroUsd: uncertainTopUp.amountMicroUsd, beforeUsdcMicro: uncertainTopUp.beforeUsdcMicroUsd, beforeCreditUsd: uncertainTopUp.beforeCreditMicroUsd !== null ? uncertainTopUp.beforeCreditMicroUsd / 1_000_000 : null } : null);
+  const activeUncertain = uncertainTopUp ? { amountMicroUsd: uncertainTopUp.amountMicroUsd, beforeUsdcMicro: uncertainTopUp.beforeUsdcMicroUsd, beforeCreditUsd: uncertainTopUp.beforeCreditMicroUsd !== null ? uncertainTopUp.beforeCreditMicroUsd / 1_000_000 : null } : sent;
+  const handleClose = () => { if (!busy) onClose(); };
 
   const prepareTopUp = () => {
     if (busyRef.current || activeUncertain) return;
@@ -287,7 +293,7 @@ export function VeniceTopUpModal({ open, credit, uncertainTopUp = null, onStateU
 
   return (
     <>
-      <Modal open={open} title="Venice Credit" subtitle="Pays from your Base USDC wallet. No Base ETH needed." onClose={onClose} maxWidth="max-w-md">
+      <Modal open={open} title="Venice Credit" subtitle="Pays from your Base USDC wallet. No Base ETH needed." onClose={handleClose} maxWidth="max-w-md">
         <div className="space-y-4">
           <MetricStrip cols="grid-cols-1 sm:grid-cols-2" items={[{ label: "Credit", value: credit?.walletCreditUsd != null ? dollarsToCents(credit.walletCreditUsd) : (credit?.walletCreditStop ?? "Not read") }, { label: "Base USDC", value: funds !== null ? dollarsToCents(funds / 1_000_000) : "Not read" }]} />
           <div className="flex flex-wrap items-center gap-2"><PresetChips options={USD_PRESETS} selected={amountUsd} format={(p) => `$${p}`} onSelect={(p) => { setAmountUsd(p); setNote(null); }} /><input type="text" inputMode="decimal" value={amountUsd} placeholder="5" onChange={(e) => { setAmountUsd(e.target.value); setNote(null); }} aria-label="Top-up amount in US dollars" className="cloak-input font-mono-cloak w-[120px]" /></div>
@@ -302,7 +308,7 @@ export function VeniceTopUpModal({ open, credit, uncertainTopUp = null, onStateU
             </AlertBanner>
           )}
           <NoteLine note={note} lines={3} />
-          <ConfirmActionBar cancelLabel="Close" confirmLabel="Top Up" busyLabel="Working…" busy={busy} disabled={Boolean(activeUncertain)} onCancel={onClose} onConfirm={prepareTopUp} />
+          <ConfirmActionBar cancelLabel="Close" confirmLabel="Top Up" busyLabel="Working…" busy={busy} disabled={Boolean(activeUncertain)} onCancel={handleClose} onConfirm={prepareTopUp} />
         </div>
       </Modal>
       <ConfirmPrompt confirming={confirming} onClear={() => setConfirming(null)} />

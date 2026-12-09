@@ -80,7 +80,7 @@ struct ContextAPIPermissionsAndFMTests {
         ])
         let project = ProjectProfile(name: "Regents Launch", approvedFolders: [docsDir.path], privateTerms: "TopSecretPartnerCodename", route: .local, localNotes: "Focus on local-first ownership and zero silent cloud uploads.")
         let sealingKey = SymmetricKey(size: .bits256), permCenter = PermissionCenter(folder: permDir)
-        let snapshot = LocalContextSnapshot(approvedFolders: [docsDir.path], profile: profile, sharedProfileCategories: [.howIWork, .aboutMe, .myInstructions], memoryEnabled: true, memory: .init(user: "Owner: Sean", memory: "Prefer verifiable proofs."), scopedProject: project, ragIndex: rag)
+        let snapshot = LocalContextSnapshot(approvedFolders: [docsDir.path], profile: profile, sharedProfileCategories: [.howIWork, .aboutMe, .myInstructions], memoryEnabled: true, memory: .init(user: "Owner: Sean", memory: "Prefer verifiable proofs."), scopedProject: project, ragIndex: rag, taskmarketDataDir: root.path, taskmarketSecurityProfile: "localOnly")
         let parts = Door.Parts(reword: { texts throws(RewriteStop) in texts }, queue: PayQueue { _, _ in throw POSIXError(.EIO) }, exchange: { _, _ in throw POSIXError(.EIO) }, wallet: { nil }, key: { Data() }, sealing: { sealingKey }, macRoute: { .local }, routeAllowed: { $0 == .local ? nil : "Cloud blocked" }, contextProvider: { _ in snapshot })
         let door = Door(file: agentsFile, wallet: walletDir, parts: parts, permissionCenter: permCenter, port: { 0 })
         await door.open(); defer { Task { await door.close() } }; #expect(door.state == Door.State.open)
@@ -122,7 +122,17 @@ struct ContextAPIPermissionsAndFMTests {
         #expect((mcpInitResult["serverInfo"] as? [String: Any])?["name"] as? String == "cloak-context")
         let mcpList = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 2, "method": "tools/list"]))
         let tools = try #require(((try JSONSerialization.jsonObject(with: mcpList.data) as? [String: Any])?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-        #expect(Set(tools.compactMap { $0["name"] as? String }) == ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft"])
+        let toolNames = Set(tools.compactMap { $0["name"] as? String })
+        for expected in ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft", "cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op", "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op"] {
+            #expect(toolNames.contains(expected), "Missing MCP tool \(expected)")
+        }
+        // Verify macOS Door exposes Taskmarket MCP tools under PermissionCenter enforcement!
+        let tmStatusRes = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": ["name": "cloak_tm_status", "arguments": [:]]]))
+        let tmStatusSC = try #require((((try JSONSerialization.jsonObject(with: tmStatusRes.data) as? [String: Any])?["result"] as? [String: Any])?["structuredContent"] as? [String: Any]))
+        #expect(tmStatusSC["enabled"] as? Bool == false)
+        // Propose requires .writeDrafts (not yet granted -> denied with -32003).
+        let tmProposeDenied = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": ["name": "cloak_tm_propose_action", "arguments": ["kind": "claimTask", "taskId": "t-1", "body": [:]]]]))
+        #expect(((try JSONSerialization.jsonObject(with: tmProposeDenied.data) as? [String: Any])?["error"] as? [String: Any])?["code"] as? Int == -32003)
         let mcpCallOK = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "cloak_search_library", "arguments": ["query": "monthly rent", "purpose": "Verify lease cost"]]]))
         let mcpCallOKText = String(decoding: mcpCallOK.data, as: UTF8.self)
         #expect(mcpCallOKText.contains("lease.md")); #expect(mcpCallOKText.contains("$2,800"))

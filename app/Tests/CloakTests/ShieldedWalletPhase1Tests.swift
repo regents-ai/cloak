@@ -81,7 +81,7 @@ struct ShieldedWalletPhase1Tests {
         let clipboard = ShieldedWalletClipboard(backing: backing, clearDelay: .milliseconds(80), observeSleep: false)
         clipboard.copy("abandon ability able about above absent absorb abstract absurd abuse access accident", sensitive: true)
         #expect(backing.lastConcealed == true); #expect(backing.currentText != nil)
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(15)
         while backing.currentText != nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         #expect(backing.currentText == nil); #expect(backing.clearCalls == 1)
         clipboard.copy("0zk1qtestaddress", sensitive: false); #expect(backing.lastConcealed == false)

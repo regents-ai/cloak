@@ -183,8 +183,7 @@ pub fn evaluate_hardware_policy(vendor: HardwareVendor, model: &str, transport: 
 }
 
 pub fn policy_block_reason(vendor: HardwareVendor, model: &str, transport: HardwareTransport, fw: Option<&str>, app: Option<&str>) -> Option<String> {
-    let (fw_e, app_e) = if transport == HardwareTransport::UsbHid && fw.is_none() && app.is_none() { (Some("99.99.99"), (vendor == HardwareVendor::Ledger).then_some("99.99.99")) } else { (fw, app) };
-    evaluate_hardware_policy(vendor, model, transport, fw_e, app_e).err().map(|e| e.to_string())
+    evaluate_hardware_policy(vendor, model, transport, fw, app).err().map(|e| e.to_string())
 }
 
 pub fn evaluate_hid_descriptor(desc: &RawHidDescriptor) -> Option<HardwareDeviceDto> {
@@ -358,7 +357,8 @@ mod tests {
         for (raw, exp) in [("VID_2C97&PID_4011&MI_00", Some((LEDGER_USB_VID, 0x4011, UsbHid))), ("BTHLEDEVICE\\VID_2C97&PID_4011", Some((LEDGER_USB_VID, 0x4011, Bluetooth)))] { assert_eq!(parse_windows_hid_instance_id(raw, None), exp); }
         for (idx, path) in [(0, "m/44'/60'/0'/0/0"), (1, "m/44'/60'/0'/0/1"), (7, "m/44'/60'/0'/0/7")] { assert_eq!(hardware_derivation_path(idx), path); }
         let usb_reg = hid("win-hid-ledger-x", LEDGER_USB_VID, 0x4011, UsbHid, "Ledger Nano X", None, None);
-        assert!(evaluate_hid_descriptor(&usb_reg).is_some_and(|d| d.version_allowed && d.block_reason.is_none()));
+        assert!(evaluate_hid_descriptor(&usb_reg).is_some_and(|d| !d.version_allowed && d.block_reason.as_deref().unwrap_or("").contains("firmware version could not be read")));
+        assert!(evaluate_hid_descriptor(&RawHidDescriptor { firmware_version: Some("2.2.4".into()), app_version: Some("1.12.0".into()), ..usb_reg.clone() }).is_some_and(|d| d.version_allowed && d.block_reason.is_none()));
         assert!(!evaluate_hid_descriptor(&RawHidDescriptor { transport: Bluetooth, ..usb_reg.clone() }).unwrap().version_allowed);
         assert!(!evaluate_hid_descriptor(&RawHidDescriptor { product_id: 0x1011, product_name: Some("Ledger Nano S".into()), ..usb_reg }).unwrap().version_allowed);
         let mut bad_ver = sample_req(); bad_ver.firmware_version.clear(); bad_ver.app_version = None; bad_ver.account_index = 1;

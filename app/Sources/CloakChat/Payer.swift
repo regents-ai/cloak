@@ -133,8 +133,10 @@ public final class Payer {
                 guard self.approved == snap else { return false }
                 funding = ans; if ans.phase != f.phase && !["approval_pending", "deposit_pending", "confirming"].contains(ans.phase) { transitioned = true }
             }
-            if let w = withdrawal, ["withdrawal_pending", "confirming"].contains(w.phase), let dest = w.destination, let note = w.noteId {
-                let ans: WithdrawalStatus = try decode(await queue.call("POST", "/admin/withdrawal", body: json(["destination": dest, "note_id": note])))
+            if let w = withdrawal, (["withdrawal_pending", "confirming"].contains(w.phase) || (allowRevertReset && w.phase == "reverted")), let dest = w.destination, let note = w.noteId {
+                var payload: [String: Any] = ["destination": dest, "note_id": note]
+                if w.phase == "reverted", let txHash = w.transactionHash, !txHash.isEmpty { payload["retry_transaction_hash"] = txHash }
+                let ans: WithdrawalStatus = try decode(await queue.call("POST", "/admin/withdrawal", body: json(payload)))
                 guard self.approved == snap else { return false }
                 withdrawal = ans; if ans.phase != w.phase && !["withdrawal_pending", "confirming"].contains(ans.phase) { transitioned = true }
             }
@@ -237,13 +239,14 @@ public final class Payer {
     }
 
     public func confirm() async {
-        guard activity == nil, let review else { return }
+        guard running(), activity == nil, let review else { return }
         let quote = review.quote
         guard !quote.expired(at: .now) else {
             switch review { case .deposit(_, let m): await quoteDeposit(microUSD: m); case .withdrawal: await quoteWithdrawal(); case .transfer(_, let d, let w): await quoteTransfer(to: d, wei: w) }
             return
         }
         guard approving.insert(quote.id).inserted else { return }; defer { approving.remove(quote.id) }
+        let gen = quoteGeneration
         stop = nil; stopTarget = nil; working += 1
         let (approveActivity, target): (Activity, StopTarget) = switch review {
         case .deposit: (.approvingDeposit, .deposit); case .withdrawal: (.approvingWithdrawal, .withdrawal); case .transfer: (.approvingTransfer, .transfer)
@@ -251,15 +254,21 @@ public final class Payer {
         activity = approveActivity; defer { working -= 1; if activity == approveActivity { activity = nil } }
         do throws(PayStop) {
             let ans = try await queue.call("POST", "/admin/\(review.route)/approve", body: json(["quote_id": quote.id]), limit: PayLimit.approve)
+            guard quoteGeneration == gen, running() else { return }
             switch review { case .deposit: funding = try decode(ans); case .withdrawal: withdrawal = try decode(ans); case .transfer: returning = try decode(ans) }
             approved += 1; if self.review == review { self.review = nil }; settle()
         } catch {
+            guard quoteGeneration == gen else { return }
             logger.error("zkapi approve stopped: \(error.code.rawValue, privacy: .public) — \(error.detail, privacy: .public)")
-            let lower = error.detail.lowercased()
-            if lower.contains("quote") && (lower.contains("expired") || lower.contains("changed")), self.review == review {
-                let expired = PayQuote(inputMicroUsd: quote.inputMicroUsd, id: quote.id, kind: quote.kind, amount: quote.amount, destination: quote.destination,
-                                       noteId: quote.noteId, principalWei: quote.principalWei, requiredFeeWei: quote.requiredFeeWei, requiredTotalWei: quote.requiredTotalWei, shortfallWei: quote.shortfallWei, expiresAt: 0)
-                switch review { case .deposit(_, let m): self.review = .deposit(expired, microUSD: m); case .withdrawal: self.review = .withdrawal(expired); case .transfer(_, let to, let wei): self.review = .transfer(expired, to: to, wei: wei) }
+            if error.code == .timedOut {
+                if self.review == review { self.review = nil }
+            } else {
+                let lower = error.detail.lowercased()
+                if lower.contains("quote") && (lower.contains("expired") || lower.contains("changed")), self.review == review {
+                    let expired = PayQuote(inputMicroUsd: quote.inputMicroUsd, id: quote.id, kind: quote.kind, amount: quote.amount, destination: quote.destination,
+                                           noteId: quote.noteId, principalWei: quote.principalWei, requiredFeeWei: quote.requiredFeeWei, requiredTotalWei: quote.requiredTotalWei, shortfallWei: quote.shortfallWei, expiresAt: 0)
+                    switch review { case .deposit(_, let m): self.review = .deposit(expired, microUSD: m); case .withdrawal: self.review = .withdrawal(expired); case .transfer(_, let to, let wei): self.review = .transfer(expired, to: to, wei: wei) }
+                }
             }
             stop = .approve(error); stopTarget = target
         }

@@ -8,12 +8,23 @@ struct WalletsPane: View {
     let payer: Payer; @Bindable var settings: AppSettings; let nearMode: NearMode; let supervisor: Supervisor; let download: ModelDownload
     let showFunds: () -> Void; let showGeneral: () -> Void; let showStatus: () -> Void
     let openCloudProvider: (SettingsView.CloudProviderTab) -> Void
-    @State private var showingTerms = false; @State private var showingRecovery = false; @State private var showingCrossRailBridge = false
+    private enum ActiveSheet: Identifiable {
+        case terms, recovery, crossRailBridge, externalURL(URL)
+        var id: String {
+            switch self {
+            case .terms: "terms"
+            case .recovery: "recovery"
+            case .crossRailBridge: "cross-rail-bridge"
+            case .externalURL(let url): "url-\(url.absoluteString)"
+            }
+        }
+    }
+
+    @State private var activeSheet: ActiveSheet?
     @State private var showInspectBridgeAndBackup = false
     @State private var refreshingAll = false; @State private var lastRefreshedAt: Date?
     @State private var compatKeys: [SettingsView.CloudProviderTab: Bool] = [:]
     @State private var hoveredProvider: SettingsView.CloudProviderTab?
-    @State private var pendingExternalURL: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var providerSymbolWidth: CGFloat = 18
 
@@ -160,13 +171,13 @@ struct WalletsPane: View {
                                 Text("All Cloak wallets stay on this Mac only (never synced to iCloud).").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 HStack(spacing: 8) {
                                     if settings.securityProfile == .privateCloud {
-                                        Button { showingCrossRailBridge = true } label: { Label("Bridge…", systemImage: "arrow.left.arrow.right") }
+                                        Button { activeSheet = .crossRailBridge } label: { Label("Bridge…", systemImage: "arrow.left.arrow.right") }
                                             .buttonStyle(.cloakProminent).controlSize(.small)
                                             .tip("Move funds between Arc USDC, Venice Base USDC (gasless), Boundless Tempo USDC.e and Anon Inference ETH in 1–5 seconds through Relay.link.")
                                     }
-                                    Button { showingRecovery = true } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
+                                    Button { activeSheet = .recovery } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
                                         .controlSize(.small).tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
-                                    Button("Terms & Privacy") { showingTerms = true }.controlSize(.small)
+                                    Button("Terms & Privacy") { activeSheet = .terms }.controlSize(.small)
                                     Spacer(minLength: 0)
                                 }
                             }
@@ -204,17 +215,18 @@ struct WalletsPane: View {
                 .onDisappear { hoveredProvider = nil }
             }
         }
-        .sheet(isPresented: $showingTerms) { WalletTermsGateView(settings: settings, readOnly: true) { showingTerms = false }.frame(width: 640, height: 580) }
-        .sheet(isPresented: $showingRecovery) { WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode) }
-        .sheet(isPresented: $showingCrossRailBridge) {
-            CrossRailBridgeSheet(supervisor: supervisor, settings: settings, wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
-                openZkAPITab: { showingCrossRailBridge = false; openCloudProvider(.zkapi) }, onClose: { showingCrossRailBridge = false })
-        }
-        .sheet(item: Binding<IdentifiableURL?>(
-            get: { pendingExternalURL.map(IdentifiableURL.init) },
-            set: { pendingExternalURL = $0?.url }
-        )) { item in
-            ExternalBrowserConfirmSheet(url: item.url, onConfirm: { NSWorkspace.shared.open(item.url) }, onClose: { pendingExternalURL = nil })
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .terms:
+                WalletTermsGateView(settings: settings, readOnly: true) { activeSheet = nil }.frame(width: 640, height: 580)
+            case .recovery:
+                WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode)
+            case .crossRailBridge:
+                CrossRailBridgeSheet(supervisor: supervisor, settings: settings, wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
+                    openZkAPITab: { activeSheet = nil; openCloudProvider(.zkapi) }, onClose: { activeSheet = nil })
+            case .externalURL(let url):
+                ExternalBrowserConfirmSheet(url: url, onConfirm: { NSWorkspace.shared.open(url) }, onClose: { activeSheet = nil })
+            }
         }
         .task(id: "\(settings.walletTermsAccepted)-\(settings.securityProfile.rawValue)-\(running)-\(tokenReady)") { await refreshOnActive(running: running, tokenReady: tokenReady) }
         .onReturn { Task { await refreshOnActive(running: running, tokenReady: tokenReady) } }
@@ -239,7 +251,7 @@ struct WalletsPane: View {
                 else if hoveredProvider == provider { hoveredProvider = nil }
             },
             onConfigure: { openCloudProvider(provider) },
-            onOpenWebsite: { if let url = provider.websiteURL { pendingExternalURL = url } }
+            onOpenWebsite: { if let url = provider.websiteURL { activeSheet = .externalURL(url) } }
         )
     }
 
@@ -260,11 +272,6 @@ struct WalletsPane: View {
         lastRefreshedAt = .now
         await refreshCompatKeys()
     }
-}
-
-private struct IdentifiableURL: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
 }
 
 private struct CloudProviderOverviewRow: View {

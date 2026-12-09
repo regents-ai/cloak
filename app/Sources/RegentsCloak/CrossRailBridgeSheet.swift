@@ -11,20 +11,30 @@ struct CrossRailBridgeSheet: View {
     @State private var origin: BridgeAsset = .arcUSDC
     @State private var destination: BridgeAsset = .baseUSDC
     @State private var amountText = "5"; @State private var customRecipient = ""; @State private var useCustomRecipient = false
-    @State private var liveQuote: RelayBridgeQuote?; @State private var quoting = false; @State private var executing = false
+    @State private var quoteState: CrossRailQuoteState = .idle
+    @State private var quoteTask: Task<Void, Never>?
     @State private var checkingIDs: Set<String> = []; @State private var pollTasks: [String: Task<Void, Never>] = [:]
     @State private var errorMessage: String?; @State private var successNotice: String?
     @State private var records: [CrossRailBridgeJournal.Record] = []; @State private var journalCorruption: CorruptLedgerState?
 
     private var journal: CrossRailBridgeJournal { CrossRailBridgeJournal(file: Places.support.appending(path: "wallet/cross-rail-bridge-journal.json")) }
-    private var involvesZkAPIAddress: Bool { origin == .ethereumETH || destination == .ethereumETH }
+    private var currentParams: CrossRailQuoteParams {
+        CrossRailQuoteParams(origin: origin, destination: destination, amountText: amountText.trimmingCharacters(in: .whitespacesAndNewlines), recipient: effectiveRecipient)
+    }
+    private var quoting: Bool { quoteState.isQuoting }
+    private var executing: Bool { quoteState.isExecuting }
+    private func involvesZkAPI(origin: BridgeAsset, destination: BridgeAsset) -> Bool { origin == .ethereumETH || destination == .ethereumETH }
+    private var involvesZkAPIAddress: Bool { involvesZkAPI(origin: origin, destination: destination) }
     private var needsTorRunning: Bool { (settings.tokenTor || involvesZkAPIAddress) && supervisor.phase != .running }
     private var zkAPIClearnetBlocked: Bool { involvesZkAPIAddress && !settings.tokenTor }
 
     private func makeExchange(useTor: Bool) -> Exchange {
         { [supervisor] request, keep in useTor ? try await supervisor.exchange(request: request, keep: keep) : try await supervisor.exchangeDirect(request: request, keep: keep) }
     }
-    private var exchange: Exchange { makeExchange(useTor: settings.tokenTor || involvesZkAPIAddress) }
+    private func exchange(forOrigin o: BridgeAsset, destination d: BridgeAsset) -> Exchange {
+        makeExchange(useTor: settings.tokenTor || involvesZkAPI(origin: o, destination: d))
+    }
+    private var exchange: Exchange { exchange(forOrigin: origin, destination: destination) }
     private func exchangeForRecord(_ r: CrossRailBridgeJournal.Record?) -> Exchange {
         makeExchange(useTor: settings.tokenTor || (r.map { $0.origin == .ethereumETH || $0.destination == .ethereumETH } ?? false))
     }
@@ -70,7 +80,7 @@ struct CrossRailBridgeSheet: View {
                         }
                     }
                     routeSection
-                    if let quote = liveQuote { quoteReviewSection(quote) }
+                    if let active = quoteState.activeQuote { quoteReviewSection(active.quote, boundParams: active.params) }
                     if let errorMessage { Section { InlineNoticeBanner(errorMessage, tone: .attention, onDismiss: { self.errorMessage = nil }) } }
                     if let successNotice { Section { InlineNoticeBanner(successNotice, tone: .ready) } }
                     if !records.isEmpty { recentTransfersSection }
@@ -82,23 +92,29 @@ struct CrossRailBridgeSheet: View {
             Button("Done", action: onClose).keyboardShortcut(.cancelAction)
         }
         .textSelection(.enabled)
-        .onAppear { let loaded = journal.loadChecked(); records = loaded.records; journalCorruption = loaded.corruption; pickBestInitialOrigin() }
-        .onDisappear { pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll() }
+        .onAppear {
+            let loaded = journal.loadChecked(); records = loaded.records; journalCorruption = loaded.corruption
+            pickBestInitialOrigin()
+            resumePollingForPendingRecords()
+        }
+        .onDisappear { quoteTask?.cancel(); quoteTask = nil; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll() }
         .onChange(of: origin) {
             if origin == destination { destination = BridgeAsset.allCases.first { $0 != origin } ?? .baseUSDC }
-            amountText = origin.defaultPresets.first ?? "5"; liveQuote = nil; errorMessage = nil
+            amountText = origin.defaultPresets.first ?? "5"; invalidateQuote(clearError: true)
         }
-        .onChange(of: destination) { liveQuote = nil; errorMessage = nil }
-        .onChange(of: amountText) { liveQuote = nil }
+        .onChange(of: destination) { invalidateQuote(clearError: true) }
+        .onChange(of: amountText) { invalidateQuote(clearError: false) }
+        .onChange(of: useCustomRecipient) { invalidateQuote(clearError: false) }
+        .onChange(of: customRecipient) { invalidateQuote(clearError: false) }
     }
 
     private var routeSection: some View {
         Section("Route & Amount") {
             HStack(spacing: 8) {
-                Picker("From", selection: $origin) { ForEach(BridgeAsset.allCases) { Text($0.displayName).tag($0) } }.frame(maxWidth: .infinity)
+                Picker("From", selection: $origin) { ForEach(BridgeAsset.allCases) { Text($0.displayName).tag($0) } }.frame(maxWidth: .infinity).disabled(executing)
                 Button { let prev = origin; origin = destination; destination = prev } label: { Label("Swap", systemImage: "arrow.left.arrow.right").labelStyle(.iconOnly) }
-                    .controlSize(.small).help("Swap source and destination rails")
-                Picker("To", selection: $destination) { ForEach(BridgeAsset.allCases.filter { $0 != origin }) { Text($0.displayName).tag($0) } }.frame(maxWidth: .infinity)
+                    .controlSize(.small).help("Swap source and destination rails").disabled(executing)
+                Picker("To", selection: $destination) { ForEach(BridgeAsset.allCases.filter { $0 != origin }) { Text($0.displayName).tag($0) } }.frame(maxWidth: .infinity).disabled(executing)
             }
             LabeledContent("Available on \(origin.shortLabel)") {
                 HStack(spacing: 8) {
@@ -110,14 +126,14 @@ struct CrossRailBridgeSheet: View {
             LabeledContent("Amount (\(origin.symbol))") {
                 HStack(spacing: 6) {
                     ForEach(origin.defaultPresets, id: \.self) { p in
-                        Button(origin.isUSDStablecoin ? "$\(p)" : "\(p) ETH") { amountText = p }.controlSize(.small).buttonStyle(.cloakPush).tint(amountText == p ? .accentColor : nil)
+                        Button(origin.isUSDStablecoin ? "$\(p)" : "\(p) ETH") { amountText = p }.controlSize(.small).buttonStyle(.cloakPush).tint(amountText == p ? .accentColor : nil).disabled(executing)
                     }
-                    TextField("Amount", text: $amountText, prompt: Text(origin.defaultPresets[0])).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospacedDigit()).frame(width: 82)
+                    TextField("Amount", text: $amountText, prompt: Text(origin.defaultPresets[0])).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospacedDigit()).frame(width: 82).disabled(executing)
                 }
             }
-            Toggle("Send to a custom EVM address instead of my Cloak \(destination.shortLabel) wallet", isOn: $useCustomRecipient).font(.caption)
+            Toggle("Send to a custom EVM address instead of my Cloak \(destination.shortLabel) wallet", isOn: $useCustomRecipient).font(.caption).disabled(executing)
             if useCustomRecipient {
-                LabeledContent("Recipient (0x)") { TextField("0x…", text: $customRecipient).labelsHidden().font(.caption.monospaced()).textFieldStyle(.roundedBorder) }
+                LabeledContent("Recipient (0x)") { TextField("0x…", text: $customRecipient).labelsHidden().font(.caption.monospaced()).textFieldStyle(.roundedBorder).disabled(executing) }
             } else {
                 LabeledContent("Destination wallet") {
                     if let dest = address(for: destination) { Text(dest).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).frame(maxWidth: 260, alignment: .trailing) }
@@ -141,13 +157,13 @@ struct CrossRailBridgeSheet: View {
             HStack {
                 if quoting { ProgressView().controlSize(.small); Text("Fetching live Relay.link quote…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
-                Button(quoting ? "Quoting…" : "Get Live Quote") { Task { await fetchQuote() } }.buttonStyle(.cloakProminent).disabled(!canQuote)
+                Button(quoting ? "Quoting…" : "Get Live Quote") { startFetchQuote() }.buttonStyle(.cloakProminent).disabled(!canQuote)
                     .tip(quoteDisabledTip ?? "Fetch a live Relay.link bridge quote.")
             }
         }
     }
 
-    private func quoteReviewSection(_ quote: RelayBridgeQuote) -> some View {
+    private func quoteReviewSection(_ quote: RelayBridgeQuote, boundParams: CrossRailQuoteParams) -> some View {
         Section("Quote") {
             LabeledContent("You send") { Text("\(quote.amountInFormatted) \(quote.amountInSymbol)").font(.callout.weight(.semibold).monospacedDigit()) }
             LabeledContent("Estimated receive") { Text("\(quote.amountOutFormatted) \(quote.amountOutSymbol)").font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(.green) }
@@ -161,13 +177,13 @@ struct CrossRailBridgeSheet: View {
             if let depAddr = quote.depositAddress { CopyableAddressRow("Relay deposit address", value: depAddr, copyTitle: "Copy deposit address") }
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "eye").foregroundStyle(.orange).padding(.top, 1).accessibilityHidden(true)
-                Text(CrossRailBridgePolicy.privacyNotice(from: origin, to: destination)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(CrossRailBridgePolicy.privacyNotice(from: boundParams.origin, to: boundParams.destination)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(.vertical, 2)
             HStack(spacing: 8) {
-                if executing { ProgressView().controlSize(.small); Text(origin == .baseUSDC ? "Signing gasless EIP-3009 permit…" : "Signing & broadcasting on \(origin.network.name)…").font(.callout).foregroundStyle(.secondary) }
+                if executing { ProgressView().controlSize(.small); Text(boundParams.origin == .baseUSDC ? "Signing gasless EIP-3009 permit…" : "Signing & broadcasting on \(boundParams.origin.network.name)…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
-                Button("Discard") { liveQuote = nil }.disabled(executing)
-                Button(origin == .ethereumETH ? "Quote in Anon Inference…" : "Confirm & Bridge") { Task { await execute(quote) } }.buttonStyle(.cloakProminent).disabled(executing)
+                Button("Discard") { invalidateQuote(clearError: false) }.disabled(executing)
+                Button(boundParams.origin == .ethereumETH ? "Quote in Anon Inference…" : "Confirm & Bridge") { Task { await executeBoundQuote() } }.buttonStyle(.cloakProminent).disabled(executing)
             }
         }
     }
@@ -205,46 +221,88 @@ struct CrossRailBridgeSheet: View {
         else if let w = payer.funding?.ethBalance, (Decimal(string: w) ?? 0) > 0 { origin = .ethereumETH; destination = .baseUSDC }
     }
 
-    private func fetchQuote() async {
-        guard let userAddr = originAddress, let atomic = origin.parseAtomicAmount(amountText) else { return }
-        errorMessage = nil; successNotice = nil; quoting = true; defer { quoting = false }
-        do throws(RemoteStop) {
-            let quote = try await CrossRailBridgeClient.quote(from: origin, to: destination, user: userAddr, recipient: effectiveRecipient, amountAtomic: atomic, exchange: exchange)
-            switch CrossRailBridgePolicy.validate(quote: quote, origin: origin, destination: destination, profile: settings.securityProfile, spendPolicy: AppSettings.spendPolicy(in: .standard)) {
-            case .success: liveQuote = quote
-            case .failure(let v): liveQuote = nil; errorMessage = v.message
-            }
-        } catch { liveQuote = nil; errorMessage = error.detail }
+    private func invalidateQuote(clearError: Bool) {
+        guard !executing else { return }
+        quoteTask?.cancel(); quoteTask = nil
+        quoteState = .idle
+        if clearError { errorMessage = nil }
     }
 
-    private func execute(_ quote: RelayBridgeQuote) async {
-        guard journalCorruption == nil else { errorMessage = "Bridge history is quarantined. Reset the corrupt journal before starting a new bridge."; return }
-        guard !zkAPIClearnetBlocked else { errorMessage = "Bridging to or from Anon Inference (zkAPI ETH) requires Tor to stay enabled."; return }
-        guard !needsTorRunning else { errorMessage = "Start Cloak (Tor) before submitting this bridge."; return }
-        if case .failure(let v) = CrossRailBridgePolicy.validate(quote: quote, origin: origin, destination: destination, profile: settings.securityProfile, spendPolicy: AppSettings.spendPolicy(in: .standard)) {
-            errorMessage = v.message; return
+    private func resumePollingForPendingRecords() {
+        for r in records.prefix(6) {
+            let st = r.status.lowercased()
+            if ["submitted_unconfirmed", "awaiting_eth_confirm", "submitted", "pending", "waiting"].contains(st) {
+                if (r.origin == .ethereumETH || r.destination == .ethereumETH) && (!settings.tokenTor || supervisor.phase != .running) { continue }
+                scheduleBoundedStatusPolling(for: r.requestId)
+            }
         }
-        let recipient = effectiveRecipient; errorMessage = nil; successNotice = nil; executing = true; defer { executing = false }
+    }
+
+    private func startFetchQuote() {
+        guard !executing else { return }
+        let params = currentParams
+        guard let userAddr = address(for: params.origin), let atomic = params.origin.parseAtomicAmount(params.amountText) else { return }
+        quoteTask?.cancel()
+        errorMessage = nil; successNotice = nil
+        let quoteID = quoteState.beginQuoting(params)
+        let ex = exchange(forOrigin: params.origin, destination: params.destination)
+        quoteTask = Task {
+            do throws(RemoteStop) {
+                let quote = try await CrossRailBridgeClient.quote(from: params.origin, to: params.destination, user: userAddr, recipient: params.recipient, amountAtomic: atomic, exchange: ex)
+                guard !Task.isCancelled else { return }
+                switch CrossRailBridgePolicy.validate(quote: quote, origin: params.origin, destination: params.destination, profile: settings.securityProfile, spendPolicy: AppSettings.spendPolicy(in: .standard)) {
+                case .success:
+                    _ = quoteState.acceptQuote(quote, id: quoteID, params: params)
+                case .failure(let v):
+                    if quoteState.failQuoting(id: quoteID) { errorMessage = v.message }
+                }
+            } catch {
+                if !Task.isCancelled, quoteState.failQuoting(id: quoteID) { errorMessage = error.detail }
+            }
+        }
+    }
+
+    private func executeBoundQuote() async {
+        guard journalCorruption == nil else { errorMessage = "Bridge history is quarantined. Reset the corrupt journal before starting a new bridge."; return }
+        let bound: (id: UUID, params: CrossRailQuoteParams, quote: RelayBridgeQuote)
+        switch quoteState.beginExecuting(currentParams: currentParams) {
+        case .success(let b): bound = b
+        case .failure(let reason): errorMessage = reason.message; return
+        }
+        let params = bound.params, quote = bound.quote
+        let needsZkTor = involvesZkAPI(origin: params.origin, destination: params.destination)
+        if needsZkTor && !settings.tokenTor {
+            quoteState = .idle; errorMessage = "Bridging to or from Anon Inference (zkAPI ETH) requires Tor to stay enabled."; return
+        }
+        if (settings.tokenTor || needsZkTor) && supervisor.phase != .running {
+            quoteState = .idle; errorMessage = "Start Cloak (Tor) before submitting this bridge."; return
+        }
+        if case .failure(let v) = CrossRailBridgePolicy.validate(quote: quote, origin: params.origin, destination: params.destination, profile: settings.securityProfile, spendPolicy: AppSettings.spendPolicy(in: .standard)) {
+            quoteState = .idle; errorMessage = v.message; return
+        }
+        let ex = exchange(forOrigin: params.origin, destination: params.destination)
+        errorMessage = nil; successNotice = nil
         var journaled = false
+        defer { if quoteState.isExecuting { quoteState = .idle } }
         do throws(RemoteStop) {
             var originTxHash: String?; var initialStatus = "submitted"
-            switch origin {
+            switch params.origin {
             case .arcUSDC, .tempoUSDCe:
-                guard let dep = quote.depositAddress, let micros = origin.parseStablecoinMicros(amountText) else {
-                    errorMessage = origin == .arcUSDC ? "Missing Arc deposit target or invalid USDC amount." : "Missing Tempo deposit target or invalid USDC.e amount."; return
+                guard let dep = quote.depositAddress, let micros = params.origin.parseStablecoinMicros(params.amountText) else {
+                    errorMessage = params.origin == .arcUSDC ? "Missing Arc deposit target or invalid USDC amount." : "Missing Tempo deposit target or invalid USDC.e amount."; return
                 }
-                saveRecord(quote: quote, recipient: recipient, status: "submitting", originTxHash: nil); journaled = true
-                if origin == .arcUSDC {
-                    originTxHash = try await CrossRailBridgeClient.executeArcDeposit(to: dep, amountMicros: micros, key: { try ArcWalletKeychain.key() }, exchange: exchange).txHash
+                saveRecord(quote: quote, params: params, status: "submitting", originTxHash: nil); journaled = true
+                if params.origin == .arcUSDC {
+                    originTxHash = try await CrossRailBridgeClient.executeArcDeposit(to: dep, amountMicros: micros, key: { try ArcWalletKeychain.key() }, exchange: ex).txHash
                     await arcMode.refresh()
                 } else {
-                    originTxHash = try await CrossRailBridgeClient.executeTempoDeposit(to: dep, amountMicros: micros, key: { try WalletKeychain.key() }, exchange: exchange).txHash
+                    originTxHash = try await CrossRailBridgeClient.executeTempoDeposit(to: dep, amountMicros: micros, key: { try WalletKeychain.key() }, exchange: ex).txHash
                     await wallet.refresh()
                 }
             case .baseUSDC:
-                guard let permit = quote.basePermit, let micros = origin.parseStablecoinMicros(amountText) else { errorMessage = "Missing Base EIP-3009 permit payload or invalid USDC amount."; return }
-                saveRecord(quote: quote, recipient: recipient, status: "submitting", originTxHash: nil); journaled = true
-                initialStatus = try await CrossRailBridgeClient.executeBasePermit(requestId: quote.requestId, permit: permit, amountMicros: micros, key: { try VeniceWalletKeychain.key() }, exchange: exchange).status
+                guard let permit = quote.basePermit, let micros = params.origin.parseStablecoinMicros(params.amountText) else { errorMessage = "Missing Base EIP-3009 permit payload or invalid USDC amount."; return }
+                saveRecord(quote: quote, params: params, status: "submitting", originTxHash: nil); journaled = true
+                initialStatus = try await CrossRailBridgeClient.executeBasePermit(requestId: quote.requestId, permit: permit, amountMicros: micros, key: { try VeniceWalletKeychain.key() }, exchange: ex).status
                 await veniceMode.refresh()
             case .ethereumETH:
                 guard let dep = quote.depositAddress else { errorMessage = "Missing Relay Ethereum deposit address."; return }
@@ -253,16 +311,26 @@ struct CrossRailBridgeSheet: View {
                     let msg: String? = switch payer.stop { case .quote(let s), .approve(let s): s.detail; case .unread: "Anon Inference wallet hasn't finished loading yet."; case nil: nil }
                     errorMessage = msg ?? payer.transferBlock?.words ?? "Could not prepare an Anon Inference ETH transfer quote over Tor."; return
                 }
-                saveRecord(quote: quote, recipient: recipient, status: "awaiting_eth_confirm", originTxHash: nil)
-                successNotice = "Prepared an Anon Inference ETH transfer over Tor to Relay deposit \(dep.prefix(10))…. Confirm the quote in Funds → Anon Inference to complete."
-                liveQuote = nil; openZkAPITab?(); return
+                saveRecord(quote: quote, params: params, status: "awaiting_eth_confirm", originTxHash: nil)
+                successNotice = "Prepared an Anon Inference ETH transfer over Tor to Relay deposit \(dep.prefix(10))…. Confirm the quote in Funds → Anon Inference to complete; Cloak will poll Relay status automatically."
+                quoteState = .idle
+                scheduleBoundedStatusPolling(for: quote.requestId)
+                openZkAPITab?(); return
             }
-            saveRecord(quote: quote, recipient: recipient, status: initialStatus, originTxHash: originTxHash)
-            liveQuote = nil
+            saveRecord(quote: quote, params: params, status: initialStatus, originTxHash: originTxHash)
+            quoteState = .idle
             successNotice = "Bridge submitted (\(quote.amountInFormatted) \(quote.amountInSymbol) → ~\(quote.amountOutFormatted) \(quote.amountOutSymbol), \(quote.formattedETA)). Check status below or refresh balances shortly."
             scheduleBoundedStatusPolling(for: quote.requestId)
         } catch {
-            if journaled { saveRecord(quote: quote, recipient: recipient, status: (error.code == .noFunds || error.code == .walletRefused) ? "failed" : "submitted_unconfirmed", originTxHash: nil) }
+            if journaled {
+                let unconfirmed = error.code != .noFunds && error.code != .walletRefused
+                saveRecord(quote: quote, params: params, status: unconfirmed ? "submitted_unconfirmed" : "failed", originTxHash: nil)
+                if unconfirmed {
+                    scheduleBoundedStatusPolling(for: quote.requestId)
+                    errorMessage = "\(error.detail) Because submission may have broadcast, Cloak marked this transfer as unconfirmed and is checking Relay status before you retry."
+                    return
+                }
+            }
             errorMessage = error.detail
         }
     }
@@ -278,10 +346,10 @@ struct CrossRailBridgeSheet: View {
         }
     }
 
-    private func saveRecord(quote: RelayBridgeQuote, recipient: String, status: String, originTxHash: String?) {
+    private func saveRecord(quote: RelayBridgeQuote, params: CrossRailQuoteParams, status: String, originTxHash: String?) {
         guard journalCorruption == nil else { return }
         let r = CrossRailBridgeJournal.Record(
-            requestId: quote.requestId, origin: origin, destination: destination, recipient: recipient,
+            requestId: quote.requestId, origin: params.origin, destination: params.destination, recipient: params.recipient,
             amountInDisplay: "\(quote.amountInFormatted) \(quote.amountInSymbol)", amountOutDisplay: "\(quote.amountOutFormatted) \(quote.amountOutSymbol)",
             feeUSD: quote.formattedTotalFeeUSD, status: status, originTxHash: originTxHash)
         records.removeAll { $0.requestId == r.requestId }; records.insert(r, at: 0); journal.save(records)

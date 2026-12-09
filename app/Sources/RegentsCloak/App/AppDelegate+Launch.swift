@@ -255,7 +255,7 @@ extension AppDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             if url.scheme == "cloak", url.host == "credits" { showCredits() }
-            else if let command = WidgetBridge.command(from: url) { handleWidgetCommand(command) }
+            else if let dispatched = WidgetBridge.dispatchedCommand(from: url) { handleWidgetCommand(dispatched.command, id: dispatched.id) }
         }
     }
 

@@ -616,7 +616,14 @@ fn normalize_asp_path(raw_path: &str) -> Option<String> {
 
 fn is_allowed_bulk_asp_path(path: &str, allow_loopback_http_for_tests: bool) -> bool {
     if path.starts_with("/association-set/")
-        || matches!(path, "/public-key" | "/global/public/entrypoints" | "/public/note-events")
+        || matches!(
+            path,
+            "/public-key"
+                | "/global/public/entrypoints"
+                | "/public/note-events"
+                | "/state-tree/leaves"
+                | "/keystore-tree/leaves"
+        )
         || path.starts_with("/public/event-snapshot/")
         || path.starts_with("/public/note-events/")
         || (allow_loopback_http_for_tests && path.starts_with("/asp/"))
@@ -1201,6 +1208,10 @@ impl SandboxedPrivacyPoolsWorker {
         fs::read_to_string(&self.stderr_log).unwrap_or_default()
     }
 
+    pub fn child_id(&self) -> u32 {
+        self.child.id()
+    }
+
     fn write_json_line(&mut self, value: &Value, place: &'static str) -> Result<(), Failure> {
         let stdin = self
             .stdin
@@ -1412,6 +1423,8 @@ mod tests {
             .unwrap();
 
         assert!(policy.validate(&req(BrokerRole::PpAsp, "sync-001", "https://api-v2.0xbow.io/association-set/leaves?chainId=8453")).is_ok());
+        assert!(policy.validate(&req(BrokerRole::PpAsp, "sync-001", "https://api-v2.0xbow.io/state-tree/leaves?chainId=8453&poolVault=0x01")).is_ok());
+        assert!(policy.validate(&req(BrokerRole::PpAsp, "sync-001", "https://api-v2.0xbow.io/keystore-tree/leaves?chainId=8453&keystore=0x02")).is_ok());
         assert_eq!(policy.validate(&req(BrokerRole::PpAsp, "sync-001", "https://api-v2.0xbow.io/labels/123456789/status")).unwrap_err().place, "pp asp bulk-only");
         assert_eq!(policy.validate(&req(BrokerRole::PpAsp, "sync-001", "https://relayer-v2-prod-149184580131.us-east1.run.app/v1/details")).unwrap_err().place, "pp broker allowlist");
         assert_eq!(policy.validate(&req(BrokerRole::PpAsp, "sync-001", "http://api-v2.0xbow.io/public-key")).unwrap_err().place, "pp broker scheme");

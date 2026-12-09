@@ -1,0 +1,9 @@
+{"state":{"activeChat":"c1","c1OnDisk":true,"c1Deleted":false,"pendingDraftWrite":false,"reviewOwner":"none","reviewVisibleFor":"none","qbCheckingCloud":false,"qbSubmissions":0,"resurrectViol":false,"crossChatViol":false,"doubleSubmitViol":false}}
+{"action":"QueueDraftSaveC1","state":{"pendingDraftWrite":true}}
+{"action":"OpenReviewForActive","state":{"reviewOwner":"c1","reviewVisibleFor":"c1"}}
+{"action":"SwitchActiveChat","state":{"activeChat":"c2","reviewVisibleFor":"none"}}
+{"action":"DeleteChatC1","state":{"c1Deleted":true,"c1OnDisk":false,"reviewOwner":"none","reviewVisibleFor":"none"}}
+{"action":"FlushAsyncDraftWriteC1","state":{"pendingDraftWrite":false}}
+{"action":"QuickBarStartSubmit","state":{"qbCheckingCloud":true,"qbSubmissions":1}}
+{"action":"QuickBarSecondPress","state":{}}
+{"action":"QuickBarFinishSubmit","state":{"qbCheckingCloud":false,"qbSubmissions":0}}

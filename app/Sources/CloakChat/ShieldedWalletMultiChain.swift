@@ -326,6 +326,12 @@ public actor ConsumedSwapQuoteLedger {
         guard let n = EthereumAddressValidator.normalizedHex(address, allowZero: false), !usedEphemeralAddresses.contains(n) else { return false }
         usedEphemeralAddresses.insert(n); return true
     }
+    public func releaseQuoteHash(_ exactQuoteSha256: String) {
+        consumedHashes.remove(exactQuoteSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+    public func releaseEphemeralAddress(_ address: String) {
+        if let n = EthereumAddressValidator.normalizedHex(address, allowZero: false) { usedEphemeralAddresses.remove(n) }
+    }
     public func snapshotConsumedHashes() -> Set<String> { consumedHashes }
     public func snapshotUsedEphemeralAddresses() -> Set<String> { usedEphemeralAddresses }
     public func reset() { consumedHashes.removeAll(); usedEphemeralAddresses.removeAll(); highWaterUnix = 0 }

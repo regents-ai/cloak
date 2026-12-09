@@ -7,7 +7,7 @@ import {
 import { formatMicroUsd, routeAllowedInProfile, type AppStateSnapshot, type ChatTurnResponse, type DoorRoute, type ScrubPreviewResult } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, plural } from "../lib/ipc";
 import { errText } from "../lib/format";
-import { useTauriEvent } from "../lib/hooks";
+import { useTauriEvent, useWindowReady } from "../lib/hooks";
 import { startAnswerModel } from "../lib/answerModel";
 import { useDictation } from "../lib/voiceCapture";
 import { NEAR_DEFAULT_MODEL, SURPLUS_DEFAULT_MODEL } from "../lib/models";
@@ -36,24 +36,26 @@ export function QuickBarWindow({ onCloseBrowserPreview }: { onCloseBrowserPrevie
   const [state, setState] = useState<AppStateSnapshot | null>(null), [route, setRoute] = useState<DoorRoute>("local"), [readyClouds, setReadyClouds] = useState<ReadyCloudProviders>({ near: false, surplus: false });
   const [input, setInput] = useState(""), [preview, setPreview] = useState<ScrubPreviewResult | null>(null), [reply, setReply] = useState<ChatTurnResponse | null>(null), [turn, setTurn] = useState<{ id: string; model: string } | null>(null);
   const [answer, setAnswer] = useState(""), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
-  const [attached, setAttached] = useState<AttachedClipboard | null>(null), [clipboardAvailable, setClipboardAvailable] = useState(false), [folderCount, setFolderCount] = useState(0), [searchFolders, setSearchFolders] = useState(false);
-  const currentTurn = useRef<string | null>(null), promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [attached, setAttached] = useState<AttachedClipboard | null>(null), [clipboardAvailable, setClipboardAvailable] = useState(false), [folderCount, setFolderCount] = useState(0), [searchFolders, setSearchFolders] = useState(false), [submitting, setSubmitting] = useState(false);
+  const currentTurn = useRef<string | null>(null), inFlightRef = useRef(false), sentToBackendRef = useRef(false), presentSeqRef = useRef(0), promptInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const fail = (e: unknown) => setError(errText(e));
   const { dictating, transcribing, toggle: toggleDictation, cancel: cancelDictation } = useDictation({ onStart: () => { setError(null); setNotice(null); }, draft: () => input, onDraft: setInput, onNoSpeech: () => setNotice("No speech heard. Try again."), onError: setError });
-  const clear = () => { cancelDictation(); const r = currentTurn.current; currentTurn.current = null; if (r) cloakIpc.stopChatTurn(r).catch(fail); setTurn(null); setInput(""); setAttached(null); setReply(null); setAnswer(""); setError(null); setNotice(null); };
-  const dismiss = async () => { clear(); if (isTauriRuntime()) await getCurrentWindow().hide(); else onCloseBrowserPreview?.(); };
+  const clear = () => { cancelDictation(); const r = currentTurn.current; currentTurn.current = null; inFlightRef.current = false; sentToBackendRef.current = false; setSubmitting(false); if (r) cloakIpc.stopChatTurn(r).catch(fail); setTurn(null); setInput(""); setAttached(null); setReply(null); setAnswer(""); setError(null); setNotice(null); };
+  const dismiss = async () => { clear(); if (isTauriRuntime()) await cloakIpc.hideUtilityWindow("quickbar"); else onCloseBrowserPreview?.(); };
   const onKeyDown = useEffectEvent((e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); void dismiss(); } });
   const readCloud = async () => { const ready = await readyCloudProviders(); setReadyClouds(ready); setRoute((cur) => ((cur === "near" && !ready.near) || (cur === "surplus" && !ready.surplus) ? "local" : cur)); return ready; };
   const selectRoute = async (picked: DoorRoute) => { const ready = await readCloud(); if ((picked === "near" && !ready.near) || (picked === "surplus" && !ready.surplus)) return; setRoute(picked); setError(null); };
 
-  useTauriEvent(cloakIpc.onStateChanged, setState);
-  useTauriEvent(cloakIpc.onQuickBarHidden, clear);
+  const onListenerReady = useWindowReady("quickbar", 2, cloakIpc.windowReady);
+  useTauriEvent(cloakIpc.onStateChanged, setState, onListenerReady);
+  useTauriEvent(cloakIpc.onQuickBarHidden, clear, onListenerReady);
   useEffect(() => {
     let active = true, unlistenFocus: (() => void) | undefined;
     const present = () => {
+      const seq = ++presentSeqRef.current;
       requestAnimationFrame(() => promptInputRef.current?.focus());
-      void Promise.all([cloakIpc.readClipboardText(), cloakIpc.listRagFolders(), readCloud()]).then(([text, folders]) => { if (!active) return; setClipboardAvailable((text?.trim() ?? "") !== ""); setFolderCount(folders.length); if (!folders.length) setSearchFolders(false); }, (e) => { if (active) fail(e); });
+      void Promise.all([cloakIpc.readClipboardText(), cloakIpc.listRagFolders(), readCloud()]).then(([text, folders]) => { if (!active || presentSeqRef.current !== seq) return; setClipboardAvailable((text?.trim() ?? "") !== ""); setFolderCount(folders.length); if (!folders.length) setSearchFolders(false); }, (e) => { if (active && presentSeqRef.current === seq) fail(e); });
     };
     void cloakIpc.getAppState().then((s) => { if (active) setState(s); }, (e) => { if (active) fail(e); });
     if (isTauriRuntime()) void getCurrentWindow().onFocusChanged(({ payload: f }) => { if (f) present(); }).then((u) => { if (active) unlistenFocus = u; else u(); }); else present();
@@ -82,17 +84,29 @@ export function QuickBarWindow({ onCloseBrowserPreview }: { onCloseBrowserPrevie
     setNotice(`Scrubbed ${plural(secretCount, "secret", "secrets")} on clipboard locally.`);
   };
   const ask = async (draft: string, clipboard: string | null) => {
-    cancelDictation(); const question = composedPrompt(draft, clipboard); if (!question || turn || !state) return;
-    const id = crypto.randomUUID(), current = () => currentTurn.current === id; currentTurn.current = id;
+    cancelDictation(); const question = composedPrompt(draft, clipboard); if (!question || inFlightRef.current || !state) return;
+    const id = crypto.randomUUID(), current = () => currentTurn.current === id;
+    inFlightRef.current = true; sentToBackendRef.current = false; currentTurn.current = id; setSubmitting(true);
     setReply(null); setAnswer(""); setError(null); setNotice(null);
     try {
       const ready = await readCloud(); if (!current()) return;
       const sendRoute: DoorRoute = route === "near" && ready.near ? "near" : route === "surplus" && ready.surplus ? "surplus" : "local";
       const model = sendRoute === "local" ? state.defaultModel : sendRoute === "surplus" ? (state.chatModels.surplus ?? SURPLUS_DEFAULT_MODEL) : (state.chatModels.near ?? NEAR_DEFAULT_MODEL);
       setTurn({ id, model }); if (sendRoute === "local") { await startAnswerModel(); if (!current()) return; }
+      if (!current()) return;
+      sentToBackendRef.current = true;
       const response = await cloakIpc.sendChatTurn({ turnId: id, chatId: crypto.randomUUID(), route: sendRoute, model, prompt: question, wording: { kind: "asWritten" }, history: [], attachments: [], allowScrubAndSend: false, useRag: sendRoute === "local" && searchFolders }, (piece) => { if (current()) setAnswer((t) => t + piece); });
       if (current()) setReply(response);
-    } catch (err) { if (current()) fail(err); } finally { if (current()) { currentTurn.current = null; setTurn(null); } }
+    } catch (err) { if (current()) fail(err); } finally { if (current()) { inFlightRef.current = false; sentToBackendRef.current = false; currentTurn.current = null; setSubmitting(false); setTurn(null); } }
+  };
+  const stopActiveTurn = () => {
+    const id = currentTurn.current;
+    if (!id) return;
+    if (!sentToBackendRef.current) {
+      currentTurn.current = null; inFlightRef.current = false; setSubmitting(false); setTurn(null); setNotice("Stopped before sending.");
+      return;
+    }
+    void cloakIpc.stopChatTurn(id).catch(fail);
   };
 
   const handleSubmit = (e?: FormEvent) => { e?.preventDefault(); void ask(input, attached?.text ?? null); };
@@ -123,16 +137,16 @@ export function QuickBarWindow({ onCloseBrowserPreview }: { onCloseBrowserPrevie
         <div className="flex h-7 min-w-0 items-center gap-1.5">
           <Chip label={attached ? `Clipboard (${attached.length} chars)` : "Attach Clipboard"} icon={attached ? <ClipboardCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> : <ClipboardPaste aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone={attached ? (clipboardHasSecrets ? "amber" : "green") : "neutral"} pressed={attached !== null} shrinks onClick={() => { if (attached) setAttached(null); else attachClipboard().catch(fail); }} />
           {folderCount > 0 && <Chip label={searchFolders ? `Folders ON (${folderCount})` : "Search Folders"} icon={searchFolders ? <FolderCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> : <Folder aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone={searchFolders ? "green" : "neutral"} pressed={searchFolders} onClick={() => setSearchFolders((on) => !on)} />}
-          {(attached !== null || clipboardAvailable) && <>{PRESETS.map(({ title, prefix, Icon }) => <Chip key={title} label={title} icon={<Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone="neutral" disabled={turn !== null} onClick={() => void applyPreset(prefix).catch(fail)} />)}<Chip label="Scrub Secrets" icon={<Eraser aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone={clipboardHasSecrets ? "amber" : "neutral"} describedBy={clipboardHasSecrets ? "quickbar-clipboard-secrets" : undefined} onClick={() => void scrubClipboard().catch(fail)} /></>}
+          {(attached !== null || clipboardAvailable) && <>{PRESETS.map(({ title, prefix, Icon }) => <Chip key={title} label={title} icon={<Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone="neutral" disabled={submitting || turn !== null} onClick={() => void applyPreset(prefix).catch(fail)} />)}<Chip label="Scrub Secrets" icon={<Eraser aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone={clipboardHasSecrets ? "amber" : "neutral"} describedBy={clipboardHasSecrets ? "quickbar-clipboard-secrets" : undefined} onClick={() => void scrubClipboard().catch(fail)} /></>}
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             {preview?.secretCount ? <StatusPill tone="red" icon={<ShieldAlert aria-hidden="true" className="h-3 w-3" />}>{plural(preview.secretCount, "secret", "secrets")}: {preview.secretKinds.join(", ")}</StatusPill> : preview?.entityCount ? <StatusPill tone="amber">{plural(preview.entityCount, "personal detail", "personal details")}</StatusPill> : <span className="inline-flex items-center gap-1 text-[11.5px] text-muted"><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 text-ok" />0ms local secret scan active</span>}
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" disabled={turn !== null || transcribing} aria-pressed={dictating} aria-label={dictating ? "Stop dictating" : "Dictate offline"} title={dictating ? "Stop dictating" : "Dictate offline on this PC"} onClick={() => void toggleDictation()} className={`cloak-btn-secondary inline-flex items-center gap-1 ${dictating ? "cloak-tone-err text-err" : ""}`}>{dictating ? <Square aria-hidden="true" className="h-3.5 w-3.5" /> : <Mic aria-hidden="true" className="h-3.5 w-3.5" />}{dictating ? "Stop" : transcribing ? "…" : "Voice"}</button>
+            <button type="button" disabled={submitting || turn !== null || transcribing} aria-pressed={dictating} aria-label={dictating ? "Stop dictating" : "Dictate offline"} title={dictating ? "Stop dictating" : "Dictate offline on this PC"} onClick={() => void toggleDictation()} className={`cloak-btn-secondary inline-flex items-center gap-1 ${dictating ? "cloak-tone-err text-err" : ""}`}>{dictating ? <Square aria-hidden="true" className="h-3.5 w-3.5" /> : <Mic aria-hidden="true" className="h-3.5 w-3.5" />}{dictating ? "Stop" : transcribing ? "…" : "Voice"}</button>
             <button type="button" disabled={!prompt} onClick={() => void openInChat().catch(fail)} title="Open this text in a new chat" className="cloak-btn-secondary inline-flex items-center gap-1.5"><MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />Open in Chat</button>
-            {turn ? <button type="button" onClick={() => cloakIpc.stopChatTurn(turn.id).catch(fail)} className="cloak-btn-primary inline-flex items-center gap-1.5"><CircleStop aria-hidden="true" className="h-3.5 w-3.5" />Stop</button> : <button type="submit" disabled={!prompt} className="cloak-btn-primary inline-flex items-center gap-1.5"><Send aria-hidden="true" className="h-3.5 w-3.5" />Ask</button>}
+            {submitting || turn ? <button type="button" onClick={stopActiveTurn} className="cloak-btn-primary inline-flex items-center gap-1.5"><CircleStop aria-hidden="true" className="h-3.5 w-3.5" />Stop</button> : <button type="submit" disabled={!prompt} className="cloak-btn-primary inline-flex items-center gap-1.5"><Send aria-hidden="true" className="h-3.5 w-3.5" />Ask</button>}
           </div>
         </div>
       </form>

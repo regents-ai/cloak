@@ -1,9 +1,10 @@
 import ArgumentParser
 import CloakControl
+import CloakFFI
 import CryptoKit
 import Foundation
 
-/// `cloak`: terminal control CLI for Cloak's supervisor, release verification, scrubbing, and MCP proxy.
+/// `cloak`: terminal control CLI for Cloak's supervisor, release verification, scrubbing, MCP proxy, and Taskmarket.
 @main
 struct Cloak: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -11,7 +12,7 @@ struct Cloak: ParsableCommand {
         abstract: "Control Cloak.",
         subcommands: [
             StatusCommand.self, Start.self, Pause.self, Resume.self, Stop.self, Verify.self, Doctor.self,
-            VerifyRelease.self, CryptoStatus.self, ScrubCommand.self, MCPProxyCommand.self,
+            VerifyRelease.self, CryptoStatus.self, ScrubCommand.self, MCPProxyCommand.self, TaskmarketCLI.self,
         ])
 }
 
@@ -232,5 +233,64 @@ enum AppLauncher {
     private static func socketIdentity() -> ino_t? {
         var info = stat()
         return (stat(Places.socket.path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK) ? info.st_ino : nil
+    }
+}
+
+struct TaskmarketCLI: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "taskmarket",
+        abstract: "Interact with Cloak's supervised Taskmarket engine (JSON-first for local agents & power users).")
+    @Argument(help: "Action: status, snapshot, browse, inspect, workspace, stage, propose, ops, op-status, reconcile, action-queue, events, legal-status, agent-config.")
+    var action: String
+    @Option(name: .long, help: "Custom Cloak support data dir.") var dataDir: String?
+    @Option(name: .long, help: "Task ID (for inspect/workspace/stage/propose/ops).") var taskId: String?
+    @Option(name: .long, help: "Operation UUID (for op-status/reconcile).") var opId: String?
+    @Option(name: .long, help: "Source file path (for stage).") var file: String?
+    @Option(name: .long, help: "Action kind for propose (e.g. claimTask, submitWork, createTask).") var kind: String?
+    @Option(name: .long, help: "Artifact ID (for propose submitWork).") var artifactId: String?
+    @Option(name: .long, help: "JSON object of extra arguments passed to the Taskmarket engine.") var argsJson: String = "{}"
+    @Option(name: .long, help: "CloakDoor port for agent-config snippet.") var port: UInt16 = 8742
+
+    func run() throws {
+        var args = ((try? JSONSerialization.jsonObject(with: Data(argsJson.utf8))) as? [String: Any]) ?? [:]
+        if let taskId { args["taskId"] = taskId }
+        if let opId { args["opId"] = opId }
+        if let file { args["sourcePath"] = file }
+        if let kind { args["kind"] = kind }
+        if let artifactId { args["artifactId"] = artifactId }
+        let dir = dataDir ?? Places.support.path
+        let out: Data
+        do {
+            switch action.lowercased() {
+            case "snapshot":
+                out = try invokeObj("taskmarket.snapshot", ["dataDir": dir])
+            case "legal-status":
+                out = try invokeObj("taskmarket.legal_status", ["dataDir": dir])
+            case "agent-config":
+                out = try invokeObj("taskmarket.agent_config", ["doorPort": Int(port)])
+            default:
+                let map: [String: String] = [
+                    "status": "cloak_tm_status", "browse": "cloak_tm_list_tasks", "inspect": "cloak_tm_get_task",
+                    "workspace": "cloak_tm_get_task", "stage": "cloak_tm_stage_and_check", "propose": "cloak_tm_propose_action",
+                    "ops": "cloak_tm_list_ops", "op-status": "cloak_tm_get_op", "reconcile": "cloak_tm_reconcile_op",
+                    "action-queue": "cloak_tm_action_queue", "events": "cloak_tm_poll_events", "submissions": "cloak_tm_list_submissions",
+                ]
+                guard let tool = map[action.lowercased()] else {
+                    fputs("Unknown taskmarket action '\(action)'. Try: status, snapshot, browse, inspect, workspace, stage, propose, ops, op-status, reconcile, action-queue, events, legal-status, agent-config.\n", stderr)
+                    throw ExitCode.failure
+                }
+                if action.lowercased() == "workspace" { args["createWorkspace"] = true }
+                out = try invokeObj("taskmarket.mcp_call", ["dataDir": dir, "name": tool, "arguments": args, "callerLabel": "cloak-cli"])
+            }
+            if let obj = try? JSONSerialization.jsonObject(with: out),
+               let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+               let text = String(data: pretty, encoding: .utf8) { print(text) } else { print(String(decoding: out, as: UTF8.self)) }
+        } catch let err as ExitCode { throw err } catch {
+            fputs("taskmarket \(action) failed: \(error.localizedDescription)\n", stderr); throw ExitCode.failure
+        }
+    }
+    private func invokeObj(_ op: String, _ obj: [String: Any]) throws -> Data {
+        let data = try JSONSerialization.data(withJSONObject: obj)
+        return try CloakFFI.invokeRawJSONData(op, rawParamsJSON: String(decoding: data, as: UTF8.self))
     }
 }

@@ -10,6 +10,40 @@ public enum PackDownloadTransport: Sendable, Equatable {
 private final class LoopbackUnixRelay: Sendable {
     let port: UInt16; private let listener: NWListener
     private static let queue = DispatchQueue(label: "sh.regents.cloak.runtime-pack.tor-bridge")
+    private init(port: UInt16, listener: NWListener) { self.port = port; self.listener = listener }
+    static func startAsync(unixSocketPath: String) async throws(Failure) -> LoopbackUnixRelay {
+        guard FileManager.default.fileExists(atPath: unixSocketPath) else { throw Failure(.partMissing, "Tor SOCKS5 socket unavailable; refusing clearnet runtime pack download.") }
+        let params = NWParameters.tcp; params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let listener: NWListener; do { listener = try NWListener(using: params) } catch { throw Failure(.partMissing, "Could not bind Tor loopback bridge.") }
+        listener.newConnectionHandler = { client in
+            client.start(queue: Self.queue)
+            let upstream = NWConnection(to: .unix(path: unixSocketPath), using: .tcp)
+            upstream.stateUpdateHandler = { state in
+                if case .ready = state { upstream.stateUpdateHandler = nil; Self.pump(client, upstream); Self.pump(upstream, client) }
+                else if case .failed = state { client.cancel(); upstream.cancel() }
+            }
+            upstream.start(queue: Self.queue)
+        }
+        let port: UInt16? = await withCheckedContinuation { cont in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let finish: @Sendable (UInt16?) -> Void = { value in
+                guard resumed.withLock({ let was = $0; $0 = true; return !was }) else { return }
+                listener.stateUpdateHandler = nil
+                cont.resume(returning: value)
+            }
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready: finish(listener.port?.rawValue)
+                case .failed, .waiting, .cancelled: finish(nil)
+                default: break
+                }
+            }
+            Self.queue.asyncAfter(deadline: .now() + .seconds(5)) { finish(nil) }
+            listener.start(queue: Self.queue)
+        }
+        guard let port, port > 0 else { listener.cancel(); throw Failure(.partMissing, "Tor loopback bridge failed to start.") }
+        return LoopbackUnixRelay(port: port, listener: listener)
+    }
     init(unixSocketPath: String) throws(Failure) {
         guard FileManager.default.fileExists(atPath: unixSocketPath) else { throw Failure(.partMissing, "Tor SOCKS5 socket unavailable; refusing clearnet runtime pack download.") }
         let params = NWParameters.tcp; params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
@@ -86,6 +120,20 @@ public final class RuntimePackManager {
         case .direct: let s = URLSession(configuration: cfg); return (s, { s.finishTasksAndInvalidate() })
         }
     }
+    public nonisolated static func makeSessionAsync(for transport: PackDownloadTransport, protocolClasses: [AnyClass]? = nil) async throws(Failure) -> (session: URLSession, cleanup: @Sendable () -> Void) {
+        let cfg = URLSessionConfiguration.ephemeral; cfg.waitsForConnectivity = false; cfg.timeoutIntervalForRequest = 45; cfg.timeoutIntervalForResource = 3600
+        if let protocolClasses { cfg.protocolClasses = protocolClasses }
+        switch transport {
+        case .offline: throw Failure(.partMissing, "Local only blocks runtime pack downloads. Saved data remains available offline.")
+        case .torRequiredUnavailable(let reason): throw Failure(.partMissing, reason)
+        case .torSocks5, .torHTTPConnectProxy: cfg.connectionProxyDictionary = proxyDictionary(for: transport); let s = URLSession(configuration: cfg); return (s, { s.finishTasksAndInvalidate() })
+        case .torUnixSocket(let path):
+            let relay = try await LoopbackUnixRelay.startAsync(unixSocketPath: path)
+            cfg.connectionProxyDictionary = proxyDictionary(for: .torSocks5(host: "127.0.0.1", port: relay.port))
+            let s = URLSession(configuration: cfg); return (s, { s.finishTasksAndInvalidate(); relay.stop() })
+        case .direct: let s = URLSession(configuration: cfg); return (s, { s.finishTasksAndInvalidate() })
+        }
+    }
     public func state(for id: Manifest.RuntimePackID) -> PackState { states[id] ?? computeLocalState(for: id) }
     public var activeDownload: (pack: Manifest.RuntimePack, state: PackState)? {
         for pack in manifest.runtimePacks { let st = state(for: pack.id); if st.isBusy { return (pack, st) } }; return nil
@@ -107,7 +155,10 @@ public final class RuntimePackManager {
             }
             return out
         }.value
-        for (id, st) in computed where self.inflight[id] == nil { self.states[id] = st }
+        for (id, st) in computed where self.inflight[id] == nil {
+            if case .failed = self.states[id], !st.isReady { continue }
+            self.states[id] = st
+        }
     }
     public func startDownload(_ id: Manifest.RuntimePackID, transport: PackDownloadTransport? = nil) { guard !state(for: id).isReady, inflight[id] == nil else { return }; _ = launchInstallTask(for: id, explicitTransport: transport) }
     public func ensureInstalled(_ id: Manifest.RuntimePackID, transport: PackDownloadTransport? = nil) async throws(Failure) {
@@ -167,7 +218,7 @@ public final class RuntimePackManager {
                 else if id == .zcash, !self.injectedSession { throw Failure(.partMissing, "Zcash runtime pack requires an active funds transport policy (Tor or explicit Direct opt-in); refusing clearnet download.") }
                 else { resolvedTransport = nil }
                 let dlSession: URLSession; let cleanup: @Sendable () -> Void
-                if let resolvedTransport { let built = try Self.makeSession(for: resolvedTransport, protocolClasses: self.injectedSession ? self.session.configuration.protocolClasses : nil); dlSession = built.session; cleanup = built.cleanup } else { dlSession = self.session; cleanup = {} }
+                if let resolvedTransport { let built = try await Self.makeSessionAsync(for: resolvedTransport, protocolClasses: self.injectedSession ? self.session.configuration.protocolClasses : nil); dlSession = built.session; cleanup = built.cleanup } else { dlSession = self.session; cleanup = {} }
                 defer { cleanup() }
                 try await Self.downloadAndVerifyArchive(pack: pack, partURL: partURL, session: dlSession) { [weak self] done, total in
                     Task { @MainActor in guard let self, self.inflightTokens[id] == token, case .downloading = self.states[id] else { return }; self.states[id] = .downloading(bytesDone: done, totalBytes: total) }

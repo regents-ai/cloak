@@ -217,17 +217,20 @@ export type NetworkTelemetrySnapshotDto = Record<"uploadBps" | "downloadBps" | "
   processes: Array<{ pid: number; name: string; isTor: boolean; uploadBps: number; downloadBps: number; totalUpload: number; totalDownload: number }>;
   externalSockets: Array<{ pid: number; processName: string; remoteAddress: string; remotePort: number; isTor: boolean }>;
 };
+export type TaskmarketFinancialCertainty = "noneSent" | "possiblySent" | "confirmed" | "refunded" | "unknown";
+export type TaskmarketErrorClass = "approvalRequired" | "grantExpired" | "policyBlocked" | "walletLocked" | "budgetExceeded" | "runtimeUnavailable" | "unsupportedCapability" | "stateChanged" | "rateLimited" | "networkUnavailable" | "definitivelyRefused" | "outcomeUnknown" | "recordedPending" | "compatibilityBlocked" | "integrityFailure" | "legalAcceptanceRequired";
 export interface TaskmarketOperationDto {
   opId: string; kind: TaskmarketOpKind; phase: TaskmarketOpPhase;
   chainId: number; taskId: string | null; workerAddress: string | null; submissionId: string | null; artifactId: string | null; artifactIds?: string[]; approvedArtifactSha256: string | null;
-  idempotencyKey: string; requestPath?: string; approvalSummary: string; exactEffect: string; approvedByHuman: boolean; biometricVerified?: boolean; approvedAt?: string | null;
+  idempotencyKey: string; requestPath?: string; approvalSummary: string; exactEffect: string; approvedByHuman: boolean; biometricVerified?: boolean; approvedAt?: string | null; approvalExpiresAt?: string | null; inspectedTermsDigest?: string | null; acceptanceScope?: string | null; proposedBy?: string | null;
   approvedMaxMicroUsd: number; escrowMicroUsd: number; feeCeilingMicroUsd: number; paymentTxHash?: string | null; remoteIntentId?: string | null; remoteIntentStatus?: string | null; refundTxHash?: string | null;
   paymentOutcome: TaskmarketOutcomeTrack; taskActionOutcome: TaskmarketOutcomeTrack; indexingOutcome: TaskmarketOutcomeTrack; refundOutcome: TaskmarketOutcomeTrack;
+  errorClass?: TaskmarketErrorClass | null; financialCertainty?: TaskmarketFinancialCertainty; retryAfterSecs?: number | null;
   userMessage: string | null; lastError: string | null; responseJson?: unknown; createdAt: string; updatedAt: string;
 }
 export interface TaskmarketRichTaskSummaryDto {
   id: string; referenceCode: string | null; title: string; descriptionPreview: string; chainId: number | null; category: string | null; tags: string[];
-  rewardMicroUsd: number; netRewardMicroUsd: number; netRewardUnknown?: boolean; estimatedWorkerUsdBonus: number; hasSponsoredRewards: boolean; mode: string | null; status: string | null; phase: string | null;
+  rewardMicroUsd: number; netRewardMicroUsd: number; netRewardUnknown?: boolean; estimatedWorkerUsdBonus: number; estimatedWorkerDreamsBonus?: number; hasSponsoredRewards: boolean; mode: string | null; status: string | null; phase: string | null;
   submissionCount: number; pitchCount: number; auctionBidCount: number; expiryRemainingSecs: number | null;
   eligibility: { eligible: boolean; reasons: string[] }; briefSafety: { flagged: boolean; riskLevel: string; reasons: string[] };
   settlement: { requester: string | null; requesterDisplayName: string | null; reviewWindowSecs: number | null; maxRevisions: number | null; releaseAllowed: boolean | null; escrowTxHash: string | null; webUrl: string; evaluator?: string | null; reviewDeadline?: string | null; decisionDeadline?: string | null };
@@ -246,16 +249,16 @@ export interface TaskmarketLegalStatusDto { accepted: boolean; hasLocalReceipt: 
 export interface TaskmarketActionQueueItemDto { taskId?: string; command?: string; action?: string; priority?: string; reason?: string; }
 export interface TaskmarketActionQueueDto { address?: string; items?: TaskmarketActionQueueItemDto[]; }
 export interface TaskmarketSnapshotDto {
-  config: { enabled: boolean; paused: boolean; adapter: "directApi" | "bundledCli"; baseUrl: string; chainId: number; securityProfile: SecurityProfile; requireTor: boolean; torSocksPort: number | null; torSocksUnixPath?: string | null; requireBiometricOnFinancialOps: boolean; computePolicy: "localOnly" | "privateCloudAllowed"; wallet: { walletAddress: string | null; singleAuthoritativeComputer: boolean; dedicatedTaskmarketWallet: boolean }; grant: { rollingFeeAllowanceMicroUsd: number; feeSpentMicroUsd?: number; expiresAt: string | null; maxActiveCommitments: number }; withdrawalPins: Record<string, { chainId: number; pinnedAddress: string }>; bundledCliPath: string | null; bundledCliWalletDir: string | null };
+  config: { enabled: boolean; paused: boolean; adapter: "directApi" | "bundledCli"; baseUrl: string; chainId: number; securityProfile: SecurityProfile; requireTor: boolean; torSocksPort: number | null; torSocksUnixPath?: string | null; requireBiometricOnFinancialOps: boolean; computePolicy: "localOnly" | "privateCloudAllowed"; wallet: { walletAddress: string | null; singleAuthoritativeComputer: boolean; dedicatedTaskmarketWallet: boolean }; grant: { allowedCategories?: string[]; rollingFeeAllowanceMicroUsd: number; feeSpentMicroUsd?: number; expiresAt: string | null; maxActiveCommitments: number; autoPublishArtifacts?: boolean }; withdrawalPins: Record<string, { chainId: number; pinnedAddress: string }>; bundledCliPath: string | null; bundledCliWalletDir: string | null };
   networkGate: { allowed: boolean; securityProfile: SecurityProfile; requireTor: boolean; torSocksPort: number | null; torSocksUnixPath?: string | null; computePolicy: "localOnly" | "privateCloudAllowed"; reason: string | null };
   capabilities: Record<"browse" | "prepare" | "claim" | "submit" | "fund" | "accept" | "reject" | "release" | "stake" | "paidBid" | "withdraw", TaskmarketActionPolicy> & { xmtpEnabled: boolean };
-  walletStatus?: { configured: boolean; walletAddress: string | null; keyStoredInVault: boolean; secretBacking: string };
+  walletStatus?: { configured: boolean; walletAddress: string | null; keyStoredInVault: boolean; secretBacking: string; secretBackingOsManaged?: boolean };
   operations: TaskmarketOperationDto[];
   artifacts: Array<{ artifactId: string; taskId: string; fileName: string; mimeType: string; role: string; sizeBytes: number; frozenSha256: string; frozenKeccak256?: string; checkReport: { passed: boolean; hasUnsupported: boolean; results: Array<{ check: string; status: "passed" | "failed" | "unsupported"; detail: string }>; checkedAt: string }; leakScan?: { passed: boolean; secretCount: number; piiCount: number; binaryUnscanned?: boolean; findings: string[] }; verificationLevel: "localBytesChecked" | "apiManifestMatched" | "chainCommitmentVerified"; uploadedKey?: string | null; uploadedAt?: string | null; createdAt: string }>;
   events: Array<{ id: string; kind: string; taskId: string | null; address: string | null; chainId: number | null; createdAt: string | null; payload: unknown }>;
   queuedNotificationIds: string[]; spendSnapshot: SpendSnapshot; lastSpendPersistenceError: string | null;
-  modelLeaderboard: Array<{ modelId: string; adapterId: string | null; category: string; attempts: number; accepted: number; acceptRatePct: number; totalNetProfitMicroUsd: number; netUsdPerHour: number }>;
-  playbookCount: number; hasLegalReceipt?: boolean; platformIsolation?: { platform: string; available: string[]; note: string };
+  modelLeaderboard: Array<{ modelId: string; adapterId: string | null; category: string; attempts: number; accepted: number; acceptRatePct: number; avgRating?: number; totalNetProfitMicroUsd: number; netUsdPerHour: number }>;
+  playbookCount: number; hasLegalReceipt?: boolean; platformIsolation?: { platform: string; available: string[]; note: string; sandboxSummary?: string | null; fullWorkerSandbox?: boolean; ownerAuthMode?: "windowsHello" | "linuxPolkit" | "holdToConfirm" | string };
 }
 
 // Metadata tables & domain helpers
@@ -304,10 +307,21 @@ function microsFromDigits(whole: string, frac: string): number | null {
   const m = BigInt(whole) * 1_000_000n + BigInt(frac.padEnd(6, "0"));
   return m <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(m) : null;
 }
+const USD_FMT_2 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const USD_FMT_4 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+const INT_FMT = new Intl.NumberFormat("en-US");
+const COMPACT_FMT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+export const formatCount = (n: number): string => (Number.isFinite(n) ? INT_FMT.format(Math.trunc(n)) : "0");
+export const formatCompactCount = (n: number): string => (!Number.isFinite(n) ? "0" : Math.abs(n) < 1000 ? String(Math.trunc(n)) : COMPACT_FMT.format(Math.trunc(n)));
+export const formatSignedUsd = (dollars: number): string => {
+  if (!Number.isFinite(dollars)) return "$0.00";
+  const sign = dollars < 0 ? "-" : "", a = Math.abs(dollars);
+  return `${sign}$${USD_FMT_2.format(a)}`;
+};
 export const formatMicroUsd = (microUsd: number): string => {
   if (!Number.isFinite(microUsd)) return "$0.00";
   const sign = microUsd < 0 ? "-" : "", d = Math.abs(microUsd) / 1_000_000;
-  return d === 0 ? "$0.00" : d < 0.0001 ? `${sign}<$0.0001` : `${sign}$${d.toFixed(d < 0.01 ? 4 : 2)}`;
+  return d === 0 ? "$0.00" : d < 0.0001 ? `${sign}<$0.0001` : `${sign}$${(d < 0.01 ? USD_FMT_4 : USD_FMT_2).format(d)}`;
 };
 export const parseUsdToMicro = (raw: string): number | null => { const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(raw.trim().replace(/^\$/, "")); return m ? microsFromDigits(m[1], m[2] ?? "") : null; };
 export const parseArcUsd = (raw: string): number | null => { const t = raw.trim().replace(/^\$/, "").replaceAll(",", ""), p = t.split("."); return !t || p.length > 2 ? null : microsFromDigits(p[0] || "0", p[1] ?? ""); };

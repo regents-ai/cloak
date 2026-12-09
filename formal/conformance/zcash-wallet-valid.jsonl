@@ -1,0 +1,10 @@
+{"state":{"profile":"privateCloud","phase":"closed","workerCount":0,"gen":0,"syncStartGen":0,"persistedTx":false,"multiWorkerViol":false,"outcomeLossViol":false,"lockRevertViol":false}}
+{"action":"OpenWallet","state":{"workerCount":1,"phase":"ready"}}
+{"action":"ConcurrentSpawnAttempt","state":{}}
+{"action":"StartSync","state":{"phase":"syncing","syncStartGen":0}}
+{"action":"LockWallet","state":{"phase":"locked","workerCount":0,"gen":1}}
+{"action":"SyncResultArrives","state":{}}
+{"action":"OpenWallet","state":{"workerCount":1,"phase":"ready"}}
+{"action":"SignAndPersist","state":{"persistedTx":true}}
+{"action":"BroadcastError","state":{"phase":"outcomeUnknown"}}
+{"action":"EnforceLocalOnly","state":{"profile":"localOnly","workerCount":0,"phase":"outcomeUnknown"}}

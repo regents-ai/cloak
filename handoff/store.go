@@ -320,10 +320,14 @@ func (s *service) revoke() error {
 }
 
 func (s *service) issue() (string, error) {
+	return s.issueAt(time.Now())
+}
+
+func (s *service) issueAt(now time.Time) (string, error) {
 	if len(s.store.data.pairedDevices()) >= maxPairedDevices {
 		return "", fmt.Errorf("maximum paired devices reached")
 	}
 	a := token()
-	s.inviteHash, s.until, s.pending = digest(a), time.Now().Add(5*time.Minute), nil
+	s.inviteHash, s.until, s.pending = digest(a), now.Add(5*time.Minute), nil
 	return a, nil
 }

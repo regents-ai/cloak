@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::credentials::{derive_eip55_address, keccak256};
 use crate::privacy_shield::PrivacyShield;
 use crate::security_profile::SecurityProfile;
-use crate::spend_guard::{ PaymentNetworkId, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote, SpendSnapshot };
+use crate::spend_guard::{ PaymentNetworkId, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote, SpendReceiptStatus, SpendSnapshot };
 use crate::storage;
 use crate::taskmarket_tempo::{ MppChallenge, TEMPO_DEFAULT_SPONSORED_GAS_LIMIT, TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS, TEMPO_MAX_VALID_BEFORE_AHEAD_SECS, encode_mpp_attribution_memo, encode_tip20_transfer, encode_tip20_transfer_with_memo, format_mpp_tempo_authorization, parse_csv_row, parse_hex_32, parse_mpp_www_authenticate, sign_tempo_sponsored_call, validate_presigned_upload_url, with_taskmarket_lock };
 #[cfg(unix)] use crate::taskmarket_tempo::UnixTorBridge; use crate::vault::is_valid_evm_address; pub const TASKMARKET_PROD_BASE_URL: &str = "https://api.taskmarket.dev/api"; pub const TASKMARKET_TESTNET_BASE_URL: &str = "https://testnet-api-market.daydreams.systems/api";
@@ -79,6 +79,8 @@ pub fn canonical_set_withdrawal_v2_message(wallet: &str, withdrawal: &str, chain
 pub const VALID_ARTIFACT_ROLES: &[&str] = &["preview", "source", "final", "attachment"];
 pub fn normalize_artifact_role(role: &str) -> Result<&'static str, TaskmarketError> { match role.trim().to_ascii_lowercase().as_str() { "" | "final" | "deliverable" => Ok("final"), "attachment" => Ok("attachment"), "preview" => Ok("preview"), "source" => Ok("source"), other => Err(TaskmarketError::InvalidState(format!("invalid artifact role '{other}' (expected one of: preview, source, final, attachment)"))) } }
 // ---- Structured API Error Envelope (Bug 3, Bug 4, Bug 22) ----
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum FinancialCertainty { #[default] NoneSent, PossiblySent, Confirmed, Refunded, Unknown }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum TaskmarketErrorClass { ApprovalRequired, GrantExpired, PolicyBlocked, WalletLocked, BudgetExceeded, RuntimeUnavailable, UnsupportedCapability, StateChanged, RateLimited, NetworkUnavailable, DefinitivelyRefused, OutcomeUnknown, RecordedPending, CompatibilityBlocked, IntegrityFailure, LegalAcceptanceRequired }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketApiError { pub status: u16, pub path: String, pub message: String, pub reason: Option<String>, pub code: Option<String>, pub intent_id: Option<String>, pub intent_status: Option<String>, pub tx_hash: Option<String>, pub same_request: Option<bool>, pub refund_status: Option<String>, pub refund_tx_hash: Option<String>, pub retry_after_secs: Option<u64>, pub raw_body: Value, }
 impl TaskmarketApiError {
     pub fn from_response(path: &str, status: u16, headers: &HeaderMap, body: Value) -> Self {
@@ -108,6 +110,23 @@ impl TaskmarketApiError {
                 | "verifier_unavailable" | "tap_enrolment_paused" | "insufficient_balance" | "not_found"
         ) || (r == "idempotency_key_reused" && self.intent_status.as_deref() == Some("failed")) || (r == "payment_landed_action_refused" && self.refund_status.as_deref() == Some("refunded"))
     }
+    pub fn error_class(&self) -> TaskmarketErrorClass {
+        if self.is_legal_acceptance_required() { return TaskmarketErrorClass::LegalAcceptanceRequired; }
+        let r = self.reason.as_deref().unwrap_or("");
+        if self.status == 429 || matches!(r, "rate_limited" | "sponsorship_rate_limited") { return TaskmarketErrorClass::RateLimited; }
+        if matches!(r, "intent_completion_deferred") { return TaskmarketErrorClass::RecordedPending; }
+        if matches!(r, "chain_not_served" | "chain_required" | "chain_conflict") { return TaskmarketErrorClass::CompatibilityBlocked; }
+        if matches!(r, "task_requirement_not_met" | "worker_already_rejected") { return TaskmarketErrorClass::StateChanged; }
+        if self.requires_reconcile_hold() { return TaskmarketErrorClass::OutcomeUnknown; }
+        if self.is_definite_pre_settlement_refusal() { return TaskmarketErrorClass::DefinitivelyRefused; }
+        if self.status >= 500 { TaskmarketErrorClass::NetworkUnavailable } else { TaskmarketErrorClass::DefinitivelyRefused }
+    }
+    pub fn financial_certainty(&self) -> FinancialCertainty {
+        if self.refund_status.as_deref() == Some("refunded") { FinancialCertainty::Refunded }
+        else if self.requires_reconcile_hold() { FinancialCertainty::PossiblySent }
+        else if self.is_definite_pre_settlement_refusal() || self.is_legal_acceptance_required() { FinancialCertainty::NoneSent }
+        else { FinancialCertainty::Unknown }
+    }
 }
 impl std::fmt::Display for TaskmarketApiError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "HTTP {} {}", self.status, self.path)?; if let Some(ref r) = self.reason { write!(f, " [{r}]")?; }
 if let Some(ref st) = self.intent_status { write!(f, " (intentStatus={st})")?; } write!(f, ": {}", self.message) } }
@@ -116,6 +135,34 @@ if let Some(ref st) = self.intent_status { write!(f, " (intentStatus={st})")?; }
     #[error("Staged artifact modified after approval: expected {expected_sha256}, actual {actual_sha256}")] ArtifactModified { expected_sha256: String, actual_sha256: String }, #[error("Human approval required: {0}")] ApprovalRequired(String), #[error("Failed to persist Taskmarket journal (halted fail-closed): {0}")] JournalPersistenceFailed(String),
     #[error("Blocked by Spend Guardrails: {0}")] SpendGuardRejected(String), #[error("Task admission denied: {0}")] AdmissionDenied(String), #[error("Invalid Taskmarket state: {0}")] InvalidState(String), #[error("Taskmarket adapter error: {0}")] Adapter(String), #[error("Taskmarket API error: {0}")] ApiError(Box<TaskmarketApiError>), #[error("Taskmarket HTTP error: {0}")] Http(String),
     #[error("Taskmarket connection failed before request reached server: {0}")] TransportPreSend(String), #[error("Taskmarket transport lost after dispatch: {0}")] TransportAmbiguous(String), }
+impl TaskmarketError {
+    pub fn error_class(&self) -> TaskmarketErrorClass {
+        match self {
+            Self::NetworkGateBlocked(_) | Self::TorRequired(_) | Self::AdmissionDenied(_) => TaskmarketErrorClass::PolicyBlocked,
+            Self::AuthorizationDenied(m) if m.to_ascii_lowercase().contains("expired") => TaskmarketErrorClass::GrantExpired,
+            Self::AuthorizationDenied(m) if m.to_ascii_lowercase().contains("unsupported") => TaskmarketErrorClass::UnsupportedCapability,
+            Self::AuthorizationDenied(_) => TaskmarketErrorClass::PolicyBlocked,
+            Self::LegalAcceptanceRequired { .. } => TaskmarketErrorClass::LegalAcceptanceRequired,
+            Self::ApprovalRequired(_) => TaskmarketErrorClass::ApprovalRequired,
+            Self::SpendGuardRejected(_) => TaskmarketErrorClass::BudgetExceeded,
+            Self::WalletMismatch { .. } | Self::WithdrawalPinMismatch { .. } | Self::ArtifactModified { .. } | Self::JournalPersistenceFailed(_) => TaskmarketErrorClass::IntegrityFailure,
+            Self::InvalidState(m) if m.to_ascii_lowercase().contains("changed") || m.to_ascii_lowercase().contains("evaluator") => TaskmarketErrorClass::StateChanged,
+            Self::InvalidState(_) => TaskmarketErrorClass::DefinitivelyRefused,
+            Self::Adapter(_) => TaskmarketErrorClass::RuntimeUnavailable,
+            Self::ApiError(e) => e.error_class(),
+            Self::Http(_) | Self::TransportPreSend(_) => TaskmarketErrorClass::NetworkUnavailable,
+            Self::TransportAmbiguous(_) => TaskmarketErrorClass::OutcomeUnknown,
+        }
+    }
+    pub fn financial_certainty(&self) -> FinancialCertainty {
+        match self {
+            Self::ApiError(e) => e.financial_certainty(),
+            Self::TransportAmbiguous(_) => FinancialCertainty::PossiblySent,
+            _ => FinancialCertainty::NoneSent,
+        }
+    }
+    pub fn retry_after_secs(&self) -> Option<u64> { match self { Self::ApiError(e) => e.retry_after_secs, _ => None } }
+}
 // ---- Legal Acceptance DTOs (Bug 3) ----
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalPolicyLink { pub key: String, pub version: Option<String>, pub url: String, pub sha256: Option<String> } #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalBundleInfo { pub bundle_version: String, pub bundle_digest: String, pub policies: Vec<LegalPolicyLink>, pub raw: Value }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalChallenge { pub wallet_address: String, pub nonce: String, pub bundle_version: String, pub bundle_digest: String, pub message: String, pub policies: Vec<LegalPolicyLink>, pub raw: Value, }
@@ -155,23 +202,41 @@ pub fn build_presigned_put_headers(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum AdapterKind { #[default] DirectApi, BundledCli, } #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum ActionKind { Browse, Prepare, Claim, Submit, Fund, Accept, Reject, Release, Stake, PaidBid, Withdraw, BroadenAuthority }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum ActionPolicy { Allowed, Ask, OwnerOnly, Unsupported } #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketGrant { pub allowed_categories: BTreeSet<String>, pub rolling_fee_allowance_micro_usd: u64, pub fee_spent_micro_usd: u64, pub expires_at: Option<DateTime<Utc>>,
     pub max_active_commitments: usize, pub allow_browse: bool, pub allow_prepare: bool, pub ask_claim: bool, pub ask_submit: bool, pub ask_fund: bool, pub ask_accept: bool, pub ask_reject: bool, pub ask_release: bool, pub allow_stake: bool, pub allow_paid_bids: bool,
+    #[serde(default)] pub auto_publish_artifacts: bool, #[serde(default)] pub fee_spend_events: Vec<(DateTime<Utc>, u64)>, #[serde(default)] pub last_clock_watermark: Option<DateTime<Utc>>,
 }
 pub type DeviceGrant = TaskmarketGrant;
 impl Default for TaskmarketGrant {
-    fn default() -> Self { Self { allowed_categories: ["data-cleaning", "json-extraction", "csv-normalization", "text-summary",].into_iter().map(str::to_string) .collect(), rolling_fee_allowance_micro_usd: 500_000, fee_spent_micro_usd: 0, expires_at: None, max_active_commitments: 1, allow_browse: true, allow_prepare: true, ask_claim: true, ask_submit: true, ask_fund: true, ask_accept: true, ask_reject: true, ask_release: true, allow_stake: false, allow_paid_bids: false } }
+    fn default() -> Self { Self { allowed_categories: ["data-cleaning", "json-extraction", "csv-normalization", "text-summary",].into_iter().map(str::to_string) .collect(), rolling_fee_allowance_micro_usd: 500_000, fee_spent_micro_usd: 0, expires_at: None, max_active_commitments: 1, allow_browse: true, allow_prepare: true, ask_claim: true, ask_submit: true, ask_fund: true, ask_accept: true, ask_reject: true, ask_release: true, allow_stake: false, allow_paid_bids: false, auto_publish_artifacts: false, fee_spend_events: Vec::new(), last_clock_watermark: None } }
 }
 impl TaskmarketGrant {
     pub fn policy_for(&self, action: ActionKind) -> ActionPolicy {
         match action {
-            ActionKind::Browse => { if self.allow_browse { ActionPolicy::Allowed } else { ActionPolicy::Ask } }
-            ActionKind::Prepare => { if self.allow_prepare { ActionPolicy::Allowed } else { ActionPolicy::Ask } }
-            ActionKind::Claim | ActionKind::Submit | ActionKind::Fund | ActionKind::Accept | ActionKind::Reject | ActionKind::Release => ActionPolicy::Ask, ActionKind::Stake | ActionKind::PaidBid => ActionPolicy::Unsupported, ActionKind::Withdraw | ActionKind::BroadenAuthority => ActionPolicy::OwnerOnly,
+            ActionKind::Browse => if self.allow_browse { ActionPolicy::Allowed } else { ActionPolicy::Ask },
+            ActionKind::Prepare => if self.allow_prepare { ActionPolicy::Allowed } else { ActionPolicy::Ask },
+            ActionKind::Claim => if self.ask_claim { ActionPolicy::Ask } else { ActionPolicy::Allowed },
+            ActionKind::Submit => if !self.ask_submit && self.auto_publish_artifacts { ActionPolicy::Allowed } else { ActionPolicy::Ask },
+            ActionKind::Fund | ActionKind::Accept | ActionKind::Reject | ActionKind::Release => ActionPolicy::Ask, ActionKind::Stake | ActionKind::PaidBid => ActionPolicy::Unsupported, ActionKind::Withdraw | ActionKind::BroadenAuthority => ActionPolicy::OwnerOnly,
         }
     }
-    pub fn fee_allowance(&self) -> FeeAllowance { FeeAllowance { rolling_limit_micro_usd: self.rolling_fee_allowance_micro_usd, spent_micro_usd: self.fee_spent_micro_usd, expires_at: self.expires_at } }
+    pub fn rolling_24h_fee_spent(&self, now: DateTime<Utc>) -> u64 {
+        let eff_now = self.last_clock_watermark.map_or(now, |wm| wm.max(now));
+        if self.fee_spend_events.is_empty() { return self.fee_spent_micro_usd; }
+        let cutoff = eff_now - chrono::Duration::hours(24);
+        self.fee_spend_events.iter().filter(|(ts, _)| *ts >= cutoff).map(|(_, amt)| *amt).fold(0u64, u64::saturating_add)
+    }
+    pub fn record_fee_spend(&mut self, now: DateTime<Utc>, micro_usd: u64) {
+        let eff_now = self.last_clock_watermark.map_or(now, |wm| wm.max(now));
+        self.last_clock_watermark = Some(eff_now);
+        if micro_usd > 0 { self.fee_spend_events.push((eff_now, micro_usd)); }
+        let prune_before = eff_now - chrono::Duration::hours(48);
+        self.fee_spend_events.retain(|(ts, _)| *ts >= prune_before);
+        self.fee_spent_micro_usd = self.rolling_24h_fee_spent(eff_now);
+    }
+    pub fn fee_allowance_at(&self, now: DateTime<Utc>) -> FeeAllowance { FeeAllowance { rolling_limit_micro_usd: self.rolling_fee_allowance_micro_usd, spent_micro_usd: self.rolling_24h_fee_spent(now), expires_at: self.expires_at } }
+    pub fn fee_allowance(&self) -> FeeAllowance { self.fee_allowance_at(Utc::now()) }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct WalletIdentity { pub wallet_address: Option<String>, pub single_authoritative_computer: bool, pub dedicated_taskmarket_wallet: bool } impl Default for WalletIdentity { fn default() -> Self { Self { wallet_address: None, single_authoritative_computer: true, dedicated_taskmarket_wallet: true } } }
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketWalletStatus { pub configured: bool, pub wallet_address: Option<String>, pub key_stored_in_vault: bool, pub dedicated_taskmarket_wallet: bool, pub secret_backing: String,
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketWalletStatus { pub configured: bool, pub wallet_address: Option<String>, pub key_stored_in_vault: bool, pub dedicated_taskmarket_wallet: bool, pub secret_backing: String, #[serde(default)] pub secret_backing_os_managed: bool,
     #[serde(default)] pub address_matches_vault: bool, } #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct FeeAllowance { pub rolling_limit_micro_usd: u64, pub spent_micro_usd: u64, pub expires_at: Option<DateTime<Utc>> }
 impl FeeAllowance { pub fn remaining_micro_usd(&self) -> u64 { self.rolling_limit_micro_usd .saturating_sub(self.spent_micro_usd) } pub fn is_expired(&self, now: DateTime<Utc>) -> bool { self.expires_at.is_some_and(|exp| now >= exp) } }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct EscrowDecisionAuthority { pub require_per_task_approval: bool, pub max_single_escrow_micro_usd: u64 } impl Default for EscrowDecisionAuthority { fn default() -> Self { Self { require_per_task_approval: true, max_single_escrow_micro_usd: 25_000_000 } } }
@@ -235,7 +300,7 @@ impl TaskmarketConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketConfigPatch { pub enabled: Option<bool>, pub paused: Option<bool>, pub adapter: Option<AdapterKind>, pub base_url: Option<String>, pub chain_id: Option<u64>, pub security_profile: Option<SecurityProfile>, pub require_tor: Option<bool>, pub tor_socks_port: Option<Option<u16>>,
     pub tor_socks_unix_path: Option<Option<String>>, pub require_biometric_on_financial_ops: Option<bool>, pub compute_policy: Option<ComputePolicy>, pub wallet_address: Option<Option<String>>, pub bundled_cli_path: Option<Option<PathBuf>>, pub bundled_cli_wallet_dir: Option<Option<PathBuf>>,
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct DeviceGrantPatch { pub allowed_categories: Option<BTreeSet<String>>, pub rolling_fee_allowance_micro_usd: Option<u64>, pub expires_at: Option<Option<DateTime<Utc>>>, pub max_active_commitments: Option<usize>, }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct DeviceGrantPatch { pub allowed_categories: Option<BTreeSet<String>>, pub rolling_fee_allowance_micro_usd: Option<u64>, pub expires_at: Option<Option<DateTime<Utc>>>, pub max_active_commitments: Option<usize>, #[serde(default)] pub ask_claim: Option<bool>, #[serde(default)] pub ask_submit: Option<bool>, #[serde(default)] pub auto_publish_artifacts: Option<bool>, }
 // ---- Durable Operation Journal & Crash-Safe Paid-Write Recovery ----
 fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path,) -> Result<T, TaskmarketError> { if !path.exists() { return Ok(T::default()); } let b = std::fs::read(path).map_err(|e| { TaskmarketError::JournalPersistenceFailed(format!("read {}: {e}", path.display())) })?; serde_json::from_slice(&b).map_err(|e| { TaskmarketError::JournalPersistenceFailed(format!("parse {}: {e}", path.display())) }) }
 fn write_json<T: Serialize + ?Sized>(path: &Path, val: &T) -> Result<(), TaskmarketError> { let b = serde_json::to_vec_pretty(val).map_err(|e| TaskmarketError::JournalPersistenceFailed(e.to_string()))?; storage::write_owner_only_atomically(path, &b).map_err(|e| { TaskmarketError::JournalPersistenceFailed(format!("write {}: {e}", path.display())) }) }
@@ -262,22 +327,36 @@ pub fn build_create_task_body(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum OpPhase { Prepared, Approved, ChallengeRequested, PaymentSigned, Dispatched, Reconciling, Completed, Failed, Cancelled } #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum OutcomeTrack { #[default] NotStarted, Pending, Confirmed, Uncertain, Failed, NotApplicable, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketOperation { pub op_id: Uuid, pub kind: OpKind, pub phase: OpPhase, pub chain_id: u64, pub task_id: Option<String>, pub worker_address: Option<String>, pub submission_id: Option<String>, pub artifact_id: Option<String>,
     #[serde(default)] pub artifact_ids: Vec<String>, pub approved_artifact_sha256: Option<String>, #[serde(default)] pub approved_artifact_hashes: BTreeMap<String, String>, pub idempotency_key: String, pub request_method: String, pub request_path: String, pub request_body_json: String, pub approval_summary: String, pub exact_effect: String, pub approved_by_human: bool,
-    #[serde(default)] pub biometric_verified: bool, pub approved_at: Option<DateTime<Utc>>, pub approved_max_micro_usd: u64, pub escrow_micro_usd: u64, pub fee_ceiling_micro_usd: u64, pub spend_reservation_id: Option<Uuid>, pub payment_credential_hash: Option<String>, pub payment_tx_hash: Option<String>,
-    #[serde(default)] pub remote_intent_id: Option<String>, #[serde(default)] pub remote_intent_status: Option<String>, #[serde(default)] pub refund_tx_hash: Option<String>, pub payment_outcome: OutcomeTrack, pub task_action_outcome: OutcomeTrack, pub indexing_outcome: OutcomeTrack, pub refund_outcome: OutcomeTrack, pub user_message: Option<String>, pub last_error: Option<String>, pub response_json: Option<Value>, pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc>, }
+    #[serde(default)] pub biometric_verified: bool, pub approved_at: Option<DateTime<Utc>>, #[serde(default)] pub approval_expires_at: Option<DateTime<Utc>>, #[serde(default)] pub inspected_terms_digest: Option<String>, #[serde(default)] pub acceptance_scope: Option<String>, #[serde(default)] pub proposed_by: Option<String>, #[serde(default)] pub remote_approval_id: Option<String>,
+    pub approved_max_micro_usd: u64, pub escrow_micro_usd: u64, pub fee_ceiling_micro_usd: u64, pub spend_reservation_id: Option<Uuid>, pub payment_credential_hash: Option<String>, pub payment_tx_hash: Option<String>,
+    #[serde(default)] pub remote_intent_id: Option<String>, #[serde(default)] pub remote_intent_status: Option<String>, #[serde(default)] pub refund_tx_hash: Option<String>, pub payment_outcome: OutcomeTrack, pub task_action_outcome: OutcomeTrack, pub indexing_outcome: OutcomeTrack, pub refund_outcome: OutcomeTrack,
+    #[serde(default)] pub error_class: Option<TaskmarketErrorClass>, #[serde(default)] pub financial_certainty: FinancialCertainty, #[serde(default)] pub retry_after_secs: Option<u64>,
+    pub user_message: Option<String>, pub last_error: Option<String>, pub response_json: Option<Value>, pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc>, }
 impl TaskmarketOperation {
     pub fn effective_artifact_ids(&self) -> Vec<String> { let mut out = Vec::new(); for id in &self.artifact_ids { if !id.trim().is_empty() && !out.contains(id) { out.push(id.clone()); } } if let Some(ref aid) = self.artifact_id && !aid.trim().is_empty() && !out.contains(aid) { out.push(aid.clone()); } out }
-    fn set_reconciling(&mut self, payment_uncertain: bool, reason: Option<String>) { self.phase = OpPhase::Reconciling; if payment_uncertain { self.payment_outcome = OutcomeTrack::Uncertain; } self.task_action_outcome = OutcomeTrack::Uncertain; self.user_message = Some(RECONCILING_USER_MESSAGE.into()); if reason.is_some() { self.last_error = reason; } self.updated_at = Utc::now(); }
+    fn set_reconciling(&mut self, payment_uncertain: bool, reason: Option<String>) { self.phase = OpPhase::Reconciling; if payment_uncertain { self.payment_outcome = OutcomeTrack::Uncertain; self.financial_certainty = FinancialCertainty::PossiblySent; } self.task_action_outcome = OutcomeTrack::Uncertain; self.error_class = Some(TaskmarketErrorClass::OutcomeUnknown); self.user_message = Some(RECONCILING_USER_MESSAGE.into()); if reason.is_some() { self.last_error = reason; } self.updated_at = Utc::now(); }
     fn set_recording_pending(
         &mut self, body: Value, tx: Option<String>, intent_id: Option<String>,
     ) {
         self.phase = OpPhase::Reconciling;
-        if self.spend_reservation_id.is_some() { self.payment_outcome = OutcomeTrack::Confirmed; } else { self.payment_outcome = OutcomeTrack::NotApplicable; }
-        self.task_action_outcome = OutcomeTrack::Confirmed; self.indexing_outcome = OutcomeTrack::Pending;
+        if self.spend_reservation_id.is_some() { self.payment_outcome = OutcomeTrack::Confirmed; self.financial_certainty = FinancialCertainty::Confirmed; } else { self.payment_outcome = OutcomeTrack::NotApplicable; self.financial_certainty = FinancialCertainty::NoneSent; }
+        self.task_action_outcome = OutcomeTrack::Confirmed; self.indexing_outcome = OutcomeTrack::Pending; self.error_class = Some(TaskmarketErrorClass::RecordedPending);
         if tx.is_some() { self.payment_tx_hash = tx; }
         if intent_id.is_some() { self.remote_intent_id = intent_id; }
         self.remote_intent_status = Some("recording_pending".into()); self.user_message = Some(RECORDING_PENDING_USER_MESSAGE.into()); self.last_error = None; self.response_json = Some(body); self.updated_at = Utc::now();
     }
-    fn set_failed(&mut self, payment_failed: bool, err: String) { self.phase = OpPhase::Failed; if payment_failed { self.payment_outcome = OutcomeTrack::Failed; } else { self.task_action_outcome = OutcomeTrack::Failed; } self.last_error = Some(err); self.updated_at = Utc::now(); }
+    fn set_failed(&mut self, payment_failed: bool, err: String) { self.phase = OpPhase::Failed; if payment_failed { self.payment_outcome = OutcomeTrack::Failed; } else { self.task_action_outcome = OutcomeTrack::Failed; } if self.refund_outcome == OutcomeTrack::Confirmed { self.financial_certainty = FinancialCertainty::Refunded; } else if self.error_class.is_none() { self.error_class = Some(TaskmarketErrorClass::DefinitivelyRefused); } self.last_error = Some(err); self.updated_at = Utc::now(); }
+}
+pub fn task_terms_digest(raw: &Value) -> String {
+    let t = raw.get("task").filter(|v| v.is_object()).unwrap_or(raw);
+    let canonical = json!({
+        "reward": j_u64(t, &["rewardMicroUsd", "reward_micro_usd", "reward"]),
+        "netReward": j_u64(t, &["netReward", "netRewardMicroUsd", "net_reward_micro_usd"]),
+        "mode": j_str(t, &["mode"]),
+        "evaluator": j_str(t, &["evaluator", "evaluatorAddress"]),
+        "terms": t.get("terms").cloned().unwrap_or(Value::Null),
+    });
+    sha256_hex_bytes(canonical.to_string().as_bytes())
 }
 pub struct TaskmarketJournal { path: PathBuf, operations: Vec<TaskmarketOperation> }
 impl TaskmarketJournal {
@@ -1010,7 +1089,16 @@ impl TaskmarketController {
     }
     fn save_json<T: Serialize>(&self, name: &str, v: &T) -> Result<(), TaskmarketError> { with_taskmarket_lock(&self.dir, || write_json(&self.dir.join(name), v)) }
     pub fn save_config(&self) -> Result<(), TaskmarketError> { self.save_json("config.json", &self.config) }
-    fn sync_spend_persist_error(&mut self) { let err = self.spend_ledger.last_persistence_error().map(str::to_string); if err.is_some() { self.persisted_spend_error = err.clone(); let _ = self.save_json(PERSIST_ERROR_FILE, &PersistedSpendError { error: err }); } }
+    fn sync_spend_persist_error(&mut self) {
+        let err = self.spend_ledger.last_persistence_error().map(str::to_string);
+        if err.is_some() {
+            self.persisted_spend_error = err.clone();
+            let _ = self.save_json(PERSIST_ERROR_FILE, &PersistedSpendError { error: err });
+        } else if self.persisted_spend_error.is_some() || self.dir.join(PERSIST_ERROR_FILE).exists() {
+            self.persisted_spend_error = None;
+            let _ = std::fs::remove_file(self.dir.join(PERSIST_ERROR_FILE));
+        }
+    }
     pub fn effective_spend_persistence_error(&self) -> Option<String> { self.spend_ledger .last_persistence_error() .map(str::to_string) .or_else(|| self.persisted_spend_error.clone()) }
     /// Bug 25 / ISM-8: Explicit owner recovery for corrupt or failed-persistence SpendLedger.
     pub fn acknowledge_and_reset_corrupt_spend_ledger(&mut self, carry_forward_spent_today_micro_usd: u64,) -> Result<Option<PathBuf>, TaskmarketError> { let backup = self.spend_ledger.acknowledge_and_reset_corrupt_ledger(carry_forward_spent_today_micro_usd, Utc::now()); self.persisted_spend_error = None; let _ = std::fs::remove_file(self.dir.join(PERSIST_ERROR_FILE)); self.sync_spend_persist_error(); Ok(backup) }
@@ -1032,10 +1120,16 @@ impl TaskmarketController {
         if let Some(v) = p.bundled_cli_wallet_dir { self.config.bundled_cli_wallet_dir = v; }
         self.save_config()
     }
-    pub fn update_grant(&mut self, p: DeviceGrantPatch) -> Result<(), TaskmarketError> { if let Some(v) = p.allowed_categories { self.config.grant.allowed_categories = v; }
-    if let Some(v) = p.rolling_fee_allowance_micro_usd { self.config.grant.rolling_fee_allowance_micro_usd = v; }
-    if let Some(v) = p.expires_at { self.config.grant.expires_at = v; }
-    if let Some(v) = p.max_active_commitments { self.config.grant.max_active_commitments = v.max(1); } self.save_config() }
+    pub fn update_grant(&mut self, p: DeviceGrantPatch) -> Result<(), TaskmarketError> {
+        if let Some(v) = p.allowed_categories { self.config.grant.allowed_categories = v; }
+        if let Some(v) = p.rolling_fee_allowance_micro_usd { self.config.grant.rolling_fee_allowance_micro_usd = v; }
+        if let Some(v) = p.expires_at { self.config.grant.expires_at = v; }
+        if let Some(v) = p.max_active_commitments { self.config.grant.max_active_commitments = v.max(1); }
+        if let Some(v) = p.ask_claim { self.config.grant.ask_claim = v; }
+        if let Some(v) = p.ask_submit { self.config.grant.ask_submit = v; }
+        if let Some(v) = p.auto_publish_artifacts { self.config.grant.auto_publish_artifacts = v; }
+        self.save_config()
+    }
     pub fn pin_withdrawal(&mut self, chain_id: u64, address: String,) -> Result<WithdrawalPin, TaskmarketError> { if !is_valid_evm_address(&address) { return Err(TaskmarketError::InvalidState(format!( "invalid withdrawal address '{address}'" ))); } let pin = WithdrawalPin { chain_id, pinned_address: address, pinned_at: Utc::now() }; self.config.withdrawal_pins.insert(chain_id, pin.clone()); self.save_config()?; Ok(pin) }
     pub fn verify_withdrawal(&self, chain_id: u64, server_reported: Option<&str>,) -> Result<String, TaskmarketError> { verify_withdrawal_destination(&self.config.withdrawal_pins, chain_id, server_reported) }
     /// Bug 21: Always queries the server `GET /wallet/withdrawal-address?address=<wallet>&chainId=<cid>`
@@ -1121,7 +1215,8 @@ impl TaskmarketController {
     }
     pub fn wallet_status(&self) -> TaskmarketWalletStatus {
         let addr = self.config.wallet.wallet_address.clone().filter(|a| is_valid_evm_address(a)); let key_stored = self.wallet_seal_path().is_file(); let vault_addr = if key_stored { self.load_vault_signer() .ok() .flatten() .map(|s| s.payer_address().to_string()) } else { None }; let address_matches_vault = match (&addr, &vault_addr) { (Some(a), Some(v)) => a.eq_ignore_ascii_case(v), _ => false };
-        TaskmarketWalletStatus { configured: addr.is_some(), wallet_address: addr.or(vault_addr), key_stored_in_vault: key_stored, dedicated_taskmarket_wallet: self.config.wallet.dedicated_taskmarket_wallet, secret_backing: storage::SecretStore::new(&self.dir).backing().label().to_string(), address_matches_vault }
+        let backing = storage::SecretStore::new(&self.dir).backing();
+        TaskmarketWalletStatus { configured: addr.is_some(), wallet_address: addr.or(vault_addr), key_stored_in_vault: key_stored, dedicated_taskmarket_wallet: self.config.wallet.dedicated_taskmarket_wallet, secret_backing: backing.label().to_string(), secret_backing_os_managed: backing.is_os_managed(), address_matches_vault }
     }
     pub fn build_direct_adapter(&self) -> Result<DirectApiAdapter, TaskmarketError> { DirectApiAdapter::new_with_unix(self.config.base_url.clone(), self.config.security_profile, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(), self.config.require_tor,) }
     pub fn build_adapter(
@@ -1225,13 +1320,22 @@ impl TaskmarketController {
         // explicit fee_ceiling_micro_usd, and keep escrow_micro_usd for display without inflating
         // approved_max_micro_usd on AcceptSubmission!).
         let approved_max_micro_usd = match req.kind { OpKind::CreateTask | OpKind::Withdraw => { req.escrow_micro_usd.saturating_add(req.fee_ceiling_micro_usd) } _ => req.fee_ceiling_micro_usd };
+        let inspected_terms_digest = req.task_id.as_deref().and_then(|t| self.event_feed.task_snapshots.get(t)).map(task_terms_digest);
+        let acceptance_scope = matches!(req.kind, OpKind::AcceptSubmission | OpKind::AcceptSubmissions).then(|| "workerTask".to_string());
         let op = TaskmarketOperation {
             op_id: Uuid::new_v4(), kind: req.kind, phase: OpPhase::Prepared, chain_id: self.config.chain_id, task_id: req.task_id, worker_address: req.worker_address, submission_id: req.submission_id, artifact_id: req.artifact_id.or_else(|| artifact_ids.first().cloned()), artifact_ids, approved_artifact_sha256: None, approved_artifact_hashes: BTreeMap::new(), idempotency_key: Uuid::new_v4().to_string(),
             request_method: "POST".into(), request_path: path, request_body_json: serde_json::to_string(&req.body).map_err(|e| TaskmarketError::InvalidState(e.to_string()))?, approval_summary: summary, exact_effect: effect, approved_by_human: false, biometric_verified: false,
-            approved_at: None, approved_max_micro_usd, escrow_micro_usd: req.escrow_micro_usd, fee_ceiling_micro_usd: req.fee_ceiling_micro_usd, spend_reservation_id: None, payment_credential_hash: None, payment_tx_hash: None, remote_intent_id: None, remote_intent_status: None, refund_tx_hash: None, payment_outcome: OutcomeTrack::NotStarted, task_action_outcome: OutcomeTrack::NotStarted,
-            indexing_outcome: OutcomeTrack::NotStarted, refund_outcome: OutcomeTrack::NotApplicable, user_message: None, last_error: None, response_json: None, created_at: now, updated_at: now,
+            approved_at: None, approval_expires_at: None, inspected_terms_digest, acceptance_scope, proposed_by: None, remote_approval_id: None,
+            approved_max_micro_usd, escrow_micro_usd: req.escrow_micro_usd, fee_ceiling_micro_usd: req.fee_ceiling_micro_usd, spend_reservation_id: None, payment_credential_hash: None, payment_tx_hash: None, remote_intent_id: None, remote_intent_status: None, refund_tx_hash: None, payment_outcome: OutcomeTrack::NotStarted, task_action_outcome: OutcomeTrack::NotStarted,
+            indexing_outcome: OutcomeTrack::NotStarted, refund_outcome: OutcomeTrack::NotApplicable, error_class: None, financial_certainty: FinancialCertainty::NoneSent, retry_after_secs: None, user_message: None, last_error: None, response_json: None, created_at: now, updated_at: now,
         };
         self.journal.upsert_and_persist(op.clone())?;
+        Ok(op)
+    }
+    pub fn prepare_op_from_agent(&mut self, req: PrepareOpRequest, agent: &str) -> Result<TaskmarketOperation, TaskmarketError> {
+        let mut op = self.prepare_op(req)?;
+        let clean = agent.trim();
+        if !clean.is_empty() { op.proposed_by = Some(clean.to_string()); op.approval_summary = format!("[{clean}] {}", op.approval_summary); self.journal.upsert_and_persist(op.clone())?; }
         Ok(op)
     }
     pub fn approve_op(&mut self, op_id: Uuid, artifact_id: Option<&str>,) -> Result<TaskmarketOperation, TaskmarketError> { self.approve_op_with_biometric(op_id, artifact_id, false) }
@@ -1252,15 +1356,44 @@ impl TaskmarketController {
             hashes.insert(aid.clone(), art.frozen_sha256.clone());
         }
         if let Some(first_aid) = target_aids.first().cloned() { op.artifact_id = Some(first_aid.clone()); op.approved_artifact_sha256 = hashes.get(&first_aid).cloned(); op.artifact_ids = target_aids; op.approved_artifact_hashes = hashes; }
-        op.approved_by_human = true; op.biometric_verified = biometric_verified; op.approved_at = Some(Utc::now()); op.phase = OpPhase::Approved; op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?;
+        let now = Utc::now();
+        op.approved_by_human = true; op.biometric_verified = biometric_verified; op.approved_at = Some(now); op.approval_expires_at = Some(now + chrono::Duration::minutes(15)); op.error_class = None; op.phase = OpPhase::Approved; op.updated_at = now; self.journal.upsert_and_persist(op.clone())?;
         Ok(op)
     }
     /// Bug 19 & Bug 20: Cleanly transitions cancelable ops (`Prepared | Approved | Failed |
-    /// ChallengeRequested` without active unsettled payment) to `OpPhase::Cancelled`.
+    /// ChallengeRequested` without active unsettled payment or pending refund hold) to `OpPhase::Cancelled`.
     pub fn cancel_op(&mut self, op_id: Uuid) -> Result<TaskmarketOperation, TaskmarketError> {
         let mut op = self.journal.get(op_id).cloned().ok_or_else(|| TaskmarketError::InvalidState(format!("op {op_id} not found")))?;
-        match op.phase { OpPhase::Prepared | OpPhase::Approved | OpPhase::Failed => {} OpPhase::ChallengeRequested if op.spend_reservation_id.is_none() => {} other => { return Err(TaskmarketError::InvalidState(format!( "cannot cancel op {op_id} in phase {:?} (in-flight or terminal ops must reconcile via GET /api/intents)", other ))); } }
-        self.wipe_pending_credential(op_id); op.phase = OpPhase::Cancelled; op.user_message = Some("Cancelled by operator before payment dispatch.".into()); op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?;
+        match op.phase {
+            OpPhase::Prepared | OpPhase::Approved => {}
+            OpPhase::Failed => {
+                let has_unresolved_hold = op.spend_reservation_id.is_some_and(|res_id| {
+                    self.spend_ledger.snapshot(Utc::now()).recent_receipts.iter().any(|r| {
+                        r.id == res_id && matches!(r.status, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous)
+                    })
+                });
+                if has_unresolved_hold
+                    || matches!(op.refund_outcome, OutcomeTrack::Pending | OutcomeTrack::Uncertain)
+                    || matches!(op.payment_outcome, OutcomeTrack::Pending | OutcomeTrack::Uncertain)
+                {
+                    return Err(TaskmarketError::InvalidState(format!(
+                        "cannot cancel failed op {op_id} while a payment or refund hold is still pending reconciliation"
+                    )));
+                }
+            }
+            OpPhase::ChallengeRequested if op.spend_reservation_id.is_none() => {}
+            other => {
+                return Err(TaskmarketError::InvalidState(format!(
+                    "cannot cancel op {op_id} in phase {:?} (in-flight or terminal ops must reconcile via GET /api/intents)",
+                    other
+                )));
+            }
+        }
+        self.wipe_pending_credential(op_id);
+        op.phase = OpPhase::Cancelled;
+        op.user_message = Some("Cancelled by operator before payment dispatch.".into());
+        op.updated_at = Utc::now();
+        self.journal.upsert_and_persist(op.clone())?;
         Ok(op)
     }
     pub fn create_isolated_workspace(&self, task: &RichTaskDetail,) -> Result<IsolatedWorkspace, TaskmarketError> { create_isolated_workspace_in(&self.dir, task) }
@@ -1299,11 +1432,16 @@ impl TaskmarketController {
     /// `SpendFundingKind::WalletPayment` with `PaymentNetworkId::{Base,Tempo}` so `allowed_networks`
     /// and `WrongChain` guards are never bypassed on testnets, and labels Tempo as `OUSD`.
     fn build_spend_quote(&self, op: &TaskmarketOperation, c: &PaymentChallenge) -> SpendQuote {
+        self.build_spend_quote_fields(op, c.amount_micro_usd, c.recipient.clone(), c.asset.clone())
+    }
+    fn build_spend_quote_fields(
+        &self, op: &TaskmarketOperation, amount_micro_usd: u64, recipient: Option<String>, asset_override: Option<String>,
+    ) -> SpendQuote {
         let (network, expected_chain_id, funding_kind, asset) = match op.chain_id {
             TASKMARKET_BASE_CHAIN_ID => (Some(PaymentNetworkId::Base), Some(TASKMARKET_BASE_CHAIN_ID), SpendFundingKind::WalletPayment, "USDC",), TASKMARKET_TEST_CHAIN_ID => (Some(PaymentNetworkId::Base), Some(TASKMARKET_TEST_CHAIN_ID), SpendFundingKind::WalletPayment, "USDC (Base Sepolia)",),
             TASKMARKET_TEMPO_CHAIN_ID => (Some(PaymentNetworkId::Tempo), Some(TASKMARKET_TEMPO_CHAIN_ID), SpendFundingKind::WalletPayment, "OUSD",), TASKMARKET_TEMPO_TEST_CHAIN_ID => (Some(PaymentNetworkId::Tempo), Some(TASKMARKET_TEMPO_TEST_CHAIN_ID), SpendFundingKind::WalletPayment, "OUSD (Tempo Moderato)",), other => (None, Some(other), SpendFundingKind::AccountCredit, "USDC",),
         };
-        SpendQuote { idempotency_key: op.idempotency_key.clone(), app_id: None, service: format!("Taskmarket · {:?}", op.kind), provider: "taskmarket".into(), recipient: c.recipient.clone(), network, expected_chain_id, asset: c.asset.clone().unwrap_or_else(|| asset.into()), max_micro_usd: c.amount_micro_usd, leaves_this_device: op.exact_effect.clone(), funding_kind }
+        SpendQuote { idempotency_key: op.idempotency_key.clone(), app_id: None, service: format!("Taskmarket · {:?}", op.kind), provider: "taskmarket".into(), recipient, network, expected_chain_id, asset: asset_override.unwrap_or_else(|| asset.into()), max_micro_usd: amount_micro_usd, leaves_this_device: op.exact_effect.clone(), funding_kind }
     }
     fn apply_canonical_action_signature(
         op: &mut TaskmarketOperation, signer: &dyn PaymentSigner, uploaded_keys: Option<&[String]>,
@@ -1346,9 +1484,10 @@ impl TaskmarketController {
         if !op.approved_by_human { return Err(TaskmarketError::ApprovalRequired(op.approval_summary.clone())); }
         if self.config.require_biometric_on_financial_ops && op.kind.is_financial() && !op.biometric_verified { return Err(TaskmarketError::ApprovalRequired(format!( "biometric / owner verification required for {:?}", op.kind ))); }
         let now = Utc::now();
+        if op.approval_expires_at.is_some_and(|exp| now >= exp) { op.error_class = Some(TaskmarketErrorClass::ApprovalRequired); op.last_error = Some("Approval expired (15m window elapsed); re-inspect task terms and re-approve.".into()); op.updated_at = now; let _ = self.journal.upsert_and_persist(op); return Err(TaskmarketError::ApprovalRequired("Approval expired; re-inspect task terms and re-approve.".into())); }
         // Bug 28: Re-check paused + project authority + fee allowance at execution time
         if op.kind.is_new_commitment() { if self.config.paused { return Err(TaskmarketError::AuthorizationDenied( "Earning is paused: new claims and task creations are blocked.".into(), )); } self.config.project_authority.allows_new_work(now)?; }
-        if op.fee_ceiling_micro_usd > 0 && self.config.grant.fee_allowance().is_expired(now) { return Err(TaskmarketError::AuthorizationDenied( "Device grant fee allowance has expired.".into(), )); }
+        if op.fee_ceiling_micro_usd > 0 && self.config.grant.fee_allowance_at(now).is_expired(now) { return Err(TaskmarketError::AuthorizationDenied( "Device grant fee allowance has expired.".into(), )); }
         // Bug 8: Check BOTH op.worker_address AND body["workerAddress"] against signer.payer_address()
         if matches!(op.kind, OpKind::ClaimTask | OpKind::SubmitWork) { if let Some(ref w) = op.worker_address { validate_actor_payment_match(w, signer.payer_address())?; }
         if let Ok(body_val) = serde_json::from_str::<Value>(&op.request_body_json) && let Some(bw) = j_str(&body_val, &["workerAddress"]) { validate_actor_payment_match(&bw, signer.payer_address())?; } }
@@ -1357,8 +1496,13 @@ impl TaskmarketController {
         if let Some(ref tid) = op.task_id {
             self.config.project_authority.allows_existing_task(tid)?;
             if let Ok(snap) = adapter.get_task(tid, auth_ref).await {
+                if let Some(ref expected) = op.inspected_terms_digest && task_terms_digest(&snap) != *expected {
+                    let msg = "Task terms, reward, or evaluator changed since inspection; re-inspect and re-approve before executing.".to_string();
+                    op.error_class = Some(TaskmarketErrorClass::StateChanged); op.last_error = Some(msg.clone()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op);
+                    return Err(TaskmarketError::InvalidState(msg));
+                }
                 // Bug 17: Evaluator trap — reject `AcceptSubmission` on evaluator tasks BEFORE payment!
-                if matches!(op.kind, OpKind::AcceptSubmission | OpKind::AcceptSubmissions) && j_str(&snap, &["evaluator", "evaluatorAddress"]).is_some() { let msg = "Task uses an evaluator; use evaluate instead of accept.".to_string(); op.last_error = Some(msg.clone()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op); return Err(TaskmarketError::InvalidState(msg)); }
+                if matches!(op.kind, OpKind::AcceptSubmission | OpKind::AcceptSubmissions) && j_str(&snap, &["evaluator", "evaluatorAddress"]).is_some() { let msg = "Task uses an evaluator; use evaluate instead of accept.".to_string(); op.error_class = Some(TaskmarketErrorClass::StateChanged); op.last_error = Some(msg.clone()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op); return Err(TaskmarketError::InvalidState(msg)); }
                 self.event_feed.task_snapshots.insert(tid.clone(), snap);
             }
         }
@@ -1366,14 +1510,98 @@ impl TaskmarketController {
         // For Withdraw, ALWAYS fetch server withdrawal address fresh, verify against local pin,
         // reserve SpendLedger, sign the chain-specific withdrawal payload, and POST `/wallet/withdraw`.
         if op.kind == OpKind::Withdraw {
-            let server_addr = adapter.get_withdrawal_address(signer.payer_address(), op.chain_id, auth_ref).await?; let verified_dest = self.verify_withdrawal(op.chain_id, server_addr.as_deref())?; let amount = op.escrow_micro_usd;
-            if amount == 0 { return Err(TaskmarketError::InvalidState( "Withdrawal amount must be > 0 micro-USD".into(), )); }
-            let withdraw_body = signer.sign_withdrawal_payload(op.chain_id, &verified_dest, amount)?; op.request_body_json = serde_json::to_string(&withdraw_body).map_err(|e| TaskmarketError::InvalidState(e.to_string()))?; op.phase = OpPhase::Dispatched; op.task_action_outcome = OutcomeTrack::Pending; op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?;
-            return match adapter.post_paid_write(&op.request_path, &op.idempotency_key, &op.request_body_json, None, auth_ref, legal_receipt.as_deref(), Some(op.chain_id),).await {
-                Ok(WriteOutcome::Completed { status, body, .. }) => { let tx = j_str(&body, &["txHash", "paymentTxHash"]); self.finish_write_success(&mut op, status, body, tx, None)?; Ok(op) }
-                Ok(WriteOutcome::PaymentRequired { .. }) => { op.set_failed(false, "Unexpected 402 on /wallet/withdraw".into()); self.journal.upsert_and_persist(op.clone())?; Err(TaskmarketError::Http("Unexpected 402 on /wallet/withdraw".into())) }
-                Err(TaskmarketError::TransportAmbiguous(reason)) => { op.set_reconciling(false, Some(reason)); self.journal.upsert_and_persist(op.clone())?; Ok(op) }
-                Err(e) => { op.set_failed(false, e.to_string()); self.journal.upsert_and_persist(op.clone())?; Err(e) }
+            let server_addr = adapter.get_withdrawal_address(signer.payer_address(), op.chain_id, auth_ref).await?;
+            let verified_dest = self.verify_withdrawal(op.chain_id, server_addr.as_deref())?;
+            let amount = op.escrow_micro_usd;
+            if amount == 0 { return Err(TaskmarketError::InvalidState("Withdrawal amount must be > 0 micro-USD".into())); }
+            let quote = self.build_spend_quote_fields(&op, amount, Some(verified_dest.clone()), None);
+            let res_id = match self.spend_ledger.authorize(&quote, policy, None, None, None, Utc::now()) {
+                SpendDecision::Approved { reservation_id } => reservation_id,
+                SpendDecision::IdempotentReplay { receipt } => {
+                    op.payment_tx_hash = receipt.tx_hash;
+                    op.set_reconciling(false, Some("SpendLedger already has a settled receipt for this withdrawal; verifying remote intent status.".into()));
+                    self.journal.upsert_and_persist(op.clone())?;
+                    return self.resume_operation(op.op_id, adapter, auth_ref).await;
+                }
+                SpendDecision::Rejected(rej) => {
+                    self.sync_spend_persist_error();
+                    op.set_failed(true, rej.to_string());
+                    let _ = self.journal.upsert_and_persist(op);
+                    return Err(TaskmarketError::SpendGuardRejected(rej.to_string()));
+                }
+            };
+            self.sync_spend_persist_error();
+            op.spend_reservation_id = Some(res_id);
+            let withdraw_body = match signer.sign_withdrawal_payload(op.chain_id, &verified_dest, amount) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.spend_ledger.release(res_id, true);
+                    self.sync_spend_persist_error();
+                    op.set_failed(true, e.to_string());
+                    let _ = self.journal.upsert_and_persist(op);
+                    return Err(e);
+                }
+            };
+            op.request_body_json = match serde_json::to_string(&withdraw_body) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.spend_ledger.release(res_id, true);
+                    self.sync_spend_persist_error();
+                    return Err(TaskmarketError::InvalidState(e.to_string()));
+                }
+            };
+            op.phase = OpPhase::Dispatched;
+            op.payment_outcome = OutcomeTrack::Pending;
+            op.task_action_outcome = OutcomeTrack::Pending;
+            op.updated_at = Utc::now();
+            if let Err(e) = self.journal.upsert_and_persist(op.clone()) {
+                self.spend_ledger.release(res_id, true);
+                self.sync_spend_persist_error();
+                return Err(e);
+            }
+            return match adapter.post_paid_write(&op.request_path, &op.idempotency_key, &op.request_body_json, None, auth_ref, legal_receipt.as_deref(), Some(op.chain_id)).await {
+                Ok(WriteOutcome::Completed { status, body, .. }) => {
+                    let tx = j_str(&body, &["txHash", "paymentTxHash"]);
+                    let _ = self.spend_ledger.reconcile_reservation(res_id, Some(amount), None, tx.clone(), false);
+                    self.sync_spend_persist_error();
+                    self.finish_write_success(&mut op, status, body, tx, Some(amount))?;
+                    Ok(op)
+                }
+                Ok(WriteOutcome::PaymentRequired { .. }) => {
+                    self.spend_ledger.release(res_id, true);
+                    self.sync_spend_persist_error();
+                    op.set_failed(false, "Unexpected 402 on /wallet/withdraw".into());
+                    self.journal.upsert_and_persist(op.clone())?;
+                    Err(TaskmarketError::Http("Unexpected 402 on /wallet/withdraw".into()))
+                }
+                Err(TaskmarketError::TransportPreSend(reason)) => {
+                    self.spend_ledger.release(res_id, true);
+                    self.sync_spend_persist_error();
+                    op.set_failed(true, format!("Connection failed before withdrawal dispatch: {reason}"));
+                    self.journal.upsert_and_persist(op.clone())?;
+                    Err(TaskmarketError::TransportPreSend(reason))
+                }
+                Err(TaskmarketError::ApiError(api_err)) if api_err.is_definite_pre_settlement_refusal() => {
+                    self.spend_ledger.release(res_id, true);
+                    self.sync_spend_persist_error();
+                    op.set_failed(false, api_err.to_string());
+                    self.journal.upsert_and_persist(op.clone())?;
+                    Err(TaskmarketError::ApiError(api_err))
+                }
+                Err(TaskmarketError::TransportAmbiguous(reason)) => {
+                    self.spend_ledger.mark_ambiguous(res_id);
+                    self.sync_spend_persist_error();
+                    op.set_reconciling(true, Some(reason));
+                    self.journal.upsert_and_persist(op.clone())?;
+                    Ok(op)
+                }
+                Err(e) => {
+                    self.spend_ledger.mark_ambiguous(res_id);
+                    self.sync_spend_persist_error();
+                    op.set_reconciling(true, Some(e.to_string()));
+                    self.journal.upsert_and_persist(op.clone())?;
+                    Ok(op)
+                }
             };
         }
         // Bugs 5, 6, 7, 8: Multi-artifact verification, fresh upload if unuploaded OR >23h old,
@@ -1436,9 +1664,9 @@ impl TaskmarketController {
                 match adapter.post_paid_write(&op.request_path, &op.idempotency_key, &op.request_body_json, Some(&cred), auth_ref, legal_receipt.as_deref(), Some(op.chain_id),).await {
                     Ok(WriteOutcome::Completed { status, body, .. }) => {
                         let tx = j_str(&body, &["txHash", "paymentTxHash"]); let _ = self.spend_ledger.reconcile_reservation(res_id, Some(challenge.amount_micro_usd), None, tx.clone(), false,); self.sync_spend_persist_error();
-                        // Bug 28: Track fee spend in DeviceGrant and persist config
-                        let fee_portion = if op.kind == OpKind::CreateTask { challenge .amount_micro_usd .saturating_sub(op.escrow_micro_usd) } else { challenge.amount_micro_usd };
-                        if fee_portion > 0 { self.config.grant.fee_spent_micro_usd = self .config .grant .fee_spent_micro_usd .saturating_add(fee_portion); let _ = self.save_config(); }
+                        // Bug 28 & §7.5: Track rolling 24h fee spend with monotonic clock watermark and persist config
+                        let fee_portion = if op.kind == OpKind::CreateTask { challenge.amount_micro_usd.saturating_sub(op.escrow_micro_usd) } else { challenge.amount_micro_usd };
+                        if fee_portion > 0 { self.config.grant.record_fee_spend(Utc::now(), fee_portion); let _ = self.save_config(); }
                         self.wipe_pending_credential(op.op_id); self.finish_write_success(&mut op, status, body, tx, Some(challenge.amount_micro_usd))?;
                         Ok(op)
                     }
@@ -1454,19 +1682,18 @@ impl TaskmarketController {
                         // NEVER release SpendLedger when remote intent is in flight, reserved,
                         // broadcast, facilitator_unavailable, or unrefunded!
                         if api_err.requires_reconcile_hold() {
-                            self.spend_ledger.mark_ambiguous(res_id); self.sync_spend_persist_error(); op.remote_intent_id = api_err.intent_id.clone().or(op.remote_intent_id); op.remote_intent_status = api_err.intent_status.clone().or(op.remote_intent_status);
+                            self.spend_ledger.mark_ambiguous(res_id); self.sync_spend_persist_error(); op.remote_intent_id = api_err.intent_id.clone().or(op.remote_intent_id); op.remote_intent_status = api_err.intent_status.clone().or(op.remote_intent_status); op.retry_after_secs = api_err.retry_after_secs;
                             if api_err.tx_hash.is_some() { op.payment_tx_hash = api_err.tx_hash.clone(); }
                             if let Some(ref rs) = api_err.refund_status { op.refund_outcome = map_refund_outcome(rs); }
-                            op.set_reconciling(true, Some(api_err.to_string())); self.journal.upsert_and_persist(op.clone())?;
+                            op.set_reconciling(true, Some(api_err.to_string())); op.error_class = Some(api_err.error_class()); op.financial_certainty = api_err.financial_certainty(); self.journal.upsert_and_persist(op.clone())?;
                             Ok(op)
                         } else if api_err.is_definite_pre_settlement_refusal() {
-                            self.wipe_pending_credential(op.op_id); self.spend_ledger.release(res_id, true); self.sync_spend_persist_error();
+                            self.wipe_pending_credential(op.op_id); self.spend_ledger.release(res_id, true); self.sync_spend_persist_error(); op.retry_after_secs = api_err.retry_after_secs; op.error_class = Some(api_err.error_class()); op.financial_certainty = api_err.financial_certainty();
                             if api_err.refund_status.as_deref() == Some("refunded") { op.refund_outcome = OutcomeTrack::Confirmed; op.refund_tx_hash = api_err.refund_tx_hash.clone(); }
                             op.set_failed(api_err.reason.as_deref() == Some("payment_rejected"), api_err.to_string(),); self.journal.upsert_and_persist(op.clone())?;
                             Err(TaskmarketError::ApiError(api_err))
                         } else {
-                            // Unclassified error after payment dispatch: fail conservative (hold spend until reconciled!)
-                            self.spend_ledger.mark_ambiguous(res_id); self.sync_spend_persist_error(); op.set_reconciling(true, Some(api_err.to_string())); self.journal.upsert_and_persist(op.clone())?;
+                            self.spend_ledger.mark_ambiguous(res_id); self.sync_spend_persist_error(); op.retry_after_secs = api_err.retry_after_secs; op.set_reconciling(true, Some(api_err.to_string())); op.error_class = Some(api_err.error_class()); op.financial_certainty = api_err.financial_certainty(); self.journal.upsert_and_persist(op.clone())?;
                             Ok(op)
                         }
                     }
@@ -1485,8 +1712,8 @@ impl TaskmarketController {
                 Ok(op)
             }
             Err(e) => {
-                // Bug 3: Persist `last_error` (including LEGAL_ACCEPTANCE_REQUIRED) so UI displays guidance
-                op.last_error = Some(e.to_string()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op);
+                // Bug 3 & §19.2: Persist typed error_class + retry_after + last_error (including LegalAcceptanceRequired)
+                op.error_class = Some(e.error_class()); op.financial_certainty = e.financial_certainty(); op.retry_after_secs = e.retry_after_secs(); op.last_error = Some(e.to_string()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op);
                 Err(e)
             }
         }
@@ -1577,7 +1804,7 @@ impl TaskmarketController {
         if op.submission_id.is_none() { op.submission_id = j_str(&body, &["submissionId"]); }
         // Note: Do NOT optimistically claim `ApiManifestMatched` here until `inspect_submission_manifest`
         // verifies the returned server manifest!
-        op.phase = OpPhase::Completed; op.payment_outcome = if op.spend_reservation_id.is_some() { OutcomeTrack::Confirmed } else { OutcomeTrack::NotApplicable }; op.task_action_outcome = OutcomeTrack::Confirmed; op.indexing_outcome = OutcomeTrack::Confirmed;
+        op.phase = OpPhase::Completed; op.payment_outcome = if op.spend_reservation_id.is_some() { OutcomeTrack::Confirmed } else { OutcomeTrack::NotApplicable }; op.task_action_outcome = OutcomeTrack::Confirmed; op.indexing_outcome = OutcomeTrack::Confirmed; op.error_class = None; op.retry_after_secs = None; op.financial_certainty = if op.spend_reservation_id.is_some() { FinancialCertainty::Confirmed } else { FinancialCertainty::NoneSent };
         if tx.is_some() { op.payment_tx_hash = tx; }
         op.user_message = None; op.last_error = None; op.response_json = Some(body); op.updated_at = Utc::now();
         self.journal.upsert_and_persist(op.clone())
@@ -1615,4 +1842,350 @@ impl TaskmarketController {
     }
 }
 fn map_refund_outcome(status: &str) -> OutcomeTrack { match status.trim().to_ascii_lowercase().as_str() { "refunded" | "completed" => OutcomeTrack::Confirmed, "pending" | "refunding" => OutcomeTrack::Pending, "failed" => OutcomeTrack::Failed, _ => OutcomeTrack::Uncertain } }
+// ---- Shared Cross-Platform Agentic MCP Engine (macOS CloakDoor + Windows/Linux cloak-door + CLI) ----
+pub fn taskmarket_mcp_tool_definitions() -> Vec<Value> {
+    let t = |name: &str, desc: &str, props: Value, req: &[&str]| {
+        let mut schema = json!({ "type": "object", "properties": props });
+        if !req.is_empty() { schema["required"] = json!(req); }
+        json!({ "name": name, "description": desc, "inputSchema": schema })
+    };
+    vec![
+        t("cloak_tm_status", "Read-only: inspect Taskmarket readiness (gate, active chain, wallet backing, legal status, 24h fee cap remaining, active commitments, pending approvals, interrupted ops).", json!({}), &[]),
+        t("cloak_tm_list_tasks", "Read-only: list live Taskmarket tasks with economics, eligibility, and prompt-injection safety.", json!({"status":{"type":"string"},"mode":{"type":"string"},"tags":{"type":"string"},"q":{"type":"string"},"limit":{"type":"integer"},"chainId":{"type":"integer"}}), &[]),
+        t("cloak_tm_get_task", "Read-only: inspect a Taskmarket task, get local model recommendation, playbook hints, terms digest, and optionally create an isolated workspace.", json!({"taskId":{"type":"string"},"createWorkspace":{"type":"boolean"}}), &["taskId"]),
+        t("cloak_tm_list_submissions", "Read-only: list submissions for a task and optionally verify a specific submission manifest (SHA-256 + keccak256).", json!({"taskId":{"type":"string"},"submissionId":{"type":"string"}}), &["taskId"]),
+        t("cloak_tm_stage_and_check", "Local-only: stage a deliverable artifact, run narrow structured checks + PrivacyShield leak scan, and return exact failing checks for self-repair.", json!({"taskId":{"type":"string"},"sourcePath":{"type":"string"},"fileName":{"type":"string"},"mimeType":{"type":"string"},"role":{"type":"string"},"checks":{"type":"array"}}), &["taskId", "sourcePath"]),
+        t("cloak_tm_propose_action", "Propose-only: prepare an unapproved Taskmarket operation awaiting human + biometric approval in Cloak GUI. Never executes or accesses wallet keys.", json!({"kind":{"type":"string"},"taskId":{"type":"string"},"workerAddress":{"type":"string"},"submissionId":{"type":"string"},"artifactId":{"type":"string"},"body":{"type":"object"},"escrowMicroUsd":{"type":"integer"},"feeCeilingMicroUsd":{"type":"integer"}}), &["kind"]),
+        t("cloak_tm_list_ops", "Read-only: list recent Taskmarket operations with phase, 4 outcome tracks, typed errorClass, and financialCertainty.", json!({"phase":{"type":"string"},"taskId":{"type":"string"},"limit":{"type":"integer"}}), &[]),
+        t("cloak_tm_get_op", "Read-only: inspect one Taskmarket operation by opId to check human approval, execution, tx hash, or reconciliation status.", json!({"opId":{"type":"string"}}), &["opId"]),
+        t("cloak_tm_action_queue", "Read-only: fetch paginated pending Taskmarket actions parsed through the safe PendingActionKind allowlist (never shell execution).", json!({"limit":{"type":"integer"},"cursor":{"type":"string"}}), &[]),
+        t("cloak_tm_poll_events", "Read-only + durable cursor: poll Taskmarket HTTP market events (zero XMTP) and return newly observed events.", json!({"trackedTaskIds":{"type":"array","items":{"type":"string"}}}), &[]),
+        t("cloak_tm_reconcile_op", "Safe recovery only: reconcile an already-dispatched or reconciling operation via GET /api/intents without signing new payments.", json!({"opId":{"type":"string"}}), &["opId"]),
+    ]
+}
+pub fn taskmarket_agent_config_snippet(door_port: u16) -> Value {
+    let url = format!("http://127.0.0.1:{door_port}/v1/context/mcp");
+    json!({
+        "mcpEndpoint": url,
+        "mcpServers": { "cloak-taskmarket": { "type": "http", "url": format!("http://127.0.0.1:{door_port}/v1/context/mcp"), "headers": { "Authorization": "Bearer <YOUR_CLOAK_APP_KEY>" } } },
+        "cliExamples": [
+            "cloak taskmarket snapshot --json",
+            "cloak taskmarket browse --status open --json",
+            "cloak taskmarket workspace <TASK_ID> --json",
+            "cloak taskmarket stage --task-id <TASK_ID> --file ./out.csv --json",
+            "cloak taskmarket propose --kind submitWork --task-id <TASK_ID> --artifact-id <ARTIFACT_ID> --json",
+            "cloak taskmarket op-status <OP_ID> --json"
+        ]
+    })
+}
+pub fn is_safe_mcp_staging_path(data_dir: &Path, candidate: &Path) -> Option<PathBuf> {
+    let canon = std::fs::canonicalize(candidate).ok()?;
+    if let Ok(tm_dir) = std::fs::canonicalize(data_dir.join("taskmarket")) {
+        let ws = tm_dir.join("workspaces");
+        if canon.starts_with(&tm_dir) && !canon.starts_with(&ws) { return None; }
+    }
+    let low = canon.to_string_lossy().to_ascii_lowercase();
+    let fname = canon.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+    const BLOCKED: &[&str] = &["wallet.seal", "legal-receipts.seal", "pending-pay-", "spend-ledger", "credentials", ".cloakvault", "cli-wallet", "/.ssh/", "\\.ssh\\", "/.aws/", "\\.aws\\", "/.gnupg/", "\\.gnupg\\", "keychain"];
+    if BLOCKED.iter().any(|p| low.contains(p)) || fname == ".env" || fname.starts_with(".env.") || matches!(fname.as_str(), "id_rsa" | "id_ed25519" | "id_ecdsa") || fname.ends_with(".pem") || fname.ends_with(".p12") || fname.ends_with(".pfx") || fname.ends_with(".seal") { return None; }
+    Some(canon)
+}
+pub async fn dispatch_taskmarket_mcp_tool(
+    data_dir: &Path, name: &str, args: &Value, caller_label: Option<&str>, runtime_sync: Option<(SecurityProfile, Option<u16>, Option<String>)>,
+) -> Result<Value, (u16, &'static str, String)> {
+    let err = |e: TaskmarketError| (400u16, "taskmarket_error", e.to_string());
+    let req_str = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| (400u16, "invalid_request", format!("{k} is required")));
+    let mut c = TaskmarketController::open(data_dir.to_path_buf()).map_err(err)?;
+    if let Some((profile, tor_port, tor_unix)) = runtime_sync {
+        let eff_port = c.config.tor_socks_port.or(tor_port);
+        if c.config.security_profile != profile || c.config.tor_socks_port != eff_port || c.config.tor_socks_unix_path != tor_unix {
+            c.config.security_profile = profile; c.config.tor_socks_port = eff_port; c.config.tor_socks_unix_path = tor_unix;
+            let _ = c.save_config();
+        }
+    }
+    if name == "cloak_tm_status" {
+        let snap = c.snapshot();
+        let allow = c.config.grant.fee_allowance();
+        let pending_approvals = snap.operations.iter().filter(|o| o.phase == OpPhase::Prepared).count();
+        let interrupted_ops = snap.operations.iter().filter(|o| matches!(o.phase, OpPhase::ChallengeRequested | OpPhase::PaymentSigned | OpPhase::Dispatched | OpPhase::Reconciling)).count();
+        return Ok(json!({
+            "enabled": snap.config.enabled, "paused": snap.config.paused, "chainId": snap.config.chain_id, "networkGate": snap.network_gate,
+            "walletStatus": snap.wallet_status, "hasLegalReceipt": snap.has_legal_receipt, "allowedCategories": snap.config.grant.allowed_categories,
+            "feeAllowanceMicroUsd": allow.rolling_limit_micro_usd, "feeSpent24hMicroUsd": allow.spent_micro_usd, "feeRemaining24hMicroUsd": allow.remaining_micro_usd(),
+            "activeCommitments": snap.config.project_authority.active_task_ids.len(), "maxActiveCommitments": snap.config.grant.max_active_commitments,
+            "pendingApprovals": pending_approvals, "interruptedOps": interrupted_ops, "spendHalted": snap.last_spend_persistence_error.is_some(),
+        }));
+    }
+    if !c.config.enabled {
+        return Err((403, "taskmarket_disabled", "Taskmarket is disabled in Cloak settings; enable Taskmarket before invoking MCP Taskmarket tools.".into()));
+    }
+    match name {
+        "cloak_tm_list_tasks" => {
+            let mut filter: TaskFilter = serde_json::from_value(args.clone()).unwrap_or_default();
+            if filter.chain_id.is_none() { filter.chain_id = Some(c.config.chain_id); }
+            let auth = c.resolve_read_auth(None);
+            let raw = c.build_adapter(0).map_err(err)?.list_tasks(&filter, auth.as_ref()).await.map_err(err)?;
+            let tasks = parse_rich_task_list(&raw, Utc::now());
+            Ok(json!({ "count": tasks.len(), "tasks": tasks }))
+        }
+        "cloak_tm_get_task" => {
+            let tid = req_str("taskId")?; let auth = c.resolve_read_auth(None);
+            let raw = c.build_adapter(0).map_err(err)?.get_task(tid, auth.as_ref()).await.map_err(err)?;
+            let digest = task_terms_digest(&raw);
+            c.event_feed.task_snapshots.insert(tid.to_string(), raw.clone());
+            let detail = parse_rich_task_detail(&raw, Utc::now());
+            let workspace = if args.get("createWorkspace").and_then(Value::as_bool).unwrap_or(false) { Some(c.create_isolated_workspace(&detail).map_err(err)?) } else { None };
+            let rec = recommend_model_for_task(&detail, crate::detect_system_memory_gib().unwrap_or(16), &[]);
+            let examples = c.match_playbook_examples(detail.summary.category.as_deref().unwrap_or(""), &detail.summary.tags, 3);
+            Ok(json!({ "task": detail, "termsDigest": digest, "workspace": workspace, "recommendation": rec, "playbookExamples": examples }))
+        }
+        "cloak_tm_list_submissions" => {
+            let tid = req_str("taskId")?;
+            let list = c.list_submissions_and_verify(tid, None).await.map_err(err)?;
+            if let Some(sid) = args.get("submissionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                let manifest = c.inspect_submission_manifest(tid, sid, None).await.map_err(err)?;
+                Ok(json!({ "submissions": list, "manifest": manifest }))
+            } else { Ok(list) }
+        }
+        "cloak_tm_stage_and_check" => {
+            let (tid, src) = (req_str("taskId")?, req_str("sourcePath")?);
+            let raw_path = PathBuf::from(src);
+            let Some(path) = is_safe_mcp_staging_path(data_dir, &raw_path) else {
+                return Err((403, "permission_forbidden", "Refusing to stage sensitive credential, key, or Taskmarket internal paths.".into()));
+            };
+            let fname = args.get("fileName").and_then(Value::as_str).map(str::to_string).or_else(|| raw_path.file_name().and_then(|n| n.to_str()).map(str::to_string)).unwrap_or_else(|| "artifact.bin".into());
+            let checks: Vec<TaskCheckSpec> = args.get("checks").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+            let art = c.stage_artifact(tid, &path, &fname, args.get("mimeType").and_then(Value::as_str).unwrap_or("application/octet-stream"), args.get("role").and_then(Value::as_str).unwrap_or("final"), &checks).map_err(err)?;
+            let failing: Vec<_> = art.check_report.results.iter().filter(|r| r.status != CheckStatus::Passed).cloned().collect();
+            Ok(json!({ "artifact": art, "passedChecks": art.check_report.passed, "failingChecks": failing, "leakScan": art.leak_scan, "binaryUnscanned": art.leak_scan.binary_unscanned, "readyToPropose": art.check_report.passed && art.leak_scan.passed && art.leak_scan.secret_count == 0 }))
+        }
+        "cloak_tm_propose_action" => {
+            let req: PrepareOpRequest = serde_json::from_value(args.clone()).map_err(|e| (400u16, "invalid_request", format!("invalid propose args: {e}")))?;
+            if matches!(req.kind, OpKind::Withdraw | OpKind::SetWithdrawalAddress) { return Err((403, "permission_forbidden", "Owner-only withdrawal actions cannot be proposed via MCP.".into())); }
+            let op = match caller_label { Some(lbl) => c.prepare_op_from_agent(req, lbl), None => c.prepare_op(req) }.map_err(err)?;
+            Ok(json!({ "operation": op, "status": "awaiting_human_approval", "note": "Proposed only. Human + biometric approval in Cloak GUI is required before execution." }))
+        }
+        "cloak_tm_list_ops" => {
+            let phase_f = args.get("phase").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase());
+            let tid_f = args.get("taskId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(25).clamp(1, 100) as usize;
+            let ops: Vec<_> = c.journal.operations().iter().filter(|o| {
+                phase_f.as_deref().is_none_or(|p| serde_json::to_value(o.phase).ok().and_then(|v| v.as_str().map(|s| s.eq_ignore_ascii_case(p))).unwrap_or(false))
+                    && tid_f.is_none_or(|t| o.task_id.as_deref() == Some(t))
+            }).take(limit).cloned().collect();
+            Ok(json!({ "count": ops.len(), "operations": ops }))
+        }
+        "cloak_tm_get_op" => {
+            let id = Uuid::parse_str(req_str("opId")?).map_err(|_| (400u16, "invalid_request", "invalid opId UUID".into()))?;
+            let op = c.journal.get(id).cloned().ok_or_else(|| (404u16, "not_found", format!("operation {id} not found")))?;
+            Ok(json!({ "operation": op }))
+        }
+        "cloak_tm_action_queue" => {
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as u32;
+            let cursor = args.get("cursor").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let adp = c.build_adapter(0).map_err(err)?;
+            let mut raw = c.get_action_queue(adp.as_ref(), limit, cursor, None).await.map_err(err)?;
+            if let Some(items) = raw.get_mut("items").and_then(Value::as_array_mut) {
+                for item in items {
+                    if let Some(s) = item.get("action").or_else(|| item.get("command")).and_then(Value::as_str) {
+                        item["safeKind"] = json!(PendingActionKind::parse(s));
+                    }
+                }
+            }
+            Ok(raw)
+        }
+        "cloak_tm_poll_events" => {
+            let tids: Vec<String> = args.get("trackedTaskIds").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let adp = c.build_adapter(0).map_err(err)?;
+            let added = c.poll_events(adp.as_ref(), &tids, None).await.map_err(err)?;
+            Ok(json!({ "addedCount": added.len(), "added": added, "totalEvents": c.event_feed.events.len() }))
+        }
+        "cloak_tm_reconcile_op" => {
+            let id = Uuid::parse_str(req_str("opId")?).map_err(|_| (400u16, "invalid_request", "invalid opId UUID".into()))?;
+            let Some(existing) = c.journal.get(id) else { return Err((404, "not_found", format!("operation {id} not found"))); };
+            if !matches!(existing.phase, OpPhase::ChallengeRequested | OpPhase::PaymentSigned | OpPhase::Dispatched | OpPhase::Reconciling) {
+                return Err((403, "permission_forbidden", format!("Cannot reconcile op in phase {:?} via MCP; only in-flight or reconciling ops may be reconciled.", existing.phase)));
+            }
+            let adp = c.build_adapter(existing.approved_max_micro_usd).map_err(err)?;
+            let op = c.resume_operation(id, adp.as_ref(), None).await.map_err(err)?;
+            Ok(json!({ "operation": op }))
+        }
+        _ => Err((400, "unknown_tool", format!("Unknown Taskmarket MCP tool '{name}'"))),
+    }
+}
+// ---- Mobile Companion Control API Projection & Actions (macOS + Windows + Linux) ----
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct CompanionTaskmarketTask {
+    pub id: String, pub title: String, #[serde(skip_serializing_if = "Option::is_none")] pub requester: Option<String>, pub status: String,
+    #[serde(rename = "rewardMicroUSD")] pub reward_micro_usd: u64, #[serde(rename = "formattedRewardUSD")] pub formatted_reward_usd: String,
+    pub progress: Option<f64>, pub can_cancel: bool, pub can_accept: bool, pub created_at: String, pub expires_at: Option<String>,
+    pub tx_hash: Option<String>, pub detail: String, #[serde(skip_serializing_if = "Option::is_none")] pub pending_approval_id: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pub op_kind: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct CompanionTaskmarketStatus {
+    pub status: String, pub can_control: bool, pub worker_enabled: bool, pub auto_accept: bool, #[serde(rename = "pausedByQoS")] pub paused_by_qos: bool,
+    pub active_task_count: usize, pub queued_task_count: usize, pub completed_task_count: usize,
+    #[serde(rename = "totalEarnedMicroUSD")] pub total_earned_micro_usd: u64, #[serde(rename = "formattedEarnedUSD")] pub formatted_earned_usd: String,
+    #[serde(rename = "pendingEscrowMicroUSD")] pub pending_escrow_micro_usd: u64, #[serde(rename = "formattedPendingUSD")] pub formatted_pending_usd: String,
+    pub settlement: String, #[serde(skip_serializing_if = "Option::is_none")] pub active_model: Option<String>, pub detail: String, pub active_tasks: Vec<CompanionTaskmarketTask>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct CompanionTaskmarketTasksPage { pub tasks: Vec<CompanionTaskmarketTask>, pub next_cursor: Option<String> }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct CompanionTaskmarketActionOutcome {
+    pub status_code: u16, #[serde(skip_serializing_if = "Option::is_none")] pub error: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pub message: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub taskmarket: Option<CompanionTaskmarketStatus>, #[serde(skip_serializing_if = "Option::is_none")] pub enqueue_approval: Option<Value>, #[serde(skip_serializing_if = "Option::is_none")] pub cancel_approval_id: Option<String>,
+}
+fn companion_contains_leak(raw: &str) -> bool {
+    const FRAGS: &[&str] = &["/users/", "/library/", "/volumes/", "/private/var/", "/var/", "c:/users/", "/appdata/", "c:/programdata/", "/home/", "/root/", "file://", "~/", "privatekeyhex", "private_key", "seedphrase", "seed_phrase", "mnemonic", "nsec1", "xprv", "sk-", "inf_", "vk-"];
+    let norm = raw.to_ascii_lowercase().replace("\\/", "/").replace("\\\\", "/").replace('\\', "/");
+    FRAGS.iter().any(|f| norm.contains(f)) || raw.as_bytes().windows(66).any(|w| w[0] == b'0' && matches!(w[1], b'x' | b'X') && w[2..].iter().all(u8::is_ascii_hexdigit))
+}
+fn companion_clean(raw: &str, max_chars: usize, fallback: &str) -> String {
+    let t = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.is_empty() || companion_contains_leak(&t) { return fallback.chars().take(max_chars).collect(); }
+    let mut out: String = t.chars().take(max_chars).collect(); if t.chars().count() > max_chars && max_chars > 1 { out.pop(); out.push('…'); } out
+}
+fn companion_settlement_label(chain_id: u64) -> String { network_spec_for_chain(chain_id).map(|s| format!("{} {} · {}", s.display_name.trim_end_matches(" Mainnet"), s.token_symbol, if s.rail == PaymentRail::MppTempo { "MPP" } else { "x402" })).unwrap_or_else(|| format!("Chain {chain_id} · x402")) }
+fn companion_tx_hash(raw: Option<&str>) -> Option<String> { raw.map(str::trim).filter(|s| s.len() == 66 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_string) }
+fn companion_task_from_op(op: &TaskmarketOperation, now: DateTime<Utc>, can_accept_gate: bool) -> CompanionTaskmarketTask {
+    let expired = op.phase == OpPhase::Prepared && op.approval_expires_at.is_some_and(|exp| now >= exp);
+    let (status, progress) = match op.phase {
+        OpPhase::Prepared if expired => ("expired", None), OpPhase::Prepared => ("offered", None), OpPhase::Approved => ("queued", Some(0.15)),
+        OpPhase::ChallengeRequested => ("running", Some(0.4)), OpPhase::PaymentSigned => ("running", Some(0.6)), OpPhase::Dispatched => ("running", Some(0.75)), OpPhase::Reconciling => ("verifying", Some(0.85)),
+        OpPhase::Completed => (if matches!(op.kind, OpKind::AcceptSubmission | OpKind::AcceptSubmissions | OpKind::SettleTask | OpKind::Withdraw | OpKind::RefundExpired) { "paid" } else { "completed" }, Some(1.0)),
+        OpPhase::Failed => ("failed", None), OpPhase::Cancelled => ("cancelled", None),
+    };
+    let reward = if op.escrow_micro_usd > 0 { op.escrow_micro_usd } else if op.approved_max_micro_usd > 0 { op.approved_max_micro_usd } else { op.fee_ceiling_micro_usd };
+    let requester = op.proposed_by.as_deref().or(op.worker_address.as_deref()).map(|r| if is_valid_evm_address(r) { format!("{}…{}", &r[..6], &r[r.len() - 4..]) } else { companion_clean(r, 60, "Taskmarket") });
+    let detail_raw = if op.remote_approval_id.is_some() && status == "offered" { "Awaiting Face ID approval in Approvals" } else { op.user_message.as_deref().or(op.last_error.as_deref()).unwrap_or(op.exact_effect.as_str()) };
+    CompanionTaskmarketTask {
+        id: op.op_id.to_string(), title: companion_clean(&op.approval_summary, 120, "Taskmarket action"), requester, status: status.into(),
+        reward_micro_usd: reward, formatted_reward_usd: crate::spend_guard::format_micro_usd(reward), progress,
+        can_cancel: matches!(op.phase, OpPhase::Prepared | OpPhase::Approved | OpPhase::ChallengeRequested), can_accept: op.phase == OpPhase::Prepared && !expired && can_accept_gate,
+        created_at: op.created_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), expires_at: op.approval_expires_at.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        tx_hash: companion_tx_hash(op.payment_tx_hash.as_deref().or(op.refund_tx_hash.as_deref())), detail: companion_clean(detail_raw, 240, "Supervised Taskmarket action"),
+        pending_approval_id: (op.phase == OpPhase::Prepared && !expired).then(|| op.remote_approval_id.clone()).flatten(),
+        op_kind: serde_json::to_value(op.kind).ok().and_then(|v| v.as_str().map(str::to_string)),
+    }
+}
+impl TaskmarketController {
+    fn sync_runtime_profile(&mut self, profile: SecurityProfile, tor_port: Option<u16>, tor_unix: Option<String>) {
+        let eff_port = self.config.tor_socks_port.or(tor_port);
+        if self.config.security_profile != profile || self.config.tor_socks_port != eff_port || self.config.tor_socks_unix_path != tor_unix { self.config.security_profile = profile; self.config.tor_socks_port = eff_port; self.config.tor_socks_unix_path = tor_unix; let _ = self.save_config(); }
+    }
+    fn companion_setup_flags(&self) -> (bool, bool, bool, bool) {
+        let ws = self.wallet_status(); let has_legal = self.config.wallet.wallet_address.as_deref().and_then(|w| self.active_legal_receipt_for(w)).is_some();
+        (ws.key_stored_in_vault, has_legal, self.effective_spend_persistence_error().is_some(), self.config.security_profile == SecurityProfile::PrivateCloud)
+    }
+    pub fn companion_status(&self, active_model: Option<&str>, paused_by_qos: bool) -> CompanionTaskmarketStatus {
+        let (now, (wallet_ok, has_legal, corrupt, gate_ok)) = (Utc::now(), self.companion_setup_flags());
+        let all_tasks: Vec<_> = self.journal.operations().iter().map(|o| companion_task_from_op(o, now, gate_ok && wallet_ok && has_legal && !corrupt)).collect();
+        let active_n = all_tasks.iter().filter(|t| matches!(t.status.as_str(), "running" | "verifying")).count();
+        let queued_n = all_tasks.iter().filter(|t| matches!(t.status.as_str(), "offered" | "queued")).count();
+        let completed_n = all_tasks.iter().filter(|t| matches!(t.status.as_str(), "completed" | "paid")).count().max(self.playbook.iter().filter(|p| p.accepted).count());
+        let total_earned = self.playbook.iter().filter(|p| p.accepted).map(|p| p.net_reward_micro_usd.saturating_add(p.bonus_micro_usd)).fold(0u64, u64::saturating_add);
+        let pending_escrow = self.journal.operations().iter().filter(|o| matches!(o.phase, OpPhase::Prepared | OpPhase::Approved | OpPhase::ChallengeRequested | OpPhase::PaymentSigned | OpPhase::Dispatched | OpPhase::Reconciling)).map(|o| o.escrow_micro_usd.saturating_add(o.fee_ceiling_micro_usd)).fold(0u64, u64::saturating_add);
+        let settlement = companion_settlement_label(self.config.chain_id);
+        let (status, can_control, detail) = if corrupt { ("error", false, "Spend ledger quarantined — reset in Cloak Desktop".into()) }
+            else if !wallet_ok { ("not_set_up", false, "Create a dedicated Taskmarket vault wallet in Cloak Desktop".into()) }
+            else if !has_legal { ("not_set_up", false, "Accept Taskmarket legal terms in Cloak Desktop".into()) }
+            else if !gate_ok { ("stopped", false, "Switch Cloak Desktop to All modes to enable Taskmarket".into()) }
+            else if paused_by_qos && self.config.enabled && !self.config.paused { ("paused_qos", true, "Paused by battery, thermal, or Quiet Hours QoS".into()) }
+            else if self.config.enabled && !self.config.paused { ("running", true, if active_n + queued_n > 0 { format!("{active_n} active · {queued_n} awaiting approval · {settlement}") } else { format!("Listening for supervised tasks · {settlement}") }) }
+            else { ("stopped", true, if self.config.paused { "Earning paused — active commitments kept intact".into() } else { format!("Ready to start · {settlement}") }) };
+        let mut prioritized = all_tasks;
+        prioritized.sort_by_key(|t| match t.status.as_str() { "running" | "verifying" => 0u8, "offered" | "queued" => 1, _ => 2 });
+        prioritized.truncate(10);
+        CompanionTaskmarketStatus {
+            status: status.into(), can_control, worker_enabled: self.config.enabled && !self.config.paused, auto_accept: !self.config.grant.ask_claim, paused_by_qos,
+            active_task_count: active_n, queued_task_count: queued_n, completed_task_count: completed_n,
+            total_earned_micro_usd: total_earned, formatted_earned_usd: crate::spend_guard::format_micro_usd(total_earned),
+            pending_escrow_micro_usd: pending_escrow, formatted_pending_usd: crate::spend_guard::format_micro_usd(pending_escrow),
+            settlement, active_model: active_model.map(|m| companion_clean(m, 120, "")).filter(|m| !m.is_empty()), detail: companion_clean(&detail, 240, "Taskmarket"), active_tasks: prioritized,
+        }
+    }
+    pub fn companion_tasks_page(&self, limit: usize, cursor: Option<&str>) -> CompanionTaskmarketTasksPage {
+        let (now, (wallet_ok, has_legal, corrupt, gate_ok)) = (Utc::now(), self.companion_setup_flags());
+        let (lim, offset, ops) = (limit.clamp(1, 100), cursor.and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(0), self.journal.operations());
+        let tasks: Vec<_> = ops.iter().skip(offset).take(lim).map(|o| companion_task_from_op(o, now, gate_ok && wallet_ok && has_legal && !corrupt)).collect();
+        CompanionTaskmarketTasksPage { next_cursor: (offset + tasks.len() < ops.len()).then(|| (offset + tasks.len()).to_string()), tasks }
+    }
+}
+fn tm_companion_err(code: u16, err: &str, msg: &str) -> CompanionTaskmarketActionOutcome {
+    CompanionTaskmarketActionOutcome { status_code: code, error: Some(err.into()), message: Some(msg.into()), detail: Some(msg.into()), taskmarket: None, enqueue_approval: None, cancel_approval_id: None }
+}
+pub fn companion_taskmarket_status(data_dir: &Path, profile: SecurityProfile, tor_port: Option<u16>, tor_unix: Option<String>, active_model: Option<&str>, paused_by_qos: bool) -> Result<CompanionTaskmarketStatus, TaskmarketError> {
+    let mut c = TaskmarketController::open(data_dir.to_path_buf())?; c.sync_runtime_profile(profile, tor_port, tor_unix); Ok(c.companion_status(active_model, paused_by_qos))
+}
+pub fn companion_taskmarket_control(data_dir: &Path, profile: SecurityProfile, tor_port: Option<u16>, tor_unix: Option<String>, action: Option<&str>, auto_accept: Option<bool>, active_model: Option<&str>, paused_by_qos: bool) -> Result<CompanionTaskmarketActionOutcome, TaskmarketError> {
+    let mut c = TaskmarketController::open(data_dir.to_path_buf())?; c.sync_runtime_profile(profile, tor_port, tor_unix);
+    let act = action.unwrap_or("").trim().to_ascii_lowercase();
+    if (matches!(act.as_str(), "start" | "resume") || auto_accept == Some(true)) && profile != SecurityProfile::PrivateCloud {
+        return Ok(tm_companion_err(403, "security_profile_blocked", "Switch Cloak Desktop to All modes before enabling Taskmarket or auto-claim."));
+    }
+    if matches!(act.as_str(), "start" | "resume") {
+        let (wallet_ok, has_legal, corrupt, _) = c.companion_setup_flags();
+        if corrupt { return Ok(tm_companion_err(409, "taskmarket_not_ready", "Spend ledger is quarantined. Reset it in Cloak Desktop first.")); }
+        if !wallet_ok { return Ok(tm_companion_err(409, "taskmarket_not_ready", "Create a dedicated Taskmarket vault wallet in Cloak Desktop first.")); }
+        if !has_legal { return Ok(tm_companion_err(409, "taskmarket_not_ready", "Accept Taskmarket legal terms in Cloak Desktop first.")); }
+    }
+    match act.as_str() {
+        "start" | "resume" => { c.config.enabled = true; c.config.paused = false; } "stop" => { c.config.enabled = false; c.config.paused = true; }
+        "pause" => { c.config.paused = true; } "configure" | "" => {} _ => return Ok(tm_companion_err(400, "invalid_request", "Unsupported Taskmarket control action.")),
+    }
+    if let Some(aa) = auto_accept { c.config.grant.ask_claim = !aa; }
+    c.save_config()?;
+    Ok(CompanionTaskmarketActionOutcome { status_code: 200, error: None, message: None, detail: None, taskmarket: Some(c.companion_status(active_model, paused_by_qos)), enqueue_approval: None, cancel_approval_id: None })
+}
+pub fn companion_taskmarket_task_action(data_dir: &Path, profile: SecurityProfile, tor_port: Option<u16>, tor_unix: Option<String>, task_or_op_id: &str, action: &str, active_model: Option<&str>, paused_by_qos: bool) -> Result<CompanionTaskmarketActionOutcome, TaskmarketError> {
+    let mut c = TaskmarketController::open(data_dir.to_path_buf())?; c.sync_runtime_profile(profile, tor_port, tor_unix);
+    let act = action.trim().to_ascii_lowercase();
+    if act == "accept" && profile != SecurityProfile::PrivateCloud { return Ok(tm_companion_err(403, "security_profile_blocked", "Switch Cloak Desktop to All modes before accepting Taskmarket actions.")); }
+    let Some(mut op) = Uuid::parse_str(task_or_op_id).ok().and_then(|id| c.journal.get(id).cloned()).or_else(|| c.journal.operations().iter().find(|o| o.task_id.as_deref() == Some(task_or_op_id) && o.phase == OpPhase::Prepared).cloned()).or_else(|| c.journal.operations().iter().find(|o| o.task_id.as_deref() == Some(task_or_op_id)).cloned())
+        else { return Ok(tm_companion_err(404, "task_not_found", "Taskmarket operation not found or expired.")); };
+    match act.as_str() {
+        "accept" => {
+            let (wallet_ok, has_legal, corrupt, _) = c.companion_setup_flags();
+            if corrupt || !wallet_ok || !has_legal { return Ok(tm_companion_err(409, "taskmarket_not_ready", "Finish Taskmarket wallet & legal setup in Cloak Desktop first.")); }
+            if op.phase != OpPhase::Prepared { return Ok(tm_companion_err(409, "task_already_decided", "Taskmarket action has already been decided or executed.")); }
+            if op.approval_expires_at.is_some_and(|exp| Utc::now() >= exp) { return Ok(tm_companion_err(409, "task_expired", "Taskmarket approval window expired; re-prepare on Cloak Desktop.")); }
+            if c.config.require_biometric_on_financial_ops || op.kind.is_financial() || op.escrow_micro_usd > 0 || op.fee_ceiling_micro_usd > 0 {
+                let (approval_id, reused) = match op.remote_approval_id.clone() { Some(id) => (id, true), None => { let id = Uuid::new_v4().to_string().to_lowercase(); op.remote_approval_id = Some(id.clone()); op.updated_at = Utc::now(); c.journal.upsert_and_persist(op.clone())?; (id, false) } };
+                let (amount, settlement) = (if op.escrow_micro_usd > 0 { op.escrow_micro_usd } else { op.approved_max_micro_usd.max(op.fee_ceiling_micro_usd) }, companion_settlement_label(op.chain_id));
+                let draft = (!reused).then(|| json!({
+                    "id": approval_id, "kind": "taskmarket_action", "title": companion_clean(&op.approval_summary, 120, "Taskmarket Action"), "summary": companion_clean(&op.exact_effect, 240, "Approve supervised Taskmarket action"),
+                    "amountMicroUSD": amount, "formattedAmount": crate::spend_guard::format_micro_usd(amount), "sourceRail": "Taskmarket Vault", "destinationRail": settlement, "destinationAddress": op.worker_address.as_deref().filter(|a| is_valid_evm_address(a)),
+                    "reason": "Face ID co-sign required for Taskmarket action.", "ttlSeconds": 300,
+                    "privacyMetadata": { "protocolBadge": format!("Taskmarket · {}", companion_settlement_label(op.chain_id)), "torRouted": c.config.require_tor, "spendGuardrailCap": crate::spend_guard::format_micro_usd(c.config.grant.rolling_fee_allowance_micro_usd), "formalModelRef": "TaskmarketSupervisionGate.tla" }
+                }));
+                Ok(CompanionTaskmarketActionOutcome { status_code: 200, error: None, message: None, detail: None, taskmarket: Some(c.companion_status(active_model, paused_by_qos)), enqueue_approval: draft, cancel_approval_id: None })
+            } else {
+                c.approve_op_with_biometric(op.op_id, op.artifact_id.as_deref(), false)?;
+                Ok(CompanionTaskmarketActionOutcome { status_code: 200, error: None, message: None, detail: None, taskmarket: Some(c.companion_status(active_model, paused_by_qos)), enqueue_approval: None, cancel_approval_id: None })
+            }
+        }
+        "decline" | "cancel" => {
+            if !matches!(op.phase, OpPhase::Prepared | OpPhase::Approved | OpPhase::Failed | OpPhase::ChallengeRequested) { return Ok(tm_companion_err(409, "task_not_cancelable", "Taskmarket operation is already settled or in-flight and cannot be cancelled.")); }
+            let cancel_approval = op.remote_approval_id.clone(); let mut cancelled = c.cancel_op(op.op_id)?;
+            if cancelled.remote_approval_id.take().is_some() { c.journal.upsert_and_persist(cancelled)?; }
+            Ok(CompanionTaskmarketActionOutcome { status_code: 200, error: None, message: None, detail: None, taskmarket: Some(c.companion_status(active_model, paused_by_qos)), enqueue_approval: None, cancel_approval_id: cancel_approval })
+        }
+        _ => Ok(tm_companion_err(400, "invalid_request", "Unsupported Taskmarket task action.")),
+    }
+}
+pub async fn companion_resolve_taskmarket_approval(data_dir: &Path, approval_id: &str, decision: &str, biometric_verified: bool, spend_policy: &SpendPolicy) -> Result<bool, TaskmarketError> {
+    let mut c = TaskmarketController::open(data_dir.to_path_buf())?;
+    let Some(mut op) = c.journal.operations().iter().find(|o| o.remote_approval_id.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(approval_id))).cloned() else { return Ok(false); };
+    match decision {
+        "approved" if biometric_verified && op.phase == OpPhase::Prepared => {
+            op.remote_approval_id = None; c.journal.upsert_and_persist(op.clone())?;
+            let approved = c.approve_op_with_biometric(op.op_id, op.artifact_id.as_deref(), true)?;
+            if let Some(signer) = c.load_vault_signer()? && let Ok(adp) = c.build_adapter(approved.approved_max_micro_usd) { let _ = c.execute_op(approved.op_id, adp.as_ref(), &signer, None, spend_policy).await; }
+            Ok(true)
+        }
+        "rejected" if op.phase == OpPhase::Prepared => { let mut cancelled = c.cancel_op(op.op_id)?; cancelled.remote_approval_id = None; c.journal.upsert_and_persist(cancelled)?; Ok(true) }
+        "cancelled" | "expired" => { op.remote_approval_id = None; op.updated_at = Utc::now(); c.journal.upsert_and_persist(op)?; Ok(true) }
+        _ => Ok(false),
+    }
+}
 #[cfg(test)] #[path = "taskmarket_tests.rs"] mod tests;

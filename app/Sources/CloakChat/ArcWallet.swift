@@ -74,9 +74,9 @@ public struct CircleGatewayEstimate: Sendable, Equatable, Decodable {
 
 public struct CircleGatewayTransferStatus: Sendable, Equatable, Decodable { public let transferId: String, status: String, mintTxHash: String?, hasAttestation: Bool }
 
-/// Shared owner-only corrupt-file quarantine helper used by `SpendLedger` and `QuarantinedJSONJournal`.
-enum CorruptFileQuarantine {
-    static func existing(beside file: URL, matching data: Data? = nil) -> URL? {
+/// Shared owner-only corrupt-file quarantine helper used by `SpendLedger`, `PermissionCenter`, and `QuarantinedJSONJournal`.
+public enum CorruptFileQuarantine {
+    public static func existing(beside file: URL, matching data: Data? = nil) -> URL? {
         let dir = file.deletingLastPathComponent(), prefix = "\(file.deletingPathExtension().lastPathComponent).corrupt-"
         guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return nil }
         for item in items.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) where item.lastPathComponent.hasPrefix(prefix) {
@@ -85,7 +85,7 @@ enum CorruptFileQuarantine {
         return nil
     }
 
-    static func save(_ data: Data, beside file: URL, deduplicate: Bool = true) -> URL? {
+    public static func save(_ data: Data, beside file: URL, deduplicate: Bool = true) -> URL? {
         if deduplicate, let found = existing(beside: file, matching: data) { return found }
         let dir = file.deletingLastPathComponent(); try? Places.makeOwnerOnly(dir)
         let f = ISO8601DateFormatter(); f.formatOptions = [.withFullDate, .withTime, .withDashSeparatorInDate]
@@ -111,14 +111,20 @@ struct QuarantinedJSONJournal<Payload: Codable & Sendable>: Sendable {
     }
 
     func save(_ payload: Payload) {
+        _ = try? saveChecked(payload)
+    }
+
+    func saveChecked(_ payload: Payload) throws {
         if FileManager.default.fileExists(atPath: file.path) {
-            guard let existing = try? Data(contentsOf: file), (try? JSONDecoder().decode(Payload.self, from: existing)) != nil else {
-                if let corruptBytes = try? Data(contentsOf: file) { _ = CorruptFileQuarantine.save(corruptBytes, beside: file) }
-                return
+            let existing = try Data(contentsOf: file)
+            if (try? JSONDecoder().decode(Payload.self, from: existing)) == nil {
+                _ = CorruptFileQuarantine.save(existing, beside: file)
+                throw NSError(domain: "sh.regents.cloak.journal", code: 1, userInfo: [NSLocalizedDescriptionKey: "Refused to overwrite corrupt \(label); original bytes quarantined."])
             }
         }
-        try? Places.makeOwnerOnly(file.deletingLastPathComponent())
-        if let data = try? JSONEncoder().encode(bound(payload)) { try? Places.writeOwnerOnlyAtomically(data, to: file) }
+        try Places.makeOwnerOnly(file.deletingLastPathComponent())
+        let data = try JSONEncoder().encode(bound(payload))
+        try Places.writeOwnerOnlyAtomically(data, to: file)
     }
 
     func acknowledgeAndResetCorruptJournal() -> URL? {
@@ -129,6 +135,20 @@ struct QuarantinedJSONJournal<Payload: Codable & Sendable>: Sendable {
         if let data = try? JSONEncoder().encode(empty) { try? Places.writeOwnerOnlyAtomically(data, to: file) }
         return backupURL
     }
+}
+
+public struct ArcClaimedBurnsJournal: Sendable {
+    public let file: URL
+    public init(file: URL) { self.file = file }
+    private var store: QuarantinedJSONJournal<[String]> {
+        QuarantinedJSONJournal(file: file, label: "Arc claimed burns journal", empty: []) { Array(Set($0.map { $0.lowercased() })).sorted() }
+    }
+    public func loadChecked() -> (hashes: Set<String>, corruption: CorruptLedgerState?) {
+        let loaded = store.loadChecked()
+        return (Set(loaded.payload.map { $0.lowercased() }), loaded.corruption)
+    }
+    public func save(_ hashes: Set<String>) throws { try store.saveChecked(Array(hashes).sorted()) }
+    @discardableResult public func acknowledgeAndResetCorruptJournal() -> URL? { store.acknowledgeAndResetCorruptJournal() }
 }
 
 public struct ArcBridgeJournal: Sendable {

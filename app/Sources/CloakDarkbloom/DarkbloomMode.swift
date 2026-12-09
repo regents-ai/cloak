@@ -105,6 +105,7 @@ public final class DarkbloomMode {
     @ObservationIgnored private var lastSetupState: String?; @ObservationIgnored private var observedServingSignature: String?; @ObservationIgnored private var lastEarningsKey: String?
     @ObservationIgnored private var lastSetupReadAt: Date?; @ObservationIgnored private var lastCloakActionAt: Date?; @ObservationIgnored private var lastEarningsAt: Date?
     @ObservationIgnored private var startGeneration: UInt64 = 0; @ObservationIgnored private var followGeneration: UInt64 = 0
+    @ObservationIgnored private var earningsGeneration: UInt64 = 0
 
     public init(parts: Parts) { self.parts = parts; self.chosenModelID = parts.loadChosenModel() }
 
@@ -256,14 +257,14 @@ public final class DarkbloomMode {
         }
         let revKey = "\(snapshot?.accountRevision ?? "")|\(snapshot?.resourceRevision ?? "")"
         if !force, lastEarningsKey == revKey, let at = lastEarningsAt, Date.now.timeIntervalSince(at) < 30 { return }
-        lastEarningsKey = revKey; lastEarningsAt = .now; earningsTask?.cancel(); refreshingEarnings = true
+        lastEarningsKey = revKey; lastEarningsAt = .now; earningsTask?.cancel(); earningsGeneration &+= 1; let gen = earningsGeneration; refreshingEarnings = true
         earningsTask = Task {
-            defer { refreshingEarnings = false }
+            defer { if self.earningsGeneration == gen { self.refreshingEarnings = false } }
             do throws(DarkbloomError) {
-                let fetched = try await control.cloud(); guard !Task.isCancelled else { return }
+                let fetched = try await control.cloud(); guard !Task.isCancelled, self.earningsGeneration == gen else { return }
                 cloudEarnings = fetched; cloudEarningsError = fetched.error; earningsUpdatedAt = .now
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.earningsGeneration == gen else { return }
                 if case .refused(let reason) = error { cloudEarningsError = reason }
                 else { cloudEarningsError = "Couldn't refresh earnings right now." }
             }
@@ -273,7 +274,7 @@ public final class DarkbloomMode {
     public func signInAccount() { failure = nil; ask(.accountSignIn, failing: "Couldn't sign in") }
 
     public func close() {
-        isWindowOpen = false; isFollowing = false; refreshingModels = false; modelRefreshError = nil; shownKey = nil
+        isWindowOpen = false; isFollowing = false; refreshingModels = false; refreshingEarnings = false; earningsGeneration &+= 1; modelRefreshError = nil; shownKey = nil; installingUpdate = false
         for t in [following, pricingTask, capabilitiesTask, modelRefreshTask, earningsTask] { t?.cancel() }
         following = nil; pricingTask = nil; capabilitiesTask = nil; modelRefreshTask = nil; earningsTask = nil
         if case .installing = runtime { runtime = .offline }
@@ -283,6 +284,7 @@ public final class DarkbloomMode {
     public func install(updating: Bool = false) {
         failure = nil; installingUpdate = updating; runtime = .installing(0)
         follow {
+            defer { self.installingUpdate = false }
             do throws(DarkbloomFailure) { try await self.parts.install { self.runtime = .installing($0) } }
             catch { self.runtime = .refused(error); return }
             await self.look(ensuring: true)
@@ -369,10 +371,21 @@ public final class DarkbloomMode {
     public func enforceSecurityProfile(allowsNetworkServing: Bool) {
         guard !allowsNetworkServing else { return }
         localBurstResumeTask?.cancel(); localBurstResumeTask = nil
-        let hadNetworkIntent = alsoServe || servingMode == .network || pausedByQoS || localBurstYielded
+        pricingTask?.cancel(); pricingTask = nil
+        earningsTask?.cancel(); earningsTask = nil; earningsGeneration &+= 1; refreshingEarnings = false
+        if case .installing = runtime {
+            following?.cancel(); following = nil; followGeneration &+= 1; isFollowing = false
+            installingUpdate = false; runtime = .offline
+        }
+        let wasNetwork = (servingMode == .network)
+        let hadNetworkIntent = alsoServe || wasNetwork || pausedByQoS || localBurstYielded
         alsoServe = false; pausedByQoS = false; localBurstYielded = false
-        if servingMode == .network { setServingMode(.localOnly) }
-        else if hadNetworkIntent, isOn { stop() }
+        if wasNetwork {
+            setServingMode(.localOnly)
+            if recommended?.downloaded != true && (isOn || starting) { stop() }
+        } else if hadNetworkIntent, isOn || starting {
+            stop()
+        }
     }
 
     public func endLocalPriorityBurst(resumeAfterSeconds: Double = 30) {

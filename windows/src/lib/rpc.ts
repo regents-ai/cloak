@@ -13,8 +13,29 @@ export async function rpc<T>(cmd: string, args?: Record<string, unknown>, devFal
   throw new Error(`Command ${cmd} requires the Regents Cloak desktop runtime.`);
 }
 
-export const onEvent = async <T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> =>
-  isTauriRuntime() ? listen<T>(eventName, (e) => handler(e.payload)) : () => {};
+const DEV_BUS = import.meta.env.DEV ? new EventTarget() : null;
+export function emitDevTauriEvent<T>(eventName: string, payload: T): void {
+  if (import.meta.env.DEV && !isTauriRuntime() && DEV_BUS) {
+    DEV_BUS.dispatchEvent(new CustomEvent(eventName, { detail: payload }));
+  }
+}
 
-export const onSignal = async (eventName: string, handler: () => void): Promise<UnlistenFn> =>
-  isTauriRuntime() ? listen(eventName, () => handler()) : () => {};
+export const onEvent = async <T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> => {
+  if (isTauriRuntime()) return listen<T>(eventName, (e) => handler(e.payload));
+  if (import.meta.env.DEV && DEV_BUS) {
+    const fn = (ev: Event) => handler((ev as CustomEvent<T>).detail);
+    DEV_BUS.addEventListener(eventName, fn);
+    return () => DEV_BUS.removeEventListener(eventName, fn);
+  }
+  return () => {};
+};
+
+export const onSignal = async (eventName: string, handler: () => void): Promise<UnlistenFn> => {
+  if (isTauriRuntime()) return listen(eventName, () => handler());
+  if (import.meta.env.DEV && DEV_BUS) {
+    const fn = () => handler();
+    DEV_BUS.addEventListener(eventName, fn);
+    return () => DEV_BUS.removeEventListener(eventName, fn);
+  }
+  return () => {};
+};

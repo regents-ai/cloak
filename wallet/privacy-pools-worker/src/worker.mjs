@@ -18,14 +18,34 @@ for (const method of ["log", "info", "warn", "error", "debug"]) {
 
 let volatileSessionKeys = null;
 let nextBrokerReqId = 1;
+const MAX_PENDING_BROKER_REQUESTS = 64;
+const BROKER_REQUEST_TIMEOUT_MS = 120_000;
 const pendingBrokerRequests = new Map();
+let commandQueue = Promise.resolve();
 
 const writeMessage = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
 
 function brokerHttp({ role, opId, method, url, headers = {}, bodyBase64 = null }) {
+  if (pendingBrokerRequests.size >= MAX_PENDING_BROKER_REQUESTS) {
+    return Promise.reject(new Error("Too many concurrent broker_http requests"));
+  }
   const id = nextBrokerReqId++;
   return new Promise((resolve, reject) => {
-    pendingBrokerRequests.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      pendingBrokerRequests.delete(id);
+      reject(new Error(`broker_http request ${id} timed out`));
+    }, BROKER_REQUEST_TIMEOUT_MS);
+    if (typeof timer.unref === "function") timer.unref();
+    pendingBrokerRequests.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
     writeMessage({ type: "broker_http", id, role, opId, method, url, headers, bodyBase64 });
   });
 }
@@ -153,19 +173,26 @@ rl.on("line", (rawLine) => {
   }
 
   if (msg.type === "cmd") {
-    handleCommand(msg.op, msg.params ?? {})
-      .then((ok) => writeMessage({ type: "reply", id: msg.id, ok }))
-      .catch((err) =>
+    commandQueue = commandQueue.then(async () => {
+      try {
+        const ok = await handleCommand(msg.op, msg.params ?? {});
+        writeMessage({ type: "reply", id: msg.id, ok });
+      } catch (err) {
         writeMessage({
           type: "reply",
           id: msg.id,
           error: { code: "worker-error", message: scrubLog(err instanceof Error ? err.message : String(err)) },
-        }),
-      );
+        });
+      }
+    });
   }
 });
 
 const shutdown = () => {
+  for (const [, pending] of pendingBrokerRequests) {
+    pending.reject(new Error("worker shutting down"));
+  }
+  pendingBrokerRequests.clear();
   wipeSessionKeys();
   process.exit(0);
 };

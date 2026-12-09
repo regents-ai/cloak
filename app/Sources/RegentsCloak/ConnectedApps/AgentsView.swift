@@ -15,11 +15,26 @@ struct AgentsView: View {
     let showFunds: () -> Void
     @Binding var pendingInspectRequestID: UUID?
 
-    @State private var showingAddApp = false
-    @State private var configuringAppID: UUID?
+    enum ActiveSheet: Identifiable {
+        case addApp
+        case firewallTest
+        case configureApp(UUID)
+        case inspectReceipt(SentCloudReceipt)
+        case requestTexts(AgentRequest.ID)
+
+        var id: String {
+            switch self {
+            case .addApp: "add-app"
+            case .firewallTest: "firewall-test"
+            case .configureApp(let id): "configure-\(id.uuidString)"
+            case .inspectReceipt(let r): "receipt-\(r.id.uuidString)"
+            case .requestTexts(let id): "request-\(id.uuidString)"
+            }
+        }
+    }
+
+    @State var activeSheet: ActiveSheet?
     @State private var removing: AgentApp?
-    @State private var inspectingReceipt: SentCloudReceipt?
-    @State private var openedTexts: AgentRequest.ID?
     @State var checkingConnection = false
     @State var connectionCheck: Door.ConnectionCheck?
     @State var showAdvancedDetails = false
@@ -27,16 +42,15 @@ struct AgentsView: View {
     @State var showMoreSpendLimits = false
     @State var showCustomFirewallRules = false
     @State var showNeuralPIIFailurePolicy = false
-    @State var showingFirewallTest = false
     @State private var reloadingDoor = false
     @State private var detectedTools: [DetectedCodingTool] = []
     private struct WiredTool: Sendable { let registeredID: UUID? }
     @State private var wiredTools: [String: WiredTool] = [:]
     @State private var wiredContextMCP: Set<String> = []
-    @State private var wiringMCPToolID: String?
+    @State private var wiringMCPToolIDs: Set<String> = []
     @State private var lastMCPOutcome: AgentAutoWirer.ContextMCPWireOutcome?
-    @State private var wiringToolID: String?
-    @State private var testingToolID: String?
+    @State private var wiringToolIDs: Set<String> = []
+    @State private var testingToolIDs: Set<String> = []
     @State private var toolTestResults: [String: Door.ConnectionCheck] = [:]
     @State private var lastWireOutcome: AgentAutoWirer.WireOutcome?
     @State private var wireError: String?
@@ -87,24 +101,35 @@ struct AgentsView: View {
         }
         .onChange(of: pendingInspectRequestID) { openPendingRequestIfNeeded() }
         .textSelection(.enabled)
-        .sheet(isPresented: $showingAddApp) { AddApp(door: door) }
-        .sheet(isPresented: $showingFirewallTest) {
-            FirewallTestSheet(
-                settings: settings,
-                onOpenFirewallSettings: {
-                    showingFirewallTest = false
-                    showCustomFirewallRules = true
-                    ArrivalCueStore.shared.pulse(.firewallRules)
-                },
-                onClose: { showingFirewallTest = false }
-            )
-        }
-        .sheet(item: Binding(get: { configuringAppID.flatMap { id in door.apps.first { $0.id == id } } }, set: { configuringAppID = $0?.id })) { app in
-            AppPolicySheet(app: app, door: door, settings: settings, spendSummary: door.spendSnapshot.spendSummary(for: app.id), onClose: { configuringAppID = nil })
-        }
-        .sheet(item: $inspectingReceipt) { SentCloudReceiptSheet(receipt: $0, onClose: { inspectingReceipt = nil }) }
-        .sheet(item: Binding(get: { openedTexts.flatMap { id in door.requests.first { $0.id == id } } }, set: { openedTexts = $0?.id })) { req in
-            RequestTexts(request: req, sender: door.sender(of: req))
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .addApp:
+                AddApp(door: door)
+            case .firewallTest:
+                FirewallTestSheet(
+                    settings: settings,
+                    onOpenFirewallSettings: {
+                        activeSheet = nil
+                        showCustomFirewallRules = true
+                        ArrivalCueStore.shared.pulse(.firewallRules)
+                    },
+                    onClose: { activeSheet = nil }
+                )
+            case .configureApp(let id):
+                if let app = door.apps.first(where: { $0.id == id }) {
+                    AppPolicySheet(app: app, door: door, settings: settings, spendSummary: door.spendSnapshot.spendSummary(for: app.id), onClose: { activeSheet = nil })
+                } else {
+                    Color.clear.frame(width: 1, height: 1).onAppear { activeSheet = nil }
+                }
+            case .inspectReceipt(let receipt):
+                SentCloudReceiptSheet(receipt: receipt, onClose: { activeSheet = nil })
+            case .requestTexts(let id):
+                if let req = door.requests.first(where: { $0.id == id }) {
+                    RequestTexts(request: req, sender: door.sender(of: req))
+                } else {
+                    Color.clear.frame(width: 1, height: 1).onAppear { activeSheet = nil }
+                }
+            }
         }
         .confirmationDialog("Remove \(removing?.name ?? "")", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { app in
             Button("Remove", role: .destructive) { door.remove(app.id) }
@@ -123,7 +148,7 @@ struct AgentsView: View {
                         app: app, state: appState(app, line: line), effectiveRoute: route, usesDefaultRoute: app.policy.route == nil,
                         spendSummary: snapshot.spendSummary(for: app.id),
                         effectiveDailyLimit: app.policy.dailyLimitMicroUSD ?? (route.usesSpendLedger ? dailyLimit : nil),
-                        projectName: projectName, onConfigure: { configuringAppID = app.id },
+                        projectName: projectName, onConfigure: { activeSheet = .configureApp(app.id) },
                         onTogglePin: { door.updateAppPolicy(app.id) { $0.pinnedToMenuBar.toggle() } },
                         onTogglePause: { door.setAppPaused(app.id, paused: !app.policy.isPaused) },
                         onRemove: { removing = app })
@@ -164,7 +189,7 @@ struct AgentsView: View {
                 Button("Permissions…") { AppDelegate.current?.showPermissions() }.controlSize(.small)
                 Button(settings.doorPaused ? "Resume" : "Pause") { settings.doorPaused.toggle() }.controlSize(.small)
                     .tip(settings.doorPaused ? "Lets apps send through Cloak again." : "Stops new requests through Cloak and cancels queued ones. Local chat stays ready.")
-                Button { showingAddApp = true } label: { Label("Connect App…", systemImage: "plus").font(.caption.weight(.medium)) }
+                Button { activeSheet = .addApp } label: { Label("Connect App…", systemImage: "plus").font(.caption.weight(.medium)) }
                     .buttonStyle(.borderless)
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .arrivalPulse(.connectedAppsPrimary, cornerRadius: 6)
@@ -203,9 +228,9 @@ struct AgentsView: View {
 
     @ViewBuilder private var detectedToolsRows: some View {
         ForEach(detectedTools) { tool in
-            let wiring = wiredTools[tool.id], isWired = wiring != nil, isBusy = wiringToolID == tool.id
-            let isTesting = testingToolID == tool.id, testResult = toolTestResults[tool.id]
-            let state = toolState(wired: isWired, busy: isBusy), isMCPWired = wiredContextMCP.contains(tool.id), isMCPBusy = wiringMCPToolID == tool.id
+            let wiring = wiredTools[tool.id], isWired = wiring != nil, isBusy = wiringToolIDs.contains(tool.id)
+            let isTesting = testingToolIDs.contains(tool.id), testResult = toolTestResults[tool.id]
+            let state = toolState(wired: isWired, busy: isBusy), isMCPWired = wiredContextMCP.contains(tool.id), isMCPBusy = wiringMCPToolIDs.contains(tool.id)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 10) {
                     Image(systemName: "terminal").font(.callout).foregroundStyle(.secondary).frame(width: toolSymbolWidth).accessibilityHidden(true)
@@ -276,22 +301,29 @@ struct AgentsView: View {
     }
 
     private func connectTool(_ tool: DetectedCodingTool) {
-        wiringToolID = tool.id; wireError = nil
+        guard !wiringToolIDs.contains(tool.id) else { return }
+        wiringToolIDs.insert(tool.id); wireError = nil
         Task { @MainActor in
-            defer { wiringToolID = nil }
+            defer { wiringToolIDs.remove(tool.id) }
             if let existing = door.apps.first(where: { $0.name == tool.name }) { door.remove(existing.id) }
             guard let pass = await door.add(tool.name) else { wireError = door.problem ?? "Couldn't issue a Cloak API key for \(tool.name)."; return }
+            let createdID = door.apps.first { $0.matches(apiKey: pass) }?.id
             do {
                 lastWireOutcome = try AgentAutoWirer.wire(tool: tool, baseURL: door.baseURL, openAIBaseURL: door.address, apiKey: pass)
-                wiredTools[tool.id] = WiredTool(registeredID: door.apps.first { $0.matches(apiKey: pass) }?.id)
-            } catch { wireError = "Couldn't configure \(tool.name): \(error.localizedDescription)" }
+                wiredTools[tool.id] = WiredTool(registeredID: createdID)
+            } catch {
+                // Roll back the freshly created AgentApp so a failed wire never leaves an orphan API key behind.
+                if let createdID { door.remove(createdID) }
+                wireError = "Couldn't configure \(tool.name): \(error.localizedDescription)"
+            }
         }
     }
 
     private func disconnectTool(_ tool: DetectedCodingTool) {
-        wiringToolID = tool.id; wireError = nil
+        guard !wiringToolIDs.contains(tool.id) else { return }
+        wiringToolIDs.insert(tool.id); wireError = nil
         Task { @MainActor in
-            defer { wiringToolID = nil }
+            defer { wiringToolIDs.remove(tool.id) }
             do {
                 _ = try AgentAutoWirer.unwire(toolID: tool.id)
                 if let existing = door.apps.first(where: { $0.name == tool.name }) { door.remove(existing.id) }
@@ -303,9 +335,10 @@ struct AgentsView: View {
     }
 
     private func toggleContextMCP(for tool: DetectedCodingTool, currentlyWired: Bool) {
-        wiringMCPToolID = tool.id; wireError = nil
+        guard !wiringMCPToolIDs.contains(tool.id) else { return }
+        wiringMCPToolIDs.insert(tool.id); wireError = nil
         Task { @MainActor in
-            defer { wiringMCPToolID = nil }
+            defer { wiringMCPToolIDs.remove(tool.id) }
             do {
                 if currentlyWired {
                     _ = try AgentAutoWirer.unwireContextMCP(toolID: tool.id)
@@ -323,9 +356,10 @@ struct AgentsView: View {
     }
 
     private func testWiredTool(_ tool: DetectedCodingTool) {
-        testingToolID = tool.id; wireError = nil
+        guard !testingToolIDs.contains(tool.id) else { return }
+        testingToolIDs.insert(tool.id); wireError = nil
         Task { @MainActor in
-            defer { testingToolID = nil }
+            defer { testingToolIDs.remove(tool.id) }
             let wiredKey = await Task.detached(priority: .userInitiated) { AgentAutoWirer.wiredAPIKey(toolID: tool.id) }.value
             toolTestResults[tool.id] = await door.verifyConnection(using: wiredKey)
         }
@@ -352,7 +386,7 @@ struct AgentsView: View {
         guard let targetID = pendingInspectRequestID else { return }
         pendingInspectRequestID = nil
         guard let req = door.requests.first(where: { $0.id == targetID }) else { return }
-        if let receipt = req.sentReceipt { inspectingReceipt = receipt } else if !req.messages.isEmpty { openedTexts = req.id }
+        if let receipt = req.sentReceipt { activeSheet = .inspectReceipt(receipt) } else if !req.messages.isEmpty { activeSheet = .requestTexts(req.id) }
     }
 
     @ViewBuilder private var defaultDestinationRows: some View {
@@ -398,7 +432,7 @@ struct AgentsView: View {
                     LabeledContent("24 hours") { Text(items.joined(separator: " · ")).accessibilityLabel(items.joined(separator: ", ")) }
                 }
                 ForEach(door.requests.prefix(Door.latest)) { req in
-                    let openAction: (() -> Void)? = req.sentReceipt.map { r in { inspectingReceipt = r } } ?? (!req.messages.isEmpty ? { openedTexts = req.id } : nil)
+                    let openAction: (() -> Void)? = req.sentReceipt.map { r in { activeSheet = .inspectReceipt(r) } } ?? (!req.messages.isEmpty ? { activeSheet = .requestTexts(req.id) } : nil)
                     RequestRow(request: req, sender: door.sender(of: req), hasCloudReceipt: req.sentReceipt != nil, open: openAction)
                 }
             }

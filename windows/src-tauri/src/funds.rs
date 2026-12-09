@@ -240,11 +240,19 @@ pub async fn top_up_venice_credit(amount_micro_usd: u64, before_usdc_micro_usd: 
     }
     let ((addr, key), sender) = (wallet_addr_and_key(&runtime, WalletKind::Venice)?, runtime.ensure_sender_client().await?);
     let set_guard = |g: Option<cloak_core::VeniceTopUpGuard>| runtime.save_config_and_sync(&runtime.door_state.update_config(|c| c.venice_uncertain_top_up = g));
-    if let Err(err) = set_guard(Some(cloak_core::VeniceTopUpGuard { address: addr.clone(), amount_micro_usd, started_at_unix: now, expires_at_unix: now.saturating_add(300), before_usdc_micro_usd, before_credit_micro_usd })) { let _ = set_guard(None); return Err(err); }
-    let result = sender.add_venice_credit(&key, &addr, amount_micro_usd, &fresh_64_hex_identity()).await;
+    let mut persisted_guard = false;
+    let result = sender.add_venice_credit_with_guard(&key, &addr, amount_micro_usd, &fresh_64_hex_identity(), before_usdc_micro_usd, before_credit_micro_usd, |guard| {
+        persisted_guard = true;
+        set_guard(Some(guard)).map_err(|e| e.to_string())
+    }).await;
     drop(key);
     let outcome = VeniceTopUpOutcome::new(result, cfg.firewall_snapshot.token_tor);
-    if !matches!(outcome, VeniceTopUpOutcome::Stopped { uncertain: true, .. }) { let _ = set_guard(None); }
+    if persisted_guard && !matches!(outcome, VeniceTopUpOutcome::Stopped { uncertain: true, .. })
+        && let Err(e) = set_guard(None)
+    {
+        crate::session_log::note("venice", format!("failed clearing Venice top-up guard: {e}"));
+        if !matches!(outcome, VeniceTopUpOutcome::Added { .. }) { sync_tray_and_emit(&app, &runtime.snapshot()); return Err(e); }
+    }
     sync_tray_and_emit(&app, &runtime.snapshot());
     Ok(outcome)
 }
@@ -270,8 +278,9 @@ fn arc_bridges(rt: &CloakRuntime) -> Result<ArcBridgesDto, AppError> {
     })
 }
 fn forget_cctp_burn(rt: &CloakRuntime, burn_tx_hash: &str, failed: &str) -> Result<(), AppError> {
+    lock_state(&rt.arc_bridge_journal)?.remove_cctp_burn(burn_tx_hash).map_err(|_| AppError::Storage(failed.into()))?;
     lock_state(&rt.cctp_attestations)?.remove(&burn_tx_hash.to_ascii_lowercase());
-    lock_state(&rt.arc_bridge_journal)?.remove_cctp_burn(burn_tx_hash).map_err(|_| AppError::Storage(failed.into()))
+    Ok(())
 }
 async fn fetch_cctp_attestation(rt: &CloakRuntime, helper: &SenderSidecarClient, hash: &str, tor: bool) -> Result<Option<CircleCctpAttestation>, AppError> {
     let att = helper.circle_cctp_attestation(hash).await.map_err(|f| wallet_stop(f, "USDC on Arc", tor, false))?;
@@ -348,8 +357,10 @@ funds_cmds! {
     };
     withdraw_boundless_channel() -> BoundlessWithdrawReceipt, |rt| {
         let _tempo_lock = rt.tempo_gate.lock().await;
-        let (tor, sender, key) = wallet_sender_key(rt, &[], WalletKind::Tempo).await?;
-        sender.withdraw_boundless_channel(&key, saved_boundless_deposit(rt)?).await.map_err(|f| wallet_stop(f, "USDC.e on Tempo", tor, true))
+        let ((tor, sender, key), deposit) = (wallet_sender_key(rt, &[], WalletKind::Tempo).await?, saved_boundless_deposit(rt)?);
+        let receipt = sender.withdraw_boundless_channel(&key, deposit.clone()).await.map_err(|f| wallet_stop(f, "USDC.e on Tempo", tor, true))?;
+        if receipt.step == "withdrawn" { rt.forget_tempo_deposit_if_unchanged(&deposit); }
+        Ok(receipt)
     };
     send_arc_usdc(to: String, amount_micro_usd: u64) -> ArcTransferReceipt, |rt| {
         let (tor, sender, key) = wallet_sender_key(rt, &[PaymentNetworkId::Arc], WalletKind::Arc).await?;
@@ -407,6 +418,7 @@ funds_cmds! {
         })
     };
     circle_cctp_mint(burn_tx_hash: String, gas_wallet: Option<String>) -> CircleCctpMintReceipt, |rt| {
+        let _mint_lock = rt.cctp_mint_gate.lock().await;
         let ((tor, helper), hash, key) = (token_wallet_sender(rt, &[PaymentNetworkId::Base]).await?, burn_tx_hash.trim(), resolve_cctp_mint_gas_key(rt, gas_wallet.as_deref())?);
         let Some(att) = fetch_cctp_attestation(rt, &helper, hash, tor).await? else { return Ok(CircleCctpMintReceipt { mint_tx_hash: String::new(), destination_domain: 6, already_minted: Some(true) }); };
         let receipt = helper.circle_cctp_mint(&key, &att).await.map_err(|f| wallet_stop(f, "ETH on Base", tor, true))?;

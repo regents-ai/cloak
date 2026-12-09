@@ -228,7 +228,15 @@ pub fn invoke(handle: u64, op: &str, params: Value) -> FfiResult {
         (HandleInner::McpFirewall(eng), "inspect_server_message") => Ok(encode_mcp_decision(eng.inspect_server_message(&b64_decode(&ffi_params!(params; line_base64: String).line_base64)?))),
         (HandleInner::MemoryGovernor(gov), "set_heavy_idle_timeout") => { gov.set_heavy_idle_timeout(ffi_params!(params; timeout_secs: Option<u64>).timeout_secs.map(Duration::from_secs)); Ok(json!({ "updated": true })) }
         (HandleInner::MemoryGovernor(gov), "acquire_heavy") => { let p = ffi_params!(params; kind: HeavyModelKind, model_id: String, estimated_bytes: u64); val(gov.acquire_heavy(p.kind, p.model_id, p.estimated_bytes, Instant::now())) }
-        (HandleInner::MemoryGovernor(gov), "release_heavy") => { gov.release_heavy(ffi_params!(params; kind: HeavyModelKind).kind, Instant::now()); Ok(json!({ "released": true })) }
+        (HandleInner::MemoryGovernor(gov), "release_heavy") => {
+            let p = ffi_params!(params; kind: HeavyModelKind, #[serde(default)] model_id: Option<String>);
+            if let Some(mid) = p.model_id.as_deref().filter(|s| !s.is_empty()) {
+                gov.release_heavy_model(p.kind, mid, Instant::now());
+            } else {
+                gov.release_heavy(p.kind, Instant::now());
+            }
+            Ok(json!({ "released": true }))
+        }
         (HandleInner::MemoryGovernor(gov), "clear_heavy") => { gov.clear_heavy(ffi_params!(params; kind: Option<HeavyModelKind>).kind); Ok(json!({ "cleared": true })) }
         (HandleInner::MemoryGovernor(gov), "acquire_auxiliary") => { let p = ffi_params!(params; kind: AuxiliaryRuntimeKind, estimated_bytes: u64); gov.acquire_auxiliary(p.kind, p.estimated_bytes, Instant::now()); Ok(json!({ "acquired": true })) }
         (HandleInner::MemoryGovernor(gov), "release_auxiliary") => Ok(json!({ "evictImmediately": gov.release_auxiliary(ffi_params!(params; kind: AuxiliaryRuntimeKind).kind, Instant::now()) })),

@@ -4,14 +4,18 @@ import WidgetKit
 
 /// Widget commands and snapshots.
 extension AppDelegate {
-    func handleWidgetCommand(_ command: WidgetCommand) {
+    func handleWidgetCommand(_ command: WidgetCommand, id: UUID? = nil) {
+        guard WidgetBridge.claimCommand(id: id) else { return }
+        // Always republish the true state even when a command is refused (e.g. `.localOnly` or
+        // Supervisor rejecting `.start`), so optimistic widget states like "Starting…" never stick.
+        defer { publishWidgetSnapshot() }
         let profile = AppSettings.standard.securityProfile
         switch command {
-        case .start: guard profile.allowsAnyCloud else { return }; supervisor.send(.start)
-        case .pause: supervisor.send(.pause)
+        case .start: guard profile.allowsAnyCloud else { return }; _ = supervisor.send(.start)
+        case .pause: _ = supervisor.send(.pause)
         case .toggleTor:
-            if supervisor.phase == .running || supervisor.phase.state == .preparing { supervisor.send(.pause) }
-            else if profile.allowsAnyCloud { supervisor.send(.start) }
+            if supervisor.phase == .running || supervisor.phase.state == .preparing { _ = supervisor.send(.pause) }
+            else if profile.allowsAnyCloud { _ = supervisor.send(.start) }
         case .enableCover: guard profile.allowsAnyCloud else { return }; AppSettings.standard.cover = true
         case .disableCover: guard !profile.enforcesTorAndCover else { return }; AppSettings.standard.cover = false
         case .toggleCover: guard profile.allowsAnyCloud, !profile.enforcesTorAndCover else { return }; AppSettings.standard.cover.toggle()
@@ -32,7 +36,6 @@ extension AppDelegate {
             showChat()
             #endif
         }
-        publishWidgetSnapshot()
     }
 
     func startWidgetSync() {
@@ -92,8 +95,8 @@ extension AppDelegate {
             CFNotificationCenterGetDarwinNotifyCenter(), nil,
             { _, _, _, _, _ in
                 Task { @MainActor in
-                    guard let command = WidgetBridge.takePendingCommand() else { return }
-                    AppDelegate.current?.handleWidgetCommand(command)
+                    guard let dispatched = WidgetBridge.takePendingDispatchedCommand() else { return }
+                    AppDelegate.current?.handleWidgetCommand(dispatched.command, id: dispatched.id)
                 }
             },
             WidgetBridge.darwinCommandNotification as CFString, nil, .deliverImmediately)

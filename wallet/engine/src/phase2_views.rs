@@ -584,21 +584,29 @@ pub fn build_notes_snapshot(
     fallback_snapshot: Option<&Snapshot>,
     tokens: &BTreeMap<Address, Token>,
     recovery_rows: &BTreeMap<String, RecoveryRow>,
+    locked_utxos: &std::collections::BTreeSet<(u32, u32)>,
 ) -> NotesSnapshot {
     let as_of_unix = clamp_unix_timestamp(as_of_unix);
     let mut notes = Vec::new();
+    let mut in_flight_units_by_symbol: BTreeMap<String, u128> = BTreeMap::new();
 
     // 1. Encrypted in-flight broadcasts first so locked inputs cannot be mistaken as spendable.
     for (recovery_key, row) in recovery_rows {
-        let (token_symbol, amount_decimal) = match &row.action {
+        let (token_symbol, amount_decimal, raw_units) = match &row.action {
             crate::protocol::Action::Send { token, amount, .. }
             | crate::protocol::Action::Withdraw { token, amount, .. }
             | crate::protocol::Action::Deposit { token, amount } => {
                 let (sym, dec) = resolve_token_meta(token.as_deref(), tokens);
                 let units = amount.parse::<u128>().unwrap_or(0);
-                (sym, format_units_decimal(units, dec))
+                (sym, format_units_decimal(units, dec), units)
             }
         };
+        *in_flight_units_by_symbol.entry(token_symbol.to_ascii_uppercase()).or_default() =
+            in_flight_units_by_symbol
+                .get(&token_symbol.to_ascii_uppercase())
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(raw_units);
         let prefix = row
             .nullifiers
             .first()
@@ -628,9 +636,13 @@ pub fn build_notes_snapshot(
         standby_ends_at_unix: as_of_unix.saturating_add(3_600),
     };
 
-    // 2. Real individual unspent UTXO notes from Kohaku's Merkle indexer.
+    // 2. Real individual unspent UTXO notes from Kohaku's Merkle indexer (skipping notes already
+    // represented by an in-flight recovery row so balances/UTXOs are never double-counted).
     if !unspent.is_empty() {
         for entry in unspent {
+            if locked_utxos.contains(&(entry.tree_number, entry.leaf_index)) {
+                continue;
+            }
             let AssetId::Erc20(token_addr) = entry.asset else { continue };
             if entry.amount == 0 { continue; }
             let (symbol, decimals) = token_sym_dec(token_addr);
@@ -650,11 +662,20 @@ pub fn build_notes_snapshot(
         }
     } else if let Some(snap) = fallback_snapshot {
         for row in &snap.private {
+            let locked_raw = in_flight_units_by_symbol
+                .get(&row.symbol.to_ascii_uppercase())
+                .copied()
+                .unwrap_or(0);
             for (kind, id_prefix, raw, lock_reason) in [
                 ("avail", "spendable", &row.available, NoteLockReason::Spendable),
                 ("poi", "poi-standby", &row.pending, poi_standby()),
             ] {
-                let units = raw.parse::<u128>().unwrap_or(0);
+                let raw_units = raw.parse::<u128>().unwrap_or(0);
+                let units = if kind == "avail" {
+                    raw_units.saturating_sub(locked_raw)
+                } else {
+                    raw_units
+                };
                 if units > 0 {
                     notes.push(NoteRecord {
                         id: format!("{id_prefix}-{}-{as_of_block}", row.symbol.to_lowercase()),
@@ -792,5 +813,70 @@ mod tests {
         assert_eq!((pp.protocol.as_str(), pp.asp_approved_leaf_count, pp.as_of_block), ("privacy_pools_v2", Some(1_234), 55_000_000));
         let usdc = pp.tokens.iter().find(|t| t.token_symbol == "USDC").unwrap();
         assert_eq!((usdc.total_deposits, usdc.exact_amounts[0].amount_decimal.as_str()), (1, "100"));
+    }
+
+    #[test]
+    fn build_notes_snapshot_does_not_double_count_recovery_row_utxos() {
+        let usdc_addr: Address = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48".parse().unwrap();
+        let tokens = BTreeMap::from([(usdc_addr, Token { symbol: "USDC".into(), decimals: 6 })]);
+        let mut recovery_rows = BTreeMap::new();
+        recovery_rows.insert("rk-1".to_owned(), RecoveryRow {
+            action: crate::protocol::Action::Send {
+                token: Some(usdc_addr.to_checksum(None)),
+                amount: "50000000".into(),
+                to: "0zk1dest".into(),
+            },
+            mode: BroadcastMode::SelfEoa,
+            tree: 0,
+            nullifiers: vec!["0x11".into()],
+            broadcaster_url: None,
+            fee_cap: None,
+            created_at_unix: 1000,
+            expected_tx_hash: None,
+        });
+        let unspent = vec![
+            NoteEntry {
+                asset: AssetId::Erc20(usdc_addr),
+                poi_status: Some(PoiStatus::Valid),
+                amount: 50_000_000,
+                tree_number: 0,
+                leaf_index: 3,
+                blinded_commitment: "0xaaaa".into(),
+                commitment_type: kohaku_railgun::poi::types::BlindedCommitmentType::Transact,
+                memo: String::new(),
+            },
+            NoteEntry {
+                asset: AssetId::Erc20(usdc_addr),
+                poi_status: Some(PoiStatus::Valid),
+                amount: 25_000_000,
+                tree_number: 0,
+                leaf_index: 4,
+                blinded_commitment: "0xbbbb".into(),
+                commitment_type: kohaku_railgun::poi::types::BlindedCommitmentType::Transact,
+                memo: String::new(),
+            },
+        ];
+        let locked = std::collections::BTreeSet::from([(0, 3)]);
+        let snap = build_notes_snapshot(1, 100, 1000, &unspent, &[], None, &tokens, &recovery_rows, &locked);
+        assert_eq!(snap.notes.len(), 2, "locked utxo (0, 3) must not be duplicated alongside recovery row");
+        assert!(snap.notes.iter().any(|n| n.id == "inflight-rk-1"));
+        assert!(snap.notes.iter().any(|n| n.id == "utxo-t0-l4"));
+        assert!(!snap.notes.iter().any(|n| n.id == "utxo-t0-l3"));
+
+        // Fallback snapshot also subtracts in-flight amount instead of double-counting.
+        let fb = Snapshot {
+            block: 100,
+            private: vec![crate::protocol::PrivateBalance {
+                token: usdc_addr.to_checksum(None),
+                symbol: "USDC".into(),
+                decimals: 6,
+                available: "75000000".into(),
+                pending: "0".into(),
+            }],
+            public: Vec::new(),
+        };
+        let fb_snap = build_notes_snapshot(1, 100, 1000, &[], &[], Some(&fb), &tokens, &recovery_rows, &locked);
+        let spendable = fb_snap.notes.iter().find(|n| matches!(n.lock_reason, NoteLockReason::Spendable)).unwrap();
+        assert_eq!(spendable.amount_decimal, "25");
     }
 }

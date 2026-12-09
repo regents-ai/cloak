@@ -68,6 +68,10 @@ extension Chat {
             guard let self else { return }
             let builtContext = await LocalContextBuilder.build(
                 query: promptText, options: contextOptions, attachments: attachments, visionIncluded: supportsImages)
+            guard !Task.isCancelled, self.answering[id]?.turn == turn else {
+                if self.answering[id]?.turn == turn { self.answering[id] = nil }
+                return
+            }
             let localContext: String? = switch (projectNotesBlock, builtContext) {
             case (let notes?, let ctx?): "\(notes)\n\n\(ctx)"
             case (let notes?, nil): notes
@@ -137,6 +141,7 @@ extension Chat {
         let localContext = await LocalContextBuilder.build(
             query: request.prompt, options: LocalContextOptions(approvedFolders: authorizedFolders.map(\.url.path)),
             attachments: [], visionIncluded: false)
+        try Task.checkCancellation()
         var messages: [LocalMessage] = (request.history ?? []).map { $0.role == "assistant" ? .assistant($0.text) : .user($0.text) }
         messages.append(.user(LocalContextBuilder.inject(localContext, into: request.prompt)))
         let reasoningEffort = settings.localReasoningEffort, modelName = activeModelName(for: .llama)

@@ -181,10 +181,18 @@ public final class CloakBonjourAdvertiser: NSObject, NetServiceDelegate {
     public func stop() { service?.stop(); service?.delegate = nil; service = nil; isAdvertising = false }
 
     public nonisolated func netServiceDidPublish(_ sender: NetService) {
-        let name = sender.name; Task { @MainActor [weak self] in self?.publishedServiceName = name; self?.isAdvertising = true; self?.lastError = nil }
+        let senderID = ObjectIdentifier(sender), name = sender.name
+        Task { @MainActor [weak self] in
+            guard let self, let current = self.service, ObjectIdentifier(current) == senderID else { return }
+            self.publishedServiceName = name; self.isAdvertising = true; self.lastError = nil
+        }
     }
     public nonisolated func netService(_ sender: NetService, didNotPublish errorDict: [String: NSNumber]) {
-        let code = errorDict[NetService.errorCode]?.intValue ?? -1; Task { @MainActor [weak self] in self?.isAdvertising = false; self?.lastError = "Bonjour publish error (\(code))" }
+        let senderID = ObjectIdentifier(sender), code = errorDict[NetService.errorCode]?.intValue ?? -1
+        Task { @MainActor [weak self] in
+            guard let self, let current = self.service, ObjectIdentifier(current) == senderID else { return }
+            self.isAdvertising = false; self.lastError = "Bonjour publish error (\(code))"
+        }
     }
 }
 
@@ -304,9 +312,20 @@ public enum CloakCompanionRedactor {
         return data
     }
 
+    public static func containsForbiddenLeakAllowingTxHash(_ text: String) -> Bool {
+        let scrubbed = text.replacing(/"txHash"\s*:\s*"0x[0-9a-fA-F]{64}"/, with: "\"txHash\":\"<tx>\"")
+        return containsForbiddenLeak(scrubbed)
+    }
+
     public static func validatedControlStatusData(_ status: CloakCompanionControlStatus) throws(RedactionError) -> Data {
         let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? enc.encode(status), let text = String(data: data, encoding: .utf8), !containsForbiddenLeak(text) else { throw .forbiddenSecretOrPathDetected }
+        guard let data = try? enc.encode(status), let text = String(data: data, encoding: .utf8), !containsForbiddenLeakAllowingTxHash(text) else { throw .forbiddenSecretOrPathDetected }
+        return data
+    }
+
+    public static func validatedTaskmarketTasksData(_ page: CloakTaskmarketTasksPage) throws(RedactionError) -> Data {
+        let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? enc.encode(page), let text = String(data: data, encoding: .utf8), !containsForbiddenLeakAllowingTxHash(text) else { throw .forbiddenSecretOrPathDetected }
         return data
     }
 }
@@ -314,11 +333,12 @@ public enum CloakCompanionRedactor {
 public enum CloakRemoteApprovalKind: String, Codable, CaseIterable, Sendable {
     case arcBridge = "arc_bridge", shieldedWithdrawal = "shielded_withdrawal", spendCapOverride = "spend_cap_override", walletTransfer = "wallet_transfer"
     case railgunShielded = "railgun_shielded", privacyPoolsV2 = "privacy_pools_v2", zkapiCredential = "zkapi_credential", pqFrameTx = "pq_frame_tx"
+    case taskmarketAction = "taskmarket_action"
 
     public var isPrivateMoneyRail: Bool {
         switch self {
         case .shieldedWithdrawal, .railgunShielded, .privacyPoolsV2, .zkapiCredential, .pqFrameTx: true
-        case .arcBridge, .spendCapOverride, .walletTransfer: false
+        case .arcBridge, .spendCapOverride, .walletTransfer, .taskmarketAction: false
         }
     }
 }
@@ -385,6 +405,7 @@ public struct CloakRemoteApprovalPolicy: Equatable, Sendable {
         case .privacyPoolsV2: "Privacy Pools v2 (Base ppUSDC -> x402) withdrawals require ASP-verified biometric co-sign."
         case .zkapiCredential: "One-time zkAPI anonymous credential issuance requires explicit biometric co-sign."
         case .pqFrameTx: "Post-quantum LeanSPHINCS / EIP-8141 Frame transactions require biometric co-sign."
+        case .taskmarketAction: "Taskmarket financial actions require biometric co-sign."
         case .arcBridge where amountMicroUSD >= largeArcBridgeThresholdMicroUSD: "Large Arc cross-rail bridge exceeds \(UnifiedBalanceSummary.formatUSD(largeArcBridgeThresholdMicroUSD)) threshold."
         case .spendCapOverride: "Spend exceeds daily auto-approve cap (\(UnifiedBalanceSummary.formatUSD(dailyAutoApproveCapMicroUSD)))."
         case .arcBridge, .walletTransfer: {
@@ -494,22 +515,13 @@ public enum CloakRemoteChatPolicy {
 // MARK: - Remote Desktop Control & Idle Earn (CloakDoor Pause, Darkbloom/Antseed, Emergency Lock)
 
 public struct CloakEarnProviderStatus: Codable, Equatable, Sendable {
-    public let id, name, status: String
-    public let canControl: Bool
-    public let activeModel: String?
-    public let pausedByQoS: Bool
-    public let requestsServed: Int
-    public let formattedEarnedUSD: String?
-    public let settlement, detail: String
+    public let id, name, status: String; public let canControl: Bool; public let activeModel: String?; public let pausedByQoS: Bool
+    public let requestsServed: Int; public let earnedMicroUSD: UInt64?; public let formattedEarnedUSD: String?; public let settlement, detail: String
 
-    public init(
-        id: String, name: String, status: String, canControl: Bool, activeModel: String? = nil,
-        pausedByQoS: Bool = false, requestsServed: Int = 0, formattedEarnedUSD: String? = nil,
-        settlement: String, detail: String
-    ) {
-        self.id = id; self.name = name; self.status = status; self.canControl = canControl
-        self.activeModel = activeModel; self.pausedByQoS = pausedByQoS; self.requestsServed = requestsServed
-        self.formattedEarnedUSD = formattedEarnedUSD; self.settlement = settlement; self.detail = detail
+    public init(id: String, name: String, status: String, canControl: Bool, activeModel: String? = nil, pausedByQoS: Bool = false,
+                requestsServed: Int = 0, earnedMicroUSD: UInt64? = nil, formattedEarnedUSD: String? = nil, settlement: String, detail: String) {
+        self.id = id; self.name = name; self.status = status; self.canControl = canControl; self.activeModel = activeModel; self.pausedByQoS = pausedByQoS
+        self.requestsServed = requestsServed; self.earnedMicroUSD = earnedMicroUSD; self.formattedEarnedUSD = formattedEarnedUSD; self.settlement = settlement; self.detail = detail
     }
 }
 
@@ -518,44 +530,40 @@ public struct CloakEarnStatus: Codable, Equatable, Sendable {
     public init(providers: [CloakEarnProviderStatus]) { self.providers = providers }
 }
 
-public struct CloakCompanionControlStatus: Codable, Equatable, Sendable {
-    public let version: Int
-    public let platform: CloakDesktopPlatform
-    public let deviceName: String
-    public let securityProfile: SecurityProfile
-    public let appsPaused: Bool
-    public let connectedAppCount: Int
-    public let earn: CloakEarnStatus
-    public let updatedAt: String
+public struct CloakTaskmarketTask: Codable, Equatable, Sendable {
+    public let id, title: String; public let requester: String?; public let status: String; public let rewardMicroUSD: UInt64; public let formattedRewardUSD: String
+    public let progress: Double?; public let canCancel, canAccept: Bool; public let createdAt: String; public let expiresAt, txHash: String?; public let detail: String
+    public let pendingApprovalId, opKind: String?
+}
 
-    public init(
-        version: Int = 1, platform: CloakDesktopPlatform = .macos, deviceName: String,
-        securityProfile: SecurityProfile, appsPaused: Bool, connectedAppCount: Int,
-        earn: CloakEarnStatus, updatedAt: String
-    ) {
-        self.version = version; self.platform = platform; self.deviceName = deviceName
-        self.securityProfile = securityProfile; self.appsPaused = appsPaused
-        self.connectedAppCount = connectedAppCount; self.earn = earn; self.updatedAt = updatedAt
+public struct CloakTaskmarketStatus: Codable, Equatable, Sendable {
+    public let status: String; public let canControl, workerEnabled, autoAccept, pausedByQoS: Bool
+    public let activeTaskCount, queuedTaskCount, completedTaskCount: Int
+    public let totalEarnedMicroUSD: UInt64; public let formattedEarnedUSD: String
+    public let pendingEscrowMicroUSD: UInt64; public let formattedPendingUSD, settlement: String
+    public let activeModel: String?; public let detail: String; public let activeTasks: [CloakTaskmarketTask]
+}
+
+public struct CloakTaskmarketTasksPage: Codable, Equatable, Sendable {
+    public let tasks: [CloakTaskmarketTask]; public let nextCursor: String?
+    public init(tasks: [CloakTaskmarketTask], nextCursor: String?) { self.tasks = tasks; self.nextCursor = nextCursor }
+}
+
+public struct CloakCompanionControlStatus: Codable, Equatable, Sendable {
+    public let version: Int; public let platform: CloakDesktopPlatform; public let deviceName: String; public let securityProfile: SecurityProfile
+    public let appsPaused: Bool; public let connectedAppCount: Int; public let earn: CloakEarnStatus; public let taskmarket: CloakTaskmarketStatus?; public let updatedAt: String
+
+    public init(version: Int = 1, platform: CloakDesktopPlatform = .macos, deviceName: String, securityProfile: SecurityProfile,
+                appsPaused: Bool, connectedAppCount: Int, earn: CloakEarnStatus, taskmarket: CloakTaskmarketStatus? = nil, updatedAt: String) {
+        self.version = version; self.platform = platform; self.deviceName = deviceName; self.securityProfile = securityProfile
+        self.appsPaused = appsPaused; self.connectedAppCount = connectedAppCount; self.earn = earn; self.taskmarket = taskmarket; self.updatedAt = updatedAt
     }
 }
 
-public struct CloakControlAppsRequest: Codable, Equatable, Sendable {
-    public let paused: Bool
-    public init(paused: Bool) { self.paused = paused }
-}
-
-public struct CloakControlEarnRequest: Codable, Equatable, Sendable {
-    public let provider, action: String
-    public init(provider: String, action: String) { self.provider = provider; self.action = action }
-}
-
-public struct CloakControlSecurityProfileRequest: Codable, Equatable, Sendable {
-    public let securityProfile: String
-    public init(securityProfile: String) { self.securityProfile = securityProfile }
-}
-
-public struct CloakControlRejection: Error, Equatable, Sendable {
-    public let code: Int
-    public let error, message: String
-    public init(code: Int, error: String, message: String) { self.code = code; self.error = error; self.message = message }
-}
+public struct CloakControlAppsRequest: Codable, Equatable, Sendable { public let paused: Bool; public init(paused: Bool) { self.paused = paused } }
+public struct CloakControlEarnRequest: Codable, Equatable, Sendable { public let provider, action: String; public init(provider: String, action: String) { self.provider = provider; self.action = action } }
+public struct CloakControlSecurityProfileRequest: Codable, Equatable, Sendable { public let securityProfile: String; public init(securityProfile: String) { self.securityProfile = securityProfile } }
+public struct CloakControlTaskmarketRequest: Codable, Equatable, Sendable { public let action: String?; public let autoAccept: Bool?; public init(action: String? = nil, autoAccept: Bool? = nil) { self.action = action; self.autoAccept = autoAccept } }
+public struct CloakControlTaskmarketTaskActionRequest: Codable, Equatable, Sendable { public let taskId, action: String; public init(taskId: String, action: String) { self.taskId = taskId; self.action = action } }
+public struct CloakControlTaskmarketTasksRequest: Codable, Equatable, Sendable { public let limit: Int; public let cursor: String?; public init(limit: Int = 25, cursor: String? = nil) { self.limit = limit; self.cursor = cursor } }
+public struct CloakControlRejection: Error, Equatable, Sendable { public let code: Int; public let error, message: String; public init(code: Int, error: String, message: String) { self.code = code; self.error = error; self.message = message } }

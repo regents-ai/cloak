@@ -525,14 +525,20 @@ impl SurplusPaymentGuard {
 
     pub fn evaluate_with_nonce(&self, current_usdc_micro_usd: u64, nonce_settled: Option<bool>, now_unix: u64) -> SurplusPaymentGuardResolution {
         if nonce_settled == Some(true) { return SurplusPaymentGuardResolution::Settled; }
-        let settled_by_balance = if self.scheme.as_deref() == Some("upto") {
-            nonce_settled.is_none() && self.before_usdc_micro_usd.is_some_and(|b| b > current_usdc_micro_usd)
+        let settled_by_balance = if nonce_settled == Some(false) {
+            false
+        } else if self.scheme.as_deref() == Some("upto") {
+            self.before_usdc_micro_usd.is_some_and(|b| b > current_usdc_micro_usd)
         } else {
             self.before_usdc_micro_usd.is_some_and(|b| b >= current_usdc_micro_usd && b - current_usdc_micro_usd >= self.amount_micro_usd)
         };
-        if settled_by_balance { SurplusPaymentGuardResolution::Settled }
-        else if now_unix >= self.expires_at_unix { SurplusPaymentGuardResolution::ExpiredUnchanged }
-        else { SurplusPaymentGuardResolution::StillPending }
+        if settled_by_balance {
+            SurplusPaymentGuardResolution::Settled
+        } else if now_unix >= self.expires_at_unix && (nonce_settled == Some(false) || self.before_usdc_micro_usd.is_some()) {
+            SurplusPaymentGuardResolution::ExpiredUnchanged
+        } else {
+            SurplusPaymentGuardResolution::StillPending
+        }
     }
 
     pub fn evaluate(&self, current_usdc_micro_usd: u64, now_unix: u64) -> SurplusPaymentGuardResolution {
@@ -843,9 +849,17 @@ mod tests {
         let guard = SurplusPaymentGuard::new(Some(TEST_ADDR.into()), 100_000, Some(500_000), 1_000, Some(120));
         assert_eq!((guard.expires_at_unix, guard.evaluate(500_000, 1_050), guard.evaluate(400_000, 1_050), guard.evaluate(500_000, 1_150)),
             (1_150, SurplusPaymentGuardResolution::StillPending, SurplusPaymentGuardResolution::Settled, SurplusPaymentGuardResolution::ExpiredUnchanged));
-        let upto = guard.with_signed_auth("upto", "1234567890");
+        let upto = guard.clone().with_signed_auth("upto", "1234567890");
         assert_eq!((upto.evaluate_with_nonce(500_000, Some(true), 1_050), upto.evaluate_with_nonce(480_000, Some(false), 1_050), upto.evaluate_with_nonce(480_000, None, 1_050)),
             (SurplusPaymentGuardResolution::Settled, SurplusPaymentGuardResolution::StillPending, SurplusPaymentGuardResolution::Settled));
+        // P0: exact scheme MUST honor nonce_settled == Some(false) (do not misclassify unrelated balance drop as Settled).
+        let exact = guard.with_signed_auth("exact", "0xdeadbeef");
+        assert_eq!(exact.evaluate_with_nonce(350_000, Some(false), 1_050), SurplusPaymentGuardResolution::StillPending);
+        assert_eq!(exact.evaluate_with_nonce(350_000, Some(false), 1_150), SurplusPaymentGuardResolution::ExpiredUnchanged);
+        // P0: missing before_usdc AND missing nonce_settled MUST remain StillPending even past expiry (fail closed).
+        let blind = SurplusPaymentGuard::new(Some(TEST_ADDR.into()), 100_000, None, 1_000, Some(120));
+        assert_eq!(blind.evaluate_with_nonce(500_000, None, 9_999), SurplusPaymentGuardResolution::StillPending);
+        assert_eq!(blind.evaluate_with_nonce(500_000, Some(false), 1_150), SurplusPaymentGuardResolution::ExpiredUnchanged);
         let legacy: SurplusPaymentGuard = serde_json::from_value(json!({"address":TEST_ADDR,"amountMicroUsd":100000,"beforeUsdcMicroUsd":500000,"expiresAtUnix":1150,"checkedUnchanged":false})).unwrap();
         assert!(legacy.scheme.is_none() && legacy.nonce.is_none());
         assert_eq!(validate_permit2_approval_cap(0, true), Err(SurplusError::Permit2ChangeBlockedWhileUncertain));

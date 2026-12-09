@@ -11,7 +11,7 @@ actor DirectSender {
     private var process: Process?
     private var stdinPipe: Pipe?
     private var socketPath: String?
-    private var starting: Task<String, any Error>?
+    private var starting: (id: UUID, task: Task<String, any Error>)?
 
     init(manifest: Manifest, layout: Layout) { self.manifest = manifest; self.layout = layout }
 
@@ -23,14 +23,16 @@ actor DirectSender {
         }
     }
 
-    func stop() { starting?.cancel(); starting = nil; cleanUp() }
+    func stop() { starting?.task.cancel(); starting = nil; cleanUp() }
 
     private func ensureRunning() async throws -> String {
         if let proc = process, proc.isRunning, let path = socketPath { return path }
+        if let starting { return try await starting.task.value }
         cleanUp()
-        if let starting { return try await starting.value }
+        let token = UUID()
         let task = Task<String, any Error> { try await self.launch() }
-        starting = task; defer { starting = nil }
+        starting = (token, task)
+        defer { if starting?.id == token { starting = nil } }
         return try await task.value
     }
 
@@ -84,24 +86,31 @@ actor DirectSender {
     }
 
     private static func waitForReady(stdout: FileHandle, process: Process) async -> Bool {
-        await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                var buf = Data(); let deadline = Date.now.addingTimeInterval(10), fd = stdout.fileDescriptor
-                while true {
-                    let rem = Int32(max(0, deadline.timeIntervalSinceNow * 1000))
-                    if rem <= 0 { break }
-                    var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-                    let ready = Darwin.poll(&pfd, 1, rem)
-                    if ready == 0 { break }
-                    if ready < 0 { if errno == EINTR { continue }; break }
-                    let chunk = stdout.availableData
-                    guard !chunk.isEmpty else { cont.resume(returning: false); return }
-                    buf.append(chunk)
-                    if String(data: buf, encoding: .utf8)?.split(separator: "\n").contains("ready") == true { cont.resume(returning: true); return }
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var buf = Data(); let deadline = Date.now.addingTimeInterval(10), fd = stdout.fileDescriptor
+                    while true {
+                        if cancelled.withLock({ $0 }) { break }
+                        let rem = Int32(max(0, deadline.timeIntervalSinceNow * 1000))
+                        if rem <= 0 { break }
+                        var pfd = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP | POLLERR), revents: 0)
+                        let ready = Darwin.poll(&pfd, 1, min(rem, 100))
+                        if ready == 0 { continue }
+                        if ready < 0 { if errno == EINTR { continue }; break }
+                        let chunk = stdout.availableData
+                        guard !chunk.isEmpty else { cont.resume(returning: false); return }
+                        buf.append(chunk)
+                        if String(data: buf, encoding: .utf8)?.split(separator: "\n").contains("ready") == true { cont.resume(returning: true); return }
+                    }
+                    if process.isRunning { process.terminate() }
+                    cont.resume(returning: false)
                 }
-                if process.isRunning { process.terminate() }
-                cont.resume(returning: false)
             }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+            if process.isRunning { process.terminate() }
         }
     }
 

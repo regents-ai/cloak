@@ -14,27 +14,32 @@ extension Chat {
     func startThen(in id: UUID, onAbort: @escaping @MainActor () -> Void = {}, work: @escaping @MainActor () -> Void) {
         if supervisor.phase == .running { work(); return }
         guard canAutoStart else { onAbort(); return }
+        autoStarting?.task.cancel()
+        let token = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
-            if Task.isCancelled { onAbort(); return }
+            if Task.isCancelled {
+                if self.autoStarting?.id == token { self.autoStarting = nil }
+                onAbort(); return
+            }
             if let refusal = self.supervisor.send(.start) {
                 self.logger.notice("auto-start refused: \(String(describing: refusal), privacy: .public)")
+                guard self.autoStarting?.id == token else { return }
                 self.autoStarting = nil; onAbort(); return
             }
             var sawPreparing = false
             for await phase in Observations({ self.supervisor.phase }) {
-                if Task.isCancelled {
-                    if self.autoStarting?.conversation == id { self.autoStarting = nil }
-                    onAbort(); return
-                }
+                guard self.autoStarting?.id == token else { return }
+                if Task.isCancelled { self.autoStarting = nil; onAbort(); return }
                 if phase == .running { self.autoStarting = nil; work(); return }
                 if phase.state == .preparing { sawPreparing = true; continue }
                 if sawPreparing || phase.state == .needsAttention { self.autoStarting = nil; onAbort(); return }
             }
-            if self.autoStarting?.conversation == id { self.autoStarting = nil }
+            guard self.autoStarting?.id == token else { return }
+            self.autoStarting = nil
             onAbort()
         }
-        autoStarting = AutoStart(conversation: id, started: .now, task: task)
+        autoStarting = AutoStart(id: token, conversation: id, started: .now, task: task)
     }
 
     func submit() { submit(approvedProvider: nil) }
@@ -115,7 +120,7 @@ extension Chat {
         startThen(in: conversation) { [weak self] in self?.start(conversation, turn.original, .again(turn.id)) }
     }
 
-    func cancel() { rewording?.task.cancel() }
+    func cancel() { rewording?.task.cancel(); rewording = nil }
 
     func runAgain(_ turn: Turn, in id: UUID) {
         guard let conversation = conversations.first(where: { $0.id == id }),

@@ -143,7 +143,18 @@ final class SurplusMode {
         }
     }
 
-    func findWallet() async { do { presence = WalletPresence(.success(try await SurplusWalletKeychain.address())) } catch { presence = .unreadable } }
+    func findWallet() async {
+        guard presence != .creating else { return }
+        if case .held = presence { return }
+        presence = .looking
+        do throws(Keychain.Failure) {
+            let addr = try await SurplusWalletKeychain.address()
+            guard presence == .looking else { return }
+            presence = WalletPresence(.success(addr))
+        } catch {
+            if presence == .looking { presence = .unreadable }
+        }
+    }
     func createWallet() async {
         guard running, presence.create() else { return }; walletStop = nil
         do throws(RemoteStop) {
@@ -158,12 +169,20 @@ final class SurplusMode {
     }
     func saveKey(_ raw: String) async -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return false }
-        do { try await ProviderKeychain.surplus.store(trimmed); hasKey = true; keyAccountStop = nil; if running { await refreshBalances() }; return true }
-        catch { logger.error("saving Surplus key failed"); return false }
+        do {
+            try await ProviderKeychain.surplus.store(trimmed)
+            keyGeneration &+= 1; balancesGeneration &+= 1; keyIdentity = Chat.newIdentity()
+            hasKey = true; keyAccountStop = nil
+            if running { await refreshBalances() }
+            return true
+        } catch { logger.error("saving Surplus key failed"); return false }
     }
     func removeKey() async {
-        do { try await ProviderKeychain.surplus.remove(); hasKey = false; keyAccount = nil; keyAccountStop = nil }
-        catch { logger.error("removing Surplus key failed") }
+        do {
+            try await ProviderKeychain.surplus.remove()
+            keyGeneration &+= 1; balancesGeneration &+= 1; keyIdentity = Chat.newIdentity()
+            hasKey = false; keyAccount = nil; keyAccountStop = nil
+        } catch { logger.error("removing Surplus key failed") }
     }
 
     func refresh() async { guard running else { return }; await refreshModels(); await refreshBalances() }
@@ -233,12 +252,12 @@ final class SurplusMode {
         }
     }
 
-    private func acquirePaymentAuth(pays: SurplusChat.Pays, resolveFromKeychain: Bool = false, missingWalletDetail: String, missingKeyDetail: String = "Surplus API key not saved in Keychain") async throws(SurplusStop) -> (auth: SurplusAuth, walletLocked: Bool, allowanceMicro: UInt64) {
+    private func acquirePaymentAuth(pays: SurplusChat.Pays, resolveFromKeychain: Bool = false, missingWalletDetail: String, missingKeyDetail: String = "Surplus API key not saved in Keychain") async throws(SurplusStop) -> (auth: SurplusAuth, walletLocked: Bool, allowanceMicro: UInt64, walletAddress: String?) {
         var allowance = permit2Allowance?.units ?? 0
         switch pays {
         case .key:
             guard let key = try? ProviderKeychain.surplus.key(), !key.isEmpty else { throw SurplusStop(.badKey, sent: false, missingKeyDetail) }
-            return (.key(key), false, allowance)
+            return (.key(key), false, allowance, nil)
         case .wallet:
             guard !walletSendInFlight else { throw SurplusStop(.uncertainPaymentPending, sent: false, "another Surplus wallet payment is already in progress") }
             if let existing = uncertainPayment {
@@ -246,7 +265,10 @@ final class SurplusMode {
                 setUncertainPayment(nil)
             }
             var addr = presence.address
-            if addr == nil && resolveFromKeychain { addr = try? await SurplusWalletKeychain.address() }
+            if addr == nil && resolveFromKeychain {
+                addr = try? await SurplusWalletKeychain.address()
+                if let resolved = addr, presence != .creating { presence = .held(address: resolved) }
+            }
             guard let address = addr else { throw SurplusStop(.noFunds, sent: false, missingWalletDetail) }
             if resolveFromKeychain && settings.surplusPreferExactUsage && allowance == 0,
                let st = try? await Remote.surplusPermit2Status(address: address, exchange: exchange) {
@@ -254,7 +276,7 @@ final class SurplusMode {
                 baseEthBalanceWei = st.ethBalanceWei; hasPermit2Gas = st.hasMinimumGas
             }
             walletSendInFlight = true
-            return (walletAuth(address), true, allowance)
+            return (walletAuth(address), true, allowance, address)
         }
     }
 
@@ -264,10 +286,10 @@ final class SurplusMode {
 
     func send(_ turn: UUID, in conversation: Conversation, chat config: SurplusChat, identity: String, onPartial: @escaping @MainActor (String) -> Void = { _ in }) async throws(SurplusStop) -> SurplusAnswer {
         guard settings.securityProfile.allowsTokenInference else { throw SurplusStop(.failed, sent: false, settings.securityProfile.refusalMessage(for: "Surplus")) }
-        let (auth, locked, allowance) = try await acquirePaymentAuth(pays: config.pays, missingWalletDetail: "Surplus Base USDC wallet not created")
+        let (auth, locked, allowance, resolvedAddress) = try await acquirePaymentAuth(pays: config.pays, missingWalletDetail: "Surplus Base USDC wallet not created")
         defer { if locked { walletSendInFlight = false } }
         presses += 1; let press = presses; stops[turn] = nil; partial[turn] = Partial(press: press, text: "")
-        let beforeFunds = funds, walletAddr = presence.address
+        let beforeFunds = funds, walletAddr = resolvedAddress ?? presence.address
         var signedTerms: SurplusX402Terms?
         do throws(SurplusStop) {
             let answer = try await Surplus(auth: auth, transport: transport(identity)).ask(
@@ -296,12 +318,12 @@ final class SurplusMode {
         guard running, !probing else { return }
         probing = true; probeStop = nil; defer { probing = false }
         let config = newChat
-        let acquired: (auth: SurplusAuth, walletLocked: Bool, allowanceMicro: UInt64)
+        let acquired: (auth: SurplusAuth, walletLocked: Bool, allowanceMicro: UInt64, walletAddress: String?)
         do throws(SurplusStop) {
             acquired = try await acquirePaymentAuth(pays: config.pays, missingWalletDetail: "create and fund your Surplus Base USDC wallet first", missingKeyDetail: "add your Surplus API key first")
         } catch { probeStop = error; return }
         defer { if acquired.walletLocked { walletSendInFlight = false } }
-        let beforeFunds = funds, walletAddr = presence.address; var signedTerms: SurplusX402Terms?
+        let beforeFunds = funds, walletAddr = acquired.walletAddress ?? presence.address; var signedTerms: SurplusX402Terms?
         do throws(SurplusStop) {
             let result = try await Surplus(auth: acquired.auth, transport: transport(probeIdentity)).probeRoute(
                 chat: config, providers: providerCatalog, maxTurnCapMicroUSD: min(effectiveTurnCapMicroUSD(), 50_000),
@@ -321,9 +343,9 @@ final class SurplusMode {
     func completeForDoor(body: Data, identity: String) async throws(SurplusStop) -> Data {
         guard settings.securityProfile.allowsTokenInference else { throw SurplusStop(.failed, sent: false, settings.securityProfile.refusalMessage(for: "Surplus")) }
         let pays = settings.surplusPays
-        let (auth, locked, allowance) = try await acquirePaymentAuth(pays: pays, resolveFromKeychain: true, missingWalletDetail: "Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
+        let (auth, locked, allowance, resolvedAddress) = try await acquirePaymentAuth(pays: pays, resolveFromKeychain: true, missingWalletDetail: "Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
         defer { if locked { walletSendInFlight = false } }
-        let beforeFunds = funds, walletAddr = presence.address, clientTransport = transport(identity)
+        let beforeFunds = funds, walletAddr = resolvedAddress ?? presence.address, clientTransport = transport(identity)
         let catalog: SurplusProviderCatalog? = if let existing = providerCatalog { existing } else { try? await Surplus.providers(transport: clientTransport) }
         let chatConfig = SurplusChat(model: Surplus.defaultModelID, pays: pays, privacyLevel: settings.surplusPrivacyLevel,
             requireZDR: settings.surplusRequireZDR, trustedOnly: settings.surplusTrustedOnly, routeObjective: settings.surplusRouteObjective)

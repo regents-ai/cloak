@@ -15,17 +15,25 @@ import (
 	"rsc.io/qr"
 )
 
+const walletCacheTTL = 5 * time.Minute
+
+type activeStream struct {
+	deviceHash string
+	cancel     context.CancelFunc
+}
+
 type server struct {
 	*service
 	mu                        sync.Mutex
 	screens                   callBroker[screenRequest, screenResponse]
 	companion                 callBroker[companionRequest, companionResponse]
 	walletCache               []byte
+	walletCacheAt             time.Time
 	clock                     func() time.Time
 	tlsSPKIPin                string
 	doorURL                   string
 	meshLocked                bool
-	activeStreams             map[uint64]context.CancelFunc
+	activeStreams             map[uint64]activeStream
 	nextStreamID              uint64
 	ChatStreamCallback        ChatStreamCallback
 	ModelsCallback            ModelsCallback
@@ -154,6 +162,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.nowTime()
 	db := s.store.data
 	if r.Method == "POST" && r.URL.Path == "/v1/pair" {
 		kind, kindOK := normalizeDeviceKind(pair.DeviceKind)
@@ -162,11 +171,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid device", 400)
 			return
 		}
-		if s.pending != nil && time.Now().Before(s.pending.Until) && auth(r, s.pending.InviteHash) && s.pending.Hash == digest(pair.Token) {
+		if s.pending != nil && now.Before(s.pending.Until) && auth(r, s.pending.InviteHash) && s.pending.Hash == digest(pair.Token) {
 			reply(w, 202, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
 			return
 		}
-		if len(db.pairedDevices()) >= maxPairedDevices || !time.Now().Before(s.until) || !auth(r, s.inviteHash) {
+		if len(db.pairedDevices()) >= maxPairedDevices || !now.Before(s.until) || !auth(r, s.inviteHash) {
 			http.Error(w, "invitation unavailable", 401)
 			return
 		}
@@ -181,7 +190,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	dev, ok := s.pairedDeviceLocked(r)
 	if !ok {
-		if r.Method == "GET" && r.URL.Path == "/v1/device" && s.pending != nil && time.Now().Before(s.pending.Until) && auth(r, s.pending.Hash) {
+		if r.Method == "GET" && r.URL.Path == "/v1/device" && s.pending != nil && now.Before(s.pending.Until) && auth(r, s.pending.Hash) {
 			reply(w, 202, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
 			return
 		}
@@ -203,6 +212,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			db.removeDevice(dev.Hash)
 			err = s.store.save(db)
+			if err == nil {
+				s.cancelDeviceStreamsLocked(dev.Hash)
+			}
 		}
 	case r.Method == "GET" && r.URL.Path == "/v1/transfers":
 		q, size := []transfer{}, 2
@@ -310,6 +322,13 @@ func (s *server) control(c command) (any, error) {
 		if !ok {
 			return map[string]bool{"ok": false}, nil
 		}
+		// Priority non-blocking closed check avoids Go's pseudo-random select
+		// picking buffered `chunks <-` after `closed` is already closed.
+		select {
+		case <-closed:
+			return map[string]bool{"ok": false}, nil
+		default:
+		}
 		if c.Text == "" {
 			return map[string]bool{"ok": true}, nil
 		}
@@ -319,13 +338,19 @@ func (s *server) control(c command) (any, error) {
 		case <-closed:
 			return map[string]bool{"ok": false}, nil
 		case chunks <- c.Text:
-			return map[string]bool{"ok": true}, nil
+			select {
+			case <-closed:
+				return map[string]bool{"ok": false}, nil
+			default:
+				return map[string]bool{"ok": true}, nil
+			}
 		case <-timer.C:
 			return map[string]bool{"ok": false}, nil
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.nowTime()
 	db := s.store.data
 	switch c.Command {
 	case "invite":
@@ -345,7 +370,7 @@ func (s *server) control(c command) (any, error) {
 		case c.Bonjour != "" && !validName(c.Bonjour):
 			return nil, errors.New("invalid Bonjour service name")
 		}
-		inv, err := s.issue()
+		inv, err := s.issueAt(now)
 		if err != nil {
 			return nil, err
 		}
@@ -374,11 +399,11 @@ func (s *server) control(c command) (any, error) {
 		}
 		return res, nil
 	case "status":
-		s.sweepAndSaveApprovalsLocked(s.nowTime())
+		_ = s.sweepAndSaveApprovalsLocked(now)
 		db = s.store.data
 		st := status{
 			SharedFolders: db.ScreenshotFolders, Inbox: db.Inbox, Outbox: len(db.Outbox),
-			Inviting:  s.inviteHash != "" && time.Now().Before(s.until),
+			Inviting:  s.inviteHash != "" && now.Before(s.until),
 			Approvals: db.Approvals, HasGuardianBundle: db.GuardianBundle != nil,
 			TailscaleOrigin: db.TailscaleOrigin,
 		}
@@ -391,12 +416,12 @@ func (s *server) control(c command) (any, error) {
 		if db.Device != nil {
 			st.Name, st.RequestID = db.Device.Name, db.Device.Hash
 		}
-		if s.pending != nil && time.Now().Before(s.pending.Until) {
+		if s.pending != nil && now.Before(s.pending.Until) {
 			st.Pending, st.RequestID = s.pending.Name, s.pending.Hash
 		}
 		return st, nil
 	case "approve":
-		if s.pending == nil || time.Now().After(s.pending.Until) || s.pending.Hash != c.ID {
+		if s.pending == nil || now.After(s.pending.Until) || s.pending.Hash != c.ID {
 			return nil, errors.New("pairing request expired or changed")
 		}
 		next := db
@@ -417,7 +442,11 @@ func (s *server) control(c command) (any, error) {
 			if len(db.Devices) == 0 {
 				return struct{}{}, s.disconnect()
 			}
-			return struct{}{}, s.store.save(db)
+			if err := s.store.save(db); err != nil {
+				return nil, err
+			}
+			s.cancelDeviceStreamsLocked(c.ID)
+			return struct{}{}, nil
 		}
 		return struct{}{}, s.disconnect()
 	case "tailscale-origin-set":
@@ -427,6 +456,7 @@ func (s *server) control(c command) (any, error) {
 		db.TailscaleOrigin = strings.TrimRight(c.Server, "/")
 	case "mesh-lock":
 		s.meshLocked = true
+		s.cancelActiveStreamsLocked()
 		return struct{}{}, nil
 	case "mesh-unlock":
 		s.meshLocked = false
@@ -449,13 +479,14 @@ func (s *server) control(c command) (any, error) {
 			return nil, err
 		}
 		s.walletCache = clean
+		s.walletCacheAt = now
 		return struct{}{}, nil
 	case "approval-create":
 		return s.createApprovalLocked(c.Approval)
 	case "approval-cancel":
 		return struct{}{}, s.cancelApprovalLocked(c.ID)
 	case "approval-list":
-		s.sweepAndSaveApprovalsLocked(s.nowTime())
+		_ = s.sweepAndSaveApprovalsLocked(now)
 		return map[string]any{"approvals": s.store.data.Approvals}, nil
 	case "vault-guardian-set":
 		if _, err := validateGuardianBundle(c.GuardianBundle); err != nil {

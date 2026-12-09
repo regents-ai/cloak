@@ -308,6 +308,13 @@ impl CrossRailBridgePolicy {
                 if !is_valid_evm_address(&permit.to) { return bad("invalid permit recipient"); }
                 if permit.value != quote.amount_in_atomic { return bad("permit amount does not match quoted input"); }
                 if !is_valid_bytes32_hex(&permit.nonce) { return bad("invalid EIP-3009 permit nonce"); }
+                if permit.valid_before <= permit.valid_after {
+                    return bad("EIP-3009 permit validBefore must exceed validAfter");
+                }
+                let now_unix = Utc::now().timestamp().max(0) as u64;
+                if permit.valid_before <= now_unix {
+                    return bad("EIP-3009 permit has already expired");
+                }
                 if permit.api != "swap" && permit.api != "bridge" { return bad("unsupported Relay permit API"); }
             }
         }
@@ -344,10 +351,29 @@ fn is_valid_bytes32_hex(value: &str) -> bool {
     value.len() == 66 && value.starts_with("0x") && value.as_bytes()[2..].iter().all(|b| b.is_ascii_hexdigit())
 }
 
-fn upsert_capped_front<T>(list: &mut Vec<T>, entry: T, max: usize, matches_same: impl Fn(&T) -> bool) {
+fn is_terminal_bridge_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "success" | "succeeded" | "completed" | "failure" | "failed" | "refund" | "refunded" | "cancelled" | "canceled"
+    )
+}
+
+fn upsert_capped_front<T>(
+    list: &mut Vec<T>,
+    entry: T,
+    max: usize,
+    matches_same: impl Fn(&T) -> bool,
+    is_terminal: impl Fn(&T) -> bool,
+) {
     list.retain(|item| !matches_same(item));
     list.insert(0, entry);
-    list.truncate(max);
+    while list.len() > max {
+        if let Some(pos) = list.iter().rposition(&is_terminal) {
+            list.remove(pos);
+        } else {
+            list.pop();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,7 +420,7 @@ impl BridgeTransferJournal {
     pub fn record(&mut self, entry: BridgeTransferRecord) -> Result<(), StorageError> {
         self.store.mutate_and_persist("bridge journal", |records| {
             let id = entry.request_id.clone();
-            upsert_capped_front(records, entry, Self::MAX_RECORDS, |r| r.request_id == id);
+            upsert_capped_front(records, entry, Self::MAX_RECORDS, |r| r.request_id == id, |r| is_terminal_bridge_status(&r.status));
         })
     }
     pub fn update_status(
@@ -404,6 +430,15 @@ impl BridgeTransferJournal {
         origin_tx_hash: Option<String>,
         destination_tx_hash: Option<String>,
     ) -> Result<Option<BridgeTransferRecord>, StorageError> {
+        if let Some(existing) = self.get(request_id)
+            && is_terminal_bridge_status(&existing.status)
+            && !existing.status.eq_ignore_ascii_case(status)
+        {
+            return Err(StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("cannot transition terminal bridge transfer '{}' from '{}' to '{}'", request_id, existing.status, status),
+            )));
+        }
         self.store.try_mutate_and_persist("bridge journal", |records| {
             let rec = records.iter_mut().find(|r| r.request_id == request_id)?;
             rec.status = status.to_string();
@@ -451,6 +486,8 @@ pub struct ArcBridgeJournal { store: FailClosedJsonStore<ArcBridgeSnapshot> }
 
 impl ArcBridgeJournal {
     pub const MAX_RECORDS: usize = 10;
+    pub const MAX_PENDING_CCTP_BURNS: usize = 128;
+    pub const MAX_CLAIMED_CCTP_BURNS: usize = 256;
     pub fn in_data_dir(data_dir: &Path) -> Self { Self::open(data_dir.join("wallet").join("arc-bridge-journal.json")) }
     pub fn open(path: impl Into<PathBuf>) -> Self {
         Self { store: FailClosedJsonStore::open(path, "Arc bridge journal") }
@@ -463,6 +500,14 @@ impl ArcBridgeJournal {
         self.store.data().pending_cctp_burns.iter().find(|b| b.burn_tx_hash.eq_ignore_ascii_case(burn_tx_hash))
     }
     pub fn record_cctp_burn(&mut self, entry: PendingCctpBurn) -> Result<(), StorageError> {
+        if self.store.data().pending_cctp_burns.len() >= Self::MAX_PENDING_CCTP_BURNS
+            && !self.store.data().pending_cctp_burns.iter().any(|b| b.burn_tx_hash.eq_ignore_ascii_case(&entry.burn_tx_hash))
+        {
+            return Err(StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "too many pending CCTP burns; claim existing burns before recording more",
+            )));
+        }
         self.store.mutate_and_persist("arc bridge journal", |snap| {
             let hash = entry.burn_tx_hash.clone();
             if snap.claimed_cctp_burn_hashes.iter().any(|h| h.eq_ignore_ascii_case(&hash)) { return; }
@@ -476,13 +521,23 @@ impl ArcBridgeJournal {
             let lower = burn_tx_hash.to_ascii_lowercase();
             if !snap.claimed_cctp_burn_hashes.iter().any(|h| h.eq_ignore_ascii_case(&lower)) {
                 snap.claimed_cctp_burn_hashes.push(lower);
+                if snap.claimed_cctp_burn_hashes.len() > Self::MAX_CLAIMED_CCTP_BURNS {
+                    let excess = snap.claimed_cctp_burn_hashes.len() - Self::MAX_CLAIMED_CCTP_BURNS;
+                    snap.claimed_cctp_burn_hashes.drain(0..excess);
+                }
             }
         })
     }
     pub fn record_gateway_transfer(&mut self, entry: GatewayTransferRecord) -> Result<(), StorageError> {
         self.store.mutate_and_persist("arc bridge journal", |snap| {
             let id = entry.transfer_id.clone();
-            upsert_capped_front(&mut snap.recent_gateway_transfers, entry, Self::MAX_RECORDS, |t| { t.transfer_id == id });
+            upsert_capped_front(
+                &mut snap.recent_gateway_transfers,
+                entry,
+                Self::MAX_RECORDS,
+                |t| t.transfer_id == id,
+                |t| is_terminal_bridge_status(&t.status),
+            );
         })
     }
     pub fn update_gateway_status(
@@ -491,6 +546,15 @@ impl ArcBridgeJournal {
         status: &str,
         mint_tx_hash: Option<String>,
     ) -> Result<Option<GatewayTransferRecord>, StorageError> {
+        if let Some(existing) = self.store.data().recent_gateway_transfers.iter().find(|t| t.transfer_id == transfer_id)
+            && is_terminal_bridge_status(&existing.status)
+            && !existing.status.eq_ignore_ascii_case(status)
+        {
+            return Err(StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("cannot transition terminal gateway transfer '{}' from '{}' to '{}'", transfer_id, existing.status, status),
+            )));
+        }
         self.store.try_mutate_and_persist("arc bridge journal", |snap| {
             let rec = snap.recent_gateway_transfers.iter_mut().find(|t| t.transfer_id == transfer_id)?;
             rec.status = status.to_string();
@@ -759,6 +823,12 @@ mod tests {
         assert!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::BaseUsdc, BridgeAsset::TempoUsdce, &permit_quote).is_ok());
         permit_quote.base_permit.as_mut().unwrap().value = "9999999".into();
         assert!(matches!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::BaseUsdc, BridgeAsset::TempoUsdce, &permit_quote), Err(CrossRailBridgeViolation::MalformedExecutionTarget(_))));
+        let mut expired_permit = sample_base_permit_quote(BridgeAsset::TempoUsdce);
+        expired_permit.base_permit.as_mut().unwrap().valid_before = 1_000;
+        assert!(matches!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::BaseUsdc, BridgeAsset::TempoUsdce, &expired_permit), Err(CrossRailBridgeViolation::MalformedExecutionTarget(_))));
+        let mut inverted_permit = sample_base_permit_quote(BridgeAsset::TempoUsdce);
+        inverted_permit.base_permit.as_mut().unwrap().valid_after = 2_000_000_000;
+        assert!(matches!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::BaseUsdc, BridgeAsset::TempoUsdce, &inverted_permit), Err(CrossRailBridgeViolation::MalformedExecutionTarget(_))));
     }
     #[test]
     fn bridge_journal_persists_atomically_and_caps_at_15() {
@@ -771,6 +841,7 @@ mod tests {
         let newest = format!("0x{:064x}", 18);
         let updated = journal.update_status(&newest, "success", Some("0xaaa".into()), Some("0xbbb".into())).unwrap().unwrap();
         assert_eq!(updated.status, "success");
+        assert!(journal.update_status(&newest, "pending", None, None).is_err(), "terminal status must not regress to pending");
         let reloaded = BridgeTransferJournal::in_data_dir(dir.path());
         assert_eq!(reloaded.records().len(), 15);
         assert_eq!(reloaded.get(&newest).unwrap().status, "success");

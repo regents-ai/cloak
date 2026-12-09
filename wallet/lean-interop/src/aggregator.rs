@@ -127,6 +127,16 @@ impl AggregationLifecycle {
         block_number: u64,
         tx_hash_hex: String,
     ) -> Result<(), InteropError> {
+        if block_number == 0 {
+            return Err(InteropError::LifecycleTransitionInvalid(
+                "block_number must be > 0 to mark inclusion".to_string(),
+            ));
+        }
+        if tx_hash_hex.trim().is_empty() {
+            return Err(InteropError::LifecycleTransitionInvalid(
+                "tx_hash_hex must be non-empty to mark inclusion".to_string(),
+            ));
+        }
         let deps_hash_hex = match &self.stage {
             AggregationStage::SubmittedToAggregator { deps_hash_hex, .. }
             | AggregationStage::ReturnedAggregateVerified { deps_hash_hex, .. } => {
@@ -152,6 +162,11 @@ impl AggregationLifecycle {
         confirmations: u64,
         required: u64,
     ) -> Result<(), InteropError> {
+        if required == 0 {
+            return Err(InteropError::LifecycleTransitionInvalid(
+                "required confirmations must be >= 1".to_string(),
+            ));
+        }
         if confirmations < required {
             return Err(InteropError::LifecycleTransitionInvalid(format!(
                 "confirmations {confirmations} < required {required}"

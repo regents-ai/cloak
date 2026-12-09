@@ -28,8 +28,9 @@ struct ShieldedWalletView: View {
 }
 private enum WalletTab: String, CaseIterable, Identifiable { case overview = "Overview", privacyPools = "Privacy Pools", poolAndNotes = "Pool & Notes", swap = "Swap", fundAI = "Fund AI"; var id: Self { self } }
 private struct WalletScreens: View {
+    private enum NoWalletSheet: String, Identifiable { case add, hardware; var id: String { rawValue } }
     let wallet: ShieldedWallet; var termsAcceptedAt: Date? = nil
-    @State private var selectedTab: WalletTab = .overview; @State private var creating = false; @State private var adding = false; @State private var connectingHardware = false
+    @State private var selectedTab: WalletTab = .overview; @State private var creating = false; @State private var noWalletSheet: NoWalletSheet?
     var body: some View {
         switch wallet.phase {
         case .closed, .opening:
@@ -48,11 +49,16 @@ private struct WalletScreens: View {
                         VStack(spacing: 16) {
                             Image(systemName: "lock.shield").font(.system(size: 34)).foregroundStyle(.tint)
                             Text("Hold and send USDC and ETH privately on Ethereum.").multilineTextAlignment(.center)
-                            HStack(spacing: 10) { Button("Create wallet") { creating = true }.buttonStyle(.cloakProminent); Button("Add existing") { adding = true }; Button("USB Hardware…") { connectingHardware = true } }.controlSize(.large)
+                            HStack(spacing: 10) { Button("Create wallet") { creating = true }.buttonStyle(.cloakProminent); Button("Add existing") { noWalletSheet = .add }; Button("USB Hardware…") { noWalletSheet = .hardware } }.controlSize(.large)
                         }.frame(maxWidth: .infinity).padding(.vertical, 28)
                     }
                 }.formStyle(.grouped)
-            }.sheet(isPresented: $adding) { AddWallet(wallet: wallet) }.sheet(isPresented: $connectingHardware) { ShieldedWalletHardwareSheet(wallet: wallet) }
+            }.sheet(item: $noWalletSheet) { sheet in
+                switch sheet {
+                case .add: AddWallet(wallet: wallet)
+                case .hardware: ShieldedWalletHardwareSheet(wallet: wallet)
+                }
+            }
         case .needsTestChain:
             VStack(spacing: 0) {
                 NetworkTrafficTopStrip(title: "Private Funds")
@@ -121,9 +127,19 @@ private struct TorPosturePill: View {
     }
 }
 private struct WalletForm: View {
-    private struct SheetLaunch: Identifiable { let id = UUID(); let kind: ShieldedWalletAction.Kind; let tokenSymbol, amount: String? }
+    private enum ActiveSheet: Identifiable {
+        case action(id: UUID = UUID(), kind: ShieldedWalletAction.Kind, tokenSymbol: String?, amount: String?)
+        case nodes, audit, ephemeralVaults, terms, recoveryPhrase(String)
+        var id: String {
+            switch self {
+            case .action(let id, _, _, _): "action-\(id.uuidString)"
+            case .nodes: "nodes"; case .audit: "audit"; case .ephemeralVaults: "ephemeralVaults"; case .terms: "terms"
+            case .recoveryPhrase: "recoveryPhrase"
+            }
+        }
+    }
     @Bindable var wallet: ShieldedWallet; let opened: ShieldedWalletOpened; var termsAcceptedAt: Date? = nil; @Binding var selectedTab: WalletTab
-    @State private var sheetLaunch: SheetLaunch?; @State private var phrase: String?; @State private var showingNodes = false; @State private var showingAudit = false; @State private var showingEphemeralVaults = false; @State private var showingTerms = false
+    @State private var activeSheet: ActiveSheet?
     @State private var advisoryExpanded = false; @State private var loadingPhrase = false; @State private var ephemeralVaultsError: String?
     var body: some View {
         VStack(spacing: 0) {
@@ -134,42 +150,53 @@ private struct WalletForm: View {
             case .poolAndNotes:
                 Form {
                     ShieldedNetworkSection(wallet: wallet)
-                    Section { ShieldedWalletPhase2Panel(dataSource: wallet.liveDataSource, chainId: wallet.network.chainId, onSelectBucketAmount: opened.canSend ? (wallet.network.hasRailgunPool ? { sheetLaunch = SheetLaunch(kind: .deposit, tokenSymbol: $0, amount: $1) } : { _, _ in selectedTab = .privacyPools }) : nil) }
+                    Section { ShieldedWalletPhase2Panel(dataSource: wallet.liveDataSource, chainId: wallet.network.chainId, onSelectBucketAmount: opened.canSend ? (wallet.network.hasRailgunPool ? { activeSheet = .action(kind: .deposit, tokenSymbol: $0, amount: $1) } : { _, _ in selectedTab = .privacyPools }) : nil) }
                 }.formStyle(.grouped)
             case .swap:
                 if !wallet.network.hasRailgunPool { baseRailgunUnavailableForm(feature: "Private swaps") }
                 else if opened.canSend {
-                    ShieldedPrivateSwapView(dataSource: wallet.liveDataSource, securityProfile: wallet.securityProfile, ledger: wallet.phase3Ledger, poolSnapshot: wallet.poolSnapshot, recentActivity: wallet.activitySnapshot?.entries ?? [], spendableNotes: wallet.notesSnapshot?.spendableNotes ?? [], transport: wallet.phase2TransportPosture, initialSourceChainId: wallet.network.shieldedChainId, networkHeader: AnyView(ShieldedNetworkSection(wallet: wallet)), onAuthenticateOwner: { _ in true }).id(wallet.network)
+                    // `ShieldedWallet.executePrivateSwap` enforces Touch ID directly.
+                    ShieldedPrivateSwapView(dataSource: wallet.liveDataSource, securityProfile: wallet.securityProfile, ledger: wallet.phase3Ledger, poolSnapshot: wallet.poolSnapshot, recentActivity: wallet.activitySnapshot?.entries ?? [], spendableNotes: wallet.notesSnapshot?.spendableNotes ?? [], transport: wallet.phase2TransportPosture, initialSourceChainId: wallet.network.shieldedChainId, networkHeader: AnyView(ShieldedNetworkSection(wallet: wallet)), onAuthenticateOwner: nil).id(wallet.network)
                 } else { viewOnlyUnavailableForm(feature: "Private swaps") }
             case .fundAI:
                 if !wallet.network.hasRailgunPool { baseRailgunUnavailableForm(feature: "Private AI funding") }
                 else if opened.canSend {
                     VStack(spacing: 0) {
-                        ShieldedFundPrivateAIView(dataSource: wallet.liveDataSource, securityProfile: wallet.securityProfile, ledger: wallet.phase3Ledger, knownPublicEOAs: Set([opened.publicAddress].compactMap { $0 }), sourceChainId: wallet.network.shieldedChainId, networkHeader: AnyView(ShieldedNetworkSection(wallet: wallet)), suggestedDestination: { await wallet.suggestedAIDestinationAddress(for: $0) }, onAuthenticateOwner: { _ in true }).id(wallet.network)
+                        // `ShieldedWallet.executePrivateAIFunding` enforces Touch ID directly.
+                        ShieldedFundPrivateAIView(dataSource: wallet.liveDataSource, securityProfile: wallet.securityProfile, ledger: wallet.phase3Ledger, knownPublicEOAs: Set([opened.publicAddress].compactMap { $0 }), sourceChainId: wallet.network.shieldedChainId, networkHeader: AnyView(ShieldedNetworkSection(wallet: wallet)), suggestedDestination: { await wallet.suggestedAIDestinationAddress(for: $0) }, onAuthenticateOwner: nil).id(wallet.network)
                         Divider()
                         HStack(spacing: 10) {
                             let n = wallet.ephemeralVaults.count
                             if let err = ephemeralVaultsError { Label(err, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).lineLimit(1) }
                             else { Text(n == 0 ? "Ephemeral vaults" : "\(n) ephemeral \(n == 1 ? "vault" : "vaults")").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
-                            Spacer(); Button("Manage…") { showingEphemeralVaults = true }.controlSize(.small)
+                            Spacer(); Button("Manage…") { activeSheet = .ephemeralVaults }.controlSize(.small)
                         }.padding(.leading, 20).padding(.trailing, 56).padding(.vertical, 10).background(.bar)
                     }.task { do { _ = try await wallet.loadEphemeralVaults(); ephemeralVaultsError = nil } catch { ephemeralVaultsError = "Couldn't read ephemeral vaults: \(error.localizedDescription)" } }
                 } else { viewOnlyUnavailableForm(feature: "Private AI funding") }
             }
         }
-        .sheet(item: $sheetLaunch) { ShieldedWalletActionSheet(wallet: wallet, opened: opened, kind: $0.kind, initialTokenSymbol: $0.tokenSymbol, initialAmount: $0.amount) }
-        .sheet(isPresented: $showingNodes) { PrivacyNodesSheet(wallet: wallet) }.sheet(isPresented: $showingAudit) { ShieldedPrivacyAuditSheet(wallet: wallet) }
-        .sheet(isPresented: $showingTerms) { ShieldedAnonFundsTermsGateView(readOnly: true, acceptedAt: termsAcceptedAt, onClose: { showingTerms = false }).frame(width: 600, height: 520) }
-        .sheet(isPresented: $showingEphemeralVaults) { ActionSheetChrome(title: "Ephemeral vaults", width: 580, height: 480) { ScrollView { ShieldedEphemeralVaultsRecoveryView(wallet: wallet).padding(20) } } footer: { Spacer(); Button("Done") { showingEphemeralVaults = false }.keyboardShortcut(.defaultAction) } }
-        .sheet(isPresented: Binding(get: { phrase != nil }, set: { if !$0 { phrase = nil } })) {
-            ActionSheetChrome(title: "Recovery phrase", width: 480) {
-                VStack(alignment: .leading, spacing: 12) {
-                    PhraseGrid(words: phrase?.split(whereSeparator: \.isWhitespace).map(String.init) ?? [])
-                    Text("Copied secrets clear automatically after 30 seconds, or immediately when you close this window or sleep your Mac.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }.padding(20)
-            } footer: {
-                if let phrase { ShieldedCopyButton(text: phrase, sensitive: true, label: "Copy phrase") }; Spacer()
-                Button("Done") { ShieldedWalletClipboard.shared.clearNowIfOwned(); phrase = nil }.keyboardShortcut(.defaultAction)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .action(_, let kind, let tokenSymbol, let amount):
+                ShieldedWalletActionSheet(wallet: wallet, opened: opened, kind: kind, initialTokenSymbol: tokenSymbol, initialAmount: amount)
+            case .nodes:
+                PrivacyNodesSheet(wallet: wallet)
+            case .audit:
+                ShieldedPrivacyAuditSheet(wallet: wallet)
+            case .terms:
+                ShieldedAnonFundsTermsGateView(readOnly: true, acceptedAt: termsAcceptedAt, onClose: { activeSheet = nil }).frame(width: 600, height: 520)
+            case .ephemeralVaults:
+                ActionSheetChrome(title: "Ephemeral vaults", width: 580, height: 480) { ScrollView { ShieldedEphemeralVaultsRecoveryView(wallet: wallet).padding(20) } } footer: { Spacer(); Button("Done") { activeSheet = nil }.keyboardShortcut(.defaultAction) }
+            case .recoveryPhrase(let phrase):
+                ActionSheetChrome(title: "Recovery phrase", width: 480) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        PhraseGrid(words: phrase.split(whereSeparator: \.isWhitespace).map(String.init))
+                        Text("Copied secrets clear automatically after 30 seconds, or immediately when you close this window or sleep your Mac.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }.padding(20)
+                } footer: {
+                    ShieldedCopyButton(text: phrase, sensitive: true, label: "Copy phrase"); Spacer()
+                    Button("Done") { ShieldedWalletClipboard.shared.clearNowIfOwned(); activeSheet = nil }.keyboardShortcut(.defaultAction)
+                }
             }
         }
     }
@@ -177,7 +204,7 @@ private struct WalletForm: View {
         Form {
             ShieldedNetworkSection(wallet: wallet)
             Section {
-                ShieldedVaultHeroCard(wallet: wallet, opened: opened, onAction: { sheetLaunch = SheetLaunch(kind: $0, tokenSymbol: nil, amount: nil) }, onOpenPrivacyPools: { selectedTab = .privacyPools }, onVerifyPrivacy: { showingAudit = true })
+                ShieldedVaultHeroCard(wallet: wallet, opened: opened, onAction: { activeSheet = .action(kind: $0, tokenSymbol: nil, amount: nil) }, onOpenPrivacyPools: { selectedTab = .privacyPools }, onVerifyPrivacy: { activeSheet = .audit })
                 SyncRow(wallet: wallet); ProblemText(wallet: wallet, place: .sync)
                 if wallet.network == .testChain, opened.canSend {
                     HStack { Button("Test funds") { wallet.addTestFunds() }.disabled(!wallet.online); if wallet.faucets > 0 { ProgressView().controlSize(.small) } }
@@ -188,17 +215,24 @@ private struct WalletForm: View {
             if opened.canSend, let snap = wallet.snapshot, !snap.publicTokens.isEmpty {
                 Section("Public") { ForEach(snap.publicTokens, id: \.token) { t in let a = ShieldedAmount(units: t.amount, decimals: t.decimals, symbol: t.symbol); Text(a.formatted).monospacedDigit().tip(a.isSubMicroDust ? "\(a.entry) \(a.symbol)" : "") } }
             }
-            PrivacyAndNodesSection(wallet: wallet, opened: opened, showingNodes: $showingNodes)
+            PrivacyAndNodesSection(wallet: wallet, opened: opened, onConfigureNodes: { activeSheet = .nodes })
             Section("Addresses") {
                 LabeledContent("Private address") { ShieldedWalletAddress(address: opened.privateAddress, copyLabel: "Copy private address") }
                 if let stealth = wallet.stealthAddressInfo { LabeledContent("Stealth address") { ShieldedWalletAddress(address: stealth.stealthMetaAddressUri, copyLabel: "Copy stealth address") } }
                 if let addr = opened.publicAddress { LabeledContent("Public address") { ShieldedWalletAddress(address: addr, copyLabel: "Copy public address") } }
             }
             Section {
-                if termsAcceptedAt != nil { Button("Cloak Private Funds Beta Terms…") { showingTerms = true } }
+                if termsAcceptedAt != nil { Button("Cloak Private Funds Beta Terms…") { activeSheet = .terms } }
                 if opened.canSend {
                     HStack(spacing: 8) {
-                        Button(loadingPhrase ? "Waiting for Touch ID…" : "Recovery phrase") { loadingPhrase = true; Task { phrase = await wallet.recoveryPhrase(); loadingPhrase = false } }.disabled(loadingPhrase)
+                        Button(loadingPhrase ? "Waiting for Touch ID…" : "Recovery phrase") {
+                            loadingPhrase = true
+                            Task {
+                                let loaded = await wallet.recoveryPhrase()
+                                loadingPhrase = false
+                                if let loaded { activeSheet = .recoveryPhrase(loaded) }
+                            }
+                        }.disabled(loadingPhrase)
                         if loadingPhrase { ProgressView().controlSize(.small) }
                     }
                     ProblemText(wallet: wallet, place: .recoveryPhrase)
@@ -244,7 +278,7 @@ private struct ShieldedBn254AdvisoryRow: View {
     }
 }
 private struct PrivacyAndNodesSection: View {
-    @Bindable var wallet: ShieldedWallet; let opened: ShieldedWalletOpened; @Binding var showingNodes: Bool; @State private var confirmDisableTor = false
+    @Bindable var wallet: ShieldedWallet; let opened: ShieldedWalletOpened; let onConfigureNodes: () -> Void; @State private var confirmDisableTor = false
     var body: some View {
         let status = wallet.artifactStatus ?? opened.artifacts
         let useTorBinding = Binding(get: { !wallet.allowDirectWithoutTor }, set: { enableTor in if enableTor { wallet.allowDirectWithoutTor = false } else { confirmDisableTor = true } })
@@ -265,7 +299,7 @@ private struct PrivacyAndNodesSection: View {
                 }
                 ProblemText(wallet: wallet, place: .artifacts)
             }
-            LabeledContent("RPC quorum") { HStack(spacing: 8) { Text(opened.rpcQuorumCount >= 2 ? "\(opened.rpcQuorumCount) RPCs" : "Single RPC").monospacedDigit().foregroundStyle(.secondary); Button("Configure…") { showingNodes = true }.controlSize(.small) } }
+            LabeledContent("RPC quorum") { HStack(spacing: 8) { Text(opened.rpcQuorumCount >= 2 ? "\(opened.rpcQuorumCount) RPCs" : "Single RPC").monospacedDigit().foregroundStyle(.secondary); Button("Configure…", action: onConfigureNodes).controlSize(.small) } }
             if wallet.online && !wallet.isTorLocked {
                 Toggle("Use Tor for Cloak Private Funds", isOn: useTorBinding)
                     .alert("Disable Tor for Cloak Private Funds?", isPresented: $confirmDisableTor) { Button("Disable Tor", role: .destructive) { wallet.allowDirectWithoutTor = true }; Button("Keep Tor On", role: .cancel) {} } message: { Text("Direct clearnet exposes your IP address to RPC and pool endpoints. Only disable Tor for troubleshooting.") }
@@ -352,7 +386,7 @@ private struct SyncRow: View {
     var body: some View {
         HStack(spacing: 8) {
             TimelineView(.everyMinute) { _ in Text(status).monospacedDigit().foregroundStyle(.secondary) }; Spacer()
-            if wallet.syncs > 0 { ProgressView().controlSize(.small); Button("Cancel") { wallet.endSession() } }
+            if wallet.syncs > 0 { ProgressView().controlSize(.small); Button("Cancel") { wallet.endSession(); wallet.reopen() } }
             if wallet.snapshot == nil && wallet.syncs == 0 { Button(hasPausedCheckpoint ? "Resume" : "Sync") { wallet.sync() }.buttonStyle(.cloakProminent).disabled(!wallet.online) }
             else { Button(hasPausedCheckpoint ? "Resume" : "Sync") { wallet.sync() }.disabled(!wallet.online || wallet.syncs > 0) }
         }

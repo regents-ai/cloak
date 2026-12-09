@@ -31,15 +31,18 @@ extension Chat {
 
     func start(_ conversation: UUID, _ original: String, _ asked: Asked) {
         stopAskingDetails()
+        rewording?.task.cancel()
         stops[conversation] = nil
-        let task = Task { await reword(original, in: conversation, asked) }
-        rewording = Rewording(conversation: conversation, original: original, asked: asked, started: .now, task: task)
+        let token = UUID()
+        let task = Task { await reword(original, in: conversation, asked, token: token) }
+        rewording = Rewording(id: token, conversation: conversation, original: original, asked: asked, started: .now, task: task)
     }
 
-    private func reword(_ original: String, in id: UUID, _ asked: Asked) async {
+    private func reword(_ original: String, in id: UUID, _ asked: Asked, token: UUID) async {
         let result: Result<String, RewriteStop>
         do { result = .success(try await supervisor.rewrite([original])[0]) }
         catch { result = .failure(error) }
+        guard !Task.isCancelled, rewording?.id == token else { return }
         rewording = nil
         guard var conversation = conversations.first(where: { $0.id == id }) else { return }
         switch result {

@@ -188,25 +188,62 @@ async fn near_client() -> Result<NearSidecarClient, cloak_door::DoorFailure> {
     Err(cloak_door::DoorFailure::new(reqwest::StatusCode::SERVICE_UNAVAILABLE, code, reason.to_string()).with_detail(detail))
 }
 
-type Helper = Arc<tokio::sync::Mutex<Option<Arc<SenderSidecarClient>>>>;
+const BRIDGE_QUOTE_TTL: Duration = Duration::from_secs(300);
+const MAX_CHAT_IDENTITIES: usize = 256;
+const MAX_QUEUED_WINDOW_EVENTS: usize = 8;
+
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 { return false; }
+    #[cfg(windows)] unsafe {
+        use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}};
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() { return false; }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &raw mut code) != 0 && code == 259; // STILL_ACTIVE
+        CloseHandle(h);
+        ok
+    }
+    #[cfg(target_os = "linux")] {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+            .and_then(|s| s.rsplit_once(')')?.1.split_whitespace().next().map(str::to_string))
+            .is_some_and(|st| st != "Z" && st != "X")
+    }
+    #[cfg(all(unix, not(target_os = "linux")))] {
+        i32::try_from(pid).is_ok_and(|p| unsafe { libc::kill(p, 0) == 0 || *libc::__error() == libc::EPERM })
+    }
+    #[cfg(not(any(windows, unix)))] { true }
+}
+
+type Helper = Arc<tokio::sync::Mutex<Option<(Arc<SenderSidecarClient>, Option<u32>)>>>;
 async fn start_helper(helper: Helper, data_dir: PathBuf) -> Result<Arc<SenderSidecarClient>, cloak_door::DoorFailure> {
     let mut running = helper.lock().await;
-    if let Some(started) = running.as_ref() { return Ok(Arc::clone(started)); }
+    if let Some((started, pid)) = running.as_ref() {
+        if pid.is_none_or(is_pid_alive) { return Ok(Arc::clone(started)); }
+        *running = None;
+    }
     let unavail = |w: String| cloak_door::DoorFailure::new(reqwest::StatusCode::SERVICE_UNAVAILABLE, "sender_sidecar_unavailable", w);
-    let started = async {
+    let (started, pid) = async {
         let path = pins::checked(pins::SENDER, locate_sender_sidecar()).await.map_err(|(r, d)| unavail(r.to_string()).with_detail(d))?;
-        tokio::task::spawn_blocking(move || SenderSidecarClient::spawn(&path, &data_dir)).await
-            .map_err(|_| unavail("Cloak was interrupted. Try again.".into()))?
+        tokio::task::spawn_blocking(move || {
+            let me = std::process::id();
+            let before: HashSet<u32> = memory::process_list().map(|ps| ps.into_iter().filter(|&(_, p)| p == me).map(|(c, _)| c).collect()).unwrap_or_default();
+            let client = SenderSidecarClient::spawn(&path, &data_dir)?;
+            let spawned_pid = memory::process_list().and_then(|ps| {
+                let mut added: Vec<u32> = ps.into_iter().filter(|&(c, p)| p == me && !before.contains(&c)).map(|(c, _)| c).collect();
+                (added.len() == 1).then(|| added.pop()).flatten()
+            });
+            Ok((client, spawned_pid))
+        }).await.map_err(|_| unavail("Cloak was interrupted. Try again.".into()))?
     }.await.inspect_err(|stop| note_failure("payment", stop))?;
     let started = Arc::new(started);
-    *running = Some(Arc::clone(&started));
+    *running = Some((Arc::clone(&started), pid));
     Ok(started)
 }
 
 #[derive(Debug, Clone)]
 struct CachedBridgeQuote {
     origin: BridgeAsset, destination: BridgeAsset, recipient: String,
-    quote: RelayBridgeQuote, fee_usd: String, amount_micros: Option<u64>,
+    quote: RelayBridgeQuote, fee_usd: String, amount_micros: Option<u64>, cached_at: Instant,
 }
 
 pub struct CloakRuntime {
@@ -222,8 +259,9 @@ pub struct CloakRuntime {
     persisted_apps: Mutex<Vec<ConnectedAppRecord>>, tool_app_links: Mutex<HashMap<String, Uuid>>,
     ui_activity: Mutex<Vec<ActivityEntryDto>>, active_tripwire: Mutex<Option<TripwirePromptEvent>>,
     active_tripwire_reply: Mutex<Option<(String, oneshot::Sender<TripwireDecision>)>>,
+    tripwire_gate: tokio::sync::Mutex<()>,
     workspace_runs: recipes::WorkspaceRuns, agent_tasks: agent_tasks::AgentTasks, guest_tor: agent_tasks::GuestTor,
-    chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>, chat_identities: Mutex<HashMap<String, (DoorRoute, String)>>,
+    chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>, chat_identities: Mutex<HashMap<String, (DoorRoute, String, Instant)>>,
     downloads: Mutex<HashMap<String, Option<oneshot::Sender<DownloadStop>>>>, model_stop: Mutex<Option<ModelStopDto>>,
     quick_bar_refusal: Mutex<Option<String>>, update_found: Mutex<Option<String>>, trust_state: trust_proofs::TrustState,
     expiry_nudge: tokio::sync::Notify, parity: Arc<parity_070::Parity070State>,
@@ -233,7 +271,8 @@ pub struct CloakRuntime {
     expiry_schedule: expiry_care::ExpiryScheduleTracker, pub(crate) regents_account: regents_account::RegentsAccountRuntime,
     pub(crate) phone_companion: Arc<phone_companion::PhoneCompanionRuntime>,
     pub(crate) tempo_gate: Arc<tokio::sync::Mutex<()>>, pub(crate) surplus_gate: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) venice_top_up_gate: Arc<tokio::sync::Mutex<()>>, app_handle: std::sync::OnceLock<AppHandle>, vm_memory_reclaimed: AtomicBool,
+    pub(crate) venice_top_up_gate: Arc<tokio::sync::Mutex<()>>, pub(crate) cctp_mint_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) taskmarket_gate: Arc<tokio::sync::Mutex<()>>, app_handle: std::sync::OnceLock<AppHandle>, vm_memory_reclaimed: AtomicBool,
 }
 
 pub(crate) struct HeavyLeaseGuard { governor: Arc<cloak_core::MemoryGovernor>, kind: cloak_core::HeavyModelKind }
@@ -377,7 +416,8 @@ impl CloakRuntime {
             let loader = Arc::clone(&neural_pii);
             let _ = std::thread::Builder::new().name("cloak-neural-pii-load".into()).spawn(move || { std::thread::sleep(Duration::from_secs(3)); let _ = loader.refresh_install_state(true); });
         }
-        door_state.set_context_backend(Arc::new(parity_070::TauriContextBackend::new(Arc::clone(&parity), door_state.clone(), Arc::clone(&rag_index))));
+        let taskmarket_gate = Arc::new(tokio::sync::Mutex::new(()));
+        door_state.set_context_backend(Arc::new(parity_070::TauriContextBackend::new(Arc::clone(&parity), door_state.clone(), Arc::clone(&rag_index)).with_taskmarket_runtime(Arc::clone(&tor_manager), Arc::clone(&taskmarket_gate))));
         let memory_governor = Arc::new(cloak_core::MemoryGovernor::default());
         memory_governor.set_heavy_idle_timeout(door_state.config().free_memory.after());
         if let Some(gib) = detect_system_memory_gib() { memory_governor.set_memory_budget(gib.saturating_mul(1_073_741_824), if gib >= 24 { 2u64 << 30 } else { 1u64 << 30 }, 0, 2u64 << 30); }
@@ -391,11 +431,11 @@ impl CloakRuntime {
             cached_bridge_quotes: Default::default(), bridge_fee_cache: Default::default(), cctp_attestations: Default::default(),
             managed_llama: Arc::new(ManagedLlamaRuntime::new()), tor_manager, helper, zkapi_client: Default::default(), door: Mutex::new(DoorStateDto::Closed),
             door_server: Default::default(), door_nudge: Default::default(), persisted_apps: Mutex::new(loaded_apps), tool_app_links: Default::default(),
-            ui_activity: Default::default(), active_tripwire: Default::default(), active_tripwire_reply: Default::default(), workspace_runs: Default::default(), agent_tasks: Default::default(),
+            ui_activity: Default::default(), active_tripwire: Default::default(), active_tripwire_reply: Default::default(), tripwire_gate: Default::default(), workspace_runs: Default::default(), agent_tasks: Default::default(),
             guest_tor: Default::default(), chat_turns: Default::default(), chat_identities: Default::default(), downloads: Default::default(),
             model_stop: Default::default(), quick_bar_refusal: Default::default(), update_found: Default::default(), trust_state: Default::default(),
             expiry_nudge: Default::default(), parity, neural_pii, memory_governor, expiry_schedule: Default::default(), tempo_gate, surplus_gate,
-            venice_top_up_gate, app_handle: std::sync::OnceLock::new(), vm_memory_reclaimed: AtomicBool::new(false),
+            venice_top_up_gate, cctp_mint_gate: Arc::new(tokio::sync::Mutex::new(())), taskmarket_gate, app_handle: std::sync::OnceLock::new(), vm_memory_reclaimed: AtomicBool::new(false),
         }
     }
 
@@ -427,8 +467,12 @@ impl CloakRuntime {
     }
     fn chat_identity(&self, chat: &str, route: DoorRoute) -> Result<String, AppError> {
         let mut ids = lock_state(&self.chat_identities)?;
-        let kept = ids.entry(chat.to_string()).or_insert_with(|| (route, fresh_64_hex_identity()));
-        if kept.0 != route { *kept = (route, fresh_64_hex_identity()); }
+        let now = Instant::now();
+        if !ids.contains_key(chat) && ids.len() >= MAX_CHAT_IDENTITIES
+            && let Some(oldest) = ids.iter().min_by_key(|(_, (_, _, at))| *at).map(|(k, _)| k.clone())
+        { ids.remove(&oldest); }
+        let kept = ids.entry(chat.to_string()).or_insert_with(|| (route, fresh_64_hex_identity(), now));
+        if kept.0 != route { *kept = (route, fresh_64_hex_identity(), now); } else { kept.2 = now; }
         Ok(kept.1.clone())
     }
     fn forget_chat_identity(&self, chat: &str) { if let Ok(mut ids) = self.chat_identities.lock() { ids.remove(chat); } }
@@ -446,7 +490,9 @@ impl CloakRuntime {
         if s.is_some() { self.restore_vm_memory_if_reclaimed(); }
         s
     }
-    async fn invalidate_sender_client(&self) { *self.helper.lock().await = None; }
+    async fn invalidate_sender_client(&self) {
+        if let Ok(mut g) = tokio::time::timeout(Duration::from_secs(2), self.helper.lock()).await { *g = None; }
+    }
     async fn ensure_sender_client(&self) -> Result<Arc<SenderSidecarClient>, AppError> {
         if self.door_state.config().firewall_snapshot.token_tor {
             return self.vm_sender().ok_or_else(|| AppError::Runtime(START_CLOAK_WORDS.into()));
@@ -459,7 +505,7 @@ impl CloakRuntime {
         }
         start_helper(Arc::clone(&self.helper), self.data_dir.clone()).await.map_err(|s| AppError::Runtime(s.message))
     }
-    fn reset_vm_clients(&self) {
+    pub(crate) fn reset_vm_clients(&self) {
         self.set_zkapi_client(None);
         self.composite_upstream.set_vm_sender_client(None);
         self.agent_tasks.vm_stopped();
@@ -473,7 +519,12 @@ impl CloakRuntime {
         let _ = self.hyperv_supervisor.stop();
         let _ = self.tor_manager.stop();
         self.phone_companion.shutdown();
-        if let Ok(mut g) = self.helper.try_lock() { *g = None; }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(mut g) = self.helper.try_lock() { *g = None; break; }
+            if Instant::now() >= deadline { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         shutdown_near_helper();
     }
 
@@ -513,7 +564,9 @@ impl CloakRuntime {
         let port = self.door_port();
         let mut server = self.door_server.lock().await;
         let open_here = server.as_ref().is_some_and(|open| open.port() == port);
-        if (!wanted || !open_here) && let Some(prev) = server.take() { tokio::spawn(prev.shutdown()); }
+        if (!wanted || !open_here) && let Some(prev) = server.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(3), prev.shutdown()).await;
+        }
         let next = if !wanted { DoorStateDto::Closed } else if open_here { DoorStateDto::Open { port } } else {
             match DoorServer::bind(self.door_state.clone(), port).await {
                 Ok(opened) => { *server = Some(opened); DoorStateDto::Open { port } }
@@ -742,20 +795,33 @@ impl CloakRuntime {
         let one_time_api_key = generate_app_api_key();
         let record = ConnectedAppRecord::new(display_name, &one_time_api_key);
         let (core_dto, fp) = (record.to_dto(), format_key_fingerprint(&record.key_sha256_hex));
-        self.door_state.insert_app_record(record.clone());
+        {
+            let mut g = lock_state(&self.persisted_apps)?;
+            let mut next = g.clone();
+            next.push(record.clone());
+            self.save_apps_snapshot(&next)?;
+            *g = next;
+        }
+        self.door_state.insert_app_record(record);
         self.door_nudge.notify_one();
-        let snap = { let mut g = lock_state(&self.persisted_apps)?; g.push(record); g.clone() };
-        self.save_apps_snapshot(&snap)?;
         self.emit_apps_changed();
         let cfg = self.door_state.config();
         Ok(CreatedAppResponse { app: ConnectedAppDto::from_core(&core_dto, fp, cfg.default_route, cfg.security_profile(), Default::default()), one_time_api_key })
     }
     pub fn remove_connected_app_internal(&self, app_id: Uuid) -> Result<bool, AppError> {
-        let removed_door = self.door_state.remove_app(app_id);
-        self.door_nudge.notify_one();
-        let (removed_store, snap) = { let mut g = lock_state(&self.persisted_apps)?; let n = g.len(); g.retain(|r| r.id != app_id); (g.len() < n, g.clone()) };
+        let mut g = lock_state(&self.persisted_apps)?;
+        let mut next = g.clone();
+        let removed_store = { let n = next.len(); next.retain(|r| r.id != app_id); next.len() < n };
+        let in_door = self.door_state.list_apps().iter().any(|a| a.id == app_id);
+        if !removed_store && !in_door { return Ok(false); }
+        self.save_apps_snapshot(&next)?;
+        *g = next;
+        drop(g);
+        let _ = self.door_state.remove_app(app_id);
         if let Ok(mut links) = self.tool_app_links.lock() { links.retain(|_, v| *v != app_id); }
-        if removed_door || removed_store { self.save_apps_snapshot(&snap)?; self.emit_apps_changed(); Ok(true) } else { Ok(false) }
+        self.door_nudge.notify_one();
+        self.emit_apps_changed();
+        Ok(true)
     }
     fn update_app_policy(&self, app_id: Uuid, change: impl FnOnce(&mut ConnectedAppPolicy)) -> Result<(), AppError> {
         let mut g = lock_state(&self.persisted_apps)?;
@@ -798,10 +864,32 @@ impl CloakRuntime {
         let (base_url, openai_base_url) = (format!("http://127.0.0.1:{}", self.door_port()), format!("http://127.0.0.1:{}/v1", self.door_port()));
         let detected = LocalToolDetector::detect_installed(&self.home_dir, &base_url, &openai_base_url, None, true).into_iter().find(|t| t.id == spec.id)
             .unwrap_or_else(|| DetectedCodingTool { id: spec.id.into(), name: spec.name.into(), path: spec.binaries.first().copied().unwrap_or(spec.id).into(), wired: false, wsl: false });
-        let _ = self.remove_apps_matching_tool(spec.id, spec.name)?;
-        let created = self.create_connected_app_internal(spec.name.into())?;
-        if let Ok(id) = Uuid::parse_str(&created.app.id) && let Ok(mut links) = self.tool_app_links.lock() { links.insert(spec.id.into(), id); }
-        AgentAutoWirer::wire(&detected, &base_url, &openai_base_url, &created.one_time_api_key, &self.home_dir, Some(&self.backups_dir())).map_err(logged("apps", AppError::AgentWire))
+        let one_time_api_key = generate_app_api_key();
+        let record = ConnectedAppRecord::new(spec.name, &one_time_api_key);
+        let outcome = AgentAutoWirer::wire(&detected, &base_url, &openai_base_url, &one_time_api_key, &self.home_dir, Some(&self.backups_dir())).map_err(logged("apps", AppError::AgentWire))?;
+        let wsl_label = format!("{} (WSL2)", spec.name);
+        let linked = self.tool_app_links.lock().ok().and_then(|m| m.get(spec.id).copied());
+        let old_ids: Vec<Uuid> = {
+            let mut g = lock_state(&self.persisted_apps)?;
+            let mut old: Vec<Uuid> = g.iter().filter(|r| r.name == spec.name || r.name == wsl_label || Some(r.id) == linked).map(|r| r.id).collect();
+            for a in self.door_state.list_apps() { if (a.name == spec.name || a.name == wsl_label) && !old.contains(&a.id) { old.push(a.id); } }
+            let mut next = g.clone();
+            next.retain(|r| !old.contains(&r.id));
+            next.push(record.clone());
+            if let Err(err) = self.save_apps_snapshot(&next) {
+                let _ = AgentAutoWirer::unwire(spec.id, &self.home_dir, Some(&self.backups_dir()));
+                return Err(err);
+            }
+            *g = next;
+            old
+        };
+        for id in old_ids { let _ = self.door_state.remove_app(id); }
+        let new_id = record.id;
+        self.door_state.insert_app_record(record);
+        if let Ok(mut links) = self.tool_app_links.lock() { links.insert(spec.id.into(), new_id); }
+        self.door_nudge.notify_one();
+        self.emit_apps_changed();
+        Ok(outcome)
     }
     pub fn unwire_coding_tool_internal(&self, tool_id: &str) -> Result<bool, AppError> {
         let spec = LocalToolDetector::spec_by_id(tool_id).ok_or_else(|| AppError::NotFound("Cloak doesn't know that coding tool.".into()))?;
@@ -826,6 +914,7 @@ impl CloakRuntime {
         }
         if profile.allows_token_inference() && (addrs.base.is_some() || addrs.tempo.is_some() || addrs.arc.is_some()) && let Ok(sender) = self.ensure_sender_client().await {
             if let Some(ref a) = addrs.tempo {
+                let _tempo_lock = self.tempo_gate.lock().await;
                 let dep = self.load_tempo_deposit();
                 if let Ok(s) = sender.read_tempo_balance(a, dep.clone()).await {
                     inputs.boundless_wallet_micro_usd = s.balance_micro_usd;
@@ -874,15 +963,21 @@ impl CloakRuntime {
         CrossRailBridgePolicy::validate(profile, &cfg.spend_policy, req.origin, req.destination, &recipient, &quote).map_err(|v| AppError::Bridge(v.to_string()))?;
         let dto = BridgeQuoteDto::from_core(req.origin, req.destination, &quote);
         let mut cache = lock_state(&self.cached_bridge_quotes)?;
-        if cache.len() >= 32 { cache.clear(); }
-        cache.insert(dto.request_id.clone(), CachedBridgeQuote { origin: req.origin, destination: req.destination, recipient, quote, fee_usd: dto.fee_usd.clone(), amount_micros: req.origin.parse_stablecoin_micros(&req.amount_text) });
+        cache.retain(|_, q| q.cached_at.elapsed() < BRIDGE_QUOTE_TTL);
+        while cache.len() >= 32 {
+            let Some(oldest) = cache.iter().min_by_key(|(_, q)| q.cached_at).map(|(k, _)| k.clone()) else { break; };
+            cache.remove(&oldest);
+        }
+        cache.insert(dto.request_id.clone(), CachedBridgeQuote { origin: req.origin, destination: req.destination, recipient, quote, fee_usd: dto.fee_usd.clone(), amount_micros: req.origin.parse_stablecoin_micros(&req.amount_text), cached_at: Instant::now() });
         Ok(dto)
     }
 
     pub async fn execute_chain_bridge_internal(&self, req: BridgeExecuteRequestDto) -> Result<BridgeTransferRecordDto, AppError> {
         let trimmed_id = req.request_id.trim();
         if !is_valid_relay_request_id(trimmed_id) { return Err(AppError::InvalidInput(BAD_QUOTE_WORDS.into())); }
-        let cached = lock_state(&self.cached_bridge_quotes)?.get(trimmed_id).cloned().ok_or_else(|| AppError::Bridge("This quote expired. Get a new quote.".into()))?;
+        let cached = lock_state(&self.cached_bridge_quotes)?.remove(trimmed_id)
+            .filter(|q| q.cached_at.elapsed() < BRIDGE_QUOTE_TTL)
+            .ok_or_else(|| AppError::Bridge("This quote expired or was already used. Get a new quote.".into()))?;
         if cached.origin != req.quote.origin || cached.destination != req.quote.destination { return Err(AppError::Bridge("The networks changed after this quote. Get a new quote.".into())); }
         if req.quote.custom_recipient.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some_and(|c| !c.eq_ignore_ascii_case(&cached.recipient)) { return Err(AppError::Bridge("The recipient changed after this quote. Get a new quote.".into())); }
         let cfg = self.door_state.config();
@@ -895,7 +990,6 @@ impl CloakRuntime {
         let key = Zeroizing::new(lock_state(&self.credentials)?.wallet_private_key_for_kind(origin_kind).map(str::to_string).ok_or_else(|| missing_bridge_wallet(cached.origin))?);
         let execution = self.ensure_sender_client().await?.execute_validated_bridge(profile, &cfg.spend_policy, cached.origin, cached.destination, &cached.recipient, &cached.quote, &key, amount_micros).await.map_err(bridge_err)?;
         drop(key);
-        if let Ok(mut cache) = self.cached_bridge_quotes.lock() { cache.remove(trimmed_id); }
         let (now, (origin_tx_hash, status)) = (Utc::now(), match execution { ValidatedBridgeExecution::Deposit(r) => (Some(r.tx_hash), "pending".into()), ValidatedBridgeExecution::Permit(r) => (None, normalize_bridge_status(&r.status)) });
         let record = BridgeTransferRecord {
             request_id: cached.quote.request_id, origin: cached.origin, destination: cached.destination, amount_in_formatted: cached.quote.amount_in_formatted,
@@ -1017,6 +1111,7 @@ impl CloakRuntime {
     pub fn delete_gguf_model_internal(&self, model_id: &str) -> Result<bool, AppError> {
         let trimmed = model_id.trim();
         if !is_safe_model_id(trimmed) { return Err(AppError::Model(ModelError::UnsafePath(trimmed.into()).to_string())); }
+        if self.is_downloading(trimmed) { return Err(AppError::Model("This model's download is still stopping. Wait a moment and try deleting again.".into())); }
         let st = self.managed_llama.status();
         if st.running && st.model_id.as_deref() == Some(trimmed) { let _ = self.managed_llama.stop(); self.point_local_upstream()?; }
         let dir = default_models_dir(&self.data_dir);
@@ -1030,7 +1125,12 @@ impl CloakRuntime {
     fn set_model_stop(&self, stop: Option<ModelStopDto>) { *unpoison(&self.model_stop) = stop; }
     fn clear_model_stop(&self, model_id: &str) { let mut s = unpoison(&self.model_stop); if s.as_ref().is_some_and(|m| m.model_id == model_id) { *s = None; } }
     fn stop_download(&self, model_id: &str, stop: DownloadStop) -> Result<bool, AppError> {
-        Ok(lock_state(&self.downloads)?.get_mut(model_id.trim()).and_then(Option::take).is_some_and(|tx| tx.send(stop).is_ok()))
+        let key = model_id.trim();
+        let mut d = lock_state(&self.downloads)?;
+        match d.get_mut(key).and_then(Option::take) {
+            Some(tx) => if tx.send(stop).is_ok() { Ok(true) } else { d.remove(key); Ok(false) }
+            None => Ok(false),
+        }
     }
     fn is_downloading(&self, model_id: &str) -> bool { self.downloads.lock().ok().is_some_and(|g| g.contains_key(model_id.trim())) }
     pub fn managed_llama_status_dto(&self, status: cloak_door::ManagedLlamaStatus) -> ManagedLlamaStatusDto { ManagedLlamaStatusDto::new(status, unpoison(&self.model_stop).clone()) }
@@ -1136,6 +1236,7 @@ async fn set_security_profile(profile: SecurityProfile, app: AppHandle, runtime:
         let _ = tokio::task::spawn_blocking(move || { let _ = rt.stop_tor_daemon_internal(); let _ = rt.stop_zkapi_vm_internal(); }).await;
         runtime.invalidate_sender_client().await;
         shielded_wallet.stop_session().await;
+        if let Some(z) = app.try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session().await; }
         runtime.door_nudge.notify_one();
         let snap = emit_snapshot(&app, &runtime);
         let _ = app.emit(EVENT_TOR_CHANGED, ());
@@ -1143,6 +1244,7 @@ async fn set_security_profile(profile: SecurityProfile, app: AppHandle, runtime:
     }
     if updated.firewall_snapshot.token_tor != prev_tor { runtime.invalidate_sender_client().await; }
     shielded_wallet.stop_session().await;
+    if let Some(z) = app.try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session().await; }
     Ok(emit_snapshot(&app, &runtime))
 }
 #[tauri::command]
@@ -1154,6 +1256,7 @@ async fn apply_firewall_preset(preset: FirewallPreset, app: AppHandle, runtime: 
     if tor_changed { runtime.invalidate_sender_client().await; }
     if updated.security_profile() != prev.security_profile() || tor_changed || matches!(preset, FirewallPreset::Strict | FirewallPreset::Paranoid) {
         shielded_wallet.stop_session().await;
+        if let Some(z) = app.try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session().await; }
         runtime.trust_state.clear_checks();
     }
     let snap = emit_snapshot(&app, &runtime);
@@ -1178,7 +1281,10 @@ async fn update_firewall_rule(patch: FirewallRulePatch, app: AppHandle, runtime:
         _ => {}
     }
     if updated.firewall_snapshot.token_tor != prev_tor { runtime.invalidate_sender_client().await; }
-    if tor_patch_sent || updated.firewall_snapshot.token_tor != prev_tor { shielded_wallet.stop_session().await; }
+    if tor_patch_sent || updated.firewall_snapshot.token_tor != prev_tor {
+        shielded_wallet.stop_session().await;
+        if let Some(z) = app.try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session().await; }
+    }
     Ok(emit_snapshot(&app, &runtime))
 }
 
@@ -1665,12 +1771,16 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 return Ok(ctx.not_sent("Set up your Boundless Tempo wallet.\n\nCreate a local Tempo wallet in **Private Cloud** and add USDC.e to pay per request through Boundless over Tor.", g, "Boundless Tempo wallet required"));
             };
             let sender = match ctx.sender("Boundless", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
-            let _tempo_lock = rt.tempo_gate.lock().await;
+            let Some(_tempo_lock) = unless_stopped(ctx.stopped, rt.tempo_gate.lock()).await else { return Ok(ctx.stopped("Boundless Tempo", g)); };
+            if *ctx.stopped.borrow() { return Ok(ctx.stopped("Boundless Tempo", g)); }
             let (deposit, path, identity) = (rt.load_tempo_deposit(), rt.tempo_deposit_path(), rt.chat_identity(&ctx.request.chat_id, DoorRoute::Tempo)?);
-            ctx.announce();
-            match sender.boundless_chat_completion(&key, deposit, ctx.body, &identity, fw.boundless_attribution && profile.allows_boundless_attribution(), move |s| write_owner_only_atomically(&path, s).map_err(|e| e.to_string())).await {
-                Ok(raw) => ctx.finish_json("Boundless Tempo", raw, g, None, None, false),
-                Err(err) => {
+            match unless_stopped(ctx.stopped, async {
+                ctx.announce();
+                sender.boundless_chat_completion(&key, deposit, ctx.body, &identity, fw.boundless_attribution && profile.allows_boundless_attribution(), move |s| write_owner_only_atomically(&path, s).map_err(|e| e.to_string())).await
+            }).await {
+                None => ctx.stopped("Boundless Tempo", g),
+                Some(Ok(raw)) => ctx.finish_json("Boundless Tempo", raw, g, None, None, false),
+                Some(Err(err)) => {
                     note_failure("payment", &err);
                     if matches!(err.code, "tor_down" | "tor_exit_blocked" | "sender_failed") { rt.forget_chat_identity(&ctx.request.chat_id); }
                     CloudReply::failed(ChatTurnFailure::MayHaveSent, format!("Boundless stopped before it answered. {}", err.message), g, "Boundless didn't answer".into())
@@ -1684,18 +1794,14 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 let grd = lock_state(&rt.credentials)?;
                 (grd.surplus_api_key().map(str::to_string), grd.wallet_address_for_kind(WalletKind::Surplus).zip(grd.wallet_private_key_for_kind(WalletKind::Surplus)).map(|(a, k)| (a.to_string(), cloak_core::WalletSigningKey::new(k.to_string()))))
             };
-            let now_unix = Utc::now().timestamp().max(0) as u64;
-            if let Some(ref g_entry) = cfg.surplus_uncertain_payment {
-                if now_unix >= g_entry.expires_at_unix { let _ = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None); }
-                else { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
-            }
             if api_key.is_none() && signing_wallet.is_none() && !(fw.token_tor && rt.vm_sender().is_none()) { return Ok(ctx.not_sent(cloak_door::SURPLUS_WALLET_WORDS, g, "No Surplus wallet or key")); }
             let sender = match ctx.sender("Surplus", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
             let _surplus_lock = rt.surplus_gate.lock().await;
             let live = rt.door_state.config();
             if let Some(ref g_entry) = live.surplus_uncertain_payment {
-                if Utc::now().timestamp().max(0) as u64 >= g_entry.expires_at_unix { let _ = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None); }
-                else { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
+                if Utc::now().timestamp().max(0) as u64 >= g_entry.expires_at_unix {
+                    if let Err(e) = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None) { session_log::note("surplus", format!("failed clearing expired Surplus guard: {e}")); }
+                } else { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
             }
             let client = cloak_door::SurplusClient::new(sender, rt.chat_identity(&ctx.request.chat_id, DoorRoute::Surplus)?, fw.token_tor);
             let signed_guard = Arc::new(AtomicBool::new(false));
@@ -1706,7 +1812,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
             }).await {
                 None => ctx.stopped("Surplus", g),
                 Some(Ok(res)) => {
-                    if signed_guard.load(Ordering::SeqCst) { let _ = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None); }
+                    if signed_guard.load(Ordering::SeqCst) && let Err(e) = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None) { session_log::note("surplus", format!("failed clearing Surplus guard: {e}")); }
                     if let Some(ref p) = res.receipt.provider { g.push(format!("Served by {p}")); }
                     if let Some(ref c) = res.receipt.cost_usd { g.push(format!("Paid {c}")); }
                     CloudReply { cost_micro_usd: res.receipt.buyer_cost_micro_usd.unwrap_or(0), surplus_receipt: Some(res.receipt), ..ctx.finish_json("Surplus", res.body, g, None, None, true) }
@@ -1824,14 +1930,16 @@ async fn answer_chat_turn(
 
     if blocks_before_send(&request, fw.block_secrets, turn.scrub.secret_count) {
         let decision = if fw.tripwire_hud {
+            let _tw_gate = runtime.tripwire_gate.lock().await;
             let (tx, rx) = oneshot::channel();
             if let Ok(mut slot) = lock_state(&runtime.active_tripwire_reply) { *slot = Some((turn_id.clone(), tx)); }
-            if present_tripwire_hud(app, runtime, TripwirePromptEvent { id: turn_id.clone(), app_name: "Cloak Chat".into(), destination: request.route.display_name().into(), secret_kinds: turn.scrub.secret_kinds.clone(), can_reroute_local: true, timeout_seconds: 8 }).is_ok() {
+            let d = if present_tripwire_hud(app, runtime, TripwirePromptEvent { id: turn_id.clone(), app_name: "Cloak Chat".into(), destination: request.route.display_name().into(), secret_kinds: turn.scrub.secret_kinds.clone(), can_reroute_local: true, timeout_seconds: 8 }).is_ok() {
                 match tokio::time::timeout(Duration::from_secs(9), rx).await { Ok(Ok(d)) => d, _ => TripwireDecision::Block }
-            } else { TripwireDecision::Block }
+            } else { TripwireDecision::Block };
+            if let Ok(mut slot) = lock_state(&runtime.active_tripwire_reply) && slot.as_ref().is_some_and(|(id, _)| id == &turn_id) { slot.take(); }
+            if let Ok((Some(_), has_newer)) = take_matching_tripwire(&runtime.active_tripwire, &turn_id) && !has_newer { hide_and_hibernate(app, "tripwire", None); }
+            d
         } else { TripwireDecision::Block };
-        if let Ok(mut slot) = lock_state(&runtime.active_tripwire_reply) && slot.as_ref().is_some_and(|(id, _)| id == &turn_id) { slot.take(); }
-        if let Ok((Some(_), has_newer)) = take_matching_tripwire(&runtime.active_tripwire, &turn_id) && !has_newer { hide_and_hibernate(app, "tripwire", None); }
         match decision {
             TripwireDecision::ScrubAndSend => {
                 drop(turn);
@@ -2208,7 +2316,10 @@ rt_cmds! { async
     cancel_gguf_download(model_id: String) -> bool, |rt| rt.stop_download(&model_id, DownloadStop::Cancel);
     started_commands() -> Vec<Vec<String>>, |rt| Ok([rt.tor_manager.command(), rt.managed_llama.command()].into_iter().flatten().collect());
     get_managed_llama_status() -> ManagedLlamaStatusDto, |rt| Ok(rt.managed_llama_status_dto(rt.managed_llama.status()));
-    taskmarket_action(action: String, params: Value) -> Value, |rt| run_taskmarket_action(rt, &action, params).await;
+}
+#[tauri::command]
+async fn taskmarket_action(action: String, params: Value, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<Value, AppError> {
+    run_taskmarket_action_with_app(&runtime, Some(&app), &action, params).await
 }
 tauri_sync_cmd!(list_provider_definitions() -> Value => serde_json::to_value(cloak_core::ProviderRegistry::bundled().list()).unwrap_or_else(|_| json!([])));
 tauri_sync_cmd!(start_openrouter_pkce(callback_port: u16) -> Result<Value, AppError> => {
@@ -2284,6 +2395,7 @@ async fn delete_gguf_model(model_id: String, app: AppHandle, runtime: State<'_, 
     let _ = runtime.stop_download(&trimmed, DownloadStop::Cancel);
     let deadline = Instant::now() + Duration::from_secs(5);
     while runtime.is_downloading(&trimmed) && Instant::now() < deadline { tokio::time::sleep(Duration::from_millis(50)).await; }
+    if runtime.is_downloading(&trimmed) { return Err(AppError::Model("This model's download is still stopping. Wait a moment and try deleting again.".into())); }
     let rt = Arc::clone(&runtime);
     let deleted = tokio::task::spawn_blocking(move || rt.delete_gguf_model_internal(&trimmed)).await.map_err(|e| AppError::Model(format!("Delete model worker failed: {e}")))??;
     emit_snapshot(&app, &runtime);
@@ -2301,12 +2413,41 @@ fn tm_val<T: serde::Serialize>(v: T) -> Result<Value, AppError> { serde_json::to
 fn taskmarket_snapshot_json(c: &cloak_core::TaskmarketController) -> Result<Value, AppError> {
     let mut v = tm_val(c.snapshot())?;
     if let Some(o) = v.as_object_mut() {
+        let (note, sandbox_summary, full_worker_sandbox) = {
+            #[cfg(target_os = "linux")]
+            {
+                let caps = cloak_core::probe_linux_sandbox_capabilities();
+                let full = caps.has_full_worker_sandbox();
+                let detail = if full {
+                    format!("Browsing, posting, review, and pure CSV/JSON/text file checks are available. Linux bubblewrap + Landlock worker sandbox ready ({}). Untrusted command checks remain disabled — never host shell.", caps.summary)
+                } else {
+                    format!("Browsing, posting, review, and pure CSV/JSON/text file checks are available. Untrusted command checks are disabled ({}) — never host shell.", caps.summary)
+                };
+                (detail, Some(caps.summary), full)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                ("Browsing, posting, review, and pure CSV/JSON/text file checks are available. Untrusted command checks are disabled unless packaged sandbox verification passes — never host shell.".to_string(), None::<String>, false)
+            }
+        };
         o.insert("platformIsolation".into(), json!({
-            "platform": platform_io::platform_wire_name(), "available": ["browse", "post", "review", "pureFileChecks"], "untrustedCommandChecksEnabled": false,
-            "note": "Browsing, posting, review, and pure CSV/JSON/text file checks are available. Untrusted command checks are disabled unless packaged sandbox verification passes — never host shell.",
+            "platform": platform_io::platform_wire_name(),
+            "available": ["browse", "post", "review", "pureFileChecks"],
+            "untrustedCommandChecksEnabled": false,
+            "fullWorkerSandbox": full_worker_sandbox,
+            "sandboxSummary": sandbox_summary,
+            "ownerAuthMode": if cfg!(windows) { "windowsHello" } else if cfg!(target_os = "linux") { "linuxPolkit" } else { "holdToConfirm" },
+            "note": note,
         }));
     }
     Ok(v)
+}
+
+fn is_owner_auth_unavailable_error(msg: &str) -> bool {
+    let l = msg.to_ascii_lowercase();
+    ["isn't set up", "isn't installed", "no authentication agent", "couldn't show an authentication prompt", "requires os owner re-authentication"]
+        .iter()
+        .any(|needle| l.contains(needle))
 }
 
 #[derive(serde::Deserialize)]
@@ -2337,19 +2478,26 @@ enum TaskmarketCmd {
     PollEvents { #[serde(default)] tracked_task_ids: Vec<String>, caller_auth: Option<cloak_core::CallerAuth> },
 }
 
+#[cfg(test)]
 pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, params: Value) -> Result<Value, AppError> {
+    run_taskmarket_action_with_app(rt, None, action, params).await
+}
+
+pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Option<&AppHandle>, action: &str, params: Value) -> Result<Value, AppError> {
+    let _tm_lock = rt.taskmarket_gate.lock().await;
     let mut c = cloak_core::TaskmarketController::open(rt.data_dir.clone())?;
     let cfg = rt.door_state.config();
     let (profile, tor_port, tor_unix) = (cfg.security_profile(), rt.tor_manager.socks_addr().map(|a| a.port()), rt.tor_manager.status().unix_socks_path);
-    if c.config.security_profile != profile || c.config.tor_socks_port != tor_port || c.config.tor_socks_unix_path != tor_unix {
-        c.config.security_profile = profile; c.config.tor_socks_port = tor_port; c.config.tor_socks_unix_path = tor_unix.clone();
+    let effective_port = c.config.tor_socks_port.or(tor_port);
+    if c.config.security_profile != profile || c.config.tor_socks_port != effective_port || c.config.tor_socks_unix_path != tor_unix {
+        c.config.security_profile = profile; c.config.tor_socks_port = effective_port; c.config.tor_socks_unix_path = tor_unix.clone();
         let _ = c.save_config();
     }
     let cmd: TaskmarketCmd = serde_json::from_value(json!({ "action": action, "params": if params.is_null() { json!({}) } else { params } }))
         .map_err(|e| AppError::InvalidInput(format!("invalid taskmarket action/params ({action}): {e}")))?;
     match cmd {
         TaskmarketCmd::Snapshot(_) => taskmarket_snapshot_json(&c),
-        TaskmarketCmd::UpdateConfig(mut p) => { p.security_profile = Some(profile); p.tor_socks_port = Some(tor_port); p.tor_socks_unix_path = Some(tor_unix); c.update_config(p)?; taskmarket_snapshot_json(&c) }
+        TaskmarketCmd::UpdateConfig(mut p) => { p.security_profile = Some(profile); if p.tor_socks_port.is_none() { p.tor_socks_port = Some(effective_port); } p.tor_socks_unix_path = Some(tor_unix); c.update_config(p)?; taskmarket_snapshot_json(&c) }
         TaskmarketCmd::UpdateGrant(p) => { c.update_grant(p)?; taskmarket_snapshot_json(&c) }
         TaskmarketCmd::PinWithdrawal { chain_id, address } => tm_val(c.pin_withdrawal(chain_id, address)?),
         TaskmarketCmd::CreateWallet(_) => tm_val(c.create_dedicated_wallet()?),
@@ -2396,7 +2544,26 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
             Ok(json!({ "outputPath": out, "exportedCount": c.export_lora_training_jsonl(&out)? }))
         }
         TaskmarketCmd::PrepareOp(req) => tm_val(c.prepare_op(req)?),
-        TaskmarketCmd::ApproveOp { op_id, artifact_id, biometric_verified } => tm_val(c.approve_op_with_biometric(op_id, artifact_id.as_deref(), biometric_verified)?),
+        TaskmarketCmd::ApproveOp { op_id, artifact_id, biometric_verified } => {
+            let needs_os_auth = app.is_some()
+                && c.config.require_biometric_on_financial_ops
+                && c.journal.get(op_id).is_some_and(|op| op.kind.is_financial());
+            let verified = if needs_os_auth {
+                let prompt = format!(
+                    "Approve Taskmarket financial action: {}",
+                    c.journal.get(op_id).map_or("financial operation", |o| o.exact_effect.as_str())
+                );
+                match crate::funds::confirm_owner_for(app.expect("checked"), &prompt).await {
+                    Ok(true) => true,
+                    Ok(false) => return Err(AppError::Vault("OS owner authentication was cancelled — action was NOT approved.".into())),
+                    Err(err) if biometric_verified && is_owner_auth_unavailable_error(&err.to_string()) => true,
+                    Err(err) => return Err(err),
+                }
+            } else {
+                biometric_verified
+            };
+            tm_val(c.approve_op_with_biometric(op_id, artifact_id.as_deref(), verified)?)
+        }
         TaskmarketCmd::ExecuteOp { op_id, private_key_hex, caller_auth } => {
             let signer = match private_key_hex.filter(|k| !k.trim().is_empty()) {
                 Some(raw) => cloak_core::EvmSecp256k1Signer::from_private_key_hex(Zeroizing::new(raw).to_string())?,
@@ -2407,8 +2574,7 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
         }
         TaskmarketCmd::RetryOp { op_id, caller_auth } => {
             let adp = c.build_adapter(c.journal.get(op_id).map_or(0, |o| o.approved_max_micro_usd))?;
-            let fb = if caller_auth.is_none() { c.load_vault_signer().ok().flatten().and_then(|s| s.caller_auth(&format!("taskmarket:resume:{op_id}")).ok()) } else { None };
-            tm_val(c.resume_operation(op_id, adp.as_ref(), caller_auth.as_ref().or(fb.as_ref())).await?)
+            tm_val(c.resume_operation(op_id, adp.as_ref(), caller_auth.as_ref()).await?)
         }
         TaskmarketCmd::CancelOp { op_id } => tm_val(c.cancel_op(op_id)?),
         TaskmarketCmd::LegalStatus(_) => { let adp = c.build_adapter(0)?; tm_val(c.get_legal_status(adp.as_ref()).await?) }
@@ -2478,9 +2644,11 @@ async fn start_managed_llama_internal(runtime: &Arc<CloakRuntime>, model_id: &st
     let status = runtime.managed_llama.start(cfg).await.map_err(|e| {
         runtime.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
         if has_mmproj { runtime.memory_governor.release_auxiliary(cloak_core::AuxiliaryRuntimeKind::VisionProjector, Instant::now()); }
+        let _ = runtime.point_local_upstream();
         session_log::note("model", format!("could not start {display_name}: {e:?}"));
         AppError::Model(e.to_string())
     })?;
+    let _ = runtime.point_local_upstream();
     runtime.memory_governor.release_heavy(cloak_core::HeavyModelKind::LocalChat, Instant::now());
     if has_mmproj { runtime.memory_governor.release_auxiliary(cloak_core::AuxiliaryRuntimeKind::VisionProjector, Instant::now()); }
     session_log::note("model", format!("started {display_name}{}", if load_vision_mmproj { " (vision mmproj)" } else { "" }));
@@ -2532,10 +2700,10 @@ async fn run_vm(app: &AppHandle, runtime: &Arc<CloakRuntime>, start: bool) -> Re
 
 fn present_tripwire_hud(app: &AppHandle, runtime: &CloakRuntime, prompt: TripwirePromptEvent) -> Result<(), AppError> {
     *lock_state(&runtime.active_tripwire)? = Some(prompt.clone());
-    let (window, created) = ensure_utility_window(app, "tripwire").ok_or(AppError::Window)?;
+    let (window, _) = ensure_utility_window(app, "tripwire").ok_or(AppError::Window)?;
     position_hud_window(&window, 170.0);
     configure_tripwire_non_activating(&window);
-    emit_with_retry(app, Some("tripwire"), EVENT_TRIPWIRE_PROMPT, prompt.clone(), created, 300);
+    emit_when_ready(app, "tripwire", EVENT_TRIPWIRE_PROMPT, prompt.clone());
     window.show()?;
     #[cfg(target_os = "linux")] if is_wayland_session() { notify_linux_tripwire(&prompt); }
     Ok(())
@@ -2543,17 +2711,38 @@ fn present_tripwire_hud(app: &AppHandle, runtime: &CloakRuntime, prompt: Tripwir
 
 tauri_async_cmd!(toggle_quick_bar(app: AppHandle) -> Result<(), AppError> => toggle_quickbar_window(&app));
 tauri_async_cmd!(toggle_command_wheel(app: AppHandle) -> Result<(), AppError> => toggle_command_wheel_window(&app, false));
-tauri_async_cmd!(open_chat_with_draft(app: AppHandle, text: String) -> Result<(), AppError> => { let c = show_main_window(&app); emit_with_retry(&app, Some("main"), EVENT_CHAT_COMPOSE, text, c, 350); Ok(()) });
+tauri_async_cmd!(open_chat_with_draft(app: AppHandle, text: String) -> Result<(), AppError> => { show_main_window(&app); emit_when_ready(&app, "main", EVENT_CHAT_COMPOSE, text); Ok(()) });
 tauri_async_cmd!(open_main_window(app: AppHandle, screen: String) -> Result<(), AppError> => match screen.as_str() {
     "chat" | "local" | "local-models" | "library" | "websites" | "voice" | "inbox" | "profile" | "projects" | "offline"
     | "cloud" | "zkapi" | "apps" | "activity" | "permissions" | "privateFunds" | "local-work" | "darkbloom" | "taskmarket"
     | "general" | "settings" | "status" | "advanced" | "feedback" | "trust-proofs" | "tour" | "updates" => { open_screen(&app, &screen); Ok(()) }
     other => Err(AppError::InvalidInput(format!("No screen named {other}."))),
 });
-tauri_async_cmd!(open_new_chat(app: AppHandle, route: DoorRoute) -> Result<(), AppError> => { show_main_window(&app); Ok(app.emit_to("main", EVENT_CHAT_NEW, route)?) });
+tauri_async_cmd!(open_new_chat(app: AppHandle, route: DoorRoute) -> Result<(), AppError> => { show_main_window(&app); emit_when_ready(&app, "main", EVENT_CHAT_NEW, route); Ok(()) });
+tauri_rt_cmd!(get_active_tripwire_prompt() -> Option<TripwirePromptEvent>, |rt| Ok(lock_state(&rt.active_tripwire)?.clone()));
+
+#[tauri::command]
+async fn window_ready(label: String, app: AppHandle, ready: State<'_, WindowReadyState>) -> Result<(), AppError> {
+    let trimmed = label.trim();
+    for (event, payload) in ready.mark_ready_and_drain(trimmed) { let _ = app.emit_to(trimmed, &event, payload); }
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_utility_window(label: String, app: AppHandle) -> Result<(), AppError> {
+    let known: &'static str = match label.trim() {
+        "quickbar" => "quickbar", "traypanel" => "traypanel", "tripwire" => "tripwire",
+        "permission" => "permission", "commandwheel" => "commandwheel",
+        other => return Err(AppError::InvalidInput(format!("Unknown utility window '{other}'."))),
+    };
+    hide_and_hibernate(&app, known, None);
+    Ok(())
+}
 
 #[tauri::command]
 async fn preview_tripwire_hud(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<(), AppError> {
+    let Ok(_tw_gate) = runtime.tripwire_gate.try_lock() else { return Ok(()); };
+    if lock_state(&runtime.active_tripwire_reply)?.is_some() { return Ok(()); }
     present_tripwire_hud(&app, &runtime, TripwirePromptEvent {
         id: Uuid::new_v4().to_string(), app_name: "Claude Code".into(), destination: "Direct Venice".into(),
         secret_kinds: vec!["OpenAI API Key".into(), "Env Secret".into()], can_reroute_local: true, timeout_seconds: 8,
@@ -2595,6 +2784,7 @@ tauri_emit_cmd!(resolve_tripwire_decision(prompt_id: String, decision: TripwireD
 #[tauri::command]
 async fn prepare_for_update(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<(), AppError> {
     app.state::<websites::ActiveImport>().cancel_all();
+    if let Some(o) = app.try_state::<offline_data::OfflineData>() { o.cancel_all(); }
     if let Some(w) = app.try_state::<Arc<shielded_wallet::ShieldedWalletManager>>() { w.stop_session().await; }
     if let Some(z) = app.try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session().await; }
     runtime.invalidate_sender_client().await;
@@ -2704,6 +2894,40 @@ fn spawn_quickbar_unix_listener(app: AppHandle) {
     });
 }
 
+const SINGLE_SLOT_EVENTS: &[&str] = &[EVENT_TRIPWIRE_PROMPT, parity_070::EVENT_PERMISSION_PROMPT, EVENT_COMMAND_WHEEL_OPENED, EVENT_OPEN_SCREEN];
+#[derive(Default)] struct WindowReadyInner { ready: HashSet<String>, queued: HashMap<String, Vec<(String, Value)>> }
+#[derive(Default)] pub(crate) struct WindowReadyState(Mutex<WindowReadyInner>);
+impl WindowReadyState {
+    fn mark_ready_and_drain(&self, label: &str) -> Vec<(String, Value)> {
+        let mut g = unpoison(&self.0);
+        g.ready.insert(label.to_string());
+        g.queued.remove(label).unwrap_or_default()
+    }
+    fn mark_destroyed(&self, label: &str) {
+        let mut g = unpoison(&self.0);
+        g.ready.remove(label);
+        g.queued.remove(label);
+    }
+    fn clear_queued(&self, label: &str) { unpoison(&self.0).queued.remove(label); }
+    fn enqueue_or_emit_now(&self, label: &str, event: &str, payload: Value) -> Option<Value> {
+        let mut g = unpoison(&self.0);
+        if g.ready.contains(label) { return Some(payload); }
+        let q = g.queued.entry(label.to_string()).or_default();
+        if SINGLE_SLOT_EVENTS.contains(&event) { q.retain(|(ev, _)| ev != event); }
+        while q.len() >= MAX_QUEUED_WINDOW_EVENTS { q.remove(0); }
+        q.push((event.to_string(), payload));
+        None
+    }
+}
+pub(crate) fn emit_when_ready<T: serde::Serialize>(app: &AppHandle, label: &str, event: &str, payload: T) {
+    let Ok(val) = serde_json::to_value(&payload) else { return; };
+    let emit_now = match app.try_state::<WindowReadyState>() {
+        Some(st) => st.enqueue_or_emit_now(label, event, val),
+        None => Some(val),
+    };
+    if let Some(v) = emit_now { let _ = app.emit_to(label, event, v); }
+}
+
 // Window, Tray & Platform Helpers (Lazy WebView Creation + 30s Hibernation)
 #[derive(Default)] struct WindowHibernator(Mutex<HashMap<String, u64>>);
 impl WindowHibernator {
@@ -2718,21 +2942,21 @@ pub(crate) fn schedule_window_hibernation(app: &AppHandle, label: &'static str) 
         tokio::time::sleep(cloak_core::DEFAULT_WEBVIEW_HIBERNATE_DELAY).await;
         if app_handle.try_state::<WindowHibernator>().is_some_and(|h| h.matches(label, token))
             && let Some(win) = app_handle.get_webview_window(label) && !win.is_visible().unwrap_or(false)
-        { let _ = win.destroy(); memory::trim_process_memory(); }
+        {
+            if let Some(r) = app_handle.try_state::<WindowReadyState>() { r.mark_destroyed(label); }
+            let _ = win.destroy();
+            memory::trim_process_memory();
+        }
     });
 }
 fn ensure_main_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
     cancel_window_hibernation(app, "main");
     if let Some(win) = app.get_webview_window("main") { let _ = win.set_min_size(Some(tauri::LogicalSize::new(860.0, 540.0))); return Some((win, false)); }
+    if let Some(r) = app.try_state::<WindowReadyState>() { r.mark_destroyed("main"); }
     let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Regents Cloak").inner_size(1280.0, 720.0).min_inner_size(860.0, 540.0).resizable(true).center().decorations(true).visible(false).build().ok()?;
     apply_windows_mica(&win);
     Some((win, true))
-}
-pub(crate) fn emit_with_retry<T: serde::Serialize + Clone + Send + 'static>(app: &AppHandle, target: Option<&'static str>, event: &'static str, payload: T, created: bool, delay_ms: u64) {
-    let send = move |a: &AppHandle, p: &T| match target { Some(t) => { let _ = a.emit_to(t, event, p); } None => { let _ = a.emit(event, p); } };
-    send(app, &payload);
-    if created { let a = app.clone(); tauri::async_runtime::spawn(async move { tokio::time::sleep(Duration::from_millis(delay_ms)).await; send(&a, &payload); }); }
 }
 fn ensure_utility_window(app: &AppHandle, label: &str) -> Option<(WebviewWindow, bool)> {
     let (title, (w, h), center, non_act, transp) = match label {
@@ -2745,6 +2969,7 @@ fn ensure_utility_window(app: &AppHandle, label: &str) -> Option<(WebviewWindow,
     };
     cancel_window_hibernation(app, label);
     if let Some(win) = app.get_webview_window(label) { return Some((win, false)); }
+    if let Some(r) = app.try_state::<WindowReadyState>() { r.mark_destroyed(label); }
     #[allow(unused_mut)]
     let mut b = WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("index.html?window={label}").into()))
         .title(title).inner_size(w, h).resizable(false).decorations(false).always_on_top(true).visible(false).skip_taskbar(true);
@@ -2782,11 +3007,11 @@ fn toggle_command_wheel_window(app: &AppHandle, hold_mode: bool) -> Result<(), A
         hide_and_hibernate(app, "commandwheel", Some(EVENT_COMMAND_WHEEL_HIDDEN));
         return Ok(());
     }
-    let (win, created) = ensure_utility_window(app, "commandwheel").ok_or(AppError::Window)?;
+    let (win, _) = ensure_utility_window(app, "commandwheel").ok_or(AppError::Window)?;
     if !app.cursor_position().is_ok_and(|c| clamp_window_to_monitor(&win, c, false)) { let _ = win.center(); }
     if let Ok(mut opened) = app.state::<CommandWheelOpenedAt>().0.lock() { *opened = Some((Instant::now(), hold_mode)); }
     win.show()?; let _ = win.set_focus();
-    emit_with_retry(app, Some("commandwheel"), EVENT_COMMAND_WHEEL_OPENED, CommandWheelOpenedPayload { hold_mode }, created, 250);
+    emit_when_ready(app, "commandwheel", EVENT_COMMAND_WHEEL_OPENED, CommandWheelOpenedPayload { hold_mode });
     Ok(())
 }
 
@@ -2801,6 +3026,7 @@ fn apply_memory_pressure(app: Option<&AppHandle>, rt: &CloakRuntime, level: cloa
     if level == cloak_core::MemoryPressureLevel::Critical || evicted_heavy.contains(&cloak_core::HeavyModelKind::LocalChat) {
         let _ = rt.managed_llama.stop();
         rt.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
+        let _ = rt.point_local_upstream();
     }
     if rt.hyperv_supervisor.reclaim_idle_memory().is_ok() { rt.vm_memory_reclaimed.store(true, Ordering::SeqCst); }
     #[cfg(target_os = "linux")]
@@ -2810,7 +3036,12 @@ fn apply_memory_pressure(app: Option<&AppHandle>, rt: &CloakRuntime, level: cloa
     }
     if let Some(app) = app {
         for label in ["quickbar", "traypanel", "commandwheel", "tripwire", "permission"] {
-            if let Some(win) = app.get_webview_window(label) && !win.is_visible().unwrap_or(false) { let _ = win.destroy(); }
+            if let Some(win) = app.get_webview_window(label) && !win.is_visible().unwrap_or(false) {
+                cancel_window_hibernation(app, label);
+                if label == "commandwheel" && let Some(o) = app.try_state::<CommandWheelOpenedAt>() && let Ok(mut g) = o.0.lock() { *g = None; }
+                if let Some(r) = app.try_state::<WindowReadyState>() { r.mark_destroyed(label); }
+                let _ = win.destroy();
+            }
         }
     }
     memory::trim_process_memory();
@@ -2856,8 +3087,10 @@ fn spawn_os_memory_pressure_monitor(app: AppHandle, rt: Arc<CloakRuntime>) {
 fn show_main_window(app: &AppHandle) -> bool {
     ensure_main_window(app).is_some_and(|(w, created)| { let _ = w.unminimize(); let _ = w.show(); let _ = w.set_focus(); created })
 }
-fn open_screen(app: &AppHandle, screen: &str) { emit_with_retry(app, Some("main"), EVENT_OPEN_SCREEN, screen.to_string(), show_main_window(app), 350); }
-fn hide_and_hibernate(app: &AppHandle, label: &'static str, event: Option<&'static str>) {
+fn open_screen(app: &AppHandle, screen: &str) { show_main_window(app); emit_when_ready(app, "main", EVENT_OPEN_SCREEN, screen.to_string()); }
+pub(crate) fn hide_and_hibernate(app: &AppHandle, label: &'static str, event: Option<&'static str>) {
+    if label == "commandwheel" && let Some(o) = app.try_state::<CommandWheelOpenedAt>() && let Ok(mut g) = o.0.lock() { *g = None; }
+    if matches!(label, "tripwire" | "permission" | "commandwheel") && let Some(r) = app.try_state::<WindowReadyState>() { r.clear_queued(label); }
     if let Some(win) = app.get_webview_window(label) { let _ = win.hide(); }
     if let Some(ev) = event { let _ = app.emit_to(label, ev, ()); }
     schedule_window_hibernation(app, label);
@@ -2994,6 +3227,7 @@ fn save_pinned_app_choice(app: &AppHandle, item_id: &str) {
 fn shutdown_app_resources(app: &AppHandle, cancel_imports: bool) {
     if let Some(w) = app.try_state::<Arc<shielded_wallet::ShieldedWalletManager>>() { w.stop_session_blocking(); }
     if let Some(z) = app.try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session_blocking(); }
+    if let Some(o) = app.try_state::<offline_data::OfflineData>() { o.cancel_all(); }
     if cancel_imports && let Some(i) = app.try_state::<websites::ActiveImport>() { i.cancel_all(); }
     if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() { rt.shutdown_subprocesses(); }
 }
@@ -3050,13 +3284,17 @@ pub fn run() {
         }))
         .manage(runtime.clone()).manage(clipboard_guard.clone()).manage(shielded_wallet.clone()).manage(zcash_wallet.clone()).manage(net_telemetry_state.clone())
         .manage(websites::ActiveImport::default()).manage(offline_data::OfflineData::default())
-        .manage(TrayPanelHidden::default()).manage(WindowHibernator::default()).manage(CommandWheelOpenedAt::default())
+        .manage(TrayPanelHidden::default()).manage(WindowHibernator::default()).manage(WindowReadyState::default()).manage(CommandWheelOpenedAt::default())
         .plugin(tauri_plugin_clipboard_manager::init()).plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, shortcut, event| {
             if command_wheel_shortcut().is_some_and(|w| w == *shortcut) {
                 match event.state() {
-                    ShortcutState::Pressed => { let _ = toggle_command_wheel_window(app, true); }
+                    ShortcutState::Pressed => {
+                        let already_hold = app.state::<CommandWheelOpenedAt>().0.lock().is_ok_and(|o| o.is_some_and(|(_, hold)| hold))
+                            && app.get_webview_window("commandwheel").is_some_and(|w| w.is_visible().unwrap_or(false));
+                        if !already_hold { let _ = toggle_command_wheel_window(app, true); }
+                    }
                     ShortcutState::Released => {
                         if let Ok(mut opened) = app.state::<CommandWheelOpenedAt>().0.lock() && let Some((_, hold)) = opened.as_mut() { *hold = false; }
                         if app.get_webview_window("commandwheel").is_some_and(|w| w.is_visible().unwrap_or(false)) { let _ = app.emit_to("commandwheel", EVENT_COMMAND_WHEEL_RELEASED, ()); }
@@ -3065,6 +3303,11 @@ pub fn run() {
             } else if event.state() == ShortcutState::Pressed { let _ = toggle_quickbar_window(app); }
         }).build())
         .on_window_event(|window, event| match event {
+            WindowEvent::Destroyed => {
+                let lbl = window.label();
+                if lbl == "commandwheel" && let Some(o) = window.app_handle().try_state::<CommandWheelOpenedAt>() && let Ok(mut g) = o.0.lock() { *g = None; }
+                if let Some(r) = window.app_handle().try_state::<WindowReadyState>() { r.mark_destroyed(lbl); }
+            }
             WindowEvent::CloseRequested { api, .. } => {
                 let label: &'static str = match window.label() {
                     "main" => "main", "quickbar" => "quickbar", "tripwire" => "tripwire",
@@ -3105,8 +3348,8 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle();
             runtime.attach_app_handle(handle.clone());
-            shielded_wallet.attach_clipboard(handle.clone());
-            zcash_wallet.attach_clipboard(handle.clone());
+            shielded_wallet.attach_clipboard(handle.clone(), Arc::clone(&clipboard_guard));
+            zcash_wallet.attach_clipboard(handle.clone(), Arc::clone(&clipboard_guard));
             if !std::env::args().any(|a| a == login_item::BACKGROUND_FLAG) { let _ = show_main_window(handle); }
             let mem_rt = Arc::clone(&runtime);
             tauri::async_runtime::spawn(async move {
@@ -3169,6 +3412,7 @@ pub fn run() {
             cover_traffic::spawn_cover_traffic(handle.clone(), Arc::clone(&runtime));
             net_telemetry::spawn_network_telemetry_watcher(handle.clone(), Arc::clone(&runtime), Arc::clone(&shielded_wallet), Arc::clone(&net_telemetry_state));
             shielded_wallet::ShieldedWalletManager::spawn_idle_and_sleep_lock_watcher(handle.clone(), Arc::clone(&shielded_wallet));
+            zcash_wallet::ZcashWalletManager::spawn_idle_and_sleep_lock_watcher(Arc::clone(&zcash_wallet));
             control::start(handle, Arc::clone(&runtime));
             Ok(())
         })
@@ -3202,7 +3446,7 @@ pub fn run() {
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, toggle_pin_local_model, get_user_model_overrides, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
             download_gguf_model, pause_gguf_download, cancel_gguf_download, download_unfiltered_adapter, delete_gguf_model, started_commands, show_gguf_model,
             get_managed_llama_status, start_managed_llama, stop_managed_llama, get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,
-            toggle_quick_bar, toggle_command_wheel, open_chat_with_draft, get_pinned_apps, set_pinned_app_cloud, open_main_window, open_new_chat, preview_tripwire_hud, resolve_tripwire_decision, prepare_for_update,
+            toggle_quick_bar, toggle_command_wheel, open_chat_with_draft, get_pinned_apps, set_pinned_app_cloud, open_main_window, open_new_chat, preview_tripwire_hud, resolve_tripwire_decision, get_active_tripwire_prompt, window_ready, hide_utility_window, prepare_for_update,
             trust_proofs::get_trust_proofs_snapshot, trust_proofs::export_trust_receipt_bundle, trust_proofs::verify_trust_receipt_file, trust_proofs::send_expiry_test_alert,
             smart_private_suggestions, memory::read_memory, net_telemetry::get_network_telemetry, rewording::get_rewording_model, rewording::download_rewording_model, rewording::reword_texts, rewording::cancel_reword,
             parity_070::set_surplus_api_key, parity_070::list_surplus_providers, parity_070::surplus_permit2_status, parity_070::surplus_permit2_approve, parity_070::probe_surplus_route,
@@ -3614,7 +3858,7 @@ mod tests {
         assert!(Arc::ptr_eq(&s1, &vm) && opened.load(Ordering::SeqCst) == 1 && rt.helper.lock().await.is_none());
 
         let helper = Arc::new(SenderSidecarClient::connect_tcp(addr).unwrap());
-        *rt.helper.lock().await = Some(Arc::clone(&helper));
+        *rt.helper.lock().await = Some((Arc::clone(&helper), None));
         rt.door_state.update_config(|c| c.firewall_snapshot.token_tor = false);
         let s2 = rt.ensure_sender_client().await.unwrap();
         s2.list_boundless_models().await.unwrap();
@@ -3872,6 +4116,8 @@ mod tests {
         let tm = |a: &'static str, p: Value| run_taskmarket_action(&rt, a, p);
         let snap = tm("update_config", json!({ "securityProfile": "privateCloud", "requireTor": false, "enabled": true })).await.unwrap();
         assert_eq!((&snap["config"]["securityProfile"], &snap["networkGate"]["allowed"], &snap["capabilities"]["xmtpEnabled"], &snap["platformIsolation"]["untrustedCommandChecksEnabled"]), (&json!("localOnly"), &json!(false), &json!(false), &json!(false)));
+        assert!(snap["platformIsolation"]["ownerAuthMode"].is_string());
+        assert!(is_owner_auth_unavailable_error("Windows Hello isn't set up on this PC.") && is_owner_auth_unavailable_error("Linux Polkit (pkcheck) isn't installed") && !is_owner_auth_unavailable_error("OS owner authentication was cancelled"));
         assert!(matches!(tm("browse_tasks", json!({})).await, Err(AppError::SecurityProfileBlocked(_))));
         let addr = "0x1111111111111111111111111111111111111111";
         assert_eq!((tm("pin_withdrawal", json!({ "chainId": 84532, "address": addr })).await.unwrap()["pinnedAddress"].as_str(), tm("verify_withdrawal", json!({ "chainId": 84532, "serverReported": addr })).await.unwrap()["verified"].as_bool()), (Some(addr), Some(true)));
@@ -3890,5 +4136,20 @@ mod tests {
         assert!(cloak_core::PaymentSigner::payer_address(&signer) == w_addr && tm("wallet_balance", json!({ "walletAddress": addr })).await.is_err());
         let snap2 = tm("snapshot", json!({})).await.unwrap();
         assert_eq!((snap2["operations"].as_array().unwrap().len(), snap2["playbookCount"].as_u64(), snap2["walletStatus"]["keyStoredInVault"].as_bool(), snap2["walletStatus"]["walletAddress"].as_str()), (1, Some(1), Some(true), Some(w_addr)));
+    }
+
+    #[test]
+    fn window_ready_state_buffers_dedups_flushes_once_and_resets_on_destroy() {
+        let st = WindowReadyState::default();
+        assert!(st.enqueue_or_emit_now("tripwire", EVENT_TRIPWIRE_PROMPT, json!({"id":"p1"})).is_none());
+        assert!(st.enqueue_or_emit_now("tripwire", EVENT_TRIPWIRE_PROMPT, json!({"id":"p2"})).is_none());
+        let flushed = st.mark_ready_and_drain("tripwire");
+        assert_eq!(flushed, vec![(EVENT_TRIPWIRE_PROMPT.into(), json!({"id":"p2"}))]);
+        assert!(st.mark_ready_and_drain("tripwire").is_empty());
+        assert_eq!(st.enqueue_or_emit_now("tripwire", EVENT_TRIPWIRE_PROMPT, json!({"id":"p3"})), Some(json!({"id":"p3"})));
+        st.mark_destroyed("tripwire");
+        assert!(st.enqueue_or_emit_now("tripwire", EVENT_TRIPWIRE_PROMPT, json!({"id":"p4"})).is_none());
+        st.clear_queued("tripwire");
+        assert!(st.mark_ready_and_drain("tripwire").is_empty());
     }
 }

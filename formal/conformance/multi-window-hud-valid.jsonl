@@ -1,0 +1,7 @@
+{"state":{"winState":"hibernated","queuedEvent":false,"deliveredEvent":false,"activePrompt":"none","resolvedLive1":false,"lostEventViol":false,"clobberViol":false,"resurrectViol":false}}
+{"action":"WakeAndEmitLivePrompt","state":{"winState":"booting","queuedEvent":true}}
+{"action":"WindowReadyHandshake","state":{"winState":"ready","queuedEvent":false,"deliveredEvent":true,"activePrompt":"live1"}}
+{"action":"OpenPreviewHud","state":{}}
+{"action":"ResolveActivePrompt","state":{"resolvedLive1":true,"activePrompt":"none"}}
+{"action":"DuplicateReplayLive1","state":{}}
+{"action":"HibernateWindow","state":{"winState":"hibernated"}}

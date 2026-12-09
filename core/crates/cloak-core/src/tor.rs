@@ -176,6 +176,7 @@ pub struct TorManager {
     unix_socket_dir: Option<PathBuf>,
     binary_override: Option<PathBuf>,
     bootstrap_timeout: Duration,
+    lifecycle_lock: Mutex<()>,
     inner: Mutex<ManagedTorInner>,
 }
 
@@ -189,6 +190,7 @@ impl TorManager {
             unix_socket_dir: None,
             binary_override: None,
             bootstrap_timeout: DEFAULT_BOOTSTRAP_TIMEOUT,
+            lifecycle_lock: Mutex::new(()),
             inner: Mutex::new(ManagedTorInner {
                 state: initial_state, child: None, job: None, socks_addr: None, unix_socks_path: None,
                 binary_path: discovered,
@@ -214,6 +216,7 @@ impl TorManager {
     pub fn with_bootstrap_timeout(mut self, timeout: Duration) -> Self { self.bootstrap_timeout = timeout; self }
     pub fn resolve_binary(&self) -> Option<PathBuf> { self.binary_override.clone().filter(|p| p.is_file()).or_else(locate_tor_binary) }
     pub fn start(&self, check: impl FnOnce(&Path) -> Result<(), (Reason, String)>) -> Result<TorStatus, TorError> {
+        let _lifecycle = self.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
         let current = self.status();
         if current.state == TorState::Bootstrapped { return Ok(current); }
         let _ = self.reset();
@@ -331,11 +334,12 @@ impl TorManager {
         let mut g = self.lock_inner();
         g.state = TorState::Failed;
         g.socks_addr = None;
-        g.unix_socks_path = None;
+        if let Some(sock) = g.unix_socks_path.take() { let _ = fs::remove_file(sock); }
         g.last_error = Some(err.to_string());
         Err(err)
     }
     pub fn stop(&self) -> TorStatus {
+        let _lifecycle = self.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
         let status = self.status();
         if status.state == TorState::Failed { status } else { self.reset() }
     }
@@ -381,7 +385,7 @@ impl TorManager {
         g.child = None;
         if let Some(j) = g.job.take() { j.disarm(); }
         g.socks_addr = None;
-        g.unix_socks_path = None;
+        if let Some(sock) = g.unix_socks_path.take() { let _ = fs::remove_file(sock); }
         g.failure = if g.state == TorState::Bootstrapped { Reason::TorStopped } else { Reason::TorUnavailable };
         g.state = TorState::Failed;
         g.last_error = Some(format!("Tor daemon exited unexpectedly ({exit})"));

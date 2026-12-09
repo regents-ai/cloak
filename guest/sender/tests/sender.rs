@@ -622,8 +622,22 @@ fn an_opening_deposit_is_left_to_the_toolkit_whatever_the_balance() {
         let (reply, _) = stage.ask(send(&"ab".repeat(32), deposit.clone()));
         assert_eq!(reply, answered(&goldie), "{deposit}");
         assert_eq!(stage.seen.requests.lock().unwrap().len(), 1);
-        assert!(stage.seen.rpc.lock().unwrap().is_empty());
+        assert_eq!(*stage.seen.rpc.lock().unwrap(), ["eth_call"]);
+
+        // If the opening never landed on-chain, an unconfirmed deposit must not bypass balance checks.
+        let unlanded = Stage::new(200, goldie.clone(), 999_999);
+        let (stopped, _) = unlanded.ask(send(&"ab".repeat(32), deposit.clone()));
+        assert_eq!(stopped["stop"]["code"], "no_funds", "{deposit}");
+        assert!(unlanded.seen.requests.lock().unwrap().is_empty());
     }
+
+    // A deposit with a pending close request is not usable and requires balance for a new channel.
+    let mut closing = usable();
+    closing["closeRequestedAt"] = json!(1_700_000_000u64);
+    let stage = Stage::new(200, goldie, 999_999);
+    let (stopped, _) = stage.ask(send(&"ab".repeat(32), closing));
+    assert_eq!(stopped["stop"]["code"], "no_funds");
+    assert!(stage.seen.requests.lock().unwrap().is_empty());
 }
 
 /// A deposit kept before its opening was known to land is shown as the
