@@ -170,4 +170,5 @@ export const cloakIpc = {
   grantContextPermission: (appId: string, scope: T.ContextPermissionScope, duration: T.PermissionDuration, allowedProfileCategories: T.AiProfileCategory[] = [], _appName = "Connected App", allowedOutputFolder: string | null = null, inferenceBudgetMicroUsd: number | null = null): Promise<T.PermissionGrant> => rpc("grant_context_permission", { appId, scope, duration, allowedProfileCategories, allowedOutputFolder, inferenceBudgetMicroUsd }),
   taskmarketAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("taskmarket_action", { action, params }),
   orbioAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("orbio_action", { action, params }),
+  opengradientAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("opengradient_action", { action, params }),
 };

@@ -46,21 +46,21 @@ struct SettingsView: View {
         var id: Self { self }
         var providers: [CloudProviderTab] {
             switch self {
-            case .privateCloudAndZkapi: [.zkapi, .near, .boundless, .venice, .surplus, .chutes, .orbio]
+            case .privateCloudAndZkapi: [.zkapi, .near, .boundless, .venice, .surplus, .chutes, .orbio, .openGradient]
             case .otherCloud: [.primeInference, .openRouter, .engy, .deepInfra, .akashMl]
             }
         }
     }
 
     enum CloudProviderTab: String, CaseIterable, Identifiable {
-        case wallets, near, boundless, venice, surplus, primeInference, openRouter, engy, deepInfra, akashMl, chutes, orbio, zkapi
+        case wallets, near, boundless, venice, surplus, primeInference, openRouter, engy, deepInfra, akashMl, chutes, orbio, openGradient, zkapi
         var id: Self { self }
         var title: String {
             switch self {
             case .wallets: "Overview"; case .boundless: "Boundless"; case .near: "NEAR AI"
             case .surplus: "Surplus"; case .venice: "Venice"; case .zkapi: "Anon Inference"
             case .primeInference: "Prime"; case .openRouter: "OpenRouter"; case .engy: "Engy"
-            case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"; case .orbio: "Orbio"
+            case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"; case .orbio: "Orbio"; case .openGradient: "OpenGradient"
             }
         }
         var symbol: String {
@@ -69,7 +69,7 @@ struct SettingsView: View {
             case .surplus: "chart.line.downtrend.xyaxis"; case .venice: "bolt.shield"; case .zkapi: "theatermasks"
             case .primeInference: "sparkles"; case .openRouter: "point.3.connected.trianglepath.dotted"
             case .engy: "bolt.horizontal.circle"; case .deepInfra: "server.rack"
-            case .akashMl: "cloud"; case .chutes: "lock.shield"; case .orbio: "circle.dashed.inset.filled"
+            case .akashMl: "cloud"; case .chutes: "lock.shield"; case .orbio: "circle.dashed.inset.filled"; case .openGradient: "checkmark.shield"
             }
         }
         var websiteURL: URL? {
@@ -82,6 +82,7 @@ struct SettingsView: View {
             case .surplus: URL(string: "https://surplusintelligence.ai")
             case .chutes: URL(string: "https://chutes.ai")
             case .orbio: URL(string: "https://www.orbio.so")
+            case .openGradient: URL(string: "https://opengradient.ai")
             case .primeInference: URL(string: "https://www.primeintellect.ai")
             case .openRouter: URL(string: "https://openrouter.ai")
             case .engy: URL(string: "https://engy.ai")
@@ -92,7 +93,7 @@ struct SettingsView: View {
         func isAllowed(in profile: SecurityProfile) -> Bool {
             switch self {
             case .wallets: profile.allowsAnyCloud
-            case .boundless, .surplus, .venice, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbio: profile.allowsTokenInference
+            case .boundless, .surplus, .venice, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbio, .openGradient: profile.allowsTokenInference
             case .near: profile.allowsNear
             case .zkapi: profile.allowsZkAPI
             }

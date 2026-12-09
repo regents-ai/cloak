@@ -25,6 +25,7 @@ Modeled on [`Plonky3/Plonky3-lean`](https://github.com/Plonky3/Plonky3-lean): th
 | `TaskmarketEventCursor.tla` | 4 | Taskmarket HTTP event polling: `(baseUrl, chainId, wallet)` cursor scoping, atomic persist-before-advance, and bounded event/notification queues. |
 | `TaskmarketSupervisionGate.tla` | 5 | Taskmarket supervision & custody gate: fail-closed `SecurityProfile`/Tor across `resume_operation`/MCP, `paused` blocks new commitments only, server-verified withdrawal pin before signing, and non-destructive wallet creation. |
 | `OrbioOAuthAndPrivateText.tla` | 7 | Full Orbio Suite OAuth 2.1 + Incognito Private Text: serialized rotating refresh authority (`RefreshUncertain` recovery), broker OAuth Bearer partition (zero Bearer to DCAP/GPU/enclave collateral hosts), strict no-silent-downgrade to gateway, no post-dispatch retry, `PrivateCloud`-only profile gate, and verified receipt before plaintext release. |
+| `OpenGradientOhttpAndX402.tla` | 7 | Dual-track OpenGradient (`opengradient_private` OHTTP + `opengradient_verified` direct `$OPG` Permit2 x402): local RSA-PSS verification before plaintext release, zero silent mode downgrade, `PRIVATE` settlement non-upgrade, no double-sign while x402 uncertain, `PrivateCloud`-only enforcement, and strict pinned TLS DER verification. |
 
 ## Phase 5 (`ShieldedWalletLeanPcs.tla`) Checked Configs
 

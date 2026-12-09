@@ -137,6 +137,8 @@ impl Parity070State {
             DoorRoute::Chutes => ("Chutes (SN64) account", Some(cloak_door::CHUTES_STANDARD_HTTPS_WARNING.into()), false),
             DoorRoute::OrbioIncognito => ("Orbio account (Incognito)", Some("Attested E2EE private text · local spend cap".into()), false),
             DoorRoute::OrbioGateway => ("Orbio account (Standard Cloud)", Some("Standard cloud gateway · plaintext visible to gateway & host".into()), false),
+            DoorRoute::OpenGradientPrivate => ("OpenGradient Private (OHTTP · no wallet)", Some("Confidential OHTTP + RSA-PSS verified locally; upstream commercial model providers receive plaintext from the proxy enclave.".into()), false),
+            DoorRoute::OpenGradientVerified => ("OpenGradient Verified (Base $OPG x402)", Some("Pinned enclave TLS + bounded Permit2 + RSA-PSS verified locally (defaults to PRIVATE settlement).".into()), false),
         };
         estimate_cloud_cost(route, model, messages, in_p, out_p, funding_source, capacity_note, is_warning)
     }

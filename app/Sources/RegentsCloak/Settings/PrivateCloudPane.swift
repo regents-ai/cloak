@@ -82,6 +82,7 @@ struct PrivateCloudPane: View {
                         case .akashMl: compatSections(providerID: "akashml", keychain: .akashml, note: "Direct AkashML host. Transient inputs with up to 30-day error-log exception; verification status: none.")
                         case .chutes: compatSections(providerID: "chutes", keychain: .chutes, note: "Standard HTTPS — selecting a TEE model here does NOT enable client-side encryption. Attested ML-KEM-768 E2EE fails closed with zero fallback to HTTPS.")
                         case .orbio: OrbioPane(orbio: AppDelegate.current.orbioMode, settings: settings, supervisor: supervisor)
+                        case .openGradient: OpenGradientPane(og: AppDelegate.current.openGradientMode, settings: settings)
                         case .zkapi:
                             PrivateCloudBrandHeader(spec: .zkapi, showFunds: showFunds)
                             if !settings.walletTermsAccepted { Section { walletTermsPrompt } }
@@ -242,6 +243,7 @@ struct PrivateCloudPane: View {
         case .zkapi: if settings.walletTermsAccepted && running { payer.follow() }
         case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: break
         case .orbio: AppDelegate.current.orbioMode.refreshStatus()
+        case .openGradient: AppDelegate.current.openGradientMode.refreshAll()
         }
     }
 

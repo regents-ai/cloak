@@ -483,7 +483,7 @@ mod tests {
     fn provider_registry_prime_catalog_openrouter_and_grants_ffi_roundtrip() {
         let defs = call("providers.list_definitions", json!({}));
         assert_eq!(defs["ok"], true);
-        assert_eq!(defs["result"].as_array().unwrap().len(), 14);
+        assert_eq!(defs["result"].as_array().unwrap().len(), 16);
         let prime_m = call("providers.privacy_matrix", json!({ "providerId": "prime_inference" }));
         assert!(prime_m["result"]["localSpendCapDisclaimer"].as_str().unwrap().contains("enforced locally"));
         let bad_url = call("providers.validate_url", json!({ "providerId": "prime_inference", "url": "https://evil.example/api/v1/models" }));
@@ -532,5 +532,23 @@ mod tests {
         }));
         assert_eq!(good_inc["ok"], true);
         assert_eq!(good_inc["result"]["prompt"], "Analyze this text");
+    }
+
+    #[test]
+    fn opengradient_dual_track_ffi_roundtrip_and_profile_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = call("opengradient.status", json!({ "dataDir": dir.path(), "profile": "localOnly" }));
+        assert_eq!(blocked["ok"], true);
+        assert_eq!(blocked["result"]["allowedInCurrentProfile"], false);
+        let ok = call("opengradient.status", json!({ "dataDir": dir.path(), "profile": "privateCloud" }));
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["result"]["allowedInCurrentProfile"], true);
+        assert_eq!(ok["result"]["settlementMode"], "private");
+        let models = call("opengradient.list_models", json!({ "dataDir": dir.path() }));
+        assert!(models["result"].as_array().unwrap().len() >= 8);
+        let bad_pin = call("opengradient.set_pcr_pin", json!({ "dataDir": dir.path(), "pcrHash": "not-hex" }));
+        assert_eq!(bad_pin["ok"], false);
+        let good_pin = call("opengradient.set_pcr_pin", json!({ "dataDir": dir.path(), "pcrHash": "0x1111111111111111111111111111111111111111111111111111111111111111" }));
+        assert_eq!(good_pin["ok"], true);
     }
 }

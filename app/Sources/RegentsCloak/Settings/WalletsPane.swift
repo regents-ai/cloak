@@ -152,6 +152,7 @@ struct WalletsPane: View {
                             walletOverviewRow(provider: .surplus, rail: settings.surplusPays == .key ? "Your Surplus API key" : "Pays per prompt in USDC on Base (x402)", status: surplusStatus)
                             walletOverviewRow(provider: .chutes, rail: "Attested ML-KEM-768 E2EE / HTTPS · API key", status: compatStatus(.chutes))
                             walletOverviewRow(provider: .orbio, rail: "Attested Incognito · 737-Model Gateway · Tools & Infra (OAuth)", status: orbioStatus)
+                            walletOverviewRow(provider: .openGradient, rail: "Confidential OHTTP (no wallet) & Direct Base $OPG x402", status: AppDelegate.current.openGradientMode.isPrivateConfigured || AppDelegate.current.openGradientMode.walletAddress != nil ? .state("Configured", .ready) : .state("Not set up", .off))
                         }
                     } header: { Text("Private Cloud & zkAPI") }
                     if settings.securityProfile.allowsTokenInference {

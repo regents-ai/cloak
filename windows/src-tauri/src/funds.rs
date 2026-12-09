@@ -172,7 +172,7 @@ pub(crate) fn keep_deposit_expiry(runtime: &CloakRuntime, wallet: &ZkApiWallet) 
 fn press_stop(press: PayPress, f: DoorFailure) -> AppError { note_failure("zkapi", &f); AppError::Runtime(press_stop_words(press, &f)) }
 fn read_stop(f: DoorFailure) -> String { note_failure("zkapi", &f); read_stop_words(&f) }
 fn wallet_missing(kind: WalletKind) -> AppError {
-    AppError::NotFound(match kind { WalletKind::Arc => "Create an Arc wallet first.", WalletKind::Tempo => "Create a Boundless wallet first.", WalletKind::Venice => "Create a Venice wallet first.", WalletKind::Surplus => "Create a Surplus wallet first." }.into())
+    AppError::NotFound(match kind { WalletKind::Arc => "Create an Arc wallet first.", WalletKind::Tempo => "Create a Boundless wallet first.", WalletKind::Venice => "Create a Venice wallet first.", WalletKind::Surplus => "Create a Surplus wallet first.", WalletKind::OpenGradient => "Create an OpenGradient Base wallet first." }.into())
 }
 fn wallet_key(runtime: &CloakRuntime, kind: WalletKind) -> Result<Zeroizing<String>, AppError> {
     lock_state(&runtime.credentials)?.wallet_private_key_for_kind(kind).map(|k| Zeroizing::new(k.into())).ok_or_else(|| wallet_missing(kind))
@@ -286,6 +286,7 @@ fn resolve_cctp_mint_gas_key(rt: &CloakRuntime, gas_wallet: Option<&str>) -> Res
     let (kind, label) = match gas_wallet.map(str::trim).filter(|s| !s.is_empty()) {
         Some("venice" | "veniceBase") => (WalletKind::Venice, "a Venice Base"),
         Some("surplus" | "surplusBase") => (WalletKind::Surplus, "a Surplus Base"),
+        Some("opengradient" | "opengradientBase") => (WalletKind::OpenGradient, "an OpenGradient Base"),
         Some("arc") => (WalletKind::Arc, "an Arc"),
         Some(other) => return Err(AppError::InvalidInput(format!("Unknown Base gas wallet '{other}'. Choose Venice Base, Surplus Base, or Arc."))),
         None => return [WalletKind::Venice, WalletKind::Arc, WalletKind::Surplus].into_iter().find_map(|k| wallet_key(rt, k).ok())

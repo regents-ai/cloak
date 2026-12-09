@@ -15,6 +15,7 @@ import { OrbioSection } from "../components/OrbioSection";
 import { PrivacyFactMatrix } from "../components/PrivacyFactMatrix";
 import { CloudProviderLogo } from "../components/ProviderLogos";
 import { ProviderApiKeyForm, SurplusProviderSection } from "../components/SurplusProviderSection";
+import { OpenGradientSection } from "../components/OpenGradientSection";
 import { VeniceAccountCreditSection } from "../components/VeniceAccountCreditSection";
 import { WalletTermsGateCard, WalletTermsModal } from "../components/TermsGate";
 
@@ -77,7 +78,7 @@ function VaultModals({ modal, platform, initialKind, initialLabel, onClose, onCr
   if (modal === "createWallet") return (
     <Modal open title="New Wallet" subtitle={`Creates a new wallet, encrypted to ${secretAccountLabel(platform)} right away.`} onClose={onClose}>
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (!act.busy) void act.run("create"); }}>
-        <FormRow label="Network" htmlFor="wallet-kind-select"><select id="wallet-kind-select" value={nw.kind} onChange={(e) => setNw((w) => ({ ...w, kind: e.target.value as VaultWalletKind }))} className="cloak-input w-full">{(["venice", "surplus", "tempo", "arc"] as VaultWalletKind[]).map((k) => <option key={k} value={k}>{VAULT_WALLET_KIND_META[k].label} · {VAULT_WALLET_KIND_META[k].asset}</option>)}</select></FormRow>
+        <FormRow label="Network" htmlFor="wallet-kind-select"><select id="wallet-kind-select" value={nw.kind} onChange={(e) => setNw((w) => ({ ...w, kind: e.target.value as VaultWalletKind }))} className="cloak-input w-full">{(["venice", "surplus", "opengradient", "tempo", "arc"] as VaultWalletKind[]).map((k) => <option key={k} value={k}>{VAULT_WALLET_KIND_META[k].label} · {VAULT_WALLET_KIND_META[k].asset}</option>)}</select></FormRow>
         <FormRow label="Wallet label" htmlFor="wallet-label-input" error={act.error}><input id="wallet-label-input" type="text" data-autofocus value={nw.label} onChange={(e) => setNw((w) => ({ ...w, label: e.target.value }))} placeholder="e.g. Workstation Base Wallet" className="cloak-input w-full" /></FormRow>
         <ConfirmActionBar confirmLabel="Create Wallet" busyLabel="Creating…" busy={act.busy} submitType="submit" onCancel={onClose} />
       </form>
@@ -201,6 +202,7 @@ export function PrivateCloudView({
     near: { title: "NEAR AI", rail: "Hardware-verified TEE · API key", status: creds?.hasNearKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="amber">Key missing</StatusPill> },
     chutes: { title: "Chutes", rail: "Attested ML-KEM-768 E2EE / HTTPS · API key", status: compatPill("chutes") },
     orbio: { title: "Orbio", rail: "Attested Incognito · 737-Model Gateway · Tools & Infra (OAuth)", status: <StatusPill tone="neutral">OAuth Suite</StatusPill> },
+    opengradient: { title: "OpenGradient", rail: "Confidential OHTTP (no wallet) & Direct Base $OPG x402", status: creds?.configuredProviders?.includes("opengradient_private") || wallets.some((w) => w.kind === "opengradient") ? <StatusPill tone="green">Configured</StatusPill> : <StatusPill tone="neutral">Not set</StatusPill> },
     prime_inference: { title: "Prime", rail: "Prime Hosted & Gateway · API key", status: compatPill("prime_inference") },
     openrouter: { title: "OpenRouter", rail: "Hard allowlist & ZDR · API key", status: compatPill("openrouter") },
     engy: { title: "Engy", rail: "Certified ZDR & TOPLOC · API key", status: compatPill("engy") },
@@ -360,6 +362,10 @@ export function PrivateCloudView({
                 onCreateSurplusWallet={() => { setCreateSeed({ kind: "surplus", label: "Surplus Base Wallet" }); setModal("createWallet"); }} onShowWalletQr={(w) => setQrTarget({ title: w.label, address: w.address, assetHint: VAULT_WALLET_KIND_META[w.kind].asset })} onRevealWalletKey={setRevealKeyWallet} onAnnounce={onAnnounce} />
               <Disclosure title={`Connection · ${fw.tokenTor ? "Tor" : "Direct"}`} open={Boolean(openAdv.surplus)} onToggle={() => toggleAdv("surplus")}><ToggleRow title="Route through Tor" description="Hides your IP from Boundless, Venice, and Surplus (off uses faster direct HTTPS)." disabled={profile !== "privateCloud"} checked={fw.tokenTor} onChange={(tokenTor) => void onUpdateRule({ tokenTor })} /></Disclosure>
             </div>
+          )}
+
+          {activeTab === "opengradient" && (
+            <OpenGradientSection canReachCloud={profile === "privateCloud"} termsAccepted={termsAccepted} onOpenOverview={() => setSelectedTab("wallets")} onAnnounce={onAnnounce} />
           )}
 
           {isCompatTab(activeTab) && (() => {

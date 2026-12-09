@@ -20,6 +20,8 @@ pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
     ("akashml", &["https://api.akashml.com"]), ("chutes", &["https://llm.chutes.ai"]),
     ("orbio_incognito", &["https://api.orbio.so", "https://www.orbio.so"]),
     ("orbio_gateway", &["https://api.orbio.so", "https://www.orbio.so"]),
+    ("opengradient_private", &["https://chat-api.memchat.io", "https://chat-api.opengradient.ai", "https://ogevmdevnet.opengradient.ai", "https://chat.opengradient.ai", "https://www.dreamfort.ai"]),
+    ("opengradient_verified", &["https://ogevmdevnet.opengradient.ai", "https://base-rpc.publicnode.com", "https://llm.opengradient.ai"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -28,6 +30,7 @@ pub enum ProviderId {
     Local, Near, Venice, Tempo, Surplus, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Chutes,
     OrbioIncognito, OrbioGateway,
+    OpenGradientPrivate, OpenGradientVerified,
     #[serde(untagged)] Custom(String),
 }
 
@@ -39,6 +42,8 @@ impl ProviderId {
             Self::OpenRouter => "openrouter", Self::Engy => "engy", Self::DeepInfra => "deepinfra",
             Self::AkashMl => "akashml", Self::Chutes => "chutes",
             Self::OrbioIncognito => "orbio_incognito", Self::OrbioGateway => "orbio_gateway",
+            Self::OpenGradientPrivate => "opengradient_private",
+            Self::OpenGradientVerified => "opengradient_verified",
             Self::Custom(s) => s.as_str(),
         }
     }
@@ -50,6 +55,8 @@ impl ProviderId {
             DoorRoute::Engy => Self::Engy, DoorRoute::DeepInfra => Self::DeepInfra,
             DoorRoute::AkashMl => Self::AkashMl, DoorRoute::Chutes => Self::Chutes,
             DoorRoute::OrbioIncognito => Self::OrbioIncognito, DoorRoute::OrbioGateway => Self::OrbioGateway,
+            DoorRoute::OpenGradientPrivate => Self::OpenGradientPrivate,
+            DoorRoute::OpenGradientVerified => Self::OpenGradientVerified,
         }
     }
     pub fn door_route(&self) -> Option<DoorRoute> {
@@ -60,6 +67,8 @@ impl ProviderId {
             Self::Engy => DoorRoute::Engy, Self::DeepInfra => DoorRoute::DeepInfra,
             Self::AkashMl => DoorRoute::AkashMl, Self::Chutes => DoorRoute::Chutes,
             Self::OrbioIncognito => DoorRoute::OrbioIncognito, Self::OrbioGateway => DoorRoute::OrbioGateway,
+            Self::OpenGradientPrivate => DoorRoute::OpenGradientPrivate,
+            Self::OpenGradientVerified => DoorRoute::OpenGradientVerified,
             Self::Custom(_) => return None,
         })
     }
@@ -71,13 +80,15 @@ impl ProviderId {
             "akashml" => Self::AkashMl, "chutes" => Self::Chutes,
             "orbio_incognito" | "orbioincognito" => Self::OrbioIncognito,
             "orbio_gateway" | "orbiogateway" | "orbio" => Self::OrbioGateway,
+            "opengradient" | "opengradient_private" | "opengradientprivate" | "og_ohttp" => Self::OpenGradientPrivate,
+            "opengradient_verified" | "opengradientverified" | "og_x402" => Self::OpenGradientVerified,
             other => Self::Custom(other.to_string()),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub enum ProtocolFamily { LocalLoopback, OpenAiCompat, NearTeeE2ee, VeniceX402, TempoMpp, SurplusX402, ZkapiUnlinkable, ChutesAttestedE2ee, OrbioIncognitoV1 }
+pub enum ProtocolFamily { LocalLoopback, OpenAiCompat, NearTeeE2ee, VeniceX402, TempoMpp, SurplusX402, ZkapiUnlinkable, ChutesAttestedE2ee, OrbioIncognitoV1, OpenGradientOhttp, OpenGradientX402 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub enum ProviderAuthType { None, BearerApiKey, Wallet, KeyOrWallet, ZkTicket, OAuthPkceRotating }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]

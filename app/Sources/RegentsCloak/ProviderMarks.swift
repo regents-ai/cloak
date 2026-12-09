@@ -160,6 +160,7 @@ struct CloudProviderLogo: View {
                     Circle().stroke(.primary, lineWidth: max(1.4, size * 0.11)).frame(width: size * 0.88, height: size * 0.88)
                     Circle().fill(.primary).frame(width: size * 0.34, height: size * 0.34)
                 }
+            case .openGradient: Image(systemName: "checkmark.shield.fill").font(.system(size: size * 0.85, weight: .semibold)).foregroundStyle(.primary)
             case .primeInference: BrandMark.prime.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 1.15, height: size * 0.76)
             case .openRouter: BrandMark.openRouter.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 1.1, height: size * 0.8)
             case .engy: EngyMark(size: size)
