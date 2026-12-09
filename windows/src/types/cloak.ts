@@ -304,15 +304,23 @@ function microsFromDigits(whole: string, frac: string): number | null {
   const m = BigInt(whole) * 1_000_000n + BigInt(frac.padEnd(6, "0"));
   return m <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(m) : null;
 }
+const USD_FMT = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const USD_TINY_FMT = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 4, maximumFractionDigits: 4 });
+const RTF = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const DATE_MED = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 export const formatMicroUsd = (microUsd: number): string => {
   if (!Number.isFinite(microUsd)) return "$0.00";
   const sign = microUsd < 0 ? "-" : "", d = Math.abs(microUsd) / 1_000_000;
-  return d === 0 ? "$0.00" : d < 0.0001 ? `${sign}<$0.0001` : `${sign}$${d.toFixed(d < 0.01 ? 4 : 2)}`;
+  return d === 0 ? "$0.00" : d < 0.0001 ? `${sign}<$0.0001` : `${sign}${(d < 0.01 ? USD_TINY_FMT : USD_FMT).format(d)}`;
 };
 export const parseUsdToMicro = (raw: string): number | null => { const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(raw.trim().replace(/^\$/, "")); return m ? microsFromDigits(m[1], m[2] ?? "") : null; };
 export const parseArcUsd = (raw: string): number | null => { const t = raw.trim().replace(/^\$/, "").replaceAll(",", ""), p = t.split("."); return !t || p.length > 2 ? null : microsFromDigits(p[0] || "0", p[1] ?? ""); };
 export const parseTopUpUsd = (raw: string): number | null => { const p = raw.trim().replace(/^\$/, "").split("."), m = p.length <= 2 ? microsFromDigits(p[0], p[1] ?? "") : null; return m && m > 0 ? m : null; };
-export const exactUsd = (micros: number): string => (!Number.isFinite(micros) ? "$0.00" : ((s) => `$${Math.floor(s / 1_000_000)}.${String(s % 1_000_000).padStart(6, "0").replace(/0{1,4}$/, "")}`)(Math.max(0, Math.trunc(micros))));
+export const exactUsd = (micros: number): string => {
+  if (!Number.isFinite(micros) || micros <= 0) return "$0.00";
+  const s = Math.trunc(micros), whole = Math.floor(s / 1_000_000).toLocaleString("en-US"), frac = String(s % 1_000_000).padStart(6, "0").replace(/0{1,4}$/, "");
+  return `$${whole}.${frac}`;
+};
 export const dollarsToCents = (d: number): string => (!Number.isFinite(d) ? "$0.00" : d > 0 && d < 0.01 ? "<$0.01" : d < 0 && d > -0.01 ? "-<$0.01" : d.toLocaleString("en-US", { style: "currency", currency: "USD" }));
 export function ethText(wei: string, up = false): string | null {
   if (!DIGITS.test(wei)) return null;
@@ -349,7 +357,12 @@ export function zkapiQuoteDollars(quote: ZkApiQuote, wei: string): number | null
 export const formatMicroUsdInput = (microUsd: number) => (microUsd / 1_000_000).toFixed(2);
 export const formatRelativeTime = (iso: string): string => {
   const parsed = Date.parse(iso);
-  if (!Number.isFinite(parsed)) return "Unknown";
-  const s = Math.floor((Date.now() - parsed) / 1000);
-  return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
+  if (!Number.isFinite(parsed) || parsed <= 0) return "Unknown";
+  const diffSec = Math.round((parsed - Date.now()) / 1000), abs = Math.abs(diffSec);
+  if (diffSec > 0 && diffSec <= 300) return "just now";
+  if (abs < 60) return "just now";
+  if (abs < 3600) return RTF.format(Math.trunc(diffSec / 60), "minute");
+  if (abs < 86400) return RTF.format(Math.trunc(diffSec / 3600), "hour");
+  if (abs < 7 * 86400) return RTF.format(Math.trunc(diffSec / 86400), "day");
+  return DATE_MED.format(new Date(parsed));
 };

@@ -1294,10 +1294,10 @@ async fn reveal_ledger_backup(app: AppHandle, runtime: State<'_, Arc<CloakRuntim
     app.opener().reveal_item_in_dir(&backup).map_err(|_| AppError::Runtime("Couldn't show the backup in File Explorer. Try again.".into()))
 }
 
-fn validate_label_name(raw: &str, kind: &str) -> Result<String, AppError> {
+fn validate_label_name(raw: &str, kind: &str, max_len: usize) -> Result<String, AppError> {
     let name = raw.trim();
     if name.is_empty() { return Err(AppError::InvalidInput(format!("{kind} name cannot be empty."))); }
-    if name.chars().count() > 80 { return Err(AppError::InvalidInput(format!("{kind} name must be 80 characters or fewer."))); }
+    if name.chars().count() > max_len { return Err(AppError::InvalidInput(format!("{kind} name must be {max_len} characters or fewer."))); }
     Ok(name.into())
 }
 fn saved_project_id(cfg: &CloakConfig, raw: &str) -> Result<Uuid, AppError> {
@@ -1310,7 +1310,7 @@ rt_cmds! { emit
     clear_spend_receipts() -> AppStateSnapshot, |app, rt| { rt.door_state.clear_spend_receipts(); let _ = app.emit(EVENT_ACTIVITY_CHANGED, ()); Ok(rt.snapshot()) };
     reset_spend_ledger() -> AppStateSnapshot, |_app, rt| { rt.door_state.recover_corrupt_spend_ledger(0); Ok(rt.snapshot()) };
     upsert_project_profile(input: ProjectProfileInputDto) -> AppStateSnapshot, |_app, rt| {
-        let name = validate_label_name(&input.name, "Project")?;
+        let name = validate_label_name(&input.name, "Project", 80)?;
         let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) { Some(r) => Uuid::parse_str(r).map_err(|_| AppError::InvalidInput(PROJECT_GONE.into()))?, None => Uuid::new_v4() };
         let now = Utc::now();
         rt.update_and_save_cfg(|cfg| {
@@ -1348,7 +1348,7 @@ rt_cmds! { emit
     };
     wire_coding_tool(tool_id: String) -> WireOutcome, |_app, rt| { let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.wire_coding_tool_internal(&tool_id)).await? };
     unwire_coding_tool(tool_id: String) -> bool, |_app, rt| { let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.unwire_coding_tool_internal(&tool_id)).await? };
-    create_connected_app(name: String) -> CreatedAppResponse, |_app, rt| rt.create_connected_app_internal(validate_label_name(&name, "App")?);
+    create_connected_app(name: String) -> CreatedAppResponse, |_app, rt| rt.create_connected_app_internal(validate_label_name(&name, "App", 100)?);
     remove_connected_app(app_id: String) -> bool, |_app, rt| rt.remove_connected_app_internal(parse_app_id(&app_id)?);
     set_app_pinned(app_id: String, pinned: bool) -> (), |_app, rt| rt.update_app_policy(parse_app_id(&app_id)?, |p| p.pinned_to_menu_bar = pinned);
     set_app_paused(app_id: String, paused: bool) -> (), |_app, rt| rt.update_app_policy(parse_app_id(&app_id)?, |p| p.is_paused = paused);
@@ -2079,7 +2079,9 @@ rt_cmds! { blocking
         funds::ensure_wallet_terms(&rt.door_state.config())?;
         if kind.eq_ignore_ascii_case("zkapi") { return Err(AppError::InvalidInput("zkAPI uses a sealed LUKS2 payment disk inside the Phase-3 Hyper-V microVM rather than a host .cloakvault wallet. Create a Tempo, Venice, Surplus, or Arc wallet here.".into())); }
         let k: WalletKind = serde_json::from_value(Value::String(kind)).map_err(|_| AppError::InvalidInput("Unknown wallet kind.".into()))?;
-        lock_state(&rt.credentials)?.create_wallet(k, label).map_err(|e| AppError::Vault(e.to_string()))
+        let clean_label = label.trim();
+        if clean_label.chars().count() > 80 { return Err(AppError::InvalidInput("Wallet label must be 80 characters or fewer.".into())); }
+        lock_state(&rt.credentials)?.create_wallet(k, clean_label).map_err(|e| AppError::Vault(e.to_string()))
     };
     import_cloakvault(source_path: String, passphrase: String) -> VaultImportResultDto, |rt| {
         funds::ensure_wallet_terms(&rt.door_state.config())?;
