@@ -55,6 +55,24 @@ fn compute_poseidon_lean_imt_root(node_bin: &Path, leaves: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
+fn compute_poseidon_label_hash(node_bin: &Path, label: &str) -> String {
+    let node_modules = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../privacy-pools-worker/node_modules")
+        .canonicalize()
+        .unwrap();
+    let script = format!(
+        "const sdk = require('@0xbow/privacy-pools-v2-sdk');(async()=>{{const h=new sdk.PoseidonHashService();await h.initialize();const n=new sdk.NoteComputationService({{hashService:h,cryptoService:new sdk.CryptoService()}});const lh=n.computeLabelHash(sdk.bigintToHex(BigInt({label:?})));process.stdout.write(BigInt(lh).toString());}})();"
+    );
+    let out = std::process::Command::new(node_bin)
+        .env("NODE_PATH", node_modules)
+        .arg("-e")
+        .arg(script)
+        .output()
+        .expect("compute poseidon label hash");
+    assert!(out.status.success(), "label hash helper failed: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
 struct EmulatorState {
     verifier_bytecode_hex: String,
     finalized_block_hex: Option<String>,
@@ -317,11 +335,12 @@ async fn phase1_sepolia_full_lifecycle_asp_pending_transfer_withdraw_restore_rag
     assert_eq!(backend.balances_for_asset("USDC"), (0, 100_000_000));
     assert_eq!(backend.prepare(&prep_req("xfer-too-early", PrivacyPoolsOpKind::PrivateTransfer, "40", Some("0x000000000000000000000000000000000000beef"), true)).await.unwrap_err().place, "pp note asp_pending");
 
-    // ASP approves note label.
+    // ASP approves note label (ASP leaves are Poseidon(label) = computeLabelHash(label)).
     let note_label = backend.vault_state().notes[0].label.clone();
+    let note_label_hash = compute_poseidon_label_hash(&node, &note_label);
     {
         let mut g = emu_state.lock().unwrap();
-        g.asp_leaves.push(note_label);
+        g.asp_leaves.push(note_label_hash);
         let refs: Vec<&str> = g.asp_leaves.iter().map(String::as_str).collect();
         g.asp_root_decimal = compute_poseidon_lean_imt_root(&node, &refs);
     }
@@ -428,8 +447,14 @@ async fn phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_out
         backend.prove_and_submit(&a).await.unwrap();
     }
     {
+        let label_hashes: Vec<String> = backend
+            .vault_state()
+            .notes
+            .iter()
+            .map(|n| compute_poseidon_label_hash(&node, &n.label))
+            .collect();
         let mut g = emu_state.lock().unwrap();
-        g.asp_leaves.extend(backend.vault_state().notes.iter().map(|n| n.label.clone()));
+        g.asp_leaves.extend(label_hashes);
         let refs: Vec<&str> = g.asp_leaves.iter().map(String::as_str).collect();
         g.asp_root_decimal = compute_poseidon_lean_imt_root(&node, &refs);
     }

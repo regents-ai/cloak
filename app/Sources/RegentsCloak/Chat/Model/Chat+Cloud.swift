@@ -256,10 +256,17 @@ extension Chat {
         pendingDraftReviewAfterContinuation = true
     }
 
+    func requiresLocalRewrite(for mode: Kind) -> Bool { settings.securityProfile.enforcesPromptRewriting && mode != .llama && mode != .near }
+
     func openCloudReview(for turn: UUID, in id: UUID, allowDegradedNeural: Bool = false) {
         guard let conversation = conversations.first(where: { $0.id == id }),
-              conversation.turns.contains(where: { $0.id == turn }),
+              let target = conversation.turns.first(where: { $0.id == turn }),
               kind(of: conversation) != .llama else { return }
+        if requiresLocalRewrite(for: kind(of: conversation)), target.reworded.map(Self.isBlank) ?? true {
+            if canReword { reword(target, in: id, openReview: true) }
+            else { cloudComposerNotice = "Start Cloak to rewrite your prompt before sending under \(settings.securityProfile.title)." }
+            return
+        }
         cloudReviewStaleNotice = nil
         switch prepareCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, commitMap: false) {
         case .success(let prepared):
@@ -276,10 +283,21 @@ extension Chat {
         guard let selected, kind(of: selected) != .llama, !isAgent(selected) else { return }
         let written = draft, trimmed = written.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let picked = picks
+        let picked = picks, mode = kind(of: selected)
+        if requiresLocalRewrite(for: mode) {
+            guard canReword else { cloudComposerNotice = "Start Cloak with the local rewriter installed to rewrite before sending under \(settings.securityProfile.title)."; return }
+            let id = selected.id, original = picked.message(trimmed)
+            draft = ""; keepDraft(in: id); picks = DetailPicks(); cloudComposerNotice = nil
+            let restoreDraft: @MainActor () -> Void = { [weak self] in
+                guard let self, self.selection == id, self.conversations.contains(where: { $0.id == id }) else { return }
+                if Self.isBlank(self.draft) { self.picks = picked; self.draft = written } else { self.draft += "\n\n" + picked.message(written) }
+            }
+            startThen(in: id, onAbort: restoreDraft) { [weak self] in self?.start(id, original, .new(draft: written, picks: picked, mode: mode, sends: false, openReview: true)) }
+            return
+        }
         let previewTurn = Turn(original: picked.message(trimmed), reworded: nil)
         var previewConversation = selected
-        mark(&previewConversation, as: kind(of: selected))
+        mark(&previewConversation, as: mode)
         previewConversation.turns.append(previewTurn)
         cloudReviewStaleNotice = nil
         cloudComposerNotice = nil
@@ -308,6 +326,7 @@ extension Chat {
         if session.fromComposerDraft {
             guard var conversation = conversations.first(where: { $0.id == session.prepared.conversationID }),
                   selection == conversation.id else { reviewingCloudRequest = nil; return }
+            if requiresLocalRewrite(for: kind(of: conversation)) { reviewingCloudRequest = nil; cloudReviewStaleNotice = nil; openDraftCloudReview(allowDegradedNeural: session.allowDegradedNeural); return }
             let currentDraft = draft, currentPicks = picks
             let trimmed = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { reviewingCloudRequest = nil; return }
@@ -339,7 +358,10 @@ extension Chat {
         }
 
         guard let conversation = conversations.first(where: { $0.id == session.prepared.conversationID }),
-              conversation.turns.contains(where: { $0.id == session.prepared.turnID }) else { reviewingCloudRequest = nil; return }
+              let targetTurn = conversation.turns.first(where: { $0.id == session.prepared.turnID }) else { reviewingCloudRequest = nil; return }
+        if requiresLocalRewrite(for: kind(of: conversation)), targetTurn.reworded.map(Self.isBlank) ?? true {
+            reviewingCloudRequest = nil; cloudReviewStaleNotice = nil; if canReword { reword(targetTurn, in: conversation.id, openReview: true) }; return
+        }
         switch prepareCloudSend(session.prepared.turnID, in: conversation, allowDegradedNeural: session.allowDegradedNeural, commitMap: false) {
         case .failure(let reason):
             reviewingCloudRequest = nil; sendStops[session.prepared.turnID] = SendStop(reason: reason); return
@@ -361,7 +383,11 @@ extension Chat {
         _ turn: UUID, in conversation: Conversation, allowDegradedNeural: Bool = false,
         precomputed: (wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest)? = nil
     ) -> (wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest)? {
-        if let precomputed {
+        if var precomputed {
+            if precomputed.wire.venice == nil { precomputed.wire.venice = conversation.venice }
+            if precomputed.wire.surplus == nil { precomputed.wire.surplus = conversation.surplus }
+            if precomputed.wire.tokenProvider == nil { precomputed.wire.tokenProvider = conversation.tokenProvider }
+            if precomputed.wire.nearModel == nil { precomputed.wire.nearModel = conversation.nearModel }
             if !precomputed.map.isEmpty { privacyMaps[conversation.id] = precomputed.map }
             if precomputed.prepared.replacementCount > 0 { shieldedCounts[turn] = precomputed.prepared.replacementCount }
             degradedPrivacyTurns[turn] = precomputed.prepared.degradedNotice

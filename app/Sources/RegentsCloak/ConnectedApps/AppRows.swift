@@ -94,6 +94,9 @@ struct AppPolicySheet: View {
     let onClose: () -> Void
 
     @State private var localOnlyEdit: Bool?
+    @State private var leanLocalMode: Bool
+    @State private var thinkingBudget: Int
+    @State private var repetitionGuard: Bool
     @State private var selectedRoute: Door.MacRoute?
     @State private var modelOverride: String
     @State private var allowedAlternatives: Set<Door.MacRoute>
@@ -106,6 +109,9 @@ struct AppPolicySheet: View {
     init(app: AgentApp, door: Door, settings: AppSettings, spendSummary: AppSpendSummary, onClose: @escaping () -> Void) {
         self.app = app; self.door = door; self.settings = settings; self.spendSummary = spendSummary; self.onClose = onClose
         _selectedRoute = State(initialValue: app.policy.route)
+        _leanLocalMode = State(initialValue: app.policy.leanLocalMode)
+        _thinkingBudget = State(initialValue: app.policy.thinkingBudgetTokens ?? -1)
+        _repetitionGuard = State(initialValue: app.policy.repetitionGuardEnabled)
         _modelOverride = State(initialValue: app.policy.modelOverride ?? "")
         _allowedAlternatives = State(initialValue: Set(app.policy.allowedAlternatives))
         _dailyLimitUSD = State(initialValue: app.policy.dailyLimitMicroUSD.map(Self.plainUSDString) ?? "")
@@ -147,6 +153,14 @@ struct AppPolicySheet: View {
             Form {
                 Section("Destination") {
                     Toggle("Only use Local", isOn: Binding(get: { localOnlyEdit ?? app.policy.localOnly }, set: { localOnlyEdit = $0 }))
+                        .tip("Forces this app to stay strictly on local models and never touch cloud routes.")
+                    Toggle("Lean local tools", isOn: $leanLocalMode)
+                        .tip("Trims bloated tool catalogs to core coding tools (Bash, Read, Edit, Write, Glob/Grep & Context MCP) on local routes.")
+                    Picker("Thinking budget", selection: $thinkingBudget) {
+                        Text("Auto").tag(-1); Text("Off").tag(0); Text("512 tok").tag(512); Text("2K tok").tag(2048); Text("8K tok").tag(8192)
+                    }.tip("Caps reasoning tokens on local routes (or override per request with X-Cloak-Thinking-Budget).")
+                    Toggle("Repetition guard", isOn: $repetitionGuard)
+                        .tip("Detects and cuts degenerate repetition loops on local completions before returning to the app.")
                     Picker("Run with", selection: $selectedRoute) {
                         Text("Default for all apps (\(settings.doorPayment.shortTitle))").tag(Door.MacRoute?.none)
                         Divider()
@@ -222,6 +236,9 @@ struct AppPolicySheet: View {
                     let orderedAlts = Door.MacRoute.allCases.filter { allowedAlternatives.contains($0) && $0 != effectiveRoute }
                     door.updateAppPolicy(app.id) { policy in
                         if let localOnlyEdit { policy.localOnly = localOnlyEdit }
+                        policy.leanLocalMode = leanLocalMode
+                        policy.thinkingBudgetTokens = thinkingBudget < 0 ? nil : thinkingBudget
+                        policy.repetitionGuardEnabled = repetitionGuard
                         policy.route = selectedRoute
                         policy.modelOverride = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
                         policy.allowedAlternatives = orderedAlts

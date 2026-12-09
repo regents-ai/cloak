@@ -155,7 +155,7 @@ public enum CloakCompanionNetworkDetector {
         return preferred ?? fallback
     }
 
-    public static func lanOrigin(port: UInt16 = CloakBonjourConstants.defaultPort) -> String? { detectPrimaryLANIPv4().map { "http://\($0):\(port)" } }
+    public static func lanOrigin(port: UInt16 = CloakBonjourConstants.defaultPort) -> String? { detectPrimaryLANIPv4().map { "https://\($0):\(port)" } }
 }
 
 @MainActor

@@ -374,23 +374,33 @@ func (s *server) control(c command) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if ts := strings.TrimRight(c.Server, "/"); ts != "" && ts != db.TailscaleOrigin {
+		lan := strings.TrimRight(c.LAN, "/")
+		if s.tlsSPKIPin != "" && strings.HasPrefix(lan, "http://") {
+			lan = "https://" + strings.TrimPrefix(lan, "http://")
+		}
+		ts := strings.TrimRight(c.Server, "/")
+		if ts != "" && ts != db.TailscaleOrigin {
 			db.TailscaleOrigin = ts
+			if err := s.store.save(db); err != nil {
+				return nil, err
+			}
+		} else if ts == "" && lan != "" && db.TailscaleOrigin != "" {
+			db.TailscaleOrigin = ""
 			if err := s.store.save(db); err != nil {
 				return nil, err
 			}
 		}
 		res := map[string]string{"invite": inv, "expiresAt": s.until.UTC().Format(time.RFC3339)}
 		for k, v := range map[string]string{
-			"lan": strings.TrimRight(c.LAN, "/"), "server": strings.TrimRight(c.Server, "/"),
+			"lan": lan, "server": ts,
 			"bonjour": c.Bonjour, "fingerprint": c.Fingerprint, "spkiPin": spkiPin,
 		} {
 			if v != "" {
 				res[k] = v
 			}
 		}
-		if c.Server != "" || c.LAN != "" {
-			pairingURL := buildPairingURL(inv, c.LAN, c.Server, c.Bonjour, s.desktop, c.Fingerprint, spkiPin)
+		if ts != "" || lan != "" {
+			pairingURL := buildPairingURL(inv, lan, ts, c.Bonjour, s.desktop, c.Fingerprint, spkiPin)
 			code, err := qr.Encode(pairingURL, qr.M)
 			if err != nil {
 				return nil, err

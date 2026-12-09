@@ -110,9 +110,10 @@ public enum Darkbloom {
         return String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
+    public static let computeCapFlag = "--max-compute-percent"
     public static func startNeeds(alsoServe: Bool) -> Set<String> { [alsoServe ? "--me-first" : "--local", "--route", "--bind", "--model"] }
 
-    public static func startArguments(model: String, alsoServe: Bool, allowWhileInUse: Bool = false, meFirstIdleMinutes: Int = 2, availableFlags: Set<String> = []) -> [String] {
+    public static func startArguments(model: String, alsoServe: Bool, allowWhileInUse: Bool = false, meFirstIdleMinutes: Int = 2, computePercent: Int? = nil, availableFlags: Set<String> = []) -> [String] {
         var args = ["start"]
         if alsoServe {
             if allowWhileInUse, availableFlags.contains("--local-endpoint"), availableFlags.contains("--no-me-first") { args += ["--local-endpoint", "--no-me-first"] }
@@ -120,6 +121,7 @@ public enum Darkbloom {
                 args += ["--me-first"]
                 if meFirstIdleMinutes != 2, availableFlags.contains("--me-first-idle") { args += ["--me-first-idle", String(max(1, min(120, meFirstIdleMinutes)))] }
             }
+            if let pct = computePercent, (1..<100).contains(pct), availableFlags.contains(Self.computeCapFlag) { args += [Self.computeCapFlag, String(pct)] }
         } else { args += ["--local"] }
         return args + ["--route", "this-mac", "--bind", "127.0.0.1", "--model", model]
     }
@@ -194,8 +196,11 @@ public enum Darkbloom {
             let mode: DarkbloomSetup.Mode = args.contains("--local") ? .onlyMe : (args.contains("--local-endpoint") || args.contains("--me-first")) ? .both : .network
             let bind = args.firstIndex(of: "--bind").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
             let models = args.indices.compactMap { args[$0] == "--model" && args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+            let allowInUse: Bool? = mode == .onlyMe ? nil : (args.contains("--no-me-first") || (mode == .network && !args.contains("--me-first")))
+            let idleMins = args.firstIndex(of: "--me-first-idle").flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil } ?? (allowInUse == false ? 2 : nil)
+            let capPct = args.firstIndex(of: Self.computeCapFlag).flatMap { args.indices.contains($0 + 1) ? Int(args[$0 + 1]) : nil }
             let (loaded, running) = await launchd()
-            setup.job = .init(mode: mode, bind: bind, models: models, loaded: loaded, running: running, runsAtLoad: plist["RunAtLoad"] as? Bool == true)
+            setup.job = .init(mode: mode, bind: bind, models: models, loaded: loaded, running: running, runsAtLoad: plist["RunAtLoad"] as? Bool == true, allowWhileInUse: allowInUse, meFirstIdleMinutes: idleMins, computePercent: capPct)
             hasConfig = args.contains("--config")
         }
         if listening, let data = try? Data(contentsOf: home.appending(path: ".darkbloom/local.json")) {

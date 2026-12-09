@@ -231,7 +231,11 @@ impl NeuralPiiManager {
     pub fn unload_if_idle(&self, max_idle: Duration) -> bool {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.redactor.is_none() || matches!(g.status, NeuralPiiStatus::Downloading | NeuralPiiStatus::Loading) { return false; }
-        if g.last_used.is_some_and(|t| t.elapsed() < max_idle) { return false; }
+        match g.last_used {
+            Some(t) if t.elapsed() < max_idle => return false,
+            None => { g.last_used = Some(Instant::now()); return false; }
+            Some(_) => {}
+        }
         g.clear(self.disk_idle_status());
         true
     }
@@ -409,6 +413,10 @@ mod tests {
         assert!(!mgr.is_loaded() && mgr.check_ready().is_err());
         assert_eq!(mgr.remove_model(), NeuralPiiStatus::NotDownloaded);
         assert!(!mgr.is_installed_on_disk());
+        // WL11 / CRS-4: None last_used must never be treated as idle; touch_used keeps model alive
+        assert!(!mgr.unload_if_idle(Duration::from_secs(60)));
+        mgr.touch_used();
+        assert!(mgr.inner.lock().unwrap().last_used.is_some());
     }
     #[test]
     fn drop_guard_resets_wedged_loading_and_guards_remove_and_refresh() {

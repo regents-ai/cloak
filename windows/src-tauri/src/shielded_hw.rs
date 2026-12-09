@@ -77,7 +77,7 @@ impl HardwareTransport {
 camel_struct!(pub struct HardwareDeviceDto {
     pub device_id: String, pub vendor: String, pub model: String, pub transport: String,
     #[serde(default)] pub firmware_version: Option<String>, #[serde(default)] pub app_version: Option<String>,
-    pub version_allowed: bool, #[serde(default)] pub block_reason: Option<String>,
+    pub version_allowed: bool, #[serde(default)] pub version_verified: bool, #[serde(default)] pub block_reason: Option<String>,
 });
 camel_struct!(pub struct HardwareDevicesResponseDto {
     #[serde(default)] pub status: String, #[serde(default)] pub reason: Option<String>, #[serde(default)] pub engine_supported: bool,
@@ -182,14 +182,19 @@ pub fn evaluate_hardware_policy(vendor: HardwareVendor, model: &str, transport: 
     Ok(())
 }
 
+pub fn has_reported_versions(vendor: HardwareVendor, fw: Option<&str>, app: Option<&str>) -> bool {
+    let ok = |o: Option<&str>| o.map(str::trim).is_some_and(|s| parse_semver(s).is_some());
+    ok(fw) && (vendor != HardwareVendor::Ledger || ok(app))
+}
 pub fn policy_block_reason(vendor: HardwareVendor, model: &str, transport: HardwareTransport, fw: Option<&str>, app: Option<&str>) -> Option<String> {
     evaluate_hardware_policy(vendor, model, transport, fw, app).err().map(|e| e.to_string())
 }
 
 pub fn evaluate_hid_descriptor(desc: &RawHidDescriptor) -> Option<HardwareDeviceDto> {
     let (vendor, model, static_block) = identify_usb_hardware_wallet(desc.vendor_id, desc.product_id, desc.product_name.as_deref())?;
+    let version_verified = has_reported_versions(vendor, desc.firmware_version.as_deref(), desc.app_version.as_deref());
     let block_reason = static_block.map(str::to_string).or_else(|| policy_block_reason(vendor, model, desc.transport, desc.firmware_version.as_deref(), desc.app_version.as_deref()));
-    Some(HardwareDeviceDto { device_id: desc.device_id.clone(), vendor: vendor.as_str().into(), model: model.into(), transport: desc.transport.as_str().into(), firmware_version: desc.firmware_version.clone(), app_version: desc.app_version.clone(), version_allowed: block_reason.is_none(), block_reason })
+    Some(HardwareDeviceDto { device_id: desc.device_id.clone(), vendor: vendor.as_str().into(), model: model.into(), transport: desc.transport.as_str().into(), firmware_version: desc.firmware_version.clone(), app_version: desc.app_version.clone(), version_allowed: version_verified && block_reason.is_none(), version_verified, block_reason })
 }
 
 pub fn scan_local_hardware_devices(enumerator: &dyn HidDeviceEnumerator, account_index: u32, engine_supported: bool, reason: Option<String>, active_custody: Option<HardwareCustodyMetadataDto>) -> HardwareDevicesResponseDto {
@@ -234,14 +239,14 @@ fn enumerate_windows_hid_registry() -> Vec<RawHidDescriptor> {
     let subkey: Vec<u16> = "SYSTEM\\CurrentControlSet\\Enum\\HID\0".encode_utf16().collect();
     let mut root: HKEY = std::ptr::null_mut();
     if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut root) } != ERROR_SUCCESS || root.is_null() { return Vec::new(); }
-    let (mut out, mut index) = (Vec::new(), 0u32);
+    let (mut out, mut seen, mut index) = (Vec::new(), std::collections::HashSet::new(), 0u32);
     loop {
         let (mut buf, mut len) = ([0u16; 256], 256u32);
         if unsafe { RegEnumKeyExW(root, index, buf.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) } != ERROR_SUCCESS { break; }
         index += 1;
         let name = OsString::from_wide(&buf[..len as usize]).to_string_lossy().into_owned();
-        if let Some((vid, pid, transport)) = parse_windows_hid_instance_id(&name, None) && matches!(vid, LEDGER_USB_VID | TREZOR_LEGACY_USB_VID | TREZOR_USB_VID) {
-            out.push(RawHidDescriptor { device_id: format!("usb-{vid:04x}-{pid:04x}-{index}"), vendor_id: vid, product_id: pid, transport, product_name: Some(name), firmware_version: None, app_version: None });
+        if let Some((vid, pid, transport)) = parse_windows_hid_instance_id(&name, None) && matches!(vid, LEDGER_USB_VID | TREZOR_LEGACY_USB_VID | TREZOR_USB_VID) && seen.insert((vid, pid, transport)) {
+            out.push(RawHidDescriptor { device_id: format!("usb-{vid:04x}-{pid:04x}"), vendor_id: vid, product_id: pid, transport, product_name: Some(name), firmware_version: None, app_version: None });
         }
     }
     unsafe { RegCloseKey(root); }
@@ -357,8 +362,9 @@ mod tests {
         for (raw, exp) in [("VID_2C97&PID_4011&MI_00", Some((LEDGER_USB_VID, 0x4011, UsbHid))), ("BTHLEDEVICE\\VID_2C97&PID_4011", Some((LEDGER_USB_VID, 0x4011, Bluetooth)))] { assert_eq!(parse_windows_hid_instance_id(raw, None), exp); }
         for (idx, path) in [(0, "m/44'/60'/0'/0/0"), (1, "m/44'/60'/0'/0/1"), (7, "m/44'/60'/0'/0/7")] { assert_eq!(hardware_derivation_path(idx), path); }
         let usb_reg = hid("win-hid-ledger-x", LEDGER_USB_VID, 0x4011, UsbHid, "Ledger Nano X", None, None);
-        assert!(evaluate_hid_descriptor(&usb_reg).is_some_and(|d| !d.version_allowed && d.block_reason.as_deref().unwrap_or("").contains("firmware version could not be read")));
-        assert!(evaluate_hid_descriptor(&RawHidDescriptor { firmware_version: Some("2.2.4".into()), app_version: Some("1.12.0".into()), ..usb_reg.clone() }).is_some_and(|d| d.version_allowed && d.block_reason.is_none()));
+        assert!(evaluate_hid_descriptor(&usb_reg).is_some_and(|d| !d.version_verified && !d.version_allowed && d.block_reason.as_deref().unwrap_or("").contains("firmware version could not be read")));
+        assert!(evaluate_hid_descriptor(&RawHidDescriptor { firmware_version: Some("2.2.4".into()), app_version: Some("1.12.0".into()), ..usb_reg.clone() }).is_some_and(|d| d.version_verified && d.version_allowed && d.block_reason.is_none()));
+        assert!(resp.devices[0].version_verified && resp.devices[3].version_verified);
         assert!(!evaluate_hid_descriptor(&RawHidDescriptor { transport: Bluetooth, ..usb_reg.clone() }).unwrap().version_allowed);
         assert!(!evaluate_hid_descriptor(&RawHidDescriptor { product_id: 0x1011, product_name: Some("Ledger Nano S".into()), ..usb_reg }).unwrap().version_allowed);
         let mut bad_ver = sample_req(); bad_ver.firmware_version.clear(); bad_ver.app_version = None; bad_ver.account_index = 1;

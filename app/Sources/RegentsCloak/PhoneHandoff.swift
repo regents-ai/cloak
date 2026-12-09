@@ -24,7 +24,7 @@ final class PhoneHandoff {
             self.command = command; self.key = key; self.id = id; self.transfer = transfer; self.server = server; self.lan = lan; self.bonjour = bonjour; self.fingerprint = fingerprint
         }
     }
-    private struct Invitation: Decodable { let url: URL; let qrPNG: Data; let lan, server: String? }
+    private struct Invitation: Decodable { let url: URL; let qrPNG: Data; let lan, server, spkiPin: String? }
 
     @ObservationIgnored private var host: PhoneScreenshotHost?
     @ObservationIgnored private let bonjour = CloakBonjourAdvertiser()
@@ -103,13 +103,28 @@ final class PhoneHandoff {
     private func buildMeshModelsJSON() -> Data? {
         guard let chat = attachedChat else { return nil }
         let pinned = Set(chat.settings.pinnedLocalModels), loadedName = AppDelegate.current?.supervisor.loadedLocalModel?.name
-        let items: [[String: Any]] = chat.downloads.filter { !$0.rewords && $0.state == .installed }.map { dl in
+        var items: [[String: Any]] = chat.downloads.filter { !$0.rewords && $0.state == .installed }.map { dl in
             let dir = Launch.layout.model(dl.model); var caps = ["chat"]
             if let gguf = dl.model.files.first(where: { $0.path.lowercased().hasSuffix(".gguf") && !$0.path.lowercased().contains("mmproj") }),
                let meta = try? CloakFFI.inspectGGUF(at: dir.appending(path: gguf.path).path) { for c in meta.capabilities where !caps.contains(c) { caps.append(c) } }
             if LocalModelCatalog.builtInRecord(for: dl.model.name)?.capabilities.images == true, !caps.contains("vision") { caps.append("vision") }
             return ["id": dl.model.name, "name": dl.model.label, "family": dl.model.engine.rawValue, "sizeBytes": dl.total, "loaded": dl.model.name == loadedName,
                     "pinned": pinned.contains(dl.model.name), "capabilities": caps, "quant": dl.model.files.first?.path.split(separator: ".").dropLast().last.map(String.init) ?? ""]
+        }
+        // Bridge verified Studio GGUF & Apple Silicon MLX pinned models into the paired Regents mobile companion.
+        let existingIDs = Set(items.compactMap { $0["id"] as? String })
+        if let studioPins = try? CloakFFI.mobileCompanionPinnedModels(dataDir: Launch.layout.support.path) {
+            for pm in studioPins where !existingIDs.contains(pm.id) {
+                var entry: [String: Any] = [
+                    "id": pm.id, "name": pm.name, "family": pm.family, "sizeBytes": pm.sizeBytes,
+                    "loaded": pm.id == loadedName, "pinned": true, "capabilities": pm.capabilities,
+                    "contextWindow": pm.contextWindow, "verifiedChecks": pm.verifiedChecks,
+                    "quant": pm.appleSiliconMlx ? "MLX" : "GGUF"
+                ]
+                if let sha = pm.commitSha { entry["commitSha"] = sha }
+                if let tps = pm.measuredTokPerSec { entry["measuredTokPerSec"] = tps }
+                items.append(entry)
+            }
         }
         return try? JSONSerialization.data(withJSONObject: ["models": items], options: [.withoutEscapingSlashes])
     }
@@ -180,7 +195,7 @@ final class PhoneHandoff {
         }()
         let arc: CloakCompanionWalletsSummary.Arc = {
             guard cloud else { return .init(status: .disabled, depositAddress: nil, erc20BalanceMicroUSD: 0, gatewayBalanceMicroUSD: 0, totalMicroUSD: 0, pendingCCTPBurns: 0, bridgeAvailable: false, canRefill: false) }
-            let erc20 = chat.arcMode.status?.erc20Units.units ?? 0, gw = (chat.arcMode.status?.gatewayArcUnits.units ?? 0) &+ (chat.arcMode.status?.gatewayBaseUnits.units ?? 0) &+ (chat.arcMode.status?.gatewayEthUnits.units ?? 0)
+            let erc20 = chat.arcMode.status?.erc20Units.units ?? 0, gw = (chat.arcMode.status?.gatewayArcUnits?.units ?? 0) &+ (chat.arcMode.status?.gatewayBaseUnits?.units ?? 0) &+ (chat.arcMode.status?.gatewayEthUnits?.units ?? 0)
             let addr = sanitizedAddress(chat.arcMode.presence.address), burns = chat.arcMode.queuedCCTPBurns.count
             let st: CloakCompanionWalletsSummary.ArcStatus = if case .absent = chat.arcMode.presence { .notCreated } else if chat.arcMode.activeAction != nil { .bridging } else if burns > 0 { .pendingAttestation } else { .idle }
             return .init(status: st, depositAddress: addr, erc20BalanceMicroUSD: erc20, gatewayBalanceMicroUSD: gw, totalMicroUSD: erc20 &+ gw, pendingCCTPBurns: burns, bridgeAvailable: addr != nil, canRefill: addr != nil)

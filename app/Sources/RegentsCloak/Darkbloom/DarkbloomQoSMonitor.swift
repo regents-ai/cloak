@@ -47,7 +47,7 @@ final class DarkbloomQoSMonitor {
             for await _ in Observations({
                 (settings.servingPauseOnBattery, settings.servingPauseOnHighThermal, settings.servingQuietHoursEnabled,
                  settings.servingQuietStartHour, settings.servingQuietEndHour, settings.servingInUseComputePercent,
-                 settings.servingInUseMaxRAMGB, settings.servingIdleAfterMinutes)
+                 settings.servingInUseMaxRAMGB, settings.servingIdleComputePercent, settings.servingIdleAfterMinutes)
             }) {
                 if first { first = false; continue }
                 continuation.yield(())

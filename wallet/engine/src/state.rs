@@ -216,6 +216,8 @@ pub struct RecoveryRow {
     /// and builder hash-mismatch checks can verify on-chain state deterministically.
     #[serde(default)]
     pub expected_tx_hash: Option<String>,
+    #[serde(default)] pub nonce: Option<u64>,
+    #[serde(default)] pub priority_fee: Option<u128>,
 }
 
 /// Persisted record of a single-use Private AI funding ephemeral HD address so

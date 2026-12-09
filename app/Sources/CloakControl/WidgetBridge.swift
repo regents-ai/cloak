@@ -38,6 +38,15 @@ public enum WidgetCommand: String, Codable, Sendable, CaseIterable {
     case start, pause, toggleTor, enableCover, disableCover, toggleCover
     case newChat, newLocalChat, newNearChat, newTokenChat, newAnonChat
     case openFunds, openTour, openSettings, openServing
+
+    public var requiresURLConfirmation: Bool { switch self { case .start, .pause, .toggleTor, .enableCover, .disableCover, .toggleCover: true; default: false } }
+    public var externalActionDescription: String {
+        switch self {
+        case .start: "start Cloak's private connection"; case .pause: "pause Cloak's private connection"
+        case .toggleTor: "toggle Cloak's private connection"; case .enableCover: "turn on cover traffic"
+        case .disableCover: "turn off cover traffic"; case .toggleCover: "toggle cover traffic"; default: rawValue
+        }
+    }
 }
 
 public struct DispatchedWidgetCommand: Equatable, Sendable {
@@ -52,6 +61,7 @@ public enum WidgetBridge {
     private static let snapshotKey = "cloak.widget.snapshot.v1"
     private static let commandKey = "cloak.widget.command.v1"
     private static let handledCommandIDs = Mutex<[UUID]>([])
+    private static let urlTokenKey = "cloak.widget.urlToken.v1"
 
     private struct PendingCommand: Codable { let id: UUID; let command: WidgetCommand; let createdAt: Date }
     private static var defaults: UserDefaults { UserDefaults(suiteName: appGroup) ?? .standard }
@@ -97,13 +107,26 @@ public enum WidgetBridge {
     }
 
     public static var urlScheme: String { Bundle.main.bundleIdentifier == "sh.regents.cloak.dev" ? "cloak-dev" : "cloak" }
+    public static func ensureURLToken() { _ = urlToken() }
+    private static func urlToken() -> String {
+        if let s = defaults.string(forKey: urlTokenKey), s.count >= 32 { return s }
+        let s = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+        defaults.set(s, forKey: urlTokenKey); return s
+    }
     public static func actionURL(for command: WidgetCommand, id: UUID? = nil) -> URL {
         var comps = URLComponents()
         comps.scheme = urlScheme
         comps.host = "action"
         comps.path = "/\(command.rawValue)"
-        if let id { comps.queryItems = [URLQueryItem(name: "id", value: id.uuidString)] }
+        var items = [URLQueryItem(name: "t", value: urlToken())]
+        if let id { items.append(URLQueryItem(name: "id", value: id.uuidString)) }
+        comps.queryItems = items
         return comps.url!
+    }
+    public static func hasValidToken(in url: URL) -> Bool {
+        guard let exp = defaults.string(forKey: urlTokenKey), exp.count >= 32,
+              let got = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "t" })?.value else { return false }
+        let a = Array(exp.utf8), b = Array(got.utf8); return a.count == b.count && zip(a, b).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
     }
     public static func command(from url: URL) -> WidgetCommand? {
         dispatchedCommand(from: url)?.command

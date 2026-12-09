@@ -374,15 +374,22 @@ fn chaos_v1_real_sigkill_mid_proof_preserves_state_and_recovery_rows() {
     let q1 = engine.ok(bc_quote_req(&usdc, &addr_b, &dead_broadcaster_url, &broadcaster_addr, "200000", None));
     assert_eq!(engine.err_code(json!({"op": "send", "quote": q1})), "network");
 
+    let live_url = test_chain.description["broadcasterUrl"].as_str().unwrap();
+    // In-flight nullifier protection rejects an unlinked fresh quote while q1's recovery row is active.
+    assert_eq!(engine.err_code(bc_quote_req(&usdc, &addr_b, live_url, &broadcaster_addr, "200000", None)), "rejected");
+    engine.finish();
+
+    let mut retrying = Engine::start();
+    let opened = retrying.open(json!({"phrase": phrase_b}), test_chain.network(), &dir_b);
+    let recovery_key = opened["pendingRecoveryKeys"][0].as_str().unwrap().to_owned();
     let tmp_path = find_state2_file(&dir_b).with_extension("state2.tmp");
     fs::write(&tmp_path, b"CSW2\x00\x01truncated-mid-save").unwrap();
 
-    let live_url = test_chain.description["broadcasterUrl"].as_str().unwrap();
-    let live_quote = engine.ok(bc_quote_req(&usdc, &addr_b, live_url, &broadcaster_addr, "200000", None));
-    engine.send_raw_line(&json!({"op": "send", "quote": live_quote}));
-    let saw_proving = (0..8).any(|_| engine.read_next_json().is_some_and(|m| m["progress"]["step"] == "proving"));
+    let live_quote = retrying.ok(bc_quote_req(&usdc, &addr_b, live_url, &broadcaster_addr, "200000", Some(&recovery_key)));
+    retrying.send_raw_line(&json!({"op": "send", "quote": live_quote}));
+    let saw_proving = (0..8).any(|_| retrying.read_next_json().is_some_and(|m| m["progress"]["step"] == "proving"));
     assert!(saw_proving, "expected proving progress line before SIGKILL");
-    engine.kill();
+    retrying.kill();
 
     let mut recovered = Engine::start();
     let reopened = recovered.open(json!({"phrase": phrase_b}), test_chain.network(), &dir_b);

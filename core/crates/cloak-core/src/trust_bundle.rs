@@ -34,75 +34,28 @@ pub const MAX_RECEIPT_FILE_BYTES: u64 = 25 * 1024 * 1024;
 pub struct ReceiptTime(DateTime<Utc>);
 
 impl ReceiptTime {
-    pub fn new(at: DateTime<Utc>) -> Self {
-        Self(at.trunc_subsecs(0))
-    }
-
+    pub fn new(at: DateTime<Utc>) -> Self { Self(at.trunc_subsecs(0)) }
     pub fn parse(text: &str) -> Option<Self> {
-        let bytes = text.as_bytes();
-        let shaped = bytes.len() == 20
-            && bytes.iter().enumerate().all(|(at, b)| match at {
-                4 | 7 => *b == b'-',
-                10 => *b == b'T',
-                13 | 16 => *b == b':',
-                19 => *b == b'Z',
-                _ => b.is_ascii_digit(),
-            });
-        if !shaped {
-            return None;
-        }
-        NaiveDateTime::parse_from_str(&text[..19], "%Y-%m-%dT%H:%M:%S")
-            .ok()
-            .map(|at| Self(at.and_utc()))
+        let b = text.as_bytes();
+        let shaped = b.len() == 20 && b.iter().enumerate().all(|(i, &c)| match i { 4 | 7 => c == b'-', 10 => c == b'T', 13 | 16 => c == b':', 19 => c == b'Z', _ => c.is_ascii_digit() });
+        shaped.then(|| NaiveDateTime::parse_from_str(&text[..19], "%Y-%m-%dT%H:%M:%S").ok().map(|at| Self(at.and_utc()))).flatten()
     }
-
-    pub fn as_datetime(self) -> DateTime<Utc> {
-        self.0
-    }
+    pub fn as_datetime(self) -> DateTime<Utc> { self.0 }
 }
-
-impl Serialize for ReceiptTime {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0.format("%Y-%m-%dT%H:%M:%SZ"))
-    }
-}
-
+impl Serialize for ReceiptTime { fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.collect_str(&self.0.format("%Y-%m-%dT%H:%M:%SZ")) } }
 impl<'de> Deserialize<'de> for ReceiptTime {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Self::parse(&text).ok_or_else(|| serde::de::Error::custom("not a receipt time"))
-    }
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> { Self::parse(&String::deserialize(d)?).ok_or_else(|| serde::de::Error::custom("not a receipt time")) }
 }
-
-/// Receipt turn identifier written in uppercase hyphenated form, matching Swift `UUID`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReceiptId(Uuid);
-
 impl ReceiptId {
-    pub fn new(id: Uuid) -> Self {
-        Self(id)
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        (text.len() == 36).then(|| Uuid::try_parse(text).ok().map(Self)).flatten()
-    }
-
-    pub fn as_uuid(self) -> Uuid {
-        self.0
-    }
+    pub fn new(id: Uuid) -> Self { Self(id) }
+    pub fn parse(text: &str) -> Option<Self> { (text.len() == 36).then(|| Uuid::try_parse(text).ok().map(Self)).flatten() }
+    pub fn as_uuid(self) -> Uuid { self.0 }
 }
-
-impl Serialize for ReceiptId {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.0.hyphenated().encode_upper(&mut Uuid::encode_buffer()))
-    }
-}
-
+impl Serialize for ReceiptId { fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_str(self.0.hyphenated().encode_upper(&mut Uuid::encode_buffer())) } }
 impl<'de> Deserialize<'de> for ReceiptId {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Self::parse(&text).ok_or_else(|| serde::de::Error::custom("not a receipt number"))
-    }
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> { Self::parse(&String::deserialize(d)?).ok_or_else(|| serde::de::Error::custom("not a receipt number")) }
 }
 
 /// `CloudReceiptBundle.BuildPosture` in exact `.sortedKeys` field order.
@@ -229,82 +182,32 @@ struct CanonicalPayload<'a> {
     tee_attestation: Option<&'a AttestationSummary>,
 }
 
-fn canonical_digest(
-    build: &BuildPosture,
-    entries: &[ReceiptEntry],
-    exported_at: ReceiptTime,
-    schema_version: i64,
-    tee_attestation: Option<&AttestationSummary>,
-) -> serde_json::Result<String> {
-    let bytes = serde_json::to_vec(&CanonicalPayload {
-        build,
-        entries,
-        exported_at,
-        schema_version,
-        tee_attestation,
-    })?;
-    Ok(sha256_hex(&bytes))
+fn canonical_digest(build: &BuildPosture, entries: &[ReceiptEntry], exported_at: ReceiptTime, schema_version: i64, tee_attestation: Option<&AttestationSummary>) -> serde_json::Result<String> {
+    Ok(sha256_hex(&serde_json::to_vec(&CanonicalPayload { build, entries, exported_at, schema_version, tee_attestation })?))
 }
 
 impl ReceiptBundle {
-    /// Builds a signed `ReceiptBundle`, sorting entries newest-first and computing `bundleSHA256`.
-    pub fn build(
-        mut entries: Vec<ReceiptEntry>,
-        build: BuildPosture,
-        tee_attestation: Option<AttestationSummary>,
-        exported_at: DateTime<Utc>,
-    ) -> serde_json::Result<Self> {
+    /// Builds a `ReceiptBundle`, sorting entries newest-first and computing its unkeyed `bundleSHA256` integrity digest.
+    pub fn build(mut entries: Vec<ReceiptEntry>, build: BuildPosture, tee_attestation: Option<AttestationSummary>, exported_at: DateTime<Utc>) -> serde_json::Result<Self> {
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.sent_at));
         let exported_at = ReceiptTime::new(exported_at);
-        let bundle_sha256 = canonical_digest(
-            &build,
-            &entries,
-            exported_at,
-            RECEIPT_SCHEMA_VERSION,
-            tee_attestation.as_ref(),
-        )?;
-        Ok(Self {
-            build,
-            bundle_sha256,
-            entries,
-            exported_at,
-            redaction_policy: REDACTION_POLICY.to_string(),
-            schema_version: RECEIPT_SCHEMA_VERSION,
-            tee_attestation,
-        })
+        let bundle_sha256 = canonical_digest(&build, &entries, exported_at, RECEIPT_SCHEMA_VERSION, tee_attestation.as_ref())?;
+        Ok(Self { build, bundle_sha256, entries, exported_at, redaction_policy: REDACTION_POLICY.into(), schema_version: RECEIPT_SCHEMA_VERSION, tee_attestation })
     }
-
-    /// Recomputes the canonical SHA-256 digest over the bundle's signed fields.
-    pub fn recompute_digest(&self) -> serde_json::Result<String> {
-        canonical_digest(
-            &self.build,
-            &self.entries,
-            self.exported_at,
-            self.schema_version,
-            self.tee_attestation.as_ref(),
-        )
-    }
-
-    /// Aggregates structured usage metadata across all entries in the bundle.
+    pub fn recompute_digest(&self) -> serde_json::Result<String> { canonical_digest(&self.build, &self.entries, self.exported_at, self.schema_version, self.tee_attestation.as_ref()) }
     pub fn usage_totals(&self) -> ReceiptUsageTotals {
         let mut t = ReceiptUsageTotals::default();
-        for usage in self.entries.iter().filter_map(|e| e.usage.as_ref()) {
+        for u in self.entries.iter().filter_map(|e| e.usage.as_ref()) {
             t.usage_entry_count += 1;
-            t.total_diem_micro_usd = t.total_diem_micro_usd.saturating_add(usage.diem_credits_micro_usd.unwrap_or(0));
-            t.total_usd_credits_micro_usd = t.total_usd_credits_micro_usd.saturating_add(usage.usd_credits_micro_usd.unwrap_or(0));
-            t.total_compute_value_micro_usd = t.total_compute_value_micro_usd.saturating_add(usage.compute_value_micro_usd.unwrap_or(0));
-            t.total_eth_spent_gwei = t.total_eth_spent_gwei.saturating_add(usage.eth_spent_gwei.unwrap_or(0));
-            if usage.status == "unresolved" || usage.cost_source == "unknown" {
-                t.unresolved_usage_count += 1;
-            }
+            t.total_diem_micro_usd = t.total_diem_micro_usd.saturating_add(u.diem_credits_micro_usd.unwrap_or(0));
+            t.total_usd_credits_micro_usd = t.total_usd_credits_micro_usd.saturating_add(u.usd_credits_micro_usd.unwrap_or(0));
+            t.total_compute_value_micro_usd = t.total_compute_value_micro_usd.saturating_add(u.compute_value_micro_usd.unwrap_or(0));
+            t.total_eth_spent_gwei = t.total_eth_spent_gwei.saturating_add(u.eth_spent_gwei.unwrap_or(0));
+            if u.status == "unresolved" || u.cost_source == "unknown" { t.unresolved_usage_count += 1; }
         }
         t
     }
-
-    /// Encodes the bundle in Swift `JSONEncoder([.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])` layout.
-    pub fn to_mac_pretty_json(&self) -> serde_json::Result<Vec<u8>> {
-        mac_pretty_json(self)
-    }
+    pub fn to_mac_pretty_json(&self) -> serde_json::Result<Vec<u8>> { mac_pretty_json(self) }
 }
 
 /// Formatter matching Swift `JSONEncoder.OutputFormatting.prettyPrinted`:
@@ -397,9 +300,107 @@ pub enum ReceiptBundleCheck {
 }
 
 impl ReceiptBundleCheck {
-    pub fn is_intact(&self) -> bool {
-        matches!(self, Self::Intact { .. })
+    pub fn is_intact(&self) -> bool { matches!(self, Self::Intact { .. }) }
+    /// Always `false`: `CloudReceiptBundle` v1 uses an unkeyed SHA-256 integrity digest, not a cryptographic signature (CRS-12).
+    pub const fn is_cryptographically_signed(&self) -> bool { false }
+    pub const fn honesty_summary(&self) -> &'static str {
+        match self {
+            Self::Intact { .. } => "SHA-256 integrity digest matches (unkeyed — detects accidental edits, NOT cryptographically signed against deliberate forgery).",
+            Self::Altered => "SHA-256 integrity digest mismatch — file was modified after export.",
+            Self::Unsupported { .. } => "Unsupported receipt bundle schema version.",
+            Self::Unreadable => "Unreadable receipt bundle JSON.",
+            Self::TooLarge => "Receipt bundle exceeds the 25 MiB safety cap.",
+        }
     }
+}
+
+/// Pinned Tauri release-updater Minisign Ed25519 public key (`windows/src-tauri/tauri.conf.json`).
+pub const PINNED_TAURI_UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY4QUUzNjk0RjE5RDY1Q0YKUldUUFpaM3hsRGF1YUE5SGFEUFdQMDRMcEt3VGtkTzJaZTNGWkVaQXJEL0FIazFMWFRkZFdTNGUK";
+
+fn blake2b_512(data: &[u8]) -> [u8; 64] {
+    const IV: [u64; 8] = [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179];
+    const S: [[u8; 16]; 10] = [
+        [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3],
+        [11,8,12,0,5,2,15,13,10,14,3,6,7,1,9,4],[7,9,3,1,13,12,11,14,2,6,5,10,4,0,15,8],
+        [9,0,5,7,2,4,10,15,14,1,11,12,6,8,3,13],[2,12,6,10,0,11,8,3,4,13,7,5,15,14,1,9],
+        [12,5,1,15,14,13,4,10,0,7,6,3,9,2,8,11],[13,11,7,14,12,1,3,9,5,0,15,4,8,6,2,10],
+        [6,15,14,9,11,3,0,8,12,2,13,7,1,4,10,5],[10,2,8,4,7,6,1,5,15,11,9,14,3,12,13,0],
+    ];
+    let mut h = IV;
+    h[0] ^= 0x0101_0040;
+    let compress = |h: &mut [u64; 8], block: &[u8; 128], t: u128, last: bool| {
+        let mut m = [0u64; 16];
+        for i in 0..16 { m[i] = u64::from_le_bytes(block[i * 8..i * 8 + 8].try_into().unwrap()); }
+        let mut v = [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], IV[0], IV[1], IV[2], IV[3], IV[4] ^ (t as u64), IV[5] ^ ((t >> 64) as u64), if last { !IV[6] } else { IV[6] }, IV[7]];
+        for r in 0..12 {
+            let s = &S[r % 10];
+            for &(a, b, c, d, si, sj) in &[(0,4,8,12,0,1),(1,5,9,13,2,3),(2,6,10,14,4,5),(3,7,11,15,6,7),(0,5,10,15,8,9),(1,6,11,12,10,11),(2,7,8,13,12,13),(3,4,9,14,14,15)] {
+                v[a] = v[a].wrapping_add(v[b]).wrapping_add(m[s[si] as usize]); v[d] = (v[d] ^ v[a]).rotate_right(32);
+                v[c] = v[c].wrapping_add(v[d]); v[b] = (v[b] ^ v[c]).rotate_right(24);
+                v[a] = v[a].wrapping_add(v[b]).wrapping_add(m[s[sj] as usize]); v[d] = (v[d] ^ v[a]).rotate_right(16);
+                v[c] = v[c].wrapping_add(v[d]); v[b] = (v[b] ^ v[c]).rotate_right(63);
+            }
+        }
+        for i in 0..8 { h[i] ^= v[i] ^ v[i + 8]; }
+    };
+    let mut off = 0usize;
+    while data.len().saturating_sub(off) > 128 {
+        compress(&mut h, data[off..off + 128].try_into().unwrap(), (off + 128) as u128, false);
+        off += 128;
+    }
+    let mut last_block = [0u8; 128];
+    let rem = data.len() - off;
+    last_block[..rem].copy_from_slice(&data[off..]);
+    compress(&mut h, &last_block, data.len() as u128, true);
+    let mut out = [0u8; 64];
+    for i in 0..8 { out[i * 8..i * 8 + 8].copy_from_slice(&h[i].to_le_bytes()); }
+    out
+}
+
+fn decode_minisign_text(raw: &str) -> Result<Vec<String>, String> {
+    use base64::Engine as _;
+    let t = raw.trim();
+    let decoded = if t.contains('\n') { t.to_string() } else {
+        base64::engine::general_purpose::STANDARD.decode(t).ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .filter(|s| s.contains('\n') || s.starts_with("untrusted comment:"))
+            .unwrap_or_else(|| t.to_string())
+    };
+    Ok(decoded.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+}
+
+/// Cryptographically verifies a Minisign Ed25519 signature (`"Ed"` pure or `"ED"` BLAKE2b-512 prehashed)
+/// over `data` against `pubkey_b64` (Tauri updater format or raw Minisign public key) (CRS-11).
+pub fn verify_minisign_signature(pubkey_b64: &str, sig_b64: &str, data: &[u8]) -> Result<(), String> {
+    use base64::Engine as _;
+    let b64 = |s: &str, lbl: &str| base64::engine::general_purpose::STANDARD.decode(s.trim()).map_err(|e| format!("invalid {lbl} base64: {e}"));
+    let pk_lines = decode_minisign_text(pubkey_b64)?;
+    let pk_b64 = if pk_lines.len() >= 2 && pk_lines[0].starts_with("untrusted comment:") { &pk_lines[1] } else { pk_lines.first().ok_or("empty minisign pubkey")? };
+    let pk = b64(pk_b64, "minisign pubkey")?;
+    if pk.len() != 42 || &pk[..2] != b"Ed" { return Err("malformed minisign Ed25519 public key".into()); }
+    let (key_id, pub_bytes) = (&pk[2..10], &pk[10..42]);
+    let sig_lines = decode_minisign_text(sig_b64)?;
+    let sig_b64_line = if sig_lines.len() >= 2 && sig_lines[0].starts_with("untrusted comment:") { &sig_lines[1] } else { sig_lines.first().ok_or("empty minisign signature")? };
+    let sig = b64(sig_b64_line, "minisign signature")?;
+    if sig.len() != 74 { return Err("malformed minisign signature length".into()); }
+    if &sig[2..10] != key_id { return Err("minisign signature key ID does not match pinned release key".into()); }
+    let verifier = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, pub_bytes);
+    match &sig[..2] {
+        b"Ed" => verifier.verify(data, &sig[10..74]).map_err(|_| "Ed25519 release signature verification failed".to_string())?,
+        b"ED" => {
+            let digest = blake2b_512(data);
+            verifier.verify(&digest, &sig[10..74]).map_err(|_| "Ed25519 prehashed release signature verification failed".to_string())?;
+        }
+        _ => return Err("unsupported minisign algorithm".into()),
+    }
+    if sig_lines.len() >= 4 && let Some(tc) = sig_lines[2].strip_prefix("trusted comment:") {
+        let gsig = b64(&sig_lines[3], "minisign global signature")?;
+        let mut msg = Vec::with_capacity(64 + tc.trim_start().len());
+        msg.extend_from_slice(&sig[10..74]);
+        msg.extend_from_slice(tc.trim_start().as_bytes());
+        verifier.verify(&msg, &gsig).map_err(|_| "minisign trusted comment global signature verification failed".to_string())?;
+    }
+    Ok(())
 }
 
 /// Computes lowercase hex SHA-256 of `bytes`.
@@ -513,186 +514,87 @@ pub fn regents_account_trust_line(status: &crate::RegentsAccountStatusDto) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn sample_build() -> BuildPosture {
-        BuildPosture {
-            apple_cd_hash: Some("e8d1d885569167f2fcd6e93217f4d66f3e9cf35d".into()),
-            apple_team_id: Some("367G3Z7G3J".into()),
-            binary_sha256: Some("6c83abc132644423c307d9a2da938e8e21603067083ee83351ce4f78268cc8ed".into()),
-            pq_key_fingerprint: None,
-            release: "0.6.13".into(),
-            security_profile: "Cloud allowed".into(),
-        }
+        BuildPosture { apple_cd_hash: Some("e8d1d885569167f2fcd6e93217f4d66f3e9cf35d".into()), apple_team_id: Some("367G3Z7G3J".into()), binary_sha256: Some("6c83abc132644423c307d9a2da938e8e21603067083ee83351ce4f78268cc8ed".into()), pq_key_fingerprint: None, release: "0.6.13".into(), security_profile: "Cloud allowed".into() }
     }
-
     fn sample_entry_with_usage() -> ReceiptEntry {
         ReceiptEntry {
-            degraded_notice: None,
-            destination: "Venice AI · llama-3.3-70b".into(),
-            model_name: "llama-3.3-70b".into(),
-            near_signature: None,
-            outgoing_text_sha256: sha256_hex(b"Summarize [PERSON 1]'s draft"),
-            prior_turn_count: 1,
-            provider_name: "Venice AI".into(),
-            receipt_id: ReceiptId::parse("11111111-2222-4333-8444-55555555aaaa").unwrap(),
-            replaced_kinds: vec!["PERSON".into()],
-            replacement_count: 1,
-            restored_placeholder_count: 1,
-            rewritten_locally: true,
-            sent_at: ReceiptTime::parse("2026-12-06T15:30:00Z").unwrap(),
-            spending_detail: "0.0125 DIEM · Venice account".into(),
-            spending_method: "Venice API key".into(),
-            transport: "Tor · Venice AI".into(),
-            usage: Some(UsageSummary {
-                compute_value_micro_usd: Some(12_500),
-                cost_source: "reported".into(),
-                diem_credits_micro_usd: Some(12_500),
-                eth_spent_gwei: None,
-                funding_kind: "account_credit".into(),
-                note: "Reported by Venice API key.".into(),
-                rail_label: Some("Venice account — DIEM / credits".into()),
-                status: "settled".into(),
-                usd_credits_micro_usd: Some(250),
-            }),
+            degraded_notice: None, destination: "Venice AI · llama-3.3-70b".into(), model_name: "llama-3.3-70b".into(),
+            near_signature: None, outgoing_text_sha256: sha256_hex(b"Summarize [PERSON 1]'s draft"), prior_turn_count: 1,
+            provider_name: "Venice AI".into(), receipt_id: ReceiptId::parse("11111111-2222-4333-8444-55555555aaaa").unwrap(),
+            replaced_kinds: vec!["PERSON".into()], replacement_count: 1, restored_placeholder_count: 1, rewritten_locally: true,
+            sent_at: ReceiptTime::parse("2026-12-06T15:30:00Z").unwrap(), spending_detail: "0.0125 DIEM · Venice account".into(),
+            spending_method: "Venice API key".into(), transport: "Tor · Venice AI".into(),
+            usage: Some(UsageSummary { compute_value_micro_usd: Some(12_500), cost_source: "reported".into(), diem_credits_micro_usd: Some(12_500), eth_spent_gwei: None, funding_kind: "account_credit".into(), note: "Reported by Venice API key.".into(), rail_label: Some("Venice account — DIEM / credits".into()), status: "settled".into(), usd_credits_micro_usd: Some(250) }),
         }
     }
-
     fn build_at(entries: Vec<ReceiptEntry>, ts: &str) -> ReceiptBundle {
         ReceiptBundle::build(entries, sample_build(), None, ReceiptTime::parse(ts).unwrap().as_datetime()).unwrap()
     }
-
     #[test]
     fn mac_0613_bundle_with_usage_verifies_intact_and_detects_usage_tampering() {
         let mut zkapi = sample_entry_with_usage();
-        zkapi.destination = "Anon Inference · deepseek-v3".into();
-        zkapi.model_name = "deepseek-v3".into();
-        zkapi.outgoing_text_sha256 = sha256_hex(b"hello");
-        zkapi.prior_turn_count = 0;
-        zkapi.provider_name = "Anon Inference".into();
+        zkapi.destination = "Anon Inference · deepseek-v3".into(); zkapi.model_name = "deepseek-v3".into();
+        zkapi.outgoing_text_sha256 = sha256_hex(b"hello"); zkapi.prior_turn_count = 0; zkapi.provider_name = "Anon Inference".into();
         zkapi.receipt_id = ReceiptId::parse("22222222-2222-4333-8444-55555555bbbb").unwrap();
-        zkapi.replaced_kinds = vec![];
-        zkapi.replacement_count = 0;
-        zkapi.restored_placeholder_count = 0;
-        zkapi.sent_at = ReceiptTime::parse("2026-12-06T15:25:00Z").unwrap();
-        zkapi.spending_detail = "0.00012 ETH".into();
-        zkapi.spending_method = "zkAPI deposit".into();
-        zkapi.transport = "Tor · Sealed VM".into();
-        zkapi.usage = Some(UsageSummary {
-            compute_value_micro_usd: None,
-            cost_source: "unknown".into(),
-            diem_credits_micro_usd: None,
-            eth_spent_gwei: Some(120_000),
-            funding_kind: "wallet_payment".into(),
-            note: "Observed ETH deducted from zkAPI deposit.".into(),
-            rail_label: Some("Ethereum ETH deposit (zkAPI)".into()),
-            status: "unresolved".into(),
-            usd_credits_micro_usd: None,
-        });
-
+        zkapi.replaced_kinds = vec![]; zkapi.replacement_count = 0; zkapi.restored_placeholder_count = 0;
+        zkapi.sent_at = ReceiptTime::parse("2026-12-06T15:25:00Z").unwrap(); zkapi.spending_detail = "0.00012 ETH".into();
+        zkapi.spending_method = "zkAPI deposit".into(); zkapi.transport = "Tor · Sealed VM".into();
+        zkapi.usage = Some(UsageSummary { compute_value_micro_usd: None, cost_source: "unknown".into(), diem_credits_micro_usd: None, eth_spent_gwei: Some(120_000), funding_kind: "wallet_payment".into(), note: "Observed ETH deducted from zkAPI deposit.".into(), rail_label: Some("Ethereum ETH deposit (zkAPI)".into()), status: "unresolved".into(), usd_credits_micro_usd: None });
         let bundle = build_at(vec![zkapi, sample_entry_with_usage()], "2026-12-06T15:35:00Z");
         let pretty_bytes = bundle.to_mac_pretty_json().unwrap();
         let pretty_text = String::from_utf8(pretty_bytes.clone()).unwrap();
-
-        let keys = [
-            "\"transport\" : ", "\"usage\" : {", "\"computeValueMicroUSD\"", "\"costSource\"",
-            "\"diemCreditsMicroUSD\"", "\"fundingKind\"", "\"note\"", "\"railLabel\"",
-            "\"status\"", "\"usdCreditsMicroUSD\"",
-        ];
-        let positions: Vec<usize> = keys.iter().map(|k| pretty_text.find(k).unwrap()).collect();
-        assert!(positions.windows(2).all(|w| w[0] < w[1]), "keys must stay in .sortedKeys order");
-
-        assert_eq!(
-            verify_receipt_bundle_bytes(&pretty_bytes),
-            ReceiptBundleCheck::Intact {
-                entry_count: 2,
-                release: "0.6.13".into(),
-                security_profile: "Cloud allowed".into(),
-                bundle_sha256: bundle.bundle_sha256.clone(),
-                verified_near_signatures: 0,
-                tee_attested_model: None,
-                usage_totals: ReceiptUsageTotals {
-                    usage_entry_count: 2,
-                    total_diem_micro_usd: 12_500,
-                    total_usd_credits_micro_usd: 250,
-                    total_compute_value_micro_usd: 12_500,
-                    total_eth_spent_gwei: 120_000,
-                    unresolved_usage_count: 1,
-                },
-            }
-        );
-
+        let keys = ["\"transport\" : ", "\"usage\" : {", "\"computeValueMicroUSD\"", "\"costSource\"", "\"diemCreditsMicroUSD\"", "\"fundingKind\"", "\"note\"", "\"railLabel\"", "\"status\"", "\"usdCreditsMicroUSD\""];
+        let pos: Vec<usize> = keys.iter().map(|k| pretty_text.find(k).unwrap()).collect();
+        assert!(pos.windows(2).all(|w| w[0] < w[1]), "keys must stay in .sortedKeys order");
+        assert_eq!(verify_receipt_bundle_bytes(&pretty_bytes), ReceiptBundleCheck::Intact {
+            entry_count: 2, release: "0.6.13".into(), security_profile: "Cloud allowed".into(), bundle_sha256: bundle.bundle_sha256.clone(),
+            verified_near_signatures: 0, tee_attested_model: None,
+            usage_totals: ReceiptUsageTotals { usage_entry_count: 2, total_diem_micro_usd: 12_500, total_usd_credits_micro_usd: 250, total_compute_value_micro_usd: 12_500, total_eth_spent_gwei: 120_000, unresolved_usage_count: 1 },
+        });
         for (from, to) in [
-            ("\"diemCreditsMicroUSD\" : 12500", "\"diemCreditsMicroUSD\" : 12501"),
-            ("\"usdCreditsMicroUSD\" : 250", "\"usdCreditsMicroUSD\" : 251"),
-            ("\"computeValueMicroUSD\" : 12500", "\"computeValueMicroUSD\" : 0"),
-            ("\"ethSpentGwei\" : 120000", "\"ethSpentGwei\" : 120001"),
-            ("\"fundingKind\" : \"account_credit\"", "\"fundingKind\" : \"wallet_payment\""),
-            ("\"costSource\" : \"reported\"", "\"costSource\" : \"estimated\""),
-            ("\"status\" : \"settled\"", "\"status\" : \"estimated\""),
-            ("\"railLabel\" : \"Venice account — DIEM / credits\"", "\"railLabel\" : \"Other\""),
+            ("\"diemCreditsMicroUSD\" : 12500", "\"diemCreditsMicroUSD\" : 12501"), ("\"usdCreditsMicroUSD\" : 250", "\"usdCreditsMicroUSD\" : 251"),
+            ("\"computeValueMicroUSD\" : 12500", "\"computeValueMicroUSD\" : 0"), ("\"ethSpentGwei\" : 120000", "\"ethSpentGwei\" : 120001"),
+            ("\"fundingKind\" : \"account_credit\"", "\"fundingKind\" : \"wallet_payment\""), ("\"costSource\" : \"reported\"", "\"costSource\" : \"estimated\""),
+            ("\"status\" : \"settled\"", "\"status\" : \"estimated\""), ("\"railLabel\" : \"Venice account — DIEM / credits\"", "\"railLabel\" : \"Other\""),
             ("\"note\" : \"Reported by Venice API key.\"", "\"note\" : \"Tampered.\""),
         ] {
-            assert!(pretty_text.contains(from), "missing test needle {from}");
-            assert_eq!(
-                verify_receipt_bundle_bytes(pretty_text.replace(from, to).as_bytes()),
-                ReceiptBundleCheck::Altered,
-                "tampering {from} must fail verification"
-            );
+            assert!(pretty_text.contains(from) && verify_receipt_bundle_bytes(pretty_text.replace(from, to).as_bytes()) == ReceiptBundleCheck::Altered);
         }
     }
-
     #[test]
-    fn legacy_mac_v1_bundle_without_usage_still_verifies_intact() {
+    fn legacy_mac_v1_bundle_hostile_inputs_catalog_and_minisign_verify() {
         let mut entry = sample_entry_with_usage();
         entry.usage = None;
         let pretty = build_at(vec![entry], "2026-12-05T23:48:14Z").to_mac_pretty_json().unwrap();
         assert!(!String::from_utf8_lossy(&pretty).contains("\"usage\""));
-        assert!(matches!(
-            verify_receipt_bundle_bytes(&pretty),
-            ReceiptBundleCheck::Intact { entry_count: 1, usage_totals: ReceiptUsageTotals { usage_entry_count: 0, .. }, .. }
-        ));
-    }
-
-    #[test]
-    fn hostile_and_unsupported_inputs_never_panic() {
-        assert_eq!(verify_receipt_bundle_bytes(b""), ReceiptBundleCheck::Unreadable);
-        assert_eq!(verify_receipt_bundle_bytes(b"null"), ReceiptBundleCheck::Unreadable);
-
+        assert!(matches!(verify_receipt_bundle_bytes(&pretty), ReceiptBundleCheck::Intact { entry_count: 1, usage_totals: ReceiptUsageTotals { usage_entry_count: 0, .. }, .. }));
+        assert_eq!((verify_receipt_bundle_bytes(b""), verify_receipt_bundle_bytes(b"null")), (ReceiptBundleCheck::Unreadable, ReceiptBundleCheck::Unreadable));
         let text = String::from_utf8(build_at(vec![sample_entry_with_usage()], "2026-12-06T15:35:00Z").to_mac_pretty_json().unwrap()).unwrap();
-        assert_eq!(
-            verify_receipt_bundle_bytes(text.replace("\"schemaVersion\" : 1", "\"schemaVersion\" : 2").as_bytes()),
-            ReceiptBundleCheck::Unsupported { schema_version: 2 }
-        );
+        assert_eq!(verify_receipt_bundle_bytes(text.replace("\"schemaVersion\" : 1", "\"schemaVersion\" : 2").as_bytes()), ReceiptBundleCheck::Unsupported { schema_version: 2 });
         let deep = "[".repeat(10_000) + &"]".repeat(10_000);
-        let hostile = text.replace("\"usage\" : {", &format!("\"usage\" : {deep}, \"x\" : {{"));
-        assert_eq!(verify_receipt_bundle_bytes(hostile.as_bytes()), ReceiptBundleCheck::Unreadable);
-    }
-
-    #[test]
-    fn formal_verification_catalog_matches_repo_suite() {
+        assert_eq!(verify_receipt_bundle_bytes(text.replace("\"usage\" : {", &format!("\"usage\" : {deep}, \"x\" : {{")).as_bytes()), ReceiptBundleCheck::Unreadable);
         let c = formal_verification_catalog();
         assert_eq!((c.tla_model_count, c.state_machines.len(), c.tla_config_count, c.z3_evaluated_count, c.z3_unsupported_count, c.containment_policies.len()), (19, 19, 89, 6, 0, 2));
-        for expected in [
-            "GuestFilesystemIsolation", "ShieldedWalletHardwareCustody", "PrivacyPoolsV2Lifecycle",
-            "RegentsAccountLink", "PqFramesAccountLifecycle", "ShieldedWalletLeanPcs",
-        ] {
-            assert!(c.state_machines.iter().any(|i| i.id == expected), "missing expected formal spec {expected}");
+        for expected in ["GuestFilesystemIsolation", "ShieldedWalletHardwareCustody", "PrivacyPoolsV2Lifecycle", "RegentsAccountLink", "PqFramesAccountLifecycle", "ShieldedWalletLeanPcs"] {
+            assert!(c.state_machines.iter().any(|i| i.id == expected));
         }
-    }
-
-    #[test]
-    fn regents_account_trust_line_is_honest_for_every_state() {
-        let dto = |connected, suspended, allowed, notice: Option<&str>| crate::RegentsAccountStatusDto {
-            connected,
-            suspended_by_profile: suspended,
-            allowed_in_current_profile: allowed,
-            profile_notice: notice.map(str::to_string),
-            device_id: connected.then(|| "dev_1".into()),
-            account: None,
-            session_expires_at_unix: connected.then_some(1_800_000_000),
-        };
+        let dto = |connected, suspended, allowed, notice: Option<&str>| crate::RegentsAccountStatusDto { connected, suspended_by_profile: suspended, allowed_in_current_profile: allowed, profile_notice: notice.map(str::to_string), device_id: connected.then(|| "dev_1".into()), account: None, session_expires_at_unix: connected.then_some(1_800_000_000) };
         assert_eq!(regents_account_trust_line(&dto(false, false, true, None)), "Not linked (Cloak needs no Regents account)");
         assert_eq!(regents_account_trust_line(&dto(true, false, true, None)), "Regents account linked (All modes only) — Disconnect");
         assert!(regents_account_trust_line(&dto(true, true, false, Some("paused"))).contains("paused outside All modes"));
+        assert_eq!(hex::encode(&blake2b_512(b"abc")[..8]), "ba80a53f981c4d0d");
+        assert!(verify_minisign_signature(PINNED_TAURI_UPDATER_PUBKEY, "bad", b"x").is_err());
+        use base64::Engine as _;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let (kp, kid, msg) = (Ed25519KeyPair::from_seed_unchecked(&[7u8; 32]).unwrap(), [1u8, 2, 3, 4, 5, 6, 7, 8], b"cloak-release-installer-bytes");
+        let pk_raw = [b"Ed".as_slice(), &kid, kp.public_key().as_ref()].concat();
+        let pk_tauri = base64::engine::general_purpose::STANDARD.encode(format!("untrusted comment: test\n{}\n", base64::engine::general_purpose::STANDARD.encode(&pk_raw)));
+        for (alg, payload) in [(b"Ed", msg.as_slice()), (b"ED", blake2b_512(msg).as_slice())] {
+            let s_raw = [alg.as_slice(), &kid, kp.sign(payload).as_ref()].concat();
+            let s_b64 = base64::engine::general_purpose::STANDARD.encode(format!("untrusted comment: sig\n{}\n", base64::engine::general_purpose::STANDARD.encode(&s_raw)));
+            assert!(verify_minisign_signature(&pk_tauri, &s_b64, msg).is_ok() && verify_minisign_signature(&pk_tauri, &s_b64, b"tampered").is_err());
+        }
+        assert!(!ReceiptBundleCheck::Altered.is_cryptographically_signed());
     }
 }

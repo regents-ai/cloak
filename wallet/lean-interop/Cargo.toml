@@ -14,7 +14,7 @@ local-verifier = []
 daisugi-profile = ["spec-profiles"]
 leanpcs-proto = ["spec-profiles", "local-verifier"]
 leanvm-native = ["dep:lean_sphincs"]
-leanpcs-whir = ["leanpcs-proto", "dep:pcs_claim", "dep:primitives"]
+leanpcs-whir = ["leanpcs-proto", "dep:pcs_claim", "dep:primitives", "dep:verifier"]
 bench-harness = ["daisugi-profile", "leanpcs-proto", "leanvm-native", "leanpcs-whir"]
 
 [[bin]]
@@ -29,6 +29,7 @@ hmac = "0.12.1"
 lean_sphincs = { git = "https://github.com/leanEthereum/leanVM", rev = "5e77be1c5fc2d4dbade2092993260b10bae593ae", optional = true }
 pcs_claim = { git = "https://github.com/leanEthereum/leanPCS", rev = "db77697f4c3308ff182c6b7ee11f7b525db2f937", optional = true }
 primitives = { git = "https://github.com/leanEthereum/leanPCS", rev = "db77697f4c3308ff182c6b7ee11f7b525db2f937", optional = true }
+verifier = { git = "https://github.com/leanEthereum/leanPCS", rev = "db77697f4c3308ff182c6b7ee11f7b525db2f937", optional = true }
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }

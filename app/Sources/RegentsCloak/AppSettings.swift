@@ -44,7 +44,7 @@ final class AppSettings {
         case activeProjectProfileID, securityProfile, doorPaused, lastChatMode
         case betterModelOfferClosed, trioOnboardingClosed, notifyWhenReady, quickBarOffered
         case completedCodingAgentQuickstart, pinnedChats, lastChat, releaseNotesSeen
-        case pinnedLocalModels, persistEncryptedKVCache, yukonRunnerConfig
+        case pinnedLocalModels, persistEncryptedKVCache, yukonRunnerConfig, offlineSessionEnforced
     }
     nonisolated static let currentWalletTermsVersion = 1
     nonisolated static let currentAnonFundsTermsVersion = 1
@@ -139,7 +139,7 @@ final class AppSettings {
         case .venice: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Venice")
         case .surplus: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Surplus")
         case .tempo: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Boundless")
-        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
+        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified:
             profile.allowsTokenInference ? nil : profile.refusalMessage(for: route.providerName)
         }
     }
@@ -200,6 +200,10 @@ final class AppSettings {
     var persistEncryptedKVCache: Bool {
         get { bool(\.persistEncryptedKVCache, .persistEncryptedKVCache, default: false) }
         set { write(\.persistEncryptedKVCache, .persistEncryptedKVCache, newValue) }
+    }
+    var offlineSessionEnforced: Bool {
+        get { bool(\.offlineSessionEnforced, .offlineSessionEnforced, default: false) }
+        set { write(\.offlineSessionEnforced, .offlineSessionEnforced, newValue) }
     }
     var lastChat: (id: UUID, at: Date)? {
         get {
@@ -530,7 +534,7 @@ final class AppSettings {
             case .servingQuietEndHour: reset(key, \.servingQuietEndHour); case .servingInUseComputePercent: reset(key, \.servingInUseComputePercent); case .servingInUseMaxRAMGB: reset(key, \.servingInUseMaxRAMGB)
             case .servingIdleComputePercent: reset(key, \.servingIdleComputePercent); case .servingIdleMaxRAMGB: reset(key, \.servingIdleMaxRAMGB); case .servingIdleAfterMinutes: reset(key, \.servingIdleAfterMinutes)
             case .darkbloomLocalHandoff: reset(key, \.darkbloomLocalHandoff); case .activeProjectProfileID: reset(key, \.activeProjectProfileID); case .securityProfile: reset(key, \.securityProfile); ShieldedWallet.shared.securityProfileChanged(); ZcashWallet.shared.securityProfileChanged(); NotificationCenter.default.post(name: .cloakSecurityProfileChanged, object: self)
-            case .doorPaused: reset(key, \.doorPaused); case .notifyWhenReady: reset(key, \.notifyWhenReady); case .persistEncryptedKVCache: reset(key, \.persistEncryptedKVCache); case .yukonRunnerConfig: reset(key, \.yukonRunnerConfig)
+            case .doorPaused: reset(key, \.doorPaused); case .notifyWhenReady: reset(key, \.notifyWhenReady); case .persistEncryptedKVCache: reset(key, \.persistEncryptedKVCache); case .yukonRunnerConfig: reset(key, \.yukonRunnerConfig); case .offlineSessionEnforced: reset(key, \.offlineSessionEnforced)
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed, .trioOnboardingClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
             }
         }

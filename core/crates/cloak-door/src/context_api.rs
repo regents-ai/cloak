@@ -202,31 +202,55 @@ fn rpc_err(id: Value, code: i32, msg: impl Into<String>, data: Option<Value>) ->
 }
 
 pub async fn handle_mcp_jsonrpc(backend: &Arc<dyn ContextBackend>, app_id: Uuid, app_name: &str, body: &[u8]) -> Response {
+    handle_mcp_jsonrpc_scoped(backend, app_id, app_name, body, None, false).await.0
+}
+
+pub async fn handle_mcp_jsonrpc_scoped(
+    backend: &Arc<dyn ContextBackend>,
+    app_id: Uuid,
+    app_name: &str,
+    body: &[u8],
+    allowed_tools: Option<&[String]>,
+    redact_secrets_on_response: bool,
+) -> (Response, usize) {
     let Ok(req) = serde_json::from_slice::<Value>(body) else {
-        return rpc_err(Value::Null, -32700, "Parse error", None);
+        return (rpc_err(Value::Null, -32700, "Parse error", None), 0);
     };
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let mut all_tools = vec![
+        json!({"name": "cloak_get_profile", "description": "Read approved categories from the user's local Portable AI Profile.", "inputSchema": {"type": "object", "properties": {}}}),
+        json!({"name": "cloak_search_library", "description": "Search approved local Library files on this PC.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, "required": ["query"]}}),
+        json!({"name": "cloak_get_memory", "description": "Read local USER.md and MEMORY.md notes.", "inputSchema": {"type": "object", "properties": {}}}),
+        json!({"name": "cloak_get_projects", "description": "Read saved local Cloak project profiles.", "inputSchema": {"type": "object", "properties": {}}}),
+        json!({"name": "cloak_write_draft", "description": "Write a new non-overwriting Markdown draft into Private Inbox or an approved output Library folder (secrets are blocked).", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "content": {"type": "string"}, "destination": {"type": "string", "enum": ["inbox", "folder"]}, "folderPath": {"type": "string"}}, "required": ["title", "content"]}}),
+    ];
+    all_tools.extend(taskmarket_mcp_tool_definitions());
+    all_tools.extend(cloak_core::local_ai_mcp_tool_definitions());
     match method {
-        "initialize" => rpc_ok(id, json!({
+        "initialize" => (rpc_ok(id, json!({
             "protocolVersion": "2025-03-26",
-            "serverInfo": {"name": "regents-cloak-context", "version": "0.8.0"},
+            "serverInfo": {"name": "regents-cloak-context", "version": "0.9.7"},
             "capabilities": {"tools": {}}
-        })),
+        })), 0),
         "tools/list" => {
-            let mut tools = vec![
-                json!({"name": "cloak_get_profile", "description": "Read approved categories from the user's local Portable AI Profile.", "inputSchema": {"type": "object", "properties": {}}}),
-                json!({"name": "cloak_search_library", "description": "Search approved local Library files on this PC.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, "required": ["query"]}}),
-                json!({"name": "cloak_get_memory", "description": "Read local USER.md and MEMORY.md notes.", "inputSchema": {"type": "object", "properties": {}}}),
-                json!({"name": "cloak_get_projects", "description": "Read saved local Cloak project profiles.", "inputSchema": {"type": "object", "properties": {}}}),
-                json!({"name": "cloak_write_draft", "description": "Write a new non-overwriting Markdown draft into Private Inbox or an approved output Library folder (secrets are blocked).", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "content": {"type": "string"}, "destination": {"type": "string", "enum": ["inbox", "folder"]}, "folderPath": {"type": "string"}}, "required": ["title", "content"]}}),
-            ];
-            tools.extend(taskmarket_mcp_tool_definitions());
-            rpc_ok(id, json!({"tools": tools}))
+            let tools: Vec<Value> = match allowed_tools {
+                Some(allow) => all_tools.into_iter().filter(|t| {
+                    let n = t["name"].as_str().unwrap_or("");
+                    allow.iter().any(|a| a == n) && cloak_core::HERMES_REMOTE_MCP_SAFE_TOOLS.contains(&n)
+                }).collect(),
+                None => all_tools,
+            };
+            (rpc_ok(id, json!({"tools": tools})), 0)
         }
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or(Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if let Some(allow) = allowed_tools
+                && (!allow.iter().any(|a| a == name) || !cloak_core::HERMES_REMOTE_MCP_SAFE_TOOLS.contains(&name))
+            {
+                return (rpc_err(id, -32003, format!("Tool '{name}' is not enabled on this Remote MCP Bridge lease."), Some(json!({"code": "remote_mcp_tool_forbidden"}))), 0);
+            }
             let args = params.get("arguments").cloned().unwrap_or(Value::Null);
             let outcome: Result<Value, DoorFailure> = match name {
                 "cloak_get_profile" => authorize_scope(backend, app_id, app_name, ContextPermissionScope::ReadAiProfile, "MCP tool cloak_get_profile").await
@@ -273,14 +297,30 @@ pub async fn handle_mcp_jsonrpc(backend: &Arc<dyn ContextBackend>, app_id: Uuid,
                         Err(e) => Err(e),
                     }
                 }
-                _ => return rpc_err(id, -32601, format!("Unknown tool '{name}'"), None),
+                "cloak_models_matrix" | "cloak_models_adopt_scan" | "cloak_sessions_import_scrub"
+                | "cloak_kv_cache_inspect" | "cloak_lora_plan_or_propose"
+                | "cloak_speculative_check" | "cloak_routines_manage" => {
+                    let home = cloak_core::user_home_dir().unwrap_or_else(|| backend.taskmarket_data_dir());
+                    cloak_core::dispatch_local_ai_mcp_tool(
+                        &backend.taskmarket_data_dir(), &home, name, &args, cloak_core::SecurityProfile::LocalOnly,
+                    ).map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "local_ai_mcp_error", e))
+                }
+                _ => return (rpc_err(id, -32601, format!("Unknown tool '{name}'"), None), 0),
             };
             match outcome {
-                Ok(data) => rpc_ok(id, json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&data).unwrap_or_default()}], "structuredContent": data})),
-                Err(err) => rpc_err(id, -32003, err.message, Some(json!({"code": err.code}))),
+                Ok(mut data) => {
+                    let mut redacted = 0usize;
+                    if redact_secrets_on_response {
+                        let raw = serde_json::to_vec(&data).unwrap_or_default();
+                        let (clean, n) = cloak_core::redact_remote_mcp_json_secrets(&raw);
+                        if n > 0 && let Ok(v) = serde_json::from_slice::<Value>(&clean) { data = v; redacted = n; }
+                    }
+                    (rpc_ok(id, json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&data).unwrap_or_default()}], "structuredContent": data})), redacted)
+                }
+                Err(err) => (rpc_err(id, -32003, err.message, Some(json!({"code": err.code}))), 0),
             }
         }
-        _ => rpc_err(id, -32601, format!("Method '{method}' not found"), None),
+        _ => (rpc_err(id, -32601, format!("Method '{method}' not found"), None), 0),
     }
 }
 
@@ -312,9 +352,9 @@ mod tests {
     async fn mcp_taskmarket_tools_are_read_and_propose_only_with_leak_scan() {
         let tmp = tempfile::tempdir().unwrap();
         // Unauthorized app MUST be denied before reaching any Taskmarket tool handler.
-        let denied_b: Arc<dyn ContextBackend> = Arc::new(DummyBackend { dir: tmp.path().to_path_buf(), allow: false });
+        let denied_backend: Arc<dyn ContextBackend> = Arc::new(DummyBackend { dir: tmp.path().to_path_buf(), allow: false });
         for tool in ["cloak_tm_list_tasks", "cloak_tm_stage_and_check", "cloak_tm_propose_action"] {
-            let resp = call_mcp(&denied_b, json!({"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":tool,"arguments":{}}})).await;
+            let resp = call_mcp(&denied_backend, json!({"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":tool,"arguments":{}}})).await;
             assert_eq!(resp["error"]["data"]["code"], json!("permission_denied"), "tool {tool} bypassed PermissionCenter");
         }
 
@@ -336,7 +376,13 @@ mod tests {
         }
         assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"cloak_tm_list_tasks","arguments":{}}})).await.get("error").is_some());
 
-        // Sensitive paths (wallet.seal, .env, symlink to wallet.seal) MUST be blocked!
+        // WL3: Unapproved caller MUST be denied on cloak_tm_stage_and_check before reading/staging any host file!
+        let unauth_file = tmp.path().join("notes.txt");
+        std::fs::write(&unauth_file, "hello").unwrap();
+        let unauth = call_mcp(&denied_backend, json!({"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t1","sourcePath":unauth_file}}})).await;
+        assert_eq!(unauth["error"]["data"]["code"], json!("permission_denied"));
+
+        // Sensitive paths (wallet.seal, .env, symlink to wallet.seal) MUST still be blocked even when granted!
         let seal_path = tmp.path().join("taskmarket").join("wallet.seal");
         assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t1","sourcePath":seal_path}}})).await.get("error").is_some());
         let env_path = tmp.path().join(".env");

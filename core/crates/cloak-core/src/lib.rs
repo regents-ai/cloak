@@ -35,15 +35,23 @@ pub mod encrypted_kv_cache;
 pub mod firewall;
 pub mod firewall_demo;
 pub mod gguf;
+pub mod hermes;
 pub mod hyperv_guest;
 #[cfg(windows)]
 mod hyperv_boot_files;
 pub mod knowledge_history;
 pub mod linux_sandbox;
+pub mod local_ai_power;
+pub mod local_ai_wave2;
+pub mod local_models_studio;
+pub mod local_models_workflows;
 pub mod mcp_firewall;
 pub mod memory_governor;
+pub mod model_matrix;
 pub mod models;
 pub mod neural_pii;
+pub mod opengradient;
+pub mod orbio;
 pub mod permissions;
 pub mod prime;
 pub mod privacy_shield;
@@ -75,6 +83,19 @@ pub use agent_task::{
 pub use agents::{
     AgentAutoWirer, AgentError, DetectedCodingTool, LocalToolDetector, TargetShell, ToolSpec,
     WireOutcome, WiringMode,
+};
+pub use hermes::{
+    HERMES_REMOTE_MCP_SAFE_TOOLS, HERMES_REMOTE_MCP_TOKEN_PREFIX, HERMES_SESSION_AFFINITY_HEADER,
+    HermesCloudAuditReport, HermesCloudBundleExport, HermesCloudBundleFile, HermesCloudFinding,
+    HermesInstallationStatus, HermesProfileStatus, HermesRemoteMcpCreateOutcome,
+    HermesRemoteMcpLeaseSummary, HermesRemoteMcpStatus, HermesRemoteMcpValidated,
+    HermesWireOptions, HermesWireOutcome, audit_hermes_profile_for_cloud,
+    create_hermes_remote_mcp_lease, detect_hermes_installation,
+    export_hermes_cloud_migration_bundle, hermes_home_for_profile, hermes_remote_mcp_status,
+    is_hermes_context_mcp_wired, is_hermes_wired, read_active_profile,
+    record_hermes_remote_mcp_call, redact_remote_mcp_json_secrets, revoke_hermes_remote_mcp_lease,
+    unwire_hermes, unwire_hermes_context_mcp, validate_hermes_remote_mcp_token, wire_hermes,
+    wire_hermes_context_mcp, wired_hermes_api_key,
 };
 pub use attachments::{
     PdfPages, extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment,
@@ -109,7 +130,7 @@ pub use hyperv_guest::{
     VSOCK_PORT_TOR, VmState, VmStatus, WinGuid, build_firecracker_balloon_patch_json,
     build_firecracker_balloon_put_json, build_hcs_compute_system_json,
     build_hcs_memory_modify_json, check_hyperv_preflight, validate_socks5_greeting,
-    vsock_port_to_hv_guid,
+    vsock_port_to_hv_guid, zkapi_supported_on_platform,
 };
 #[cfg(unix)]
 pub use hyperv_guest::send_firecracker_balloon_patch;
@@ -118,6 +139,69 @@ pub use linux_sandbox::{
     STANDARD_READ_ONLY_SYSTEM_PATHS, SandboxNetworkPolicy, apply_landlock_to_current_process,
     build_bwrap_args, configure_command_landlock, locate_bwrap_binary,
     probe_linux_sandbox_capabilities, wrap_command_with_bwrap,
+};
+pub use local_models_studio::{
+    ArtifactFileEntry, ArtifactFormat, ArtifactProvenance, BoundedRemoteRangeReader, CheckOutcome,
+    CompatibilityVerdict, ConnectedAppModelSpec, DEFAULT_SMOKE_TIMEOUT_SECS, EstimatedMemoryRange,
+    EvaluationCheckResult, EvaluationRun, ExecutionProfile, FOLLOWUP_RANGE_BYTES, HF_GATED_NOTICE,
+    HF_PRIVACY_NOTICE, HfGgufCandidate, HfInspectConfig, HfMlxInspection, HfRepoInspection,
+    HfSearchHit, HfSearchResponse, INITIAL_RANGE_BYTES, MAX_REMOTE_INSPECT_BYTES,
+    MAX_REMOTE_RANGE_REQUESTS, MlxSnapshotMetadata, ModelArtifact, PINNED_VERIFIED_BADGE,
+    PinnedArtifactStore, PinnedArtifactStoreData, REMOTE_INSPECT_TIMEOUT_SECS, RangeFetcher,
+    RangeInspectStats, RangeResponse, RemoteRangeError, SmokeCheckRequest, StudioError,
+    classify_gguf_compatibility, classify_mlx_compatibility, detect_split_gguf_shard,
+    estimate_gguf_memory_range, estimate_mlx_memory_range, inspect_hf_gguf_repo,
+    inspect_hf_mlx_repo, inspect_local_gguf_file, inspect_local_mlx_dir,
+    inspect_remote_gguf_with_fetcher, is_apple_silicon_host, is_strict_loopback_endpoint,
+    normalize_hf_repo_id, parse_content_range_header, run_loopback_smoke_check,
+    search_hf_gguf_repos, search_hf_mlx_repos,
+};
+pub use local_models_workflows::{
+    ApprovedOwnedDevice, CloudEscalationBundle, CompareProfilesRequest, CompareSideResult,
+    CompareTargetInput, ContextInspectorInput, ContextInspectorSnapshot, EscalationBuildRequest,
+    ExtendedEvalRequest, ExtendedEvalSummary, LocalModelRecipeBundle, MobileMeshPinnedModel,
+    MobileStagedApprovalSummary, OfflineReadinessInput, OfflineReadinessReport, OwnedDeviceScope,
+    PersonalPromptCheck, PlatformIsolationLevel, PlatformIsolationPosture, ProfileComparisonReport,
+    ReadinessCheckItem, StagedApplyOutcome, StagedDiffManifest, StagedFileChangeKind,
+    StagedFileDiff, StagedWorkspaceSession, apply_staged_diff, build_context_inspector_snapshot,
+    build_owned_device_scope_from_regents_account, build_staged_diff_manifest,
+    check_offline_readiness, compare_two_profiles, create_staged_workspace,
+    detect_platform_isolation_posture, export_model_recipe_bundle,
+    export_pinned_models_for_mobile_companion, import_model_recipe_bundle,
+    narrow_owned_device_scope, prepare_cloud_escalation_bundle, run_extended_evaluation,
+};
+pub use local_ai_power::{
+    AppleSiliconLoraPlan, CompactionTurnInput, ContextBudgetReport, ContextBudgetRequest,
+    DataRecipeBuildReport, DataRecipeFormat, DataRecipeRequest, LeanLocalPruneOutcome,
+    LoadedAgentsFile, LoadedSkillReceipt, LocalGroundingRequest, LocalGroundingResult,
+    MAX_AGENTS_MD_BYTES, MAX_SKILL_THREAD_BYTES, QuantParetoRank, RecipeConversationInput,
+    RecipeTurnInput, SkillCatalogEntry, ToolHealOutcome, TraceWarning, build_compaction_prompt,
+    build_training_dataset, discover_skill_catalog, estimate_apple_silicon_lora_plan,
+    estimate_local_context_budget, extract_declared_tool_names, extract_explicit_skill_mentions,
+    fallback_extractive_compaction, heal_local_completion_tool_calls,
+    prune_request_for_lean_local, rank_gguf_candidates_pareto, resolve_local_grounding,
+    strip_leaked_tool_markup,
+};
+pub use local_ai_wave2::{
+    AdoptableWeightCandidate, AgentSessionImportReport, EncryptedKvSlotReceipt, LoraJobStore,
+    LoraMetricsPoint, LoraPromotionDecision, LoraTrainingJob, LoraTrainingJobSpec,
+    LocalRoutineSpec, LocalRoutineStore, PrefixCacheDiagnostic, RepetitionGuardResult,
+    RoutineExecutionPlan, SpeculativeQualificationReport, SpeculativeValidation,
+    adopt_local_weight_zero_copy, analyze_prefix_boundary, apply_thinking_budget_to_request,
+    build_cut_thought_continuation, build_mlx_lora_argv, detect_and_trim_repetition_loop,
+    dispatch_local_ai_mcp_tool, evaluate_lora_promotion, evaluate_speculative_benchmark,
+    guard_completion_json_loops, import_external_agent_sessions, local_ai_mcp_tool_definitions,
+    parse_mlx_lora_metric_line, plan_routine_execution, qualify_speculative_loopback,
+    restore_encrypted_kv_slot, save_encrypted_kv_slot, scan_adoptable_local_weights,
+    validate_speculative_pair,
+};
+pub use model_matrix::{
+    AllowedModelMatrix, BUNDLED_ALLOWED_MATRIX_JSON, BUNDLED_RECOMMENDED_MATRIX_JSON,
+    EvaluatedMatrixModel, MODEL_MATRIX_SIGN_DOMAIN, MachineMatrixResolution, MachineSpecQuery,
+    MachineTierSpec, MatrixCapabilities, MatrixModelEntry, ModelMatrixStore,
+    RecommendedModelMatrix, RecommendedTierEntry, backend_wire_name, current_platform_name,
+    detect_host_machine_spec, resolve_machine_model_matrix, validate_matrix_pair,
+    verify_signed_matrix_bytes,
 };
 pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
@@ -152,6 +236,23 @@ pub use neural_pii::{
     DEVELOPER_ALLOW_LIST, NeuralDetectionError, NeuralPiiManager, NeuralPiiStatus,
     NeuralPiiStatusSnapshot, NeuralSpan, NeuralSpanDetector, TRACKED_LABELS, alias_kind,
 };
+pub use orbio::{
+    AMBIGUOUS_CHARGE_NOTICE, DEFAULT_ORBIO_CLIENT_ID, DEFAULT_ORBIO_SCOPES,
+    ORBIO_ALLOWED_REDIRECT_URIS, ORBIO_ANTHROPIC_BASE, ORBIO_API_ORIGIN, ORBIO_API_V1_BASE,
+    ORBIO_INCOGNITO_PACKAGE_VERSION, ORBIO_INCOGNITO_TARBALL_SHA512, ORBIO_ISSUER,
+    ORBIO_LOOPBACK_CALLBACK_PORT, ORBIO_LOOPBACK_REDIRECT_URI, ORBIO_MAC_DEV_REDIRECT_URI,
+    ORBIO_MAC_REDIRECT_URI, ORBIO_SCOPE_INFRA, ORBIO_SCOPE_SOCIAL, ORBIO_SCOPE_TOOLS,
+    OrbioAccountKeyInfo, OrbioConnectionState, OrbioConnectionStatus, OrbioError,
+    OrbioEvidenceScope, OrbioGatewayModel, OrbioInfraCallRequest, OrbioInfraCallResult,
+    OrbioInfraToolSpec, OrbioPendingOAuth, OrbioPrivateModel, OrbioPrivateTextRequest,
+    OrbioPrivateTextResult, OrbioProgressStage, OrbioServingProvider, OrbioSuiteStatus,
+    OrbioToolCallRequest, OrbioToolCallResult, OrbioToolSpec, OrbioVerificationOutcome,
+    OrbioVerificationReceipt,
+    broker::{OrbioBrokerClass, OrbioBrokerTraceEntry, OrbioNetworkBroker, WorkerHttpRequest, WorkerHttpResponse},
+    oauth::OrbioOAuthManager,
+    policy::{trust_scope_for, validate_incognito_openai_compat_request, verify_worker_evidence_payload},
+    service::OrbioService,
+};
 pub use prime::{
     PRIME_ALLOWED_HEADERS, PRIME_API_BASE, PRIME_API_ORIGIN, PRIME_DEFAULT_CONTEXT_WINDOW,
     PRIME_DEFAULT_MAX_OUTPUT_TOKENS, PRIME_LOCAL_SPEND_CAP_DISCLAIMER, PrimeCatalogModel,
@@ -179,7 +280,10 @@ pub use regents_account::{
     verify_link_poll_signature,
 };
 pub use scrub_engine::{GitHookInstallResult, ScrubEngine, ScrubError, ScrubSecretHit, ScrubTextResult};
-pub use security_profile::{DoorRoute, PlatformKind, SecurityProfile};
+pub use security_profile::{
+    DoorRoute, NetworkPolicyVerdict, PlatformKind, SecurityProfile, check_provisioning_allowed,
+    evaluate_network_policy_verdict,
+};
 pub use spend_guard::{
     AppSpendSummary, CloudSpendProviderBreakdown, CloudSpendSummary, CorruptLedgerState,
     PaymentNetworkId, SpendCostSource, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy,
@@ -197,10 +301,12 @@ pub use state::{
     hash_api_key, sha256,
 };
 pub use storage::{
-    ProcessJobObject, SecretBacking, SecretStore, StorageError, append_owner_only_line,
-    command_line, configure_child_death_signal, default_config_dir, default_data_dir,
-    default_runtime_dir, make_owner_only_dir, set_owner_only_file_permissions, user_home_dir,
-    worker_sandbox_posture_summary, write_owner_only_atomically,
+    FINANCIAL_STATE_REL_PATHS, NON_FINANCIAL_DATA_REL_PATHS, ProcessJobObject, SecretBacking,
+    SecretBackingStatus, SecretStore, StorageError, append_owner_only_line, command_line,
+    configure_child_death_signal, default_config_dir, default_data_dir, default_runtime_dir,
+    file_stamp, make_owner_only_dir, purge_non_financial_app_data, set_owner_only_file_permissions,
+    spawn_managed_child, user_home_dir, with_file_lock, worker_sandbox_posture_summary,
+    write_owner_only_atomically,
 };
 pub use ai_profile::{
     AiProfileCategory, AiProfileData, AiProfileEntry, AiProfileEntryStatus, AiProfileError,
@@ -262,7 +368,16 @@ pub use surplus::{
     encode_permit2_payment_signature_header, filter_surplus_request_headers,
     is_allowed_surplus_url, parse_decimal_uint256_be, permit2_signing_digest, recover_eth_signer,
     sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path,
-    validate_permit2_approval_cap,
+    validate_permit2_approval_cap, permit2_witness_transfer_digest, sign_base_permit2_digest,
+};
+pub use opengradient::{
+    OG_AMBIGUOUS_CHARGE_NOTICE, OG_BASE_CHAIN_ID, OG_BASE_MAINNET_RPC, OG_BASE_NETWORK,
+    OG_BASE_OPG_ADDRESS, OG_CLI_AUTH_URL, OG_DEFAULT_DEVELOPER_RELAY_URL,
+    OG_REGISTRY_CHAIN_ID, OG_REGISTRY_RPC_URL, OG_TEE_REGISTRY_ADDRESS, OG_UPSTREAM_DISCLOSURE,
+    OpenGradientAuthKind, OpenGradientChatResult, OpenGradientError, OpenGradientMode,
+    OpenGradientModelInfo, OpenGradientOpgWalletStatus, OpenGradientProofReceipt,
+    OpenGradientSettlementMode, OpenGradientSuiteStatus, OpenGradientTeeSummary,
+    service::{OpenGradientService, OpenGradientSettings},
 };
 pub use taskmarket::{
     ACCEPT_HONEST_EFFECT, ActionKind, ActionPolicy, AdapterKind, AdmissionContext,
@@ -292,14 +407,16 @@ pub use taskmarket::{
     WriteOutcome, assess_eligibility, build_create_task_body, build_isolated_http_client,
     build_isolated_tor_proxy_url, build_presigned_put_headers, canonical_base_url_for_chain,
     canonical_read_auth_message, canonical_set_withdrawal_v2_message,
-    canonical_submit_from_keys_message, canonical_upload_sign_message, companion_resolve_taskmarket_approval,
-    companion_taskmarket_control, companion_taskmarket_status, companion_taskmarket_task_action,
+    canonical_submit_from_keys_message, canonical_upload_sign_message,
+    companion_resolve_taskmarket_approval, companion_taskmarket_control,
+    companion_taskmarket_status, companion_taskmarket_task_action,
     create_isolated_workspace_in, default_payment_token_contract, dispatch_taskmarket_mcp_tool,
     eip3009_transfer_digest, evaluate_admission, fetch_wallet_balance,
     fetch_wallet_balance_with_unix, is_canonical_taskmarket_url, is_safe_mcp_staging_path,
     keccak256_0x_bytes, network_spec_for_chain, normalize_artifact_role, parse_rich_task_detail,
-    parse_rich_task_list, parse_rich_task_summary, recommend_model_for_task, run_narrow_checks,
-    scan_artifact_for_leaks, scan_brief_for_prompt_injection, sha256_hex_bytes,
+    parse_rich_task_list, parse_rich_task_summary, recommend_model_for_task,
+    recommend_model_for_task_with_pins, run_narrow_checks, scan_artifact_for_leaks,
+    scan_brief_for_prompt_injection, sha256_hex_bytes, shared_spend_ledger_path,
     stage_and_check_artifact, task_terms_digest, taskmarket_agent_config_snippet,
     taskmarket_mcp_tool_definitions, validate_actor_payment_match, validate_network_gate,
     validate_network_gate_with_unix, verify_approval_freshness, verify_withdrawal_destination,
@@ -313,11 +430,12 @@ pub use tor::{build_tor_args_with_unix_socket, default_tor_unix_socket_path};
 pub use tor_relay::{GuestSocket, TorRelay};
 pub use trust_bundle::{
     AttestationSummary as TrustAttestationSummary, BuildPosture as TrustBuildPosture,
-    FormalSpecItem, FormalVerificationCatalog, MAX_RECEIPT_FILE_BYTES, RECEIPT_SCHEMA_VERSION,
-    REDACTION_POLICY, ReceiptBundle, ReceiptBundleCheck, ReceiptEntry as TrustReceiptEntry,
-    ReceiptId, ReceiptTime, ReceiptUsageTotals, SignatureSummary as TrustSignatureSummary,
-    UsageSummary as TrustUsageSummary, formal_verification_catalog, mac_pretty_json, read_capped,
-    regents_account_trust_line, sha256_file_hex, sha256_hex, verify_receipt_bundle_bytes,
+    FormalSpecItem, FormalVerificationCatalog, MAX_RECEIPT_FILE_BYTES, PINNED_TAURI_UPDATER_PUBKEY,
+    RECEIPT_SCHEMA_VERSION, REDACTION_POLICY, ReceiptBundle, ReceiptBundleCheck,
+    ReceiptEntry as TrustReceiptEntry, ReceiptId, ReceiptTime, ReceiptUsageTotals,
+    SignatureSummary as TrustSignatureSummary, UsageSummary as TrustUsageSummary,
+    formal_verification_catalog, mac_pretty_json, read_capped, regents_account_trust_line,
+    sha256_file_hex, sha256_hex, verify_minisign_signature, verify_receipt_bundle_bytes,
     verify_receipt_bundle_file,
 };
 pub use vault::{

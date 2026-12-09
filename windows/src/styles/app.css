@@ -46,15 +46,23 @@
 html, body, #root { height: 100%; margin: 0; padding: 0; font-family: var(--font-sans); font-size: 13.5px; line-height: 1.45; color: var(--text-primary); background: var(--bg-canvas); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 .font-mono-cloak { font-family: var(--font-mono); }
 .tabular-nums { font-variant-numeric: tabular-nums; }
-.cloak-card { background: var(--bg-card); border: 1px solid var(--border-hairline); border-radius: 10px; box-shadow: var(--shadow-card); }
-.cloak-subtle { background: var(--bg-card-subtle); border: 1px solid var(--border-hairline); border-radius: 8px; }
-.cloak-tone-info { background: color-mix(in srgb, var(--status-blue) 10%, transparent); border: 1px solid color-mix(in srgb, var(--status-blue) 28%, transparent); color: var(--text-primary); }
-.cloak-tone-ok { background: var(--status-green-bg); border: 1px solid var(--status-green-border); color: var(--text-primary); }
-.cloak-tone-warn { background: var(--status-amber-bg); border: 1px solid var(--status-amber-border); color: var(--text-primary); }
-.cloak-tone-err { background: var(--status-red-bg); border: 1px solid var(--status-red-border); color: var(--text-primary); }
-.cloak-tone-neutral { background: var(--bg-card-subtle); border: 1px solid var(--border-hairline); color: var(--text-primary); }
-.cloak-input { background: var(--bg-input); border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text-primary); font-size: 13px; padding: 6px 10px; transition: border-color 140ms ease; }
-.cloak-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+@layer components {
+  .cloak-card { background: var(--bg-card); border: 1px solid var(--border-hairline); border-radius: 10px; box-shadow: var(--shadow-card); }
+  .cloak-subtle { background: var(--bg-card-subtle); border: 1px solid var(--border-hairline); border-radius: 8px; }
+  .cloak-tone-info { background: color-mix(in srgb, var(--status-blue) 10%, transparent); border: 1px solid color-mix(in srgb, var(--status-blue) 28%, transparent); color: var(--text-primary); }
+  .cloak-tone-ok { background: var(--status-green-bg); border: 1px solid var(--status-green-border); color: var(--text-primary); }
+  .cloak-tone-warn { background: var(--status-amber-bg); border: 1px solid var(--status-amber-border); color: var(--text-primary); }
+  .cloak-tone-err { background: var(--status-red-bg); border: 1px solid var(--status-red-border); color: var(--text-primary); }
+  .cloak-tone-neutral { background: var(--bg-card-subtle); border: 1px solid var(--border-hairline); color: var(--text-primary); }
+  .cloak-input { background: var(--bg-input); border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text-primary); font-size: 13px; padding: 6px 10px; transition: border-color 140ms ease; }
+  .cloak-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+  .cloak-btn-primary, .cloak-btn-secondary, .cloak-btn-danger { border-radius: 6px; font-size: 12.5px; padding: 5px 11px; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 150ms ease, transform 150ms var(--ease-out); }
+  .cloak-btn-primary { background: var(--cta-bg); color: var(--cta-text); border: 1px solid transparent; font-weight: 600; }
+  .cloak-btn-secondary { background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border-strong); font-weight: 500; }
+  .cloak-btn-danger { background: var(--status-red-bg); color: var(--status-red); border: 1px solid var(--status-red-border); font-weight: 600; }
+  .cloak-btn-primary:active:not(:disabled), .cloak-btn-secondary:active:not(:disabled), .cloak-btn-danger:active:not(:disabled) { transform: scale(0.97); }
+  .cloak-btn-primary:disabled, .cloak-btn-secondary:disabled, .cloak-btn-danger:disabled { opacity: 0.48; cursor: not-allowed; }
+}
 button, a, input, select, textarea, summary { touch-action: manipulation; }
 button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 @layer base {
@@ -62,12 +70,6 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
   button:active:not(:disabled):not([role="switch"]):not(.cloak-no-press), summary:active { transform: scale(0.97); }
   button[role="switch"]:active:not(:disabled) .cloak-switch-thumb { scale: 1.12 0.94; }
 }
-.cloak-btn-primary, .cloak-btn-secondary, .cloak-btn-danger { border-radius: 6px; font-size: 12.5px; padding: 5px 11px; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 150ms ease, transform 150ms var(--ease-out); }
-.cloak-btn-primary { background: var(--cta-bg); color: var(--cta-text); border: 1px solid transparent; font-weight: 600; }
-.cloak-btn-secondary { background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border-strong); font-weight: 500; }
-.cloak-btn-danger { background: var(--status-red-bg); color: var(--status-red); border: 1px solid var(--status-red-border); font-weight: 600; }
-.cloak-btn-primary:active:not(:disabled), .cloak-btn-secondary:active:not(:disabled), .cloak-btn-danger:active:not(:disabled) { transform: scale(0.97); }
-.cloak-btn-primary:disabled, .cloak-btn-secondary:disabled, .cloak-btn-danger:disabled { opacity: 0.48; cursor: not-allowed; }
 .cloak-seg-indicator { transition: transform 190ms var(--ease-out), width 190ms var(--ease-out), height 190ms var(--ease-out), opacity 140ms ease; }
 .cloak-tab-panel { opacity: 1; transform: translateY(0); transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out); @starting-style { opacity: 0; transform: translateY(3px); } }
 @media (hover: hover) and (pointer: fine) {
@@ -84,6 +86,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 }
 @keyframes cloak-countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 .cloak-countdown-bar { width: 100%; transform-origin: left center; animation: cloak-countdown linear forwards; }
+:dir(rtl) .cloak-countdown-bar { transform-origin: right center; }
 .cloak-modal[open] { transform-origin: center; opacity: 1; transform: scale(1); transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out); @starting-style { opacity: 0; transform: scale(0.96); } }
 .cloak-modal[open]::backdrop { opacity: 1; transition: opacity 220ms var(--ease-out); @starting-style { opacity: 0; } }
 .cloak-drawer[open] { transform: translateX(0); transition: transform 350ms var(--ease-drawer); @starting-style { transform: translateX(100%); } }
@@ -96,6 +99,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 .cloak-disclosure-panel { opacity: 1; transform: translateY(0); transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); @starting-style { opacity: 0; transform: translateY(-4px); } }
 .cloak-hold-btn { position: relative; overflow: hidden; user-select: none; }
 .cloak-hold-overlay { position: absolute; inset: 0; pointer-events: none; background: color-mix(in srgb, var(--status-red) 28%, transparent); clip-path: inset(0 100% 0 0); transition: clip-path 200ms var(--ease-out); }
+:dir(rtl) .cloak-hold-overlay { clip-path: inset(0 0 0 100%); }
 .cloak-hold-btn[data-holding="true"] .cloak-hold-overlay { clip-path: inset(0 0 0 0); transition: clip-path 1500ms linear; }
 .skip-link { position: absolute; left: -9999px; top: 8px; z-index: 100; padding: 8px 14px; border-radius: 6px; background: var(--cta-bg); color: var(--cta-text); font-weight: 600; text-decoration: none; }
 .skip-link:focus { left: 12px; }
@@ -109,7 +113,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
   .cloak-seg-indicator { transition: opacity 120ms ease !important; }
   .cloak-reduce-no-transform { transition-property: opacity, background-color, border-color, color !important; transition-duration: 120ms !important; transition-timing-function: ease !important; }
   .cloak-modal[open], .cloak-drawer[open], .cloak-toast, .cloak-popover, .cloak-popover-down, .cloak-disclosure-panel, .cloak-tab-panel { transform: none; transition: opacity 160ms ease; @starting-style { opacity: 0; transform: none; } }
-  .animate-spin { animation: none !important; }
+  .animate-spin, .cloak-countdown-bar { animation: none !important; }
   .cloak-toast[data-exiting="true"] { opacity: 0; transform: none; transition: opacity 140ms ease; }
 }
 .answer-text { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
@@ -119,16 +123,16 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 .answer-text h1 { font-size: 1.35em; } .answer-text h2 { font-size: 1.2em; } .answer-text h3 { font-size: 1.07em; }
 .answer-text ul, .answer-text ol { padding-inline-start: 1.4em; list-style: revert; }
 .answer-text li + li, .answer-text li > :is(ul,ol) { margin-top: .25em; }
-.answer-text blockquote { padding-left: 12px; border-left: 3px solid var(--border-strong); color: var(--text-secondary); }
+.answer-text blockquote { padding-inline-start: 12px; border-inline-start: 3px solid var(--border-strong); color: var(--text-secondary); }
 .answer-text hr { border: 0; border-top: 1px solid var(--border-hairline); }
 .answer-text :not(pre) > code { font-family: var(--font-mono); font-size: .92em; padding: .1em .35em; border-radius: 4px; background: var(--bg-hover); }
 .answer-code { position: relative; }
-.answer-code pre { overflow-x: auto; padding: 10px 44px 10px 12px; border-radius: 8px; border: 1px solid var(--border-hairline); background: var(--bg-card-subtle); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; overflow-wrap: normal; }
-.answer-code button { position: absolute; top: 6px; right: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--text-secondary); background: var(--bg-card); border: 1px solid var(--border-hairline); opacity: .45; cursor: pointer; transition: opacity 150ms ease; }
+.answer-code pre { overflow-x: auto; padding-block: 10px; padding-inline: 12px 44px; border-radius: 8px; border: 1px solid var(--border-hairline); background: var(--bg-card-subtle); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; overflow-wrap: normal; }
+.answer-code button { position: absolute; top: 6px; inset-inline-end: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--text-secondary); background: var(--bg-card); border: 1px solid var(--border-hairline); opacity: .45; cursor: pointer; transition: opacity 150ms ease; }
 .answer-code button:hover, .answer-code button:focus-visible, .answer-code button[data-copied] { opacity: 1; }
 .answer-table { overflow-x: auto; border: 1px solid var(--border-hairline); border-radius: 8px; }
 .answer-table table { min-width: 100%; border-collapse: collapse; }
-.answer-table :is(th,td) { padding: 6px 10px; text-align: left; overflow-wrap: normal; }
+.answer-table :is(th,td) { padding: 6px 10px; text-align: start; overflow-wrap: normal; }
 .answer-table th { font-weight: 600; background: var(--bg-card-subtle); }
 .answer-table tr + tr, .answer-table thead + tbody tr { border-top: 1px solid var(--border-hairline); }
 .answer-address { color: var(--text-muted); }

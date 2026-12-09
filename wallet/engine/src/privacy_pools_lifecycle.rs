@@ -74,6 +74,12 @@ pub struct PrivacyPoolsRecoveryRow {
     pub pre_flight_note_statuses: BTreeMap<String, PrivacyPoolsNoteStatus>,
     #[serde(default)]
     pub pending_output_note: Option<PrivacyPoolsNoteRecord>,
+    #[serde(default)]
+    pub tx_nonce: Option<u64>,
+    #[serde(default)]
+    pub fee_commitment_expires_at_unix: Option<i64>,
+    #[serde(default)]
+    pub signer_address: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +90,8 @@ pub struct PrivacyPoolsVaultState {
     pub last_verified_asp_root: String,
     pub verifier_codehash_verified: bool,
     pub relayer_processor_verified: bool,
+    #[serde(default)]
+    pub keystore_registered: bool,
     pub notes: Vec<PrivacyPoolsNoteRecord>,
     pub recovery_rows: BTreeMap<String, PrivacyPoolsRecoveryRow>,
     pub consumed_plan_hashes: BTreeSet<String>,
@@ -92,7 +100,15 @@ pub struct PrivacyPoolsVaultState {
     #[serde(default)]
     pub note_created_blocks: BTreeMap<String, u64>,
     #[serde(default)]
+    pub note_created_timestamps: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub note_label_hashes: BTreeMap<String, String>,
+    #[serde(default)]
     pub last_asp_leaf_count: u64,
+    #[serde(default)]
+    pub last_note_scan_block: u64,
+    #[serde(default)]
+    pub viewing_public_key: String,
 }
 
 /// Owner-only (`0o700` dir, `0o600` file) encrypted `CSW2` AEAD+AAD vault store.
@@ -1170,6 +1186,9 @@ impl PrivacyPoolsBackend for SandboxedPrivacyPoolsBackend {
                 created_at_unix: self.now_unix(),
                 pre_flight_note_statuses,
                 pending_output_note: pending_output_note.clone(),
+                tx_nonce: None,
+                fee_commitment_expires_at_unix: None,
+                signer_address: None,
             },
         );
         self.state.consumed_plan_hashes.insert(auth.plan.plan_sha256.clone());

@@ -312,22 +312,25 @@ private final class ResumableDownloadDelegate: NSObject, URLSessionDataDelegate,
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let outcome: (report: Int64?, failure: (any Error)?) = lock.withLock {
-            guard !cancelled, !failed, let handle else { return (nil, nil) }
+        let out: (report: Int64?, failure: (any Error)?, cancelTask: URLSessionDataTask?) = lock.withLock {
+            guard !cancelled, !failed, let handle else { return (nil, nil, nil) }
             do {
                 try handle.write(contentsOf: data); written += Int64(data.count)
-                if written - lastReported >= 128 * 1024 { lastReported = written; return (written, nil) }
-                return (nil, nil)
+                if written - lastReported >= 128 * 1024 { lastReported = written; return (written, nil, nil) }
+                return (nil, nil, nil)
             } catch {
-                failed = true; writeError = error; task?.cancel(); return (nil, error)
+                let ns = error as NSError
+                let err: any Error = (ns.code == NSFileWriteOutOfSpaceError || ns.code == Int(ENOSPC))
+                    ? NSError(domain: "sh.regents.cloak.offline", code: Int(ENOSPC), userInfo: [NSLocalizedDescriptionKey: "Not enough free disk space to download \(destination.lastPathComponent). Free up space and click Download to resume."]) : error
+                failed = true; writeError = err; return (nil, err, task)
             }
         }
-        if let err = outcome.failure { finish(.failure(err)) }
-        else if let report = outcome.report { onBytes(report) }
+        if let err = out.failure { finish(.failure(err)); out.cancelTask?.cancel(); return }
+        if let report = out.report { onBytes(report) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if let diskErr = lock.withLock({ writeError }) { finish(.failure(diskErr)); return }
+        if let err = lock.withLock({ writeError }) { finish(.failure(err)); return }
         if let error { finish(.failure((error as NSError).code == NSURLErrorCancelled ? CancellationError() : error)); return }
         let total = lock.withLock { () -> Int64 in try? handle?.close(); handle = nil; return written }
         onBytes(total)

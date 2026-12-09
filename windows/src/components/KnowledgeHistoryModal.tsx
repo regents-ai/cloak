@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Camera, History, RotateCcw } from "lucide-react";
-import { formatRelativeTime, type KnowledgeSnapshotKind, type KnowledgeSnapshotMeta } from "../types/cloak";
+import type { KnowledgeSnapshotKind, KnowledgeSnapshotMeta } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
-import { errText, formatBytes } from "../lib/format";
+import { errText, formatBytes, formatDateTime } from "../lib/format";
 import { useAsyncAction } from "../lib/hooks";
 import { Modal, StatusPill } from "./Controls";
 
@@ -29,8 +29,8 @@ export function KnowledgeHistoryModal({ open, onClose, onRestored }: { open: boo
           <ul className="max-h-72 space-y-2 overflow-y-auto overscroll-contain pr-0.5">{snapshots.map((snap) => (
             <li key={snap.id} className="flex items-center justify-between gap-3 rounded-[9px] bg-subtle border border-hairline p-3">
               <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex flex-wrap items-center gap-1.5"><span className="truncate text-[13px] font-semibold">{snap.label}</span><StatusPill tone="neutral">{snap.kind}</StatusPill></div>
-                <p className="font-mono-cloak text-[11px] text-muted">{formatRelativeTime(snap.createdAt)} · {formatBytes(snap.byteLen)} · {snap.sha256.slice(0, 12)}…</p>
+                <div className="flex flex-wrap items-center gap-1.5"><span className="truncate text-[13px] font-semibold" title={snap.label}>{snap.label}</span><StatusPill tone="neutral">{snap.kind}</StatusPill></div>
+                <p className="font-mono-cloak text-[11px] tabular-nums text-muted">{formatDateTime(snap.createdAt)} · {formatBytes(snap.byteLen)} · {snap.sha256.slice(0, 12)}…</p>
               </div>
               <button type="button" className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1 text-[11.5px]" disabled={act.busy} onClick={() => void act.run(async () => { await cloakIpc.rollbackKnowledgeSnapshot(snap.id); await load(); onRestored?.(); return `Rolled back "${snap.label}". A pre-rollback backup was saved automatically.`; })}><RotateCcw aria-hidden="true" className="h-3 w-3" />Restore</button>
             </li>

@@ -38,6 +38,8 @@ pub fn proxy_url_is_usable(raw: &str) -> bool {
         && trimmed.parse::<http::Uri>().is_ok()
 }
 
+pub fn has_active_proxy() -> bool { std::env::var("HTTPS_PROXY").ok().is_some_and(|v| proxy_url_is_usable(&v)) }
+
 /// Builds a hardened `reqwest::Client` isolated to `scope`.
 pub fn build_client(scope: &str, timeout: Duration) -> Result<Client, Failure> {
     let provider = rustls::crypto::CryptoProvider::get_default()

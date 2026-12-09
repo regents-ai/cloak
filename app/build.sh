@@ -78,6 +78,7 @@ if [ -z "$dev" ] && [ "$pack_mode" = "slim" ] && [ "${CLOAK_ALLOW_PARTIAL_PACKS:
 	[ -f "$vmlx_worker" ] && [ -f "$vmlx_bundle/Contents/Resources/default.metallib" ] || { echo "ERROR: slim release requires vMLX worker & default.metallib." >&2; exit 1; }
 	[ -n "$ppv2_node" ] && [ -f "$ppv2_node" ] && file -L "$ppv2_node" | grep -q 'arm64' && ! otool -L "$ppv2_node" | grep -qE '/opt/homebrew|/usr/local' || { echo "ERROR: slim release requires standalone arm64 node (CLOAK_NODE_BIN; got '${ppv2_node:-none}')." >&2; exit 1; }
 	[ -f "wallet/privacy-pools-worker/src/worker.mjs" ] && [ -d "wallet/privacy-pools-worker/node_modules" ] || { echo "ERROR: slim release requires wallet/privacy-pools-worker/node_modules." >&2; exit 1; }
+	[ -f "workers/orbio-incognito/src/worker.mjs" ] && [ -d "workers/orbio-incognito/node_modules" ] || { echo "ERROR: slim release requires workers/orbio-incognito/node_modules." >&2; exit 1; }
 fi
 
 # The cd matters: rustup reads rust-toolchain.toml from the working folder.
@@ -335,12 +336,36 @@ if [ "$pack_mode" = "slim" ]; then
 		zcash_archive="$packs_out/Cloak-Runtime-anon-funds-zcash-$zcash_sha8.tar.gz"
 		mv "$zcash_tmp" "$zcash_archive"
 	fi
-	[ -n "$dev" ] || [ "${CLOAK_ALLOW_PARTIAL_PACKS:-0}" = "1" ] || { [ -f "$vm_archive" ] && [ -f "$vmlx_archive" ] && [ -f "$ppv2_archive" ]; } || { echo "ERROR: incomplete slim runtime packs (vm='$vm_archive' vmlx='$vmlx_archive' ppv2='$ppv2_archive')." >&2; exit 1; }
+	# Pack 5: Orbio Incognito Runtime (standalone arm64 Node.js + @orbiodotso/incognito worker)
+	# Never bundled inside Cloak.app (preserves PROD_EXCLUSION_OK); fetched on demand with SHA-256 verification.
+	orbio_archive=""
+	if [ -n "$ppv2_node" ] && [ -f "$ppv2_node" ] && [ -f "workers/orbio-incognito/src/worker.mjs" ] && [ -d "workers/orbio-incognito/node_modules" ]; then
+		if file -L "$ppv2_node" | grep -q 'arm64' && ! otool -L "$ppv2_node" | grep -qE '/opt/homebrew|/usr/local'; then
+			mkdir -p "$packs_stage/orbio_incognito/worker"
+			cp -L "$ppv2_node" "$packs_stage/orbio_incognito/node"
+			chmod 755 "$packs_stage/orbio_incognito/node"
+			sign --entitlements app/CloakNode.entitlements "$packs_stage/orbio_incognito/node"
+			cp workers/orbio-incognito/package.json "$packs_stage/orbio_incognito/worker/"
+			cp -R workers/orbio-incognito/src "$packs_stage/orbio_incognito/worker/src"
+			cp -R workers/orbio-incognito/node_modules "$packs_stage/orbio_incognito/worker/node_modules"
+			find "$packs_stage/orbio_incognito/worker/node_modules" -type l -delete
+			find "$packs_stage/orbio_incognito/worker/node_modules" -type d \( -name 'darwin-x64' -o -name 'win32-*' -o -name 'linux-*' \) -prune -exec rm -rf {} +
+			find "$packs_stage/orbio_incognito/worker/node_modules" -type f -name '*.node' | while IFS= read -r addon; do
+				if file "$addon" | grep -q 'arm64'; then sign "$addon"; else rm -f "$addon"; fi
+			done
+			orbio_tmp="$packs_out/orbio_incognito.tar.gz"
+			COPYFILE_DISABLE=1 tar -czf "$orbio_tmp" -C "$packs_stage" orbio_incognito
+			orbio_sha8=$(shasum -a 256 "$orbio_tmp" | awk '{print substr($1, 1, 8)}')
+			orbio_archive="$packs_out/Cloak-Runtime-orbio-incognito-$orbio_sha8.tar.gz"
+			mv "$orbio_tmp" "$orbio_archive"
+		fi
+	fi
+	[ -n "$dev" ] || [ "${CLOAK_ALLOW_PARTIAL_PACKS:-0}" = "1" ] || { [ -f "$vm_archive" ] && [ -f "$vmlx_archive" ] && [ -f "$ppv2_archive" ] && [ -f "$orbio_archive" ]; } || { echo "ERROR: incomplete slim runtime packs (vm='$vm_archive' vmlx='$vmlx_archive' ppv2='$ppv2_archive' orbio='$orbio_archive')." >&2; exit 1; }
 
 	runtime_packs_manifest="$packs_out/packs.json"
-	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" "$ppv2_archive" "$zcash_archive" <<'PY'
+	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" "$ppv2_archive" "$zcash_archive" "$orbio_archive" <<'PY'
 import json, os, sys
-out_path, base_url, stage_root, vmlx_archive, vm_archive, ppv2_archive, zcash_archive = sys.argv[1:8]
+out_path, base_url, stage_root, vmlx_archive, vm_archive, ppv2_archive, zcash_archive, orbio_archive = sys.argv[1:9]
 packs = []
 if vmlx_archive:
     packs.append({
@@ -402,6 +427,20 @@ if zcash_archive:
         "parts": z_parts,
         "part_files": z_files,
     })
+if orbio_archive:
+    packs.append({
+        "id": "orbio_incognito",
+        "title": "Orbio Incognito Runtime",
+        "summary": "Sandboxed zero-network Node.js runtime and @orbiodotso/incognito worker for attested private text.",
+        "archive_path": orbio_archive,
+        "archive_url": f"{base_url}/{os.path.basename(orbio_archive)}",
+        "staging_dir": stage_root,
+        "parts": ["orbio_node", "orbio_worker"],
+        "part_files": {
+            "orbio_node": "orbio_incognito/node",
+            "orbio_worker": "orbio_incognito/worker/src/worker.mjs",
+        },
+    })
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(packs, f, indent=2)
 PY
@@ -449,4 +488,7 @@ find "$app" -type f -perm +111 | while IFS= read -r part; do
 		exit 1
 	fi
 done
+if [ -z "$dev" ]; then
+	python3 scripts/verify_prod_exclusion.py "$app"
+fi
 echo "$app"

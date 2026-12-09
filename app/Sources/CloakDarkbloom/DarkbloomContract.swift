@@ -190,8 +190,10 @@ public struct DarkbloomSetup: Equatable, Sendable {
     public enum Mode: Equatable, Sendable { case onlyMe, both, network }
     public struct Job: Equatable, Sendable {
         public var mode: Mode; public var bind: String?; public var models: [String]; public var loaded, running, runsAtLoad: Bool
-        public init(mode: Mode, bind: String? = nil, models: [String] = [], loaded: Bool = false, running: Bool = false, runsAtLoad: Bool = false) {
+        public var allowWhileInUse: Bool?; public var meFirstIdleMinutes: Int?; public var computePercent: Int?
+        public init(mode: Mode, bind: String? = nil, models: [String] = [], loaded: Bool = false, running: Bool = false, runsAtLoad: Bool = false, allowWhileInUse: Bool? = nil, meFirstIdleMinutes: Int? = nil, computePercent: Int? = nil) {
             self.mode = mode; self.bind = bind; self.models = models; self.loaded = loaded; self.running = running; self.runsAtLoad = runsAtLoad
+            self.allowWhileInUse = allowWhileInUse; self.meFirstIdleMinutes = meFirstIdleMinutes; self.computePercent = computePercent
         }
     }
 

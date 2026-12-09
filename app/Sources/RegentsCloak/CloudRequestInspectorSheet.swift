@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct CloudRequestReviewSheet: View {
     let prepared: PreparedCloudRequest
     let staleNotice: String?
+    var requiresLocalRewrite = false
     let onRefresh: () -> Void
     let onSend: () -> Void
     let onCancel: () -> Void
@@ -21,6 +22,7 @@ struct CloudRequestReviewSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(CloudRequestInspector.explanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let staleNotice { InlineNoticeBanner(staleNotice, title: "Request updated", tone: .attention, symbol: "arrow.triangle.2.circlepath") }
+                    if requiresLocalRewrite && !prepared.rewrittenLocally { InlineNoticeBanner("Prompt rewriting is required under Anon only. Cloak will rewrite this prompt on this Mac before sending.", title: "Rewrite required", tone: .attention, symbol: "pencil.line") }
                     if let degraded = prepared.degradedNotice { InlineNoticeBanner(degraded, title: "Reduced protection", tone: .attention, symbol: "exclamationmark.shield.fill") }
 
                     InspectorCard("Destination", symbol: "network") {
@@ -83,7 +85,7 @@ struct CloudRequestReviewSheet: View {
                 Text("Checked \(refreshedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Button("Send to \(prepared.providerName)", action: onSend).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
+            Button(requiresLocalRewrite && !prepared.rewrittenLocally ? "Rewrite locally…" : "Send to \(prepared.providerName)", action: onSend).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
         }.textSelection(.enabled)
     }
 }
@@ -155,6 +157,12 @@ struct SentCloudReceiptSheet: View {
                             if let diem = usage.diemCreditsMicroUSD { KeyValueRow("DIEM credits", value: "\(SpendReceipt.formatDIEM(microUnits: diem)) DIEM", labelWidth: 86) }
                             if let usd = usage.usdCreditsMicroUSD { KeyValueRow("USD credits", value: ArcUSDC(microUnits: usd).formattedUSD, labelWidth: 86) }
                             if let ethGwei = usage.ethSpentGwei { KeyValueRow("ETH deducted", value: UnifiedBalanceSummary.formatETH(gwei: ethGwei), labelWidth: 86) }
+                            if usage.promptTokens != nil || usage.completionTokens != nil {
+                                let parts = [usage.promptTokens.map { "\($0.formatted()) in" }, usage.completionTokens.map { "\($0.formatted()) out" }].compactMap { $0 }
+                                KeyValueRow("Tokens", value: parts.joined(separator: " · "), labelWidth: 86)
+                            }
+                            if let cacheText = usage.cacheSummaryText { KeyValueRow("Prompt cache", value: cacheText, labelWidth: 86) }
+                            if let cw = usage.cacheWriteTokens, cw > 0 { KeyValueRow("Cache write", value: "\(cw.formatted()) tok", labelWidth: 86) }
                         }
                         KeyValueRow("Details", value: receipt.spending.detail, labelWidth: 86)
                     }

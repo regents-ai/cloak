@@ -1649,6 +1649,10 @@ mod tests {
             let req = Request::ProviderProxy { provider: "prime_inference".into(), proxy: HttpProxy { method: VeniceMethod::Get, url: url.into(), headers: hdrs, body: None, identity: id.clone() } };
             assert!(run(&net, req, Arc::clone(&frames)).await.is_err(), "should reject {url}");
         }
+        let bad_id = Request::ProviderProxy { provider: "chutes".into(), proxy: HttpProxy { method: VeniceMethod::Post, url: "https://llm.chutes.ai/v1/chat/completions".into(), headers: BTreeMap::new(), body: None, identity: "direct".into() } };
+        let err = run(&net, bad_id, Arc::clone(&frames)).await.unwrap_err();
+        assert_eq!(err.code(), Code::Failed);
+        assert!(err.detail.contains("32 bytes of hex"));
         assert_eq!(PROVIDER_PROXY_SPECS.len(), 6);
     }
 

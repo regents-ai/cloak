@@ -8,9 +8,14 @@ use std::io::Read;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use flate2::read::DeflateDecoder;
+use flate2::read::{DeflateDecoder, ZlibDecoder};
 
 const MAX_DECOMPRESSED_XML_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PDF_BYTES: usize = 25 * 1024 * 1024;
+const MAX_PDF_SINGLE_STREAM_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_PDF_TOTAL_DECOMPRESSED_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PDF_NESTING_DEPTH: usize = 64;
+const MAX_PDF_OBJECTS: usize = 20_000;
 const MAX_VISION_IMAGE_PIXELS: u64 = 100_000_000;
 const MAX_PDF_PAGES_READ: usize = 12;
 const SPARSE_PAGE_CHARS: usize = 80;
@@ -28,6 +33,7 @@ fn le32(b: &[u8], i: usize) -> u32 { u32::from_le_bytes([b[i], b[i + 1], b[i + 2
 fn be32(b: &[u8], i: usize) -> u32 { u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) }
 
 /// A PDF's pages, read with `lopdf`: each page's own text, trimmed, in order, and total page count.
+#[derive(Debug)]
 pub struct PdfPages {
     pub texts: Vec<String>,
     pub total: usize,
@@ -36,61 +42,73 @@ pub struct PdfPages {
 impl PdfPages {
     /// Pages (0-indexed) with under 80 characters of own text, capped at 12.
     pub fn to_read(&self) -> Vec<usize> {
-        self.texts
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.chars().count() < SPARSE_PAGE_CHARS)
-            .map(|(i, _)| i)
-            .take(MAX_PDF_PAGES_READ)
-            .collect()
+        self.texts.iter().enumerate().filter(|(_, t)| t.chars().count() < SPARSE_PAGE_CHARS).map(|(i, _)| i).take(MAX_PDF_PAGES_READ).collect()
     }
-
     /// Joins pages under `--- Page n of total ---`, preferring longer OCR `read` text, stopping past cap+400.
     pub fn join(&self, read: &[(usize, String)], max_chars: usize) -> String {
-        let stop_after = max_chars.saturating_add(PDF_OVERRUN_CHARS);
-        let (mut parts, mut total_chars) = (Vec::new(), 0usize);
+        let (stop_after, mut parts, mut total_chars) = (max_chars.saturating_add(PDF_OVERRUN_CHARS), Vec::new(), 0usize);
         for (idx, own) in self.texts.iter().enumerate() {
-            let body = read
-                .iter()
-                .find(|(p, _)| *p == idx)
-                .map(|(_, s)| s)
-                .filter(|s| s.chars().count() > own.chars().count())
-                .unwrap_or(own);
+            let body = read.iter().find(|(p, _)| *p == idx).map(|(_, s)| s).filter(|s| s.chars().count() > own.chars().count()).unwrap_or(own);
             if !body.is_empty() {
                 let block = format!("--- Page {} of {} ---\n{body}", idx + 1, self.total);
                 total_chars += block.chars().count();
                 parts.push(block);
-                if total_chars >= stop_after {
-                    break;
-                }
+                if total_chars >= stop_after { break; }
             }
         }
         parts.join("\n\n")
     }
 }
 
+/// Pre-validates PDF size, nesting depth, object count, chained Flate bombs, and bounded stream
+/// decompression BEFORE invoking `lopdf::Document::load_mem` (CRS-5).
+pub(crate) fn safe_load_pdf(bytes: &[u8]) -> Result<lopdf::Document, String> {
+    if bytes.len() > MAX_PDF_BYTES { return Err("PDF exceeds 25 MiB limit".into()); }
+    if !bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") { return Err("unreadable PDF".into()); }
+    let (mut i, mut depth, mut objects, mut in_str, mut total_decomp) = (0usize, 0usize, 0usize, 0usize, 0u64);
+    while i < bytes.len() {
+        if in_str > 0 { match bytes[i] { b'\\' => i += 2, b'(' => { in_str += 1; i += 1; } b')' => { in_str -= 1; i += 1; } _ => i += 1 } continue; }
+        if bytes[i..].starts_with(b"stream") && (i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'>') && bytes.get(i + 6).is_some_and(|&b| b == b'\r' || b == b'\n') {
+            let head = &bytes[i.saturating_sub(512)..i];
+            if head.windows(12).filter(|w| *w == b"/FlateDecode").count() > 1 { return Err("PDF has chained FlateDecode filters".into()); }
+            let mut s = i + 6 + usize::from(bytes.get(i + 6) == Some(&b'\r'));
+            if bytes.get(s) == Some(&b'\n') { s += 1; }
+            let Some(rel_end) = bytes[s..].windows(9).position(|w| w == b"endstream") else { return Err("unreadable PDF".into()); };
+            let body = &bytes[s..s + rel_end];
+            if (body.len() >= 2 && body[0] == 0x78 && matches!(body[1], 0x01 | 0x5E | 0x9C | 0xDA)) || head.windows(12).any(|w| w == b"/FlateDecode") {
+                let (mut dec, mut sink, mut slen) = (ZlibDecoder::new(body).take(MAX_PDF_SINGLE_STREAM_BYTES + 1), [0u8; 8192], 0u64);
+                while let Ok(n) = dec.read(&mut sink) {
+                    if n == 0 { break; }
+                    slen += n as u64; total_decomp = total_decomp.saturating_add(n as u64);
+                    if slen > MAX_PDF_SINGLE_STREAM_BYTES || total_decomp > MAX_PDF_TOTAL_DECOMPRESSED_BYTES { return Err("PDF decompressed stream exceeds safety limit".into()); }
+                }
+            }
+            i = s + rel_end + 9; continue;
+        }
+        if bytes[i..].starts_with(b" obj") && bytes.get(i + 4).is_some_and(u8::is_ascii_whitespace) { objects += 1; if objects > MAX_PDF_OBJECTS { return Err("PDF exceeds object limit".into()); } }
+        match bytes[i] {
+            b'(' => { in_str = 1; i += 1; }
+            b'[' => { depth += 1; if depth > MAX_PDF_NESTING_DEPTH { return Err("PDF nesting too deep".into()); } i += 1; }
+            b']' => { depth = depth.saturating_sub(1); i += 1; }
+            b'<' if bytes.get(i + 1) == Some(&b'<') => { depth += 1; if depth > MAX_PDF_NESTING_DEPTH { return Err("PDF nesting too deep".into()); } i += 2; }
+            b'>' if bytes.get(i + 1) == Some(&b'>') => { depth = depth.saturating_sub(1); i += 2; }
+            _ => i += 1,
+        }
+    }
+    lopdf::Document::load_mem(bytes).map_err(|e| { let l = e.to_string().to_ascii_lowercase(); if l.contains("encrypt") || l.contains("password") { "password-protected PDF" } else { "unreadable PDF" }.into() })
+}
+
 /// Extracts each PDF page's own text up to `max_chars + 400`.
 pub fn read_pdf_pages(bytes: &[u8], max_chars: usize) -> Result<PdfPages, String> {
-    let doc = lopdf::Document::load_mem(bytes).map_err(|err| {
-        let lower = err.to_string().to_ascii_lowercase();
-        if lower.contains("encrypt") || lower.contains("password") { "password-protected PDF" } else { "unreadable PDF" }.to_string()
-    })?;
-    if doc.is_encrypted() && doc.encryption_state.is_none() {
-        return Err("password-protected PDF".into());
-    }
-    let pages = doc.get_pages();
+    let doc = safe_load_pdf(bytes)?;
+    if doc.is_encrypted() && doc.encryption_state.is_none() { return Err("password-protected PDF".into()); }
+    let (pages, stop_after, mut texts, mut total_chars) = (doc.get_pages(), max_chars.saturating_add(PDF_OVERRUN_CHARS), Vec::new(), 0usize);
     let total = pages.len();
-    let stop_after = max_chars.saturating_add(PDF_OVERRUN_CHARS);
-    let (mut texts, mut total_chars) = (Vec::new(), 0usize);
     for (page_num, _) in pages {
         let text = doc.extract_text(&[page_num]).map(|r| r.trim().to_string()).unwrap_or_default();
-        if !text.is_empty() {
-            total_chars += format!("--- Page {page_num} of {total} ---\n{text}").chars().count();
-        }
+        if !text.is_empty() { total_chars += format!("--- Page {page_num} of {total} ---\n{text}").chars().count(); }
         texts.push(text);
-        if total_chars >= stop_after {
-            break;
-        }
+        if total_chars >= stop_after { break; }
     }
     Ok(PdfPages { texts, total })
 }
@@ -161,19 +179,11 @@ pub fn extract_rtf_text(bytes: &[u8]) -> Result<String, String> {
                                 skip_depth = Some(depth);
                             } else {
                                 match word.as_str() {
-                                    "par" | "line" => out.push('\n'),
-                                    "tab" => out.push('\t'),
-                                    "emdash" => out.push('—'),
-                                    "endash" => out.push('–'),
-                                    "lquote" => out.push('‘'),
-                                    "rquote" => out.push('’'),
-                                    "ldblquote" => out.push('“'),
-                                    "rdblquote" => out.push('”'),
-                                    "bullet" => out.push('•'),
+                                    "par" | "line" => out.push('\n'), "tab" => out.push('\t'), "emdash" => out.push('—'), "endash" => out.push('–'),
+                                    "lquote" => out.push('‘'), "rquote" => out.push('’'), "ldblquote" => out.push('“'), "rdblquote" => out.push('”'), "bullet" => out.push('•'),
                                     "uc" => if let Some(n) = param.filter(|&n| n >= 0) { uc_skip = n as usize; },
                                     "u" => if let Some(code) = param {
-                                        let cp = if code < 0 { (code + 65536) as u32 } else { code as u32 };
-                                        if let Some(decoded) = char::from_u32(cp) { out.push(decoded); }
+                                        if let Some(decoded) = char::from_u32(if code < 0 { (code + 65536) as u32 } else { code as u32 }) { out.push(decoded); }
                                         pending_skip = uc_skip;
                                     },
                                     _ => {}
@@ -405,8 +415,16 @@ mod tests {
     }
 
     #[test]
-    fn bare_pdf_header_is_rejected() {
+    fn bare_pdf_header_and_bombs_are_rejected() {
         assert!(read_pdf_pages(b"%PDF-1.7\n", 12_000).is_err());
+        let nested = format!("%PDF-1.7\n1 0 obj {} {} endobj\n", "[".repeat(100), "]".repeat(100));
+        assert!(read_pdf_pages(nested.as_bytes(), 12_000).is_err());
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(&vec![b'A'; 9 * 1024 * 1024]).unwrap();
+        let mut bomb = b"%PDF-1.7\n1 0 obj << /Filter /FlateDecode >>\nstream\n".to_vec();
+        bomb.extend_from_slice(&enc.finish().unwrap());
+        bomb.extend_from_slice(b"\nendstream\nendobj\n");
+        assert!(read_pdf_pages(&bomb, 12_000).unwrap_err().contains("safety limit"));
     }
 
     #[test]

@@ -1,0 +1,6 @@
+name = "cloak_ppv2"
+version = "0.1.0"
+defaultTargets = ["CloakPPv2"]
+
+[[lean_lib]]
+name = "CloakPPv2"

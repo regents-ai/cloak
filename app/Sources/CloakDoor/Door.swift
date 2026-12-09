@@ -12,7 +12,8 @@ import os
 public struct AgentAppPolicy: Codable, Sendable, Equatable {
     public var route: Door.MacRoute?, modelOverride: String?, allowedAlternatives: [Door.MacRoute]
     public var dailyLimitMicroUSD, monthlyLimitMicroUSD, perRequestLimitMicroUSD: UInt64?
-    public var projectID: UUID?; public var isPaused: Bool, pinnedToMenuBar = false, localOnly = false
+    public var projectID: UUID?; public var isPaused: Bool, pinnedToMenuBar = false, localOnly = false, leanLocalMode = false
+    public var thinkingBudgetTokens: Int? = nil, repetitionGuardEnabled = true
     public static let `default` = AgentAppPolicy()
 
     public init(route: Door.MacRoute? = nil, modelOverride: String? = nil, allowedAlternatives: [Door.MacRoute] = [],
@@ -30,6 +31,9 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
                   projectID: try v.decodeIfPresent(UUID.self, forKey: .projectID), isPaused: try v.decode(Bool.self, forKey: .isPaused))
         pinnedToMenuBar = try v.decodeIfPresent(Bool.self, forKey: .pinnedToMenuBar) ?? false
         localOnly = try v.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
+        leanLocalMode = try v.decodeIfPresent(Bool.self, forKey: .leanLocalMode) ?? false
+        thinkingBudgetTokens = try v.decodeIfPresent(Int.self, forKey: .thinkingBudgetTokens)
+        repetitionGuardEnabled = try v.decodeIfPresent(Bool.self, forKey: .repetitionGuardEnabled) ?? true
     }
 }
 
@@ -58,6 +62,8 @@ public struct AgentRequest: Identifiable, Sendable {
     public let id = UUID(), sender: Sender, senderName: String?, started = Date.now; private let clock = ContinuousClock.now
     public internal(set) var route: Door.MacRoute?, destination, model, blockedSecret, privacyDegraded, projectName: String?
     public internal(set) var reworded, shielded: Int?; public internal(set) var restoredPlaceholderCount = 0
+    public internal(set) var leanTokensSaved = 0, healedToolCalls = 0, loopTrimmedTokens = 0
+    public internal(set) var promptTokens, completionTokens, cachedPromptTokens, cacheWriteTokens, cacheHitPercent: Int?
     public internal(set) var reservedMicroUSD, chargedMicroUSD: UInt64?; public internal(set) var spendStatus: SpendReceipt.Status?
     public internal(set) var sentReceipt: SentCloudReceipt?; public internal(set) var stage = Stage.rewording, took: Duration?, messages: [Message] = []
     public init(sender: Sender, senderName: String? = nil) { self.sender = sender; self.senderName = senderName }
@@ -98,11 +104,15 @@ public final class Door {
     public enum MacRoute: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
         case local, near, venice, surplus, tempo, zkapi
         case primeInference = "prime_inference", openRouter = "openrouter", engy, deepInfra = "deepinfra", akashMl = "akashml", chutes
+        case orbioIncognito = "orbio_incognito", orbioGateway = "orbio_gateway"
+        case openGradientPrivate = "opengradient_private", openGradientVerified = "opengradient_verified"
         public var id: Self { self }; public var isCloud: Bool { self != .local }
-        public var isCompatCloud: Bool { switch self { case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: true; default: false } }
+        public var isCompatCloud: Bool { switch self { case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified: true; default: false } }
         public var providerName: String { switch self {
         case .local: "Local"; case .near: "NEAR AI"; case .venice: "Venice"; case .surplus: "Surplus"; case .tempo: "Boundless"; case .zkapi: "Anon Inference"
         case .primeInference: "Prime Inference"; case .openRouter: "OpenRouter"; case .engy: "Engy"; case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"
+        case .orbioIncognito: "Orbio Incognito"; case .orbioGateway: "Orbio Gateway"
+        case .openGradientPrivate: "OpenGradient Private"; case .openGradientVerified: "OpenGradient Verified"
         } }
         public var title: String { switch self {
         case .local: "Local · Free"; case .near: "NEAR AI"; case .venice: "Venice · DIEM / Credits or Base USDC"
@@ -110,6 +120,8 @@ public final class Door {
         case .primeInference: "Prime Inference · API Key"; case .openRouter: "OpenRouter · API Key / PKCE"
         case .engy: "Engy (SN53) · API Key"; case .deepInfra: "DeepInfra · Direct API Key"
         case .akashMl: "AkashML · Direct API Key"; case .chutes: "Chutes (SN64) · API Key"
+        case .orbioIncognito: "Orbio Incognito · Attested Private Text"; case .orbioGateway: "Orbio Gateway · Standard Cloud"
+        case .openGradientPrivate: "OpenGradient Private · Confidential OHTTP"; case .openGradientVerified: "OpenGradient Verified · Base $OPG x402"
         } }
         public var usesSpendLedger: Bool { self != .local && self != .near }
     }
@@ -130,6 +142,7 @@ public final class Door {
         let routeTransportDescription: @Sendable (MacRoute) -> String, boundlessAttribution: @Sendable () -> Bool
         let neuralDetector: NeuralSpanDetector?, autoFailoverRoutes: @Sendable (MacRoute) -> [MacRoute]
         let onRailOutcome: @Sendable (MacRoute, String?, Bool, String?, Bool) -> Void, contextProvider: @Sendable (UUID?) -> LocalContextSnapshot
+        let remoteMCPPolicy: @Sendable () -> (dataDir: String, securityProfile: String, offlineEnforced: Bool)
 
         public init(
             reword: @escaping @Sendable ([String]) async throws(RewriteStop) -> [String], queue: PayQueue,
@@ -154,7 +167,8 @@ public final class Door {
             routeTransportDescription: (@Sendable (MacRoute) -> String)? = nil, boundlessAttribution: @escaping @Sendable () -> Bool = { false },
             neuralDetector: NeuralSpanDetector? = nil, autoFailoverRoutes: @escaping @Sendable (MacRoute) -> [MacRoute] = { _ in [] },
             onRailOutcome: @escaping @Sendable (MacRoute, String?, Bool, String?, Bool) -> Void = { _, _, _, _, _ in },
-            contextProvider: @escaping @Sendable (UUID?) -> LocalContextSnapshot = { _ in .empty }
+            contextProvider: @escaping @Sendable (UUID?) -> LocalContextSnapshot = { _ in .empty },
+            remoteMCPPolicy: (@Sendable () -> (dataDir: String, securityProfile: String, offlineEnforced: Bool))? = nil
         ) {
             self.reword = reword; self.queue = queue; self.exchange = exchange; self.wallet = wallet; self.key = key; self.sealing = sealing
             self.macRoute = macRoute ?? { switch macPayment() { case .zkapi: .zkapi; case .tempo: .tempo; case .venice: .venice } }
@@ -177,9 +191,12 @@ public final class Door {
             case .surplus: "Surplus Intelligence"; case .tempo: "Tor · Boundless (Tempo USDC.e)"; case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
             case .primeInference: "Direct HTTPS · Prime Inference"; case .openRouter: "Direct HTTPS · OpenRouter"; case .engy: "Direct HTTPS · Engy (SN53)"
             case .deepInfra: "Direct HTTPS · DeepInfra"; case .akashMl: "Direct HTTPS · AkashML"; case .chutes: "Standard HTTPS · Chutes (SN64)"
+            case .orbioIncognito: "Attested E2EE · Orbio Incognito"; case .orbioGateway: "Standard HTTPS · Orbio Gateway"
+            case .openGradientPrivate: "Confidential OHTTP · OpenGradient TEE"; case .openGradientVerified: "Pinned TLS + Base $OPG x402 · OpenGradient TEE"
             } }
             self.boundlessAttribution = boundlessAttribution; self.neuralDetector = neuralDetector
             self.autoFailoverRoutes = autoFailoverRoutes; self.onRailOutcome = onRailOutcome; self.contextProvider = contextProvider
+            self.remoteMCPPolicy = remoteMCPPolicy ?? { ("", "privateCloud", false) }
         }
     }
 
@@ -197,14 +214,16 @@ public final class Door {
     private enum Routing { case preparing, dropped, sending, unread, answered }
     private enum Routed: Sendable { case answer(HTTPResponse), stopped(AgentRequest.ID, Failure), ready(Ready), sent(AgentRequest.ID, Result<HTTPResponse, Failure>), ended }
     private struct ModelPricing: Sendable, Equatable { let protocolCapMicroUSD: UInt64?, inputPerMillionUSD, outputPerMillionUSD: Double? }
+    private struct SessionKey: Hashable, Sendable { let app: UUID; let session: String? }
     private struct Ready: Sendable {
         enum Way: Sendable {
             case payer, wallet(DepositStore), local, near, venice(VeniceChat.Pays), surplus, compat(MacRoute)
             var route: MacRoute { switch self { case .payer: .zkapi; case .wallet: .tempo; case .local: .local; case .near: .near; case .venice: .venice; case .surplus: .surplus; case .compat(let r): r } }
         }
         enum WireFormat: Sendable { case chatCompletions, anthropic(model: String), responses(model: String) }
-        let app: UUID, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
-        let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreAliases: Bool, degradedPrivacyReason: String?, way: Way
+        let app: UUID, sessionKey: SessionKey, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
+        let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreMap: RedactionMap?, degradedPrivacyReason: String?, way: Way
+        let declaredTools: [String], scanSecretsOnHeal: Bool
     }
     private enum RequestWire: Sendable { case chatCompletions, anthropic, responses }
     private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
@@ -215,12 +234,13 @@ public final class Door {
     @ObservationIgnored private var access = Access.unread; @ObservationIgnored private var listener: NWListener?; @ObservationIgnored private var openWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var openingTask: Task<Void, Never>?; @ObservationIgnored private var openingPort: UInt16?; @ObservationIgnored private var openGeneration: UInt64 = 0
     @ObservationIgnored private let file: URL; @ObservationIgnored private let walletFolder: URL; @ObservationIgnored private let parts: Parts; @ObservationIgnored private let chosen: () -> UInt16; @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "door")
-    @ObservationIgnored private var preparingCancels: [UUID: (app: UUID, cancel: () -> Void, blockCloud: () -> Void)] = [:]
-    @ObservationIgnored private var memories: [UUID: Memory] = [:]; @ObservationIgnored private var redactionMaps: [UUID: RedactionMap] = [:]; @ObservationIgnored private var probeFingerprints: Set<Data> = []
-    @ObservationIgnored private var memoryTurns: [UUID: Task<Void, Never>] = [:]; @ObservationIgnored private var appFlush: Task<Void, Never>?; @ObservationIgnored private var modelsCache: [MacRoute: (data: Data, at: Date)] = [:]
+    @ObservationIgnored private var preparingCancels: [UUID: (app: UUID, isMacUserApp: Bool, cancel: (Bool) -> Void, blockCloud: () -> Void)] = [:]
+    @ObservationIgnored private var memories: [SessionKey: Memory] = [:]; @ObservationIgnored private var memorySessionOrder: [SessionKey] = []
+    @ObservationIgnored private var redactionMaps: [SessionKey: RedactionMap] = [:]; @ObservationIgnored private var redactionSessionOrder: [SessionKey] = []; @ObservationIgnored private var probeFingerprints: Set<Data> = []
+    @ObservationIgnored private var memoryTurns: [SessionKey: Task<Void, Never>] = [:]; @ObservationIgnored private var appFlush: Task<Void, Never>?; @ObservationIgnored private var modelsCache: [MacRoute: (data: Data, at: Date)] = [:]
     @ObservationIgnored private var boxes: [UUID: (pass: String, fingerprint: Data, payment: Payment)] = [:]
 
-    private static let probeAppID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, modelsCacheTTL: TimeInterval = 60
+    private static let probeAppID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, modelsCacheTTL: TimeInterval = 60, maxSessionScopes = 64
     private static let cloudSwitchedOff = Failure(403, "private_cloud_off", "Private cloud was switched off for this app before sending. Try the request again.")
     private static let unreadable = Failure(502, "invalid_upstream_response", "The provider's answer did not read.")
     private nonisolated static let fallbackInputPerMillionUSD = 5.0, fallbackOutputPerMillionUSD = 15.0, defaultUnboundedOutputTokens = 4_096, minAllowedOutputTokens = 64
@@ -242,7 +262,7 @@ public final class Door {
     public func setPaused(_ paused: Bool) {
         guard isPaused != paused else { return }; isPaused = paused
         if paused {
-            let pending = Array(preparingCancels.values); preparingCancels.removeAll(); pending.forEach { $0.cancel() }
+            let pending = preparingCancels.filter { $0.value.isMacUserApp }; pending.keys.forEach { preparingCancels.removeValue(forKey: $0) }; pending.values.forEach { $0.cancel(false) }
             logger.notice("connected apps paused; cancelled \(pending.count, privacy: .public) queued request(s)")
         } else { logger.notice("connected apps resumed") }
     }
@@ -257,10 +277,10 @@ public final class Door {
         if let m = policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) { policy.modelOverride = m.isEmpty ? nil : m }
         var seen: Set<MacRoute> = []; policy.allowedAlternatives = policy.allowedAlternatives.filter { $0 != policy.route && seen.insert($0).inserted }
         updated[index].policy = policy; guard keep(updated, key: key) else { return false }
-        if policy.localOnly && !previous.localOnly { for p in preparingCancels.values where p.app == id { p.blockCloud() } }
+        if policy.localOnly && !previous.localOnly { for p in preparingCancels.values where p.isMacUserApp && p.app == id { p.blockCloud() } }
         if !previous.isPaused && policy.isPaused {
-            let keys = preparingCancels.compactMap { $0.value.app == id ? $0.key : nil }
-            keys.forEach { preparingCancels.removeValue(forKey: $0)?.cancel() }
+            let keys = preparingCancels.compactMap { $0.value.isMacUserApp && $0.value.app == id ? $0.key : nil }
+            keys.forEach { preparingCancels.removeValue(forKey: $0)?.cancel(false) }
             logger.notice("paused app \(updated[index].name, privacy: .public); cancelled \(keys.count, privacy: .public) queued request(s)")
         }
         return true
@@ -308,7 +328,9 @@ public final class Door {
 
     public func remove(_ id: UUID) {
         guard case .read(let key?) = access, keep(apps.filter { $0.id != id }, key: key) else { return }
-        memories[id] = nil; redactionMaps[id] = nil; permissionCenter.revokeAll(for: id)
+        memories = memories.filter { $0.key.app != id }; memorySessionOrder.removeAll { $0.app == id }
+        redactionMaps = redactionMaps.filter { $0.key.app != id }; redactionSessionOrder.removeAll { $0.app == id }
+        permissionCenter.revokeAll(for: id)
     }
 
     private func keep(_ apps: [AgentApp], key: SymmetricKey) -> Bool {
@@ -375,19 +397,47 @@ public final class Door {
         openGeneration &+= 1; openingTask?.cancel(); openingTask = nil; openingPort = nil
         listener?.cancel(); listener = nil; if state == .open { logger.info("door closed") }
         state = .closed; opened = nil; resumeOpenWaiters()
-        for c in boxes.keys { memories[c] = nil; memoryTurns[c] = nil }
-        redactionMaps = [:]; probeFingerprints.removeAll(); boxes = [:]
+        let pending = Array(preparingCancels.values); preparingCancels.removeAll(); pending.forEach { $0.cancel(true) }
         let active = Array(serving.values); active.forEach { $0.cancel() }; for t in active { await t.value }
+        for c in boxes.keys {
+            memories = memories.filter { $0.key.app != c }; memorySessionOrder.removeAll { $0.app == c }
+            memoryTurns = memoryTurns.filter { $0.key.app != c }
+        }
+        redactionMaps = [:]; redactionSessionOrder = []; probeFingerprints.removeAll(); boxes = [:]
         if let pending = appFlush { pending.cancel(); appFlush = nil; if case .read(let key?) = access { try? AgentStore(file: file, key: key).save(apps) } }
     }
 
-    private func rewriteInOrder(for app: UUID, asked: Asked) async throws(Failure) -> (identity: String, messages: [[UInt8]]) {
-        let prev = memoryTurns[app], (done, release) = AsyncStream<Void>.makeStream(), marker = Task { for await _ in done {} }
-        memoryTurns[app] = marker; defer { release.finish(); if memoryTurns[app] == marker { memoryTurns[app] = nil } }
+    private static func sanitizedSessionID(from headers: [String: String]) -> String? {
+        guard let raw = headers["x-cloak-session-id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let clean = String(raw.unicodeScalars.filter { $0.isASCII && $0.value >= 0x21 && $0.value <= 0x7E }.prefix(128))
+        return clean.isEmpty ? nil : clean
+    }
+
+    private static func requestsLocalOnly(headers: [String: String], model: String) -> Bool {
+        let hdr = headers["x-cloak-route"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "local"
+        let lower = model.lowercased()
+        return hdr || lower == "cloak-local-only" || lower == "cloak/cloak-local-only"
+    }
+
+    private func touchRedactionSession(_ key: SessionKey) {
+        guard key.session != nil else { return }
+        redactionSessionOrder.removeAll { $0 == key }; redactionSessionOrder.append(key)
+        while redactionSessionOrder.count > Self.maxSessionScopes { redactionMaps.removeValue(forKey: redactionSessionOrder.removeFirst()) }
+    }
+
+    private func touchMemorySession(_ key: SessionKey) {
+        guard key.session != nil else { return }
+        memorySessionOrder.removeAll { $0 == key }; memorySessionOrder.append(key)
+        while memorySessionOrder.count > Self.maxSessionScopes { memories.removeValue(forKey: memorySessionOrder.removeFirst()) }
+    }
+
+    private func rewriteInOrder(for sessionKey: SessionKey, asked: Asked) async throws(Failure) -> (identity: String, messages: [[UInt8]]) {
+        let prev = memoryTurns[sessionKey], (done, release) = AsyncStream<Void>.makeStream(), marker = Task { for await _ in done {} }
+        memoryTurns[sessionKey] = marker; defer { release.finish(); if memoryTurns[sessionKey] == marker { memoryTurns[sessionKey] = nil } }
         if let prev { await prev.value }; guard !Task.isCancelled else { throw Failure(503, "cloak_stopped", "Cloak was paused or stopped.") }
-        var memory = memories[app] ?? Memory(); let identity = memory.identity(for: asked.messages)
+        var memory = memories[sessionKey] ?? Memory(); let identity = memory.identity(for: asked.messages)
         let (messages, transcript) = try await memory.rewrite(asked, reword: parts.reword); memory.transcript = transcript
-        if apps.contains(where: { $0.id == app }) || boxes[app] != nil { memories[app] = memory }
+        if apps.contains(where: { $0.id == sessionKey.app }) || boxes[sessionKey.app] != nil { memories[sessionKey] = memory; touchMemorySession(sessionKey) }
         return (identity, messages)
     }
 
@@ -396,7 +446,7 @@ public final class Door {
         let p = Pass.make(); boxes[conversation] = (p, Pass.fingerprint(p), payment); return p
     }
     public func reworded(for conversation: UUID) -> String? {
-        guard boxes[conversation] != nil, let user = memories[conversation]?.transcript.last(where: { $0.user != nil })?.user else { return nil }
+        guard boxes[conversation] != nil, let user = memories[SessionKey(app: conversation, session: nil)]?.transcript.last(where: { $0.user != nil })?.user else { return nil }
         return Self.text(ofUser: user)
     }
     private nonisolated static func text(ofUser message: [UInt8]) -> String? {
@@ -445,6 +495,14 @@ public final class Door {
         var isAnthropic = false
         do {
             let (req, after) = try await HTTPRequest.head(connection); isAnthropic = req.path.hasPrefix("/v1/messages")
+            if side == .mac, let remote = try admitRemoteMCPBridge(req) {
+                let body = try await req.body(after: after, from: connection); limit.cancel()
+                let pol = parts.remoteMCPPolicy()
+                let dataDir = pol.dataDir.isEmpty ? file.deletingLastPathComponent().path : pol.dataDir
+                let resp = await LocalContextAPI.handleRemoteBridge(req, body: body, lease: remote, dataDir: dataDir, permissionCenter: permissionCenter, snapshot: parts.contextProvider(nil))
+                await answer(resp, on: connection, since: started)
+                return
+            }
             let (app, route) = try admit(req, from: side), body = try await req.body(after: after, from: connection); limit.cancel()
             await routing(req, body: body, for: app, route: route, from: side, on: connection, since: started)
         } catch let f as Failure { limit.cancel(); await answer(f.response(anthropic: isAnthropic), on: connection, since: started) }
@@ -459,17 +517,17 @@ public final class Door {
     private func routing(_ request: HTTPRequest, body: [UInt8], for app: UUID, route: MacRoute, from side: Side, on connection: some Link, since started: ContinuousClock.Instant) async {
         let isAnthropic = request.path.hasPrefix("/v1/messages"), preparingID = UUID()
         func finish(_ response: HTTPResponse, at stage: inout Routing) async { guard stage == .preparing || stage == .sending else { return }; await answer(response, on: connection, since: started); stage = .answered }
-        var pausedWhilePreparing = false, cloudBlockedWhilePreparing = false; defer { preparingCancels.removeValue(forKey: preparingID) }
+        var pausedWhilePreparing = false, stoppedWhilePreparing = false, cloudBlockedWhilePreparing = false; defer { preparingCancels.removeValue(forKey: preparingID) }
         await withTaskGroup(of: Routed.self) { group in
             group.addTask { await connection.ended(); return .ended }
             let routeTask = Task { await self.route(request, body: body, for: app, route: route, from: side) }
-            if side == .mac && app != Self.probeAppID {
-                preparingCancels[preparingID] = (app: app, cancel: { [weak self] in pausedWhilePreparing = true; routeTask.cancel(); connection.cancel(); _ = self }, blockCloud: { cloudBlockedWhilePreparing = true })
+            if app != Self.probeAppID {
+                preparingCancels[preparingID] = (app: app, isMacUserApp: side == .mac, cancel: { closing in if closing { stoppedWhilePreparing = true } else { pausedWhilePreparing = true }; routeTask.cancel(); connection.cancel() }, blockCloud: { cloudBlockedWhilePreparing = true })
             }
             group.addTask {
                 await withTaskCancellationHandler { await routeTask.value } onCancel: { routeTask.cancel() }
             }
-            var stage = Routing.preparing, activeSendTask: Task<Routed, Never>?, activeSendIsLocal = false
+            var stage = Routing.preparing, activeSendTask: Task<Routed, Never>?, activeSendIsLocal = false, activeSessionKey = SessionKey(app: app, session: nil)
             while let routed = await group.next() {
                 switch routed {
                 case .ended:
@@ -483,7 +541,8 @@ public final class Door {
                 case .answer(let res): preparingCancels.removeValue(forKey: preparingID); await finish(res, at: &stage)
                 case .stopped(let listed, let f):
                     preparingCancels.removeValue(forKey: preparingID)
-                    if pausedWhilePreparing {
+                    if stoppedWhilePreparing { note(listed) { $0.end(.stopped("Cloak stopped before send.")) }; await finish(Failure.stopped.response(anthropic: isAnthropic), at: &stage) }
+                    else if pausedWhilePreparing {
                         let appOnly = apps.first(where: { $0.id == app })?.policy.isPaused == true && !isPaused
                         note(listed) { $0.end(.stopped(appOnly ? "App paused before send." : "Connected apps paused before send.")) }
                         await finish(Failure(503, appOnly ? "app_paused" : "connected_apps_paused", appOnly ? "This app is paused in Cloak. Resume it in Connected Apps to send new requests." : "Connected apps are paused in Cloak.").response(anthropic: isAnthropic), at: &stage)
@@ -494,13 +553,15 @@ public final class Door {
                 case .ready(let ready):
                     preparingCancels.removeValue(forKey: preparingID)
                     let appPaused = side == .mac && app != Self.probeAppID && (apps.first(where: { $0.id == app })?.policy.isPaused == true)
-                    let refusal: Failure? = if side == .mac && app != Self.probeAppID && (isPaused || appPaused || pausedWhilePreparing) {
+                    let refusal: Failure? = if stoppedWhilePreparing || state != .open || Task.isCancelled {
+                        Failure.stopped
+                    } else if side == .mac && app != Self.probeAppID && (isPaused || appPaused || pausedWhilePreparing) {
                         appPaused && !isPaused ? Failure(503, "app_paused", "This app is paused in Cloak. Resume it in Connected Apps to send new requests.") : Failure(503, "connected_apps_paused", "Connected apps are paused in Cloak. Resume connected apps to send new requests.")
                     } else if let r = parts.routeAllowed(ready.way.route) { Failure(403, "security_profile_blocked", r) }
                     else if cloudBlockedWhilePreparing, ready.way.route.isCloud { Self.cloudSwitchedOff } else { nil }
                     if let refusal { await releaseBeforeSend(ready, endStage: .stopped(refusal.message), clearReceipt: true); await finish(refusal.response(anthropic: isAnthropic), at: &stage); continue }
                     guard stage == .preparing else { await releaseBeforeSend(ready, endStage: .left(paid: false), clearReceipt: false); continue }
-                    stage = .sending; activeSendIsLocal = (ready.way.route == .local); note(ready.listed) { $0.stage = .sending }
+                    stage = .sending; activeSendIsLocal = (ready.way.route == .local); activeSessionKey = ready.sessionKey; note(ready.listed) { $0.stage = .sending }
                     let sendTask = Task { await self.send(ready) }; activeSendTask = sendTask
                     group.addTask {
                         await withTaskCancellationHandler { await sendTask.value } onCancel: { sendTask.cancel() }
@@ -508,7 +569,7 @@ public final class Door {
                 case .sent(let listed, .success(let res)):
                     activeSendTask = nil; note(listed) { $0.end(stage == .unread ? .left(paid: true) : (stage == .dropped ? .left(paid: false) : .answered)) }; await finish(res, at: &stage)
                 case .sent(let listed, .failure(let f)):
-                    activeSendTask = nil; if ["tor_down", "tor_exit_blocked", "failed", "timed_out"].contains(f.code) { memories[app]?.rotateIdentity() }
+                    activeSendTask = nil; if ["tor_down", "tor_exit_blocked", "failed", "timed_out"].contains(f.code) { memories[activeSessionKey]?.rotateIdentity() }
                     note(listed) { $0.end(stage == .dropped ? .left(paid: false) : .stopped(f.message)) }; await finish(f.response(anthropic: isAnthropic), at: &stage)
                 }
             }
@@ -519,6 +580,24 @@ public final class Door {
         if let h = ready.permissionHoldID { permissionCenter.releaseInferenceBudgetHold(h) }
         if let r = ready.reservationID { await parts.spendLedger.release(reservationID: r, failed: false); spendSnapshot = await parts.spendLedger.snapshot() }
         note(ready.listed) { e in e.spendStatus = ready.reservationID != nil ? .released : e.spendStatus; if clearReceipt { e.sentReceipt = nil }; e.end(endStage) }
+    }
+
+    private func admitRemoteMCPBridge(_ request: HTTPRequest) throws(Failure) -> HermesRemoteMcpValidatedDTO? {
+        let rawPass: Substring
+        if let h = request.headers["authorization"], h.hasPrefix("Bearer ") { rawPass = h.dropFirst(7) }
+        else if let k = request.headers["x-api-key"], !k.isEmpty { rawPass = Substring(k) } else { return nil }
+        guard rawPass.hasPrefix("cloak-rmcp-") else { return nil }
+        guard request.headers["origin"] == nil, request.headers["sec-fetch-site"] != "cross-site" else { throw .origin }
+        guard request.path == "/v1/context/mcp" || request.path == "/v1/context/capabilities" else {
+            throw Failure(403, "remote_mcp_scope_violation", "Remote MCP Bridge tokens are restricted to /v1/context/mcp and cannot call LLM or billing endpoints.")
+        }
+        if isPaused { throw Failure(503, "connected_apps_paused", "Connected apps are paused in Cloak. Resume connected apps to allow Remote MCP requests.") }
+        let pol = parts.remoteMCPPolicy()
+        let dataDir = pol.dataDir.isEmpty ? file.deletingLastPathComponent().path : pol.dataDir
+        guard let validated = try? CloakFFI.validateHermesRemoteMCPToken(
+            dataDir: dataDir, token: String(rawPass), securityProfile: pol.securityProfile, offlineSessionEnforced: pol.offlineEnforced
+        ) else { throw .pass }
+        return validated
     }
 
     private func admit(_ request: HTTPRequest, from side: Side) throws(Failure) -> (UUID, MacRoute) {
@@ -551,14 +630,16 @@ public final class Door {
         return rec.policy.localOnly ? [.local] : configuredRoutes(primary: primary, policy: rec.policy)
     }
     private func configuredRoutes(primary: MacRoute, policy: AgentAppPolicy) -> [MacRoute] {
+        // Orbio Incognito must fail closed and never silently downgrade to non-attested routes.
+        if primary == .orbioIncognito { return [.orbioIncognito] }
         var seen: Set<MacRoute> = [primary], list = [primary]
         for alt in policy.allowedAlternatives where seen.insert(alt).inserted { list.append(alt) }
         if primary.isCloud { for a in parts.autoFailoverRoutes(primary) where a.isCloud && seen.insert(a).inserted { list.append(a) } }
         return list
     }
 
-    private func resolveRouteAndModels(primary: MacRoute, for app: UUID, from side: Side) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
-        let candidates = candidateRoutes(primary: primary, for: app, from: side); var firstRefusal: String?, firstFailure: Failure?
+    private func resolveRouteAndModels(primary: MacRoute, for app: UUID, from side: Side, forceLocalOnly: Bool = false) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
+        let candidates = forceLocalOnly ? [.local] : candidateRoutes(primary: primary, for: app, from: side); var firstRefusal: String?, firstFailure: Failure?
         for c in candidates {
             if c.isCloud, side == .mac, apps.first(where: { $0.id == app })?.policy.localOnly == true { continue }
             if let r = parts.routeAllowed(c) { firstRefusal = firstRefusal ?? r; continue }
@@ -637,7 +718,7 @@ public final class Door {
         case .near: fresh = try await fetch("near_unavailable", parts.nearModels)
         case .venice: fresh = try await fetch("venice_unavailable", parts.veniceModels)
         case .surplus: fresh = try await fetch("surplus_unavailable", parts.surplusModels)
-        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
+        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified:
             fresh = try await fetch("provider_unavailable") { try await parts.compatModels(route) }
         }
         if route != .local { modelsCache[route] = (fresh, .now) }; return fresh
@@ -646,7 +727,7 @@ public final class Door {
     private func resolveModel(route: MacRoute, askedModel: String, ordered: [String], forced: String?, side: Side, anthropic: Bool) throws(Failure) -> String {
         let ids = Set(ordered)
         switch route {
-        case .local, .near, .venice, .surplus, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
+        case .local, .near, .venice, .surplus, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified:
             let pref: String? = route == .venice ? parts.preferredVeniceModel() : (route == .surplus ? parts.preferredSurplusModel() : nil)
             if let forced, ids.contains(forced) { return forced }; if ids.contains(askedModel) { return askedModel }
             if let pref, ids.contains(pref) { return pref }; if let first = ordered.first { return first }
@@ -679,6 +760,9 @@ public final class Door {
         note(listed) { $0.model = clientModel; $0.projectName = projectName }
 
         var effectivePrimary = primaryRoute, scrubbedCount = 0, reroutedLocal = false
+        let forceLocalAux = Self.requestsLocalOnly(headers: request.headers, model: clientModel)
+        let sessionKey = SessionKey(app: app, session: Self.sanitizedSessionID(from: request.headers))
+        if forceLocalAux { effectivePrimary = .local }
         if policy.blockSecrets {
             var findings = PrivacyShield.scanRequestJSONForSecrets(Data(openAIBytes))
             if wire != .chatCompletions { let seen = Set(findings.map(\.kind)); findings += PrivacyShield.scanRequestJSONForSecrets(Data(body)).filter { !seen.contains($0.kind) } }
@@ -701,25 +785,29 @@ public final class Door {
             }
         }
 
-        let resolved = try await resolveRouteAndModels(primary: effectivePrimary, for: app, from: side), route = resolved.route; note(listed) { $0.route = route }
+        let resolved = try await resolveRouteAndModels(primary: effectivePrimary, for: app, from: side, forceLocalOnly: forceLocalAux || reroutedLocal), route = resolved.route; note(listed) { $0.route = route }
+        if route == .orbioIncognito && asked.streaming {
+            throw Failure(422, "capability_unsupported", "Orbio Incognito does not support streaming (`stream: true`). Select Orbio Gateway explicitly for streaming.")
+        }
         let appForced = appRecord?.policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines), globalForced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let forced = (appForced?.isEmpty == false ? appForced : nil) ?? (globalForced?.isEmpty == false ? globalForced : nil)
+        let rawForced = (appForced?.isEmpty == false ? appForced : nil) ?? (globalForced?.isEmpty == false ? globalForced : nil)
+        let forced = (forceLocalAux && primaryRoute.isCloud) ? nil : rawForced
         let effectiveModel = try resolveModel(route: route, askedModel: asked.model, ordered: resolved.ordered, forced: forced, side: side, anthropic: wire == .anthropic)
         let destination = "\(route.providerName) · \(effectiveModel.split(separator: "/").last.map(String.init) ?? effectiveModel)"
         note(listed) { $0.destination = destination; if effectiveModel != clientModel { $0.model = "\(clientModel) → \(effectiveModel)" } }
 
         let identity: String, messages: [[UInt8]], rewrittenLocally: Bool
-        if route == .local || route == .near {
-            identity = route == .local ? "local" : "near"; messages = asked.messages.map { Array(asked.bytes[$0.value.span]) }; rewrittenLocally = false; note(listed) { $0.reworded = 0 }
+        if route == .local || route == .near || route == .orbioIncognito || route == .openGradientPrivate {
+            identity = route == .local ? "local" : (route == .orbioIncognito ? "orbio-incognito" : (route == .openGradientPrivate ? "opengradient-ohttp" : "near")); messages = asked.messages.map { Array(asked.bytes[$0.value.span]) }; rewrittenLocally = false; note(listed) { $0.reworded = 0 }
         } else {
-            (identity, messages) = try await rewriteInOrder(for: app, asked: asked); let count = asked.messages.count { $0.draft != nil }; rewrittenLocally = count > 0; note(listed) { $0.reworded = count }
+            (identity, messages) = try await rewriteInOrder(for: sessionKey, asked: asked); let count = asked.messages.count { $0.draft != nil }; rewrittenLocally = count > 0; note(listed) { $0.reworded = count }
         }
         let pairs = await Self.pairs(asked, sent: messages); if let idx = requests.firstIndex(where: { $0.id == listed }), idx < Self.latest { requests[idx].messages = pairs }
 
         let way: Ready.Way
         switch route {
         case .local: way = .local; case .near: way = .near; case .venice: way = .venice(parts.venicePays()); case .surplus: way = .surplus; case .zkapi: way = .payer
-        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: way = .compat(route)
+        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified: way = .compat(route)
         case .tempo:
             let key = try await sealing()
             do { guard try await parts.wallet() != nil else { throw Failure(402, "no_wallet", "Cloak has no wallet yet. Create one in Chat, under Funds.") } }
@@ -728,24 +816,40 @@ public final class Door {
         }
 
         var outboundBody = asked.body(messages, modelOverride: effectiveModel == asked.model ? nil : effectiveModel)
-        var restoreAliases = false, effectivePolicy = policy, degradedReason: String?, appliedMap = RedactionMap(), maskedCount = 0
+        let headerLean = ["1", "true", "yes", "on"].contains((request.headers["x-cloak-lean"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        let headerBudget = (request.headers["x-cloak-thinking-budget"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Int((request.headers["x-cloak-thinking-budget"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+        let effBudget = headerBudget ?? appRecord?.policy.thinkingBudgetTokens
+        if route == .local, (appRecord?.policy.leanLocalMode == true || headerLean),
+           let rawReqStr = String(data: outboundBody, encoding: .utf8),
+           let pruned = try? CloakFFI.pruneLeanLocalRequest(requestJSON: rawReqStr),
+           pruned.estimatedTokensSaved > 0 {
+            outboundBody = Data(pruned.dataUtf8.utf8)
+            note(listed) { $0.leanTokensSaved = pruned.estimatedTokensSaved }
+        }
+        if route == .local, let b = effBudget, b >= 0,
+           let rawReqStr = String(data: outboundBody, encoding: .utf8),
+           let capped = try? CloakFFI.applyThinkingBudget(requestJSON: rawReqStr, budgetTokens: UInt32(b)), capped.applied {
+            outboundBody = Data(capped.dataUtf8.utf8)
+        }
+        let declaredTools: [String] = route == .local ? Self.extractDeclaredToolNames(from: outboundBody) : []
+        var restoreMap: RedactionMap?, effectivePolicy = policy, degradedReason: String?, appliedMap = RedactionMap(), maskedCount = 0
         if route == .local { effectivePolicy.neuralPII = false; if reroutedLocal { effectivePolicy.blockSecrets = false } }
         if effectivePolicy.isActive {
-            var map = redactionMaps[app] ?? RedactionMap()
+            var map = redactionMaps[sessionKey] ?? RedactionMap()
             let prot: PrivacyShield.RequestProtection
             do throws(Failure) { prot = try PrivacyShield.protectRequestJSONWithPolicy(outboundBody, map: &map, policy: effectivePolicy, neuralDetector: effectivePolicy.neuralPII ? parts.neuralDetector : nil) }
             catch { if error.code == "secret_blocked" { note(listed) { $0.blockedSecret = error.message } } else if error.code == "neural_pii_unavailable" { note(listed) { $0.privacyDegraded = error.message } }; throw error }
             outboundBody = prot.data; degradedReason = prot.degradedNeuralReason; maskedCount = prot.maskedCount; appliedMap = map
             if let degradedReason { note(listed) { $0.privacyDegraded = degradedReason } }
             if effectivePolicy.maskEntities {
-                if !map.isEmpty { redactionMaps[app] = map; restoreAliases = true }
+                if !map.isEmpty { redactionMaps[sessionKey] = map; touchRedactionSession(sessionKey); restoreMap = map }
                 if prot.maskedCount > 0 {
                     let snapMap = map, totalShielded = scrubbedCount + prot.maskedCount
                     note(listed) { e in e.shielded = totalShielded; e.messages = e.messages.map { AgentRequest.Message(written: $0.written, sent: snapMap.applyExistingAliases(to: $0.sent)) } }
                 }
             }
         }
-        guard !Task.isCancelled else { throw .stopped }
+        guard !Task.isCancelled, state == .open else { throw .stopped }
 
         var pricing = Self.modelPricing(in: resolved.modelList, for: effectiveModel)
         if route == .near && pricing == nil, let fb = NearModel.defaultCatalog.first(where: { $0.id == effectiveModel }), let i = fb.inputPricePerMillion, let o = fb.outputPricePerMillion {
@@ -762,12 +866,13 @@ public final class Door {
                 outgoingText: outText, wireMessages: wireMsgs, replacements: reps, replacementCount: max(maskedCount, reps.count),
                 includedContext: CloudIncludedContext(priorTurnCount: max(0, wireMsgs.count - 1), projectName: projectName, privateTermsCount: effectivePolicy.privateTerms.count,
                                                       localContextExcludedNote: "Sent by \(appRecord?.name ?? "Connected App") through Cloak. Cloak applied the Firewall before sending."),
-                spending: CloudSpendingSummary(method: spendMethod, detail: spendDetail), rewrittenLocally: rewrittenLocally, restoresInReply: restoreAliases, degradedNotice: degradedReason)
+                spending: CloudSpendingSummary(method: spendMethod, detail: spendDetail), rewrittenLocally: rewrittenLocally, restoresInReply: restoreMap != nil, degradedNotice: degradedReason)
             note(listed) { $0.sentReceipt = SentCloudReceipt(from: prepared, sentAt: .now) }
         }
         let readyWire: Ready.WireFormat = switch wire { case .chatCompletions: .chatCompletions; case .anthropic: .anthropic(model: clientModel); case .responses: .responses(model: clientModel) }
-        return Ready(app: app, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
-                     estimatedMaxMicroUSD: estMax, pricing: pricing, restoreAliases: restoreAliases, degradedPrivacyReason: degradedReason, way: way)
+        return Ready(app: app, sessionKey: sessionKey, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
+                     estimatedMaxMicroUSD: estMax, pricing: pricing, restoreMap: restoreMap, degradedPrivacyReason: degradedReason, way: way,
+                     declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets)
     }
 
     private func authorizeSpendIfCloud(route: MacRoute, way: Ready.Way, outboundBody: inout Data, pricing: ModelPricing?, app: UUID, side: Side, appRecord: AgentApp?, listed: AgentRequest.ID, effectivePolicy: PrivacyShieldPolicy) async throws(Failure) -> (UInt64, UUID?, UUID?, String, String) {
@@ -786,8 +891,8 @@ public final class Door {
         let plan = Self.planSpendAndCapOutput(body: outboundBody, pricing: pricing, fallbackMinMicroUSD: route == .near ? 1_000 : parts.requestMaxMicroUSD(route == .zkapi ? .zkapi : .tempo), policyEnabled: !caps.isEmpty, effectiveCapMicroUSD: caps.min() ?? .max)
         outboundBody = plan.body; let est = plan.estimatedMaxMicroUSD, estStr = ArcUSDC(microUnits: est).formattedUSD
         let venicePays: VeniceChat.Pays? = if case .venice(let p) = way { p } else { nil }
-        let funding: SpendFundingKind = (route == .near || route.isCompatCloud || venicePays == .key) ? .accountCredit : .walletPayment
-        let netID: PaymentNetwork.ID? = switch route { case .zkapi: .ethereum; case .venice: venicePays == .key ? nil : .base; case .surplus: .base; case .near, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: nil; case .tempo, .local: .tempo }
+        let funding: SpendFundingKind = (route == .near || route == .openGradientPrivate || (route.isCompatCloud && route != .openGradientVerified) || venicePays == .key) ? .accountCredit : .walletPayment
+        let netID: PaymentNetwork.ID? = switch route { case .zkapi: .ethereum; case .venice: venicePays == .key ? nil : .base; case .surplus, .openGradientVerified: .base; case .near, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate: nil; case .tempo, .local: .tempo }
         let spec = netID.map(PaymentNetwork.network(for:))
         let (slug, asset, method, detail): (String, String, String, String) = switch route {
         case .zkapi: ("zkapi", "ETH", "Ethereum ETH deposit (zkAPI)", "Reserved up to \(estStr) (pending settlement).")
@@ -795,11 +900,17 @@ public final class Door {
                        funding == .accountCredit ? "Reserved up to \(estStr) compute budget (Venice account credits)." : "Reserved up to \(estStr) (pending settlement).")
         case .surplus: ("surplus", spec?.stableAsset ?? "USDC", "Surplus · Base USDC x402 / API key", "Reserved up to \(estStr) (Surplus Base USDC x402 / API key).")
         case .near: ("near", "NEAR credits", "NEAR AI account (API key)", "Reserved up to \(estStr) compute budget (NEAR AI account · \(Near.encryptionLabel)).")
+        case .orbioIncognito:
+            ("orbio_incognito", "Orbio credits", "Orbio account (OAuth · Incognito attested)", "Reserved up to \(estStr) local spend budget (Orbio Incognito attested private text).")
+        case .orbioGateway:
+            ("orbio_gateway", "Orbio credits", "Orbio account (OAuth · Standard Gateway)", "Reserved up to \(estStr) local spend budget (Orbio Standard Gateway).")
+        case .openGradientPrivate: ("opengradient_private", "OpenGradient account", "OpenGradient Private (OHTTP · no wallet)", "Reserved up to \(estStr) local spend budget (OpenGradient OHTTP).")
+        case .openGradientVerified: ("opengradient_verified", "OPG", "OpenGradient Verified (Base $OPG x402)", "Reserved up to \(estStr) local spend budget (OpenGradient Base $OPG Permit2).")
         case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
             (route.rawValue, "\(route.providerName) credits", "\(route.providerName) account (API key)", "Reserved up to \(estStr) local spend budget (\(route.providerName) account).")
         case .tempo, .local: ("boundless", spec?.stableAsset ?? "USDC.e", "Tempo USDC.e wallet (Boundless)", "Reserved up to \(estStr) (pending settlement).")
         }
-        let leaves = route == .near ? (effectivePolicy.maskEntities ? "E2EE & alias-shielded prompt" : "E2EE prompt (\(Near.encryptionLabel))") : (effectivePolicy.maskEntities ? "Rewritten & alias-shielded prompt" : "Rewritten prompt only")
+        let leaves = (route == .near || route == .orbioIncognito || route == .openGradientPrivate) ? (effectivePolicy.maskEntities ? "Encrypted & alias-shielded prompt" : (route == .orbioIncognito ? "E2EE attested prompt (Orbio Incognito)" : (route == .openGradientPrivate ? "OHTTP HPKE-sealed prompt (OpenGradient TEE)" : "E2EE prompt (\(Near.encryptionLabel))"))) : (effectivePolicy.maskEntities ? "Rewritten & alias-shielded prompt" : "Rewritten prompt only")
         let quote = SpendQuote(idempotencyKey: listed.uuidString, appID: side == .mac ? app : nil, service: "Connected App · \(appRecord?.name ?? "Connected App")",
                                provider: slug, network: netID, expectedChainID: spec?.chainID, asset: asset, maxMicroUSD: est, leavesThisMac: leaves, fundingKind: funding)
         let holdID: UUID?
@@ -885,26 +996,50 @@ public final class Door {
                 catch let s as SurplusStop {
                     if !s.sent { definitePreCharge = true }; logger.error("door Surplus stopped: \(s.kind.rawValue, privacy: .public) \(s.text, privacy: .private)")
                     if s.kind == .badKey { throw Failure(401, "surplus_auth_failed", s.text) }
-                    if [.noFunds, .exceedsTurnSpendCap, .permit2AllowanceRequired].contains(s.kind) { throw Failure(402, "surplus_\(s.kind.rawValue)", s.text) }
+                    if [.noFunds, .exceedsTurnSpendCap, .networkNotAllowed, .permit2AllowanceRequired].contains(s.kind) { throw Failure(402, "surplus_\(s.kind.rawValue)", s.text) }
                     throw Failure(s.sent ? 502 : 503, "surplus_\(s.kind.rawValue)", s.text)
                 } catch let f as Failure { if f.code == "surplus_unavailable" { definitePreCharge = true }; throw f }
                 catch { logger.error("door Surplus completion failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "surplus_failed", error.localizedDescription) }
             case .compat(let r):
                 dispatchedPaid = true
                 do { completion = try await parts.compatComplete(r, ready.body, ready.identity) }
-                catch let f as Failure { if f.code == "provider_unavailable" || f.code == "engy_no_eligible_worker" || f.code == "chutes_attestation_failed" { definitePreCharge = true }; throw f }
+                catch let f as Failure { if f.code == "provider_unavailable" || f.code == "engy_no_eligible_worker" || f.code == "chutes_attestation_failed" || Self.isDefinitePreChargeFailure(f) { definitePreCharge = true }; throw f }
                 catch { logger.error("door \(r.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "provider_failed", error.localizedDescription) }
             }
             providerResponded = true; var completionData = completion
-            if ready.restoreAliases, let map = redactionMaps[ready.app], !map.isEmpty {
+            if ready.way.route == .local, !ready.declaredTools.isEmpty,
+               let compStr = String(data: completionData, encoding: .utf8),
+               let healed = try? CloakFFI.healLocalToolCalls(completionJSON: compStr, declaredTools: ready.declaredTools, scanSecrets: ready.scanSecretsOnHeal),
+               healed.healedCount > 0 || healed.strippedMarkupCount > 0 {
+                completionData = Data(healed.dataUtf8.utf8)
+                if healed.healedCount > 0 { note(ready.listed) { $0.healedToolCalls = healed.healedCount } }
+            }
+            if ready.way.route == .local,
+               let compStr = String(data: completionData, encoding: .utf8),
+               let guarded = try? CloakFFI.guardCompletionLoops(completionJSON: compStr), guarded.trimmedTokens > 0 {
+                completionData = Data(guarded.dataUtf8.utf8)
+                note(ready.listed) { $0.loopTrimmedTokens = guarded.trimmedTokens }
+            }
+            if let map = ready.restoreMap ?? redactionMaps[ready.sessionKey], !map.isEmpty {
                 let (restored, count) = PrivacyShield.restoreCompletionJSON(completionData, map: map); completionData = restored
                 if count > 0 { note(ready.listed) { $0.restoredPlaceholderCount = count; $0.sentReceipt?.restoredPlaceholderCount = count } }
+            }
+            let parsedUsage = Self.parseTokenUsage(from: completionData)
+            if let u = parsedUsage {
+                note(ready.listed) { e in
+                    e.promptTokens = u.prompt; e.completionTokens = u.completion
+                    e.cachedPromptTokens = u.cached; e.cacheWriteTokens = u.cacheWrite; e.cacheHitPercent = u.hitPct
+                    if let existing = e.sentReceipt?.usage {
+                        e.sentReceipt?.usage = existing.withTokens(prompt: u.prompt, completion: u.completion, cachedInput: u.cached, cacheWrite: u.cacheWrite, cachedIncluded: u.cachedIncluded)
+                    }
+                }
             }
             var response = switch ready.wire {
             case .anthropic(let m): try Anthropic.answer(completionData, requestedModel: m, streaming: ready.streaming)
             case .responses(let m): try Responses.answer(completionData, requestedModel: m, streaming: ready.streaming)
             case .chatCompletions: try Asked.answer(completionData, streaming: ready.streaming)
             }
+            if let pct = parsedUsage?.hitPct { response.headers.append(("X-Cloak-Prompt-Cache-Hit-Pct", String(pct))) }
             if ready.degradedPrivacyReason != nil { response.headers.append(("X-Cloak-Privacy-Mode", "degraded-regex-only")) }
             if let resID = ready.reservationID { await settleReservation(ready: ready, reservationID: resID, completion: completion, tempoVoucherDeltaMicroUSD: tempoDelta) }
             let targetModel = (try? JSONSerialization.jsonObject(with: ready.body) as? [String: Any])?["model"] as? String
@@ -923,7 +1058,9 @@ public final class Door {
         func commitSettled(_ amount: UInt64, source: SpendCostSource, diem: UInt64? = nil, usd: UInt64? = nil, receipt: CloudUsageReceipt, detail: String) async {
             await parts.spendLedger.settle(reservationID: reservationID, actualMicroUSD: amount, costSource: source, diemCreditsMicroUSD: diem, usdCreditsMicroUSD: usd)
             spendSnapshot = await parts.spendLedger.snapshot()
-            note(ready.listed) { e in e.chargedMicroUSD = amount; e.spendStatus = .settled; e.sentReceipt?.usage = receipt; e.sentReceipt?.spending = CloudSpendingSummary(method: receipt.spendingSummaryMethod, detail: detail) }
+            let u = Self.parseTokenUsage(from: completion)
+            let enriched = u.map { receipt.withTokens(prompt: $0.prompt, completion: $0.completion, cachedInput: $0.cached, cacheWrite: $0.cacheWrite, cachedIncluded: $0.cachedIncluded) } ?? receipt
+            note(ready.listed) { e in e.chargedMicroUSD = amount; e.spendStatus = .settled; e.sentReceipt?.usage = enriched; e.sentReceipt?.spending = CloudSpendingSummary(method: enriched.spendingSummaryMethod, detail: detail) }
         }
         func commitAmbiguous(_ receipt: CloudUsageReceipt, detail: String) async {
             await parts.spendLedger.markAmbiguous(reservationID: reservationID); spendSnapshot = await parts.spendLedger.snapshot()
@@ -961,8 +1098,10 @@ public final class Door {
             await commitEstOrUnres(.walletPayment, rail: "Ethereum ETH deposit (zkAPI)", noteFn: { "Estimated \($0) compute value from token counts (settled in ETH from your zkAPI deposit)." }, detailFn: { "Estimated \($0) compute usage from zkAPI ETH deposit (reserved up to \(resStr))." },
                                    unres: .unresolvedZkAPI(reason: "provider omitted token counts"), unresDetail: "Usage unknown — Anon Inference omitted token counts (conservatively counted up to \(resStr)).")
         case .compat(let r):
-            let rail = "\(r.providerName) account (API key)"
-            await commitEstOrUnres(.accountCredit, rail: rail, noteFn: { "Estimated \($0) compute value from \(r.providerName) token counts (no wallet transfer)." }, detailFn: { "Estimated \($0) compute usage on \(r.providerName) (reserved up to \(resStr))." },
+            let isWallet = r == .openGradientVerified
+            let rail = isWallet ? "OpenGradient · Base $OPG x402" : "\(r.providerName) account (API key)"
+            let funding: SpendFundingKind = isWallet ? .walletPayment : .accountCredit
+            await commitEstOrUnres(funding, rail: rail, noteFn: { "Estimated \($0) compute value from \(r.providerName) token counts\(isWallet ? " (Base $OPG x402)" : " (no wallet transfer)")." }, detailFn: { "Estimated \($0) compute usage on \(r.providerName) (reserved up to \(resStr))." },
                                    unres: .unresolvedProvider(rail: rail, reason: "provider omitted cost or token counts"), unresDetail: "Usage unknown — \(r.providerName) omitted cost/tokens (conservatively counted up to \(resStr)).")
         }
         let entry = requests.first(where: { $0.id == ready.listed })
@@ -986,7 +1125,7 @@ public final class Door {
                 switch ready.way {
                 case .venice(let p): e.sentReceipt?.usage = .unresolvedVenice(pays: p); case .surplus: e.sentReceipt?.usage = .unresolvedSurplus()
                 case .wallet: e.sentReceipt?.usage = .unresolvedBoundless(); case .near: e.sentReceipt?.usage = .unresolvedNear()
-                case .payer: e.sentReceipt?.usage = .unresolvedZkAPI(); case .compat(let r): e.sentReceipt?.usage = .unresolvedProvider(rail: "\(r.providerName) account (API key)"); case .local: break
+                case .payer: e.sentReceipt?.usage = .unresolvedZkAPI(); case .compat(let r): e.sentReceipt?.usage = .unresolvedProvider(rail: r == .openGradientVerified ? "OpenGradient · Base $OPG x402" : "\(r.providerName) account (API key)"); case .local: break
                 }
             }
             if let existing = e.sentReceipt?.spending {
@@ -1000,7 +1139,16 @@ public final class Door {
     }
 
     internal nonisolated static func isDefinitePreChargeFailure(_ error: Failure) -> Bool {
-        [400, 401, 402, 403, 404, 429].contains(error.status) || ["no_funds", "no_wallet", "model_not_found", "model_unavailable"].contains(error.code)
+        [400, 401, 402, 403, 404, 422, 429].contains(error.status) || [
+            "no_funds", "no_wallet", "model_not_found", "model_unavailable", "capability_unsupported",
+            "orbio_tor_not_qualified", "orbio_worker_unavailable", "orbio_trust_policy_outdated",
+            "orbio_broker_blocked", "orbio_not_connected", "orbio_scope_required", "orbio_profile_blocked",
+            "orbio_incognito_unavailable", "orbio_gateway_unavailable",
+            "opengradient_not_configured", "opengradient_tor_not_qualified",
+            "opengradient_profile_blocked", "opengradient_wallet_missing",
+            "opengradient_payment_pending", "opengradient_budget_rejected",
+            "opengradient_disallowed_url", "opengradient_unsupported",
+        ].contains(error.code)
     }
     private nonisolated static func safeMicroUSD(tokens: Int, ratePerMillion: Double) -> UInt64 {
         guard tokens > 0, ratePerMillion.isFinite, ratePerMillion > 0 else { return 0 }
@@ -1027,6 +1175,26 @@ public final class Door {
             return (body, max(fallbackMinMicroUSD, protoCap, inCost.saturatingAdd(UInt64(ceil(Double(minAllowedOutputTokens) * outRate))), effectiveCapMicroUSD.saturatingAdd(1)))
         }
         return (body, max(fallbackMinMicroUSD, protoCap, inCost.saturatingAdd(UInt64(ceil(Double(defaultUnboundedOutputTokens) * outRate)))))
+    }
+    private struct ParsedTokenUsage: Sendable {
+        let prompt, completion, cached, cacheWrite, hitPct: Int?
+        let cachedIncluded: Bool
+    }
+    private nonisolated static func parseTokenUsage(from completion: Data) -> ParsedTokenUsage? {
+        guard let u = (try? JSONSerialization.jsonObject(with: completion) as? [String: Any])?["usage"] as? [String: Any] else { return nil }
+        let prompt = (u["prompt_tokens"] as? Int) ?? (u["input_tokens"] as? Int)
+        let comp = (u["completion_tokens"] as? Int) ?? (u["output_tokens"] as? Int)
+        let details = u["prompt_tokens_details"] as? [String: Any]
+        let cached = (details?["cached_tokens"] as? Int) ?? (u["cache_read_input_tokens"] as? Int)
+        let write = (u["cache_creation_input_tokens"] as? Int) ?? (details?["cache_write_tokens"] as? Int)
+        guard prompt != nil || comp != nil || cached != nil else { return nil }
+        let cachedIncluded = (u["cache_read_input_tokens"] == nil)
+        let hitPct: Int? = {
+            guard let c = cached, c > 0 else { return nil }
+            let denom = cachedIncluded ? max(prompt ?? 0, c) : (prompt ?? 0) + c + (write ?? 0)
+            return denom > 0 ? min(100, (c * 100) / denom) : nil
+        }()
+        return ParsedTokenUsage(prompt: prompt, completion: comp, cached: cached, cacheWrite: write, hitPct: hitPct, cachedIncluded: cachedIncluded)
     }
     private nonisolated static func estimatedMicroUSDFromUsage(from completion: Data, pricing: ModelPricing?) -> UInt64? {
         guard let u = (try? JSONSerialization.jsonObject(with: completion) as? [String: Any])?["usage"] as? [String: Any] else { return nil }
@@ -1080,6 +1248,11 @@ public final class Door {
     private static func orderedIDs(_ list: Data) -> [String]? {
         guard let data = try? GoJSON.read([UInt8](list)).members?["data"], case .array(let models) = data.value else { return nil }
         return models.compactMap { if case .string(let id)? = $0.members?["id"]?.value { id } else { nil } }
+    }
+    private nonisolated static func extractDeclaredToolNames(from body: Data) -> [String] {
+        guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let tools = root["tools"] as? [[String: Any]] else { return [] }
+        return tools.compactMap { (($0["function"] as? [String: Any])?["name"] as? String) ?? ($0["name"] as? String) }
     }
 }
 

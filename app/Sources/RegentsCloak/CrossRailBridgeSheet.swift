@@ -104,8 +104,8 @@ struct CrossRailBridgeSheet: View {
         }
         .onChange(of: destination) { invalidateQuote(clearError: true) }
         .onChange(of: amountText) { invalidateQuote(clearError: false) }
-        .onChange(of: useCustomRecipient) { invalidateQuote(clearError: false) }
-        .onChange(of: customRecipient) { invalidateQuote(clearError: false) }
+        .onChange(of: useCustomRecipient) { invalidateQuote(clearError: true) }
+        .onChange(of: customRecipient) { invalidateQuote(clearError: true) }
     }
 
     private var routeSection: some View {
@@ -174,6 +174,7 @@ struct CrossRailBridgeSheet: View {
                     if quote.executionKind == .baseEip3009Permit { StatusPill("Gasless", .ready) }
                 }
             }
+            if !boundParams.recipient.isEmpty { CopyableAddressRow("Recipient", value: boundParams.recipient, copyTitle: "Copy recipient address") }
             if let depAddr = quote.depositAddress { CopyableAddressRow("Relay deposit address", value: depAddr, copyTitle: "Copy deposit address") }
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "eye").foregroundStyle(.orange).padding(.top, 1).accessibilityHidden(true)

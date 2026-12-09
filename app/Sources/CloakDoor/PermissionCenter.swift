@@ -1,5 +1,6 @@
 import CloakChat
 import CloakControl
+import Darwin
 import Foundation
 import Observation
 import os
@@ -153,6 +154,10 @@ public final class PermissionCenter {
     public static let maxAuditEvents = 200
     public enum InferenceBudgetReservation: Equatable, Sendable { case notRequired, reserved(holdID: UUID, maxMicroUSD: UInt64), exhausted(remainingMicroUSD: UInt64) }
     private struct ActiveBudgetHold { let appID: UUID; let grantIDs: [UUID]; let maxMicroUSD: UInt64 }
+    private struct FileStamp: Equatable {
+        let inode: UInt64, size: Int64, mtimeSec: Int, mtimeNsec: Int
+        static func read(_ url: URL) -> FileStamp? { var st = stat(); return stat(url.path, &st) == 0 ? FileStamp(inode: st.st_ino, size: st.st_size, mtimeSec: st.st_mtimespec.tv_sec, mtimeNsec: st.st_mtimespec.tv_nsec) : nil }
+    }
 
     public private(set) var grants: [PermissionGrant] = []
     public private(set) var auditLog: [PermissionAuditEvent] = []
@@ -162,38 +167,63 @@ public final class PermissionCenter {
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private var activeBudgetHolds: [UUID: ActiveBudgetHold] = [:]
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.door", category: "permissions")
+    @ObservationIgnored private var grantsStamp: FileStamp?; @ObservationIgnored private var auditStamp: FileStamp?
     private var grantsURL: URL { folder.appending(path: "grants.json") }
     private var auditURL: URL { folder.appending(path: "audit.json") }
 
-    public init(folder: URL = PermissionCenter.defaultFolder, now: @escaping @Sendable () -> Date = { .now }) {
-        self.folder = folder; self.now = now
+    public init(folder: URL = PermissionCenter.defaultFolder, now: @escaping @Sendable () -> Date = { .now }) { self.folder = folder; self.now = now; reloadFromDiskIfChanged() }
+    @discardableResult public func reloadFromDiskIfChanged() -> Bool { let g = reloadGrantsIfChanged(), a = reloadAuditIfChanged(); return g || a }
+    private static func decodeFile<T: Decodable>(_ type: T.Type, at url: URL) -> T? {
+        guard let d = try? Data(contentsOf: url) else { return nil }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601; return try? dec.decode(type, from: d)
+    }
+    @discardableResult private func reloadGrantsIfChanged() -> Bool {
+        let s = FileStamp.read(grantsURL); guard s != grantsStamp else { return false }
+        guard let s else { grants = []; grantsStamp = nil; return true }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        if FileManager.default.fileExists(atPath: grantsURL.path) {
+        do {
+            let d = try Data(contentsOf: grantsURL)
             do {
-                let d = try Data(contentsOf: grantsURL)
-                do { grants = try dec.decode([PermissionGrant].self, from: d) }
-                catch {
-                    let backup = CorruptFileQuarantine.save(d, beside: grantsURL)
-                    logger.error("corrupt permission grants quarantined at \(backup?.lastPathComponent ?? "none", privacy: .public): \(error.localizedDescription, privacy: .public)")
-                    lastPersistenceError = "Corrupt permission grants file was quarantined."
-                }
+                grants = try dec.decode([PermissionGrant].self, from: d)
+                grantsStamp = s
             } catch {
-                logger.error("unreadable permission grants file: \(error.localizedDescription, privacy: .public)")
-                lastPersistenceError = error.localizedDescription
+                let backup = CorruptFileQuarantine.save(d, beside: grantsURL)
+                logger.error("corrupt permission grants quarantined at \(backup?.lastPathComponent ?? "none", privacy: .public): \(error.localizedDescription, privacy: .public)")
+                lastPersistenceError = "Corrupt permission grants file was quarantined."
+                grants = []
+                grantsStamp = s
             }
+        } catch {
+            logger.error("unreadable permission grants file: \(error.localizedDescription, privacy: .public)")
+            lastPersistenceError = error.localizedDescription
+            grants = []
         }
-        if FileManager.default.fileExists(atPath: auditURL.path) {
+        return true
+    }
+    @discardableResult private func reloadAuditIfChanged() -> Bool {
+        let s = FileStamp.read(auditURL); guard s != auditStamp else { return false }
+        guard let s else { auditLog = []; auditStamp = nil; return true }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        do {
+            let d = try Data(contentsOf: auditURL)
             do {
-                let d = try Data(contentsOf: auditURL)
-                do { auditLog = try dec.decode([PermissionAuditEvent].self, from: d) }
-                catch {
-                    let backup = CorruptFileQuarantine.save(d, beside: auditURL)
-                    logger.error("corrupt permission audit log quarantined at \(backup?.lastPathComponent ?? "none", privacy: .public): \(error.localizedDescription, privacy: .public)")
-                }
+                auditLog = try dec.decode([PermissionAuditEvent].self, from: d)
+                auditStamp = s
+                return true
             } catch {
-                logger.error("unreadable permission audit log: \(error.localizedDescription, privacy: .public)")
+                let backup = CorruptFileQuarantine.save(d, beside: auditURL)
+                logger.error("corrupt permission audit log quarantined at \(backup?.lastPathComponent ?? "none", privacy: .public): \(error.localizedDescription, privacy: .public)")
+                auditStamp = s
+                return false
             }
+        } catch {
+            logger.error("unreadable permission audit log: \(error.localizedDescription, privacy: .public)")
+            return false
         }
+    }
+    private func currentGrantsWithoutMutating() -> [PermissionGrant] {
+        let s = FileStamp.read(grantsURL); guard s != grantsStamp else { return grants }
+        return s == nil ? [] : (Self.decodeFile([PermissionGrant].self, at: grantsURL) ?? [])
     }
 
     private func heldMicroUSD(for grantID: UUID) -> UInt64 {
@@ -207,13 +237,14 @@ public final class PermissionCenter {
         let held = heldMicroUSD(for: grant.id); return rem > held ? (rem - held) : 0
     }
 
-    public var activeGrants: [PermissionGrant] { let t = now(); return grants.filter { $0.isActive(at: t) } }
-    public func activeGrants(for appID: UUID) -> [PermissionGrant] { let t = now(); return grants.filter { $0.appID == appID && $0.isActive(at: t) } }
+    public var activeGrants: [PermissionGrant] { let t = now(); return currentGrantsWithoutMutating().filter { $0.isActive(at: t) } }
+    public func activeGrants(for appID: UUID) -> [PermissionGrant] { reloadGrantsIfChanged(); let t = now(); return grants.filter { $0.appID == appID && $0.isActive(at: t) } }
     public func activeInferenceBudgetRemainingMicroUSD(for appID: UUID) -> UInt64? {
-        let t = now(); return grants.filter { $0.appID == appID && $0.isNonBudgetActive(at: t) }.compactMap(availableRemainingMicroUSD).min()
+        reloadGrantsIfChanged(); let t = now(); return grants.filter { $0.appID == appID && $0.isNonBudgetActive(at: t) }.compactMap(availableRemainingMicroUSD).min()
     }
 
     public func reserveInferenceBudget(for appID: UUID, maxMicroUSD: UInt64) -> InferenceBudgetReservation {
+        reloadGrantsIfChanged()
         let t = now(), budgeted = grants.filter { $0.appID == appID && $0.isNonBudgetActive(at: t) && $0.inferenceBudgetMicroUSD != nil }
         guard !budgeted.isEmpty else { return .notRequired }
         let minAvail = budgeted.compactMap(availableRemainingMicroUSD).min() ?? 0
@@ -232,6 +263,7 @@ public final class PermissionCenter {
     public func releaseInferenceBudgetHold(_ holdID: UUID) { activeBudgetHolds.removeValue(forKey: holdID) }
 
     private func applyBudgetCharge(grantIDs: [UUID], microUSD: UInt64) {
+        reloadGrantsIfChanged()
         guard microUSD > 0 else { return }; var changed = false
         for i in grants.indices where grantIDs.contains(grants[i].id) && grants[i].inferenceBudgetMicroUSD != nil {
             let (s, ov) = grants[i].inferenceSpentMicroUSD.addingReportingOverflow(microUSD)
@@ -241,7 +273,7 @@ public final class PermissionCenter {
     }
 
     public func recordInferenceSpend(for appID: UUID, microUSD: UInt64) {
-        let t = now(); applyBudgetCharge(grantIDs: grants.filter { $0.appID == appID && $0.isActive(at: t) }.map(\.id), microUSD: microUSD)
+        reloadGrantsIfChanged(); let t = now(); applyBudgetCharge(grantIDs: grants.filter { $0.appID == appID && $0.isActive(at: t) }.map(\.id), microUSD: microUSD)
     }
 
     public func authorize(
@@ -249,6 +281,7 @@ public final class PermissionCenter {
         requestedCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases),
         folderNames: [String] = [], outputDestinationLabel: String? = nil, allowedOutputFolder: String? = nil
     ) async -> PermissionCheckResult {
+        reloadGrantsIfChanged()
         let current = now(), cleanPurpose = Self.sanitizedPurpose(purpose, fallbackScope: scope)
         if scope.isHardBlocked {
             recordAudit(appID: appID, appName: appName, endpoint: endpoint, scope: scope, purpose: cleanPurpose, verdict: .deniedForbiddenScope, detail: "\(scope.title) is not permitted via Context API.")
@@ -299,6 +332,7 @@ public final class PermissionCenter {
     }
 
     public func revoke(grantID: UUID) {
+        reloadGrantsIfChanged()
         guard let idx = grants.firstIndex(where: { $0.id == grantID }) else { return }
         let target = grants[idx]; grants[idx].revokedAt = now()
         activeBudgetHolds = activeBudgetHolds.filter { !$0.value.grantIDs.contains(grantID) }
@@ -317,6 +351,7 @@ public final class PermissionCenter {
     public func clearAuditLog() { auditLog = []; persist(auditLog, to: auditURL) }
 
     public func appendOutcomeAudit(appID: UUID, appName: String, endpoint: String, scope: AgentPermissionScope, purpose: String?, detail: String) {
+        reloadAuditIfChanged()
         guard let idx = auditLog.firstIndex(where: { $0.appID == appID && $0.endpoint == endpoint && $0.scope == scope && $0.verdict.isAllowed }),
               now().timeIntervalSince(auditLog[idx].timestamp) < 5 else { return }
         let e = auditLog[idx]
@@ -325,6 +360,7 @@ public final class PermissionCenter {
     }
 
     private func revokeMatching(_ predicate: (PermissionGrant) -> Bool) {
+        reloadGrantsIfChanged()
         let t = now(); var changed = false
         for i in grants.indices where predicate(grants[i]) && grants[i].isActive(at: t) { grants[i].revokedAt = t; changed = true }
         if changed { persist(grants, to: grantsURL) }
@@ -335,6 +371,7 @@ public final class PermissionCenter {
         allowedFolders: [String] = [], allowedOutputFolder: String? = nil, inferenceBudgetMicroUSD: UInt64? = nil,
         purpose: String?, duration: PermissionDuration, at timestamp: Date
     ) -> PermissionGrant {
+        reloadGrantsIfChanged()
         let grant = PermissionGrant(appID: appID, appName: appName, scopes: scopes, allowedProfileCategories: allowedProfileCategories, allowedFolders: allowedFolders, allowedOutputFolder: allowedOutputFolder, inferenceBudgetMicroUSD: inferenceBudgetMicroUSD, purpose: purpose, duration: duration, createdAt: timestamp)
         guard !grant.scopes.isEmpty else { return grant }
         grants.insert(grant, at: 0)
@@ -344,6 +381,7 @@ public final class PermissionCenter {
     }
 
     private func recordAudit(appID: UUID, appName: String, endpoint: String, scope: AgentPermissionScope, purpose: String?, verdict: PermissionAuditEvent.Verdict, detail: String) {
+        reloadAuditIfChanged()
         auditLog.insert(PermissionAuditEvent(timestamp: now(), appID: appID, appName: appName, endpoint: endpoint, scope: scope, purpose: purpose, verdict: verdict, detail: detail), at: 0)
         if auditLog.count > Self.maxAuditEvents { auditLog.removeLast(auditLog.count - Self.maxAuditEvents) }
         persist(auditLog, to: auditURL)
@@ -364,6 +402,7 @@ public final class PermissionCenter {
             if !fm.fileExists(atPath: marker.path) { fm.createFile(atPath: marker.path, contents: Data(), attributes: [.posixPermissions: 0o600]) }
             let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.prettyPrinted, .sortedKeys]
             try Places.writeOwnerOnlyAtomically(try enc.encode(value), to: url, excludeFromBackup: true)
+            if url == grantsURL { grantsStamp = FileStamp.read(grantsURL) } else if url == auditURL { auditStamp = FileStamp.read(auditURL) }
             lastPersistenceError = nil
         } catch {
             logger.error("failed to persist \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")

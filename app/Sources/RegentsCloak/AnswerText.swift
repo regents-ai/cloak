@@ -63,6 +63,7 @@ struct AnswerText: View {
     private static func inlineMathSpans(_ latex: String) -> AttributedString {
         let runs = LatexMath.inlineRuns(latex)
         guard !runs.isEmpty else { return AttributedString(latex) }
+        if runs.count == 1, runs[0].text == latex, !runs[0].italic, !runs[0].bold, !runs[0].monospaced, runs[0].role == .normal { return AttributedString(latex) }
         var out = AttributedString()
         let scale = NSFont.preferredFont(forTextStyle: .body).pointSize / 13
         for run in runs {

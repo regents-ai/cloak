@@ -1,0 +1,16 @@
+{
+  "name": "@regents-cloak/orbio-incognito-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-network sandboxed stdio JSON-RPC worker for Orbio Incognito attested private text.",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "scripts": {
+    "test": "node --test test/worker.test.mjs"
+  },
+  "dependencies": {
+    "@orbiodotso/incognito": "0.1.0-alpha.9"
+  }
+}

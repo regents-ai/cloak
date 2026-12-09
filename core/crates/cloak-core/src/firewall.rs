@@ -202,6 +202,18 @@ impl FirewallSettingsSnapshot {
             boundless_attribution: false,
         }
     }
+
+    /// Strictest fail-closed snapshot used when an existing `config.json` cannot be read or parsed.
+    pub const fn fail_closed_defaults() -> Self {
+        Self {
+            security_profile: SecurityProfile::LocalOnly,
+            rewrite_mode: FirewallRewriteMode::Automatic,
+            near_tor: true,
+            near_require_signature: true,
+            clipboard_secret_guard: true,
+            ..Self::fresh_defaults()
+        }
+    }
 }
 
 impl Default for FirewallSettingsSnapshot {

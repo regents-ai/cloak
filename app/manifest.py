@@ -13,6 +13,7 @@ PARTS = [("kernel", "guest/Image"), ("initrd", "guest/initrd.gz"), ("tor", "tor/
 OPTIONAL_VMLX_PARTS = [("vmlx_worker", "worker/cloak-worker-vmlx"), ("vmlx_metallib", "worker/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib")]
 OPTIONAL_NANO_PARTS = [("nano_worker", "worker/cloak-worker-nano"), ("nano_engine", "worker/nano"), ("nano_preset", "worker/inkling-safe.json")]
 OPTIONAL_PPV2_PARTS = [("ppv2_node", "anon_funds_ppv2/node"), ("ppv2_worker", "anon_funds_ppv2/worker/src/worker.mjs")]
+OPTIONAL_ORBIO_PARTS = [("orbio_node", "orbio_incognito/node"), ("orbio_worker", "orbio_incognito/worker/src/worker.mjs")]
 OPTIONAL_ZCASH_BASE_PARTS = [("zcash_wallet", "anon_funds_zcash/cloak-zcash-wallet")]
 OPTIONAL_ZCASH_SAPLING_PARTS = [("zcash_sapling_spend", "anon_funds_zcash/params/sapling-spend.params"), ("zcash_sapling_output", "anon_funds_zcash/params/sapling-output.params")]
 
@@ -69,6 +70,7 @@ def main() -> None:
     has_vmlx = all(part_file(p, path).is_file() for p, path in OPTIONAL_VMLX_PARTS)
     has_nano = all(part_file(p, path).is_file() for p, path in OPTIONAL_NANO_PARTS)
     has_ppv2 = all(part_file(p, path).is_file() for p, path in OPTIONAL_PPV2_PARTS)
+    has_orbio = all(part_file(p, path).is_file() for p, path in OPTIONAL_ORBIO_PARTS)
     has_zcash = all(part_file(p, path).is_file() for p, path in OPTIONAL_ZCASH_BASE_PARTS)
     has_zcash_sapling = has_zcash and all(part_file(p, path).is_file() for p, path in OPTIONAL_ZCASH_SAPLING_PARTS)
     answer_models = sorted(
@@ -77,7 +79,7 @@ def main() -> None:
     )
     if release["model"] not in [m["name"] for m in answer_models]:
         raise SystemExit(f"{release['model']}, the model that rewords, is not a model that answers in reference/models.json")
-    parts = list(PARTS) + (list(OPTIONAL_VMLX_PARTS) if has_vmlx else []) + (list(OPTIONAL_NANO_PARTS) if has_nano else []) + (list(OPTIONAL_PPV2_PARTS) if has_ppv2 else []) + (list(OPTIONAL_ZCASH_BASE_PARTS) if has_zcash else []) + (list(OPTIONAL_ZCASH_SAPLING_PARTS) if has_zcash_sapling else [])
+    parts = list(PARTS) + (list(OPTIONAL_VMLX_PARTS) if has_vmlx else []) + (list(OPTIONAL_NANO_PARTS) if has_nano else []) + (list(OPTIONAL_PPV2_PARTS) if has_ppv2 else []) + (list(OPTIONAL_ORBIO_PARTS) if has_orbio else []) + (list(OPTIONAL_ZCASH_BASE_PARTS) if has_zcash else []) + (list(OPTIONAL_ZCASH_SAPLING_PARTS) if has_zcash_sapling else [])
     manifest = {
         "release": release["release"], "build": build, "cloak_memory": round(release["cloak_memory_gib"] * 2**30),
         "model": release["model"], "answer_models": answer_models,

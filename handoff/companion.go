@@ -12,9 +12,11 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -173,6 +175,65 @@ func loadOptionalTLSConfig(certPath, keyPath string) (*tls.Config, string, error
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{cert},
 	}, pin, nil
+}
+
+func currentHandoffSANIPs() []net.IP {
+	seen := map[string]bool{"127.0.0.1": true, "::1": true}
+	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil && !ipNet.IP.IsMulticast() && !ipNet.IP.IsUnspecified() {
+				ip := ipNet.IP
+				if ip4 := ip.To4(); ip4 != nil { ip = ip4 }
+				if k := ip.String(); !seen[k] { seen[k] = true; ips = append(ips, ip) }
+			}
+		}
+	}
+	return ips
+}
+
+func loadOrCreateTLSConfig(storagePath, certPath, keyPath string) (*tls.Config, string, error) {
+	if strings.TrimSpace(certPath) != "" || strings.TrimSpace(keyPath) != "" {
+		return loadOptionalTLSConfig(certPath, keyPath)
+	}
+	keyFile, certFile := storagePath+".tls.key", storagePath+".tls.crt"
+	var priv *ecdsa.PrivateKey
+	if raw, err := os.ReadFile(keyFile); err == nil {
+		if blk, _ := pem.Decode(raw); blk != nil {
+			if k, err := x509.ParseECPrivateKey(blk.Bytes); err == nil { priv = k }
+		}
+	}
+	if priv == nil {
+		var err error
+		if priv, err = ecdsa.GenerateKey(elliptic.P256(), crand.Reader); err != nil { return nil, "", err }
+		der, err := x509.MarshalECPrivateKey(priv)
+		if err != nil { return nil, "", err }
+		if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil { return nil, "", err }
+	}
+	ips := currentHandoffSANIPs()
+	reuse := false
+	if cert, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil && len(cert.Certificate) > 0 {
+		if leaf, err := x509.ParseCertificate(cert.Certificate[0]); err == nil && time.Now().Add(30*24*time.Hour).Before(leaf.NotAfter) {
+			have := map[string]bool{}
+			for _, ip := range leaf.IPAddresses { have[ip.String()] = true }
+			reuse = true
+			for _, ip := range ips { if !have[ip.String()] { reuse = false; break } }
+		}
+	}
+	if !reuse {
+		serial, err := crand.Int(crand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+		if err != nil { return nil, "", err }
+		tmpl := &x509.Certificate{
+			SerialNumber: serial, Subject: pkix.Name{CommonName: "cloak-handoff"},
+			NotBefore: time.Now().Add(-5 * time.Minute), NotAfter: time.Now().Add(730 * 24 * time.Hour),
+			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			DNSNames: []string{"localhost", "cloak.local"}, IPAddresses: ips,
+		}
+		der, err := x509.CreateCertificate(crand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+		if err != nil { return nil, "", err }
+		if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil { return nil, "", err }
+	}
+	return loadOptionalTLSConfig(certFile, keyFile)
 }
 
 func decodeKeyOrSigBytes(raw string) ([]byte, error) {

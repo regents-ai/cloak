@@ -188,7 +188,15 @@ public final class DarkbloomMode {
     public var hardwareRoom: Double? { snapshot?.memory.pinBudgetGb.map { $0 - Double(cloakMemory) / 1_073_741_824 } }
     public var room: Double? { hardwareRoom.map { ServingQoS.effectiveIdleRAMBudgetGB(policy: parts.qosPolicy(), hardwareRoomGB: $0) } }
     public var selectedModelMemoryGB: Double? { recommended.flatMap(Self.need) }
-    public var resourcePolicyNeedsApply: Bool { isOn && alsoServe && appliedLaunchSignature != nil && appliedLaunchSignature != parts.qosPolicy().launchFlagSignature }
+    public var supportsComputeCap: Bool { found?.flags.contains(Darkbloom.computeCapFlag) == true }
+    public var resourcePolicyNeedsApply: Bool {
+        guard isOn && alsoServe else { return false }
+        let p = parts.qosPolicy(), cap = supportsComputeCap
+        if let applied = appliedLaunchSignature { return applied != p.launchFlagSignature(supportsComputeCap: cap) }
+        guard let job = setup.job, let liveInUse = job.allowWhileInUse else { return false }
+        let wantInUse = ServingQoS.shouldServeWhileInUse(policy: p, modelMemoryGB: selectedModelMemoryGB)
+        return liveInUse != wantInUse || (!wantInUse && job.meFirstIdleMinutes.map { $0 != p.idleAfterMinutes } == true) || (cap && (job.computePercent ?? 100) != (wantInUse ? p.inUseComputePercent : p.idleComputePercent))
+    }
     public var cloakMemory: UInt64 { parts.cloakMemory() }
 
     public var startBlock: String? {
@@ -297,11 +305,12 @@ public final class DarkbloomMode {
         guard startBlock == nil, let found, let model = recommended else { return }
         startTask?.cancel(); startGeneration &+= 1; let gen = startGeneration
         failure = nil; lastCloakActionAt = .now; lastChangeFromCLI = false; starting = true
-        let policy = parts.qosPolicy()
+        let policy = parts.qosPolicy(), cap = supportsComputeCap
+        let allowInUse = ServingQoS.shouldServeWhileInUse(policy: policy, modelMemoryGB: Self.need(model))
         let args = Darkbloom.startArguments(
-            model: model.id, alsoServe: alsoServe, allowWhileInUse: ServingQoS.shouldServeWhileInUse(policy: policy, modelMemoryGB: Self.need(model)),
-            meFirstIdleMinutes: policy.idleAfterMinutes, availableFlags: found.flags)
-        appliedLaunchSignature = policy.launchFlagSignature
+            model: model.id, alsoServe: alsoServe, allowWhileInUse: allowInUse,
+            meFirstIdleMinutes: policy.idleAfterMinutes, computePercent: cap ? (allowInUse ? policy.inUseComputePercent : policy.idleComputePercent) : nil, availableFlags: found.flags)
+        appliedLaunchSignature = policy.launchFlagSignature(supportsComputeCap: cap)
         startTask = Task {
             do throws(DarkbloomFailure) {
                 try await parts.run(found.binary, args, "Couldn't start")
@@ -315,7 +324,16 @@ public final class DarkbloomMode {
     }
 
     private func resetStartState() { startTask?.cancel(); startGeneration &+= 1; starting = false; lastCloakActionAt = .now; lastChangeFromCLI = false; lastSetupReadAt = nil }
-    public func stop() { resetStartState(); ask(.stop, failing: "Couldn't stop") }
+    public func stop() { appliedLaunchSignature = nil; resetStartState(); ask(.stop, failing: "Couldn't stop") }
+
+    public func stopNetworkServingForQuit() async {
+        let p = parts.qosPolicy(); guard p.pauseOnBattery || p.pauseOnHighThermal || p.quietHoursEnabled else { return }
+        var servingNet = alsoServe || setup.job?.mode == .both || setup.job?.mode == .network
+        if !servingNet, setup.job == nil, parts.isDaemonAlive() { let s = await parts.readSetup(false); servingNet = s.job?.mode == .both || s.job?.mode == .network }
+        guard servingNet, let ctrl = found?.control ?? (try? parts.discoverControl()) else { return }
+        appliedLaunchSignature = nil; resetStartState()
+        await withTaskGroup(of: Void.self) { g in g.addTask { _ = try? await ctrl.act(.stop) }; g.addTask { try? await Task.sleep(for: .seconds(3)) }; _ = await g.next(); g.cancelAll() }
+    }
     public func downloadModel(_ id: String? = nil) { guard let target = id ?? recommended?.id else { return }; selectModel(target); ask(.download(model: target), failing: "Download failed") }
     public func cancelDownload(_ operationID: String? = nil) { guard let targetID = operationID ?? download?.id else { return }; ask(.cancel(operation: targetID), failing: "Couldn't cancel") }
     public func removeModel(_ id: String? = nil) { guard let target = id ?? recommended?.id else { return }; ask(.remove(model: target), failing: "Couldn't remove") }
@@ -413,10 +431,13 @@ public final class DarkbloomMode {
         var condition = parts.hostCondition()
         if condition.selectedModelMemoryGB == nil { condition.selectedModelMemoryGB = selectedModelMemoryGB }
         lastHostCondition = condition
-        let decision = ServingQoS.evaluate(policy: parts.qosPolicy(), condition: condition); qosDecision = decision
+        let policy = parts.qosPolicy(), decision = ServingQoS.evaluate(policy: policy, condition: condition); qosDecision = decision
         switch decision {
         case .pause: if alsoServe, isOn, !pausedByQoS { pausedByQoS = true; return (true, false) }
         case .allow:
+            if alsoServe, isOn, !starting, !pausedByQoS, setup.job?.allowWhileInUse == true,
+               !ServingQoS.shouldServeWhileInUse(policy: policy, modelMemoryGB: selectedModelMemoryGB),
+               ServingQoS.isMacIdle(policy: policy, condition: condition) == false { pausedByQoS = true; return (true, false) }
             if pausedByQoS {
                 if isDrainingStop { if isMonitoringQoS { rescheduleQoSBoundaryTimer(overrideDelay: parts.reconnectDelay) }; return (false, true) }
                 pausedByQoS = false; if alsoServe, !localBurstYielded, !isOn, startBlock == nil { start() }

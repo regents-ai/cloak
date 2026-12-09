@@ -125,6 +125,8 @@ fn map_route_to_mac(route: ProjectRoutePreference) -> &'static str {
         ProjectRoutePreference::OpenRouter => "openRouter", ProjectRoutePreference::Engy => "engy",
         ProjectRoutePreference::DeepInfra => "deepInfra", ProjectRoutePreference::AkashMl => "akashMl",
         ProjectRoutePreference::Chutes => "chutes",
+        ProjectRoutePreference::OpenGradientPrivate => "openGradientPrivate",
+        ProjectRoutePreference::OpenGradientVerified => "openGradientVerified",
     }
 }
 
@@ -137,6 +139,8 @@ fn parse_route_flexible(raw: Option<&str>) -> ProjectRoutePreference {
         "openRouter" | "openrouter" => ProjectRoutePreference::OpenRouter,
         "engy" => ProjectRoutePreference::Engy, "deepInfra" | "deepinfra" => ProjectRoutePreference::DeepInfra,
         "akashMl" | "akashml" => ProjectRoutePreference::AkashMl, "chutes" => ProjectRoutePreference::Chutes,
+        "openGradientPrivate" | "opengradient_private" | "opengradient" => ProjectRoutePreference::OpenGradientPrivate,
+        "openGradientVerified" | "opengradient_verified" => ProjectRoutePreference::OpenGradientVerified,
         _ => ProjectRoutePreference::KeepCurrent,
     }
 }
@@ -164,14 +168,11 @@ fn encode_portable_v2_payload(bundle: &IntelligenceBundle, stored_files: Vec<Sto
             AiProfileEntryStatus::Pending => "pending",
         };
         json!({
-            "id": entry.id.to_string().to_uppercase(),
-            "category": entry.category.as_str(),
-            "text": entry.text,
-            "isEnabled": bundle.profile.enabled_categories.contains(&entry.category),
+            "id": entry.id.to_string().to_uppercase(), "category": entry.category.as_str(), "text": entry.text,
+            "isEnabled": entry.status == AiProfileEntryStatus::Approved && bundle.profile.enabled_categories.contains(&entry.category),
             "reviewState": review_state,
             "provenance": { "kind": map_source_to_mac_kind(&entry.source), "sourceTitle": Value::Null, "sourceDate": Value::Null, "quote": Value::Null, "flags": [] },
-            "createdAt": datetime_to_apple_ref_secs(entry.created_at),
-            "updatedAt": datetime_to_apple_ref_secs(entry.updated_at),
+            "createdAt": datetime_to_apple_ref_secs(entry.created_at), "updatedAt": datetime_to_apple_ref_secs(entry.updated_at),
         })
     }).collect();
 
@@ -235,28 +236,33 @@ fn decode_flexible_v2_payload(plaintext: &[u8]) -> Result<(Vec<StoredFile>, Inte
 
     let mut profile = AiProfileData::default();
     if let Some(prof) = intel.get("profile") {
+        let has_explicit_cats = prof.get("enabledCategories").is_some();
         if let Some(cats) = prof.get("enabledCategories").and_then(|v| serde_json::from_value(v.clone()).ok()) {
             profile.enabled_categories = cats;
         }
         if let Some(entries) = prof.get("entries").and_then(Value::as_array) {
             profile.entries.extend(entries.iter().filter_map(|e| serde_json::from_value::<AiProfileEntry>(e.clone()).ok()));
         } else if let Some(items) = prof.get("items").and_then(Value::as_array) {
+            let (mut seen_cats, mut enabled_cats) = (HashSet::new(), HashSet::new());
             for item in items {
                 let review = str_field(item, "reviewState").unwrap_or("approved");
                 let text = str_field(item, "text").unwrap_or("").trim().to_string();
                 let Some(cat) = str_field(item, "category").and_then(|c| serde_json::from_value::<AiProfileCategory>(json!(c)).ok()) else { continue };
-                if review == "dismissed" || text.is_empty() {
-                    continue;
-                }
+                if review == "dismissed" || text.is_empty() { continue; }
+                let is_enabled = item.get("isEnabled").and_then(Value::as_bool).unwrap_or(true);
+                seen_cats.insert(cat);
+                if is_enabled { enabled_cats.insert(cat); }
+                // CR2-1: Never flip Mac-hidden (`isEnabled: false`) items back to shared (`Approved`).
+                let status = if review == "pending" || !is_enabled { AiProfileEntryStatus::Pending } else { AiProfileEntryStatus::Approved };
                 profile.entries.push(AiProfileEntry {
-                    id: uuid_field(item),
-                    category: cat,
-                    text,
-                    status: if review == "pending" { AiProfileEntryStatus::Pending } else { AiProfileEntryStatus::Approved },
+                    id: uuid_field(item), category: cat, text, status,
                     source: item.get("provenance").and_then(|p| str_field(p, "kind")).unwrap_or("manual").into(),
                     created_at: parse_flexible_datetime(item.get("createdAt")),
                     updated_at: parse_flexible_datetime(item.get("updatedAt")),
                 });
+            }
+            if !has_explicit_cats {
+                for cat in seen_cats { if !enabled_cats.contains(&cat) { profile.enabled_categories.remove(&cat); } }
             }
         }
     }
@@ -572,6 +578,13 @@ mod tests {
                             "isEnabled": true, "reviewState": "dismissed",
                             "provenance": { "kind": "manual", "flags": [] },
                             "createdAt": ts, "updatedAt": ts
+                        },
+                        {
+                            "id": "55555555-2222-4333-8444-555555555555", "category": "my_projects",
+                            "text": "Hidden on Mac must stay unshared on Windows/Linux.",
+                            "isEnabled": false, "reviewState": "approved",
+                            "provenance": { "kind": "manual", "flags": [] },
+                            "createdAt": ts, "updatedAt": ts
                         }
                     ]
                 },
@@ -606,9 +619,10 @@ mod tests {
         let opened = open_archive_bytes(&envelope, "correct-horse-battery-staple").unwrap();
         assert_eq!(opened.version, 2);
         let intel = opened.intelligence.unwrap();
-        assert_eq!(intel.profile.entries.len(), 1);
-        assert_eq!(intel.profile.entries[0].category, AiProfileCategory::HowIWork);
-        assert_eq!(intel.profile.entries[0].source, "claude");
+        assert_eq!(intel.profile.entries.len(), 2);
+        assert_eq!((intel.profile.entries[0].category, intel.profile.entries[0].status, intel.profile.entries[0].source.as_str()), (AiProfileCategory::HowIWork, AiProfileEntryStatus::Approved, "claude"));
+        assert_eq!((intel.profile.entries[1].category, intel.profile.entries[1].status), (AiProfileCategory::MyProjects, AiProfileEntryStatus::Pending));
+        assert!(!intel.profile.enabled_categories.contains(&AiProfileCategory::MyProjects));
         assert_eq!(intel.projects.len(), 1);
         assert_eq!(intel.projects[0].route, ProjectRoutePreference::Tempo);
         let inbox = intel.inbox_items.unwrap();

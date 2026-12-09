@@ -35,13 +35,39 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
     public enum Status: String, Codable, Sendable, Equatable { case settled, estimated, unresolved }
     public let fundingKind: SpendFundingKind, costSource: SpendCostSource, status: Status
     public let computeValueMicroUSD: UInt64?, diemCreditsMicroUSD: UInt64?, usdCreditsMicroUSD: UInt64?, ethSpentGwei: UInt64?, railLabel: String?, note: String
+    public let promptTokens: Int?, completionTokens: Int?, cachedInputTokens: Int?, cacheWriteTokens: Int?, cachedIncludedInPrompt: Bool?
 
     public init(
         fundingKind: SpendFundingKind, costSource: SpendCostSource, status: Status, computeValueMicroUSD: UInt64?,
-        diemCreditsMicroUSD: UInt64? = nil, usdCreditsMicroUSD: UInt64? = nil, ethSpentGwei: UInt64? = nil, railLabel: String? = nil, note: String
+        diemCreditsMicroUSD: UInt64? = nil, usdCreditsMicroUSD: UInt64? = nil, ethSpentGwei: UInt64? = nil, railLabel: String? = nil, note: String,
+        promptTokens: Int? = nil, completionTokens: Int? = nil, cachedInputTokens: Int? = nil, cacheWriteTokens: Int? = nil, cachedIncludedInPrompt: Bool? = nil
     ) {
         self.fundingKind = fundingKind; self.costSource = costSource; self.status = status; self.computeValueMicroUSD = computeValueMicroUSD
         self.diemCreditsMicroUSD = diemCreditsMicroUSD; self.usdCreditsMicroUSD = usdCreditsMicroUSD; self.ethSpentGwei = ethSpentGwei; self.railLabel = railLabel; self.note = note
+        self.promptTokens = promptTokens; self.completionTokens = completionTokens; self.cachedInputTokens = cachedInputTokens; self.cacheWriteTokens = cacheWriteTokens; self.cachedIncludedInPrompt = cachedIncludedInPrompt
+    }
+
+    public func withTokens(prompt: Int?, completion: Int?, cachedInput: Int?, cacheWrite: Int?, cachedIncluded: Bool = true) -> CloudUsageReceipt {
+        CloudUsageReceipt(
+            fundingKind: fundingKind, costSource: costSource, status: status, computeValueMicroUSD: computeValueMicroUSD,
+            diemCreditsMicroUSD: diemCreditsMicroUSD, usdCreditsMicroUSD: usdCreditsMicroUSD, ethSpentGwei: ethSpentGwei, railLabel: railLabel, note: note,
+            promptTokens: prompt ?? promptTokens, completionTokens: completion ?? completionTokens,
+            cachedInputTokens: cachedInput ?? cachedInputTokens, cacheWriteTokens: cacheWrite ?? cacheWriteTokens,
+            cachedIncludedInPrompt: cachedIncluded
+        )
+    }
+
+    public var cacheHitPercent: Int? {
+        guard let cached = cachedInputTokens, cached > 0 else { return nil }
+        let inc = cachedIncludedInPrompt ?? true
+        let denom = inc ? max(promptTokens ?? 0, cached) : (promptTokens ?? 0) + cached + (cacheWriteTokens ?? 0)
+        return denom > 0 ? min(100, (cached * 100) / denom) : nil
+    }
+
+    public var cacheSummaryText: String? {
+        guard let cached = cachedInputTokens, cached > 0 else { return nil }
+        let k = cached >= 1_000 ? String(format: "%.1fk", Double(cached) / 1000.0) : "\(cached)"
+        return cacheHitPercent.map { "Cache hit \($0)% (\(k) tok)" } ?? "\(k) cached tok"
     }
 
     private static func estimatedMicroUSD(promptTokens: Int?, answerTokens: Int?, inputPerMillionUSD: Decimal?, outputPerMillionUSD: Decimal?) -> UInt64? {
@@ -82,7 +108,13 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
     }
 
     public static func unresolvedBoundless(reason: String? = nil) -> CloudUsageReceipt { unresolved(fundingKind: .walletPayment, rail: "Tempo USDC.e wallet (Boundless)", subject: "Tempo USDC.e charge", reason: reason) }
-    public static func unresolvedSurplus(reason: String? = nil) -> CloudUsageReceipt { unresolved(fundingKind: .walletPayment, rail: "Surplus · Base USDC x402 / Key", subject: "Surplus charge", reason: reason) }
+    public static func forSurplusCompletion(pays: SurplusChat.Pays, buyerCostMicro: UInt64?, promptTokens: Int?, answerTokens: Int?, inputPerMillionUSD: Decimal? = nil, outputPerMillionUSD: Decimal? = nil) -> CloudUsageReceipt {
+        let fk: SpendFundingKind = pays == .key ? .accountCredit : .walletPayment, rail = pays == .key ? "Surplus API key" : "Base USDC wallet (Surplus x402)"
+        if let cost = buyerCostMicro { return CloudUsageReceipt(fundingKind: fk, costSource: .reported, status: .settled, computeValueMicroUSD: cost, usdCreditsMicroUSD: pays == .key ? cost : nil, railLabel: rail, note: "\(ArcUSDC(microUnits: cost).formattedUSD) via Surplus (\(pays == .key ? "Surplus account" : "Base USDC x402")).") }
+        if let est = estimatedMicroUSD(promptTokens: promptTokens, answerTokens: answerTokens, inputPerMillionUSD: inputPerMillionUSD, outputPerMillionUSD: outputPerMillionUSD) { return CloudUsageReceipt(fundingKind: fk, costSource: .estimated, status: .estimated, computeValueMicroUSD: est, railLabel: rail, note: "Estimated \(ArcUSDC(microUnits: est).formattedUSD) compute value from token counts (Surplus omitted cost).") }
+        return CloudUsageReceipt(fundingKind: fk, costSource: .unknown, status: .unresolved, computeValueMicroUSD: nil, railLabel: rail, note: "Surplus did not return request cost; exact spend is unknown.")
+    }
+    public static func unresolvedSurplus(pays: SurplusChat.Pays = .wallet, reason: String? = nil) -> CloudUsageReceipt { unresolved(fundingKind: pays == .key ? .accountCredit : .walletPayment, rail: pays == .key ? "Surplus API key" : "Base USDC wallet (Surplus x402)", subject: "Surplus charge", reason: reason) }
 
     public static func forNearCompletion(promptTokens: Int?, answerTokens: Int?, inputPerMillionUSD: Decimal? = nil, outputPerMillionUSD: Decimal? = nil) -> CloudUsageReceipt {
         let rail = "NEAR AI account (API key)"

@@ -1,7 +1,8 @@
-import { useId, useMemo, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, CheckCircle2, Clock, Copy, Info, Loader2, Lock, ShieldAlert, ShieldCheck } from "lucide-react";
 import { encodeQrCode, qrMatrixToSvgPath } from "../lib/qrCode";
 import { useCopyText, useQuoteCountdown } from "../lib/hooks";
+import { formatCountdown, formatInt } from "../lib/format";
 import { summarizeTechnicalError, type PrivacyHint } from "../lib/shieldedWallet";
 import { StatusPill, Switch } from "./Controls";
 
@@ -60,9 +61,9 @@ export const MetricStrip = ({ items, cols = "grid-cols-2 sm:grid-cols-4", classN
   <dl className={`grid divide-y sm:divide-y-0 sm:divide-x divide-hairline rounded-[8px] border border-hairline bg-subtle tabular-nums ${cols} ${className}`}>
     {items.map((i) => (
       <div key={i.label} className="px-3 py-2 min-w-0">
-        <dt className="text-[11px] text-muted truncate">{i.label}</dt>
-        <dd className={`mt-0.5 text-[13px] font-semibold truncate ${i.mono ? "font-mono-cloak" : ""} ${i.tone ? TONE_TEXT[i.tone] : ""}`}>{i.value}</dd>
-        {i.sub && <p className="mt-0.5 text-[11px] text-sec truncate">{i.sub}</p>}
+        <dt className="text-[11px] text-muted truncate" title={i.label}>{i.label}</dt>
+        <dd title={typeof i.value === "string" || typeof i.value === "number" ? String(i.value) : undefined} className={`mt-0.5 text-[13px] font-semibold [overflow-wrap:anywhere] ${i.mono ? "font-mono-cloak" : ""} ${i.tone ? TONE_TEXT[i.tone] : ""}`}>{i.value}</dd>
+        {i.sub && <p title={typeof i.sub === "string" || typeof i.sub === "number" ? String(i.sub) : undefined} className="mt-0.5 text-[11px] text-sec truncate">{i.sub}</p>}
       </div>
     ))}
   </dl>
@@ -70,8 +71,8 @@ export const MetricStrip = ({ items, cols = "grid-cols-2 sm:grid-cols-4", classN
 
 export const KeyValueRow = ({ label, value, mono = false, badge, actions, className = "" }: { label: ReactNode; value: ReactNode; mono?: boolean; badge?: ReactNode; actions?: ReactNode; className?: string }) => (
   <div className={`flex flex-wrap items-center justify-between gap-2 text-[12px] ${className}`}>
-    <span className="text-sec">{label}</span>
-    <span className="flex items-center gap-1.5 min-w-0"><span className={`font-medium tabular-nums truncate ${mono ? "font-mono-cloak" : ""}`}>{value}</span>{badge}{actions}</span>
+    <span className="shrink-0 text-sec">{label}</span>
+    <span className="flex max-w-full items-center gap-1.5 min-w-0"><span title={typeof value === "string" || typeof value === "number" ? String(value) : undefined} className={`font-medium tabular-nums truncate ${mono ? "font-mono-cloak" : ""}`}>{value}</span>{badge}{actions}</span>
   </div>
 );
 
@@ -105,8 +106,8 @@ export function CopyButton({ value, label = "Copy", copiedLabel = "Copied", aria
   const { copiedKey, copy } = useCopyText((msg) => onAnnounce?.(announceMsg && msg.startsWith("Copied") ? announceMsg : msg));
   const copied = copiedKey !== null;
   return (
-    <button type="button" onClick={() => void copy(value, label)} aria-label={ariaLabel ?? label} className={`${className} inline-flex items-center gap-1.5`}>
-      {copied ? <Check aria-hidden="true" className="h-3.5 w-3.5 text-ok" /> : <Copy aria-hidden="true" className="h-3.5 w-3.5" />}{copied ? copiedLabel : label}
+    <button type="button" onClick={() => void copy(value, label)} aria-label={ariaLabel ?? label} className={`${className} shrink-0 whitespace-nowrap inline-flex items-center gap-1.5`}>
+      {copied ? <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ok" /> : <Copy aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}{copied ? copiedLabel : label}
     </button>
   );
 }
@@ -169,7 +170,7 @@ export const ShieldedQuoteReviewCard = ({ ariaLabel, approved, expired, secondsL
     <AlertBanner tone={approved && !expired ? "ok" : "err"} role={approved ? "status" : "alert"}
       icon={approved && !expired ? <ShieldCheck aria-hidden="true" className="h-4 w-4" /> : <ShieldAlert aria-hidden="true" className="h-4 w-4" />}
       title={expired ? titles.expired : approved ? titles.approved : titles.blocked}
-      actions={<StatusPill tone={expired ? "red" : secondsLeft <= 25 ? "amber" : "neutral"} icon={<Clock aria-hidden="true" className="h-3 w-3" />}>{expired ? "Expired" : `${secondsLeft}s left`}</StatusPill>}>
+      actions={<StatusPill tone={expired ? "red" : secondsLeft <= 25 ? "amber" : "neutral"} icon={<Clock aria-hidden="true" className="h-3 w-3" />}>{expired ? "Expired" : `${formatCountdown(secondsLeft)} left`}</StatusPill>}>
       {approved ? <p className="font-mono-cloak text-[11.5px] text-sec">{approvedDetail}</p> : <ul className="list-disc pl-4 space-y-0.5 text-[12px] text-err">{reasons.map((r, i) => <li key={`${r.code}-${i}`}>{r.message}</li>)}</ul>}
     </AlertBanner>
     {children}
@@ -181,9 +182,25 @@ export const ShieldedQuoteReviewCard = ({ ariaLabel, approved, expired, secondsL
 );
 
 export const ProgressBar = ({ percent, label, tone = "ok", height = "h-[5px]", className = "" }: { percent: number; label?: string; tone?: "ok" | "cta" | "warn" | "info"; height?: string; className?: string }) => {
-  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const clamped = Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : 0;
   const fill = tone === "cta" ? "bg-cta" : tone === "warn" ? "bg-warn" : tone === "info" ? "bg-info" : "bg-ok";
-  return <div role={label ? "progressbar" : undefined} aria-label={label} aria-valuemin={label ? 0 : undefined} aria-valuemax={label ? 100 : undefined} aria-valuenow={label ? clamped : undefined} className={`${height} w-full overflow-hidden rounded-full bg-hover ${className}`}><div className={`h-full w-full origin-left rounded-full transition-transform duration-150 ease-[var(--ease-out)] ${fill}`} style={{ transform: `scaleX(${clamped / 100})` }} /></div>;
+  return <div role={label ? "progressbar" : undefined} aria-label={label} aria-valuemin={label ? 0 : undefined} aria-valuemax={label ? 100 : undefined} aria-valuenow={label ? clamped : undefined} className={`${height} w-full overflow-hidden rounded-full bg-hover ${className}`}><div className={`h-full w-full origin-left rtl:origin-right rounded-full transition-transform duration-150 ease-[var(--ease-out)] ${fill}`} style={{ transform: `scaleX(${clamped / 100})` }} /></div>;
 };
+
+export function CollapsiblePills({ items, limit = 4, className = "flex flex-wrap gap-1.5", pillClassName = "max-w-[220px] truncate rounded-full border border-hairline bg-subtle px-2 py-0.5 text-[11px] text-sec" }: { items: string[]; limit?: number; className?: string; pillClassName?: string }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!items.length) return null;
+  const shown = expanded ? items : items.slice(0, limit), hidden = items.length - shown.length;
+  return (
+    <div className={className}>
+      {shown.map((item, i) => <span key={`${item}-${i}`} title={item} className={pillClassName}>{item}</span>)}
+      {hidden > 0 && <button type="button" onClick={() => setExpanded(true)} className="rounded-full border border-strong bg-hover px-2 py-0.5 text-[11px] font-medium text-ink cursor-pointer">+{formatInt(hidden)} more</button>}
+      {expanded && items.length > limit && <button type="button" onClick={() => setExpanded(false)} className="rounded-full border border-hairline bg-subtle px-2 py-0.5 text-[11px] text-sec cursor-pointer">Show less</button>}
+    </div>
+  );
+}
+
+export const ShowMoreFooter = ({ shown, total, step = 50, onMore, className = "pt-2" }: { shown: number; total: number; step?: number; onMore: () => void; className?: string }) =>
+  total > shown ? <div className={className}><button type="button" onClick={onMore} className="cloak-btn-secondary w-full py-1 text-[11.5px] tabular-nums">Show {formatInt(Math.min(step, total - shown))} more ({formatInt(total - shown)} left)</button></div> : null;
 
 export { StatusPill, useCopyText as useCopyFeedback, useQuoteCountdown };

@@ -9,6 +9,7 @@ import type {
   SupportedChainInfoDto, TransportMode,
 } from "../types/shieldedWallet";
 import { chainDisplayName, evaluatePhase3SwapHints, formatBpsPercent, isQuoteExpired, railBadgeLabel, shortShieldedAddress } from "../lib/shieldedWallet";
+import { errText, formatCountdown, formatDecimalString } from "../lib/format";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 
 interface SharedQuoteProps {
@@ -24,24 +25,33 @@ const SelectRow = ({ id, label, value, disabled, onChange, options }: { id: stri
 function useQuoteFlow<Q extends { expiresAtUnix: number }, R>(
   chains: SupportedChainInfoDto[], activeChainId: ShieldedChainId, canSend: boolean,
   fetchQuote: (src: ShieldedChainId) => Promise<QuoteEnv<Q>>, execQuote: (q: Q) => Promise<R>,
-  announceQuote: (ok: boolean) => string, announceExec: (r: R) => string, onCompleted?: () => void, onAnnounce?: (msg: string) => void,
+  announceQuote: (ok: boolean, q: Q | null) => string, announceExec: (r: R) => string, onCompleted?: () => void, onAnnounce?: (msg: string) => void,
 ) {
   const sourceChains = useMemo(() => chains.filter((c) => c.hasNativeRailgunPool && c.enabled), [chains]);
   const [sourceChainId, setSourceChainId] = useState<ShieldedChainId>(() => sourceChains.some((c) => c.chainId === activeChainId) ? activeChainId : (sourceChains[0]?.chainId ?? 1));
   const [quoteResp, setQuoteResp] = useState<QuoteEnv<Q> | null>(null), [receipt, setReceipt] = useState<R | null>(null), [confirmed, setConfirmed] = useState(false);
-  const prevActiveRef = useRef(activeChainId), quote = quoteResp?.quote ?? null, verification = quoteResp?.verification ?? null;
+  const [quoteBusy, setQuoteBusy] = useState(false), [quoteErr, setQuoteErr] = useState<string | null>(null);
+  const prevActiveRef = useRef(activeChainId), quoteSeqRef = useRef(0), quote = quoteResp?.quote ?? null, verification = quoteResp?.verification ?? null;
   const { nowUnix, secondsLeft } = useQuoteCountdown(quote?.expiresAtUnix), expired = quote ? isQuoteExpired(quote.expiresAtUnix, nowUnix) : false;
 
-  const quoteAct = useAsyncAction(async () => {
-    setReceipt(null); setConfirmed(false); setQuoteResp(null);
-    const resp = await fetchQuote(sourceChainId); setQuoteResp(resp);
-    if (resp.verification) onAnnounce?.(announceQuote(resp.verification.approved));
-  });
+  const quoteAct = {
+    busy: quoteBusy, error: quoteErr, clearError: () => setQuoteErr(null),
+    run: async () => {
+      const seq = ++quoteSeqRef.current; setQuoteBusy(true); setQuoteErr(null); setReceipt(null); setConfirmed(false); setQuoteResp(null);
+      try {
+        const resp = await fetchQuote(sourceChainId);
+        if (quoteSeqRef.current !== seq) return;
+        setQuoteResp(resp);
+        if (resp.verification) onAnnounce?.(announceQuote(resp.verification.approved, resp.quote ?? null));
+      } catch (err) { if (quoteSeqRef.current === seq) setQuoteErr(errText(err)); }
+      finally { if (quoteSeqRef.current === seq) setQuoteBusy(false); }
+    },
+  };
   const execAct = useAsyncAction(async () => {
     if (!quote || !verification?.approved || expired || !confirmed) return;
     const res = await execQuote(quote); setQuoteResp(null); setReceipt(res); setConfirmed(false); onCompleted?.(); onAnnounce?.(announceExec(res));
   });
-  const invalidate = () => { setQuoteResp(null); setReceipt(null); setConfirmed(false); quoteAct.clearError(); execAct.clearError(); };
+  const invalidate = () => { quoteSeqRef.current += 1; setQuoteBusy(false); setQuoteResp(null); setReceipt(null); setConfirmed(false); setQuoteErr(null); execAct.clearError(); };
   useEffect(() => {
     if (prevActiveRef.current === activeChainId) return;
     prevActiveRef.current = activeChainId;
@@ -82,7 +92,7 @@ export function ShieldedPrivateSwapPanel({ chains, activeChainId, transportMode,
   const patch = (p: Partial<typeof f>) => { setF((c) => ({ ...c, ...p })); flow.invalidate(); };
   const srcTokens = chains.find((c) => c.chainId === flow.sourceChainId)?.supportedTokens ?? ["USDC", "ETH", "WETH"];
   const dstTokens = chains.find((c) => c.chainId === f.destChainId)?.supportedTokens ?? ["ETH", "USDC", "USDC.e"];
-  const swapHints = useMemo(() => (flow.quote ? evaluatePhase3SwapHints({ sellAmountDecimal: flow.quote.sellAmountDecimal, sellSymbol: flow.quote.sellTokenSymbol, sourceChainId: flow.quote.sourceChainId, destinationChainId: flow.quote.destinationChainId, transportMode, hasIsolatedTorCircuit: Boolean(flow.quote.isolatedTorCircuitId), priceImpactBps: flow.quote.priceImpactBps }) : []), [flow.quote, transportMode]);
+  const swapHints = useMemo(() => (flow.quote ? evaluatePhase3SwapHints({ sellAmountDecimal: flow.quote.sellAmountDecimal, sellSymbol: flow.quote.sellTokenSymbol, sourceChainId: flow.quote.sourceChainId, destinationChainId: flow.quote.destinationChainId, transportMode, hasIsolatedTorCircuit: transportMode === "tor" && Boolean(flow.quote.isolatedTorCircuitId), priceImpactBps: flow.quote.priceImpactBps }) : []), [flow.quote, transportMode]);
 
   return (
     <div className="space-y-4">
@@ -112,8 +122,8 @@ export function ShieldedPrivateSwapPanel({ chains, activeChainId, transportMode,
         review={(q, v) => ({
           ariaLabel: "Verified swap quote review", titles: { expired: "Quote expired — request a fresh quote", approved: "Independently verified on this PC", blocked: "Blocked by fail-closed quote verifier" },
           approvedDetail: `SHA-256: ${q.exactQuoteSha256.slice(0, 16)}…${v.oracleDeviationBps != null ? ` · Oracle spread ${formatBpsPercent(v.oracleDeviationBps)}` : ""}`,
-          confirmLabel: `I verified the minimum received (${q.minBuyAmountDecimal} ${q.buyTokenSymbol}) and Chainlink rate`, busyLabel: "Submitting…", actionLabel: "Confirm private swap",
-          body: <><MetricStrip cols="grid-cols-1 sm:grid-cols-2" items={[{ label: "Settlement venue & route", value: `${railBadgeLabel(q.rail)} · ${chainDisplayName(q.sourceChainId)} → ${chainDisplayName(q.destinationChainId)}` }, { label: "Isolated Tor circuit", value: q.isolatedTorCircuitId ? `Isolated (${q.isolatedTorCircuitId})` : "Not isolated (direct)", mono: Boolean(q.isolatedTorCircuitId) }, { label: "Expected output", value: `${q.expectedBuyAmountDecimal} ${q.buyTokenSymbol}`, mono: true }, { label: "Minimum received (hard floor)", value: `${q.minBuyAmountDecimal} ${q.buyTokenSymbol}`, mono: true }, { label: "Estimated fee", value: `${q.feeDecimal} ${q.sellTokenSymbol}`, mono: true }, { label: "Slippage / price impact", value: `${formatBpsPercent(q.slippageBps)} max · ${formatBpsPercent(q.priceImpactBps)} impact`, mono: true }, { label: `Chainlink oracle (${q.chainlinkOracle.pairLabel})`, value: `${q.chainlinkOracle.referenceRateDecimal} · feed ${shortShieldedAddress(q.chainlinkOracle.feedAddress)}`, mono: true }, { label: "Oracle freshness", value: `${Math.max(0, flow.nowUnix - q.chainlinkOracle.updatedAtUnix)}s old (heartbeat ${q.chainlinkOracle.heartbeatSeconds}s)` }]} /><PrivacyHintsList hints={swapHints} title="Privacy hints" /></>,
+          confirmLabel: `I verified selling ${formatDecimalString(q.sellAmountDecimal)} ${q.sellTokenSymbol} for at least ${formatDecimalString(q.minBuyAmountDecimal)} ${q.buyTokenSymbol} and Chainlink rate`, busyLabel: "Submitting…", actionLabel: "Confirm private swap",
+          body: <><MetricStrip cols="grid-cols-1 sm:grid-cols-2" items={[{ label: "Sell amount", value: `${formatDecimalString(q.sellAmountDecimal)} ${q.sellTokenSymbol}`, mono: true }, { label: "Settlement venue & route", value: `${railBadgeLabel(q.rail)} · ${chainDisplayName(q.sourceChainId)} → ${chainDisplayName(q.destinationChainId)}` }, { label: "Isolated Tor circuit", value: transportMode === "tor" && q.isolatedTorCircuitId ? `Isolated (${q.isolatedTorCircuitId})` : "Not isolated (Tor off / direct)", mono: transportMode === "tor" && Boolean(q.isolatedTorCircuitId) }, { label: "Expected output", value: `${formatDecimalString(q.expectedBuyAmountDecimal)} ${q.buyTokenSymbol}`, mono: true }, { label: "Minimum received (hard floor)", value: `${formatDecimalString(q.minBuyAmountDecimal)} ${q.buyTokenSymbol}`, mono: true }, { label: "Estimated fee", value: `${formatDecimalString(q.feeDecimal)} ${q.sellTokenSymbol}`, mono: true }, { label: "Slippage / price impact", value: `${formatBpsPercent(q.slippageBps)} max · ${formatBpsPercent(q.priceImpactBps)} impact`, mono: true }, { label: `Chainlink oracle (${q.chainlinkOracle.pairLabel})`, value: `${q.chainlinkOracle.referenceRateDecimal} · feed ${shortShieldedAddress(q.chainlinkOracle.feedAddress)}`, mono: true }, { label: "Oracle freshness", value: `${formatCountdown(Math.max(0, flow.nowUnix - q.chainlinkOracle.updatedAtUnix))} old (heartbeat ${formatCountdown(q.chainlinkOracle.heartbeatSeconds)})` }]} /><PrivacyHintsList hints={swapHints} title="Privacy hints" /></>,
         })} />
     </div>
   );
@@ -128,12 +138,12 @@ const presetsFor = (sym: string) => (["ETH", "WETH"].includes(sym.trim().toUpper
 
 export function ShieldedFundAiPanel({ chains, activeChainId, transportMode, onlineAllowed, sidecarVerified, canSend, onCopyAddress, onCompleted, onAnnounce }: SharedQuoteProps & { onCopyAddress: (addr: string, label: string) => void }) {
   const [f, setF] = useState({ target: "veniceBaseUsdc" as PrivateAiFundingTarget, token: "USDC", amount: "25", dest: "" });
-  const id = useId(), activeTarget = AI_TARGETS.find((t) => t.id === f.target) ?? AI_TARGETS[0];
+  const id = useId(), targetTitle = (t: PrivateAiFundingTarget) => AI_TARGETS.find((x) => x.id === t)?.title ?? t, activeTarget = AI_TARGETS.find((t) => t.id === f.target) ?? AI_TARGETS[0];
   const flow = useQuoteFlow<NonNullable<PrivateAiFundQuoteResponseDto["quote"]>, PrivateAiFundExecuteResponseDto>(
     chains, activeChainId, canSend,
     (src) => shieldedWalletIpc.fundAiQuote({ target: f.target, sourceChainId: src, sourceTokenSymbol: f.token, sourceTokenAddress: null, sourceAmountDecimal: f.amount.trim(), maxSlippageBps: 50, requireIsolatedTorCircuit: true, destinationDepositAddress: f.dest.trim() || null }),
     (q) => shieldedWalletIpc.fundAiExecute({ quoteId: q.quoteId, exactQuoteSha256: q.exactQuoteSha256, freshEphemeralAddress: q.freshEphemeralAddress, isolatedTorCircuitId: q.isolatedTorCircuitId }),
-    (ok) => ok ? `Fresh ephemeral address prepared for ${activeTarget.title}` : "AI funding quote blocked by local fail-closed verifier", (r) => `Private AI funding submitted (${r.status})`, onCompleted, onAnnounce,
+    (ok, q) => ok ? `Fresh ephemeral address prepared for ${q ? targetTitle(q.target) : activeTarget.title}` : "AI funding quote blocked by local fail-closed verifier", (r) => `Private AI funding submitted (${r.status})`, onCompleted, onAnnounce,
   );
   const patch = (p: Partial<typeof f>) => { setF((c) => ({ ...c, ...p })); flow.invalidate(); };
 
@@ -166,14 +176,14 @@ export function ShieldedFundAiPanel({ chains, activeChainId, transportMode, onli
         receipt={(r) => ({ title: `Private AI funding submitted (${r.status})`, detail: `Ephemeral: ${shortShieldedAddress(r.freshEphemeralAddress)} · Tx: ${shortShieldedAddress(r.txHash)}` })}
         review={(q) => ({
           ariaLabel: "1-click Private AI funding review", titles: { expired: "Funding quote expired — request a fresh quote", approved: "Fresh ephemeral address & quote verified on this PC", blocked: "Blocked by fail-closed AI funding verifier" },
-          approvedDetail: `SHA-256: ${q.exactQuoteSha256.slice(0, 16)}… · Circuit: ${q.isolatedTorCircuitId}`,
-          confirmLabel: `Fund ${activeTarget.title} from ${chainDisplayName(q.sourceChainId)} shielded pool to ${shortShieldedAddress(q.freshEphemeralAddress)}`, busyLabel: "Funding…", actionLabel: "Confirm 1-click AI funding",
+          approvedDetail: `SHA-256: ${q.exactQuoteSha256.slice(0, 16)}… · ${transportMode === "tor" && q.isolatedTorCircuitId ? `Circuit: ${q.isolatedTorCircuitId}` : "Tor off (not isolated)"}`,
+          confirmLabel: `Fund ${targetTitle(q.target)} with ${formatDecimalString(q.sourceAmountDecimal)} ${q.sourceTokenSymbol} from ${chainDisplayName(q.sourceChainId)} shielded pool to ${shortShieldedAddress(q.freshEphemeralAddress)}`, busyLabel: "Funding…", actionLabel: "Confirm 1-click AI funding",
           body: <>
             <SubtlePanel className="rounded-[9px] p-3.5 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><span className="text-[12px] font-semibold">Fresh 1-time deposit address (#{q.addressIndex})</span><StatusPill tone="green">Never reused · Not your main EOA</StatusPill></div><button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]" onClick={() => onCopyAddress(q.freshEphemeralAddress, "Ephemeral deposit address")}><Copy aria-hidden="true" className="h-3 w-3" /><span>Copy</span></button></div>
               <code className="block font-mono-cloak text-[12px] break-all select-text">{q.freshEphemeralAddress}</code><p className="text-[11.5px] text-sec">{q.routeSummary}</p>
             </SubtlePanel>
-            <MetricStrip cols="grid-cols-1 sm:grid-cols-4" items={[{ label: "Est. AI credits", value: `$${q.estimatedAiCreditsUsd} USD`, mono: true }, { label: "Minimum received", value: `${q.minReceivedDecimal} ${q.destinationTokenSymbol}`, mono: true }, { label: "Estimated fee", value: `${q.feeDecimal} ${q.sourceTokenSymbol}`, mono: true }, { label: `Chainlink (${q.chainlinkOracle.pairLabel})`, value: q.chainlinkReferenceRateDecimal, mono: true }]} />
+            <MetricStrip cols="grid-cols-1 sm:grid-cols-5" items={[{ label: "Spend", value: `${formatDecimalString(q.sourceAmountDecimal)} ${q.sourceTokenSymbol}`, mono: true }, { label: "Est. AI credits", value: `$${formatDecimalString(q.estimatedAiCreditsUsd)} USD`, mono: true }, { label: "Minimum received", value: `${formatDecimalString(q.minReceivedDecimal)} ${q.destinationTokenSymbol}`, mono: true }, { label: "Estimated fee", value: `${formatDecimalString(q.feeDecimal)} ${q.sourceTokenSymbol}`, mono: true }, { label: `Chainlink (${q.chainlinkOracle.pairLabel})`, value: q.chainlinkReferenceRateDecimal, mono: true }]} />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {[{ title: "What this hides", cls: "cloak-tone-ok", textCls: "text-ok", items: q.privacyGuarantees }, { title: "Residual risks (honest disclosure)", cls: "cloak-tone-warn", textCls: "text-warn", items: q.residualRisks }].map((b) => <div key={b.title} className={`rounded-[8px] p-3 space-y-1.5 ${b.cls}`}><p className={`text-[12px] font-semibold ${b.textCls}`}>{b.title}</p><ul className="list-disc pl-4 space-y-1 text-[11.5px] text-sec">{b.items.map((l, i) => <li key={i}>{l}</li>)}</ul></div>)}
             </div>

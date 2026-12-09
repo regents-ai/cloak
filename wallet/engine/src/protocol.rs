@@ -175,8 +175,11 @@ impl Drop for Secret {
 #[serde(rename_all = "snake_case")]
 pub enum BroadcastMode {
     #[default]
+    #[serde(alias = "selfEoa")]
     SelfEoa,
+    #[serde(alias = "publicBroadcaster")]
     PublicBroadcaster,
+    #[serde(rename = "relay_adapt_7702", alias = "relay_adapt7702", alias = "relayAdapt7702")]
     RelayAdapt7702,
     LeanPcsBuilder,
     DaisugiProofWrapper,
@@ -190,7 +193,7 @@ pub struct BroadcastOptions {
     pub mode: BroadcastMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broadcaster: Option<BroadcasterSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "relay_adapt_7702")]
     pub relay_adapt_7702: Option<RelayAdapt7702Spec>,
     /// Optional opaque HMAC key of a pending `RecoveryRow` when retrying through an
     /// alternate broadcaster (enforces shared-nullifier mutual exclusion).
@@ -265,7 +268,7 @@ pub struct Quote {
     pub broadcast_mode: BroadcastMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broadcaster: Option<BroadcasterSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "relay_adapt_7702")]
     pub relay_adapt_7702: Option<RelayAdapt7702Spec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oracle_sanity: Option<OracleSanity>,
@@ -960,5 +963,34 @@ impl Failure {
             "The wallet ran into an unexpected error.",
             place,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadcast_mode_serializes_canonical_snake_case_and_accepts_legacy_aliases() {
+        assert_eq!(serde_json::to_string(&BroadcastMode::SelfEoa).unwrap(), "\"self_eoa\"");
+        assert_eq!(serde_json::to_string(&BroadcastMode::PublicBroadcaster).unwrap(), "\"public_broadcaster\"");
+        assert_eq!(serde_json::to_string(&BroadcastMode::RelayAdapt7702).unwrap(), "\"relay_adapt_7702\"");
+        for (raw, expected) in [
+            ("\"self_eoa\"", BroadcastMode::SelfEoa),
+            ("\"selfEoa\"", BroadcastMode::SelfEoa),
+            ("\"public_broadcaster\"", BroadcastMode::PublicBroadcaster),
+            ("\"publicBroadcaster\"", BroadcastMode::PublicBroadcaster),
+            ("\"relay_adapt_7702\"", BroadcastMode::RelayAdapt7702),
+            ("\"relay_adapt7702\"", BroadcastMode::RelayAdapt7702),
+            ("\"relayAdapt7702\"", BroadcastMode::RelayAdapt7702),
+        ] {
+            assert_eq!(serde_json::from_str::<BroadcastMode>(raw).unwrap(), expected, "raw={raw}");
+        }
+        let opts: BroadcastOptions = serde_json::from_str(
+            r#"{"mode":"relay_adapt_7702","relayAdapt7702":{"contract":"0xAc9f360Ae85469B27aEDdEaFC579Ef2d052aD405","builderRpc":"https://builder.example","maxCoinbaseTip":"5000000000000000"}}"#,
+        )
+        .unwrap();
+        assert_eq!(opts.mode, BroadcastMode::RelayAdapt7702);
+        assert!(opts.relay_adapt_7702.is_some());
     }
 }

@@ -33,7 +33,7 @@ struct NanoWorkerTests {
         #expect(!rendered.prompt.hasSuffix("<|message_model|>"))
     }
 
-    @Test func parserExtractsThinkingVisibleTextAndValidatedToolCalls() {
+    @Test func parserExtractsThinkingVisibleTextAndValidatedToolCalls() throws {
         let raw = "<|message_model|><|content_thinking|>Need to read release.json.<|end_message|><|message_model|>read_file<|content_invoke_tool_json|>{\"name\":\"read_file\",\"args\":{\"path\":\"app/release.json\"}}<|end_message|><|content_model_end_sampling|>"
         let parsed = InklingParser.parse(specialText: raw, declaredTools: ["read_file"], stoppedByEOS: true)
         #expect(parsed.reasoning == "Need to read release.json.")
@@ -42,6 +42,24 @@ struct NanoWorkerTests {
         #expect(parsed.toolCalls.count == 1)
         #expect(parsed.toolCalls[0].function.name == "read_file")
         #expect(parsed.toolCalls[0].function.arguments == "{\"path\":\"app/release.json\"}")
+        let parsed2 = InklingParser.parse(specialText: raw, declaredTools: ["read_file"], stoppedByEOS: true)
+        #expect(parsed.toolCalls[0].id != parsed2.toolCalls[0].id)
+        let multi: [Conversation.Message] = [
+            .init(role: "user", content: "hi"),
+            .init(role: "assistant", content: "", toolCalls: [.init(id: "call_0", function: .init(name: "read_file", arguments: "{}"))]),
+            .init(role: "tool", content: "r1", toolCallId: "call_0"),
+            .init(role: "assistant", content: "", toolCalls: [.init(id: "call_0", function: .init(name: "write_file", arguments: "{}"))]),
+            .init(role: "tool", content: "r2", toolCallId: "call_0"),
+        ]
+        let renderedMulti = InklingTemplate.render(messages: multi, reasoningEffort: "low", toolsJSON: nil).prompt
+        #expect(renderedMulti.contains("<|message_tool|>read_file<|content_text|>r1<|end_message|>"))
+        #expect(renderedMulti.contains("<|message_tool|>write_file<|content_text|>r2<|end_message|>"))
+        let conv = try JSONDecoder().decode(Conversation.self, from: Data(#"{"messages":[{"role":"user","content":"stop"}]}"#.utf8))
+        let bridge = NanoSessionBridge(nanoBinary: URL(filePath: "/nonexistent/nano"), modelDirectory: URL(filePath: "/tmp"), draftDirectory: nil, knobsFile: URL(filePath: "/tmp/k.json"), maxContext: 4096)
+        let turn = bridge.beginTurn(); bridge.cancelCurrent()
+        do { _ = try bridge.complete(conversation: conv, turn: turn); Issue.record("Expected cancelled") }
+        catch let err as NanoSessionBridge.BridgeError { guard case .cancelled = err else { Issue.record("Expected .cancelled, got \(err)"); return } }
+        catch { Issue.record("Unexpected error \(error)") }
     }
 
     @Test func parserRejectsUndeclaredOrTruncatedToolCallsFailClosed() {

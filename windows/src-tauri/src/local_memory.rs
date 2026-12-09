@@ -131,15 +131,45 @@ fn snapshot_from_disk(data_dir: &Path, cfg: &CloakConfig) -> LocalMemorySnapshot
 }
 fn couldnt_save() -> AppError { AppError::InvalidInput("Couldn't save".into()) }
 fn write_memory_files(dir: &Path, user_md: &str, memory_md: &str) -> Result<(), AppError> {
-    make_owner_only_dir(dir).map_err(|_| couldnt_save())?;
+    fs::create_dir_all(dir).map_err(|_| couldnt_save())?;
     write_owner_only_atomically(&dir.join("USER.md"), user_md.as_bytes()).map_err(|_| couldnt_save())?;
     write_owner_only_atomically(&dir.join("MEMORY.md"), memory_md.as_bytes()).map_err(|_| couldnt_save())
+}
+const HERMES_BLOCK_START: &str = "<!-- cloak-memory:start -->";
+const HERMES_BLOCK_END: &str = "<!-- cloak-memory:end -->";
+fn strip_cloak_block(text: &str) -> String {
+    let Some(s) = text.find(HERMES_BLOCK_START) else { return text.to_string(); };
+    let Some(rel_e) = text[s + HERMES_BLOCK_START.len()..].find(HERMES_BLOCK_END) else { return text.to_string(); };
+    let e = s + HERMES_BLOCK_START.len() + rel_e + HERMES_BLOCK_END.len();
+    format!("{}{}", &text[..s], &text[e..])
+}
+fn merge_into_hermes_file(dir: &Path, name: &str, cloak_text: &str) -> Result<(), AppError> {
+    if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) { return Ok(()); }
+    let target = dir.join(name);
+    if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) { return Ok(()); }
+    let trimmed = cloak_text.trim();
+    if trimmed.is_empty() { return Ok(()); }
+    fs::create_dir_all(dir).map_err(|_| couldnt_save())?;
+    let existing = fs::read_to_string(&target).unwrap_or_default();
+    let merged = if existing.trim().is_empty() {
+        cloak_text.to_string()
+    } else {
+        let base = strip_cloak_block(&existing).trim().to_string();
+        if base.is_empty() { format!("{HERMES_BLOCK_START}\n{cloak_text}\n{HERMES_BLOCK_END}\n") }
+        else if base == trimmed || base.contains(trimmed) { return Ok(()); }
+        else { format!("{base}\n\n{HERMES_BLOCK_START}\n{cloak_text}\n{HERMES_BLOCK_END}\n") }
+    };
+    if merged == existing { return Ok(()); }
+    crate::platform_io::write_export_atomically(&target, merged.as_bytes()).map_err(|_| couldnt_save())
 }
 pub fn read_memory_pair(data_dir: &Path, cfg: &CloakConfig) -> (String, String) { let s = snapshot_from_disk(data_dir, cfg); (s.user_md, s.memory_md) }
 pub fn write_memory_pair(data_dir: &Path, cfg: &CloakConfig, user_md: &str, memory_md: &str) -> Result<(), AppError> {
     let (cu, cm) = (clamp_chars(user_md, USER_MEMORY_LIMIT), clamp_chars(memory_md, MEMORY_LIMIT));
     write_memory_files(&memories_dir(data_dir), &cu, &cm)?;
-    if cfg.local_sync_hermes_memory && let Some(hdir) = hermes_memories_dir() { write_memory_files(&hdir, &cu, &cm)?; }
+    if cfg.local_sync_hermes_memory && let Some(hdir) = hermes_memories_dir() {
+        merge_into_hermes_file(&hdir, "USER.md", &cu)?;
+        merge_into_hermes_file(&hdir, "MEMORY.md", &cm)?;
+    }
     Ok(())
 }
 
@@ -195,5 +225,13 @@ mod tests {
         write_memory_files(&hermes, "Me", "Notes").unwrap();
         assert_eq!((fs::read_to_string(&outside).unwrap(), fs::read_to_string(hermes.join("USER.md")).unwrap()), ("PRIVATE KEY".into(), "Me".into()));
         assert!(fs::symlink_metadata(hermes.join("USER.md")).unwrap().file_type().is_file());
+        // Non-destructive Hermes merge preserves pre-existing longer content and never wipes on empty save.
+        let long_hermes = format!("# Hermes Profile\n{}", "h".repeat(USER_MEMORY_LIMIT + 400));
+        fs::write(hermes.join("USER.md"), &long_hermes).unwrap();
+        merge_into_hermes_file(&hermes, "USER.md", "Cloak extra note").unwrap();
+        let merged = fs::read_to_string(hermes.join("USER.md")).unwrap();
+        assert!(merged.contains(&long_hermes) && merged.contains("Cloak extra note"));
+        merge_into_hermes_file(&hermes, "USER.md", "").unwrap();
+        assert_eq!(fs::read_to_string(hermes.join("USER.md")).unwrap(), merged);
     }
 }

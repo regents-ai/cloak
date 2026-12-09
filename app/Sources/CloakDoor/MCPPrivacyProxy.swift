@@ -165,10 +165,12 @@ public final class MCPAuditLogger: Sendable {
         guard var data = try? encoder.encode(entry) else { return }
         data.append(0x0A)
         lock.withLock { _ in
-            try? Places.makeOwnerOnly(logURL.deletingLastPathComponent())
-            let fd = Darwin.open(logURL.path, O_WRONLY | O_CREAT | O_APPEND, 0o600)
+            let parent = logURL.deletingLastPathComponent().standardizedFileURL, supportPath = Places.support.standardizedFileURL.path
+            if parent.path == supportPath || parent.path.hasPrefix(supportPath + "/") { try? Places.makeOwnerOnly(parent) }
+            else { try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true) }
+            let fd = Darwin.open(logURL.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
             guard fd >= 0 else { return }
-            defer { Darwin.close(fd) }
+            defer { Darwin.close(fd) }; _ = Darwin.fchmod(fd, 0o600)
             data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
                 var written = 0

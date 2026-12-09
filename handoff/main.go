@@ -59,11 +59,15 @@ func main() {
 		name = "Cloak"
 	}
 	override := strings.TrimSpace(os.Getenv("CLOAK_HANDOFF_BIND"))
-	persistTS := os.Getenv("CLOAK_HANDOFF_TAILSCALE_PERSIST") == "1" || store.data.TailscaleOrigin != ""
-	tlsCfg, tlsPin, err := loadOptionalTLSConfig(os.Getenv("CLOAK_HANDOFF_TLS_CERT"), os.Getenv("CLOAK_HANDOFF_TLS_KEY"))
-	if err != nil {
-		fail("invalid handoff TLS configuration")
-		return
+	tailscaleOnly := os.Getenv("CLOAK_HANDOFF_TAILSCALE_ONLY") == "1" || os.Getenv("CLOAK_HANDOFF_TAILSCALE_PERSIST") == "1"
+	var tlsCfg *tls.Config
+	var tlsPin string
+	if os.Getenv("CLOAK_HANDOFF_INSECURE_HTTP") != "1" {
+		tlsCfg, tlsPin, err = loadOrCreateTLSConfig(os.Args[1], os.Getenv("CLOAK_HANDOFF_TLS_CERT"), os.Getenv("CLOAK_HANDOFF_TLS_KEY"))
+		if err != nil {
+			fail("invalid handoff TLS configuration")
+			return
+		}
 	}
 	s := newServer(store, name)
 	s.tlsSPKIPin = tlsPin
@@ -76,7 +80,7 @@ func main() {
 	bindHost, watchTS := listenHost, false
 	if override == "127.0.0.1" || override == "0.0.0.0" {
 		bindHost = override
-	} else if persistTS {
+	} else if tailscaleOnly {
 		initCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		origin, tsIP, tsErr := ResolveTailscaleOrigin(initCtx, store.data.TailscaleOrigin, nil, 250*time.Millisecond)
 		cancel()

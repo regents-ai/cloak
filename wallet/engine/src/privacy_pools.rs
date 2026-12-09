@@ -1068,14 +1068,22 @@ impl VerifiedArtifactCache {
         broker: &mut PrivacyPoolsBroker,
     ) -> Result<PathBuf, Failure> {
         if dest.is_file() {
-            let existing = fs::read(dest).map_err(|_| Failure::internal("pp cache read"))?;
-            if hex::encode(Sha256::digest(&existing)).eq_ignore_ascii_case(expected_sha256) {
+            let existing = fs::read(dest).ok();
+            if existing
+                .as_deref()
+                .is_some_and(|b| hex::encode(Sha256::digest(b)).eq_ignore_ascii_case(expected_sha256))
+            {
                 return Ok(dest.to_path_buf());
             }
-            return Err(Failure::rejected(
-                "Cached Privacy Pools circuit artifact failed SHA-256 verification.",
-                "pp artifact cache_tampered",
-            ));
+            #[cfg(unix)]
+            let _ = fs::set_permissions(dest, fs::Permissions::from_mode(0o600));
+            let _ = fs::remove_file(dest);
+            if self.gateway_base_urls.is_empty() {
+                return Err(Failure::rejected(
+                    "Cached Privacy Pools circuit artifact failed SHA-256 verification.",
+                    "pp artifact cache_tampered",
+                ));
+            }
         }
 
         broker
@@ -1097,6 +1105,11 @@ impl VerifiedArtifactCache {
                     let mut tmp = dest.as_os_str().to_os_string();
                     tmp.push(".tmp");
                     let tmp_path = PathBuf::from(tmp);
+                    if tmp_path.exists() {
+                        #[cfg(unix)]
+                        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+                        let _ = fs::remove_file(&tmp_path);
+                    }
                     {
                         let mut opts = OpenOptions::new();
                         opts.write(true).create(true).truncate(true);
@@ -1108,11 +1121,11 @@ impl VerifiedArtifactCache {
                         f.write_all(&bytes).map_err(|_| Failure::internal("pp cache tmp write"))?;
                         f.sync_all().map_err(|_| Failure::internal("pp cache tmp sync"))?;
                     }
-                    #[cfg(unix)]
-                    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o400))
-                        .map_err(|_| Failure::internal("pp cache readonly chmod"))?;
                     fs::rename(&tmp_path, dest)
                         .map_err(|_| Failure::internal("pp cache atomic rename"))?;
+                    #[cfg(unix)]
+                    fs::set_permissions(dest, fs::Permissions::from_mode(0o400))
+                        .map_err(|_| Failure::internal("pp cache readonly chmod"))?;
                     return Ok(dest.to_path_buf());
                 }
                 Err(err) => last_err = err,

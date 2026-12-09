@@ -262,6 +262,9 @@ fn resolve_guest_artifacts_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("guest")
 }
 
+/// Honest platform gate: zkAPI anonymous inference (Sealed VM + payment disk) is only provisioned on macOS today (WIN-6/LNX-4).
+pub const fn zkapi_supported_on_platform(platform: PlatformKind) -> bool { matches!(platform, PlatformKind::Macos) }
+
 pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
     let platform = PlatformKind::current();
     let guest_dir = resolve_guest_artifacts_dir(data_dir);
@@ -275,7 +278,11 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
     let (supported_os, os_version, computecore_available, vm_platform_enabled) =
         (false, format!("{} {}", std::env::consts::OS, std::env::consts::ARCH), false, false);
     let (mut missing_items, mut remediation_commands) = (Vec::new(), Vec::new());
-    let os_words = format!("The Sealed VM needs Windows 10 build 19041 or later. This PC has {os_version}.");
+    let os_words = match platform {
+        PlatformKind::Windows => format!("The Sealed VM needs Windows 10 build 19041 or later. This PC has {os_version}."),
+        PlatformKind::Linux => format!("The Sealed MicroVM runtime is not yet wired for Linux launch ({os_version}); Cloak uses Linux Landlock/bubblewrap worker isolation instead."),
+        PlatformKind::Macos => format!("Hyper-V preflight is Windows-only; macOS uses Apple Virtualization ({os_version})."),
+    };
     if !supported_os {
         missing_items.push(os_words.clone());
     } else if !computecore_available {
@@ -286,9 +293,11 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
         missing_items.push(VM_PLATFORM_WORDS.into());
         remediation_commands.push("Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart".into());
     }
-    if !kernel_image_present || !initrd_present { missing_items.push(Reason::PartMissing.to_string()); }
+    if supported_os && (!kernel_image_present || !initrd_present) { missing_items.push(Reason::PartMissing.to_string()); }
     let ready_to_boot = supported_os && computecore_available && vm_platform_enabled && kernel_image_present && initrd_present;
-    let summary = if ready_to_boot {
+    let summary = if ready_to_boot && !payment_disk_present {
+        "This PC can start the Sealed VM, but the encrypted zkAPI payment disk is not provisioned on Windows yet (zkAPI anonymous inference unavailable).".into()
+    } else if ready_to_boot {
         "This PC is ready to start the Sealed VM.".into()
     } else if !supported_os {
         os_words
@@ -393,7 +402,8 @@ impl HyperVGuestSupervisor {
     }
     fn describe(&self, guard: &SupervisorInner) -> VmStatus {
         let summary = match guard.state {
-            VmState::Running => "The Sealed VM is running.".into(),
+            VmState::Running if guard.pay_listening => "The Sealed VM is running.".into(),
+            VmState::Running => "The Sealed VM is running (zkAPI payer is not provisioned on this platform yet).".into(),
             VmState::Starting => "Starting the Sealed VM…".into(),
             VmState::Stopped => "The Sealed VM is stopped.".into(),
             VmState::Unavailable => guard.last_error.clone().unwrap_or_else(|| self.preflight().summary),
@@ -835,6 +845,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let report = check_hyperv_preflight(dir.path());
         assert!(!report.ready_to_boot && !report.kernel_image_present && !report.initrd_present);
+        #[cfg(target_os = "linux")] assert!(!report.summary.contains("Windows 10"));
+        assert!(zkapi_supported_on_platform(PlatformKind::Macos) && !zkapi_supported_on_platform(PlatformKind::Windows) && !zkapi_supported_on_platform(PlatformKind::Linux));
         let sup = HyperVGuestSupervisor::new(dir.path());
         assert!(sup.status().state == VmState::Unavailable && !sup.status().zkapi_ready);
         let refused = sup.start(|_| Err((Reason::PartChanged, "kernel: changed".into())));

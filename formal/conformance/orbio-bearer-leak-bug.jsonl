@@ -1,0 +1,4 @@
+{"state":{"profile":"privateCloud","session":"disconnected","refreshGen":0,"persistedGen":0,"opState":"idle","answerReleased":false,"refreshReplayViolation":false,"bearerLeakViolation":false,"silentDowngradeViolation":false,"postDispatchRetryViolation":false,"profileLeakViolation":false,"unverifiedReleaseViolation":false}}
+{"action":"ConnectOAuth","state":{"session":"connected","refreshGen":1,"persistedGen":1}}
+{"action":"StartPrivateText","state":{"opState":"evidence","answerReleased":false}}
+{"action":"FetchCollateralWithBearerLeak","state":{"opState":"sealing","bearerLeakViolation":true}}

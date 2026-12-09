@@ -111,33 +111,36 @@ pub(crate) async fn confirm_owner_for(app: &AppHandle, prompt: &str) -> Result<b
     }).await.map_err(|_| failed())?.map_err(|_| failed())?;
     hello_answer(code)
 }
-#[cfg(any(target_os = "linux", test))] const POLKIT_ACTION_REVEAL_KEY: &str = "sh.regents.cloak.reveal-key";
-#[cfg(target_os = "linux")] const POLKIT_ACTION_FALLBACK: &str = "org.freedesktop.policykit.exec";
-#[cfg(any(target_os = "linux", test))] fn parse_proc_stat_start_time(stat_line: &str) -> Option<&str> { stat_line.rsplit_once(')')?.1.split_whitespace().nth(19) }
 #[cfg(any(target_os = "linux", test))]
-fn classify_pkcheck_result(code: Option<i32>, stderr: &str) -> Result<bool, AppError> {
-    if code == Some(0) { return Ok(true); }
-    let lower = stderr.to_ascii_lowercase();
-    if ["dismissed", "canceled", "cancelled"].iter().any(|k| lower.contains(k)) { return Ok(false); }
-    Err(AppError::Vault(if lower.contains("no authentication agent") || lower.contains("not authorized") {
-        "Your Linux desktop couldn't show an authentication prompt, so the key stays hidden. Make sure a Polkit authentication agent is running and try again."
-    } else { "Linux couldn't confirm it's you, so the key stays hidden. Try again." }.into()))
+fn polkit_action_for_prompt(prompt: &str) -> (&'static str, &'static str) {
+    let l = prompt.to_ascii_lowercase();
+    if l.contains("private key") || l.contains("recovery phrase") { ("sh.regents.cloak.reveal-key", "the secret stays hidden") }
+    else if l.contains("export") || l.contains("backup") { ("sh.regents.cloak.export-vault", "the backup was not exported") }
+    else if l.contains("unlock") { ("sh.regents.cloak.unlock-wallet", "the wallet stays locked") }
+    else { ("sh.regents.cloak.authorize-tx", "the transaction was not sent") }
 }
+#[cfg(any(target_os = "linux", test))] fn parse_proc_stat_start_time(stat_line: &str) -> Option<&str> { stat_line.rsplit_once(')')?.1.split_whitespace().nth(19) }
+#[cfg(any(target_os = "linux", test))] fn is_unregistered_polkit_action(stderr: &str) -> bool { let l = stderr.to_ascii_lowercase(); l.contains("not registered") || l.contains("unknown action") }
 #[cfg(any(target_os = "linux", test))]
-fn is_unregistered_polkit_action(stderr: &str) -> bool { let l = stderr.to_ascii_lowercase(); l.contains("not registered") || l.contains("unknown action") }
+fn classify_pkcheck_result(code: Option<i32>, stderr: &str, action_id: &str, consequence: &str) -> Result<bool, AppError> {
+    if code == Some(0) { return Ok(true); }
+    let l = stderr.to_ascii_lowercase();
+    if ["dismissed", "canceled", "cancelled"].iter().any(|k| l.contains(k)) { return Ok(false); }
+    if is_unregistered_polkit_action(stderr) { return Err(AppError::Vault(format!("Cloak's Polkit policy ({action_id}) is not installed on this Linux system (common in standalone AppImages), so {consequence}. Install the .deb/.rpm package or copy sh.regents.cloak.policy into /usr/share/polkit-1/actions/."))); }
+    Err(AppError::Vault(if l.contains("no authentication agent") || l.contains("not authorized") { format!("Your Linux desktop couldn't show an authentication prompt, so {consequence}. Make sure a Polkit authentication agent is running and try again.") } else { format!("Linux couldn't confirm it's you, so {consequence}. Try again.") }))
+}
 #[cfg(target_os = "linux")]
-pub(crate) async fn confirm_owner_for(_app: &AppHandle, _prompt: &str) -> Result<bool, AppError> {
+pub(crate) async fn confirm_owner_for(_app: &AppHandle, prompt: &str) -> Result<bool, AppError> {
+    let (action_id, consequence) = polkit_action_for_prompt(prompt);
     let pid = std::process::id();
     let subject = std::fs::read_to_string("/proc/self/stat").ok().and_then(|l| parse_proc_stat_start_time(&l).map(|st| format!("{pid},{st}"))).unwrap_or_else(|| pid.to_string());
-    let run = |action_id: &str| {
-        let mut cmd = tokio::process::Command::new("pkcheck");
-        cmd.args(["--action-id", action_id, "--process", &subject, "--allow-user-interaction"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-        crate::platform_io::configure_hidden_tokio(&mut cmd);
-        async move { cmd.output().await.map_err(|e| AppError::Vault(if e.kind() == std::io::ErrorKind::NotFound { "Linux Polkit (pkcheck) isn't installed on this PC, so the key stays hidden. Install polkitd and try again." } else { "Linux couldn't start the authentication prompt, so the key stays hidden. Try again." }.into())) }
-    };
-    let mut out = run(POLKIT_ACTION_REVEAL_KEY).await?;
-    if !out.status.success() && is_unregistered_polkit_action(&String::from_utf8_lossy(&out.stderr)) { out = run(POLKIT_ACTION_FALLBACK).await?; }
-    classify_pkcheck_result(out.status.code(), &String::from_utf8_lossy(&out.stderr))
+    let mut cmd = tokio::process::Command::new("pkcheck");
+    cmd.args(["--action-id", action_id, "--process", &subject, "--allow-user-interaction"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    crate::platform_io::configure_hidden_tokio(&mut cmd);
+    let out = cmd.output().await.map_err(|e| AppError::Vault(if e.kind() == std::io::ErrorKind::NotFound {
+        format!("Linux Polkit (pkcheck) isn't installed on this PC, so {consequence}. Install polkitd and try again.")
+    } else { format!("Linux couldn't start the authentication prompt, so {consequence}. Try again.") }))?;
+    classify_pkcheck_result(out.status.code(), &String::from_utf8_lossy(&out.stderr), action_id, consequence)
 }
 #[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) async fn confirm_owner_for(_app: &AppHandle, _prompt: &str) -> Result<bool, AppError> { Err(AppError::Vault("This sensitive wallet action requires OS owner re-authentication.".into())) }
@@ -160,6 +163,9 @@ pub(crate) fn ensure_zkapi_wallet(cfg: &CloakConfig) -> Result<(), AppError> {
 }
 pub(crate) fn zkapi_client(runtime: &CloakRuntime) -> Result<Arc<ZkApiClient>, AppError> {
     ensure_zkapi_wallet(&runtime.door_state.config())?;
+    if !cloak_core::zkapi_supported_on_platform(cloak_core::PlatformKind::current()) {
+        return Err(AppError::Runtime("zkAPI Anon Inference is not yet available on this platform (requires sealed payment disk support).".into()));
+    }
     runtime.current_zkapi_client().ok_or_else(|| AppError::Runtime("Start Tor and the Sealed VM first.".into()))
 }
 pub(crate) fn keep_deposit_expiry(runtime: &CloakRuntime, wallet: &ZkApiWallet) -> Result<(), AppError> {
@@ -172,7 +178,7 @@ pub(crate) fn keep_deposit_expiry(runtime: &CloakRuntime, wallet: &ZkApiWallet) 
 fn press_stop(press: PayPress, f: DoorFailure) -> AppError { note_failure("zkapi", &f); AppError::Runtime(press_stop_words(press, &f)) }
 fn read_stop(f: DoorFailure) -> String { note_failure("zkapi", &f); read_stop_words(&f) }
 fn wallet_missing(kind: WalletKind) -> AppError {
-    AppError::NotFound(match kind { WalletKind::Arc => "Create an Arc wallet first.", WalletKind::Tempo => "Create a Boundless wallet first.", WalletKind::Venice => "Create a Venice wallet first.", WalletKind::Surplus => "Create a Surplus wallet first." }.into())
+    AppError::NotFound(match kind { WalletKind::Arc => "Create an Arc wallet first.", WalletKind::Tempo => "Create a Boundless wallet first.", WalletKind::Venice => "Create a Venice wallet first.", WalletKind::Surplus => "Create a Surplus wallet first.", WalletKind::OpenGradient => "Create an OpenGradient Base wallet first.", WalletKind::Taskmarket => "Create a dedicated Taskmarket wallet first." }.into())
 }
 fn wallet_key(runtime: &CloakRuntime, kind: WalletKind) -> Result<Zeroizing<String>, AppError> {
     lock_state(&runtime.credentials)?.wallet_private_key_for_kind(kind).map(|k| Zeroizing::new(k.into())).ok_or_else(|| wallet_missing(kind))
@@ -295,6 +301,7 @@ fn resolve_cctp_mint_gas_key(rt: &CloakRuntime, gas_wallet: Option<&str>) -> Res
     let (kind, label) = match gas_wallet.map(str::trim).filter(|s| !s.is_empty()) {
         Some("venice" | "veniceBase") => (WalletKind::Venice, "a Venice Base"),
         Some("surplus" | "surplusBase") => (WalletKind::Surplus, "a Surplus Base"),
+        Some("opengradient" | "opengradientBase") => (WalletKind::OpenGradient, "an OpenGradient Base"),
         Some("arc") => (WalletKind::Arc, "an Arc"),
         Some(other) => return Err(AppError::InvalidInput(format!("Unknown Base gas wallet '{other}'. Choose Venice Base, Surplus Base, or Arc."))),
         None => return [WalletKind::Venice, WalletKind::Arc, WalletKind::Surplus].into_iter().find_map(|k| wallet_key(rt, k).ok())
@@ -499,10 +506,15 @@ mod tests {
     }
     #[test]
     fn linux_polkit_pkcheck_answers_map_authorized_cancel_and_errors() {
-        assert!(POLKIT_ACTION_REVEAL_KEY == "sh.regents.cloak.reveal-key" && matches!(classify_pkcheck_result(Some(0), ""), Ok(true)));
-        for (c, s) in [(1, "Error checking for authorization: dismissed"), (2, "Authentication dialog was cancelled by user")] { assert!(matches!(classify_pkcheck_result(Some(c), s), Ok(false))); }
-        assert!(matches!(classify_pkcheck_result(Some(1), "Not authorized. No authentication agent found."), Err(AppError::Vault(_))));
-        assert!(is_unregistered_polkit_action("Action sh.regents.cloak.reveal-key is not registered") && !is_unregistered_polkit_action("dismissed"));
+        for (p, exp) in [("show this wallet's private key", "sh.regents.cloak.reveal-key"), ("export your Cloak wallet backup", "sh.regents.cloak.export-vault"), ("unlock Cloak Private Funds", "sh.regents.cloak.unlock-wallet"), ("sign and broadcast this transaction", "sh.regents.cloak.authorize-tx")] {
+            assert_eq!(polkit_action_for_prompt(p).0, exp);
+        }
+        assert!(matches!(classify_pkcheck_result(Some(0), "", "sh.regents.cloak.authorize-tx", "the transaction was not sent"), Ok(true)));
+        for (c, s) in [(1, "Error checking for authorization: dismissed"), (2, "Authentication dialog was cancelled by user")] { assert!(matches!(classify_pkcheck_result(Some(c), s, "sh.regents.cloak.authorize-tx", "the transaction was not sent"), Ok(false))); }
+        let no_agent = classify_pkcheck_result(Some(1), "Not authorized. No authentication agent found.", "sh.regents.cloak.authorize-tx", "the transaction was not sent").unwrap_err().to_string();
+        assert!(no_agent.contains("transaction was not sent") && !no_agent.contains("key stays hidden"));
+        let unreg = classify_pkcheck_result(Some(1), "Action sh.regents.cloak.authorize-tx is not registered", "sh.regents.cloak.authorize-tx", "the transaction was not sent").unwrap_err().to_string();
+        assert!(unreg.contains("AppImages") && unreg.contains("sh.regents.cloak.authorize-tx") && is_unregistered_polkit_action("Action sh.regents.cloak.reveal-key is not registered") && !is_unregistered_polkit_action("dismissed"));
         assert_eq!(parse_proc_stat_start_time("4242 (regents (cloak)) S 1 4242 4242 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 4 0 987654 123456 10"), Some("987654"));
     }
     #[test]

@@ -1,6 +1,7 @@
 import AppKit
 import CloakChat
 import CloakControl
+import CloakFFI
 import LocalAuthentication
 import SwiftUI
 import UniformTypeIdentifiers
@@ -16,8 +17,9 @@ struct WalletRecoverySheet: View {
     @State private var passphrase = ""; @State private var confirmPassphrase = ""
     @State private var busy = false; @State private var errorMessage: String?; @State private var successMessage: String?
     @State private var selectedBackupURL: URL?; @State private var restorePassphrase = ""; @State private var unlockedPayload: WalletRecoveryVault.Payload?
+    @State private var taskmarketWalletAddress: String?
     private var exportableWallets: [(kind: WalletRecoveryVault.WalletKind, address: String)] {
-        [(.venice, veniceMode.presence.address), (.surplus, surplusMode?.presence.address), (.tempo, wallet.presence.address), (.arc, arcMode.presence.address)]
+        [(.venice, veniceMode.presence.address), (.surplus, surplusMode?.presence.address), (.tempo, wallet.presence.address), (.arc, arcMode.presence.address), (.opengradient, AppDelegate.current.openGradientMode.presence.address), (.taskmarket, taskmarketWalletAddress)]
             .compactMap { k, a in a.map { (k, $0) } }
     }
     var body: some View {
@@ -35,7 +37,10 @@ struct WalletRecoverySheet: View {
             Text("Stored on this Mac only").font(.caption).foregroundStyle(.secondary); Spacer()
             Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
         }
-        .task { await wallet.find(); await veniceMode.findWallet(); await surplusMode?.findWallet(); await arcMode.findWallet() }
+        .task {
+            await wallet.find(); await veniceMode.findWallet(); await surplusMode?.findWallet(); await arcMode.findWallet(); await AppDelegate.current.openGradientMode.findWallet()
+            taskmarketWalletAddress = Self.loadTaskmarketWalletAddress(dataDir: Launch.layout.support.path)
+        }
         .onChange(of: mode) { errorMessage = nil; successMessage = nil }
         .onDisappear { passphrase = ""; confirmPassphrase = ""; restorePassphrase = ""; unlockedPayload = nil }
     }
@@ -101,7 +106,8 @@ struct WalletRecoverySheet: View {
         }
     }
     private func existingStatus(for entry: WalletRecoveryVault.Entry) -> (label: String, tone: Tone, canImport: Bool) {
-        let p: WalletPresence? = switch entry.kind { case .venice: veniceMode.presence; case .surplus: surplusMode?.presence; case .tempo: wallet.presence; case .arc: arcMode.presence }
+        let tmPresence: WalletPresence = taskmarketWalletAddress.map { .held(address: $0) } ?? .absent
+        let p: WalletPresence? = switch entry.kind { case .venice: veniceMode.presence; case .surplus: surplusMode?.presence; case .tempo: wallet.presence; case .arc: arcMode.presence; case .opengradient: AppDelegate.current.openGradientMode.presence; case .taskmarket: tmPresence }
         guard let p else { return ("Unavailable", .off, false) }
         switch p {
         case .absent: return ("Ready", .ready, true)
@@ -121,10 +127,17 @@ struct WalletRecoverySheet: View {
             catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel { return }
             catch { errorMessage = "Authentication failed."; return }
             let sealedData: Data
+            let dataDir = Launch.layout.support.path
             do {
                 sealedData = try await Task.detached(priority: .userInitiated) {
                     let entries: [WalletRecoveryVault.Entry] = try targets.map { item in
-                        let bytes: Data = switch item.kind { case .venice: try VeniceWalletKeychain.key(); case .surplus: try SurplusWalletKeychain.key(); case .tempo: try WalletKeychain.key(); case .arc: try ArcWalletKeychain.key() }
+                        if item.kind == .taskmarket {
+                            guard let tm = WalletRecoveryVault.exportTaskmarketEntry(dataDir: dataDir) else {
+                                throw WalletRecoveryVault.VaultError.invalidEntry("Taskmarket wallet is not sealed in vault.")
+                            }
+                            return tm
+                        }
+                        let bytes: Data = switch item.kind { case .venice: try VeniceWalletKeychain.key(); case .surplus: try SurplusWalletKeychain.key(); case .tempo: try WalletKeychain.key(); case .arc: try ArcWalletKeychain.key(); case .opengradient: try OpenGradientWalletKeychain.key(); case .taskmarket: Data() }
                         return WalletRecoveryVault.Entry(kind: item.kind, address: item.address, privateKeyHex: "0x" + bytes.map { String(format: "%02x", $0) }.joined())
                     }
                     return try WalletRecoveryVault.seal(entries: entries, passphrase: secretPass)
@@ -174,13 +187,23 @@ struct WalletRecoverySheet: View {
                     case .surplus: try await SurplusWalletKeychain.store(key: keyData, address: entry.address)
                     case .tempo: try await WalletKeychain.store(key: keyData, address: entry.address)
                     case .arc: try await ArcWalletKeychain.store(key: keyData, address: entry.address)
+                    case .opengradient: try await OpenGradientWalletKeychain.store(key: keyData, address: entry.address)
+                    case .taskmarket: try WalletRecoveryVault.importTaskmarketWallet(privateKeyHex: entry.privateKeyHex, dataDir: Launch.layout.support.path)
                     }
                     restored += 1
                 } catch { failure = "Failed restoring \(entry.kind.title): \(error.localizedDescription)"; break }
             }
-            await wallet.find(); await veniceMode.findWallet(); await surplusMode?.findWallet(); await arcMode.findWallet()
+            await wallet.find(); await veniceMode.findWallet(); await surplusMode?.findWallet(); await arcMode.findWallet(); await AppDelegate.current.openGradientMode.findWallet(); AppDelegate.current.openGradientMode.refreshStatus()
+            taskmarketWalletAddress = Self.loadTaskmarketWalletAddress(dataDir: Launch.layout.support.path)
             if let failure { errorMessage = failure }
             else { successMessage = "Restored \(restored) \(restored == 1 ? "wallet" : "wallets") into macOS Keychain\(skipped > 0 ? " (\(skipped) skipped)" : "")." }
         }
+    }
+    private static func loadTaskmarketWalletAddress(dataDir: String) -> String? {
+        struct DirReq: Encodable { let dataDir: String }
+        struct Snap: Decodable { struct WS: Decodable { let walletAddress: String?; let keyStoredInVault: Bool }; let walletStatus: WS? }
+        guard let snap: Snap = try? CloakFFI.invoke("taskmarket.snapshot", params: DirReq(dataDir: dataDir)),
+              let ws = snap.walletStatus, ws.keyStoredInVault, let addr = ws.walletAddress, !addr.isEmpty else { return nil }
+        return addr
     }
 }

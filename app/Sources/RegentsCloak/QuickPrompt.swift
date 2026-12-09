@@ -118,7 +118,7 @@ final class QuickPrompt {
         panel.onResignKey = { [weak self] in
             guard let self else { return }
             if let presentedAt = self.presentedAt, presentedAt.duration(to: .now) < .milliseconds(350) { return }
-            if !self.voice.isListening && !self.state.isAnswering { self.dismiss() }
+            if !self.voice.isListening && !self.state.isAnswering && self.answerTask == nil { self.dismiss() }
         }
         panel.onEscape = { [weak self] in self?.dismiss() }
         madePanel = panel; madeHosting = hosting
@@ -177,8 +177,7 @@ final class QuickPrompt {
     }
 
     func dismiss() {
-        answerGeneration &+= 1
-        answerTask?.cancel(); answerTask = nil; resizeTask?.cancel(); resizeTask = nil
+        answerGeneration &+= 1; answerTask?.cancel(); answerTask = nil; resizeTask?.cancel(); resizeTask = nil
         if voice.isListening { voice.stopDictation() }
         madePanel?.orderOut(nil); state.reset()
     }
@@ -265,10 +264,10 @@ final class QuickPrompt {
         let caps = capabilities(); state.capabilities = caps
         let activeRoute: QuickBarRoute = (state.route == .privateCloud && caps.privateCloudProvider != nil) ? .privateCloud : .local
         state.route = activeRoute
+        let draftTrimmed = state.draft.trimmingCharacters(in: .whitespacesAndNewlines), attachedClip = state.attachedClipboard
         let foldersForRAG = (activeRoute == .local && state.searchFoldersEnabled) ? settings.localApprovedFolders : []
 
-        answerGeneration &+= 1
-        let gen = answerGeneration
+        answerGeneration &+= 1; let gen = answerGeneration
         answerTask?.cancel()
         state.isAnswering = true
         state.statusNote = !foldersForRAG.isEmpty ? "Searching indexed folders…" : (activeRoute == .privateCloud ? "Asking \(caps.privateCloudProvider ?? "Private Cloud")…" : "Thinking on this Mac…")
@@ -277,23 +276,22 @@ final class QuickPrompt {
         let handler = instantAnswer!
         answerTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { if self.answerGeneration == gen { self.answerTask = nil } }
             do {
-                var enrichedPrompt = fullPrompt, ragHitCount = 0, usedAIProfile = false
-                if activeRoute == .local, self.state.useAIProfile,
-                   let profileBlock = PortableAIProfileStore.shared.load().contextBlock(categories: self.settings.localSharedProfileCategories, maxChars: 1_800) {
-                    usedAIProfile = true
-                    enrichedPrompt = "[Portable AI Profile (Local Only)]\n\(profileBlock)\n[/Portable AI Profile]\n\n\(enrichedPrompt)"
-                }
+                var profileBlock: String?, folderExcerpts: String?, ragHitCount = 0, usedAIProfile = false, contextTrimmed = false
+                if activeRoute == .local, self.state.useAIProfile { profileBlock = PortableAIProfileStore.shared.load().contextBlock(categories: self.settings.localSharedProfileCategories, maxChars: 1_800) }
                 if activeRoute == .local, !foldersForRAG.isEmpty {
-                    let hits = await Task.detached(priority: .userInitiated) {
-                        LocalFolderRAGIndex.shared.search(query: fullPrompt, folders: foldersForRAG, limit: 4, maxTotalCharacters: 4_000)
-                    }.value
+                    let hits = await Task.detached(priority: .userInitiated) { LocalFolderRAGIndex.shared.search(query: fullPrompt, folders: foldersForRAG, limit: 4, maxTotalCharacters: 4_000) }.value
                     guard !Task.isCancelled, self.answerGeneration == gen else { return }
-                    if !hits.isEmpty {
-                        ragHitCount = hits.count
-                        let excerpts = hits.map { "### \($0.formattedHeader)\n\($0.snippet)" }.joined(separator: "\n\n")
-                        enrichedPrompt = "[Local Folder Context (RAG)]\n\(excerpts)\n[/Local Folder Context]\n\n\(enrichedPrompt)"
-                    }
+                    if !hits.isEmpty { ragHitCount = hits.count; folderExcerpts = hits.map { "### \($0.formattedHeader)\n\($0.snippet)" }.joined(separator: "\n\n") }
+                }
+                var enrichedPrompt = fullPrompt
+                if activeRoute == .local && caps.appleFoundationReady {
+                    let b = AppleFoundationEngine.boundedPrompt(userPrompt: draftTrimmed, attachedContext: attachedClip, profileContext: profileBlock, folderContext: folderExcerpts)
+                    enrichedPrompt = b.prompt; usedAIProfile = b.includedProfile; contextTrimmed = b.truncatedContext; if !b.includedFolders { ragHitCount = 0 }
+                } else {
+                    if let profileBlock { usedAIProfile = true; enrichedPrompt = "[Portable AI Profile (Local Only)]\n\(profileBlock)\n[/Portable AI Profile]\n\n\(enrichedPrompt)" }
+                    if let folderExcerpts { enrichedPrompt = "[Local Folder Context (RAG)]\n\(folderExcerpts)\n[/Local Folder Context]\n\n\(enrichedPrompt)" }
                 }
                 guard !Task.isCancelled, self.answerGeneration == gen else { return }
                 let outgoingPrompt: String; let localScrubCount: Int
@@ -328,17 +326,13 @@ final class QuickPrompt {
                         self.state.answerFooter = "\(provider)\(ragSuffix)\(usageSuffix)\(scrubNote)"
                     } else {
                         let profileSuffix = usedAIProfile ? " · AI Profile" : ""
+                        let trimSuffix = contextTrimmed ? " · Context trimmed" : ""
                         let engine = result.providerLabel.flatMap { $0.isEmpty ? nil : $0 } ?? "On this Mac"
-                        self.state.answerFooter = "\(engine)\(profileSuffix)\(ragSuffix)"
+                        self.state.answerFooter = "\(engine)\(profileSuffix)\(ragSuffix)\(trimSuffix)"
                     }
                 } else { self.dismiss(); self.hand(fullPrompt) }
-            } catch is CancellationError {
-                guard self.answerGeneration == gen else { return }
-                self.state.isAnswering = false; self.state.statusNote = nil
-            } catch {
-                guard self.answerGeneration == gen else { return }
-                self.state.isAnswering = false; self.state.statusNote = nil; self.state.errorText = error.localizedDescription
-            }
+            } catch is CancellationError { guard self.answerGeneration == gen else { return }; self.state.isAnswering = false; self.state.statusNote = nil }
+            catch { guard self.answerGeneration == gen else { return }; self.state.isAnswering = false; self.state.statusNote = nil; if !Task.isCancelled { self.state.errorText = error.localizedDescription } }
         }
     }
 
@@ -381,18 +375,34 @@ private final class QuickBarState {
 
 @MainActor
 private final class HotKey {
+    private static let hotKeySignature = OSType(0x434C_4B51)
+    private static let hotKeyID: UInt32 = 1
     var pressed: () -> Void = {}; private var registered: EventHotKeyRef?
     init() {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, _, ctx in
-            MainActor.assumeIsolated { Unmanaged<HotKey>.fromOpaque(ctx!).takeUnretainedValue().pressed() }; return noErr
+        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, event, ctx in
+            guard let event, let ctx else { return OSStatus(eventNotHandledErr) }
+            var hk = EventHotKeyID()
+            let status = GetEventParameter(
+                event,
+                EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID),
+                nil,
+                MemoryLayout<EventHotKeyID>.size,
+                nil,
+                &hk
+            )
+            guard status == noErr, hk.signature == HotKey.hotKeySignature, hk.id == HotKey.hotKeyID else {
+                return OSStatus(eventNotHandledErr)
+            }
+            MainActor.assumeIsolated { Unmanaged<HotKey>.fromOpaque(ctx).takeUnretainedValue().pressed() }; return noErr
         }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), nil)
         precondition(installed == noErr, "the quick prompt's key handler was not installed")
     }
     var holds: Bool { registered != nil }
     func register(_ shortcut: Shortcut) -> Bool {
         var made: EventHotKeyRef?
-        guard RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, EventHotKeyID(signature: OSType(0x434C_4B51), id: 1), GetApplicationEventTarget(), 0, &made) == noErr else { return false }
+        guard RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, EventHotKeyID(signature: Self.hotKeySignature, id: Self.hotKeyID), GetApplicationEventTarget(), 0, &made) == noErr else { return false }
         clear(); registered = made; return true
     }
     func clear() { if let registered { UnregisterEventHotKey(registered) }; registered = nil }

@@ -65,6 +65,12 @@ pub struct ConnectedAppPolicy {
     #[serde(default)]
     pub local_only: bool,
     #[serde(default)]
+    pub lean_local_mode: bool,
+    #[serde(default)]
+    pub thinking_budget_tokens: Option<u32>,
+    #[serde(default)]
+    pub repetition_guard_enabled: bool,
+    #[serde(default)]
     pub project_id: Option<Uuid>,
 }
 
@@ -148,6 +154,14 @@ pub struct ActivityEntryDto {
     pub error_code: Option<String>,
     pub summary: String,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,6 +408,12 @@ pub struct CloakConfig {
     pub engy_request_toploc: bool,
     #[serde(default)]
     pub chutes_e2ee_enabled: bool,
+    #[serde(default)]
+    pub offline_session_enforced: bool,
+    #[serde(skip)]
+    pub config_load_error: Option<String>,
+    #[serde(skip)]
+    pub quarantined_config_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -532,6 +552,9 @@ impl Default for CloakConfig {
             engy_allowed_regions: Vec::new(),
             engy_request_toploc: false,
             chutes_e2ee_enabled: false,
+            offline_session_enforced: false,
+            config_load_error: None,
+            quarantined_config_path: None,
         }
     }
 }
@@ -547,31 +570,44 @@ impl CloakConfig {
         storage::default_data_dir().join("config.json")
     }
 
-    pub fn load_or_default(path: &Path) -> Self {
-        match fs::read(path) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(cfg) => cfg,
-                Err(_) => {
-                    let _ = storage::quarantine_corrupt_file(path, &bytes, "config.json");
-                    Self::corrupt_fail_closed()
-                }
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(_) => {
-                let _ = storage::quarantine_corrupt_file(path, b"", "config.json");
-                Self::corrupt_fail_closed()
-            }
+    /// Fail-closed default used when an existing `config.json` fails to read or parse (`WL6`/`CMN-5`).
+    pub fn fail_closed_default(reason: String, quarantined: Option<PathBuf>) -> Self {
+        Self {
+            firewall_snapshot: FirewallSettingsSnapshot::fail_closed_defaults(),
+            default_route: DoorRoute::Local,
+            config_load_error: Some(reason),
+            quarantined_config_path: quarantined,
+            ..Self::default()
         }
     }
 
-    fn corrupt_fail_closed() -> Self {
-        let mut cfg = Self::default();
-        cfg.set_security_profile(SecurityProfile::LocalOnly);
-        cfg.default_route = DoorRoute::Local;
-        cfg
+    pub fn is_corrupt_fail_closed(&self) -> bool { self.config_load_error.is_some() }
+
+    pub fn acknowledge_corrupt_config(&mut self) -> Option<PathBuf> {
+        self.config_load_error = None;
+        self.quarantined_config_path.take()
+    }
+
+    pub fn load_or_default(path: &Path) -> Self {
+        match fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice::<Self>(&bytes) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    let backup = storage::quarantine_corrupt_file(path, &bytes, "config");
+                    Self::fail_closed_default(format!("Could not parse {}: {err}", path.display()), backup)
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(err) => Self::fail_closed_default(format!("Could not read {}: {err}", path.display()), None),
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(reason) = &self.config_load_error {
+            return Err(std::io::Error::other(format!(
+                "Refusing to overwrite unreadable config fail-closed until acknowledged ({reason})."
+            )));
+        }
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         storage::write_owner_only_atomically(path, &bytes)
@@ -704,6 +740,16 @@ mod tests {
         let app = ConnectedAppRecord::new("Claude Code", &key);
         assert!(app.matches_key(&key) && !app.matches_key("cloak-0000"));
         assert!(!serde_json::to_string(&app).unwrap().contains(&key));
+        // WL6 / CMN-5: corrupt config fails closed to LocalOnly, quarantines, and refuses overwrite
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        fs::write(&cfg_path, b"{corrupt-json").unwrap();
+        let mut loaded = CloakConfig::load_or_default(&cfg_path);
+        assert!(loaded.is_corrupt_fail_closed() && loaded.security_profile() == SecurityProfile::LocalOnly);
+        assert!(loaded.quarantined_config_path.as_ref().is_some_and(|p| p.exists()));
+        assert!(loaded.save(&cfg_path).is_err() && fs::read(&cfg_path).unwrap() == b"{corrupt-json");
+        assert!(loaded.acknowledge_corrupt_config().is_some() && !loaded.is_corrupt_fail_closed());
+        assert!(loaded.save(&cfg_path).is_ok());
     }
 
     #[test]

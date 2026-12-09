@@ -136,6 +136,10 @@ impl Control {
         let _parts = self.parts.write().await;
         let _ = stop_managed_llama(self.app.state()).await;
         if !self.preparing() { return; }
+        #[cfg(target_os = "linux")]
+        return self.fail(Reason::UnsupportedHardware, "The Sealed VM runtime is not yet available on Linux; Tor can still be started independently in Private Cloud.".into());
+        #[cfg(not(target_os = "linux"))]
+        {
         if let Some((reason, detail)) = checked(&self.runtime).await.into_iter().find_map(|(_, f)| f) { return self.fail(reason, detail); }
         if !self.preparing() { return; }
         if let Err(err) = run_tor(&self.app, &self.runtime, true).await { return self.fail(Reason::TorUnavailable, format!("cannot start Tor: {err}")); }
@@ -146,6 +150,7 @@ impl Control {
         }
         self.watch_vm();
         self.apply(Event::Prepared, None);
+        }
     }
     async fn shut_down(self: Arc<Self>, preparation: Option<JoinHandle<()>>) {
         if let Some(p) = preparation { let _ = p.await; }
@@ -156,6 +161,11 @@ impl Control {
         let _ = tokio::task::spawn_blocking(move || rt.rewording.stop()).await;
         self.stop_vm_and_tor().await;
         self.apply(Event::Stopped, None);
+    }
+    pub async fn mark_stopped_for_update(self: &Arc<Self>) {
+        self.abort_watches();
+        let _ = self.apply(Event::NotBothUp, None).or_else(|| self.apply(Event::Pause, None));
+        self.runtime.door_nudge.notify_one(); crate::emit_snapshot(&self.app, &self.runtime); let _ = self.app.emit(crate::EVENT_TOR_CHANGED, ());
     }
     pub async fn force_local_only(self: &Arc<Self>) {
         let _ = self.apply(Event::Pause, None);

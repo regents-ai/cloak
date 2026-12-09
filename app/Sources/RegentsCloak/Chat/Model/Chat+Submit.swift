@@ -110,14 +110,14 @@ extension Chat {
         }
     }
 
-    func reword(_ turn: Turn, in conversation: UUID) {
+    func reword(_ turn: Turn, in conversation: UUID, openReview: Bool = false) {
         guard canReword, turn.answer == nil, sending[turn.id] == nil else { return }
         if let conv = conversations.first(where: { $0.id == conversation }),
            kind(of: conv) == .token, !settings.tokenTor, canRewordLocally {
-            start(conversation, turn.original, .again(turn.id))
+            start(conversation, turn.original, .again(turn.id, openReview: openReview))
             return
         }
-        startThen(in: conversation) { [weak self] in self?.start(conversation, turn.original, .again(turn.id)) }
+        startThen(in: conversation) { [weak self] in self?.start(conversation, turn.original, .again(turn.id, openReview: openReview)) }
     }
 
     func cancel() { rewording?.task.cancel(); rewording = nil }

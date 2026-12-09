@@ -39,9 +39,11 @@ final class ShieldedWalletEngine {
             "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
             "CLOAK_APP_SUPPORT_DIR": Places.support.path,
         ]
+        #if DEBUG
         for key in ["CLOAK_NODE_BIN", "CLOAK_PRIVACY_POOLS_WORKER_DIR"] {
             if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { env[key] = v }
         }
+        #endif
         if let tunnel { policy += "(allow network-outbound (remote tcp \"localhost:\(tunnel.port)\"))"; env["HTTPS_PROXY"] = "http://127.0.0.1:\(tunnel.port)" }
         for port in loopbackPorts { policy += "(allow network-outbound (remote tcp \"localhost:\(port)\"))" }
         var bypass = loopbackPorts

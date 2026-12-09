@@ -1,0 +1,6 @@
+{"state":{"verifierMatches":true,"relayerUp":true,"quoteLive":true,"aspRootFresh":true,"noteState":"aspPending","stage":"idle","csw2RowPersisted":false,"onChainNullifierSpent":false,"primaryNf":0,"retryNf":0,"confirmedSpends":0,"mismatchedVerifierUsed":false,"pendingNoteSpent":false,"staleSubmitHappened":false,"silentFallbackHappened":false}}
+{"action":"AspBulkApprove","state":{"noteState":"aspApproved"}}
+{"action":"PrepareRelayedSpend","state":{"stage":"prepared"}}
+{"action":"ProveAndSubmitRelayed","state":{"stage":"inFlight","csw2RowPersisted":true,"primaryNf":1}}
+{"action":"TimeoutOrWorkerCrash","state":{"stage":"reconciling","onChainNullifierSpent":true,"confirmedSpends":1}}
+{"action":"ReconcileConfirmedOnChain","state":{"stage":"confirmed","noteState":"spent"}}

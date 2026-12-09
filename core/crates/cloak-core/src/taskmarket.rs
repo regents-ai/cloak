@@ -24,7 +24,7 @@ use crate::security_profile::SecurityProfile;
 use crate::spend_guard::{ PaymentNetworkId, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote, SpendReceiptStatus, SpendSnapshot };
 use crate::storage;
 use crate::taskmarket_tempo::{ MppChallenge, TEMPO_DEFAULT_SPONSORED_GAS_LIMIT, TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS, TEMPO_MAX_VALID_BEFORE_AHEAD_SECS, encode_mpp_attribution_memo, encode_tip20_transfer, encode_tip20_transfer_with_memo, format_mpp_tempo_authorization, parse_csv_row, parse_hex_32, parse_mpp_www_authenticate, sign_tempo_sponsored_call, validate_presigned_upload_url, with_taskmarket_lock };
-#[cfg(unix)] use crate::taskmarket_tempo::UnixTorBridge; use crate::vault::is_valid_evm_address; pub const TASKMARKET_PROD_BASE_URL: &str = "https://api.taskmarket.dev/api"; pub const TASKMARKET_TESTNET_BASE_URL: &str = "https://testnet-api-market.daydreams.systems/api";
+#[cfg(unix)] use crate::taskmarket_tempo::UnixTorBridge; use crate::vault::{VaultEntry, WalletKind, is_valid_evm_address}; pub const TASKMARKET_PROD_BASE_URL: &str = "https://api.taskmarket.dev/api"; pub const TASKMARKET_TESTNET_BASE_URL: &str = "https://testnet-api-market.daydreams.systems/api";
 /// Out-of-the-box default base URL matches default chain `84532` (Base Sepolia -> testnet API).
 pub const TASKMARKET_DEFAULT_BASE_URL: &str = TASKMARKET_TESTNET_BASE_URL;
 pub const TASKMARKET_TEST_CHAIN_ID: u64 = 84532;
@@ -494,10 +494,12 @@ impl EvmSecp256k1Signer {
         Ok(CallerAuth { address: self.address.clone(), signature: self.sign_message(purpose)?, })
     }
     fn sign_x402_payment(&self, c: &PaymentChallenge) -> Result<String, TaskmarketError> {
-        let cid = c.chain_id.unwrap_or(TASKMARKET_TEST_CHAIN_ID); let spec = network_spec_for_chain(cid);
-        if spec.is_some_and(|s| s.rail == PaymentRail::MppTempo) { return Err(TaskmarketError::InvalidState(format!( "chain {cid} (Tempo) uses MPP on OUSD, not EIP-3009 x402" ))); }
-        let to = c.recipient.as_deref().map(str::trim).filter(|a| is_valid_evm_address(a)).ok_or_else(|| { TaskmarketError::InvalidState("402 challenge missing valid payTo/recipient EVM address".into()) })?; let default_name = spec.map(|s| s.eip712_name).unwrap_or("USDC"); let default_ver = spec.map(|s| s.eip712_version).unwrap_or("2"); let token_name = c.token_name.as_deref().unwrap_or(default_name); let token_version = c.token_version.as_deref().unwrap_or(default_ver);
-        let contract = c.asset.as_deref().filter(|a| is_valid_evm_address(a)).unwrap_or_else(|| default_payment_token_contract(cid)); let now = Utc::now().timestamp().max(0) as u64;
+        let cid = c.chain_id.unwrap_or(TASKMARKET_TEST_CHAIN_ID);
+        let spec = network_spec_for_chain(cid).ok_or_else(|| TaskmarketError::SpendGuardRejected(format!("402 challenge requested unsupported chain {cid}")))?;
+        if spec.rail == PaymentRail::MppTempo { return Err(TaskmarketError::InvalidState(format!( "chain {cid} (Tempo) uses MPP on OUSD, not EIP-3009 x402" ))); }
+        let to = c.recipient.as_deref().map(str::trim).filter(|a| is_valid_evm_address(a)).ok_or_else(|| { TaskmarketError::InvalidState("402 challenge missing valid payTo/recipient EVM address".into()) })?;
+        let token_name = c.token_name.as_deref().unwrap_or(spec.eip712_name); let token_version = c.token_version.as_deref().unwrap_or(spec.eip712_version);
+        let contract = validate_challenge_asset_for_chain(cid, c.asset.as_deref())?; let now = Utc::now().timestamp().max(0) as u64;
         // Per cli.md:57, enforce authorization timeout <= 600s
         let timeout = c.max_timeout_secs.unwrap_or(300).clamp(60, 600); let (valid_after, valid_before) = (now.saturating_sub(600), now.saturating_add(timeout));
         // Bug 24.2: fresh random 32-byte nonce per signing attempt (stored with sealed pending credential for exact replay)
@@ -1064,6 +1066,50 @@ pub async fn fetch_wallet_balance_with_unix(
     let fits_hardware = host_ram_gib >= min_ram; let missing_capability = if !fits_hardware { Some(format!("Requires >= {min_ram} GiB RAM (host has {host_ram_gib} GiB)")) } else if has(&["audio-transcription", "video-editing"]) { Some("Native audio/video pipeline not bundled locally".into()) } else { None };
     ModelRecommendation { category: cat.into(), model_id: mid.into(), adapter_id: adp.map(str::to_string), rationale: rat.into(), estimated_compute_cost_usd: 0.0, estimated_latency_secs: lat, fits_hardware, installed: installed_models.iter().any(|m| m.eq_ignore_ascii_case(mid)), missing_capability }
 }
+
+/// Recommends a local model for a Taskmarket task, preferring a user-pinned verified GGUF/MLX
+/// artifact from `PinnedArtifactStore` whenever it fits RAM and has passed the relevant check
+/// (`json_schema` for data-extraction, `tools` for coding, vision projector/processor for vision).
+pub fn recommend_model_for_task_with_pins(
+    task: &RichTaskDetail,
+    host_ram_gib: u64,
+    installed_models: &[String],
+    pin_store: &crate::local_models_studio::PinnedArtifactStore,
+) -> ModelRecommendation {
+    let base = recommend_model_for_task(task, host_ram_gib, installed_models);
+    let required_cap: Option<&str> = match base.category.as_str() {
+        "data-extraction" => Some("json_schema"),
+        "coding" => Some("tools"),
+        "vision" => Some("vision"),
+        _ => None,
+    };
+    let host_ram_bytes = host_ram_gib.saturating_mul(1_073_741_824);
+    for art in &pin_store.data.artifacts {
+        if !art.files_verified || !art.compatibility.is_installable() { continue; }
+        if art.resource_estimate.max_ram_bytes > host_ram_bytes.saturating_mul(85) / 100 { continue; }
+        let Some(spec) = pin_store.export_connected_app_spec(&art.artifact_id) else { continue; };
+        let satisfies = match required_cap {
+            Some("json_schema") => spec.supports_json_schema,
+            Some("tools") => spec.supports_tool_use,
+            Some("vision") => spec.input_modalities.iter().any(|m| m == "image"),
+            _ => !spec.verified_checks.is_empty(),
+        };
+        if satisfies {
+            return ModelRecommendation {
+                category: base.category,
+                model_id: art.artifact_id.clone(),
+                adapter_id: None,
+                rationale: format!("Your verified pinned local model `{}` passed {} on this device ($0 local compute).", art.display_name, spec.verified_checks.join(", ")),
+                estimated_compute_cost_usd: 0.0,
+                estimated_latency_secs: base.estimated_latency_secs,
+                fits_hardware: true,
+                installed: true,
+                missing_capability: None,
+            };
+        }
+    }
+    base
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskPlaybookEntry { pub id: Uuid, pub task_id: String, pub category: String, pub tags: Vec<String>, pub model_id: String, pub adapter_id: Option<String>, pub accepted: bool, pub rating: u8,
     pub net_reward_micro_usd: u64, pub bonus_micro_usd: u64, pub cloud_spend_micro_usd: u64, pub fees_micro_usd: u64, pub true_net_profit_micro_usd: i64, pub compute_secs: u64, pub winning_notes: String, pub recorded_at: DateTime<Utc>,
 }
@@ -1075,14 +1121,35 @@ pub async fn fetch_wallet_balance_with_unix(
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketSnapshot { pub config: TaskmarketConfig, pub network_gate: NetworkGateStatus, pub capabilities: TaskmarketCapabilities, #[serde(default)] pub wallet_status: TaskmarketWalletStatus, pub operations: Vec<TaskmarketOperation>, pub artifacts: Vec<StagedArtifact>,
     pub events: Vec<MarketEvent>, pub queued_notification_ids: Vec<String>, pub spend_snapshot: SpendSnapshot, pub last_spend_persistence_error: Option<String>, pub model_leaderboard: Vec<ModelTrackRecord>, pub playbook_count: usize,
     #[serde(default)] pub has_legal_receipt: bool, } #[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct PersistedSpendError { error: Option<String> } pub struct TaskmarketController { dir: PathBuf, pub config: TaskmarketConfig, pub journal: TaskmarketJournal, pub spend_ledger: SpendLedger, pub event_feed: EventFeedState, pub artifacts: BTreeMap<String, StagedArtifact>, pub playbook: Vec<TaskPlaybookEntry>, persisted_spend_error: Option<String>, }
+/// Strictly verifies a payment challenge's asset contract matches the configured chain's expected stablecoin (CMN-9).
+fn validate_challenge_asset_for_chain(chain_id: u64, asset: Option<&str>) -> Result<&'static str, TaskmarketError> {
+    let spec = network_spec_for_chain(chain_id).ok_or_else(|| TaskmarketError::SpendGuardRejected(format!("unsupported Taskmarket payment chain {chain_id}")))?;
+    if let Some(raw) = asset.map(str::trim).filter(|s| !s.is_empty()) {
+        if !raw.eq_ignore_ascii_case(spec.token_contract) && !raw.eq_ignore_ascii_case(spec.token_symbol) {
+            return Err(TaskmarketError::SpendGuardRejected(format!("402 challenge requested unexpected asset {raw} on {} (expected {} {})", spec.display_name, spec.token_symbol, spec.token_contract)));
+        }
+    }
+    Ok(spec.token_contract)
+}
+
+/// Resolves Cloak's shared spend ledger path so Taskmarket shares daily/monthly caps with chat/apps (CMN-3/CMN-8).
+pub fn shared_spend_ledger_path(data_dir: &Path) -> PathBuf {
+    let mac_path = data_dir.join("wallet").join("spend-receipts.json");
+    if cfg!(target_os = "macos") && (mac_path.exists() || data_dir.join("wallet").is_dir()) { mac_path } else { data_dir.join("spend-ledger.json") }
+}
+
 impl TaskmarketController {
     pub fn open(data_dir: PathBuf) -> Result<Self, TaskmarketError> {
+        let ledger_path = shared_spend_ledger_path(&data_dir);
+        Self::open_with_spend_ledger(data_dir, ledger_path)
+    }
+    pub fn open_with_spend_ledger(data_dir: PathBuf, spend_ledger_path: PathBuf) -> Result<Self, TaskmarketError> {
         let dir = data_dir.join("taskmarket"); storage::make_owner_only_dir(&dir).map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("init dir: {e}")))?;
         with_taskmarket_lock(&dir.clone(), || {
             let mut config: TaskmarketConfig = load_json_or_default(&dir.join("config.json"))?;
             // Bug 1: Automatically fix legacy `(api.taskmarket.dev, 84532)` configs on load!
             if config.align_canonical_base_url() && dir.join("config.json").exists() { let _ = write_json(&dir.join("config.json"), &config); }
-            let journal = TaskmarketJournal::open(dir.join("journal.json"))?; let spend_ledger = SpendLedger::open(Some(dir.join("spend-ledger.json")), 500); let event_feed = EventFeedState::open(&dir.join("events.json"))?; let artifacts: BTreeMap<String, StagedArtifact> = load_json_or_default(&dir.join("artifacts.json"))?; let playbook: Vec<TaskPlaybookEntry> = load_json_or_default(&dir.join("playbook.json"))?;
+            let journal = TaskmarketJournal::open(dir.join("journal.json"))?; let spend_ledger = SpendLedger::open_live(Some(spend_ledger_path), 500); let event_feed = EventFeedState::open(&dir.join("events.json"))?; let artifacts: BTreeMap<String, StagedArtifact> = load_json_or_default(&dir.join("artifacts.json"))?; let playbook: Vec<TaskPlaybookEntry> = load_json_or_default(&dir.join("playbook.json"))?;
             let persisted_spend_error: PersistedSpendError = load_json_or_default(&dir.join(PERSIST_ERROR_FILE)).unwrap_or_default();
             Ok(Self { dir, config, journal, spend_ledger, event_feed, artifacts, playbook, persisted_spend_error: persisted_spend_error.error, })
         })
@@ -1210,12 +1277,45 @@ impl TaskmarketController {
     pub fn load_vault_signer(&self) -> Result<Option<EvmSecp256k1Signer>, TaskmarketError> {
         let p = self.wallet_seal_path();
         if !p.exists() { return Ok(None); }
-        let ct = std::fs::read(&p).map_err(|e| { TaskmarketError::JournalPersistenceFailed(format!("read wallet seal: {e}")) })?; let pt = Zeroizing::new(storage::SecretStore::new(&self.dir).unprotect(&ct, WALLET_SEAL_AAD).map_err(|e| { TaskmarketError::JournalPersistenceFailed(format!("unseal wallet: {e}")) })?,); let key_hex = Zeroizing::new(String::from_utf8(pt.to_vec()).map_err(|e| TaskmarketError::InvalidState(format!("invalid wallet key utf8: {e}")))?,);
+        let ct = std::fs::read(&p).map_err(|e| { TaskmarketError::JournalPersistenceFailed(format!("read wallet seal: {e}")) })?;
+        let store = storage::SecretStore::new(&self.dir);
+        let pt = Zeroizing::new(store.unprotect(&ct, WALLET_SEAL_AAD).map_err(|e| { TaskmarketError::JournalPersistenceFailed(format!("unseal wallet: {e}")) })?,);
+        // CMN-11: Opportunistically migrate legacy LocalKeyFile wallet/legal seals to OS-managed Keychain/SecretService.
+        if storage::SecretStore::envelope_backing(&ct) == Some(storage::SecretBacking::LocalKeyFile)
+            && store.backing().is_os_managed()
+            && let Ok(re_sealed) = store.protect(&pt, WALLET_SEAL_AAD)
+            && storage::write_owner_only_atomically(&p, &re_sealed).is_ok()
+        {
+            let lp = self.legal_seal_path();
+            let legal_ok = !lp.exists() || std::fs::read(&lp).ok()
+                .and_then(|b| store.unprotect(&b, LEGAL_RECEIPTS_AAD).ok())
+                .and_then(|lpt| store.protect(&lpt, LEGAL_RECEIPTS_AAD).ok())
+                .is_some_and(|lct| storage::write_owner_only_atomically(&lp, &lct).is_ok());
+            if legal_ok { let _ = std::fs::remove_file(store.legacy_local_key_path()); }
+        }
+        let key_hex = Zeroizing::new(String::from_utf8(pt.to_vec()).map_err(|e| TaskmarketError::InvalidState(format!("invalid wallet key utf8: {e}")))?,);
         EvmSecp256k1Signer::from_private_key_hex(key_hex.to_string()).map(Some)
+    }
+    /// Exports the sealed dedicated Taskmarket wallet as a `.cloakvault` entry (CMN-7).
+    pub fn export_wallet_vault_entry(&self) -> Result<Option<VaultEntry>, TaskmarketError> {
+        let Some(signer) = self.load_vault_signer()? else { return Ok(None); };
+        let pk = format!("0x{}", signer.private_key_hex.trim().trim_start_matches("0x").trim_start_matches("0X"));
+        Ok(Some(VaultEntry { kind: WalletKind::Taskmarket, address: signer.payer_address().to_string(), private_key_hex: pk, chain_id: self.config.chain_id }))
+    }
+    pub fn export_wallet_entry_in(data_dir: &Path) -> Result<Option<VaultEntry>, TaskmarketError> {
+        if !data_dir.join("taskmarket").join(WALLET_SEAL_FILE).is_file() { return Ok(None); }
+        Self::open(data_dir.to_path_buf())?.export_wallet_vault_entry()
+    }
+    pub fn import_wallet_entry_in(data_dir: &Path, entry: &VaultEntry) -> Result<TaskmarketWalletStatus, TaskmarketError> {
+        let mut ctrl = Self::open(data_dir.to_path_buf())?;
+        if ctrl.wallet_seal_path().is_file() && let Some(ex) = ctrl.load_vault_signer()? && ex.payer_address().eq_ignore_ascii_case(&entry.address) {
+            return Ok(ctrl.wallet_status());
+        }
+        ctrl.import_dedicated_wallet(entry.private_key_hex.clone())
     }
     pub fn wallet_status(&self) -> TaskmarketWalletStatus {
         let addr = self.config.wallet.wallet_address.clone().filter(|a| is_valid_evm_address(a)); let key_stored = self.wallet_seal_path().is_file(); let vault_addr = if key_stored { self.load_vault_signer() .ok() .flatten() .map(|s| s.payer_address().to_string()) } else { None }; let address_matches_vault = match (&addr, &vault_addr) { (Some(a), Some(v)) => a.eq_ignore_ascii_case(v), _ => false };
-        let backing = storage::SecretStore::new(&self.dir).backing();
+        let backing = storage::SecretStore::file_backing(&self.wallet_seal_path()).unwrap_or_else(|| storage::SecretStore::new(&self.dir).backing());
         TaskmarketWalletStatus { configured: addr.is_some(), wallet_address: addr.or(vault_addr), key_stored_in_vault: key_stored, dedicated_taskmarket_wallet: self.config.wallet.dedicated_taskmarket_wallet, secret_backing: backing.label().to_string(), secret_backing_os_managed: backing.is_os_managed(), address_matches_vault }
     }
     pub fn build_direct_adapter(&self) -> Result<DirectApiAdapter, TaskmarketError> { DirectApiAdapter::new_with_unix(self.config.base_url.clone(), self.config.security_profile, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(), self.config.require_tor,) }
@@ -1642,6 +1742,7 @@ impl TaskmarketController {
             Ok(WriteOutcome::Completed { status, body, .. }) => { let tx = j_str(&body, &["txHash", "paymentTxHash"]); self.finish_write_success(&mut op, status, body, tx, None)?; Ok(op) }
             Ok(WriteOutcome::PaymentRequired { challenge }) => {
                 if let Some(cid) = challenge.chain_id && cid != op.chain_id { let msg = format!("402 chainId {cid} != {}", op.chain_id); op.last_error = Some(msg.clone()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op); return Err(TaskmarketError::SpendGuardRejected(msg)); }
+                if let Err(err) = validate_challenge_asset_for_chain(op.chain_id, challenge.asset.as_deref()) { op.last_error = Some(err.to_string()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op); return Err(err); }
                 if challenge.amount_micro_usd > op.approved_max_micro_usd { let msg = format!("402 amount {} > approved {}", challenge.amount_micro_usd, op.approved_max_micro_usd); op.last_error = Some(msg.clone()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op); return Err(TaskmarketError::SpendGuardRejected(msg)); }
                 op.phase = OpPhase::ChallengeRequested; op.payment_outcome = OutcomeTrack::Pending; op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?; let quote = self.build_spend_quote(&op, &challenge);
                 let res_id = match self.spend_ledger.authorize(&quote, policy, None, None, None, Utc::now()) {

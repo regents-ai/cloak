@@ -2,28 +2,37 @@
 //! Leafguard/JARDÍN stateful fault, and 0xbow Privacy Pools safety test suite.
 
 use cloak_lean_interop::{
-    CryptoPosture, InteropError,
+    InteropError,
+    auth_pq::StatefulFewTimeProvider,
+    derivation::Erc8499Root,
+    prover::PrototypeKeccakMerkleProver,
+    spec_profile::SpecFingerprint,
+    traits::{ProofProvider, WitnessClassification},
+};
+#[cfg(any(feature = "leanvm-native", feature = "leanpcs-whir"))]
+use cloak_lean_interop::{EvidenceLevel, spec_profile::HidingMode};
+#[cfg(feature = "leanvm-native")]
+use cloak_lean_interop::{
+    CryptoPosture,
     aggregator::{AggregationStage, build_mock_aggregate_proof_hex, submit_with_sync_transport},
-    auth_pq::{LeanSphincsProvider, StatefulFewTimeProvider},
+    auth_pq::LeanSphincsProvider,
     clear_sign::{ClearSigningRecord, HumanReadableIntent},
-    derivation::{DerivationProfile, Erc8499Root},
+    derivation::DerivationProfile,
     envelope::{
         DependencyEnvelope, DependencyTriple, FrameTransactionPayload, LeanPcsProofFrame,
         WrapperProofMode, compute_canonical_signing_hash, compute_deps_hash,
     },
-    prover::{PROTOTYPE_MERKLE_PIOP_ADDRESS, PrototypeKeccakMerkleProver},
-    spec_profile::SpecFingerprint,
-    traits::{
-        AggregatorAck, AuthorizationProvider, ProofProvider, SyncAggregatorTransport,
-        WitnessClassification,
-    },
-    verifier::LocalVerifier,
+    prover::PROTOTYPE_MERKLE_PIOP_ADDRESS,
+    traits::{AggregatorAck, AuthorizationProvider, SyncAggregatorTransport},
+    verifier::{AuthorizationRequirement, LocalVerifier},
 };
+#[cfg(feature = "leanvm-native")]
 use sha3::{Digest, Keccak256};
 
 const TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+#[cfg(feature = "leanvm-native")]
 fn build_signed_leanpcs_envelope() -> (
     SpecFingerprint,
     DependencyEnvelope,
@@ -112,6 +121,7 @@ fn build_signed_leanpcs_envelope() -> (
     (spec, envelope, clear_sign, witness_preimage)
 }
 
+#[cfg(feature = "leanvm-native")]
 #[test]
 fn hostile_single_field_mutations_all_fail_closed() {
     let (spec, base_env, clear_sign, witness) = build_signed_leanpcs_envelope();
@@ -296,6 +306,7 @@ fn hostile_single_field_mutations_all_fail_closed() {
     ));
 }
 
+#[cfg(feature = "leanvm-native")]
 #[test]
 fn daisugi_devnet_0_profile_wrapper_encoding_and_unknown_scheme_rejection() {
     let spec = SpecFingerprint::daisugi_devnet_0();
@@ -357,9 +368,11 @@ fn daisugi_devnet_0_profile_wrapper_encoding_and_unknown_scheme_rejection() {
     assert!(compute_deps_hash(spec.dialect, &bad_deps).is_err());
 }
 
+#[cfg(feature = "leanvm-native")]
 struct MockTransport {
     ack: AggregatorAck,
 }
+#[cfg(feature = "leanvm-native")]
 impl SyncAggregatorTransport for MockTransport {
     fn submit_envelope(
         &self,
@@ -369,6 +382,7 @@ impl SyncAggregatorTransport for MockTransport {
     }
 }
 
+#[cfg(feature = "leanvm-native")]
 #[test]
 fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalized() {
     let (spec, env, clear_sign, witness) = build_signed_leanpcs_envelope();
@@ -376,6 +390,36 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
     let deps_hash = compute_deps_hash(spec.dialect, &env.dependencies).unwrap();
     let deps_hex = format!("0x{}", hex::encode(deps_hash));
     let spec_hex = format!("0x{}", hex::encode(spec.canonical_digest()));
+
+    // Verify evidence levels for signed vs. explicit unsigned drafts.
+    let (_, sig_ev) = verifier
+        .verify_envelope_with_evidence(
+            &env,
+            AuthorizationRequirement::Required,
+            Some(&clear_sign),
+            &[&witness],
+        )
+        .unwrap();
+    assert_eq!(sig_ev.level(), EvidenceLevel::SignatureVerified);
+    assert!(sig_ev.require(EvidenceLevel::ApplicationRelationVerified).is_err());
+    assert!(sig_ev.require(EvidenceLevel::PcsOpeningVerified).is_err());
+
+    let mut unsigned_env = env.clone();
+    unsigned_env.authorization_signature.clear();
+    assert!(matches!(
+        verifier.verify_envelope(&unsigned_env, None, &[]),
+        Err(InteropError::InvalidSignature(_))
+    ));
+    let (_, draft_ev) = verifier
+        .verify_envelope_with_evidence(
+            &unsigned_env,
+            AuthorizationRequirement::ExplicitUnsignedDraft,
+            None,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(draft_ev.level(), EvidenceLevel::StructurallyValid);
+    assert!(draft_ev.require(EvidenceLevel::SignatureVerified).is_err());
 
     // Case A: Ack-only (builder aggregates later at block build time) -> SubmittedToAggregator
     let ack_only = MockTransport {
@@ -401,11 +445,13 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
         lc.stage,
         AggregationStage::SubmittedToAggregator { .. }
     ));
+    assert_eq!(lc.evidence_level, EvidenceLevel::SignatureVerified);
     // Cannot jump straight to finalized before inclusion or include block 0 / empty tx hash
     assert!(lc.mark_finalized(12, 2).is_err());
     assert!(lc.mark_included(0, "0xdeadbeef".to_string()).is_err());
     assert!(lc.mark_included(100, "   ".to_string()).is_err());
     lc.mark_included(100, "0xdeadbeef".to_string()).unwrap();
+    assert_eq!(lc.evidence_level, EvidenceLevel::Included);
     assert!(lc.mark_finalized(0, 0).is_err());
     assert!(lc.mark_finalized(1, 2).is_err());
     lc.mark_finalized(2, 2).unwrap();
@@ -413,34 +459,79 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
         lc.stage,
         AggregationStage::FinalizedUnderChainPolicy { .. }
     ));
+    assert_eq!(lc.evidence_level, EvidenceLevel::Finalized);
+    // Orthogonal property check: Inclusion/Finality MUST NOT imply ApplicationRelationVerified or AggregateVerified!
+    assert!(lc.satisfies(EvidenceLevel::SignatureVerified));
+    assert!(lc.satisfies(EvidenceLevel::Included));
+    assert!(lc.satisfies(EvidenceLevel::Finalized));
+    assert!(!lc.satisfies(EvidenceLevel::ApplicationRelationVerified));
+    assert!(!lc.satisfies(EvidenceLevel::AggregateVerified));
 
-    // Case B: Builder returns valid aggregate -> ReturnedAggregateVerified
-    let valid_agg = build_mock_aggregate_proof_hex(&spec, &[deps_hex.clone()], b"valid-proof");
-    let with_agg = MockTransport {
+    // Case B: Legacy header-only fake aggregate MUST ALWAYS fail closed!
+    let fake_header_agg =
+        build_mock_aggregate_proof_hex(&spec, std::slice::from_ref(&deps_hex), b"header-only-fake");
+    let with_fake_agg = MockTransport {
         ack: AggregatorAck {
-            receipt_id: "rcpt-002".to_string(),
+            receipt_id: "rcpt-fake-header".to_string(),
             profile_id: spec.profile_id.clone(),
             spec_digest_hex: spec_hex.clone(),
             deps_hash_hex: deps_hex.clone(),
-            returned_aggregate_hex: Some(valid_agg),
+            returned_aggregate_hex: Some(fake_header_agg),
             covered_deps_hashes_hex: vec![deps_hex.clone()],
         },
     };
-    let lc2 = submit_with_sync_transport(
-        &verifier,
-        &env,
-        Some(&clear_sign),
-        &[&witness],
-        "https://builder.local",
-        &with_agg,
-    )
-    .unwrap();
     assert!(matches!(
-        lc2.stage,
-        AggregationStage::ReturnedAggregateVerified { .. }
+        submit_with_sync_transport(
+            &verifier,
+            &env,
+            Some(&clear_sign),
+            &[&witness],
+            "https://builder.local",
+            &with_fake_agg,
+        ),
+        Err(InteropError::AggregateVerificationFailed(_))
     ));
 
-    // Case C: Corrupt aggregate returned -> rejected fail-closed!
+    // Case C: Real WHIR LWHIR1 metadata-bound PCS opening fixture verifies ONLY as PcsOpeningVerified
+    // (NEVER promotes to ApplicationRelationVerified or AggregateVerified!).
+    #[cfg(feature = "leanpcs-whir")]
+    {
+        let valid_agg = cloak_lean_interop::aggregator::build_whir_aggregate_proof_hex(
+            &spec,
+            std::slice::from_ref(&deps_hex),
+            b"valid-whir-proof",
+        );
+        let with_agg = MockTransport {
+            ack: AggregatorAck {
+                receipt_id: "rcpt-002".to_string(),
+                profile_id: spec.profile_id.clone(),
+                spec_digest_hex: spec_hex.clone(),
+                deps_hash_hex: deps_hex.clone(),
+                returned_aggregate_hex: Some(valid_agg),
+                covered_deps_hashes_hex: vec![deps_hex.clone()],
+            },
+        };
+        let lc2 = submit_with_sync_transport(
+            &verifier,
+            &env,
+            Some(&clear_sign),
+            &[&witness],
+            "https://builder.local",
+            &with_agg,
+        )
+        .unwrap();
+        assert!(matches!(
+            lc2.stage,
+            AggregationStage::ReturnedMetadataOpeningVerified { .. }
+        ));
+        assert_eq!(lc2.evidence_level, EvidenceLevel::PcsOpeningVerified);
+        assert!(lc2.satisfies(EvidenceLevel::SignatureVerified));
+        assert!(lc2.satisfies(EvidenceLevel::PcsOpeningVerified));
+        assert!(!lc2.satisfies(EvidenceLevel::ApplicationRelationVerified));
+        assert!(!lc2.satisfies(EvidenceLevel::AggregateVerified));
+    }
+
+    // Case D: Corrupt aggregate returned -> rejected fail-closed!
     let corrupt_agg = MockTransport {
         ack: AggregatorAck {
             receipt_id: "rcpt-bad".to_string(),
@@ -511,9 +602,22 @@ fn real_upstream_leanpcs_whir_commit_open_verify_and_non_zk_guard() {
     .expect("real upstream leanPCS WHIR n=15 roundtrip");
     assert!(tel.verified_by_upstream_whir);
     assert!(!tel.is_zero_knowledge);
+    assert_eq!(tel.evidence_level, EvidenceLevel::PcsOpeningVerified);
+    assert_eq!(tel.evidence.level(), EvidenceLevel::PcsOpeningVerified);
+    assert!(
+        tel.evidence
+            .require(EvidenceLevel::ApplicationRelationVerified)
+            .is_err()
+    );
     assert_eq!(tel.claim_wire_bytes, 82 + 24 * 15);
 
     let err =
         run_upstream_whir_pcs_roundtrip(&spec, WitnessClassification::RealWalletNote, 15, 1337);
     assert!(matches!(err, Err(InteropError::NonZkPrototypeGuard(_))));
+
+    let mut forged = spec.clone();
+    forged.hiding_mode = HidingMode::ZkWhirGf128V1;
+    let forged_err =
+        run_upstream_whir_pcs_roundtrip(&forged, WitnessClassification::RealWalletNote, 15, 1337);
+    assert!(matches!(forged_err, Err(InteropError::SpecMismatch { .. })));
 }

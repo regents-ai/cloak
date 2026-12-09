@@ -31,7 +31,7 @@ export function PermissionPromptHudWindow({ initialPrompt, onResolvedBrowserPrev
       icon={<ShieldCheck aria-hidden="true" className="mt-0.5 h-4.5 w-4.5 shrink-0 text-info" />}
       title={`${prompt.appName} requests local context`} subtitle={prompt.scopeTitle} subtitleClass="text-[12px] font-medium text-info"
       body={<>
-        <p className="text-[11.5px] leading-snug text-sec">{prompt.detail}</p>
+        <p className="text-[11.5px] leading-snug text-sec [overflow-wrap:anywhere]">{prompt.detail}</p>
         {isProfile && (
           <fieldset className="space-y-1">
             <legend className="text-[11px] font-semibold text-muted">Allowed Portable AI Profile categories</legend>
@@ -42,7 +42,7 @@ export function PermissionPromptHudWindow({ initialPrompt, onResolvedBrowserPrev
       actions={<>
         <button type="button" onClick={failClosed} className="inline-flex items-center gap-1 rounded-[7px] bg-[#c92a2a] px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer"><ShieldBan aria-hidden="true" className="h-3.5 w-3.5" />Deny (Esc)</button>
         <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[12px]" disabled={allowDisabled} onClick={() => allow("once")}><Check aria-hidden="true" className="h-3.5 w-3.5" />Allow once</button>
-        <button type="button" className="cloak-btn-primary ml-auto inline-flex items-center gap-1 text-[12px]" disabled={allowDisabled} onClick={() => allow("one_hour")}><Clock aria-hidden="true" className="h-3.5 w-3.5" />Allow 1 hour</button>
+        <button type="button" className="cloak-btn-primary ms-auto inline-flex items-center gap-1 text-[12px]" disabled={allowDisabled} onClick={() => allow("one_hour")}><Clock aria-hidden="true" className="h-3.5 w-3.5" />Allow 1 hour</button>
       </>}
     />
   );

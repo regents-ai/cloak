@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use cloak_core::ai_profile::{AiProfileCategory, AiProfileStore};
@@ -25,7 +25,7 @@ enum HandleInner {
     RedactionMap(RedactionMap),
     StreamingUnscrubber(StreamingUnscrubber),
     Rag(LocalFolderRagIndex),
-    SpendLedger(SpendLedger),
+    SpendLedger(Arc<Mutex<SpendLedger>>),
     Permissions(PermissionCenter),
     AiProfile(AiProfileStore),
     PrivateInbox(PrivateInboxStore),
@@ -37,6 +37,25 @@ enum HandleInner {
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+type SharedSpendLedgerMap = HashMap<PathBuf, Weak<Mutex<SpendLedger>>>;
+static SHARED_SPEND_LEDGERS: OnceLock<Mutex<SharedSpendLedgerMap>> = OnceLock::new();
+pub(crate) fn shared_spend_ledger(path: PathBuf, max_stored_receipts: usize) -> Arc<Mutex<SpendLedger>> {
+    let key = path
+        .parent()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|p| path.file_name().map(|f| p.join(f)))
+        .unwrap_or_else(|| path.clone());
+    let mut g = SHARED_SPEND_LEDGERS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = g.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let created = Arc::new(Mutex::new(SpendLedger::open_live(Some(path), max_stored_receipts)));
+    g.insert(key, Arc::downgrade(&created));
+    created
+}
 static TABLE: OnceLock<Mutex<HashMap<u64, Arc<Mutex<HandleInner>>>>> = OnceLock::new();
 fn table() -> &'static Mutex<HashMap<u64, Arc<Mutex<HandleInner>>>> { TABLE.get_or_init(|| Mutex::new(HashMap::new())) }
 fn val<T: serde::Serialize>(v: T) -> FfiResult { serde_json::to_value(v).map_err(|e| FfiError::failed("serialize", e)) }
@@ -57,9 +76,12 @@ pub fn open(kind: &str, config: Value) -> FfiResult<u64> {
         }
         "spend_ledger" => {
             let c = ffi_params!(default config; in_memory: Option<bool>, path: Option<PathBuf>, max_stored_receipts: Option<usize>);
-            let (file, cap) = if c.in_memory.unwrap_or(false) { (None, c.max_stored_receipts.unwrap_or(200)) }
-                else { (c.path, c.max_stored_receipts.unwrap_or(10_000)) };
-            HandleInner::SpendLedger(SpendLedger::open(file, cap))
+            let cap = c.max_stored_receipts.unwrap_or(if c.in_memory.unwrap_or(false) { 200 } else { 10_000 });
+            let ledger = match (c.in_memory.unwrap_or(false), c.path) {
+                (false, Some(path)) => SpendLedger::open(Some(path), cap),
+                _ => SpendLedger::open(None, cap),
+            };
+            HandleInner::SpendLedger(Arc::new(Mutex::new(ledger)))
         }
         "permissions" => HandleInner::Permissions(PermissionCenter::open(&ffi_params!(config; data_dir: PathBuf).data_dir)),
         "ai_profile" => HandleInner::AiProfile(AiProfileStore::open(&ffi_params!(config; data_dir: PathBuf).data_dir)),
@@ -119,6 +141,7 @@ pub fn invoke(handle: u64, op: &str, params: Value) -> FfiResult {
         // ---- SpendLedger ----
         (HandleInner::SpendLedger(ledger), "authorize") => {
             let p = ffi_params!(params; quote: SpendQuote, policy: SpendPolicy, app_daily_limit_micro_usd: Option<u64>, app_monthly_limit_micro_usd: Option<u64>, app_per_call_limit_micro_usd: Option<u64>, now: Option<String>);
+            let mut ledger = ledger.lock().unwrap_or_else(|e| e.into_inner());
             Ok(match ledger.authorize(&p.quote, &p.policy, p.app_daily_limit_micro_usd, p.app_monthly_limit_micro_usd, p.app_per_call_limit_micro_usd, parse_timestamp(p.now.as_deref())?) {
                 SpendDecision::Approved { reservation_id } => json!({ "kind": "approved", "reservationId": reservation_id }),
                 SpendDecision::IdempotentReplay { receipt } => json!({ "kind": "idempotentReplay", "receipt": receipt }),
@@ -127,12 +150,13 @@ pub fn invoke(handle: u64, op: &str, params: Value) -> FfiResult {
         }
         (HandleInner::SpendLedger(ledger), "record_direct_usage") => {
             let p = ffi_params!(params; idempotency_key: String, service: String, provider: String, funding_kind: SpendFundingKind, network: Option<PaymentNetworkId>, asset: String, compute_micro_usd: Option<u64>, cost_source: SpendCostSource, diem_credits_micro_usd: Option<u64>, usd_credits_micro_usd: Option<u64>, #[serde(default)] unresolved: bool, leaves_this_device: String, now: Option<String>);
-            ledger.record_direct_usage(p.idempotency_key, p.service, p.provider, p.funding_kind, p.network, p.asset, p.compute_micro_usd, p.cost_source, p.diem_credits_micro_usd, p.usd_credits_micro_usd, p.unresolved, p.leaves_this_device, parse_timestamp(p.now.as_deref())?);
+            ledger.lock().unwrap_or_else(|e| e.into_inner()).record_direct_usage(p.idempotency_key, p.service, p.provider, p.funding_kind, p.network, p.asset, p.compute_micro_usd, p.cost_source, p.diem_credits_micro_usd, p.usd_credits_micro_usd, p.unresolved, p.leaves_this_device, parse_timestamp(p.now.as_deref())?);
             Ok(json!({ "recorded": true }))
         }
-        (HandleInner::SpendLedger(ledger), "persistence_error") => Ok(json!({ "error": ledger.last_persistence_error() })),
+        (HandleInner::SpendLedger(ledger), "persistence_error") => Ok(json!({ "error": ledger.lock().unwrap_or_else(|e| e.into_inner()).last_persistence_error() })),
         (HandleInner::SpendLedger(ledger), "settle") => {
             let p = ffi_params!(params; reservation_id: Uuid, actual_micro_usd: u64, network_fee_micro_usd: Option<u64>, tx_hash: Option<String>, cost_source: Option<SpendCostSource>, diem_credits_micro_usd: Option<u64>, usd_credits_micro_usd: Option<u64>);
+            let mut ledger = ledger.lock().unwrap_or_else(|e| e.into_inner());
             if p.cost_source.is_some() || p.diem_credits_micro_usd.is_some() || p.usd_credits_micro_usd.is_some() {
                 ledger.settle_detailed(p.reservation_id, p.actual_micro_usd, p.network_fee_micro_usd, p.tx_hash, p.cost_source, p.diem_credits_micro_usd, p.usd_credits_micro_usd);
             } else {
@@ -142,23 +166,28 @@ pub fn invoke(handle: u64, op: &str, params: Value) -> FfiResult {
         }
         (HandleInner::SpendLedger(ledger), "mark_ambiguous") => {
             let p = ffi_params!(params; reservation_id: Uuid, cost_source: Option<SpendCostSource>);
+            let mut ledger = ledger.lock().unwrap_or_else(|e| e.into_inner());
             match p.cost_source { Some(s) => ledger.mark_ambiguous_with_source(p.reservation_id, s), None => ledger.mark_ambiguous(p.reservation_id) }
             Ok(json!({ "marked": true }))
         }
-        (HandleInner::SpendLedger(ledger), "release") => { let p = ffi_params!(params; reservation_id: Uuid, failed: bool); ledger.release(p.reservation_id, p.failed); Ok(json!({ "released": true })) }
+        (HandleInner::SpendLedger(ledger), "release") => { let p = ffi_params!(params; reservation_id: Uuid, failed: bool); ledger.lock().unwrap_or_else(|e| e.into_inner()).release(p.reservation_id, p.failed); Ok(json!({ "released": true })) }
         (HandleInner::SpendLedger(ledger), "snapshot") => {
             let p = ffi_params!(default params; now: Option<String>);
+            let ledger = ledger.lock().unwrap_or_else(|e| e.into_inner());
             let mut v = val(ledger.snapshot(parse_timestamp(p.now.as_deref())?))?;
             if let Some(obj) = v.as_object_mut() { obj.insert("quarantinedFullPath".into(), json!(ledger.quarantined_file_path())); }
             Ok(v)
         }
-        (HandleInner::SpendLedger(ledger), "all_receipts") => val(ledger.all_receipts()),
-        (HandleInner::SpendLedger(ledger), "status") => Ok(json!({ "isCorrupted": ledger.is_corrupted(), "quarantinedFilePath": ledger.quarantined_file_path() })),
+        (HandleInner::SpendLedger(ledger), "all_receipts") => val(ledger.lock().unwrap_or_else(|e| e.into_inner()).all_receipts()),
+        (HandleInner::SpendLedger(ledger), "status") => {
+            let ledger = ledger.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(json!({ "isCorrupted": ledger.is_corrupted(), "quarantinedFilePath": ledger.quarantined_file_path() }))
+        }
         (HandleInner::SpendLedger(ledger), "acknowledge_and_reset") => {
             let p = ffi_params!(default params; carry_forward_spent_today_micro_usd: Option<u64>, now: Option<String>);
-            Ok(json!({ "quarantinedBackup": ledger.acknowledge_and_reset_corrupt_ledger(p.carry_forward_spent_today_micro_usd.unwrap_or(0), parse_timestamp(p.now.as_deref())?) }))
+            Ok(json!({ "quarantinedBackup": ledger.lock().unwrap_or_else(|e| e.into_inner()).acknowledge_and_reset_corrupt_ledger(p.carry_forward_spent_today_micro_usd.unwrap_or(0), parse_timestamp(p.now.as_deref())?) }))
         }
-        (HandleInner::SpendLedger(ledger), "clear_history") => { ledger.clear_history(); Ok(json!({ "cleared": true })) }
+        (HandleInner::SpendLedger(ledger), "clear_history") => { ledger.lock().unwrap_or_else(|e| e.into_inner()).clear_history(); Ok(json!({ "cleared": true })) }
 
         // ---- PermissionCenter ----
         (HandleInner::Permissions(pc), "list_active_grants") => val(pc.list_active_grants(parse_timestamp(ffi_params!(default params; now: Option<String>).now.as_deref())?)),

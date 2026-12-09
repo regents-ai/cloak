@@ -115,12 +115,12 @@ export function CommandWheelWindow({ onCloseBrowserPreview, onBrowserAction }: {
     <div role="dialog" aria-modal="true" aria-label="Cloak Command Wheel" className="cloak-wheel-root flex h-full w-full select-none items-center justify-center">
       <svg ref={svgRef} viewBox={`0 0 ${panelDiameter} ${panelDiameter}`} width={panelDiameter} height={panelDiameter} className="cloak-wheel-svg block max-h-full max-w-full overflow-visible" onPointerMove={handlePointerMove} onPointerUp={handlePointerUp}>
         {activeQuadrant && (
-          <g key={activeQuadrant} className="cloak-wheel-ring2" aria-label={`${QUADRANT_META[activeQuadrant].title} actions`}>
+          <g key={activeQuadrant} role="menu" className="cloak-wheel-ring2" aria-label={`${QUADRANT_META[activeQuadrant].title} actions`}>
             {ring2SliceAngles(activeQuadrant).map((b, idx) => {
               const item = snapshot.items[activeQuadrant][idx]; if (!item) return null;
               const sel = hit.kind === "ring2" && hit.quadrant === activeQuadrant && hit.sliceIndex === idx && item.isEnabled, pos = polarPoint(ring2Mid, (b.start + b.end) / 2), Icon = actionIcon(item);
               return (
-                <g key={item.id} role="button" tabIndex={item.isEnabled ? 0 : -1} aria-label={`${idx + 1}. ${item.title}${item.disabledReason ? ` (${item.disabledReason})` : ""}`} aria-disabled={!item.isEnabled} data-wheel-action={item.id} data-selected={sel ? "true" : "false"} style={{ cursor: item.isEnabled ? "pointer" : "not-allowed" }}>
+                <g key={item.id} role="menuitem" tabIndex={item.isEnabled ? 0 : -1} aria-label={item.disabledReason ? `${item.title} (${item.disabledReason})` : item.title} aria-disabled={!item.isEnabled} data-wheel-action={item.id} data-selected={sel ? "true" : "false"} style={{ cursor: item.isEnabled ? "pointer" : "not-allowed" }} onKeyDown={(e) => { if ((e.key === "Enter" || e.key === " ") && item.isEnabled) { e.preventDefault(); e.stopPropagation(); void executeAction(item.id); } }}>
                   <path d={annularWedgePath(center, center, ring2InnerRadius, ring2OuterRadius, b.start, b.end, 1.2)} className={sel ? "cloak-wheel-path-selected" : "cloak-wheel-path"} />
                   <foreignObject x={center + pos.x - 36} y={center + pos.y - 24} width={72} height={48} className="pointer-events-none overflow-visible">
                     <div className={`flex h-full w-full flex-col items-center justify-center gap-1 text-center ${sel ? "cloak-wheel-fg-selected" : !item.isEnabled ? "cloak-wheel-fg-disabled" : "cloak-wheel-fg"}`}>
@@ -133,11 +133,11 @@ export function CommandWheelWindow({ onCloseBrowserPreview, onBrowserAction }: {
             })}
           </g>
         )}
-        <g className="cloak-wheel-ring1" aria-label="Command Wheel quadrants">
+        <g role="menu" className="cloak-wheel-ring1" aria-label="Command Wheel quadrants">
           {COMMAND_WHEEL_QUADRANTS.map((q) => {
             const b = ring1RangeDegrees(q), sel = activeQuadrant === q, pos = polarPoint(ring1Mid, QUADRANT_META[q].centerDegrees), Icon = QUADRANT_ICONS[q];
             return (
-              <g key={q} role="button" tabIndex={0} aria-label={QUADRANT_META[q].title} aria-expanded={sel} data-wheel-quadrant={q} data-selected={sel ? "true" : "false"} className="cursor-pointer">
+              <g key={q} role="menuitem" tabIndex={0} aria-label={QUADRANT_META[q].title} aria-expanded={sel} data-wheel-quadrant={q} data-selected={sel ? "true" : "false"} className="cursor-pointer" onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); setLockedQuadrant(q); setHit({ kind: "ring1", quadrant: q }); } }}>
                 <path d={annularWedgePath(center, center, ring1InnerRadius, ring1OuterRadius, b.start, b.end, 2.2)} className={sel ? "cloak-wheel-path-ring1-active" : "cloak-wheel-path"} />
                 <foreignObject x={center + pos.x - 38} y={center + pos.y - 22} width={76} height={44} className="pointer-events-none overflow-visible"><div className={`flex h-full w-full flex-col items-center justify-center gap-1 text-center ${sel ? "cloak-wheel-fg-strong" : "cloak-wheel-fg"}`}><Icon className="h-[15px] w-[15px]" strokeWidth={1.85} aria-hidden="true" /><span className="text-[10px] font-semibold tracking-[0.06em]">{QUADRANT_META[q].title}</span></div></foreignObject>
               </g>
@@ -146,7 +146,7 @@ export function CommandWheelWindow({ onCloseBrowserPreview, onBrowserAction }: {
         </g>
         <g role="button" tabIndex={0} aria-label={hubSubtitle ? `Cancel Command Wheel (${hubTitle}, ${hubSubtitle})` : `Cancel Command Wheel (${hubTitle})`} data-wheel-hub="true" className="cursor-pointer">
           <circle cx={center} cy={center} r={hubRadius} className="cloak-wheel-hub" />
-          <foreignObject x={center - hubRadius + 5} y={center - hubRadius + 8} width={(hubRadius - 5) * 2} height={(hubRadius - 8) * 2} className="pointer-events-none overflow-visible"><div className="flex h-full w-full flex-col items-center justify-center px-1 text-center"><span className="max-w-full line-clamp-2 text-[11.5px] font-semibold leading-tight text-ink">{hubTitle}</span>{hubSubtitle && <span className="mt-0.5 line-clamp-2 max-w-full text-[9.5px] font-medium leading-tight text-sec">{hubSubtitle}</span>}</div></foreignObject>
+          <foreignObject x={center - hubRadius + 5} y={center - hubRadius + 8} width={(hubRadius - 5) * 2} height={(hubRadius - 8) * 2} className="pointer-events-none overflow-visible"><div className="flex h-full w-full flex-col items-center justify-center px-1 text-center"><span className="max-w-full line-clamp-2 text-[11.5px] font-semibold leading-tight text-ink" title={hubTitle}>{hubTitle}</span>{hubSubtitle && <span className="mt-0.5 line-clamp-2 max-w-full text-[9.5px] font-medium leading-tight text-sec" title={hubSubtitle}>{hubSubtitle}</span>}</div></foreignObject>
         </g>
       </svg>
     </div>

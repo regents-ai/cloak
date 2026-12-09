@@ -54,7 +54,7 @@ fn full_multiprocess_e2e_lifecycle_chaos_aggregator_crash_recovery_and_view_only
     // 5. Chaos aggregator modes.
     let agg_base = chain.aggregator_base();
     let honest = w1.ok(json!({"op": "lean_pcs_build_envelope", "profile": "leanpcs-draft-pr15", "syntheticSeedTag": 19, "aggregatorUrl": format!("{agg_base}/aggregate")}));
-    assert_eq!((&honest["lifecycleStage"], &honest["signatureBytes"]), (&json!("returned_aggregate_verified"), &json!(7740)));
+    assert_eq!((&honest["lifecycleStage"], &honest["evidenceLevel"], &honest["signatureBytes"]), (&json!("returned_metadata_opening_verified"), &json!("pcs_opening_verified"), &json!(7740)));
     assert!(honest["receiptId"].as_str().unwrap().starts_with("tc-agg-"));
 
     let ack_only = w1.ok(json!({"op": "lean_pcs_build_envelope", "profile": "daisugi-devnet-0", "aggregatorUrl": format!("{agg_base}/aggregate/ack-only")}));

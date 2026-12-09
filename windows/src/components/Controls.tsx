@@ -40,7 +40,7 @@ export function SegmentedControl<T extends string>({ ariaLabel, options, value, 
 
 export const Switch = ({ checked, onChange, label, disabled = false, id, testId }: { checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; id?: string; testId?: string }) => (
   <button id={id} data-testid={testId} type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => !disabled && onChange(!checked)} className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full ${DISABLED_BTN} ${checked ? "bg-ok" : "bg-strong"}`}>
-    <span aria-hidden="true" className={`cloak-switch-thumb inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-[transform,scale] ${EASE} cloak-reduce-no-transform ${checked ? "translate-x-[21px]" : "translate-x-[3px]"}`} />
+    <span aria-hidden="true" className={`cloak-switch-thumb inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-[transform,scale] ${EASE} cloak-reduce-no-transform ${checked ? "translate-x-[21px] rtl:-translate-x-[21px]" : "translate-x-[3px] rtl:-translate-x-[3px]"}`} />
   </button>
 );
 
@@ -48,8 +48,8 @@ export function Disclosure({ title, subtitle, open, onToggle, children }: { titl
   const panelId = useId();
   return (
     <div className="cloak-subtle">
-      <button type="button" aria-expanded={open} aria-controls={panelId} onClick={onToggle} className="cloak-row-btn flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13px] font-medium cursor-pointer rounded-[8px] active:scale-[0.99] text-ink">
-        <span className="flex items-center gap-2 min-w-0"><ChevronRight aria-hidden="true" className={`h-4 w-4 shrink-0 text-muted transition-transform ${EASE} cloak-reduce-no-transform ${open ? "rotate-90" : ""}`} /><span className="truncate">{title}</span>{subtitle && <span className="hidden sm:inline truncate text-[12px] font-normal text-muted">{subtitle}</span>}</span>
+      <button type="button" aria-expanded={open} aria-controls={panelId} onClick={onToggle} className="cloak-row-btn flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-start text-[13px] font-medium cursor-pointer rounded-[8px] active:scale-[0.99] text-ink">
+        <span className="flex items-center gap-2 min-w-0"><ChevronRight aria-hidden="true" className={`h-4 w-4 shrink-0 text-muted transition-transform ${EASE} cloak-reduce-no-transform ${open ? "rotate-90" : "rtl:rotate-180"}`} /><span className="truncate" title={title}>{title}</span>{subtitle && <span className="hidden sm:inline truncate text-[12px] font-normal text-muted" title={subtitle}>{subtitle}</span>}</span>
       </button>
       {open && <div id={panelId} className="cloak-disclosure-panel px-3.5 pb-3.5 pt-2 space-y-3 border-t border-hairline">{children}</div>}
     </div>
@@ -61,14 +61,14 @@ export function CopySnippet({ value, label, onCopied, multiline = false, autoFoc
   const copy = async () => { try { await navigator.clipboard.writeText(value); setCopied(true); onCopied?.(label ? `Copied ${label}` : "Copied to clipboard"); window.setTimeout(() => setCopied(false), 1600); } catch { onCopied?.("Select text to copy manually"); } };
   return (
     <div className={`flex justify-between gap-2 rounded-[6px] px-2.5 py-1.5 bg-input border border-hairline ${multiline ? "items-start" : "items-center"}`}>
-      <code className={`font-mono-cloak min-w-0 flex-1 text-[12px] select-all ${multiline ? "max-h-[8lh] overflow-y-auto whitespace-pre-wrap leading-[1.5] [overflow-wrap:anywhere]" : "truncate"}`}>{value}</code>
-      <button type="button" autoFocus={autoFocus} onClick={copy} aria-label={label ? `Copy ${label}` : "Copy snippet"} className={`cloak-icon-btn inline-flex shrink-0 items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer ${copied ? "bg-ok-bg text-ok" : "bg-hover text-sec"}`}><Icon aria-hidden="true" className="h-3.5 w-3.5" /><span>{copied ? "Copied" : "Copy"}</span></button>
+      <code title={multiline ? undefined : value} className={`font-mono-cloak min-w-0 flex-1 text-[12px] select-all ${multiline ? "max-h-[8lh] overflow-y-auto whitespace-pre-wrap leading-[1.5] [overflow-wrap:anywhere]" : "truncate"}`}>{value}</code>
+      <button type="button" autoFocus={autoFocus} onClick={copy} aria-label={label ? `Copy ${label}` : "Copy snippet"} className={`cloak-icon-btn inline-flex shrink-0 items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer ${copied ? "bg-ok-bg text-ok" : "bg-hover text-sec"}`}><Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>{copied ? "Copied" : "Copy"}</span></button>
     </div>
   );
 }
 
 export const StatusPill = ({ tone, icon, title, children }: { tone: keyof typeof PILL_CLASS; icon?: ReactNode; title?: string; children: ReactNode }) => (
-  <span title={title ?? (typeof children === "string" ? children : undefined)} className={`inline-flex max-w-full min-w-0 shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight ${PILL_CLASS[tone]}`}>{icon && <span className="shrink-0">{icon}</span>}<span className="truncate">{children}</span></span>
+  <span title={title ?? (typeof children === "string" || typeof children === "number" ? String(children) : undefined)} className={`inline-flex max-w-[min(100%,240px)] min-w-0 shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight ${PILL_CLASS[tone]}`}>{icon && <span className="shrink-0">{icon}</span>}<span className="truncate">{children}</span></span>
 );
 
 export function Modal({ open, title, subtitle, onClose, children, footer, maxWidth = "max-w-lg", id, hideHeader = false, bodyClassName, variant = "modal", titleIcon, headerActions, closeLabel = "Close dialog" }: {
@@ -96,7 +96,7 @@ export function Modal({ open, title, subtitle, onClose, children, footer, maxWid
       <div className={drawer ? "flex h-full flex-col" : stickyModal ? "flex max-h-[85vh] flex-col" : ""}>
         {!hideHeader && (
           <div className={`flex items-start justify-between gap-3 border-b border-hairline ${drawer || stickyModal ? "px-5 py-3.5 shrink-0" : "pb-3"}`}>
-            <div className="min-w-0"><h2 id={titleId} dir="auto" className="flex items-center gap-2 text-[15px] font-semibold tracking-tight">{titleIcon}<span>{title}</span></h2>{subtitle && <p dir="auto" className="mt-0.5 text-[12px] text-sec break-words">{subtitle}</p>}</div>
+            <div className="min-w-0 flex-1"><h2 id={titleId} dir="auto" className="flex items-center gap-2 text-[15px] font-semibold tracking-tight [overflow-wrap:anywhere]">{titleIcon}<span className="min-w-0">{title}</span></h2>{subtitle && <p dir="auto" className="mt-0.5 text-[12px] text-sec [overflow-wrap:anywhere]">{subtitle}</p>}</div>
             <div className="flex shrink-0 items-center gap-1.5">{headerActions}<button type="button" onClick={onClose} aria-label={closeLabel} className="cloak-icon-btn inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] cursor-pointer text-sec bg-hover"><X aria-hidden="true" className="h-4 w-4" /></button></div>
           </div>
         )}

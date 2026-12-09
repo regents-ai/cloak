@@ -97,4 +97,26 @@ if [[ "${STAGE_LLAMA}" -eq 1 ]]; then
   python3 "${SCRIPT_DIR}/stage-llama.py" "${TARGET_DIR}/llama-runtime" --arch "${ARCH}" --backend "${LLAMA_BACKEND}"
 fi
 
+# Website import (`cloak-web`) & Library helper (`cloak-workspace-agent`) (LNX-6)
+if [[ "${SKIP_BUILD}" -eq 0 ]] && command -v uv >/dev/null 2>&1; then
+  uv run --python 3.13 "${REPO_ROOT}/web-tools/build.py" "${TARGET_DIR}/web-tools"
+elif [[ ! -f "${TARGET_DIR}/web-tools/cloak-web" ]]; then echo "[warn] uv not found; skipping web-tools." >&2; fi
+if [[ "${SKIP_BUILD}" -eq 0 ]] && command -v deno >/dev/null 2>&1; then
+  mkdir -p "${TARGET_DIR}/workspace-agent"
+  python3 - "${REPO_ROOT}/windows/workspace-agent" "${TARGET_DIR}/workspace-agent" "${TARGET_TRIPLE}" <<'PY'
+import pathlib, shutil, subprocess, sys, tarfile, tempfile
+src, out, triple = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve(), sys.argv[3]
+sys.path.insert(0, str(src)); import build as wb
+with tempfile.TemporaryDirectory() as tmp:
+    root, vendor = pathlib.Path(tmp), pathlib.Path(tmp) / "upstream"
+    for n, d in wb.SOURCES.items(): wb.download(f"https://raw.githubusercontent.com/nanocodexyz/nanocode-ts/{wb.SOURCE}/{n}", vendor / n.removeprefix("src/") if n.startswith("src/") else out / n, d)
+    for url, d, arc, files in [(f"https://github.com/nanocodexyz/nanocode-ts/releases/download/wasm-{wb.WASM_BUILD}/nanocode-wasm-{wb.WASM_BUILD}.tgz", "c3e78ec63583c1de83778f7308321df2976e209ab43696538b7f7dfd06d7b4c7", root / "n.tgz", [("nanocode_wasm.wasm", vendor / "nanocode.wasm")]), ("https://registry.npmjs.org/sql.js/-/sql.js-1.17.0.tgz", "0764479cba502816fe07510a9499a941899fe3bd71c51ccf56bb8a7afdc293bc", root / "s.tgz", [("package/dist/sql-wasm-browser.js", vendor / "sql.cjs"), ("package/dist/sql-wasm-browser.wasm", vendor / "sql.wasm"), ("package/LICENSE", out / "LICENSE-sql.js")])]:
+        wb.download(url, arc, d)
+        with tarfile.open(arc) as pkg:
+            for m, dst in files: wb.extract(pkg, m, dst)
+    shutil.copyfile(src / "main.ts", root / "main.ts")
+    subprocess.run(["deno", "compile", "--target", triple, "--no-config", "--no-npm", "--no-check", "--no-code-cache", "--unstable-raw-imports", "--no-prompt", "--deny-read", "--deny-write", "--deny-net", "--deny-run", "--deny-env", "--deny-sys", "--deny-ffi", "--output", str(out / "cloak-workspace-agent"), str(root / "main.ts")], cwd=root, check=True)
+PY
+elif [[ ! -f "${TARGET_DIR}/workspace-agent/cloak-workspace-agent" ]]; then echo "[warn] deno not found; skipping workspace-agent." >&2; fi
+
 echo "Linux sidecar staging complete."

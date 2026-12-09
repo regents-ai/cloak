@@ -125,17 +125,20 @@ extension Chat {
         draft = Self.isBlank(draft) ? text : draft + "\n\n" + text
     }
 
-    func deleteSelected() {
-        guard let id = selection else { return }
-        if unreadable.contains(id) { deleteUnreadable(id); return }
-        guard let selected = conversations.first(where: { $0.id == id }), !selected.turns.isEmpty else { return }
-        delete(id)
+    func requestDeleteSelected(conversationID: UUID? = nil, inPopout: Bool = false) {
+        guard let id = conversationID ?? selection else { return }
+        if unreadable.contains(id) { pendingDelete = PendingDelete(id: id, unreadable: true, inPopout: inPopout); return }
+        guard let target = conversations.first(where: { $0.id == id }), !target.turns.isEmpty else { return }
+        pendingDelete = PendingDelete(id: id, unreadable: false, inPopout: inPopout)
     }
+    func confirmPendingDelete() { guard let t = pendingDelete else { return }; pendingDelete = nil; if t.unreadable { deleteUnreadable(t.id) } else { delete(t.id) } }
+    func deleteSelected() { requestDeleteSelected() }
 
     func delete(_ id: UUID) {
         guard case .open(let store) = access, let removedIndex = conversations.firstIndex(where: { $0.id == id }) else { return }
         let conversation = conversations[removedIndex]
         if pendingProviderSwitch?.conversation == id { pendingProviderSwitch = nil }
+        if pendingDelete?.id == id { pendingDelete = nil }
         if autoStarting?.conversation == id { stopAutoStart() }
         if rewording?.conversation == id { rewording?.task.cancel(); rewording = nil }
         stops[id] = nil
@@ -189,6 +192,7 @@ extension Chat {
         do {
             try store.delete(id)
             unreadable.remove(at: removedIndex)
+            if pendingDelete?.id == id { pendingDelete = nil }
             forget(id)
             problem = nil
             if selection == id {
@@ -211,6 +215,32 @@ extension Chat {
     func togglePin(_ id: UUID) {
         if settings.pinnedChats.contains(id) { settings.pinnedChats.removeAll { $0 == id } }
         else { settings.pinnedChats.append(id) }
+    }
+
+    /// Creates a new local branch from an existing local conversation through `turnID`,
+    /// preserving the original conversation untouched so a candidate model or alternate prompt can be tested safely.
+    func branchLocalConversation(from conversationID: UUID, through turnID: UUID) {
+        guard case .open(let store) = access,
+              let source = conversations.first(where: { $0.id == conversationID }),
+              kind(of: source) == .llama,
+              let cutIndex = source.turns.firstIndex(where: { $0.id == turnID }) else { return }
+        let copiedTurns = source.turns[...cutIndex].map { t in
+            Turn(
+                original: t.original, reworded: t.reworded, answer: t.answer, thinking: t.thinking,
+                steps: t.steps, nearSignature: t.nearSignature, surplusReceipt: t.surplusReceipt,
+                attachments: t.attachments, cloudUsage: t.cloudUsage, answeredAt: t.answeredAt
+            )
+        }
+        var branched = Conversation(turns: copiedTurns)
+        branched.llama = true
+        branched.handoffTitle = "Branch · \(source.title)"
+        conversations.insert(branched, at: 0)
+        if !ephemeralSession && settings.savedChats && !unsaved.contains(source.id) {
+            try? store.save(branched)
+        } else {
+            unsaved.insert(branched.id)
+        }
+        selection = branched.id
     }
 
     func keepDraft() { guard let selection else { return }; keepDraft(in: selection, async: false) }

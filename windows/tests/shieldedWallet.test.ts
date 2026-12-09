@@ -31,6 +31,8 @@ import {
   exactUsd,
   formatMicroUsd,
   formatRelativeTime,
+  parseArcUsd,
+  resolveAppRouteStatus,
 } from "../src/types/cloak.ts";
 import type {
   PoolBucketDto,
@@ -50,6 +52,28 @@ test("BigInt formatting, ceiling, and decimal parsing avoid floating-point drift
     ok: true,
     units: "100250000",
   });
+  assert.deepEqual(parseShieldedAmount("1,250.5", 6), {
+    ok: true,
+    units: "1250500000",
+  });
+  assert.deepEqual(parseShieldedAmount("1,000,000", 6), {
+    ok: true,
+    units: "1000000000000",
+  });
+  // WL13: European decimal commas and single-comma ambiguous values must fail closed (never 10x/1000x sends)
+  for (const badComma of ["1,5", "0,25", "0,50", "12,99", "1,500", "1.000,5", "1,5.2"]) {
+    assert.deepEqual(parseShieldedAmount(badComma, 6), { ok: false, reason: "invalid" }, `badComma=${badComma}`);
+    assert.equal(parseArcUsd(badComma), null, `parseArcUsd(${badComma})`);
+  }
+  assert.equal(parseArcUsd("100.25"), 100_250_000);
+  assert.equal(parseArcUsd("$1,250.5"), 1_250_500_000);
+  assert.equal(parseArcUsd("1,000,000"), 1_000_000_000_000);
+  assert.equal(parseArcUsd(".5"), 500_000);
+  assert.equal(parseArcUsd("."), null);
+  assert.equal(resolveAppRouteStatus({ localOnly: false, route: "venice", allowedAlternatives: [] }, "localOnly", "local", false).blocked, true);
+  assert.equal(resolveAppRouteStatus({ localOnly: false, route: "venice", allowedAlternatives: [] }, "anonCloud", "local", false).blocked, true);
+  assert.equal(resolveAppRouteStatus({ localOnly: false, route: "venice", allowedAlternatives: [] }, "anonCloud", "local", true).route, "zkapi");
+  assert.equal(resolveAppRouteStatus({ localOnly: false, route: "venice", allowedAlternatives: ["local"] }, "localOnly", "local", false).route, "local");
   assert.deepEqual(parseShieldedAmount("0.1234567", 6), {
     ok: false,
     reason: "tooPrecise",

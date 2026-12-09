@@ -29,14 +29,21 @@ export interface ShieldedWalletStatusDto {
   isOpen: boolean; opened: ShieldedOpenedDto | null; snapshot: ShieldedSnapshotDto | null;
   savedAt: string | null; sidecarVerified: boolean; sidecarMessage: string | null;
   locked?: boolean; lockReason?: string | null;
+  secretBacking?: { backingLabel: string; degradedFallback: boolean; warning?: string | null } | null;
 }
 export type ShieldedAction = { kind: "deposit"; token: string | null; amount: string } | { kind: "send" | "withdraw"; token: string | null; amount: string; to: string };
 export interface LeanPcsWhirRequestDto { numVariables: number; syntheticSeedTag?: number; witnessClassification?: "synthetic_test_fixture" | "real_wallet_note"; }
 export type LeanPcsWhirResponseDto = StatusRes<{
   result: { isZeroKnowledge: boolean; numVariables: number; committedWords: number; claimWireBytes: number; commitTimeUs: number; openTimeUs: number; verifyTimeUs: number; verifiedByUpstreamWhir: boolean; peakRssBytes: number; warning: string } | null;
 }>;
-export type ShieldedBroadcastMode = "selfEoa" | "publicBroadcaster" | "relayAdapt7702";
-export interface ShieldedBroadcastOptionsDto { mode: ShieldedBroadcastMode; }
+export type ShieldedBroadcastMode = "self_eoa" | "public_broadcaster" | "relay_adapt_7702";
+export interface ShieldedBroadcasterSpecDto { url: string; railgunAddress: string; feeToken: string; feeAmount: string; maxFeeCap: string; }
+export interface ShieldedRelayAdapt7702SpecDto { contract: string; builderRpc: string; maxCoinbaseTip: string; }
+export interface ShieldedBroadcastOptionsDto {
+  mode: ShieldedBroadcastMode;
+  broadcaster?: ShieldedBroadcasterSpecDto;
+  relayAdapt7702?: ShieldedRelayAdapt7702SpecDto;
+}
 export interface ShieldedQuoteHandleDto { quoteId: string; quote: { action: ShieldedAction; protocolFee: string; arrives: string; networkFee: string; transactions: unknown[] }; }
 export interface ShieldedSentDto { transactions: string[]; snapshot: ShieldedSnapshotDto; }
 export type ShieldedProgressEventDto = { kind: "block"; block: number; target: number } | { kind: "step"; step: string } | { kind: "artifact"; circuit: string; done: number; total: number } | { kind: "locked"; reason: string };
@@ -71,7 +78,7 @@ export type PrivateAiFundQuoteResponseDto = Phase2Res<{
 }>;
 export interface PrivateAiFundExecuteRequestDto { quoteId: string; exactQuoteSha256: string; freshEphemeralAddress: string; isolatedTorCircuitId: string; }
 export interface PrivateAiFundExecuteResponseDto extends PrivateSwapExecuteResponseDto { freshEphemeralAddress: string; }
-export interface HardwareDeviceDto { deviceId: string; vendor: string; model: string; transport: string; firmwareVersion: string | null; appVersion: string | null; versionAllowed: boolean; blockReason: string | null; }
+export interface HardwareDeviceDto { deviceId: string; vendor: string; model: string; transport: string; firmwareVersion: string | null; appVersion: string | null; versionAllowed: boolean; versionVerified?: boolean; blockReason: string | null; }
 export type HardwareDevicesResponseDto = StatusRes<{
   engineSupported: boolean; usbOnly: boolean; bluetoothBlocked: boolean; custodyModel: string; challengeMessage: string; derivationPath: string;
   minimumVersions: Record<"ledgerEthereumApp" | "ledgerNanoSPlus" | "ledgerNanoX" | "ledgerStax" | "ledgerFlex" | "trezorOne" | "trezorModelT" | "trezorSafe3" | "trezorSafe5", string>;

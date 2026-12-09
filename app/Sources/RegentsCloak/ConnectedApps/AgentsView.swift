@@ -1,5 +1,6 @@
 import CloakChat
 import CloakDoor
+import CloakFFI
 import CloakSupervisor
 import SwiftUI
 
@@ -59,6 +60,25 @@ struct AgentsView: View {
     @State var yukonInstallingSkill = false
     @State var yukonTools = YukonToolStatus(yukonPath: nil, regentsPath: nil)
     @State var yukonNote: String?
+    @State var hermesStatus: HermesInstallationStatusDTO?
+    @State var hermesSelectedProfile = "default"
+    @State var hermesLocalAux = false
+    @State var hermesWireMCP = true
+    @State var hermesBusy = false
+    @State var showHermesOptions = false
+    @State var hermesAuditing = false
+    @State var hermesAuditReport: HermesCloudAuditReportDTO?
+    @State var hermesExportingBundle = false
+    @State var hermesBundleExport: HermesCloudBundleExportDTO?
+    @State var hermesRemoteMCP: HermesRemoteMcpStatusDTO?
+    @State var hermesRemoteLeaseCreated: HermesRemoteMcpCreateOutcomeDTO?
+    @State var hermesRemoteAllowMemory = false
+    @State var hermesRemoteAllowDrafts = false
+    @State var hermesRemoteTTLMinutes: UInt32 = 60
+    @State var hermesRemoteBusy = false
+    @State var showHermesRemoteMCP = false
+    @State var hermesNote: String?
+    @State var hermesError: String?
     @ScaledMetric(relativeTo: .callout) private var toolSymbolWidth: CGFloat = 18
 
     private var anyAppUsesNoVMRail: Bool {
@@ -67,7 +87,7 @@ struct AgentsView: View {
             return switch route {
             case .local: true
             case .near: !settings.nearTor
-            case .venice, .surplus: !settings.tokenTor
+            case .venice, .surplus, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
             case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: true
             case .tempo, .zkapi: false
             }
@@ -86,6 +106,7 @@ struct AgentsView: View {
         ScrollViewReader { proxy in
             Form {
                 appsSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
+                hermesPrivacySection(line: line)
                 firewallSection(snapshot: snapshot)
                 yukonRunnerSection(line: line)
                 activitySection
@@ -95,7 +116,7 @@ struct AgentsView: View {
             .onChange(of: ArrivalCueStore.shared.activeToken) { _, _ in handleFirewallArrival(proxy: proxy) }
         }
         .task {
-            await door.load(); await door.refreshSpendSnapshot(); await refreshDetectedTools(); await refreshYukonState()
+            await door.load(); await door.refreshSpendSnapshot(); await refreshDetectedTools(); await refreshHermesState(); await refreshYukonState()
             openPendingRequestIfNeeded()
             if case .refused = line { showAdvancedDetails = true }
         }
@@ -283,7 +304,7 @@ struct AgentsView: View {
         if let wireError { Text(wireError).font(.caption).foregroundStyle(.orange) }
     }
 
-    private func refreshDetectedTools() async {
+    func refreshDetectedTools() async {
         let baseURL = door.baseURL, openAIBaseURL = door.address, contextMCPURL = door.contextMCPURL, registeredApps = door.apps
         let (tools, wired, mcpWired) = await Task.detached(priority: .utility) {
             let found = LocalToolDetector.detectInstalled()

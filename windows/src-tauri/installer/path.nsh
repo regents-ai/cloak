@@ -97,6 +97,8 @@
 !macroend
 
 ; After the files are gone, so an uninstall that stops early keeps the entry.
+; When "Delete the application data" is checked, remove only non-financial data
+; inside $LOCALAPPDATA\Regents\Cloak and preserve all wallet vaults, ledgers & journals (UPD06 / WIN-3).
 !macro NSIS_HOOK_POSTUNINSTALL
   !insertmacro CLOAK_PATH_READ
   ${If} $4 = 0
@@ -108,5 +110,33 @@
       WriteRegExpandStr HKCU "Environment" "Path" $3
     ${EndIf}
     !insertmacro CLOAK_PATH_CHANGED
+  ${EndIf}
+  ${If} $DeleteAppDataCheckboxState = 1
+    StrCpy $0 "$LOCALAPPDATA\Regents\Cloak"
+    Delete "$0\config.json"
+    Delete "$0\connected-apps.json"
+    Delete "$0\ai-profile.json"
+    Delete "$0\private-inbox.json"
+    Delete "$0\rag.sqlite"
+    Delete "$0\local-rag.sqlite3"
+    Delete "$0\chats.sqlite3"
+    Delete "$0\websites.sqlite3"
+    Delete "$0\voice-inbox.sqlite3"
+    Delete "$0\cloud-activity.json"
+    Delete "$0\kv-cache-mode.txt"
+    Delete "$0\pinned-models.json"
+    Delete "$0\mesh-peers.json"
+    RMDir /r "$0\permissions"
+    RMDir /r "$0\knowledge-history"
+    RMDir /r "$0\models"
+    RMDir /r "$0\tor-data"
+    RMDir /r "$0\run"
+    RMDir /r "$0\memories"
+    RMDir /r "$0\kv-cache"
+    RMDir /r "$0\tray-icons"
+    RMDir /r "$0\agent-backups"
+    RMDir /r "$0\near-traces"
+    RMDir /r "$0\offline-data"
+    RMDir "$0"
   ${EndIf}
 !macroend

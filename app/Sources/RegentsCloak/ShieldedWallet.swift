@@ -260,7 +260,13 @@ final class ShieldedWallet {
         syncOpenState()
     }
     private func syncOpenState() { if settingsPaneOpen { open() } else { close() } }
-    func securityProfileChanged() { endSession(); reopen() }
+    func securityProfileChanged() {
+        if case .locked = phase {
+            if transportDecision != .torRequired { stopTor() }
+            return
+        }
+        endSession(); reopen()
+    }
     func open() {
         guard !showing else { return }
         installSleepObservers(); showing = true; touchActivity()
@@ -692,7 +698,15 @@ final class ShieldedWallet {
         let opening = startSession()
         Task {
             do { _ = try await opening.value }
-            catch { guard session == opening, let msg = Self.message(for: error) else { return }; session = nil; phase = .failed(msg) }
+            catch {
+                guard session == opening else { return }
+                session = nil
+                if let msg = Self.message(for: error) {
+                    phase = .failed(msg)
+                } else if showing, case .opening = phase {
+                    phase = .failed("Cloak couldn’t open the wallet session. Try again.")
+                }
+            }
         }
     }
 
@@ -753,7 +767,11 @@ final class ShieldedWallet {
         try Task.checkCancellation()
         let eng = try await ShieldedWalletEngine.start(network: engineNetwork, transport: engineTransport, allowArtifactLoopback: true)
         do {
-            let opened = try await eng.open(secret: secret, network: cfg.json, stateDirectory: folder, requirePrewarmedArtifacts: requirePrewarmedArtifacts)
+            let opened = try await withTaskCancellationHandler {
+                try await eng.open(secret: secret, network: cfg.json, stateDirectory: folder, requirePrewarmedArtifacts: requirePrewarmedArtifacts)
+            } onCancel: {
+                Task { @MainActor in eng.end() }
+            }
             try Task.checkCancellation(); guard showing else { throw CancellationError() }
             live = eng; artifactStatus = opened.artifacts; phase = .ready(opened); touchActivity()
             apply(opened.snapshot, justSaved: false)

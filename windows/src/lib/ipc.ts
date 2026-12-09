@@ -4,12 +4,13 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type * as T from "../types/cloak";
 import type { ChatLink, ChatMessage, SavedChats } from "./chatHistory";
 import type { CloudRoute } from "./models";
+import { formatCount } from "./format";
 import { isTauriRuntime, onEvent, onSignal, rpc } from "./rpc";
 
 export { isTauriRuntime };
 export { SURPLUS_DEFAULT_MODEL } from "./models";
 export type TrayScreen = "chat" | "local" | "local-models" | "library" | "websites" | "voice" | "inbox" | "profile" | "projects" | "offline" | "cloud" | "zkapi" | "apps" | "activity" | "permissions" | "privateFunds" | "local-work" | "darkbloom" | "taskmarket" | "general" | "settings" | "status" | "advanced" | "feedback" | "trust-proofs" | "tour" | "updates";
-export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+export const plural = (count: number, one: string, many: string) => formatCount(count, one, many);
 const RECORDING_EXT = ["m4a", "mp3", "wav", "flac", "aac", "ogg", "opus", "mp4", "mov", "m4v"];
 export const isRecording = (path: string) => RECORDING_EXT.includes(path.split(".").pop()?.toLowerCase() ?? "");
 const firstPicked = (v: string | string[] | null) => (typeof v === "string" ? v : Array.isArray(v) ? (v[0] ?? null) : null);
@@ -48,7 +49,7 @@ export const cloakIpc = {
   ...bind0({
     getAppState: r0<T.AppStateSnapshot>(), getNeuralPiiStatus: r0<T.NeuralPiiStatusSnapshot>(), downloadNeuralPiiModel: r0<T.NeuralPiiStatusSnapshot>(), removeNeuralPiiModel: r0<T.NeuralPiiStatusSnapshot>(),
     getOfflineVoiceStatus: r0<T.OfflineVoiceStatusDto>(), downloadOfflineVoice: r0<T.OfflineVoiceStatusDto>(), pauseOfflineVoiceDownload: r0<T.OfflineVoiceStatusDto>(), cancelOfflineVoiceDownload: r0<T.OfflineVoiceStatusDto>(), removeOfflineVoice: r0<T.OfflineVoiceStatusDto>(),
-    openDoorAgain: r0<void>(), clearSpendReceipts: r0<T.AppStateSnapshot>(), revealLedgerBackup: r0<void>(), resetSpendLedger: r0<T.AppStateSnapshot>(), restoreDefaults: r0<T.AppStateSnapshot>(),
+    openDoorAgain: r0<void>(), clearSpendReceipts: r0<T.AppStateSnapshot>(), revealLedgerBackup: r0<void>(), resetSpendLedger: r0<T.AppStateSnapshot>(), restoreDefaults: r0<T.AppStateSnapshot>(), acknowledgeCorruptConfig: r0<T.AppStateSnapshot>(),
     smartPrivateSuggestions: r0<T.SmartPrivateSuggestionDto[]>(), detectCodingTools: r0<T.DetectedCodingTool[]>(), testDoorConnection: r0<T.DoorConnectionCheck>(),
     listConnectedApps: r0<T.ConnectedAppDto[]>(), getPinnedApps: r0<T.PinnedAppDto[]>(), listRecentActivity: r0<T.ActivityEntryDto[]>(),
     ranAgentChats: r0<string[]>(), readChats: r0<SavedChats>(), prepareForUpdate: r0<void>(), toggleQuickBar: r0<void>(), toggleCommandWheel: r0<void>(), previewTripwireHud: r0<void>(),
@@ -56,6 +57,8 @@ export const cloakIpc = {
     getProviderCredentialsStatus: r0<T.ProviderCredentialsStatusDto>(), listProviderDefinitions: r0<T.ProviderDefinitionDto[]>(), testVeniceConnection: r0<T.VeniceConnectionCheckDto>(), listVaultWallets: r0<T.VaultWalletDto[]>(),
     getWalletBalances: r0<T.ChainBalanceSummaryDto>(), listBridgeTransfers: r0<T.BridgeTransferRecordDto[]>(), listGgufCatalog: r0<T.GgufCatalogSnapshotDto>(),
     getLocalModelsEnhanced: r0<T.LocalModelsEnhancedDto>(), checkLocalModelUpdates: r0<T.ModelUpdateInfoDto[]>(), openUserModelOverrides: r0<T.UserModelOverridesReportDto>(),
+    listPinnedModelArtifacts: r0<T.PinnedArtifactStoreDto>(),
+    getPlatformIsolationPosture: r0<T.PlatformIsolationPostureDto>(),
     getKvCacheStatus: r0<T.EncryptedKvCacheStatusDto>(), shredKvCache: r0<{ shreddedCount: number; status: T.EncryptedKvCacheStatusDto }>(), getRewordingModel: r0<T.RewordingModelDto>(), downloadRewordingModel: r0<T.RewordingModelDto>(),
     getManagedLlamaStatus: r0<T.ManagedLlamaStatusDto>(), stopManagedLlama: r0<T.ManagedLlamaStatusDto>(), startedCommands: r0<string[][]>(), readMemory: r0<T.MemoryDto>(),
     getPhase3RuntimeStatus: r0<T.Phase3RuntimeStatusDto>(), startTorDaemon: r0<T.Phase3RuntimeStatusDto>(), stopTorDaemon: r0<T.Phase3RuntimeStatusDto>(), startZkapiVm: r0<T.Phase3RuntimeStatusDto>(), stopZkapiVm: r0<T.Phase3RuntimeStatusDto>(),
@@ -86,6 +89,10 @@ export const cloakIpc = {
     setSurplusApiKey: r1<string | null, T.ProviderCredentialsStatusDto>("apiKey"), listProviderModels: r1<CloudRoute, unknown>("route"),
     quoteChainBridge: r1<BridgeReq, T.BridgeQuoteDto>("request"), executeChainBridge: r1<BridgeReq & { requestId: string }, T.BridgeTransferRecordDto>("request"),
     refreshBridgeTransferStatus: r1<string, T.BridgeTransferRecordDto>("requestId"), togglePinLocalModel: r1<string, string[]>("modelId"),
+    inspectLocalGguf: r1<string, T.ModelArtifactDto>("path"), pinModelArtifact: r1<T.ModelArtifactDto, T.PinnedArtifactStoreDto>("artifact"),
+    removePinnedModelArtifact: r1<string, T.PinnedArtifactStoreDto>("artifactId"), setActivePinnedModelArtifact: r1<string | null, T.PinnedArtifactStoreDto>("artifactId"),
+    exportModelRecipeBundle: r1<string, string>("artifactId"), importModelRecipeBundle: r1<string, T.PinnedArtifactStoreDto>("recipeJson"),
+    buildOwnedDeviceScope: r1<string[], T.OwnedDeviceScopeDto>("selectedDeviceIds"),
     setKvCachePersistent: r1<boolean, T.EncryptedKvCacheStatusDto>("persistent"), downloadGgufModel: r1<string, T.GgufModelStatusDto>("modelId"),
     downloadUnfilteredAdapter: r1<string, T.UnfilteredAdapterDto>("modelId"), pauseGgufDownload: r1<string, boolean>("modelId"), cancelGgufDownload: r1<string, boolean>("modelId"),
     deleteGgufModel: r1<string, boolean>("modelId"), showGgufModel: r1<string, void>("modelId"), cancelReword: r1<string, void>("rewordId"),
@@ -173,4 +180,21 @@ export const cloakIpc = {
   hideUtilityWindow: (label: string): Promise<void> => rpc<void>("hide_utility_window", { label }, () => undefined).catch(async () => {
     if (isTauriRuntime()) { const { getCurrentWindow } = await import("@tauri-apps/api/window"); await getCurrentWindow().hide().catch(() => {}); }
   }),
+  inspectHfGgufRepo: (repoRef: string, preferredFile?: string | null): Promise<T.HfRepoInspectionDto> => rpc("inspect_hf_gguf_repo", { repoRef, preferredFile: preferredFile ?? null }),
+  searchHfGgufRepos: (query: string, limit = 8): Promise<T.HfSearchResponseDto> => rpc("search_hf_gguf_repos", { query, limit }),
+  installHfModelArtifact: (artifact: T.ModelArtifactDto, files: T.ModelFileSpecDto[]): Promise<T.PinnedArtifactStoreDto> => rpc("install_hf_model_artifact", { artifact, files }),
+  runLocalModelSmokeCheck: (baseUrl: string, modelId: string, artifactId: string, runJsonFixture = true): Promise<T.EvaluationRunDto> => rpc("run_local_model_smoke_check", { baseUrl, modelId, artifactId, runJsonFixture }),
+  runLocalModelExtendedEval: (baseUrl: string, modelId: string, artifactId: string): Promise<T.ExtendedEvalSummaryDto> => rpc("run_local_model_extended_eval", { baseUrl, modelId, artifactId }),
+  compareLocalModelProfiles: (prompt: string, baselineArtifactId: string, baselineBaseUrl: string, baselineModelId: string, candidateArtifactId: string, candidateBaseUrl: string, candidateModelId: string): Promise<T.ProfileComparisonReportDto> => rpc("compare_local_model_profiles", { prompt, baselineArtifactId, baselineBaseUrl, baselineModelId, candidateArtifactId, candidateBaseUrl, candidateModelId }),
+  checkLocalOfflineReadiness: (workflowName: string, requiresRagFolders = false, requiresOfflineDataset = false): Promise<T.OfflineReadinessReportDto> => rpc("check_local_offline_readiness", { workflowName, requiresRagFolders, requiresOfflineDataset }),
+  getHermesStatus: (): Promise<T.HermesInstallationStatusDto> => rpc("get_hermes_status"),
+  wireHermesPrivacy: (options?: T.HermesWireOptionsDto): Promise<T.HermesWireOutcomeDto> => rpc("wire_hermes_privacy", { options: options ?? null }),
+  unwireHermesPrivacy: (profileName?: string | null): Promise<boolean> => rpc("unwire_hermes_privacy", { profileName: profileName ?? null }),
+  auditHermesCloudMigration: (profileName?: string | null): Promise<T.HermesCloudAuditReportDto> => rpc("audit_hermes_cloud_migration", { profileName: profileName ?? null }),
+  exportHermesCloudBundle: (profileName?: string | null, maskPii = true): Promise<T.HermesCloudBundleExportDto> => rpc("export_hermes_cloud_bundle", { profileName: profileName ?? null, maskPii }),
+  getHermesRemoteMcpStatus: (): Promise<T.HermesRemoteMcpStatusDto> => rpc("get_hermes_remote_mcp_status"),
+  createHermesRemoteMcpLease: (opts: { label?: string; ttlMinutes?: number; allowMemory?: boolean; allowWriteDraft?: boolean }): Promise<T.HermesRemoteMcpCreateOutcomeDto> => rpc("create_hermes_remote_mcp_lease", opts),
+  revokeHermesRemoteMcpLease: (leaseId?: string | null): Promise<number> => rpc("revoke_hermes_remote_mcp_lease", { leaseId: leaseId ?? null }),
+  orbioAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("orbio_action", { action, params }),
+  opengradientAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("opengradient_action", { action, params }),
 };

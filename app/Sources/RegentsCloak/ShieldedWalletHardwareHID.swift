@@ -63,8 +63,8 @@ struct ShieldedWalletHardwareSheet: View {
     @State private var usbDevices: [HardwareDeviceInfo] = []
     @State private var vendor = "ledger"
     @State private var model = "nano_x"
-    @State private var firmwareVersion = "2.2.4"
-    @State private var appVersion = "1.12.0"
+    @State private var firmwareVersion = ""
+    @State private var appVersion = ""
     @State private var accountIndex: UInt32 = 0
     @State private var deviceAddress = ""
     @State private var signatureHex = ""
@@ -81,6 +81,14 @@ struct ShieldedWalletHardwareSheet: View {
     }
     private var policyDecision: ShieldedHardwarePolicy.Decision {
         ShieldedHardwarePolicy.evaluate(vendor: vendor, model: model, transport: "usb_hid", firmwareVersion: firmwareVersion, appVersion: vendor == "ledger" ? appVersion : nil)
+    }
+    private var matchedVerifiedDevice: HardwareDeviceInfo? {
+        let fw = firmwareVersion.trimmingCharacters(in: .whitespacesAndNewlines), app = appVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        return usbDevices.first {
+            $0.versionAllowed && $0.transport == "usb_hid" && $0.firmwareVersion != "unverified"
+                && $0.vendor.caseInsensitiveCompare(vendor) == .orderedSame && $0.model.caseInsensitiveCompare(model) == .orderedSame
+                && $0.firmwareVersion == fw && (vendor != "ledger" || $0.appVersion == app)
+        }
     }
     private var challengeText: String {
         policyResponse?.challengeMessage ?? ShieldedHardwareDisclosure.challengeMessage(accountIndex: accountIndex)
@@ -126,14 +134,18 @@ struct ShieldedWalletHardwareSheet: View {
                     Picker("Hardware vendor", selection: $vendor) {
                         Text("Ledger (USB HID)").tag("ledger"); Text("Trezor (USB HID)").tag("trezor")
                     }.onChange(of: vendor) {
-                        if vendor == "ledger" { model = "nano_x"; firmwareVersion = "2.2.4"; appVersion = "1.12.0" }
-                        else { model = "trezor_safe_3"; firmwareVersion = "2.8.0"; appVersion = "" }
+                        if let v = usbDevices.first(where: { $0.versionAllowed && $0.transport == "usb_hid" && $0.firmwareVersion != "unverified" && $0.vendor.caseInsensitiveCompare(vendor) == .orderedSame }) {
+                            model = v.model; firmwareVersion = v.firmwareVersion; appVersion = v.appVersion ?? ""
+                        } else {
+                            model = vendor == "ledger" ? "nano_x" : "trezor_safe_3"; firmwareVersion = ""; appVersion = ""
+                        }
                     }
                     Picker("Device model", selection: $model) { ForEach(availableModels, id: \.id) { Text($0.title).tag($0.id) } }
-                    TextField("Firmware version", text: $firmwareVersion, prompt: Text("2.2.4")).monospacedDigit()
-                    if vendor == "ledger" { TextField("Ethereum App version", text: $appVersion, prompt: Text("1.12.0")).monospacedDigit() }
+                    TextField("Firmware version", text: $firmwareVersion, prompt: Text(vendor == "ledger" ? "e.g. 2.2.4" : "e.g. 2.8.0")).monospacedDigit()
+                    if vendor == "ledger" { TextField("Ethereum App version", text: $appVersion, prompt: Text("e.g. 1.12.0")).monospacedDigit() }
                     if let reason = policyDecision.blockReason { ShieldedWalletProblemText(message: reason) }
-                    else { Label("Version verified against Cloak minimum safe allowlist.", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(.green) }
+                    else if matchedVerifiedDevice != nil { Label("Device version verified against Cloak minimum safe allowlist.", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(.green) }
+                    else { Label("Unverified (not queried from device) — manually entered version meets minimum allowlist. Confirm on your device screen.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                 }
 
                 Section {
@@ -179,6 +191,9 @@ struct ShieldedWalletHardwareSheet: View {
             policyResponse = engineResp
             var seen: Set<String> = []
             usbDevices = (engineResp.devices + hostDevices).filter { seen.insert($0.deviceId).inserted }
+            if let verified = usbDevices.first(where: { $0.versionAllowed && $0.transport == "usb_hid" && $0.firmwareVersion != "unverified" }) {
+                vendor = verified.vendor; model = verified.model; firmwareVersion = verified.firmwareVersion; appVersion = verified.appVersion ?? ""
+            }
         } catch {
             usbDevices = hostDevices
             errorMessage = "Engine device query failed: \(ShieldedWallet.message(for: error) ?? error.localizedDescription)"

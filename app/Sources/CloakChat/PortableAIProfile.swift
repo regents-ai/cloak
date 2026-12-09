@@ -145,9 +145,10 @@ public final class PortableAIProfileStore: @unchecked Sendable {
     public let folder: URL; public var fileURL: URL { folder.appending(path: "profile.json") }; private let lock = NSLock()
     public init(folder: URL = PortableAIProfileStore.defaultFolder) { self.folder = folder }
 
-    public func load() -> PortableAIProfile { lock.withLock { PrivateJSONDirectory.load(PortableAIProfile.self, from: fileURL, default: .empty) } }
+    public func loadChecked() -> (profile: PortableAIProfile, corruption: CorruptLedgerState?) { lock.withLock { let r = PrivateJSONDirectory.loadChecked(PortableAIProfile.self, from: fileURL, default: .empty, label: "AI Profile"); return (r.value, r.corruption) } }
+    public func load() -> PortableAIProfile { loadChecked().profile }
     @discardableResult public func save(_ profile: PortableAIProfile) throws -> PortableAIProfile {
-        try lock.withLock { var next = profile; next.updatedAt = .now; try PrivateJSONDirectory.save(next, to: fileURL, in: folder); return next }
+        try lock.withLock { _ = try PrivateJSONDirectory.loadStrict(PortableAIProfile.self, from: fileURL, default: .empty, label: "AI Profile"); var next = profile; next.updatedAt = .now; try PrivateJSONDirectory.save(next, to: fileURL, in: folder); return next }
     }
     @discardableResult public func addManualItem(category: AIProfileCategory, text: String) throws -> PortableAIProfile {
         let cleaned = AIProfileItem.clampedText(text); guard !cleaned.isEmpty else { throw CocoaError(.validationMissingMandatoryProperty) }
@@ -158,7 +159,7 @@ public final class PortableAIProfileStore: @unchecked Sendable {
     }
     @discardableResult public func stageCandidates(_ candidates: [AIProfileItem]) throws -> (profile: PortableAIProfile, addedCount: Int, skippedDuplicates: Int) {
         try lock.withLock {
-            let m = PrivateJSONDirectory.load(PortableAIProfile.self, from: fileURL, default: .empty).mergingCandidates(candidates)
+            let m = try PrivateJSONDirectory.loadStrict(PortableAIProfile.self, from: fileURL, default: .empty, label: "AI Profile").mergingCandidates(candidates)
             if m.addedCount > 0 { try PrivateJSONDirectory.save(m.profile, to: fileURL, in: folder) }; return m
         }
     }
@@ -183,7 +184,7 @@ public final class PortableAIProfileStore: @unchecked Sendable {
     }
     @discardableResult public func deleteItem(id: UUID) throws -> PortableAIProfile { try mutateLocked { $0.items.removeAll { $0.id == id }; $0.updatedAt = .now; return true } }
     private func mutateLocked(_ edit: (inout PortableAIProfile) throws -> Bool) throws -> PortableAIProfile {
-        try lock.withLock { var p = PrivateJSONDirectory.load(PortableAIProfile.self, from: fileURL, default: .empty); if try edit(&p) { try PrivateJSONDirectory.save(p, to: fileURL, in: folder) }; return p }
+        try lock.withLock { var p = try PrivateJSONDirectory.loadStrict(PortableAIProfile.self, from: fileURL, default: .empty, label: "AI Profile"); if try edit(&p) { try PrivateJSONDirectory.save(p, to: fileURL, in: folder) }; return p }
     }
 }
 

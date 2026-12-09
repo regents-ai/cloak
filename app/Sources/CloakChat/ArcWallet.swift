@@ -14,10 +14,15 @@ public enum CircleContracts {
 
 public struct ArcStatus: Sendable, Equatable, Decodable {
     public let chainId: UInt64, blockNumber: UInt64, nativeWei: String, erc20Units: Amount, baseUsdcUnits: Amount?
-    public let gatewayArcUnits: Amount, gatewayBaseUnits: Amount, gatewayEthUnits: Amount, cctpArcToBaseFastFeeBps: UInt64?
+    public let gatewayArcUnits: Amount?, gatewayBaseUnits: Amount?, gatewayEthUnits: Amount?, cctpArcToBaseFastFeeBps: UInt64?
+    public let gatewayBalancesAvailable: Bool?, gatewayError: String?
     public var nativeUSDC: ArcUSDC { ArcUSDC.fromNativeWei(nativeWei) ?? .zero }
     public var erc20USDC: ArcUSDC { ArcUSDC(microUnits: erc20Units.units) }
-    public var gatewayTotalUSDC: ArcUSDC { ArcUSDC(microUnits: gatewayArcUnits.units.saturatingAdd(gatewayBaseUnits.units).saturatingAdd(gatewayEthUnits.units)) }
+    public var hasGatewayBalances: Bool { gatewayBalancesAvailable ?? (gatewayArcUnits != nil && gatewayBaseUnits != nil && gatewayEthUnits != nil) }
+    public var gatewayTotalUSDC: ArcUSDC? {
+        guard hasGatewayBalances else { return nil }
+        return ArcUSDC(microUnits: (gatewayArcUnits?.units ?? 0).saturatingAdd(gatewayBaseUnits?.units ?? 0).saturatingAdd(gatewayEthUnits?.units ?? 0))
+    }
 }
 
 public struct ArcTransferReceipt: Sendable, Equatable, Decodable {

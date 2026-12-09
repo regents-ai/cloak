@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Copy, Info, Loader2, RefreshCw, ShieldAlert, ShieldCheck, Usb } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, Info, Loader2, RefreshCw, ShieldAlert, Usb } from "lucide-react";
 import { StatusPill } from "./Controls";
 import { AlertBanner, FormRow, KvList, SectionCard, SubtlePanel } from "./primitives";
 import type { HardwareDeviceDto, HardwareDevicesResponseDto, HardwareDeriveResultDto } from "../types/shieldedWallet";
 import { formatHardwareModelName, formatHardwareTransport, shortShieldedAddress } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import { deviceNoun, secretBackingName, type CloakPlatform } from "../lib/platform";
-import { errText } from "../lib/format";
+import { errText, formatInt } from "../lib/format";
 import { useAsyncAction } from "../lib/hooks";
 
 const MonoInput = ({ id, label, value, placeholder, type = "text", onChange }: { id: string; label: string; value: string; placeholder: string; type?: string; onChange: (v: string) => void }) => (
@@ -36,11 +36,12 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
   useEffect(() => { void refreshDevices(accountIndex); }, [accountIndex, refreshDevices]);
 
   const sel: HardwareDeviceDto | null = data?.devices.find((d) => d.deviceId === selectedId && d.versionAllowed) ?? null;
-  const needsFw = Boolean(sel && !sel.firmwareVersion), needsApp = Boolean(sel && sel.vendor === "ledger" && !sel.appVersion);
+  const verifiedSel = Boolean(sel && sel.versionVerified === true);
+  const needsFw = Boolean(sel && (!verifiedSel || !sel.firmwareVersion)), needsApp = Boolean(sel && sel.vendor === "ledger" && (!verifiedSel || !sel.appVersion));
   const deriveAct = useAsyncAction(async () => {
     if (!sel) return;
     setScanErr(null);
-    const firmwareVersion = (sel.firmwareVersion ?? form.fw).trim(), appVersion = sel.vendor === "ledger" ? (sel.appVersion ?? form.app).trim() : null;
+    const firmwareVersion = (verifiedSel && sel.firmwareVersion ? sel.firmwareVersion : form.fw).trim(), appVersion = sel.vendor === "ledger" ? (verifiedSel && sel.appVersion ? sel.appVersion : form.app).trim() : null;
     const checks: Array<[boolean, string]> = [
       [!form.ack, "Acknowledge the hardware-derived software custody disclosure before deriving keys."],
       [!firmwareVersion, "Enter the firmware version shown on your USB hardware wallet screen (e.g. 2.2.4)."],
@@ -56,10 +57,10 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
     onDerived(result); void refreshDevices(accountIndex);
   });
 
-  const allowed = data?.devices.filter((d) => d.versionAllowed).length ?? 0, blocked = (data?.devices.length ?? 0) - allowed, minVer = data?.minimumVersions;
+  const verifiedCount = data?.devices.filter((d) => d.versionAllowed && d.versionVerified === true).length ?? 0, unverifiedCount = data?.devices.filter((d) => d.versionAllowed && d.versionVerified !== true).length ?? 0, blocked = (data?.devices.length ?? 0) - verifiedCount - unverifiedCount, minVer = data?.minimumVersions;
   return (
     <SectionCard headingId={`${id}-heading`} title="Hardware-Derived Custody (Ledger & Trezor)" icon={<Usb aria-hidden="true" className="h-4 w-4 shrink-0" />} className="p-5 space-y-4"
-      badge={<StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>USB-only · Bluetooth blocked</StatusPill>}
+      badge={<StatusPill tone="amber" icon={<ShieldAlert aria-hidden="true" className="h-3 w-3" />}>USB policy · manual sign</StatusPill>}
       subtitle={<>Deterministically derive your RAILGUN <code className="font-mono-cloak">0zk</code> wallet from a one-time USB challenge signature, sealed inside {vaultName}.</>}
       actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={loading || deriveAct.busy} onClick={() => void refreshDevices(accountIndex)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /><span>{loading ? "Scanning USB…" : "Scan USB"}</span></button>}>
       <div role="note" className="flex items-start gap-2.5 rounded-[8px] px-3.5 py-3 text-[12.5px] cloak-tone-warn">
@@ -76,14 +77,14 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
 
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[12.5px] font-semibold">Detected hardware devices{data && <span className="ml-2 font-normal text-[11.5px] tabular-nums text-sec">{allowed} allowed · {blocked} blocked</span>}</p>
+          <p className="text-[12.5px] font-semibold">Detected hardware devices{data && <span className="ml-2 font-normal text-[11.5px] tabular-nums text-sec">{formatInt(verifiedCount)} verified{unverifiedCount > 0 ? ` · ${formatInt(unverifiedCount)} unverified` : ""} · {formatInt(blocked)} blocked</span>}</p>
           <button type="button" className="text-[11.5px] underline cursor-pointer text-sec" aria-expanded={showMinVer} onClick={() => setShowMinVer((v) => !v)}>{showMinVer ? "Hide minimum firmware policy" : "Minimum firmware policy"}</button>
         </div>
         {showMinVer && minVer && <SubtlePanel className="text-[11.5px] grid gap-1.5 sm:grid-cols-2 text-sec">{([["Ledger Ethereum App", `≥ ${minVer.ledgerEthereumApp}`], ["Ledger Nano S", "Blocked (EOL)", true], ["Ledger Nano S Plus", `≥ ${minVer.ledgerNanoSPlus}`], ["Ledger Nano X (USB only)", `≥ ${minVer.ledgerNanoX}`], ["Ledger Stax / Flex", `≥ ${minVer.ledgerStax} / ${minVer.ledgerFlex}`], ["Trezor One / Model T", `≥ ${minVer.trezorOne} / ${minVer.trezorModelT}`], ["Trezor Safe 3 / Safe 5", `≥ ${minVer.trezorSafe3} / ${minVer.trezorSafe5}`]] as Array<[string, string, boolean?]>).map(([k, v, err]) => <div key={k}>{k}: {err ? <strong className="text-err">{v}</strong> : <code className="font-mono-cloak">{v}</code>}</div>)}</SubtlePanel>}
-        {!data?.devices.length ? <SubtlePanel className="p-3.5 text-[12.5px] text-sec">No USB Ledger or Trezor device detected. Connect your hardware wallet directly with a USB cable (Bluetooth/wireless bridges are refused) and click <strong>Scan USB</strong>.</SubtlePanel> : (
+        {!data?.devices.length ? <SubtlePanel className="p-3.5 text-[12.5px] text-sec">{platform === "linux" ? "USB HID hardware wallet scanning is not available on Linux yet." : <>No USB Ledger or Trezor device detected. Connect your hardware wallet directly with a USB cable (Bluetooth/wireless bridges are refused) and click <strong>Scan USB</strong>.</>}</SubtlePanel> : (
           <ul role={!hasWallet ? "radiogroup" : undefined} className="space-y-2" aria-label="Detected hardware wallet devices">
             {data.devices.map((d) => {
-              const isSel = selectedId === d.deviceId && d.versionAllowed;
+              const isSel = selectedId === d.deviceId && d.versionAllowed, verOk = d.versionAllowed && d.versionVerified === true;
               return (
                 <li key={d.deviceId} className={`rounded-[8px] p-3 space-y-1.5 ${!d.versionAllowed ? "cloak-tone-err" : isSel ? "bg-active border-[1.5px] border-strong" : "bg-subtle border border-hairline"}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -91,11 +92,11 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
                       {!hasWallet && <input type="radio" name={`${id}-device`} id={`${id}-dev-${d.deviceId}`} checked={isSel} disabled={!d.versionAllowed} onChange={() => setSelectedId(d.deviceId)} aria-describedby={d.blockReason ? `${id}-reason-${d.deviceId}` : undefined} />}
                       <label htmlFor={!hasWallet ? `${id}-dev-${d.deviceId}` : undefined} className={`text-[13px] font-semibold ${!hasWallet && d.versionAllowed ? "cursor-pointer" : ""}`}>{formatHardwareModelName(d.model)}</label>
                       <StatusPill tone={d.transport === "usb_hid" ? "neutral" : "red"}>{formatHardwareTransport(d.transport)}</StatusPill>
-                      {d.firmwareVersion ? <span className="text-[11.5px] font-mono-cloak text-sec">FW v{d.firmwareVersion}{d.appVersion ? ` · ETH v${d.appVersion}` : ""}</span> : d.versionAllowed && <span className="text-[11.5px] text-sec">Confirm firmware version on device screen below</span>}
+                      {verOk && d.firmwareVersion ? <span className="text-[11.5px] font-mono-cloak text-sec">FW v{d.firmwareVersion}{d.appVersion ? ` · ETH v${d.appVersion}` : ""}</span> : d.versionAllowed && <span className="text-[11.5px] text-warn">Version unverified over USB HID — verify &amp; enter below</span>}
                     </div>
-                    <StatusPill tone={d.versionAllowed ? "green" : "red"} icon={d.versionAllowed ? <CheckCircle2 aria-hidden="true" className="h-3 w-3" /> : <AlertTriangle aria-hidden="true" className="h-3 w-3" />}>{d.versionAllowed ? "Allowed" : "Blocked"}</StatusPill>
+                    <StatusPill tone={!d.versionAllowed ? "red" : verOk ? "green" : "amber"} icon={verOk ? <CheckCircle2 aria-hidden="true" className="h-3 w-3" /> : <AlertTriangle aria-hidden="true" className="h-3 w-3" />}>{!d.versionAllowed ? "Blocked" : verOk ? "Version verified" : "Unverified"}</StatusPill>
                   </div>
-                  {d.blockReason && <p id={`${id}-reason-${d.deviceId}`} className="text-[12px] text-err">{d.blockReason}</p>}
+                  {d.blockReason && <p id={`${id}-reason-${d.deviceId}`} className="min-w-0 text-[12px] text-err [overflow-wrap:anywhere]">{d.blockReason}</p>}
                 </li>
               );
             })}

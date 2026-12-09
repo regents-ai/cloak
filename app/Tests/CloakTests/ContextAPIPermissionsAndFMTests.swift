@@ -123,9 +123,15 @@ struct ContextAPIPermissionsAndFMTests {
         let mcpList = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 2, "method": "tools/list"]))
         let tools = try #require(((try JSONSerialization.jsonObject(with: mcpList.data) as? [String: Any])?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let toolNames = Set(tools.compactMap { $0["name"] as? String })
-        for expected in ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft", "cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op", "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op"] {
-            #expect(toolNames.contains(expected), "Missing MCP tool \(expected)")
-        }
+        let expectedTools: Set<String> = [
+            "cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft",
+            "cloak_models_matrix", "cloak_models_adopt_scan", "cloak_sessions_import_scrub",
+            "cloak_kv_cache_inspect", "cloak_lora_plan_or_propose", "cloak_speculative_check", "cloak_routines_manage",
+            "cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions",
+            "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op",
+            "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op",
+        ]
+        #expect(toolNames == expectedTools)
         // Verify macOS Door exposes Taskmarket MCP tools under PermissionCenter enforcement!
         let tmStatusRes = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": ["name": "cloak_tm_status", "arguments": [:]]]))
         let tmStatusSC = try #require((((try JSONSerialization.jsonObject(with: tmStatusRes.data) as? [String: Any])?["result"] as? [String: Any])?["structuredContent"] as? [String: Any]))

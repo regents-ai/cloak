@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_URLS, LOCAL_PILLARS, OPERATIONAL_SPHERES, SETTINGS_SPHERE_META, SETTINGS_TABS,
-  allowedCloudTabsForProfile, pillarForLocalPage, resolveCloudTab, resolveScreenRoute, sphereFullTitle, updatesPausedTitle,
+  allowedCloudTabsForProfile, localPillarsForPlatform, pillarForLocalPage, resolveCloudTab, resolveScreenRoute, sphereFullTitle, updatesPausedTitle,
 } from "../src/lib/navigation.ts";
 import { shortcutFor } from "../src/lib/shortcuts.ts";
 import { IDLE_NETWORK_TELEMETRY, buildWavePath, formatCompactBytes, formatCompactRate, isPolicyAnomaly, sigilPresentation } from "../src/lib/networkTelemetry.ts";
@@ -45,13 +45,18 @@ test("Local pillars and sub-pages map cleanly without nested sidebars", () => {
   assert.equal(pillarForLocalPage("archive"), "offlinePacks");
   assert.equal(pillarForLocalPage("localAccess"), "offlinePacks");
   assert.equal(pillarForLocalPage("overview"), "offlinePacks");
+  assert.equal(localPillarsForPlatform("windows").find((p) => p.id === "voiceMedia")?.label, "Voice & Media");
+  assert.equal(localPillarsForPlatform("linux").find((p) => p.id === "voiceMedia")?.label, "Translate");
 });
 
 test("Cloud AI tabs filter live by security profile", () => {
   assert.deepEqual(allowedCloudTabsForProfile("localOnly"), []);
   assert.deepEqual(allowedCloudTabsForProfile("anonCloud"), ["wallets", "zkapi"]);
-  assert.deepEqual(allowedCloudTabsForProfile("privateCloud"), ["wallets", "near", "boundless", "venice", "surplus", "prime_inference", "openrouter", "engy", "deepinfra", "akashml", "chutes", "zkapi"]);
+  assert.deepEqual(allowedCloudTabsForProfile("privateCloud"), ["wallets", "near", "boundless", "venice", "surplus", "prime_inference", "openrouter", "engy", "deepinfra", "akashml", "chutes", "orbio", "opengradient", "zkapi"]);
+  assert.equal(resolveCloudTab("orbio", "anonCloud"), "wallets");
+  assert.equal(resolveCloudTab("orbio", "privateCloud"), "orbio");
   assert.equal(resolveCloudTab("near", "anonCloud"), "wallets");
+  assert.equal(resolveCloudTab("opengradient", "anonCloud"), "wallets");
   assert.equal(resolveCloudTab("prime_inference", "anonCloud"), "wallets");
   assert.equal(resolveCloudTab("openrouter", "anonCloud"), "wallets");
   assert.equal(resolveCloudTab("zkapi", "anonCloud"), "zkapi");
@@ -95,6 +100,13 @@ test("Ctrl+Alt+1..6 switch spheres, Ctrl+Alt+S toggles Chat drawer, and Ctrl+, o
   assert.deepEqual(shortcutFor(keyEvent({ key: "f", code: "KeyF" })), { kind: "find" });
   assert.deepEqual(shortcutFor(keyEvent({ key: "[", code: "BracketLeft" })), { kind: "back" });
   assert.deepEqual(shortcutFor(keyEvent({ ctrlKey: false, altKey: true, key: "ArrowLeft", code: "ArrowLeft" })), { kind: "back" });
+  // W1: Windows AltGr (Ctrl+Alt / AltGraph) and editable targets must never hijack European keyboard characters (@ # { [ ] } €)
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "@", code: "KeyQ", getModifierState: (k: string) => k === "AltGraph" })), null);
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "²", code: "Digit2", getModifierState: (k: string) => k === "AltGraph" })), null);
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "{", code: "Digit7" })), null);
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "2", code: "Digit2", target: { tagName: "TEXTAREA" } as unknown as EventTarget })), null);
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "s", code: "KeyS", target: { tagName: "INPUT" } as unknown as EventTarget })), null);
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "1", code: "Digit1", target: { tagName: "DIV", isContentEditable: true } as unknown as EventTarget })), null);
 });
 
 test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak alerts", () => {
@@ -105,12 +117,18 @@ test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak aler
   assert.equal(formatCompactBytes(1_536), "1.5 KB");
   assert.equal(buildWavePath([0, 0, 0, 0], 38, 8, 6.8, true), null);
   assert.ok(buildWavePath([0, 512, 4096, 1024], 38, 8, 6.8, true)?.line.startsWith("M "));
-  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, policyProfile: "localOnly", verdict: "quiet" }), { label: "Local", tone: "neutral" });
-  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, policyProfile: "localOnly", verdict: "localOnlyLeak" }), { label: "Leak!", tone: "err" });
-  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, policyProfile: "anonCloud", verdict: "torOnlyDirectLeak" }), { label: "Direct!", tone: "err" });
-  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, torState: "on", verdict: "torActive" }), { label: "Tor", tone: "ok" });
+  const active = { ...IDLE_NETWORK_TELEMETRY, watcherActive: true };
+  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, policyProfile: "localOnly", verdict: "quiet" }), { label: "No watch", tone: "neutral" });
+  assert.deepEqual(sigilPresentation({ ...active, policyProfile: "localOnly", verdict: "quiet" }), { label: "Local", tone: "neutral" });
+  assert.deepEqual(sigilPresentation({ ...active, policyProfile: "localOnly", verdict: "authorizedProvisioning" }), { label: "Download", tone: "info" });
+  assert.deepEqual(sigilPresentation({ ...active, policyProfile: "localOnly", verdict: "localOnlyLeak" }), { label: "Leak!", tone: "err" });
+  assert.deepEqual(sigilPresentation({ ...active, policyProfile: "localOnly", verdict: "offlineSessionLeak", offlineSessionEnforced: true }), { label: "Offline!", tone: "err" });
+  assert.deepEqual(sigilPresentation({ ...active, policyProfile: "anonCloud", verdict: "torOnlyDirectLeak" }), { label: "Direct!", tone: "err" });
+  assert.deepEqual(sigilPresentation({ ...active, torState: "on", verdict: "torActive" }), { label: "Tor", tone: "ok" });
   assert.equal(isPolicyAnomaly("localOnlyLeak"), true);
+  assert.equal(isPolicyAnomaly("offlineSessionLeak"), true);
   assert.equal(isPolicyAnomaly("torOnlyDirectLeak"), true);
+  assert.equal(isPolicyAnomaly("authorizedProvisioning"), false);
   assert.equal(isPolicyAnomaly("torActive"), false);
   assert.equal(IDLE_NETWORK_TELEMETRY.cloudTorRunning, false);
   assert.equal(IDLE_NETWORK_TELEMETRY.walletTorRunning, false);

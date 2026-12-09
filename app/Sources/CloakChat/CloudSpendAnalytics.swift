@@ -13,9 +13,9 @@ public enum CloudSpendAnalytics {
     }
 
     public enum ProviderFilter: String, CaseIterable, Identifiable, Codable, Sendable {
-        case all, boundless, near, venice, zkapi
+        case all, boundless, near, surplus, venice, zkapi
         public var id: Self { self }
-        public var title: String { switch self { case .all: "All Providers"; case .boundless: "Boundless"; case .near: "NEAR AI"; case .venice: "Venice"; case .zkapi: "Anon Inference" } }
+        public var title: String { switch self { case .all: "All Providers"; case .boundless: "Boundless"; case .near: "NEAR AI"; case .surplus: "Surplus"; case .venice: "Venice"; case .zkapi: "Anon Inference" } }
         public func matches(providerID: String) -> Bool { self == .all || providerID == rawValue }
     }
 
@@ -105,7 +105,7 @@ public enum CloudSpendAnalytics {
     ) -> Summary {
         let cutoff = timeframe.cutoff(relativeTo: now, calendar: calendar); var collected: [Event] = []
         for conv in conversations where !conv.isLlama {
-            let inferred = conv.isNear ? "near" : ((conv.isVenice || conv.tokenProvider == "venice") ? "venice" : (conv.isToken ? "boundless" : "zkapi"))
+            let inferred = conv.isNear ? "near" : ((conv.isSurplus || conv.tokenProvider == "surplus") ? "surplus" : ((conv.isVenice || conv.tokenProvider == "venice") ? "venice" : (conv.isToken ? "boundless" : "zkapi")))
             for turn in conv.turns {
                 guard let u = turn.cloudUsage else { continue }
                 let pid = matchProvider(u.railLabel, fallback: inferred, matchAnon: false), ts = turn.answeredAt ?? conv.created
@@ -214,6 +214,7 @@ public enum CloudSpendAnalytics {
 
     private static func matchProvider(_ raw: String?, fallback: String, matchAnon: Bool) -> String {
         guard let l = raw?.lowercased() else { return fallback }
+        if l.contains("surplus") { return "surplus" }
         if l.contains("venice") { return "venice" }
         if l.contains("boundless") || l.contains("tempo") { return "boundless" }
         if l.contains("near") { return "near" }
@@ -222,7 +223,7 @@ public enum CloudSpendAnalytics {
     }
 
     public static func displayName(for providerID: String) -> String {
-        switch providerID { case "venice": "Venice"; case "boundless": "Boundless"; case "near": "NEAR AI"; case "zkapi": "Anon Inference"; default: providerID.capitalized }
+        switch providerID { case "surplus": "Surplus"; case "venice": "Venice"; case "boundless": "Boundless"; case "near": "NEAR AI"; case "zkapi": "Anon Inference"; default: providerID.capitalized }
     }
     private static func decimalString(_ microUnits: UInt64) -> String { String(format: "%llu.%06llu", microUnits / 1_000_000, microUnits % 1_000_000) }
     private static func escapeCSVField(_ raw: String) -> String {

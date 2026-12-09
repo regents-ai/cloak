@@ -10,20 +10,20 @@ struct ChatView: View {
     let showDetails, showAgents, showNearSettings, showLlamaSettings, showLocalAccessSettings: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static func handleChatKeyEquivalent(_ event: NSEvent, chat: Chat) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags == [.command, .shift], event.keyCode == 51 || event.keyCode == 117 { chat.deleteSelected(); return true }
+    static func handleChatKeyEquivalent(_ event: NSEvent, chat: Chat, fixedConversationID: UUID? = nil) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask), isPopout = fixedConversationID != nil
+        if flags == [.command, .shift], event.keyCode == 51 || event.keyCode == 117 { chat.requestDeleteSelected(conversationID: fixedConversationID, inPopout: isPopout); return true }
         if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "d" {
             guard chat.isOpen, chat.selected != nil else { return false }
             chat.voice.toggleDictation(currentDraft: { chat.draft }) { chat.draft = $0 }; return true
         }
         guard flags == .command, let key = event.charactersIgnoringModifiers else { return false }
         switch key {
-        case "n" where chat.isOpen: chat.newConversation(choosingModel: true); return true
-        case "1": chat.selectMode(.llama); return true
-        case "2": chat.selectMode(.near); return true
-        case "3": chat.selectMode(.token); return true
-        case "4": chat.selectMode(.v); return true
+        case "n" where chat.isOpen: chat.newConversation(choosingModel: true); if isPopout, let id = chat.selection { AppDelegate.current?.mainSelection.poppedOutConversationID = id }; return true
+        case "1": chat.selectMode(.llama, inPopout: isPopout); return true
+        case "2": chat.selectMode(.near, inPopout: isPopout); return true
+        case "3": chat.selectMode(.token, inPopout: isPopout); return true
+        case "4": chat.selectMode(.v, inPopout: isPopout); return true
         case "/": chat.showingTour = true; return true
         case "f": chat.searchFocus += 1; return true
         default: return false
@@ -51,7 +51,7 @@ struct ChatView: View {
                 AppDelegate.current?.dockPoppedOutConversation()
                 return true
             }
-            return handleChatKeyEquivalent(event, chat: chat)
+            return handleChatKeyEquivalent(event, chat: chat, fixedConversationID: selection.poppedOutConversationID)
         }
         let root = PopoutConversationView(
             chat: chat, selection: selection,
@@ -104,6 +104,9 @@ struct ChatView: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: selection.chatDrawerOpen)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await chat.open() }
+        .sheet(item: $chat.exportingTraceConversation) { conv in
+            LocalDataRecipeSheet(settings: chat.settings, initialConversations: [conv], onClose: { chat.exportingTraceConversation = nil })
+        }
         .alert("Switch provider", isPresented: Binding(get: { chat.pendingProviderSwitch != nil && selection.poppedOutConversationID != chat.selection }, set: { if !$0 { chat.cancelProviderSwitch() } }), presenting: chat.pendingProviderSwitch) { _ in
             Button("New Chat") { chat.confirmProviderSwitchNewThread() }
             Button("Send All") { chat.confirmProviderSwitchSendContext() }
@@ -112,6 +115,7 @@ struct ChatView: View {
             let turns = p.priorTurnCount == 1 ? "1 earlier message" : "\(p.priorTurnCount) earlier messages"
             Text("This chat has \(turns) from \(p.from.shortTitle). Send them to \(p.to.shortTitle) too, or start a new chat there with only this message.")
         }
+        .confirmationDialog(chat.pendingDelete?.unreadable == true ? "Delete unreadable chat?" : "Delete chat", isPresented: Binding(get: { chat.pendingDelete?.inPopout == false }, set: { if !$0 { chat.pendingDelete = nil } }), presenting: chat.pendingDelete) { _ in Button("Delete", role: .destructive) { chat.confirmPendingDelete() } } message: { d in Text(d.unreadable ? "The unreadable file is removed from this Mac and can't be brought back." : "It's removed from this Mac and can't be brought back.") }
     }
 }
 
@@ -144,6 +148,7 @@ struct PopoutConversationView: View {
             let turns = p.priorTurnCount == 1 ? "1 earlier message" : "\(p.priorTurnCount) earlier messages"
             Text("This chat has \(turns) from \(p.from.shortTitle). Send them to \(p.to.shortTitle) too, or start a new chat there with only this message.")
         }
+        .confirmationDialog(chat.pendingDelete?.unreadable == true ? "Delete unreadable chat?" : "Delete chat", isPresented: Binding(get: { chat.pendingDelete?.inPopout == true }, set: { if !$0 { chat.pendingDelete = nil } }), presenting: chat.pendingDelete) { _ in Button("Delete", role: .destructive) { chat.confirmPendingDelete() } } message: { d in Text(d.unreadable ? "The unreadable file is removed from this Mac and can't be brought back." : "It's removed from this Mac and can't be brought back.") }
     }
 }
 
@@ -311,7 +316,7 @@ private struct ChatDetailPane: View {
             case .codingAgentQuickstart:
                 CodingAgentQuickstartSheet(settings: chat.settings, showConnectedApps: showAgents, showLiveTraffic: { AppDelegate.current?.showActivityDashboard() })
             case .cloudReview(let s):
-                CloudRequestReviewSheet(prepared: s.prepared, staleNotice: chat.cloudReviewStaleNotice, onRefresh: { chat.refreshCloudReview() }, onSend: { chat.sendReviewedCloudRequest() }, onCancel: { chat.reviewingCloudRequest = nil; chat.cloudReviewStaleNotice = nil })
+                CloudRequestReviewSheet(prepared: s.prepared, staleNotice: chat.cloudReviewStaleNotice, requiresLocalRewrite: chat.requiresLocalRewrite(for: kind), onRefresh: { chat.refreshCloudReview() }, onSend: { chat.sendReviewedCloudRequest() }, onCancel: { chat.reviewingCloudRequest = nil; chat.cloudReviewStaleNotice = nil })
             case .sentReceipt(let r):
                 SentCloudReceiptSheet(receipt: chat.sentCloudReceipts[r.turnID] ?? r, onClose: { chat.inspectingSentReceipt = nil })
             case .cloudContinuation(let pending):
@@ -356,7 +361,7 @@ private struct ChatDetailPane: View {
                 .accessibilityLabel(selection.chatDrawerOpen ? "Hide Conversation Sidebar" : "Show Conversation Sidebar")
             }
 
-            TitlebarModePill(chat: chat, kind: kind, showLlamaSettings: showLlamaSettings, showNearSettings: showNearSettings)
+            TitlebarModePill(chat: chat, kind: kind, conversation: activeConversation, isPopout: isPopout, showLlamaSettings: showLlamaSettings, showNearSettings: showNearSettings)
                 .layoutPriority(1)
             if chat.isModeAllowed(kind) {
                 ChatProviderModelPicker(chat: chat, kind: kind, showLlamaSettings: showLlamaSettings)

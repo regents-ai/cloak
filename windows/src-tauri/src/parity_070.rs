@@ -14,8 +14,9 @@ use cloak_core::{
     PrivateInboxSource, PrivateInboxStatus, PrivateInboxStore, ProjectProfile,
     SecretFirewallDemoResult, SurplusCatalogModel, SurplusPermit2Status, SurplusProviderCatalog,
     SurplusRouteProbeResult, WalletKind, WalletSigningKey, compute_tray_credit_glance,
-    estimate_cloud_cost, format_micro_usd, is_refused_secret_file,
-    run_secret_firewall_demo as core_run_secret_firewall_demo, safe_library_slug, storage,
+    estimate_cloud_cost, extract_docx_text, extract_odt_text, extract_rtf_text, format_micro_usd,
+    is_refused_secret_file, read_pdf_pages,
+    run_secret_firewall_demo as core_run_secret_firewall_demo, safe_library_slug,
 };
 use cloak_door::{
     BoxFuture, ContextBackend, ContextDraftRequest, ContextDraftResult, ContextMemorySnapshot,
@@ -132,6 +133,10 @@ impl Parity070State {
             DoorRoute::DeepInfra => ("DeepInfra direct account", Some("Direct serving host (no gateway)".into()), false),
             DoorRoute::AkashMl => ("AkashML direct account", Some("Transient with up to 30-day error-log exception".into()), false),
             DoorRoute::Chutes => ("Chutes (SN64) account", Some(cloak_door::CHUTES_STANDARD_HTTPS_WARNING.into()), false),
+            DoorRoute::OrbioIncognito => ("Orbio account (Incognito)", Some("Attested E2EE private text · local spend cap".into()), false),
+            DoorRoute::OrbioGateway => ("Orbio account (Standard Cloud)", Some("Standard cloud gateway · plaintext visible to gateway & host".into()), false),
+            DoorRoute::OpenGradientPrivate => ("OpenGradient Private (OHTTP · no wallet)", Some("Confidential OHTTP + RSA-PSS verified locally; upstream commercial model providers receive plaintext from the proxy enclave.".into()), false),
+            DoorRoute::OpenGradientVerified => ("OpenGradient Verified (Base $OPG x402)", Some("Pinned enclave TLS + bounded Permit2 + RSA-PSS verified locally (defaults to PRIVATE settlement).".into()), false),
         };
         estimate_cloud_cost(route, model, messages, in_p, out_p, funding_source, capacity_note, is_warning)
     }
@@ -271,12 +276,12 @@ impl ContextBackend for TauriContextBackend {
             .map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", e.to_string()))?;
         Ok(ContextDraftResult { destination: "inbox".into(), title: item.title, path: None, inbox_item_id: Some(item.id) })
     }
-    fn active_inference_budget_remaining_micro_usd(&self, app_id: Uuid) -> Option<u64> {
-        self.parity.permissions.lock().ok()?.active_inference_budget_remaining_micro_usd(app_id, Utc::now())
-    }
-    fn record_inference_spend(&self, app_id: Uuid, micro_usd: u64) {
-        if let Ok(mut p) = self.parity.permissions.lock() { p.record_inference_spend(app_id, micro_usd, Utc::now()); }
-    }
+    fn active_inference_budget_remaining_micro_usd(&self, app_id: Uuid) -> Option<u64> { self.parity.permissions.lock().ok()?.active_inference_budget_remaining_micro_usd(app_id, Utc::now()) }
+    fn reserve_inference_budget(&self, app_id: Uuid, max_micro_usd: u64) -> Result<Option<Uuid>, String> { self.parity.permissions.lock().map_err(|_| "Permission store lock failed.".to_string())?.reserve_inference_budget(app_id, max_micro_usd, Utc::now()) }
+    fn settle_inference_budget_hold(&self, hold_id: Uuid, actual_micro_usd: u64) { if let Ok(mut p) = self.parity.permissions.lock() { p.settle_inference_budget_hold(hold_id, actual_micro_usd, Utc::now()); } }
+    fn charge_ambiguous_inference_budget_hold(&self, hold_id: Uuid) { if let Ok(mut p) = self.parity.permissions.lock() { p.charge_ambiguous_inference_budget_hold(hold_id, Utc::now()); } }
+    fn release_inference_budget_hold(&self, hold_id: Uuid) { if let Ok(mut p) = self.parity.permissions.lock() { p.release_inference_budget_hold(hold_id); } }
+    fn record_inference_spend(&self, app_id: Uuid, micro_usd: u64) { if let Ok(mut p) = self.parity.permissions.lock() { p.record_inference_spend(app_id, micro_usd, Utc::now()); } }
     fn taskmarket_data_dir(&self) -> PathBuf { self.parity.data_dir.clone() }
     fn taskmarket_runtime_context(&self) -> Option<(cloak_core::SecurityProfile, Option<u16>, Option<String>)> {
         let profile = self.door_state.config().security_profile();
@@ -396,11 +401,25 @@ parity_cmds! { store
     approve_ai_profile_entry(id: Uuid) -> AiProfileEntry, Profile, "Before approving profile candidate", lock_profile, not_found_err, |s| s.approve_entry(id);
     delete_ai_profile_entry(id: Uuid) -> (), Profile, "Before deleting profile item", lock_profile, not_found_err, |s| s.delete_entry(id);
 }
+fn extract_inbox_file_text(file_path: &Path, bytes: &[u8]) -> Result<(String, PrivateInboxSource), AppError> {
+    const BAD: &str = "Private Inbox accepts text, Markdown, PDF, DOCX, ODT, or RTF files with readable text.";
+    let (text, source) = match file_path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("pdf") => (read_pdf_pages(bytes, 64_000).map_err(|r| AppError::InvalidInput(format!("Could not read PDF text ({r}).")))?.join(&[], 64_000), PrivateInboxSource::Pdf),
+        Some("docx") => (extract_docx_text(bytes).map_err(|_| AppError::InvalidInput("Could not extract readable text from that DOCX file.".into()))?, PrivateInboxSource::File),
+        Some("odt") => (extract_odt_text(bytes).map_err(|_| AppError::InvalidInput("Could not extract readable text from that ODT file.".into()))?, PrivateInboxSource::File),
+        Some("rtf") => (extract_rtf_text(bytes).map_err(|_| AppError::InvalidInput("Could not extract readable text from that RTF file.".into()))?, PrivateInboxSource::File),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "heic" | "mp3" | "mp4" | "wav" | "m4a" | "mov" | "zip" | "exe" | "dll" | "so" | "bin") => return Err(AppError::InvalidInput(BAD.into())),
+        _ if bytes[..bytes.len().min(4096)].contains(&0) => return Err(AppError::InvalidInput(BAD.into())),
+        _ => (std::str::from_utf8(bytes).map_err(|_| AppError::InvalidInput(BAD.into()))?.to_string(), PrivateInboxSource::File),
+    };
+    if text.trim().is_empty() { return Err(AppError::InvalidInput("This file has no extractable text to save in Private Inbox.".into())); }
+    Ok((text, source))
+}
 blocking_rt_cmd!(pub add_private_inbox_file(path: String) -> PrivateInboxItem, |rt| {
     let (file_path, name, bytes) = read_capped_plain_file(&path, MAX_INBOX_FILE_BYTES, "Choose a plain file to drop into Private Inbox.", "Private Inbox files must be 25 MB or smaller.", true)?;
-    let source = if file_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) { PrivateInboxSource::Pdf } else { PrivateInboxSource::File };
+    let (content, source) = extract_inbox_file_text(&file_path, &bytes)?;
     let _ = rt.parity.capture_snapshot(KnowledgeSnapshotKind::Inbox, "Before file drop", None);
-    rt.parity.lock_inbox()?.add_item(Some(name.clone()), String::from_utf8_lossy(&bytes).into_owned(), source, Some(name)).map_err(input_err)
+    rt.parity.lock_inbox()?.add_item(Some(name.clone()), content, source, Some(name)).map_err(input_err)
 });
 blocking_rt_cmd!(pub import_ai_profile_file(path: String) -> Vec<AiProfileEntry>, |rt| {
     let (_, label, bytes) = read_capped_plain_file(&path, MAX_PROFILE_IMPORT_FILE_BYTES, "Choose a ChatGPT/Claude JSON or Markdown file to import.", "Profile import files cannot exceed 250 MB.", false)?;
@@ -454,7 +473,7 @@ parity_cmds! {
                 let (slug, target_dir) = (safe_library_slug(&item.title), PathBuf::from(&chosen.path));
                 let mut dest = target_dir.join(&slug);
                 if dest.exists() { dest = target_dir.join(format!("{}-{}.md", slug.strip_suffix(".md").unwrap_or("inbox-note"), Utc::now().format("%Y%m%d%H%M%S"))); }
-                storage::write_owner_only_atomically(&dest, format!("# {}\n\n{}\n", item.title, item.content).as_bytes()).map_err(stor_err)?;
+                platform_io::write_export_atomically(&dest, format!("# {}\n\n{}\n", item.title, item.content).as_bytes()).map_err(stor_err)?;
                 let _ = rt.reindex_rag_folder_internal(&chosen.id);
             }
             _ => return Err(AppError::InvalidInput("Promotion target must be 'ai_profile', 'memory', or 'library'.".into())),

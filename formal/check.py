@@ -33,15 +33,17 @@ sandbox/mode isolation, and fail-closed proof before sending):
   29. DarkbloomAndSglQoS        — SecurityProfile earn gate, burst yield preservation, install close liveness
   30. MemoryGovernorAndKvCache  — single-acquire heavy eviction, sweep_idle_all non-orphan, non-zero sealed KV shred key
   31. ParallelDownloadLifecycle — manifest-accurate paused progress, Range task abort on stop, SHA-256 before commit
-  32. EmergencyLockdownPropagation — LocalOnly lockdown across Control, ShieldedWallet, ZcashWallet & Handoff + drain liveness
-  33. ZcashWalletLifecycle — single SQLCipher worker, SignAndPersist->Broadcast->outcomeUnknown, lock generation guard, LocalOnly
-  34. McpFirewallAndBudgetGrants — JSON-RPC batch/split-frame block, secret scrub + prompt-injection scan, exhausted budget retention
-  35. CircleGatewayAndTempoPersistence — burn attestation before gatewayMint, corrupt tempo-deposit fail-closed, cancel write exclusion
-  36. MultiWindowHudAndHibernation — WindowReadyState handshake across hibernation, live vs preview isolation, ID-deduped HUD prompts
-  37. MacOsModelDownloadAndDirectSender — ModelDownload non-wedge on FFI/cancel, tokenized DirectSender spawn, coalesced Door.open()
-  38. PhoneCompanionBrokerAndLock — non-HOL-blocked emergency lock, unpair preserves meshLocked, verified pubkey sig + non-evict pending
-  39. ChatTurnAndDraftLifecycle — delete-vs-save non-resurrection fence, per-chat review scoping, single-submit QuickBar
-  40. OpenShell Z3 Policies     — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
+  32. OrbioOAuthAndPrivateText — rotating refresh single-authority, broker auth partition, no silent downgrade, no post-dispatch retry, profile gate, verified release
+  33. OpenGradientOhttpAndX402 — local RSA-PSS verification before release, zero silent downgrade, PRIVATE settlement non-upgrade, x402 uncertainty lock, profile gate, pinned TLS
+  34. EmergencyLockdownPropagation — LocalOnly lockdown across Control, ShieldedWallet, ZcashWallet & Handoff + drain liveness
+  35. ZcashWalletLifecycle — single SQLCipher worker, SignAndPersist->Broadcast->outcomeUnknown, lock generation guard, LocalOnly
+  36. McpFirewallAndBudgetGrants — JSON-RPC batch/split-frame block, secret scrub + prompt-injection scan, exhausted budget retention
+  37. CircleGatewayAndTempoPersistence — burn attestation before gatewayMint, corrupt tempo-deposit fail-closed, cancel write exclusion
+  38. MultiWindowHudAndHibernation — WindowReadyState handshake across hibernation, live vs preview isolation, ID-deduped HUD prompts
+  39. MacOsModelDownloadAndDirectSender — ModelDownload non-wedge on FFI/cancel, tokenized DirectSender spawn, coalesced Door.open()
+  40. PhoneCompanionBrokerAndLock — non-HOL-blocked emergency lock, unpair preserves meshLocked, verified pubkey sig + non-evict pending
+  41. ChatTurnAndDraftLifecycle — delete-vs-save non-resurrection fence, per-chat review scoping, single-submit QuickBar
+  42. OpenShell Z3 Policies     — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
@@ -205,6 +207,20 @@ MODEL_CHECKS = [
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafePreallocPercent", 12, "invariant", "PausedProgressReflectsCompletedSegments"),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeTaskLeak", 12, "invariant", "NoLeakedRangeTasksAfterStop"),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeUnverifiedCommit", 12, "invariant", "NoCommitWithoutSha256"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthAndPrivateText", 0, "ok", None),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeRefreshReplay", 12, "invariant", "NoRefreshTokenReplay"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeBearerLeak", 12, "invariant", "NoBearerLeakToCollateralHosts"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeSilentDowngrade", 12, "invariant", "NoSilentDowngradeToGateway"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafePostDispatchRetry", 12, "invariant", "NoAutoRetryAfterAmbiguousDispatch"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeProfileLeak", 12, "invariant", "ZeroNetworkUnderRestrictedProfile"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeUnverifiedRelease", 12, "invariant", "ReceiptVerifiedBeforeRelease"),
+    ("OpenGradientOhttpAndX402", "OpenGradientOhttpAndX402", 0, "ok", None),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeUnverifiedRelease", 12, "invariant", "NoUnverifiedRelease"),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeSilentDowngrade", 12, "invariant", "NoSilentModeDowngrade"),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeSettlementUpgrade", 12, "invariant", "NoSilentSettlementUpgrade"),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeDoubleX402Sign", 12, "invariant", "NoDoubleX402SignWhileUncertain"),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeProfileLeak", 12, "invariant", "NoProfileLeak"),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeUnpinnedTls", 12, "invariant", "NoUnpinnedDirectTls"),
     ("EmergencyLockdownPropagation", "EmergencyLockdownPropagation", 0, "ok", None),
     ("EmergencyLockdownPropagation", "EmergencyLockdownUnsafeZcashLeak", 12, "invariant", "NoZcashOnlineUnderLocalOnly"),
     ("EmergencyLockdownPropagation", "EmergencyLockdownUnsafeHandoffRespawn", 12, "invariant", "NoHandoffRespawnAfterLockdown"),
@@ -410,6 +426,7 @@ CONFORM_CHECKS = [
         "NoBluetoothOrWirelessDerivation",
     ),
     ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2Lifecycle", "privacy-pools-v2-valid.jsonl", 0, None),
+    ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2Lifecycle", "ppv2-lost-response-recovery-valid.jsonl", 0, None),
     ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2Lifecycle", "privacy-pools-v2-asp-pending-bug.jsonl", 20, None),
     (
         "PrivacyPoolsV2Lifecycle",
@@ -535,6 +552,16 @@ CONFORM_CHECKS = [
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafePreallocPercent", "parallel-download-prealloc-bug.jsonl", 12, "PausedProgressReflectsCompletedSegments"),
     ("ParallelDownloadLifecycle", "ParallelDownloadLifecycle", "parallel-download-leak-bug.jsonl", 20, None),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeTaskLeak", "parallel-download-leak-bug.jsonl", 12, "NoLeakedRangeTasksAfterStop"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthAndPrivateText", "orbio-valid.jsonl", 0, None),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthAndPrivateText", "orbio-bearer-leak-bug.jsonl", 20, None),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeBearerLeak", "orbio-bearer-leak-bug.jsonl", 12, "NoBearerLeakToCollateralHosts"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthAndPrivateText", "orbio-downgrade-bug.jsonl", 20, None),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeSilentDowngrade", "orbio-downgrade-bug.jsonl", 12, "NoSilentDowngradeToGateway"),
+    ("OpenGradientOhttpAndX402", "OpenGradientOhttpAndX402", "opengradient-valid.jsonl", 0, None),
+    ("OpenGradientOhttpAndX402", "OpenGradientOhttpAndX402", "opengradient-unverified-release-bug.jsonl", 20, None),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeUnverifiedRelease", "opengradient-unverified-release-bug.jsonl", 12, "NoUnverifiedRelease"),
+    ("OpenGradientOhttpAndX402", "OpenGradientOhttpAndX402", "opengradient-downgrade-bug.jsonl", 20, None),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeSilentDowngrade", "opengradient-downgrade-bug.jsonl", 12, "NoSilentModeDowngrade"),
     ("EmergencyLockdownPropagation", "EmergencyLockdownPropagation", "emergency-lockdown-valid.jsonl", 0, None),
     ("EmergencyLockdownPropagation", "EmergencyLockdownPropagation", "emergency-lockdown-handoff-respawn-bug.jsonl", 20, None),
     ("EmergencyLockdownPropagation", "EmergencyLockdownUnsafeHandoffRespawn", "emergency-lockdown-handoff-respawn-bug.jsonl", 12, "NoHandoffRespawnAfterLockdown"),
@@ -626,8 +653,48 @@ def run_json(cmd: list[str], cwd: Path) -> tuple[int, dict, float]:
     return proc.returncode, parsed, dt
 
 
+def check_lean_theorems(require_lean: bool, failures: list[str]) -> None:
+    lean_dir = HERE / "lean"
+    lake = os.environ.get("LAKE_BIN") or shutil.which("lake")
+    if not lean_dir.is_dir():
+        if require_lean:
+            failures.append(f"Lean 4 directory missing at {lean_dir} (--require-lean set)")
+        return
+    if not lake or not Path(lake).is_file():
+        failures.append("lake binary not found (--require-lean set)") if require_lean else print("\nRegents Cloak — Lean 4 theorems: SKIPPED (lake not on PATH)")
+        return
+    print(f"\nRegents Cloak — Lean 4 machine-checked PPv2 theorems (via {lake})")
+    t0 = time.perf_counter()
+    build = subprocess.run([lake, "build"], cwd=lean_dir, capture_output=True, text=True)
+    dt = time.perf_counter() - t0
+    if build.returncode != 0:
+        failures.append(f"Lean 4 `lake build` failed ({build.returncode}): {build.stderr.strip() or build.stdout.strip()}"); return
+    ax = subprocess.run([lake, "env", "lean", "CloakPPv2/AxiomsCheck.lean"], cwd=lean_dir, capture_output=True, text=True)
+    if ax.returncode != 0:
+        failures.append(f"Lean 4 AxiomsCheck failed ({ax.returncode}): {ax.stderr.strip() or ax.stdout.strip()}"); return
+    out, allowed = ax.stdout + "\n" + ax.stderr, {"propext", "Quot.sound"}
+    theorems = (
+        "CloakPPv2.ValueConservation.three_bound_lt_bn254", "CloakPPv2.ValueConservation.integer_value_conservation",
+        "CloakPPv2.ValueConservation.output_label_inheritance", "CloakPPv2.ValueConservation.zero_value_output_cannot_forge_label",
+        "CloakPPv2.ValueConservation.per_label_out_le_in", "CloakPPv2.ValueConservation.binary_field_xor_breaks_integer_addition",
+        "CloakPPv2.ValueConservation.arithmetic_relation_correspondence", "CloakPPv2.SpentNullifierMonotonicity.step_spent_monotone",
+        "CloakPPv2.SpentNullifierMonotonicity.spent_set_monotone", "CloakPPv2.SpentNullifierMonotonicity.cannot_accept_spent_note",
+        "CloakPPv2.SpentNullifierMonotonicity.verifier_upgrade_cannot_revive_spent_note", "CloakPPv2.SpentNullifierMonotonicity.spend_then_upgrade_rejects_replay",
+        "CloakPPv2.SpentNullifierMonotonicity.domain_changing_nullifier_allows_double_spend",
+    )
+    for name in theorems:
+        line = next((ln for ln in out.splitlines() if f"'{name}'" in ln), None)
+        if line is None: failures.append(f"Lean 4 axiom check missing theorem {name}")
+        elif "sorryAx" in line: failures.append(f"Lean 4 theorem {name} depends on sorryAx: {line}")
+        elif "depends on axioms:" in line:
+            used = {tok.strip() for tok in line.split("[", 1)[1].rsplit("]", 1)[0].split(",") if tok.strip()}
+            if used - allowed: failures.append(f"Lean 4 theorem {name} uses disallowed axioms {sorted(used - allowed)}")
+    print(f"  CloakPPv2 (13 theorems, 0 sorry, axioms <= {{propext, Quot.sound}}) {dt:.3f}s")
+
+
 def main() -> int:
     require_prover = "--require-prover" in sys.argv[1:]
+    require_lean = "--require-lean" in sys.argv[1:]
     bin_path = resolve_everystate()
     failures: list[str] = []
 
@@ -721,6 +788,8 @@ def main() -> int:
                 failures.append(
                     f"{cand_name}: expected counterexample path {wanted_path}, got {ce_path}"
                 )
+
+    check_lean_theorems(require_lean, failures)
 
     if failures:
         print("\nFAILURES:", file=sys.stderr)

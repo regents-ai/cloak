@@ -44,12 +44,18 @@ pub enum DoorRoute {
     DeepInfra,
     AkashMl,
     Chutes,
+    OrbioIncognito,
+    OrbioGateway,
+    OpenGradientPrivate,
+    OpenGradientVerified,
 }
 
 impl DoorRoute {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 16] = [
         Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus, Self::Zkapi,
         Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Chutes,
+        Self::OrbioIncognito, Self::OrbioGateway,
+        Self::OpenGradientPrivate, Self::OpenGradientVerified,
     ];
 
     pub const fn is_cloud(self) -> bool { !matches!(self, Self::Local) }
@@ -72,6 +78,10 @@ impl DoorRoute {
             Self::DeepInfra => "DeepInfra",
             Self::AkashMl => "AkashML",
             Self::Chutes => "Chutes",
+            Self::OrbioIncognito => "Orbio Incognito",
+            Self::OrbioGateway => "Orbio Gateway",
+            Self::OpenGradientPrivate => "OpenGradient Private",
+            Self::OpenGradientVerified => "OpenGradient Verified",
         }
     }
 
@@ -89,6 +99,10 @@ impl DoorRoute {
             Self::DeepInfra => "DeepInfra",
             Self::AkashMl => "AkashML",
             Self::Chutes => "Chutes (SN64)",
+            Self::OrbioIncognito => "Orbio (Incognito)",
+            Self::OrbioGateway => "Orbio",
+            Self::OpenGradientPrivate => "OpenGradient (OHTTP)",
+            Self::OpenGradientVerified => "OpenGradient ($OPG)",
         }
     }
 
@@ -109,12 +123,16 @@ impl DoorRoute {
             Self::Engy => "Engy SN53 · Direct ZDR / TOPLOC",
             Self::DeepInfra => "DeepInfra · Direct Open-Model Key",
             Self::AkashMl => "AkashML · Managed Direct Key",
-            Self::Chutes => "Chutes SN64 · Attested ML-KEM-768 E2EE",
+            Self::Chutes => "Chutes SN64 · Standard HTTPS",
+            Self::OrbioIncognito => "Orbio Incognito · Attested Private Text",
+            Self::OrbioGateway => "Orbio Gateway · Standard Cloud (OAuth)",
+            Self::OpenGradientPrivate => "OpenGradient Private · Confidential OHTTP",
+            Self::OpenGradientVerified => "OpenGradient Verified · Direct $OPG x402",
         }
     }
 
     pub const fn rewords(self) -> bool {
-        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl)
+        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl | Self::Chutes | Self::OrbioGateway | Self::OpenGradientVerified)
     }
 
     pub const fn uses_spend_ledger(self) -> bool { !matches!(self, Self::Local) }
@@ -126,6 +144,9 @@ impl DoorRoute {
             Self::PrimeInference => "prime_inference", Self::OpenRouter => "openrouter",
             Self::Engy => "engy", Self::DeepInfra => "deepinfra",
             Self::AkashMl => "akashml", Self::Chutes => "chutes",
+            Self::OrbioIncognito => "orbio_incognito", Self::OrbioGateway => "orbio_gateway",
+            Self::OpenGradientPrivate => "opengradient_private",
+            Self::OpenGradientVerified => "opengradient_verified",
         }
     }
 
@@ -136,6 +157,9 @@ impl DoorRoute {
             Self::PrimeInference => "Prime Inference", Self::OpenRouter => "OpenRouter",
             Self::Engy => "Engy (SN53)", Self::DeepInfra => "DeepInfra",
             Self::AkashMl => "AkashML", Self::Chutes => "Chutes (SN64)",
+            Self::OrbioIncognito => "Orbio Incognito", Self::OrbioGateway => "Orbio Gateway",
+            Self::OpenGradientPrivate => "OpenGradient Private (OHTTP)",
+            Self::OpenGradientVerified => "OpenGradient Verified ($OPG)",
         }
     }
 
@@ -147,6 +171,9 @@ impl DoorRoute {
             Self::OpenRouter => "openrouter.ai", Self::Engy => "api.engy.ai",
             Self::DeepInfra => "api.deepinfra.com", Self::AkashMl => "api.akashml.com",
             Self::Chutes => "llm.chutes.ai",
+            Self::OrbioIncognito | Self::OrbioGateway => "api.orbio.so",
+            Self::OpenGradientPrivate => "chat-api.memchat.io",
+            Self::OpenGradientVerified => "ogevmdevnet.opengradient.ai (Registry TEE)",
         }
     }
 
@@ -167,6 +194,10 @@ impl DoorRoute {
             Self::DeepInfra => ("DeepInfra API key", "Billed directly to your DeepInfra account."),
             Self::AkashMl => ("AkashML API key", "Billed to your managed AkashML credits (no AKT wallet required)."),
             Self::Chutes => ("Chutes API key", "Billed to your Chutes account (gateway sees billing & routing metadata)."),
+            Self::OrbioIncognito => ("Orbio account", "Billed to your Orbio balance (Cloak local cap; attested encrypted private text)."),
+            Self::OrbioGateway => ("Orbio account", "Billed to your Orbio balance (standard gateway; plaintext seen by gateway & serving host)."),
+            Self::OpenGradientPrivate => ("OpenGradient account", "Billed to your OpenGradient account via OHTTP relay (no user wallet)."),
+            Self::OpenGradientVerified => ("OpenGradient Base $OPG", "Paid per message in $OPG on Base via Permit2 x402 from your isolated OpenGradient wallet."),
         }
     }
 }
@@ -277,7 +308,9 @@ impl SecurityProfile {
             DoorRoute::Near => self.allows_near(),
             DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus
             | DoorRoute::PrimeInference | DoorRoute::OpenRouter
-            | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => {
+            | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
+            | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
+            | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => {
                 self.allows_token_inference()
             }
         }
@@ -301,9 +334,142 @@ impl SecurityProfile {
     }
 }
 
+/// Normalized network-watcher verdict separating inference policy, active user-initiated
+/// provisioning downloads, and strict offline-session enforcement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NetworkPolicyVerdict {
+    Quiet,
+    TorActive,
+    DirectActive,
+    AuthorizedProvisioning,
+    TorOnlyDirectLeak,
+    LocalOnlyLeak,
+    OfflineSessionLeak,
+}
+
+impl NetworkPolicyVerdict {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quiet => "quiet",
+            Self::TorActive => "torActive",
+            Self::DirectActive => "directActive",
+            Self::AuthorizedProvisioning => "authorizedProvisioning",
+            Self::TorOnlyDirectLeak => "torOnlyDirectLeak",
+            Self::LocalOnlyLeak => "localOnlyLeak",
+            Self::OfflineSessionLeak => "offlineSessionLeak",
+        }
+    }
+
+    pub const fn is_anomaly(self) -> bool {
+        matches!(self, Self::TorOnlyDirectLeak | Self::LocalOnlyLeak | Self::OfflineSessionLeak)
+    }
+}
+
+/// Checks whether a user-initiated online provisioning action (model/dataset lookup or download)
+/// is permitted under the active inference profile and strict offline-session state.
+///
+/// Preserves existing `LocalOnly` semantics (blocks cloud inference/wallets/serving while allowing
+/// explicit model/data downloads), while enforcing strict offline sessions when enabled.
+pub fn check_provisioning_allowed(
+    profile: SecurityProfile,
+    offline_session_enforced: bool,
+    action: &str,
+) -> Result<(), String> {
+    if offline_session_enforced {
+        return Err(format!(
+            "{action} is disabled while Offline Session is enabled. Turn off Offline Session to access Hugging Face, or import a local GGUF file instead."
+        ));
+    }
+    if matches!(profile, SecurityProfile::AnonCloud) {
+        return Err(format!(
+            "{action} connects directly over HTTPS and is paused under zkAPI only. Use Local Mac/PC only or Cloud allowed for explicit model downloads, or import a local GGUF file."
+        ));
+    }
+    Ok(())
+}
+
+/// Evaluates observed process-tree traffic against inference profile, explicit active provisioning,
+/// and strict offline-session enforcement.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_network_policy_verdict(
+    profile: SecurityProfile,
+    tor_state: &str,
+    tor_bps: u64,
+    direct_bps: u64,
+    has_external_socket: bool,
+    has_direct_socket: bool,
+    first_socket_label: Option<&str>,
+    first_direct_socket_label: Option<&str>,
+    provisioning_active: bool,
+    offline_session_enforced: bool,
+) -> (NetworkPolicyVerdict, Option<String>) {
+    let any_external = tor_bps > 0 || direct_bps > 0 || has_external_socket;
+    let any_direct = direct_bps > 0 || has_direct_socket;
+    let tor_active = tor_state == "on" || tor_bps > 0 || has_external_socket;
+    let target = first_socket_label.unwrap_or("Cloak process tree");
+    let direct_target = first_direct_socket_label.unwrap_or("non-Tor Cloak process");
+
+    if offline_session_enforced {
+        if any_external {
+            return (
+                NetworkPolicyVerdict::OfflineSessionLeak,
+                Some(format!("External network activity observed while Offline Session is enabled ({target}).")),
+            );
+        }
+        return (NetworkPolicyVerdict::Quiet, None);
+    }
+
+    match profile {
+        SecurityProfile::LocalOnly if any_external && provisioning_active => (NetworkPolicyVerdict::AuthorizedProvisioning, None),
+        SecurityProfile::LocalOnly if any_external => (
+            NetworkPolicyVerdict::LocalOnlyLeak,
+            Some(format!("Unexpected external network activity observed while Local Only is enabled ({target}).")),
+        ),
+        SecurityProfile::LocalOnly => (NetworkPolicyVerdict::Quiet, None),
+        SecurityProfile::AnonCloud if any_direct => (
+            NetworkPolicyVerdict::TorOnlyDirectLeak,
+            Some(format!("Non-Tor external traffic observed while Tor Only (zkAPI) is active ({direct_target}).")),
+        ),
+        SecurityProfile::AnonCloud => (
+            if tor_active { NetworkPolicyVerdict::TorActive } else { NetworkPolicyVerdict::Quiet },
+            None,
+        ),
+        SecurityProfile::PrivateCloud => (
+            if any_direct { NetworkPolicyVerdict::DirectActive }
+            else if tor_active { NetworkPolicyVerdict::TorActive }
+            else { NetworkPolicyVerdict::Quiet },
+            None,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_policy_verdict_separates_local_only_provisioning_and_offline_session() {
+        // LocalOnly quiet when idle
+        assert_eq!(evaluate_network_policy_verdict(SecurityProfile::LocalOnly, "off", 0, 0, false, false, None, None, false, false).0, NetworkPolicyVerdict::Quiet);
+        // LocalOnly flags unexpected external activity when no download is active
+        let (v, msg) = evaluate_network_policy_verdict(SecurityProfile::LocalOnly, "off", 0, 512, true, true, Some("cloak -> 1.1.1.1:443"), Some("cloak -> 1.1.1.1:443"), false, false);
+        assert_eq!(v, NetworkPolicyVerdict::LocalOnlyLeak);
+        assert!(v.is_anomaly() && msg.is_some());
+        // LocalOnly permits explicit user-initiated model/data provisioning without false leak alert
+        let (v, msg) = evaluate_network_policy_verdict(SecurityProfile::LocalOnly, "off", 0, 4096, true, true, Some("cloak -> huggingface.co:443"), Some("cloak -> huggingface.co:443"), true, false);
+        assert_eq!(v, NetworkPolicyVerdict::AuthorizedProvisioning);
+        assert!(!v.is_anomaly() && msg.is_none());
+        // Strict Offline Session flags ANY external traffic even if provisioning_active is true
+        let (v, msg) = evaluate_network_policy_verdict(SecurityProfile::LocalOnly, "off", 0, 128, true, true, Some("cloak -> 1.1.1.1:443"), Some("cloak -> 1.1.1.1:443"), true, true);
+        assert_eq!(v, NetworkPolicyVerdict::OfflineSessionLeak);
+        assert!(v.is_anomaly() && msg.is_some());
+        // Offline session blocks online HF actions; LocalOnly allows explicit provisioning when online
+        assert!(check_provisioning_allowed(SecurityProfile::LocalOnly, false, "Hugging Face lookup").is_ok());
+        assert!(check_provisioning_allowed(SecurityProfile::LocalOnly, true, "Hugging Face lookup").is_err());
+        assert!(check_provisioning_allowed(SecurityProfile::PrivateCloud, true, "Hugging Face lookup").is_err());
+        assert!(check_provisioning_allowed(SecurityProfile::AnonCloud, false, "Hugging Face lookup").is_err());
+    }
 
     #[test]
     fn serde_raw_values_match_macos_v063() {
@@ -333,10 +499,13 @@ mod tests {
             DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Surplus,
             DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
             DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
+            DoorRoute::OrbioIncognito, DoorRoute::OrbioGateway,
+            DoorRoute::OpenGradientPrivate, DoorRoute::OpenGradientVerified,
         ] {
             assert!(!local.allows_route(blocked) && local.route_refusal(blocked).is_some(), "LocalOnly must block {blocked:?}");
             assert!(!anon.allows_route(blocked) && anon.route_refusal(blocked).is_some(), "AnonCloud must block {blocked:?}");
         }
+        assert!(!DoorRoute::OrbioIncognito.rewords() && DoorRoute::OrbioGateway.rewords());
 
         let cloud = SecurityProfile::PrivateCloud;
         assert!(cloud.allows_near() && cloud.allows_token_inference() && cloud.allows_zkapi()

@@ -163,17 +163,28 @@ public enum YukonRunner {
         return try writeSkill(text, home: home)
     }
 
-    public static func launchCommand(config: YukonRunnerConfig, doorPort: UInt16 = 8742, apiKey: String = "<cloak-app-key>") -> String {
+    private static func shQuote(_ s: String) -> String { "'\(s.replacingOccurrences(of: "'", with: "'\"'\"'"))'" }
+
+    public static func launchCommand(config: YukonRunnerConfig, doorPort: UInt16 = 8742, apiKey: String = "<cloak-app-key>", bundleID: String = "sh.regents.cloak") -> String {
         let fleetClause = config.fleetID.isEmpty ? "" : " Log every run via `regents yukon run --fleet \(config.fleetID) --task <task#N> --lens \(config.lens.rawValue)` so dead ends sync to Keyfleet."
         let prompt = "[\(config.lens.title)] \(config.lens.instruction) Follow regents-yukon SKILL.md and edit only benchmark.json editablePaths.\(fleetClause)"
-        let escapedPrompt = prompt.replacingOccurrences(of: "'", with: "'\"'\"'")
-        return """
-        ANTHROPIC_BASE_URL=http://127.0.0.1:\(doorPort) \\
-        ANTHROPIC_API_KEY=\(apiKey) \\
-        OPENAI_BASE_URL=http://127.0.0.1:\(doorPort)/v1 \\
-        OPENAI_API_KEY=\(apiKey) \\
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \\
-        yukon automining dispatch \(config.benchmark) --agent \(config.agentCLI) --stop-on-promoted --prompt '\(escapedPrompt)'
-        """
+        let dom = shQuote(bundleID), key = shQuote(apiKey)
+        var checks = [
+            "[ \"$(defaults read \(dom) spendGuardEnabled 2>/dev/null)\" = \"1\" ] || { echo 'Blocked: enable Cloak Daily spend cap' >&2; exit 1; }",
+            "[ \"$(defaults read \(dom) doorBlockSecrets 2>/dev/null || echo 1)\" = \"1\" ] || { echo 'Blocked: enable Cloak Secret Tripwire' >&2; exit 1; }",
+            "[ \"$(defaults read \(dom) securityProfile 2>/dev/null || echo privateCloud)\" != \"localOnly\" ] || { echo 'Blocked: Cloak is in Local only mode' >&2; exit 1; }",
+            "[ \"$(defaults read \(dom) doorPaused 2>/dev/null || echo 0)\" != \"1\" ] || { echo 'Blocked: Cloak Connected Apps are paused' >&2; exit 1; }",
+        ]
+        if config.pauseOnBattery {
+            checks += ["! pmset -g batt 2>/dev/null | grep -q 'Battery Power' || { echo 'Paused: on battery' >&2; exit 1; }",
+                       "! pmset -g 2>/dev/null | grep -qiE 'lowpowermode[[:space:]]+1' || { echo 'Paused: Low Power Mode' >&2; exit 1; }"]
+        }
+        if config.pauseOnHighThermal { checks.append("pmset -g therm 2>/dev/null | awk '/CPU_Speed_Limit/ { if ($NF+0 < 100) exit 1 }' || { echo 'Paused: Mac is thermally throttled' >&2; exit 1; }") }
+        if config.overnightOnly, config.windowStartHour != config.windowEndHour {
+            let s = config.windowStartHour, e = config.windowEndHour
+            let cond = s < e ? "[ \"$h\" -ge \(s) ] && [ \"$h\" -lt \(e) ]" : "{ [ \"$h\" -ge \(s) ] || [ \"$h\" -lt \(e) ]; }"
+            checks.append("h=$(date +%H); h=${h#0}; \(cond) || { echo 'Paused: outside overnight window (\(s):00-\(e):00)' >&2; exit 1; }")
+        }
+        return "(\n\(checks.joined(separator: "\n"))\nANTHROPIC_BASE_URL=http://127.0.0.1:\(doorPort) ANTHROPIC_API_KEY=\(key) OPENAI_BASE_URL=http://127.0.0.1:\(doorPort)/v1 OPENAI_API_KEY=\(key) CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 yukon automining dispatch \(shQuote(config.benchmark)) --agent \(config.agentCLI) --stop-on-promoted --prompt \(shQuote(prompt))\n)"
     }
 }

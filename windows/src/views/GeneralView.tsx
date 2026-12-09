@@ -36,9 +36,9 @@ function ShortcutRecorder({ shortcut, refusal }: { shortcut: string | null; refu
   };
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="text-[12.5px] text-sec">Shortcut</span>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex flex-wrap shrink-0 items-center gap-1.5">
           {SHORTCUT_PRESETS.map((p) => <button key={p} type="button" disabled={p === shortcut && !refusal} onClick={() => void save.run(p)} className="cloak-btn-secondary">Use {p}</button>)}
           <button type="button" aria-label={recording ? "Stop recording" : "Record a new shortcut"} onClick={() => setStage(recording ? "idle" : "recording")} onKeyDown={take} onBlur={() => setStage("idle")} className={`font-mono-cloak inline-flex min-w-[132px] items-center justify-center gap-1 rounded-[6px] px-2 py-1 text-[11.5px] font-semibold border ${recording ? "bg-hover border-ok" : "bg-subtle border-strong"}`}><Command aria-hidden="true" className="h-3 w-3" />{recording ? "Press Keys…" : (shortcut ?? "Record Shortcut")}</button>
           <button type="button" aria-label="Clear Shortcut" title="Clear Shortcut" disabled={shortcut === null || recording} onClick={() => void save.run(null)} className="inline-flex h-6 w-6 items-center justify-center rounded-full disabled:opacity-0 text-muted"><X aria-hidden="true" className="h-3.5 w-3.5" /></button>
@@ -99,9 +99,11 @@ export function GeneralView({
     const next = kind === "tor" ? (run ? await cloakIpc.stopTorDaemon() : await cloakIpc.startTorDaemon()) : (run ? await cloakIpc.stopZkapiVm() : await cloakIpc.startZkapiVm());
     onPhase3StatusUpdated(next); onAnnounce(run ? (kind === "tor" ? "Tor stopped" : "Sealed VM stopped") : (kind === "tor" ? next.torSummary : next.vmSummary));
   });
+  const torPct = phase3Status && Number.isFinite(phase3Status.torBootstrapPercent) ? Math.max(0, Math.min(100, Math.round(phase3Status.torBootstrapPercent))) : 0;
+  const vmUnsupported = state.platform === "linux";
   const daemonRows = [
-    { kind: "tor" as const, label: "Tor", state: phase3Status?.torState, text: phase3Status?.torState === "running" ? "Connected" : phase3Status?.torState === "bootstrapping" ? `Connecting ${phase3Status.torBootstrapPercent}%` : "Stopped", start: "Start Tor", stop: "Stop Tor", blocked: false },
-    { kind: "vm" as const, label: "Sealed VM", state: phase3Status?.vmState, text: phase3Status?.vmState === "running" ? "Running" : "Stopped", start: "Start Sealed VM", stop: "Stop VM", blocked: phase3Status?.vmState !== "running" && !phase3Status?.hypervPreflight?.ready },
+    { kind: "tor" as const, label: "Tor", state: phase3Status?.torState, text: phase3Status?.torState === "running" ? "Connected" : phase3Status?.torState === "bootstrapping" ? `Connecting ${torPct}%` : "Stopped", start: "Start Tor", stop: "Stop Tor", blocked: false },
+    { kind: "vm" as const, label: "Sealed VM", state: phase3Status?.vmState, text: vmUnsupported ? "Unavailable" : phase3Status?.vmState === "running" ? "Running" : "Stopped", start: "Start Sealed VM", stop: "Stop VM", blocked: vmUnsupported || (phase3Status?.vmState !== "running" && !phase3Status?.hypervPreflight?.ready) },
   ];
 
   return (
@@ -135,9 +137,9 @@ export function GeneralView({
 
           <section aria-labelledby="prefs-heading" className="cloak-card divide-y divide-hairline">
             <div className="space-y-2.5 p-4">
-              <div className="flex items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="min-w-0"><h2 id="prefs-heading" className="text-[14px] font-semibold">Quick Bar</h2><p className="mt-0.5 text-[12.5px] text-sec">Ask Cloak from any app, or clean secrets out of pasted text before you share it.</p></div>
-                <div className="flex shrink-0 items-center gap-2"><button type="button" onClick={() => void onOpenQuickBar()} className="cloak-btn-secondary">Open</button><button type="button" onClick={() => void onPreviewTripwire()} className="cloak-btn-secondary inline-flex items-center gap-1.5"><ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />Preview Alert</button></div>
+                <div className="flex flex-wrap shrink-0 items-center gap-2"><button type="button" onClick={() => void onOpenQuickBar()} className="cloak-btn-secondary">Open</button><button type="button" onClick={() => void onPreviewTripwire()} className="cloak-btn-secondary inline-flex items-center gap-1.5"><ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />Preview Alert</button></div>
               </div>
               <ShortcutRecorder shortcut={state.quickBarShortcut} refusal={state.quickBarRefusal} />
               {state.platform === "linux" && <p className="text-[11.5px] text-muted">On Wayland, you can also bind <code className="font-mono-cloak">cloak quickbar</code> in your desktop or compositor keyboard shortcuts.</p>}
@@ -188,9 +190,9 @@ export function GeneralView({
           <SectionCard headingId="adv-cover-heading" title="Cover Traffic" className="p-5 space-y-3"><ToggleRow title="Cover traffic" checked={fw.cover} disabled={state.securityProfile !== "privateCloud"} onChange={(cover) => void onUpdateRule({ cover })} description={state.securityProfile === "anonCloud" ? "Always on under zkAPI only. Periodically fetches random public web pages over Tor to blur prompt timing." : state.securityProfile === "localOnly" ? "Off under Local PC only." : "Periodically fetches random public web pages over isolated Tor circuits to blur when your real prompts leave this PC."} /></SectionCard>
           <CoverLog onAnnounce={onAnnounce} />
           <SectionCard headingId="adv-models-heading" title="Models & Caching" className="p-5 space-y-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-[13px] font-medium">Free memory</p><p className="text-[12px] text-sec">Unloads the local model after idle time to free RAM.</p></div><div className="w-[300px] max-w-full"><SegmentedControl<FreeMemory> ariaLabel="Free memory" value={state.freeMemory} onChange={(next) => void onUpdateSettings({ freeMemory: next })} options={FREE_MEMORY_OPTS} /></div></div>
+            <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><p className="text-[13px] font-medium">Free memory</p><p className="text-[12px] text-sec">Unloads the local model after idle time to free RAM.</p></div><div className="w-[300px] max-w-full"><SegmentedControl<FreeMemory> ariaLabel="Free memory" value={state.freeMemory} onChange={(next) => void onUpdateSettings({ freeMemory: next })} options={FREE_MEMORY_OPTS} /></div></div>
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-3">
-              <div><label htmlFor="adv-near-freshness" className="text-[13px] font-medium block">NEAR hardware check</label><p className="text-[12px] text-sec">How long NEAR&apos;s hardware check stays valid before Cloak checks again.</p></div>
+              <div className="min-w-0"><label htmlFor="adv-near-freshness" className="text-[13px] font-medium block">NEAR hardware check</label><p className="text-[12px] text-sec">How long NEAR&apos;s hardware check stays valid before Cloak checks again.</p></div>
               <select id="adv-near-freshness" value={state.proofFreshness} disabled={state.securityProfile !== "privateCloud"} onChange={(e) => void onUpdateSettings({ proofFreshness: e.target.value as ProofFreshness })} className="cloak-input min-w-[150px]">{PROOF_FRESHNESS_OPTS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select>
             </div>
             <ToggleRow bordered title="Venice Anonymous" description="Adds Venice's Anonymous models, run by third-party providers, next to its Private and secure-hardware models." disabled={state.securityProfile !== "privateCloud"} checked={state.veniceAllTiers} onChange={(veniceAllTiers) => void onUpdateSettings({ veniceAllTiers })} />
@@ -246,7 +248,7 @@ function OfflineVoiceRow({ useDownloadedVoice, onAnnounce, onStateUpdated }: { u
           {st === "installed" && <button type="button" disabled={op.isBusy("remove") || op.isBusy("dl")} onClick={() => runV("remove", () => cloakIpc.removeOfflineVoice(), "Removed Supertonic 3 offline voice", true)} className="cloak-btn-secondary">Remove</button>}
         </div>
       </div>
-      {(st === "downloading" || st === "paused") && <div className="space-y-1"><ProgressBar percent={pct} tone={st === "paused" ? "warn" : "cta"} height="h-1.5" />{status?.currentFile && <p className="font-mono-cloak text-[11px] text-muted">{status.currentFile}</p>}</div>}
+      {(st === "downloading" || st === "paused") && <div className="space-y-1"><ProgressBar percent={pct} tone={st === "paused" ? "warn" : "cta"} height="h-1.5" />{status?.currentFile && <p className="font-mono-cloak truncate text-[11px] text-muted" title={status.currentFile}>{status.currentFile}</p>}</div>}
       {(op.error || status?.error) && <p role="alert" className="text-[12px] text-err">{op.error ?? status?.error}</p>}
     </div>
   );

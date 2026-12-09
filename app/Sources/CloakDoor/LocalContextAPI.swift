@@ -67,7 +67,7 @@ enum LocalContextAPI {
             }
             return respond(await writeDraftData(title: title, content: content, folderName: obj["folder_name"] as? String, purpose: (obj["purpose"] as? String) ?? request.headers["x-cloak-purpose"], endpoint: "/v1/context/drafts", app: app, pc: permissionCenter, snapshot: snapshot))
         case ("POST", "/v1/context/mcp"):
-            return await mcpResponse(body: body, headerPurpose: request.headers["x-cloak-purpose"], app: app, pc: permissionCenter, snapshot: snapshot)
+            return await mcpResponse(body: body, headerPurpose: request.headers["x-cloak-purpose"], app: app, pc: permissionCenter, snapshot: snapshot, allowedTools: nil, remoteLease: nil)
         case (_, "/v1/context/financial"):
             return await denyHardBlocked(.readFinancialInfo, path: "/v1/context/financial", fallback: "Private financial information is not permitted.", app: app, purpose: purpose, pc: permissionCenter)
         case (_, "/v1/context/publish"):
@@ -213,7 +213,42 @@ enum LocalContextAPI {
         }
     }
 
-    private static func mcpResponse(body: [UInt8], headerPurpose: String?, app: AgentApp, pc: PermissionCenter, snapshot: LocalContextSnapshot) async -> HTTPResponse {
+    static func handleRemoteBridge(
+        _ request: HTTPRequest, body: [UInt8], lease: HermesRemoteMcpValidatedDTO, dataDir: String,
+        permissionCenter: PermissionCenter, snapshot: LocalContextSnapshot
+    ) async -> HTTPResponse {
+        let syntheticApp = AgentApp(
+            id: UUID(uuidString: lease.leaseId) ?? UUID(),
+            name: "[Remote Hermes: \(lease.label)]",
+            added: .now,
+            fingerprint: Data()
+        )
+        let allowed = Set(lease.allowedTools)
+        switch (request.method, request.path) {
+        case ("GET", "/v1/context/capabilities"):
+            return okJSON([
+                "app_id": syntheticApp.id.uuidString,
+                "app_name": syntheticApp.name,
+                "remote_bridge": true,
+                "endpoints": ["capabilities": "/v1/context/capabilities", "mcp": "/v1/context/mcp"],
+                "allowed_tools": lease.allowedTools,
+                "hard_blocked_scopes": AgentPermissionScope.hardBlockedScopes.map(\.rawValue),
+            ])
+        case ("POST", "/v1/context/mcp"):
+            return await mcpResponse(
+                body: body, headerPurpose: request.headers["x-cloak-purpose"],
+                app: syntheticApp, pc: permissionCenter, snapshot: snapshot,
+                allowedTools: allowed, remoteLease: (leaseID: lease.leaseId, dataDir: dataDir)
+            )
+        default:
+            return errorJSON(403, "remote_mcp_scope_violation", "Remote MCP Bridge tokens are restricted to /v1/context/mcp and /v1/context/capabilities.")
+        }
+    }
+
+    private static func mcpResponse(
+        body: [UInt8], headerPurpose: String?, app: AgentApp, pc: PermissionCenter, snapshot: LocalContextSnapshot,
+        allowedTools: Set<String>?, remoteLease: (leaseID: String, dataDir: String)?
+    ) async -> HTTPResponse {
         guard let rpc = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any], let method = rpc["method"] as? String else {
             return mcpError(id: NSNull(), code: -32700, message: "Invalid JSON-RPC 2.0 request.")
         }
@@ -225,9 +260,14 @@ enum LocalContextAPI {
         case "notifications/initialized":
             return HTTPResponse(status: 202, body: Data())
         case "tools/list":
-            return mcpResult(id: id, result: ["tools": allMcpToolDefinitions()])
+            let combined = allMcpToolDefinitions()
+            let defs = allowedTools.map { allow in combined.filter { ($0["name"] as? String).map(allow.contains) ?? false } } ?? combined
+            return mcpResult(id: id, result: ["tools": defs])
         case "tools/call":
             guard let name = params["name"] as? String else { return mcpError(id: id, code: -32602, message: "Missing tool name.") }
+            if let allowedTools, !allowedTools.contains(name) {
+                return mcpError(id: id, code: -32003, message: "Tool '\(name)' is not enabled on this Remote MCP Bridge lease.")
+            }
             let args = (params["arguments"] as? [String: Any]) ?? [:]
             let purpose = (args["purpose"] as? String) ?? headerPurpose
             let endpoint = "mcp:\(name)"
@@ -246,14 +286,32 @@ enum LocalContextAPI {
                 outcome = await writeDraftData(title: (args["title"] as? String) ?? "", content: (args["content"] as? String) ?? "", folderName: args["folder_name"] as? String, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot)
             case let tm where tm.hasPrefix("cloak_tm_"):
                 outcome = await taskmarketToolData(name: tm, args: args, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot)
+            case "cloak_models_matrix", "cloak_models_adopt_scan", "cloak_sessions_import_scrub",
+                 "cloak_kv_cache_inspect", "cloak_lora_plan_or_propose", "cloak_speculative_check", "cloak_routines_manage":
+                do {
+                    let argData = (try? JSONSerialization.data(withJSONObject: args)) ?? Data("{}".utf8)
+                    let home = FileManager.default.homeDirectoryForCurrentUser.path
+                    let resData = try CloakFFI.localAIMcpDispatch(dataDir: remoteLease?.dataDir, homeDir: home, name: name, argumentsJSON: argData, profile: "localOnly")
+                    let obj = (try? JSONSerialization.jsonObject(with: resData) as? [String: Any]) ?? ["result": String(data: resData, encoding: .utf8) ?? "{}"]
+                    outcome = .success(obj)
+                } catch {
+                    outcome = .failure(APIError(status: 400, code: "local_ai_mcp_error", message: error.localizedDescription))
+                }
             default:
                 return mcpError(id: id, code: -32601, message: "Unknown Cloak Context tool: \(name)")
             }
             switch outcome {
             case .success(let payload):
-                let text = (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                var text = (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                if let remoteLease {
+                    if let scrubbed = try? CloakFFI.scrubAndRecordHermesRemoteMCP(dataDir: remoteLease.dataDir, leaseID: remoteLease.leaseID, jsonUTF8: text) {
+                        text = scrubbed.jsonUTF8
+                    }
+                    return mcpResult(id: id, result: ["content": [["type": "text", "text": text]], "isError": false])
+                }
                 return mcpResult(id: id, result: ["content": [["type": "text", "text": text]], "structuredContent": payload, "isError": false])
             case .failure(let err):
+                if let remoteLease { _ = try? CloakFFI.scrubAndRecordHermesRemoteMCP(dataDir: remoteLease.dataDir, leaseID: remoteLease.leaseID, jsonUTF8: "{}") }
                 return mcpError(id: id, code: err.status == 403 ? -32003 : -32602, message: err.message)
             }
         default:
@@ -305,6 +363,9 @@ enum LocalContextAPI {
 
     private static func allMcpToolDefinitions() -> [[String: Any]] {
         var list = mcpToolDefinitions
+        if let localAI = (try? CloakFFI.localAIMcpToolDefsJSON()).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }) {
+            list.append(contentsOf: localAI)
+        }
         if let data = try? CloakFFI.invokeRawJSONData("taskmarket.mcp_tools"),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let tmTools = obj["tools"] as? [[String: Any]] {

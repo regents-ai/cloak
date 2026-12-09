@@ -431,7 +431,7 @@ struct StateMachineAuditRegressionTests {
         try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
         try Data("NOT JSON".utf8).write(to: inboxDir.appending(path: "items.json"))
         let inbox = PrivateInboxStore(folder: inboxDir)
-        #expect(throws: PrivateInboxError.self) {
+        #expect(throws: PrivateStoreError.self) {
             _ = try inbox.capture(body: "new note", source: .note)
         }
         let inboxFiles = try FileManager.default.contentsOfDirectory(atPath: inboxDir.path)

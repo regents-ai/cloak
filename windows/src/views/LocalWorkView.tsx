@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Briefcase, CheckCircle2, ChevronDown, ChevronRight, Copy, Cpu, Download, ExternalLink, FileCheck2, MessageSquare, RefreshCw, Scale, ShieldAlert, ShieldCheck, Sparkles, Wallet, XCircle } from "lucide-react";
 import { cloakIpc, pickLocalFile, plural } from "../lib/ipc";
-import { errText } from "../lib/format";
+import { errText, formatBytes, formatCountdown, formatDateTime, shortMiddle } from "../lib/format";
 import { useAsyncAction, useCopyText } from "../lib/hooks";
 import { platformLabel } from "../lib/platform";
 import type { LocalWorkTab } from "../lib/navigation";
@@ -15,7 +15,7 @@ import {
   type TaskmarketSubmissionListDto, type TaskmarketSubmissionManifestDto, type TaskmarketWalletBalanceDto,
 } from "../types/cloak";
 import { HoldToConfirmButton, Modal, StatusPill } from "../components/Controls";
-import { AlertBanner, KvList, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
+import { AlertBanner, CollapsiblePills, KvList, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
 
 type Tone = "green" | "amber" | "red" | "blue" | "neutral";
 type GrantExpiryPreset = "24h" | "7d" | "30d" | "never" | "custom";
@@ -54,14 +54,19 @@ const safeHttpsUrl = (raw: string | null | undefined): string | null => {
   if (!raw) return null;
   try { const u = new URL(raw.trim()); return u.protocol === "https:" && u.hostname ? u.toString() : null; } catch { return null; }
 };
-const fmtEth = (wei: string) => { const n = Number(wei); return Number.isFinite(n) ? (n / 1e18).toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : "0.0000"; };
-const fmtSignedUsd = (m: number) => `${m < 0 ? "-" : ""}${formatMicroUsd(Math.abs(m))}`;
-const fmtRem = (s: number | null) => {
-  if (s === null) return "No expiry";
-  if (s <= 0) return "Expired";
-  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
-  return d > 0 ? `${formatCount(d)}d ${h}h left` : h > 0 ? `${h}h ${m}m left` : `${Math.max(1, m)}m left`;
+const fmtEth = (wei: string): string => {
+  const trimmed = wei.trim();
+  if (!/^-?\d+$/.test(trimmed)) return "0.0000";
+  try {
+    const val = BigInt(trimmed), neg = val < 0n, abs = neg ? -val : val;
+    const scaled = (abs + 50_000_000_000_000n) / 100_000_000_000_000n;
+    const whole = scaled / 10_000n, frac = String(scaled % 10_000n).padStart(4, "0");
+    const wholeStr = whole <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(whole).toLocaleString("en-US") : whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return `${neg ? "-" : ""}${wholeStr}.${frac}`;
+  } catch { return "0.0000"; }
 };
+const fmtSignedUsd = (m: number) => `${m < 0 ? "-" : ""}${formatMicroUsd(Math.abs(m))}`;
+const fmtRem = (s: number | null) => (s === null ? "No expiry" : !Number.isFinite(s) || s <= 0 ? "Expired" : `${formatCountdown(s)} left`);
 const fmtReviewWin = (secs: number | null | undefined): string | null => (secs == null || secs <= 0 ? null : secs < 3600 ? `${Math.max(1, Math.round(secs / 60))}m` : `${Math.round(secs / 3600)}h`);
 const fmtCheckSummary = (c: Record<string, unknown>): string => {
   const k = String(c.kind ?? "check");
@@ -147,7 +152,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const [balance, setBalance] = useState<TaskmarketWalletBalanceDto | null>(null), [balLoading, setBalLoading] = useState(false);
   const [tasks, setTasks] = useState<TaskmarketRichTaskSummaryDto[]>([]), [taskRecs, setTaskRecs] = useState<Record<string, TaskmarketModelRecommendationDto>>({});
   const [brief, setBrief] = useState<{ task: TaskmarketRichTaskDetailDto; rec: TaskmarketModelRecommendationDto | null; matches: TaskmarketPlaybookEntryDto[] } | null>(null);
-  const [subs, setSubs] = useState<{ taskId: string; escrowMicro: number; list: TaskmarketSubmissionListDto | null; manifest: TaskmarketSubmissionManifestDto | null; note: string } | null>(null);
+  const [subs, setSubs] = useState<{ taskId: string; escrowMicro: number | null; list: TaskmarketSubmissionListDto | null; manifest: TaskmarketSubmissionManifestDto | null; note: string } | null>(null);
   const [reviewOp, setReviewOp] = useState<TaskmarketOperationDto | null>(null), [ownerVerified, setOwnerVerified] = useState(false);
   const [legalModalOpen, setLegalModalOpen] = useState(false), [legalStatus, setLegalStatus] = useState<TaskmarketLegalStatusDto | null>(null), [legalHumanChecked, setLegalHumanChecked] = useState(false);
   const [recoveryCodeModal, setRecoveryCodeModal] = useState<{ chainId: number; code: string; address: string } | null>(null), [recoverySavedAck, setRecoverySavedAck] = useState(false);
@@ -244,18 +249,19 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     return act("stage_and_check_artifact", { taskId: form.artTaskId.trim(), sourcePath: form.artPath.trim(), fileName: form.artPath.split(/[\\/]/).pop() || "artifact.txt", mimeType: form.artMime, role: artRole, checks }, "Artifact staged and checked locally");
   };
   const handleImportWallet = async () => { const raw = form.importKey.trim(); if (!raw) return setError("Enter a private key hex string to import into the vault."); setF({ importKey: "" }); setShowImport(false); await act("import_wallet", { privateKeyHex: raw }, "Dedicated wallet imported & sealed in vault"); };
-  const openLegalReview = async () => { setLegalHumanChecked(false); setLegalModalOpen(true); const st = await act<TaskmarketLegalStatusDto>("legal_status", {}); if (st) setLegalStatus(st); };
+  const openLegalReview = async () => { setError(null); setLegalStatus(null); setLegalHumanChecked(false); setLegalModalOpen(true); const st = await act<TaskmarketLegalStatusDto>("legal_status", {}); if (st) setLegalStatus(st); };
   const handleAcceptLegal = async () => { if (!legalHumanChecked) return; const res = await act<TaskmarketLegalStatusDto>("legal_accept", { confirmedByHuman: true }, "Accepted Taskmarket legal terms & sealed receipt"); if (res) { setLegalStatus(res); setLegalModalOpen(false); } };
-  const openSubmissions = (taskId: string, escrowMicro = 0) => {
+  const openSubmissions = (taskId: string, escrowMicro?: number) => {
     const tid = taskId.trim(); if (!tid) return setError("Enter a task ID to review submissions.");
-    const seq = ++subsSeqRef.current; setSubLimit(50); setSubs({ taskId: tid, escrowMicro, list: null, manifest: null, note: "" });
+    const seq = ++subsSeqRef.current, known = escrowMicro ?? tasks.find((t) => t.id === tid)?.rewardMicroUsd ?? null;
+    setError(null); setSubLimit(50); setSubs({ taskId: tid, escrowMicro: known, list: null, manifest: null, note: "" });
     return run(async () => {
-      const list = await cloakIpc.taskmarketAction<TaskmarketSubmissionListDto>("list_submissions", { taskId: tid });
+      const [list, detail] = await Promise.all([cloakIpc.taskmarketAction<TaskmarketSubmissionListDto>("list_submissions", { taskId: tid }), known === null ? cloakIpc.taskmarketAction<TaskmarketRichTaskDetailDto>("get_task", { taskId: tid }).catch(() => null) : Promise.resolve(null)]);
       if (subsSeqRef.current !== seq) return;
-      const firstId = list.submissions[0]?.submissionId;
+      const firstId = list.submissions[0]?.submissionId, resolvedEscrow = known ?? detail?.rewardMicroUsd ?? null;
       const manifest = firstId ? await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId: tid, submissionId: firstId }).catch(() => null) : null;
       if (subsSeqRef.current !== seq) return;
-      setSubs((p) => (p && p.taskId === tid ? { ...p, list, manifest } : p));
+      setSubs((p) => (p && p.taskId === tid ? { ...p, escrowMicro: resolvedEscrow, list, manifest } : p));
     });
   };
   const parsedPostReward = parseUsdToMicro(form.escrowUsd), parsedPostHours = Number(form.postHours.trim());
@@ -267,9 +273,10 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   };
   const handleCopyRecoveryCode = async (code: string) => { try { await cloakIpc.copyPrivateKey(code); onAnnounce("Copied one-time recovery code (auto-clears in 60s)"); } catch { onAnnounce("Couldn't copy recovery code — select and copy manually."); } };
   const handleApproveExec = async (exec: boolean) => {
-    if (!reviewOp || (reviewOp.phase !== "prepared" && reviewOp.phase !== "approved")) return;
+    const cur = liveReviewOp;
+    if (!cur || (cur.phase !== "prepared" && cur.phase !== "approved")) return;
     const fallbackConfirmed = ownerVerified || form.confirmText.trim().toUpperCase() === "CONFIRM";
-    const approved = reviewOp.phase === "approved" && reviewOp.approvedByHuman ? reviewOp : await act<TaskmarketOperationDto>("approve_op", { opId: reviewOp.opId, artifactId: reviewOp.artifactId, biometricVerified: fallbackConfirmed }, "Operation approved");
+    const approved = cur.phase === "approved" && cur.approvedByHuman ? cur : await act<TaskmarketOperationDto>("approve_op", { opId: cur.opId, artifactId: cur.artifactId, biometricVerified: fallbackConfirmed }, "Operation approved");
     if (!approved) return; setReviewOp(approved);
     if (exec) {
       const done = await act<TaskmarketOperationDto>("execute_op", { opId: approved.opId }, "Operation dispatched via vault signer");
@@ -280,7 +287,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
           setReviewOp(null); setRecoverySavedAck(false);
           setRecoveryCodeModal({ chainId: done.chainId, code: recCode, address: typeof dest === "string" ? dest : form.pinAddr });
         } else { setReviewOp(done); }
-      }
+      } else void cloakIpc.taskmarketAction<TaskmarketSnapshotDto>("snapshot").then(syncSnap, () => {});
     }
   };
   const handleRecordOutcome = async () => {
@@ -302,10 +309,11 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const interruptedOps = (snap?.operations ?? []).filter((o) => RECOVERABLE_PHASES.has(o.phase)), visibleInterrupted = showAllInterrupted ? interruptedOps : interruptedOps.slice(0, 3);
   const pendingApprovals = (snap?.operations ?? []).filter((o) => o.phase === "prepared");
   const activePin = cfg ? cfg.withdrawalPins[String(cfg.chainId)] : undefined, torRunning = phase3Status?.torState === "running" || Boolean(gate?.torSocksPort || gate?.torSocksUnixPath);
-  const reviewOpExecutable = Boolean(reviewOp && (reviewOp.phase === "prepared" || reviewOp.phase === "approved"));
+  const liveReviewOp = reviewOp ? (snap?.operations.find((o) => o.opId === reviewOp.opId) ?? reviewOp) : null, balErr = Boolean(balance?.rpcError);
+  const reviewOpExecutable = Boolean(liveReviewOp && (liveReviewOp.phase === "prepared" || liveReviewOp.phase === "approved"));
   const osAuthLabel = state.platform === "linux" ? "Linux Polkit" : "Windows Hello";
   const hasNativeOsAuth = snap?.platformIsolation?.ownerAuthMode === "windowsHello" || snap?.platformIsolation?.ownerAuthMode === "linuxPolkit" || state.platform === "windows" || state.platform === "linux";
-  const needsOwnerGate = Boolean(reviewOp && reviewOp.phase === "prepared" && cfg?.requireBiometricOnFinancialOps && FINANCIAL_OPS.has(reviewOp.kind) && !reviewOp.approvedByHuman);
+  const needsOwnerGate = Boolean(liveReviewOp && liveReviewOp.phase === "prepared" && cfg?.requireBiometricOnFinancialOps && FINANCIAL_OPS.has(liveReviewOp.kind) && !liveReviewOp.approvedByHuman);
   const fallbackConfirmed = ownerVerified || form.confirmText.trim().toUpperCase() === "CONFIRM", ownerGateSatisfied = !needsOwnerGate || hasNativeOsAuth || fallbackConfirmed;
   const cliWalletUnsafe = form.cliWalletDir.toLowerCase().includes("workspaces");
   const trackedTaskIds = Array.from(new Set((snap?.operations ?? []).map((o) => o.taskId).filter((t): t is string => Boolean(t))));
@@ -338,7 +346,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
       {tab === "darkbloom" && (
         <SectionCard title="Darkbloom Idle Earn" subtitle="Apple Silicon MLX idle compute — macOS only" badge={<StatusPill tone="amber">Apple Silicon Mac required</StatusPill>}>
           <AlertBanner tone="info" title={`Running on ${platformLabel(state.platform)}`}><p dir="auto">Darkbloom Idle Earn uses Apple Silicon unified memory and MLX compute, so it runs exclusively inside Regents Cloak for macOS. Switch to <strong>Taskmarket</strong> for supervised local tasks on this computer.</p></AlertBanner>
-          <div className="flex flex-wrap items-center gap-3 text-[12.5px]"><a href="https://darkbloom.dev" target="_blank" rel="noreferrer" className="cloak-btn-secondary inline-flex items-center gap-1.5">Learn about Darkbloom <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" /></a><Btn primary onClick={() => setTab("taskmarket")}>Open Taskmarket</Btn></div>
+          <div className="flex flex-wrap items-center gap-3 text-[12.5px]"><a href="https://darkbloom.dev" target="_blank" rel="noreferrer" className="cloak-btn-secondary inline-flex items-center gap-1.5">Learn about Darkbloom <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /></a><Btn primary onClick={() => setTab("taskmarket")}>Open Taskmarket</Btn></div>
         </SectionCard>
       )}
 
@@ -352,7 +360,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                 <StatusPill tone="blue">{CHAIN_NAME[cfg?.chainId ?? 84532] ?? `Chain ${cfg?.chainId}`}</StatusPill>
                 <StatusPill tone={snap?.hasLegalReceipt ? "green" : "amber"}>{snap?.hasLegalReceipt ? "Legal OK" : "Legal needed"}</StatusPill>
                 {hasVaultKey && <StatusPill tone={osManagedVault ? "green" : "amber"} title={ws?.secretBacking}>{osManagedVault ? ws?.secretBacking : "Local key file (0600)"}</StatusPill>}
-                {hasVaultKey && <span data-testid="cloak-tm-balance-strip" className="inline-flex items-center gap-1.5 rounded-[6px] bg-subtle px-2 py-0.5 text-[11.5px] font-mono-cloak font-semibold tabular-nums"><Wallet aria-hidden="true" className="h-3.5 w-3.5 text-sec" /><bdi dir="ltr">{balance ? `${formatMicroUsd(balance.stableMicroUsd)} ${balance.stableSymbol}` : (isTempoChain(cfg?.chainId) ? "— OUSD" : "— USDC")}</bdi></span>}
+                {hasVaultKey && <span data-testid="cloak-tm-balance-strip" className={`inline-flex items-center gap-1.5 rounded-[6px] bg-subtle px-2 py-0.5 text-[11.5px] font-mono-cloak font-semibold tabular-nums ${balErr ? "text-warn" : ""}`}><Wallet aria-hidden="true" className="h-3.5 w-3.5 text-sec" /><bdi dir="ltr">{!balance ? (isTempoChain(cfg?.chainId) ? "— OUSD" : "— USDC") : balErr ? `Unknown ${balance.stableSymbol}` : `${formatMicroUsd(balance.stableMicroUsd)} ${balance.stableSymbol}`}</bdi></span>}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {!hasVaultKey ? <Btn id="cloak-tm-create-wallet" primary sm disabled={busy} onClick={() => void act("create_wallet", {}, "Dedicated wallet created & sealed in vault")}>Create Wallet</Btn>
@@ -409,7 +417,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     <p dir="auto" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">{op.exactEffect}</p>
                   </div>
                   <div className="flex min-w-0 max-w-full flex-wrap gap-1.5">
-                    <Btn primary sm onClick={() => setReviewOp(op)}>Review &amp; Approve…</Btn>
+                    <Btn primary sm onClick={() => { setError(null); setReviewOp(op); }}>Review &amp; Approve…</Btn>
                     <Btn sm disabled={busy} onClick={() => void act("cancel_op", { opId: op.opId }, "Cancelled operation")}>Cancel</Btn>
                   </div>
                 </Row>
@@ -447,6 +455,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                             {rec && <StatusPill tone={rec.fitsHardware ? "blue" : "amber"} title={`${rec.modelId}${rec.adapterId ? ` + ${rec.adapterId}` : ""}`} icon={<Sparkles className="h-3 w-3" />}>{rec.modelId}{rec.adapterId ? ` + ${rec.adapterId}` : ""}</StatusPill>}
                           </div>
                           <p className="text-[11.5px] text-sec break-words tabular-nums" title={compTitle}><bdi dir="ltr">{formatCompactCount(t.submissionCount)} {t.submissionCount === 1 ? "sub" : "subs"}</bdi> · <bdi dir="ltr">{formatCompactCount(t.pitchCount)} {t.pitchCount === 1 ? "pitch" : "pitches"}</bdi> · <bdi dir="ltr">{formatCompactCount(t.auctionBidCount)} {t.auctionBidCount === 1 ? "bid" : "bids"}</bdi> · <bdi dir="ltr">{fmtRem(t.expiryRemainingSecs)}</bdi>{t.settlement.requesterDisplayName ? <> · Req: <bdi dir="auto">{t.settlement.requesterDisplayName}</bdi></> : ""}{revWin ? <> · Review <bdi dir="ltr">{revWin}</bdi></> : ""}{t.settlement.maxRevisions != null ? <> · Max rev <bdi dir="ltr">{formatCount(t.settlement.maxRevisions)}</bdi></> : ""}</p>
+                          {t.tags.length > 0 && <CollapsiblePills items={t.tags} limit={4} />}
                           {!t.eligibility.eligible && t.eligibility.reasons.length > 0 && <p dir="auto" className="text-[11px] text-warn break-words">{t.eligibility.reasons.join(" · ")}</p>}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
@@ -510,7 +519,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                 </div>
               </SectionCard>
               <SectionCard title="Review Submissions & Unwind" subtitle="Verify worker artifact SHA-256 & keccak256 commitments before deciding payment or unwinding expired tasks.">
-                <div className="flex flex-wrap items-end gap-2"><LabeledInput label="Task ID" placeholder="Paste task ID" testId="cloak-tm-review-task-input" cls="min-w-[min(100%,170px)] flex-1" value={form.reviewTask} onChange={(v) => setF({ reviewTask: v })} /><Btn id="cloak-tm-open-review" primary disabled={busy || !form.reviewTask.trim()} onClick={() => void openSubmissions(form.reviewTask, parseUsdToMicro(form.escrowUsd) ?? 0)}>Review Submissions</Btn></div>
+                <div className="flex flex-wrap items-end gap-2"><LabeledInput label="Task ID" placeholder="Paste task ID" testId="cloak-tm-review-task-input" cls="min-w-[min(100%,170px)] flex-1" value={form.reviewTask} onChange={(v) => setF({ reviewTask: v })} /><Btn id="cloak-tm-open-review" primary disabled={busy || !form.reviewTask.trim()} onClick={() => void openSubmissions(form.reviewTask)}>Review Submissions</Btn></div>
                 <p dir="auto" className="text-[11.5px] text-sec">Acceptance explicitly asks <strong>“Pay this worker for this task”</strong> and records the reviewed submission ID &amp; manifest hash as evidence.</p>
                 <div className="flex flex-wrap gap-1.5">
                   {([["settleTask", "Settle Lapsed Review"], ["refundExpired", "Refund Expired"], ["cancelTask", "Cancel Open Task"]] as const).map(([kind, label]) => (
@@ -550,7 +559,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                         </div>
                         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                           <StatusPill tone={op.phase === "completed" ? "green" : RECOVERABLE_PHASES.has(op.phase) ? "amber" : op.phase === "failed" ? "red" : op.phase === "cancelled" ? "neutral" : "blue"}>{op.phase}</StatusPill>
-                          {(op.phase === "prepared" || op.phase === "approved") && <Btn id={`cloak-tm-review-${op.opId}`} primary sm onClick={() => setReviewOp(op)}>Review / Approve</Btn>}
+                          {(op.phase === "prepared" || op.phase === "approved") && <Btn id={`cloak-tm-review-${op.opId}`} primary sm onClick={() => { setError(null); setReviewOp(op); }}>Review / Approve</Btn>}
                           {RECOVERABLE_PHASES.has(op.phase) && <Btn id={`cloak-tm-journal-resume-${op.opId}`} sm disabled={busy} onClick={() => void act("retry_op", { opId: op.opId }, "Reconciled operation via GET /api/intents")}>Resume / Reconcile</Btn>}
                           {CANCELABLE_PHASES.has(op.phase) && <Btn id={`cloak-tm-cancel-${op.opId}`} sm cls="inline-flex items-center gap-1" disabled={busy} onClick={() => void act("cancel_op", { opId: op.opId }, "Cancelled operation")}><XCircle className="h-3 w-3" />Cancel</Btn>}
                         </div>
@@ -567,7 +576,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                 <EmptyOr empty={!snap?.events.length} text="No events polled yet.">
                   <div className="space-y-1.5">
                     {snap && snap.events.length > evLimit && <p dir="auto" className="text-[11.5px] text-sec tabular-nums">Showing latest {formatCount(Math.min(evLimit, snap.events.length))} of {formatCount(snap.events.length)} events</p>}
-                    <div className="space-y-1.5 max-h-56 overflow-y-auto">{snap?.events.slice(-evLimit).reverse().map((ev) => <div key={ev.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-hairline bg-subtle px-2.5 py-1.5 text-[12px]"><span className="min-w-0 font-medium break-all">{ev.kind}{ev.taskId ? ` · ${ev.taskId}` : ""}</span><bdi dir="ltr" className="font-mono-cloak text-[11px] text-sec max-w-full break-all">{ev.createdAt ?? ev.id}</bdi></div>)}</div>
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto">{snap?.events.slice(-evLimit).reverse().map((ev) => <div key={ev.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-hairline bg-subtle px-2.5 py-1.5 text-[12px]"><span className="min-w-0 font-medium break-all">{ev.kind}{ev.taskId ? ` · ${ev.taskId}` : ""}</span><bdi dir="ltr" className="font-mono-cloak text-[11px] tabular-nums text-sec max-w-full break-all">{ev.createdAt ? formatDateTime(ev.createdAt) : ev.id}</bdi></div>)}</div>
                     <LoadMoreBar shown={evLimit} total={snap?.events.length ?? 0} onMore={() => setEvLimit((n) => n + 50)} />
                   </div>
                 </EmptyOr>
@@ -580,7 +589,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                   <div className="space-y-1.5">
                     <div className="overflow-x-auto"><table data-testid="cloak-tm-leaderboard" className="w-full text-left text-[12px] tabular-nums">
                       <thead className="border-b border-hairline text-[11px] text-sec"><tr><th className="py-1 pr-2">Model / LoRA</th><th className="py-1 pr-2">Category</th><th className="py-1 pr-2">Accept</th><th className="py-1 pr-2">Avg Net</th><th className="py-1 pr-2">Total Net</th><th className="py-1 text-right">$/hr</th></tr></thead>
-                      <tbody className="divide-y divide-hairline">{snap?.modelLeaderboard.slice(0, lbLimit).map((r) => { const lbl = `${r.modelId}${r.adapterId ? ` + ${r.adapterId}` : ""}`; return <tr key={`${r.modelId}-${r.adapterId ?? ""}-${r.category}`}><td className="max-w-[175px] truncate py-1 pr-2 font-mono-cloak text-[11.5px]" title={lbl}>{lbl}</td><td dir="auto" className="max-w-[115px] truncate py-1 pr-2" title={r.category}>{r.category}</td><td className="py-1 pr-2 whitespace-nowrap"><bdi dir="ltr">{r.acceptRatePct.toFixed(0)}% ({formatCompactCount(r.accepted)}/{formatCompactCount(r.attempts)}){r.avgRating != null ? ` · ★${Math.round(r.avgRating)}` : ""}</bdi></td><td className="py-1 pr-2 whitespace-nowrap"><bdi dir="ltr">{fmtSignedUsd(Math.round(r.totalNetProfitMicroUsd / Math.max(1, r.attempts)))}</bdi></td><td className={`py-1 pr-2 font-semibold whitespace-nowrap ${r.totalNetProfitMicroUsd < 0 ? "text-err" : ""}`}><bdi dir="ltr">{fmtSignedUsd(r.totalNetProfitMicroUsd)}</bdi></td><td className={`py-1 text-right whitespace-nowrap ${r.netUsdPerHour < 0 ? "text-err" : ""}`}><bdi dir="ltr">{formatSignedUsd(r.netUsdPerHour)}</bdi></td></tr>; })}</tbody>
+                      <tbody className="divide-y divide-hairline">{snap?.modelLeaderboard.slice(0, lbLimit).map((r) => { const lbl = `${r.modelId}${r.adapterId ? ` + ${r.adapterId}` : ""}`; return <tr key={`${r.modelId}-${r.adapterId ?? ""}-${r.category}`}><td className="max-w-[175px] truncate py-1 pr-2 font-mono-cloak text-[11.5px]" title={lbl}>{lbl}</td><td dir="auto" className="max-w-[115px] truncate py-1 pr-2" title={r.category}>{r.category}</td><td className="py-1 pr-2 whitespace-nowrap"><bdi dir="ltr">{Number.isFinite(r.acceptRatePct) ? r.acceptRatePct.toFixed(0) : "0"}% ({formatCompactCount(r.accepted)}/{formatCompactCount(r.attempts)}){r.avgRating != null ? ` · ★${Math.round(r.avgRating)}` : ""}</bdi></td><td className="py-1 pr-2 whitespace-nowrap"><bdi dir="ltr">{fmtSignedUsd(Math.round(r.totalNetProfitMicroUsd / Math.max(1, r.attempts)))}</bdi></td><td className={`py-1 pr-2 font-semibold whitespace-nowrap ${r.totalNetProfitMicroUsd < 0 ? "text-err" : ""}`}><bdi dir="ltr">{fmtSignedUsd(r.totalNetProfitMicroUsd)}</bdi></td><td className={`py-1 text-right whitespace-nowrap ${r.netUsdPerHour < 0 ? "text-err" : ""}`}><bdi dir="ltr">{Number.isFinite(r.netUsdPerHour) ? formatSignedUsd(r.netUsdPerHour) : "—"}</bdi></td></tr>; })}</tbody>
                     </table></div>
                     <LoadMoreBar shown={lbLimit} total={snap?.modelLeaderboard.length ?? 0} onMore={() => setLbLimit((n) => n + 50)} />
                   </div>
@@ -614,15 +623,15 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     </Row>
                     <div className="flex flex-wrap items-center gap-3 text-[12.5px] tabular-nums">
                       <span className="inline-flex items-center gap-1.5 font-semibold"><Wallet aria-hidden="true" className="h-4 w-4 text-sec" />{CHAIN_NAME[cfg.chainId] ?? `Chain ${cfg.chainId}`}</span>
-                      <bdi dir="ltr" className="font-mono-cloak font-semibold">{balance ? `${fmtEth(balance.nativeWei)} ${balance.nativeSymbol}` : "— ETH"}</bdi>
-                      <bdi dir="ltr" className="font-mono-cloak font-semibold">{balance ? `${formatMicroUsd(balance.stableMicroUsd)} ${balance.stableSymbol}` : (isTempoChain(cfg.chainId) ? "— OUSD" : "— USDC")}</bdi>
+                      <bdi dir="ltr" className={`font-mono-cloak font-semibold ${balErr ? "text-warn" : ""}`}>{!balance ? "— ETH" : balErr ? `Unknown ${balance.nativeSymbol}` : `${fmtEth(balance.nativeWei)} ${balance.nativeSymbol}`}</bdi>
+                      <bdi dir="ltr" className={`font-mono-cloak font-semibold ${balErr ? "text-warn" : ""}`}>{!balance ? (isTempoChain(cfg.chainId) ? "— OUSD" : "— USDC") : balErr ? `Unknown ${balance.stableSymbol}` : `${formatMicroUsd(balance.stableMicroUsd)} ${balance.stableSymbol}`}</bdi>
                       {balance?.rpcError && <StatusPill tone="amber" title={balance.rpcError}>RPC warning</StatusPill>}
                     </div>
-                    {balance?.rpcError && <p className="text-[11.5px] text-warn break-words">{balance.rpcError}</p>}
+                    {balance?.rpcError && <p role="alert" className="text-[11.5px] text-warn break-words">{balance.rpcError}</p>}
                   </SubtlePanel>
                 )}
                 <SubtlePanel className="space-y-2">
-                  <Row><span className="text-[12.5px] font-medium">Withdrawal destination pin (chain {cfg.chainId})</span>{activePin ? <StatusPill tone="green" title={activePin.pinnedAddress}>Pinned: {activePin.pinnedAddress.slice(0, 10)}…</StatusPill> : <StatusPill tone="amber">Unpinned</StatusPill>}</Row>
+                  <Row><span className="text-[12.5px] font-medium">Withdrawal destination pin (chain {cfg.chainId})</span>{activePin ? <StatusPill tone="green" title={activePin.pinnedAddress}>Pinned: {shortMiddle(activePin.pinnedAddress, 8, 6)}</StatusPill> : <StatusPill tone="amber">Unpinned</StatusPill>}</Row>
                   <div className="flex flex-wrap gap-2">
                     {inp("pinAddr", "0x... withdrawal destination", "cloak-tm-pin-input", "min-w-0 w-full sm:flex-1 font-mono-cloak text-[12px]", "text", "Withdrawal destination address")}
                     <Btn id="cloak-tm-pin-save" sm disabled={busy || !form.pinAddr.trim()} onClick={() => { clearDirty("pinAddr"); void act("pin_withdrawal", { chainId: cfg.chainId, address: form.pinAddr.trim() }, "Withdrawal address pinned locally"); }}>Pin Locally</Btn>
@@ -706,13 +715,14 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
               <p className="font-semibold">Settlement &amp; Escrow</p>
               <KvList rows={[{ label: "Requester", value: brief.task.settlement.requesterDisplayName ?? brief.task.settlement.requester ?? "—" }, { label: "Release allowed", value: brief.task.settlement.releaseAllowed === null ? "—" : brief.task.settlement.releaseAllowed ? "Yes" : "No" }, { label: "Max revisions", value: brief.task.settlement.maxRevisions ?? "—" }, { label: "Escrow Tx", value: brief.task.settlement.escrowTxHash, mono: true, show: Boolean(brief.task.settlement.escrowTxHash) }]} />
               {brief.task.settlement.evaluator && <p className="text-warn break-all">Evaluator task: <bdi dir="ltr" className="font-mono-cloak">{brief.task.settlement.evaluator}</bdi> (direct accept disabled)</p>}
+              {brief.task.tags.length > 0 && <CollapsiblePills items={brief.task.tags} limit={4} />}
               {brief.task.pendingActions.length > 0 && <div className="flex flex-wrap gap-1 pt-1">{brief.task.pendingActions.map((pa, i) => <StatusPill key={`${pa}-${i}`} tone={pa === "unknown" ? "red" : "blue"}>{pa}</StatusPill>)}</div>}
             </SubtlePanel>
             {brief.task.checks.length > 0 && <SubtlePanel className="space-y-1 text-[12px]"><p className="font-semibold">Structured Deliverable Checks ({formatCount(brief.task.checks.length)})</p>{brief.task.checks.map((c, i) => <p key={i} className={`text-[11.5px] break-words ${c.kind === "commandCheck" ? "text-warn" : "text-sec"}`}>• {fmtCheckSummary(c)}</p>)}</SubtlePanel>}
             {brief.rec && <SubtlePanel className="space-y-1 text-[12px]"><div className="flex flex-wrap items-center gap-1.5"><span className="font-semibold">Recommended local model:</span><StatusPill tone={brief.rec.fitsHardware ? "green" : "amber"} title={`${brief.rec.modelId}${brief.rec.adapterId ? ` + ${brief.rec.adapterId}` : ""}`}>{brief.rec.modelId}{brief.rec.adapterId ? ` + ${brief.rec.adapterId}` : ""}</StatusPill><StatusPill tone={brief.rec.installed ? "green" : "neutral"}>{brief.rec.installed ? "Installed" : "Not installed"}</StatusPill></div><p className="text-sec">{brief.rec.rationale}</p>{brief.rec.missingCapability && <p className="text-warn">{brief.rec.missingCapability}</p>}</SubtlePanel>}
             {brief.matches.length > 0 && <SubtlePanel className="space-y-1 text-[12px]"><p className="font-semibold">Matching Local Playbook Examples</p>{brief.matches.map((m) => <p key={m.id} className="text-[11.5px] text-sec break-words"><strong>{m.modelId}</strong> (<bdi dir="ltr">{m.rating}/100 · {fmtSignedUsd(m.trueNetProfitMicroUsd)}</bdi>): {m.winningNotes}</p>)}</SubtlePanel>}
             <div className="flex flex-wrap justify-end gap-2 pt-2">
-              {safeHttpsUrl(brief.task.settlement.webUrl) && <a href={safeHttpsUrl(brief.task.settlement.webUrl)!} target="_blank" rel="noreferrer" className="cloak-btn-secondary inline-flex items-center gap-1">Open on taskmarket.dev <ExternalLink className="h-3.5 w-3.5" /></a>}
+              {safeHttpsUrl(brief.task.settlement.webUrl) && <a href={safeHttpsUrl(brief.task.settlement.webUrl)!} target="_blank" rel="noreferrer" className="cloak-btn-secondary inline-flex items-center gap-1">Open on taskmarket.dev <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /></a>}
               {([["settleTask", "Settle Lapsed Review"], ["refundExpired", "Refund Expired"], ["cancelTask", "Cancel Task"]] as const).map(([kind, label]) => <Btn key={kind} disabled={busy} onClick={() => { const id = brief.task.id; setBrief(null); void prepareAndReview({ kind, taskId: id, body: {}, feeCeilingMicroUsd: 5000 }); }}>{label}</Btn>)}
               <Btn id="cloak-tm-drawer-work-chat" primary cls="inline-flex items-center gap-1.5" disabled={busy} onClick={() => void handleWorkInChat(brief.task)}><MessageSquare className="h-3.5 w-3.5" />Work in Isolated Local Chat</Btn>
               <Btn disabled={busy || !brief.task.eligibility.eligible} onClick={() => { const id = brief.task.id; setBrief(null); void prepareAndReview({ kind: "claimTask", taskId: id, workerAddress: walletAddr, body: {}, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 1000 }); }}>Claim Task</Btn>
@@ -724,7 +734,8 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
       <Modal variant="drawer" maxWidth="max-w-2xl" open={Boolean(subs)} title={`Review Submissions · ${subs?.taskId ?? ""}`} subtitle="Verify worker artifact SHA-256 & keccak256 manifest commitments before settling." onClose={() => { subsSeqRef.current += 1; setSubs(null); }}>
         {subs && (
           <div data-testid="cloak-tm-review-submissions" className="space-y-3 text-[12.5px]">
-            <Row><span className="text-sec tabular-nums">{subs.list ? `${formatCount(subs.list.count)} ${subs.list.count === 1 ? "submission" : "submissions"} fetched` : "Loading submissions…"}</span><Btn sm disabled={busy} onClick={() => void openSubmissions(subs.taskId, subs.escrowMicro)}><RefreshCw className="mr-1 inline h-3 w-3" />Refresh</Btn></Row>
+            {error && <AlertBanner tone="err" title="Submissions error"><p dir="auto">{error}</p></AlertBanner>}
+            <Row><span className="text-sec tabular-nums">{subs.list ? `${formatCount(subs.list.count)} ${subs.list.count === 1 ? "submission" : "submissions"} fetched` : "Loading submissions…"} · Escrow: <bdi dir="ltr">{subs.escrowMicro !== null ? formatMicroUsd(subs.escrowMicro) : "Unknown"}</bdi></span><Btn sm disabled={busy} onClick={() => void openSubmissions(subs.taskId, subs.escrowMicro ?? undefined)}><RefreshCw className="mr-1 inline h-3 w-3" />Refresh</Btn></Row>
             <AlertBanner tone="info" title="Payment acceptance scope"><p dir="auto">Accepting confirms <strong>“Pay this worker for this task”</strong> and saves the reviewed submission ID &amp; artifact digests as evidence without falsely promising atomic submission-ID binding.</p></AlertBanner>
             <label className="flex flex-col gap-1 text-[11.5px]"><span className="font-medium text-sec">Revision feedback or rejection reason (optional)</span><input className="cloak-input w-full text-[12px]" placeholder="Sent to worker on revision or rejection" value={subs.note} onChange={(e) => setSubs((p) => (p ? { ...p, note: e.target.value } : p))} /></label>
             {subs.list && !subs.list.submissions.length && <p className="text-sec">No submissions found for this task yet.</p>}
@@ -732,7 +743,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
               <SubtlePanel key={sid} className="space-y-2 min-w-0">
                 <Row><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-1.5"><bdi dir="ltr" className="font-mono-cloak text-[12px] font-semibold break-all">{s.workerAddress ?? "Unknown worker"}</bdi>{isRejected && <StatusPill tone="red">Rejected</StatusPill>}</div><p className="text-[11px] text-sec break-all">ID: <bdi dir="ltr">{sid}</bdi> · {s.status ?? "submitted"} · {formatCount(s.artifactCount)} {s.artifactCount === 1 ? "artifact" : "artifacts"}</p></div>{s.submissionId && <Btn sm cls="shrink-0" disabled={busy} onClick={() => void run(async () => { const manifest = await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId: subs.taskId, submissionId: s.submissionId! }); setSubs((p) => (p ? { ...p, manifest } : p)); })}>Inspect Manifest</Btn>}</Row>
                 <div className="flex flex-wrap gap-1.5">
-                  <Btn id={`cloak-tm-accept-${sid}`} primary sm title="Pay this worker for this task" disabled={busy || isRejected || !s.workerAddress} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "acceptSubmission", body: { worker: s.workerAddress, submissionId: s.submissionId }, escrowMicroUsd: subs.escrowMicro, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 10000 }); }}>Pay This Worker for This Task</Btn>
+                  <Btn id={`cloak-tm-accept-${sid}`} primary sm title="Pay this worker for this task" disabled={busy || isRejected || !s.workerAddress} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "acceptSubmission", body: { worker: s.workerAddress, submissionId: s.submissionId }, escrowMicroUsd: subs.escrowMicro ?? 0, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 10000 }); }}>Pay This Worker for This Task</Btn>
                   <Btn id={`cloak-tm-revision-${sid}`} sm disabled={busy || isRejected} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "requestRevision", body: { feedback: subs.note.trim() || "Please revise deliverable per checks." }, escrowMicroUsd: 0, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 5000 }); }}>Request Revision</Btn>
                   <Btn id={`cloak-tm-reject-${sid}`} sm disabled={busy || isRejected} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "rejectDelivery", body: { reason: subs.note.trim() || "Deliverable failed task checks." }, escrowMicroUsd: 0, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 5000 }); }}>Reject Delivery (Claim)</Btn>
                   <Btn id={`cloak-tm-reject-sub-${sid}`} sm disabled={busy || isRejected || !s.workerAddress} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "rejectSubmission", body: { worker: s.workerAddress, reason: subs.note.trim() || "Entry rejected." }, escrowMicroUsd: 0, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 5000 }); }}>Reject Entry (Bounty)</Btn>
@@ -740,19 +751,20 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
               </SubtlePanel>
             ); })}
             <LoadMoreBar shown={subLimit} total={subs.list?.submissions.length ?? 0} onMore={() => setSubLimit((n) => n + 50)} />
-            {subs.manifest && <SubtlePanel className="space-y-1.5 min-w-0"><Row><span className="font-semibold break-all">Artifact Manifest (<bdi dir="ltr">{subs.manifest.submissionId}</bdi>)</span><div className="flex flex-wrap gap-1.5">{subs.manifest.commitmentVerified && <StatusPill tone="green">Chain Commitment Verified ({subs.manifest.hashFunction ?? "keccak256"})</StatusPill>}<StatusPill tone={subs.manifest.allArtifactsHaveSha256 ? "green" : "amber"}>{subs.manifest.allArtifactsHaveSha256 ? "All SHA-256 Verified" : "Unverified Digest"}</StatusPill></div></Row>{subs.manifest.artifacts.map((a, i) => <Row key={a.key ?? i} cls="rounded border border-hairline bg-card px-2 py-1 text-[11.5px]"><span dir="auto" className="min-w-0 flex-1 break-all">{a.fileName ?? a.key ?? "artifact"} {a.sizeBytes != null ? `(${formatCount(a.sizeBytes)} B)` : ""}</span><StatusPill tone={a.hasSha256 ? "green" : "amber"} title={a.sha256 ?? undefined}>{a.sha256 ? `sha256:${a.sha256.slice(0, 12)}…` : "Missing SHA-256"}</StatusPill></Row>)}</SubtlePanel>}
+            {subs.manifest && <SubtlePanel className="space-y-1.5 min-w-0"><Row><span className="font-semibold [overflow-wrap:anywhere]">Artifact Manifest (<bdi dir="ltr">{subs.manifest.submissionId}</bdi>)</span><div className="flex flex-wrap gap-1.5">{subs.manifest.commitmentVerified && <StatusPill tone="green">Chain Commitment Verified ({subs.manifest.hashFunction ?? "keccak256"})</StatusPill>}<StatusPill tone={subs.manifest.allArtifactsHaveSha256 ? "green" : "amber"}>{subs.manifest.allArtifactsHaveSha256 ? "All SHA-256 Verified" : "Unverified Digest"}</StatusPill></div></Row>{subs.manifest.artifacts.map((a, i) => <Row key={a.key ?? i} cls="rounded border border-hairline bg-card px-2 py-1 text-[11.5px]"><span dir="auto" className="min-w-0 flex-1 [overflow-wrap:anywhere]">{a.fileName ?? a.key ?? "artifact"}{a.sizeBytes != null ? ` (${formatBytes(a.sizeBytes)})` : ""}</span><StatusPill tone={a.hasSha256 ? "green" : "amber"} title={a.sha256 ?? undefined}>{a.sha256 ? `sha256:${a.sha256.slice(0, 12)}…` : "Missing SHA-256"}</StatusPill></Row>)}</SubtlePanel>}
           </div>
         )}
       </Modal>
 
       <Modal open={legalModalOpen} title="Taskmarket Legal Consent" subtitle="Explicit human review required — Cloak never auto-accepts legal policies." onClose={() => !busy && setLegalModalOpen(false)}>
         <div data-testid="cloak-tm-legal-modal" className="space-y-3 text-[12.5px]">
+          {error && <AlertBanner tone="err" title="Legal consent error">{error}</AlertBanner>}
           {legalStatus ? <>
             <SubtlePanel><KvList rows={[{ label: "Status", value: legalStatus.accepted ? "Accepted (matching receipt sealed)" : "Acceptance required" }, { label: "Bundle version", value: legalStatus.currentBundleVersion, mono: true, show: Boolean(legalStatus.currentBundleVersion) }, { label: "Digest", value: legalStatus.currentBundleDigest, mono: true, show: Boolean(legalStatus.currentBundleDigest) }]} /></SubtlePanel>
-            {legalStatus.policies.length > 0 && <div className="space-y-1"><p className="font-semibold">Policies to review:</p>{legalStatus.policies.map((p) => { const href = safeHttpsUrl(p.url); return href ? <a key={p.key} href={href} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-2 rounded border border-hairline bg-subtle px-2.5 py-1.5 text-[12px] hover:bg-hover"><span className="min-w-0 break-words">{p.key}{p.version ? ` (${p.version})` : ""}</span><ExternalLink className="h-3.5 w-3.5 shrink-0 text-sec" /></a> : <div key={p.key} className="flex items-center justify-between gap-2 rounded border border-hairline bg-subtle px-2.5 py-1.5 text-[12px] text-sec"><span>{p.key} (invalid URL blocked)</span></div>; })}</div>}
+            {legalStatus.policies.length > 0 && <div className="space-y-1"><p className="font-semibold">Policies to review:</p>{legalStatus.policies.map((p) => { const href = safeHttpsUrl(p.url); return href ? <a key={p.key} href={href} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-2 rounded border border-hairline bg-subtle px-2.5 py-1.5 text-[12px] hover:bg-hover"><span className="min-w-0 [overflow-wrap:anywhere]">{p.key}{p.version ? ` (${p.version})` : ""}</span><ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sec" /></a> : <div key={p.key} className="flex items-center justify-between gap-2 rounded border border-hairline bg-subtle px-2.5 py-1.5 text-[12px] text-sec"><span>{p.key} (invalid URL blocked)</span></div>; })}</div>}
             {!legalStatus.accepted && <label className="flex items-start gap-2 rounded border border-hairline bg-subtle p-2.5 text-[12px] cursor-pointer"><input type="checkbox" data-testid="cloak-tm-legal-confirm-check" checked={legalHumanChecked} onChange={(e) => setLegalHumanChecked(e.target.checked)} /><span>I have reviewed the Taskmarket Terms, Acceptable Use Policy, Risk Disclosure, and Privacy Notice and authorize signing acceptance with my Taskmarket vault wallet.</span></label>}
             <div className="flex flex-wrap justify-end gap-2"><Btn disabled={busy} onClick={() => setLegalModalOpen(false)}>Close</Btn>{!legalStatus.accepted && <Btn id="cloak-tm-legal-accept-submit" primary disabled={busy || !legalHumanChecked || !hasVaultKey} onClick={() => void handleAcceptLegal()}>Sign &amp; Accept Legal Bundle</Btn>}</div>
-          </> : <p className="text-sec">Loading current legal bundle…</p>}
+          </> : error ? <div className="flex flex-wrap justify-end gap-2"><Btn disabled={busy} onClick={() => setLegalModalOpen(false)}>Close</Btn><Btn primary disabled={busy} onClick={() => void openLegalReview()}>Retry</Btn></div> : <p className="text-sec">Loading current legal bundle…</p>}
         </div>
       </Modal>
 
@@ -760,42 +772,43 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
         {recoveryCodeModal && (
           <div data-testid="cloak-tm-recovery-code-modal" className="space-y-3 text-[12.5px]">
             <AlertBanner tone="warn" title="One-time secret — cannot be recovered later"><p>Chain {recoveryCodeModal.chainId} withdrawal address set to <bdi dir="ltr" className="font-mono-cloak break-all">{recoveryCodeModal.address}</bdi>.</p></AlertBanner>
-            <SubtlePanel className="flex flex-wrap items-center justify-between gap-2"><bdi dir="ltr" className="font-mono-cloak text-[13px] font-bold break-all">{recoveryCodeModal.code}</bdi><Btn sm cls="inline-flex items-center gap-1 shrink-0" onClick={() => void handleCopyRecoveryCode(recoveryCodeModal.code)}><Copy className="h-3.5 w-3.5" />Copy (60s clear)</Btn></SubtlePanel>
+            <SubtlePanel className="flex flex-wrap items-center justify-between gap-2"><bdi dir="ltr" className="min-w-0 font-mono-cloak text-[13px] font-bold break-all">{recoveryCodeModal.code}</bdi><Btn sm cls="inline-flex items-center gap-1 shrink-0" onClick={() => void handleCopyRecoveryCode(recoveryCodeModal.code)}><Copy className="h-3.5 w-3.5 shrink-0" />Copy (60s clear)</Btn></SubtlePanel>
             <label className="flex items-center gap-2 text-[12px] cursor-pointer"><input type="checkbox" checked={recoverySavedAck} onChange={(e) => setRecoverySavedAck(e.target.checked)} /><span>I have safely stored this one-time recovery code.</span></label>
             <div className="flex justify-end"><Btn primary disabled={!recoverySavedAck} onClick={() => setRecoveryCodeModal(null)}>Done</Btn></div>
           </div>
         )}
       </Modal>
 
-      <Modal open={Boolean(reviewOp)} title="Concrete Action Approval" subtitle={reviewOp?.approvalSummary} onClose={() => !busy && setReviewOp(null)}
-        footer={reviewOp ? (
+      <Modal open={Boolean(liveReviewOp)} title="Concrete Action Approval" subtitle={liveReviewOp?.approvalSummary} onClose={() => !busy && setReviewOp(null)}
+        footer={liveReviewOp ? (
           <div className="flex flex-wrap justify-end gap-2">
             <Btn disabled={busy} onClick={() => setReviewOp(null)}>Close</Btn>
-            {reviewOp.phase === "prepared" && <Btn id="cloak-tm-approve-only" disabled={busy || !ownerGateSatisfied} onClick={() => void handleApproveExec(false)}><ShieldCheck aria-hidden="true" className="mr-1 inline h-3.5 w-3.5" />Approve Only</Btn>}
-            {reviewOpExecutable && <Btn id="cloak-tm-approve-exec" primary disabled={busy || !ownerGateSatisfied || !hasVaultKey} onClick={() => void handleApproveExec(true)}>{reviewOp.phase === "approved" ? "Execute Now" : "Approve & Execute"}</Btn>}
-            {RECOVERABLE_PHASES.has(reviewOp.phase) && <Btn primary disabled={busy} onClick={async () => { const r = await act<TaskmarketOperationDto>("retry_op", { opId: reviewOp.opId }, "Reconciled operation"); if (r) setReviewOp(r); }}>Resume / Reconcile</Btn>}
+            {liveReviewOp.phase === "prepared" && <Btn id="cloak-tm-approve-only" disabled={busy || !ownerGateSatisfied} onClick={() => void handleApproveExec(false)}><ShieldCheck aria-hidden="true" className="mr-1 inline h-3.5 w-3.5" />Approve Only</Btn>}
+            {reviewOpExecutable && <Btn id="cloak-tm-approve-exec" primary disabled={busy || !ownerGateSatisfied || !hasVaultKey} onClick={() => void handleApproveExec(true)}>{liveReviewOp.phase === "approved" ? "Execute Now" : "Approve & Execute"}</Btn>}
+            {RECOVERABLE_PHASES.has(liveReviewOp.phase) && <Btn primary disabled={busy} onClick={async () => { const r = await act<TaskmarketOperationDto>("retry_op", { opId: liveReviewOp.opId }, "Reconciled operation"); if (r) setReviewOp(r); }}>Resume / Reconcile</Btn>}
           </div>
         ) : undefined}>
-        {reviewOp && (
+        {liveReviewOp && (
           <div className="space-y-3 text-[12.5px]">
-            <AlertBanner tone={reviewOp.phase === "completed" ? "ok" : RECOVERABLE_PHASES.has(reviewOp.phase) ? "warn" : reviewOp.phase === "failed" ? "err" : "info"} icon={reviewOp.phase === "completed" || reviewOp.approvedByHuman ? <CheckCircle2 className="h-4 w-4" /> : <ShieldAlert className="h-4 w-4" />} title={`${reviewOp.exactEffect} (${reviewOp.phase})`}>
-              <p dir="auto">{reviewOp.userMessage || (reviewOpExecutable ? "Confirm the exact worker, escrow, fee ceiling, and frozen deliverable digest before dispatching." : "Operation has already moved past dispatch and cannot be re-executed.")}</p>
+            {error && <AlertBanner tone="err" title="Execution error"><p dir="auto">{error}</p></AlertBanner>}
+            <AlertBanner tone={liveReviewOp.phase === "completed" ? "ok" : RECOVERABLE_PHASES.has(liveReviewOp.phase) ? "warn" : liveReviewOp.phase === "failed" ? "err" : "info"} icon={liveReviewOp.phase === "completed" || liveReviewOp.approvedByHuman ? <CheckCircle2 className="h-4 w-4" /> : <ShieldAlert className="h-4 w-4" />} title={`${liveReviewOp.exactEffect} (${liveReviewOp.phase})`}>
+              <p dir="auto">{liveReviewOp.userMessage || (reviewOpExecutable ? "Confirm the exact worker, escrow, fee ceiling, and frozen deliverable digest before dispatching." : "Operation has already moved past dispatch and cannot be re-executed.")}</p>
             </AlertBanner>
             <SubtlePanel><KvList rows={[
-              { label: "Proposed by", value: reviewOp.proposedBy ? <bdi dir="auto">{reviewOp.proposedBy}</bdi> : undefined, show: Boolean(reviewOp.proposedBy) },
-              { label: "Acceptance scope", value: reviewOp.acceptanceScope === "workerTask" ? "Worker + task payment (submission ID saved as evidence)" : reviewOp.acceptanceScope, show: Boolean(reviewOp.acceptanceScope) },
-              { label: "Worker", value: reviewOp.workerAddress ?? "—", mono: true },
-              { label: "Escrow / Fee / Max", value: <bdi dir="ltr">{formatMicroUsd(reviewOp.escrowMicroUsd)} · {formatMicroUsd(reviewOp.feeCeilingMicroUsd)} · {formatMicroUsd(reviewOp.approvedMaxMicroUsd)}</bdi> },
-              { label: "Approval expires", value: fmtIsoShort(reviewOp.approvalExpiresAt), show: Boolean(reviewOp.approvalExpiresAt) },
-              { label: "Frozen SHA-256", value: reviewOp.approvedArtifactSha256 ?? (reviewOp.artifactId ? "Frozen on approval" : "N/A"), mono: true },
-              { label: "Idempotency key", value: reviewOp.idempotencyKey, mono: true },
-              { label: "Tx hash", value: reviewOp.paymentTxHash, mono: true, show: Boolean(reviewOp.paymentTxHash) },
+              { label: "Proposed by", value: liveReviewOp.proposedBy ? <bdi dir="auto">{liveReviewOp.proposedBy}</bdi> : undefined, show: Boolean(liveReviewOp.proposedBy) },
+              { label: "Acceptance scope", value: liveReviewOp.acceptanceScope === "workerTask" ? "Worker + task payment (submission ID saved as evidence)" : liveReviewOp.acceptanceScope, show: Boolean(liveReviewOp.acceptanceScope) },
+              { label: "Worker", value: liveReviewOp.workerAddress ?? "—", mono: true },
+              { label: "Escrow / Fee / Max", value: <bdi dir="ltr">{(liveReviewOp.kind === "acceptSubmission" || liveReviewOp.kind === "acceptSubmissions") && liveReviewOp.escrowMicroUsd === 0 ? "Task escrow (amount unavailable)" : formatMicroUsd(liveReviewOp.escrowMicroUsd)} · {formatMicroUsd(liveReviewOp.feeCeilingMicroUsd)} · {formatMicroUsd(liveReviewOp.approvedMaxMicroUsd)}</bdi> },
+              { label: "Approval expires", value: fmtIsoShort(liveReviewOp.approvalExpiresAt), show: Boolean(liveReviewOp.approvalExpiresAt) },
+              { label: "Frozen SHA-256", value: liveReviewOp.approvedArtifactSha256 ?? (liveReviewOp.artifactId ? "Frozen on approval" : "N/A"), mono: true },
+              { label: "Idempotency key", value: liveReviewOp.idempotencyKey, mono: true },
+              { label: "Tx hash", value: liveReviewOp.paymentTxHash, mono: true, show: Boolean(liveReviewOp.paymentTxHash) },
             ]} /></SubtlePanel>
             {needsOwnerGate && (
               <SubtlePanel className="space-y-2">
                 <Row><span dir="auto" className="text-[12px] font-semibold">{hasNativeOsAuth ? `${osAuthLabel} Owner Verification` : "Financial Owner Confirmation Gate"}</span><StatusPill tone={fallbackConfirmed ? "green" : hasNativeOsAuth ? "blue" : "amber"}>{fallbackConfirmed ? "Fallback Ready" : hasNativeOsAuth ? `Prompts ${osAuthLabel}` : "Required"}</StatusPill></Row>
                 {hasNativeOsAuth && <p dir="auto" className="text-[11.5px] text-sec">Clicking Approve prompts <strong>{osAuthLabel}</strong> directly. Use the fallback below only if {osAuthLabel} is unavailable on this machine.</p>}
-                <div className="flex flex-wrap items-center gap-2"><HoldToConfirmButton key={reviewOp.opId} testId="cloak-tm-hold-confirm" durationMs={800} disabled={ownerVerified} holdingLabel="Holding…" className="cloak-btn-secondary" onConfirm={() => setOwnerVerified(true)}>{ownerVerified ? "Fallback Confirmed ✓" : "Hold to Confirm (0.8s)"}</HoldToConfirmButton>{inp("confirmText", 'Fallback: type "CONFIRM"', "cloak-tm-confirm-input", "min-w-[175px] flex-1 text-[12px]", "text", "Type CONFIRM as fallback")}</div>
+                <div className="flex flex-wrap items-center gap-2"><HoldToConfirmButton key={liveReviewOp.opId} testId="cloak-tm-hold-confirm" durationMs={800} disabled={ownerVerified} holdingLabel="Holding…" className="cloak-btn-secondary" onConfirm={() => setOwnerVerified(true)}>{ownerVerified ? "Fallback Confirmed ✓" : "Hold to Confirm (0.8s)"}</HoldToConfirmButton>{inp("confirmText", 'Fallback: type "CONFIRM"', "cloak-tm-confirm-input", "min-w-[175px] flex-1 text-[12px]", "text", "Type CONFIRM as fallback")}</div>
               </SubtlePanel>
             )}
             <Row cls="text-[12px]"><span dir="auto" className="text-sec min-w-0 break-all">Signer: {hasVaultKey ? <bdi dir="ltr" className="font-mono-cloak text-ink">{walletAddr}</bdi> : "No vault wallet configured"}</span><StatusPill tone={hasVaultKey ? (osManagedVault ? "green" : "amber") : "amber"}>{hasVaultKey ? (osManagedVault ? "Vault-Sealed Signer" : "Local Key File Signer") : "Create Wallet First"}</StatusPill></Row>

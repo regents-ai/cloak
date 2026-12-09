@@ -22,10 +22,15 @@ export function emitDevTauriEvent<T>(eventName: string, payload: T): void {
 
 export const onEvent = async <T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> => {
   if (isTauriRuntime()) return listen<T>(eventName, (e) => handler(e.payload));
-  if (import.meta.env.DEV && DEV_BUS) {
+  if (import.meta.env.DEV) {
+    const unsubPreview = (await import("./previewFixtures")).subscribePreviewEvent<T>(eventName, handler);
+    if (!DEV_BUS) return unsubPreview;
     const fn = (ev: Event) => handler((ev as CustomEvent<T>).detail);
     DEV_BUS.addEventListener(eventName, fn);
-    return () => DEV_BUS.removeEventListener(eventName, fn);
+    return () => {
+      DEV_BUS.removeEventListener(eventName, fn);
+      unsubPreview();
+    };
   }
   return () => {};
 };

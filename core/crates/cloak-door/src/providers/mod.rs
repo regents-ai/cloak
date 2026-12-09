@@ -4,7 +4,9 @@ pub mod akashml;
 pub mod chutes;
 pub mod deepinfra;
 pub mod engy;
+pub mod opengradient;
 pub mod openrouter;
+pub mod orbio;
 pub mod prime;
 
 use cloak_core::{DoorRoute, RedactionMap};
@@ -24,11 +26,16 @@ pub use chutes::{
 };
 pub use deepinfra::{DEEPINFRA_API_BASE, DeepInfraHooks};
 pub use engy::{ENGY_API_BASE, EngyHooks, TOPLOC_UNVERIFIED_NOTE, extract_toploc_evidence};
+pub use opengradient::{
+    map_opengradient_error, opengradient_models_openai_json, shared_opengradient_service,
+    shared_opengradient_service_existing_tor,
+};
 pub use openrouter::{
     OPENROUTER_API_BASE, OPENROUTER_AUTH_URL, OpenRouterHooks, OpenRouterPkceSession,
     OpenRouterZdrStatus, ensure_prompt_cache_prefix_stable, exchange_and_inspect_pkce_key,
     parse_openrouter_key_info,
 };
+pub use orbio::{OrbioGatewayHooks, parse_incognito_door_request, split_incognito_model};
 pub use prime::PrimeHooks;
 
 enum CompatProviderHooks {
@@ -38,6 +45,7 @@ enum CompatProviderHooks {
     DeepInfra(DeepInfraHooks),
     AkashMl(AkashMlHooks),
     Chutes(ChutesStandardHttpsHooks),
+    OrbioGateway(OrbioGatewayHooks),
 }
 
 impl CompatProviderHooks {
@@ -52,12 +60,13 @@ impl CompatProviderHooks {
                 if for_inference && s.chutes_e2ee_enabled {
                     return Err(DoorFailure::new(
                         axum::http::StatusCode::NOT_IMPLEMENTED,
-                        "chutes_e2ee_required",
-                        "Chutes Attested E2EE is enabled, but attested E2EE transport is not negotiated for this call. Cloak will NOT silently fall back to standard HTTPS.",
+                        "chutes_e2ee_not_configured",
+                        "Chutes Attested E2EE requires an attested session; refusing to silently downgrade to standard HTTPS.",
                     ));
                 }
                 Self::Chutes(ChutesStandardHttpsHooks)
             }
+            DoorRoute::OrbioGateway => Self::OrbioGateway(OrbioGatewayHooks),
             _ => return Err(DoorFailure::invalid_upstream()),
         })
     }
@@ -65,22 +74,22 @@ impl CompatProviderHooks {
 
 impl OpenAiCompatHooks for CompatProviderHooks {
     fn provider_id(&self) -> &'static str {
-        match self { Self::Prime(h) => h.provider_id(), Self::OpenRouter(h) => h.provider_id(), Self::Engy(h) => h.provider_id(), Self::DeepInfra(h) => h.provider_id(), Self::AkashMl(h) => h.provider_id(), Self::Chutes(h) => h.provider_id() }
+        match self { Self::Prime(h) => h.provider_id(), Self::OpenRouter(h) => h.provider_id(), Self::Engy(h) => h.provider_id(), Self::DeepInfra(h) => h.provider_id(), Self::AkashMl(h) => h.provider_id(), Self::Chutes(h) => h.provider_id(), Self::OrbioGateway(h) => h.provider_id() }
     }
     fn base_url(&self) -> String {
-        match self { Self::Prime(h) => h.base_url(), Self::OpenRouter(h) => h.base_url(), Self::Engy(h) => h.base_url(), Self::DeepInfra(h) => h.base_url(), Self::AkashMl(h) => h.base_url(), Self::Chutes(h) => h.base_url() }
+        match self { Self::Prime(h) => h.base_url(), Self::OpenRouter(h) => h.base_url(), Self::Engy(h) => h.base_url(), Self::DeepInfra(h) => h.base_url(), Self::AkashMl(h) => h.base_url(), Self::Chutes(h) => h.base_url(), Self::OrbioGateway(h) => h.base_url() }
     }
     fn extra_headers(&self) -> std::collections::BTreeMap<String, String> {
-        match self { Self::Prime(h) => h.extra_headers(), Self::OpenRouter(h) => h.extra_headers(), Self::Engy(h) => h.extra_headers(), Self::DeepInfra(h) => h.extra_headers(), Self::AkashMl(h) => h.extra_headers(), Self::Chutes(h) => h.extra_headers() }
+        match self { Self::Prime(h) => h.extra_headers(), Self::OpenRouter(h) => h.extra_headers(), Self::Engy(h) => h.extra_headers(), Self::DeepInfra(h) => h.extra_headers(), Self::AkashMl(h) => h.extra_headers(), Self::Chutes(h) => h.extra_headers(), Self::OrbioGateway(h) => h.extra_headers() }
     }
     fn prepare_chat_body(&self, body: &mut serde_json::Value) -> Result<(), DoorFailure> {
-        match self { Self::Prime(h) => h.prepare_chat_body(body), Self::OpenRouter(h) => h.prepare_chat_body(body), Self::Engy(h) => h.prepare_chat_body(body), Self::DeepInfra(h) => h.prepare_chat_body(body), Self::AkashMl(h) => h.prepare_chat_body(body), Self::Chutes(h) => h.prepare_chat_body(body) }
+        match self { Self::Prime(h) => h.prepare_chat_body(body), Self::OpenRouter(h) => h.prepare_chat_body(body), Self::Engy(h) => h.prepare_chat_body(body), Self::DeepInfra(h) => h.prepare_chat_body(body), Self::AkashMl(h) => h.prepare_chat_body(body), Self::Chutes(h) => h.prepare_chat_body(body), Self::OrbioGateway(h) => h.prepare_chat_body(body) }
     }
     fn normalize_models(&self, body: Vec<u8>) -> Result<Vec<u8>, DoorFailure> {
-        match self { Self::Prime(h) => h.normalize_models(body), Self::OpenRouter(h) => h.normalize_models(body), Self::Engy(h) => h.normalize_models(body), Self::DeepInfra(h) => h.normalize_models(body), Self::AkashMl(h) => h.normalize_models(body), Self::Chutes(h) => h.normalize_models(body) }
+        match self { Self::Prime(h) => h.normalize_models(body), Self::OpenRouter(h) => h.normalize_models(body), Self::Engy(h) => h.normalize_models(body), Self::DeepInfra(h) => h.normalize_models(body), Self::AkashMl(h) => h.normalize_models(body), Self::Chutes(h) => h.normalize_models(body), Self::OrbioGateway(h) => h.normalize_models(body) }
     }
     fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure {
-        match self { Self::Prime(h) => h.map_http_error(status, body), Self::OpenRouter(h) => h.map_http_error(status, body), Self::Engy(h) => h.map_http_error(status, body), Self::DeepInfra(h) => h.map_http_error(status, body), Self::AkashMl(h) => h.map_http_error(status, body), Self::Chutes(h) => h.map_http_error(status, body) }
+        match self { Self::Prime(h) => h.map_http_error(status, body), Self::OpenRouter(h) => h.map_http_error(status, body), Self::Engy(h) => h.map_http_error(status, body), Self::DeepInfra(h) => h.map_http_error(status, body), Self::AkashMl(h) => h.map_http_error(status, body), Self::Chutes(h) => h.map_http_error(status, body), Self::OrbioGateway(h) => h.map_http_error(status, body) }
     }
 }
 
@@ -115,8 +124,8 @@ mod tests {
     async fn chutes_e2ee_enabled_fails_closed_without_plaintext_fallback() {
         let s = CloudRouteSettings { chutes_e2ee_enabled: true, ..Default::default() };
         let err = compat_complete(DoorRoute::Chutes, &s, "sk-test", b"{}", CompatTransport::direct_for_tests()).await.unwrap_err();
-        assert_eq!(err.code, "chutes_e2ee_required");
+        assert_eq!(err.code, "chutes_e2ee_not_configured");
         let stream_err = compat_stream(DoorRoute::Chutes, &s, "sk-test", b"{}".to_vec(), None, CompatTransport::direct_for_tests()).await.unwrap_err();
-        assert_eq!(stream_err.code, "chutes_e2ee_required");
+        assert_eq!(stream_err.code, "chutes_e2ee_not_configured");
     }
 }

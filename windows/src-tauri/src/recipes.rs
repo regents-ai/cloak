@@ -97,6 +97,7 @@ pub async fn recipe_send(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>, 
         destination_host: DoorRoute::Near.destination_host().into(), privacy_mode: result.proof.summary(),
         signature_status: Some(NearSignatureDto::from(result.signature).title().into()),
         redacted_wire_preview: "One reviewed message. No Library sources attached.".into(),
+        prompt_tokens: None, completion_tokens: None, cached_prompt_tokens: None, cache_write_tokens: None,
     });
     let (reply, _) = PrivacyShield::restore_completion_json(&result.reply_bytes, &review.aliases);
     let answer = extract_assistant_text(&reply).ok_or("NEAR returned no draft.")?;

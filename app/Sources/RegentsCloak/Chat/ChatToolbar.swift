@@ -6,14 +6,15 @@ import SwiftUI
 let torSymbol = "point.3.connected.trianglepath.dotted"
 
 struct TitlebarModePill: View {
-    @Bindable var chat: Chat; let kind: Chat.Kind; let showLlamaSettings, showNearSettings: () -> Void
+    @Bindable var chat: Chat; let kind: Chat.Kind; var conversation: Conversation? = nil; var isPopout = false; let showLlamaSettings, showNearSettings: () -> Void
     @State private var localServerModels: [DiscoveredLocalModel]?
     @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .body) private var chevronSize: CGFloat = 9
 
-    private var primaryPlaceLabel: String { kind == .token ? (chat.activeProviderName(for: kind, conversation: chat.selected) ?? "Boundless") : kind.name }
-    private var modelLabel: String { (kind == .llama ? chat.settings.externalLocalSelection?.displayName : nil) ?? chat.activeModelName(for: kind, conversation: chat.selected) }
-    private var hasTurnsLocked: Bool { chat.selected?.turns.isEmpty == false }
+    private var target: Conversation? { conversation ?? chat.selected }
+    private var primaryPlaceLabel: String { kind == .token ? (chat.activeProviderName(for: kind, conversation: target) ?? "Boundless") : kind.name }
+    private var modelLabel: String { (kind == .llama ? chat.settings.externalLocalSelection?.displayName : nil) ?? chat.activeModelName(for: kind, conversation: target) }
+    private var hasTurnsLocked: Bool { target?.turns.isEmpty == false }
 
     var body: some View {
         Button { chat.showingModelPicker.toggle() } label: {
@@ -52,7 +53,7 @@ struct TitlebarModePill: View {
             .frame(width: 348).frame(maxHeight: 620)
             .task { localServerModels = nil; let models = await LocalServerDiscovery.discover(); if !Task.isCancelled { localServerModels = models } }
         }
-        .tip("Run on \(primaryPlaceLabel) · \(chat.activeModelFullName(for: kind, conversation: chat.selected)). Click to choose where this chat runs.")
+        .tip("Run on \(primaryPlaceLabel) · \(chat.activeModelFullName(for: kind, conversation: target)). Click to choose where this chat runs.")
     }
 
     private var pickerDownloads: [ModelDownload] {
@@ -87,7 +88,7 @@ struct TitlebarModePill: View {
         let note = ([rec?.highlightBadge, rec?.capabilities.images == true ? "Vision" : nil, rec?.capabilities.tools == true ? "Tools" : nil]).compactMap(\.self).joined(separator: " · ")
         return RoutePickerRow(symbol: pinned ? "pin.fill" : "laptopcomputer", tint: Chat.Kind.llama.tint, title: dl.model.label, subtitle: note, selected: selected, state: dl.stateWord) {
             chat.settings.selectExternalLocal(nil); chat.settings.answerModel = dl.model.name
-            if kind != .llama { chat.selectMode(.llama) }
+            if kind != .llama { chat.selectMode(.llama, inPopout: isPopout) }
             chat.showingModelPicker = false
             if dl.state != .installed { showLlamaSettings() }
         }
@@ -98,12 +99,12 @@ struct TitlebarModePill: View {
         if localServerModels == nil { Text("Looking for local servers…").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6) }
         if let saved, !models.contains(where: { $0.baseURL == saved.baseURL && $0.modelID == saved.modelID }) {
             RoutePickerRow(symbol: "server.rack", tint: Chat.Kind.llama.tint, title: saved.displayName, subtitle: saved.serverName, selected: kind == .llama, state: localServerModels == nil ? nil : ("Not found", .attention)) {
-                if kind != .llama { chat.selectMode(.llama) }; chat.showingModelPicker = false
+                if kind != .llama { chat.selectMode(.llama, inPopout: isPopout) }; chat.showingModelPicker = false
             }.help(saved.displayName)
         }
         ForEach(models) { m in
             RoutePickerRow(symbol: "server.rack", tint: Chat.Kind.llama.tint, title: m.displayName, subtitle: "\(m.server.rawValue) · another app", selected: kind == .llama && saved?.baseURL == m.baseURL && saved?.modelID == m.modelID) {
-                chat.settings.selectExternalLocal(m); if kind != .llama { chat.selectMode(.llama) }; chat.showingModelPicker = false
+                chat.settings.selectExternalLocal(m); if kind != .llama { chat.selectMode(.llama, inPopout: isPopout) }; chat.showingModelPicker = false
             }.help(m.displayName)
         }
         if saved != nil || !models.isEmpty {
@@ -112,7 +113,7 @@ struct TitlebarModePill: View {
     }
 
     private var cloudSection: some View {
-        let profile = chat.settings.securityProfile, activeProvider = chat.activeProviderName(for: kind, conversation: chat.selected)
+        let profile = chat.settings.securityProfile, activeProvider = chat.activeProviderName(for: kind, conversation: target)
         return VStack(alignment: .leading, spacing: 4) {
             Text("Cloud").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 6)
             if !profile.allowsAnyCloud {
@@ -140,7 +141,7 @@ struct TitlebarModePill: View {
                     }
                 }
                 if profile.allowsZkAPI {
-                    RoutePickerRow(symbol: Chat.Kind.v.symbol, tint: Chat.Kind.v.tint, title: "\(Chat.Kind.v.name) · \(chat.activeModelName(for: .v, conversation: chat.selected))", subtitle: "Unlinkable payments · Tor + local rewrite · ETH deposit", selected: kind == .v, state: zkapiRouteBadge) {
+                    RoutePickerRow(symbol: Chat.Kind.v.symbol, tint: Chat.Kind.v.tint, title: "\(Chat.Kind.v.name) · \(chat.activeModelName(for: .v, conversation: target))", subtitle: "Unlinkable payments · Tor + local rewrite · ETH deposit", selected: kind == .v, state: zkapiRouteBadge) {
                         pickCloud(.v)
                     }
                 }
@@ -149,7 +150,7 @@ struct TitlebarModePill: View {
     }
 
     private func pickCloud(_ mode: Chat.Kind, provider: PayProvider? = nil) {
-        chat.agentOn = false; chat.selectMode(mode)
+        chat.agentOn = false; chat.selectMode(mode, inPopout: isPopout)
         if let provider { chat.selectPayProvider(provider) }
         chat.showingModelPicker = false
     }
@@ -161,7 +162,7 @@ struct TitlebarModePill: View {
                 let d = chat.smartPrivateDecision(for: preset)
                 RoutePickerRow(symbol: preset == .coding ? "chevron.left.forwardslash.chevron.right" : (preset == .reasoning ? "brain.head.profile" : "bolt"),
                                tint: .secondary, title: preset.title, subtitle: d.ready ? "\(d.rail.title) · \(d.rail.privacyBadge)" : d.summary, selected: false) {
-                    chat.applySmartPrivate(preset); chat.showingModelPicker = false
+                    chat.applySmartPrivate(preset, inPopout: isPopout); chat.showingModelPicker = false
                 }
             }
         }

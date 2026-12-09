@@ -12,9 +12,9 @@ public enum WalletRecoveryVault {
     public static let defaultRounds: UInt32 = 600_000
     public static let minimumPassphraseLength = 12
     public static let fileExtension = "cloakvault"
-    public static let zcashNonOverlapWarning = "EVM .cloakvault v1 backups cover Venice, Surplus, Boundless, and Arc keys only — they do not include Zcash 24-word recovery seeds."
+    public static let zcashNonOverlapWarning = "EVM .cloakvault v1 backups cover Venice, Surplus, Boundless, Arc, OpenGradient, and Taskmarket keys — they do not include Zcash 24-word recovery seeds."
     public enum WalletKind: String, Codable, CaseIterable, Identifiable, Sendable {
-        case venice, surplus, tempo, arc
+        case venice, surplus, tempo, arc, opengradient, taskmarket
         public var id: String { rawValue }
         public var title: String {
             switch self {
@@ -22,6 +22,8 @@ public enum WalletRecoveryVault {
             case .surplus: "Surplus Base Wallet"
             case .tempo: "Boundless Tempo Wallet"
             case .arc: "Arc Mainnet Wallet"
+            case .opengradient: "OpenGradient Base Wallet"
+            case .taskmarket: "Taskmarket Wallet"
             }
         }
         public var networkLabel: String {
@@ -30,11 +32,13 @@ public enum WalletRecoveryVault {
             case .surplus: "Base (chainID 8453 · USDC · Surplus)"
             case .tempo: "Tempo (chainID 4217 · USDC.e)"
             case .arc: "Arc Mainnet (chainID 5042 · USDC)"
+            case .opengradient: "Base (chainID 8453 · $OPG · Isolated)"
+            case .taskmarket: "Base / Tempo (USDC / OUSD)"
             }
         }
         public var chainID: UInt64 {
             switch self {
-            case .venice, .surplus: PaymentNetwork.base.chainID
+            case .venice, .surplus, .opengradient, .taskmarket: PaymentNetwork.base.chainID
             case .tempo: PaymentNetwork.tempo.chainID
             case .arc: PaymentNetwork.arc.chainID
             }
@@ -46,8 +50,8 @@ public enum WalletRecoveryVault {
         public let chainID: UInt64
         public let privateKeyHex: String
         public var id: String { "\(kind.rawValue):\(address.lowercased())" }
-        public init(kind: WalletKind, address: String, privateKeyHex: String) {
-            self.kind = kind; self.address = address; self.chainID = kind.chainID; self.privateKeyHex = privateKeyHex
+        public init(kind: WalletKind, address: String, privateKeyHex: String, chainID: UInt64? = nil) {
+            self.kind = kind; self.address = address; self.chainID = chainID ?? kind.chainID; self.privateKeyHex = privateKeyHex
         }
         public var keyData: Data? {
             let trimmed = privateKeyHex.hasPrefix("0x") ? String(privateKeyHex.dropFirst(2)) : privateKeyHex
@@ -131,6 +135,15 @@ public enum WalletRecoveryVault {
         } catch {
             throw .invalidEnvelope(error.localizedDescription)
         }
+    }
+    public static func exportTaskmarketEntry(dataDir: String) -> Entry? {
+        struct Req: Encodable { let data_dir: String }
+        return (try? CloakFFI.invoke("taskmarket.export_wallet_entry", params: Req(data_dir: dataDir)) as Entry?) ?? nil
+    }
+    public static func importTaskmarketWallet(privateKeyHex: String, dataDir: String) throws {
+        struct Req: Encodable { let data_dir: String; let private_key_hex: String }
+        struct Ignored: Decodable {}
+        _ = try CloakFFI.invoke("taskmarket.import_wallet", params: Req(data_dir: dataDir, private_key_hex: privateKeyHex)) as Ignored
     }
     public static func write(_ data: Data, to url: URL) throws {
         try Places.writeOwnerOnlyAtomically(data, to: url)

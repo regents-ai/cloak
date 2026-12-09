@@ -155,24 +155,263 @@ public struct CatalogModelPick: Codable, Equatable, Sendable {
 }
 public struct EncryptedKVCacheStatus: Codable, Equatable, Sendable { public let directory, mode: String; public let entryCount: Int; public let usedBytes, maxBytes: UInt64 }
 
+public struct CompatibilityVerdictDTO: Codable, Equatable, Sendable {
+    public let status: String; public let reason: String?
+    public var label: String { switch status { case "supported": "Supported"; case "experimental": "Experimental"; case "unsupported": "Unsupported"; case "metadataIncomplete": "Metadata incomplete"; default: status } }
+    public var isInstallable: Bool { status != "unsupported" }
+}
+public struct ArtifactFileEntryDTO: Codable, Equatable, Sendable, Identifiable { public let path: String; public let sizeBytes: UInt64?; public let sha256: String?; public let role: String; public var id: String { path } }
+public struct ArtifactProvenanceDTO: Codable, Equatable, Sendable { public let kind: String; public let path, repoId, revision, browserUrl: String?; public let gated: Bool? }
+public struct EstimatedMemoryRangeDTO: Codable, Equatable, Sendable {
+    public let downloadBytesKnown: UInt64?; public let hasMissingFileSizes: Bool; public let minRamBytes, maxRamBytes: UInt64; public let assumedContextTokens: UInt32
+    public let assumedKvQuant, assumedBackend: String; public let assumedConcurrency: UInt32; public let hostRamBytes: UInt64; public let hostFreeDiskBytes: UInt64?
+    public let fitsRamConservatively: Bool; public let fitsDisk: Bool?; public let fitSummary, performanceStatus: String
+}
+public struct MlxSnapshotMetadataDTO: Codable, Equatable, Sendable {
+    public let modelType: String?; public let architectures: [String]
+    public let maxPositionEmbeddings, hiddenSize, numHiddenLayers, numKeyValueHeads, quantizationBits, quantizationGroupSize: UInt32?
+    public let shardCount: UInt32; public let hasTokenizer, hasChatTemplate, hasVisionConfig, hasVisionProcessor, requiresVlmFactory: Bool
+}
+public struct ModelArtifactDTO: Codable, Equatable, Sendable, Identifiable {
+    public let artifactId, displayName, format: String; public let provenance: ArtifactProvenanceDTO; public let files: [ArtifactFileEntryDTO]
+    public let ggufMetadata: GGUFMetadata?; public let mlxMetadata: MlxSnapshotMetadataDTO?; public let splitShardCount: UInt32; public let hasMmprojSibling: Bool
+    public let compatibility: CompatibilityVerdictDTO; public let resourceEstimate: EstimatedMemoryRangeDTO
+    public let localDir, installedAt: String?; public let filesVerified: Bool; public let badgeText: String; public var id: String { artifactId }
+    public func markedInstalled(localDir: String, installedAt: String) -> ModelArtifactDTO {
+        ModelArtifactDTO(artifactId: artifactId, displayName: displayName, format: format, provenance: provenance, files: files, ggufMetadata: ggufMetadata, mlxMetadata: mlxMetadata, splitShardCount: splitShardCount, hasMmprojSibling: hasMmprojSibling, compatibility: compatibility, resourceEstimate: resourceEstimate, localDir: localDir, installedAt: installedAt, filesVerified: true, badgeText: "Pinned model version · Files verified · Installed for offline use")
+    }
+}
+public struct ExecutionProfileDTO: Codable, Equatable, Sendable, Identifiable {
+    public let profileId, artifactId, engineName, engineBuild, backend: String; public let contextLength: UInt32; public let kvCacheTypeK, kvCacheTypeV: String
+    public let gpuOffloadLayers: Int32?; public let parallelSlots: UInt32; public let adapterPaths: [String]; public let speculativeDraftId, chatTemplateHash: String?
+    public let temperature, topP: Float?; public let seed: UInt64?; public let fingerprint: String; public var id: String { profileId }
+}
+public struct EvaluationCheckResultDTO: Codable, Equatable, Sendable, Identifiable { public let id, title, outcome: String; public let durationMs: UInt64; public let detail: String; public let capabilityTag: String? }
+public struct EvaluationRunDTO: Codable, Equatable, Sendable, Identifiable {
+    public let runId, artifactId, profileId, profileFingerprint, suiteVersion, hardwareSummary: String; public let coldLoad: Bool; public let recordedAt: String
+    public let loadMs, ttftMs: UInt64?; public let tokPerSec: Double?; public let checks: [EvaluationCheckResultDTO]; public var id: String { runId }
+}
+public struct ConnectedAppModelSpecDTO: Codable, Equatable, Sendable {
+    public let modelId, displayName, artifactId: String; public let sourceRevision: String?; public let contextWindow, maxOutputTokens: UInt32
+    public let inputModalities: [String]; public let supportsToolUse, supportsJsonSchema: Bool; public let verifiedChecks: [String]; public let evidenceNote: String
+}
+public struct PinnedArtifactStoreDTO: Codable, Equatable, Sendable { public let artifacts: [ModelArtifactDTO]; public let profiles: [ExecutionProfileDTO]; public let evaluations: [EvaluationRunDTO]; public let activeArtifactId: String? }
+public struct RangeInspectStatsDTO: Codable, Equatable, Sendable { public let requestsUsed: Int; public let bytesFetched: UInt64; public let totalFileSize: UInt64? }
+public struct ModelFileSpecDTO: Codable, Equatable, Sendable { public let path, remotePath, sourceRepo, sourceRevision: String; public let size: UInt64; public let sha256: String }
+public struct HfGgufCandidateDTO: Codable, Equatable, Sendable, Identifiable {
+    public let id, filename, quantLabel: String; public let files: [ArtifactFileEntryDTO]; public let totalBytesKnown: UInt64?; public let hasMissingSizes: Bool
+    public let splitShardCount: UInt32; public let hasMmprojSibling: Bool; public let downloadSpecs: [ModelFileSpecDTO]
+}
+public struct HfRepoInspectionDTO: Codable, Equatable, Sendable {
+    public let repoId, commitSha, browserUrl: String; public let gated: Bool; public let gatedNotice, license: String?; public let candidates: [HfGgufCandidateDTO]
+    public let selectedCandidateId: String?; public let selectedArtifact: ModelArtifactDTO?; public let inspectStats: RangeInspectStatsDTO?; public let compatibility: CompatibilityVerdictDTO; public let privacyNotice: String
+}
+public struct HfSearchHitDTO: Codable, Equatable, Sendable, Identifiable {
+    public let repoId, author: String; public let downloads, likes: UInt64; public let gated: Bool; public let lastModified: String?; public let tags: [String]; public let browserUrl: String; public var id: String { repoId }
+}
+public struct HfSearchResponseDTO: Codable, Equatable, Sendable { public let query: String; public let hits: [HfSearchHitDTO]; public let privacyNotice: String }
+public struct SmokeCheckResponseDTO: Codable, Equatable, Sendable { public let run: EvaluationRunDTO; public let connectedAppSpec: ConnectedAppModelSpecDTO? }
+public struct ModelDownloadStartDTO: Codable, Equatable, Sendable { public let taskId, modelId: String; public let totalBytes: UInt64 }
+public struct ModelDownloadProgressDetailDTO: Codable, Equatable, Sendable { public let modelId, filePath: String; public let fileIndex, totalFiles: Int; public let fileBytesDownloaded, fileTotalBytes, overallBytesDownloaded, overallTotalBytes: UInt64; public let reused: Bool }
+public struct ModelDownloadTaskSnapshotDTO: Codable, Equatable, Sendable { public let taskId, modelId, status: String; public let progress: ModelDownloadProgressDetailDTO?; public let error: String? }
+public struct HfMlxInspectionDTO: Codable, Equatable, Sendable {
+    public let repoId, commitSha, browserUrl: String; public let gated: Bool; public let gatedNotice, license: String?; public let mlxMetadata: MlxSnapshotMetadataDTO?
+    public let artifact: ModelArtifactDTO?; public let downloadSpecs: [ModelFileSpecDTO]; public let missingIndexedShards: [String]; public let compatibility: CompatibilityVerdictDTO; public let privacyNotice: String
+}
+public struct ExtendedEvalSummaryDTO: Codable, Equatable, Sendable { public let run: EvaluationRunDTO; public let warmupRuns, samplesCollected: UInt32; public let warmTtftMedianMs, p50Ms, p95Ms: UInt64?; public let decodeTokPerSecMedian: Double? }
+public struct CompareSideResultDTO: Codable, Equatable, Sendable { public let label, artifactId, profileFingerprint, outcome, reply: String; public let latencyMs: UInt64; public let outputTokens: UInt64?; public let tokPerSec: Double?; public let error: String? }
+public struct ProfileComparisonReportDTO: Codable, Equatable, Sendable { public let comparisonId, comparedAt, prompt: String; public let baseline, candidate: CompareSideResultDTO; public let localApiFeesUsd: Double; public let costNote: String; public let referenceRateNote: String?; public let baselinePreservedNote: String }
+public struct ReadinessCheckItemDTO: Codable, Equatable, Sendable, Identifiable { public let id, label, detail: String; public let ready: Bool }
+public struct OfflineReadinessReportDTO: Codable, Equatable, Sendable { public let workflowName: String; public let readyOffline: Bool; public let items: [ReadinessCheckItemDTO]; public let summary: String }
+public struct PlatformIsolationPostureDTO: Codable, Equatable, Sendable { public let platform, level, mechanism, note: String }
+public struct MobileMeshPinnedModelDTO: Codable, Equatable, Sendable, Identifiable {
+    public let id, name, family, format: String; public let commitSha: String?; public let sizeBytes: UInt64
+    public let loaded, pinned, activeForConnectedApps, appleSiliconMlx: Bool; public let contextWindow: UInt32; public let capabilities, verifiedChecks: [String]; public let measuredTokPerSec: Double?
+}
+public struct CloudEscalationBundleDTO: Codable, Equatable, Sendable {
+    public let destinationRoute, destinationHost, targetModel, outboundPayload: String; public let includedSections, secretKinds, allowedFallbackRoutes: [String]
+    public let omittedEarlierTurns, secretsScrubbedCount, entitiesMaskedCount: Int; public let completenessWarning: String?; public let spendLimitMicroUsd: UInt64?; public let singleTurnOnly: Bool; public let approvalFingerprint: String
+}
+public struct HermesProfileStatusDTO: Codable, Equatable, Sendable, Identifiable { public let name, homeDir, configPath: String; public let isActive, providerWired, activeModelRouted, localAuxEnabled, contextMcpWired, pluginInstalled, hasMemories: Bool; public var id: String { name } }
+public struct HermesInstallationStatusDTO: Codable, Equatable, Sendable { public let detected, hasDesktopApp: Bool; public let desktopAppPath, desktopVariant: String?; public let hasCli: Bool; public let cliPath: String?; public let activeProfile: String; public let profiles: [HermesProfileStatusDTO] }
+public struct HermesWireOptionsDTO: Codable, Equatable, Sendable {
+    public let profileName: String?; public let switchActiveModel, wireContextMcp, localAuxEnabled, installPlugin: Bool
+    public init(profileName: String? = nil, switchActiveModel: Bool = true, wireContextMcp: Bool = true, localAuxEnabled: Bool = false, installPlugin: Bool = true) { self.profileName = profileName; self.switchActiveModel = switchActiveModel; self.wireContextMcp = wireContextMcp; self.localAuxEnabled = localAuxEnabled; self.installPlugin = installPlugin }
+}
+public struct HermesWireOutcomeDTO: Codable, Equatable, Sendable { public let profileName, configPath: String; public let pluginPath: String?; public let activeModelSwitched, localAuxEnabled: Bool }
+public struct HermesCloudFindingDTO: Codable, Equatable, Sendable, Identifiable { public let relativePath, severity, category, detail: String; public var id: String { "\(relativePath):\(category):\(detail)" } }
+public struct HermesCloudAuditReportDTO: Codable, Equatable, Sendable { public let profileName: String; public let scannedFiles, secretFindingCount, piiFindingCount: Int; public let clean: Bool; public let findings: [HermesCloudFindingDTO]; public let summary: String }
+public struct HermesCloudBundleFileDTO: Codable, Equatable, Sendable, Identifiable { public let relativePath, sha256: String; public let byteLen, secretsRedacted, piiMasked: Int; public var id: String { relativePath } }
+public struct HermesCloudBundleExportDTO: Codable, Equatable, Sendable { public let profileName, outputDir, exportedAt, bundleSha256, summary: String; public let files: [HermesCloudBundleFileDTO]; public let excludedFiles: [String]; public let totalSecretsRedacted, totalPiiMasked: Int }
+public struct HermesRemoteMcpLeaseSummaryDTO: Codable, Equatable, Sendable, Identifiable { public let id, label, tokenPrefix, createdAt, expiresAt: String; public let remainingMinutes: Int64; public let allowedTools: [String]; public let callCount, secretsRedactedCount: UInt64 }
+public struct HermesRemoteMcpStatusDTO: Codable, Equatable, Sendable { public let allowedByProfile: Bool; public let blockedReason: String?; public let activeLeases: [HermesRemoteMcpLeaseSummaryDTO] }
+public struct HermesRemoteMcpCreateOutcomeDTO: Codable, Equatable, Sendable { public let lease: HermesRemoteMcpLeaseSummaryDTO; public let oneTimeToken, sshTunnelCommand, tailscaleServeCommand, remoteHermesYamlSnippet: String }
+public struct HermesRemoteMcpValidatedDTO: Codable, Equatable, Sendable { public let leaseId, label: String; public let allowedTools: [String] }
+public struct SkillCatalogEntryDTO: Codable, Equatable, Sendable, Identifiable { public let name, description, source, path: String; public let userInvocable, disableModelInvocation: Bool; public let byteLen: Int; public var id: String { name } }
+public struct LoadedSkillReceiptDTO: Codable, Equatable, Sendable, Identifiable { public let name, source, status, sha256Prefix: String; public let byteLen: Int; public let detail: String; public var id: String { "\(name):\(status):\(sha256Prefix)" } }
+public struct LoadedAgentsFileDTO: Codable, Equatable, Sendable, Identifiable { public let label, sha256Prefix: String; public let byteLen: Int; public let truncated: Bool; public let blockedSecrets: [String]; public var id: String { label } }
+public struct LocalGroundingResultDTO: Codable, Equatable, Sendable { public let injectedSystemBlock: String; public let loadedSkills: [LoadedSkillReceiptDTO]; public let loadedAgentsFiles: [LoadedAgentsFileDTO]; public let estimatedTokens: Int }
+public struct CompactionTurnInputDTO: Codable, Equatable, Sendable { public let user: String; public let assistant: String?; public init(user: String, assistant: String?) { self.user = user; self.assistant = assistant } }
+public struct ContextBudgetReportDTO: Codable, Equatable, Sendable { public let systemTokens, compactedSummaryTokens, recentTurnsTokens, totalTokens, contextWindow, utilizationPct, recommendedCompactTurnCount: Int; public let shouldAutoCompact: Bool }
+public struct ToolHealOutcomeDTO: Codable, Equatable, Sendable { public let dataUtf8: String; public let healedCount, strippedMarkupCount, blockedExecutionCount: Int; public let blockedSecretKinds: [String] }
+public struct LeanLocalPruneOutcomeDTO: Codable, Equatable, Sendable { public let dataUtf8: String; public let originalToolCount, keptToolCount, estimatedTokensSaved: Int; public let droppedToolNames: [String] }
+public struct RecipeTurnInputDTO: Codable, Equatable, Sendable { public let user: String; public let assistant, thinking, rejectedAssistant: String?; public init(user: String, assistant: String?, thinking: String? = nil, rejectedAssistant: String? = nil) { self.user = user; self.assistant = assistant; self.thinking = thinking; self.rejectedAssistant = rejectedAssistant } }
+public struct RecipeConversationInputDTO: Codable, Equatable, Sendable { public let id, title: String; public let systemPrompt: String?; public let turns: [RecipeTurnInputDTO]; public init(id: String, title: String, systemPrompt: String? = nil, turns: [RecipeTurnInputDTO]) { self.id = id; self.title = title; self.systemPrompt = systemPrompt; self.turns = turns } }
+public struct TraceWarningDTO: Codable, Equatable, Sendable, Identifiable { public let code, source, detail: String; public var id: String { "\(code):\(source):\(detail)" } }
+public struct DataRecipeBuildReportDTO: Codable, Equatable, Sendable { public let format: String; public let rowCount, duplicateRowsDropped, secretsRedactedCount, piiEntitiesMaskedCount, totalTokens, p50Tokens, p95Tokens: Int; public let datasetSha256: String; public let outputPath: String?; public let previewLines: [String]; public let warnings: [TraceWarningDTO]; public let mlxLoraCommand: String }
+public struct QuantParetoRankDTO: Codable, Equatable, Sendable, Identifiable { public let candidateId, quantLabel, badge, rationale: String; public let isUnslothDynamic, isImatrix, fitsRam, fitsDisk, recommended: Bool; public let paretoScore: UInt32; public var id: String { candidateId } }
+public struct AppleSiliconLoraPlanDTO: Codable, Equatable, Sendable { public let baseWeightsBytes, loraAdaptersBytes, optimizerStatesBytes, activationsKvBytes, totalRequiredBytes, usableGpuMemoryBytes: UInt64; public let fits, evictResidentChatFirst: Bool; public let recommendedRank, recommendedLoraLayers, recommendedBatchSize, recommendedMaxSeqLen: UInt32; public let summary, mlxCommand: String }
+public struct MatrixCapabilitiesDTO: Codable, Equatable, Sendable { public let images, tools, streaming, reasoningEffort: Bool }
+public struct MatrixModelEntryDTO: Codable, Equatable, Sendable, Identifiable { public let id, displayName, family, role, status, runtime, format, repo, revision, primaryFile, license, summary: String; public let builtInModelName, sha256: String?; public let platforms, backends: [String]; public let downloadGB, workingMemoryGB: Double; public let minRamGiB, minVramGiB, minFreeDiskGiB, contextTokens: UInt32; public let minChipTier: UInt8; public let capabilities: MatrixCapabilitiesDTO }
+public struct EvaluatedMatrixModelDTO: Codable, Equatable, Sendable, Identifiable { public let model: MatrixModelEntryDTO; public let recommended: Bool; public let recommendedRoles: [String]; public let fitsRam, fitsVram, fitsDisk: Bool; public let fitNote: String; public var id: String { model.id } }
+public struct MachineMatrixResolutionDTO: Codable, Equatable, Sendable { public let matrixRevision, matchedTierId, matchedTierLabel, platform, guidance: String; public let defaultModelId: String?; public let recommendedByRole: [String: String]; public let recommendedModels, allowedModels: [EvaluatedMatrixModelDTO]; public let diskConstrainedIds: [String] }
+public struct RepetitionGuardResultDTO: Codable, Equatable, Sendable { public let loopDetected: Bool; public let cleanedText: String; public let trimmedTokens: Int; public let reason: String?; public let suggestedPresencePenalty: Float? }
+public struct AdoptableWeightCandidateDTO: Codable, Equatable, Sendable, Identifiable { public let id, source, displayName, format, path: String; public let sizeBytes: UInt64; public let alreadyPinned, fitsRam: Bool }
+public struct AgentSessionImportReportDTO: Codable, Equatable, Sendable { public let conversations: [RecipeConversationInputDTO]; public let sourcesScanned: [String]; public let filesScanned, secretsRedacted, piiMasked: Int }
+public struct PrefixCacheDiagnosticDTO: Codable, Equatable, Sendable { public let promptTokens, cachedTokens: UInt64?; public let hitRatePct: UInt8?; public let stablePrefixMessages: Int; public let cacheBusters: [String] }
+public struct LoraMetricsPointDTO: Codable, Equatable, Sendable, Identifiable { public let iter: UInt32; public let trainLoss, valLoss, tokensPerSec: Double?; public let etaSeconds: UInt64?; public var id: UInt32 { iter } }
+public struct LoraPromotionDecisionDTO: Codable, Equatable, Sendable { public let promoteRecommended: Bool; public let qualityDeltaPct, speedRatio: Double; public let summary: String }
+public struct SpeculativeQualificationReportDTO: Codable, Equatable, Sendable { public let keepEnabled: Bool; public let baselineTokPerSec, draftTokPerSec, speedupRatio: Double; public let summary: String }
+public struct LocalRoutineSpecDTO: Codable, Equatable, Sendable, Identifiable {
+    public let id, title, scheduleCron, prompt: String; public let allowWebResearch, enabled: Bool; public let lastRunAt, lastSummary: String?
+    public init(id: String = UUID().uuidString, title: String, scheduleCron: String, prompt: String, allowWebResearch: Bool, enabled: Bool = true, lastRunAt: String? = nil, lastSummary: String? = nil) { self.id = id; self.title = title; self.scheduleCron = scheduleCron; self.prompt = prompt; self.allowWebResearch = allowWebResearch; self.enabled = enabled; self.lastRunAt = lastRunAt; self.lastSummary = lastSummary }
+}
+public struct RoutineExecutionPlanDTO: Codable, Equatable, Sendable { public let routineId, networkMode, redactedQuery, note: String; public let webSearchAllowed, routeViaTor: Bool; public let redactedEntities: Int }
+
 public extension CloakFFI {
-    static func inspectGGUF(at path: String) throws -> GGUFMetadata {
-        struct R: Encodable { let path: String }; return try invoke("gguf.inspect", params: R(path: path))
+    static func inspectGGUF(at path: String) throws -> GGUFMetadata { struct R: Encodable { let path: String }; return try invoke("gguf.inspect", params: R(path: path)) }
+    static func inspectLocalGGUF(at path: String, hostRamBytes: UInt64, hostFreeDiskBytes: UInt64? = nil) throws -> ModelArtifactDTO { struct R: Encodable { let path: String; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }; return try invoke("models.inspect_local_gguf", params: R(path: path, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes)) }
+    static func inspectHFRepo(repoRef: String, preferredFile: String? = nil, securityProfile: String, offlineSessionEnforced: Bool, bearerToken: String? = nil, hostRamBytes: UInt64, hostFreeDiskBytes: UInt64? = nil) throws -> HfRepoInspectionDTO {
+        struct R: Encodable { let repoRef: String; let preferredFile: String?; let securityProfile: String; let offlineSessionEnforced: Bool; let bearerToken: String?; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }
+        return try invoke("models.inspect_hf_repo", params: R(repoRef: repoRef, preferredFile: preferredFile, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced, bearerToken: bearerToken, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes))
     }
-    static func recommendedModels(ramBytes: UInt64, engineBuild: UInt32? = nil) throws -> [CatalogModelPick] {
-        struct R: Encodable { let ramBytes: UInt64; let engineBuild: UInt32? }; return try invoke("models.recommended", params: R(ramBytes: ramBytes, engineBuild: engineBuild))
+    static func searchHFGGUF(query: String, limit: Int = 10, securityProfile: String, offlineSessionEnforced: Bool) throws -> HfSearchResponseDTO { struct R: Encodable { let query: String; let limit: Int; let securityProfile: String; let offlineSessionEnforced: Bool }; return try invoke("models.search_hf_gguf", params: R(query: query, limit: limit, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced)) }
+    static func listPinnedArtifacts(dataDir: String? = nil) throws -> PinnedArtifactStoreDTO { struct R: Encodable { let dataDir: String? }; return try invoke("models.list_pinned_artifacts", params: R(dataDir: dataDir)) }
+    static func pinArtifact(_ artifact: ModelArtifactDTO, dataDir: String? = nil) throws -> PinnedArtifactStoreDTO { struct R: Encodable { let dataDir: String?; let artifact: ModelArtifactDTO }; struct O: Decodable { let addedSideBySide: Bool; let store: PinnedArtifactStoreDTO }; return try (invoke("models.pin_artifact", params: R(dataDir: dataDir, artifact: artifact)) as O).store }
+    static func removePinnedArtifact(id: String, dataDir: String? = nil) throws -> PinnedArtifactStoreDTO { struct R: Encodable { let dataDir: String?; let artifactId: String }; struct O: Decodable { let removed: Bool; let store: PinnedArtifactStoreDTO }; return try (invoke("models.remove_pinned_artifact", params: R(dataDir: dataDir, artifactId: id)) as O).store }
+    static func setActivePinnedArtifact(id: String?, dataDir: String? = nil) throws -> PinnedArtifactStoreDTO { struct R: Encodable { let dataDir: String?; let artifactId: String? }; return try invoke("models.set_active_pinned_artifact", params: R(dataDir: dataDir, artifactId: id)) }
+    static func smokeCheckLoopback(baseURL: String, modelID: String, artifactID: String, hardwareSummary: String, runJSONFixture: Bool = true, dataDir: String? = nil) throws -> SmokeCheckResponseDTO {
+        struct R: Encodable { let dataDir: String?; let baseUrl, modelId, artifactId, hardwareSummary: String; let runJsonFixture: Bool }
+        return try invoke("models.smoke_check_loopback", params: R(dataDir: dataDir, baseUrl: baseURL, modelId: modelID, artifactId: artifactID, hardwareSummary: hardwareSummary, runJsonFixture: runJSONFixture))
     }
-    static func loadUserModelOverrides(path: String? = nil) throws -> UserModelOverridesReport {
-        struct R: Encodable { let path: String? }; return try invoke("models.user_overrides", params: R(path: path))
+    static func startCustomModelDownload(modelsDir: String, modelID: String, files: [ModelFileSpecDTO]) throws -> ModelDownloadStartDTO { struct R: Encodable { let modelsDir, modelId: String; let files: [ModelFileSpecDTO] }; return try invoke("models.download_start", params: R(modelsDir: modelsDir, modelId: modelID, files: files)) }
+    static func pollCustomModelDownload(taskID: String) throws -> ModelDownloadTaskSnapshotDTO { struct R: Encodable { let taskId: String }; return try invoke("models.download_progress", params: R(taskId: taskID)) }
+    static func cancelCustomModelDownload(taskID: String) throws -> Bool { struct R: Encodable { let taskId: String }; struct O: Decodable { let cancelled: Bool }; return try (invoke("models.download_cancel", params: R(taskId: taskID)) as O).cancelled }
+    static func inspectLocalMLX(dir: String, hostRamBytes: UInt64, hostFreeDiskBytes: UInt64? = nil) throws -> ModelArtifactDTO { struct R: Encodable { let dir: String; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }; return try invoke("models.inspect_local_mlx", params: R(dir: dir, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes)) }
+    static func inspectHFMLXRepo(repoRef: String, securityProfile: String, offlineSessionEnforced: Bool, hostRamBytes: UInt64, hostFreeDiskBytes: UInt64? = nil) throws -> HfMlxInspectionDTO { struct R: Encodable { let repoRef, securityProfile: String; let offlineSessionEnforced: Bool; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }; return try invoke("models.inspect_hf_mlx_repo", params: R(repoRef: repoRef, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes)) }
+    static func searchHFMLX(query: String, limit: Int = 8, securityProfile: String, offlineSessionEnforced: Bool) throws -> HfSearchResponseDTO { struct R: Encodable { let query: String; let limit: Int; let securityProfile: String; let offlineSessionEnforced: Bool }; return try invoke("models.search_hf_mlx", params: R(query: query, limit: limit, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced)) }
+    static func runExtendedEval(baseURL: String, modelID: String, artifactID: String, profile: ExecutionProfileDTO, hardwareSummary: String, dataDir: String? = nil) throws -> ExtendedEvalSummaryDTO {
+        struct R: Encodable { let dataDir: String?; let baseUrl, modelId, artifactId, hardwareSummary: String; let profile: ExecutionProfileDTO; let warmupRuns, sampleRuns: UInt32; let runJsonFixture, runToolFixture, persist: Bool }
+        return try invoke("models.extended_eval", params: R(dataDir: dataDir, baseUrl: baseURL, modelId: modelID, artifactId: artifactID, hardwareSummary: hardwareSummary, profile: profile, warmupRuns: 1, sampleRuns: 3, runJsonFixture: true, runToolFixture: true, persist: true))
     }
-    static func checkModelUpdates(profile: String, modelsDir: String, baseURL: String? = nil) throws -> [ModelUpdateInfo] {
-        struct R: Encodable { let profile, modelsDir: String; let baseUrl: String? }; return try invoke("models.check_updates", params: R(profile: profile, modelsDir: modelsDir, baseUrl: baseURL))
+    static func compareProfiles(prompt: String, baselineLabel: String, baselineArtifactID: String, baselineBaseURL: String, baselineModelID: String, baselineFingerprint: String, candidateLabel: String, candidateArtifactID: String, candidateBaseURL: String, candidateModelID: String, candidateFingerprint: String) throws -> ProfileComparisonReportDTO {
+        struct T: Encodable { let label, artifactId, baseUrl, modelId, profileFingerprint: String }; struct R: Encodable { let prompt: String; let baseline, candidate: T; let maxTokens: UInt32; let referenceUsdPerMillionTokens: Double }
+        return try invoke("models.compare_profiles", params: R(prompt: prompt, baseline: T(label: baselineLabel, artifactId: baselineArtifactID, baseUrl: baselineBaseURL, modelId: baselineModelID, profileFingerprint: baselineFingerprint), candidate: T(label: candidateLabel, artifactId: candidateArtifactID, baseUrl: candidateBaseURL, modelId: candidateModelID, profileFingerprint: candidateFingerprint), maxTokens: 192, referenceUsdPerMillionTokens: 3.0))
     }
-    static func kvCacheStatus(dir: String? = nil, maxBytes: UInt64? = nil) throws -> EncryptedKVCacheStatus {
-        struct R: Encodable { let dir: String?; let maxBytes: UInt64? }; return try invoke("kv_cache.status", params: R(dir: dir, maxBytes: maxBytes))
+    static func checkOfflineReadiness(workflowName: String, securityProfile: String, offlineSessionEnforced: Bool, hasVerifiedLocalModel: Bool, activeModelLabel: String?, localEngineAvailable: Bool, ragFolderCount: Int, requiresRagFolders: Bool, offlineDatasetCount: Int, requiresOfflineDataset: Bool) throws -> OfflineReadinessReportDTO {
+        struct R: Encodable { let workflowName, securityProfile: String; let offlineSessionEnforced, hasVerifiedLocalModel: Bool; let activeModelLabel: String?; let localEngineAvailable: Bool; let ragFolderCount: Int; let requiresRagFolders: Bool; let offlineDatasetCount: Int; let requiresOfflineDataset: Bool }
+        return try invoke("models.offline_readiness", params: R(workflowName: workflowName, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced, hasVerifiedLocalModel: hasVerifiedLocalModel, activeModelLabel: activeModelLabel, localEngineAvailable: localEngineAvailable, ragFolderCount: ragFolderCount, requiresRagFolders: requiresRagFolders, offlineDatasetCount: offlineDatasetCount, requiresOfflineDataset: requiresOfflineDataset))
     }
-    @discardableResult
-    static func shredKVCache(dir: String? = nil) throws -> Int {
-        struct R: Encodable { let dir: String? }; struct O: Decodable { let shredded: Int }; return try (invoke("kv_cache.shred_all", params: R(dir: dir)) as O).shredded
+    static func platformIsolationPosture() throws -> PlatformIsolationPostureDTO { try invoke("models.platform_isolation_posture") }
+    static func mobileCompanionPinnedModels(dataDir: String? = nil) throws -> [MobileMeshPinnedModelDTO] { struct R: Encodable { let dataDir: String? }; return try invoke("models.export_mobile_mesh_models", params: R(dataDir: dataDir)) }
+    static func exportModelRecipeJSON(artifactID: String, sourceDeviceLabel: String, dataDir: String? = nil) throws -> String {
+        let req = try encodeJSON(["dataDir": dataDir as Any, "artifactId": artifactID, "sourceDeviceLabel": sourceDeviceLabel].compactMapValues { $0 as? String })
+        return String(data: try invokeRawJSONData("models.export_recipe_bundle", rawParamsJSON: req), encoding: .utf8) ?? "{}"
+    }
+    static func importModelRecipeJSON(_ recipeJSON: String, dataDir: String? = nil) throws -> PinnedArtifactStoreDTO { struct R: Encodable { let dataDir: String?; let recipeJson: String }; struct O: Decodable { let store: PinnedArtifactStoreDTO }; return try (invoke("models.import_recipe_bundle", params: R(dataDir: dataDir, recipeJson: recipeJSON)) as O).store }
+    static func recommendedModels(ramBytes: UInt64, engineBuild: UInt32? = nil) throws -> [CatalogModelPick] { struct R: Encodable { let ramBytes: UInt64; let engineBuild: UInt32? }; return try invoke("models.recommended", params: R(ramBytes: ramBytes, engineBuild: engineBuild)) }
+    static func loadUserModelOverrides(path: String? = nil) throws -> UserModelOverridesReport { struct R: Encodable { let path: String? }; return try invoke("models.user_overrides", params: R(path: path)) }
+    static func checkModelUpdates(profile: String, modelsDir: String, baseURL: String? = nil) throws -> [ModelUpdateInfo] { struct R: Encodable { let profile, modelsDir: String; let baseUrl: String? }; return try invoke("models.check_updates", params: R(profile: profile, modelsDir: modelsDir, baseUrl: baseURL)) }
+    static func kvCacheStatus(dir: String? = nil, maxBytes: UInt64? = nil) throws -> EncryptedKVCacheStatus { struct R: Encodable { let dir: String?; let maxBytes: UInt64? }; return try invoke("kv_cache.status", params: R(dir: dir, maxBytes: maxBytes)) }
+    @discardableResult static func shredKVCache(dir: String? = nil) throws -> Int { struct R: Encodable { let dir: String? }; struct O: Decodable { let shredded: Int }; return try (invoke("kv_cache.shred_all", params: R(dir: dir)) as O).shredded }
+    static func hermesStatus(home: String, openAIBaseURL: String, contextMCPURL: String, searchDirs: [String]? = nil, checkAppBundles: Bool = true) throws -> HermesInstallationStatusDTO { struct R: Encodable { let home, openaiBaseUrl, contextMcpUrl: String; let searchDirs: [String]?; let checkAppBundles: Bool }; return try invoke("agents.hermes_status", params: R(home: home, openaiBaseUrl: openAIBaseURL, contextMcpUrl: contextMCPURL, searchDirs: searchDirs, checkAppBundles: checkAppBundles)) }
+    static func wireHermes(options: HermesWireOptionsDTO, apiKey: String, baseURL: String, openAIBaseURL: String, contextMCPURL: String, home: String, backupDir: String? = nil) throws -> HermesWireOutcomeDTO { struct R: Encodable { let options: HermesWireOptionsDTO; let apiKey, baseUrl, openaiBaseUrl, contextMcpUrl, home: String; let backupDir: String? }; return try invoke("agents.wire_hermes", params: R(options: options, apiKey: apiKey, baseUrl: baseURL, openaiBaseUrl: openAIBaseURL, contextMcpUrl: contextMCPURL, home: home, backupDir: backupDir)) }
+    @discardableResult static func unwireHermes(profileName: String? = nil, home: String, backupDir: String? = nil) throws -> Bool { struct R: Encodable { let profileName: String?; let home: String; let backupDir: String? }; struct O: Decodable { let changed: Bool }; return try (invoke("agents.unwire_hermes", params: R(profileName: profileName, home: home, backupDir: backupDir)) as O).changed }
+    static func auditHermesCloudMigration(profileName: String? = nil, home: String) throws -> HermesCloudAuditReportDTO { struct R: Encodable { let profileName: String?; let home: String }; return try invoke("agents.audit_hermes_cloud_migration", params: R(profileName: profileName, home: home)) }
+    static func exportHermesCloudBundle(profileName: String? = nil, home: String, outputDir: String, maskPII: Bool = true, privateWords: [String] = []) throws -> HermesCloudBundleExportDTO { struct R: Encodable { let profileName: String?; let home, outputDir: String; let maskPii: Bool; let privateWords: [String] }; return try invoke("agents.export_hermes_cloud_bundle", params: R(profileName: profileName, home: home, outputDir: outputDir, maskPii: maskPII, privateWords: privateWords)) }
+    static func hermesRemoteMCPStatus(dataDir: String? = nil, securityProfile: String, offlineSessionEnforced: Bool) throws -> HermesRemoteMcpStatusDTO { struct R: Encodable { let dataDir: String?; let securityProfile: String; let offlineSessionEnforced: Bool }; return try invoke("agents.hermes_remote_mcp_status", params: R(dataDir: dataDir, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced)) }
+    static func createHermesRemoteMCPLease(dataDir: String? = nil, doorPort: UInt16, label: String, ttlMinutes: UInt32 = 60, allowMemory: Bool = false, allowWriteDraft: Bool = false, securityProfile: String, offlineSessionEnforced: Bool) throws -> HermesRemoteMcpCreateOutcomeDTO { struct R: Encodable { let dataDir: String?; let doorPort: UInt16; let label: String; let ttlMinutes: UInt32; let allowMemory, allowWriteDraft: Bool; let securityProfile: String; let offlineSessionEnforced: Bool }; return try invoke("agents.hermes_remote_mcp_create", params: R(dataDir: dataDir, doorPort: doorPort, label: label, ttlMinutes: ttlMinutes, allowMemory: allowMemory, allowWriteDraft: allowWriteDraft, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced)) }
+    @discardableResult static func revokeHermesRemoteMCPLease(dataDir: String? = nil, leaseID: String? = nil) throws -> Int { struct R: Encodable { let dataDir, leaseId: String? }; struct O: Decodable { let revoked: Int }; return try (invoke("agents.hermes_remote_mcp_revoke", params: R(dataDir: dataDir, leaseId: leaseID)) as O).revoked }
+    static func validateHermesRemoteMCPToken(dataDir: String? = nil, token: String, securityProfile: String, offlineSessionEnforced: Bool) throws -> HermesRemoteMcpValidatedDTO? { struct R: Encodable { let dataDir: String?; let token, securityProfile: String; let offlineSessionEnforced: Bool }; return try invoke("agents.hermes_remote_mcp_validate", params: R(dataDir: dataDir, token: token, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced)) }
+    static func scrubAndRecordHermesRemoteMCP(dataDir: String? = nil, leaseID: String, jsonUTF8: String) throws -> (jsonUTF8: String, secretsRedacted: Int) { struct R: Encodable { let dataDir: String?; let leaseId, jsonUtf8: String }; struct O: Decodable { let jsonUtf8: String; let secretsRedacted: Int }; let out: O = try invoke("agents.hermes_remote_mcp_scrub_and_record", params: R(dataDir: dataDir, leaseId: leaseID, jsonUtf8: jsonUTF8)); return (out.jsonUtf8, out.secretsRedacted) }
+    static func listLocalSkills(homeDir: String, dataDir: String? = nil) throws -> [SkillCatalogEntryDTO] {
+        struct R: Encodable { let homeDir: String; let dataDir: String? }; return try invoke("local_ai.list_skills", params: R(homeDir: homeDir, dataDir: dataDir))
+    }
+    static func resolveLocalGrounding(homeDir: String, dataDir: String, projectFolders: [String], threadUserMessages: [String], contextWindowTokens: UInt32, includeAgentsMd: Bool = true) throws -> LocalGroundingResultDTO {
+        struct R: Encodable { let homeDir, dataDir: String; let projectFolders, threadUserMessages: [String]; let contextWindowTokens: UInt32; let includeAgentsMd: Bool }
+        return try invoke("local_ai.resolve_grounding", params: R(homeDir: homeDir, dataDir: dataDir, projectFolders: projectFolders, threadUserMessages: threadUserMessages, contextWindowTokens: contextWindowTokens, includeAgentsMd: includeAgentsMd))
+    }
+    static func estimateLocalContextBudget(systemText: String, compactedSummary: String?, recentTurns: [CompactionTurnInputDTO], draftPrompt: String?, contextWindow: UInt32) throws -> ContextBudgetReportDTO {
+        struct R: Encodable { let systemText: String; let compactedSummary: String?; let recentTurns: [CompactionTurnInputDTO]; let draftPrompt: String?; let contextWindow: UInt32 }
+        return try invoke("local_ai.context_budget", params: R(systemText: systemText, compactedSummary: compactedSummary, recentTurns: recentTurns, draftPrompt: draftPrompt, contextWindow: contextWindow))
+    }
+    static func buildCompactionPrompt(turns: [CompactionTurnInputDTO], priorSummary: String?) throws -> String {
+        struct R: Encodable { let turns: [CompactionTurnInputDTO]; let priorSummary: String? }; struct O: Decodable { let prompt: String }
+        return try (invoke("local_ai.compaction_prompt", params: R(turns: turns, priorSummary: priorSummary)) as O).prompt
+    }
+    static func fallbackExtractiveCompaction(turns: [CompactionTurnInputDTO], priorSummary: String?, maxChars: Int = 1800) throws -> String {
+        struct R: Encodable { let turns: [CompactionTurnInputDTO]; let priorSummary: String?; let maxChars: Int }; struct O: Decodable { let summary: String }
+        return try (invoke("local_ai.fallback_compact", params: R(turns: turns, priorSummary: priorSummary, maxChars: maxChars)) as O).summary
+    }
+    static func healLocalToolCalls(completionJSON: String, declaredTools: [String], scanSecrets: Bool = true) throws -> ToolHealOutcomeDTO {
+        struct R: Encodable { let completionJson: String; let declaredTools: [String]; let scanSecrets: Bool }; return try invoke("local_ai.heal_tool_calls", params: R(completionJson: completionJSON, declaredTools: declaredTools, scanSecrets: scanSecrets))
+    }
+    static func stripLeakedToolMarkup(_ text: String) throws -> (cleaned: String, strippedCount: Int) {
+        struct R: Encodable { let text: String }; struct O: Decodable { let cleaned: String; let strippedCount: Int }; let out: O = try invoke("local_ai.strip_tool_markup", params: R(text: text)); return (out.cleaned, out.strippedCount)
+    }
+    static func pruneLeanLocalRequest(requestJSON: String, extraAllowed: [String] = []) throws -> LeanLocalPruneOutcomeDTO {
+        struct R: Encodable { let requestJson: String; let extraAllowed: [String] }; return try invoke("local_ai.prune_lean_local", params: R(requestJson: requestJSON, extraAllowed: extraAllowed))
+    }
+    static func buildLocalDataRecipe(format: String, conversations: [RecipeConversationInputDTO], sourceFiles: [String], dataDir: String?, includeTaskmarketPlaybooks: Bool, scrubSecrets: Bool, maskPII: Bool, privateWords: [String], includeThinking: Bool, hostRamBytes: UInt64, outputPath: String?) throws -> DataRecipeBuildReportDTO {
+        struct R: Encodable { let format: String; let conversations: [RecipeConversationInputDTO]; let sourceFiles: [String]; let dataDir: String?; let includeTaskmarketPlaybooks, scrubSecrets, maskPii: Bool; let privateWords: [String]; let includeThinking: Bool; let hostRamBytes: UInt64; let outputPath: String? }
+        return try invoke("local_ai.build_data_recipe", params: R(format: format, conversations: conversations, sourceFiles: sourceFiles, dataDir: dataDir, includeTaskmarketPlaybooks: includeTaskmarketPlaybooks, scrubSecrets: scrubSecrets, maskPii: maskPII, privateWords: privateWords, includeThinking: includeThinking, hostRamBytes: hostRamBytes, outputPath: outputPath))
+    }
+    static func rankGGUFPareto(candidates: [HfGgufCandidateDTO], hostRamBytes: UInt64, hostFreeDiskBytes: UInt64?) throws -> [QuantParetoRankDTO] {
+        struct R: Encodable { let candidates: [HfGgufCandidateDTO]; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }; return try invoke("local_ai.rank_gguf_pareto", params: R(candidates: candidates, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes))
+    }
+    static func estimateAppleSiliconLoraPlan(modelWeightBytes: UInt64, contextLength: UInt32, hostRamBytes: UInt64, residentChatBytes: UInt64 = 0, loraRank: UInt32 = 16, batchSize: UInt32 = 1, quantBits: UInt8 = 4) throws -> AppleSiliconLoraPlanDTO {
+        struct R: Encodable { let modelWeightBytes: UInt64; let contextLength: UInt32; let hostRamBytes, residentChatBytes: UInt64; let loraRank, batchSize: UInt32; let quantBits: UInt8 }
+        return try invoke("local_ai.estimate_lora_plan", params: R(modelWeightBytes: modelWeightBytes, contextLength: contextLength, hostRamBytes: hostRamBytes, residentChatBytes: residentChatBytes, loraRank: loraRank, batchSize: batchSize, quantBits: quantBits))
+    }
+    static func resolveModelMatrix(dataDir: String? = nil, platform: String? = nil, ramGiB: UInt32? = nil, vramGiB: UInt32? = nil, backend: String? = nil, chipTier: UInt8 = 0, freeDiskGiB: UInt32? = nil) throws -> MachineMatrixResolutionDTO {
+        struct R: Encodable { let dataDir, platform, backend: String?; let ramGib, vramGib, freeDiskGib: UInt32?; let chipTier: UInt8 }
+        return try invoke("local_ai.resolve_model_matrix", params: R(dataDir: dataDir, platform: platform, backend: backend, ramGib: ramGiB, vramGib: vramGiB, freeDiskGib: freeDiskGiB, chipTier: chipTier))
+    }
+    static func applyThinkingBudget(requestJSON: String, budgetTokens: UInt32?) throws -> (dataUtf8: String, applied: Bool) {
+        struct R: Encodable { let requestJson: String; let budgetTokens: UInt32? }; struct O: Decodable { let dataUtf8: String; let applied: Bool }; let o: O = try invoke("local_ai.apply_thinking_budget", params: R(requestJson: requestJSON, budgetTokens: budgetTokens)); return (o.dataUtf8, o.applied)
+    }
+    static func cutThoughtContinuation(partial: String) throws -> String {
+        struct R: Encodable { let partial: String }; struct O: Decodable { let continuation: String }; return try (invoke("local_ai.cut_thought_continuation", params: R(partial: partial)) as O).continuation
+    }
+    static func guardRepetitionLoop(_ text: String) throws -> RepetitionGuardResultDTO {
+        struct R: Encodable { let text: String }; return try invoke("local_ai.guard_repetition_loop", params: R(text: text))
+    }
+    static func guardCompletionLoops(completionJSON: String) throws -> (dataUtf8: String, trimmedTokens: Int) {
+        struct R: Encodable { let completionJson: String }; struct O: Decodable { let dataUtf8: String; let trimmedTokens: Int }; let o: O = try invoke("local_ai.guard_completion_loops", params: R(completionJson: completionJSON)); return (o.dataUtf8, o.trimmedTokens)
+    }
+    static func scanAdoptableWeights(homeDir: String, dataDir: String? = nil, hostRamBytes: UInt64) throws -> [AdoptableWeightCandidateDTO] {
+        struct R: Encodable { let homeDir: String; let dataDir: String?; let hostRamBytes: UInt64 }; return try invoke("local_ai.scan_adoptable_weights", params: R(homeDir: homeDir, dataDir: dataDir, hostRamBytes: hostRamBytes))
+    }
+    static func adoptWeightZeroCopy(sourcePath: String, dataDir: String? = nil, hostRamBytes: UInt64, freeDiskBytes: UInt64? = nil) throws -> ModelArtifactDTO {
+        struct R: Encodable { let sourcePath: String; let dataDir: String?; let hostRamBytes: UInt64; let freeDiskBytes: UInt64? }; return try invoke("local_ai.adopt_weight_zero_copy", params: R(sourcePath: sourcePath, dataDir: dataDir, hostRamBytes: hostRamBytes, freeDiskBytes: freeDiskBytes))
+    }
+    static func importExternalAgentSessions(homeDir: String, sources: [String] = [], scrubSecrets: Bool = true, maskPII: Bool = true, privateWords: [String] = [], maxSessions: Int = 15) throws -> AgentSessionImportReportDTO {
+        struct R: Encodable { let homeDir: String; let sources: [String]; let scrubSecrets, maskPii: Bool; let privateWords: [String]; let maxSessions: Int }; return try invoke("local_ai.import_agent_sessions", params: R(homeDir: homeDir, sources: sources, scrubSecrets: scrubSecrets, maskPii: maskPII, privateWords: privateWords, maxSessions: maxSessions))
+    }
+    static func parseLoraMetricLine(_ line: String, totalIters: UInt32, step1StartedMs: UInt64?, nowMs: UInt64) throws -> LoraMetricsPointDTO? {
+        struct R: Encodable { let line: String; let totalIters: UInt32; let step1StartedMs: UInt64?; let nowMs: UInt64 }; return try invoke("local_ai.lora_parse_metric", params: R(line: line, totalIters: totalIters, step1StartedMs: step1StartedMs, nowMs: nowMs))
+    }
+    static func evaluateLoraPromotion(basePassPct: Double, adapterPassPct: Double, baseTps: Double, adapterTps: Double) throws -> LoraPromotionDecisionDTO {
+        struct R: Encodable { let basePassPct, adapterPassPct, baseTps, adapterTps: Double }; return try invoke("local_ai.lora_evaluate_promotion", params: R(basePassPct: basePassPct, adapterPassPct: adapterPassPct, baseTps: baseTps, adapterTps: adapterTps))
+    }
+    static func qualifySpeculativeLoopback(baseURL: String, targetModel: String, draftModel: String) throws -> SpeculativeQualificationReportDTO {
+        struct R: Encodable { let baseUrl, targetModel, draftModel: String }; return try invoke("local_ai.speculative_qualify", params: R(baseUrl: baseURL, targetModel: targetModel, draftModel: draftModel))
+    }
+    static func localAIMcpToolDefsJSON() throws -> Data { try invokeRawJSONData("local_ai.mcp_tool_defs") }
+    static func localAIMcpDispatch(dataDir: String?, homeDir: String?, name: String, argumentsJSON: Data, profile: String) throws -> Data {
+        var obj: [String: Any] = ["name": name, "profile": profile]
+        if let dataDir { obj["dataDir"] = dataDir }; if let homeDir { obj["homeDir"] = homeDir }
+        if let argsObj = try? JSONSerialization.jsonObject(with: argumentsJSON) { obj["arguments"] = argsObj }
+        return try invokeRawJSONData("local_ai.mcp_dispatch", rawParamsJSON: String(data: try JSONSerialization.data(withJSONObject: obj), encoding: .utf8) ?? "{}")
     }
 }

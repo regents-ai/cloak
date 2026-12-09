@@ -243,7 +243,8 @@ impl ProviderHealth {
     }
 
     pub fn failover(&self, primary: DoorRoute, preset: SmartPrivatePreset, profile: SecurityProfile, now: Instant) -> Vec<DoorRoute> {
-        if !primary.is_cloud() { return Vec::new(); }
+        // OrbioIncognito must fail closed and never silently downgrade to non-attested cloud routes.
+        if !primary.is_cloud() || primary == DoorRoute::OrbioIncognito { return Vec::new(); }
         let core = core_preset_order(preset);
         let mut routes = self.plan(preset, profile, |r| core.contains(&r), now);
         routes.retain(|&r| r != primary);
@@ -251,7 +252,7 @@ impl ProviderHealth {
     }
 
     pub fn failover_all(&self, primary: DoorRoute, preset: SmartPrivatePreset, profile: SecurityProfile, ready: impl Fn(DoorRoute) -> bool, now: Instant) -> Vec<DoorRoute> {
-        if !primary.is_cloud() { return Vec::new(); }
+        if !primary.is_cloud() || primary == DoorRoute::OrbioIncognito { return Vec::new(); }
         let mut routes = self.plan(preset, profile, ready, now);
         routes.retain(|&r| r != primary);
         routes

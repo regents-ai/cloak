@@ -12,3 +12,4 @@ export const [platformLabel, deviceNoun, secretAccountLabel, secretBackingName, 
 export const updatesHeading = (p: CloakPlatform) => `${META[p][0]} updates`;
 export const updatesCheckingLabel = (p: CloakPlatform) => `Checking for a ${META[p][0]} update…`;
 export const supportsWsl2 = (p: CloakPlatform) => p === "windows";
+export const fileManagerLabel = (p: CloakPlatform) => (p === "windows" ? "File Explorer" : p === "macos" ? "Finder" : "File Manager");

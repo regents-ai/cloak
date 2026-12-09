@@ -1,0 +1,10 @@
+{"state":{"profile":"privateCloud","requestedMode":"none","actualMode":"none","reqSettlement":"private","sentSettlement":"none","phase":"idle","tlsPinned":false,"sigVerified":false,"x402Pending":false,"unverifiedViol":false,"downgradeViol":false,"settlementViol":false,"doubleSignViol":false,"profileViol":false,"unpinnedTlsViol":false}}
+{"action":"ResolveTee","state":{"requestedMode":"ohttp","actualMode":"ohttp","phase":"resolved","tlsPinned":false,"sigVerified":false}}
+{"action":"DispatchRequest","state":{"phase":"dispatched","sentSettlement":"none"}}
+{"action":"VerifySignature","state":{"phase":"verified","sigVerified":true}}
+{"action":"ReleasePlaintext","state":{"phase":"released"}}
+{"action":"ResetAfterRelease","state":{"phase":"idle","requestedMode":"none","actualMode":"none","sigVerified":false}}
+{"action":"ResolveTee","state":{"requestedMode":"x402","actualMode":"x402","phase":"resolved","tlsPinned":true,"sigVerified":false}}
+{"action":"DispatchRequest","state":{"phase":"dispatched","sentSettlement":"private","x402Pending":true}}
+{"action":"VerifySignature","state":{"phase":"verified","sigVerified":true,"x402Pending":false}}
+{"action":"ReleasePlaintext","state":{"phase":"released"}}

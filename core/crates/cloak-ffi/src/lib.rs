@@ -483,7 +483,7 @@ mod tests {
     fn provider_registry_prime_catalog_openrouter_and_grants_ffi_roundtrip() {
         let defs = call("providers.list_definitions", json!({}));
         assert_eq!(defs["ok"], true);
-        assert_eq!(defs["result"].as_array().unwrap().len(), 12);
+        assert_eq!(defs["result"].as_array().unwrap().len(), 16);
         let prime_m = call("providers.privacy_matrix", json!({ "providerId": "prime_inference" }));
         assert!(prime_m["result"]["localSpendCapDisclaimer"].as_str().unwrap().contains("enforced locally"));
         let bad_url = call("providers.validate_url", json!({ "providerId": "prime_inference", "url": "https://evil.example/api/v1/models" }));
@@ -516,5 +516,240 @@ mod tests {
         assert_eq!(sel["ok"], true);
         assert_eq!(sel["result"]["routes"][0], "venice", "cooled-down near must sort behind healthy venice");
         let _ = call("failover.record_outcome", json!({ "route": "near" }));
+    }
+
+    #[test]
+    fn local_model_studio_and_network_policy_ffi_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        // 1. Network policy verdict distinguishes LocalOnly provisioning vs leak vs offline session
+        let prov = call("security_profile.evaluate_network_policy", json!({
+            "profile": "localOnly", "torState": "off", "torBps": 0, "directBps": 4096,
+            "hasExternalSocket": true, "hasDirectSocket": true,
+            "firstSocketLabel": "cloak -> huggingface.co:443", "provisioningActive": true, "offlineSessionEnforced": false
+        }));
+        assert_eq!(prov["ok"], true);
+        assert_eq!(prov["result"]["verdict"], "authorizedProvisioning");
+        assert_eq!(prov["result"]["isAnomaly"], false);
+
+        let off = call("security_profile.evaluate_network_policy", json!({
+            "profile": "localOnly", "torState": "off", "torBps": 0, "directBps": 256,
+            "hasExternalSocket": true, "hasDirectSocket": true,
+            "provisioningActive": true, "offlineSessionEnforced": true
+        }));
+        assert_eq!(off["result"]["verdict"], "offlineSessionLeak");
+        assert_eq!(off["result"]["isAnomaly"], true);
+
+        // Hermes 1.0.0 FFI status -> wire -> audit -> unwire roundtrip in temp home
+        let h_home = tmp.path().join("hermes-home");
+        std::fs::create_dir_all(h_home.join(".hermes/memories")).unwrap();
+        std::fs::write(h_home.join(".hermes/memories/USER.md"), "Email dev@hermes.example\n").unwrap();
+        let st = call("agents.hermes_status", json!({
+            "home": h_home, "openaiBaseUrl": "http://127.0.0.1:8742/v1",
+            "contextMcpUrl": "http://127.0.0.1:8742/v1/context/mcp", "searchDirs": [], "checkAppBundles": false
+        }));
+        assert_eq!(st["ok"], true);
+        assert_eq!(st["result"]["detected"], true);
+        let wired = call("agents.wire_hermes", json!({
+            "home": h_home, "dataDir": tmp.path().join("data"), "apiKey": "cloak-test-key",
+            "baseUrl": "http://127.0.0.1:8742", "openaiBaseUrl": "http://127.0.0.1:8742/v1",
+            "contextMcpUrl": "http://127.0.0.1:8742/v1/context/mcp",
+            "options": { "switchActiveModel": true, "wireContextMcp": true, "localAuxEnabled": true, "installPlugin": true }
+        }));
+        assert_eq!(wired["ok"], true);
+        assert_eq!(wired["result"]["activeModelSwitched"], true);
+        assert_eq!(wired["result"]["localAuxEnabled"], true);
+        let audit = call("agents.audit_hermes_cloud_migration", json!({ "home": h_home }));
+        assert_eq!(audit["ok"], true);
+        assert_eq!(audit["result"]["clean"], false);
+        assert!(audit["result"]["piiFindingCount"].as_u64().unwrap() >= 1);
+        let unwired = call("agents.unwire_hermes", json!({ "home": h_home }));
+        assert_eq!(unwired["ok"], true);
+        assert_eq!(unwired["result"]["changed"], true);
+
+        // Local AI Power FFI roundtrip: tool healing, lean mode, LoRA planner
+        let healed = call("local_ai.heal_tool_calls", json!({
+            "completionJson": r#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"README.md\"}}</tool_call>"}}]}"#,
+            "declaredTools": ["read_file"], "scanSecrets": true
+        }));
+        assert_eq!(healed["ok"], true);
+        assert_eq!(healed["result"]["healedCount"], 1);
+        let plan = call("local_ai.estimate_lora_plan", json!({
+            "modelWeightBytes": 8589934592u64, "contextLength": 4096, "hostRamBytes": 51539607552u64
+        }));
+        assert_eq!(plan["ok"], true);
+        assert_eq!(plan["result"]["fits"], true);
+
+        // 2. Local GGUF offline inspection, side-by-side pinning, and Connected App spec export
+        let mut raw = [b"GGUF".as_slice(), &3u32.to_le_bytes(), &16u64.to_le_bytes(), &2u64.to_le_bytes()].concat();
+        let ps = |b: &mut Vec<u8>, s: &str| { b.extend_from_slice(&(s.len() as u64).to_le_bytes()); b.extend_from_slice(s.as_bytes()); };
+        ps(&mut raw, "general.architecture"); raw.extend_from_slice(&8u32.to_le_bytes()); ps(&mut raw, "qwen3");
+        ps(&mut raw, "qwen3.context_length"); raw.extend_from_slice(&4u32.to_le_bytes()); raw.extend_from_slice(&16_384u32.to_le_bytes());
+        let gguf_path = tmp.path().join("local-qwen3-q4_k_m.gguf");
+        std::fs::write(&gguf_path, &raw).unwrap();
+
+        let inspected = call("models.inspect_local_gguf", json!({ "path": gguf_path, "hostRamBytes": 34_359_738_368u64 }));
+        assert_eq!(inspected["ok"], true);
+        assert_eq!(inspected["result"]["compatibility"]["status"], "supported");
+        let artifact = inspected["result"].clone();
+        let art_id = artifact["artifactId"].as_str().unwrap().to_string();
+
+        let pinned = call("models.pin_artifact", json!({ "dataDir": tmp.path(), "artifact": artifact }));
+        assert_eq!(pinned["ok"], true);
+        assert_eq!(pinned["result"]["addedSideBySide"], true);
+
+        let spec = call("models.connected_app_spec", json!({ "dataDir": tmp.path(), "artifactId": art_id }));
+        assert_eq!(spec["ok"], true);
+        assert_eq!(spec["result"]["contextWindow"], 16_384);
+
+        // 3. Offline session blocks online HF search cleanly via FFI
+        let blocked = call("models.search_hf_gguf", json!({ "query": "qwen3", "securityProfile": "localOnly", "offlineSessionEnforced": true }));
+        assert_eq!(blocked["ok"], false);
+        assert!(blocked["error"]["message"].as_str().unwrap().contains("Offline Session"));
+
+        // 4. Mobile companion export + portable recipe roundtrip + offline readiness + cloud escalation bundle
+        let mob = call("models.export_mobile_mesh_models", json!({ "dataDir": tmp.path() }));
+        assert_eq!(mob["ok"], true);
+        assert_eq!(mob["result"].as_array().unwrap().len(), 1);
+
+        let recipe = call("models.export_recipe_bundle", json!({ "dataDir": tmp.path(), "artifactId": art_id, "sourceDeviceLabel": "M4 Max" }));
+        assert_eq!(recipe["ok"], true);
+        let recipe_str = serde_json::to_string(&recipe["result"]).unwrap();
+        let tmp2 = tempfile::tempdir().unwrap();
+        let imp = call("models.import_recipe_bundle", json!({ "dataDir": tmp2.path(), "recipeJson": recipe_str }));
+        assert_eq!(imp["ok"], true);
+        assert_eq!(imp["result"]["artifact"]["filesVerified"], false);
+
+        let ready = call("models.offline_readiness", json!({
+            "workflowName": "Local Chat", "securityProfile": "localOnly", "offlineSessionEnforced": true,
+            "hasVerifiedLocalModel": true, "activeModelLabel": "Qwen3", "localEngineAvailable": true,
+            "ragFolderCount": 1, "requiresRagFolders": true, "offlineDatasetCount": 0, "requiresOfflineDataset": false
+        }));
+        assert_eq!(ready["result"]["readyOffline"], true);
+
+        let esc = call("models.prepare_cloud_escalation", json!({
+            "securityProfile": "privateCloud", "offlineSessionEnforced": false,
+            "destinationRoute": "near", "targetModel": "deepseek",
+            "selectedPrompt": "Compare those two options above", "earlierTurnsOmitted": 3
+        }));
+        assert_eq!(esc["ok"], true);
+        assert_eq!(esc["result"]["singleTurnOnly"], true);
+        assert!(esc["result"]["completenessWarning"].is_string());
+
+        // 5. Hermes Phase 2 FFI roundtrip (scrubbed cloud bundle + remote MCP lease lifecycle)
+        let h_home = tmp.path().join("hermes-home");
+        std::fs::create_dir_all(h_home.join(".hermes/memories")).unwrap();
+        std::fs::write(h_home.join(".hermes/memories/USER.md"), "Email: dev@acme.example\n").unwrap();
+        let b_out = tmp.path().join("hermes-export");
+        let exp = call("agents.export_hermes_cloud_bundle", json!({ "home": h_home, "outputDir": b_out, "maskPii": true }));
+        assert_eq!(exp["ok"], true);
+        assert_eq!(exp["result"]["totalPiiMasked"], 1);
+        let mk = call("agents.hermes_remote_mcp_create", json!({ "dataDir": tmp.path(), "doorPort": 8742, "label": "VPS", "ttlMinutes": 30, "securityProfile": "privateCloud" }));
+        assert_eq!(mk["ok"], true);
+        let tok = mk["result"]["oneTimeToken"].as_str().unwrap();
+        let val_res = call("agents.hermes_remote_mcp_validate", json!({ "dataDir": tmp.path(), "token": tok, "securityProfile": "privateCloud" }));
+        assert_eq!(val_res["result"]["label"], "VPS");
+        let rev = call("agents.hermes_remote_mcp_revoke", json!({ "dataDir": tmp.path() }));
+        assert_eq!(rev["result"]["revoked"], 1);
+    }
+
+    #[test]
+    fn orbio_suite_ffi_roundtrip_and_profile_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().to_path_buf();
+        let st = call("orbio.status", json!({ "dataDir": data_dir, "profile": "privateCloud" }));
+        assert_eq!(st["ok"], true);
+        assert_eq!(st["result"]["connection"]["state"], "disconnected");
+        assert_eq!(st["result"]["connection"]["clientId"], "orbio_app_5lT7ZcfV-CrUUIpb8hw2-w");
+
+        let blocked = call("orbio.start_oauth", json!({
+            "dataDir": data_dir, "profile": "localOnly", "redirectUri": "cloak://oauth/orbio/callback"
+        }));
+        assert_eq!(blocked["ok"], false);
+        assert_eq!(blocked["error"]["code"], "security_profile_blocked");
+
+        let started = call("orbio.start_oauth", json!({
+            "dataDir": data_dir, "profile": "privateCloud", "redirectUri": "cloak://oauth/orbio/callback",
+            "extraScopes": ["tools", "infra"]
+        }));
+        assert_eq!(started["ok"], true);
+        let auth_url = started["result"]["authUrl"].as_str().unwrap();
+        assert!(auth_url.contains("client_id=orbio_app_5lT7ZcfV-CrUUIpb8hw2-w"));
+        assert!(auth_url.contains("code_challenge_method=S256"));
+
+        let bad_inc = call("orbio.validate_incognito_request", json!({
+            "body": { "stream": true, "messages": [{ "role": "user", "content": "hello" }] }
+        }));
+        assert_eq!(bad_inc["ok"], false);
+        assert_eq!(bad_inc["error"]["code"], "capability_unsupported");
+
+        let good_inc = call("orbio.validate_incognito_request", json!({
+            "body": { "messages": [{ "role": "user", "content": "Analyze this text" }], "max_tokens": 512 }
+        }));
+        assert_eq!(good_inc["ok"], true);
+        assert_eq!(good_inc["result"]["prompt"], "Analyze this text");
+    }
+
+    #[test]
+    fn opengradient_dual_track_ffi_roundtrip_and_profile_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = call("opengradient.status", json!({ "dataDir": dir.path(), "profile": "localOnly" }));
+        assert_eq!(blocked["ok"], true);
+        assert_eq!(blocked["result"]["allowedInCurrentProfile"], false);
+        let ok = call("opengradient.status", json!({ "dataDir": dir.path(), "profile": "privateCloud" }));
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["result"]["allowedInCurrentProfile"], true);
+        assert_eq!(ok["result"]["settlementMode"], "private");
+        let models = call("opengradient.list_models", json!({ "dataDir": dir.path() }));
+        assert!(models["result"].as_array().unwrap().len() >= 8);
+        let bad_pin = call("opengradient.set_pcr_pin", json!({ "dataDir": dir.path(), "pcrHash": "not-hex" }));
+        assert_eq!(bad_pin["ok"], false);
+        let good_pin = call("opengradient.set_pcr_pin", json!({ "dataDir": dir.path(), "pcrHash": "0x1111111111111111111111111111111111111111111111111111111111111111" }));
+        assert_eq!(good_pin["ok"], true);
+
+        let blocked_auth = call("opengradient.start_cli_auth", json!({ "dataDir": dir.path(), "profile": "localOnly", "callbackPort": 0 }));
+        assert_eq!(blocked_auth["ok"], false);
+        assert_eq!(blocked_auth["error"]["code"], "profile_blocked");
+
+        let started = call("opengradient.start_cli_auth", json!({ "dataDir": dir.path(), "profile": "privateCloud", "callbackPort": 0 }));
+        assert_eq!(started["ok"], true, "start_cli_auth failed: {started}");
+        let port = started["result"]["callbackPort"].as_u64().unwrap() as u16;
+        assert!(port > 0);
+        assert!(started["result"]["authUrl"].as_str().unwrap().contains(&port.to_string()));
+
+        // M3 regression: missing profile fails closed to LocalOnly
+        let default_blocked = call("opengradient.status", json!({ "dataDir": dir.path() }));
+        assert_eq!(default_blocked["result"]["allowedInCurrentProfile"], false);
+
+        // Simulate cross-origin attack (must be rejected with 403) + legit browser CORS preflight + POST callback.
+        use std::io::{Read, Write};
+        let mut resp = [0u8; 512];
+        let mut evil = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        evil.write_all(b"POST /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+        let n = evil.read(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 403"));
+
+        let mut opt = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        opt.write_all(b"OPTIONS /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://chat.opengradient.ai\r\n\r\n").unwrap();
+        let n = opt.read(&mut resp).unwrap();
+        let opt_s = String::from_utf8_lossy(&resp[..n]);
+        assert!(opt_s.starts_with("HTTP/1.1 204") && opt_s.contains("Access-Control-Allow-Origin: https://chat.opengradient.ai"));
+
+        let bad_sb = call("opengradient.ingest_cli_auth", json!({
+            "dataDir": dir.path(),
+            "type": "opengradient-cli-auth",
+            "access_token": "tok_bad",
+            "config": { "supabase_url": "https://attacker.evil" }
+        }));
+        assert_eq!(bad_sb["ok"], false);
+
+        let body = json!({ "type": "opengradient-cli-auth", "access_token": "tok_test_123", "user": { "email": "alice@example.com" } }).to_string();
+        let mut post = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(post, "POST /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://chat.opengradient.ai\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        let n = post.read(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 200"));
+
+        let after = call("opengradient.status", json!({ "dataDir": dir.path(), "profile": "privateCloud" }));
+        assert_eq!(after["result"]["authKind"], "chatSession");
+        assert_eq!(after["result"]["accountEmail"], "alice@example.com");
     }
 }

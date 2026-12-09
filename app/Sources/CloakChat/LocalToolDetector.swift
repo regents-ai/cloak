@@ -25,7 +25,7 @@ public enum LocalToolDetector {
         Spec(id: "pi", name: "Pi", binaries: ["pi"], configDirs: [".pi/agent"]),
         Spec(id: "prime-agent", name: "Prime Agent", binaries: ["prime-agent"]),
         Spec(id: "fx", name: "fx (Vercel Labs)", binaries: ["fx"]),
-        Spec(id: "hermes", name: "Hermes", binaries: ["hermes"]),
+        Spec(id: "hermes", name: "Hermes", binaries: ["hermes", "hermes-light"], appBundles: ["/Applications/Hermes.app", "/Applications/Hermes Agent.app", "/Applications/Hermes Light.app"], configDirs: [".hermes"]),
         Spec(id: "aider", name: "Aider", binaries: ["aider"]),
         Spec(id: "cline", name: "Cline", binaries: ["cline"]),
         Spec(id: "continue", name: "Continue", binaries: ["cn", "continue"]),
@@ -36,7 +36,7 @@ public enum LocalToolDetector {
         var seen = Set<String>()
         let nvmBins = ((try? FileManager.default.contentsOfDirectory(at: home.appending(path: ".nvm/versions/node"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
             .map { $0.appending(path: "bin") }.sorted { $0.path > $1.path }
-        let candidates = [home.appending(path: ".local/bin"), home.appending(path: ".npm-global/bin"), home.appending(path: ".bun/bin"), home.appending(path: ".cargo/bin"), home.appending(path: ".gemini/antigravity/bin")]
+        let candidates = [home.appending(path: ".hermes/bin"), home.appending(path: ".local/bin"), home.appending(path: ".npm-global/bin"), home.appending(path: ".bun/bin"), home.appending(path: ".cargo/bin"), home.appending(path: ".gemini/antigravity/bin")]
             + nvmBins + [URL(filePath: "/opt/homebrew/bin"), URL(filePath: "/usr/local/bin")]
             + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { URL(filePath: String($0)) }
         return candidates.filter { let p = $0.standardizedFileURL.path; return !p.isEmpty && seen.insert(p).inserted }

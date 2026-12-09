@@ -30,7 +30,7 @@ test("quickstart badge state stays calm and static regardless of completion or r
   assert.match(done.tooltip, /completed/i);
 });
 
-test("quickstart exposes 3 sequential steps and 6 featured coding agent IDs", () => {
+test("quickstart exposes 3 sequential steps and 7 featured coding agent IDs", () => {
   assert.deepEqual(
     QUICKSTART_STEPS.map((s) => s.shortTitle),
     ["Connect", "Intercept", "Inspect"]
@@ -42,6 +42,7 @@ test("quickstart exposes 3 sequential steps and 6 featured coding agent IDs", ()
     "opencode",
     "goose",
     "grok-build",
+    "hermes",
   ]);
 });
 

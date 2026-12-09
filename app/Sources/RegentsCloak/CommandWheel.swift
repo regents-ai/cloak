@@ -174,13 +174,29 @@ private final class CommandWheelHotKey {
     var pressed: () -> Void = {}; var released: () -> Void = {}
     private var registered: EventHotKeyRef?
 
+    private static let hotKeySignature = OSType(0x434C_4B57)
+    private static let hotKeyID: UInt32 = 2
+
     init() {
         var specs = [
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
         ]
         _ = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
-            guard let event, let context else { return noErr }
+            guard let event, let context else { return OSStatus(eventNotHandledErr) }
+            var hk = EventHotKeyID()
+            let status = GetEventParameter(
+                event,
+                EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID),
+                nil,
+                MemoryLayout<EventHotKeyID>.size,
+                nil,
+                &hk
+            )
+            guard status == noErr, hk.signature == CommandWheelHotKey.hotKeySignature, hk.id == CommandWheelHotKey.hotKeyID else {
+                return OSStatus(eventNotHandledErr)
+            }
             let kind = GetEventKind(event)
             MainActor.assumeIsolated {
                 let owner = Unmanaged<CommandWheelHotKey>.fromOpaque(context).takeUnretainedValue()
@@ -193,7 +209,7 @@ private final class CommandWheelHotKey {
 
     func registerDefault() -> Bool {
         var made: EventHotKeyRef?
-        let id = EventHotKeyID(signature: OSType(0x434C_4B57), id: 2)
+        let id = EventHotKeyID(signature: Self.hotKeySignature, id: Self.hotKeyID)
         guard RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey | shiftKey), id, GetApplicationEventTarget(), 0, &made) == noErr else { return false }
         clear(); registered = made; return true
     }

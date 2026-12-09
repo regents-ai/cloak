@@ -1,5 +1,6 @@
 // Pure polar geometry, hit-testing, SVG annular sector paths, and 4×4 live snapshot for Cloak's Radial Command Wheel.
 import type { SecurityProfile } from "../types/cloak";
+import { formatCount } from "./format.ts";
 
 export type CommandWheelQuadrant = "north" | "east" | "south" | "west";
 export type CommandWheelActionId = "quickBar" | "newLocalChat" | "newCloudChat" | "voiceNote" | "profileLocalOnly" | "profileAnonOnly" | "profileAllModes" | "togglePauseApps" | "scrubClipboard" | "testSecretBlock" | "liveActivity" | "trustProofs" | "connectedApps" | "cloudAndFunds" | "library" | "settings";
@@ -52,7 +53,7 @@ export const clampedPanelOrigin = (cursor: { x: number; y: number }, panel: { wi
   y: clamp(cursor.y - panel.height / 2, frame.y + margin, Math.max(frame.y + margin, frame.y + frame.height - panel.height - margin)),
 });
 export function buildCommandWheelSnapshot({ profile, localReady, connectedAppsCount: count, appsPaused, balanceSummary }: { profile: SecurityProfile; localReady: boolean; connectedAppsCount: number; appsPaused: boolean; balanceSummary?: string | null }): CommandWheelSnapshot {
-  const cloudAllowed = profile !== "localOnly", appPart = appsPaused ? "Apps paused" : count === 1 ? "1 app" : count > 1 ? `${count} apps` : localReady ? "Local ready" : "Ready";
+  const cloudAllowed = profile !== "localOnly", appPart = appsPaused ? "Apps paused" : count > 0 ? formatCount(count, "app", "apps") : localReady ? "Local ready" : "Ready";
   const row = (q: CommandWheelQuadrant, defs: Array<[CommandWheelActionId, string, boolean?, boolean?, (string | null)?]>): CommandWheelItem[] =>
     defs.map(([id, title, isActive = false, isEnabled = true, disabledReason = null]) => ({ id, quadrant: q, title, isActive, isEnabled, disabledReason }));
   return {

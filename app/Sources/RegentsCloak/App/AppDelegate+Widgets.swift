@@ -4,6 +4,15 @@ import WidgetKit
 
 /// Widget commands and snapshots.
 extension AppDelegate {
+    func handleExternalURLCommand(_ command: WidgetCommand, id: UUID? = nil, authenticated: Bool) {
+        guard !authenticated && command.requiresURLConfirmation else { handleWidgetCommand(command, id: id); return }
+        let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "Confirm External Cloak Link"
+        alert.informativeText = "Another app or web page asked Cloak to \(command.externalActionDescription). Allow this change?"
+        alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Allow")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertSecondButtonReturn { handleWidgetCommand(command, id: id) }
+    }
+
     func handleWidgetCommand(_ command: WidgetCommand, id: UUID? = nil) {
         guard WidgetBridge.claimCommand(id: id) else { return }
         // Always republish the true state even when a command is refused (e.g. `.localOnly` or
@@ -39,6 +48,7 @@ extension AppDelegate {
     }
 
     func startWidgetSync() {
+        WidgetBridge.ensureURLToken()
         publishWidgetSnapshot()
         Task { [unowned self, supervisor, download] in
             for await _ in Observations({

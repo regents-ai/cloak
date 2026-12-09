@@ -11,20 +11,21 @@ public struct Manifest: Codable, Sendable, Equatable {
         case vmlxWorker = "vmlx_worker", vmlxMetallib = "vmlx_metallib"
         case nanoWorker = "nano_worker", nanoEngine = "nano_engine", nanoPreset = "nano_preset"
         case privacyPoolsNode = "ppv2_node", privacyPoolsWorker = "ppv2_worker"
+        case orbioNode = "orbio_node", orbioWorker = "orbio_worker"
         case zcashWallet = "zcash_wallet", zcashSaplingSpend = "zcash_sapling_spend", zcashSaplingOutput = "zcash_sapling_output"
         case near, sender
         static let core: [Part] = [.kernel, .initrd, .tor, .libevent, .worker, .near, .sender]
         public var installPermissions: Int {
             switch self {
-            case .worker, .vmlxWorker, .nanoWorker, .nanoEngine, .privacyPoolsNode, .zcashWallet, .tor, .near, .sender: 0o755
-            case .kernel, .initrd, .libevent, .vmlxMetallib, .nanoPreset, .privacyPoolsWorker, .zcashSaplingSpend, .zcashSaplingOutput: 0o644
+            case .worker, .vmlxWorker, .nanoWorker, .nanoEngine, .privacyPoolsNode, .orbioNode, .zcashWallet, .tor, .near, .sender: 0o755
+            case .kernel, .initrd, .libevent, .vmlxMetallib, .nanoPreset, .privacyPoolsWorker, .orbioWorker, .zcashSaplingSpend, .zcashSaplingOutput: 0o644
             }
         }
     }
     public enum RuntimePackID: String, Codable, Sendable, CaseIterable, Identifiable {
-        case vmlx, linuxVM = "linux_vm", privacyPoolsV2 = "anon_funds_ppv2", zcash = "anon_funds_zcash"
+        case vmlx, linuxVM = "linux_vm", privacyPoolsV2 = "anon_funds_ppv2", zcash = "anon_funds_zcash", orbioIncognito = "orbio_incognito"
         public var id: String { rawValue }
-        public var isDirectoryPack: Bool { self == .privacyPoolsV2 || self == .zcash }
+        public var isDirectoryPack: Bool { self == .privacyPoolsV2 || self == .zcash || self == .orbioIncognito }
         public var isFundsPack: Bool { self == .privacyPoolsV2 || self == .zcash }
     }
     public struct RuntimePack: Codable, Sendable, Equatable, Identifiable {
@@ -115,8 +116,9 @@ public struct Manifest: Codable, Sendable, Equatable {
         let url = resources.appending(path: "manifest.json")
         let m = try JSONDecoder.snakeCase.decode(Manifest.self, from: Data(contentsOf: url))
         let hasBundledPPV2 = FileManager.default.isReadableFile(atPath: resources.appending(path: "anon_funds_ppv2/node").path)
+        let hasBundledOrbio = FileManager.default.isReadableFile(atPath: resources.appending(path: "orbio_incognito/worker/src/worker.mjs").path)
         let bundledZcash: [Part] = FileManager.default.isReadableFile(atPath: resources.appending(path: "anon_funds_zcash/cloak-zcash-wallet").path) ? ([.zcashWallet] + (FileManager.default.isReadableFile(atPath: resources.appending(path: "anon_funds_zcash/params/sapling-spend.params").path) ? [.zcashSaplingSpend, .zcashSaplingOutput] : [])) : []
-        let expected = Part.core + (m.answerModels.contains { $0.engine == .vmlx } ? [.vmlxWorker, .vmlxMetallib] : []) + (m.answerModels.contains { $0.engine == .nano } ? [.nanoWorker, .nanoEngine, .nanoPreset] : []) + ((m.pack(.privacyPoolsV2) != nil || hasBundledPPV2) ? [.privacyPoolsNode, .privacyPoolsWorker] : []) + (m.pack(.zcash)?.parts ?? bundledZcash)
+        let expected = Part.core + (m.answerModels.contains { $0.engine == .vmlx } ? [.vmlxWorker, .vmlxMetallib] : []) + (m.answerModels.contains { $0.engine == .nano } ? [.nanoWorker, .nanoEngine, .nanoPreset] : []) + ((m.pack(.privacyPoolsV2) != nil || hasBundledPPV2) ? [.privacyPoolsNode, .privacyPoolsWorker] : []) + ((m.pack(.orbioIncognito) != nil || hasBundledOrbio) ? [.orbioNode, .orbioWorker] : []) + (m.pack(.zcash)?.parts ?? bundledZcash)
         let pinned = Set(m.pins.map(\.part))
         guard m.pins.map(\.part).sorted(by: { $0.rawValue < $1.rawValue }) == expected.sorted(by: { $0.rawValue < $1.rawValue }),
               m.answerModels.contains(where: { $0.name == m.model }),
@@ -134,7 +136,7 @@ public struct Layout: Sendable {
     public func bundledURL(_ pin: Manifest.Pin) -> URL { bundle.appending(path: pin.path) }
     public func installedRuntimeURL(_ pin: Manifest.Pin) -> URL {
         switch pin.part {
-        case .privacyPoolsNode, .privacyPoolsWorker, .zcashWallet, .zcashSaplingSpend, .zcashSaplingOutput: runtimePacksRoot.appending(path: pin.path)
+        case .privacyPoolsNode, .privacyPoolsWorker, .orbioNode, .orbioWorker, .zcashWallet, .zcashSaplingSpend, .zcashSaplingOutput: runtimePacksRoot.appending(path: pin.path)
         default: runtimes.appending(path: pin.path)
         }
     }

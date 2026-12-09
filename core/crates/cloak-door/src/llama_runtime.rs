@@ -203,7 +203,7 @@ pub fn build_linux_ld_library_path(binary: &Path, vulkan_plugin: Option<&Path>, 
     (!dirs.is_empty()).then(|| std::env::join_paths(dirs).ok()).flatten()
 }
 
-fn engine_command(binary: &Path, vulkan_plugin: Option<&Path>) -> Command {
+fn engine_command(binary: &Path, vulkan_plugin: Option<&Path>, arm_death_signal: bool) -> Command {
     let mut cmd = Command::new(binary);
     if let Some(parent) = binary.parent().filter(|p| !p.as_os_str().is_empty()) { cmd.current_dir(parent); }
     #[cfg(windows)]
@@ -212,7 +212,7 @@ fn engine_command(binary: &Path, vulkan_plugin: Option<&Path>) -> Command {
     if let Some(ld) = build_linux_ld_library_path(binary, vulkan_plugin, std::env::var_os("LD_LIBRARY_PATH").as_deref()) {
         cmd.env("LD_LIBRARY_PATH", ld);
     }
-    configure_child_death_signal(&mut cmd);
+    if arm_death_signal { configure_child_death_signal(&mut cmd); }
     cmd.env_remove("GGML_BACKEND_PATH");
     if let Some(plugin) = vulkan_plugin { cmd.env("GGML_BACKEND_PATH", plugin); }
     cmd.stdin(Stdio::null());
@@ -253,7 +253,7 @@ pub fn parse_listed_device(stdout: &str, backend: GpuBackend) -> Option<String> 
 
 async fn probe_bundled_device(binary: &Path, backend: GpuBackend, plugin: Option<&Path>) -> Option<String> {
     if plugin.is_some_and(|p| !p.is_file()) { return None; }
-    let mut probe = tokio::process::Command::from(engine_command(binary, plugin));
+    let mut probe = tokio::process::Command::from(engine_command(binary, plugin, true));
     let res = tokio::time::timeout(Duration::from_secs(8), probe.arg("--list-devices").kill_on_drop(true).output()).await.ok()?.ok()?;
     res.status.success().then(|| parse_listed_device(&String::from_utf8_lossy(&res.stdout), backend)).flatten()
 }
@@ -342,8 +342,11 @@ impl ManagedLlamaRuntime {
             s.clear();
             s.generation
         };
-        if let Some(dir) = binary.parent().filter(|p| p.ends_with("llama-runtime")) {
-            for (backend, plugin) in bundled_gpu_candidates(dir) {
+        // LNX-10: When `binary` is a sandbox wrapper script outside `llama-runtime/`, fall back to bundled `llama-runtime/` for GPU backend discovery.
+        let bundle_dir = binary.parent().filter(|p| p.ends_with("llama-runtime")).map(Path::to_path_buf)
+            .or_else(|| locate_llama_server().and_then(|p| p.parent().filter(|d| d.ends_with("llama-runtime")).map(Path::to_path_buf)));
+        if let Some(dir) = bundle_dir {
+            for (backend, plugin) in bundled_gpu_candidates(&dir) {
                 if let Some(dev) = probe_bundled_device(&binary, backend, plugin.as_deref()).await {
                     match self.launch(&cfg, &binary, generation, backend, Some(&dev), plugin.as_deref()).await {
                         Ok(st) => return Ok(st),
@@ -368,15 +371,17 @@ impl ManagedLlamaRuntime {
         {
             let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if s.generation != generation { return Err(LlamaRuntimeError::Cancelled); }
-            let mut cmd = engine_command(binary, plugin);
+            let mut cmd = engine_command(binary, plugin, false);
             cmd.args(build_llama_server_args(cfg, port, backend));
             if let Some(dev) = device {
                 cmd.args(["--device", dev, "--offline", "--no-webui"]);
                 if !backend.is_gpu_accelerated() { cmd.args(["--n-gpu-layers", "0"]); }
             }
-            let child = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            let cmd_line = command_line(&cmd);
+            let child = cloak_core::spawn_managed_child(cmd)
                 .map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
-            s.command = Some(command_line(&cmd));
+            s.command = Some(cmd_line);
             s.job = ProcessJobObject::attach_pid(child.id()).ok();
             s.child = Some(child);
             s.model_id = Some(cfg.model_id.clone());

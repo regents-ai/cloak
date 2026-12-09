@@ -86,6 +86,11 @@ struct LlamaCard: View {
             if let answer = turn.answer {
                 Pane(title: "Answer", count: nil, mark: .added) { AnswerText(text: answer) } accessory: {
                     HStack(spacing: 6) {
+                        Button { chat.branchLocalConversation(from: conversation, through: turn.id) } label: {
+                            Label("Branch", systemImage: "arrow.triangle.branch").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
+                        }.buttonStyle(.plain)
+                            .tip("Create a fresh local branch up through this turn without altering the original chat — ideal for comparing a candidate pinned model.")
                         if chat.settings.securityProfile.allowsAnyCloud {
                             Button { chat.beginCloudContinuation(from: conversation, turn: turn) } label: {
                                 Label("Try a cloud model…", systemImage: "cloud").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
@@ -98,7 +103,18 @@ struct LlamaCard: View {
                 }
             } else if let answering {
                 if !answering.partial.isEmpty { Pane(title: "Answer", count: nil, mark: .added) { AnswerText(text: answering.partial) } }
-                HStack(spacing: 8) { LocalBusy(answering: answering, runtimePacks: chat.supervisor.runtimePacks); Spacer(); Button("Stop") { chat.stopAnswer(in: conversation) } }.accessibilityElement(children: .contain)
+                let inThink = (answering.partial.contains("<think>") && !answering.partial.contains("</think>"))
+                    || (answering.partial.contains("<|thought|>") && !answering.partial.contains("<|/thought|>"))
+                HStack(spacing: 8) {
+                    LocalBusy(answering: answering, runtimePacks: chat.supervisor.runtimePacks)
+                    Spacer()
+                    if inThink {
+                        Button { chat.cutThinkingInLocalAnswer(in: conversation) } label: {
+                            Label("Skip Thinking", systemImage: "forward.end.fill").font(.caption.weight(.medium))
+                        }.controlSize(.small).tip("Close the active thinking block and generate the final answer immediately.")
+                    }
+                    Button("Stop") { chat.stopAnswer(in: conversation) }
+                }.accessibilityElement(children: .contain)
             } else {
                 let stop = chat.answerStops[turn.id]
                 EndRow(title: stop?.title ?? "Not answered", words: stop?.words)

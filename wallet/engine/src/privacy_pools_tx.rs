@@ -21,6 +21,10 @@ use crate::{
 pub const SELECTOR_ENTRYPOINT_DEPOSIT: &str = "0x5dc67ea4";
 pub const SELECTOR_POOL_VAULT_RAGEQUIT: &str = "0x769284c2";
 pub const SELECTOR_POOL_VAULT_TRANSACT: &str = "0x85afaff4";
+pub const SELECTOR_KEYSTORE_SET_AUTH_POLICY: &str = "0x735aeddc";
+pub const SELECTOR_KEYSTORE_UPDATE_AUTH_POLICY: &str = "0x8e0b26e3";
+pub const SELECTOR_KEYSTORE_SET_VIEWING_KEY: &str = "0x73897d65";
+pub const SELECTOR_ERC20_APPROVE: &str = "0x095ea7b3";
 pub const SELECTOR_PP_ROUTER_DEPOSIT_EXACT_SHARES: &str = "0xc63148e8";
 pub const SELECTOR_PP_ROUTER_DEPOSIT_EXACT_SHARES_NATIVE: &str = "0x31c09bb4";
 pub const SELECTOR_PP_ROUTER_WITHDRAW_TO_UNDERLYING: &str = "0x23b370bb";
@@ -167,11 +171,18 @@ pub fn build_and_sign_eip1559_tx(
         .map_err(|_| Failure::invalid_request("Invalid target contract address.", "pp tx to_address"))?;
     let to_lower = format!("{to_addr:#x}").to_ascii_lowercase();
 
+    let mut allowed_approve_spenders: Vec<String> = Vec::new();
     let allowed_selectors: &'static [&'static str] =
         if to_lower == manifest.entrypoint.to_ascii_lowercase() {
             &[SELECTOR_ENTRYPOINT_DEPOSIT]
         } else if to_lower == manifest.pool_vault.to_ascii_lowercase() {
             &[SELECTOR_POOL_VAULT_RAGEQUIT, SELECTOR_POOL_VAULT_TRANSACT]
+        } else if to_lower == manifest.keystore.to_ascii_lowercase() {
+            &[
+                SELECTOR_KEYSTORE_SET_AUTH_POLICY,
+                SELECTOR_KEYSTORE_UPDATE_AUTH_POLICY,
+                SELECTOR_KEYSTORE_SET_VIEWING_KEY,
+            ]
         } else if manifest.asset_routes.iter().any(|route| {
             matches!(
                 route,
@@ -185,10 +196,30 @@ pub fn build_and_sign_eip1559_tx(
                 SELECTOR_PP_ROUTER_WITHDRAW_TO_UNDERLYING,
             ]
         } else {
-            return Err(Failure::rejected(
-                "Target contract is not in the frozen Privacy Pools manifest allowlist.",
-                "pp tx target_not_allowlisted",
-            ));
+            for route in &manifest.asset_routes {
+                match route {
+                    AssetRoute::DirectPoolAsset { pool_asset_address, .. }
+                        if !pool_asset_address.eq_ignore_ascii_case("0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+                            && pool_asset_address.eq_ignore_ascii_case(&to_lower) =>
+                    {
+                        allowed_approve_spenders.push(manifest.entrypoint.to_ascii_lowercase());
+                    }
+                    AssetRoute::YieldShareWrapped { external_token_address, pp_router_address, native_mode: false, .. }
+                        if external_token_address.eq_ignore_ascii_case(&to_lower) =>
+                    {
+                        allowed_approve_spenders.push(pp_router_address.to_ascii_lowercase());
+                    }
+                    _ => {}
+                }
+            }
+            if !allowed_approve_spenders.is_empty() {
+                &[SELECTOR_ERC20_APPROVE]
+            } else {
+                return Err(Failure::rejected(
+                    "Target contract is not in the frozen Privacy Pools manifest allowlist.",
+                    "pp tx target_not_allowlisted",
+                ));
+            }
         };
 
     let calldata_trimmed = req.calldata_hex.trim();
@@ -206,6 +237,21 @@ pub fn build_and_sign_eip1559_tx(
             "Calldata 4-byte function selector is not allowlisted for this target contract.",
             "pp tx selector_not_allowlisted",
         ));
+    }
+    if !allowed_approve_spenders.is_empty() {
+        if calldata_bytes.len() != 68 || calldata_bytes[4..16].iter().any(|&b| b != 0) {
+            return Err(Failure::rejected(
+                "Malformed ERC-20 approve calldata.",
+                "pp tx approve_calldata",
+            ));
+        }
+        let spender_hex = format!("0x{}", hex::encode(&calldata_bytes[16..36]));
+        if !allowed_approve_spenders.iter().any(|s| s.eq_ignore_ascii_case(&spender_hex)) {
+            return Err(Failure::rejected(
+                "ERC-20 approve spender is not an allowlisted Privacy Pools Entrypoint or PPRouter.",
+                "pp tx spender_not_allowlisted",
+            ));
+        }
     }
     if req.gas_limit == 0
         || req.max_fee_per_gas_wei == 0
@@ -311,5 +357,62 @@ mod tests {
             ..base_req
         };
         assert_eq!(build_and_sign_eip1559_tx(&bad_target, &signer).unwrap_err().place, "pp tx target_not_allowlisted");
+    }
+
+    #[test]
+    fn eip1559_tx_builder_allowlists_keystore_and_spender_pinned_erc20_approve() {
+        let signer: PrivateKeySigner =
+            "0x4455667788990011223344556677889900112233445566778899001122334455"
+                .parse()
+                .unwrap();
+        let base = manifest_for_chain(8_453, "test").unwrap();
+        let (usdc_addr, pp_usdc_router) = base
+            .asset_routes
+            .iter()
+            .find_map(|r| match r {
+                AssetRoute::YieldShareWrapped { share_symbol, external_token_address, pp_router_address, .. }
+                    if share_symbol == "ppUSDC" => Some((external_token_address.clone(), pp_router_address.clone())),
+                _ => None,
+            })
+            .unwrap();
+        let req_template = BuildSignedTxRequest {
+            chain_id: 8_453,
+            to: base.keystore.to_owned(),
+            calldata_hex: format!("{SELECTOR_KEYSTORE_SET_AUTH_POLICY}{}", "00".repeat(64)),
+            value_wei: "0".to_owned(),
+            nonce: 0,
+            gas_limit: 500_000,
+            max_fee_per_gas_wei: 2_000_000_000,
+            max_priority_fee_per_gas_wei: 100_000_000,
+            allow_mainnet_signing: true,
+        };
+        assert!(build_and_sign_eip1559_tx(&req_template, &signer).is_ok());
+        assert!(build_and_sign_eip1559_tx(&BuildSignedTxRequest {
+            calldata_hex: format!("{SELECTOR_KEYSTORE_SET_VIEWING_KEY}{}", "11".repeat(32)),
+            ..req_template.clone()
+        }, &signer).is_ok());
+        assert_eq!(build_and_sign_eip1559_tx(&BuildSignedTxRequest {
+            calldata_hex: "0xdeadbeef0000".to_owned(),
+            ..req_template.clone()
+        }, &signer).unwrap_err().place, "pp tx selector_not_allowlisted");
+
+        let router_hex = pp_usdc_router.trim_start_matches("0x");
+        let good_approve = format!("{SELECTOR_ERC20_APPROVE}000000000000000000000000{router_hex}{}", "ff".repeat(32));
+        assert!(build_and_sign_eip1559_tx(&BuildSignedTxRequest {
+            to: usdc_addr.clone(),
+            calldata_hex: good_approve,
+            ..req_template.clone()
+        }, &signer).is_ok());
+        let bad_spender_approve = format!("{SELECTOR_ERC20_APPROVE}000000000000000000000000{}0000000000000000000000000000000000000000000000000000000000000001", "de".repeat(20));
+        assert_eq!(build_and_sign_eip1559_tx(&BuildSignedTxRequest {
+            to: usdc_addr.clone(),
+            calldata_hex: bad_spender_approve,
+            ..req_template.clone()
+        }, &signer).unwrap_err().place, "pp tx spender_not_allowlisted");
+        assert_eq!(build_and_sign_eip1559_tx(&BuildSignedTxRequest {
+            to: usdc_addr,
+            calldata_hex: format!("0xa9059cbb{}", "00".repeat(64)),
+            ..req_template
+        }, &signer).unwrap_err().place, "pp tx selector_not_allowlisted");
     }
 }

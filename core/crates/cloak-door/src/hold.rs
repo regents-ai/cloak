@@ -120,13 +120,29 @@ pub(crate) fn charge(completion: &[u8], pricing: Option<Pricing>, hold: u64) -> 
 }
 
 pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
-    matches!(failure.status.as_u16(), 400..=404 | 429)
+    matches!(failure.status.as_u16(), 400..=404 | 422 | 429)
         || matches!(failure.code,
             "venice_unavailable" | "cloak_stopped" | "sender_sidecar_unavailable" | "sender_unreachable"
-            | "sender_no_turn" | "zkapi_requires_sealed_vm" | "zkapi_unreachable" | "pay_frame_too_large"
-            | "prime_unavailable" | "provider_unavailable" | "provider_unreachable"
-            | "engy_no_eligible_worker" | "chutes_attestation_failed" | "disallowed_provider_origin"
-            | "redirect_refused")
+            | "sender_no_turn" | "sender_spawn_failed" | "sender_boot_failed" | "zkapi_requires_sealed_vm"
+            | "zkapi_unreachable" | "pay_frame_too_large" | "prime_unavailable" | "provider_unavailable"
+            | "provider_unreachable" | "engy_no_eligible_worker" | "chutes_attestation_failed"
+            | "chutes_e2ee_not_configured" | "disallowed_provider_origin" | "redirect_refused"
+            | "capability_unsupported" | "surplus_payment_uncertain" | "surplus_guard_persist_failed"
+            | "near_sidecar_missing" | "near_sidecar_spawn_failed" | "tor_not_running" | "near_not_sent"
+            | "invalid_identity" | "orbio_tor_not_qualified" | "orbio_worker_unavailable"
+            | "orbio_trust_policy_outdated" | "orbio_broker_blocked" | "orbio_incognito_unavailable"
+            | "orbio_gateway_unavailable" | "orbio_profile_blocked" | "orbio_scope_required" | "orbio_not_connected"
+            | "opengradient_not_configured" | "opengradient_tor_not_qualified" | "opengradient_profile_blocked"
+            | "opengradient_wallet_missing" | "opengradient_payment_pending" | "opengradient_budget_rejected"
+            | "opengradient_disallowed_url" | "opengradient_unsupported")
+}
+
+pub(crate) fn is_uncharged_stream_error_code(code: &str) -> bool {
+    matches!(code,
+        "provider_unauthorized" | "insufficient_funds" | "model_not_found" | "rate_limited"
+        | "provider_unavailable" | "provider_unreachable" | "disallowed_provider_origin"
+        | "redirect_refused" | "chutes_attestation_failed" | "chutes_e2ee_not_configured"
+        | "invalid_identity" | "tor_not_running" | "sender_sidecar_unavailable" | "sender_unreachable")
 }
 
 #[cfg(test)]
@@ -205,7 +221,8 @@ mod tests {
             (500, "zkapi_task_failed", false), (408, "request_stopped", false), (402, "funding_required", true),
             (409, "withdrawal_pending", false), (429, "busy", true), (404, "invalid_model", true),
             (402, "model_budget_unavailable", true), (502, "provider_failed", false), (408, "request_cancelled", false),
-            (502, "zkapi_failed", false),
+            (502, "zkapi_failed", false), (409, "surplus_payment_uncertain", true), (503, "tor_not_running", true),
+            (503, "near_sidecar_missing", true), (502, "near_not_sent", true), (501, "chutes_e2ee_not_configured", true),
         ];
         for &(status, code, released) in kinds {
             assert_eq!(nothing_charged(&DoorFailure::new(axum::http::StatusCode::from_u16(status).unwrap(), code, "")), released, "{status} {code}");
