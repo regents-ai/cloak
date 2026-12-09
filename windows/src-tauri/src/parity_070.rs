@@ -135,6 +135,8 @@ impl Parity070State {
             DoorRoute::DeepInfra => ("DeepInfra direct account", Some("Direct serving host (no gateway)".into()), false),
             DoorRoute::AkashMl => ("AkashML direct account", Some("Transient with up to 30-day error-log exception".into()), false),
             DoorRoute::Chutes => ("Chutes (SN64) account", Some(cloak_door::CHUTES_STANDARD_HTTPS_WARNING.into()), false),
+            DoorRoute::OpenGradientPrivate => ("OpenGradient Private (OHTTP · no wallet)", Some("Confidential OHTTP + RSA-PSS verified locally; upstream commercial model providers receive plaintext from the proxy enclave.".into()), false),
+            DoorRoute::OpenGradientVerified => ("OpenGradient Verified (Base $OPG x402)", Some("Pinned enclave TLS + bounded Permit2 + RSA-PSS verified locally (defaults to PRIVATE settlement).".into()), false),
         };
         estimate_cloud_cost(route, model, messages, in_p, out_p, funding_source, capacity_note, is_warning)
     }

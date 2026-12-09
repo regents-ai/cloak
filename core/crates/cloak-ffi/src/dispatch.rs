@@ -20,6 +20,7 @@ use cloak_core::library_archive::{IntelligenceBundle, open_archive_bytes, seal_i
 use cloak_core::mcp_firewall::{MCPFirewallEngine, MCPFirewallPolicy};
 use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, download_files_with_cancel, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_installed_models};
 use cloak_core::neural_pii::{NeuralPiiManager, NeuralSpanDetector};
+use cloak_core::opengradient::{OpenGradientError, OpenGradientSettlementMode, service::OpenGradientService};
 use cloak_core::prime::{PRIME_LOCAL_SPEND_CAP_DISCLAIMER, parse_prime_models};
 use cloak_core::privacy_shield::{PrivacyShield, PrivacyShieldPolicy};
 use cloak_core::provider_catalog::{CatalogStore, SignedCatalog};
@@ -529,6 +530,7 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             Ok(json!({ "shredded": get_or_open_kv_cache(dir, None)?.shred_all().map_err(|e| FfiError::failed("kv_cache_error", e))? }))
         }
         "ai_profile.validate_snapshot" => val(parse_params::<AiProfileData>(params)?),
+        op if op.starts_with("opengradient.") => dispatch_opengradient(op, params),
         op if op.starts_with("taskmarket.") => dispatch_taskmarket(op, params),
         // ---- Cloud Provider Registry, Signed Catalog, Prime, OpenRouter & Task Grants ----
         "providers.list_definitions" => val(ProviderRegistry::bundled().list()),
@@ -714,5 +716,102 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             Ok(json!({ "added": added, "snapshot": c.snapshot() }))
         }
         _ => Err(FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}"))),
+    }
+}
+
+fn dispatch_opengradient(op: &str, params: Value) -> FfiResult {
+    let og_err = |e: OpenGradientError| FfiError::new(e.code(), e.to_string());
+    let data_dir = params
+        .get("dataDir")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_data_dir);
+    let tor = params.get("torSocksProxy").and_then(Value::as_str).map(str::to_string);
+    let profile: SecurityProfile = params
+        .get("profile")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or(SecurityProfile::PrivateCloud);
+    let via_tor = params.get("viaTor").and_then(Value::as_bool).unwrap_or(false);
+    let svc = cloak_door::providers::shared_opengradient_service(data_dir.clone(), tor);
+
+    match op {
+        "opengradient.status" => {
+            let wallet_addr = params.get("walletAddress").and_then(Value::as_str).map(str::to_string);
+            val(svc.suite_status(profile, wallet_addr))
+        }
+        "opengradient.set_api_key" => {
+            let key = params.get("apiKey").and_then(Value::as_str).map(str::to_string);
+            svc.set_api_key(key).map_err(og_err)?;
+            val(svc.suite_status(profile, None))
+        }
+        "opengradient.disconnect" => {
+            svc.disconnect().map_err(og_err)?;
+            Ok(json!({ "disconnected": true }))
+        }
+        "opengradient.cli_auth_url" => {
+            let port = params.get("callbackPort").and_then(Value::as_u64).unwrap_or(17661) as u16;
+            Ok(json!({ "authUrl": OpenGradientService::build_cli_auth_url(port), "callbackPort": port }))
+        }
+        "opengradient.ingest_cli_auth" => {
+            let bundle = params.get("bundle").unwrap_or(&params);
+            svc.ingest_cli_auth_bundle(bundle).map_err(og_err)?;
+            val(svc.suite_status(profile, None))
+        }
+        "opengradient.list_models" => val(svc.list_models()),
+        "opengradient.list_active_tees" => {
+            let list = ffi_runtime().block_on(svc.list_active_tees(profile, via_tor)).map_err(og_err)?;
+            val(list)
+        }
+        "opengradient.set_pcr_pin" => {
+            let pin = params.get("pcrHash").and_then(Value::as_str).map(str::to_string);
+            val(svc.set_pcr_pin(pin).map_err(og_err)?)
+        }
+        "opengradient.set_settlement_mode" => {
+            let raw = params.get("settlementMode").and_then(Value::as_str).unwrap_or("private");
+            let mode = OpenGradientSettlementMode::parse(raw).ok_or_else(|| FfiError::invalid(format!("invalid settlementMode '{raw}'")))?;
+            val(svc.set_settlement_mode(mode).map_err(og_err)?)
+        }
+        "opengradient.set_relay_url" => {
+            let raw = params.get("relayUrl").and_then(Value::as_str).ok_or_else(|| FfiError::invalid("relayUrl is required"))?;
+            val(svc.set_relay_url(raw).map_err(og_err)?)
+        }
+        "opengradient.opg_status" => {
+            let addr = params.get("address").and_then(Value::as_str).ok_or_else(|| FfiError::invalid("address is required"))?;
+            val(ffi_runtime().block_on(svc.opg_wallet_status(profile, addr, via_tor)).map_err(og_err)?)
+        }
+        "opengradient.opg_approve_permit2" => {
+            let addr = params.get("address").and_then(Value::as_str).ok_or_else(|| FfiError::invalid("address is required"))?;
+            let key = Zeroizing::new(params.get("privateKeyHex").and_then(Value::as_str).ok_or_else(|| FfiError::invalid("privateKeyHex is required"))?.to_string());
+            let cap = params.get("opgCap").and_then(Value::as_str).ok_or_else(|| FfiError::invalid("opgCap is required"))?;
+            ffi_runtime().block_on(svc.approve_opg_permit2(profile, &key, addr, cap, via_tor)).map_err(og_err)
+        }
+        "opengradient.doctor" => {
+            let wallet_addr = params.get("walletAddress").and_then(Value::as_str);
+            ffi_runtime().block_on(svc.doctor(profile, wallet_addr, via_tor)).map_err(og_err)
+        }
+        "opengradient.run_private_chat" => {
+            let body = params.get("body").cloned().ok_or_else(|| FfiError::invalid("body JSON is required"))?;
+            let policy: SpendPolicy = params.get("spendPolicy").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+            let mut ledger = cloak_core::SpendLedger::open(Some(data_dir.join("spend-ledger.json")), 200);
+            let res = ffi_runtime().block_on(svc.run_private_ohttp(profile, &body, via_tor, &policy, &mut ledger)).map_err(og_err)?;
+            val(res)
+        }
+        "opengradient.run_verified_chat" => {
+            let body = params.get("body").cloned().ok_or_else(|| FfiError::invalid("body JSON is required"))?;
+            let addr = params.get("walletAddress").and_then(Value::as_str).ok_or_else(|| FfiError::invalid("walletAddress is required"))?;
+            let key = Zeroizing::new(params.get("privateKeyHex").and_then(Value::as_str).ok_or_else(|| FfiError::invalid("privateKeyHex is required"))?.to_string());
+            let sm = params.get("settlementMode").and_then(Value::as_str).and_then(OpenGradientSettlementMode::parse);
+            let policy: SpendPolicy = params.get("spendPolicy").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+            let mut ledger = cloak_core::SpendLedger::open(Some(data_dir.join("spend-ledger.json")), 200);
+            let res = ffi_runtime().block_on(svc.run_verified_x402(profile, &body, &key, addr, sm, via_tor, &policy, &mut ledger)).map_err(og_err)?;
+            val(res)
+        }
+        "opengradient.recent_receipts" => val(svc.recent_receipts()),
+        "opengradient.clear_payment_guard" => {
+            svc.clear_expired_or_reconciled_guard();
+            Ok(json!({ "cleared": true }))
+        }
+        _ => Err(FfiError::new("unknown_op", format!("unsupported opengradient op: {op}"))),
     }
 }

@@ -18,6 +18,8 @@ pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
     ("prime_inference", &["https://api.pinference.ai"]), ("openrouter", &["https://openrouter.ai"]),
     ("engy", &["https://api.engy.ai"]), ("deepinfra", &["https://api.deepinfra.com"]),
     ("akashml", &["https://api.akashml.com"]), ("chutes", &["https://llm.chutes.ai"]),
+    ("opengradient_private", &["https://chat-api.memchat.io", "https://chat-api.opengradient.ai", "https://ogevmdevnet.opengradient.ai", "https://chat.opengradient.ai", "https://www.dreamfort.ai"]),
+    ("opengradient_verified", &["https://ogevmdevnet.opengradient.ai", "https://base-rpc.publicnode.com", "https://llm.opengradient.ai"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -25,6 +27,7 @@ pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
 pub enum ProviderId {
     Local, Near, Venice, Tempo, Surplus, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Chutes,
+    OpenGradientPrivate, OpenGradientVerified,
     #[serde(untagged)] Custom(String),
 }
 
@@ -34,7 +37,10 @@ impl ProviderId {
             Self::Local => "local", Self::Near => "near", Self::Venice => "venice", Self::Tempo => "tempo",
             Self::Surplus => "surplus", Self::Zkapi => "zkapi", Self::PrimeInference => "prime_inference",
             Self::OpenRouter => "openrouter", Self::Engy => "engy", Self::DeepInfra => "deepinfra",
-            Self::AkashMl => "akashml", Self::Chutes => "chutes", Self::Custom(s) => s.as_str(),
+            Self::AkashMl => "akashml", Self::Chutes => "chutes",
+            Self::OpenGradientPrivate => "opengradient_private",
+            Self::OpenGradientVerified => "opengradient_verified",
+            Self::Custom(s) => s.as_str(),
         }
     }
     pub fn from_route(route: DoorRoute) -> Self {
@@ -44,6 +50,8 @@ impl ProviderId {
             DoorRoute::PrimeInference => Self::PrimeInference, DoorRoute::OpenRouter => Self::OpenRouter,
             DoorRoute::Engy => Self::Engy, DoorRoute::DeepInfra => Self::DeepInfra,
             DoorRoute::AkashMl => Self::AkashMl, DoorRoute::Chutes => Self::Chutes,
+            DoorRoute::OpenGradientPrivate => Self::OpenGradientPrivate,
+            DoorRoute::OpenGradientVerified => Self::OpenGradientVerified,
         }
     }
     pub fn door_route(&self) -> Option<DoorRoute> {
@@ -52,7 +60,10 @@ impl ProviderId {
             Self::Tempo => DoorRoute::Tempo, Self::Surplus => DoorRoute::Surplus, Self::Zkapi => DoorRoute::Zkapi,
             Self::PrimeInference => DoorRoute::PrimeInference, Self::OpenRouter => DoorRoute::OpenRouter,
             Self::Engy => DoorRoute::Engy, Self::DeepInfra => DoorRoute::DeepInfra,
-            Self::AkashMl => DoorRoute::AkashMl, Self::Chutes => DoorRoute::Chutes, Self::Custom(_) => return None,
+            Self::AkashMl => DoorRoute::AkashMl, Self::Chutes => DoorRoute::Chutes,
+            Self::OpenGradientPrivate => DoorRoute::OpenGradientPrivate,
+            Self::OpenGradientVerified => DoorRoute::OpenGradientVerified,
+            Self::Custom(_) => return None,
         })
     }
     pub fn parse(raw: &str) -> Self {
@@ -60,13 +71,16 @@ impl ProviderId {
             "local" => Self::Local, "near" => Self::Near, "venice" => Self::Venice, "tempo" | "boundless" => Self::Tempo,
             "surplus" => Self::Surplus, "zkapi" => Self::Zkapi, "prime" | "prime_inference" | "primeinference" => Self::PrimeInference,
             "openrouter" => Self::OpenRouter, "engy" => Self::Engy, "deepinfra" => Self::DeepInfra,
-            "akashml" => Self::AkashMl, "chutes" => Self::Chutes, other => Self::Custom(other.to_string()),
+            "akashml" => Self::AkashMl, "chutes" => Self::Chutes,
+            "opengradient" | "opengradient_private" | "opengradientprivate" | "og_ohttp" => Self::OpenGradientPrivate,
+            "opengradient_verified" | "opengradientverified" | "og_x402" => Self::OpenGradientVerified,
+            other => Self::Custom(other.to_string()),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub enum ProtocolFamily { LocalLoopback, OpenAiCompat, NearTeeE2ee, VeniceX402, TempoMpp, SurplusX402, ZkapiUnlinkable, ChutesAttestedE2ee }
+pub enum ProtocolFamily { LocalLoopback, OpenAiCompat, NearTeeE2ee, VeniceX402, TempoMpp, SurplusX402, ZkapiUnlinkable, ChutesAttestedE2ee, OpenGradientOhttp, OpenGradientX402 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub enum ProviderAuthType { None, BearerApiKey, Wallet, KeyOrWallet, ZkTicket }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]

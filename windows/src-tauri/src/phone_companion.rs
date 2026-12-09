@@ -487,7 +487,7 @@ fn device_display_name() -> String {
     if contains_forbidden_leak(&name) { fallback.into() } else { name }
 }
 fn wallet_kind_wire_name(k: WalletKind) -> &'static str {
-    match k { WalletKind::Venice => "venice", WalletKind::Surplus => "surplus", WalletKind::Tempo => "tempo", WalletKind::Arc => "arc" }
+    match k { WalletKind::Venice => "venice", WalletKind::Surplus => "surplus", WalletKind::Tempo => "tempo", WalletKind::Arc => "arc", WalletKind::OpenGradient => "opengradient" }
 }
 fn build_guardian_bundle_value(entries: &[VaultEntry], passphrase: &str, device_name: &str, rounds: u32) -> Result<Value, AppError> {
     let now = Utc::now();

@@ -19,6 +19,8 @@ const SIG_COPY: Record<NearSignature["state"], [string, string]> = {
 const PRE_SEND_RATES: Record<string, [number, number, string]> = {
   venice: [0.75, 2.5, "Venice account DIEM/USD credits or Base USDC x402"], surplus: [0.15, 0.6, "Surplus isolated Base USDC or Surplus API key"],
   near: [0.6, 2.0, "NEAR AI account credits"], tempo: [0.5, 1.8, "Boundless Tempo USDC.e deposit"], zkapi: [1.0, 3.0, "zkAPI ETH deposit (private one-time key)"],
+  opengradient_private: [0.5, 1.8, "OpenGradient account (Confidential OHTTP · no wallet)"],
+  opengradient_verified: [0.5, 1.8, "Isolated Base $OPG wallet (x402 Permit2 · pinned TEE TLS)"],
 };
 const CONTINUE_DETAILS: Record<CloudRoute, string> = {
   near: "Encrypted to sealed, verified hardware. Uses your NEAR key.", venice: "Venice promises not to keep your messages. Uses your Venice key.",
@@ -30,6 +32,8 @@ const CONTINUE_DETAILS: Record<CloudRoute, string> = {
   deepinfra: "Direct DeepInfra serving host with no gateway intermediary.",
   akashml: "Direct AkashML host (transient with up to 30-day error-log exception).",
   chutes: "Chutes (SN64) — standard HTTPS is NOT client-encrypted; Attested E2EE fails closed.",
+  opengradient_private: "OpenGradient Private — Confidential OHTTP + local RSA-PSS verify (no wallet); commercial upstream providers receive plaintext from the proxy enclave.",
+  opengradient_verified: "OpenGradient Verified — Direct Base $OPG x402 with pinned enclave TLS + local RSA-PSS verify (defaults to PRIVATE settlement).",
 };
 
 export const signatureBorder = (signature: NearSignature): CSSProperties["border"] => (signatureVerified(signature) ? "2px solid var(--status-blue)" : "2px dashed var(--status-red)");

@@ -484,7 +484,8 @@ impl CoverTrafficPolicy {
             DoorRoute::Local => false,
             DoorRoute::Near | DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus
             | DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
-            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => user_enabled,
+            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
+            | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => user_enabled,
         }
     }
     pub fn target_count(&self) -> usize { self.config.urls.len() }

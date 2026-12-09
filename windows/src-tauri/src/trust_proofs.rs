@@ -129,6 +129,8 @@ pub fn build_turn_usage(route: DoorRoute, venice_pays: VenicePays, venice_cost: 
         DoorRoute::Zkapi => unresolved("wallet_payment", "Ethereum ETH deposit (zkAPI)", "Deducted from your 30-day zkAPI ETH deposit.", "Turn stopped or failed before zkAPI settled."),
         DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes =>
             unresolved("account_credit", &format!("{} account (API key)", route.display_name()), "Billed to your provider account; per-turn USD cost pending reconciliation.", "Turn stopped or failed — exact provider charge is CostPending/unresolved."),
+        DoorRoute::OpenGradientPrivate => unresolved("account_credit", "OpenGradient Private (OHTTP · no wallet)", "Confidential OHTTP + local RSA-PSS verified; billed to OpenGradient account.", "Turn stopped or failed before OpenGradient Private completed."),
+        DoorRoute::OpenGradientVerified => unresolved("wallet_payment", "OpenGradient Verified (Base $OPG x402)", "Paid per turn in $OPG on Base via Permit2 with pinned enclave TLS & local RSA-PSS verification.", "Turn stopped or failed — check Base $OPG balance before retrying."),
         DoorRoute::Local => usage("account_credit", "Local AI", "settled", "reported", "Local inference on this PC.", Some(0), None, None),
     }
 }

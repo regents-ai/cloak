@@ -44,6 +44,7 @@ pub mod mcp_firewall;
 pub mod memory_governor;
 pub mod models;
 pub mod neural_pii;
+pub mod opengradient;
 pub mod permissions;
 pub mod prime;
 pub mod privacy_shield;
@@ -262,7 +263,16 @@ pub use surplus::{
     encode_permit2_payment_signature_header, filter_surplus_request_headers,
     is_allowed_surplus_url, parse_decimal_uint256_be, permit2_signing_digest, recover_eth_signer,
     sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path,
-    validate_permit2_approval_cap,
+    validate_permit2_approval_cap, permit2_witness_transfer_digest, sign_base_permit2_digest,
+};
+pub use opengradient::{
+    OG_AMBIGUOUS_CHARGE_NOTICE, OG_BASE_CHAIN_ID, OG_BASE_MAINNET_RPC, OG_BASE_NETWORK,
+    OG_BASE_OPG_ADDRESS, OG_CLI_AUTH_URL, OG_DEFAULT_DEVELOPER_RELAY_URL,
+    OG_REGISTRY_CHAIN_ID, OG_REGISTRY_RPC_URL, OG_TEE_REGISTRY_ADDRESS, OG_UPSTREAM_DISCLOSURE,
+    OpenGradientAuthKind, OpenGradientChatResult, OpenGradientError, OpenGradientMode,
+    OpenGradientModelInfo, OpenGradientOpgWalletStatus, OpenGradientProofReceipt,
+    OpenGradientSettlementMode, OpenGradientSuiteStatus, OpenGradientTeeSummary,
+    service::{OpenGradientService, OpenGradientSettings},
 };
 pub use taskmarket::{
     ACCEPT_HONEST_EFFECT, ActionKind, ActionPolicy, AdapterKind, AdmissionContext,

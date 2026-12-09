@@ -139,6 +139,7 @@ struct WalletsPane: View {
                             walletOverviewRow(provider: .venice, rail: settings.venicePays == .key ? "Venice account — DIEM / credits" : "Pays in USDC on Base", status: veniceStatus)
                             walletOverviewRow(provider: .surplus, rail: settings.surplusPays == .key ? "Your Surplus API key" : "Pays per prompt in USDC on Base (x402)", status: surplusStatus)
                             walletOverviewRow(provider: .chutes, rail: "Attested ML-KEM-768 E2EE / HTTPS · API key", status: compatStatus(.chutes))
+                            walletOverviewRow(provider: .openGradient, rail: "Confidential OHTTP (no wallet) & Direct Base $OPG x402", status: AppDelegate.current.openGradientMode.isPrivateConfigured || AppDelegate.current.openGradientMode.walletAddress != nil ? .state("Configured", .ready) : .state("Not set up", .off))
                         }
                     } header: { Text("Private Cloud & zkAPI") }
                     if settings.securityProfile.allowsTokenInference {

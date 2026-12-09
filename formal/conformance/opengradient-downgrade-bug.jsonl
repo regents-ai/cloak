@@ -1,0 +1,3 @@
+{"state":{"profile":"privateCloud","requestedMode":"none","actualMode":"none","reqSettlement":"private","sentSettlement":"none","phase":"idle","tlsPinned":false,"sigVerified":false,"x402Pending":false,"unverifiedViol":false,"downgradeViol":false,"settlementViol":false,"doubleSignViol":false,"profileViol":false,"unpinnedTlsViol":false}}
+{"action":"ResolveTee","state":{"requestedMode":"ohttp","actualMode":"ohttp","phase":"resolved","tlsPinned":false,"sigVerified":false}}
+{"action":"BugSilentDowngradeToX402","state":{"actualMode":"x402","phase":"dispatched","downgradeViol":true}}

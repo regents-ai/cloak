@@ -44,12 +44,15 @@ pub enum DoorRoute {
     DeepInfra,
     AkashMl,
     Chutes,
+    OpenGradientPrivate,
+    OpenGradientVerified,
 }
 
 impl DoorRoute {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus, Self::Zkapi,
         Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Chutes,
+        Self::OpenGradientPrivate, Self::OpenGradientVerified,
     ];
 
     pub const fn is_cloud(self) -> bool { !matches!(self, Self::Local) }
@@ -72,6 +75,8 @@ impl DoorRoute {
             Self::DeepInfra => "DeepInfra",
             Self::AkashMl => "AkashML",
             Self::Chutes => "Chutes",
+            Self::OpenGradientPrivate => "OpenGradient Private",
+            Self::OpenGradientVerified => "OpenGradient Verified",
         }
     }
 
@@ -89,6 +94,8 @@ impl DoorRoute {
             Self::DeepInfra => "DeepInfra",
             Self::AkashMl => "AkashML",
             Self::Chutes => "Chutes (SN64)",
+            Self::OpenGradientPrivate => "OpenGradient (OHTTP)",
+            Self::OpenGradientVerified => "OpenGradient ($OPG)",
         }
     }
 
@@ -110,11 +117,13 @@ impl DoorRoute {
             Self::DeepInfra => "DeepInfra · Direct Open-Model Key",
             Self::AkashMl => "AkashML · Managed Direct Key",
             Self::Chutes => "Chutes SN64 · Attested ML-KEM-768 E2EE",
+            Self::OpenGradientPrivate => "OpenGradient Private · Confidential OHTTP",
+            Self::OpenGradientVerified => "OpenGradient Verified · Direct $OPG x402",
         }
     }
 
     pub const fn rewords(self) -> bool {
-        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl)
+        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl | Self::OpenGradientVerified)
     }
 
     pub const fn uses_spend_ledger(self) -> bool { !matches!(self, Self::Local) }
@@ -126,6 +135,8 @@ impl DoorRoute {
             Self::PrimeInference => "prime_inference", Self::OpenRouter => "openrouter",
             Self::Engy => "engy", Self::DeepInfra => "deepinfra",
             Self::AkashMl => "akashml", Self::Chutes => "chutes",
+            Self::OpenGradientPrivate => "opengradient_private",
+            Self::OpenGradientVerified => "opengradient_verified",
         }
     }
 
@@ -136,6 +147,8 @@ impl DoorRoute {
             Self::PrimeInference => "Prime Inference", Self::OpenRouter => "OpenRouter",
             Self::Engy => "Engy (SN53)", Self::DeepInfra => "DeepInfra",
             Self::AkashMl => "AkashML", Self::Chutes => "Chutes (SN64)",
+            Self::OpenGradientPrivate => "OpenGradient Private (OHTTP)",
+            Self::OpenGradientVerified => "OpenGradient Verified ($OPG)",
         }
     }
 
@@ -147,6 +160,8 @@ impl DoorRoute {
             Self::OpenRouter => "openrouter.ai", Self::Engy => "api.engy.ai",
             Self::DeepInfra => "api.deepinfra.com", Self::AkashMl => "api.akashml.com",
             Self::Chutes => "llm.chutes.ai",
+            Self::OpenGradientPrivate => "chat-api.memchat.io",
+            Self::OpenGradientVerified => "ogevmdevnet.opengradient.ai (Registry TEE)",
         }
     }
 
@@ -167,6 +182,8 @@ impl DoorRoute {
             Self::DeepInfra => ("DeepInfra API key", "Billed directly to your DeepInfra account."),
             Self::AkashMl => ("AkashML API key", "Billed to your managed AkashML credits (no AKT wallet required)."),
             Self::Chutes => ("Chutes API key", "Billed to your Chutes account (gateway sees billing & routing metadata)."),
+            Self::OpenGradientPrivate => ("OpenGradient account", "Billed to your OpenGradient account via OHTTP relay (no user wallet)."),
+            Self::OpenGradientVerified => ("OpenGradient Base $OPG", "Paid per message in $OPG on Base via Permit2 x402 from your isolated OpenGradient wallet."),
         }
     }
 }
@@ -277,7 +294,8 @@ impl SecurityProfile {
             DoorRoute::Near => self.allows_near(),
             DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus
             | DoorRoute::PrimeInference | DoorRoute::OpenRouter
-            | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => {
+            | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
+            | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => {
                 self.allows_token_inference()
             }
         }
@@ -333,6 +351,7 @@ mod tests {
             DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Surplus,
             DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
             DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
+            DoorRoute::OpenGradientPrivate, DoorRoute::OpenGradientVerified,
         ] {
             assert!(!local.allows_route(blocked) && local.route_refusal(blocked).is_some(), "LocalOnly must block {blocked:?}");
             assert!(!anon.allows_route(blocked) && anon.route_refusal(blocked).is_some(), "AnonCloud must block {blocked:?}");

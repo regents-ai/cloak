@@ -5,7 +5,7 @@ export type OperationalSphere = Exclude<CloakSphere, "settings">;
 export type LocalWorkTab = "darkbloom" | "taskmarket";
 export type LocalPillar = "models" | "files" | "voiceMedia" | "inboxProfile" | "offlinePacks";
 export type LocalPage = "models" | "library" | "websites" | "voice" | "inbox" | "aiProfile" | "memoryProjects" | "datasets" | "archive" | "localAccess" | "overview";
-export type CloudProviderTab = "wallets" | "near" | "boundless" | "venice" | "surplus" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "zkapi";
+export type CloudProviderTab = "wallets" | "near" | "boundless" | "venice" | "surplus" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "opengradient" | "zkapi";
 export type SettingsTab = "preferences" | "status" | "advanced" | "feedback";
 export interface ReturnLink { sphere: CloakSphere; localPage?: LocalPage; label: string; }
 export interface SphereMeta { id: CloakSphere; railLabel: string; fullTitle: string; shortcutHint: string; }
@@ -46,16 +46,16 @@ export const CLOUD_PROVIDER_TABS: ReadonlyArray<{ id: CloudProviderTab; label: s
   { id: "wallets", label: "Overview" }, { id: "near", label: "NEAR AI" }, { id: "boundless", label: "Boundless" },
   { id: "venice", label: "Venice" }, { id: "surplus", label: "Surplus" },
   { id: "prime_inference", label: "Prime" }, { id: "openrouter", label: "OpenRouter" }, { id: "engy", label: "Engy" },
-  { id: "deepinfra", label: "DeepInfra" }, { id: "akashml", label: "AkashML" }, { id: "chutes", label: "Chutes" },
+  { id: "deepinfra", label: "DeepInfra" }, { id: "akashml", label: "AkashML" }, { id: "chutes", label: "Chutes" }, { id: "opengradient", label: "OpenGradient" },
   { id: "zkapi", label: "Anon Inference" },
 ];
 export const CLOUD_PROVIDER_GROUPS: ReadonlyArray<{ id: string; label: string; providers: ReadonlyArray<Exclude<CloudProviderTab, "wallets">> }> = [
-  { id: "private", label: "Private Cloud & zkAPI", providers: ["zkapi", "near", "boundless", "venice", "surplus", "chutes"] },
+  { id: "private", label: "Private Cloud & zkAPI", providers: ["zkapi", "near", "boundless", "venice", "surplus", "chutes", "opengradient"] },
   { id: "other", label: "Other Cloud Providers", providers: ["prime_inference", "openrouter", "engy", "deepinfra", "akashml"] },
 ];
 export const CLOUD_PROVIDER_URLS: Record<Exclude<CloudProviderTab, "wallets">, string> = {
   zkapi: "https://zkapi.openanonymity.ai", near: "https://cloud.near.ai", boundless: "https://boundless.network",
-  venice: "https://venice.ai", surplus: "https://surplusintelligence.ai", chutes: "https://chutes.ai",
+  venice: "https://venice.ai", surplus: "https://surplusintelligence.ai", chutes: "https://chutes.ai", opengradient: "https://opengradient.ai",
   prime_inference: "https://www.primeintellect.ai", openrouter: "https://openrouter.ai",
   engy: "https://engy.ai", deepinfra: "https://deepinfra.com", akashml: "https://akashml.com",
 };

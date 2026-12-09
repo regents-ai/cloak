@@ -125,6 +125,8 @@ fn map_route_to_mac(route: ProjectRoutePreference) -> &'static str {
         ProjectRoutePreference::OpenRouter => "openRouter", ProjectRoutePreference::Engy => "engy",
         ProjectRoutePreference::DeepInfra => "deepInfra", ProjectRoutePreference::AkashMl => "akashMl",
         ProjectRoutePreference::Chutes => "chutes",
+        ProjectRoutePreference::OpenGradientPrivate => "openGradientPrivate",
+        ProjectRoutePreference::OpenGradientVerified => "openGradientVerified",
     }
 }
 
@@ -137,6 +139,8 @@ fn parse_route_flexible(raw: Option<&str>) -> ProjectRoutePreference {
         "openRouter" | "openrouter" => ProjectRoutePreference::OpenRouter,
         "engy" => ProjectRoutePreference::Engy, "deepInfra" | "deepinfra" => ProjectRoutePreference::DeepInfra,
         "akashMl" | "akashml" => ProjectRoutePreference::AkashMl, "chutes" => ProjectRoutePreference::Chutes,
+        "openGradientPrivate" | "opengradient_private" | "opengradient" => ProjectRoutePreference::OpenGradientPrivate,
+        "openGradientVerified" | "opengradient_verified" => ProjectRoutePreference::OpenGradientVerified,
         _ => ProjectRoutePreference::KeepCurrent,
     }
 }

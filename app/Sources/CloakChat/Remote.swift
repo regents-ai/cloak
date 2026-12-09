@@ -69,6 +69,12 @@ public enum TaskmarketWalletKeychain {
     public static func key() throws(Keychain.Failure) -> Data { try storage.key() }
     @concurrent public static func store(key: Data, address: String) async throws(Keychain.Failure) { try await storage.store(key: key, address: address) }
 }
+public enum OpenGradientWalletKeychain {
+    static let storage = EVMWalletKeychain(serviceName: "sh.regents.cloak.opengradient-wallet", label: "Regents Cloak OpenGradient Base wallet")
+    @concurrent public static func address() async throws(Keychain.Failure) -> String? { try await storage.address() }
+    public static func key() throws(Keychain.Failure) -> Data { try storage.key() }
+    @concurrent public static func store(key: Data, address: String) async throws(Keychain.Failure) { try await storage.store(key: key, address: address) }
+}
 
 public enum WalletPresence: Sendable, Equatable {
     case looking, unreadable, absent, creating, held(address: String)

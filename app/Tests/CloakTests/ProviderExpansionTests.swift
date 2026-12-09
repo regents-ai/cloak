@@ -7,14 +7,19 @@ import Testing
 @Suite("Provider Expansion & Prime Inference FFI")
 struct ProviderExpansionTests {
     @Test func newRoutesAndProviderRegistryFFIParity() throws {
-        let newRoutes: [Door.MacRoute] = [.primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes]
+        let newRoutes: [Door.MacRoute] = [.primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .openGradientPrivate, .openGradientVerified]
         for r in newRoutes {
             #expect(r.isCloud && r.isCompatCloud && r.usesSpendLedger)
             #expect(!r.providerName.isEmpty && !r.title.isEmpty)
         }
         struct Def: Decodable { let id: String }
         let defs: [Def] = try CloakFFI.invoke("providers.list_definitions")
-        #expect(defs.count == 12)
+        #expect(defs.count == 14)
+        #expect(defs.contains(where: { $0.id == "opengradient_private" }))
+        #expect(defs.contains(where: { $0.id == "opengradient_verified" }))
+        struct OgStatus: Decodable { let authKind: String; let settlementMode: String }
+        let ogStatus: OgStatus = try CloakFFI.invoke("opengradient.status")
+        #expect(ogStatus.settlementMode == "private" || ogStatus.settlementMode == "batchHashed")
         struct PrimeReq: Encodable { let body: String }
         struct PrimeModel: Decodable { let id: String; let hostClass: String; let metadataComplete: Bool; let contextWindow: Int }
         let models: [PrimeModel] = try CloakFFI.invoke("prime.parse_models", params: PrimeReq(

@@ -59,7 +59,7 @@ macro_rules! rt_cmds {
 }
 
 mod agent_tasks; mod attachments; mod chat_history; mod clipboard_guard; pub mod contract;
-mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds;
+mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds; mod opengradient;
 mod library; mod local_memory; mod login_item; mod memory; mod near_traces; mod net_telemetry;
 mod offline_data; mod parity_070; mod phone_companion; mod pins; mod platform_io;
 mod recipes; mod regents_account; mod rewording; mod session_log; mod shielded_hw;
@@ -500,7 +500,8 @@ impl CloakRuntime {
         let ok = |r: DoorRoute| profile.allows_route(r) && match r {
             DoorRoute::Local => true, DoorRoute::Near => !sw.near_tor, DoorRoute::PrimeInference => !cfg.prime_tor,
             DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::OpenRouter | DoorRoute::Engy
-            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => !sw.token_tor,
+            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
+            | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => !sw.token_tor,
             DoorRoute::Tempo | DoorRoute::Zkapi => false,
         };
         !profile.allows_any_cloud() || ok(cfg.default_route) || self.door_state.list_apps().iter().any(|a| {
@@ -592,12 +593,19 @@ impl CloakRuntime {
     }
 
     pub fn provider_credentials_status(&self) -> Result<ProviderCredentialsStatusDto, AppError> {
-        let (has_near_key, has_venice_key, has_surplus_key, configured_providers, provider_key_meta) = {
+        let (has_near_key, has_venice_key, has_surplus_key, mut configured_providers, provider_key_meta, has_og_wallet) = {
             let g = lock_state(&self.credentials)?;
             let ids = g.configured_provider_ids();
             let meta = ids.iter().filter_map(|pid| g.provider_key_meta(pid).map(|m| (pid.clone(), m.clone()))).collect();
-            (g.has_near_key(), g.has_venice_key(), g.has_surplus_key(), ids, meta)
+            (g.has_near_key(), g.has_venice_key(), g.has_surplus_key(), ids, meta, g.wallet_address_for_kind(WalletKind::OpenGradient).is_some())
         };
+        let og_st = opengradient::opengradient_service(self).suite_status(self.door_state.config().security_profile(), None);
+        if !matches!(og_st.auth_kind, cloak_core::opengradient::OpenGradientAuthKind::None) && !configured_providers.iter().any(|p| p == "opengradient_private") {
+            configured_providers.push("opengradient_private".into());
+        }
+        if has_og_wallet && !configured_providers.iter().any(|p| p == "opengradient_verified") {
+            configured_providers.push("opengradient_verified".into());
+        }
         let (near_path, tor_addr, cfg) = (locate_near_sidecar(), self.tor_manager.socks_addr(), self.door_state.config());
         let sender_sidecar_available = if cfg.firewall_snapshot.token_tor { self.hyperv_supervisor.preflight().ready_to_boot } else { locate_sender_sidecar().is_some() };
         Ok(ProviderCredentialsStatusDto {
@@ -1774,6 +1782,51 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 },
             }
         }
+        route @ (DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified) => {
+            let via_tor = fw.token_tor;
+            let base = if route == DoorRoute::OpenGradientPrivate {
+                vec![transport_chip(via_tor), "Confidential OHTTP (HPKE)", "RSA-PSS Verified Locally"]
+            } else {
+                vec![transport_chip(via_tor), "Pinned TEE TLS · Base $OPG x402", "RSA-PSS Verified Locally"]
+            };
+            let g = ctx.chips(&base);
+            if via_tor && rt.tor_manager.socks_addr().is_none() {
+                return Ok(ctx.not_sent("Tor isn't running. Start Tor in Cloud AI or disable Tor routing.", g, "Tor isn't running"));
+            }
+            let body_val: Value = serde_json::from_slice(ctx.body).unwrap_or_else(|_| json!({}));
+            let svc = opengradient::opengradient_service(rt);
+            let mut ledger = cloak_core::SpendLedger::open(Some(rt.data_dir.join("opengradient-spend-ledger.json")), 200);
+            let res = if route == DoorRoute::OpenGradientPrivate {
+                unless_stopped(ctx.stopped, async {
+                    ctx.announce();
+                    svc.run_private_ohttp(cfg.security_profile(), &body_val, via_tor, &cfg.spend_policy, &mut ledger).await
+                }).await
+            } else {
+                let Some((addr, key)) = opengradient::opengradient_wallet(rt)? else {
+                    return Ok(ctx.not_sent("Create and fund an OpenGradient Base $OPG wallet in Cloud AI → OpenGradient first.", g, "No OpenGradient wallet"));
+                };
+                unless_stopped(ctx.stopped, async {
+                    ctx.announce();
+                    svc.run_verified_x402(cfg.security_profile(), &body_val, &key, &addr, None, via_tor, &cfg.spend_policy, &mut ledger).await
+                }).await
+            };
+            match res {
+                None => ctx.stopped(route.display_name(), g),
+                Some(Ok(ok)) => {
+                    let ans = if !ok.text.is_empty() { ok.text } else { ok.body.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").to_string() };
+                    if !ans.is_empty() { let _ = on_reply.send(ans.clone()); }
+                    let tokens = ok.body.get("usage").and_then(|u| Some(Tokens { input: u.get("prompt_tokens")?.as_u64()?, output: u.get("completion_tokens")?.as_u64()? }));
+                    CloudReply { tokens, ..CloudReply::completed(route.display_name(), model, Some(ans).filter(|t| !t.trim().is_empty()), None, None, g) }
+                }
+                Some(Err(err)) => {
+                    let pre_dispatch = err.is_definite_pre_dispatch();
+                    let df = cloak_door::providers::map_opengradient_error(err);
+                    note_failure(route.as_str(), &df);
+                    let f = if pre_dispatch { ChatTurnFailure::NotSent } else { ChatTurnFailure::MayHaveSent };
+                    CloudReply::failed(f, format!("{} stopped before it answered. {}", route.display_name(), df.message), g, format!("{} didn't answer", route.display_name()))
+                }
+            }
+        }
         DoorRoute::Local => unreachable!(),
     })
 }
@@ -1796,6 +1849,8 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
         DoorRoute::DeepInfra => (FK::AccountCredit, CS::Unknown, nz, "DeepInfra"),
         DoorRoute::AkashMl => (FK::AccountCredit, CS::Unknown, nz, "AkashML"),
         DoorRoute::Chutes => (FK::AccountCredit, CS::Unknown, nz, "Chutes (SN64)"),
+        DoorRoute::OpenGradientPrivate => (FK::AccountCredit, CS::Unknown, nz, "OpenGradient Private (OHTTP)"),
+        DoorRoute::OpenGradientVerified => (FK::WalletPayment, CS::Unknown, nz, "OpenGradient Verified (Base $OPG)"),
         DoorRoute::Local => (FK::AccountCredit, CS::Unknown, Some(0), "Local PC"),
     };
     let note = cloud.surplus_receipt.as_ref().and_then(|r| r.provider.as_ref()).map(|p| format!("Served by {p}"));
@@ -2189,6 +2244,7 @@ rt_cmds! { async
                 let tr = compat_transport(rt, via_tor, fresh_64_hex_identity()).await?;
                 cloak_door::compat_list_models(route, &CloudRouteSettings::from_config(&cfg), api_key.as_deref(), tr).await
             }
+            DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => Ok(cloak_door::providers::opengradient_models_openai_json()),
         }.map_err(|e| { note_failure("model", &e); AppError::Runtime(e.message) })?;
         serde_json::from_slice(&listed).map_err(|_| { session_log::note("model", "the provider's model list is not JSON"); AppError::Runtime("Cloak couldn't read the provider's model list. Try again.".into()) })
     };
@@ -3215,7 +3271,7 @@ pub fn run() {
             parity_070::get_active_permission_prompt, parity_070::respond_permission_prompt, parity_070::preview_permission_hud, parity_070::export_intelligence_backup_v2, parity_070::restore_intelligence_backup_v2,
             regents_account::get_regents_account_state, regents_account::start_regents_device_link, regents_account::poll_regents_device_link, regents_account::cancel_regents_device_link, regents_account::open_regents_device_link_browser, regents_account::refresh_regents_account, regents_account::disconnect_regents_account,
             phone_companion::get_phone_companion_status, phone_companion::create_phone_pairing_invite, phone_companion::approve_phone_pairing, phone_companion::revoke_phone_pairing, phone_companion::stage_phone_guardian_vault, phone_companion::clear_phone_guardian_vault, phone_companion::cancel_phone_approval, phone_companion::ack_phone_transfer,
-            phone_companion::list_mesh_peers, phone_companion::pair_mesh_peer, phone_companion::unpair_mesh_peer, taskmarket_action,
+            phone_companion::list_mesh_peers, phone_companion::pair_mesh_peer, phone_companion::unpair_mesh_peer, taskmarket_action, opengradient::opengradient_action,
         ])
         .build(tauri::generate_context!()).expect("error while building Regents Cloak")
         .run(|app, event| { if let tauri::RunEvent::Exit = event { shutdown_app_resources(app, true); } });

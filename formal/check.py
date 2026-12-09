@@ -197,6 +197,13 @@ MODEL_CHECKS = [
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafePreallocPercent", 12, "invariant", "PausedProgressReflectsCompletedSegments"),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeTaskLeak", 12, "invariant", "NoLeakedRangeTasksAfterStop"),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeUnverifiedCommit", 12, "invariant", "NoCommitWithoutSha256"),
+    ("OpenGradientOhttpAndX402", "OpenGradientOhttpAndX402", 0, "ok", None),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeUnverifiedRelease", 12, "invariant", "NoUnverifiedRelease"),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeSilentDowngrade", 12, "invariant", "NoSilentModeDowngrade"),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeSettlementUpgrade", 12, "invariant", "NoSilentSettlementUpgrade"),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeDoubleX402Sign", 12, "invariant", "NoDoubleX402SignWhileUncertain"),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeProfileLeak", 12, "invariant", "NoProfileLeak"),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeUnpinnedTls", 12, "invariant", "NoUnpinnedDirectTls"),
 ]
 
 CONFORM_CHECKS = [
@@ -495,6 +502,11 @@ CONFORM_CHECKS = [
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafePreallocPercent", "parallel-download-prealloc-bug.jsonl", 12, "PausedProgressReflectsCompletedSegments"),
     ("ParallelDownloadLifecycle", "ParallelDownloadLifecycle", "parallel-download-leak-bug.jsonl", 20, None),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeTaskLeak", "parallel-download-leak-bug.jsonl", 12, "NoLeakedRangeTasksAfterStop"),
+    ("OpenGradientOhttpAndX402", "OpenGradientOhttpAndX402", "opengradient-valid.jsonl", 0, None),
+    ("OpenGradientOhttpAndX402", "OpenGradientOhttpAndX402", "opengradient-unverified-release-bug.jsonl", 20, None),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeUnverifiedRelease", "opengradient-unverified-release-bug.jsonl", 12, "NoUnverifiedRelease"),
+    ("OpenGradientOhttpAndX402", "OpenGradientOhttpAndX402", "opengradient-downgrade-bug.jsonl", 20, None),
+    ("OpenGradientOhttpAndX402", "OpenGradientUnsafeSilentDowngrade", "opengradient-downgrade-bug.jsonl", 12, "NoSilentModeDowngrade"),
 ]
 
 POLICY_BOUNDARY = "cloak-guest-boundary.yaml"

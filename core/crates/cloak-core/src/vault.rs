@@ -124,10 +124,11 @@ pub enum WalletKind {
     Tempo,
     Arc,
     Surplus,
+    OpenGradient,
 }
 
 impl WalletKind {
-    pub const ALL: [Self; 4] = [Self::Venice, Self::Tempo, Self::Arc, Self::Surplus];
+    pub const ALL: [Self; 5] = [Self::Venice, Self::Tempo, Self::Arc, Self::Surplus, Self::OpenGradient];
 
     pub const fn title(self) -> &'static str {
         match self {
@@ -135,6 +136,7 @@ impl WalletKind {
             Self::Tempo => "Boundless Tempo Wallet",
             Self::Arc => "Arc Mainnet Wallet",
             Self::Surplus => "Surplus Base Wallet",
+            Self::OpenGradient => "OpenGradient Base Wallet",
         }
     }
 
@@ -144,12 +146,13 @@ impl WalletKind {
             Self::Tempo => "Tempo (chainID 4217 · USDC.e)",
             Self::Arc => "Arc Mainnet (chainID 5042 · USDC)",
             Self::Surplus => "Base (chainID 8453 · USDC · Isolated)",
+            Self::OpenGradient => "Base (chainID 8453 · $OPG · Isolated)",
         }
     }
 
     pub const fn chain_id(self) -> u64 {
         match self {
-            Self::Venice | Self::Surplus => 8453,
+            Self::Venice | Self::Surplus | Self::OpenGradient => 8453,
             Self::Tempo => 4217,
             Self::Arc => 5042,
         }

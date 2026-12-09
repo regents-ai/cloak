@@ -24,6 +24,7 @@ Modeled on [`Plonky3/Plonky3-lean`](https://github.com/Plonky3/Plonky3-lean): th
 | `TaskmarketArtifactUpload.tla` | 5 | Taskmarket artifact staging, upload & submission: approved SHA-256 freshness, non-empty `artifacts[]` body across multi-op reuse, honest non-UTF-8 binary leak scan, and 24h R2 expiry re-upload. |
 | `TaskmarketEventCursor.tla` | 4 | Taskmarket HTTP event polling: `(baseUrl, chainId, wallet)` cursor scoping, atomic persist-before-advance, and bounded event/notification queues. |
 | `TaskmarketSupervisionGate.tla` | 5 | Taskmarket supervision & custody gate: fail-closed `SecurityProfile`/Tor across `resume_operation`/MCP, `paused` blocks new commitments only, server-verified withdrawal pin before signing, and non-destructive wallet creation. |
+| `OpenGradientOhttpAndX402.tla` | 7 | Dual-track OpenGradient (`opengradient_private` OHTTP + `opengradient_verified` direct `$OPG` Permit2 x402): local RSA-PSS verification before plaintext release, zero silent mode downgrade, `PRIVATE` settlement non-upgrade, no double-sign while x402 uncertain, `PrivateCloud`-only enforcement, and strict pinned TLS DER verification. |
 
 ## Phase 5 (`ShieldedWalletLeanPcs.tla`) Checked Configs
 

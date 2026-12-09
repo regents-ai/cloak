@@ -14,7 +14,7 @@ public enum WalletRecoveryVault {
     public static let fileExtension = "cloakvault"
     public static let zcashNonOverlapWarning = "EVM .cloakvault v1 backups cover Venice, Surplus, Boundless, and Arc keys only — they do not include Zcash 24-word recovery seeds."
     public enum WalletKind: String, Codable, CaseIterable, Identifiable, Sendable {
-        case venice, surplus, tempo, arc
+        case venice, surplus, tempo, arc, opengradient
         public var id: String { rawValue }
         public var title: String {
             switch self {
@@ -22,6 +22,7 @@ public enum WalletRecoveryVault {
             case .surplus: "Surplus Base Wallet"
             case .tempo: "Boundless Tempo Wallet"
             case .arc: "Arc Mainnet Wallet"
+            case .opengradient: "OpenGradient Base Wallet"
             }
         }
         public var networkLabel: String {
@@ -30,11 +31,12 @@ public enum WalletRecoveryVault {
             case .surplus: "Base (chainID 8453 · USDC · Surplus)"
             case .tempo: "Tempo (chainID 4217 · USDC.e)"
             case .arc: "Arc Mainnet (chainID 5042 · USDC)"
+            case .opengradient: "Base (chainID 8453 · $OPG · Isolated)"
             }
         }
         public var chainID: UInt64 {
             switch self {
-            case .venice, .surplus: PaymentNetwork.base.chainID
+            case .venice, .surplus, .opengradient: PaymentNetwork.base.chainID
             case .tempo: PaymentNetwork.tempo.chainID
             case .arc: PaymentNetwork.arc.chainID
             }

@@ -204,6 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     var menu: StatusMenu?
     lazy var updates = Updates()
+    lazy var openGradientMode = OpenGradientMode()
     lazy var door: Door = makeDoor()
     var doorTurn: Task<Void, Never>?
     var server: ControlServer?
@@ -479,6 +480,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .surplus: "\(tokenTor ? "Tor" : "Direct HTTPS") · Surplus Intelligence"
                     case .tempo: "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless (Tempo USDC.e)\(AppSettings.boundlessAttribution(in: d) ? " · User-Agent: Cloak" : "")"
                     case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
+                    case .openGradientPrivate:
+                        "\(tokenTor ? "Tor" : "Direct HTTPS") · Confidential OHTTP (OpenGradient TEE, local RSA-PSS verified)"
+                    case .openGradientVerified:
+                        "\(tokenTor ? "Tor" : "Direct HTTPS") · Pinned TLS + Base $OPG x402 (OpenGradient TEE)"
                     case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
                         "Direct HTTPS · \(route.providerName)"
                     }
@@ -529,6 +534,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private nonisolated static func compatDoorHTTP(route: Door.MacRoute, suffix: String, method: String, body: Data?) async throws -> Data {
+        if route == .openGradientPrivate || route == .openGradientVerified {
+            let dataDir = await MainActor.run { Launch.layout.support.path }
+            let profile = AppSettings.securityProfile(in: .standard).rawValue
+            let viaTor = UserDefaults.standard.object(forKey: AppSettings.Key.tokenTor.rawValue) as? Bool ?? AppSettings.defaultTokenTor
+            if suffix == "/models" {
+                struct Req: Encodable { let dataDir: String }
+                let models: [OpenGradientModelInfoDTO] = try CloakFFI.invoke("opengradient.list_models", params: Req(dataDir: dataDir))
+                let list: [String: Any] = ["object": "list", "data": models.map { ["id": $0.id, "object": "model", "owned_by": "opengradient:\($0.upstreamProvider)"] }]
+                return try JSONSerialization.data(withJSONObject: list)
+            }
+            guard let body, let decoded = try? JSONSerialization.jsonObject(with: body) else {
+                throw LocalServerDiscovery.DiscoveryError.unreachable("OpenGradient request body must be JSON.")
+            }
+            var payload: [String: Any] = ["dataDir": dataDir, "profile": profile, "viaTor": viaTor, "body": decoded]
+            let op: String
+            if route == .openGradientVerified {
+                guard let addr = try await OpenGradientWalletKeychain.address(), let key = try? OpenGradientWalletKeychain.key() else {
+                    throw LocalServerDiscovery.DiscoveryError.unreachable("Create an isolated OpenGradient Base wallet in Cloud AI → OpenGradient first.")
+                }
+                payload["walletAddress"] = addr
+                payload["privateKeyHex"] = key.map { String(format: "%02x", $0) }.joined()
+                op = "opengradient.run_verified_chat"
+            } else {
+                op = "opengradient.run_private_chat"
+            }
+            let rawParams = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+            let resData = try CloakFFI.invokeRawJSONData(op, rawParamsJSON: rawParams)
+            if let root = try? JSONSerialization.jsonObject(with: resData) as? [String: Any], let inner = root["body"] {
+                return try JSONSerialization.data(withJSONObject: inner)
+            }
+            return resData
+        }
         struct ValReq: Encodable { let providerId, url: String }; struct ValRes: Decodable { let allowed: Bool; let reason: String? }
         let spec: (id: String, base: String, kc: ProviderKeychain)? = switch route {
         case .primeInference: ("prime_inference", "https://api.pinference.ai/api/v1", .prime)

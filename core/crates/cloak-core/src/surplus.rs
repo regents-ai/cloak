@@ -433,19 +433,48 @@ pub fn eip3009_signing_digest(t: &SurplusEip3009Transfer, token_name: &str, toke
     Ok(eip712_digest(&base_usdc_domain_separator(token_name, token_version), &struct_hash))
 }
 
+/// Shared Base Mainnet Permit2 `PermitWitnessTransferFrom` EIP-712 digest supporting
+/// arbitrary ERC-20 tokens (e.g. 6-decimal USDC or 18-decimal `$OPG`) with full 256-bit amounts.
+#[allow(clippy::too_many_arguments)]
+pub fn permit2_witness_transfer_digest(
+    token_addr: &str,
+    amount_word: [u8; 32],
+    spender_addr: &str,
+    nonce_decimal: &str,
+    deadline: u64,
+    to_addr: &str,
+    facilitator_addr: &str,
+    valid_after: u64,
+) -> Result<[u8; 32], SurplusError> {
+    if amount_word == [0u8; 32] || deadline <= valid_after {
+        return Err(SurplusError::SigningFailed("invalid Permit2 amount or deadline".into()));
+    }
+    let (token, spender, to, fac) = (
+        parse_evm_address_bytes(token_addr)?,
+        parse_evm_address_bytes(spender_addr)?,
+        parse_evm_address_bytes(to_addr)?,
+        parse_evm_address_bytes(facilitator_addr)?,
+    );
+    if to == [0u8; 20] || fac == [0u8; 20] || token == [0u8; 20] || spender == [0u8; 20] {
+        return Err(SurplusError::SigningFailed("Permit2 token, spender, recipient, and facilitator must be non-zero".into()));
+    }
+    let token_perm = keccak_words(&[keccak256(b"TokenPermissions(address token,uint256 amount)"), encode_address_word(token), amount_word]);
+    let witness = keccak_words(&[keccak256(b"Witness(address to,address facilitator,uint256 validAfter)"), encode_address_word(to), encode_address_word(fac), encode_u64_word(valid_after)]);
+    let struct_hash = keccak_words(&[
+        keccak256(b"PermitWitnessTransferFrom(TokenPermissions permitted,address spender,uint256 nonce,uint256 deadline,Witness witness)TokenPermissions(address token,uint256 amount)Witness(address to,address facilitator,uint256 validAfter)"),
+        token_perm, encode_address_word(spender), parse_decimal_uint256_be(nonce_decimal)?, encode_u64_word(deadline), witness,
+    ]);
+    Ok(eip712_digest(&base_permit2_domain_separator(), &struct_hash))
+}
+
+pub fn sign_base_permit2_digest(wallet_key: &WalletSigningKey, expected_from: &str, digest: [u8; 32]) -> Result<String, SurplusError> {
+    sign_for_from(wallet_key, expected_from, "Permit2", digest)
+}
+
 pub fn permit2_signing_digest(t: &SurplusPermit2Transfer) -> Result<[u8; 32], SurplusError> {
     if !t.token.eq_ignore_ascii_case(SURPLUS_BASE_USDC) { return Err(SurplusError::SigningFailed("Permit2 token must be Base Mainnet USDC".into())); }
     if !t.spender.eq_ignore_ascii_case(SURPLUS_UPTO_PERMIT2_PROXY) { return Err(SurplusError::SigningFailed("Permit2 spender must be x402UptoPermit2Proxy".into())); }
-    if t.amount_micro_usd == 0 || t.deadline <= t.valid_after { return Err(SurplusError::SigningFailed("invalid Permit2 amount or deadline".into())); }
-    let (token, spender, to, fac) = (parse_evm_address_bytes(&t.token)?, parse_evm_address_bytes(&t.spender)?, parse_evm_address_bytes(&t.to)?, parse_evm_address_bytes(&t.facilitator)?);
-    if to == [0u8; 20] || fac == [0u8; 20] { return Err(SurplusError::SigningFailed("Permit2 witness recipient and facilitator must be non-zero".into())); }
-    let token_perm = keccak_words(&[keccak256(b"TokenPermissions(address token,uint256 amount)"), encode_address_word(token), encode_u64_word(t.amount_micro_usd)]);
-    let witness = keccak_words(&[keccak256(b"Witness(address to,address facilitator,uint256 validAfter)"), encode_address_word(to), encode_address_word(fac), encode_u64_word(t.valid_after)]);
-    let struct_hash = keccak_words(&[
-        keccak256(b"PermitWitnessTransferFrom(TokenPermissions permitted,address spender,uint256 nonce,uint256 deadline,Witness witness)TokenPermissions(address token,uint256 amount)Witness(address to,address facilitator,uint256 validAfter)"),
-        token_perm, encode_address_word(spender), parse_decimal_uint256_be(&t.nonce_decimal)?, encode_u64_word(t.deadline), witness,
-    ]);
-    Ok(eip712_digest(&base_permit2_domain_separator(), &struct_hash))
+    permit2_witness_transfer_digest(&t.token, encode_u64_word(t.amount_micro_usd), &t.spender, &t.nonce_decimal, t.deadline, &t.to, &t.facilitator, t.valid_after)
 }
 
 fn sign_for_from(wallet_key: &WalletSigningKey, expected_from: &str, label: &str, digest: [u8; 32]) -> Result<String, SurplusError> {

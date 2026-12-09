@@ -56,12 +56,13 @@ interface ChatViewProps {
 export type ChatOpenRequest = { kind: "new"; route: DoorRoute | null } | { kind: "compose"; text: string; route?: DoorRoute };
 type BoxBack = NonNullable<RewordStop["back"]>;
 type ReadyReview = Extract<ChatTurnReview, { state: "ready" }>;
-const COMPAT_ROUTES = ["prime_inference", "openrouter", "engy", "deepinfra", "akashml", "chutes"] as const;
+const COMPAT_ROUTES = ["prime_inference", "openrouter", "engy", "deepinfra", "akashml", "chutes", "opengradient_private", "opengradient_verified"] as const;
 const STANDARD_CLOUD_ROUTES = new Set<DoorRoute>(COMPAT_ROUTES);
 type CompatRoute = (typeof COMPAT_ROUTES)[number];
 interface ModelLists {
   near: NearModel[] | null; venice: VeniceModel[] | null; surplus: SurplusModel[] | null; tempo: BoundlessModel[] | null; zkapi: ZkapiModel[] | null;
   prime_inference: ModelRow[] | null; openrouter: ModelRow[] | null; engy: ModelRow[] | null; deepinfra: ModelRow[] | null; akashml: ModelRow[] | null; chutes: ModelRow[] | null;
+  opengradient_private: ModelRow[] | null; opengradient_verified: ModelRow[] | null;
 }
 interface ModelChoice { key: string; label: string; detail: string; model: string; serverBaseUrl?: string; builtInId?: string; effort?: boolean; }
 interface ModelPicker { rows: ModelChoice[]; red: ModelChoice[]; status: string | null; note: string | null; }
@@ -76,6 +77,8 @@ const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = {
   near: "NEAR TEE · Hardware-attested TEE", surplus: "Surplus · Discounted ZDR · Base USDC", tempo: "Boundless · Local rewrite · Tempo USDC.e", zkapi: "zkAPI · Unlinkable ZK proofs · Tor",
   prime_inference: "Prime Inference · API key (local spend cap)", openrouter: "OpenRouter · Hard host allowlist", engy: "Engy (SN53) · ZDR / Region / TOPLOC",
   deepinfra: "DeepInfra · Direct serving host", akashml: "AkashML · Direct host (30d error-log exception)", chutes: "Chutes (SN64) · Standard HTTPS / E2EE",
+  opengradient_private: "OpenGradient Private · Confidential OHTTP (no wallet)",
+  opengradient_verified: "OpenGradient Verified · Direct Base $OPG x402 · Pinned TEE TLS",
 };
 const SUGGESTED_VENICE: Record<VenicePays, string> = { wallet: "Venice · Zero-retention · Base USDC", key: "Venice · Zero-retention · Venice API key" };
 
@@ -103,6 +106,7 @@ const CLOUD_ROUTES: Record<CloudRoute, { parse: (raw: unknown) => ModelLists[Clo
   zkapi: { parse: parseZkapiModels, picker: (l) => simplePicker("zkapi", zkapiRows(l.zkapi ?? []), "Start Cloak to load zkAPI models."), defaultModel: (l, s) => zkapiDefault(l.zkapi, s) ?? "" },
   prime_inference: compatSpec("prime_inference"), openrouter: compatSpec("openrouter"), engy: compatSpec("engy"),
   deepinfra: compatSpec("deepinfra"), akashml: compatSpec("akashml"), chutes: compatSpec("chutes"),
+  opengradient_private: compatSpec("opengradient_private"), opengradient_verified: compatSpec("opengradient_verified"),
 };
 
 const waitingWords = (part: StopPart, { title, remedy, startAgain }: Stop) => (startAgain && part === "vm" ? `${title} Start Cloak again to send.` : `${title} ${remedy}`);
@@ -237,7 +241,7 @@ export function ChatView({
   const rewordingChat = history.chats.find((c) => c.rewording !== null), rewordsElsewhere = rewordsHere && rewordingChat !== undefined && rewordingChat.id !== chat.id, boxHeld = chat.unsent !== null || (rewordsHere && (rewordingChat !== undefined || !canReword));
   const [switching, setSwitching] = useState<{ to: DoorRoute; from: DoorRoute; turns: number; go: (chatId: string, fresh: boolean) => void } | null>(null);
   const [suggesting, setSuggesting] = useState(false), [suggestions, setSuggestions] = useState<SmartPrivateSuggestionDto[] | null>(null);
-  const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, surplus: null, tempo: null, zkapi: null, prime_inference: null, openrouter: null, engy: null, deepinfra: null, akashml: null, chutes: null });
+  const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, surplus: null, tempo: null, zkapi: null, prime_inference: null, openrouter: null, engy: null, deepinfra: null, akashml: null, chutes: null, opengradient_private: null, opengradient_verified: null });
   const [surplusFilter, setSurplusFilter] = useState(""), [nearFailed, setNearFailed] = useState(false);
   const loads = useRef(new Map<CloudRoute, Promise<ModelLists[CloudRoute]>>()), [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null), [builtIns, setBuiltIns] = useState<GgufModelStatusDto[]>([]), [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set());
   const [looking, setLooking] = useState(false), lookGen = useRef(0), [useRag, setUseRag] = useState(true), [prompt, setPrompt] = useState(""), [deleting, setDeleting] = useState<string | null>(null), [focusAfterDelete, setFocusAfterDelete] = useState<{ chat: string | null } | null>(null);

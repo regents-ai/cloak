@@ -155,6 +155,7 @@ struct CloudProviderLogo: View {
             case .venice: BrandMark.venice.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 0.92, height: size)
             case .surplus: BrandMark.surplusMark.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 0.95, height: size * 0.95)
             case .chutes: BrandMark.chutes.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 1.15, height: size * 0.78)
+            case .openGradient: Image(systemName: "checkmark.shield.fill").font(.system(size: size * 0.85, weight: .semibold)).foregroundStyle(.primary)
             case .primeInference: BrandMark.prime.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 1.15, height: size * 0.76)
             case .openRouter: BrandMark.openRouter.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 1.1, height: size * 0.8)
             case .engy: EngyMark(size: size)

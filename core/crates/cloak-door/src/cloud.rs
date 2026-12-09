@@ -1076,6 +1076,9 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         None => Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "zkapi_requires_sealed_vm", SEALED_VM_WORDS)),
                     }
                 }
+                DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => {
+                    Ok(crate::providers::opengradient_models_openai_json())
+                }
                 route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
                     | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes) => {
                     let key = self.credentials.lock().ok().and_then(|c| c.provider_api_key(route.as_str()).map(str::to_string));
@@ -1164,6 +1167,40 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         Some(zk) => zk.chat_completion(&openai_body, identity, std::future::pending()).await,
                         None => Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "zkapi_requires_sealed_vm", SEALED_VM_WORDS)),
                     }
+                }
+                DoorRoute::OpenGradientPrivate => {
+                    let s = self.current_settings();
+                    let tor = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));
+                    let dir = self.tempo_deposit_path.as_ref().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_else(cloak_core::default_data_dir);
+                    let svc = crate::providers::shared_opengradient_service(dir.clone(), tor);
+                    let body: Value = serde_json::from_slice(&openai_body).map_err(|_| DoorFailure::unreadable_request("OpenGradient request must be JSON"))?;
+                    let mut ledger = cloak_core::SpendLedger::open(Some(dir.join("spend-ledger.json")), 200);
+                    let res = svc
+                        .run_private_ohttp(cloak_core::SecurityProfile::PrivateCloud, &body, s.token_tor, &s.spend_policy, &mut ledger)
+                        .await
+                        .map_err(crate::providers::map_opengradient_error)?;
+                    serde_json::to_vec(&res.body).map_err(|_| DoorFailure::invalid_upstream())
+                }
+                DoorRoute::OpenGradientVerified => {
+                    let s = self.current_settings();
+                    let tor = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));
+                    let dir = self.tempo_deposit_path.as_ref().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_else(cloak_core::default_data_dir);
+                    let wallet = self.credentials.lock().ok().and_then(|c| {
+                        c.wallet_address_for_kind(WalletKind::OpenGradient)
+                            .map(str::to_string)
+                            .zip(c.wallet_signing_key_for_kind(WalletKind::OpenGradient))
+                    });
+                    let Some((addr, key)) = wallet else {
+                        return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "opengradient_wallet_missing", "Create an isolated OpenGradient Base wallet in Cloud AI → OpenGradient first."));
+                    };
+                    let svc = crate::providers::shared_opengradient_service(dir.clone(), tor);
+                    let body: Value = serde_json::from_slice(&openai_body).map_err(|_| DoorFailure::unreadable_request("OpenGradient request must be JSON"))?;
+                    let mut ledger = cloak_core::SpendLedger::open(Some(dir.join("spend-ledger.json")), 200);
+                    let res = svc
+                        .run_verified_x402(cloak_core::SecurityProfile::PrivateCloud, &body, &key, &addr, None, s.token_tor, &s.spend_policy, &mut ledger)
+                        .await
+                        .map_err(crate::providers::map_opengradient_error)?;
+                    serde_json::to_vec(&res.body).map_err(|_| DoorFailure::invalid_upstream())
                 }
                 route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
                     | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes) => {
