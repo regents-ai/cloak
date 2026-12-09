@@ -38,11 +38,13 @@ extension AppDelegate {
         door.setPaused(AppSettings.standard.doorPaused)
         menu = StatusMenu(
             supervisor: supervisor, download: download, settings: .standard, door: door, indicator: menuBarIndicator,
+            updateAvailability: updates.availability,
             showChat: showChat, showLocalWork: { [unowned self] in self.showLocalWork() }, showConnectedApps: showAgents, showLocalWorkspace: showLocalWorkspace,
             showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showCloudAndFunds,
             showTour: showTour, showDetails: showDetails, showSettings: showSettings,
             showCommandWheel: { [unowned self] in self.presentCommandWheel() },
             checkForUpdates: updates.check,
+            refreshUpdateAvailability: { [unowned self] in self.updates.refreshAvailabilityIfAllowed() },
             submitPrompt: { [unowned self] text in conversations.compose(text); showChat() },
             tryCloudModel: { [unowned self] in
                 guard AppSettings.standard.securityProfile.allowsAnyCloud else { showSettings(on: .general); return }

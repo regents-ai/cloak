@@ -26,6 +26,7 @@ final class MenuPanelController: NSObject {
         let showSettings: () -> Void
         let showCommandWheel: () -> Void
         let checkForUpdates: () -> Void
+        let refreshUpdateAvailability: () -> Void
         let submitPrompt: (String) -> Void
         let tryCloudModel: () -> Void
         let selectMode: (Chat.Kind) -> Void
@@ -48,7 +49,7 @@ final class MenuPanelController: NSObject {
     }
 
     private let supervisor: Supervisor; private let download: ModelDownload; private let settings: AppSettings
-    private let door: Door; private let indicator: MenuBarIndicator; private let actions: Actions
+    private let door: Door; private let indicator: MenuBarIndicator; private let updateAvailability: UpdateAvailability; private let actions: Actions
     private let state = PanelState()
     private var madePanel: MenuBarPanel?
     private var madeHosting: NSHostingController<MenuPanelView>?
@@ -60,9 +61,9 @@ final class MenuPanelController: NSObject {
     private var resizeTask: Task<Void, Never>?
     private var isShowing = false; private var hideGeneration: UInt64 = 0
 
-    init(supervisor: Supervisor, download: ModelDownload, settings: AppSettings, door: Door, indicator: MenuBarIndicator, actions: Actions) {
+    init(supervisor: Supervisor, download: ModelDownload, settings: AppSettings, door: Door, indicator: MenuBarIndicator, updateAvailability: UpdateAvailability = UpdateAvailability(), actions: Actions) {
         self.supervisor = supervisor; self.download = download; self.settings = settings
-        self.door = door; self.indicator = indicator; self.actions = actions
+        self.door = door; self.indicator = indicator; self.updateAvailability = updateAvailability; self.actions = actions
         super.init()
     }
 
@@ -71,7 +72,7 @@ final class MenuPanelController: NSObject {
         let panel = MenuBarPanel()
         let hosting = NSHostingController(rootView: MenuPanelView(
             supervisor: supervisor, download: download, settings: settings, door: door,
-            indicator: indicator, state: state, actions: actions, dismiss: { [weak self] in self?.requestDismiss() }))
+            indicator: indicator, updateAvailability: updateAvailability, state: state, actions: actions, dismiss: { [weak self] in self?.requestDismiss() }))
         hosting.sizingOptions = [.preferredContentSize]
         hosting.view.wantsLayer = true
         hosting.view.layer?.backgroundColor = NSColor.clear.cgColor
@@ -101,6 +102,7 @@ final class MenuPanelController: NSObject {
         panel.setContentSize(size); position(below: statusItem, size: size)
         installMonitors(); startResizeObserver(); panel.makeKeyAndOrderFront(nil)
         download.refreshAsync()
+        actions.refreshUpdateAvailability()
     }
 
     func hide(animated: Bool) {
@@ -229,7 +231,7 @@ private final class MenuBarPanel: NSPanel {
 
 private struct MenuPanelView: View {
     let supervisor: Supervisor; let download: ModelDownload; @Bindable var settings: AppSettings
-    let door: Door; let indicator: MenuBarIndicator; let state: MenuPanelController.PanelState
+    let door: Door; let indicator: MenuBarIndicator; let updateAvailability: UpdateAvailability; let state: MenuPanelController.PanelState
     let actions: MenuPanelController.Actions; let dismiss: () -> Void
 
     @State private var draft = ""
@@ -490,9 +492,14 @@ private struct MenuPanelView: View {
     }
 
     private var footerRow: some View {
-        HStack(spacing: 10) {
+        let availableUpdate = settings.securityProfile == .privateCloud ? updateAvailability.availableVersion : nil
+        return HStack(spacing: 10) {
             FooterLinkButton(title: "Welcome") { dismiss(); actions.showTour() }
-            FooterLinkButton(title: "Updates") { dismiss(); actions.checkForUpdates() }
+            FooterLinkButton(
+                title: "Updates",
+                dotColor: availableUpdate != nil ? .blue : nil,
+                tip: availableUpdate.map { "Cloak \($0) is available — click to update." }
+            ) { dismiss(); actions.checkForUpdates() }
             FooterLinkButton(title: "Quit") { dismiss(); NSApp.terminate(nil) }
             Spacer()
             Text("\(supervisor.manifest.release)").font(.caption2).foregroundStyle(.tertiary)
@@ -602,14 +609,21 @@ struct CompactPrivacyToggleButton: View {
 }
 
 private struct FooterLinkButton: View {
-    let title: String; let action: () -> Void
+    let title: String; var dotColor: Color? = nil; var tip: String? = nil; let action: () -> Void
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         Button(action: action) {
-            Text(title).font(.caption).foregroundStyle(hovering ? .primary : .secondary)
-                .padding(.horizontal, 6).padding(.vertical, 4)
-                .animation(reduceMotion ? nil : .hover, value: hovering)
-        }.buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.96, hoverOpacity: 0.08)).onHover { hovering = $0 }
+            HStack(spacing: 4) {
+                Text(title).font(.caption).foregroundStyle(hovering ? .primary : .secondary)
+                if let dotColor { Circle().fill(dotColor).frame(width: 6, height: 6).accessibilityHidden(true) }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .animation(reduceMotion ? nil : .hover, value: hovering)
+        }
+        .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.96, hoverOpacity: 0.08))
+        .onHover { hovering = $0 }
+        .accessibilityLabel(dotColor != nil ? "\(title), update available" : title)
+        .help(tip ?? "")
     }
 }

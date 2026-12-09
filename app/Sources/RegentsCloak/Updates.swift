@@ -1,12 +1,20 @@
 import AppKit
 import CloakChat
 import CloakControl
+import Observation
 import os
 import Sparkle
 import SwiftUI
 
 extension Notification.Name {
     static let cloakSecurityProfileChanged = Notification.Name("sh.regents.cloak.securityProfileChanged")
+}
+
+/// Observable badge state for the menu bar popover's Updates link (Cloud mode only).
+@MainActor @Observable
+final class UpdateAvailability {
+    var availableVersion: String?
+    var hasUpdate: Bool { availableVersion != nil }
 }
 
 /// Sparkle updates: clearnet-only maintenance traffic, EdDSA-verified,
@@ -16,6 +24,7 @@ final class Updates: NSObject {
     nonisolated static let changelogURL = URL(string: "https://github.com/regents-ai/cloak/releases")!
     nonisolated static func pausedTitle(for profile: SecurityProfile) -> String { profile.updatesPausedTitle }
 
+    let availability = UpdateAvailability()
     private let statusPresenter = UpdateStatusPresenter()
     private lazy var pqGate = SparklePQSessionGate(publicKeyBase64: Self.pinnedPQPublicKey(), logger: logger)
     private lazy var userDriver = CloakUpdateUserDriver(hostBundle: .main, delegate: self, statusPresenter: statusPresenter, pqGate: pqGate)
@@ -23,7 +32,10 @@ final class Updates: NSObject {
     private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "updates")
     private let updatesEnabled = !Places.isDev && Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil
     private static let savedAutoCheckKey = "cloak.updates.userChecksAutomatically"
+    private static let silentCheckInterval: TimeInterval = 1_800
     private var updaterStarted = false
+    private var lastSilentCheck: Date?
+    private var deferredCheckTask: Task<Void, Never>?
     private var profileObserver: NSObjectProtocol?
 
     private nonisolated static func pinnedPQPublicKey() -> String? {
@@ -51,13 +63,20 @@ final class Updates: NSObject {
     }
 
     private func applySecurityProfile() {
-        guard updatesEnabled else { return }
+        deferredCheckTask?.cancel(); deferredCheckTask = nil
+        guard updatesEnabled else { availability.availableVersion = nil; return }
         if profileAllowsClearnetUpdates {
             if UserDefaults.standard.object(forKey: Self.savedAutoCheckKey) != nil {
                 updater.automaticallyChecksForUpdates = UserDefaults.standard.bool(forKey: Self.savedAutoCheckKey)
             }
             startUpdaterIfNeeded()
+            deferredCheckTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { return }
+                self?.refreshAvailabilityIfAllowed()
+            }
         } else {
+            availability.availableVersion = nil; lastSilentCheck = nil
             if UserDefaults.standard.object(forKey: Self.savedAutoCheckKey) == nil {
                 UserDefaults.standard.set(updater.automaticallyChecksForUpdates, forKey: Self.savedAutoCheckKey)
             }
@@ -65,6 +84,19 @@ final class Updates: NSObject {
             if updaterStarted { userDriver.dismissUpdateInstallation() }
             statusPresenter.dismiss()
         }
+    }
+
+    /// Runs Sparkle's headless appcast check solely in Cloud mode (`All modes`) to drive the menu badge dot.
+    func refreshAvailabilityIfAllowed(force: Bool = false) {
+        guard updatesEnabled, profileAllowsClearnetUpdates else {
+            availability.availableVersion = nil
+            return
+        }
+        if !force, let last = lastSilentCheck, Date().timeIntervalSince(last) < Self.silentCheckInterval { return }
+        startUpdaterIfNeeded()
+        guard updaterStarted, updater.canCheckForUpdates else { return }
+        lastSilentCheck = Date()
+        updater.checkForUpdateInformation()
     }
 
     var updatesAvailabilityReason: String? {
@@ -115,6 +147,22 @@ final class Updates: NSObject {
 extension Updates: @preconcurrency SPUUpdaterDelegate {
     func updaterMayCheck(forUpdates updater: SPUUpdater) -> Bool {
         updatesEnabled && profileAllowsClearnetUpdates
+    }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        availability.availableVersion = profileAllowsClearnetUpdates ? item.displayVersionString : nil
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        availability.availableVersion = nil
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
+        availability.availableVersion = nil
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        availability.availableVersion = nil
     }
 
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate updateItem: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
