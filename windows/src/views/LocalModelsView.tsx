@@ -124,11 +124,11 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11.5px]">
-          {downloading || paused ? <ProgressBarRow label={`${word} ${model.name}`} word={word} bytes={bytes} total={model.totalBytes} paused={paused} /> : <div className="flex flex-wrap items-center gap-4 tabular-nums text-sec"><span className="inline-flex items-center gap-1"><HardDrive aria-hidden="true" className="h-3.5 w-3.5" />Download: <strong>{model.downloadGb.toFixed(1)} GB</strong></span><span>Memory: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong></span><span>Tested context: <strong>{model.testedContext}</strong></span></div>}
+          {!model.installed && (downloading || paused) ? <ProgressBarRow label={`${word} ${model.name}`} word={word} bytes={bytes} total={model.totalBytes} paused={paused} /> : <div className="flex flex-wrap items-center gap-4 tabular-nums text-sec"><span className="inline-flex items-center gap-1"><HardDrive aria-hidden="true" className="h-3.5 w-3.5" />Download: <strong>{model.downloadGb.toFixed(1)} GB</strong></span><span>Memory: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong></span><span>Tested context: <strong>{model.testedContext}</strong></span></div>}
           <div className="flex flex-wrap gap-1.5">
             {ggufBadges.map((c) => <span key={`gguf-${c}`} className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${c === "vision" || c === "audio" ? "bg-ok-bg text-ok" : "bg-subtle border border-hairline text-ink"}`}>{GGUF_BADGE[c]}</span>)}
             {model.hasVisionMmproj && !ggufBadges.includes("vision") && <span className="rounded-full bg-ok-bg px-2 py-0.5 text-[11px] font-medium text-ok">Vision</span>}
-            {model.capabilities.map((c) => <span key={c} className="rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium text-sec">{c}</span>)}
+            {(() => { const shown = new Set([...ggufBadges.map((c) => GGUF_BADGE[c].toLowerCase()), ...(model.hasVisionMmproj ? ["vision"] : [])]); return model.capabilities.filter((c) => !shown.has(c.trim().toLowerCase())).map((c) => <span key={c} className="rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium text-sec">{c}</span>); })()}
           </div>
         </div>
       </div>

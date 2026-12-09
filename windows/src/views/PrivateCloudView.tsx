@@ -25,7 +25,10 @@ const VeniceTopUpModal = lazy(() => loadFunds().then((m) => ({ default: m.Venice
 const WalletQrModal = lazy(() => loadFunds().then((m) => ({ default: m.WalletQrModal })));
 const ZkApiFundsSection = lazy(() => loadFunds().then((m) => ({ default: m.ZkApiFundsSection })));
 
+type CloudTabGroup = "wallets" | "private" | "standard";
 type CompatTab = "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes";
+const PRIVATE_CLOUD_TABS: readonly CloudProviderTab[] = ["near", "zkapi", "venice", "boundless", "surplus"];
+const STANDARD_CLOUD_TABS: readonly CloudProviderTab[] = ["prime_inference", "openrouter", "deepinfra", "akashml", "engy", "chutes"];
 const COMPAT_SUMMARIES: Record<CompatTab, string> = {
   prime_inference: "Prime Hosted vs Prime Gateway models are kept strictly separate. Local spend caps are enforced on-device.",
   openrouter: "Hard provider allowlist (allow_fallbacks: false), plugins disabled by default, zero attribution headers by default, honest ZDR/Safety Retention disclosure.",
@@ -39,7 +42,7 @@ const keyPill = (has: boolean | undefined) => has ? <StatusPill tone="green" ico
 
 const ProviderCard = ({ title, rail, summary, status, advancedOpen, onToggleAdvanced, advancedContent, children }: { title: string; rail: string; summary: string; status: ReactNode; advancedOpen: boolean; onToggleAdvanced: () => void; advancedContent: ReactNode; children?: ReactNode }) => (
   <section className="cloak-card p-5 space-y-3.5">
-    <div className="flex flex-wrap items-start justify-between gap-2"><div><h2 className="text-[15px] font-semibold tracking-tight">{title}</h2><p className="text-[12px] text-muted">{rail}</p></div>{status}</div>
+    <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><h2 className="text-[15px] font-semibold tracking-tight break-words">{title}</h2><p className="text-[12px] text-muted break-words">{rail}</p></div>{status}</div>
     <p className="text-[12.5px] leading-relaxed text-sec">{summary}</p>{children}
     <Disclosure title="Advanced" open={advancedOpen} onToggle={onToggleAdvanced}>{advancedContent}</Disclosure>
   </section>
@@ -138,6 +141,14 @@ export function PrivateCloudView({
   const [nearModel, setNearModel] = useState(NEAR_DEFAULT_MODEL), [nearProof, setNearProof] = useState<NearAttestationResultDto | null>(null), [veniceCheck, setVeniceCheck] = useState<VeniceConnectionCheckDto | null>(null);
   const fw = state.firewallSnapshot, profile = state.securityProfile, termsAccepted = state.walletTermsAccepted;
   const allowedTabs = allowedCloudTabsForProfile(profile), activeTab = resolveCloudTab(selectedTab, profile), daemonAct = useKeyedAsync();
+  const activeGroup: CloudTabGroup = activeTab === "wallets" ? "wallets" : STANDARD_CLOUD_TABS.includes(activeTab) ? "standard" : "private";
+  const allowedPrivateTabs = CLOUD_PROVIDER_TABS.filter((t) => PRIVATE_CLOUD_TABS.includes(t.id) && allowedTabs.includes(t.id));
+  const allowedStandardTabs = CLOUD_PROVIDER_TABS.filter((t) => STANDARD_CLOUD_TABS.includes(t.id) && allowedTabs.includes(t.id));
+  const selectGroup = (group: CloudTabGroup) => {
+    if (group === "wallets") return setSelectedTab("wallets");
+    if (group === "private") { if (!PRIVATE_CLOUD_TABS.includes(activeTab) && allowedPrivateTabs[0]) setSelectedTab(allowedPrivateTabs[0].id); return; }
+    if (!STANDARD_CLOUD_TABS.includes(activeTab) && allowedStandardTabs[0]) setSelectedTab(allowedStandardTabs[0].id);
+  };
 
   const refreshBalAct = useAsyncAction(async (): Promise<VeniceCreditBalanceDto | null> => {
     const canReadVenice = profile === "privateCloud" && (termsAccepted || Boolean(creds?.hasVeniceKey));
@@ -152,7 +163,7 @@ export function PrivateCloudView({
     setCreds(status); onCredentialsUpdated(status); setWallets(list); if (bal) setBalances(bal); if (vc) setVeniceCredit(vc); if (p3) onPhase3StatusUpdated(p3);
   }, [onCredentialsUpdated, onPhase3StatusUpdated, termsAccepted, profile]);
   useEffect(() => { void refreshCloudState(); }, [refreshCloudState, profile, termsAccepted]);
-  useEffect(() => { void cloakIpc.listProviderDefinitions().then(setProviderDefs).catch(() => {}); }, []);
+  useEffect(() => { void cloakIpc.listProviderDefinitions().then((list) => { if (Array.isArray(list)) setProviderDefs(list); }).catch(() => {}); }, []);
   useEffect(() => { setCompatNote(null); }, [activeTab]);
 
   const readMem = useCallback(() => { void cloakIpc.readMemory().then(setMemory, (e) => setPhase3Error(String(e))); }, []);
@@ -199,6 +210,14 @@ export function PrivateCloudView({
     ] : []),
     { tab: "zkapi" as const, title: "Anon Inference", rail: "Pays in ETH with unlinkable ZK proofs over Tor", status: phase3Status?.zkapiReady ? <StatusPill tone="green">Ready</StatusPill> : <StatusPill tone="neutral">{phase3Status?.vmState === "running" ? "VM running" : "Stopped"}</StatusPill> },
   ];
+  const standardOverviewRows: Array<{ tab: CloudProviderTab; title: string; rail: string; status: ReactNode }> = profile === "privateCloud" ? ([
+    { tab: "prime_inference", title: "Prime Inference", rail: "API key · Prime Hosted & Gateway (local spend cap)" },
+    { tab: "openrouter", title: "OpenRouter", rail: "API key · hard provider allowlist (HTTPS)" },
+    { tab: "deepinfra", title: "DeepInfra", rail: "API key · direct OpenAI-compatible host (HTTPS)" },
+    { tab: "akashml", title: "AkashML", rail: "API key · direct host (30-day error-log exception)" },
+    { tab: "engy", title: "Engy (SN53)", rail: "API key · Bittensor SN53 (ZDR / region / unverified TOPLOC)" },
+    { tab: "chutes", title: "Chutes (SN64)", rail: "API key · Bittensor SN64 (Standard HTTPS; beta E2EE non-Windows)" },
+  ] as const).map((row) => ({ ...row, status: creds?.configuredProviders?.includes(row.tab) ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="neutral">Not configured</StatusPill> })) : [];
   const termsPrompt = <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 p-3.5 text-[12.5px]"><span className="text-sec">Accept the Beta Wallet Terms in AI Credits to pay from a wallet.</span><button type="button" className="cloak-btn-primary shrink-0" onClick={() => setSelectedTab("wallets")}>Review Terms…</button></SubtlePanel>;
   const tokenTorToggle = <ToggleRow title="Tor for Boundless & Venice" description="Hides your IP from Boundless and Venice (off uses faster direct HTTPS)." disabled={profile !== "privateCloud"} checked={fw.tokenTor} onChange={(tokenTor) => void onUpdateRule({ tokenTor })} />;
   const anonNotice = (msg: string) => <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12px] text-sec"><span>{msg}</span><button type="button" className="cloak-btn-secondary" onClick={onOpenGeneral}>Change…</button></SubtlePanel>;
@@ -207,11 +226,25 @@ export function PrivateCloudView({
     <div className="mx-auto max-w-[860px] space-y-4 pb-8">
       <header className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2"><h1 className="text-[22px] font-semibold tracking-tight">Cloud &amp; Credits</h1>{termsAccepted && profile !== "localOnly" && <button type="button" onClick={() => setModal("terms")} className="cloak-btn-secondary text-[12px]">Terms &amp; Privacy</button>}</div>
-        {profile !== "localOnly" && <div className="max-w-full overflow-x-auto"><SegmentedControl<CloudProviderTab> ariaLabel="Cloud & Credits section" value={activeTab} onChange={setSelectedTab} options={CLOUD_PROVIDER_TABS.filter((t) => allowedTabs.includes(t.id)).map((t) => ({ value: t.id, label: t.label }))} /></div>}
+        {profile !== "localOnly" && (
+          <div className="space-y-2">
+            <div className="max-w-[440px]">
+              <SegmentedControl<CloudTabGroup> ariaLabel="Cloud & Credits tier" value={activeGroup} onChange={selectGroup} options={[{ value: "wallets", label: "AI Credits" }, ...(allowedPrivateTabs.length ? [{ value: "private" as const, label: "Private Cloud" }] : []), ...(allowedStandardTabs.length ? [{ value: "standard" as const, label: "Standard Cloud" }] : [])]} />
+            </div>
+            {activeGroup !== "wallets" && (
+              <div className="space-y-1.5">
+                <p className="text-[12px] text-sec">{activeGroup === "private" ? "Private Cloud: hardware-attested TEE, unlinkable ZK proofs over Tor, or Tor-routed zero-retention providers." : "Standard Cloud (API Key): direct HTTPS cloud inference billed to your key. Cloak Firewall still blocks secrets locally, but the remote provider receives scrubbed plaintext."}</p>
+                <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={activeGroup === "private" ? "Private Cloud providers" : "Standard Cloud providers"}>
+                  {(activeGroup === "private" ? allowedPrivateTabs : allowedStandardTabs).map((t) => <button key={t.id} type="button" role="tab" aria-selected={activeTab === t.id} onClick={() => setSelectedTab(t.id)} className={`rounded-[7px] px-2.5 py-1 text-[12px] font-medium cursor-pointer transition-colors ${activeTab === t.id ? "bg-cta text-cta-text" : "border border-hairline bg-card text-sec hover:bg-hover hover:text-ink"}`}>{t.label}</button>)}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </header>
 
       {profile === "localOnly" ? (
-        <AlertBanner tone="warn" role="status" icon={<Slash aria-hidden="true" className="h-4 w-4" />} title="Cloud & Credits is disabled under ‘Local PC only’" actions={<button type="button" onClick={onOpenGeneral} className="cloak-btn-primary shrink-0">Open Preferences…</button>}><p className="text-sec">All cloud inference providers (NEAR AI, Boundless, Venice, Surplus, and Anon Inference) and cloud wallets are disabled.</p></AlertBanner>
+        <AlertBanner tone="warn" role="status" icon={<Slash aria-hidden="true" className="h-4 w-4" />} title="Cloud & Credits is disabled under ‘Local PC only’" actions={<button type="button" onClick={onOpenGeneral} className="cloak-btn-primary shrink-0">Open Preferences…</button>}><p className="text-sec">All Private Cloud (NEAR AI, Anon Inference, Venice, Boundless, Surplus), Standard Cloud API providers, and cloud wallets are disabled.</p></AlertBanner>
       ) : (
         <>
           {profile === "anonCloud" && activeTab !== "wallets" && anonNotice("Only Anon Inference and AI Credits are active under zkAPI only.")}
@@ -232,9 +265,14 @@ export function PrivateCloudView({
                     <p className="flex min-h-[18px] items-center gap-1.5 text-[12px] text-warn">{balances?.isLowBalance ? <><AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>Running low. Add $5 to $20 to the wallet your chats use.</span></> : balances?.exceedsBetaGuidance ? <><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>Beta: keep wallet balances small ($5 to $20) and keep an encrypted wallet backup.</span></> : null}</p>
                   </section>
                   {profile === "privateCloud" && state.venicePays === "key" && creds?.hasVeniceKey && <section className="cloak-card p-4"><VeniceAccountCreditSection hasVeniceKey canReachCloud credit={veniceCredit} refreshing={refreshBalAct.busy} onRefresh={() => void refreshBalances()} /></section>}
-                  <SectionCard headingId="providers-overview-heading" title="Providers" subtitle="Keys, balances, models, and Tor routing live together inside each provider's tab." className="p-5 space-y-2.5">
+                  <SectionCard headingId="providers-overview-heading" title="Private Cloud Inference" subtitle="Hardware-attested TEE, unlinkable ZK proofs over Tor, or Tor-routed zero-retention providers." className="p-5 space-y-2.5">
                     <div className="cloak-subtle divide-y divide-hairline">{providerRows.map((r) => <div key={r.tab} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5"><div className="min-w-0"><p className="text-[13px] font-medium">{r.title}</p><p className="text-[11.5px] text-sec">{r.rail}</p></div><div className="flex shrink-0 items-center gap-2">{r.status}<button type="button" className="cloak-btn-secondary" onClick={() => setSelectedTab(r.tab)}>Configure…</button></div></div>)}</div>
                   </SectionCard>
+                  {standardOverviewRows.length > 0 && (
+                    <SectionCard headingId="standard-cloud-overview-heading" title="Standard Cloud Inference (API Key)" subtitle="Direct HTTPS cloud APIs billed to your own key. Protected locally by Cloak Firewall, without TEE attestation or ZK anonymity." className="p-5 space-y-2.5">
+                      <div className="cloak-subtle divide-y divide-hairline">{standardOverviewRows.map((r) => <div key={r.tab} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5"><div className="min-w-0"><p className="text-[13px] font-medium">{r.title}</p><p className="text-[11.5px] text-sec">{r.rail}</p></div><div className="flex shrink-0 items-center gap-2">{r.status}<button type="button" className="cloak-btn-secondary" onClick={() => setSelectedTab(r.tab)}>Configure…</button></div></div>)}</div>
+                    </SectionCard>
+                  )}
                   <Disclosure title="Inspect, Bridge & Backup" subtitle="Wallets · Arc · Cross-Rail · .cloakvault" open={inspectOpen} onToggle={() => setInspectOpen((v) => !v)}>
                     <SectionCard headingId="vault-heading" title="Wallets" className="p-5 space-y-4" actions={<>
                       <button type="button" onClick={() => { setCreateSeed({ kind: "venice", label: "" }); setModal("createWallet"); }} className="cloak-btn-primary inline-flex items-center gap-1.5"><Plus aria-hidden="true" className="h-3.5 w-3.5" />Create Wallet…</button>
@@ -323,7 +361,7 @@ export function PrivateCloudView({
           )}
 
           {isCompatTab(activeTab) && (() => {
-            const def = providerDefs.find((d) => d.id === activeTab), hasKey = Boolean(creds?.configuredProviders?.includes(activeTab));
+            const def = Array.isArray(providerDefs) ? providerDefs.find((d) => d.id === activeTab) : undefined, hasKey = Boolean(creds?.configuredProviders?.includes(activeTab));
             const disclaimer = activeTab === "prime_inference" ? "This cap is enforced locally by Regents Cloak. Prime Inference API keys do not expose an automatic remote spend cap; review billing in your Prime Intellect account."
               : activeTab === "chutes" ? `Standard HTTPS — selecting a TEE model here does NOT enable client-side encryption.${state.platform === "windows" ? " Chutes Attested E2EE is unavailable on Windows." : ""}` : null;
             return (

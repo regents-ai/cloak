@@ -16,10 +16,10 @@ export function SegmentedControl<T extends string>({ ariaLabel, options, value, 
     onChange(target.opt.value); refs.current[target.idx]?.focus();
   };
   return (
-    <div role="radiogroup" aria-label={ariaLabel} className="flex max-w-full overflow-x-auto items-center gap-1 rounded-[7px] p-1 bg-subtle border border-hairline">
+    <div role="radiogroup" aria-label={ariaLabel} className="flex flex-wrap max-w-full items-center gap-1 rounded-[7px] p-1 bg-subtle border border-hairline">
       {options.map((opt, idx) => {
         const sel = value === opt.value;
-        return <button key={opt.value} ref={(el) => { refs.current[idx] = el; }} type="button" role="radio" aria-checked={sel} disabled={opt.disabled} tabIndex={sel || (value === null && idx === 0) ? 0 : -1} onKeyDown={(e) => onKeyDown(idx, e)} onClick={() => !opt.disabled && onChange(opt.value)} className={`flex-1 shrink-0 whitespace-nowrap rounded-[5px] px-3 py-1.5 text-[12.5px] font-medium ${DISABLED_BTN} ${sel ? "bg-cta text-cta-text shadow-[0_1px_2px_rgba(0,0,0,0.12)]" : "bg-transparent text-sec"}`}>{opt.label}</button>;
+        return <button key={opt.value} ref={(el) => { refs.current[idx] = el; }} type="button" role="radio" aria-checked={sel} disabled={opt.disabled} tabIndex={sel || (value === null && idx === 0) ? 0 : -1} onKeyDown={(e) => onKeyDown(idx, e)} onClick={() => !opt.disabled && onChange(opt.value)} className={`flex-1 min-w-[78px] whitespace-nowrap rounded-[5px] px-2 sm:px-3 py-1.5 text-[12px] sm:text-[12.5px] font-medium ${DISABLED_BTN} ${sel ? "bg-cta text-cta-text shadow-[0_1px_2px_rgba(0,0,0,0.12)]" : "bg-transparent text-sec"}`}>{opt.label}</button>;
       })}
     </div>
   );
@@ -55,7 +55,7 @@ export function CopySnippet({ value, label, onCopied, multiline = false, autoFoc
 }
 
 export const StatusPill = ({ tone, icon, children }: { tone: keyof typeof PILL_CLASS; icon?: ReactNode; children: ReactNode }) => (
-  <span className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight ${PILL_CLASS[tone]}`}>{icon}<span>{children}</span></span>
+  <span title={typeof children === "string" ? children : undefined} className={`inline-flex max-w-full min-w-0 shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight ${PILL_CLASS[tone]}`}>{icon && <span className="shrink-0">{icon}</span>}<span className="truncate">{children}</span></span>
 );
 
 export function Modal({ open, title, subtitle, onClose, children, maxWidth = "max-w-lg", id, hideHeader = false, bodyClassName, variant = "modal", titleIcon, headerActions, closeLabel = "Close dialog" }: {

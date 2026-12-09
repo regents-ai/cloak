@@ -8,7 +8,7 @@ import {
 } from "../types/cloak";
 import { errText } from "../lib/format";
 import { useAsyncAction, useKeyedAsync } from "../lib/hooks";
-import { cloakIpc } from "../lib/ipc";
+import { cloakIpc, plural } from "../lib/ipc";
 import { deviceNoun, supportsWsl2 } from "../lib/platform";
 import { ConfirmModal, CopySnippet, Disclosure, Modal, SegmentedControl, StatusPill, Switch, type SegmentedOption } from "../components/Controls";
 import { AlertBanner, ConfirmActionBar, MetricStrip, PresetChips, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
@@ -58,6 +58,7 @@ export function AppsFirewallView({
   const initDrafts = () => ({ words: state.privateWords, model: state.doorModel, port: String(state.doorPort), daily: formatMicroUsdInput(state.spendPolicy.dailyLimitMicroUsd), monthly: state.spendPolicy.monthlyLimitMicroUsd !== null ? formatMicroUsdInput(state.spendPolicy.monthlyLimitMicroUsd) : "", perCall: formatMicroUsdInput(state.spendPolicy.perCallLimitMicroUsd) });
   const [drafts, setDrafts] = useState(initDrafts), [spendErr, setSpendErr] = useState<string | null>(null), [doorCheck, setDoorCheck] = useState<DoorConnectionCheck | null>(null);
   const [confirmReset, setConfirmReset] = useState(false), [neural, setNeural] = useState<NeuralPiiStatusSnapshot | null>(null);
+  const [appLimit, setAppLimit] = useState(50), [activityLimit, setActivityLimit] = useState(50);
 
   const wireOp = useKeyedAsync(), miscOp = useKeyedAsync(onAnnounce), neuralAct = useAsyncAction(async (fn: () => Promise<void>) => fn());
   const portAct = useAsyncAction(async () => {
@@ -134,11 +135,11 @@ export function AppsFirewallView({
                   return (
                     <div key={tool.id} className="px-3.5 py-2.5 space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="flex min-w-[160px] flex-1 items-center gap-2.5">
                           {tool.wired ? <ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-ok" /> : <Terminal aria-hidden="true" className="h-4 w-4 shrink-0 text-muted" />}
-                          <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-1.5"><span className="text-[13px] font-medium">{tool.name}</span>{tool.wsl && <span className="rounded-[4px] border border-strong bg-hover px-1.5 py-0.5 text-[10.5px] font-semibold tracking-wide text-sec">WSL2</span>}{tool.wired && <StatusPill tone="green">Wired</StatusPill>}</div><p className="font-mono-cloak truncate text-[11.5px] text-muted" title={tool.path}>{tool.path}</p></div>
+                          <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-1.5"><span className="min-w-0 break-words text-[13px] font-medium">{tool.name}</span>{tool.wsl && <span className="rounded-[4px] border border-strong bg-hover px-1.5 py-0.5 text-[10.5px] font-semibold tracking-wide text-sec">WSL2</span>}{tool.wired && <StatusPill tone="green">Wired</StatusPill>}</div><p className="font-mono-cloak truncate text-[11.5px] text-muted" title={tool.path}>{tool.path}</p></div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex flex-wrap shrink-0 items-center gap-1.5">
                           {tool.wired ? (<><button type="button" disabled={busy || testing} className="cloak-btn-secondary" onClick={() => void miscOp.run(`test:${tool.id}`, async () => { const res = await cloakIpc.testDoorConnection(); setToolTestMap((p) => ({ ...p, [tool.id]: res })); onAnnounce(`${tool.name} test: ${res.summary}`); })}>{testing ? "Testing…" : "Test"}</button><button type="button" disabled={busy || testing} onClick={() => runTool(tool, false)} className="cloak-btn-secondary">Disconnect</button></>) : <button type="button" disabled={busy} onClick={() => runTool(tool, true)} className="cloak-btn-primary">{busy ? "Connecting…" : "Connect 1-Click"}</button>}
                         </div>
                       </div>
@@ -154,10 +155,10 @@ export function AppsFirewallView({
             <div className="space-y-2">
               <h3 className="text-[13px] font-semibold">App keys ({apps.length})</h3>
               {!apps.length ? <p className="text-[12.5px] text-sec">No custom apps connected yet. Use Connect 1-Click above, or add a key for any OpenAI or Anthropic script.</p> : (
-                <div className="cloak-subtle divide-y divide-hairline">{apps.map((app) => (
+                <div className="cloak-subtle divide-y divide-hairline">{apps.slice(0, appLimit).map((app) => (
                   <div key={app.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2"><span className="text-[13px] font-medium">{app.name}</span><code className="font-mono-cloak text-[11.5px] text-muted">{app.keyPrefix}</code>{app.paused ? <StatusPill tone="amber">Paused</StatusPill> : <StatusPill tone={app.effectiveRoute === "local" ? "green" : "neutral"}>{destLabel(app)}</StatusPill>}{app.projectId && <StatusPill tone="neutral">{state.projectProfiles.find((p) => p.id === app.projectId)?.name ?? "Project"}</StatusPill>}</div>
+                      <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 break-words text-[13px] font-medium">{app.name}</span><code className="font-mono-cloak text-[11.5px] text-muted">{app.keyPrefix}</code>{app.paused ? <StatusPill tone="amber">Paused</StatusPill> : <StatusPill tone={app.effectiveRoute === "local" ? "green" : "neutral"}>{destLabel(app)}</StatusPill>}{app.projectId && <StatusPill tone="neutral">{state.projectProfiles.find((p) => p.id === app.projectId)?.name ?? "Project"}</StatusPill>}</div>
                       <p className="tabular-nums text-[11.5px] text-sec">{appSpend(app)}{!app.localOnly && app.allowedAlternatives.length > 0 ? ` · +${app.allowedAlternatives.length} ${app.allowedAlternatives.length === 1 ? "alternative" : "alternatives"}` : ""}</p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -169,7 +170,7 @@ export function AppsFirewallView({
                       ] as const).map(([lbl, aria, title, icon, fn]) => <button key={lbl} type="button" aria-label={aria} title={title} onClick={fn} className="cloak-btn-secondary inline-flex items-center gap-1">{icon}{lbl}</button>)}
                     </div>
                   </div>
-                ))}</div>
+                ))}{apps.length > appLimit && <div className="px-3.5 py-2 text-center"><button type="button" onClick={() => setAppLimit((n) => n + 50)} className="cloak-btn-secondary text-[12px]">Show {Math.min(50, apps.length - appLimit)} more ({apps.length - appLimit} remaining)</button></div>}</div>
               )}
             </div>
 
@@ -199,7 +200,7 @@ export function AppsFirewallView({
             </CtrlRow>
             <CtrlRow bordered id="daily-cap-input" label="Daily spend cap" desc={<span className="tabular-nums">Today: {formatMicroUsd(state.spendSnapshot.spentTodayMicroUsd)}{state.spendPolicy.enabled ? ` / ${formatMicroUsd(state.spendPolicy.dailyLimitMicroUsd)}` : " · Cap paused"}</span>}>
               <div className="flex items-center gap-2.5">
-                {state.spendPolicy.enabled && <div className="flex items-center gap-1.5"><span className="text-[13px] text-sec">$</span><input id="daily-cap-input" type="text" inputMode="decimal" value={drafts.daily} onChange={(e) => setDraft({ daily: e.target.value })} onBlur={() => void commitSpendCap("daily", drafts.daily)} onKeyDown={(e) => { if (e.key === "Enter") void commitSpendCap("daily", drafts.daily); }} aria-label="Daily spend cap in USD" className="cloak-input font-mono-cloak tabular-nums w-[82px]" /><span className="text-[12px] text-sec">/ day</span></div>}
+                {state.spendPolicy.enabled && <div className="flex items-center gap-1.5"><span className="text-[13px] text-sec">$</span><input id="daily-cap-input" type="text" inputMode="decimal" value={drafts.daily} onChange={(e) => setDraft({ daily: e.target.value })} onBlur={() => void commitSpendCap("daily", drafts.daily)} onKeyDown={(e) => { if (e.key === "Enter") void commitSpendCap("daily", drafts.daily); }} aria-label="Daily spend cap in USD" className="cloak-input font-mono-cloak tabular-nums w-[118px]" /><span className="text-[12px] text-sec">/ day</span></div>}
                 <Switch label="Enable daily spend cap" checked={state.spendPolicy.enabled} onChange={(enabled) => void onUpdateSpend({ enabled })} />
               </div>
             </CtrlRow>
@@ -257,14 +258,14 @@ export function AppsFirewallView({
             <SecretFirewallDemoCard onAnnounce={onAnnounce} />
           </SectionCard>
 
-          <SectionCard headingId="card-activity-heading" title="Activity" className="p-5 space-y-3.5" actions={<p className="tabular-nums text-[12px] text-sec">24h: {activity.length} requests · {activity.reduce((a, e) => a + e.secretsBlocked, 0)} blocked · {activity.reduce((a, e) => a + e.entitiesMasked, 0)} masked · {formatMicroUsd(activity.reduce((a, e) => a + e.costMicroUsd, 0))}</p>}>
+          <SectionCard headingId="card-activity-heading" title="Activity" className="p-5 space-y-3.5" actions={<p className="tabular-nums text-[12px] text-sec">24h: {plural(activity.length, "request", "requests")} · {activity.reduce((a, e) => a + e.secretsBlocked, 0)} blocked · {activity.reduce((a, e) => a + e.entitiesMasked, 0)} masked · {formatMicroUsd(activity.reduce((a, e) => a + e.costMicroUsd, 0))}</p>}>
             {!activity.length ? <p className="text-[13px] text-sec">Nothing sent yet. Requests from apps and Chat show here, kept in memory only.</p> : (
-              <div className="cloak-subtle divide-y divide-hairline">{activity.map((e) => (
+              <div className="cloak-subtle divide-y divide-hairline">{activity.slice(0, activityLimit).map((e) => (
                 <button key={e.id} type="button" onClick={() => setInspecting(e)} className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left cursor-pointer transition-colors hover:bg-hover">
                   <div className="min-w-0 flex-1 space-y-0.5"><div className="flex flex-wrap items-center gap-2"><span className="text-[13px] font-medium">{e.appName}</span><StatusPill tone={e.status === "blocked" ? "red" : e.status === "scrubbed" ? "amber" : "green"} icon={e.status === "blocked" ? <ShieldAlert aria-hidden="true" className="h-3 w-3" /> : <Activity aria-hidden="true" className="h-3 w-3" />}>{e.status === "blocked" ? "Blocked" : e.status === "scrubbed" ? "Scrubbed" : "Allowed"}</StatusPill><span className="text-[11.5px] text-muted">{DOOR_ROUTE_META[e.route].shortLabel} · {e.model}</span></div><p className="truncate text-[12px] text-sec">{e.summary}</p></div>
                   <div className="shrink-0 text-right tabular-nums"><p className="text-[12.5px] font-semibold">{formatMicroUsd(e.costMicroUsd)}</p><p className="text-[11px] text-muted">{formatRelativeTime(e.timestamp)}</p></div>
                 </button>
-              ))}</div>
+              ))}{activity.length > activityLimit && <div className="px-3.5 py-2 text-center"><button type="button" onClick={() => setActivityLimit((n) => n + 50)} className="cloak-btn-secondary text-[12px]">Show {Math.min(50, activity.length - activityLimit)} more ({activity.length - activityLimit} remaining)</button></div>}</div>
             )}
           </SectionCard>
 

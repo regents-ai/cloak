@@ -18,8 +18,8 @@ export function SectionCard({ id, headingId, title, subtitle, icon, badge, actio
     <section id={id} aria-labelledby={hId} className={`cloak-card p-4 space-y-3 ${className}`}>
       {(title || actions || badge) && (
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 space-y-0.5">
-            {title && <div className="flex flex-wrap items-center gap-2">{icon}<h2 id={hId} className="text-[14px] font-semibold tracking-tight">{title}</h2>{badge}</div>}
+          <div className="min-w-0 max-w-full space-y-0.5">
+            {title && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{icon}<h2 id={hId} className="text-[14px] font-semibold tracking-tight break-words">{title}</h2>{badge}</div>}
             {subtitle && <p className="text-[12px] text-sec">{subtitle}</p>}
           </div>
           {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
@@ -37,10 +37,10 @@ export function AlertBanner({ tone = "info", title, icon, role, actions, classNa
 }) {
   const Icon = TONE_ICON[tone];
   return (
-    <div role={role ?? (tone === "err" ? "alert" : undefined)} className={`flex items-start gap-2.5 rounded-[8px] px-3 py-2.5 text-[12px] ${TONE_CLASS[tone]} ${className}`}>
+    <div role={role ?? (tone === "err" ? "alert" : undefined)} className={`flex flex-wrap items-start gap-2.5 rounded-[8px] px-3 py-2.5 text-[12px] ${TONE_CLASS[tone]} ${className}`}>
       <span className={`mt-0.5 shrink-0 ${TONE_TEXT[tone]}`}>{icon ?? <Icon aria-hidden="true" className="h-4 w-4" />}</span>
-      <div className="min-w-0 flex-1 space-y-1">{title && <p className="font-semibold">{title}</p>}{children}</div>
-      {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
+      <div className="min-w-0 flex-1 basis-[170px] space-y-1 [overflow-wrap:anywhere]">{title && <p className="font-semibold break-words">{title}</p>}{children}</div>
+      {actions && <div className="flex flex-wrap max-w-full shrink-0 items-center gap-1.5">{actions}</div>}
     </div>
   );
 }

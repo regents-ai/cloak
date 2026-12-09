@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, Briefcase, CheckCircle2, Copy, Download, ExternalLink, FileCheck2, MessageSquare, RefreshCw, Scale, ShieldAlert, ShieldCheck, Sparkles, Wallet, XCircle } from "lucide-react";
-import { cloakIpc, pickLocalFile } from "../lib/ipc";
+import { cloakIpc, pickLocalFile, plural } from "../lib/ipc";
 import { errText } from "../lib/format";
 import { useAsyncAction, useCopyText } from "../lib/hooks";
 import { platformLabel } from "../lib/platform";
@@ -87,6 +87,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const [legalModalOpen, setLegalModalOpen] = useState(false), [legalStatus, setLegalStatus] = useState<TaskmarketLegalStatusDto | null>(null), [legalHumanChecked, setLegalHumanChecked] = useState(false);
   const [recoveryCodeModal, setRecoveryCodeModal] = useState<{ chainId: number; code: string; address: string } | null>(null), [recoverySavedAck, setRecoverySavedAck] = useState(false);
   const [actionQueue, setActionQueue] = useState<TaskmarketActionQueueDto | null>(null), [lastExport, setLastExport] = useState<{ outputPath: string; exportedCount: number } | null>(null);
+  const [taskLimit, setTaskLimit] = useState(50), [opLimit, setOpLimit] = useState(50);
 
   const setF = (patch: Partial<typeof INIT_FORM>) => setForm((p) => ({ ...p, ...patch }));
   const inp = (k: FormKey, ph: string, id?: string, cls = "", type = "text") => <input key={k} type={type} data-testid={id} className={`cloak-input ${cls}`} placeholder={ph} value={form[k]} onChange={(e) => setF({ [k]: e.target.value })} />;
@@ -117,7 +118,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const handleBrowse = async () => {
     const r = await act<{ tasks?: TaskmarketRichTaskSummaryDto[] }>("browse_tasks", { filter: { chainId: snap?.config.chainId, q: form.browseQuery.trim() || undefined } });
     if (!r) return;
-    const list = Array.isArray(r.tasks) ? r.tasks : []; setTasks(list);
+    const list = Array.isArray(r.tasks) ? r.tasks : []; setTasks(list); setTaskLimit(50);
     const recs = await Promise.all(list.slice(0, 12).map(async (t) => { try { return [t.id, await cloakIpc.taskmarketAction<TaskmarketModelRecommendationDto>("recommend_model", { rawTask: { ...t, description: t.descriptionPreview } })] as const; } catch { return null; } }));
     setTaskRecs(Object.fromEntries(recs.filter((x): x is readonly [string, TaskmarketModelRecommendationDto] => Boolean(x))));
   };
@@ -188,7 +189,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     <div className="mx-auto max-w-4xl space-y-4 pb-8">
       <Row cls="gap-3">
         <div><h1 className="flex items-center gap-2 text-[19px] font-semibold tracking-tight"><Briefcase aria-hidden="true" className="h-5 w-5" />Local Work</h1><p className="text-[12.5px] text-sec">Unified local earning and supervised task workflows across desktop platforms.</p></div>
-        <div role="tablist" aria-label="Local Work modules" className="flex items-center gap-1 rounded-[8px] border border-hairline bg-subtle p-1">
+        <div role="tablist" aria-label="Local Work modules" className="flex flex-wrap items-center gap-1 rounded-[8px] border border-hairline bg-subtle p-1">
           {tabBtn("darkbloom", "Darkbloom")}<button type="button" disabled aria-disabled="true" className="inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium text-sec opacity-45 cursor-not-allowed select-none">Antseed <span className="rounded bg-hover px-1.5 py-0.5 text-[10px] font-semibold uppercase">Soon</span></button>{tabBtn("taskmarket", "Taskmarket")}
         </div>
       </Row>
@@ -210,7 +211,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
               {interruptedOps.map((op) => (
                 <div key={op.opId} className="space-y-1.5 rounded border border-hairline bg-card/80 p-2.5">
                   <Row>
-                    <div><p className="font-semibold">{op.approvalSummary}</p><p className="text-[11.5px] text-sec">{op.userMessage || RECONCILE_MSG}{op.remoteIntentId ? ` · intent ${op.remoteIntentId} (${op.remoteIntentStatus ?? "checking"})` : ""}</p></div>
+                    <div className="min-w-0 flex-1"><p className="font-semibold break-words">{op.approvalSummary}</p><p className="text-[11.5px] text-sec break-words">{op.userMessage || RECONCILE_MSG}{op.remoteIntentId ? ` · intent ${op.remoteIntentId} (${op.remoteIntentStatus ?? "checking"})` : ""}</p></div>
                     <div className="flex gap-1.5">
                       <Btn id={`cloak-tm-resume-${op.opId}`} primary sm disabled={busy} onClick={() => void act("retry_op", { opId: op.opId }, "Reconciled operation via GET /api/intents & frozen idempotency key")}>Resume / Reconcile</Btn>
                       {CANCELABLE_PHASES.has(op.phase) && <Btn sm disabled={busy} onClick={() => void act("cancel_op", { opId: op.opId }, "Cancelled operation")}>Cancel</Btn>}
@@ -274,7 +275,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
               <SubtlePanel className="space-y-2">
                 <Row><span className="text-[12.5px] font-medium">Withdrawal destination pin (chain {cfg.chainId})</span>{activePin ? <StatusPill tone="green">Pinned: {activePin.pinnedAddress.slice(0, 10)}…</StatusPill> : <StatusPill tone="amber">Unpinned</StatusPill>}</Row>
                 <div className="flex flex-wrap gap-2">
-                  {inp("pinAddr", "0x... withdrawal destination", "cloak-tm-pin-input", "flex-1 font-mono-cloak text-[12px]")}
+                  {inp("pinAddr", "0x... withdrawal destination", "cloak-tm-pin-input", "min-w-[min(100%,340px)] flex-1 font-mono-cloak text-[12px]")}
                   <Btn id="cloak-tm-pin-save" disabled={busy || !form.pinAddr.trim()} onClick={() => void act("pin_withdrawal", { chainId: cfg.chainId, address: form.pinAddr.trim() }, "Withdrawal address pinned locally")}>Pin Locally</Btn>
                   <Btn id="cloak-tm-pin-register" disabled={busy || !form.pinAddr.trim() || !hasVaultKey} onClick={() => void prepareAndReview({ kind: "setWithdrawalAddress", body: { withdrawalAddress: form.pinAddr.trim() } }, "Prepared set-withdrawal-address v2")}>Register On-Chain…</Btn>
                   <Btn id="cloak-tm-pin-verify" disabled={busy} onClick={async () => { const r = await act<{ verified: boolean; pinnedAddress?: string; reason?: string }>("verify_withdrawal", { chainId: cfg.chainId }); if (r) setPinStatus(r.verified ? `Server verified match: ${r.pinnedAddress}` : `Server mismatch: ${r.reason}`); }}>Verify vs Server</Btn>
@@ -293,17 +294,17 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
           <SectionCard title="Browse Live Tasks" subtitle="Inspect untrusted briefs, eligibility, settlement terms, and local model fit before claiming.">
             <div className="flex gap-2">{inp("browseQuery", "Search tasks (e.g. solidity, csv, extraction)…", "cloak-tm-browse-query", "flex-1")}<Btn id="cloak-tm-browse-btn" primary disabled={busy} onClick={() => void handleBrowse()}>Browse</Btn></div>
             <EmptyOr empty={!tasks.length} text="No fetched tasks yet. Click Browse to load open Taskmarket listings.">
-              <div className="space-y-2.5 max-h-[28rem] overflow-y-auto pr-1">{tasks.map((t) => { const rec = taskRecs[t.id]; return (
-                <SubtlePanel key={t.id} className="space-y-2">
-                  <div data-testid={`cloak-tm-task-card-${t.id}`} className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[13px] font-semibold">{t.title}</span>{t.referenceCode && <span className="font-mono-cloak text-[11px] text-sec">{t.referenceCode}</span>}{t.mode && <StatusPill tone="neutral">{t.mode}</StatusPill>}
+              <div className="space-y-2.5 max-h-[28rem] overflow-y-auto pr-1">{tasks.slice(0, taskLimit).map((t) => { const rec = taskRecs[t.id]; return (
+                <SubtlePanel key={t.id} className="min-w-0 space-y-2">
+                  <div data-testid={`cloak-tm-task-card-${t.id}`} className="min-w-0 space-y-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="min-w-0 break-words text-[13px] font-semibold">{t.title}</span>{t.referenceCode && <span className="font-mono-cloak text-[11px] text-sec break-all">{t.referenceCode}</span>}{t.mode && <StatusPill tone="neutral">{t.mode}</StatusPill>}
                       <StatusPill tone="green">{t.netRewardUnknown ? "Auction (TBD)" : `${formatMicroUsd(t.netRewardMicroUsd)} net`}</StatusPill>{t.estimatedWorkerUsdBonus > 0 && <StatusPill tone="blue">+{formatMicroUsd(t.estimatedWorkerUsdBonus)} bonus</StatusPill>}{t.hasSponsoredRewards && <StatusPill tone="blue">Sponsored</StatusPill>}
                       <StatusPill tone={t.eligibility.eligible ? "green" : "amber"}>{t.eligibility.eligible ? "Eligible" : "Ineligible"}</StatusPill>{t.briefSafety.flagged && <StatusPill tone="red">Injection risk: {t.briefSafety.riskLevel}</StatusPill>}
                       {rec && <StatusPill tone={rec.fitsHardware ? "blue" : "amber"} icon={<Sparkles className="h-3 w-3" />}>{rec.modelId}{rec.adapterId ? ` + ${rec.adapterId}` : ""}</StatusPill>}
                     </div>
-                    <p className="text-[11.5px] text-sec">{t.submissionCount} sub · {t.pitchCount} pitch · {t.auctionBidCount} bids · {fmtRem(t.expiryRemainingSecs)}{t.settlement.requesterDisplayName ? ` · Req: ${t.settlement.requesterDisplayName}` : ""}{t.settlement.reviewWindowSecs ? ` · Review ${Math.round(t.settlement.reviewWindowSecs / 3600)}h` : ""}{t.settlement.maxRevisions != null ? ` · Max rev ${t.settlement.maxRevisions}` : ""}</p>
-                    {!t.eligibility.eligible && t.eligibility.reasons.length > 0 && <p className="text-[11px] text-warn">{t.eligibility.reasons.join(" · ")}</p>}
+                    <p className="text-[11.5px] text-sec break-words">{plural(t.submissionCount, "sub", "subs")} · {plural(t.pitchCount, "pitch", "pitches")} · {plural(t.auctionBidCount, "bid", "bids")} · {fmtRem(t.expiryRemainingSecs)}{t.settlement.requesterDisplayName ? ` · Req: ${t.settlement.requesterDisplayName}` : ""}{t.settlement.reviewWindowSecs ? ` · Review ${Math.round(t.settlement.reviewWindowSecs / 3600)}h` : ""}{t.settlement.maxRevisions != null ? ` · Max rev ${t.settlement.maxRevisions}` : ""}</p>
+                    {!t.eligibility.eligible && t.eligibility.reasons.length > 0 && <p className="text-[11px] text-warn break-words">{t.eligibility.reasons.join(" · ")}</p>}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     <Btn id={`cloak-tm-inspect-${t.id}`} sm disabled={busy} onClick={() => void handleInspectBrief(t)}>Inspect Brief</Btn>
@@ -314,7 +315,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     <Btn id={`cloak-tm-submissions-${t.id}`} sm disabled={busy} onClick={() => void openSubmissions(t.id, t.rewardMicroUsd)}>Review Submissions</Btn>
                   </div>
                 </SubtlePanel>
-              ); })}</div>
+              ); })}{tasks.length > taskLimit && <div className="pt-1 text-center"><Btn onClick={() => setTaskLimit((n) => n + 50)} cls="text-[12px]">Show {Math.min(50, tasks.length - taskLimit)} more ({tasks.length - taskLimit} remaining)</Btn></div>}</div>
             </EmptyOr>
           </SectionCard>
 
@@ -349,7 +350,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                 <div key={a.artifactId} data-testid={`cloak-tm-artifact-${a.artifactId}`} className="space-y-1.5 rounded border border-hairline bg-card px-2.5 py-2 text-[12px]">
                   <Row>
                     <div className="min-w-0"><span className="font-medium">{a.fileName}</span> <span className="text-[11px] text-sec">({a.taskId} · {a.role})</span> <span className="font-mono-cloak text-[11px] text-sec">sha256:{a.frozenSha256.slice(0, 12)}…</span>
-                      <div className="mt-0.5 flex flex-wrap gap-1"><StatusPill tone={a.checkReport.passed ? "green" : a.checkReport.hasUnsupported ? "amber" : "red"}>{a.checkReport.passed ? "Checks passed" : a.checkReport.hasUnsupported ? "Unsupported check" : "Checks failed"}</StatusPill><StatusPill tone={blocked ? "red" : binUnscanned || (leak && !leak.passed) ? "amber" : "green"}>{blocked ? `Leak blocked (${leak!.secretCount} secret)` : binUnscanned ? "Binary (Unscanned)" : leak && !leak.passed ? `PII warning (${leak.piiCount})` : "Leak scan clean"}</StatusPill><StatusPill tone="blue">{a.verificationLevel}</StatusPill></div>
+                      <div className="mt-0.5 flex flex-wrap gap-1"><StatusPill tone={a.checkReport.passed ? "green" : a.checkReport.hasUnsupported ? "amber" : "red"}>{a.checkReport.passed ? "Checks passed" : a.checkReport.hasUnsupported ? "Unsupported check" : "Checks failed"}</StatusPill><StatusPill tone={blocked ? "red" : binUnscanned || (leak && !leak.passed) ? "amber" : "green"}>{blocked ? `Leak blocked (${plural(leak!.secretCount, "secret", "secrets")})` : binUnscanned ? "Binary (Unscanned)" : leak && !leak.passed ? `PII warning (${leak.piiCount})` : "Leak scan clean"}</StatusPill><StatusPill tone="blue">{a.verificationLevel}</StatusPill></div>
                     </div>
                     <Btn id={`cloak-tm-submit-${a.artifactId}`} cls="py-0.5 text-[11px]" disabled={busy || !a.checkReport.passed || blocked} onClick={() => void prepareAndReview({ kind: "submitWork", taskId: a.taskId, workerAddress: walletAddr, artifactId: a.artifactId, body: {}, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 1000 })}>Prepare Submit</Btn>
                   </Row>
@@ -360,13 +361,13 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             )}
           </SectionCard>
 
-          <SectionCard title="Local Playbook & Per-Model P&L" subtitle="Track accepted outcomes, true net profit, and export scrubbed SFT/DPO LoRA training datasets." badge={<StatusPill tone="neutral">{snap?.playbookCount ?? 0} outcomes</StatusPill>}
+          <SectionCard title="Local Playbook & Per-Model P&L" subtitle="Track accepted outcomes, true net profit, and export scrubbed SFT/DPO LoRA training datasets." badge={<StatusPill tone="neutral">{plural(snap?.playbookCount ?? 0, "outcome", "outcomes")}</StatusPill>}
             actions={<Btn id="cloak-tm-export-lora" cls="inline-flex items-center gap-1.5" disabled={busy} onClick={async () => { const r = await act<{ outputPath: string; exportedCount: number }>("export_lora_jsonl", {}, "Exported LoRA training JSONL"); if (r) setLastExport(r); }}><Download className="h-3.5 w-3.5" />Export LoRA JSONL</Btn>}>
             {lastExport && <AlertBanner tone="ok" title={`Exported ${lastExport.exportedCount} training rows`}><span className="font-mono-cloak text-[11px]">{lastExport.outputPath}</span></AlertBanner>}
             <EmptyOr empty={!snap?.modelLeaderboard.length} text="No recorded outcomes yet. Log completed tasks below to build your per-model P&L leaderboard.">
-              <div className="overflow-x-auto"><table data-testid="cloak-tm-leaderboard" className="w-full text-left text-[12px]">
+              <div className="overflow-x-auto"><table data-testid="cloak-tm-leaderboard" className="w-full text-left text-[12px] tabular-nums">
                 <thead className="border-b border-hairline text-[11px] text-sec"><tr><th className="py-1 pr-2">Model / LoRA</th><th className="py-1 pr-2">Category</th><th className="py-1 pr-2">Accept</th><th className="py-1 pr-2">Avg Net</th><th className="py-1 pr-2">Total Net</th><th className="py-1">$/hr</th></tr></thead>
-                <tbody className="divide-y divide-hairline">{snap?.modelLeaderboard.map((r) => <tr key={`${r.modelId}-${r.adapterId ?? ""}-${r.category}`}><td className="py-1 pr-2 font-mono-cloak text-[11.5px]">{r.modelId}{r.adapterId ? ` + ${r.adapterId}` : ""}</td><td className="py-1 pr-2">{r.category}</td><td className="py-1 pr-2">{r.acceptRatePct.toFixed(0)}% ({r.accepted}/{r.attempts})</td><td className="py-1 pr-2">{fmtSignedUsd(Math.round(r.totalNetProfitMicroUsd / Math.max(1, r.attempts)))}</td><td className="py-1 pr-2 font-semibold">{fmtSignedUsd(r.totalNetProfitMicroUsd)}</td><td className="py-1">${r.netUsdPerHour.toFixed(2)}</td></tr>)}</tbody>
+                <tbody className="divide-y divide-hairline">{snap?.modelLeaderboard.map((r) => { const lbl = `${r.modelId}${r.adapterId ? ` + ${r.adapterId}` : ""}`; return <tr key={`${r.modelId}-${r.adapterId ?? ""}-${r.category}`}><td className="max-w-[240px] truncate py-1 pr-2 font-mono-cloak text-[11.5px]" title={lbl}>{lbl}</td><td className="max-w-[160px] truncate py-1 pr-2" title={r.category}>{r.category}</td><td className="py-1 pr-2 whitespace-nowrap">{r.acceptRatePct.toFixed(0)}% ({r.accepted}/{r.attempts})</td><td className="py-1 pr-2 whitespace-nowrap">{fmtSignedUsd(Math.round(r.totalNetProfitMicroUsd / Math.max(1, r.attempts)))}</td><td className="py-1 pr-2 font-semibold whitespace-nowrap">{fmtSignedUsd(r.totalNetProfitMicroUsd)}</td><td className="py-1 whitespace-nowrap">${r.netUsdPerHour.toFixed(2)}</td></tr>; })}</tbody>
               </table></div>
             </EmptyOr>
             <SubtlePanel className="space-y-2"><div data-testid="cloak-tm-record-outcome-form" className="grid gap-2 sm:grid-cols-4">{specs(PB_GRID)}</div><div className="flex flex-wrap items-center gap-2">{specs(PB_ROW)}<label className="inline-flex items-center gap-1 text-[12px] cursor-pointer"><input type="checkbox" checked={pbAccepted} onChange={(e) => setPbAccepted(e.target.checked)} />Accepted</label><Btn id="cloak-tm-record-outcome" disabled={busy} onClick={() => void handleRecordOutcome()}>Record Outcome</Btn></div></SubtlePanel>
@@ -374,10 +375,10 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
 
           <SectionCard title="Durable Operation Journal & Crash Recovery" subtitle="Every paid write persists its idempotency key and 4 independent outcome tracks before dispatch.">
             <EmptyOr empty={!snap?.operations.length} text="No Taskmarket operations recorded yet.">
-              <div className="space-y-2">{snap?.operations.map((op) => (
-                <SubtlePanel key={op.opId} className="space-y-2">
+              <div className="space-y-2">{snap?.operations.slice(0, opLimit).map((op) => (
+                <SubtlePanel key={op.opId} className="min-w-0 space-y-2">
                   <Row cls="!items-start">
-                    <div className="min-w-0"><p className="text-[13px] font-semibold">{op.approvalSummary}</p><p className="text-[11.5px] text-sec">{op.exactEffect} · idempotency: <span className="font-mono-cloak">{op.idempotencyKey.slice(0, 12)}…</span>{op.remoteIntentId ? ` · intent ${op.remoteIntentId}` : ""}</p></div>
+                    <div className="min-w-0"><p className="text-[13px] font-semibold break-words">{op.approvalSummary}</p><p className="text-[11.5px] text-sec break-words">{op.exactEffect} · idempotency: <span className="font-mono-cloak">{op.idempotencyKey.slice(0, 12)}…</span>{op.remoteIntentId ? ` · intent ${op.remoteIntentId}` : ""}</p></div>
                     <div className="flex flex-wrap gap-1.5">
                       <StatusPill tone={op.phase === "completed" ? "green" : RECOVERABLE_PHASES.has(op.phase) ? "amber" : op.phase === "failed" ? "red" : op.phase === "cancelled" ? "neutral" : "blue"}>{op.phase}</StatusPill>
                       {(op.phase === "prepared" || op.phase === "approved") && <Btn id={`cloak-tm-review-${op.opId}`} primary cls="py-0.5 text-[11.5px]" onClick={() => setReviewOp(op)}>Review / Approve</Btn>}
@@ -386,13 +387,13 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     </div>
                   </Row>
                   {RECOVERABLE_PHASES.has(op.phase) && <AlertBanner tone="warn" icon={<AlertTriangle aria-hidden="true" className="h-4 w-4" />}>{op.userMessage || RECONCILE_MSG}</AlertBanner>}
-                  <OutcomePills op={op} showVerified />{op.lastError && <p className="text-[11.5px] text-err">{op.lastError}</p>}
+                  <OutcomePills op={op} showVerified />{op.lastError && <p className="text-[11.5px] text-err break-words">{op.lastError}</p>}
                 </SubtlePanel>
-              ))}</div>
+              ))}{(snap?.operations.length ?? 0) > opLimit && <div className="pt-1 text-center"><Btn onClick={() => setOpLimit((n) => n + 50)} cls="text-[12px]">Show {Math.min(50, (snap?.operations.length ?? 0) - opLimit)} more ({(snap?.operations.length ?? 0) - opLimit} remaining)</Btn></div>}</div>
             </EmptyOr>
           </SectionCard>
 
-          <SectionCard title="HTTP Event Feed & Action Queue (Zero XMTP)" subtitle="Scoped since= polling + personal /market-events + /agents/action-queue — no XMTP transport." badge={<StatusPill tone="neutral">{snap?.events.length ?? 0} events · {snap?.queuedNotificationIds.length ?? 0} unread</StatusPill>}
+          <SectionCard title="HTTP Event Feed & Action Queue (Zero XMTP)" subtitle="Scoped since= polling + personal /market-events + /agents/action-queue — no XMTP transport." badge={<StatusPill tone="neutral">{plural(snap?.events.length ?? 0, "event", "events")} · {snap?.queuedNotificationIds.length ?? 0} unread</StatusPill>}
             actions={<div className="flex flex-wrap gap-1.5">{(snap?.queuedNotificationIds.length ?? 0) > 0 && <Btn id="cloak-tm-ack-notifs" sm disabled={busy} onClick={() => void act("ack_notifications", { ids: [] }, "Cleared queued notifications")}>Clear Unread</Btn>}<Btn id="cloak-tm-action-queue" sm disabled={busy || !hasVaultKey} onClick={async () => { const r = await act<TaskmarketActionQueueDto>("action_queue", { limit: 20 }, "Loaded action queue"); if (r) setActionQueue(r); }}>Action Queue</Btn><Btn id="cloak-tm-poll-events" sm disabled={busy} onClick={() => void act("poll_events", { trackedTaskIds }, "Polled HTTP events")}>Poll Events</Btn></div>}>
             {actionQueue && (actionQueue.items?.length ?? 0) > 0 && (
               <SubtlePanel className="space-y-1.5">
@@ -432,12 +433,12 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
       <Modal variant="drawer" maxWidth="max-w-2xl" open={Boolean(subs)} title={`Review Submissions · ${subs?.taskId ?? ""}`} subtitle="Verify worker artifact SHA-256 & keccak256 manifest commitments before settling." onClose={() => setSubs(null)}>
         {subs && (
           <div data-testid="cloak-tm-review-submissions" className="space-y-3 text-[12.5px]">
-            <Row><span className="text-sec">{subs.list ? `${subs.list.count} submission(s) fetched` : "Loading submissions…"}</span><Btn sm disabled={busy} onClick={() => void openSubmissions(subs.taskId, subs.escrowMicro)}><RefreshCw className="mr-1 inline h-3 w-3" />Refresh</Btn></Row>
+            <Row><span className="text-sec">{subs.list ? `${plural(subs.list.count, "submission", "submissions")} fetched` : "Loading submissions…"}</span><Btn sm disabled={busy} onClick={() => void openSubmissions(subs.taskId, subs.escrowMicro)}><RefreshCw className="mr-1 inline h-3 w-3" />Refresh</Btn></Row>
             <input className="cloak-input w-full text-[12px]" placeholder="Optional revision feedback or rejection reason" value={subs.note} onChange={(e) => setSubs((p) => (p ? { ...p, note: e.target.value } : p))} />
             {subs.list && !subs.list.submissions.length && <p className="text-sec">No submissions found for this task yet.</p>}
             {subs.list?.submissions.map((s, idx) => { const sid = s.submissionId ?? `sub-${idx}`, isRejected = Boolean(s.isRejected || s.rejectedAt), base = { taskId: subs.taskId, workerAddress: s.workerAddress ?? undefined, submissionId: s.submissionId ?? undefined }; return (
               <SubtlePanel key={sid} className="space-y-2">
-                <Row><div><div className="flex items-center gap-1.5"><p className="font-mono-cloak text-[12px] font-semibold">{s.workerAddress ?? "Unknown worker"}</p>{isRejected && <StatusPill tone="red">Rejected</StatusPill>}</div><p className="text-[11px] text-sec">ID: {sid} · {s.status ?? "submitted"} · {s.artifactCount} artifact(s)</p></div>{s.submissionId && <Btn cls="py-0.5 text-[11px]" disabled={busy} onClick={() => void run(async () => { const manifest = await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId: subs.taskId, submissionId: s.submissionId! }); setSubs((p) => (p ? { ...p, manifest } : p)); })}>Inspect Manifest</Btn>}</Row>
+                <Row><div><div className="flex items-center gap-1.5"><p className="font-mono-cloak text-[12px] font-semibold">{s.workerAddress ?? "Unknown worker"}</p>{isRejected && <StatusPill tone="red">Rejected</StatusPill>}</div><p className="text-[11px] text-sec">ID: {sid} · {s.status ?? "submitted"} · {plural(s.artifactCount, "artifact", "artifacts")}</p></div>{s.submissionId && <Btn cls="py-0.5 text-[11px]" disabled={busy} onClick={() => void run(async () => { const manifest = await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId: subs.taskId, submissionId: s.submissionId! }); setSubs((p) => (p ? { ...p, manifest } : p)); })}>Inspect Manifest</Btn>}</Row>
                 <div className="flex flex-wrap gap-1.5">
                   <Btn id={`cloak-tm-accept-${sid}`} primary sm title="Pay this worker for this task" disabled={busy || isRejected || !s.workerAddress} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "acceptSubmission", body: { worker: s.workerAddress, submissionId: s.submissionId }, escrowMicroUsd: subs.escrowMicro, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 10000 }); }}>Accept &amp; Pay Worker</Btn>
                   <Btn id={`cloak-tm-revision-${sid}`} sm disabled={busy || isRejected} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "requestRevision", body: { feedback: subs.note.trim() || "Please revise deliverable per checks." }, escrowMicroUsd: 0, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 5000 }); }}>Request Revision</Btn>

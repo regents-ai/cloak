@@ -63,7 +63,7 @@ export function CloudSpendActivitySection({ recentReceipts, onAnnounce }: { rece
               <div key={r.id} className="flex items-center justify-between gap-3 px-3 py-2 text-[12px]">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5"><span className="font-medium truncate">{r.service}</span>{r.fundingKind === "accountCredit" && <StatusPill tone="neutral">Account credit</StatusPill>}{r.costSource === "reported" && <StatusPill tone="green">Reported</StatusPill>}{r.costSource === "unknown" && <StatusPill tone="amber">Unknown</StatusPill>}</div>
-                  <p className="text-[11px] truncate text-muted">{r.railLabel ?? `${r.network} · ${r.asset}`} · {new Date(r.timestamp).toLocaleString()}</p>
+                  <p className="text-[11px] truncate text-muted">{r.railLabel ?? `${r.network} · ${r.asset}`} · {Number.isFinite(Date.parse(r.timestamp)) ? new Date(r.timestamp).toLocaleString() : "Unknown date"}</p>
                 </div>
                 <div className="text-right shrink-0 tabular-nums"><p className="font-semibold">{r.usageDetailSummary ?? formatMicroUsd(r.actualChargeMicroUsd ?? r.authorizedMaxMicroUsd)}</p><p className="text-[11px] text-sec">{r.status}</p></div>
               </div>

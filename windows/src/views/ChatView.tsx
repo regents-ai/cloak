@@ -50,13 +50,14 @@ interface ChatViewProps {
   onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>;
   onOpenGeneral: () => void; onOpenConnectedApps: () => void; onOpenLiveTraffic: () => void;
   onOpenLocalModels: () => void; onOpenPrivateCloud: () => void; onOpenPhonePairing?: () => void;
-  drawerOpen?: boolean; onToggleDrawer?: () => void; onStartAgain: (part: StopPart) => Promise<void>;
+  drawerOpen?: boolean; drawerOverlay?: boolean; onToggleDrawer?: () => void; onStartAgain: (part: StopPart) => Promise<void>;
   onStartCloak: (stop: AbortSignal) => Promise<void>; onAnnounce: (msg: string) => void; openRequest: ChatOpenRequest | null; onOpenRequestHandled: () => void;
 }
 export type ChatOpenRequest = { kind: "new"; route: DoorRoute | null } | { kind: "compose"; text: string; route?: DoorRoute };
 type BoxBack = NonNullable<RewordStop["back"]>;
 type ReadyReview = Extract<ChatTurnReview, { state: "ready" }>;
 const COMPAT_ROUTES = ["prime_inference", "openrouter", "engy", "deepinfra", "akashml", "chutes"] as const;
+const STANDARD_CLOUD_ROUTES = new Set<DoorRoute>(COMPAT_ROUTES);
 type CompatRoute = (typeof COMPAT_ROUTES)[number];
 interface ModelLists {
   near: NearModel[] | null; venice: VeniceModel[] | null; surplus: SurplusModel[] | null; tempo: BoundlessModel[] | null; zkapi: ZkapiModel[] | null;
@@ -211,7 +212,7 @@ function SendOptions({ blocked, neverReword, onSendOriginal, onNeverReword }: { 
 export function ChatView({
   history, state, localServers, ragFolders, credentialsStatus, phase3Status, onRefreshState, onStateUpdated,
   onRefreshLocalServers, onUpdateRule, onUpdateSettings, onOpenGeneral, onOpenConnectedApps, onOpenLiveTraffic,
-  onOpenLocalModels, onOpenPrivateCloud, onOpenPhonePairing, drawerOpen = true, onToggleDrawer, onStartAgain, onStartCloak, onAnnounce, openRequest, onOpenRequestHandled,
+  onOpenLocalModels, onOpenPrivateCloud, onOpenPhonePairing, drawerOpen = true, drawerOverlay = false, onToggleDrawer, onStartAgain, onStartCloak, onAnnounce, openRequest, onOpenRequestHandled,
 }: ChatViewProps) {
   const zkapiReady = Boolean(phase3Status?.zkapiReady), cloakRunning = phase3Status?.torState === "running" && phase3Status?.vmState === "running";
   const cloudStop = phase3Status ? firstStop(phase3Status) : null, tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable), isLocalProfile = state.securityProfile === "localOnly";
@@ -416,10 +417,10 @@ export function ChatView({
     const rewording = agentChat ? [] : [{ label: "Rewording", value: neverReword ? "Off, sent as written" : reviewsRewrites ? "Rewritten on this PC, you check it" : "Rewritten on this PC", ok: !neverReword }];
     const cap = { label: "Daily cap", value: state.spendPolicy.enabled ? `${formatMicroUsd(state.spendSnapshot.spentTodayMicroUsd)} / ${formatMicroUsd(state.spendPolicy.dailyLimitMicroUsd)}` : "Spend cap off", ok: state.spendPolicy.enabled };
     if (route === "local") { const srv = localServers.find((s) => s.active); return [...proj, { label: "Network", value: "Nothing leaves this PC", ok: true }, { label: "Engine", value: `${srv ? srv.kind : "Built-in model"} on this PC`, ok: true }, { label: "Library", value: ragFolders.length && useRag ? `On (${plural(ragFolders.length, "folder", "folders")})` : ragFolders.length ? "Off for this message" : "No folders added", ok: true }, { label: "Cost", value: "$0.00", ok: true }]; }
-    if (route === "zkapi") return [...proj, { label: "Isolation", value: sealedVmIsolationDetail(state.platform), ok: true }, { label: "Anonymity", value: "One-time key, Tor and Cover Traffic always on", ok: true }, ...rewording, shield, { label: "Payments", value: sealedVmPaymentDiskLabel(state.platform), ok: true }];
-    if (route === "near") return [...proj, { label: "Encryption", value: "End to end", ok: true }, { label: "Hardware", value: fw.nearRequireSignature ? "Verified, signed replies required" : "Verified", ok: true }, { label: "Transport", value: fw.nearTor ? "Over Tor" : "Direct connection", ok: true }, shield, cap];
-    if (isTokenRoute(route)) return [...proj, { label: "Provider", value: route === "tempo" ? "Boundless, paid per prompt in USDC.e" : route === "surplus" ? `Surplus Intelligence · ${state.surplusRequireZdr !== false ? "ZDR enforced" : "standard"}` : "Venice, zero retention", ok: true }, { label: "Transport", value: fw.tokenTor ? "Over Tor" : "Direct connection", ok: fw.tokenTor }, ...rewording, shield, cap];
-    return [...proj, { label: "Provider", value: SUGGESTED_PROVIDER[route], ok: true }, { label: "Transport", value: route === "prime_inference" && state.primeTor ? "Over Tor" : "Direct HTTPS", ok: true }, shield, cap];
+    if (route === "zkapi") return [...proj, { label: "Tier", value: "Private Cloud · Unlinkable ZK / Tor", ok: true }, { label: "Isolation", value: sealedVmIsolationDetail(state.platform), ok: true }, { label: "Anonymity", value: "One-time key, Tor and Cover Traffic always on", ok: true }, ...rewording, shield, { label: "Payments", value: sealedVmPaymentDiskLabel(state.platform), ok: true }];
+    if (route === "near") return [...proj, { label: "Tier", value: "Private Cloud · Hardware TEE (E2EE)", ok: true }, { label: "Hardware", value: fw.nearRequireSignature ? "Verified, signed replies required" : "Verified", ok: true }, { label: "Transport", value: fw.nearTor ? "Over Tor" : "Direct connection", ok: true }, shield, cap];
+    if (isTokenRoute(route)) return [...proj, { label: "Tier", value: "Private Cloud · Zero-retention", ok: true }, { label: "Provider", value: route === "tempo" ? "Boundless, paid per prompt in USDC.e" : route === "surplus" ? `Surplus Intelligence · ${state.surplusRequireZdr !== false ? "ZDR enforced" : "standard"}` : "Venice, zero retention", ok: true }, { label: "Transport", value: fw.tokenTor ? "Over Tor" : "Direct connection", ok: fw.tokenTor }, ...rewording, shield, cap];
+    return [...proj, { label: "Tier", value: "Standard Cloud (API key — remote provider sees scrubbed text)", ok: false }, { label: "Provider", value: SUGGESTED_PROVIDER[route], ok: true }, { label: "Transport", value: route === "prime_inference" && state.primeTor ? "Over Tor" : "Direct HTTPS", ok: route === "prime_inference" && Boolean(state.primeTor) }, shield, cap];
   }, [route, state, localServers, ragFolders.length, useRag, activeProject, agentChat, neverReword, reviewsRewrites]);
 
   const turnRequest = (chatId: string, resend: ChatResend, before: ChatMessage[], turnId: string, continued: boolean, reviewed?: string): ChatTurnRequest => ({
@@ -580,16 +581,23 @@ export function ChatView({
   const hiddenCount = Math.max(0, messages.length - visibleLimit), windowedMessages = hiddenCount > 0 ? messages.slice(hiddenCount) : messages, quickstartBadge = getQuickstartBadgeState(state.completedCodingAgentQuickstart, true);
 
   return (
-    <div className="flex h-full min-h-0 gap-4">
-      {drawerOpen && <ChatList chats={listedChats} openId={chat.id} newChatOpen={isEmptyChat(chat)} busy={history.busy} projects={state.projectProfiles} activeProjectId={state.activeProjectId} exportedTraceIds={exportedTraceIds} onSelectProject={async (id) => { try { const n = await cloakIpc.setActiveProjectProfile(id); onStateUpdated(n); onAnnounce(`Active project: ${id ? n.projectProfiles.find((p) => p.id === id)?.name ?? "Project" : "All folders"}`); } catch (e) { fail(e); } }} onManageProjects={() => setModal("projects")} onNewChat={startNewChat} onSelect={history.select} onDelete={setDeleting} />}
+    <div className="relative flex h-full min-h-0 gap-4">
+      {drawerOpen && !drawerOverlay && <ChatList chats={listedChats} openId={chat.id} newChatOpen={isEmptyChat(chat)} busy={history.busy} projects={state.projectProfiles} activeProjectId={state.activeProjectId} exportedTraceIds={exportedTraceIds} onSelectProject={async (id) => { try { const n = await cloakIpc.setActiveProjectProfile(id); onStateUpdated(n); onAnnounce(`Active project: ${id ? n.projectProfiles.find((p) => p.id === id)?.name ?? "Project" : "All folders"}`); } catch (e) { fail(e); } }} onManageProjects={() => setModal("projects")} onNewChat={startNewChat} onSelect={history.select} onDelete={setDeleting} />}
+      {drawerOpen && drawerOverlay && (
+        <div className="absolute inset-0 z-40 flex bg-black/35" onClick={onToggleDrawer}>
+          <div className="h-full max-w-full shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <ChatList overlay onCloseOverlay={onToggleDrawer} chats={listedChats} openId={chat.id} newChatOpen={isEmptyChat(chat)} busy={history.busy} projects={state.projectProfiles} activeProjectId={state.activeProjectId} exportedTraceIds={exportedTraceIds} onSelectProject={async (id) => { try { const n = await cloakIpc.setActiveProjectProfile(id); onStateUpdated(n); onAnnounce(`Active project: ${id ? n.projectProfiles.find((p) => p.id === id)?.name ?? "Project" : "All folders"}`); } catch (e) { fail(e); } }} onManageProjects={() => setModal("projects")} onNewChat={() => { startNewChat(); onToggleDrawer?.(); }} onSelect={history.select} onDelete={setDeleting} />
+          </div>
+        </div>
+      )}
       <div className="@container flex min-w-0 flex-1 flex-col gap-4">
-        <header className="pb-1.5 border-b border-hairline">
-          <div className="flex items-start gap-2.5">
-            {onToggleDrawer && <button type="button" aria-label={drawerOpen ? "Hide chats sidebar" : "Show chats sidebar"} aria-expanded={drawerOpen} title={`${drawerOpen ? "Hide" : "Show"} chats sidebar (Ctrl+Alt+S)`} onClick={onToggleDrawer} className={`mt-0.5 inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[7px] border cursor-pointer transition-colors ${drawerOpen ? "border-strong bg-active text-ink" : "border-hairline bg-card text-sec hover:bg-hover hover:text-ink"}`}><PanelLeft aria-hidden="true" className="h-4 w-4" /></button>}
-            <div className="-mx-1 -mt-1 flex h-[42px] min-w-0 flex-1 items-start gap-1.5 overflow-x-auto overflow-y-hidden px-1 pt-1" role="group" aria-label="Chat execution route">
-              {chatModes.map((m) => { const selected = route === m.route, opensChat = chatStarted && !selected && !switchesHere(m.route); return <button key={m.route} type="button" disabled={!m.enabled} aria-pressed={selected} title={m.enabled && opensChat ? "Opens a new chat" : m.tooltip} onClick={() => chooseRoute(m.route)} className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${selected ? "bg-cta text-cta-text" : "bg-card border border-hairline text-ink"}`}><span>{m.label}</span>{"badge" in m && m.badge && <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${m.badge === "Live" ? "bg-ok-bg text-ok" : "bg-hover text-muted"}`}>{m.badge}</span>}</button>; })}
+        <header className="space-y-2 pb-2 border-b border-hairline">
+          <div className="flex flex-wrap items-center gap-2">
+            {onToggleDrawer && <button type="button" aria-label={drawerOpen ? "Hide chats sidebar" : "Show chats sidebar"} aria-expanded={drawerOpen} title={`${drawerOpen ? "Hide" : "Show"} chats sidebar (Ctrl+Alt+S)`} onClick={onToggleDrawer} className={`inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[7px] border cursor-pointer transition-colors ${drawerOpen ? "border-strong bg-active text-ink" : "border-hairline bg-card text-sec hover:bg-hover hover:text-ink"}`}><PanelLeft aria-hidden="true" className="h-4 w-4" /></button>}
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5" role="group" aria-label="Chat execution route">
+              {chatModes.map((m, idx) => { const selected = route === m.route, opensChat = chatStarted && !selected && !switchesHere(m.route), isStd = STANDARD_CLOUD_ROUTES.has(m.route), prevStd = idx > 0 && STANDARD_CLOUD_ROUTES.has(chatModes[idx - 1].route); return <span key={m.route} className="inline-flex items-center gap-1.5">{isStd && !prevStd && <span className="ml-1 rounded bg-hover px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">Standard Cloud</span>}<button type="button" disabled={!m.enabled} aria-pressed={selected} title={m.enabled && opensChat ? "Opens a new chat" : m.tooltip} onClick={() => chooseRoute(m.route)} className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${selected ? "bg-cta text-cta-text" : "bg-card border border-hairline text-ink"}`}><span>{m.label}</span>{"badge" in m && m.badge && <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${m.badge === "Live" ? "bg-ok-bg text-ok" : "bg-hover text-muted"}`}>{m.badge}</span>}</button></span>; })}
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex flex-wrap shrink-0 items-center gap-1.5">
               {(threadUsage.totalTokens > 0 || threadUsage.costMicroUsd > 0) && <button type="button" onClick={onOpenPrivateCloud} title="Thread usage summary · Open Private Cloud & Cloud Spend Activity" className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium tabular-nums text-sec cursor-pointer hover:bg-hover">{threadUsage.totalTokens > 0 && <span>{threadUsage.totalTokens.toLocaleString()} tok</span>}{threadUsage.costMicroUsd > 0 && <span className="text-ink">{formatMicroUsd(threadUsage.costMicroUsd)}</span>}</button>}
               {route === "near" && nearTraceTurns.length > 0 && <button type="button" disabled={traceBusy} onClick={() => void handleToggleChatTrace()} title={chatTraceExported ? "Remove this chat's exported trace from the Traces folder" : "Export this NEAR chat as a local trace file"} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Download aria-hidden="true" className="h-3.5 w-3.5" />{chatTraceExported ? "Remove Trace" : "Export Trace"}</button>}
               {onOpenPhonePairing && <button type="button" onClick={onOpenPhonePairing} title={phonePairedName ? `Paired with ${phonePairedName}` : "Pair Regents Mobile on iPhone (optional)"} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Smartphone aria-hidden="true" className={`h-3.5 w-3.5 ${phonePairedName ? "text-ok" : ""}`} /><span>{phonePairedName ? "iPhone Paired" : "Pair iPhone"}</span></button>}
@@ -597,10 +605,10 @@ export function ChatView({
               <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!chatStarted || history.busy} title="Delete this chat" onClick={() => setDeleting(chat.id)}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Delete</button>
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <div className="flex min-w-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" /><label htmlFor="chat-model-select" className="sr-only">Active model</label>
-              <select ref={modelSelectRef} id="chat-model-select" value={activeChoice?.key ?? ""} aria-describedby="chat-model-hint" title={activeChoice?.label} disabled={starting !== null || cloakStart !== null} onFocus={() => onModelsShown()} onChange={(e) => void handleModelChange(e.target.value)} className="cloak-input w-[260px] min-w-0 truncate py-1 text-[12px]">
+              <select ref={modelSelectRef} id="chat-model-select" value={activeChoice?.key ?? ""} aria-describedby="chat-model-hint" title={activeChoice?.label} disabled={starting !== null || cloakStart !== null} onFocus={() => onModelsShown()} onChange={(e) => void handleModelChange(e.target.value)} className="cloak-input w-full max-w-[260px] min-w-0 truncate py-1 text-[12px]">
                 {picker.status !== null && <option value="" disabled>{picker.status}</option>}{unlistedChoice && <option value={unlistedChoice.key}>{unlistedChoice.label}</option>}
                 {picker.rows.map((c) => <option key={c.key} value={c.key} title={c.detail}>{c.label}</option>)}
                 {picker.red.length > 0 && <optgroup label="NEAR AI Red">{picker.red.map((c) => <option key={c.key} value={c.key} title={c.detail}>{c.label}</option>)}</optgroup>}
@@ -609,13 +617,14 @@ export function ChatView({
               {route === "surplus" && <input type="search" aria-label="Filter Surplus models" value={surplusFilter} onChange={(e) => setSurplusFilter(e.target.value)} placeholder="Search models…" className="cloak-input w-[150px] py-1 text-[11.5px]" />}
             </div>
             {state.securityProfile === "privateCloud" && <button type="button" aria-haspopup="dialog" onClick={() => { setSuggesting(true); setSuggestions(null); cloakIpc.smartPrivateSuggestions().then(setSuggestions, (e: unknown) => { setSuggesting(false); fail(e); }); }} className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium leading-4 text-sec cursor-pointer hover:underline"><Sparkles aria-hidden="true" className="h-3 w-3" />Suggestions</button>}
-            <p id="chat-model-hint" className="min-w-0 flex-1 truncate text-right text-[11.5px] leading-4 text-muted">{starting !== null ? `Starting ${starting}…` : chatModel !== undefined ? `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.` : activeChoice?.detail}</p>
+            <p id="chat-model-hint" className="min-w-0 truncate text-right text-[11.5px] leading-4 text-muted">{starting !== null ? `Starting ${starting}…` : chatModel !== undefined ? `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.` : activeChoice?.detail}</p>
           </div>
         </header>
 
         <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] gap-4 overflow-y-auto overscroll-contain @3xl:grid-cols-[1fr_256px] @3xl:grid-rows-1">
-          <div className="flex min-h-0 flex-col gap-3">
-            <div className="cloak-card flex-1 overflow-y-auto overscroll-contain p-4 space-y-3" aria-label="Conversation transcript">
+          <div className="flex min-h-0 min-w-0 flex-col gap-3">
+            <div className="cloak-card flex-1 overflow-y-auto overscroll-contain p-4" aria-label="Conversation transcript">
+              <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col space-y-3">
               {chat.continuedFrom && <AlertBanner tone="info" icon={<GitBranch aria-hidden="true" className="h-3.5 w-3.5" />} title={`Continued from local chat “${chat.continuedFrom.title}”`} actions={history.chats.some((c) => c.id === chat.continuedFrom?.id) ? <button type="button" className="cloak-btn-secondary shrink-0 text-[11.5px]" onClick={() => chat.continuedFrom && history.select(chat.continuedFrom.id)}>Open Local Chat</button> : undefined}><p className="text-sec">Local files, local notes and earlier local turns were not copied.</p></AlertBanner>}
               {!chatStarted ? (
                 <div className="flex flex-col items-center justify-start pt-5 pb-6 text-center space-y-4">
@@ -660,6 +669,7 @@ export function ChatView({
                   <div ref={endRef} />
                 </>
               )}
+              </div>
             </div>
 
             {preview && (preview.secretCount > 0 || preview.entityCount > 0) && <AlertBanner tone={preview.secretCount > 0 ? "err" : "warn"} role="status" icon={preview.secretCount > 0 ? <ShieldAlert aria-hidden="true" className="h-4 w-4" /> : <Sparkles aria-hidden="true" className="h-4 w-4" />} title={preview.secretCount > 0 ? `Live Privacy Shield: ${plural(preview.secretCount, "secret", "secrets")} detected (${preview.secretKinds.join(", ")})` : `Live Privacy Shield: ${plural(preview.entityCount, "personal detail", "personal details")} will be masked`} actions={<button type="button" onClick={() => { setPrompt(preview.scrubbed); onAnnounce("Scrubbed prompt in place"); }} className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]"><Eraser aria-hidden="true" className="h-3 w-3" />Apply scrub</button>}><p className="font-mono-cloak rounded-[6px] border border-hairline bg-card px-2.5 py-1.5 text-[11.5px] break-words">{preview.scrubbed}</p></AlertBanner>}
@@ -704,10 +714,10 @@ export function ChatView({
             </form>
           </div>
 
-          <aside aria-label="Active privacy guarantees" className="cloak-card flex flex-col justify-between p-4 space-y-4 self-start">
-            <div className="space-y-3">
+          <aside aria-label="Active privacy guarantees" className="cloak-card flex min-w-0 flex-col justify-between p-4 space-y-4 self-start">
+            <div className="min-w-0 space-y-3">
               <div className="flex items-center justify-between gap-2"><h2 className="text-[13px] font-semibold tracking-tight">Active Guarantees</h2><Lock aria-hidden="true" className="h-3.5 w-3.5 text-ok" /></div>
-              <ul className="space-y-2.5">{guarantees.map((item) => <li key={item.label} className="cloak-subtle p-2.5 space-y-0.5"><div className="flex items-center gap-1.5 text-[11px] font-medium text-muted"><CheckCircle2 aria-hidden="true" className={`h-3 w-3 shrink-0 ${item.ok ? "text-ok" : "text-warn"}`} /><span>{item.label}</span></div><p className="text-[12px] font-medium pl-4.5 break-words">{item.value}</p></li>)}</ul>
+              <ul className="space-y-2.5">{guarantees.map((item) => <li key={item.label} className="cloak-subtle min-w-0 p-2.5 space-y-0.5"><div className="flex items-center gap-1.5 text-[11px] font-medium text-muted"><CheckCircle2 aria-hidden="true" className={`h-3 w-3 shrink-0 ${item.ok ? "text-ok" : "text-warn"}`} /><span>{item.label}</span></div><p className="text-[12px] font-medium pl-4.5 [overflow-wrap:anywhere]">{item.value}</p></li>)}</ul>
             </div>
             {isLocalProfile ? <SubtlePanel className="p-2.5 space-y-2 text-[11.5px]"><p className="text-sec">Cloud routes are locked off by <strong>Local PC only</strong>.</p><button type="button" onClick={onOpenGeneral} className="cloak-btn-secondary w-full">Change in Settings</button></SubtlePanel>
               : !cloakRunning && <SubtlePanel className="p-2.5 space-y-2 text-[11.5px]"><p className="h-16 leading-4 line-clamp-4 text-sec">{cloudStop ? waitingWords(cloudStop.part, cloudStop.stop) : "Cloak isn't running. It starts when you send over Tor."}</p>{cloudStop?.stop.startAgain ? <button type="button" disabled={startingAgain} onClick={() => { setStartingAgain(true); void onStartAgain(cloudStop.part).finally(() => setStartingAgain(false)); }} className="cloak-btn-secondary inline-flex w-full items-center justify-center gap-1.5"><Play aria-hidden="true" className="h-3 w-3" />{startingAgain ? "Starting…" : "Start Again"}</button> : <button type="button" onClick={onOpenPrivateCloud} className="cloak-btn-secondary w-full">Open Cloud &amp; Credits</button>}</SubtlePanel>}
