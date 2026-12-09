@@ -316,8 +316,8 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     await appsTabs.getByRole("radio", { name: "Apps & Rules", exact: true }).click();
     summary.screensWalked.push("Connected Apps (Secret Firewall Demo 0 bytes sent + Smart masking opt-in + Live Activity + Permissions)");
 
-    // 6. Cloud & Credits (Wallet Terms gate -> AI Credits + Cloud Spend & Activity + Surplus tab).
-    await button("Cloud & Credits").click();
+    // 6. Cloud AI (Wallet Terms gate -> Overview + Cloud Spend & Activity + Surplus tab).
+    await button("Cloud AI").click();
     const walletTermsHeading = page.getByRole("heading", { name: "Wallet Terms", exact: true });
     const spendHeading = page.getByRole("heading", { name: /Cloud Spend & Activity/i }).first();
     await walletTermsHeading.or(spendHeading).waitFor();
@@ -333,8 +333,7 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
       .getByRole("radiogroup", { name: "Spend activity provider filter", exact: true })
       .getByRole("radio", { name: "Surplus", exact: true })
       .click();
-    const cloudTabs = page.getByRole("radiogroup", { name: "Cloud & Credits section", exact: true });
-    await cloudTabs.getByRole("radio", { name: "Surplus", exact: true }).click();
+    await page.getByRole("combobox", { name: "Cloud AI provider", exact: true }).selectOption("surplus");
     await page.getByRole("heading", { name: /Surplus Intelligence/i }).first().waitFor();
     // Zero-network verification of Venice DIEM / account credit / wallet spend separation & tray glance.
     const spendSummary = await page.evaluate(() =>

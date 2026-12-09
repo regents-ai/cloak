@@ -47,7 +47,7 @@ async function skipTour(page) {
   const tour = page.locator("dialog#welcome-tour");
   const shown = await tour.waitFor({ state: "attached", timeout: 4000 }).then(() => true, () => false);
   if (shown) {
-    await tour.getByRole("button", { name: "Skip", exact: true }).click();
+    await tour.getByRole("button", { name: /^(Close welcome|Skip)$/ }).click();
     await tour.waitFor({ state: "detached" });
   }
   return shown;
@@ -539,7 +539,7 @@ async function run(exe, proofDir) {
     await page().keyboard.press("Control+,");
     await page().getByRole("heading", { name: "Settings", exact: true }).waitFor();
     await page().keyboard.press("Control+/");
-    await page().locator("dialog#welcome-tour").getByRole("button", { name: "Skip", exact: true }).waitFor();
+    await page().locator("dialog#welcome-tour").getByRole("button", { name: /^(Close welcome|Skip)$/ }).waitFor();
     await page().keyboard.press("Escape");
     await page().locator("dialog#welcome-tour").waitFor({ state: "detached" });
     await page().keyboard.press("Control+1");

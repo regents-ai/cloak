@@ -40,18 +40,47 @@ def button(window, name):
 def skip_tour(window, first_screen_button):
     """Skips the welcome tour (first launch only) and returns whether it was shown."""
     named = lambda name: window.child_window(control_type="Button", visible_only=False, predicate_func=lambda elem: elem.name == name)
-    skip, behind, seen_behind, deadline = named("Skip"), named(first_screen_button), False, time.monotonic() + 75
+    close_btn, skip_btn, behind, seen_behind, deadline = named("Close welcome"), named("Skip"), named(first_screen_button), False, time.monotonic() + 75
     while time.monotonic() < deadline:
-        if skip.exists(timeout=0.3, retry_interval=0.1):
-            button(window, "Skip").invoke()
-            skip.wait_not("exists", timeout=30, retry_interval=0.5)
-            return True
+        for dismiss_name, dismiss_ctrl in (("Close welcome", close_btn), ("Skip", skip_btn)):
+            if dismiss_ctrl.exists(timeout=0.2, retry_interval=0.1):
+                button(window, dismiss_name).invoke()
+                dismiss_ctrl.wait_not("exists", timeout=30, retry_interval=0.5)
+                return True
         if behind.exists(timeout=0.3, retry_interval=0.1):
             if seen_behind:
                 return False
             seen_behind = True
             time.sleep(1)
     raise RuntimeError("Cloak's first screen did not appear")
+
+
+def open_cloud_provider(window, name, ready_pattern):
+    """Opens a Cloud AI provider from the grouped provider dropdown."""
+    from pywinauto import keyboard
+    picker = control(window, "ComboBox", "Cloud AI provider", timeout=60)
+    picker.set_focus()
+    for step in ("select", "down", "expand"):
+        try:
+            if step == "select":
+                picker.select(name)
+            elif step == "down":
+                picker.set_focus()
+                keyboard.send_keys("{DOWN}")
+            else:
+                picker.set_focus()
+                keyboard.send_keys("%{DOWN}")
+                try:
+                    control(window, "ListItem", name, timeout=5).invoke()
+                except Exception:
+                    keyboard.send_keys("{DOWN}{ENTER}")
+        except Exception:
+            pass
+        try:
+            status_text(window, ready_pattern, 4)
+            return
+        except Exception:
+            continue
 
 
 def status_text(window, pattern, timeout):
@@ -102,14 +131,12 @@ def verify(executable, output):
         process, window, actual = launch_installed(desktop, executable)
         receipt.update(processId=process.pid, runningExecutable=str(actual))
 
-        receipt["welcomeTourShown"] = skip_tour(window, "Cloud & Credits")
+        receipt["welcomeTourShown"] = skip_tour(window, "Cloud AI")
         if not receipt["welcomeTourShown"]:
             raise RuntimeError("The welcome tour did not open on the first launch")
-        button(window, "Cloud & Credits").invoke()
-        anon_tab = control(window, "RadioButton", "Anon Inference", timeout=60)
-        anon_tab.set_focus()
-        anon_tab.invoke()
+        button(window, "Cloud AI").invoke()
         stopped_pattern = re.escape(STOPPED)
+        open_cloud_provider(window, "Anon Inference", stopped_pattern)
         status_text(window, stopped_pattern, 60)
         start = button(window, "Start Sealed VM")
         receipt["startClickedAtUtc"] = utc_now()
