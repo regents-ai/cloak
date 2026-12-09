@@ -159,27 +159,19 @@ struct SettingsView: View {
             }
             .listStyle(.sidebar)
             .toolbar(removing: .sidebarToggle)
-            .toolbar {
-                ToolbarSpacer(.flexible)
-                ToolbarItem(placement: .automatic) {
-                    Button { AppDelegate.current.showMainWindow() } label: {
-                        Image(systemName: "bubble.left.and.bubble.right")
-                    }
-                    .tip("Open Cloak main window (Chat, Local, Cloud, Apps, Private, Work)")
-                    .accessibilityLabel("Open Cloak Main Window")
-                }
-            }
             .navigationSplitViewColumnWidth(min: 170, ideal: 185, max: 215)
         } detail: {
             AppKitPaneDeck(selection: selection.generalTab) { tab in
                 AnyView(generalTabContent(tab))
             }
             .navigationTitle(selection.generalTab.title)
-            .toolbar { ToolbarItem(placement: .automatic) { NetworkTrafficSigil(inToolbar: true) } }
+            .toolbar {
+                ToolbarItem(placement: .automatic) { NetworkTrafficSigil() }
+                    .sharedBackgroundVisibility(.hidden)
+            }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
-        .buttonStyle(.cloakPush)
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -197,6 +189,7 @@ struct SettingsView: View {
                 FeedbackPane(supervisor: supervisor, near: near)
             }
         }
+        .buttonStyle(.cloakPush)
         .settingsPaneStyle()
     }
 }

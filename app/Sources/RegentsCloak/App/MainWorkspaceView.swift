@@ -379,6 +379,14 @@ private struct CompactAppRail: View {
 
     private static let railWidth: CGFloat = 72
 
+    private var profileShortLabel: String {
+        switch settings.securityProfile {
+        case .localOnly: "Local"
+        case .anonCloud: "Anon"
+        case .privateCloud: "All"
+        }
+    }
+
     private var profileDotColor: Color {
         switch settings.securityProfile {
         case .localOnly: .green
@@ -412,11 +420,17 @@ private struct CompactAppRail: View {
             Spacer(minLength: 12)
 
             VStack(spacing: 8) {
-                Circle()
-                    .fill(profileDotColor)
-                    .frame(width: 7, height: 7)
-                    .tip("Security Profile: \(settings.securityProfile.title)")
-                    .accessibilityLabel("Security Profile: \(settings.securityProfile.title)")
+                Button(action: showSettings) {
+                    HStack(spacing: 4) {
+                        Circle().fill(profileDotColor).frame(width: 6, height: 6)
+                        Text(profileShortLabel).font(.system(size: 9.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                .buttonStyle(.tactile(Capsule(), pressScale: 0.95, hoverOpacity: 0.08))
+                .tip("Security Profile: \(settings.securityProfile.title) — click to change in Settings")
+                .accessibilityLabel("Security Profile: \(settings.securityProfile.title)")
 
                 RailButton(
                     title: "Settings",
