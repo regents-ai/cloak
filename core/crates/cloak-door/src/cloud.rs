@@ -274,7 +274,8 @@ impl SurplusClient {
         let paid_hdrs = build_surplus_chat_headers(require_zdr, route_objective, min_discount_pct, api_key, Some(&pay_hdr));
         let (paid_st, paid_resp_hdrs, paid_body) = self.sender.surplus_whole(&self.identity, "POST", &url, paid_hdrs, Some(&enriched)).await.map_err(|s| self.map_send_err(s))?;
         if !(200..300).contains(&paid_st) {
-            return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, if paid_st == 402 { "insufficient_funds" } else { "surplus_payment_rejected" }, format!("Surplus rejected x402 payment with HTTP {paid_st}.")));
+            let (st, code) = if matches!(paid_st, 400..=404 | 422 | 429) { (StatusCode::from_u16(paid_st).unwrap_or(StatusCode::PAYMENT_REQUIRED), if paid_st == 402 { "insufficient_funds" } else { "surplus_payment_rejected" }) } else { (StatusCode::BAD_GATEWAY, "surplus_upstream_uncertain") };
+            return Err(DoorFailure::new(st, code, format!("Surplus rejected x402 payment with HTTP {paid_st}.")));
         } let mut receipt = SurplusTurnReceipt::from_headers(requested_model, &paid_resp_hdrs, Some(terms.scheme)); merge_json_receipt_fields(&paid_body, &mut receipt);
         Ok(SurplusCompletionResult { body: paid_body, receipt, payment_scheme: Some(terms.scheme) }) }
     #[allow(clippy::too_many_arguments)] pub async fn probe_route<F: FnMut(SurplusPaymentGuard) -> Result<(), String>>(
@@ -420,7 +421,7 @@ impl CompositeUpstreamAdapter {
     async fn build_near_client(&self) -> Result<NearSidecarClient, DoorFailure> { match &self.near_client { Some(s) => s().await, None => NearSidecarClient::discover() } }
     fn near_route(&self, near_tor: bool) -> Result<NearRoute, DoorFailure> {
         let words = if self.cloak_tor.is_some() { NEAR_TOR_STOPPED_WORDS } else { "NEAR AI through Tor works only in the Cloak app." };
-        NearRoute::pick(near_tor, self.cloak_tor.as_ref().and_then(|t| t())).ok_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "tor_down", words)) }
+        NearRoute::pick(near_tor, self.cloak_tor.as_ref().and_then(|t| t())).ok_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "tor_not_running", words)) }
     fn venice_payer(&self, pays: VenicePays) -> Result<VenicePayer, DoorFailure> { let guard = self.credentials.lock().ok(); match pays {
             VenicePays::Key => guard.and_then(|c| c.venice_api_key().map(str::to_string)).map(VenicePayer::Key)
                 .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "venice_api_key_missing", VENICE_KEY_WORDS)),
@@ -476,7 +477,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "near_api_key_missing", NEAR_KEY_WORDS))?;
                     let model = serde_json::from_slice::<Value>(&openai_body).ok().and_then(|v| v.get("model")?.as_str().map(str::to_string))
                         .filter(|m| !m.trim().is_empty() && m != "cloak-local").unwrap_or_else(|| DEFAULT_NEAR_MODEL.into()); let res = self.build_near_client().await?
-                        .ask(&model, &key, &openai_body, via, s.near_proof_age_secs, s.near_require_pq, s.near_require_signature).await?; Ok(res.reply_bytes) }
+                        .ask(&model, &key, &openai_body, via, s.near_proof_age_secs, s.near_require_pq, s.near_require_signature).await.map_err(|stop| if !stop.sent && !crate::hold::nothing_charged(&stop.failure) { DoorFailure::new(stop.failure.status, "near_not_sent", stop.failure.message).with_detail(stop.failure.detail) } else { stop.failure })?; Ok(res.reply_bytes) }
                 DoorRoute::Venice => { let s = self.current_settings(); let body = venice_door_body(&openai_body)?; let payer = self.venice_payer(s.venice_pays)?;
                     let sender = self.venice_sender(s.token_tor).await?; let client = VeniceClient::new(Arc::clone(&sender), identity, s.token_tor); match payer {
                         VenicePayer::Key(key) => client.chat_completions(&key, &body).await, VenicePayer::Wallet { address, key } => {
@@ -495,10 +496,13 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     } let model = serde_json::from_slice::<Value>(&openai_body).ok().and_then(|v| v.get("model")?.as_str().map(str::to_string));
                     let client = SurplusClient::new(self.venice_sender(s.token_tor).await?, identity, s.token_tor);
                     let writer = self.surplus_guard_writer.lock().ok().and_then(|g| g.clone()); let w_cb = writer.clone(); let mut signed = false;
-                    let res = client.chat_completions(&openai_body, model.as_deref(), s.surplus_require_zdr, s.surplus_privacy_level,
+                    let res = match client.chat_completions(&openai_body, model.as_deref(), s.surplus_require_zdr, s.surplus_privacy_level,
                         s.surplus_route_objective, s.surplus_min_discount_pct, s.surplus_provider_pin.as_deref(),
                         api_key.as_deref(), wallet.as_ref().map(|(a, k)| (a.as_str(), k)), s.surplus_max_turn_micro_usd,
-                        s.surplus_prefer_permit2_upto, Some(&s.spend_policy), |guard| { signed = true; if let Some(w) = &w_cb { w(Some(guard))?; } Ok(()) },).await?;
+                        s.surplus_prefer_permit2_upto, Some(&s.spend_policy), |guard| { signed = true; if let Some(w) = &w_cb { w(Some(guard))?; } Ok(()) },).await {
+                        Ok(r) => r,
+                        Err(err) => { if signed && matches!(err.status.as_u16(), 400..=404 | 422 | 429) && let Some(w) = &writer { let _ = w(None); } return Err(err); }
+                    };
                     if signed && let Some(w) = &writer { let _ = w(None); } Ok(res.body) } DoorRoute::Zkapi => { let zk = self.zkapi_client.lock().ok().and_then(|g| g.clone());
                     match zk { Some(zk) => zk.chat_completion(&openai_body, identity, std::future::pending()).await,
                         None => Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "zkapi_requires_sealed_vm", SEALED_VM_WORDS)), } } DoorRoute::OpenGradientPrivate => {
@@ -542,6 +546,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     serde_json::to_vec(&body).map_err(|_| DoorFailure::invalid_upstream()) } } }) }
     fn complete_stream<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str, redaction_map: Option<cloak_core::RedactionMap>) -> BoxFuture<'a, Result<tokio::sync::mpsc::Receiver<crate::provider_stream::StreamEvent>, DoorFailure>> {
         Box::pin(async move {
+            if route == DoorRoute::Local { return self.local.complete_stream(route, openai_body, identity, redaction_map).await; }
             if matches!(route, DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::OrbioGateway) {
                 let s = self.current_settings(); let key = if route == DoorRoute::OrbioGateway {
                     let tor_proxy = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));

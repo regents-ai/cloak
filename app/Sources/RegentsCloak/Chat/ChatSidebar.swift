@@ -6,7 +6,7 @@ struct Sidebar: View {
     @Bindable var chat: Chat
     var poppedOutConversationID: UUID? = nil
     var onPopOutConversation: ((UUID) -> Void)? = nil
-    @State private var deleting: Conversation?; @State private var deletingUnreadable: UUID?; @State private var hoveringNewChat = false
+    @State private var hoveringNewChat = false
     @State private var query = ""; @FocusState private var searching: Bool
 
     var body: some View {
@@ -61,7 +61,7 @@ struct Sidebar: View {
                                 chat: chat, conversation: $0, pinned: true,
                                 isPoppedOut: poppedOutConversationID == $0.id,
                                 onPopOut: onPopOutConversation,
-                                requestDelete: { deleting = $0 }
+                                requestDelete: { chat.pendingDelete = .init(id: $0.id, unreadable: false, inPopout: false) }
                             )
                         }
                     }
@@ -72,7 +72,7 @@ struct Sidebar: View {
                             chat: chat, conversation: $0, pinned: false,
                             isPoppedOut: poppedOutConversationID == $0.id,
                             onPopOut: onPopOutConversation,
-                            requestDelete: { deleting = $0 }
+                            requestDelete: { chat.pendingDelete = .init(id: $0.id, unreadable: false, inPopout: false) }
                         )
                     }
                     if words.isEmpty {
@@ -81,7 +81,7 @@ struct Sidebar: View {
                                 Image(systemName: "lock").imageScale(.small).foregroundStyle(.secondary).accessibilityHidden(true)
                                 StatusPill("Can't open", .blocked); Spacer(minLength: 0)
                             }.sidebarHover(selected: chat.selection == id).tag(id).contextMenu {
-                                Button("Delete…", role: .destructive) { deletingUnreadable = id }.keyboardShortcut(.delete, modifiers: [.command, .shift])
+                                Button("Delete…", role: .destructive) { chat.pendingDelete = .init(id: id, unreadable: true, inPopout: false) }.keyboardShortcut(.delete, modifiers: [.command, .shift])
                             }
                         }
                     }
@@ -90,17 +90,11 @@ struct Sidebar: View {
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
             .overlay { if !words.isEmpty, shown.isEmpty { Text("No chats found").foregroundStyle(.secondary) } }
-            .onDeleteCommand { if let sel = chat.selected, !sel.turns.isEmpty { deleting = sel } }
+            .onDeleteCommand { chat.requestDeleteSelected(inPopout: false) }
             Divider()
             ActiveGuaranteesView(chat: chat)
         }
         .onChange(of: chat.searchFocus) { searching = true }
-        .confirmationDialog("Delete chat", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { conv in
-            Button("Delete", role: .destructive) { chat.delete(conv.id) }
-        } message: { _ in Text("It's removed from this Mac and can't be brought back.") }
-        .confirmationDialog("Delete unreadable chat?", isPresented: Binding(get: { deletingUnreadable != nil }, set: { if !$0 { deletingUnreadable = nil } }), presenting: deletingUnreadable) { id in
-            Button("Delete", role: .destructive) { chat.deleteUnreadable(id) }
-        } message: { _ in Text("The unreadable file is removed from this Mac and can't be brought back.") }
     }
 
     private static func holds(_ c: Conversation, _ words: String) -> Bool {

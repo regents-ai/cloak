@@ -202,7 +202,11 @@ impl NeuralPiiManager {
     pub fn unload_if_idle(&self, max_idle: Duration) -> bool {
         let mut g = self.inner.lock().unwrap();
         if g.redactor.is_none() || g.status == NeuralPiiStatus::Downloading { return false; }
-        if g.last_used.is_some_and(|t| t.elapsed() < max_idle) { return false; }
+        match g.last_used {
+            Some(t) if t.elapsed() < max_idle => return false,
+            None => { g.last_used = Some(Instant::now()); return false; }
+            Some(_) => {}
+        }
         g.clear(self.disk_idle_status());
         true
     }
@@ -228,8 +232,14 @@ impl NeuralPiiManager {
         }
         self.inner.lock().unwrap().status = NeuralPiiStatus::Loading;
         let (size, variant) = (self.size, self.variant);
-        let loaded = tokio::task::spawn_blocking(move || build_redactor(&model_dir, size, variant)).await
-            .map_err(|e| format!("Failed to join model loader task: {e}"))?;
+        let loaded = match tokio::task::spawn_blocking(move || build_redactor(&model_dir, size, variant)).await {
+            Ok(res) => res,
+            Err(e) => {
+                let msg = format!("Failed to join model loader task: {e}");
+                self.inner.lock().unwrap().clear(NeuralPiiStatus::Failed { message: msg.clone() });
+                return Err(msg);
+            }
+        };
         self.commit_loaded(loaded)?;
         Ok(self.snapshot())
     }
@@ -239,6 +249,7 @@ impl NeuralPiiManager {
             Ok(redactor) => {
                 g.build_info = Some(redactor.info().build);
                 g.redactor = Some(Arc::new(redactor));
+                g.last_used = Some(Instant::now());
                 g.status = NeuralPiiStatus::Ready;
                 Ok(NeuralPiiStatus::Ready)
             }
@@ -267,9 +278,11 @@ impl NeuralSpanDetector for NeuralPiiManager {
     }
     fn detect_spans(&self, text: &str) -> Result<Vec<NeuralSpan>, NeuralDetectionError> {
         let redactor = {
-            let g = self.inner.lock().unwrap();
-            g.redactor.as_ref().map(Arc::clone)
-                .ok_or_else(|| NeuralDetectionError::ModelNotLoaded { status: g.status.summary() })?
+            let mut g = self.inner.lock().unwrap();
+            let r = g.redactor.as_ref().map(Arc::clone)
+                .ok_or_else(|| NeuralDetectionError::ModelNotLoaded { status: g.status.summary() })?;
+            g.last_used = Some(Instant::now());
+            r
         };
         if text.chars().count() < 2 { return Ok(Vec::new()); }
         let spans = redactor.detect(text).map_err(|e| NeuralDetectionError::InferenceFailed(e.to_string()))?;
@@ -361,6 +374,10 @@ mod tests {
         assert!(!mgr.is_loaded() && mgr.check_ready().is_err());
         assert_eq!(mgr.remove_model(), NeuralPiiStatus::NotDownloaded);
         assert!(!mgr.is_installed_on_disk());
+        // WL11 / CRS-4: None last_used must never be treated as idle; touch_used keeps model alive
+        assert!(!mgr.unload_if_idle(Duration::from_secs(60)));
+        mgr.touch_used();
+        assert!(mgr.inner.lock().unwrap().last_used.is_some());
     }
     #[tokio::test]
     #[ignore = "downloads ~12.1 MB NewmeanPII model from Hugging Face"]

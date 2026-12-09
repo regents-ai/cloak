@@ -1063,8 +1063,12 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
 fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
     let tm_err = |e: cloak_core::taskmarket::TaskmarketError| FfiError::failed("taskmarket_error", e);
     let open = |d: Option<PathBuf>| TaskmarketController::open(d.unwrap_or_else(default_data_dir)).map_err(tm_err);
+    let open_with_ledger = |d: Option<PathBuf>, lp: Option<PathBuf>| {
+        let dir = d.unwrap_or_else(default_data_dir);
+        match lp { Some(p) => TaskmarketController::open_with_spend_ledger(dir, p), None => TaskmarketController::open(dir) }.map_err(tm_err)
+    };
     match op {
-        "taskmarket.snapshot" => val(open(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?.snapshot()),
+        "taskmarket.snapshot" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>); val(open_with_ledger(p.data_dir, p.spend_ledger_path)?.snapshot()) }
         "taskmarket.export_wallet_entry" => val(open(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?.export_wallet_vault_entry().map_err(tm_err)?),
         "taskmarket.update_config" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] patch: TaskmarketConfigPatch); let mut c = open(p.data_dir)?; c.update_config(p.patch).map_err(tm_err)?; val(c.snapshot()) }
         "taskmarket.update_grant" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] patch: DeviceGrantPatch); let mut c = open(p.data_dir)?; c.update_grant(p.patch).map_err(tm_err)?; val(c.snapshot()) }
@@ -1156,8 +1160,8 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             val(open(p.data_dir)?.approve_op_with_biometric(p.op_id, p.artifact_id.as_deref(), p.biometric_verified).map_err(tm_err)?)
         }
         "taskmarket.execute_op" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid, #[serde(default)] private_key_hex: Option<String>, caller_auth: Option<CallerAuth>, spend_policy: Option<SpendPolicy>);
-            let mut c = open(p.data_dir)?;
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>, op_id: Uuid, #[serde(default)] private_key_hex: Option<String>, caller_auth: Option<CallerAuth>, spend_policy: Option<SpendPolicy>);
+            let mut c = open_with_ledger(p.data_dir, p.spend_ledger_path)?;
             let signer = match p.private_key_hex.filter(|k| !k.trim().is_empty()) {
                 Some(raw) => { let key = Zeroizing::new(raw); EvmSecp256k1Signer::from_private_key_hex(key.to_string()).map_err(tm_err)? }
                 None => c.load_vault_signer().map_err(tm_err)?.ok_or_else(|| FfiError::new("taskmarket_error", "No Taskmarket wallet configured in vault; create or import one first."))?,
@@ -1167,8 +1171,8 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             val(ffi_runtime().block_on(c.execute_op(p.op_id, adp.as_ref(), &signer, p.caller_auth.as_ref(), &p.spend_policy.unwrap_or_default())).map_err(tm_err)?)
         }
         "taskmarket.retry_op" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid, caller_auth: Option<CallerAuth>);
-            let mut c = open(p.data_dir)?;
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>, op_id: Uuid, caller_auth: Option<CallerAuth>);
+            let mut c = open_with_ledger(p.data_dir, p.spend_ledger_path)?;
             let adp = c.build_adapter(c.journal.get(p.op_id).map(|o| o.approved_max_micro_usd).unwrap_or(0)).map_err(tm_err)?;
             let fallback_auth = if p.caller_auth.is_none() { c.load_vault_signer().ok().flatten().and_then(|s| s.caller_auth(&format!("taskmarket:resume:{}", p.op_id)).ok()) } else { None };
             val(ffi_runtime().block_on(c.resume_operation(p.op_id, adp.as_ref(), p.caller_auth.as_ref().or(fallback_auth.as_ref()))).map_err(tm_err)?)
@@ -1180,7 +1184,7 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
         "taskmarket.action_queue" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, limit: Option<u32>, cursor: Option<String>, caller_auth: Option<CallerAuth>); let c = open(p.data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?; ffi_runtime().block_on(c.get_action_queue(adp.as_ref(), p.limit.unwrap_or(20), p.cursor.as_deref(), p.caller_auth.as_ref())).map_err(tm_err) }
         "taskmarket.ack_notifications" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, #[serde(default)] ids: Vec<String>); let mut c = open(p.data_dir)?; let cleared = c.acknowledge_notifications(&p.ids).map_err(tm_err)?; Ok(json!({ "cleared": cleared, "snapshot": c.snapshot() })) }
         "taskmarket.terms_bounds" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, chain_id: Option<u64>); let c = open(p.data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?; ffi_runtime().block_on(adp.terms_bounds(p.chain_id.or(Some(c.config.chain_id)))).map_err(tm_err) }
-        "taskmarket.reset_corrupt_spend_ledger" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, #[serde(default)] carry_forward_spent_today_micro_usd: u64); let mut c = open(p.data_dir)?; c.acknowledge_and_reset_corrupt_spend_ledger(p.carry_forward_spent_today_micro_usd).map_err(tm_err)?; val(c.snapshot()) }
+        "taskmarket.reset_corrupt_spend_ledger" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>, #[serde(default)] carry_forward_spent_today_micro_usd: u64); let mut c = open_with_ledger(p.data_dir, p.spend_ledger_path)?; c.acknowledge_and_reset_corrupt_spend_ledger(p.carry_forward_spent_today_micro_usd).map_err(tm_err)?; val(c.snapshot()) }
         "taskmarket.stage_and_check_artifact" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: Option<String>, #[serde(default)] checks: Vec<TaskCheckSpec>);
             val(open(p.data_dir)?.stage_artifact(&p.task_id, &p.source_path, &p.file_name, &p.mime_type, p.role.as_deref().unwrap_or("final"), &p.checks).map_err(tm_err)?)

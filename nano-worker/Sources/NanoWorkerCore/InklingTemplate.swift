@@ -17,9 +17,6 @@ public enum InklingTemplate {
         var (out, declaredNames) = renderToolsBlock(toolsJSON)
         var imageURIs: [String] = []
         var toolNameByID: [String: String] = [:]
-        for msg in messages where msg.role == "assistant" {
-            for call in msg.toolCalls ?? [] { toolNameByID[call.id] = call.function.name }
-        }
         let effort = effortMap[(reasoningEffort ?? "medium").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? "0.7"
         let effortBlock = "<|message_system|><|content_text|>Thinking effort level: \(effort)<|end_message|>"
         var effortEmitted = false
@@ -47,6 +44,7 @@ public enum InklingTemplate {
             if !msg.content.isEmpty || !hasSpecial { out += "\(roleToken)<|content_text|>\(msg.content)<|end_message|>" }
             if msg.role == "assistant", let calls = msg.toolCalls, !calls.isEmpty {
                 for call in calls {
+                    toolNameByID[call.id] = call.function.name
                     let nameJSON = (try? JSONEncoder().encode(call.function.name)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\(call.function.name)\""
                     out += "<|message_model|>\(call.function.name)<|content_invoke_tool_json|>{\"name\":\(nameJSON),\"args\":\(canonicalJSONObject(call.function.arguments))}<|end_message|>"
                 }

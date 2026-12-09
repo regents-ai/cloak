@@ -24,13 +24,15 @@ final class Chat {
         let asked: Asked
         let started: Date
         let task: Task<Void, Never>
-        var turn: UUID? { if case .again(let turn) = asked { turn } else { nil } }
+        var turn: UUID? { if case .again(let turn, _) = asked { turn } else { nil } }
     }
 
     enum Asked {
-        case new(draft: String, picks: DetailPicks, mode: Kind, sends: Bool, approvedProvider: PayProvider? = nil)
-        case again(UUID)
+        case new(draft: String, picks: DetailPicks, mode: Kind, sends: Bool, openReview: Bool = false, approvedProvider: PayProvider? = nil)
+        case again(UUID, openReview: Bool = false)
     }
+
+    struct PendingDelete: Equatable { let id: UUID, unreadable: Bool, inPopout: Bool }
 
     enum Problem { case save, delete }
 
@@ -259,6 +261,7 @@ final class Chat {
     var answering: [UUID: Answering] = [:]
     var answerStops: [UUID: AnswerStop] = [:]
     var pendingProviderSwitch: PendingProviderSwitch?
+    var pendingDelete: PendingDelete?
     var problem: Problem?
     @ObservationIgnored var identities: [UUID: String] = [:]
     @ObservationIgnored var privacyMaps: [UUID: RedactionMap] = [:]

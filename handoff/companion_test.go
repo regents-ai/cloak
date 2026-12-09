@@ -1135,3 +1135,17 @@ func TestPillar3PrivateMoneyApprovalsAndFailClosedGuards(t *testing.T) {
 		t.Fatal("expected pq_frame_tx with torRouted=false to fail closed")
 	}
 }
+
+func TestAutoTLSAndWiFiInviteClearsStickyTailscale(t *testing.T) {
+	srv, storePath := newTestServer(t, "Studio Mac")
+	cfg1, pin1, err := loadOrCreateTLSConfig(storePath, "", "")
+	if err != nil || cfg1 == nil || !validSPKIPin(pin1) { t.Fatalf("auto TLS failed: %v pin=%q", err, pin1) }
+	_, pin2, err := loadOrCreateTLSConfig(storePath, "", "")
+	if err != nil || pin1 != pin2 { t.Fatalf("expected stable SPKI pin across reload: %q vs %q (%v)", pin1, pin2, err) }
+	srv.tlsSPKIPin = pin1
+	m := mustControl(t, srv, command{Command: "invite", LAN: "http://192.168.1.42:17654", Server: "https://studio.tail1234.ts.net:8443"}).(map[string]string)
+	if m["lan"] != "https://192.168.1.42:17654" || m["spkiPin"] != pin1 { t.Fatalf("expected HTTPS upgrade + SPKI pin: %+v", m) }
+	if st := mustControl(t, srv, command{Command: "status"}).(status); st.TailscaleOrigin == "" { t.Fatal("expected Tailscale origin saved") }
+	mustControl(t, srv, command{Command: "invite", LAN: "http://192.168.1.42:17654"})
+	if st := mustControl(t, srv, command{Command: "status"}).(status); st.TailscaleOrigin != "" { t.Fatalf("expected Wi-Fi-only invite to clear sticky Tailscale origin, got %q", st.TailscaleOrigin) }
+}

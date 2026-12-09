@@ -63,7 +63,8 @@ public final class VoiceNotesStore: @unchecked Sendable {
     private let lock = NSLock()
 
     public init(folder: URL = VoiceNotesStore.defaultFolder) { self.folder = folder }
-    public func loadAll() -> [VoiceNote] { lock.withLock { PrivateJSONDirectory.load([VoiceNote].self, from: fileURL, default: []) } }
+    public func loadChecked() -> (notes: [VoiceNote], corruption: CorruptLedgerState?) { lock.withLock { let r = PrivateJSONDirectory.loadChecked([VoiceNote].self, from: fileURL, default: [], label: "Voice Notes"); return (r.value, r.corruption) } }
+    public func loadAll() -> [VoiceNote] { loadChecked().notes }
 
     @discardableResult
     public func save(_ note: VoiceNote) throws -> [VoiceNote] {
@@ -118,7 +119,7 @@ public final class VoiceNotesStore: @unchecked Sendable {
 
     private func mutate(_ edit: (inout [VoiceNote]) throws -> Bool) throws -> [VoiceNote] {
         try lock.withLock {
-            var notes = PrivateJSONDirectory.load([VoiceNote].self, from: fileURL, default: [])
+            var notes = try PrivateJSONDirectory.loadStrict([VoiceNote].self, from: fileURL, default: [], label: "Voice Notes")
             if try edit(&notes) { try PrivateJSONDirectory.save(notes, to: fileURL, in: folder) }
             return notes
         }

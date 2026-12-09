@@ -389,32 +389,42 @@ pub fn bounded_priority_fee_from_rewards(per_rpc_rewards: &[Vec<Vec<u128>>]) -> 
     Some(pooled[pooled.len() / 4])
 }
 
-pub async fn fees(provider: &DynProvider) -> Result<(u128, u128), Failure> {
-    if let Ok(hist) = provider
-        .get_fee_history(FEE_HISTORY_BLOCKS, alloy::eips::BlockNumberOrTag::Latest, &FEE_HISTORY_PERCENTILES)
-        .await
-        && let Some(&next_base) = hist.base_fee_per_gas.last()
-    {
-        let rewards = hist.reward.unwrap_or_default();
-        let tip = bounded_priority_fee_from_rewards(&[rewards]).unwrap_or(1_000_000_000);
-        let max_fee = next_base.saturating_mul(2).saturating_add(tip);
-        return Ok((max_fee.max(tip), tip));
+pub fn bump_replacement_fee(prev: u128) -> u128 { prev.saturating_add(prev.div_ceil(8)).max(prev.saturating_add(1)) }
+
+pub fn reprice_for_broadcast(quoted_max: u128, quoted_tip: u128, live_base: u128, live_tip: u128, replace_floor: Option<(u128, u128)>) -> Result<(u128, u128), Failure> {
+    let base_floor = live_base.saturating_add(live_base / 4);
+    let (min_max, min_tip) = replace_floor.map_or((base_floor, live_tip), |(pm, pt)| (base_floor.max(bump_replacement_fee(pm)), live_tip.max(bump_replacement_fee(pt))));
+    let tip = quoted_tip.max(min_tip);
+    if quoted_max < min_max || quoted_max < tip {
+        return Err(Failure::rejected("Network fees rose above your quoted fee ceiling. Get a new quote.", "stale fee cap"));
     }
-    let e = provider.estimate_eip1559_fees().await.map_err(|_| Failure::network("eth_feeHistory"))?;
-    Ok((e.max_fee_per_gas, e.max_priority_fee_per_gas))
+    Ok((quoted_max, tip))
 }
 
-pub async fn broadcast(
-    provider: &DynProvider,
-    signer: &PrivateKeySigner,
-    chain_id: u64,
-    transactions: Vec<TransactionRequest>,
-) -> Result<Vec<PendingTransactionBuilder<alloy::network::Ethereum>>, Failure> {
-    let nonce = provider
-        .get_transaction_count(signer.address())
-        .pending()
-        .await
-        .map_err(|_| Failure::network("eth_getTransactionCount"))?;
+pub async fn fees_with_base(provider: &DynProvider) -> Result<(u128, u128, u128), Failure> {
+    if let Ok(hist) = provider.get_fee_history(FEE_HISTORY_BLOCKS, alloy::eips::BlockNumberOrTag::Latest, &FEE_HISTORY_PERCENTILES).await
+        && let Some(&next_base) = hist.base_fee_per_gas.last()
+    {
+        let tip = bounded_priority_fee_from_rewards(&[hist.reward.unwrap_or_default()]).unwrap_or(1_000_000_000);
+        return Ok((next_base.saturating_mul(2).saturating_add(tip).max(tip), tip, next_base));
+    }
+    let e = provider.estimate_eip1559_fees().await.map_err(|_| Failure::network("eth_feeHistory"))?;
+    let est_base = e.max_fee_per_gas.saturating_sub(e.max_priority_fee_per_gas) / 2;
+    Ok((est_base.saturating_mul(2).saturating_add(e.max_priority_fee_per_gas).max(e.max_fee_per_gas), e.max_priority_fee_per_gas, est_base))
+}
+
+pub async fn fees(provider: &DynProvider) -> Result<(u128, u128), Failure> { fees_with_base(provider).await.map(|(m, t, _)| (m, t)) }
+pub async fn latest_nonce(provider: &DynProvider, owner: Address) -> Result<u64, Failure> { provider.get_transaction_count(owner).latest().await.map_err(|_| Failure::network("eth_getTransactionCount")) }
+
+pub async fn broadcast(provider: &DynProvider, signer: &PrivateKeySigner, chain_id: u64, transactions: Vec<TransactionRequest>) -> Result<Vec<PendingTransactionBuilder<alloy::network::Ethereum>>, Failure> {
+    broadcast_at_nonce(provider, signer, chain_id, transactions, None).await.map(|(_, p)| p)
+}
+
+pub async fn broadcast_at_nonce(provider: &DynProvider, signer: &PrivateKeySigner, chain_id: u64, transactions: Vec<TransactionRequest>, replace_nonce: Option<u64>) -> Result<(u64, Vec<PendingTransactionBuilder<alloy::network::Ethereum>>), Failure> {
+    let nonce = match replace_nonce {
+        Some(stuck) if latest_nonce(provider, signer.address()).await? == stuck => stuck,
+        _ => provider.get_transaction_count(signer.address()).pending().await.map_err(|_| Failure::network("eth_getTransactionCount"))?,
+    };
     let wallet = EthereumWallet::from(signer.clone());
     let mut pending = Vec::with_capacity(transactions.len());
     for (offset, tx) in (0u64..).zip(transactions) {
@@ -448,7 +458,7 @@ pub async fn broadcast(
             }
         }
     }
-    Ok(pending)
+    Ok((nonce, pending))
 }
 
 pub async fn confirm(
@@ -534,5 +544,14 @@ mod tests {
         let honest = vec![vec![2_000_000_000u128; 3]; 5];
         let flooding = vec![vec![1_000_000_000_000u128; 100]; 100];
         assert_eq!(bounded_priority_fee_from_rewards(&[honest, flooding]), Some(2_000_000_000));
+    }
+
+    #[test]
+    fn reprice_rejects_basefee_spike_and_enforces_replacement_bump_within_quote_cap() {
+        assert_eq!(reprice_for_broadcast(21, 1, 12, 2, None).unwrap(), (21, 2));
+        assert_eq!(reprice_for_broadcast(21, 1, 18, 1, None).unwrap_err().place, "stale fee cap");
+        assert_eq!(bump_replacement_fee(100), 113);
+        assert_eq!(reprice_for_broadcast(110, 10, 50, 10, Some((100, 10))).unwrap_err().place, "stale fee cap");
+        assert_eq!(reprice_for_broadcast(120, 12, 50, 10, Some((100, 10))).unwrap(), (120, 12));
     }
 }

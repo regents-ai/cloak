@@ -1,3 +1,4 @@
+import CloakChat
 import CloakControl
 import CloakDoor
 import SwiftUI
@@ -16,7 +17,7 @@ struct ActiveGuaranteesView: View {
         TimelineView(.everyMinute) { ctx in
             let items = activeItems(at: ctx.date), overall = summary(at: ctx.date)
             HStack {
-                Button { showing.toggle() } label: { StatusPill(overall.text, overall.tone, symbol: "checkmark.shield.fill").contentShape(Capsule()) }
+                Button { showing.toggle() } label: { StatusPill(overall.text, overall.tone, symbol: overall.tone == .attention ? "exclamationmark.shield.fill" : "checkmark.shield.fill").contentShape(Capsule()) }
                     .buttonStyle(.plain).hover(Capsule()).tip("Guarantees").accessibilityLabel("Guarantees: \(overall.text)")
                     .popover(isPresented: $showing, arrowEdge: .trailing) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -35,7 +36,7 @@ struct ActiveGuaranteesView: View {
     private func summary(at now: Date) -> (text: String, tone: Tone) {
         let conv = chat.selected, mode = conv.map(chat.kind(of:)) ?? chat.kind, agent = conv.map(chat.isAgent) ?? false, s = chat.settings
         let usesTor = (mode == .token && (agent || s.tokenTor)) || mode == .v || (mode == .near && s.nearTor)
-        if mode == .llama { return ("Fully local", .ready) }
+        if mode == .llama { let p = ChatGuaranteePosture.local(externalServerName: s.externalLocalSelection?.serverName, externalHost: s.externalLocalSelection?.baseURL.host()); return (p.summaryText, p.isExternal ? .attention : .ready) }
         if mode == .near { return nearProofFresh(at: now) ? ("Hardware checked", .ready) : ("Hardware check", .ready) }
         if usesTor { return chat.supervisor.phase == .running ? ("Tor active", .ready) : ("Tor paused", .off) }
         return s.doorBlockSecrets || s.doorMaskEntities ? ("Firewall on", .ready) : ("Firewall off", .off)
@@ -62,7 +63,8 @@ struct ActiveGuaranteesView: View {
                               detail: "\(project.name): \(scope). Local folders stay isolated to this project and its private words are active in Connected Apps."))
         }
         if mode == .llama {
-            items.append(Item(id: "local-offline", symbol: "laptopcomputer", title: "Network", state: "None", detail: "Runs on this Mac with zero network calls, zero account, and zero cost."))
+            let p = ChatGuaranteePosture.local(externalServerName: s.externalLocalSelection?.serverName, externalHost: s.externalLocalSelection?.baseURL.host())
+            items.append(Item(id: p.isExternal ? "external-local-server" : "local-offline", symbol: p.isExternal ? "server.rack" : "laptopcomputer", title: p.rowTitle, state: p.rowState, tone: p.isExternal ? .attention : .ready, detail: p.rowDetail))
             let sources = s.activeLocalContextSummary
             if !sources.isEmpty {
                 items.append(Item(id: "local-context", symbol: "person.crop.rectangle.stack", title: "Context", state: "On", detail: "Local reads \(sources.joined(separator: ", ")) on this Mac."))
@@ -90,8 +92,10 @@ struct ActiveGuaranteesView: View {
         if mode == .v {
             items.append(Item(id: "zkapi", symbol: "ticket", title: "Payment keys", state: "One-time", detail: "Each request pays with a new one-time key, unlinkable to your deposit. Prompt text, history and timing can still link turns."))
         }
-        if mode == .token, (agent || !chat.usesVenice(for: conv) || (conv?.venice?.pays ?? s.venicePays) == .wallet) {
-            items.append(Item(id: "no-account-wallet", symbol: "creditcard", title: "Account", state: "None", detail: "Paid per prompt from a dedicated wallet on this Mac, with no provider account or credit card."))
+        if mode == .token {
+            let isVenice = agent ? chat.usesVeniceForAgent(in: conv) : chat.usesVenice(for: conv)
+            let acct = ChatGuaranteePosture.tokenAccount(isVenice: isVenice, venicePays: conv?.venice?.pays ?? s.venicePays, isSurplus: !agent && !isVenice && chat.usesSurplus(for: conv), surplusPays: conv?.surplus?.pays ?? s.surplusPays)
+            items.append(Item(id: acct.usesProviderAccount ? "provider-account-key" : "no-account-wallet", symbol: acct.usesProviderAccount ? "key.fill" : "creditcard", title: "Account", state: acct.state, tone: acct.usesProviderAccount ? .attention : .ready, detail: acct.detail))
         }
         if mode == .near {
             if nearProofFresh(at: now) {
@@ -124,7 +128,7 @@ private struct GuaranteeRow: View {
     var body: some View {
         Button { isPresented.toggle() } label: {
             HStack(spacing: 8) {
-                Image(systemName: symbol).font(.callout).foregroundStyle(.green).frame(width: symbolWidth).accessibilityHidden(true)
+                Image(systemName: symbol).font(.callout).foregroundStyle(tone == .attention ? Color.orange : (tone == .off ? Color.secondary : Color.green)).frame(width: symbolWidth).accessibilityHidden(true)
                 Text(title).font(.callout).foregroundStyle(highContrast ? Color.primary : Color.primary.opacity(0.88)).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer(minLength: 8); StatusPill(state, tone)
             }

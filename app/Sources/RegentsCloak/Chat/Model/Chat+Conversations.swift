@@ -125,17 +125,20 @@ extension Chat {
         draft = Self.isBlank(draft) ? text : draft + "\n\n" + text
     }
 
-    func deleteSelected() {
-        guard let id = selection else { return }
-        if unreadable.contains(id) { deleteUnreadable(id); return }
-        guard let selected = conversations.first(where: { $0.id == id }), !selected.turns.isEmpty else { return }
-        delete(id)
+    func requestDeleteSelected(conversationID: UUID? = nil, inPopout: Bool = false) {
+        guard let id = conversationID ?? selection else { return }
+        if unreadable.contains(id) { pendingDelete = PendingDelete(id: id, unreadable: true, inPopout: inPopout); return }
+        guard let target = conversations.first(where: { $0.id == id }), !target.turns.isEmpty else { return }
+        pendingDelete = PendingDelete(id: id, unreadable: false, inPopout: inPopout)
     }
+    func confirmPendingDelete() { guard let t = pendingDelete else { return }; pendingDelete = nil; if t.unreadable { deleteUnreadable(t.id) } else { delete(t.id) } }
+    func deleteSelected() { requestDeleteSelected() }
 
     func delete(_ id: UUID) {
         guard case .open(let store) = access, let removedIndex = conversations.firstIndex(where: { $0.id == id }) else { return }
         let conversation = conversations[removedIndex]
         if pendingProviderSwitch?.conversation == id { pendingProviderSwitch = nil }
+        if pendingDelete?.id == id { pendingDelete = nil }
         if autoStarting?.conversation == id { stopAutoStart() }
         if rewording?.conversation == id { rewording?.task.cancel() }
         stops[id] = nil
@@ -185,6 +188,7 @@ extension Chat {
         do {
             try store.delete(id)
             unreadable.remove(at: removedIndex)
+            if pendingDelete?.id == id { pendingDelete = nil }
             forget(id)
             problem = nil
             if selection == id {

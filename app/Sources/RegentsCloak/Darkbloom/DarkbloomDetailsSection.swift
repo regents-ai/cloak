@@ -44,7 +44,7 @@ struct DarkbloomLocalAPISection: View {
                 Text("••••••••••••").foregroundStyle(.secondary).accessibilityLabel("Hidden")
                 SymbolButton("Show Key", symbol: "eye") { Task { await mode.showKey() } }.overhanging()
             }
-            CopyButton("Copy Key", side: 28) { await mode.key() }.overhanging()
+            CopyButton("Copy Key", side: 28, concealed: true) { await mode.key() }.overhanging()
         }
     }
 
@@ -137,8 +137,9 @@ struct DarkbloomDetailsSection: View {
                         }
                     }
                 }
-                Row("After Quit", note: "Darkbloom serves from its own service, which launchd runs, not Cloak, so quitting Cloak doesn't stop it. Switching Serving Mode to Off does.") {
-                    Text(mode.setup.job?.loaded == true ? "Keeps serving" : "Nothing runs")
+                let qosGuarded = AppSettings.standard.servingPauseOnBattery || AppSettings.standard.servingPauseOnHighThermal || AppSettings.standard.servingQuietHoursEnabled
+                Row("After Quit", note: qosGuarded ? "Because an Auto-Pause rule is on, quitting Cloak stops Darkbloom network serving so battery, thermal, and quiet-hours limits cannot be bypassed." : "All Auto-Pause rules are off, so Darkbloom's launchd service keeps serving after Cloak quits. Switching Serving Mode to Off stops it.") {
+                    Text(mode.setup.job?.loaded == true ? (qosGuarded && mode.alsoServe ? "Stops on quit" : "Keeps serving") : "Nothing runs")
                 }
                 Row("At Login", note: "While Darkbloom is set to serve, its service starts at login; switching Serving Mode to Off turns that off too. Cloak adds no login item of its own.") {
                     Text(mode.setup.job.map { $0.loaded && $0.runsAtLoad } == true ? "Starts" : "Off")

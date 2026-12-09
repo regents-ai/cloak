@@ -123,11 +123,16 @@ extension Chat {
                     do throws(SurplusStop) {
                         let answer = try await self.surplusMode.send(turn, in: shielded.wire, chat: chatConfig, identity: identity)
                         let tokens: Tokens? = if let i = answer.promptTokens, let o = answer.answerTokens { Tokens(input: i, output: o) } else { nil }
+                        let matchedModel = self.surplusMode.models?.first { $0.id == chatConfig.model }
+                        let usage = CloudUsageReceipt.forSurplusCompletion(pays: chatConfig.pays, buyerCostMicro: answer.receipt.buyerCostMicro, promptTokens: answer.promptTokens, answerTokens: answer.answerTokens, inputPerMillionUSD: matchedModel?.inputPerMillion, outputPerMillionUSD: matchedModel?.outputPerMillion)
+                        self.applyUsageReceipt(usage, for: turn)
                         let restored = self.restoreAnswer(answer.text, turn: turn, using: shielded.map)
                         self.sentCloudReceipts[turn]?.surplusReceipt = answer.receipt
-                        self.finish(turn, in: id, .success(restored), tokens: tokens, surplusReceipt: answer.receipt)
+                        self.finish(turn, in: id, .success(restored), tokens: tokens, cloudUsage: usage, surplusReceipt: answer.receipt)
                     } catch {
-                        self.finish(turn, in: id, .failure(.surplus(error)))
+                        let unresolved: CloudUsageReceipt? = error.sent ? .unresolvedSurplus(pays: chatConfig.pays, reason: error.kind.rawValue) : nil
+                        if let unresolved { self.applyUsageReceipt(unresolved, for: turn) }
+                        self.finish(turn, in: id, .failure(.surplus(error)), cloudUsage: unresolved)
                     }
                 }
                 return
@@ -289,8 +294,9 @@ extension Chat {
         surplusReceipt: SurplusTurnReceipt? = nil
     ) {
         if let presses = sending[turn]?.presses, presses > 1 { sending[turn]?.presses -= 1 } else { sending[turn] = nil }
-        guard let answer, var conversation = conversations.first(where: { $0.id == id }),
+        guard var conversation = conversations.first(where: { $0.id == id }),
               let index = conversation.turns.firstIndex(where: { $0.id == turn }) else { return }
+        guard let answer else { if let cloudUsage { conversation.turns[index].cloudUsage = cloudUsage; conversation.turns[index].answeredAt = .now; update(conversation) }; return }
         conversation.turns[index].answer = answer
         conversation.turns[index].tokens = tokens
         conversation.turns[index].nearSignature = nearSignature

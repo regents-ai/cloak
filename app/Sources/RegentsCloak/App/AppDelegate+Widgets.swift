@@ -4,7 +4,17 @@ import WidgetKit
 
 /// Widget commands and snapshots.
 extension AppDelegate {
+    func handleExternalURLCommand(_ command: WidgetCommand, authenticated: Bool) {
+        guard !authenticated && command.requiresURLConfirmation else { handleWidgetCommand(command); return }
+        let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "Confirm External Cloak Link"
+        alert.informativeText = "Another app or web page asked Cloak to \(command.externalActionDescription). Allow this change?"
+        alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Allow")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertSecondButtonReturn { handleWidgetCommand(command) }
+    }
+
     func handleWidgetCommand(_ command: WidgetCommand) {
+        defer { publishWidgetSnapshot() }
         let profile = AppSettings.standard.securityProfile
         switch command {
         case .start: guard profile.allowsAnyCloud else { return }; supervisor.send(.start)
@@ -32,10 +42,10 @@ extension AppDelegate {
             showChat()
             #endif
         }
-        publishWidgetSnapshot()
     }
 
     func startWidgetSync() {
+        WidgetBridge.ensureURLToken()
         publishWidgetSnapshot()
         Task { [unowned self, supervisor, download] in
             for await _ in Observations({

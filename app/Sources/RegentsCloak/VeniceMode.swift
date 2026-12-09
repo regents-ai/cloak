@@ -336,7 +336,10 @@ final class VeniceMode {
     func recordStop(_ stop: VeniceStop, for turn: UUID) { stops[turn] = stop }
 
     func send(_ turn: UUID, in conversation: Conversation, identity: String, restoreMap: RedactionMap? = nil, answered: @escaping (Result<VeniceAnswer, VeniceStop>) -> Void) {
-        guard running, let chat = conversation.venice else { return }
+        guard running, let chat = conversation.venice else {
+            let stop = VeniceStop(.failed, sent: false, !running ? "Venice is not ready right now." : "No Venice model is configured for this chat.")
+            stops[turn] = stop; answered(.failure(stop)); return
+        }
         presses += 1; let press = presses; stops[turn] = nil; partial[turn] = Partial(press: press, text: "")
         let (texts, feed) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .bufferingNewest(1))
         let transport = transport(identity), signer = presence.address.map(signer)

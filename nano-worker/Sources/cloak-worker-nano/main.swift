@@ -19,7 +19,8 @@ final class NanoWorker: @unchecked Sendable {
         case .request, .conversation:
             try state.withLock { s throws(ProtocolFault) in
                 guard case .idle = s else { throw ProtocolFault("request while busy") }
-                s = .answering(Task.detached(priority: .userInitiated) { await self.answer(frame) })
+                let turn = bridge.beginTurn()
+                s = .answering(Task.detached(priority: .userInitiated) { await self.answer(frame, turn: turn) })
             }
         case .cancel: _ = cancel()
         }
@@ -35,20 +36,21 @@ final class NanoWorker: @unchecked Sendable {
         return task
     }
 
-    private func answer(_ frame: Frames.Incoming) async {
+    private func answer(_ frame: Frames.Incoming, turn: UInt64) async {
         let (status, reply): (UInt16, Data) = frame.kind == .conversation
-            ? respond(toConversation: frame.payload)
+            ? respond(toConversation: frame.payload, turn: turn)
             : { log.info("rejected non-conversation frame on nano worker"); return (400, Reply.error("invalid request")) }()
         state.withLock { $0 = .idle }
         if !Frames.answer(status: status, body: reply) { log.info("supervisor channel closed while writing answer") }
     }
 
-    private func respond(toConversation body: Data) -> (UInt16, Data) {
+    private func respond(toConversation body: Data, turn: UInt64) -> (UInt16, Data) {
+        if Task.isCancelled { return (499, Reply.error("cancelled")) }
         guard let conversation = try? JSONDecoder().decode(Conversation.self, from: body) else {
             log.info("rejected invalid conversation frame on nano worker"); return (400, Reply.error("invalid request"))
         }
         do {
-            let r = try bridge.complete(conversation: conversation)
+            let r = try bridge.complete(conversation: conversation, turn: turn)
             if r.text.isEmpty && r.toolCalls.isEmpty && !(r.reasoning ?? "").isEmpty { return (422, Reply.error("thinking limit reached")) }
             log.info("nano completed: prompt=\(r.promptTokens) reused=\(r.reusedPrefixTokens) out=\(r.completionTokens) prefill=\(String(format: "%.3f", r.prefillSeconds), privacy: .public)s decode=\(String(format: "%.3f", r.decodeSeconds), privacy: .public)s tools=\(r.toolCalls.count)")
             return (200, Reply.completion(model: pin.name, text: r.text, reasoning: r.reasoning, toolCalls: r.toolCalls.isEmpty ? nil : r.toolCalls, promptTokens: r.promptTokens, completionTokens: r.completionTokens, finishReason: r.finishReason))

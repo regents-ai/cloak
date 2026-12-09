@@ -108,7 +108,13 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
     }
 
     public static func unresolvedBoundless(reason: String? = nil) -> CloudUsageReceipt { unresolved(fundingKind: .walletPayment, rail: "Tempo USDC.e wallet (Boundless)", subject: "Tempo USDC.e charge", reason: reason) }
-    public static func unresolvedSurplus(reason: String? = nil) -> CloudUsageReceipt { unresolved(fundingKind: .walletPayment, rail: "Surplus · Base USDC x402 / Key", subject: "Surplus charge", reason: reason) }
+    public static func forSurplusCompletion(pays: SurplusChat.Pays, buyerCostMicro: UInt64?, promptTokens: Int?, answerTokens: Int?, inputPerMillionUSD: Decimal? = nil, outputPerMillionUSD: Decimal? = nil) -> CloudUsageReceipt {
+        let fk: SpendFundingKind = pays == .key ? .accountCredit : .walletPayment, rail = pays == .key ? "Surplus API key" : "Base USDC wallet (Surplus x402)"
+        if let cost = buyerCostMicro { return CloudUsageReceipt(fundingKind: fk, costSource: .reported, status: .settled, computeValueMicroUSD: cost, usdCreditsMicroUSD: pays == .key ? cost : nil, railLabel: rail, note: "\(ArcUSDC(microUnits: cost).formattedUSD) via Surplus (\(pays == .key ? "Surplus account" : "Base USDC x402")).") }
+        if let est = estimatedMicroUSD(promptTokens: promptTokens, answerTokens: answerTokens, inputPerMillionUSD: inputPerMillionUSD, outputPerMillionUSD: outputPerMillionUSD) { return CloudUsageReceipt(fundingKind: fk, costSource: .estimated, status: .estimated, computeValueMicroUSD: est, railLabel: rail, note: "Estimated \(ArcUSDC(microUnits: est).formattedUSD) compute value from token counts (Surplus omitted cost).") }
+        return CloudUsageReceipt(fundingKind: fk, costSource: .unknown, status: .unresolved, computeValueMicroUSD: nil, railLabel: rail, note: "Surplus did not return request cost; exact spend is unknown.")
+    }
+    public static func unresolvedSurplus(pays: SurplusChat.Pays = .wallet, reason: String? = nil) -> CloudUsageReceipt { unresolved(fundingKind: pays == .key ? .accountCredit : .walletPayment, rail: pays == .key ? "Surplus API key" : "Base USDC wallet (Surplus x402)", subject: "Surplus charge", reason: reason) }
 
     public static func forNearCompletion(promptTokens: Int?, answerTokens: Int?, inputPerMillionUSD: Decimal? = nil, outputPerMillionUSD: Decimal? = nil) -> CloudUsageReceipt {
         let rail = "NEAR AI account (API key)"

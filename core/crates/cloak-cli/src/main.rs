@@ -9,22 +9,22 @@ use std::time::{Duration, Instant};
 use clap::{Args, Parser, Subcommand};
 use cloak_core::{
     AgentAutoWirer, AiProfileCategory, AiProfileStore, BridgeAsset, CloakConfig,
-    ContextPermissionScope, CoverTrafficPolicy, CrossRailBridgePolicy, DEFAULT_DOOR_PORT,
-    DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel, LocalFolderRagIndex,
-    LocalToolDetector, MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine,
-    MCPFirewallPolicy, OpKind, PermissionCenter, PermissionDuration, PlatformKind, PrepareOpRequest,
-    PrivacyShieldPolicy, PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck,
-    RegentsAccountManager, ScrubEngine, ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger,
-    SpendPolicy, TaskCheckSpec, TaskFilter, TaskmarketController,
-    autofit_context_tokens, check_hyperv_preflight, check_model_updates, constant_time_eq, control,
-    default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars,
-    detect_gpu_backend, detect_system_memory_gib, download_model_files_from_base,
-    find_curated_model, formal_verification_catalog, generate_app_api_key, is_valid_evm_address,
-    load_curated_catalog, load_user_model_overrides, local_weight_search_roots, locate_tor_binary,
-    moe_offload_override_arg, parse_gguf_header_path, parse_rich_task_detail, parse_rich_task_list,
-    parse_usd_to_micro, recommend_model_for_task, regents_account_trust_line,
-    run_secret_firewall_demo, scan_installed_models, sha256_file_hex, storage,
-    verify_receipt_bundle_file, worker_sandbox_posture_summary,
+    ConnectedAppRecord, ContextPermissionScope, CoverTrafficPolicy, CrossRailBridgePolicy,
+    DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel,
+    LocalFolderRagIndex, LocalToolDetector, MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision,
+    MCPFirewallEngine, MCPFirewallPolicy, OpKind, PINNED_TAURI_UPDATER_PUBKEY, PermissionCenter,
+    PermissionDuration, PlatformKind, PrepareOpRequest, PrivacyShieldPolicy, PrivateInboxSource,
+    PrivateInboxStore, ReceiptBundleCheck, RegentsAccountManager, ScrubEngine, ScrubSecretHit,
+    SecretStore, SecurityProfile, SpendLedger, SpendPolicy, TaskCheckSpec, TaskFilter,
+    TaskmarketController, autofit_context_tokens, check_hyperv_preflight, check_model_updates,
+    constant_time_eq, control, default_models_dir, default_user_overrides_path,
+    delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib,
+    download_model_files_from_base, find_curated_model, formal_verification_catalog,
+    generate_app_api_key, is_valid_evm_address, load_curated_catalog, load_user_model_overrides,
+    local_weight_search_roots, locate_tor_binary, moe_offload_override_arg, parse_gguf_header_path,
+    parse_rich_task_detail, parse_rich_task_list, parse_usd_to_micro, recommend_model_for_task,
+    regents_account_trust_line, run_secret_firewall_demo, scan_installed_models, sha256_file_hex,
+    storage, verify_minisign_signature, verify_receipt_bundle_file, worker_sandbox_posture_summary,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
@@ -220,6 +220,7 @@ struct VerifyReleaseArgs {
     #[arg(long)] feed: Option<PathBuf>,
     #[arg(long)] platform: Option<String>,
     #[arg(long)] expected_sha256: Option<String>,
+    #[arg(long)] pubkey: Option<String>,
     #[arg(long)] json: bool,
 }
 
@@ -483,7 +484,9 @@ fn run_serve(args: ServeArgs) -> CliRes {
         Ok(creds) => Arc::new(CompositeUpstreamAdapter::new(local, Arc::new(Mutex::new(creds)), Arc::new(Mutex::new(CloudRouteSettings::from_config(&cfg))))),
         Err(_) => local,
     };
-    let state = DoorState::new(cfg, SpendLedger::open(Some(storage::default_data_dir().join("spend-ledger.json")), 200), upstream);
+    let data_dir = storage::default_data_dir();
+    let state = DoorState::new(cfg, SpendLedger::open_live(Some(data_dir.join("spend-ledger.json")), 200), upstream)
+        .with_apps_path(data_dir.join("connected-apps.json"));
     let created = state.create_app("Cloak CLI Session");
 
     rt.block_on(async move {
@@ -691,7 +694,9 @@ fn run_agents(action: AgentsAction) -> CliRes {
                 name: LocalToolDetector::spec_by_id(&tool_id).map(|s| s.name.to_string()).unwrap_or_else(|| tool_id.clone()),
                 path: tool_id, wired: false, wsl: false,
             };
-            let out = AgentAutoWirer::wire(&tool, &base, &format!("{base}/v1"), &api_key.unwrap_or_else(generate_app_api_key), &home, None).ctx("cloak agents wire")?;
+            let key = api_key.unwrap_or_else(generate_app_api_key);
+            register_wired_app_key(&storage::default_data_dir(), &tool.name, &key).ctx("cloak agents wire")?;
+            let out = AgentAutoWirer::wire(&tool, &base, &format!("{base}/v1"), &key, &home, None).ctx("cloak agents wire")?;
             Ok(emit_json_or(json, &out, |o| {
                 println!("Wired {} ({})\n{}", o.tool_name, o.config_path, o.summary);
                 if let Some(hint) = &o.launch_hint { println!("Next: {hint}"); }
@@ -705,6 +710,19 @@ fn run_agents(action: AgentsAction) -> CliRes {
             }))
         }
     }
+}
+
+fn register_wired_app_key(data_dir: &Path, name: &str, api_key: &str) -> Result<(), String> {
+    let path = data_dir.join("connected-apps.json");
+    storage::with_file_lock(&path, || -> io::Result<()> {
+        let mut apps: Vec<ConnectedAppRecord> = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if !apps.iter().any(|a| a.matches_key(api_key)) {
+            apps.push(ConnectedAppRecord::new(name, api_key));
+            let data = serde_json::to_vec_pretty(&apps).map_err(io::Error::other)?;
+            storage::write_owner_only_atomically(&path, &data)?;
+        }
+        Ok(())
+    }).map_err(|e| format!("failed updating {}: {e}", path.display()))
 }
 
 fn run_rag(action: RagAction) -> CliRes {
@@ -936,21 +954,15 @@ fn run_hyperv(action: HypervAction) -> ExitCode {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TrustVerifyCliDocument { path: String, #[serde(flatten)] check: ReceiptBundleCheck }
+struct TrustVerifyCliDocument { path: String, cryptographically_signed: bool, integrity_note: &'static str, #[serde(flatten)] check: ReceiptBundleCheck }
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct VerifyReleaseCliDocument {
-    installer_path: String,
-    feed_path: Option<String>,
-    feed_version: Option<String>,
-    platform_key: Option<String>,
-    actual_sha256: Option<String>,
-    expected_sha256: Option<String>,
-    sha256_matches: bool,
-    feed_signature_present: Option<bool>,
-    verified: bool,
-    error: Option<String>,
+    installer_path: String, feed_path: Option<String>, feed_version: Option<String>, platform_key: Option<String>,
+    actual_sha256: Option<String>, expected_sha256: Option<String>, sha256_matches: bool,
+    feed_signature_present: Option<bool>, signature_verified: Option<bool>, authenticity_note: Option<String>,
+    verified: bool, error: Option<String>,
 }
 
 fn run_trust_status(config: Option<PathBuf>, json: bool) -> ExitCode {
@@ -997,13 +1009,12 @@ fn run_verify_release(args: VerifyReleaseArgs) -> ExitCode {
     let mut doc = VerifyReleaseCliDocument {
         installer_path: args.installer.to_string_lossy().into_owned(),
         feed_path: args.feed.as_ref().map(|p| p.to_string_lossy().into_owned()),
-        platform_key: args.platform.clone(),
-        expected_sha256: args.expected_sha256.clone(),
-        ..Default::default()
+        platform_key: args.platform.clone(), expected_sha256: args.expected_sha256.clone(), ..Default::default()
     };
     doc.error = (|| -> Result<(), String> {
         let actual = sha256_file_hex(&args.installer).map(|h| h.to_ascii_lowercase()).map_err(|e| format!("could not hash installer: {e}"))?;
         doc.actual_sha256 = Some(actual.clone());
+        let mut feed_sig: Option<String> = None;
         if let Some(feed_path) = &args.feed {
             doc.expected_sha256 = None;
             let raw = fs::read_to_string(feed_path).map_err(|e| format!("could not read release feed: {e}"))?;
@@ -1014,31 +1025,46 @@ fn run_verify_release(args: VerifyReleaseArgs) -> ExitCode {
             doc.platform_key = Some(key.clone());
             let entry = parsed.get("platforms").and_then(|v| v.as_object()).and_then(|m| m.get(&key))
                 .ok_or_else(|| format!("platform '{key}' not found in release feed"))?;
-            doc.feed_signature_present = Some(entry.get("signature").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()));
+            feed_sig = entry.get("signature").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            doc.feed_signature_present = Some(feed_sig.is_some());
             doc.expected_sha256 = entry.get("sha256").and_then(|v| v.as_str()).map(|s| s.trim().to_ascii_lowercase());
         } else if let Some(exp) = &args.expected_sha256 {
             doc.expected_sha256 = Some(exp.trim().to_ascii_lowercase());
         } else {
-            return Err("supply either --feed <beta-update.json> or --expected-sha256 <hex>".into());
+            return Err("supply --feed <beta-update.json> (required for cryptographic Ed25519 signature verification)".into());
         }
         let expected = doc.expected_sha256.as_deref()
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_string)
             .ok_or("expected SHA-256 digest is missing or malformed (must be 64 hex chars)")?;
         doc.sha256_matches = constant_time_eq(actual.as_bytes(), expected.as_bytes());
-        let sig_ok = doc.feed_signature_present.unwrap_or(true);
-        doc.verified = doc.sha256_matches && sig_ok;
-        if !doc.sha256_matches { Err(format!("SHA-256 mismatch: expected {expected}, got {actual}")) }
-        else if !sig_ok { Err("release feed entry is missing a Tauri Minisign signature".into()) }
-        else { Ok(()) }
+        if !doc.sha256_matches { return Err(format!("SHA-256 mismatch: expected {expected}, got {actual}")); }
+        let Some(sig) = feed_sig else {
+            doc.signature_verified = Some(false);
+            doc.authenticity_note = Some("Unauthenticated SHA-256 digest match only — no Ed25519 release signature verified.".into());
+            return Err("no cryptographic Ed25519 release signature verified; pass --feed with a valid Minisign signature".into());
+        };
+        let bytes = fs::read(&args.installer).map_err(|e| format!("could not read installer for signature verification: {e}"))?;
+        let pubkey = args.pubkey.as_deref().unwrap_or(PINNED_TAURI_UPDATER_PUBKEY);
+        match verify_minisign_signature(pubkey, &sig, &bytes) {
+            Ok(()) => {
+                doc.signature_verified = Some(true);
+                doc.verified = true;
+                doc.authenticity_note = Some("SHA-256 matched and Ed25519 Minisign release signature cryptographically verified.".into());
+                Ok(())
+            }
+            Err(e) => {
+                doc.signature_verified = Some(false);
+                doc.authenticity_note = Some(format!("Ed25519 Minisign signature check failed: {e}"));
+                Err(format!("release signature verification failed: {e}"))
+            }
+        }
     })().err();
 
     let _ = emit_json_or(args.json, &doc, |d| if d.verified {
         println!("VERIFIED: {}", d.installer_path);
         if let Some(v) = &d.feed_version { println!("Release:        Cloak {v} ({})", d.platform_key.as_deref().unwrap_or("custom")); }
         if let Some(s) = &d.actual_sha256 { println!("SHA-256:        {s}"); }
-        if let Some(sig) = d.feed_signature_present {
-            println!("Feed Signature: {}", if sig { "present (Tauri Minisign Ed25519 verified against pinned key by updater)" } else { "absent" });
-        }
+        println!("Feed Signature: cryptographically verified (Minisign Ed25519)");
     } else {
         eprintln!("FAILED: {} — {}", d.installer_path, d.error.as_deref().unwrap_or("verification failed"));
     });
@@ -1050,11 +1076,11 @@ fn run_trust(action: TrustAction) -> ExitCode {
         TrustAction::Status { config, json } => run_trust_status(config, json),
         TrustAction::Verify { path, json } => {
             let check = verify_receipt_bundle_file(&path);
-            let intact = check.is_intact();
-            let doc = TrustVerifyCliDocument { path: path.to_string_lossy().into_owned(), check };
+            let (intact, signed, note) = (check.is_intact(), check.is_cryptographically_signed(), check.honesty_summary());
+            let doc = TrustVerifyCliDocument { path: path.to_string_lossy().into_owned(), cryptographically_signed: signed, integrity_note: note, check };
             let _ = emit_json_or(json, &doc, |d| match &d.check {
                 ReceiptBundleCheck::Intact { entry_count, release, security_profile, bundle_sha256, verified_near_signatures, tee_attested_model, usage_totals } => {
-                    println!("INTACT: {}\nRelease:           Cloak {release} ({security_profile})\nReceipts:          {entry_count}\nVerified NEAR sig: {verified_near_signatures}", d.path);
+                    println!("HASH INTACT (UNKEYED SHA-256 — NOT CRYPTOGRAPHICALLY SIGNED): {}\nRelease:           Cloak {release} ({security_profile})\nReceipts:          {entry_count}\nRecorded NEAR sig: {verified_near_signatures} (recorded at export, not re-verified offline)\nIntegrity Note:    {}", d.path, d.integrity_note);
                     if let Some(m) = tee_attested_model { println!("TEE Attested:      {m}"); }
                     if usage_totals.usage_entry_count > 0 {
                         println!("Usage Metadata:    {} entries (DIEM micro-USD: {}, USD credits micro-USD: {}, ETH gwei: {}, unresolved: {})",
@@ -1500,13 +1526,17 @@ mod tests {
     }
 
     #[test]
-    fn renders_hardened_systemd_user_unit_file() {
+    fn renders_hardened_systemd_user_unit_and_registers_wired_app_key() {
         let unit = render_systemd_unit(Path::new("/usr/local/bin/cloak"), 8742, Some("http://127.0.0.1:11434"));
-        for needle in [
-            "[Unit]", "ExecStart=\"/usr/local/bin/cloak\" serve --port 8742 --local-url \"http://127.0.0.1:11434\"",
-            "NoNewPrivileges=yes", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX", "UMask=0077", "WantedBy=default.target",
-        ] {
+        for needle in ["[Unit]", "ExecStart=\"/usr/local/bin/cloak\" serve --port 8742 --local-url \"http://127.0.0.1:11434\"", "NoNewPrivileges=yes", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX", "UMask=0077", "WantedBy=default.target"] {
             assert!(unit.contains(needle), "missing {needle}");
         }
+        let dir = tempfile::tempdir().unwrap();
+        let key = generate_app_api_key();
+        register_wired_app_key(dir.path(), "Claude Code", &key).unwrap();
+        register_wired_app_key(dir.path(), "Claude Code", &key).unwrap();
+        let apps: Vec<ConnectedAppRecord> = serde_json::from_slice(&fs::read(dir.path().join("connected-apps.json")).unwrap()).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert!(apps[0].matches_key(&key));
     }
 }

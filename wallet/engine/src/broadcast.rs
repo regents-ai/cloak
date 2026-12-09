@@ -392,21 +392,17 @@ pub fn build_signed_eip7702_tx(
     }
     .abi_encode();
 
-    // When gas is paid inside `executeSponsored` via coinbase tip (`max_coinbase_tip > 0`),
-    // a zero-ETH ephemeral EOA must set outer gas fees to 0 so EVM upfront balance checks pass
-    // (the block builder collects its fee from the coinbase tip).
-    let (outer_max_fee, outer_priority_fee) = if max_coinbase_tip > 0 {
-        (0, 0)
-    } else {
-        (max_fee_per_gas, max_priority_fee_per_gas)
-    };
+    // EIP-1559 requires max_fee_per_gas >= basefee; refuse zero-fee outer headers.
+    if max_fee_per_gas == 0 || max_priority_fee_per_gas > max_fee_per_gas {
+        return Err(Failure::rejected("EIP-7702 requires non-zero max_fee_per_gas >= max_priority_fee_per_gas.", "eip7702 invalid_fee"));
+    }
 
     let tx = TxEip7702 {
         chain_id,
         nonce: 0,
         gas_limit,
-        max_fee_per_gas: outer_max_fee,
-        max_priority_fee_per_gas: outer_priority_fee,
+        max_fee_per_gas,
+        max_priority_fee_per_gas,
         // Type-4 self-call to the delegated ephemeral EOA executing RelayAdapt7702 code.
         to: ephemeral.address(),
         value: U256::ZERO,
@@ -763,25 +759,12 @@ mod tests {
 
         let mut slice = raw.as_ref();
         let decoded = TxEnvelope::decode_2718(&mut slice).expect("valid EIP-2718 Type-4 tx");
-        assert_eq!(decoded.nonce(), 0);
-        assert_eq!(
-            decoded.max_fee_per_gas(),
-            0,
-            "sponsored zero-ETH Type-4 tx must set outer max_fee_per_gas = 0"
-        );
-        assert_eq!(
-            decoded.max_priority_fee_per_gas(),
-            Some(0),
-            "sponsored zero-ETH Type-4 tx must set outer max_priority_fee_per_gas = 0"
-        );
-        let auths = decoded
-            .authorization_list()
-            .expect("Type-4 tx must carry authorization_list");
-        assert_eq!(auths.len(), 1);
-        assert_eq!(
-            auths[0].nonce, 1,
-            "self-delegating EIP-7702 authorization from nonce-0 EOA must sign nonce = 1"
-        );
+        assert_eq!((decoded.nonce(), decoded.max_fee_per_gas(), decoded.max_priority_fee_per_gas()), (0, 30_000_000_000, Some(1_000_000_000)));
+        let auths = decoded.authorization_list().expect("Type-4 tx must carry authorization_list");
+        assert_eq!((auths.len(), auths[0].nonce), (1, 1));
+        for (mf, pf) in [(0, 0), (10, 20)] {
+            assert_eq!(build_signed_eip7702_tx(1, adapt_contract, &[0xde], 5_000, params, 500_000, mf, pf, &ephemeral).unwrap_err().place, "eip7702 invalid_fee");
+        }
     }
 
     #[test]

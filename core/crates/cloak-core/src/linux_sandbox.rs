@@ -156,11 +156,19 @@ pub fn probe_linux_sandbox_capabilities() -> LinuxSandboxCapabilities {
         let bwrap = locate_bwrap_binary();
         let flag = |p: &str| match std::fs::read_to_string(p).ok()?.trim() { "1" => Some(true), "0" => Some(false), _ => None };
         let apparmor_restricts = flag("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == Some(true);
-        let unprivileged_userns_allowed = Some(flag("/proc/sys/kernel/unprivileged_userns_clone") != Some(false) && !apparmor_restricts);
+        // LNX-5: Actually execute a minimal bwrap probe so Ubuntu AppArmor profiles granting userns work!
+        let bwrap_works = bwrap.as_ref().map(|bp| {
+            let bin_true = if Path::new("/bin/true").is_file() { "/bin/true" } else { "/usr/bin/true" };
+            Command::new(bp).args(["--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--", bin_true])
+                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .status().is_ok_and(|s| s.success())
+        });
+        let unprivileged_userns_allowed = bwrap_works.or_else(|| Some(flag("/proc/sys/kernel/unprivileged_userns_clone") != Some(false) && !apparmor_restricts));
         let summary = match (landlock_abi, &bwrap, apparmor_restricts, unprivileged_userns_allowed) {
+            (Some(abi), Some(_), _, Some(true)) => format!("Landlock ABI v{abi} + bubblewrap (--unshare-net) available."),
+            (Some(abi), Some(_), true, Some(false)) => format!("Landlock ABI v{abi} active; Ubuntu AppArmor blocks bubblewrap userns (install /etc/apparmor.d/regents-cloak)."),
             (Some(abi), Some(_), false, Some(false)) => format!("Landlock ABI v{abi} active; kernel restricts unprivileged userns (bubblewrap --unshare-net unavailable)."),
-            (Some(abi), Some(_), false, _) => format!("Landlock ABI v{abi} + bubblewrap (--unshare-net) available."),
-            (Some(abi), Some(_), true, _) => format!("Landlock ABI v{abi} active; Ubuntu AppArmor restricts unprivileged userns (install /etc/apparmor.d/regents-cloak for bubblewrap)."),
+            (Some(abi), Some(_), _, None) => format!("Landlock ABI v{abi} + bubblewrap available."),
             (Some(abi), None, _, _) => format!("Landlock ABI v{abi} active; bubblewrap (`bwrap`) not installed for --unshare-net workers."),
             (None, Some(_), _, _) => "bubblewrap installed, but kernel does not expose Landlock LSM (requires Linux >= 5.13).".into(),
             (None, None, _, _) => "Neither Landlock LSM nor bubblewrap is available on this kernel/host.".into(),
@@ -176,18 +184,38 @@ pub fn probe_linux_sandbox_capabilities() -> LinuxSandboxCapabilities {
 pub fn build_bwrap_args(policy: &LinuxSandboxPolicy, program: &Path, program_args: &[String]) -> Result<Vec<String>, LinuxSandboxError> {
     policy.validate()?;
     if program.as_os_str().is_empty() { return Err(LinuxSandboxError::InvalidPolicy("sandboxed program path must not be empty".into())); }
-    let mut args: Vec<String> = vec!["--unshare-ipc".into(), "--unshare-uts".into()];
+    // LNX-8: Isolate PID, IPC, UTS, clear inherited env (blocking D-Bus/X11/Wayland/secret env leaks), and always isolate `/tmp`.
+    let mut args: Vec<String> = vec!["--unshare-pid".into(), "--unshare-ipc".into(), "--unshare-uts".into(), "--clearenv".into()];
+    for (k, v) in [("PATH", "/usr/local/bin:/usr/bin:/bin"), ("HOME", "/tmp"), ("TMPDIR", "/tmp")] {
+        args.extend(["--setenv".into(), k.into(), v.into()]);
+    }
+    for k in ["LD_LIBRARY_PATH", "GGML_BACKEND_PATH", "VK_ICD_FILENAMES", "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"] {
+        if let Ok(v) = std::env::var(k) && !v.trim().is_empty() { args.extend(["--setenv".into(), k.into(), v]); }
+    }
     if policy.network == SandboxNetworkPolicy::UnshareNet { args.push("--unshare-net".into()); }
     if policy.die_with_parent { args.push("--die-with-parent".into()); }
     if policy.new_session { args.push("--new-session".into()); }
-    args.extend(["--proc", "/proc", "--dev", "/dev"].into_iter().map(str::to_string));
-    if !policy.read_write_paths.iter().any(|p| p == Path::new("/tmp")) { args.extend(["--tmpfs".into(), "/tmp".into()]); }
+    args.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"].into_iter().map(str::to_string));
     let bind = |out: &mut Vec<String>, flag: &str, path: &str| out.extend([flag.into(), path.into(), path.into()]);
     if policy.include_system_runtime_ro {
         for p in STANDARD_READ_ONLY_SYSTEM_PATHS.iter().copied().filter(|&p| p != "/dev/urandom") { bind(&mut args, "--ro-bind-try", p); }
+        if policy.network == SandboxNetworkPolicy::LoopbackOnly {
+            // LNX-10: Mount GPU devices AFTER `--dev /dev` so they are never masked by devtmpfs.
+            for dev in ["/dev/dri", "/dev/kfd", "/dev/nvidiactl", "/dev/nvidia-uvm", "/dev/nvidia-uvm-tools", "/dev/nvidia-modeset", "/dev/nvidia0", "/dev/nvidia1", "/dev/nvidia2", "/dev/nvidia3"] {
+                bind(&mut args, "--dev-bind-try", dev);
+            }
+            // GHF-5 + Vulkan/OpenCL ICDs: allow DNS/TLS/GPU config for loopback/browser helpers.
+            for cfg in ["/etc/vulkan", "/etc/OpenCL", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/pki"] {
+                bind(&mut args, "--ro-bind-try", cfg);
+            }
+        }
     }
     for ro in policy.executable_paths.iter().chain(&policy.read_only_paths) { bind(&mut args, "--ro-bind", &ro.to_string_lossy()); }
-    for rw in &policy.read_write_paths { bind(&mut args, "--bind", &rw.to_string_lossy()); }
+    for rw in &policy.read_write_paths {
+        // LNX-8: Never bind host `/tmp` read-write (leaks X11/Wayland/D-Bus sockets); `/tmp` is already private tmpfs.
+        if rw.to_string_lossy().trim_end_matches('/') == "/tmp" { continue; }
+        bind(&mut args, "--bind", &rw.to_string_lossy());
+    }
     args.push("--".into());
     args.push(program.to_string_lossy().into_owned());
     args.extend(program_args.iter().cloned());
@@ -203,10 +231,16 @@ pub fn wrap_command_with_bwrap(policy: &LinuxSandboxPolicy, program: &Path, prog
 
 #[cfg(target_os = "linux")]
 fn build_landlock_ruleset(policy: &LinuxSandboxPolicy) -> Result<landlock::RulesetCreated, LinuxSandboxError> {
-    use landlock::{ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, path_beneath_rules};
+    use landlock::{ABI, Access, AccessFs, AccessNet, Ruleset, RulesetAttr, RulesetCreatedAttr, path_beneath_rules};
     let map_err = |e: landlock::RulesetError| LinuxSandboxError::LandlockFailed(e.to_string());
+    // LNX-9: Enforce Landlock ABI v4+ TCP rules (`UnshareNet` blocks bind+connect; `LoopbackOnly` blocks outbound connect).
+    let net_access = match policy.network {
+        SandboxNetworkPolicy::UnshareNet => AccessNet::from_all(ABI::V5),
+        SandboxNetworkPolicy::LoopbackOnly => AccessNet::ConnectTcp.into(),
+    };
     Ruleset::default()
-        .handle_access(AccessFs::from_all(ABI::V5)).map_err(map_err)?.create().map_err(map_err)?
+        .handle_access(AccessFs::from_all(ABI::V5)).map_err(map_err)?
+        .handle_access(net_access).map_err(map_err)?.create().map_err(map_err)?
         .add_rules(path_beneath_rules(&policy.effective_read_only_paths(), AccessFs::from_read(ABI::V5))).map_err(map_err)?
         .add_rules(path_beneath_rules(&policy.effective_read_write_paths(), AccessFs::from_all(ABI::V5))).map_err(map_err)
 }
@@ -240,6 +274,7 @@ pub fn configure_command_landlock(cmd: &mut Command, policy: &LinuxSandboxPolicy
         match ruleset_fd {
             Some(fd) => unsafe {
                 cmd.pre_exec(move || {
+                    let _ = libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
                     if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 { return Err(io::Error::last_os_error()); }
                     if libc::syscall(libc::SYS_landlock_restrict_self, fd.as_raw_fd(), 0u32) != 0 { return Err(io::Error::last_os_error()); }
                     Ok(())
@@ -272,15 +307,22 @@ mod tests {
     fn builds_hardened_bwrap_args_for_zero_egress_and_loopback_workers() {
         let zero = LinuxSandboxPolicy::zero_egress_worker("/opt/cloak/bin/media-worker", vec![PathBuf::from("/home/user/photos")], "/tmp/cloak-media-scratch");
         let args = build_bwrap_args(&zero, Path::new("/opt/cloak/bin/media-worker"), &["--index".into()]).unwrap();
-        for needle in ["--unshare-net", "--die-with-parent", "--new-session", "--ro-bind", "--bind", "/home/user/photos", "/tmp/cloak-media-scratch"] {
+        for needle in ["--unshare-pid", "--clearenv", "--unshare-net", "--die-with-parent", "--new-session", "--tmpfs", "--ro-bind", "--bind", "/home/user/photos", "/tmp/cloak-media-scratch"] {
             assert!(args.iter().any(|a| a == needle), "missing {needle}");
         }
         let sep = args.iter().position(|a| a == "--").unwrap();
         assert_eq!((args[sep + 1].as_str(), args[sep + 2].as_str()), ("/opt/cloak/bin/media-worker", "--index"));
+        // Host `/tmp` passed as scratch_dir must NEVER be bind-mounted read-write (LNX-8).
+        let tmp_worker = LinuxSandboxPolicy::zero_egress_worker("/opt/cloak/bin/w", vec![], "/tmp");
+        let tmp_args = build_bwrap_args(&tmp_worker, Path::new("/opt/cloak/bin/w"), &[]).unwrap();
+        assert!(!tmp_args.windows(2).any(|w| w[0] == "--bind" && w[1] == "/tmp"));
 
         let llama = LinuxSandboxPolicy::local_inference_worker("/opt/cloak/llama-runtime", "/var/lib/cloak/models", None);
         let llama_args = build_bwrap_args(&llama, Path::new("/opt/cloak/llama-runtime/llama-server"), &["--host".into(), "127.0.0.1".into()]).unwrap();
         assert!(!llama_args.iter().any(|a| a == "--unshare-net") && llama_args.iter().any(|a| a == "--die-with-parent"));
+        let dev_pos = llama_args.iter().position(|a| a == "--dev").unwrap();
+        let dri_pos = llama_args.iter().position(|a| a == "/dev/dri").unwrap();
+        assert!(dri_pos > dev_pos, "GPU devices must be bound after --dev /dev (LNX-10)");
     }
 
     #[test]

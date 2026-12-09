@@ -288,7 +288,7 @@ impl CloakMeshClient {
 impl LocalLoopbackClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, LocalServerError> { let raw = base_url.into(); let trimmed = raw.trim().trim_end_matches('/').to_string();
         if !is_loopback_url(&trimmed) { return Err(LocalServerError::NonLoopbackRejected(trimmed)); } let http = Client::builder().redirect(reqwest::redirect::Policy::none())
-            .no_proxy().connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(180)).build().map_err(|e| LocalServerError::Unreachable(e.to_string()))?; Ok(Self {
+            .no_proxy().connect_timeout(Duration::from_secs(5)).read_timeout(Duration::from_secs(300)).build().map_err(|e| LocalServerError::Unreachable(e.to_string()))?; Ok(Self {
             base_url: trimmed, http, }) }
     pub fn base_url(&self) -> &str { &self.base_url }
     pub async fn fetch_models(&self) -> Result<Vec<u8>, LocalServerError> { if !is_loopback_url(&self.base_url) {
@@ -308,7 +308,7 @@ impl LocalLoopbackClient {
     /// Dropping the future closes the connection, which ends the reply.
     pub async fn stream_chat_completions(&self, body: &[u8], on_text: impl FnMut(&str),) -> Result<String, LocalServerError> { let resp = self.post_chat(body).await?;
         Ok(read_chat_stream(resp, None, on_text).await?.text) }
-    async fn post_chat(&self, body: &[u8]) -> Result<reqwest::Response, LocalServerError> { if !is_loopback_url(&self.base_url) {
+    pub(crate) async fn post_chat(&self, body: &[u8]) -> Result<reqwest::Response, LocalServerError> { if !is_loopback_url(&self.base_url) {
             return Err(LocalServerError::NonLoopbackRejected(self.base_url.clone())); } let endpoint = format!("{}/v1/chat/completions", self.base_url); let resp = self.http
             .post(&endpoint).header("Content-Type", "application/json").body(body.to_vec()).send().await.map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
         if !resp.status().is_success() { let status = resp.status().as_u16(); if (400..500).contains(&status) { let text = resp.text().await.unwrap_or_default();

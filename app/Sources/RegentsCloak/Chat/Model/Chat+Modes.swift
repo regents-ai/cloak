@@ -35,7 +35,7 @@ extension Chat {
     }
 
     private func firstMode(of id: UUID) -> Kind? {
-        guard let rewording, rewording.conversation == id, case .new(_, _, let mode, _, _) = rewording.asked else { return nil }
+        guard let rewording, rewording.conversation == id, case .new(_, _, let mode, _, _, _) = rewording.asked else { return nil }
         return mode
     }
 
@@ -67,15 +67,15 @@ extension Chat {
             profile: settings.securityProfile, health: SmartRouterHealthTracker.shared.snapshot())
     }
 
-    func applySmartPrivate(_ preset: SmartPrivatePreset) {
+    func applySmartPrivate(_ preset: SmartPrivatePreset, inPopout: Bool = false) {
         settings.smartPrivatePreset = preset
         agentOn = false
         switch smartPrivateDecision(for: preset).rail {
-        case .near: selectMode(.near)
-        case .venice: selectMode(.token); selectPayProvider(.venice)
-        case .surplus: selectMode(.token); selectPayProvider(.surplus)
-        case .boundless: selectMode(.token); selectPayProvider(.boundless)
-        case .zkapi: selectMode(.v)
+        case .near: selectMode(.near, inPopout: inPopout)
+        case .venice: selectMode(.token, inPopout: inPopout); selectPayProvider(.venice)
+        case .surplus: selectMode(.token, inPopout: inPopout); selectPayProvider(.surplus)
+        case .boundless: selectMode(.token, inPopout: inPopout); selectPayProvider(.boundless)
+        case .zkapi: selectMode(.v, inPopout: inPopout)
         }
     }
 
@@ -164,15 +164,19 @@ extension Chat {
         }
     }
 
-    func selectMode(_ mode: Kind) {
+    func selectMode(_ mode: Kind, inPopout: Bool = false) {
         guard isOpen, isModeAllowed(mode) else { return }
         Speed.untilDrawn("mode switch")
+        let app = AppDelegate.current, popped = app?.mainSelection.poppedOutConversationID
+        let followPopout = inPopout || (popped != nil && app?.popoutChat.isVisible == true && app?.mainWindow.isVisibleAndKey != true && (selection == popped || app?.popoutChat.isVisibleAndKey == true))
+        if followPopout, let popped, selection != popped { selection = popped }
         if selected?.turns.isEmpty != true {
             let typed = draft; draft = ""
             newConversation()
             if !Self.isBlank(typed) { draft = Self.isBlank(draft) ? typed : draft + "\n\n" + typed }
         }
         kind = mode
+        if followPopout, let id = selection { app?.mainSelection.poppedOutConversationID = id }
     }
 
     func startChatForModelChange(in mode: Kind) {

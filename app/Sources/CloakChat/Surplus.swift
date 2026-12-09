@@ -175,7 +175,7 @@ public struct SurplusProbeResult: Sendable, Equatable {
 
 public struct SurplusStop: Error, Sendable, Equatable {
     public enum Kind: String, Sendable, Equatable {
-        case badKey, noFunds, exceedsTurnSpendCap, uncertainPaymentPending, zdrUnavailable, privacyLevelUnavailable
+        case badKey, noFunds, exceedsTurnSpendCap, networkNotAllowed, uncertainPaymentPending, zdrUnavailable, privacyLevelUnavailable
         case noHealthyTrustedSellers, modelGone, notUSDC, permit2AllowanceRequired, torExitBlocked, rateLimited, busy, unreachable, signing, cancelled, failed
     }
 
@@ -189,6 +189,7 @@ public struct SurplusStop: Error, Sendable, Equatable {
         case .badKey: ("Surplus API key refused", "Check your Surplus buyer API key (`inf_...`) in Settings → Cloud → Surplus.")
         case .noFunds: ("Not enough funds for Surplus", "Add Base USDC to your Surplus wallet or top up your Surplus account balance.")
         case .exceedsTurnSpendCap: ("Above per-turn spend cap", text)
+        case .networkNotAllowed: ("Blocked by Spend Guardrails", text)
         case .uncertainPaymentPending: ("Previous payment still settling", "An earlier signed Base USDC payment may still settle. Wait for it to clear before retrying.")
         case .zdrUnavailable: ("Zero Data Retention unavailable", "Surplus cannot enforce Zero Data Retention for this request right now. Cloak blocked sending rather than downgrading.")
         case .privacyLevelUnavailable: ("Privacy level unavailable", "Surplus cannot enforce your chosen privacy level right now. Cloak blocked sending rather than downgrading.")
@@ -266,22 +267,30 @@ public struct Surplus: Sendable {
         return SurplusAccount(usd: balanceUSD, canSpend: (balanceUSD ?? Decimal(1)) > 0, minPrivacyAvailable: (pref?["min_privacy_available"] as? Bool) ?? false, zdrRoutingAvailable: (pref?["zdr_routing_available"] as? Bool) ?? false)
     }
 
+    public static func enforceSpendPolicy(_ policy: SpendPolicy?, amountMicroUSD: UInt64? = nil, payTo: String? = nil) throws(SurplusStop) {
+        guard let policy, policy.enabled else { return }
+        guard policy.allowedNetworks.contains(.base) else { throw SurplusStop(.networkNotAllowed, sent: false, "Blocked by Spend Guardrails: Base is disabled under Settings → Connected Apps → Allowed networks.") }
+        if !policy.allowedProviders.isEmpty, !policy.allowedProviders.contains("surplus") { throw SurplusStop(.networkNotAllowed, sent: false, SpendRejection.providerNotAllowed("surplus").message) }
+        if let amountMicroUSD, amountMicroUSD > policy.perCallLimitMicroUSD { throw SurplusStop(.exceedsTurnSpendCap, sent: false, SpendRejection.exceedsPerCallLimit(requested: amountMicroUSD, limit: policy.perCallLimitMicroUSD).message) }
+        if let payTo, !policy.allowedRecipients.isEmpty, !policy.allowedRecipients.contains(payTo.lowercased()) { throw SurplusStop(.networkNotAllowed, sent: false, SpendRejection.recipientNotAllowed(payTo).message) }
+    }
+
     public func ask(
         _ chat: SurplusChat, turn: UUID, in conversation: Conversation, cachedModels: [SurplusModel]? = nil,
         providers: SurplusProviderCatalog? = nil, maxTurnCapMicroUSD: UInt64 = SurplusWallet.defaultMaxTurnMicroUSD,
-        preferPermit2Upto: Bool = false, permit2AllowanceMicroUSD: UInt64 = 0,
+        spendPolicy: SpendPolicy? = nil, preferPermit2Upto: Bool = false, permit2AllowanceMicroUSD: UInt64 = 0,
         onSigning: (@Sendable (SurplusX402Terms) async -> Void)? = nil, partial: @Sendable (String) -> Void
     ) async throws(SurplusStop) -> SurplusAnswer {
         try chat.check(in: cachedModels, providers: providers)
         guard let messages = Remote.messages(for: turn, in: conversation) else { throw SurplusStop(.failed, sent: false, "the turn is not in the conversation") }
         let res = try await sendInference(chat: chat, body: Self.chatBody(chat: chat, messages: messages, stream: true, maxTokens: nil), maxTurnCapMicroUSD: maxTurnCapMicroUSD,
-                                          preferPermit2Upto: preferPermit2Upto, permit2AllowanceMicroUSD: permit2AllowanceMicroUSD, onSigning: onSigning)
+                                          spendPolicy: spendPolicy, preferPermit2Upto: preferPermit2Upto, permit2AllowanceMicroUSD: permit2AllowanceMicroUSD, onSigning: onSigning)
         return try await Self.readStream(res, model: chat.model, now: now(), partial: partial)
     }
 
     public func complete(
         body: Data, chat: SurplusChat, providers: SurplusProviderCatalog? = nil, maxTurnCapMicroUSD: UInt64 = SurplusWallet.defaultMaxTurnMicroUSD,
-        preferPermit2Upto: Bool = false, permit2AllowanceMicroUSD: UInt64 = 0, onSigning: (@Sendable (SurplusX402Terms) async -> Void)? = nil
+        spendPolicy: SpendPolicy? = nil, preferPermit2Upto: Bool = false, permit2AllowanceMicroUSD: UInt64 = 0, onSigning: (@Sendable (SurplusX402Terms) async -> Void)? = nil
     ) async throws(SurplusStop) -> (data: Data, receipt: SurplusTurnReceipt) {
         try chat.check(in: nil, providers: providers)
         guard var root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { throw SurplusStop(.failed, sent: false, "request body did not read as JSON") }
@@ -289,18 +298,18 @@ public struct Surplus: Sendable {
         if chat.privacyLevel != .default { root["min_privacy"] = chat.privacyLevel.rawValue }
         if let pin = chat.providerPin, !pin.isEmpty { root["provider"] = pin.count == 1 ? pin[0] : pin }
         guard let outbound = try? JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes]) else { throw SurplusStop(.failed, sent: false, "request body could not be encoded") }
-        let res = try await sendInference(chat: chat, body: outbound, maxTurnCapMicroUSD: maxTurnCapMicroUSD, preferPermit2Upto: preferPermit2Upto,
+        let res = try await sendInference(chat: chat, body: outbound, maxTurnCapMicroUSD: maxTurnCapMicroUSD, spendPolicy: spendPolicy, preferPermit2Upto: preferPermit2Upto,
                                           permit2AllowanceMicroUSD: permit2AllowanceMicroUSD, onSigning: onSigning)
         return (try await Self.whole(res, maxBytes: 4 << 20), SurplusTurnReceipt.from(headers: res.headers, modelRequested: (root["model"] as? String) ?? chat.model, now: now()))
     }
 
     public func probeRoute(
         chat: SurplusChat, providers: SurplusProviderCatalog? = nil, maxTurnCapMicroUSD: UInt64 = SurplusWallet.defaultMaxTurnMicroUSD,
-        preferPermit2Upto: Bool = false, permit2AllowanceMicroUSD: UInt64 = 0, onSigning: (@Sendable (SurplusX402Terms) async -> Void)? = nil
+        spendPolicy: SpendPolicy? = nil, preferPermit2Upto: Bool = false, permit2AllowanceMicroUSD: UInt64 = 0, onSigning: (@Sendable (SurplusX402Terms) async -> Void)? = nil
     ) async throws(SurplusStop) -> SurplusProbeResult {
         try chat.check(in: nil, providers: providers)
         let body = Self.chatBody(chat: chat, messages: [["role": "user", "content": "Reply with exactly one word: PONG"]], stream: false, maxTokens: 24)
-        let res = try await sendInference(chat: chat, body: body, maxTurnCapMicroUSD: maxTurnCapMicroUSD, preferPermit2Upto: preferPermit2Upto,
+        let res = try await sendInference(chat: chat, body: body, maxTurnCapMicroUSD: maxTurnCapMicroUSD, spendPolicy: spendPolicy, preferPermit2Upto: preferPermit2Upto,
                                           permit2AllowanceMicroUSD: permit2AllowanceMicroUSD, onSigning: onSigning)
         let obj = (try? JSONSerialization.jsonObject(with: try await Self.whole(res)) as? [String: Any]) ?? [:]
         let echoedModel = obj["model"] as? String
@@ -311,7 +320,7 @@ public struct Surplus: Sendable {
     }
 
     private func sendInference(
-        chat: SurplusChat, body: Data, maxTurnCapMicroUSD: UInt64, preferPermit2Upto: Bool,
+        chat: SurplusChat, body: Data, maxTurnCapMicroUSD: UInt64, spendPolicy: SpendPolicy?, preferPermit2Upto: Bool,
         permit2AllowanceMicroUSD: UInt64, onSigning: (@Sendable (SurplusX402Terms) async -> Void)?
     ) async throws(SurplusStop) -> SurplusResponse {
         let url = URL(string: Self.base + (chat.requireZDR ? "/zdr/v1/chat/completions" : "/v1/chat/completions"))!
@@ -324,6 +333,7 @@ public struct Surplus: Sendable {
             guard res.status == 200 else { throw SurplusStop.answered(status: res.status, headers: res.headers, body: try await Self.whole(res), auth: auth) }
             return res
         case .wallet(let signer, let permit2Typed):
+            try Self.enforceSpendPolicy(spendPolicy)
             let challengeRes = try await Self.carry(SurplusRequest(method: "POST", url: url, headers: headers, body: body), transport)
             if challengeRes.status == 200 { return challengeRes }
             let challengeBody = try await Self.whole(challengeRes)
@@ -334,6 +344,7 @@ public struct Surplus: Sendable {
             if terms.amount.units > maxTurnCapMicroUSD {
                 throw SurplusStop(.exceedsTurnSpendCap, sent: false, "Surplus quoted \(UnifiedBalanceSummary.formatUSD(terms.amount.units)) for this turn, exceeding your \(UnifiedBalanceSummary.formatUSD(maxTurnCapMicroUSD)) per-turn cap. Nothing was signed.")
             }
+            try Self.enforceSpendPolicy(spendPolicy, amountMicroUSD: terms.amount.units, payTo: terms.payTo)
             let epoch = Int(now().timeIntervalSince1970), paymentHeader: String, signedNonce: String
             if terms.scheme == "upto", let facilitator = terms.facilitatorAddress, let signPermit2 = permit2Typed {
                 let nonce = SurplusWallet.decimalUint256(from: random(32))

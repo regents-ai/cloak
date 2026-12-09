@@ -144,6 +144,10 @@ final class VmlxWorker: @unchecked Sendable {
 
         let maxContext = Int(answers.contextTokens)
         let rawMessages = conversation.messages
+        if !supportsImages, rawMessages.contains(where: { !($0.images ?? []).isEmpty }) {
+            log.error("rejected image-attached request on non-vision vmlx worker \(self.pin.name, privacy: .public)")
+            return (400, Reply.error("vision is not loaded for \(pin.name); cannot process attached images"))
+        }
         let reasoningEffort = conversation.reasoningEffort ?? "medium"
         let toolSpecs = Self.parseToolSpecs(from: conversation.toolsJSON)
 
@@ -166,7 +170,7 @@ final class VmlxWorker: @unchecked Sendable {
         let outcome: Outcome
         do {
             let lmInput: LMInput = try await container.perform { context in
-                let chatMessages: [Chat.Message] = rawMessages.map { msg in
+                let chatMessages: [Chat.Message] = try rawMessages.map { msg in
                     switch msg.role {
                     case "system":
                         return .system(msg.content)
@@ -190,14 +194,14 @@ final class VmlxWorker: @unchecked Sendable {
                             toolCalls: priorToolCalls
                         )
                     default:
-                        if self.supportsImages, let encodedImages = msg.images, !encodedImages.isEmpty {
-                            let decoded: [UserInput.Image] = encodedImages.compactMap { b64 in
-                                guard let data = Data(base64Encoded: b64), let ci = CIImage(data: data) else { return nil }
+                        if let encodedImages = msg.images, !encodedImages.isEmpty {
+                            let decoded: [UserInput.Image] = try encodedImages.map { b64 in
+                                guard let data = Data(base64Encoded: b64), let ci = CIImage(data: data) else {
+                                    throw WorkerError("attached image could not be decoded")
+                                }
                                 return .ciImage(ci)
                             }
-                            if !decoded.isEmpty {
-                                return .user(msg.content, images: decoded)
-                            }
+                            return .user(msg.content, images: decoded)
                         }
                         return .user(msg.content)
                     }

@@ -49,8 +49,12 @@ enum CompatProviderHooks {
 }
 
 impl CompatProviderHooks {
-    fn for_route(route: DoorRoute, s: &CloudRouteSettings) -> Option<Self> {
-        Some(match route {
+    fn for_route(route: DoorRoute, s: &CloudRouteSettings) -> Result<Self, DoorFailure> {
+        if route == DoorRoute::Chutes && s.chutes_e2ee_enabled {
+            return Err(DoorFailure::new(axum::http::StatusCode::NOT_IMPLEMENTED, "chutes_e2ee_not_configured",
+                "Chutes Attested E2EE requires an attested session; refusing to silently downgrade to standard HTTPS."));
+        }
+        Ok(match route {
             DoorRoute::PrimeInference => Self::Prime(PrimeHooks { team_id: s.prime_team_id.clone(), show_gateway_models: s.prime_show_gateway_models, ..Default::default() }),
             DoorRoute::OpenRouter => Self::OpenRouter(OpenRouterHooks { allowed_hosts: s.openrouter_allowed_hosts.clone(), require_zdr: s.openrouter_require_zdr, allow_plugins: false, attribution_opt_in: s.openrouter_attribution, security_profile: cloak_core::SecurityProfile::PrivateCloud }),
             DoorRoute::Engy => Self::Engy(EngyHooks { require_zdr: s.engy_require_zdr, allowed_regions: s.engy_allowed_regions.clone(), request_toploc: s.engy_request_toploc }),
@@ -58,7 +62,7 @@ impl CompatProviderHooks {
             DoorRoute::AkashMl => Self::AkashMl(AkashMlHooks),
             DoorRoute::Chutes => Self::Chutes(ChutesStandardHttpsHooks),
             DoorRoute::OrbioGateway => Self::OrbioGateway(OrbioGatewayHooks),
-            _ => return None,
+            _ => return Err(DoorFailure::invalid_upstream()),
         })
     }
 }
@@ -85,19 +89,19 @@ impl OpenAiCompatHooks for CompatProviderHooks {
 }
 
 pub async fn compat_list_models(route: DoorRoute, s: &CloudRouteSettings, api_key: Option<&str>, transport: CompatTransport) -> Result<Vec<u8>, DoorFailure> {
-    let hooks = CompatProviderHooks::for_route(route, s).ok_or_else(DoorFailure::invalid_upstream)?;
+    let hooks = CompatProviderHooks::for_route(route, s)?;
     OpenAiCompatAdapter::new(hooks, transport).discover_models(api_key).await.map_err(DoorFailure::from)
 }
 
 pub async fn compat_complete(route: DoorRoute, s: &CloudRouteSettings, api_key: &str, body: &[u8], transport: CompatTransport) -> Result<Vec<u8>, DoorFailure> {
-    let hooks = CompatProviderHooks::for_route(route, s).ok_or_else(DoorFailure::invalid_upstream)?;
+    let hooks = CompatProviderHooks::for_route(route, s)?;
     OpenAiCompatAdapter::new(hooks, transport).complete_once(api_key, body).await.map_err(DoorFailure::from)
 }
 
 pub async fn compat_stream(
     route: DoorRoute, s: &CloudRouteSettings, api_key: &str, body: Vec<u8>, redaction_map: Option<RedactionMap>, transport: CompatTransport,
 ) -> Result<mpsc::Receiver<StreamEvent>, DoorFailure> {
-    let hooks = CompatProviderHooks::for_route(route, s).ok_or_else(DoorFailure::invalid_upstream)?;
+    let hooks = CompatProviderHooks::for_route(route, s)?;
     let (tx, rx) = mpsc::channel(32);
     let key = api_key.to_string();
     tokio::spawn(async move {

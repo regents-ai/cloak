@@ -1,7 +1,7 @@
 use std::collections::BTreeMap; use std::io::{self, BufRead, BufReader, Read, Write}; use std::net::{Shutdown, SocketAddr, TcpStream}; use std::path::Path;
 #[cfg(unix)] use std::path::PathBuf; use std::process::{Child, ChildStdin, Command, Stdio}; use std::sync::{Arc, Mutex, PoisonError}; use std::time::Duration;
 use axum::http::StatusCode; use base64::Engine as _; use base64::engine::general_purpose::STANDARD as BASE64; use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
-#[cfg(unix)] use cloak_core::{configure_child_death_signal, make_owner_only_dir}; use cloak_core::{
+#[cfg(unix)] use cloak_core::make_owner_only_dir; use cloak_core::{
     BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind, CrossRailBridgePolicy, ProcessJobObject, RelayBasePermitPayload, RelayBridgeQuote, RelayDepositReceipt, RelayIntentStatus,
     RelayPermitReceipt, SecurityProfile, SpendPolicy, is_valid_evm_address, is_valid_relay_request_id, }; use rand::RngCore; use rand::rngs::OsRng; use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize}; use serde_json::{Value, json}; use crate::error::DoorFailure; use crate::zkapi::{PayConnection, PayLine};
@@ -42,7 +42,7 @@ pub fn exchange_sender_frames<S: Read + Write, F: FnMut(&[u8]) -> Result<(), Str
 pub struct VeniceOnChainTokens { pub vvv_wei: String, pub svvv_wei: String, pub diem_wei: String }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ArcBalanceSnapshot { pub chain_id: u64, pub block_number: u64,
     pub native_wei: String, pub erc20_micro_usd: u64, pub base_usdc_micro_usd: Option<u64>, pub gateway_arc_micro_usd: u64, pub gateway_base_micro_usd: u64,
-    pub gateway_eth_micro_usd: u64, pub cctp_arc_to_base_fast_fee_bps: Option<u64>, }
+    pub gateway_eth_micro_usd: u64, #[serde(default)] pub gateway_balances_available: bool, #[serde(default, skip_serializing_if = "Option::is_none")] pub gateway_error: Option<String>, pub cctp_arc_to_base_fast_fee_bps: Option<u64>, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ArcTransferReceipt { pub tx_hash: String,
     pub block_number: Option<u64>, pub from: String, pub to: String, pub amount: String, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
@@ -134,9 +134,10 @@ fn exchange_venice<S: Read + Write>(stream: &mut S, request: &[u8], mut hand_on:
                 let status = v.get("status").and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok()).ok_or_else(|| lost("the head did not read"))?;
                 let hdrs = v.get("headers").and_then(Value::as_object).into_iter().flatten()
                     .filter_map(|(k, v)| v.as_str().map(|s| (k.to_ascii_lowercase(), s.to_string()))).collect(); headed = true; VeniceArrival::Head(status, hdrs) }
-            (SENDER_FRAME_PIECE, true) => VeniceArrival::Piece(payload), (SENDER_FRAME_ANSWER, false) => { let tor_down = serde_json::from_slice::<Value>(&payload).ok()
-                    .and_then(|v| v.get("stop")?.get("code")?.as_str().map(str::to_string)).is_some_and(|c| c == "tor_down");
-                return Err(VeniceStop::new(VeniceStopKind::Unreachable, !tor_down, "the request ended before Venice answered")); } (SENDER_FRAME_ANSWER, true) => {
+            (SENDER_FRAME_PIECE, true) => VeniceArrival::Piece(payload), (SENDER_FRAME_ANSWER, false) => { let parsed = serde_json::from_slice::<Value>(&payload).ok();
+                let code = parsed.as_ref().and_then(|v| v.get("stop")?.get("code")?.as_str()); let detail = parsed.as_ref().and_then(|v| v.get("stop")?.get("detail")?.as_str()).unwrap_or("the request ended before the provider answered");
+                let local_reject = matches!(code, Some("invalid_request" | "invalid_identity")) || (code == Some("failed") && (detail.contains("32 bytes of hex") || detail.contains("unknown provider") || detail.contains("header name") || detail.contains("the address is not")));
+                return Err(VeniceStop::new(if local_reject { VeniceStopKind::Failed } else { VeniceStopKind::Unreachable }, !(local_reject || matches!(code, Some("tor_down"))), detail)); } (SENDER_FRAME_ANSWER, true) => {
                 if serde_json::from_slice::<Value>(&payload).ok().is_none_or(|v| v.get("ok").is_none()) { return Err(lost("the answer broke off")); } hand_on(VeniceArrival::End);
                 return Ok(()); } _ => return Err(lost("the sender sent an unexpected frame")), }; if !hand_on(arrival) { return Ok(()); } } }
 struct VeniceLine(Arc<Mutex<PayLine>>);
@@ -226,8 +227,8 @@ impl SenderSidecarClient {
         #[cfg(unix)] let sock_path = { let run_dir = data_dir.join("run"); make_owner_only_dir(&run_dir).map_err(|e| {
                 DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "sender_io_error", HELPER_START_WORDS)
                     .with_detail(format!("making the owner-only cloak-sender socket folder: {e}")) })?;
-            let path = run_dir.join(format!("sender-{}-{}.sock", std::process::id(), uuid::Uuid::new_v4())); cmd.arg("--unix").arg(&path); configure_child_death_signal(&mut cmd);
-            path }; let mut child = cmd.spawn().map_err(|e| { DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_spawn_failed", HELPER_START_WORDS)
+            let path = run_dir.join(format!("sender-{}-{}.sock", std::process::id(), uuid::Uuid::new_v4())); cmd.arg("--unix").arg(&path);
+            path }; let mut child = cloak_core::spawn_managed_child(cmd).map_err(|e| { DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_spawn_failed", HELPER_START_WORDS)
                 .with_detail(format!("starting cloak-sender: {e}")) })?; let job = ProcessJobObject::attach_pid(child.id()).ok();
         let io_err = |d: &str| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "sender_io_error", HELPER_START_WORDS).with_detail(d);
         let stdin_keepalive = child.stdin.take().ok_or_else(|| io_err("no stdin pipe to cloak-sender"))?;
@@ -277,12 +278,15 @@ impl SenderSidecarClient {
         let f = |k: &str| ok.get(k).and_then(Value::as_str).unwrap_or("0").to_string();
         Ok(VeniceOnChainTokens { vvv_wei: f("vvvWei"), svvv_wei: f("svvvWei"), diem_wei: f("diemWei") }) }
     pub async fn read_arc_balance(&self, address: &str) -> Result<ArcBalanceSnapshot, DoorFailure> { ensure_valid_address(address, "Arc wallet address")?;
-        let ok = self.call_op(json!({ "op": "arc_status", "address": address }), |_| Ok(())).await?; Ok(ArcBalanceSnapshot {
-            chain_id: ok.get("chainId").and_then(Value::as_u64).unwrap_or(5042), block_number: ok.get("blockNumber").and_then(Value::as_u64).unwrap_or(0),
+        let ok = self.call_op(json!({ "op": "arc_status", "address": address }), |_| Ok(())).await?;
+        let gw_opt = |k: &str| ok.get(k).filter(|v| !v.is_null()).map(|v| parse_amount_u64(Some(v)));
+        let (gw_arc, gw_base, gw_eth) = (gw_opt("gatewayArcUnits"), gw_opt("gatewayBaseUnits"), gw_opt("gatewayEthUnits"));
+        let gateway_balances_available = ok.get("gatewayBalancesAvailable").and_then(Value::as_bool).unwrap_or_else(|| gw_arc.is_some() && gw_base.is_some() && gw_eth.is_some());
+        Ok(ArcBalanceSnapshot { chain_id: ok.get("chainId").and_then(Value::as_u64).unwrap_or(5042), block_number: ok.get("blockNumber").and_then(Value::as_u64).unwrap_or(0),
             native_wei: ok.get("nativeWei").and_then(Value::as_str).unwrap_or("0").into(), erc20_micro_usd: parse_amount_u64(ok.get("erc20Units")),
             base_usdc_micro_usd: ok.get("baseUsdcUnits").filter(|v| !v.is_null()).map(|v| parse_amount_u64(Some(v))),
-            gateway_arc_micro_usd: parse_amount_u64(ok.get("gatewayArcUnits")), gateway_base_micro_usd: parse_amount_u64(ok.get("gatewayBaseUnits")),
-            gateway_eth_micro_usd: parse_amount_u64(ok.get("gatewayEthUnits")), cctp_arc_to_base_fast_fee_bps: ok.get("cctpArcToBaseFastFeeBps").and_then(Value::as_u64), }) }
+            gateway_arc_micro_usd: gw_arc.unwrap_or(0), gateway_base_micro_usd: gw_base.unwrap_or(0), gateway_eth_micro_usd: gw_eth.unwrap_or(0), gateway_balances_available,
+            gateway_error: ok.get("gatewayError").and_then(Value::as_str).map(str::to_string), cctp_arc_to_base_fast_fee_bps: ok.get("cctpArcToBaseFastFeeBps").and_then(Value::as_u64), }) }
     pub async fn list_boundless_models(&self) -> Result<Vec<u8>, DoorFailure> { let ok = self.call_op(json!({ "op": "models" }), |_| Ok(())).await?;
         if let Some(s) = ok.get("models").and_then(Value::as_str) { return Ok(s.as_bytes().to_vec()); }
         ok.get("models").map(|v| serde_json::to_vec(v).map_err(|_| DoorFailure::invalid_upstream())).unwrap_or_else(|| Err(DoorFailure::invalid_upstream())) }

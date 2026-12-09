@@ -163,11 +163,12 @@ struct Compose: View {
             }
             VoiceMicButton(voice: chat.voice) { chat.voice.toggleDictation(currentDraft: { chat.draft }) { chat.draft = $0 } }.padding(.bottom, 2)
             if !llama && !agent && !Chat.isBlank(chat.draft) {
+                let mustRewrite = chat.requiresLocalRewrite(for: mode)
                 Button { ensureTargetSelected(); chat.openDraftCloudReview() } label: {
                     Image(systemName: "eye").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 28, height: 28)
                 }
-                .buttonStyle(.tactile(Circle(), pressScale: 0.92)).accessibilityLabel("Review cloud request").padding(.bottom, 2)
-                .tip("Review cloud request — inspect destination, outgoing text, replacements, included context, and spending before sending.")
+                .buttonStyle(.tactile(Circle(), pressScale: 0.92)).accessibilityLabel("Review cloud request").disabled(mustRewrite && !chat.canReword).padding(.bottom, 2)
+                .tip(mustRewrite ? "Rewrite locally and review cloud request before sending." : "Review cloud request — inspect destination, outgoing text, replacements, included context, and spending before sending.")
             }
             if running || answering, let conversation {
                 Button("Stop", systemImage: "stop.fill") { if llama { chat.stopAnswer(in: conversation.id) } else { chat.agent.stop(conversation.id) } }

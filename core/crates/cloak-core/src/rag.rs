@@ -243,7 +243,7 @@ pub fn read_source(directory: &Dir, path: &str) -> std::io::Result<Vec<u8>> { le
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "This source is not a text document.")); } Ok(bytes) }
 fn document_chunks(path: &Path, bytes: &[u8]) -> (MarkdownNoteMetadata, Vec<(usize, usize, String)>) {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase(); if ext == "pdf" { let mut chunks = Vec::new();
-        if let Ok(doc) = lopdf::Document::load_mem(bytes) { for (page, _) in doc.get_pages() { if let Ok(text) = doc.extract_text(&[page]) {
+        if let Ok(doc) = crate::attachments::safe_load_pdf(bytes) { for (page, _) in doc.get_pages().into_iter().take(200) { if let Ok(text) = doc.extract_text(&[page]) {
                     let chars: Vec<char> = text.trim().chars().collect();
                     for passage in chars.chunks(1600) { chunks.push((page as usize, page as usize, passage.iter().collect())); } } } }
         return (MarkdownNoteMetadata::default(), chunks); } let text = std::str::from_utf8(bytes).ok().filter(|s| !s.contains('\0')).unwrap_or("");
@@ -275,9 +275,11 @@ pub fn cosine_similarity_i8(query: &[f32], scale: f32, stored: &[u8]) -> f64 { i
 pub fn extract_safe_query_terms(query: &str) -> Vec<String> { let mut seen = HashSet::new();
     let mut terms: Vec<String> = query.split(|c: char| !(c.is_alphanumeric() || c == '_')).map(str::to_lowercase)
         .filter(|t| t.chars().count() >= 2 && !matches!(t.as_str(), "and" | "or" | "not" | "near") && seen.insert(t.clone())).collect(); terms.truncate(16); terms }
-fn make_focused_snippet(content: &str, terms: &[String], max_chars: usize) -> String { if content.chars().count() <= max_chars { return content.to_string(); }
-    let lower = content.to_lowercase(); let first_byte = terms.iter().filter_map(|t| lower.find(t)).min().unwrap_or(0);
-    let start = lower[..first_byte].chars().count().saturating_sub(max_chars / 4); let chars: Vec<char> = content.chars().collect(); let end = (start + max_chars).min(chars.len());
+fn make_focused_snippet(content: &str, terms: &[String], max_chars: usize) -> String { let chars: Vec<char> = content.chars().collect();
+    if chars.len() <= max_chars { return content.to_string(); } let lower = content.to_lowercase();
+    let first_byte = terms.iter().filter_map(|t| lower.find(t)).min().unwrap_or(0); let (mut acc, mut match_char) = (0usize, 0usize);
+    for (idx, ch) in chars.iter().enumerate() { if acc >= first_byte { match_char = idx; break; } acc += ch.to_lowercase().map(char::len_utf8).sum::<usize>(); match_char = idx + 1; }
+    let start = match_char.saturating_sub(max_chars / 4).min(chars.len()); let end = (start + max_chars).min(chars.len());
     let mut out = String::new(); if start > 0 { out.push_str("..."); } out.extend(&chars[start..end]); if end < chars.len() { out.push_str("..."); } out }
 pub struct RagWatcher { watcher: RecommendedWatcher, watched: Arc<Mutex<HashMap<String, PathBuf>>> }
 impl RagWatcher {
@@ -348,4 +350,5 @@ mod tests { use super::*;
             let emb = if text.contains("Zero-knowledge") { [0.95, 0.05, 0.0, 0.0] } else { [0.0, 0.05, 0.95, 0.0] }; idx.upsert_chunk_embedding(cid, &emb).unwrap(); }
         assert!(idx.chunks_missing_embeddings(10).unwrap().is_empty());
         // Pure semantic query with no lexical overlap still finds `crypto.md` via dense int8 RRF!
-        let sem = idx.hybrid_search(None, "privacy cryptography", Some(&[1.0, 0.0, 0.0, 0.0]), 5).unwrap(); assert!(!sem.is_empty() && sem[0].relative_path == "crypto.md"); } }
+        let sem = idx.hybrid_search(None, "privacy cryptography", Some(&[1.0, 0.0, 0.0, 0.0]), 5).unwrap(); assert!(!sem.is_empty() && sem[0].relative_path == "crypto.md");
+        assert!(make_focused_snippet(&format!("{} budget", "İ".repeat(1000)), &["budget".into()], 60).contains("budget")); } }

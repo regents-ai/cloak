@@ -110,4 +110,70 @@ struct HardeningV090Tests {
         #expect(seedCount >= 1)
         #expect(!scrubbedSeed.contains("abandon") && !scrubbedSeed.contains("accident"))
     }
+
+    @Test("M24: Deeply nested LaTeX falls back cleanly without stack overflow")
+    func latexDeepNestingGuard() {
+        let deepBraces = String(repeating: "{", count: 40_000) + "x" + String(repeating: "}", count: 40_000)
+        let deepRoots = String(repeating: "\\sqrt{", count: 200) + "x" + String(repeating: "}", count: 200)
+        #expect(LatexMath.parse(deepBraces) == [.text(deepBraces, style: .roman)] && LatexMath.parse(deepRoots) == [.text(deepRoots, style: .roman)])
+        #expect(LatexMath.inlineRuns("\\frac{1}{2}").map(\.text).joined() == "½")
+        var deepNode: LatexMath.Node = .symbol("x", italic: true); for _ in 0..<200 { deepNode = .group([deepNode]) }
+        #expect(LatexMath.inlineRuns(from: [deepNode]).map(\.text).joined() == "…")
+    }
+
+    @Test("M25: Corrupt Inbox, Voice Notes, and AI Profile stores quarantine and fail closed on save")
+    func corruptJSONStoresFailClosed() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appending(path: "cloak-m25-\(UUID().uuidString)", directoryHint: .isDirectory), bad = Data("{corrupt-json".utf8)
+        defer { try? fm.removeItem(at: root) }
+        let inboxDir = root.appending(path: "inbox", directoryHint: .isDirectory), voiceDir = root.appending(path: "voice", directoryHint: .isDirectory), profDir = root.appending(path: "profile", directoryHint: .isDirectory)
+        for (dir, name) in [(inboxDir, "items.json"), (voiceDir, "notes.json"), (profDir, "profile.json")] { try fm.createDirectory(at: dir, withIntermediateDirectories: true); try bad.write(to: dir.appending(path: name)) }
+        let inbox = PrivateInboxStore(folder: inboxDir), voice = VoiceNotesStore(folder: voiceDir), profile = PortableAIProfileStore(folder: profDir)
+        #expect(inbox.loadChecked().corruption?.quarantinedFile != nil && voice.loadChecked().corruption?.quarantinedFile != nil && profile.loadChecked().corruption?.quarantinedFile != nil)
+        #expect(throws: PrivateStoreError.self) { _ = try inbox.capture(body: "new note", source: .note) }
+        #expect(throws: PrivateStoreError.self) { _ = try voice.save(VoiceNote(title: "n", source: .liveMic, transcript: "hi")) }
+        #expect(throws: PrivateStoreError.self) { _ = try profile.addManualItem(category: .aboutMe, text: "fact") }
+        #expect((try? Data(contentsOf: inboxDir.appending(path: "items.json"))) == bad && (try? Data(contentsOf: voiceDir.appending(path: "notes.json"))) == bad && (try? Data(contentsOf: profDir.appending(path: "profile.json"))) == bad)
+    }
+
+    @Test("M20: Quick Bar Apple Intelligence budgeting preserves user question ahead of RAG and profile")
+    func quickBarAppleIntelligencePreservesQuestion() {
+        let q = "What exact Q3 pricing decision did we approve?", folders = String(repeating: "Folder excerpt context line.\n", count: 160), profile = String(repeating: "Profile preference item.\n", count: 80)
+        let b = AppleFoundationEngine.boundedPrompt(userPrompt: q, profileContext: profile, folderContext: folders)
+        let rawBound = AppleFoundationEngine.boundRawPrompt("[Local Folder Context (RAG)]\n\(folders)\n[/Local Folder Context]\n\n[Portable AI Profile (Local Only)]\n\(profile)\n[/Portable AI Profile]\n\n\(q)")
+        #expect(b.prompt.count <= AppleFoundationEngine.maxGroundedCharacters && b.prompt.contains(q) && b.truncatedContext)
+        #expect(rawBound.count <= AppleFoundationEngine.maxGroundedCharacters && rawBound.contains(q))
+    }
+
+    @Test("M21/M23/M42/M43/A15: Guarantees honesty, Surplus policy & analytics, and MCP audit folder permissions")
+    func guaranteesSurplusAndMCPAuditHardening() throws {
+        let ext = ChatGuaranteePosture.local(externalServerName: "Ollama", externalHost: "127.0.0.1")
+        #expect(!ChatGuaranteePosture.local(externalServerName: nil).isExternal && ext.isExternal && ext.summaryText == "External local server" && ext.rowDetail.contains("Ollama"))
+        #expect(ChatGuaranteePosture.tokenAccount(isVenice: true, venicePays: .key, isSurplus: false, surplusPays: .wallet).usesProviderAccount)
+        #expect(ChatGuaranteePosture.tokenAccount(isVenice: false, venicePays: .wallet, isSurplus: true, surplusPays: .key).usesProviderAccount && !ChatGuaranteePosture.tokenAccount(isVenice: false, venicePays: .wallet, isSurplus: true, surplusPays: .wallet).usesProviderAccount)
+        #expect(throws: SurplusStop.self) { try Surplus.enforceSpendPolicy(SpendPolicy(enabled: true, allowedNetworks: [.tempo, .arc])) }
+        var conv = Conversation(); conv.token = true; conv.tokenProvider = "surplus"; conv.surplus = SurplusChat(model: "claude-sonnet-4.5", pays: .wallet)
+        conv.turns = [Turn(original: "hi", reworded: nil, answer: "hello", cloudUsage: .forSurplusCompletion(pays: .wallet, buyerCostMicro: 12_500, promptTokens: 100, answerTokens: 50), answeredAt: .now)]
+        let summary = CloudSpendAnalytics.summarize(conversations: [conv], spendReceipts: [], timeframe: .thirtyDays, provider: .surplus)
+        #expect(summary.totalRequests == 1 && summary.walletStablecoinMicroUSD == 12_500 && summary.providerBreakdowns.first?.id == "surplus")
+        let fm = FileManager.default, dir = fm.temporaryDirectory.appending(path: "cloak-a15-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true); try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        let logFile = dir.appending(path: "custom.jsonl")
+        MCPAuditLogger(logURL: logFile).append(MCPAuditEntry(timestamp: "2026-12-09T00:00:00Z", serverName: "srv", direction: "request", method: "tools/call", toolName: "read", verdict: "allowed", secretKinds: [], redactionCount: 0, payloadSHA256Prefix: "abc", durationMicros: 1))
+        #expect((try fm.attributesOfItem(atPath: dir.path)[.posixPermissions] as? NSNumber)?.intValue == 0o755 && (try fm.attributesOfItem(atPath: logFile.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+
+    @Test("WL10: PermissionCenter reloads external CLI revocations before checking or saving")
+    @MainActor
+    func permissionCenterExternalRevocationReload() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "cloak-wl10-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let appID = UUID(), otherAppID = UUID(), runningApp = PermissionCenter(folder: dir)
+        let g = runningApp.grant(appID: appID, appName: "Codex", scopes: [.readAIProfile], duration: .untilRevoked)
+        PermissionCenter(folder: dir).revoke(grantID: g.id)
+        #expect(runningApp.activeGrants.isEmpty)
+        guard case .denied = await runningApp.authorize(appID: appID, appName: "Codex", scope: .readAIProfile, endpoint: "/v1/context/profile", purpose: "test") else { Issue.record("Expected external revocation to deny access"); return }
+        _ = runningApp.grant(appID: otherAppID, appName: "Other", scopes: [.readMemory], duration: .oneHour)
+        let reloaded = PermissionCenter(folder: dir); #expect(reloaded.activeGrants(for: appID).isEmpty && reloaded.activeGrants(for: otherAppID).count == 1)
+    }
 }

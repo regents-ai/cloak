@@ -79,10 +79,14 @@ const MUTATING_TOKENS: &[&str] = &[
     "write", "delete", "del", "remove", "rm", "unlink", "rmdir", "create", "add", "insert",
     "append", "mkdir", "touch", "update", "edit", "modify", "patch", "put", "post", "set",
     "reset", "push", "commit", "merge", "rebase", "cherry", "revert", "publish", "deploy",
-    "release", "exec", "execute", "run", "shell", "bash", "sh", "zsh", "eval", "spawn", "kill",
-    "send", "transfer", "pay", "sign", "approve", "revoke", "mint", "burn", "swap", "withdraw",
-    "drop", "truncate", "alter", "migrate", "chmod", "chown", "mv", "move", "rename", "close",
-    "archive", "closeissue", "openpr", "comment", "reply", "invite", "grant",
+    "release", "exec", "execute", "run", "shell", "bash", "sh", "zsh", "eval", "evaluate",
+    "spawn", "kill", "send", "transfer", "pay", "sign", "approve", "revoke", "mint", "burn",
+    "swap", "withdraw", "drop", "truncate", "alter", "migrate", "chmod", "chown", "mv", "move",
+    "rename", "close", "archive", "closeissue", "openpr", "comment", "reply", "invite", "grant",
+    "click", "dblclick", "type", "fill", "press", "drag", "navigate", "goto", "upload",
+    "install", "uninstall", "fork", "checkout", "stash", "submit", "trigger", "dispatch",
+    "start", "stop", "restart", "enable", "disable", "lock", "unlock", "import", "apply",
+    "save", "store", "clear", "purge", "wipe", "replace", "overwrite", "clone",
 ];
 
 fn normalize_tool_set(items: impl IntoIterator<Item = impl AsRef<str>>) -> HashSet<String> {
@@ -494,8 +498,12 @@ mod tests {
         for safe in ["read_file", "get_settings", "listPullRequests"] {
             assert!(!MCPFirewallPolicy::is_likely_mutating_tool(safe));
         }
-        for mutating in ["writeFile", "github_create_issue", "delete_branch", "run_command", "transfer_usdc", ""] {
-            assert!(MCPFirewallPolicy::is_likely_mutating_tool(mutating));
+        for mutating in [
+            "writeFile", "github_create_issue", "delete_branch", "run_command", "transfer_usdc", "",
+            "browser_evaluate", "browser_click", "browser_type", "browser_navigate", "browser_file_upload",
+            "puppeteer_evaluate", "upload_file", "fork_repository", "git_checkout", "install_package",
+        ] {
+            assert!(MCPFirewallPolicy::is_likely_mutating_tool(mutating), "expected mutating: {mutating}");
         }
     }
 

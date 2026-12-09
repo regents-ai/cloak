@@ -187,8 +187,16 @@ private struct DarkbloomResourceLimitsSection: View {
     let mode: DarkbloomMode
 
     private static let inUseComputeOptions = [(0, "Paused"), (25, "25%"), (50, "50%"), (100, "100%")]
+    private static let inUseBinaryOptions = [(0, "Paused"), (100, "Serve")]
     private static let idleComputeOptions = [(25, "25%"), (50, "50%"), (75, "75%"), (100, "100%")]
     private static let idleMinutesOptions = [2, 5, 10, 15, 30]
+    private var inUseBinaryBinding: Binding<Int> {
+        Binding(get: { settings.servingInUseComputePercent > 0 ? 100 : 0 }, set: {
+            settings.servingInUseComputePercent = $0
+            if $0 > 0, settings.servingInUseMaxRAMGB == 0 { settings.servingInUseMaxRAMGB = effectiveInUseRAMGB }
+            mode.evaluateQoS()
+        })
+    }
 
     private var totalRAMGB: Int { max(8, Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824)) }
     private var maxRAMCapGB: Int {
@@ -233,16 +241,17 @@ private struct DarkbloomResourceLimitsSection: View {
                     Label("In Use", systemImage: "laptopcomputer").font(.subheadline.weight(.semibold))
                     Spacer(minLength: 0)
                     if inUsePaused { StatusPill("Network paused", .off) }
-                    else { Text("Up to \(settings.servingInUseComputePercent)% · \(effectiveInUseRAMGB) GB").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                    else { Text(mode.supportsComputeCap ? "Up to \(settings.servingInUseComputePercent)% · \(effectiveInUseRAMGB) GB" : "Active · \(effectiveInUseRAMGB) GB RAM").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
                 }
-                LabeledContent("Max Compute") {
-                    Picker("In-Use Compute", selection: $settings.servingInUseComputePercent) {
-                        ForEach(Self.inUseComputeOptions, id: \.0) { Text($0.1).tag($0.0) }
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 248)
-                        .onChange(of: settings.servingInUseComputePercent) { _, newValue in
-                            if newValue > 0, settings.servingInUseMaxRAMGB == 0 { settings.servingInUseMaxRAMGB = effectiveInUseRAMGB }
-                            mode.evaluateQoS()
-                        }
+                LabeledContent(mode.supportsComputeCap ? "Max Compute" : "While Active") {
+                    if mode.supportsComputeCap {
+                        Picker("In-Use Compute", selection: $settings.servingInUseComputePercent) { ForEach(Self.inUseComputeOptions, id: \.0) { Text($0.1).tag($0.0) } }
+                            .pickerStyle(.segmented).labelsHidden().frame(width: 248)
+                            .onChange(of: settings.servingInUseComputePercent) { _, v in if v > 0, settings.servingInUseMaxRAMGB == 0 { settings.servingInUseMaxRAMGB = effectiveInUseRAMGB }; mode.evaluateQoS() }
+                    } else {
+                        Picker("In-Use Serving", selection: inUseBinaryBinding) { ForEach(Self.inUseBinaryOptions, id: \.0) { Text($0.1).tag($0.0) } }
+                            .pickerStyle(.segmented).labelsHidden().frame(width: 170)
+                    }
                 }
                 LabeledContent("Max RAM") {
                     if inUsePaused { Text("0 GB, paused in use").font(.callout).foregroundStyle(.secondary).monospacedDigit() }
@@ -264,16 +273,18 @@ private struct DarkbloomResourceLimitsSection: View {
                 HStack(spacing: 6) {
                     Label("Idle", systemImage: "moon.zzz").font(.subheadline.weight(.semibold))
                     Spacer(minLength: 0)
-                    Text("Up to \(settings.servingIdleComputePercent)% · \(effectiveIdleRAMGB) GB").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    Text(mode.supportsComputeCap ? "Up to \(settings.servingIdleComputePercent)% · \(effectiveIdleRAMGB) GB" : "Up to \(effectiveIdleRAMGB) GB RAM").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
                 SettingsMenuRow("Idle After", value: "\(settings.servingIdleAfterMinutes) min", selection: $settings.servingIdleAfterMinutes) {
                     ForEach(Self.idleMinutesOptions, id: \.self) { Text("\($0) min").tag($0) }
                 }.onChange(of: settings.servingIdleAfterMinutes) { _, _ in mode.evaluateQoS() }
-                LabeledContent("Max Compute") {
-                    Picker("Idle Compute", selection: $settings.servingIdleComputePercent) {
-                        ForEach(Self.idleComputeOptions, id: \.0) { Text($0.1).tag($0.0) }
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 248)
-                        .onChange(of: settings.servingIdleComputePercent) { _, _ in mode.evaluateQoS() }
+                if mode.supportsComputeCap {
+                    LabeledContent("Max Compute") {
+                        Picker("Idle Compute", selection: $settings.servingIdleComputePercent) {
+                            ForEach(Self.idleComputeOptions, id: \.0) { Text($0.1).tag($0.0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 248)
+                            .onChange(of: settings.servingIdleComputePercent) { _, _ in mode.evaluateQoS() }
+                    }
                 }
                 LabeledContent("Max RAM") {
                     HStack(spacing: 10) {
@@ -296,7 +307,7 @@ private struct DarkbloomResourceLimitsSection: View {
         } header: {
             HStack(spacing: 6) {
                 Text("Limits"); Spacer(minLength: 0)
-                if settings.servingIdleMaxRAMGB > 0 || settings.servingInUseComputePercent > 0 || settings.servingIdleComputePercent < 100 || settings.servingIdleAfterMinutes != 2 {
+                if settings.servingIdleMaxRAMGB > 0 || settings.servingInUseComputePercent > 0 || (mode.supportsComputeCap && settings.servingIdleComputePercent < 100) || settings.servingIdleAfterMinutes != 2 {
                     Button("Reset") {
                         settings.servingInUseComputePercent = 0; settings.servingInUseMaxRAMGB = 0
                         settings.servingIdleComputePercent = 100; settings.servingIdleMaxRAMGB = 0; settings.servingIdleAfterMinutes = 2
@@ -305,7 +316,7 @@ private struct DarkbloomResourceLimitsSection: View {
                 }
             }
         } footer: {
-            Text("Idle Max RAM sets which models can run on your \(totalRAMGB) GB Mac. By default, serving pauses while you use the Mac.").font(.caption).foregroundStyle(.secondary)
+            Text(mode.supportsComputeCap ? "Idle Max RAM sets which models can run on your \(totalRAMGB) GB Mac. By default, serving pauses while you use the Mac." : "Idle Max RAM sets which models can run on your \(totalRAMGB) GB Mac. Darkbloom enforces RAM caps and in-use pausing (not fractional GPU % limits).").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -329,7 +340,7 @@ private struct DarkbloomQoSSection: View {
                 }
             }
         } header: { Text("Auto-Pause") } footer: {
-            Text("Pauses network serving on battery or Low Power Mode, when the Mac runs hot, or in quiet hours, even with Settings closed.").font(.caption).foregroundStyle(.secondary)
+            Text("Pauses network serving on battery or Low Power Mode, when the Mac runs hot, or in quiet hours while Cloak is running. Quitting Cloak stops network serving whenever any Auto-Pause rule is on.").font(.caption).foregroundStyle(.secondary)
         }
     }
 

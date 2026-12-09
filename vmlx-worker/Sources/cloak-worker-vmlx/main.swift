@@ -81,18 +81,11 @@ struct CloakVmlxWorkerMain {
                 container = try await VLMModelFactory.shared.loadContainer(
                     from: directory, using: tokenizerLoader)
                 supportsImages = hasVisionProcessor
-            } else if isVisionBundle {
-                do {
-                    container = try await VLMModelFactory.shared.loadContainer(
-                        from: directory, using: tokenizerLoader)
-                    supportsImages = true
-                } catch {
-                    // Some bundles carry a `vision_config` block in config.json without shipping
-                    // vision weights (e.g. text-only JANGH2 conversions) — fall back cleanly to LLM.
-                    container = try await LLMModelFactory.shared.loadContainer(
-                        from: directory, using: tokenizerLoader)
-                    supportsImages = false
-                }
+            } else if isVisionBundle && hasVisionProcessor {
+                // Fail closed when a vision-capable bundle fails to load its vision projector.
+                container = try await VLMModelFactory.shared.loadContainer(
+                    from: directory, using: tokenizerLoader)
+                supportsImages = true
             } else {
                 container = try await LLMModelFactory.shared.loadContainer(
                     from: directory, using: tokenizerLoader)
