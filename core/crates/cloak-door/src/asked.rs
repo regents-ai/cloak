@@ -1,37 +1,30 @@
 //! Sanitized chat request validation, per-client rewording transcript cache, and SSE framing.
-
 use axum::http::StatusCode;
 use cloak_core::sha256;
 use serde_json::{Map, Value, json};
-
 use crate::cloud::cloak_stopped;
 use crate::error::DoorFailure;
 use crate::rewrite::{MAX_CHARACTERS, RewriteStop, characters, grouped};
 use crate::sender::fresh_64_hex_identity;
 use crate::server::Reworder;
-
 const ROLES: [&str; 6] = ["system", "developer", "user", "assistant", "tool", "function"];
 const MAX_MESSAGES: usize = 4096;
 const MAX_TRANSCRIPT: usize = 8 << 20;
-
 pub(crate) struct Asked {
     pub model: String,
     pub streaming: bool,
     messages: Vec<Message>,
 }
-
 struct Message {
     value: Value,
     digest: [u8; 32],
     user: bool,
     draft: Option<Draft>,
 }
-
 struct Draft {
     indices: Option<Vec<usize>>,
     texts: Vec<String>,
 }
-
 impl Asked {
     pub fn read(bytes: &[u8]) -> Result<Self, DoorFailure> {
         let Ok(Value::Object(mut values)) = serde_json::from_slice::<Value>(bytes) else {
@@ -74,12 +67,10 @@ impl Asked {
         }).collect::<Result<_, _>>()?;
         Ok(Self { model, streaming, messages })
     }
-
     pub fn drafts(&self) -> usize {
         self.messages.iter().filter(|m| m.draft.is_some()).count()
     }
 }
-
 fn select(message: &Value) -> Result<Option<Draft>, DoorFailure> {
     let draft = match message.get("content") {
         Some(Value::String(t)) if t.trim().is_empty() => return Ok(None),
@@ -118,11 +109,8 @@ fn select(message: &Value) -> Result<Option<Draft>, DoorFailure> {
         }
         _ => return Err(DoorFailure::invalid("Each user message needs its content: text, or a list of parts.")),
     };
-    let count = characters(&draft.texts);
-    if count > MAX_CHARACTERS { return Err(too_long(count)); }
     Ok(Some(draft))
 }
-
 impl Draft {
     fn message(&self, message: &Value, reworded: Vec<String>) -> Option<Value> {
         if reworded.len() != self.texts.len() { return None; }
@@ -139,15 +127,12 @@ impl Draft {
         Some(msg)
     }
 }
-
 #[derive(Default)]
 pub(crate) struct Memory {
     identity: Option<String>,
     transcript: Vec<Entry>,
 }
-
 struct Entry { digest: [u8; 32], user: Option<Value> }
-
 impl Memory {
     pub async fn rewrite(&mut self, asked: &Asked, reword: &Reworder) -> Result<(String, Vec<Value>), DoorFailure> {
         let continues = self.transcript.len() <= asked.messages.len()
@@ -166,7 +151,11 @@ impl Memory {
             let replay = continues.then(|| self.transcript.get(index)).flatten().and_then(|e| e.user.clone());
             let user = match (replay, &message.draft) {
                 (Some(r), _) => r,
-                (None, Some(draft)) => draft.message(&message.value, reword(draft.texts.clone()).await?).ok_or(RewriteStop::Refused)?,
+                (None, Some(draft)) => {
+                    let count = characters(&draft.texts);
+                    if count > MAX_CHARACTERS { return Err(too_long(count)); }
+                    draft.message(&message.value, reword(draft.texts.clone()).await?).ok_or(RewriteStop::Refused)?
+                }
                 (None, None) => message.value.clone(),
             };
             size += serde_json::to_vec(&user).unwrap_or_default().len();
@@ -180,9 +169,7 @@ impl Memory {
         self.transcript = transcript;
         Ok((identity, messages))
     }
-
     pub fn rotate_identity(&mut self) { self.identity = None; }
-
     pub fn reworded(&self) -> Option<String> {
         let user = self.transcript.iter().rev().find_map(|e| e.user.as_ref())?;
         match user.get("content")? {
@@ -199,13 +186,11 @@ impl Memory {
         }
     }
 }
-
 fn too_long(characters: usize) -> DoorFailure {
     DoorFailure::new(StatusCode::PAYLOAD_TOO_LARGE, "input_too_long",
         format!("This message is {} characters long, over the limit of {} characters. Shorten it and try again.",
                 grouped(characters), grouped(MAX_CHARACTERS)))
 }
-
 impl From<RewriteStop> for DoorFailure {
     fn from(stop: RewriteStop) -> Self {
         match stop {
@@ -216,7 +201,6 @@ impl From<RewriteStop> for DoorFailure {
         }
     }
 }
-
 pub(crate) fn with_messages(body: &[u8], messages: Vec<Value>) -> Result<Vec<u8>, DoorFailure> {
     let Ok(Value::Object(mut m)) = serde_json::from_slice::<Value>(body) else {
         return Err(DoorFailure::invalid("The body must be a JSON object."));
@@ -224,7 +208,6 @@ pub(crate) fn with_messages(body: &[u8], messages: Vec<Value>) -> Result<Vec<u8>
     m.insert("messages".into(), Value::Array(messages));
     Ok(serde_json::to_vec(&m).unwrap_or_default())
 }
-
 pub(crate) fn outbound(body: &[u8], model: &str) -> Result<Vec<u8>, DoorFailure> {
     let Ok(Value::Object(mut m)) = serde_json::from_slice::<Value>(body) else {
         return Err(DoorFailure::invalid("The body must be a JSON object."));
@@ -234,7 +217,6 @@ pub(crate) fn outbound(body: &[u8], model: &str) -> Result<Vec<u8>, DoorFailure>
     m.remove("stream_options");
     Ok(serde_json::to_vec(&m).unwrap_or_default())
 }
-
 pub(crate) fn answer(completion: Vec<u8>, streaming: bool) -> Result<(&'static str, Vec<u8>), DoorFailure> {
     let Ok(Value::Object(mut chunk)) = serde_json::from_slice::<Value>(&completion) else {
         return Err(DoorFailure::invalid_upstream());
@@ -252,7 +234,6 @@ pub(crate) fn answer(completion: Vec<u8>, streaming: bool) -> Result<(&'static s
     body.extend_from_slice(b"\n\ndata: [DONE]\n\n");
     Ok(("text/event-stream", body))
 }
-
 fn delta_choice(mut choice: Map<String, Value>) -> Value {
     let mut delta = match choice.remove("message") {
         Some(Value::Object(m)) => m,
@@ -266,11 +247,9 @@ fn delta_choice(mut choice: Map<String, Value>) -> Value {
     choice.insert("delta".into(), Value::Object(delta));
     Value::Object(choice)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn read_user(message: Value) -> Result<Asked, DoorFailure> {
         Asked::read(&serde_json::to_vec(&json!({"model": "cloak-local", "messages": [message]})).unwrap())
     }
@@ -278,10 +257,9 @@ mod tests {
         let f = read_user(message).err().expect("the door refuses it");
         (f.status, f.code)
     }
-
     #[test]
     fn user_content_the_mac_would_not_send_is_refused() {
-        let (invalid, too_long) = ((StatusCode::BAD_REQUEST, "invalid_request_error"), (StatusCode::PAYLOAD_TOO_LARGE, "input_too_long"));
+        let invalid = (StatusCode::BAD_REQUEST, "invalid_request_error");
         for content in [
             json!(42), json!({"text": "hello"}), json!(["hello"]), json!([{"type": "text"}]),
             json!([{"type": "text", "text": 7}]), json!([{"text": "a part with no type"}]),
@@ -294,11 +272,23 @@ mod tests {
             assert_eq!(refusal(json!({"role": "user", "content": content})), invalid, "{content}");
         }
         assert_eq!(refusal(json!({"role": "user"})), invalid);
-        assert_eq!(refusal(json!({"role": "user", "content": "\u{e9}".repeat(10_001)})), too_long);
+        // >10,000-char messages are accepted by Asked::read (so non-rewording routes like Local/NEAR work).
+        assert!(read_user(json!({"role": "user", "content": "\u{e9}".repeat(15_000)})).is_ok());
         let split = json!([{"type": "text", "text": "a".repeat(6_000)}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}, {"type": "text", "text": "b".repeat(4_001)}]);
-        assert_eq!(refusal(json!({"role": "user", "content": split})), too_long);
+        assert!(read_user(json!({"role": "user", "content": split})).is_ok());
     }
-
+    #[tokio::test]
+    async fn memory_rewrite_refuses_messages_over_10000_chars() {
+        let reword: Reworder = std::sync::Arc::new(|t| Box::pin(async move { Ok(t) }));
+        for content in [
+            json!("\u{e9}".repeat(10_001)),
+            json!([{"type": "text", "text": "a".repeat(6_000)}, {"type": "text", "text": "b".repeat(4_001)}]),
+        ] {
+            let asked = read_user(json!({"role": "user", "content": content})).unwrap();
+            let err = Memory::default().rewrite(&asked, &reword).await.unwrap_err();
+            assert_eq!((err.status, err.code), (StatusCode::PAYLOAD_TOO_LARGE, "input_too_long"));
+        }
+    }
     #[test]
     fn user_content_the_mac_sends_is_read() {
         let parts = json!([

@@ -1,5 +1,4 @@
 package main
-
 import (
 	"context"
 	"crypto/subtle"
@@ -11,10 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-
 	"rsc.io/qr"
 )
-
 type server struct {
 	*service
 	mu                        sync.Mutex
@@ -32,12 +29,10 @@ type server struct {
 	ModelBridgeCallback       ModelBridgeCallback
 	YieldDarkbloomForMeshTurn DarkbloomYieldCallback
 }
-
 func auth(r *http.Request, hash string) bool {
 	v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	return ok && validToken(v) && hash != "" && subtle.ConstantTimeCompare([]byte(digest(v)), []byte(hash)) == 1
 }
-
 func (s *server) pairedDeviceLocked(r *http.Request) (device, bool) {
 	for _, d := range s.store.data.pairedDevices() {
 		if auth(r, d.Hash) {
@@ -46,14 +41,12 @@ func (s *server) pairedDeviceLocked(r *http.Request) (device, bool) {
 	}
 	return device{}, false
 }
-
 func (s *server) pairedHashLocked(r *http.Request) (string, bool) {
 	if d, ok := s.pairedDeviceLocked(r); ok {
 		return d.Hash, true
 	}
 	return "", false
 }
-
 func (s *server) requirePairedDeviceLocked(w http.ResponseWriter, r *http.Request) (device, bool) {
 	s.mu.Lock()
 	if d, ok := s.pairedDeviceLocked(r); ok {
@@ -63,13 +56,11 @@ func (s *server) requirePairedDeviceLocked(w http.ResponseWriter, r *http.Reques
 	http.Error(w, "device not paired", 401)
 	return device{}, false
 }
-
 // requirePairedLocked acquires s.mu and validates the paired bearer token; on failure it writes 401 and unlocks.
 func (s *server) requirePairedLocked(w http.ResponseWriter, r *http.Request) (string, bool) {
 	d, ok := s.requirePairedDeviceLocked(w, r)
 	return d.Hash, ok
 }
-
 // requirePaired validates the paired bearer token without holding s.mu across body reads.
 func (s *server) requirePaired(w http.ResponseWriter, r *http.Request) bool {
 	if _, ok := s.requirePairedLocked(w, r); !ok {
@@ -78,7 +69,6 @@ func (s *server) requirePaired(w http.ResponseWriter, r *http.Request) bool {
 	s.mu.Unlock()
 	return true
 }
-
 func decode(w http.ResponseWriter, r *http.Request, to any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	if strict(r.Body, to) != nil {
@@ -87,7 +77,6 @@ func decode(w http.ResponseWriter, r *http.Request, to any) bool {
 	}
 	return true
 }
-
 func reply(w http.ResponseWriter, code int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -95,7 +84,6 @@ func reply(w http.ResponseWriter, code int, data any) {
 		_ = json.NewEncoder(w).Encode(data)
 	}
 }
-
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Header.Get("Origin") != "" {
@@ -107,6 +95,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch p := strings.TrimPrefix(r.URL.Path, "/v1"); {
+	case p == "/probe":
+		s.serveProbe(w, r)
+		return
 	case p == "/wallets/summary":
 		s.serveWalletsSummary(w, r)
 		return
@@ -132,7 +123,6 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveControl(w, r, strings.TrimPrefix(p, "/control/"))
 		return
 	}
-
 	// Read bounded body before locking so a slow sender cannot block desktop actions.
 	var body any
 	var pair struct {
@@ -151,7 +141,6 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if body != nil && !decode(w, r, body) {
 		return
 	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	db := s.store.data
@@ -188,7 +177,6 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "device not paired", 401)
 		return
 	}
-
 	var err error
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/v1/device":
@@ -259,7 +247,6 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(204)
 }
-
 type command struct {
 	Command           string               `json:"command"`
 	Server            string               `json:"server,omitempty"`
@@ -279,7 +266,6 @@ type command struct {
 	Approval          *approvalCreateInput `json:"approval,omitempty"`
 	GuardianBundle    *guardianBundle      `json:"guardianBundle,omitempty"`
 }
-
 type pairedDeviceSummary struct {
 	Name         string   `json:"name"`
 	ID           string   `json:"id"`
@@ -287,7 +273,6 @@ type pairedDeviceSummary struct {
 	Capabilities []string `json:"capabilities"`
 	HasPublicKey bool     `json:"hasPublicKey,omitempty"`
 }
-
 type status struct {
 	SharedFolders     []string              `json:"sharedFolders,omitempty"`
 	Name              string                `json:"name,omitempty"`
@@ -301,7 +286,6 @@ type status struct {
 	HasGuardianBundle bool                  `json:"hasGuardianBundle,omitempty"`
 	TailscaleOrigin   string                `json:"tailscaleOrigin,omitempty"`
 }
-
 func (s *server) control(c command) (any, error) {
 	if c.Command == "companion-stream-chunk" {
 		s.mu.Lock()
@@ -349,8 +333,14 @@ func (s *server) control(c command) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if ts := strings.TrimRight(c.Server, "/"); ts != "" && ts != db.TailscaleOrigin {
-			db.TailscaleOrigin = ts
+		ts, dirty := strings.TrimRight(c.Server, "/"), false
+		if ts != "" && ts != db.TailscaleOrigin {
+			db.TailscaleOrigin, dirty = ts, true
+		}
+		if c.Fingerprint != "" && c.Fingerprint != db.Fingerprint {
+			db.Fingerprint, dirty = c.Fingerprint, true
+		}
+		if dirty {
 			if err := s.store.save(db); err != nil {
 				return nil, err
 			}
@@ -401,7 +391,7 @@ func (s *server) control(c command) (any, error) {
 		}
 		next := db
 		if len(db.pairedDevices()) == 0 {
-			next = disk{Seen: map[string]string{}, TailscaleOrigin: db.TailscaleOrigin}
+			next = disk{Seen: map[string]string{}, TailscaleOrigin: db.TailscaleOrigin, Fingerprint: db.Fingerprint}
 		}
 		next.addDevice(s.pending.device)
 		if err := s.store.save(next); err != nil {
@@ -482,5 +472,4 @@ func (s *server) control(c command) (any, error) {
 	}
 	return struct{}{}, s.store.save(db)
 }
-
 func validTokenHash(h string) bool { return len(h) == 64 }

@@ -6,14 +6,12 @@
 //! 2. Zero Privy secrets in desktop binaries; device-bound session token sealed via [`SecretStore`].
 //! 3. Single-use expiring QR challenges bound to Ed25519 + X25519 + PKCE S256 (300s TTL).
 //! 4. Strict custody isolation: linked Privy wallets are read-only informational records in v1.
-
 use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Client, Url, redirect};
 use ring::{
@@ -24,21 +22,17 @@ use ring::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
-
 use crate::{
     security_profile::SecurityProfile,
     storage::{SecretStore, StorageError, write_owner_only_atomically},
 };
-
 pub const DEFAULT_REGENTS_API_BASE: &str = "https://regents.sh";
 pub const DEFAULT_REGENTS_LINK_TTL_SECS: i64 = 300;
 pub const REGENTS_LINK_SIGN_DOMAIN: &str = "cloak-regents-link-v1";
 const SEALED_ENTROPY: &[u8] = b"sh.regents.cloak.regents-account.v1";
 const SESSION_FILENAME: &str = "regents-account.sealed";
-
 /// Frozen v1 scopes requested during QR / browser device linking.
 pub const DEFAULT_V1_SCOPES: &[&str] = &["identity:read", "devices:pair", "wallets:read"];
-
 #[derive(Debug, Error)]
 pub enum RegentsAccountError {
     #[error("{0}")]
@@ -62,7 +56,6 @@ pub enum RegentsAccountError {
     #[error("Filesystem error: {0}")]
     Io(#[from] std::io::Error),
 }
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkedPrivyWallet {
@@ -72,7 +65,6 @@ pub struct LinkedPrivyWallet {
     /// Always `true` in v1 — read-only informational display, never signing authority.
     pub read_only: bool,
 }
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkedRegentsDevice {
@@ -82,7 +74,6 @@ pub struct LinkedRegentsDevice {
     pub box_pub_key_b64_url: String,
     pub last_seen_at_unix: i64,
 }
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegentsAccountSummary {
@@ -94,7 +85,6 @@ pub struct RegentsAccountSummary {
     #[serde(default)]
     pub linked_devices: Vec<LinkedRegentsDevice>,
 }
-
 /// Active QR / browser PKCE challenge held in memory while waiting for iOS or web approval.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,7 +102,6 @@ pub struct PendingDeviceLink {
     pub device_signing_pub_key_b64_url: String,
     pub device_box_pub_key_b64_url: String,
 }
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DeviceLinkPollStatus {
@@ -122,7 +111,6 @@ pub enum DeviceLinkPollStatus {
     Expired,
     Consumed,
 }
-
 /// Public, secret-free UI snapshot returned over IPC to Swift / Tauri frontends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,7 +123,6 @@ pub struct RegentsAccountStatusDto {
     pub account: Option<RegentsAccountSummary>,
     pub session_expires_at_unix: Option<i64>,
 }
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SealedRegentsSession {
@@ -147,19 +134,56 @@ struct SealedRegentsSession {
     device_box_pub_key_b64_url: String,
     account: RegentsAccountSummary,
 }
-
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegentsDirectoryEntry {
+    pub device_id: String, pub platform: String, pub label: String,
+    #[serde(default)] pub tailscale_origin: Option<String>,
+    #[serde(default)] pub fingerprint: Option<String>,
+    #[serde(default)] pub active_at_keyboard: Option<bool>,
+    #[serde(default)] pub idle_seconds: Option<u64>,
+    #[serde(default)] pub last_seen_at_unix: i64,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegentsDirectoryResponse { #[serde(default)] pub devices: Vec<RegentsDirectoryEntry> }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegentsInboxItem {
+    pub id: String, pub kind: String, pub title: String, pub summary: String, pub status: String,
+    #[serde(default)] pub device_id: Option<String>,
+    #[serde(default)] pub created_at_unix: i64,
+    #[serde(default)] pub expires_at_unix: Option<i64>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegentsInboxResponse { #[serde(default)] pub items: Vec<RegentsInboxItem> }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegentsInboxApprovalRequest {
+    pub kind: String, pub title: String, pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub amount_micro_usd: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub formatted_amount: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub ttl_seconds: Option<u64>,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PresencePayload {
+    active_at_keyboard: bool,
+    #[serde(skip_serializing_if = "Option::is_none")] idle_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")] tailscale_origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] fingerprint: Option<String>,
+}
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StartDeviceLinkPayload {
-    device_label: String,
-    platform: String,
-    cloak_version: String,
-    device_signing_pub_key_b64_url: String,
-    device_box_pub_key_b64_url: String,
-    pkce_challenge_s256: String,
-    requested_scopes: Vec<String>,
+    device_label: String, platform: String, cloak_version: String,
+    device_signing_pub_key_b64_url: String, device_box_pub_key_b64_url: String,
+    pkce_challenge_s256: String, requested_scopes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] tailscale_origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] fingerprint: Option<String>,
 }
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StartDeviceLinkWireReply {
@@ -170,11 +194,9 @@ struct StartDeviceLinkWireReply {
     poll_interval_seconds: u64,
     expires_at_unix: i64,
 }
-
 fn default_poll_interval() -> u64 {
     2
 }
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PollDeviceLinkPayload {
@@ -182,7 +204,6 @@ struct PollDeviceLinkPayload {
     pkce_verifier: String,
     device_signature_b64_url: String,
 }
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PollDeviceLinkWireReply {
@@ -198,13 +219,11 @@ struct PollDeviceLinkWireReply {
     #[serde(default)]
     account: Option<RegentsAccountSummary>,
 }
-
 fn force_read_only_wallets(account: &mut RegentsAccountSummary) {
     for w in &mut account.linked_wallets {
         w.read_only = true;
     }
 }
-
 /// Generates a fresh 32-byte URL-safe PKCE verifier and its `S256` challenge.
 pub fn generate_pkce_pair() -> Result<(Zeroizing<String>, String), RegentsAccountError> {
     let mut raw = [0u8; 32];
@@ -215,17 +234,14 @@ pub fn generate_pkce_pair() -> Result<(Zeroizing<String>, String), RegentsAccoun
     let challenge = compute_pkce_s256_challenge(&verifier);
     Ok((verifier, challenge))
 }
-
 /// Computes `BASE64URL_NOPAD(SHA256(verifier))` per RFC 7636.
 pub fn compute_pkce_s256_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, verifier.as_bytes()).as_ref())
 }
-
 /// Canonical domain-separated message signed by the Desktop Ed25519 device key during `poll`.
 pub fn canonical_link_poll_message(link_id: &str, pkce_verifier: &str) -> String {
     format!("{REGENTS_LINK_SIGN_DOMAIN}:{link_id}:{pkce_verifier}")
 }
-
 /// Verifies an Ed25519 device-link poll signature (used by tests & backend parity checks).
 pub fn verify_link_poll_signature(
     device_signing_pub_key_b64_url: &str,
@@ -244,7 +260,6 @@ pub fn verify_link_poll_signature(
         .verify(msg.as_bytes(), &sig_bytes)
         .is_ok()
 }
-
 /// Enforces Cloak's fail-closed `SecurityProfile` boundary before any Regents/Privy call.
 pub fn assert_profile_allows_regents_account(
     profile: SecurityProfile,
@@ -255,7 +270,15 @@ pub fn assert_profile_allows_regents_account(
         Err(RegentsAccountError::ProfileBlocked(profile.refusal_message("Regents Account (Privy)")))
     }
 }
-
+fn validate_optional_tailscale_origin(raw: Option<&str>) -> Result<Option<String>, RegentsAccountError> {
+    let Some(t) = raw.map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
+    let u = Url::parse(t).map_err(|e| RegentsAccountError::InvalidEndpoint(e.to_string()))?;
+    let host_ok = u.host_str().is_some_and(|h| { let l = h.to_ascii_lowercase(); l.ends_with(".ts.net") && l.len() > ".ts.net".len() });
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() || u.query().is_some() || u.fragment().is_some() || !matches!(u.path(), "" | "/") || !host_ok {
+        return Err(RegentsAccountError::InvalidEndpoint("tailscaleOrigin must be an https://*.ts.net origin.".into()));
+    }
+    Ok(Some(t.trim_end_matches('/').to_owned()))
+}
 fn validate_api_base(raw_base: &str, allow_loopback_http: bool) -> Result<Url, RegentsAccountError> {
     let url = Url::parse(raw_base.trim())
         .map_err(|e| RegentsAccountError::InvalidEndpoint(e.to_string()))?;
@@ -268,7 +291,6 @@ fn validate_api_base(raw_base: &str, allow_loopback_http: bool) -> Result<Url, R
         _ => Err(RegentsAccountError::HttpsRequired),
     }
 }
-
 /// Cross-platform manager for Cloak's optional Privy Regents Account QR/PKCE link.
 pub struct RegentsAccountManager {
     api_base: Url,
@@ -278,12 +300,10 @@ pub struct RegentsAccountManager {
     client: Client,
     clock_override_unix: Option<i64>,
 }
-
 impl RegentsAccountManager {
     pub fn new(data_dir: impl AsRef<Path>, secret_store: SecretStore) -> Result<Self, RegentsAccountError> {
         Self::with_api_base(data_dir, secret_store, DEFAULT_REGENTS_API_BASE, false)
     }
-
     pub fn with_api_base(
         data_dir: impl AsRef<Path>,
         secret_store: SecretStore,
@@ -305,23 +325,19 @@ impl RegentsAccountManager {
             clock_override_unix: None,
         })
     }
-
     pub fn set_clock_override_unix(&mut self, unix_secs: Option<i64>) {
         self.clock_override_unix = unix_secs;
     }
-
     fn now_unix(&self) -> i64 {
         self.clock_override_unix.unwrap_or_else(|| {
             SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
         })
     }
-
     fn endpoint_url(&self, path: &str) -> Result<Url, RegentsAccountError> {
         let joined = self.api_base.join(path).map_err(|e| RegentsAccountError::InvalidEndpoint(e.to_string()))?;
         validate_api_base(joined.as_str(), self.allow_loopback_http_for_tests)?;
         Ok(joined)
     }
-
     fn load_sealed_session(&self) -> Result<Option<SealedRegentsSession>, RegentsAccountError> {
         let bytes = match fs::read(&self.session_path) {
             Ok(b) => b,
@@ -333,14 +349,12 @@ impl RegentsAccountManager {
             .map_err(|e| RegentsAccountError::Protocol(format!("corrupt sealed session: {e}")))?;
         Ok(Some(session))
     }
-
     fn save_sealed_session(&self, session: &SealedRegentsSession) -> Result<(), RegentsAccountError> {
         let plain = Zeroizing::new(serde_json::to_vec(session).map_err(|e| RegentsAccountError::Protocol(e.to_string()))?);
         let sealed = self.secret_store.protect(&plain, SEALED_ENTROPY)?;
         write_owner_only_atomically(&self.session_path, &sealed)?;
         Ok(())
     }
-
     fn wipe_local_session(&self) -> Result<(), RegentsAccountError> {
         match fs::remove_file(&self.session_path) {
             Ok(()) => Ok(()),
@@ -348,7 +362,6 @@ impl RegentsAccountManager {
             Err(e) => Err(RegentsAccountError::Io(e)),
         }
     }
-
     async fn send_checked(&self, req: reqwest::RequestBuilder) -> Result<(u16, reqwest::Response), RegentsAccountError> {
         let resp = req.send().await.map_err(|e| RegentsAccountError::Network(e.to_string()))?;
         let status = resp.status().as_u16();
@@ -357,7 +370,6 @@ impl RegentsAccountManager {
         }
         Ok((status, resp))
     }
-
     /// Reads current status strictly locally (zero network calls).
     pub fn status(&self, profile: SecurityProfile) -> Result<RegentsAccountStatusDto, RegentsAccountError> {
         let allowed = profile.allows_cloud_integrations();
@@ -384,66 +396,45 @@ impl RegentsAccountManager {
             }),
         }
     }
-
-    /// Starts a new 5-minute QR / browser PKCE device-link challenge (`All modes` only).
     pub async fn start_device_link(
-        &self,
-        profile: SecurityProfile,
-        device_label: &str,
-        platform: &str,
-        cloak_version: &str,
+        &self, profile: SecurityProfile, device_label: &str, platform: &str, cloak_version: &str,
+    ) -> Result<PendingDeviceLink, RegentsAccountError> {
+        self.start_device_link_with_metadata(profile, device_label, platform, cloak_version, None, None).await
+    }
+    pub async fn start_device_link_with_metadata(
+        &self, profile: SecurityProfile, device_label: &str, platform: &str, cloak_version: &str,
+        tailscale_origin: Option<&str>, fingerprint: Option<&str>,
     ) -> Result<PendingDeviceLink, RegentsAccountError> {
         assert_profile_allows_regents_account(profile)?;
-
+        let tailscale_origin = validate_optional_tailscale_origin(tailscale_origin)?;
+        let fingerprint = fingerprint.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let rng = SystemRandom::new();
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)
-            .map_err(|_| RegentsAccountError::Crypto("Ed25519 keygen failed".into()))?;
-        let signing_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
-            .map_err(|_| RegentsAccountError::Crypto("Ed25519 parse failed".into()))?;
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| RegentsAccountError::Crypto("Ed25519 keygen failed".into()))?;
+        let signing_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| RegentsAccountError::Crypto("Ed25519 parse failed".into()))?;
         let device_signing_pub_key_b64_url = URL_SAFE_NO_PAD.encode(signing_pair.public_key().as_ref());
-
         let box_pub = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng)
             .map_err(|_| RegentsAccountError::Crypto("X25519 keygen failed".into()))?
-            .compute_public_key()
-            .map_err(|_| RegentsAccountError::Crypto("X25519 pubkey failed".into()))?;
+            .compute_public_key().map_err(|_| RegentsAccountError::Crypto("X25519 pubkey failed".into()))?;
         let device_box_pub_key_b64_url = URL_SAFE_NO_PAD.encode(box_pub.as_ref());
-
         let (pkce_verifier, pkce_challenge_s256) = generate_pkce_pair()?;
         let requested_scopes: Vec<String> = DEFAULT_V1_SCOPES.iter().map(|s| (*s).to_owned()).collect();
-
         let payload = StartDeviceLinkPayload {
-            device_label: device_label.trim().to_owned(),
-            platform: platform.trim().to_owned(),
-            cloak_version: cloak_version.trim().to_owned(),
-            device_signing_pub_key_b64_url: device_signing_pub_key_b64_url.clone(),
-            device_box_pub_key_b64_url: device_box_pub_key_b64_url.clone(),
-            pkce_challenge_s256,
-            requested_scopes: requested_scopes.clone(),
+            device_label: device_label.trim().to_owned(), platform: platform.trim().to_owned(), cloak_version: cloak_version.trim().to_owned(),
+            device_signing_pub_key_b64_url: device_signing_pub_key_b64_url.clone(), device_box_pub_key_b64_url: device_box_pub_key_b64_url.clone(),
+            pkce_challenge_s256, requested_scopes: requested_scopes.clone(), tailscale_origin, fingerprint,
         };
-
         let url = self.endpoint_url("/api/v1/cloak/device-link/start")?;
         let (status, resp) = self.send_checked(self.client.post(url).json(&payload)).await?;
-        if status >= 400 {
-            return Err(RegentsAccountError::Network(format!("device-link/start returned HTTP {status}")));
-        }
-
+        if status >= 400 { return Err(RegentsAccountError::Network(format!("device-link/start returned HTTP {status}"))); }
         let wire: StartDeviceLinkWireReply = resp.json().await.map_err(|e| RegentsAccountError::Protocol(e.to_string()))?;
         validate_api_base(&wire.qr_url, self.allow_loopback_http_for_tests)?;
-
         Ok(PendingDeviceLink {
-            link_id: wire.link_id,
-            short_code: wire.short_code,
-            qr_url: wire.qr_url,
-            poll_interval_seconds: wire.poll_interval_seconds.clamp(1, 30),
-            expires_at_unix: wire.expires_at_unix,
-            requested_scopes,
-            pkce_verifier,
-            ed25519_pkcs8: Zeroizing::new(pkcs8.as_ref().to_vec()),
-            device_signing_pub_key_b64_url,
-            device_box_pub_key_b64_url,
+            link_id: wire.link_id, short_code: wire.short_code, qr_url: wire.qr_url,
+            poll_interval_seconds: wire.poll_interval_seconds.clamp(1, 30), expires_at_unix: wire.expires_at_unix,
+            requested_scopes, pkce_verifier, ed25519_pkcs8: Zeroizing::new(pkcs8.as_ref().to_vec()),
+            device_signing_pub_key_b64_url, device_box_pub_key_b64_url,
         })
     }
-
     /// Polls a pending QR / browser challenge with PKCE verifier + Ed25519 device signature.
     pub async fn poll_device_link(
         &self,
@@ -454,7 +445,6 @@ impl RegentsAccountManager {
         if self.now_unix() >= pending.expires_at_unix {
             return Err(RegentsAccountError::ChallengeExpired);
         }
-
         let signing_pair = Ed25519KeyPair::from_pkcs8(&pending.ed25519_pkcs8)
             .map_err(|_| RegentsAccountError::Crypto("Ed25519 reload failed".into()))?;
         let msg = canonical_link_poll_message(&pending.link_id, &pending.pkce_verifier);
@@ -463,13 +453,11 @@ impl RegentsAccountManager {
             pkce_verifier: pending.pkce_verifier.as_str().to_owned(),
             device_signature_b64_url: URL_SAFE_NO_PAD.encode(signing_pair.sign(msg.as_bytes()).as_ref()),
         };
-
         let url = self.endpoint_url("/api/v1/cloak/device-link/poll")?;
         let (status, resp) = self.send_checked(self.client.post(url).json(&payload)).await?;
         if status == 410 {
             return Ok(DeviceLinkPollStatus::Expired);
         }
-
         let wire: PollDeviceLinkWireReply = resp.json().await.map_err(|e| RegentsAccountError::Protocol(e.to_string()))?;
         match wire.status.as_str() {
             "pending" => Ok(DeviceLinkPollStatus::Pending {
@@ -498,7 +486,6 @@ impl RegentsAccountManager {
             other => Err(RegentsAccountError::Protocol(format!("unknown poll status: {other}"))),
         }
     }
-
     /// Refreshes the linked Regents account summary & paired iOS/Web devices (`All modes` only).
     pub async fn refresh_summary(
         &self,
@@ -508,7 +495,6 @@ impl RegentsAccountManager {
         let Some(mut session) = self.load_sealed_session()? else {
             return Err(RegentsAccountError::ChallengeRejected("No Regents account is currently linked.".into()));
         };
-
         let url = self.endpoint_url("/api/v1/cloak/account/summary")?;
         let (status, resp) = self.send_checked(self.client.get(url).bearer_auth(&session.device_session_token)).await?;
         if status == 401 || status == 403 {
@@ -518,14 +504,50 @@ impl RegentsAccountManager {
         if status >= 400 {
             return Err(RegentsAccountError::Network(format!("account/summary returned HTTP {status}")));
         }
-
         let mut account: RegentsAccountSummary = resp.json().await.map_err(|e| RegentsAccountError::Protocol(e.to_string()))?;
         force_read_only_wallets(&mut account);
         session.account = account.clone();
         self.save_sealed_session(&session)?;
         Ok(account)
     }
-
+    async fn authed_request(&self, profile: SecurityProfile, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> Result<reqwest::Response, RegentsAccountError> {
+        assert_profile_allows_regents_account(profile)?;
+        let Some(session) = self.load_sealed_session()? else {
+            return Err(RegentsAccountError::ChallengeRejected("No Regents account is currently linked.".into()));
+        };
+        let mut req = self.client.request(method, self.endpoint_url(path)?).bearer_auth(&session.device_session_token);
+        if let Some(b) = body { req = req.json(&b); }
+        let (status, resp) = self.send_checked(req).await?;
+        if status == 401 || status == 403 {
+            let _ = self.wipe_local_session();
+            return Err(RegentsAccountError::ChallengeRejected("Regents session was revoked; local token cleared.".into()));
+        }
+        if status >= 400 { return Err(RegentsAccountError::Network(format!("{path} returned HTTP {status}"))); }
+        Ok(resp)
+    }
+    pub async fn report_presence(
+        &self, profile: SecurityProfile, active_at_keyboard: bool, idle_seconds: Option<u64>,
+        tailscale_origin: Option<&str>, fingerprint: Option<&str>,
+    ) -> Result<(), RegentsAccountError> {
+        assert_profile_allows_regents_account(profile)?;
+        let payload = PresencePayload {
+            active_at_keyboard, idle_seconds,
+            tailscale_origin: validate_optional_tailscale_origin(tailscale_origin)?,
+            fingerprint: fingerprint.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
+        };
+        let _ = self.authed_request(profile, reqwest::Method::POST, "/api/v1/cloak/presence", Some(serde_json::to_value(payload).map_err(|e| RegentsAccountError::Protocol(e.to_string()))?)).await?;
+        Ok(())
+    }
+    pub async fn fetch_directory(&self, profile: SecurityProfile) -> Result<RegentsDirectoryResponse, RegentsAccountError> {
+        self.authed_request(profile, reqwest::Method::GET, "/api/v1/cloak/directory", None).await?.json().await.map_err(|e| RegentsAccountError::Protocol(e.to_string()))
+    }
+    pub async fn fetch_inbox(&self, profile: SecurityProfile) -> Result<RegentsInboxResponse, RegentsAccountError> {
+        self.authed_request(profile, reqwest::Method::GET, "/api/v1/cloak/inbox", None).await?.json().await.map_err(|e| RegentsAccountError::Protocol(e.to_string()))
+    }
+    pub async fn post_inbox_approval(&self, profile: SecurityProfile, req: &RegentsInboxApprovalRequest) -> Result<RegentsInboxItem, RegentsAccountError> {
+        let body = serde_json::to_value(req).map_err(|e| RegentsAccountError::Protocol(e.to_string()))?;
+        self.authed_request(profile, reqwest::Method::POST, "/api/v1/cloak/inbox", Some(body)).await?.json().await.map_err(|e| RegentsAccountError::Protocol(e.to_string()))
+    }
     /// Disconnects the Regents account. Always wipes the local sealed session token first,
     /// and best-effort revokes the server token when `SecurityProfile` allows cloud integrations.
     pub async fn disconnect(&self, profile: SecurityProfile) -> Result<bool, RegentsAccountError> {
@@ -542,20 +564,17 @@ impl RegentsAccountManager {
         Ok(remote_revoked)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{collections::HashMap, sync::{Arc, Mutex}};
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
-
     #[derive(Default)]
     struct MockLinkState {
         links: HashMap<String, MockLinkRecord>,
         active_tokens: HashMap<String, String>,
         request_count: usize,
     }
-
     struct MockLinkRecord {
         pkce_challenge: String,
         pub_key: String,
@@ -563,7 +582,6 @@ mod tests {
         consumed: bool,
         expires_at_unix: i64,
     }
-
     fn mock_account_json(read_only: bool, last_seen: i64) -> serde_json::Value {
         serde_json::json!({
             "privyUserId": "did:privy:test123",
@@ -584,7 +602,6 @@ mod tests {
             }]
         })
     }
-
     async fn spawn_mock_regents_server(state: Arc<Mutex<MockLinkState>>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -604,7 +621,6 @@ mod tests {
                         .lines()
                         .find(|l| l.to_ascii_lowercase().starts_with("authorization: bearer "))
                         .map(|l| l[22..].trim().to_owned());
-
                     let (status, json_body) = 'resp: {
                         let mut st = state.lock().unwrap();
                         st.request_count += 1;
@@ -654,6 +670,16 @@ mod tests {
                                     (401, "{}".into())
                                 }
                             }
+                            "/api/v1/cloak/presence" if auth.as_deref().is_some_and(|t| st.active_tokens.contains_key(t)) => {
+                                (200, serde_json::json!({"ok": true, "activeAtKeyboard": v["activeAtKeyboard"]}).to_string())
+                            }
+                            "/api/v1/cloak/directory" if auth.as_deref().is_some_and(|t| st.active_tokens.contains_key(t)) => {
+                                (200, serde_json::json!({"devices": [{"deviceId": "dev_mac_01", "platform": "macos", "label": "MacBook", "tailscaleOrigin": "https://mac.tailnet.ts.net:8443", "fingerprint": "0123456789abcdef", "activeAtKeyboard": true, "idleSeconds": 4, "lastSeenAtUnix": 1796614900}]}).to_string())
+                            }
+                            "/api/v1/cloak/inbox" if auth.as_deref().is_some_and(|t| st.active_tokens.contains_key(t)) => {
+                                let item = serde_json::json!({"id": "inb_01", "kind": v["kind"].as_str().unwrap_or("secret_tripwire"), "title": v["title"].as_str().unwrap_or("Secret Tripwire"), "summary": v["summary"].as_str().unwrap_or("Blocked key"), "status": "pending", "createdAtUnix": 1796614900});
+                                if req.starts_with("POST ") { (201, item.to_string()) } else { (200, serde_json::json!({"items": [item]}).to_string()) }
+                            }
                             "/api/v1/cloak/device-link/revoke" => {
                                 if let Some(tok) = auth { st.active_tokens.remove(&tok); }
                                 (200, serde_json::json!({"revoked": true}).to_string())
@@ -668,11 +694,9 @@ mod tests {
         });
         format!("http://127.0.0.1:{port}")
     }
-
     fn test_mgr(dir: &Path, base: &str) -> RegentsAccountManager {
         RegentsAccountManager::with_api_base(dir, SecretStore::with_local_key_file(dir), base, true).unwrap()
     }
-
     #[tokio::test]
     async fn blocks_all_network_calls_under_local_only_and_anon_cloud() {
         let dir = tempfile::tempdir().unwrap();
@@ -684,18 +708,15 @@ mod tests {
         }
         assert_eq!(state.lock().unwrap().request_count, 0, "ZERO network requests may leave under LocalOnly or AnonCloud");
     }
-
     #[tokio::test]
     async fn full_qr_device_link_lifecycle_enforces_pkce_ed25519_readonly_and_single_use() {
         let dir = tempfile::tempdir().unwrap();
         let state = Arc::new(Mutex::new(MockLinkState::default()));
         let mut mgr = test_mgr(dir.path(), &spawn_mock_regents_server(state.clone()).await);
-
         let pending = mgr.start_device_link(SecurityProfile::PrivateCloud, "MacBook", "macos", "0.7.3").await.unwrap();
         assert_eq!(pending.short_code, "RGT-4821");
         assert!(pending.qr_url.contains("lnk_test_001"));
         assert!(matches!(mgr.poll_device_link(SecurityProfile::PrivateCloud, &pending).await.unwrap(), DeviceLinkPollStatus::Pending { .. }));
-
         state.lock().unwrap().links.get_mut("lnk_test_001").unwrap().approved = true;
         match mgr.poll_device_link(SecurityProfile::PrivateCloud, &pending).await.unwrap() {
             DeviceLinkPollStatus::Approved { device_id, account } => {
@@ -707,30 +728,37 @@ mod tests {
             }
             other => panic!("expected Approved, got {other:?}"),
         }
-
         assert_eq!(mgr.poll_device_link(SecurityProfile::PrivateCloud, &pending).await.unwrap(), DeviceLinkPollStatus::Consumed);
-
         let raw_disk = fs::read(dir.path().join(SESSION_FILENAME)).unwrap();
         let disk_str = String::from_utf8_lossy(&raw_disk);
         assert!(!disk_str.contains("clkdev_mock_secret_token_001"));
         assert!(!disk_str.contains("did:privy:test123"));
-
         let st_local = mgr.status(SecurityProfile::LocalOnly).unwrap();
         assert!(st_local.connected && st_local.suspended_by_profile);
         let reqs_before = state.lock().unwrap().request_count;
         assert!(mgr.refresh_summary(SecurityProfile::LocalOnly).await.is_err());
         assert_eq!(state.lock().unwrap().request_count, reqs_before);
-
         assert_eq!(mgr.refresh_summary(SecurityProfile::PrivateCloud).await.unwrap().handle.as_deref(), Some("builder.regents"));
-
+        // Presence, directory & inbox strictly enforce PrivateCloud & https://*.ts.net origin validation.
+        assert!(mgr.report_presence(SecurityProfile::PrivateCloud, true, Some(5), Some("https://evil.example.com"), None).await.is_err());
+        mgr.report_presence(SecurityProfile::PrivateCloud, true, Some(5), Some("https://mac.tailnet.ts.net:8443"), Some("0123456789abcdef")).await.unwrap();
+        assert_eq!(mgr.fetch_directory(SecurityProfile::PrivateCloud).await.unwrap().devices.len(), 1);
+        let posted = mgr.post_inbox_approval(SecurityProfile::PrivateCloud, &RegentsInboxApprovalRequest { kind: "secret_tripwire".into(), title: "Blocked AWS Key".into(), summary: "Hermes prompt".into(), amount_micro_usd: None, formatted_amount: None, reason: Some("Secret detected".into()), ttl_seconds: Some(60) }).await.unwrap();
+        assert_eq!(posted.kind, "secret_tripwire");
+        assert_eq!(mgr.fetch_inbox(SecurityProfile::PrivateCloud).await.unwrap().items.len(), 1);
+        let reqs_before_gate = state.lock().unwrap().request_count;
+        for blocked in [SecurityProfile::LocalOnly, SecurityProfile::AnonCloud] {
+            assert!(matches!(mgr.report_presence(blocked, true, Some(0), None, None).await, Err(RegentsAccountError::ProfileBlocked(_))));
+            assert!(matches!(mgr.fetch_directory(blocked).await, Err(RegentsAccountError::ProfileBlocked(_))));
+            assert!(matches!(mgr.fetch_inbox(blocked).await, Err(RegentsAccountError::ProfileBlocked(_))));
+        }
+        assert_eq!(state.lock().unwrap().request_count, reqs_before_gate);
         mgr.set_clock_override_unix(Some(pending.expires_at_unix + 1));
         assert!(matches!(mgr.poll_device_link(SecurityProfile::PrivateCloud, &pending).await.unwrap_err(), RegentsAccountError::ChallengeExpired));
-
         assert!(mgr.disconnect(SecurityProfile::PrivateCloud).await.unwrap());
         assert!(!mgr.status(SecurityProfile::PrivateCloud).unwrap().connected);
         assert!(!dir.path().join(SESSION_FILENAME).exists());
     }
-
     #[test]
     fn refuses_plain_http_for_remote_regents_endpoints() {
         let dir = tempfile::tempdir().unwrap();

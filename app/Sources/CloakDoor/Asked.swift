@@ -1,7 +1,6 @@
 import CloakSupervisor
 import CryptoKit
 import Foundation
-
 /// Sanitized chat request matching zkapi-clientd's `sanitize` and `rewriter/transcript.go` rules.
 struct Asked: Sendable {
     let bytes: [UInt8]
@@ -9,10 +8,8 @@ struct Asked: Sendable {
     let streaming: Bool
     let fields: [String: GoJSON]
     let messages: [Message]
-
     struct Message: Sendable { let value: GoJSON; let digest: Data; let isUser: Bool; let draft: Draft? }
     struct Draft: Sendable { let members: [String: GoJSON]; let parts: [[String: GoJSON]]?; let indices: [Int]; let texts: [String] }
-
     static let kept: Set<String> = [
         "model", "messages", "stream", "stream_options", "temperature", "top_p", "top_k", "n", "presence_penalty",
         "frequency_penalty", "repetition_penalty", "logit_bias", "logprobs", "top_logprobs", "max_tokens",
@@ -22,12 +19,10 @@ struct Asked: Sendable {
     static let roles: Set<String> = ["system", "developer", "user", "assistant", "tool", "function"]
     static let maxMessages = 4096
     static let maxTranscript = 8 << 20
-
     static func check(type: String?) throws(Failure) {
         let media = type?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
         guard media == "application/json" else { throw Failure(415, "unsupported_media_type", "Use Content-Type: application/json.") }
     }
-
     @concurrent
     static func read(_ bytes: [UInt8]) async throws(Failure) -> Asked {
         guard String(validating: bytes, as: UTF8.self) != nil, let body = try? GoJSON.read(bytes), let values = body.members else {
@@ -63,7 +58,6 @@ struct Asked: Sendable {
             fields: values.filter { kept.contains($0.key) && !["messages", "stream", "stream_options"].contains($0.key) },
             messages: messages)
     }
-
     private static func select(_ members: [String: GoJSON], in bytes: [UInt8]) throws(Failure) -> Draft? {
         let draft: Draft
         switch members["content"]?.value {
@@ -99,14 +93,10 @@ struct Asked: Sendable {
         default:
             throw .invalid("Each user message needs its content: text, or a list of parts.")
         }
-        let characters = Rewrite.characters(draft.texts)
-        guard characters <= Rewrite.maxCharacters else { throw .tooLong(characters) }
         return draft
     }
-
     static func isBlank(_ text: String) -> Bool { text.unicodeScalars.allSatisfy(\.properties.isWhitespace) }
     static func text(_ value: GoJSON, in bytes: [UInt8]) -> String { String(decoding: bytes[value.span], as: UTF8.self) }
-
     func body(_ messages: [[UInt8]], modelOverride: String? = nil) -> Data {
         var members = fields.mapValues { Array(bytes[$0.span]) }
         if let modelOverride { members["model"] = Array(Rewrite.quote(modelOverride).utf8) }
@@ -114,13 +104,11 @@ struct Asked: Sendable {
         members["stream"] = Array("false".utf8)
         return Data(Self.object(members))
     }
-
     static func object(_ members: [String: [UInt8]]) -> [UInt8] {
         let sorted = members.sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
         return Array("{".utf8) + sorted.map { Array(Rewrite.quote($0.key).utf8) + [UInt8(ascii: ":")] + $0.value }
             .joined(separator: [UInt8(ascii: ",")]) + Array("}".utf8)
     }
-
     static func answer(_ completion: Data, streaming: Bool) throws(Failure) -> HTTPResponse {
         let unreadable = Failure(502, "invalid_upstream_response", "The provider's answer did not read.")
         guard let object = try? JSONSerialization.jsonObject(with: completion) as? [String: Any] else { throw unreadable }
@@ -141,7 +129,6 @@ struct Asked: Sendable {
         return HTTPResponse(status: 200, type: "text/event-stream", body: Data("data: ".utf8) + data + Data("\n\ndata: [DONE]\n\n".utf8))
     }
 }
-
 extension Asked.Draft {
     func message(_ reworded: [String], in bytes: [UInt8]) -> [UInt8] {
         var message = members.mapValues { Array(bytes[$0.span]) }
@@ -155,15 +142,12 @@ extension Asked.Draft {
         return Asked.object(message)
     }
 }
-
 /// In-memory per-client conversation Tor identity & reworded transcript cache.
 struct Memory: Sendable {
     struct Entry: Sendable { let digest: Data; let user: [UInt8]? }
-
     private(set) var digests: [Data] = []
     private(set) var identity: String?
     var transcript: [Entry] = []
-
     mutating func identity(for messages: [Asked.Message]) -> String {
         let digests = messages.map(\.digest)
         let current = (identity != nil && digests.starts(with: self.digests))
@@ -172,9 +156,7 @@ struct Memory: Sendable {
         identity = current; self.digests = digests
         return current
     }
-
     mutating func rotateIdentity() { identity = nil }
-
     func rewrite(
         _ asked: Asked, reword: @Sendable ([String]) async throws(RewriteStop) -> [String]
     ) async throws(Failure) -> (messages: [[UInt8]], transcript: [Entry]) {
@@ -190,6 +172,8 @@ struct Memory: Sendable {
             if continues, index < transcript.count, let replay = transcript[index].user {
                 user = replay
             } else if let draft = message.draft {
+                let characters = Rewrite.characters(draft.texts)
+                guard characters <= Rewrite.maxCharacters else { throw .tooLong(characters) }
                 do { user = draft.message(try await reword(draft.texts), in: asked.bytes) }
                 catch { throw Failure(error) }
             } else {

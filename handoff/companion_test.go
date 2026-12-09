@@ -1,10 +1,11 @@
 package main
-
 import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -22,9 +23,7 @@ import (
 	"testing"
 	"time"
 )
-
 func strPtr(s string) *string { return &s }
-
 func doReq(srv *server, bearer, method, path string, body any) *httptest.ResponseRecorder {
 	var r io.Reader
 	if body != nil {
@@ -42,7 +41,6 @@ func doReq(srv *server, bearer, method, path string, body any) *httptest.Respons
 	srv.ServeHTTP(rec, req)
 	return rec
 }
-
 func wantStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) *httptest.ResponseRecorder {
 	t.Helper()
 	if rec.Code != want {
@@ -50,13 +48,11 @@ func wantStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) *httptes
 	}
 	return rec
 }
-
 func asyncReq(srv *server, bearer, method, path string, body any) <-chan *httptest.ResponseRecorder {
 	ch := make(chan *httptest.ResponseRecorder, 1)
 	go func() { ch <- doReq(srv, bearer, method, path, body) }()
 	return ch
 }
-
 func mustControl(t *testing.T, srv *server, c command) any {
 	t.Helper()
 	res, err := srv.control(c)
@@ -65,7 +61,6 @@ func mustControl(t *testing.T, srv *server, c command) any {
 	}
 	return res
 }
-
 func pollCompanionNext(t *testing.T, srv *server, wantOp string) string {
 	t.Helper()
 	for range 50 {
@@ -82,13 +77,11 @@ func pollCompanionNext(t *testing.T, srv *server, wantOp string) string {
 	t.Fatalf("desktop host never received %q request", wantOp)
 	return ""
 }
-
 func replyCompanion(t *testing.T, srv *server, ticket string, code int, payload any) {
 	t.Helper()
 	b, _ := json.Marshal(payload)
 	mustControl(t, srv, command{Command: "companion-reply", ID: ticket, CompanionResponse: &companionResponse{Code: code, Body: b}})
 }
-
 func newTestServer(t *testing.T, name string) (*server, string) {
 	t.Helper()
 	key := make([]byte, 32)
@@ -100,7 +93,6 @@ func newTestServer(t *testing.T, name string) (*server, string) {
 	}
 	return newServer(st, name), storePath
 }
-
 func newTestPairedServer(t *testing.T) (*server, string, string) {
 	t.Helper()
 	srv, storePath := newTestServer(t, "Studio MacBook Pro")
@@ -113,7 +105,6 @@ func newTestPairedServer(t *testing.T) (*server, string, string) {
 	mustControl(t, srv, command{Command: "approve", ID: mustControl(t, srv, command{Command: "status"}).(status).RequestID})
 	return srv, deviceToken, storePath
 }
-
 func verifySignature(t *testing.T, bearerToken string, body []byte, header string) {
 	t.Helper()
 	key := sha256.Sum256([]byte("cloak-companion-sig-v1:" + digest(bearerToken)))
@@ -123,7 +114,6 @@ func verifySignature(t *testing.T, bearerToken string, body []byte, header strin
 		t.Fatalf("signature mismatch: got %q, want %q", header, want)
 	}
 }
-
 func sampleWalletSummary(profile string) *walletSummary {
 	w := &walletSummary{
 		Version: 1, GeneratedAt: "2026-12-06T23:30:00Z", DeviceName: "Studio MacBook Pro",
@@ -145,7 +135,6 @@ func sampleWalletSummary(profile string) *walletSummary {
 	w.Shielded = shieldedWalletSummary{Status: "ready", Network: "Ethereum", ChainID: 1, TorPosture: "connected", NoteCount: 2, ShieldedBalanceText: strPtr("0.25 ETH"), IsAvailable: true}
 	return w
 }
-
 func sampleGuardianBundle() *guardianBundle {
 	env := vaultEnvelope{
 		Format: vaultFormatName, Version: 1, KDF: vaultKDFName, Rounds: 600_000,
@@ -163,7 +152,6 @@ func sampleGuardianBundle() *guardianBundle {
 		EnvelopeSHA256: computeVaultEnvelopeSHA256(env), Envelope: env,
 	}
 }
-
 func TestPairingPayloadLANAndTailscale(t *testing.T) {
 	srv, _ := newTestServer(t, "Studio Mac")
 	m := mustControl(t, srv, command{
@@ -191,7 +179,6 @@ func TestPairingPayloadLANAndTailscale(t *testing.T) {
 		}
 	}
 }
-
 func TestWalletsSummarySignedAndRedacted(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
 	wantStatus(t, doReq(srv, "", "GET", "/v1/wallets/summary", nil), 401)
@@ -201,7 +188,6 @@ func TestWalletsSummarySignedAndRedacted(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	wantStatus(t, rec, 403)
-
 	for i, mutate := range []func(*walletSummary){
 		func(w *walletSummary) {
 			w.Shielded.ShieldedBalanceText = strPtr("0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
@@ -216,7 +202,6 @@ func TestWalletsSummarySignedAndRedacted(t *testing.T) {
 			t.Fatalf("expected redaction/validation failure for case %d", i)
 		}
 	}
-
 	mustControl(t, srv, command{Command: "wallets-summary-set", WalletSummary: sampleWalletSummary("privateCloud")})
 	for _, path := range []string{"/v1/wallets/summary", "/wallets/summary"} {
 		rec := wantStatus(t, doReq(srv, tok, "GET", path, nil), 200)
@@ -228,12 +213,10 @@ func TestWalletsSummarySignedAndRedacted(t *testing.T) {
 	}
 	mustControl(t, srv, command{Command: "wallets-summary-set", WalletSummary: sampleWalletSummary("localOnly")})
 }
-
 func TestApprovalsStateMachine(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
 	now := time.Date(2026, 12, 6, 23, 30, 0, 0, time.UTC)
 	srv.clock = func() time.Time { return now }
-
 	if _, err := srv.control(command{Command: "approval-create", Approval: &approvalCreateInput{
 		ID: "11111111-1111-1111-1111-111111111111", Kind: "arc_bridge", Title: "Bridge $150 USDC",
 		Summary: "Arc to Base", AmountMicroUSD: 150_000_000, FormattedAmount: "$150.00 USDC",
@@ -241,7 +224,6 @@ func TestApprovalsStateMachine(t *testing.T) {
 	}}); err == nil {
 		t.Fatal("expected local path leak in approval to be rejected")
 	}
-
 	created := mustControl(t, srv, command{Command: "approval-create", Approval: &approvalCreateInput{
 		ID: "11111111-1111-1111-1111-111111111111", Kind: "arc_bridge", Title: "Bridge $150.00 USDC via Arc",
 		Summary: "Move $150.00 USDC from Arc Mainnet to Base.", AmountMicroUSD: 150_000_000, FormattedAmount: "$150.00 USDC",
@@ -254,13 +236,11 @@ func TestApprovalsStateMachine(t *testing.T) {
 	if rec := wantStatus(t, doReq(srv, tok, "GET", "/v1/approvals/pending", nil), 200); !strings.Contains(rec.Body.String(), created.ID) {
 		t.Fatalf("missing pending approval: %s", rec.Body.String())
 	}
-
 	good := approvalDecisionRequest{Decision: "approved", ChallengeNonce: created.ChallengeNonce, BiometricVerified: true, DecidedByDevice: "Companion iPhone"}
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/approvals/"+created.ID+"/decision", approvalDecisionRequest{Decision: "approved", ChallengeNonce: created.ChallengeNonce, DecidedByDevice: "Companion iPhone"}), 400)
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/approvals/"+created.ID+"/decision", approvalDecisionRequest{Decision: "approved", ChallengeNonce: token(), BiometricVerified: true, DecidedByDevice: "Companion iPhone"}), 403)
 	wantStatus(t, doReq(srv, tok, "POST", "/approvals/"+created.ID+"/decision", good), 200)
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/approvals/"+created.ID+"/decision", good), 409)
-
 	expRec := mustControl(t, srv, command{Command: "approval-create", Approval: &approvalCreateInput{
 		ID: "22222222-2222-2222-2222-222222222222", Kind: "shielded_withdrawal", Title: "Withdraw 0.5 ETH",
 		Summary: "Shielded pool withdrawal", AmountMicroUSD: 1_200_000_000, FormattedAmount: "0.50 ETH",
@@ -269,7 +249,6 @@ func TestApprovalsStateMachine(t *testing.T) {
 	now = now.Add(61 * time.Second)
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/approvals/"+expRec.ID+"/decision", approvalDecisionRequest{Decision: "approved", ChallengeNonce: expRec.ChallengeNonce, BiometricVerified: true, DecidedByDevice: "Companion iPhone"}), 410)
 }
-
 func TestGuardianBundleIntegrityAndSignature(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
 	if rec := wantStatus(t, doReq(srv, tok, "GET", "/v1/vault/guardian-bundle", nil), 404); !strings.Contains(rec.Body.String(), "no_guardian_bundle") {
@@ -297,7 +276,6 @@ func TestGuardianBundleIntegrityAndSignature(t *testing.T) {
 		t.Fatal("expected revoke to clear guardian bundle")
 	}
 }
-
 func TestChatTurnBrokerAndFolderAuthorization(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
 	sharedFolder, unsharedFolder := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -305,7 +283,6 @@ func TestChatTurnBrokerAndFolderAuthorization(t *testing.T) {
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/chat/turn", chatTurnRequest{
 		TurnID: "33333333-3333-3333-3333-333333333333", Prompt: "Read unshared folder", SharedFolderIDs: []string{unsharedFolder},
 	}), 403)
-
 	turnID := "44444444-4444-4444-4444-444444444444"
 	done := asyncReq(srv, tok, "POST", "/chat/turn", chatTurnRequest{TurnID: turnID, Prompt: "Summarize notes", SharedFolderIDs: []string{sharedFolder}})
 	replyCompanion(t, srv, pollCompanionNext(t, srv, ""), 200, chatTurnResponse{
@@ -319,15 +296,12 @@ func TestChatTurnBrokerAndFolderAuthorization(t *testing.T) {
 		t.Fatalf("unexpected chat/turn response: %s", w.Body.String())
 	}
 }
-
 func TestWalletsSummaryLiveBrokerFallbackAndChatPathLeakRejection(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
-
 	summaryDone := asyncReq(srv, tok, "GET", "/v1/wallets/summary", nil)
 	replyCompanion(t, srv, pollCompanionNext(t, srv, "wallets-summary"), 200, sampleWalletSummary("privateCloud"))
 	sw := wantStatus(t, <-summaryDone, 200)
 	verifySignature(t, tok, sw.Body.Bytes(), sw.Header().Get("X-Cloak-Signature"))
-
 	turnID := "55555555-5555-5555-5555-555555555555"
 	chatDone := asyncReq(srv, tok, "POST", "/v1/chat/turn", chatTurnRequest{TurnID: turnID, Prompt: "Hello"})
 	replyCompanion(t, srv, pollCompanionNext(t, srv, "chat-turn"), 200, chatTurnResponse{
@@ -335,7 +309,6 @@ func TestWalletsSummaryLiveBrokerFallbackAndChatPathLeakRejection(t *testing.T) 
 		SecurityProfile: "localOnly", GroundedFolderNames: []string{"/Users/alice/Documents"}, LatencyMs: 100, CompletedAt: "2026-12-06T23:31:00Z",
 	})
 	wantStatus(t, <-chatDone, 500)
-
 	cancelID := "66666666-6666-6666-6666-666666666666"
 	created := mustControl(t, srv, command{Command: "approval-create", Approval: &approvalCreateInput{
 		ID: cancelID, Kind: "spend_cap_override", Title: "Spend $60", Summary: "Top-up above cap",
@@ -346,7 +319,6 @@ func TestWalletsSummaryLiveBrokerFallbackAndChatPathLeakRejection(t *testing.T) 
 		Decision: "approved", ChallengeNonce: created.ChallengeNonce, BiometricVerified: true, DecidedByDevice: "iPhone",
 	}), 409)
 }
-
 func TestCompanionRejectsWindowsAndLinuxPathLeaks(t *testing.T) {
 	for _, sample := range []string{
 		`C:\Users\alice\AppData\Local\RegentsCloak\wallet.json`,
@@ -377,7 +349,6 @@ func TestCompanionRejectsWindowsAndLinuxPathLeaks(t *testing.T) {
 		}
 	}
 }
-
 func sampleControlStatus(profile string, appsPaused bool, darkbloomStatus string) remoteControlStatus {
 	model := "Qwen 3.8 27B"
 	earned := "$3.40"
@@ -398,36 +369,30 @@ func sampleControlStatus(profile string, appsPaused bool, darkbloomStatus string
 		UpdatedAt: "2026-12-07T19:00:00Z",
 	}
 }
-
 func TestControlStatusAppsEarnAndFailClosedEmergencyLock(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
-
 	// GET /v1/device includes cross-platform field
 	devW := wantStatus(t, doReq(srv, tok, "GET", "/v1/device", nil), 200)
 	var dev map[string]string
 	if err := json.Unmarshal(devW.Body.Bytes(), &dev); err != nil || dev["platform"] != desktopPlatform() {
 		t.Fatalf("expected platform %q in /v1/device, got %s", desktopPlatform(), devW.Body.String())
 	}
-
 	// GET /v1/control/status returns HMAC-signed redacted status
 	stDone := asyncReq(srv, tok, "GET", "/v1/control/status", nil)
 	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-status"), 200, sampleControlStatus("privateCloud", false, "serving"))
 	stW := wantStatus(t, <-stDone, 200)
 	verifySignature(t, tok, stW.Body.Bytes(), stW.Header().Get("X-Cloak-Signature"))
-
 	// POST /v1/control/apps toggles CloakDoor pause
 	pauseDone := asyncReq(srv, tok, "POST", "/v1/control/apps", controlAppsRequest{Paused: true})
 	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-apps"), 200, sampleControlStatus("privateCloud", true, "serving"))
 	pauseW := wantStatus(t, <-pauseDone, 200)
 	verifySignature(t, tok, pauseW.Body.Bytes(), pauseW.Header().Get("X-Cloak-Signature"))
-
 	// POST /v1/control/earn validates provider & action and proxies Darkbloom/Antseed control
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/control/earn", controlEarnRequest{Provider: "unknown", Action: "start"}), 400)
 	earnDone := asyncReq(srv, tok, "POST", "/v1/control/earn", controlEarnRequest{Provider: "darkbloom", Action: "stop"})
 	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-earn"), 200, sampleControlStatus("privateCloud", true, "stopped"))
 	earnW := wantStatus(t, <-earnDone, 200)
 	verifySignature(t, tok, earnW.Body.Bytes(), earnW.Header().Get("X-Cloak-Signature"))
-
 	// POST /v1/control/security-profile strictly rejects weakening profiles (fail-closed)
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/control/security-profile", controlSecurityProfileRequest{SecurityProfile: "privateCloud"}), 403)
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/control/security-profile", controlSecurityProfileRequest{SecurityProfile: "anonCloud"}), 403)
@@ -435,7 +400,6 @@ func TestControlStatusAppsEarnAndFailClosedEmergencyLock(t *testing.T) {
 	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-security-profile"), 200, sampleControlStatus("localOnly", true, "stopped"))
 	lockW := wantStatus(t, <-lockDone, 200)
 	verifySignature(t, tok, lockW.Body.Bytes(), lockW.Header().Get("X-Cloak-Signature"))
-
 	// Redaction check rejects local filesystem leaks in control status
 	bad := sampleControlStatus("privateCloud", false, "serving")
 	bad.DeviceName = "/Users/alice/MacStudio"
@@ -444,14 +408,12 @@ func TestControlStatusAppsEarnAndFailClosedEmergencyLock(t *testing.T) {
 		t.Fatalf("expected validateControlStatus to reject leaked filesystem path")
 	}
 }
-
 func TestControlAuthOrderingApprovalSignaturePinningAndPlatformRoutes(t *testing.T) {
 	// 1. Unauthenticated /v1/control/* returns 401 BEFORE payload/profile checks
 	srv, _ := newTestServer(t, "Workstation")
 	wantStatus(t, doReq(srv, "", "POST", "/v1/control/security-profile", controlSecurityProfileRequest{SecurityProfile: "privateCloud"}), 401)
 	wantStatus(t, doReq(srv, "", "POST", "/v1/control/earn", controlEarnRequest{Provider: "bad", Action: "bad"}), 401)
 	wantStatus(t, doReq(srv, "", "POST", "/v1/control/apps", []byte("{invalid")), 401)
-
 	// 2. SPKI pin validation and pairing URL embedding
 	pinBytes := sha256.Sum256([]byte("test-spki"))
 	pinStr := "sha256/" + base64.StdEncoding.EncodeToString(pinBytes[:])
@@ -465,7 +427,6 @@ func TestControlAuthOrderingApprovalSignaturePinningAndPlatformRoutes(t *testing
 	if err != nil || parsedURL.Query().Get("spki") != pinStr {
 		t.Fatalf("expected spki pin in pairing URL, got %q", invRes["url"])
 	}
-
 	// 3. Pair with Ed25519 device public key & enforce cryptographic approval signatures
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -476,13 +437,11 @@ func TestControlAuthOrderingApprovalSignaturePinningAndPlatformRoutes(t *testing
 		"name": "Signed iPhone", "token": devToken, "publicKey": base64.StdEncoding.EncodeToString(pub),
 	}), 202)
 	mustControl(t, srv, command{Command: "approve", ID: mustControl(t, srv, command{Command: "status"}).(status).RequestID})
-
 	created := mustControl(t, srv, command{Command: "approval-create", Approval: &approvalCreateInput{
 		ID: "88888888-8888-8888-8888-888888888888", Kind: "shielded_withdrawal", Title: "Withdraw 1 ETH",
 		Summary: "Private withdrawal", AmountMicroUSD: 2_500_000_000, FormattedAmount: "1.00 ETH",
 		SourceRail: "shielded", DestinationRail: "base", Reason: "Biometric co-sign", TTLSeconds: 300,
 	}}).(*approvalRecord)
-
 	// Unsigned decision rejected when device key is registered
 	wantStatus(t, doReq(srv, devToken, "POST", "/v1/approvals/"+created.ID+"/decision", approvalDecisionRequest{
 		Decision: "approved", ChallengeNonce: created.ChallengeNonce, BiometricVerified: true, DecidedByDevice: "Signed iPhone",
@@ -497,7 +456,6 @@ func TestControlAuthOrderingApprovalSignaturePinningAndPlatformRoutes(t *testing
 	wantStatus(t, doReq(srv, devToken, "POST", "/v1/approvals/"+created.ID+"/decision", approvalDecisionRequest{
 		Decision: "approved", ChallengeNonce: created.ChallengeNonce, BiometricVerified: true, DecidedByDevice: "Signed iPhone", Signature: &sig,
 	}), 200)
-
 	// 4. Platform-aware local chat route labels accepted (backwards compatible)
 	turnID := "99999999-9999-9999-9999-999999999999"
 	for _, route := range []string{"cloak_mac_local", "cloak_windows_local", "cloak_linux_local", "cloak_desktop_local"} {
@@ -517,9 +475,7 @@ func TestControlAuthOrderingApprovalSignaturePinningAndPlatformRoutes(t *testing
 		t.Fatal("expected cloud route to be rejected")
 	}
 }
-
 type sseEvent struct{ Event, Data string }
-
 func parseSSEEvents(raw string) []sseEvent {
 	var events []sseEvent
 	var cur sseEvent
@@ -540,12 +496,10 @@ func parseSSEEvents(raw string) []sseEvent {
 	}
 	return events
 }
-
 func TestChatStreamSSEFlowSignatureAndDarkbloomYield(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
 	sharedFolder := strings.Repeat("a", 64)
 	mustControl(t, srv, command{Command: "share-folder", ID: srv.store.data.Device.Hash, FolderID: sharedFolder, Shared: true})
-
 	wantStatus(t, doReq(srv, "", "POST", "/v1/chat/stream", chatTurnRequest{Prompt: "hi"}), 401)
 	badOrigin := httptest.NewRequest("POST", "/v1/chat/stream", strings.NewReader(`{"prompt":"hi"}`))
 	badOrigin.Header.Set("Authorization", "Bearer "+tok)
@@ -554,7 +508,6 @@ func TestChatStreamSSEFlowSignatureAndDarkbloomYield(t *testing.T) {
 	srv.ServeHTTP(recOrigin, badOrigin)
 	wantStatus(t, recOrigin, 403)
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{Prompt: "hi", SharedFolderIDs: []string{strings.Repeat("b", 64)}}), 403)
-
 	var yieldCalled, releaseCalled atomic.Bool
 	srv.YieldDarkbloomForMeshTurn = func(_ context.Context, op string) (bool, func()) {
 		yieldCalled.Store(op == "chat-stream")
@@ -568,7 +521,6 @@ func TestChatStreamSSEFlowSignatureAndDarkbloomYield(t *testing.T) {
 		}
 		return &ChatStreamMeta{Route: desktopLocalRoute(), Model: *req.Model, UsedFolderIDs: req.SharedFolderIDs}, nil
 	}
-
 	modelName := "qwen-3.8-27b-q4"
 	rec := wantStatus(t, doReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{
 		Prompt: "Stream test", Model: &modelName, SharedFolderIDs: []string{sharedFolder},
@@ -578,7 +530,6 @@ func TestChatStreamSSEFlowSignatureAndDarkbloomYield(t *testing.T) {
 		rec.Header().Get("X-Cloak-Darkbloom-Yielded") != "true" {
 		t.Fatalf("unexpected yield/headers: yield=%v release=%v hdr=%v", yieldCalled.Load(), releaseCalled.Load(), rec.Header())
 	}
-
 	events := parseSSEEvents(rec.Body.String())
 	if len(events) != 5 || events[0].Event != "meta" || events[4].Event != "done" {
 		t.Fatalf("unexpected SSE events: %+v", events)
@@ -606,7 +557,6 @@ func TestChatStreamSSEFlowSignatureAndDarkbloomYield(t *testing.T) {
 	if wantSig := companionSignatureHex(digest(tok), unsignedBytes); doneEv.Signature != wantSig {
 		t.Fatalf("done signature mismatch: got %q want %q", doneEv.Signature, wantSig)
 	}
-
 	// Broker fallback streams cleanly over SSE (buffered compatibility when host sends no incremental chunks)
 	srv.ChatStreamCallback = nil
 	turnID := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -620,21 +570,17 @@ func TestChatStreamSSEFlowSignatureAndDarkbloomYield(t *testing.T) {
 		t.Fatalf("unexpected broker SSE events: %+v", bEv)
 	}
 }
-
 func TestChatStreamBrokerIncrementalChunksAndLeakGuard(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
 	srv.ChatStreamCallback = nil
 	turnID := "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-
 	// Real HTTP test server so SSE chunks flush live over the wire before companion-reply arrives!
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
-
 	reqBody, _ := json.Marshal(chatTurnRequest{TurnID: turnID, Prompt: "Live token stream"})
 	httpReq, _ := http.NewRequest("POST", ts.URL+"/v1/chat/stream", bytes.NewReader(reqBody))
 	httpReq.Header.Set("Authorization", "Bearer "+tok)
 	httpReq.Header.Set("Content-Type", "application/json")
-
 	respCh := make(chan *http.Response, 1)
 	go func() {
 		resp, err := http.DefaultClient.Do(httpReq)
@@ -644,14 +590,12 @@ func TestChatStreamBrokerIncrementalChunksAndLeakGuard(t *testing.T) {
 		}
 		respCh <- resp
 	}()
-
 	ticket := pollCompanionNext(t, srv, "chat-stream")
 	resp := <-respCh
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("expected 200 SSE, got %d", resp.StatusCode)
 	}
-
 	// Push incremental chunks BEFORE sending companion-reply; client must receive them live.
 	for _, piece := range []string{"Live ", "token ", "stream!"} {
 		res := mustControl(t, srv, command{Command: "companion-stream-chunk", ID: ticket, Text: piece})
@@ -659,7 +603,6 @@ func TestChatStreamBrokerIncrementalChunksAndLeakGuard(t *testing.T) {
 			t.Fatalf("expected companion-stream-chunk ok=true, got %#v", res)
 		}
 	}
-
 	// Read live SSE lines up through the third delta BEFORE finishing companion-reply!
 	reader := bufio.NewReader(resp.Body)
 	var liveBuf strings.Builder
@@ -677,7 +620,6 @@ func TestChatStreamBrokerIncrementalChunksAndLeakGuard(t *testing.T) {
 	if !strings.Contains(liveBuf.String(), "Live ") || !strings.Contains(liveBuf.String(), "token ") {
 		t.Fatalf("missing live streamed deltas: %q", liveBuf.String())
 	}
-
 	// Now finish the turn and read the remaining signed done event.
 	replyCompanion(t, srv, ticket, 200, chatTurnResponse{
 		TurnID: turnID, ThreadID: turnID, Answer: "Live token stream!", Model: "qwen3-4b",
@@ -693,7 +635,6 @@ func TestChatStreamBrokerIncrementalChunksAndLeakGuard(t *testing.T) {
 	if json.Unmarshal([]byte(events[4].Data), &doneEv) != nil || doneEv.Reply != "Live token stream!" || doneEv.Model != "qwen3-4b" {
 		t.Fatalf("unexpected done event: %+v", doneEv)
 	}
-
 	// Mid-stream leak guard must block forbidden fragments over companion-stream-chunk
 	leakTurn := "cccccccc-cccc-cccc-cccc-cccccccccccc"
 	leakDone := asyncReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{TurnID: leakTurn, Prompt: "Leak probe"})
@@ -705,10 +646,8 @@ func TestChatStreamBrokerIncrementalChunksAndLeakGuard(t *testing.T) {
 		t.Fatalf("expected broker stream leak guard error, got: %s", leakRec.Body.String())
 	}
 }
-
 func TestBrokerChatStreamReconcilesDroppedTailAndRejectsDivergence(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
-
 	// 1. Fake host drops the final chunk ("stream!") before sending the full companion-reply:
 	// helper must repair the missing tail so both streamed deltas and signed done carry the full answer.
 	tailTurn := "dddddddd-dddd-dddd-dddd-dddddddddddd"
@@ -744,7 +683,6 @@ func TestBrokerChatStreamReconcilesDroppedTailAndRejectsDivergence(t *testing.T)
 	if streamed.String() != "Live token stream!" || doneEv == nil || doneEv.Reply != "Live token stream!" {
 		t.Fatalf("expected full repaired answer, streamed=%q done=%+v", streamed.String(), doneEv)
 	}
-
 	// 2. Fake host drops a middle chunk or sends divergent chunks: helper must fail closed with error and NO done event.
 	for _, tc := range []struct {
 		id     string
@@ -775,7 +713,6 @@ func TestBrokerChatStreamReconcilesDroppedTailAndRejectsDivergence(t *testing.T)
 		}
 	}
 }
-
 func TestChatStreamLeakGuardClientCancelAndEmergencyLock(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
 	for _, chunks := range [][]string{
@@ -798,7 +735,6 @@ func TestChatStreamLeakGuardClientCancelAndEmergencyLock(t *testing.T) {
 			t.Fatalf("leak guard failed: %s", rec.Body.String())
 		}
 	}
-
 	// Client disconnect cancels generation promptly
 	started, cancelled := make(chan struct{}), make(chan struct{})
 	srv.ChatStreamCallback = func(ctx context.Context, _ *chatTurnRequest, emit func(string) error) (*ChatStreamMeta, error) {
@@ -821,7 +757,6 @@ func TestChatStreamLeakGuardClientCancelAndEmergencyLock(t *testing.T) {
 		t.Fatal("client disconnect did not cancel stream callback")
 	}
 	<-doneCh
-
 	// Emergency Local Lock cancels active stream & blocks mesh endpoints (escalation remains 403)
 	started2, cancelled2 := make(chan struct{}), make(chan struct{})
 	srv.ChatStreamCallback = func(ctx context.Context, _ *chatTurnRequest, emit func(string) error) (*ChatStreamMeta, error) {
@@ -842,7 +777,6 @@ func TestChatStreamLeakGuardClientCancelAndEmergencyLock(t *testing.T) {
 	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-security-profile"), 200, sampleControlStatus("localOnly", true, "stopped"))
 	wantStatus(t, <-lockDone, 200)
 	<-streamDone
-
 	for _, tc := range []struct {
 		method, path string
 		body         any
@@ -859,7 +793,6 @@ func TestChatStreamLeakGuardClientCancelAndEmergencyLock(t *testing.T) {
 	srv.ModelsCallback = func(context.Context) ([]meshModelInfo, error) { return []meshModelInfo{}, nil }
 	wantStatus(t, doReq(srv, tok, "GET", "/v1/models", nil), 200)
 }
-
 func TestMeshModelsEmbeddingsDecisionsAndLoopbackProxy(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
 	for _, tc := range []struct {
@@ -874,7 +807,6 @@ func TestMeshModelsEmbeddingsDecisionsAndLoopbackProxy(t *testing.T) {
 	if validLoopbackDoorURL("http://192.168.1.10:8742") != "" || validLoopbackDoorURL("https://evil.example") != "" {
 		t.Fatal("expected non-loopback door URLs to be rejected")
 	}
-
 	srv.ModelsCallback = func(context.Context) ([]meshModelInfo, error) {
 		return []meshModelInfo{{
 			ID: "qwen-3.8-27b", Name: "Qwen 3.8 27B", Family: "qwen", SizeBytes: 16_000_000_000,
@@ -892,7 +824,6 @@ func TestMeshModelsEmbeddingsDecisionsAndLoopbackProxy(t *testing.T) {
 	}
 	wantStatus(t, doReq(srv, tok, "GET", "/v1/models", nil), 500)
 	srv.ModelsCallback = nil
-
 	mockDoor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/models":
@@ -909,7 +840,6 @@ func TestMeshModelsEmbeddingsDecisionsAndLoopbackProxy(t *testing.T) {
 	}))
 	defer mockDoor.Close()
 	srv.doorURL = mockDoor.URL
-
 	var yieldCount, releaseCount int
 	srv.YieldDarkbloomForMeshTurn = func(context.Context, string) (bool, func()) {
 		yieldCount++
@@ -939,7 +869,6 @@ func TestMeshModelsEmbeddingsDecisionsAndLoopbackProxy(t *testing.T) {
 	}
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/decisions", map[string]any{"input": "x"}), 500)
 }
-
 func TestMultiDevicePhoneAndDesktopPairingNoClobber(t *testing.T) {
 	srv, _ := newTestServer(t, "GPU Rig")
 	phonePub, phonePriv, _ := ed25519.GenerateKey(rand.Reader)
@@ -949,10 +878,8 @@ func TestMultiDevicePhoneAndDesktopPairingNoClobber(t *testing.T) {
 		"name": "Companion iPhone", "token": phoneTok, "publicKey": base64.StdEncoding.EncodeToString(phonePub),
 	}), 202)
 	mustControl(t, srv, command{Command: "approve", ID: mustControl(t, srv, command{Command: "status"}).(status).RequestID})
-
 	inv2 := mustControl(t, srv, command{Command: "invite", LAN: "http://192.168.1.50:17654"}).(map[string]string)["invite"]
 	wantStatus(t, doReq(srv, inv2, "POST", "/v1/pair", map[string]any{"name": "Bad", "token": token(), "deviceKind": "toaster"}), 400)
-
 	laptopPub, laptopPriv, _ := ed25519.GenerateKey(rand.Reader)
 	laptopTok := token()
 	wantStatus(t, doReq(srv, inv2, "POST", "/v1/pair", map[string]any{
@@ -960,7 +887,6 @@ func TestMultiDevicePhoneAndDesktopPairingNoClobber(t *testing.T) {
 		"deviceKind": "desktop", "capabilities": []string{"chat", "stream", "models", "embeddings", "decisions"},
 	}), 202)
 	mustControl(t, srv, command{Command: "approve", ID: mustControl(t, srv, command{Command: "status"}).(status).RequestID})
-
 	st := mustControl(t, srv, command{Command: "status"}).(status)
 	if st.Name != "Companion iPhone" || len(st.Devices) != 2 || st.Devices[0].DeviceKind != "phone" || st.Devices[1].DeviceKind != "desktop" {
 		t.Fatalf("unexpected multi-device status: %+v", st)
@@ -975,7 +901,6 @@ func TestMultiDevicePhoneAndDesktopPairingNoClobber(t *testing.T) {
 		mRec := wantStatus(t, doReq(srv, tc.tok, "GET", "/v1/models", nil), 200)
 		verifySignature(t, tc.tok, mRec.Body.Bytes(), mRec.Header().Get("X-Cloak-Signature"))
 	}
-
 	ap := mustControl(t, srv, command{Command: "approval-create", Approval: &approvalCreateInput{
 		ID: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", Kind: "arc_bridge", Title: "Bridge",
 		Summary: "Arc bridge", AmountMicroUSD: 1_000_000, FormattedAmount: "$1.00",
@@ -989,12 +914,10 @@ func TestMultiDevicePhoneAndDesktopPairingNoClobber(t *testing.T) {
 	wantStatus(t, doReq(srv, laptopTok, "POST", "/v1/approvals/"+ap.ID+"/decision", approvalDecisionRequest{
 		Decision: "approved", ChallengeNonce: ap.ChallengeNonce, BiometricVerified: true, Signature: &laptopSig,
 	}), 200)
-
 	wantStatus(t, doReq(srv, laptopTok, "DELETE", "/v1/device", nil), 204)
 	wantStatus(t, doReq(srv, laptopTok, "GET", "/v1/device", nil), 401)
 	wantStatus(t, doReq(srv, phoneTok, "GET", "/v1/device", nil), 200)
 }
-
 func TestTailscaleOriginResolutionAndPersistenceRoundTrip(t *testing.T) {
 	var attempts int
 	origin, bindIP, err := ResolveTailscaleOrigin(context.Background(), "https://saved-rig.tailnet.ts.net:8443", func(context.Context) (string, string, error) {
@@ -1011,13 +934,11 @@ func TestTailscaleOriginResolutionAndPersistenceRoundTrip(t *testing.T) {
 	if err != nil || attempts != 3 || bindIP != "100.88.12.34" || origin != "https://saved-rig.tailnet.ts.net:8443" {
 		t.Fatalf("unexpected ResolveTailscaleOrigin: attempts=%d origin=%q bindIP=%q err=%v", attempts, origin, bindIP, err)
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	if _, ip, err := ResolveTailscaleOrigin(ctx, "", func(context.Context) (string, string, error) { return "", "0.0.0.0", nil }, 5*time.Millisecond); err == nil || ip != "" {
 		t.Fatalf("expected timeout without 0.0.0.0 fallback, got ip=%q err=%v", ip, err)
 	}
-
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	storePath := filepath.Join(t.TempDir(), "handoff.sealed")
@@ -1032,7 +953,6 @@ func TestTailscaleOriginResolutionAndPersistenceRoundTrip(t *testing.T) {
 	devTok := token()
 	wantStatus(t, doReq(srv1, inv, "POST", "/v1/pair", map[string]any{"name": "Travel Laptop", "token": devTok, "deviceKind": "desktop"}), 202)
 	mustControl(t, srv1, command{Command: "approve", ID: mustControl(t, srv1, command{Command: "status"}).(status).RequestID})
-
 	st2, err := openStorage(storePath, key)
 	if err != nil {
 		t.Fatal(err)
@@ -1044,14 +964,11 @@ func TestTailscaleOriginResolutionAndPersistenceRoundTrip(t *testing.T) {
 	}
 	wantStatus(t, doReq(srv2, devTok, "GET", "/v1/device", nil), 200)
 }
-
 func TestPillar3PrivateMoneyApprovalsAndFailClosedGuards(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
-
 	strPtr := func(s string) *string { return &s }
 	u64Ptr := func(v uint64) *uint64 { return &v }
 	boolPtr := func(v bool) *bool { return &v }
-
 	// 1. All 4 Pillar 3 Private Money kinds succeed when valid
 	validCases := []approvalCreateInput{
 		{
@@ -1096,7 +1013,6 @@ func TestPillar3PrivateMoneyApprovalsAndFailClosedGuards(t *testing.T) {
 			},
 		},
 	}
-
 	for i := range validCases {
 		in := validCases[i]
 		rec := mustControl(t, srv, command{Command: "approval-create", Approval: &in}).(*approvalRecord)
@@ -1104,7 +1020,6 @@ func TestPillar3PrivateMoneyApprovalsAndFailClosedGuards(t *testing.T) {
 			t.Fatalf("expected %s approval with privacyMetadata, got %+v", in.Kind, rec)
 		}
 	}
-
 	// Verify /v1/approvals/pending exposes privacyMetadata cleanly
 	rec := wantStatus(t, doReq(srv, tok, "GET", "/v1/approvals/pending", nil), 200)
 	if !strings.Contains(rec.Body.String(), `"railgun_shielded"`) ||
@@ -1114,7 +1029,6 @@ func TestPillar3PrivateMoneyApprovalsAndFailClosedGuards(t *testing.T) {
 		!strings.Contains(rec.Body.String(), `"LeanSPHINCS-128s"`) {
 		t.Fatalf("expected Pillar 3 approvals in pending response, got %s", rec.Body.String())
 	}
-
 	// 2. Fail-closed: Privacy Pools v2 with pending ASP root MUST be rejected
 	if _, err := srv.control(command{Command: "approval-create", Approval: &approvalCreateInput{
 		ID: "11111111-1111-1111-1111-111111111198", Kind: "privacy_pools_v2",
@@ -1124,7 +1038,6 @@ func TestPillar3PrivateMoneyApprovalsAndFailClosedGuards(t *testing.T) {
 	}}); err == nil {
 		t.Fatal("expected privacy_pools_v2 with pending ASP status to fail closed")
 	}
-
 	// 3. Fail-closed: PQ Frame with torRouted=false (clearnet bypass) MUST be rejected
 	if _, err := srv.control(command{Command: "approval-create", Approval: &approvalCreateInput{
 		ID: "11111111-1111-1111-1111-111111111199", Kind: "pq_frame_tx",
@@ -1133,5 +1046,87 @@ func TestPillar3PrivateMoneyApprovalsAndFailClosedGuards(t *testing.T) {
 		Reason: "Test clearnet guard", PrivacyMetadata: &approvalPrivacyMetadata{TorRouted: boolPtr(false)},
 	}}); err == nil {
 		t.Fatal("expected pq_frame_tx with torRouted=false to fail closed")
+	}
+}
+func TestProbeP256ApprovalsExpandedKindsAndKeyboardPresence(t *testing.T) {
+	// 1. /v1/probe: 404 when unpaired, 403 on Origin, 400 on bad/mismatched nonce, 200 signed + kid selection when paired.
+	unpaired, _ := newTestServer(t, "Unpaired Mac")
+	wantStatus(t, doReq(unpaired, "", "GET", "/v1/probe?nonce=abcdef0123456789", nil), 404)
+	srv, tok, _ := newTestPairedServer(t)
+	badOrigin := httptest.NewRequest("GET", "/v1/probe?nonce=abcdef0123456789", nil)
+	badOrigin.Header.Set("Origin", "https://evil.example")
+	recOrigin := httptest.NewRecorder()
+	srv.ServeHTTP(recOrigin, badOrigin)
+	wantStatus(t, recOrigin, 403)
+	wantStatus(t, doReq(srv, "", "GET", "/v1/probe?nonce=short", nil), 400)
+	mismatch := httptest.NewRequest("GET", "/v1/probe?nonce=abcdef0123456789", nil)
+	mismatch.Header.Set("X-Cloak-Challenge", "fedcba9876543210")
+	recMismatch := httptest.NewRecorder()
+	srv.ServeHTTP(recMismatch, mismatch)
+	wantStatus(t, recMismatch, 400)
+	kid := digest(tok)[:16]
+	probeReq := httptest.NewRequest("GET", "/v1/probe?nonce=probe_nonce_0123456789", nil)
+	probeReq.Header.Set("X-Cloak-Key-Id", kid)
+	probeRec := httptest.NewRecorder()
+	srv.ServeHTTP(probeRec, probeReq)
+	wantStatus(t, probeRec, 200)
+	verifySignature(t, tok, probeRec.Body.Bytes(), probeRec.Header().Get("X-Cloak-Signature"))
+	var probeBody map[string]string
+	if err := json.Unmarshal(probeRec.Body.Bytes(), &probeBody); err != nil || probeBody["nonce"] != "probe_nonce_0123456789" || probeBody["fingerprint"] != "0123456789abcdef" || probeBody["deviceName"] != "Studio MacBook Pro" || probeBody["platform"] == "" {
+		t.Fatalf("unexpected probe response (%v): %+v", err, probeBody)
+	}
+	wantStatus(t, doReq(srv, "", "GET", "/v1/probe?nonce=probe_nonce_0123456789&kid=ffffffffffffffff", nil), 404)
+	// 2. ECDSA P-256 prefixed approval signature + expanded kinds (secret_tripwire & permission_center).
+	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubUncompressed := append([]byte{0x04}, append(p256Key.X.FillBytes(make([]byte, 32)), p256Key.Y.FillBytes(make([]byte, 32))...)...)
+	inv := mustControl(t, srv, command{Command: "invite", LAN: "http://192.168.1.42:17654", Fingerprint: "0123456789abcdef"}).(map[string]string)["invite"]
+	p256Tok := token()
+	wantStatus(t, doReq(srv, inv, "POST", "/v1/pair", map[string]string{"name": "P256 iPhone", "token": p256Tok, "publicKey": base64.StdEncoding.EncodeToString(pubUncompressed)}), 202)
+	mustControl(t, srv, command{Command: "approve", ID: mustControl(t, srv, command{Command: "status"}).(status).RequestID})
+	for i, kind := range []string{"secret_tripwire", "permission_center"} {
+		id := "22222222-2222-2222-2222-22222222220" + string(rune('1'+i))
+		rec := mustControl(t, srv, command{Command: "approval-create", Approval: &approvalCreateInput{
+			ID: id, Kind: kind, Title: "Test " + kind, Summary: "Expanded approval check",
+			AmountMicroUSD: 0, FormattedAmount: "$0.00", SourceRail: "cloak_door", DestinationRail: "local", Reason: "Verify expanded approval kind",
+		}}).(*approvalRecord)
+		h := sha256.Sum256([]byte(strings.ToLower(rec.ID) + "|" + rec.ChallengeNonce + "|approved"))
+		r, s, err := ecdsa.Sign(rand.Reader, p256Key, h[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sigStr string
+		if i == 0 {
+			der, _ := ecdsa.SignASN1(rand.Reader, p256Key, h[:])
+			sigStr = "ecdsa-p256-sha256=" + base64.StdEncoding.EncodeToString(der)
+		} else {
+			rawRS := append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
+			sigStr = "ecdsa-p256-sha256=" + base64.StdEncoding.EncodeToString(rawRS)
+		}
+		wantStatus(t, doReq(srv, p256Tok, "POST", "/v1/approvals/"+rec.ID+"/decision", approvalDecisionRequest{
+			Decision: "approved", BiometricVerified: true, ChallengeNonce: rec.ChallengeNonce, Signature: strPtr(sigStr),
+		}), 200)
+	}
+	// 3. Keyboard presence on /v1/control/status + rejecting negative idleSeconds.
+	badStatusRaw, _ := json.Marshal(remoteControlStatus{
+		Version: 1, Platform: "macos", DeviceName: "Studio MacBook Pro", SecurityProfile: "privateCloud",
+		ActiveAtKeyboard: true, IdleSeconds: -1, UpdatedAt: "2026-12-09T12:00:00Z",
+		Earn: earnStatus{Providers: []earnProviderStatus{}},
+	})
+	if _, err := validateControlStatus(badStatusRaw); err == nil {
+		t.Fatal("expected negative idleSeconds to fail validation")
+	}
+	ch := asyncReq(srv, p256Tok, "GET", "/v1/control/status", nil)
+	ticket := pollCompanionNext(t, srv, "control-status")
+	replyCompanion(t, srv, ticket, 200, remoteControlStatus{
+		Version: 1, Platform: "macos", DeviceName: "Studio MacBook Pro", SecurityProfile: "privateCloud",
+		ActiveAtKeyboard: true, IdleSeconds: 7, UpdatedAt: "2026-12-09T12:00:00Z",
+		Earn: earnStatus{Providers: []earnProviderStatus{}},
+	})
+	stRec := wantStatus(t, <-ch, 200)
+	if !strings.Contains(stRec.Body.String(), `"activeAtKeyboard":true`) || !strings.Contains(stRec.Body.String(), `"idleSeconds":7`) {
+		t.Fatalf("expected activeAtKeyboard & idleSeconds in control status, got %s", stRec.Body.String())
 	}
 }

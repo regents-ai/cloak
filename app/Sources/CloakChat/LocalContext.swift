@@ -11,31 +11,47 @@ import PDFKit
 import Speech
 import UniformTypeIdentifiers
 import Vision
-
 /// Hermes-compatible local memory (`USER.md` and `MEMORY.md`), owner-only, Local Mode only.
 public struct LocalMemoryStore: Sendable {
     public static let userLimit = 1_375, memoryLimit = 2_200
     public let folder: URL, hermesFolder: URL
-
     public init(folder: URL = Self.defaultFolder, hermesFolder: URL = Self.defaultHermesFolder) {
         self.folder = folder; self.hermesFolder = hermesFolder
     }
-
     public static var defaultFolder: URL { Places.support.appending(path: "memories", directoryHint: .isDirectory) }
     public static var defaultHermesFolder: URL { FileManager.default.homeDirectoryForCurrentUser.appending(path: ".hermes/memories", directoryHint: .isDirectory) }
     public var userFile: URL { folder.appending(path: "USER.md") }
     public var memoryFile: URL { folder.appending(path: "MEMORY.md") }
     public var hermesUserFile: URL { hermesFolder.appending(path: "USER.md") }
     public var hermesMemoryFile: URL { hermesFolder.appending(path: "MEMORY.md") }
-
     public struct Contents: Equatable, Sendable {
         public var user: String, memory: String
         public init(user: String = "", memory: String = "") { self.user = user; self.memory = memory }
         public var isEmpty: Bool { user.trimmed.isEmpty && memory.trimmed.isEmpty }
     }
-
-    public static func clamped(_ text: String, limit: Int) -> String { text.count > limit ? String(text.prefix(limit)) : text }
-
+    public static let hermesEntrySeparator = "\n§\n"
+    public static func clamped(_ text: String, limit: Int) -> String {
+        guard text.count > limit else { return text }
+        if text.contains(hermesEntrySeparator) {
+            var kept: [String] = [], used = 0
+            for entry in text.components(separatedBy: hermesEntrySeparator) {
+                let add = entry.count + (kept.isEmpty ? 0 : hermesEntrySeparator.count)
+                if used + add > limit { break }
+                kept.append(entry); used += add
+            }
+            if !kept.isEmpty { return kept.joined(separator: hermesEntrySeparator) }
+        }
+        return String(text.prefix(limit))
+    }
+    public static func discoverHermesProfileMemoryDirs(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+        let profiles = home.appending(path: ".hermes/profiles", directoryHint: .isDirectory), fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: profiles, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return [] }
+        return entries.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { dir in
+            var isDir: ObjCBool = false
+            let mem = dir.appending(path: "memories", directoryHint: .isDirectory)
+            return (fm.fileExists(atPath: mem.path, isDirectory: &isDir) && isDir.boolValue) ? mem : nil
+        }
+    }
     public func load(syncHermes: Bool = false) -> Contents {
         var user = readTrimmed(userFile, limit: Self.userLimit), memory = readTrimmed(memoryFile, limit: Self.memoryLimit)
         if syncHermes {
@@ -44,7 +60,6 @@ public struct LocalMemoryStore: Sendable {
         }
         return Contents(user: user, memory: memory)
     }
-
     public func save(_ contents: Contents, syncHermes: Bool = false) throws {
         let user = Self.clamped(contents.user, limit: Self.userLimit), memory = Self.clamped(contents.memory, limit: Self.memoryLimit)
         func writePair(dir: URL, uFile: URL, mFile: URL) throws {
@@ -55,18 +70,14 @@ public struct LocalMemoryStore: Sendable {
         try writePair(dir: folder, uFile: userFile, mFile: memoryFile)
         if syncHermes { try writePair(dir: hermesFolder, uFile: hermesUserFile, mFile: hermesMemoryFile) }
     }
-
     public func importFromHermes() throws -> Contents? {
         guard hasHermesMemories else { return nil }
         let imported = Contents(user: readTrimmed(hermesUserFile, limit: Self.userLimit), memory: readTrimmed(hermesMemoryFile, limit: Self.memoryLimit))
         try save(imported, syncHermes: false)
         return imported
     }
-
     public var hasHermesMemories: Bool { FileManager.default.fileExists(atPath: hermesUserFile.path) || FileManager.default.fileExists(atPath: hermesMemoryFile.path) }
-
     private func readTrimmed(_ url: URL, limit: Int) -> String { (try? String(contentsOf: url, encoding: .utf8)).map { Self.clamped($0, limit: limit) } ?? "" }
-
     private func preferHermesIfNewer(local: URL, localText: String, hermes: URL, limit: Int) -> String? {
         guard FileManager.default.fileExists(atPath: hermes.path) else { return nil }
         let hermesText = readTrimmed(hermes, limit: limit)
@@ -77,7 +88,6 @@ public struct LocalMemoryStore: Sendable {
         return hermesDate > localDate ? hermesText : nil
     }
 }
-
 public enum MacSnapshot {
     public static func current(now: Date = .now) -> String {
         let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "EEEE, yyyy-MM-dd HH:mm"
@@ -93,7 +103,6 @@ public enum MacSnapshot {
         }
         return lines.joined(separator: "\n")
     }
-
     private static func sysctlString(_ name: String) -> String? {
         var size = 0; guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 1 else { return nil }
         var buf = [CChar](repeating: 0, count: size)
@@ -101,10 +110,8 @@ public enum MacSnapshot {
         return String(decoding: buf.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self).trimmed
     }
 }
-
 public struct LocalAttachment: Identifiable, Equatable, Sendable {
     public enum Kind: String, Equatable, Sendable { case file, pdf, document, image, audio, video }
-
     public enum ReadError: LocalizedError, Sendable {
         case unreadable(String), empty(String), imageNoText(String), speechUnavailable(String), unsupportedBinary(String)
         public var errorDescription: String? {
@@ -117,7 +124,6 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
             }
         }
     }
-
     public static let maxCharacters = 12_000, maxTranscriptCharacters = 48_000
     public static let maxFileBytes = 25 * 1024 * 1024, maxMediaFileBytes = 500 * 1024 * 1024
     public static let maxMediaDurationSeconds: Double = 4 * 3600, maxVisionImageBytes = 1_500_000, maxVisionImageEdge = 1_600
@@ -125,11 +131,9 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
     public static let richDocumentExtensions: Set<String> = ["rtf", "rtfd", "docx", "doc", "odt"]
     public static let audioExtensions: Set<String> = ["m4a", "mp3", "wav", "aiff", "aif", "caf", "flac", "aac", "ogg", "opus"]
     public static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
-
     public let id: UUID, name: String, kind: Kind, text: String, truncated: Bool
     public let pageCount: Int?, tableCount: Int, durationSeconds: Double?
     public let imageData: Data?, imageMIMEType: String?, imageDimensions: String?
-
     public init(
         id: UUID = UUID(), name: String, kind: Kind, text: String, truncated: Bool = false,
         pageCount: Int? = nil, tableCount: Int = 0, durationSeconds: Double? = nil,
@@ -139,11 +143,9 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         self.pageCount = pageCount; self.tableCount = tableCount; self.durationSeconds = durationSeconds
         self.imageData = imageData; self.imageMIMEType = imageMIMEType; self.imageDimensions = imageDimensions
     }
-
     public var hasExtractedText: Bool { !text.trimmed.isEmpty }
     public var hasImagePayload: Bool { kind == .image && !(imageData?.isEmpty ?? true) }
     public var imageDataURI: String? { imageData.flatMap { $0.isEmpty ? nil : "data:\(imageMIMEType ?? "image/jpeg");base64,\($0.base64EncodedString())" } }
-
     public var detailBadge: String? {
         switch kind {
         case .audio: return durationSeconds.map { "\(Self.formatDuration($0)) · Transcript" } ?? "Transcript"
@@ -157,7 +159,6 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         case .document, .file: return nil
         }
     }
-
     public static func from(url: URL) throws -> LocalAttachment {
         let accessed = url.startAccessingSecurityScopedResource(); defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         let (resolved, name, ext) = try resolveAndValidateFile(url: url, allowLargeMedia: false)
@@ -167,7 +168,6 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         if richDocumentExtensions.contains(ext) { return try fromRichDocument(url: resolved, name: name) }
         return try fromPlainText(url: resolved, name: name)
     }
-
     public static func fromAsync(url: URL) async throws -> LocalAttachment {
         let accessed = url.startAccessingSecurityScopedResource(); defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         let (resolved, name, ext) = try resolveAndValidateFile(url: url, allowLargeMedia: true)
@@ -178,7 +178,6 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         if richDocumentExtensions.contains(ext) { return try fromRichDocument(url: resolved, name: name) }
         return try fromPlainText(url: resolved, name: name)
     }
-
     private static func resolveAndValidateFile(url: URL, allowLargeMedia: Bool) throws -> (URL, String, String) {
         let resolved = url.resolvingSymlinksInPath(), name = url.lastPathComponent
         let ext = resolved.pathExtension.lowercased().nilIfEmpty ?? url.pathExtension.lowercased()
@@ -191,7 +190,6 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         } else if let size = values?.fileSize, size > byteCap { throw ReadError.unreadable("\(name) (exceeds \(capLabel))") }
         return (resolved, name, ext)
     }
-
     private static func fromPlainText(url: URL, name: String) throws -> LocalAttachment {
         guard let data = try? Data(contentsOf: url) else { throw ReadError.unreadable(name) }
         let isUTF16 = data.count >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF))
@@ -201,26 +199,22 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         }
         return try makeTextAttachment(name: name, kind: .file, raw: raw)
     }
-
     private static func makeTextAttachment(name: String, kind: Kind, raw: String, limit: Int = maxCharacters, pageCount: Int? = nil, tableCount: Int = 0) throws -> LocalAttachment {
         let cleaned = raw.trimmed; guard !cleaned.isEmpty else { throw ReadError.empty(name) }
         let truncated = cleaned.count > limit
         return LocalAttachment(name: name, kind: kind, text: truncated ? String(cleaned.prefix(limit)) : cleaned, truncated: truncated, pageCount: pageCount, tableCount: tableCount)
     }
-
     private static func directoryByteSize(at dir: URL, limit: Int) -> Int {
         guard let en = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsPackageDescendants]) else { return 0 }
         var total = 0
         for case let item as URL in en { if let sz = try? item.resourceValues(forKeys: [.fileSizeKey]).fileSize { total += sz; if total >= limit { return total } } }
         return total
     }
-
     private static func openUnlockedPDF(url: URL, name: String) throws -> PDFDocument {
         guard let doc = PDFDocument(url: url) else { throw ReadError.unreadable(name) }
         if doc.isLocked { throw ReadError.unreadable("\(name) (password-protected PDF)") }
         return doc
     }
-
     private static func fromPDFSync(url: URL, name: String) throws -> LocalAttachment {
         let doc = try openUnlockedPDF(url: url, name: name), totalPages = doc.pageCount
         var pages: [String] = [], totalLen = 0
@@ -239,7 +233,6 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         }
         return try makeTextAttachment(name: name, kind: .pdf, raw: raw, pageCount: totalPages)
     }
-
     private static func fromPDFAsync(url: URL, name: String) async throws -> LocalAttachment {
         let doc = try openUnlockedPDF(url: url, name: name), totalPages = doc.pageCount
         var pages: [String] = [], totalLen = 0, totalTables = 0, ocrPagesUsed = 0
@@ -261,37 +254,31 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         }
         return try makeTextAttachment(name: name, kind: .pdf, raw: pages.joined(separator: "\n\n"), pageCount: totalPages, tableCount: totalTables)
     }
-
     private static func fromRichDocument(url: URL, name: String) throws -> LocalAttachment {
         let extract: () -> String? = { (try? NSAttributedString(url: url, options: [:], documentAttributes: nil))?.string }
         guard let raw = Thread.isMainThread ? extract() : DispatchQueue.main.sync(execute: extract) else { throw ReadError.unreadable(name) }
         return try makeTextAttachment(name: name, kind: .document, raw: raw)
     }
-
     private static func loadCGImage(url: URL, name: String) throws -> CGImage {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw ReadError.unreadable(name) }
         return img
     }
-
     private static func buildImageAttachment(cgImage: CGImage, name: String, body: String, tableCount: Int = 0) -> LocalAttachment {
         let encoded = encodeImageForVision(cgImage), truncated = body.count > maxCharacters
         return LocalAttachment(
             name: name, kind: .image, text: truncated ? String(body.prefix(maxCharacters)) : body, truncated: truncated,
             tableCount: tableCount, imageData: encoded?.data, imageMIMEType: encoded?.mimeType, imageDimensions: "\(cgImage.width)×\(cgImage.height)")
     }
-
     private static func fromImageSync(url: URL, name: String) throws -> LocalAttachment {
         let cg = try loadCGImage(url: url, name: name), ocr = recognizeText(in: cg).trimmed
         return buildImageAttachment(cgImage: cg, name: name, body: ocr.isEmpty ? "" : "Image: \(name) (\(cg.width)×\(cg.height))\nExtracted text (on-device OCR):\n\(ocr)")
     }
-
     private static func fromImageAsync(url: URL, name: String) async throws -> LocalAttachment {
         let cg = try loadCGImage(url: url, name: name); try Task.checkCancellation()
         let s = await extractStructuredDocument(from: cg)
         let method = s.tableCount > 0 ? "on-device document & table OCR" : "on-device document OCR"
         return buildImageAttachment(cgImage: cg, name: name, body: s.text.isEmpty ? "" : "Image: \(name) (\(cg.width)×\(cg.height))\nExtracted content (\(method)):\n\(s.text)", tableCount: s.tableCount)
     }
-
     static func encodeImageForVision(_ cgImage: CGImage) -> (data: Data, mimeType: String)? {
         let w = cgImage.width, h = cgImage.height; guard w > 0, h > 0 else { return nil }
         let longest = max(w, h); var target = cgImage
@@ -309,7 +296,6 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         }
         return nil
     }
-
     private static func renderPDFPage(_ doc: PDFDocument, at index: Int) -> CGImage? {
         guard let page = doc.page(at: index) else { return nil }
         let b = page.bounds(for: .mediaBox); guard b.width > 0, b.height > 0 else { return nil }
@@ -320,7 +306,6 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h)); ctx.scaleBy(x: scale, y: scale); page.draw(with: .mediaBox, to: ctx)
         return ctx.makeImage()
     }
-
     public static func extractStructuredDocument(from cgImage: CGImage) async -> (text: String, tableCount: Int) {
         var req = RecognizeDocumentsRequest()
         req.textRecognitionOptions.useLanguageCorrection = true; req.textRecognitionOptions.automaticallyDetectLanguage = false
@@ -344,7 +329,6 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         }
         return (recognizeText(in: cgImage).trimmed, 0)
     }
-
     private static func renderMarkdownTable(_ table: DocumentObservation.Container.Table) -> String {
         guard let width = table.rows.map(\.count).max(), width > 0 else { return "" }
         var lines: [String] = []
@@ -356,13 +340,11 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         }
         return lines.joined(separator: "\n")
     }
-
     private static func recognizeText(in cgImage: CGImage) -> String {
         let req = VNRecognizeTextRequest(); req.recognitionLevel = .accurate; req.usesLanguageCorrection = true
         guard (try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([req])) != nil, let res = req.results else { return "" }
         return res.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
-
     private static func fromMediaAudioTrack(url: URL, name: String, kind: Kind) async throws -> LocalAttachment {
         guard SpeechTranscriber.isAvailable else { throw ReadError.speechUnavailable("On-device Apple SpeechAnalyzer is unavailable on this Mac.") }
         let asset = AVURLAsset(url: url), durationSec = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
@@ -416,7 +398,6 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         let body = prefix + "\n\n" + transcriptLines.joined(separator: "\n"), truncated = body.count > maxTranscriptCharacters
         return LocalAttachment(name: name, kind: kind, text: truncated ? String(body.prefix(maxTranscriptCharacters)) : body, truncated: truncated, durationSeconds: durationSec > 0 ? durationSec : nil)
     }
-
     private static func pcmBuffer(from sb: CMSampleBuffer, format: AVAudioFormat, channels: Int, interleaved: Bool) -> AVAudioPCMBuffer? {
         let frames = AVAudioFrameCount(CMSampleBufferGetNumSamples(sb))
         guard frames > 0, let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames), let bb = CMSampleBufferGetDataBuffer(sb) else { return nil }
@@ -428,21 +409,17 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         else { for ch in 0..<channels { let off = ch * bytesPerCh; guard off + bytesPerCh <= totalLength else { break }; memcpy(floats[ch], src.advanced(by: off), bytesPerCh) } }
         return pcm
     }
-
     public static func formatDuration(_ seconds: Double) -> String {
         let t = max(0, Int(seconds.rounded())), h = t / 3600, m = (t % 3600) / 60, s = t % 60
         return h > 0 ? "\(h)h \(m)m" : (m > 0 ? "\(m)m \(s)s" : "\(s)s")
     }
-
     public static func formatTimestamp(_ seconds: Double, includeHours: Bool) -> String {
         let t = max(0, Int(seconds.rounded(.down))), h = t / 3600, m = (t % 3600) / 60, s = t % 60
         return (includeHours || h > 0) ? String(format: "%02d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
     }
 }
-
 public enum ApprovedFolderSearch {
     public struct Match: Equatable, Sendable { public let relativePath: String, snippet: String, score: Int }
-
     private static let allowedExtensions: Set<String> = [
         "md", "markdown", "txt", "json", "csv", "tsv", "yaml", "yml", "toml", "xml", "html", "css", "swift", "py",
         "js", "ts", "tsx", "jsx", "rs", "go", "c", "h", "cpp", "hpp", "m", "mm", "java", "kt", "rb", "sh", "zsh", "sql", "ex", "exs", "org", "tex", "log", "conf", "ini",
@@ -455,7 +432,6 @@ public enum ApprovedFolderSearch {
         "the", "and", "for", "with", "that", "this", "from", "what", "when", "where", "which", "who", "how", "why", "are", "was", "were",
         "have", "has", "had", "can", "could", "would", "should", "will", "about", "into", "your", "you", "please", "tell", "show", "find", "list", "give", "make", "does", "did",
     ]
-
     public static func search(query: String, folders: [String], maxMatches: Int = 4, maxTotalCharacters: Int = 4_000) -> [Match] {
         guard !folders.isEmpty else { return [] }
         var terms: [String] = []
@@ -510,7 +486,6 @@ public enum ApprovedFolderSearch {
         }
         return selected
     }
-
     private static func scanLargeFile(at url: URL, displayPath: String, lowerPath: String, terms: [String]) -> Match? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }; defer { try? handle.close() }
         var matched: Set<String> = [], bestSnippet: String?, bestCount = 0
@@ -524,7 +499,6 @@ public enum ApprovedFolderSearch {
         let score = pathScore + matched.count * 3
         return score > 0 ? bestSnippet.map { Match(relativePath: displayPath, snippet: $0, score: score) } : nil
     }
-
     static func makeSnippet(from content: String, lowerContent: String, around range: Range<String.Index>?, maxLength: Int) -> String {
         let trimmed = content.trimmed; guard trimmed.count > maxLength else { return trimmed }
         guard let range else { return String(trimmed.prefix(maxLength)) + "…" }
@@ -534,7 +508,6 @@ public enum ApprovedFolderSearch {
         return (startOffset > 0 ? "…" : "") + String(content[startIdx..<endIdx]).trimmed + (endIdx < content.endIndex ? "…" : "")
     }
 }
-
 public enum PersonalDataConnectors {
     public enum AccessStatus: String, Equatable, Sendable {
         case notDetermined, authorized, denied, restricted
@@ -542,14 +515,12 @@ public enum PersonalDataConnectors {
             switch self { case .notDetermined: "Not requested"; case .authorized: "Allowed"; case .denied: "Denied"; case .restricted: "Restricted" }
         }
     }
-
     private static func ekStatus(_ type: EKEntityType) -> AccessStatus {
         switch EKEventStore.authorizationStatus(for: type) {
         case .fullAccess, .authorized: .authorized; case .notDetermined: .notDetermined
         case .denied, .writeOnly: .denied; case .restricted: .restricted; @unknown default: .denied
         }
     }
-
     public static func calendarStatus() -> AccessStatus { ekStatus(.event) }
     public static func remindersStatus() -> AccessStatus { ekStatus(.reminder) }
     public static func contactsStatus() -> AccessStatus {
@@ -557,11 +528,9 @@ public enum PersonalDataConnectors {
         case .authorized: .authorized; case .notDetermined: .notDetermined; case .denied: .denied; case .restricted: .restricted; @unknown default: .denied
         }
     }
-
     public static func requestCalendarAccess() async -> Bool { (try? await EKEventStore().requestFullAccessToEvents()) ?? false }
     public static func requestRemindersAccess() async -> Bool { (try? await EKEventStore().requestFullAccessToReminders()) ?? false }
     public static func requestContactsAccess() async -> Bool { (try? await CNContactStore().requestAccess(for: .contacts)) ?? false }
-
     public static func upcomingCalendarLines(now: Date = .now, days: Int = 7, limit: Int = 15) -> [String] {
         guard calendarStatus() == .authorized else { return [] }
         let store = EKEventStore(), end = Calendar.current.date(byAdding: .day, value: days, to: now) ?? now.addingTimeInterval(Double(days) * 86_400)
@@ -574,7 +543,6 @@ public enum PersonalDataConnectors {
             return e.location?.trimmed.nilIfEmpty.map { "- \(when): \(title) @ \($0)" } ?? "- \(when): \(title)"
         }
     }
-
     public static func openReminderLines(limit: Int = 20) async -> [String] {
         guard remindersStatus() == .authorized else { return [] }
         let store = EKEventStore()
@@ -590,7 +558,6 @@ public enum PersonalDataConnectors {
             }
         }
     }
-
     public static func matchingContactLines(for query: String, limit: Int = 8) -> [String] {
         guard contactsStatus() == .authorized else { return [] }
         let tokens = query.components(separatedBy: CharacterSet.alphanumerics.inverted).map(\.trimmed).filter { $0.count >= 3 }
@@ -611,12 +578,10 @@ public enum PersonalDataConnectors {
         return lines
     }
 }
-
 public struct LocalContextOptions: Equatable, Sendable {
     public var shareMacInfo: Bool, useMemory: Bool, syncHermesMemory: Bool, useAIProfile: Bool
     public var sharedProfileCategories: Set<AIProfileCategory>, approvedFolders: [String]
     public var useCalendar: Bool, useReminders: Bool, useContacts: Bool
-
     public init(
         shareMacInfo: Bool = false, useMemory: Bool = false, syncHermesMemory: Bool = false,
         useAIProfile: Bool = false, sharedProfileCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases),
@@ -626,12 +591,10 @@ public struct LocalContextOptions: Equatable, Sendable {
         self.useAIProfile = useAIProfile; self.sharedProfileCategories = sharedProfileCategories
         self.approvedFolders = approvedFolders; self.useCalendar = useCalendar; self.useReminders = useReminders; self.useContacts = useContacts
     }
-
     public var hasAnyEnabled: Bool {
         shareMacInfo || useMemory || (useAIProfile && !sharedProfileCategories.isEmpty) || !approvedFolders.isEmpty || useCalendar || useReminders || useContacts
     }
 }
-
 public enum LocalContextBuilder {
     public static func build(
         query: String, options: LocalContextOptions, attachments: [LocalAttachment] = [],
@@ -663,13 +626,10 @@ public enum LocalContextBuilder {
         if let att = formatAttachments(attachments, visionIncluded: visionIncluded) { sections.append("## Attached Local Files\n" + att) }
         return sections.isEmpty ? nil : fence(sections.joined(separator: "\n\n"))
     }
-
     public static func attachmentsBlock(for attachments: [LocalAttachment], visionIncluded: Bool = false) -> String? {
         formatAttachments(attachments, visionIncluded: visionIncluded).map { fence("## Attached Local Files\n" + $0) }
     }
-
     private static func fence(_ body: String) -> String { "[Local Context — stays strictly on this Mac; use when relevant to answer the user's request]\n\(body)\n[/Local Context]" }
-
     private static func formatAttachments(_ attachments: [LocalAttachment], visionIncluded: Bool) -> String? {
         let blocks = attachments.compactMap { item -> String? in
             let note = item.truncated ? " (truncated)" : "", badge = item.detailBadge.map { " [\($0)]" } ?? ""
@@ -682,13 +642,11 @@ public enum LocalContextBuilder {
         }
         return blocks.isEmpty ? nil : blocks.joined(separator: "\n\n")
     }
-
     public static func inject(_ context: String?, into prompt: String) -> String {
         guard let context, !context.isEmpty else { return prompt }
         return "\(context)\n\nUser message:\n\(prompt)"
     }
 }
-
 private extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
     var nilIfEmpty: String? { isEmpty ? nil : self }

@@ -115,6 +115,39 @@ struct CloakDoorFixBoundaryTests {
         }
         await door.close()
     }
+    @Test(.timeLimit(.minutes(1)))
+    func t5HermesLongPromptsOnNonRewordingRoutesCloakAliasAndReword413() async throws {
+        let mockUpstream = try await LoopbackMockUpstreamServer.start { _ in
+            Data(#"{"id":"chatcmpl-long","object":"chat.completion","model":"qwen/qwen3-coder","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":100,"completion_tokens":4}}"#.utf8)
+        }
+        defer { mockUpstream.stop() }
+        // 1. 15,000-char user message passes Asked.read + succeeds on NEAR (non-rewording), but fails with 413 on rewording route.
+        let longText = String(repeating: "a", count: 15_000)
+        let longBody = #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"\#(longText)"}]}"#
+        let (nearDoor, nearFolder, nearPass) = try await Self.makeBoundaryDoor(upstreamPort: mockUpstream.port, policyProvider: { .disabled })
+        defer { try? FileManager.default.removeItem(at: nearFolder) }
+        let nearResp = try await Self.httpPost(port: nearDoor.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(nearPass)", body: longBody)
+        #expect(nearResp.status == 200)
+        await nearDoor.close()
+        let zkFolder = FileManager.default.temporaryDirectory.appending(path: "cloak-zk-alias-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: zkFolder) }
+        try FileManager.default.createDirectory(at: zkFolder, withIntermediateDirectories: true)
+        let zkReply = #"{"id":"chatcmpl-zk","object":"chat.completion","model":"qwen/qwen3-coder","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"zk ok"}}]}"#
+        let standIn = PayTests.StandIn(answers: ["GET /v1/models": Self.modelsPayload, "R": zkReply])
+        let zkDoor = Door(file: zkFolder.appending(path: "apps"), wallet: zkFolder.appending(path: "wallet"), parts: Door.Parts(
+            reword: { texts throws(RewriteStop) in texts }, queue: PayQueue(line: standIn.line), exchange: { _, _ in throw POSIXError(.EIO) },
+            wallet: { nil }, key: { Data() }, sealing: { SymmetricKey(size: .bits256) }, macRoute: { .zkapi }), port: { 0 })
+        await zkDoor.open(); try #require(zkDoor.state == .open)
+        let zkPass = try #require(await zkDoor.add("HermesZkTest"))
+        let tooLongResp = try await Self.httpPost(port: zkDoor.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(zkPass)", body: longBody)
+        #expect(tooLongResp.status == 413 && tooLongResp.body.contains("input_too_long"))
+        // 2. "cloak" alias resolves on zkAPI instead of 404, while explicit unknown model still returns 404.
+        let aliasResp = try await Self.httpPost(port: zkDoor.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(zkPass)", body: #"{"model":"cloak","messages":[{"role":"user","content":"hi"}]}"#)
+        #expect(aliasResp.status == 200)
+        let unknownResp = try await Self.httpPost(port: zkDoor.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(zkPass)", body: #"{"model":"definitely-missing","messages":[{"role":"user","content":"hi"}]}"#)
+        #expect(unknownResp.status == 404 && unknownResp.body.contains("model_not_found"))
+        await zkDoor.close()
+    }
     private final class PolicyBox: Sendable {
         private let state: OSAllocatedUnfairLock<PrivacyShieldPolicy>
         init(_ policy: PrivacyShieldPolicy) { self.state = OSAllocatedUnfairLock(initialState: policy) }

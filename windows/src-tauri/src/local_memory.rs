@@ -1,11 +1,9 @@
 //! Local AI memory (`USER.md` & `MEMORY.md`, `~/.hermes` sync) and basic PC snapshot.
 //! Strictly Local AI only: never read or injected into any cloud request.
-
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
 use chrono::Local;
 use cloak_core::{
     CloakConfig, detect_system_memory_gib, make_owner_only_dir, user_home_dir,
@@ -13,20 +11,29 @@ use cloak_core::{
 };
 use crate::platform_io::open_folder_in_os;
 use crate::AppError;
-
 pub const USER_MEMORY_LIMIT: usize = 1_375;
 pub const MEMORY_LIMIT: usize = 2_200;
-
 camel_struct!(pub struct LocalMemorySnapshotDto {
     pub user_md: String, pub memory_md: String, pub user_limit: usize, pub memory_limit: usize,
     pub has_hermes_memories: bool, pub memories_dir: String,
     pub use_memory: bool, pub sync_hermes: bool, pub share_machine_info: bool,
 });
-
 pub fn memories_dir(data_dir: &Path) -> PathBuf { data_dir.join("memories") }
 pub fn hermes_memories_dir() -> Option<PathBuf> { user_home_dir().map(|h| h.join(".hermes").join("memories")) }
-fn clamp_chars(raw: &str, limit: usize) -> String { raw.chars().take(limit).collect() }
-
+fn clamp_chars(raw: &str, limit: usize) -> String {
+    if raw.chars().count() <= limit { return raw.to_string(); }
+    if raw.contains("\n§\n") {
+        let mut out = String::new();
+        for entry in raw.split("\n§\n") {
+            let add = if out.is_empty() { entry.chars().count() } else { 3 + entry.chars().count() };
+            if out.chars().count() + add > limit { break; }
+            if !out.is_empty() { out.push_str("\n§\n"); }
+            out.push_str(entry);
+        }
+        if !out.is_empty() { return out; }
+    }
+    raw.chars().take(limit).collect()
+}
 fn read_memory_file(path: &Path, limit: usize) -> Option<(String, Option<SystemTime>)> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_file() { return None; }
@@ -44,7 +51,6 @@ fn read_memory_file(path: &Path, limit: usize) -> Option<(String, Option<SystemT
     };
     Some((clamp_chars(&text, limit), meta.modified().ok()))
 }
-
 fn load_one_file(local_dir: &Path, hermes_dir: Option<&Path>, name: &str, limit: usize, sync_hermes: bool) -> String {
     let local = read_memory_file(&local_dir.join(name), limit);
     let hermes = sync_hermes.then(|| hermes_dir.and_then(|d| read_memory_file(&d.join(name), limit))).flatten();
@@ -56,12 +62,10 @@ fn load_one_file(local_dir: &Path, hermes_dir: Option<&Path>, name: &str, limit:
     };
     clamp_chars(&chosen, limit)
 }
-
 fn has_hermes_files(hermes_dir: Option<&Path>) -> bool {
     hermes_dir.is_some_and(|dir| [("USER.md", USER_MEMORY_LIMIT), ("MEMORY.md", MEMORY_LIMIT)]
         .iter().any(|(n, lim)| read_memory_file(&dir.join(n), *lim).is_some_and(|(t, _)| !t.trim().is_empty())))
 }
-
 #[cfg(windows)]
 mod pc {
     use crate::platform_io::win_registry::{Hive, read_text, wide};
@@ -97,7 +101,6 @@ mod pc {
         (ok != 0).then_some(free / 1_000_000_000)
     }
 }
-
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_os_release_pretty_name(raw: &str) -> Option<String> {
     for line in raw.lines() {
@@ -108,7 +111,6 @@ fn parse_os_release_pretty_name(raw: &str) -> Option<String> {
     }
     None
 }
-
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_cpuinfo_model_name(raw: &str) -> Option<String> {
     for prefix in ["model name", "Hardware", "Processor"] {
@@ -121,7 +123,6 @@ fn parse_cpuinfo_model_name(raw: &str) -> Option<String> {
     }
     None
 }
-
 #[cfg(target_os = "linux")]
 mod pc {
     use std::fs;
@@ -155,7 +156,6 @@ mod pc {
         Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64) / 1_000_000_000)
     }
 }
-
 #[cfg(not(any(windows, target_os = "linux")))]
 mod pc {
     pub fn zone() -> Option<String> { None }
@@ -164,7 +164,6 @@ mod pc {
     pub fn system() -> String { std::env::consts::OS.to_string() }
     pub fn free_disk_gb() -> Option<u64> { None }
 }
-
 pub fn pc_snapshot_block() -> String {
     let now = Local::now().format("%A, %Y-%m-%d %H:%M %Z").to_string();
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
@@ -179,7 +178,6 @@ pub fn pc_snapshot_block() -> String {
     lines.extend(pc::free_disk_gb().map(|gb| format!("Available disk space: {gb} GB")));
     format!("## This PC\n{}", lines.join("\n"))
 }
-
 pub fn build_local_context_prefix(data_dir: &Path, cfg: &CloakConfig) -> Option<String> {
     let mut sections = Vec::new();
     if let Some(block) = cfg.active_project().and_then(|p| p.local_context_block()) { sections.push(block); }
@@ -199,7 +197,6 @@ pub fn build_local_context_prefix(data_dir: &Path, cfg: &CloakConfig) -> Option<
         sections.join("\n\n")
     ))
 }
-
 fn snapshot_from_disk(data_dir: &Path, cfg: &CloakConfig) -> LocalMemorySnapshotDto {
     let (local_dir, hermes) = (memories_dir(data_dir), hermes_memories_dir());
     LocalMemorySnapshotDto {
@@ -211,35 +208,28 @@ fn snapshot_from_disk(data_dir: &Path, cfg: &CloakConfig) -> LocalMemorySnapshot
         use_memory: cfg.local_use_memory, sync_hermes: cfg.local_sync_hermes_memory, share_machine_info: cfg.local_share_machine_info,
     }
 }
-
 fn couldnt_save() -> AppError { AppError::InvalidInput("Couldn't save".to_string()) }
-
 fn write_memory_files(dir: &Path, user_md: &str, memory_md: &str) -> Result<(), AppError> {
     make_owner_only_dir(dir).map_err(|_| couldnt_save())?;
     write_owner_only_atomically(&dir.join("USER.md"), user_md.as_bytes()).map_err(|_| couldnt_save())?;
     write_owner_only_atomically(&dir.join("MEMORY.md"), memory_md.as_bytes()).map_err(|_| couldnt_save())
 }
-
 pub fn read_memory_pair(data_dir: &Path, cfg: &CloakConfig) -> (String, String) {
     let snap = snapshot_from_disk(data_dir, cfg);
     (snap.user_md, snap.memory_md)
 }
-
 pub fn write_memory_pair(data_dir: &Path, cfg: &CloakConfig, user_md: &str, memory_md: &str) -> Result<(), AppError> {
     let (cu, cm) = (clamp_chars(user_md, USER_MEMORY_LIMIT), clamp_chars(memory_md, MEMORY_LIMIT));
     write_memory_files(&memories_dir(data_dir), &cu, &cm)?;
     if cfg.local_sync_hermes_memory && let Some(hdir) = hermes_memories_dir() { write_memory_files(&hdir, &cu, &cm)?; }
     Ok(())
 }
-
 tauri_rt_cmd!(pub read_local_memory() -> LocalMemorySnapshotDto, |rt| Ok(snapshot_from_disk(&rt.data_dir, &rt.door_state.config())));
-
 tauri_rt_cmd!(pub save_local_memory(user_md: String, memory_md: String) -> LocalMemorySnapshotDto, |rt| {
     let cfg = rt.door_state.config();
     write_memory_pair(&rt.data_dir, &cfg, &user_md, &memory_md)?;
     Ok(snapshot_from_disk(&rt.data_dir, &cfg))
 });
-
 tauri_rt_cmd!(pub import_hermes_memory() -> LocalMemorySnapshotDto, |rt| {
     let no_files = || AppError::InvalidInput("No Hermes files found".to_string());
     let hdir = hermes_memories_dir().ok_or_else(no_files)?;
@@ -253,17 +243,14 @@ tauri_rt_cmd!(pub import_hermes_memory() -> LocalMemorySnapshotDto, |rt| {
     }
     Ok(snapshot_from_disk(&rt.data_dir, &rt.door_state.config()))
 });
-
 tauri_rt_cmd!(pub open_local_memory_folder() -> (), |rt| {
     let dir = memories_dir(&rt.data_dir);
     make_owner_only_dir(&dir).map_err(|_| AppError::InvalidInput("Couldn't open the folder.".to_string()))?;
     open_folder_in_os(&dir)
 });
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn clamps_memory_files_and_builds_local_context_without_cloud_leak() {
         let dir = tempfile::tempdir().unwrap();
@@ -278,7 +265,6 @@ mod tests {
         assert!(block.contains("## This PC") && block.contains("## User Profile (USER.md)") && block.contains("Remember Q4 goals"));
         assert_eq!(load_one_file(&mdir, None, "USER.md", USER_MEMORY_LIMIT, false).chars().count(), USER_MEMORY_LIMIT);
     }
-
     #[cfg(unix)]
     #[test]
     fn memory_files_never_follow_links_or_read_past_their_limit() {
@@ -297,7 +283,6 @@ mod tests {
         assert!(fs::symlink_metadata(hermes.join("USER.md")).unwrap().file_type().is_file());
         assert_eq!(fs::read_to_string(hermes.join("USER.md")).unwrap(), "Me");
     }
-
     #[test]
     fn linux_os_release_and_cpuinfo_parsers_extract_clean_strings() {
         assert_eq!(parse_os_release_pretty_name("NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 26.04 LTS\"\n").as_deref(), Some("Ubuntu 26.04 LTS"));

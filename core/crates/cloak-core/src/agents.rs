@@ -4,12 +4,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
-use crate::storage;
-
+use crate::{security_profile::DoorRoute, state::CloakConfig, storage};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedCodingTool { pub id: String, pub name: String, pub path: String, pub wired: bool, pub wsl: bool }
-
 #[derive(Debug, Clone, Copy)]
 pub struct ToolSpec {
     pub id: &'static str,
@@ -20,13 +18,10 @@ pub struct ToolSpec {
     pub linux_config_rel_paths: &'static [&'static str],
     pub config_rel_paths: &'static [&'static str],
 }
-
 pub struct LocalToolDetector;
-
 const fn cli_tool(id: &'static str, name: &'static str, binaries: &'static [&'static str]) -> ToolSpec {
     ToolSpec { id, name, binaries, mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[], config_rel_paths: &[] }
 }
-
 impl LocalToolDetector {
     pub const KNOWN_SPECS: &'static [ToolSpec] = &[
         cli_tool("claude-code", "Claude Code", &["claude"]),
@@ -54,7 +49,15 @@ impl LocalToolDetector {
         ToolSpec { id: "pi", name: "Pi", binaries: &["pi"], mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[".pi/agent"], config_rel_paths: &[".pi/agent"] },
         cli_tool("prime-agent", "Prime Agent", &["prime-agent"]),
         cli_tool("fx", "fx (Vercel Labs)", &["fx"]),
-        cli_tool("hermes", "Hermes", &["hermes"]),
+        ToolSpec {
+            id: "hermes",
+            name: "Hermes",
+            binaries: &["hermes"],
+            mac_app_bundles: &["/Applications/Hermes Agent.app", "/Applications/Hermes.app"],
+            windows_app_rel_paths: &[r"AppData\Local\Programs\Hermes Agent\Hermes Agent.exe"],
+            linux_config_rel_paths: &[".hermes/config.yaml"],
+            config_rel_paths: &[".hermes/config.yaml"],
+        },
         cli_tool("aider", "Aider", &["aider"]),
         ToolSpec {
             id: "cline",
@@ -227,9 +230,16 @@ impl LocalToolDetector {
                 if Path::new(bundle).exists() { return Some((*bundle).to_string()); }
             }
             #[cfg(windows)]
-            for rel in spec.windows_app_rel_paths {
-                let candidate = home.join(rel);
-                if candidate.exists() { return Some(candidate.to_string_lossy().into_owned()); }
+            {
+                for rel in spec.windows_app_rel_paths {
+                    let candidate = home.join(rel);
+                    if candidate.exists() { return Some(candidate.to_string_lossy().into_owned()); }
+                }
+                if spec.id == "hermes" && let Ok(entries) = fs::read_dir(home.join(r"AppData\Local\Packages")) {
+                    if let Some(p) = entries.flatten().map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("HermesBundled"))) {
+                        return Some(p.to_string_lossy().into_owned());
+                    }
+                }
             }
             #[cfg(target_os = "linux")]
             for rel in spec.linux_config_rel_paths {
@@ -238,14 +248,13 @@ impl LocalToolDetector {
             }
             for rel in spec.config_rel_paths {
                 let candidate = home.join(rel);
-                if candidate.is_dir() { return Some(candidate.to_string_lossy().into_owned()); }
+                if candidate.exists() { return Some(candidate.to_string_lossy().into_owned()); }
             }
             let _ = home;
         }
         None
     }
 }
-
 fn find_executable_in_dir(dir: &Path, bin: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -259,15 +268,12 @@ fn find_executable_in_dir(dir: &Path, bin: &str) -> Option<PathBuf> {
         fs::metadata(&candidate).ok().filter(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0).map(|_| candidate)
     }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WiringMode { NativeConfig, EnvProfile }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TargetShell { Unix, Fish, Windows }
-
 impl TargetShell {
     pub const fn current() -> Self {
         #[cfg(windows)]
@@ -287,7 +293,6 @@ impl TargetShell {
         }
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireOutcome {
@@ -298,11 +303,9 @@ pub struct WireOutcome {
     pub summary: String,
     pub launch_hint: Option<String>,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextMcpWireOutcome { pub tool_id: String, pub tool_name: String, pub config_path: String, pub summary: String }
-
 #[derive(Debug, Error)]
 pub enum AgentError {
     #[error("Cloak couldn't change that app's settings file. Close the app, then try again.")]
@@ -310,19 +313,56 @@ pub enum AgentError {
     #[error("That app's settings file couldn't be read. Fix or remove it, then try again.")]
     Json(#[from] serde_json::Error),
 }
-
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesModelProfile {
+    #[serde(default = "default_hermes_model")] pub default_model: String,
+    #[serde(default = "default_hermes_ctx")] pub context_length: u32,
+    #[serde(default = "default_hermes_max_tokens")] pub max_tokens: u32,
+    #[serde(default)] pub supports_vision: bool,
+    #[serde(default = "default_true_flag")] pub supports_tools: bool,
+    #[serde(default)] pub supports_reasoning: bool,
+    #[serde(default = "default_true_flag")] pub include_cloak_mcp: bool,
+}
+fn default_hermes_model() -> String { "cloak".into() }
+fn default_hermes_ctx() -> u32 { 128_000 }
+fn default_hermes_max_tokens() -> u32 { 8_192 }
+fn default_true_flag() -> bool { true }
+impl Default for HermesModelProfile {
+    fn default() -> Self {
+        Self { default_model: default_hermes_model(), context_length: 128_000, max_tokens: 8_192, supports_vision: false, supports_tools: true, supports_reasoning: false, include_cloak_mcp: true }
+    }
+}
+impl HermesModelProfile {
+    pub fn for_route(route: DoorRoute, model: Option<&str>) -> Self {
+        let m = model.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("cloak");
+        let low = m.to_ascii_lowercase();
+        let ctx = if route == DoorRoute::Local { 32_768 } else if ["claude", "gemini", "deepseek-v4"].iter().any(|k| low.contains(k)) { 200_000 } else { 128_000 };
+        Self {
+            default_model: m.into(), context_length: ctx, max_tokens: 8_192,
+            supports_vision: ["vl", "vision", "4o", "sonnet", "opus", "gemini", "gemma-4", "qwen3.5", "pixtral"].iter().any(|k| low.contains(k)),
+            supports_tools: true,
+            supports_reasoning: ["r1", "o1", "o3", "o4", "reason", "think", "qwen3", "deepseek", "opus", "sonnet"].iter().any(|k| low.contains(k)),
+            include_cloak_mcp: true,
+        }
+    }
+    pub fn from_config(cfg: &CloakConfig) -> Self {
+        let model = cfg.chat_models.get(&cfg.default_route).map(String::as_str)
+            .or_else(|| (!cfg.door_model.trim().is_empty()).then_some(cfg.door_model.as_str()))
+            .or_else(|| (cfg.default_route == DoorRoute::Local && !cfg.default_model.trim().is_empty()).then_some(cfg.default_model.as_str()));
+        Self::for_route(cfg.default_route, model)
+    }
+}
+#[derive(Debug, Serialize, Deserialize)]
+struct HermesBackup { existed: bool, model_provider: Option<String>, model_default: Option<String>, model_base_url: Option<String>, cache_ttl: Option<String>, vision_provider: Option<String> }
 #[derive(Debug, Serialize, Deserialize)]
 struct JsonBackup { existed: bool, previous_values: BTreeMap<String, Option<String>> }
-
 #[derive(Debug, Serialize, Deserialize)]
 struct TextBackup { existed: bool, previous_content: Option<String> }
-
 const GENERATED_HEADER: &str = "# Generated by Regents Cloak (127.0.0.1 local privacy gateway)";
 const AGENT_EXTS: &[&str] = &["env", "fish", "ps1", "cmd"];
 const CLAUDE_ENV_KEYS: &[&str] = &["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
-
 pub struct AgentAutoWirer;
-
 impl AgentAutoWirer {
     const MANAGED_START: &'static str = "# >>> cloak-managed >>>";
     const MANAGED_END: &'static str = "# <<< cloak-managed <<<";
@@ -340,6 +380,9 @@ impl AgentAutoWirer {
                 .is_ok_and(|t| t.contains(Self::MANAGED_START) && t.contains(base_url)),
             "codex" => fs::read_to_string(home.join(".codex/config.toml"))
                 .is_ok_and(|t| t.contains(Self::MANAGED_START) && t.contains(openai_base_url)),
+            "hermes" => fs::read_to_string(home.join(".hermes/config.yaml"))
+                .is_ok_and(|t| yaml_get_nested_scalar(&t, &["providers", "cloak", "base_url"]).as_deref() == Some(openai_base_url))
+                && read_env_value(&home.join(".hermes/.env"), "CLOAK_API_KEY").is_some(),
             _ => {
                 let matches_url = |t: &str| t.contains(openai_base_url) || t.contains(base_url);
                 AGENT_EXTS.iter().any(|ext| {
@@ -360,6 +403,9 @@ impl AgentAutoWirer {
                 let rest = line.trim().strip_prefix("OPENAI_API_KEY:")?.trim().trim_matches(['"', '\'']);
                 (!rest.is_empty()).then(|| rest.to_string())
             }),
+            "hermes" => read_env_value(&home.join(".hermes/.env"), "CLOAK_API_KEY").or_else(|| AGENT_EXTS.iter().find_map(|ext| {
+                extract_api_key_from_env_text(&fs::read_to_string(home.join(format!(".cloak/agents/hermes.{ext}"))).ok()?)
+            })),
             _ => AGENT_EXTS.iter().find_map(|ext| {
                 let text = fs::read_to_string(home.join(format!(".cloak/agents/{tool_id}.{ext}"))).ok()?;
                 extract_api_key_from_env_text(&text)
@@ -384,6 +430,19 @@ impl AgentAutoWirer {
         home: &Path,
         backup_dir: Option<&Path>,
         shell: TargetShell,
+    ) -> Result<WireOutcome, AgentError> {
+        Self::wire_with_options(tool, base_url, openai_base_url, api_key, home, backup_dir, shell, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn wire_with_options(
+        tool: &DetectedCodingTool,
+        base_url: &str,
+        openai_base_url: &str,
+        api_key: &str,
+        home: &Path,
+        backup_dir: Option<&Path>,
+        shell: TargetShell,
+        hermes_profile: Option<&HermesModelProfile>,
     ) -> Result<WireOutcome, AgentError> {
         let default_backups = home.join(".cloak/agent-backups");
         let backups = backup_dir.unwrap_or(&default_backups);
@@ -570,9 +629,17 @@ impl AgentAutoWirer {
                     launch_hint: Some(hint),
                 })
             }
+            "hermes" => {
+                let profile = hermes_profile.cloned().unwrap_or_default();
+                let target = wire_hermes_native(base_url, openai_base_url, api_key, &profile, home, backups)?;
+                Ok(native(
+                    &target,
+                    "Configured native `cloak` provider in ~/.hermes/config.yaml and saved CLOAK_API_KEY to ~/.hermes/.env (0600).".into(),
+                    "Run `hermes` (or open Hermes Agent). Requests now route natively through Cloak.".into(),
+                ))
+            }
             id => {
                 let (vars, cmd, extra): (Vec<(&str, &str)>, &str, Option<String>) = match id {
-                    "hermes" => (vec![("OPENAI_BASE_URL", openai_base_url), ("OPENAI_API_KEY", api_key)], "hermes", None),
                     "aider" => (vec![("OPENAI_API_BASE", openai_base_url), ("OPENAI_BASE_URL", openai_base_url), ("OPENAI_API_KEY", api_key)], "aider --model openai/cloak", None),
                     "cline" => (vec![("OPENAI_BASE_URL", openai_base_url), ("OPENAI_API_KEY", api_key), ("ANTHROPIC_BASE_URL", base_url), ("ANTHROPIC_API_KEY", api_key)], "cline", Some(format!("(or set OpenAI-Compatible Base URL to {openai_base_url})"))),
                     "continue" => (vec![("OPENAI_BASE_URL", openai_base_url), ("OPENAI_API_KEY", api_key)], "cn", Some(format!("(or set apiBase: {openai_base_url} in ~/.continue/config.yaml)"))),
@@ -605,13 +672,32 @@ impl AgentAutoWirer {
             "pi" => restore_provider_entry(&home.join(".pi/agent/models.json"), "providers", "cloak", &backups.join("pi.json"))?,
             "prime-agent" => restore_provider_entry(&home.join(".prime/agent/models.json"), "providers", "cloak", &backups.join("prime-agent.json"))?,
             "fx" => restore_provider_entry(&home.join(".fx/settings.json"), "providers", "cloak", &backups.join("fx.json"))? | remove_env_profiles("fx", home),
+            "hermes" => unwire_hermes_native(home, backups)? | remove_env_profiles("hermes", home),
             _ => remove_env_profiles(tool_id, home),
         };
         if Self::unwire_context_mcp(tool_id, home, Some(backups)).unwrap_or(false) { changed = true; }
         Ok(changed)
     }
+    /// Refreshes any Cloak-wired `~/.hermes/config.yaml` and `~/.hermes/profiles/*/config.yaml`
+    /// when Cloak's active route/model/port changes, without touching `CLOAK_API_KEY` or sibling providers.
+    pub fn sync_hermes_profile(base_url: &str, openai_base_url: &str, profile: &HermesModelProfile, home: &Path) -> Result<usize, AgentError> {
+        let mut paths = vec![home.join(".hermes/config.yaml")];
+        if let Ok(entries) = fs::read_dir(home.join(".hermes/profiles")) {
+            let mut extra: Vec<PathBuf> = entries.flatten().map(|e| e.path().join("config.yaml")).filter(|p| p.is_file()).collect();
+            extra.sort();
+            paths.extend(extra);
+        }
+        let mut updated = 0;
+        for path in paths {
+            let Ok(raw) = fs::read_to_string(&path) else { continue };
+            if yaml_get_nested_scalar(&raw, &["providers", "cloak", "key_env"]).as_deref() != Some("CLOAK_API_KEY") { continue; }
+            let next = apply_hermes_config_yaml(&raw, base_url, openai_base_url, profile, true);
+            if next != raw { storage::write_owner_only_atomically(&path, next.as_bytes())?; updated += 1; }
+        }
+        Ok(updated)
+    }
     pub fn supports_native_context_mcp(tool_id: &str) -> bool {
-        matches!(tool_id, "claude-code" | "antigravity" | "opencode" | "codex")
+        matches!(tool_id, "claude-code" | "antigravity" | "opencode" | "codex" | "hermes")
     }
     pub fn is_context_mcp_wired(tool_id: &str, context_mcp_url: &str, home: &Path) -> bool {
         let srv = Self::CONTEXT_MCP_SERVER_NAME;
@@ -621,6 +707,8 @@ impl AgentAutoWirer {
             "opencode" => json_str_at(&home.join(".config/opencode/opencode.json"), &["mcp", srv, "url"]).as_deref() == Some(context_mcp_url),
             "codex" => fs::read_to_string(home.join(".codex/config.toml"))
                 .is_ok_and(|t| t.contains(Self::MCP_MANAGED_START) && t.contains(context_mcp_url)),
+            "hermes" => fs::read_to_string(home.join(".hermes/config.yaml"))
+                .is_ok_and(|t| yaml_get_nested_scalar(&t, &["mcp_servers", "cloak", "url"]).as_deref() == Some(context_mcp_url)),
             _ => json_str_at(&home.join(format!(".cloak/agents/{tool_id}-mcp.json")), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
         }
     }
@@ -668,6 +756,17 @@ impl AgentAutoWirer {
                 merge_managed_block_with_markers(&target, Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &block, &backups.join("codex-mcp.json"))?;
                 Ok(make(&target, "Added `[mcp_servers.cloak_context]` to ~/.codex/config.toml (uses CLOAK_CODEX_API_KEY).".into()))
             }
+            "hermes" => {
+                let target = home.join(".hermes/config.yaml");
+                save_text_backup_once(&target, &backups.join("hermes-mcp.json"))?;
+                if read_env_value(&home.join(".hermes/.env"), "CLOAK_API_KEY").is_none() && !api_key.is_empty() {
+                    upsert_env_value(&home.join(".hermes/.env"), "CLOAK_API_KEY", api_key, &backups.join("hermes-env.json"))?;
+                }
+                let raw = fs::read_to_string(&target).unwrap_or_default();
+                let updated = upsert_hermes_mcp_block(&raw, context_mcp_url);
+                storage::write_owner_only_atomically(&target, updated.as_bytes())?;
+                Ok(make(&target, "Added `mcp_servers.cloak` to ~/.hermes/config.yaml (uses ${CLOAK_API_KEY}).".into()))
+            }
             _ => {
                 let dir = home.join(".cloak/agents");
                 storage::make_owner_only_dir(&dir)?;
@@ -688,6 +787,23 @@ impl AgentAutoWirer {
             "antigravity" => restore_provider_entry(&home.join(".gemini/config/mcp_config.json"), "mcpServers", srv, &backups.join("antigravity-mcp.json")),
             "opencode" => restore_provider_entry(&home.join(".config/opencode/opencode.json"), "mcp", srv, &backups.join("opencode-mcp.json")),
             "codex" => remove_managed_block_with_markers(&home.join(".codex/config.toml"), Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &backups.join("codex-mcp.json")),
+            "hermes" => {
+                let target = home.join(".hermes/config.yaml");
+                let mut changed = false;
+                if let Ok(raw) = fs::read_to_string(&target) {
+                    let (cleaned, removed) = yaml_remove_child_block(&raw, "mcp_servers", "cloak");
+                    if removed {
+                        changed = true;
+                        let backup: Option<TextBackup> = fs::read(backups.join("hermes-mcp.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+                        if cleaned.trim().is_empty() && backup.as_ref().is_some_and(|b| !b.existed) { let _ = fs::remove_file(&target); }
+                        else { storage::write_owner_only_atomically(&target, cleaned.as_bytes())?; }
+                        let _ = fs::remove_file(backups.join("hermes-mcp.json"));
+                    }
+                }
+                let legacy = home.join(".cloak/agents/hermes-mcp.json");
+                if legacy.exists() && fs::remove_file(&legacy).is_ok() { changed = true; }
+                Ok(changed)
+            }
             _ => {
                 let target = home.join(format!(".cloak/agents/{tool_id}-mcp.json"));
                 if !target.exists() { return Ok(false); }
@@ -730,14 +846,12 @@ impl AgentAutoWirer {
         Ok(true)
     }
 }
-
 fn goose_config_path(home: &Path, shell: TargetShell) -> PathBuf {
     match shell {
         TargetShell::Unix | TargetShell::Fish => home.join(".config/goose/config.yaml"),
         TargetShell::Windows => home.join("AppData/Roaming/Block/goose/config/config.yaml"),
     }
 }
-
 fn shell_source_cmd(shell: TargetShell, tool_id: &str, cmd: &str) -> String {
     let (base, sep) = match shell {
         TargetShell::Unix => (format!("source ~/.cloak/agents/{tool_id}.env"), " && "),
@@ -746,13 +860,11 @@ fn shell_source_cmd(shell: TargetShell, tool_id: &str, cmd: &str) -> String {
     };
     if cmd.is_empty() { base } else { format!("{base}{sep}{cmd}") }
 }
-
 fn escape_fish_double_quoted(v: &str) -> String {
     v.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")
 }
 fn fish_block_start(tool_id: &str) -> String { format!("# >>> cloak-managed:{tool_id} >>>") }
 fn fish_block_end(tool_id: &str) -> String { format!("# <<< cloak-managed:{tool_id} <<<") }
-
 fn strip_marked_block(text: &str, start_marker: &str, end_marker: &str, join_sep: &str) -> String {
     let Some(start) = text.find(start_marker) else { return text.to_string() };
     let Some(end_rel) = text[start..].find(end_marker) else { return text.to_string() };
@@ -769,7 +881,6 @@ fn strip_marked_block(text: &str, start_marker: &str, end_marker: &str, join_sep
         (false, false) => format!("{before}{join_sep}{after}"),
     }
 }
-
 fn write_fish_agent_file(dir: &Path, tool_id: &str, vars: &[(&str, &str)]) -> Result<PathBuf, AgentError> {
     let file = dir.join(format!("{tool_id}.fish"));
     let mut content = format!("{GENERATED_HEADER}\n");
@@ -779,7 +890,6 @@ fn write_fish_agent_file(dir: &Path, tool_id: &str, vars: &[(&str, &str)]) -> Re
     storage::write_owner_only_atomically(&file, content.as_bytes())?;
     Ok(file)
 }
-
 fn write_env_profiles(
     tool_id: &str,
     vars: &[(&str, &str)],
@@ -819,7 +929,6 @@ fn write_env_profiles(
         }
     }
 }
-
 fn remove_env_profiles(tool_id: &str, home: &Path) -> bool {
     let dir = home.join(".cloak/agents");
     let mut removed = false;
@@ -829,7 +938,6 @@ fn remove_env_profiles(tool_id: &str, home: &Path) -> bool {
     }
     removed | AgentAutoWirer::unwire_fish_conf(tool_id, home).unwrap_or(false)
 }
-
 fn extract_api_key_from_env_text(text: &str) -> Option<String> {
     const KEYS: &[&str] = &["CLOAK_CODEX_API_KEY", "CLOAK_FX_API_KEY", "OPENAI_API_KEY"];
     for (fmt_prefix, fmt_suffix) in [("export ", "="), ("set -gx ", " "), ("$env:", " ="), ("set \"", "=")] {
@@ -845,24 +953,20 @@ fn extract_api_key_from_env_text(text: &str) -> Option<String> {
     }
     None
 }
-
 fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
     match serde_json::from_slice::<Value>(&fs::read(path).ok()?).ok()? { Value::Object(map) => Some(map), _ => None }
 }
-
 fn json_str_at(path: &Path, keys: &[&str]) -> Option<String> {
     let mut cur = Value::Object(read_json_object(path)?);
     for key in keys { cur = cur.get(*key)?.clone(); }
     cur.as_str().map(str::to_string)
 }
-
 fn write_json_pretty(path: &Path, obj: &Map<String, Value>) -> Result<(), AgentError> {
     let mut bytes = serde_json::to_vec_pretty(&Value::Object(obj.clone()))?;
     bytes.push(b'\n');
     storage::write_owner_only_atomically(path, &bytes)?;
     Ok(())
 }
-
 fn save_text_backup_once(target: &Path, backup_file: &Path) -> Result<(), AgentError> {
     if !backup_file.exists() {
         let existed = target.exists();
@@ -871,7 +975,6 @@ fn save_text_backup_once(target: &Path, backup_file: &Path) -> Result<(), AgentE
     }
     Ok(())
 }
-
 fn merge_claude_code_settings(target: &Path, base_url: &str, api_key: &str, backup_file: &Path) -> Result<(), AgentError> {
     let existed = target.exists();
     let mut root = read_json_object(target).unwrap_or_default();
@@ -889,7 +992,6 @@ fn merge_claude_code_settings(target: &Path, base_url: &str, api_key: &str, back
     root.insert("env".into(), Value::Object(env));
     write_json_pretty(target, &root)
 }
-
 fn restore_claude_code_settings(target: &Path, backup_file: &Path) -> Result<bool, AgentError> {
     let Some(mut root) = read_json_object(target) else { return Ok(false) };
     let Some(mut env) = root.get("env").and_then(Value::as_object).cloned() else { return Ok(false) };
@@ -906,7 +1008,6 @@ fn restore_claude_code_settings(target: &Path, backup_file: &Path) -> Result<boo
     let _ = fs::remove_file(backup_file);
     Ok(true)
 }
-
 fn merge_named_entry(target: &Path, section_key: &str, entry_key: &str, value: Value, backup_file: &Path) -> Result<(), AgentError> {
     save_text_backup_once(target, backup_file)?;
     let mut root = read_json_object(target).unwrap_or_default();
@@ -915,11 +1016,9 @@ fn merge_named_entry(target: &Path, section_key: &str, entry_key: &str, value: V
     root.insert(section_key.into(), Value::Object(section));
     write_json_pretty(target, &root)
 }
-
 fn merge_provider_entry(target: &Path, section_key: &str, value: Value, backup_file: &Path) -> Result<(), AgentError> {
     merge_named_entry(target, section_key, "cloak", value, backup_file)
 }
-
 fn restore_provider_entry(target: &Path, section_key: &str, entry_key: &str, backup_file: &Path) -> Result<bool, AgentError> {
     let Some(mut root) = read_json_object(target) else { return Ok(false) };
     let Some(mut section) = root.get(section_key).and_then(Value::as_object).cloned() else { return Ok(false) };
@@ -932,11 +1031,9 @@ fn restore_provider_entry(target: &Path, section_key: &str, entry_key: &str, bac
     let _ = fs::remove_file(backup_file);
     Ok(true)
 }
-
 fn merge_managed_block(target: &Path, block: &str, backup_file: &Path) -> Result<(), AgentError> {
     merge_managed_block_with_markers(target, AgentAutoWirer::MANAGED_START, AgentAutoWirer::MANAGED_END, block, backup_file)
 }
-
 fn merge_managed_block_with_markers(target: &Path, start: &str, end: &str, block: &str, backup_file: &Path) -> Result<(), AgentError> {
     save_text_backup_once(target, backup_file)?;
     let existing = fs::read_to_string(target).unwrap_or_default();
@@ -945,11 +1042,9 @@ fn merge_managed_block_with_markers(target: &Path, start: &str, end: &str, block
     storage::write_owner_only_atomically(target, format!("{cleaned}{sep}{block}\n").as_bytes())?;
     Ok(())
 }
-
 fn remove_managed_block(target: &Path, backup_file: &Path) -> Result<bool, AgentError> {
     remove_managed_block_with_markers(target, AgentAutoWirer::MANAGED_START, AgentAutoWirer::MANAGED_END, backup_file)
 }
-
 fn remove_managed_block_with_markers(target: &Path, start: &str, end: &str, backup_file: &Path) -> Result<bool, AgentError> {
     if !target.exists() { return Ok(false); }
     let existing = fs::read_to_string(target)?;
@@ -965,7 +1060,268 @@ fn remove_managed_block_with_markers(target: &Path, start: &str, end: &str, back
     let _ = fs::remove_file(backup_file);
     Ok(true)
 }
-
+fn yaml_quote(s: &str) -> String { format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")) }
+fn read_env_value(path: &Path, key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    fs::read_to_string(path).ok()?.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix(&prefix)?;
+        let v = rest.trim().trim_matches(['"', '\'']);
+        (!v.is_empty()).then(|| v.to_string())
+    })
+}
+fn upsert_env_value(path: &Path, key: &str, value: &str, backup_file: &Path) -> Result<(), AgentError> {
+    save_text_backup_once(path, backup_file)?;
+    let prefix = format!("{key}=");
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    let (mut lines, mut replaced) = (Vec::new(), false);
+    for l in existing.lines() {
+        if l.trim_start().starts_with(&prefix) {
+            if !replaced { lines.push(format!("{key}={value}")); replaced = true; }
+        } else { lines.push(l.to_string()); }
+    }
+    if !replaced { lines.push(format!("{key}={value}")); }
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') { out.push('\n'); }
+    storage::write_owner_only_atomically(path, out.as_bytes())?;
+    Ok(())
+}
+fn remove_env_value(path: &Path, key: &str, backup_file: &Path) -> Result<bool, AgentError> {
+    let Ok(existing) = fs::read_to_string(path) else { return Ok(false) };
+    let prefix = format!("{key}=");
+    let kept: Vec<&str> = existing.lines().filter(|l| !l.trim_start().starts_with(&prefix)).collect();
+    if kept.len() == existing.lines().count() { return Ok(false); }
+    let backup: Option<TextBackup> = fs::read(backup_file).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let has_content = kept.iter().any(|l| !l.trim().is_empty());
+    if !has_content && backup.as_ref().is_some_and(|b| !b.existed) { let _ = fs::remove_file(path); }
+    else {
+        let out = if has_content { format!("{}\n", kept.join("\n")) } else { String::new() };
+        storage::write_owner_only_atomically(path, out.as_bytes())?;
+    }
+    let _ = fs::remove_file(backup_file);
+    Ok(true)
+}
+fn line_indent(line: &str) -> usize { line.bytes().take_while(|&b| b == b' ').count() }
+fn yaml_split_kv(trimmed: &str) -> Option<(&str, &str)> {
+    let (k, rest) = trimmed.split_once(':')?;
+    let k = k.trim();
+    if k.is_empty() || k.starts_with('#') || k.starts_with('-') { return None; }
+    let mut val = rest.trim();
+    if !val.starts_with(['"', '\'']) && let Some(pos) = val.find(" #") { val = val[..pos].trim_end(); }
+    Some((k, val))
+}
+fn yaml_get_nested_scalar(text: &str, path: &[&str]) -> Option<String> {
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') { continue; }
+        let indent = line_indent(line);
+        while stack.last().is_some_and(|(ind, _)| *ind >= indent) { stack.pop(); }
+        let Some((k, val)) = yaml_split_kv(t) else { continue };
+        stack.push((indent, k.to_string()));
+        if stack.len() == path.len() && stack.iter().zip(path).all(|((_, sk), pk)| sk == pk) {
+            let clean = val.trim_matches(['"', '\'']);
+            return (!clean.is_empty() && clean != "{}").then(|| clean.to_string());
+        }
+    }
+    None
+}
+fn find_section_bounds(lines: &[String], start_idx: usize, end_idx: usize, indent: usize, key: &str) -> Option<(usize, usize)> {
+    let prefix = format!("{key}:");
+    for i in start_idx..end_idx {
+        let t = lines[i].trim();
+        if t.is_empty() || t.starts_with('#') || line_indent(&lines[i]) != indent { continue; }
+        if let Some(rest) = t.strip_prefix(&prefix) && (rest.is_empty() || rest.starts_with([' ', '#', '{'])) {
+            let mut end = i + 1;
+            while end < end_idx {
+                let lt = lines[end].trim();
+                if lt.is_empty() || lt.starts_with('#') || line_indent(&lines[end]) > indent { end += 1; } else { break; }
+            }
+            while end > i + 1 && lines[end - 1].trim().is_empty() { end -= 1; }
+            return Some((i, end));
+        }
+    }
+    None
+}
+fn yaml_finalize(lines: Vec<String>) -> String {
+    let mut trimmed = lines;
+    while trimmed.last().is_some_and(|l| l.trim().is_empty()) { trimmed.pop(); }
+    if trimmed.is_empty() { String::new() } else { format!("{}\n", trimmed.join("\n")) }
+}
+fn yaml_upsert_child_block(text: &str, parent: &str, child: &str, body: &[String]) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    if let Some((ps, pe)) = find_section_bounds(&lines, 0, lines.len(), 0, parent) {
+        if lines[ps].trim().ends_with("{}") { lines[ps] = format!("{parent}:"); }
+        let c_ind = (ps + 1..pe).find_map(|i| { let t = lines[i].trim(); (!t.is_empty() && !t.starts_with('#')).then(|| line_indent(&lines[i])) }).unwrap_or(2);
+        let pad = " ".repeat(c_ind);
+        let mut block = Vec::with_capacity(body.len() + 1);
+        block.push(format!("{pad}{child}:"));
+        for b in body { block.push(format!("{pad}  {b}")); }
+        if let Some((cs, ce)) = find_section_bounds(&lines, ps + 1, pe, c_ind, child) { lines.splice(cs..ce, block); }
+        else { lines.splice(pe..pe, block); }
+    } else {
+        if !lines.is_empty() && !lines.last().unwrap().trim().is_empty() { lines.push(String::new()); }
+        lines.push(format!("{parent}:"));
+        lines.push(format!("  {child}:"));
+        for b in body { lines.push(format!("    {b}")); }
+    }
+    yaml_finalize(lines)
+}
+fn yaml_remove_child_block(text: &str, parent: &str, child: &str) -> (String, bool) {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let Some((ps, pe)) = find_section_bounds(&lines, 0, lines.len(), 0, parent) else { return (text.to_string(), false) };
+    let c_ind = (ps + 1..pe).find_map(|i| { let t = lines[i].trim(); (!t.is_empty() && !t.starts_with('#')).then(|| line_indent(&lines[i])) }).unwrap_or(2);
+    let Some((cs, ce)) = find_section_bounds(&lines, ps + 1, pe, c_ind, child) else { return (text.to_string(), false) };
+    lines.drain(cs..ce);
+    let new_pe = pe - (ce - cs);
+    if !(ps + 1..new_pe).any(|i| { let t = lines[i].trim(); !t.is_empty() && !t.starts_with('#') }) { lines.drain(ps..new_pe); }
+    (yaml_finalize(lines), true)
+}
+fn yaml_upsert_kv(text: &str, section: &str, key: &str, raw_val: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    if let Some((ps, pe)) = find_section_bounds(&lines, 0, lines.len(), 0, section) {
+        if lines[ps].trim().ends_with("{}") { lines[ps] = format!("{section}:"); }
+        let c_ind = (ps + 1..pe).find_map(|i| { let t = lines[i].trim(); (!t.is_empty() && !t.starts_with('#')).then(|| line_indent(&lines[i])) }).unwrap_or(2);
+        let entry = format!("{}{key}: {raw_val}", " ".repeat(c_ind));
+        if let Some((cs, ce)) = find_section_bounds(&lines, ps + 1, pe, c_ind, key) { lines.splice(cs..ce, [entry]); }
+        else { lines.insert(pe, entry); }
+    } else {
+        if !lines.is_empty() && !lines.last().unwrap().trim().is_empty() { lines.push(String::new()); }
+        lines.push(format!("{section}:"));
+        lines.push(format!("  {key}: {raw_val}"));
+    }
+    yaml_finalize(lines)
+}
+fn yaml_remove_kv(text: &str, section: &str, key: &str) -> String {
+    yaml_remove_child_block(text, section, key).0
+}
+fn yaml_upsert_nested_kv(text: &str, parent: &str, child: &str, key: &str, raw_val: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    if let Some((ps, pe)) = find_section_bounds(&lines, 0, lines.len(), 0, parent) {
+        if lines[ps].trim().ends_with("{}") { lines[ps] = format!("{parent}:"); }
+        let c_ind = (ps + 1..pe).find_map(|i| { let t = lines[i].trim(); (!t.is_empty() && !t.starts_with('#')).then(|| line_indent(&lines[i])) }).unwrap_or(2);
+        if let Some((cs, ce)) = find_section_bounds(&lines, ps + 1, pe, c_ind, child) {
+            let g_ind = (cs + 1..ce).find_map(|i| { let t = lines[i].trim(); (!t.is_empty() && !t.starts_with('#')).then(|| line_indent(&lines[i])) }).unwrap_or(c_ind + 2);
+            let entry = format!("{}{key}: {raw_val}", " ".repeat(g_ind));
+            if let Some((ks, ke)) = find_section_bounds(&lines, cs + 1, ce, g_ind, key) { lines.splice(ks..ke, [entry]); }
+            else { lines.insert(ce, entry); }
+            return yaml_finalize(lines);
+        }
+    }
+    yaml_upsert_child_block(text, parent, child, &[format!("{key}: {raw_val}")])
+}
+fn yaml_remove_nested_kv(text: &str, parent: &str, child: &str, key: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let Some((ps, pe)) = find_section_bounds(&lines, 0, lines.len(), 0, parent) else { return text.to_string() };
+    let c_ind = (ps + 1..pe).find_map(|i| { let t = lines[i].trim(); (!t.is_empty() && !t.starts_with('#')).then(|| line_indent(&lines[i])) }).unwrap_or(2);
+    let Some((cs, ce)) = find_section_bounds(&lines, ps + 1, pe, c_ind, child) else { return text.to_string() };
+    let g_ind = (cs + 1..ce).find_map(|i| { let t = lines[i].trim(); (!t.is_empty() && !t.starts_with('#')).then(|| line_indent(&lines[i])) }).unwrap_or(c_ind + 2);
+    let Some((ks, ke)) = find_section_bounds(&lines, cs + 1, ce, g_ind, key) else { return text.to_string() };
+    lines.drain(ks..ke);
+    let new_ce = ce - (ke - ks);
+    if !(cs + 1..new_ce).any(|i| { let t = lines[i].trim(); !t.is_empty() && !t.starts_with('#') }) { lines.drain(cs..new_ce); }
+    let after = yaml_finalize(lines);
+    let lines2: Vec<String> = after.lines().map(str::to_string).collect();
+    if let Some((ps2, pe2)) = find_section_bounds(&lines2, 0, lines2.len(), 0, parent)
+        && !(ps2 + 1..pe2).any(|i| { let t = lines2[i].trim(); !t.is_empty() && !t.starts_with('#') })
+    {
+        let mut l2 = lines2; l2.drain(ps2..pe2); return yaml_finalize(l2);
+    }
+    after
+}
+fn upsert_hermes_mcp_block(raw: &str, context_mcp_url: &str) -> String {
+    yaml_upsert_child_block(raw, "mcp_servers", "cloak", &[
+        format!("url: {}", yaml_quote(context_mcp_url)),
+        "headers:".into(),
+        "  Authorization: \"Bearer ${CLOAK_API_KEY}\"".into(),
+    ])
+}
+fn apply_hermes_config_yaml(raw: &str, base_url: &str, openai_base_url: &str, profile: &HermesModelProfile, sync_only: bool) -> String {
+    let model = if profile.default_model.trim().is_empty() { "cloak" } else { profile.default_model.trim() };
+    let provider_body = vec![
+        format!("base_url: {}", yaml_quote(openai_base_url)),
+        "key_env: \"CLOAK_API_KEY\"".into(),
+        "api_mode: \"chat_completions\"".into(),
+        format!("default_model: {}", yaml_quote(model)),
+        format!("context_length: {}", profile.context_length),
+        format!("max_tokens: {}", profile.max_tokens),
+        "discover_models: true".into(),
+        "session_affinity_header: \"\"".into(),
+        "request_timeout_seconds: 300".into(),
+        "stale_timeout_seconds: 600".into(),
+        "capabilities:".into(),
+        format!("  vision: {}", profile.supports_vision),
+        format!("  tools: {}", profile.supports_tools),
+        format!("  reasoning: {}", profile.supports_reasoning),
+    ];
+    let mut cfg = yaml_upsert_child_block(raw, "providers", "cloak", &provider_body);
+    if !sync_only || yaml_get_nested_scalar(&cfg, &["model", "provider"]).as_deref() == Some("cloak") {
+        cfg = yaml_upsert_kv(&cfg, "model", "provider", "\"cloak\"");
+        cfg = yaml_upsert_kv(&cfg, "model", "default", &yaml_quote(model));
+        cfg = yaml_upsert_kv(&cfg, "model", "base_url", &yaml_quote(openai_base_url));
+    }
+    cfg = yaml_upsert_kv(&cfg, "prompt_caching", "cache_ttl", "\"off\"");
+    if profile.supports_vision {
+        cfg = yaml_upsert_nested_kv(&cfg, "auxiliary", "vision", "provider", "\"cloak\"");
+    } else if yaml_get_nested_scalar(&cfg, &["auxiliary", "vision", "provider"]).as_deref() == Some("cloak") {
+        cfg = yaml_remove_nested_kv(&cfg, "auxiliary", "vision", "provider");
+    }
+    if !sync_only && profile.include_cloak_mcp {
+        cfg = upsert_hermes_mcp_block(&cfg, &format!("{}/v1/context/mcp", base_url.trim_end_matches('/')));
+    } else if sync_only && yaml_get_nested_scalar(&cfg, &["mcp_servers", "cloak", "url"]).is_some() {
+        cfg = upsert_hermes_mcp_block(&cfg, &format!("{}/v1/context/mcp", base_url.trim_end_matches('/')));
+    }
+    cfg
+}
+fn wire_hermes_native(base_url: &str, openai_base_url: &str, api_key: &str, profile: &HermesModelProfile, home: &Path, backups: &Path) -> Result<PathBuf, AgentError> {
+    let target = home.join(".hermes/config.yaml");
+    let backup_file = backups.join("hermes.json");
+    let existing = fs::read_to_string(&target).unwrap_or_default();
+    if !backup_file.exists() {
+        let b = HermesBackup {
+            existed: target.exists(),
+            model_provider: yaml_get_nested_scalar(&existing, &["model", "provider"]),
+            model_default: yaml_get_nested_scalar(&existing, &["model", "default"]),
+            model_base_url: yaml_get_nested_scalar(&existing, &["model", "base_url"]),
+            cache_ttl: yaml_get_nested_scalar(&existing, &["prompt_caching", "cache_ttl"]),
+            vision_provider: yaml_get_nested_scalar(&existing, &["auxiliary", "vision", "provider"]),
+        };
+        storage::write_owner_only_atomically(&backup_file, &serde_json::to_vec(&b)?)?;
+    }
+    upsert_env_value(&home.join(".hermes/.env"), "CLOAK_API_KEY", api_key, &backups.join("hermes-env.json"))?;
+    let updated = apply_hermes_config_yaml(&existing, base_url, openai_base_url, profile, false);
+    storage::write_owner_only_atomically(&target, updated.as_bytes())?;
+    Ok(target)
+}
+fn unwire_hermes_native(home: &Path, backups: &Path) -> Result<bool, AgentError> {
+    let target = home.join(".hermes/config.yaml");
+    let backup_file = backups.join("hermes.json");
+    let mut changed = remove_env_value(&home.join(".hermes/.env"), "CLOAK_API_KEY", &backups.join("hermes-env.json"))?;
+    if let Ok(raw) = fs::read_to_string(&target) {
+        let backup: Option<HermesBackup> = fs::read(&backup_file).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let (mut cfg, removed_prov) = yaml_remove_child_block(&raw, "providers", "cloak");
+        let (c2, removed_mcp) = yaml_remove_child_block(&cfg, "mcp_servers", "cloak");
+        cfg = c2;
+        if removed_prov || removed_mcp {
+            changed = true;
+            let restore = |c: String, sec: &str, k: &str, prev: Option<&String>| match prev {
+                Some(v) => yaml_upsert_kv(&c, sec, k, &yaml_quote(v)),
+                None => yaml_remove_kv(&c, sec, k),
+            };
+            cfg = restore(cfg, "model", "provider", backup.as_ref().and_then(|b| b.model_provider.as_ref()));
+            cfg = restore(cfg, "model", "default", backup.as_ref().and_then(|b| b.model_default.as_ref()));
+            cfg = restore(cfg, "model", "base_url", backup.as_ref().and_then(|b| b.model_base_url.as_ref()));
+            cfg = restore(cfg, "prompt_caching", "cache_ttl", backup.as_ref().and_then(|b| b.cache_ttl.as_ref()));
+            cfg = match backup.as_ref().and_then(|b| b.vision_provider.as_ref()) {
+                Some(v) => yaml_upsert_nested_kv(&cfg, "auxiliary", "vision", "provider", &yaml_quote(v)),
+                None => yaml_remove_nested_kv(&cfg, "auxiliary", "vision", "provider"),
+            };
+            if cfg.trim().is_empty() && backup.as_ref().is_some_and(|b| !b.existed) { let _ = fs::remove_file(&target); }
+            else { storage::write_owner_only_atomically(&target, cfg.as_bytes())?; }
+        }
+        let _ = fs::remove_file(&backup_file);
+    }
+    Ok(changed)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1056,7 +1412,7 @@ mod tests {
         let fish_conf = AgentAutoWirer::fish_conf_path(home);
         storage::write_owner_only_atomically(&fish_conf, b"set -gx CUSTOM_USER_FLAG 1\n").unwrap();
         let aider = mk_tool("aider", "Aider", "/home/dev/.local/bin/aider");
-        let hermes = mk_tool("hermes", "Hermes", "/home/dev/.cargo/bin/hermes");
+        let cline = mk_tool("cline", "Cline", "/home/dev/.cargo/bin/cline");
         let out1 = AgentAutoWirer::wire_with_shell(&aider, base_url, openai_url, &api_key, home, None, TargetShell::Fish).unwrap();
         assert!(out1.launch_hint.as_deref().unwrap().contains("aider.fish"));
         let first = fs::read_to_string(&fish_conf).unwrap();
@@ -1067,16 +1423,16 @@ mod tests {
         assert!(second.contains("set -gx CUSTOM_USER_FLAG 1"));
         assert!(AgentAutoWirer::is_wired("aider", base_url, openai_url, home));
         assert_eq!(AgentAutoWirer::wired_api_key("aider", home).as_deref(), Some(api_key.as_str()));
-        AgentAutoWirer::wire_with_shell(&hermes, base_url, openai_url, &api_key, home, None, TargetShell::Fish).unwrap();
+        AgentAutoWirer::wire_with_shell(&cline, base_url, openai_url, &api_key, home, None, TargetShell::Fish).unwrap();
         let both = fs::read_to_string(&fish_conf).unwrap();
-        assert!(both.contains("# >>> cloak-managed:aider >>>") && both.contains("# >>> cloak-managed:hermes >>>"));
+        assert!(both.contains("# >>> cloak-managed:aider >>>") && both.contains("# >>> cloak-managed:cline >>>"));
         assert!(AgentAutoWirer::unwire("aider", home, None).unwrap());
         assert!(!AgentAutoWirer::is_wired("aider", base_url, openai_url, home));
-        assert!(AgentAutoWirer::is_wired("hermes", base_url, openai_url, home));
+        assert!(AgentAutoWirer::is_wired("cline", base_url, openai_url, home));
         let after_aider = fs::read_to_string(&fish_conf).unwrap();
-        assert!(!after_aider.contains("cloak-managed:aider") && after_aider.contains("# >>> cloak-managed:hermes >>>") && after_aider.contains("set -gx CUSTOM_USER_FLAG 1"));
-        assert!(AgentAutoWirer::unwire("hermes", home, None).unwrap());
-        assert!(!AgentAutoWirer::unwire("hermes", home, None).unwrap());
+        assert!(!after_aider.contains("cloak-managed:aider") && after_aider.contains("# >>> cloak-managed:cline >>>") && after_aider.contains("set -gx CUSTOM_USER_FLAG 1"));
+        assert!(AgentAutoWirer::unwire("cline", home, None).unwrap());
+        assert!(!AgentAutoWirer::unwire("cline", home, None).unwrap());
         assert_eq!(fs::read_to_string(&fish_conf).unwrap().trim(), "set -gx CUSTOM_USER_FLAG 1");
         let clean_home = tempfile::tempdir().unwrap();
         AgentAutoWirer::wire_with_shell(&aider, base_url, openai_url, &api_key, clean_home.path(), None, TargetShell::Fish).unwrap();
@@ -1096,7 +1452,7 @@ mod tests {
         assert!(cfg.contains("wire_api = \"responses\""));
         assert!(!cfg.contains("wire_api = \"chat\""));
         let mcp_url = "http://127.0.0.1:8742/mcp";
-        for id in ["antigravity", "claude-code", "opencode", "codex"] {
+        for id in ["antigravity", "claude-code", "opencode", "codex", "hermes"] {
             assert!(AgentAutoWirer::supports_native_context_mcp(id));
             let out = AgentAutoWirer::wire_context_mcp(id, id, mcp_url, &api_key, home, None).unwrap();
             assert!(!out.config_path.is_empty());
@@ -1104,5 +1460,43 @@ mod tests {
             assert!(AgentAutoWirer::unwire_context_mcp(id, home, None).unwrap(), "{id} mcp unwire");
             assert!(!AgentAutoWirer::is_context_mcp_wired(id, mcp_url, home), "{id} mcp unwired");
         }
+    }
+    #[test]
+    fn hermes_native_yaml_wire_sync_profiles_and_reversible_unwire() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let (base_url, openai_url, api_key) = ("http://127.0.0.1:8742", "http://127.0.0.1:8742/v1", format!("cloak-{}", "h".repeat(64)));
+        let cfg_path = home.join(".hermes/config.yaml");
+        let env_path = home.join(".hermes/.env");
+        storage::write_owner_only_atomically(&cfg_path, b"# user comment\nmodel:\n  provider: openrouter\n  default: anthropic/claude-sonnet-4\nproviders:\n  openrouter:\n    base_url: \"https://openrouter.ai/api/v1\"\n").unwrap();
+        storage::write_owner_only_atomically(&env_path, b"EXISTING_KEY=keep-me\n").unwrap();
+        let detected = LocalToolDetector::detect_installed(home, base_url, openai_url, Some(&[]), true);
+        assert!(detected.iter().any(|t| t.id == "hermes"));
+        let hermes = mk_tool("hermes", "Hermes", &cfg_path.to_string_lossy());
+        let prof = HermesModelProfile::for_route(DoorRoute::Near, Some("Qwen/Qwen3.5-VL-32B"));
+        assert!(prof.supports_vision && prof.supports_reasoning);
+        let out = AgentAutoWirer::wire_with_options(&hermes, base_url, openai_url, &api_key, home, None, TargetShell::Unix, Some(&prof)).unwrap();
+        assert_eq!(out.mode, WiringMode::NativeConfig);
+        assert!(AgentAutoWirer::is_wired("hermes", base_url, openai_url, home));
+        assert!(AgentAutoWirer::is_context_mcp_wired("hermes", "http://127.0.0.1:8742/v1/context/mcp", home));
+        assert_eq!(AgentAutoWirer::wired_api_key("hermes", home).as_deref(), Some(api_key.as_str()));
+        let wired_yaml = fs::read_to_string(&cfg_path).unwrap();
+        assert!(wired_yaml.contains("# user comment") && wired_yaml.contains("openrouter:") && wired_yaml.contains("cache_ttl: \"off\"") && wired_yaml.contains("session_affinity_header: \"\""));
+        assert_eq!(yaml_get_nested_scalar(&wired_yaml, &["auxiliary", "vision", "provider"]).as_deref(), Some("cloak"));
+        let work_cfg = home.join(".hermes/profiles/work/config.yaml");
+        storage::write_owner_only_atomically(&work_cfg, wired_yaml.as_bytes()).unwrap();
+        let next_prof = HermesModelProfile::for_route(DoorRoute::Local, Some("gemma-3-4b"));
+        assert_eq!(AgentAutoWirer::sync_hermes_profile("http://127.0.0.1:9001", "http://127.0.0.1:9001/v1", &next_prof, home).unwrap(), 2);
+        let synced = fs::read_to_string(&work_cfg).unwrap();
+        assert_eq!(yaml_get_nested_scalar(&synced, &["providers", "cloak", "default_model"]).as_deref(), Some("gemma-3-4b"));
+        assert!(yaml_get_nested_scalar(&synced, &["auxiliary", "vision", "provider"]).is_none());
+        assert_eq!(read_env_value(&env_path, "EXISTING_KEY").as_deref(), Some("keep-me"));
+        assert!(AgentAutoWirer::unwire("hermes", home, None).unwrap());
+        assert!(!AgentAutoWirer::is_wired("hermes", "http://127.0.0.1:9001", "http://127.0.0.1:9001/v1", home));
+        let restored = fs::read_to_string(&cfg_path).unwrap();
+        assert!(restored.contains("openrouter:") && !restored.contains("key_env: \"CLOAK_API_KEY\""));
+        assert_eq!(yaml_get_nested_scalar(&restored, &["model", "provider"]).as_deref(), Some("openrouter"));
+        assert_eq!(read_env_value(&env_path, "EXISTING_KEY").as_deref(), Some("keep-me"));
+        assert!(read_env_value(&env_path, "CLOAK_API_KEY").is_none());
     }
 }

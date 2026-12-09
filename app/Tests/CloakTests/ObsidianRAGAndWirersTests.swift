@@ -173,4 +173,33 @@ struct ObsidianRAGAndWirersTests {
         #expect(hits.count == 1)
         #expect(hits.first?.relativePath.hasSuffix("live-note.md") == true)
     }
+    @Test("Hermes native YAML wirer, profile sync, § memory clamp, and profile memory discovery")
+    func hermesNativeWiringMemoryClampAndProfiles() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "cloak-hermes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let hermesDir = home.appending(path: ".hermes"), profDir = hermesDir.appending(path: "profiles/work"), profMem = profDir.appending(path: "memories")
+        try FileManager.default.createDirectory(at: profMem, withIntermediateDirectories: true)
+        let cfg = hermesDir.appending(path: "config.yaml")
+        try "# User comment\nproviders:\n  openrouter:\n    base_url: \"https://openrouter.ai/api/v1\"\nmodel:\n  provider: openrouter\n  default: existing-model\n".write(to: cfg, atomically: true, encoding: .utf8)
+        let detected = LocalToolDetector.detectInstalled(searchDirectories: [], checkAppBundles: true, home: home)
+        #expect(detected.contains { $0.id == "hermes" })
+        let baseURL = "http://127.0.0.1:8742", openAI = "http://127.0.0.1:8742/v1", tool = DetectedCodingTool(id: "hermes", name: "Hermes", path: cfg.path)
+        let outcome = try AgentAutoWirer.wire(tool: tool, baseURL: baseURL, openAIBaseURL: openAI, apiKey: "cloak-hermes-key", home: home, hermesModel: .init(defaultModel: "qwen3.5-vl", contextLength: 128_000, supportsVision: true, supportsReasoning: true, includeCloakMcp: true))
+        #expect(outcome.mode == .nativeConfig)
+        #expect(AgentAutoWirer.isWired(toolID: "hermes", baseURL: baseURL, openAIBaseURL: openAI, home: home))
+        #expect(AgentAutoWirer.isContextMCPWired(toolID: "hermes", contextMCPURL: "\(baseURL)/v1/context/mcp", home: home))
+        #expect(AgentAutoWirer.wiredAPIKey(toolID: "hermes", home: home) == "cloak-hermes-key")
+        let wiredText = try String(contentsOf: cfg, encoding: .utf8)
+        #expect(wiredText.contains("providers:") && wiredText.contains("openrouter:") && wiredText.contains("cache_ttl: \"off\"") && wiredText.contains("auxiliary:") && wiredText.contains("mcp_servers:"))
+        let updated = try AgentAutoWirer.syncHermesProfile(baseURL: baseURL, openAIBaseURL: openAI, profile: .init(defaultModel: "claude-sonnet-4-6", contextLength: 200_000, supportsVision: true, supportsReasoning: true), home: home)
+        #expect(updated == 1)
+        #expect((try String(contentsOf: cfg, encoding: .utf8)).contains("claude-sonnet-4-6"))
+        #expect(AgentAutoWirer.wiredAPIKey(toolID: "hermes", home: home) == "cloak-hermes-key")
+        #expect(try AgentAutoWirer.unwire(toolID: "hermes", home: home))
+        #expect(!AgentAutoWirer.isWired(toolID: "hermes", baseURL: baseURL, openAIBaseURL: openAI, home: home))
+        #expect((try String(contentsOf: cfg, encoding: .utf8)).contains("openrouter:"))
+        let entries = ["Entry one", "Entry two", "Entry three that pushes over limit"].joined(separator: LocalMemoryStore.hermesEntrySeparator)
+        #expect(LocalMemoryStore.clamped(entries, limit: 28) == "Entry one\n§\nEntry two")
+        #expect(LocalMemoryStore.discoverHermesProfileMemoryDirs(home: home).map(\.standardizedFileURL.path) == [profMem.standardizedFileURL.path])
+    }
 }

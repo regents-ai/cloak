@@ -21,7 +21,6 @@
 //! - [`hyperv_guest`]: Windows HCS / Hyper-V (`AF_HYPERV`) sealed NIC-less Linux MicroVM preflight & supervisor
 //! - [`control`]: `cloak`'s one-line JSON control channel to the running Windows app, over an owner-only named pipe
 //! - [`agent_task`]: The owner's agent tasks in the Sealed VM: the runner's frames, Pi's event lines, and how a task ends
-
 pub mod agent_task;
 pub mod agents;
 pub mod ai_profile;
@@ -67,14 +66,13 @@ pub mod tor;
 pub mod tor_relay;
 pub mod trust_bundle;
 pub mod vault;
-
 pub use agent_task::{
     AgentStep, PiEvent, RUNNER_MAX_FRAME_BYTES, RunnerExit, RunnerRequest, RunnerStop, TaskEnd,
     TaskLines, run_task,
 };
 pub use agents::{
-    AgentAutoWirer, AgentError, DetectedCodingTool, LocalToolDetector, TargetShell, ToolSpec,
-    WireOutcome, WiringMode,
+    AgentAutoWirer, AgentError, DetectedCodingTool, HermesModelProfile, LocalToolDetector,
+    TargetShell, ToolSpec, WireOutcome, WiringMode,
 };
 pub use attachments::{
     PdfPages, extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment,

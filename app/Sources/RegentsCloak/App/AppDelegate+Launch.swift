@@ -8,11 +8,9 @@ import CloakDoor
 import CloakSupervisor
 import os
 import SwiftUI
-
 /// Launch, reopen, opened links and quit.
 extension AppDelegate {
     private static let welcomed = "welcomed"
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         if PerfBench.isActive { PerfBench.launchCodeBeginMs = Speed.millisecondsSinceLaunch() }
         Speed.sinceLaunch("launch code begins")
@@ -60,7 +58,6 @@ extension AppDelegate {
             },
             cloudCreditGlance: { [unowned self] in makeCloudCreditGlance() },
             menuStatusSnapshot: { [unowned self] in makeMenuStatusSnapshot() })
-
         Task { [door] in for await paused in Observations({ AppSettings.standard.doorPaused }) { door.setPaused(paused) } }
         if !Places.isDev { startWidgetSync(); registerWidgetCommandObserver() }
         _ = prompt
@@ -122,7 +119,6 @@ extension AppDelegate {
             _ = conversations
         }
     }
-
     private func makeCloudCreditGlance() -> CloudCreditGlance? {
         let settings = AppSettings.standard
         guard settings.securityProfile.allowsAnyCloud, let chat = madeChat else { return nil }
@@ -166,7 +162,6 @@ extension AppDelegate {
         }
         return nil
     }
-
     private func makeMenuStatusSnapshot() -> CloakMenuStatus.Snapshot {
         let activeLocalMissing: Bool = AppSettings.standard.externalLocalSelection == nil
             && (madeChat.map { $0.llamaBlock != nil } ?? (download.state != .installed))
@@ -182,7 +177,6 @@ extension AppDelegate {
             modelDownloading: download.isUnderWay || (madeChat?.downloads.contains(where: \.isUnderWay) ?? false),
             servingActive: menuBarIndicator.isDarkbloomServing)
     }
-
     private func startLaunchObservers() {
         Task { [unowned self, supervisor] in
             for await _ in Observations({
@@ -190,6 +184,12 @@ extension AppDelegate {
                  AppSettings.standard.nearTor, AppSettings.standard.tokenTor, AppSettings.standard.securityProfile,
                  AppSettings.standard.doorPort, Places.isWalletPreview && AppSettings.standard.doorPaused, self.door.apps)
             }) { turnDoor() }
+        }
+        Task { [unowned self] in
+            for await _ in Observations({
+                (AppSettings.standard.doorPayment, AppSettings.standard.doorModel, AppSettings.standard.doorPort,
+                 AppSettings.standard.activeProjectProfileID, AppSettings.standard.nearModel, AppSettings.standard.answerModel)
+            }) { syncWiredHermesIfNeeded() }
         }
         Task { [supervisor] in
             for await _ in Observations({ (supervisor.phase == .running, AppSettings.standard.cover) }) { supervisor.syncCover() }
@@ -246,19 +246,16 @@ extension AppDelegate {
             }
         }
     }
-
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { showChat() }
         return true
     }
-
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             if url.scheme == "cloak", url.host == "credits" { showCredits() }
             else if let command = WidgetBridge.command(from: url) { handleWidgetCommand(command) }
         }
     }
-
     private func noticeFinishedDownloads() {
         Task { [unowned self] in
             var wasUnderWay: Set<String> = []
@@ -271,7 +268,6 @@ extension AppDelegate {
             }
         }
     }
-
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Launch.networkMonitor.stop()
         ShieldedWallet.shared.stopForQuit()

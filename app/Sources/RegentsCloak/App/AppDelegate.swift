@@ -11,11 +11,9 @@ import CoreGraphics
 import IOKit.ps
 import os
 import SwiftUI
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var current: AppDelegate!
-
     let supervisor = Launch.supervisor
     let downloads: [ModelDownload] = Launch.manifest.answerModels.map { model in
         let item = ModelDownload(model: model, manifest: Launch.manifest, layout: Launch.layout)
@@ -40,7 +38,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let menuBarIndicator = MenuBarIndicator()
     var madeChat: Chat?
     var chatSentCloudReceipts: [SentCloudReceipt] { madeChat.map { Array($0.sentCloudReceipts.values) } ?? [] }
-
     var conversations: Chat {
         if let madeChat { return madeChat }
         let chat = Chat(
@@ -56,15 +53,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         madeChat = chat
         return chat
     }
-
     var isChatWindowVisibleAndKey: Bool {
         popoutChat.isVisibleAndKey || (mainWindow.isVisibleAndKey && mainSelection.sphere == .chat)
     }
-
     let mainSelection = MainWindowSelection()
     let localWorkspaceSelection = LocalWorkspaceView.Selection()
     let settingsSelection = SettingsView.Selection()
-
     lazy var mainWindow: AppWindow = {
         let window = AppWindow { [unowned self] in
             #if DARKBLOOM
@@ -111,7 +105,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return window
     }()
-
     lazy var popoutChat: AppWindow = {
         let window = AppWindow { [unowned self] in
             ChatView.popoutWindow(
@@ -138,7 +131,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window
     }()
     let folderRAGWatcher = LocalFolderRAGWatcher()
-
     #if DARKBLOOM
     var madeDarkbloomMode: DarkbloomMode?
     let darkbloomQoSMonitor = DarkbloomQoSMonitor()
@@ -162,7 +154,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         darkbloomQoSMonitor.start(mode: mode, settings: settings)
         return mode
     }
-
     private nonisolated static func liveServingHostCondition() -> ServingHostCondition {
         var onBattery = false
         if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
@@ -177,7 +168,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             thermal: ServingHostCondition.ThermalLevel(ProcessInfo.processInfo.thermalState),
             hour: Calendar.current.component(.hour, from: .now), idleSeconds: idleSeconds)
     }
-
     func showDarkbloom() {
         mainSelection.localWorkTab = .darkbloom
         showMain(sphere: .localWork)
@@ -185,7 +175,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         publishWidgetSnapshot()
     }
     #endif
-
     lazy var settings: AppWindow = {
         AppWindow { [unowned self, supervisor, prompt, door, updates, nearMode, download, settingsSelection] in
             SettingsView.window(
@@ -195,22 +184,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 selection: settingsSelection)
         }
     }()
-
     lazy var prompt: QuickPrompt = makeQuickPrompt()
     lazy var commandWheel: CommandWheelController = makeCommandWheel()
     lazy var servicesProvider = CloakServicesProvider { [unowned self] attachedText, autoPrompt in
         self.prompt.present(withAttachedContext: attachedText, autoPrompt: autoPrompt)
     }
-
     var menu: StatusMenu?
     lazy var updates = Updates()
     lazy var door: Door = makeDoor()
     var doorTurn: Task<Void, Never>?
     var server: ControlServer?
     let logger = Logger(subsystem: "sh.regents.cloak.app", category: "app")
-
     func unloadLocalModels() { supervisor.unloadLocalModels() }
-
     private func makeDoor() -> Door {
         let supervisor = Launch.supervisor, conversations = Launch.layout.conversations, manifest = Launch.manifest, near = self.near, nearMode = self.nearMode
         let makeExchange: @Sendable (Bool) -> Exchange = { useTor in
@@ -228,7 +213,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mapRail: @Sendable (Door.MacRoute) -> PrivateCloudRail? = {
             switch $0 { case .near: .near; case .venice: .venice; case .surplus: .surplus; case .tempo: .boundless; case .zkapi: .zkapi; default: nil }
         }
-
         let localComplete: @Sendable (Data) async throws -> Data = { body in
             if let ext = AppSettings.externalLocalSelection(in: .standard) {
                 return try await LocalServerDiscovery.complete(baseURL: ext.baseURL, modelID: ext.modelID, body: body)
@@ -240,7 +224,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let chosenMatch = chosenName.flatMap { id in chatModels.first { $0.name == id } }
             let acceleratedMatch = chatModels.last { $0.engine == .vmlx || $0.engine == .nano }
             let resolvedModel = requestedMatch ?? chosenMatch ?? acceleratedMatch ?? chatModels.last
-
             #if DARKBLOOM
             let builtInMemGB = Double(resolvedModel?.memory ?? 0) / 1_073_741_824.0
             let totalMacGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
@@ -268,7 +251,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             #endif
-
             guard let model = resolvedModel else {
                 throw LocalServerDiscovery.DiscoveryError.unreachable("No local model is configured in Settings → Local Models.")
             }
@@ -288,7 +270,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ]
             return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         }
-
         let localModels: @Sendable () async throws -> Data = {
             if let ext = AppSettings.externalLocalSelection(in: .standard) {
                 let payload: [String: Any] = ["object": "list", "data": [["id": ext.modelID, "object": "model", "owned_by": ext.serverName]]]
@@ -313,7 +294,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let payload: [String: Any] = ["object": "list", "data": items]
             return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         }
-
         let instance = Door(
             file: Launch.layout.agents, wallet: Launch.layout.wallet,
             parts: Door.Parts(
@@ -514,7 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }),
             port: { AppSettings.standard.doorPort })
         instance.onSecretTripwire = { prompt in
-            guard AppSettings.standard.doorTripwireHUD else { return .block }
+            guard AppSettings.standard.doorTripwireHUD, NSApp.activationPolicy() != .prohibited, !NSScreen.screens.isEmpty else { return .block }
             return await PrivacyTripwireHUDController.shared.decide(for: prompt)
         }
         instance.permissionCenter.onRequestPermission = { prompt in
@@ -523,11 +503,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return instance
     }
-
     private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
     }
-
     private nonisolated static func compatDoorHTTP(route: Door.MacRoute, suffix: String, method: String, body: Data?) async throws -> Data {
         struct ValReq: Encodable { let providerId, url: String }; struct ValRes: Decodable { let allowed: Bool; let reason: String? }
         let spec: (id: String, base: String, kc: ProviderKeychain)? = switch route {

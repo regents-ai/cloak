@@ -10,7 +10,6 @@ import CryptoKit
 import Foundation
 import Observation
 import SwiftUI
-
 @MainActor @Observable
 final class PhoneHandoff {
     struct Failure: LocalizedError { let message: String; nonisolated init(_ message: String) { self.message = message }; var errorDescription: String? { message } }
@@ -25,19 +24,16 @@ final class PhoneHandoff {
         }
     }
     private struct Invitation: Decodable { let url: URL; let qrPNG: Data; let lan, server: String? }
-
     @ObservationIgnored private var host: PhoneScreenshotHost?
     @ObservationIgnored private let bonjour = CloakBonjourAdvertiser()
     @ObservationIgnored private weak var attachedChat: Chat?
     @ObservationIgnored private var companionFingerprint: String?
     @ObservationIgnored private var refreshing = false
     var state = State(); var invitation: URL?; var qrImage: NSImage?; var detectedLANOrigin: String?; var bonjourActive = false; var problem: String?; var working = false
-
     static func collections(_ settings: AppSettings) -> [PhoneScreenshotFolder] {
         let scope = (settings.activeProjectProfileID?.uuidString ?? "global") + "/" + settings.securityProfile.rawValue
         return settings.localContextOptions.approvedFolders.compactMap { PhoneScreenshotFolder(path: $0, scope: scope) }
     }
-
     func configure(folder: URL, key: SymmetricKey, settings: AppSettings) {
         guard host == nil else { return }
         let storage = folder.appending(path: "phone-handoff.sealed")
@@ -50,7 +46,6 @@ final class PhoneHandoff {
         syncBonjour(settings: settings, fingerprint: fp, tailscaleOrigin: validTS)
         if FileManager.default.fileExists(atPath: storage.path) { Task { await refresh() } }
     }
-
     func syncBonjour(settings: AppSettings = .standard, fingerprint: String? = nil, tailscaleOrigin: String? = nil) {
         let fp = fingerprint ?? companionFingerprint
         guard settings.securityProfile != .localOnly, let fp else { bonjour.stop(); bonjourActive = false; return }
@@ -58,11 +53,8 @@ final class PhoneHandoff {
         if !bonjour.isAdvertising { bonjour.start(serviceName: Host.current().localizedName ?? "Cloak on Mac", port: CloakBonjourConstants.defaultPort, fingerprint: fp, tailscaleOrigin: validTS) }
         bonjourActive = bonjour.isAdvertising
     }
-
     func stop() { bonjour.stop(); bonjourActive = false; host?.stop() }
-
     func attachCompanion(chat: Chat) { attachedChat = chat; wireCompanionCallbacks() }
-
     private func wireCompanionCallbacks() {
         guard let host else { return }
         host.walletSummaryProvider = { [weak self] in self?.buildLocalWalletsSummary() }
@@ -95,7 +87,6 @@ final class PhoneHandoff {
         host.controlEarnHandler = { [weak self] req in self?.handleControlEarn(req) ?? .failure(.init(code: 503, error: "unavailable", message: "Cloak Desktop is unavailable.")) }
         host.controlSecurityProfileHandler = { [weak self] profile in self?.handleEmergencySecurityProfile(profile) }
     }
-
     private func buildMeshModelsJSON() -> Data? {
         guard let chat = attachedChat else { return nil }
         let pinned = Set(chat.settings.pinnedLocalModels), loadedName = AppDelegate.current?.supervisor.loadedLocalModel?.name
@@ -109,10 +100,8 @@ final class PhoneHandoff {
         }
         return try? JSONSerialization.data(withJSONObject: ["models": items], options: [.withoutEscapingSlashes])
     }
-
     private func requireHost() throws -> PhoneScreenshotHost { guard let host else { throw Failure("Open saved chats first.") }; return host }
     func share(_ folder: PhoneScreenshotFolder, with pair: String, enabled: Bool) async throws { try await requireHost().share(folder: folder.id, with: pair, enabled: enabled); await refresh() }
-
     func refresh() async {
         guard !refreshing else { return }; refreshing = true; defer { refreshing = false }
         detectedLANOrigin = CloakCompanionNetworkDetector.lanOrigin(); syncBonjour()
@@ -122,7 +111,6 @@ final class PhoneHandoff {
             if state.name != nil, let summary = buildLocalWalletsSummary() { try? await host?.publishWalletSummary(summary) }
         } catch { problem = error.localizedDescription }
     }
-
     func invite(at tailscaleAddress: String = "") async throws {
         let t = tailscaleAddress.trimmingCharacters(in: .whitespacesAndNewlines), validTS: String? = t.isEmpty ? nil : t
         if let validTS, !CloakPairingPayload.isValidTailscaleOrigin(validTS) { throw Failure("Tailscale address must be an HTTPS *.ts.net URL (or leave blank for LAN-only pairing).") }
@@ -133,7 +121,6 @@ final class PhoneHandoff {
         let issued = try JSONDecoder().decode(Invitation.self, from: try await requireHost().command(Command("invite", server: validTS, lan: detectedLANOrigin, bonjour: serviceName, fingerprint: companionFingerprint)))
         invitation = issued.url; qrImage = NSImage(data: issued.qrPNG)
     }
-
     func requestRemoteApproval(_ input: CloakRemoteApprovalCreateInput) async throws -> CloakRemoteApprovalRequest { let c = try await requireHost().createApproval(input); await refresh(); return c }
     func cancelRemoteApproval(id: UUID) async throws { try await requireHost().cancelApproval(id: id); await refresh() }
     func stageGuardianVault(encryptedVaultData: Data, walletAddresses: [WalletRecoveryVault.WalletKind: String]) async throws {
@@ -141,17 +128,14 @@ final class PhoneHandoff {
     }
     func clearGuardianVault() async throws { try await requireHost().clearGuardianBundle(); await refresh() }
     func perform(_ request: Command) async throws { _ = try await requireHost().command(request); if request.command == "revoke" { invitation = nil }; await refresh() }
-
     private func walletStatus(presence: WalletPresence, total: UInt64) -> CloakCompanionWalletsSummary.WalletStatus {
         switch presence { case .held: total < 1_000_000 ? .low : .ready; case .absent: .notCreated; case .creating, .looking: .checking; case .unreadable: .error }
     }
-
     func buildLocalWalletsSummary() -> CloakCompanionWalletsSummary? {
         guard let chat = attachedChat else { return nil }
         let settings = chat.settings, profile = settings.securityProfile, cloud = profile == .privateCloud
         let iso = Date.now.ISO8601Format()
         let unified = UnifiedBalanceBuilder.snapshot(settings: settings, wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, nearMode: chat.nearMode)
-
         let boundless: CloakCompanionWalletsSummary.Boundless = {
             guard cloud else { return .init(status: .disabled, depositAddress: nil, walletBalanceMicroUSD: 0, activeDepositMicroUSD: 0, totalMicroUSD: 0, canRefill: false) }
             let dep = (chat.wallet.look?.deposit?.gone != true ? chat.wallet.look?.deposit?.left.units : nil) ?? 0, bal = chat.wallet.look?.balance.units ?? 0, tot = dep &+ bal, addr = sanitizedAddress(chat.wallet.presence.address)
@@ -183,12 +167,9 @@ final class PhoneHandoff {
         let tor: CloakCompanionWalletsSummary.TorPosture = switch sw.torPosture { case .offline, .failed: .offline; case .bootstrapping: .bootstrapping; case .connected: .connected; case .directClearnet: .direct }
         let (shStatus, shAvail): (CloakCompanionWalletsSummary.ShieldedStatus, Bool) = switch sw.phase { case .ready: (.ready, true); case .closed, .opening, .needsTestChain, .locked: (.locked, false); case .noWallet, .failed: (.notConfigured, false) }
         let shielded = CloakCompanionWalletsSummary.Shielded(status: shStatus, network: sw.network.title, chainID: sw.network.chainId, torPosture: tor, noteCount: sw.notesSnapshot?.notes.count ?? 0, shieldedBalanceText: sw.snapshot?.privateTokens.first.map { "\($0.symbol) shielded" }, isAvailable: shAvail)
-
         return CloakCompanionWalletsSummary(generatedAt: iso, deviceName: Host.current().localizedName ?? "Cloak on Mac", securityProfile: profile, totalSpendableMicroUSD: unified.totalSpendableMicroUSD, formattedTotalUSD: unified.formattedTotalUSD, isLowBalance: unified.isLowBalance, boundless: boundless, surplus: surplus, venice: venice, arc: arc, shielded: shielded)
     }
-
     private func sanitizedAddress(_ raw: String?) -> String? { raw.flatMap { CloakCompanionRedactor.isValidEVMAddress($0) ? $0 : nil } }
-
     func buildControlStatus() -> CloakCompanionControlStatus {
         let settings = AppSettings.standard; var providers: [CloakEarnProviderStatus] = []
         #if DARKBLOOM
@@ -212,13 +193,13 @@ final class PhoneHandoff {
         providers.append(CloakEarnProviderStatus(id: "darkbloom", name: "Darkbloom", status: "unavailable", canControl: false, settlement: "0% Regents cut · EigenLayer", detail: "Darkbloom module not included in this build"))
         #endif
         providers.append(CloakEarnProviderStatus(id: "antseed", name: "Antseed", status: "coming_soon", canControl: false, settlement: "P2P USDC on Base", detail: "Peer-to-peer AI inference marketplace"))
-        return CloakCompanionControlStatus(version: 1, platform: .macos, deviceName: Host.current().localizedName ?? "Cloak Desktop", securityProfile: settings.securityProfile, appsPaused: settings.doorPaused, connectedAppCount: AppDelegate.current?.door.apps.count ?? 0, earn: CloakEarnStatus(providers: providers), updatedAt: Date.now.ISO8601Format())
+        let rawIdle = CGEventType(rawValue: ~0).map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) } ?? 0
+        let idleSec = (rawIdle.isFinite && rawIdle >= 0) ? Int(rawIdle.rounded(.down)) : 0
+        return CloakCompanionControlStatus(version: 1, platform: .macos, deviceName: Host.current().localizedName ?? "Cloak Desktop", securityProfile: settings.securityProfile, appsPaused: settings.doorPaused, connectedAppCount: AppDelegate.current?.door.apps.count ?? 0, activeAtKeyboard: idleSec < 45, idleSeconds: idleSec, earn: CloakEarnStatus(providers: providers), updatedAt: Date.now.ISO8601Format())
     }
-
     private func handleControlApps(paused: Bool) -> CloakCompanionControlStatus {
         AppSettings.standard.doorPaused = paused; AppDelegate.current?.door.setPaused(paused); AppDelegate.current?.publishWidgetSnapshot(); return buildControlStatus()
     }
-
     private func handleControlEarn(_ request: CloakControlEarnRequest) -> Result<CloakCompanionControlStatus, CloakControlRejection> {
         guard request.provider == "darkbloom" else { return .failure(.init(code: 501, error: "provider_not_enabled", message: "Antseed P2P serving is not enabled in this Cloak Desktop version yet.")) }
         if request.action == "start", !AppSettings.standard.securityProfile.allowsNetworkServing {
@@ -239,7 +220,6 @@ final class PhoneHandoff {
         return .failure(.init(code: 501, error: "provider_not_enabled", message: "Darkbloom is not included in this build."))
         #endif
     }
-
     private func handleEmergencySecurityProfile(_ profile: SecurityProfile) -> CloakCompanionControlStatus {
         guard profile == .localOnly else { return buildControlStatus() }
         AppSettings.standard.securityProfile = .localOnly; AppSettings.standard.doorPaused = true
@@ -251,7 +231,6 @@ final class PhoneHandoff {
         AppDelegate.current?.publishWidgetSnapshot(); return buildControlStatus()
     }
 }
-
 struct PhoneHandoffView: View {
     @Bindable var chat: Chat
     @Environment(\.dismiss) private var dismiss
@@ -264,7 +243,6 @@ struct PhoneHandoffView: View {
     @State private var note: String?
     @State private var copiedPairingLink = false
     private var phone: PhoneHandoff { chat.phone }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
@@ -360,7 +338,6 @@ struct PhoneHandoffView: View {
         }
         .task { while !Task.isCancelled { await phone.refresh(); do { try await Task.sleep(for: .seconds(2)) } catch { return } } }
     }
-
     @ViewBuilder private var companionSecuritySection: some View {
         let synced = phone.state.hasGuardianBundle == true
         VStack(alignment: .leading, spacing: 8) {
@@ -380,7 +357,6 @@ struct PhoneHandoffView: View {
             }
         }
     }
-
     @ViewBuilder private var comparisons: some View {
         if let current = chat.selected {
             let thread = current.handoffThreadID ?? current.id, group = [current] + chat.conversations.filter { ($0.handoffThreadID ?? $0.id) == thread && $0.id != current.id }
@@ -406,7 +382,6 @@ struct PhoneHandoffView: View {
             }
         }
     }
-
     private func distinctAnswers(for question: Turn, in conversations: [Conversation]) -> [Conversation] {
         var seen = Set<UUID>()
         return conversations.filter { c in guard let t = c.turns.first(where: { $0.id == question.id }), let a = t.answer else { return false }; return seen.insert(PhoneTranscript.answerID(for: t, answer: a)).inserted }

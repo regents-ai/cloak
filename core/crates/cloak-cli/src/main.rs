@@ -5,12 +5,11 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-
 use clap::{Args, Parser, Subcommand};
 use cloak_core::{
     AgentAutoWirer, AiProfileCategory, AiProfileStore, BridgeAsset, CloakConfig,
     ContextPermissionScope, CoverTrafficPolicy, CrossRailBridgePolicy, DEFAULT_DOOR_PORT,
-    DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel, LocalFolderRagIndex,
+    DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel, HermesModelProfile, LocalFolderRagIndex,
     LocalToolDetector, MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine,
     MCPFirewallPolicy, OpKind, PermissionCenter, PermissionDuration, PlatformKind, PrepareOpRequest,
     PrivacyShieldPolicy, PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck,
@@ -33,7 +32,6 @@ use cloak_door::{
 };
 use serde::Serialize;
 use serde_json::json;
-
 /// Regents Cloak cross-platform CLI.
 /// Structurally never logs or echoes raw secrets on check/audit paths.
 #[derive(Debug, Parser)]
@@ -42,7 +40,6 @@ struct Cli {
     #[command(subcommand)]
     command: Commands,
 }
-
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Show the state and what to do next.
@@ -104,10 +101,8 @@ enum Commands {
     /// Interact with Cloak's supervised Taskmarket engine (JSON-first for agents & power users).
     Taskmarket { #[arg(long)] data_dir: Option<PathBuf>, #[command(subcommand)] action: TaskmarketAction },
 }
-
 #[derive(Debug, Args)]
 struct ControlArgs { #[arg(long)] json: bool }
-
 #[derive(Debug, Args)]
 struct ServeArgs {
     #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16,
@@ -116,7 +111,6 @@ struct ServeArgs {
     #[arg(long)] profile: Option<String>,
     #[arg(long)] print_key: bool,
 }
-
 #[derive(Debug, Args)]
 struct ScrubArgs {
     #[arg(long)] check: bool,
@@ -127,7 +121,6 @@ struct ScrubArgs {
     #[arg(long)] json: bool,
     files: Vec<String>,
 }
-
 #[derive(Debug, Args)]
 struct McpProxyArgs {
     #[arg(long)] read_only: bool,
@@ -143,7 +136,6 @@ struct McpProxyArgs {
     #[arg(long)] server_name: Option<String>,
     #[arg(last = true)] command: Vec<String>,
 }
-
 #[derive(Debug, Subcommand)]
 enum AgentsAction {
     Detect { #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16, #[arg(long)] json: bool },
@@ -151,23 +143,26 @@ enum AgentsAction {
         tool_id: String,
         #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16,
         #[arg(long)] api_key: Option<String>,
+        #[arg(long)] model: Option<String>,
         #[arg(long)] json: bool,
     },
     Unwire { tool_id: String, #[arg(long)] json: bool },
+    SyncHermes {
+        #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16,
+        #[arg(long)] model: Option<String>,
+        #[arg(long)] json: bool,
+    },
 }
-
 #[derive(Debug, Subcommand)]
 enum RagAction {
     Index { path: PathBuf, #[arg(long)] db: Option<PathBuf>, #[arg(long)] json: bool },
     Search { query: String, #[arg(long, default_value_t = 6)] limit: usize, #[arg(long)] db: Option<PathBuf>, #[arg(long)] json: bool },
 }
-
 #[derive(Debug, Subcommand)]
 enum VaultAction {
     Export { dest: PathBuf, #[arg(long)] passphrase_env: Option<String>, #[arg(long)] credentials: Option<PathBuf>, #[arg(long)] json: bool },
     Inspect { file: PathBuf, #[arg(long)] passphrase_env: Option<String>, #[arg(long)] json: bool },
 }
-
 #[derive(Debug, Subcommand)]
 enum ModelsAction {
     List { #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] json: bool },
@@ -180,7 +175,6 @@ enum ModelsAction {
     Inspect { path: PathBuf, #[arg(long)] json: bool },
     Overrides { #[arg(long)] path: Option<PathBuf>, #[arg(long)] json: bool },
 }
-
 #[derive(Debug, Subcommand)]
 enum MeshAction {
     Status { #[arg(long)] registry: Option<PathBuf>, #[arg(long)] json: bool },
@@ -188,7 +182,6 @@ enum MeshAction {
     Pair { #[arg(long)] id: String, #[arg(long)] name: String, #[arg(long)] url: String, #[arg(long)] spki_pin: String, #[arg(long)] pubkey: String, #[arg(long)] hmac_secret: Option<String>, #[arg(long)] tailscale_host: Option<String>, #[arg(long)] registry: Option<PathBuf>, #[arg(long)] json: bool },
     Unpair { id: String, #[arg(long)] registry: Option<PathBuf>, #[arg(long)] json: bool },
 }
-
 #[derive(Debug, Subcommand)]
 enum BridgeAction {
     Quote {
@@ -201,19 +194,15 @@ enum BridgeAction {
         #[arg(long)] json: bool,
     },
 }
-
 #[derive(Debug, Subcommand)]
 enum TorAction { Status { #[arg(long)] data_dir: Option<PathBuf>, #[arg(long)] json: bool } }
-
 #[derive(Debug, Subcommand)]
 enum HypervAction { Check { #[arg(long)] data_dir: Option<PathBuf>, #[arg(long)] json: bool } }
-
 #[derive(Debug, Subcommand)]
 enum TrustAction {
     Status { #[arg(long)] config: Option<PathBuf>, #[arg(long)] json: bool },
     Verify { path: PathBuf, #[arg(long)] json: bool },
 }
-
 #[derive(Debug, Args)]
 struct VerifyReleaseArgs {
     #[arg(long)] installer: PathBuf,
@@ -222,14 +211,12 @@ struct VerifyReleaseArgs {
     #[arg(long)] expected_sha256: Option<String>,
     #[arg(long)] json: bool,
 }
-
 #[derive(Debug, Subcommand)]
 enum ServiceAction {
     Install { #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16, #[arg(long)] local_url: Option<String>, #[arg(long)] no_enable: bool, #[arg(long)] json: bool },
     Status { #[arg(long)] json: bool },
     Uninstall { #[arg(long)] no_disable: bool, #[arg(long)] json: bool },
 }
-
 #[derive(Debug, Subcommand)]
 enum ProfileAction {
     List { #[arg(long)] json: bool },
@@ -239,7 +226,6 @@ enum ProfileAction {
     Import { path: PathBuf, #[arg(long)] json: bool },
     Export { #[arg(long)] json: bool },
 }
-
 #[derive(Debug, Subcommand)]
 enum InboxAction {
     List { #[arg(long)] json: bool },
@@ -248,7 +234,6 @@ enum InboxAction {
     TriageProfile { id: String, #[arg(long, default_value = "what_ive_learned")] category: String, #[arg(long)] json: bool },
     Delete { id: String, #[arg(long)] json: bool },
 }
-
 #[derive(Debug, Subcommand)]
 enum PermissionsAction {
     List { #[arg(long)] json: bool },
@@ -264,10 +249,8 @@ enum PermissionsAction {
     Revoke { grant_id: String, #[arg(long)] json: bool },
     Audit { #[arg(long)] json: bool },
 }
-
 #[derive(Debug, Subcommand)]
 enum DemoAction { Firewall { #[arg(long)] json: bool } }
-
 #[derive(Debug, Subcommand)]
 enum TaskmarketAction {
     Snapshot { #[arg(long)] json: bool },
@@ -286,13 +269,11 @@ enum TaskmarketAction {
     Wallet { #[command(subcommand)] action: TaskmarketWalletAction },
     Submissions { task_id: String, #[arg(long)] manifest: Option<String>, #[arg(long)] json: bool },
 }
-
 #[derive(Debug, Subcommand)]
 enum TaskmarketWalletAction {
     Status { #[arg(long)] json: bool },
     Create { #[arg(long)] json: bool },
 }
-
 struct CliErr(ExitCode, String);
 impl CliErr {
     fn fail(msg: impl Into<String>) -> Self { Self(ExitCode::FAILURE, msg.into()) }
@@ -300,7 +281,6 @@ impl CliErr {
 }
 impl From<String> for CliErr { fn from(msg: String) -> Self { Self::fail(msg) } }
 type CliRes = Result<ExitCode, CliErr>;
-
 trait ErrCtx<T> {
     fn ctx(self, prefix: &str) -> Result<T, CliErr>;
 }
@@ -309,14 +289,12 @@ impl<T, E: std::fmt::Display> ErrCtx<T> for Result<T, E> {
         self.map_err(|e| CliErr::fail(format!("{prefix}: {e}")))
     }
 }
-
 fn run_cli(f: impl FnOnce() -> CliRes) -> ExitCode {
     match f() {
         Ok(code) => code,
         Err(CliErr(code, msg)) => { eprintln!("{msg}"); code }
     }
 }
-
 fn emit_json_or<T: Serialize>(json: bool, value: &T, human: impl FnOnce(&T)) -> ExitCode {
     if json {
         if let Ok(s) = serde_json::to_string_pretty(value) { println!("{s}"); }
@@ -325,25 +303,20 @@ fn emit_json_or<T: Serialize>(json: bool, value: &T, human: impl FnOnce(&T)) -> 
     }
     ExitCode::SUCCESS
 }
-
 fn parse_uuid_arg(raw: &str, kind: &str) -> Result<uuid::Uuid, CliErr> {
     uuid::Uuid::parse_str(raw.trim()).map_err(|_| CliErr::fail(format!("Invalid {kind}UUID '{raw}'.")))
 }
-
 fn data_dir(dir: Option<PathBuf>) -> PathBuf { dir.unwrap_or_else(storage::default_data_dir) }
-
 fn read_stdin_bytes(ctx: &str) -> Result<Vec<u8>, CliErr> {
     let mut buf = Vec::new();
     io::stdin().read_to_end(&mut buf).map_err(|e| CliErr::fail(format!("{ctx}: failed reading stdin: {e}")))?;
     Ok(buf)
 }
-
 fn write_locked_line(lock: &Mutex<()>, bytes: &[u8]) {
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = io::stdout().lock();
     let _ = out.write_all(bytes).and_then(|()| out.write_all(b"\n")).and_then(|()| out.flush());
 }
-
 fn main() -> ExitCode {
     match Cli::parse().command {
         Commands::Status(a) => run_control(control::Command::Status, a),
@@ -377,9 +350,7 @@ fn main() -> ExitCode {
         Commands::Taskmarket { data_dir: d, action } => run_cli(|| run_taskmarket(d, action)),
     }
 }
-
 const OPEN_LIMIT: Duration = Duration::from_secs(30);
-
 fn run_control(command: control::Command, args: ControlArgs) -> ExitCode {
     let answer = match control::send(command) {
         Err(control::ControlError::NotRunning) if command == control::Command::Start => open_and_send(command),
@@ -389,7 +360,6 @@ fn run_control(command: control::Command, args: ControlArgs) -> ExitCode {
     println!("{text}");
     if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
-
 fn open_and_send(command: control::Command) -> Result<control::Response, control::ControlError> {
     let app = {
         #[cfg(windows)]
@@ -415,7 +385,6 @@ fn open_and_send(command: control::Command) -> Result<control::Response, control
         }
     }
 }
-
 fn control_output(answer: Result<control::Response, control::ControlError>, json_mode: bool) -> (String, bool) {
     match answer {
         Ok(resp) => {
@@ -440,7 +409,6 @@ fn control_output(answer: Result<control::Response, control::ControlError>, json
         }
     }
 }
-
 fn control_text(resp: &control::Response) -> String {
     let st = &resp.status;
     let mut lines = Vec::new();
@@ -463,7 +431,6 @@ fn control_text(resp: &control::Response) -> String {
     }
     lines.join("\n")
 }
-
 fn run_serve(args: ServeArgs) -> CliRes {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().ctx("cloak serve: failed to start async runtime")?;
     let mut cfg = CloakConfig::load_or_default(&CloakConfig::default_path());
@@ -485,7 +452,6 @@ fn run_serve(args: ServeArgs) -> CliRes {
     };
     let state = DoorState::new(cfg, SpendLedger::open(Some(storage::default_data_dir().join("spend-ledger.json")), 200), upstream);
     let created = state.create_app("Cloak CLI Session");
-
     rt.block_on(async move {
         let server = DoorServer::bind(state, args.port).await
             .map_err(|e| CliErr::fail(format!("cloak serve: failed to bind 127.0.0.1:{}: {e}", args.port)))?;
@@ -498,7 +464,6 @@ fn run_serve(args: ServeArgs) -> CliRes {
         Ok(ExitCode::SUCCESS)
     })
 }
-
 fn run_scrub(args: ScrubArgs) -> CliRes {
     if args.install_hook {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -547,7 +512,6 @@ fn run_scrub(args: ScrubArgs) -> CliRes {
     let result = ScrubEngine::scrub_text(&input, args.mask_entities, &terms);
     Ok(emit_json_or(args.json, &result, |r| { let _ = io::stdout().write_all(r.scrubbed.as_bytes()); }))
 }
-
 fn emit_check_hits(hits: &[ScrubSecretHit], json_mode: bool) -> ExitCode {
     let _ = emit_json_or(json_mode, &json!({ "clean": hits.is_empty(), "hitCount": hits.len(), "hits": hits }), |_| {
         if hits.is_empty() {
@@ -559,11 +523,9 @@ fn emit_check_hits(hits: &[ScrubSecretHit], json_mode: bool) -> ExitCode {
     });
     if hits.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) }
 }
-
 fn log_mcp(logger: &Option<Arc<MCPAuditLogger>>, entry: &MCPAuditEntry) {
     if let Some(l) = logger { let _ = l.append(entry); }
 }
-
 fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
     let wrapped = args.command;
     let (executable, child_args) = wrapped.split_first().ok_or_else(|| {
@@ -586,7 +548,6 @@ fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
         println!("{}", MCPFirewallEngine::config_snippet(&exe, &server_name, &wrapped, &flags));
         return Ok(ExitCode::SUCCESS);
     }
-
     let policy = MCPFirewallPolicy {
         block_secrets_in_requests: !args.no_block_secrets,
         scrub_secrets_in_responses: !args.no_scrub_responses,
@@ -595,7 +556,6 @@ fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
         private_terms: args.private_terms.iter().flat_map(|t| PrivacyShieldPolicy::parse_private_terms(t)).collect(),
         ..Default::default()
     }.with_tool_lists(parse_csv_list(&args.allow_tools), parse_csv_list(&args.deny_tools));
-
     let max_bytes = policy.max_message_bytes;
     let engine = Arc::new(MCPFirewallEngine::new(policy, &server_name));
     let logger = (!args.no_audit_log).then(|| Arc::new(MCPAuditLogger::new(args.audit_log.unwrap_or_else(MCPAuditLogger::default_log_path))));
@@ -605,7 +565,6 @@ fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
     let mut child_stdin = child.stdin.take().unwrap();
     let child_stdout = child.stdout.take().unwrap();
     let stdout_lock = Arc::new(Mutex::new(()));
-
     let (eng_in, log_in, lock_in) = (Arc::clone(&engine), logger.clone(), Arc::clone(&stdout_lock));
     let t_in = thread::spawn(move || {
         pump_lines(BufReader::new(io::stdin()), max_bytes, |line| {
@@ -629,7 +588,6 @@ fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
         });
         drop(child_stdin);
     });
-
     let (eng_out, log_out, lock_out) = (Arc::clone(&engine), logger, Arc::clone(&stdout_lock));
     let t_out = thread::spawn(move || {
         pump_lines(BufReader::new(child_stdout), max_bytes, |line| {
@@ -651,7 +609,6 @@ fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
             true
         });
     });
-
     let status = child.wait();
     let _ = (t_in.join(), t_out.join());
     Ok(match status {
@@ -660,14 +617,12 @@ fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
         Err(_) => ExitCode::FAILURE,
     })
 }
-
 fn pump_lines<R: BufRead>(mut reader: R, max_bytes: usize, mut on_line: impl FnMut(&[u8]) -> bool) {
     let mut line = Vec::new();
     while read_bounded_line(&mut reader, &mut line, max_bytes) {
         if !line.is_empty() && !on_line(&line) { break; }
     }
 }
-
 fn run_agents(action: AgentsAction) -> CliRes {
     let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
     match action {
@@ -684,14 +639,15 @@ fn run_agents(action: AgentsAction) -> CliRes {
                 }
             }))
         }
-        AgentsAction::Wire { tool_id, port, api_key, json } => {
+        AgentsAction::Wire { tool_id, port, api_key, model, json } => {
             let base = format!("http://127.0.0.1:{port}");
             let tool = DetectedCodingTool {
                 id: tool_id.clone(),
                 name: LocalToolDetector::spec_by_id(&tool_id).map(|s| s.name.to_string()).unwrap_or_else(|| tool_id.clone()),
-                path: tool_id, wired: false, wsl: false,
+                path: tool_id.clone(), wired: false, wsl: false,
             };
-            let out = AgentAutoWirer::wire(&tool, &base, &format!("{base}/v1"), &api_key.unwrap_or_else(generate_app_api_key), &home, None).ctx("cloak agents wire")?;
+            let hp = (tool_id == "hermes").then(|| HermesModelProfile::for_route(DoorRoute::Local, model.as_deref()));
+            let out = AgentAutoWirer::wire_with_options(&tool, &base, &format!("{base}/v1"), &api_key.unwrap_or_else(generate_app_api_key), &home, None, cloak_core::TargetShell::current(), hp.as_ref()).ctx("cloak agents wire")?;
             Ok(emit_json_or(json, &out, |o| {
                 println!("Wired {} ({})\n{}", o.tool_name, o.config_path, o.summary);
                 if let Some(hint) = &o.launch_hint { println!("Next: {hint}"); }
@@ -704,9 +660,16 @@ fn run_agents(action: AgentsAction) -> CliRes {
                 else { println!("No Cloak wiring found for {tool_id}."); }
             }))
         }
+        AgentsAction::SyncHermes { port, model, json } => {
+            let base = format!("http://127.0.0.1:{port}");
+            let prof = HermesModelProfile::for_route(DoorRoute::Local, model.as_deref());
+            let updated = AgentAutoWirer::sync_hermes_profile(&base, &format!("{base}/v1"), &prof, &home).ctx("cloak agents sync-hermes")?;
+            Ok(emit_json_or(json, &json!({ "updated": updated, "model": prof.default_model }), |_| {
+                println!("Synced {updated} wired Hermes config(s) to model '{}'.", prof.default_model);
+            }))
+        }
     }
 }
-
 fn run_rag(action: RagAction) -> CliRes {
     match action {
         RagAction::Index { path, db, json } => {
@@ -732,7 +695,6 @@ fn run_rag(action: RagAction) -> CliRes {
         }
     }
 }
-
 fn read_passphrase(env_var: Option<&str>) -> Result<String, String> {
     if let Some(var) = env_var {
         let val = std::env::var(var).map_err(|_| format!("environment variable '{var}' is not set"))?;
@@ -743,7 +705,6 @@ fn read_passphrase(env_var: Option<&str>) -> Result<String, String> {
     let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
     if trimmed.trim().is_empty() { Err("passphrase is required via --passphrase-env <ENV_VAR> or stdin".into()) } else { Ok(trimmed) }
 }
-
 fn run_vault(action: VaultAction) -> CliRes {
     match action {
         VaultAction::Export { dest, passphrase_env, credentials, json } => {
@@ -768,7 +729,6 @@ fn run_vault(action: VaultAction) -> CliRes {
         }
     }
 }
-
 fn run_models(action: ModelsAction) -> CliRes {
     let mdir = |d: Option<PathBuf>| d.unwrap_or_else(|| default_models_dir(&storage::default_data_dir()));
     match action {
@@ -827,7 +787,6 @@ fn run_models(action: ModelsAction) -> CliRes {
         }
     }
 }
-
 fn run_mesh(action: MeshAction) -> CliRes {
     let open = |r: Option<PathBuf>| MeshPeerRegistry::open(r.unwrap_or_else(MeshPeerRegistry::default_path));
     match action {
@@ -851,7 +810,6 @@ fn run_mesh(action: MeshAction) -> CliRes {
         }
     }
 }
-
 fn run_bridge(action: BridgeAction) -> CliRes {
     let BridgeAction::Quote { origin, destination, amount, user, recipient, sender_tcp, json } = action;
     let orig = BridgeAsset::from_id(&origin).ok_or_else(|| CliErr::invalid(format!("cloak bridge quote: unknown origin '{origin}' (expected arcUSDC, baseUSDC, tempoUSDCe, ethereumETH)")))?;
@@ -862,7 +820,6 @@ fn run_bridge(action: BridgeAction) -> CliRes {
     let circle_note = CrossRailBridgePolicy::circle_alternative_note(orig, dest);
     let sender_path = locate_sender_sidecar();
     let (mut live_quote, mut policy_valid, mut policy_error) = (None, None, None);
-
     if let Some(u) = user.as_deref() {
         let r = recipient.as_deref().unwrap_or(u);
         if !is_valid_evm_address(u) || !is_valid_evm_address(r) {
@@ -886,7 +843,6 @@ fn run_bridge(action: BridgeAction) -> CliRes {
             live_quote = Some(q);
         }
     }
-
     let doc = json!({
         "origin": orig, "destination": dest, "amountAtomic": atomic,
         "gaslessOrigin": orig.is_gasless_origin(), "gasSummary": orig.gas_summary(),
@@ -905,7 +861,6 @@ fn run_bridge(action: BridgeAction) -> CliRes {
         }
     }))
 }
-
 fn run_tor(action: TorAction) -> ExitCode {
     let TorAction::Status { data_dir: d, json } = action;
     let tor_dir = data_dir(d).join("tor").to_string_lossy().into_owned();
@@ -923,7 +878,6 @@ fn run_tor(action: TorAction) -> ExitCode {
             cover.target_count());
     })
 }
-
 fn run_hyperv(action: HypervAction) -> ExitCode {
     let HypervAction::Check { data_dir: d, json } = action;
     emit_json_or(json, &check_hyperv_preflight(&data_dir(d)), |r| {
@@ -933,11 +887,9 @@ fn run_hyperv(action: HypervAction) -> ExitCode {
         for cmd in &r.remediation_commands { println!("  Remediation: {cmd}"); }
     })
 }
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TrustVerifyCliDocument { path: String, #[serde(flatten)] check: ReceiptBundleCheck }
-
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct VerifyReleaseCliDocument {
@@ -952,7 +904,6 @@ struct VerifyReleaseCliDocument {
     verified: bool,
     error: Option<String>,
 }
-
 fn run_trust_status(config: Option<PathBuf>, json: bool) -> ExitCode {
     let cfg_path = config.unwrap_or_else(CloakConfig::default_path);
     let dir = cfg_path.parent().map(Path::to_path_buf).unwrap_or_else(storage::default_data_dir);
@@ -986,13 +937,11 @@ fn run_trust_status(config: Option<PathBuf>, json: bool) -> ExitCode {
             catalog.tla_model_count, catalog.tla_config_count, catalog.z3_evaluated_count, catalog.z3_unsupported_count, catalog.scope_disclaimer);
     })
 }
-
 fn infer_release_platform_key(installer: &Path) -> Option<&'static str> {
     let lower = installer.file_name()?.to_str()?.to_ascii_lowercase();
     [(".exe", "windows-x86_64-nsis"), (".msi", "windows-x86_64-msi"), (".deb", "linux-x86_64-deb"), (".rpm", "linux-x86_64-rpm"), (".appimage", "linux-x86_64-appimage")]
         .into_iter().find_map(|(ext, key)| lower.ends_with(ext).then_some(key))
 }
-
 fn run_verify_release(args: VerifyReleaseArgs) -> ExitCode {
     let mut doc = VerifyReleaseCliDocument {
         installer_path: args.installer.to_string_lossy().into_owned(),
@@ -1031,7 +980,6 @@ fn run_verify_release(args: VerifyReleaseArgs) -> ExitCode {
         else if !sig_ok { Err("release feed entry is missing a Tauri Minisign signature".into()) }
         else { Ok(()) }
     })().err();
-
     let _ = emit_json_or(args.json, &doc, |d| if d.verified {
         println!("VERIFIED: {}", d.installer_path);
         if let Some(v) = &d.feed_version { println!("Release:        Cloak {v} ({})", d.platform_key.as_deref().unwrap_or("custom")); }
@@ -1044,7 +992,6 @@ fn run_verify_release(args: VerifyReleaseArgs) -> ExitCode {
     });
     if doc.verified { ExitCode::SUCCESS } else { ExitCode::from(2) }
 }
-
 fn run_trust(action: TrustAction) -> ExitCode {
     match action {
         TrustAction::Status { config, json } => run_trust_status(config, json),
@@ -1071,15 +1018,12 @@ fn run_trust(action: TrustAction) -> ExitCode {
         }
     }
 }
-
 fn systemd_user_unit_path() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
         .unwrap_or_else(|| storage::user_home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".config"))
         .join("systemd").join("user").join("cloakd.service")
 }
-
 fn quote_systemd_arg(value: &str) -> String { format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")) }
-
 fn render_systemd_unit(cloak_exe: &Path, port: u16, local_url: Option<&str>) -> String {
     let mut exec = format!("{} serve --port {port}", quote_systemd_arg(&cloak_exe.to_string_lossy()));
     if let Some(url) = local_url.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1091,7 +1035,6 @@ fn render_systemd_unit(cloak_exe: &Path, port: u16, local_url: Option<&str>) -> 
          [Install]\nWantedBy=default.target\n"
     )
 }
-
 fn try_systemctl_user(args: &[&str]) -> Option<Result<String, String>> {
     #[cfg(target_os = "linux")]
     {
@@ -1102,7 +1045,6 @@ fn try_systemctl_user(args: &[&str]) -> Option<Result<String, String>> {
     #[cfg(not(target_os = "linux"))]
     { let _ = args; None }
 }
-
 fn run_service(action: ServiceAction) -> CliRes {
     let unit_path = systemd_user_unit_path();
     let unit_str = unit_path.to_string_lossy().into_owned();
@@ -1159,7 +1101,6 @@ fn run_service(action: ServiceAction) -> CliRes {
         }
     }
 }
-
 fn locate_desktop_binary(explicit: Option<&Path>) -> Option<PathBuf> {
     let bin = if cfg!(windows) { "regents-cloak.exe" } else { "regents-cloak" };
     let mut cands = Vec::new();
@@ -1171,7 +1112,6 @@ fn locate_desktop_binary(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(pv) = std::env::var_os("PATH") { cands.extend(std::env::split_paths(&pv).map(|d| d.join(bin))); }
     cands.into_iter().find(|p| p.is_file())
 }
-
 fn run_desktop_overlay(
     app_bin: Option<PathBuf>,
     json_mode: bool,
@@ -1205,7 +1145,6 @@ fn run_desktop_overlay(
     }
     Ok(emit(false, "none", None, format!("No running Regents Cloak desktop instance or regents-cloak binary found. Start Regents Cloak and bind `{cli_hint}` to a compositor shortcut.")))
 }
-
 fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: usize) -> bool {
     out.clear();
     match reader.take((max_bytes + 2) as u64).read_until(b'\n', out) {
@@ -1217,25 +1156,21 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: u
         }
     }
 }
-
 fn parse_csv_list(values: &[String]) -> Vec<String> {
     values.iter().flat_map(|v| v.split(',')).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
 }
-
 fn parse_route(raw: &str) -> Option<DoorRoute> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "local" => Some(DoorRoute::Local), "near" => Some(DoorRoute::Near), "venice" => Some(DoorRoute::Venice),
         "tempo" | "boundless" => Some(DoorRoute::Tempo), "zkapi" => Some(DoorRoute::Zkapi), _ => None,
     }
 }
-
 fn parse_profile(raw: &str) -> Option<SecurityProfile> {
     match raw.trim() {
         "localOnly" => Some(SecurityProfile::LocalOnly), "anonCloud" => Some(SecurityProfile::AnonCloud),
         "privateCloud" => Some(SecurityProfile::PrivateCloud), _ => None,
     }
 }
-
 fn parse_ai_profile_category(raw: &str) -> Option<AiProfileCategory> {
     match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "about_me" | "aboutme" | "about" => Some(AiProfileCategory::AboutMe),
@@ -1246,7 +1181,6 @@ fn parse_ai_profile_category(raw: &str) -> Option<AiProfileCategory> {
         _ => None,
     }
 }
-
 fn parse_permission_duration(raw: &str) -> Option<PermissionDuration> {
     match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "once" => Some(PermissionDuration::Once),
@@ -1255,7 +1189,6 @@ fn parse_permission_duration(raw: &str) -> Option<PermissionDuration> {
         _ => None,
     }
 }
-
 fn run_profile(d: Option<PathBuf>, action: ProfileAction) -> CliRes {
     let mut store = AiProfileStore::open(&data_dir(d));
     match action {
@@ -1291,7 +1224,6 @@ fn run_profile(d: Option<PathBuf>, action: ProfileAction) -> CliRes {
         }
     }
 }
-
 fn run_inbox(d: Option<PathBuf>, action: InboxAction) -> CliRes {
     let dir = data_dir(d);
     let mut store = PrivateInboxStore::open(&dir);
@@ -1326,7 +1258,6 @@ fn run_inbox(d: Option<PathBuf>, action: InboxAction) -> CliRes {
         }
     }
 }
-
 fn run_permissions(d: Option<PathBuf>, action: PermissionsAction) -> CliRes {
     let mut center = PermissionCenter::open(&data_dir(d));
     let now = chrono::Utc::now();
@@ -1357,14 +1288,12 @@ fn run_permissions(d: Option<PathBuf>, action: PermissionsAction) -> CliRes {
         })),
     }
 }
-
 fn run_demo(action: DemoAction) -> ExitCode {
     let DemoAction::Firewall { json } = action;
     let res = run_secret_firewall_demo();
     let _ = emit_json_or(json, &res, |r| println!("{}\nOutbound masked: {}\nRestored locally: {}", r.summary, r.masked_pii_output, r.restored_pii_output));
     if res.secret_blocked && res.pii_roundtrip_exact { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
-
 fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
     let dir = data_dir(d);
     let mut c = TaskmarketController::open(dir.clone()).ctx("cloak taskmarket")?;
@@ -1448,11 +1377,9 @@ fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn cli_parses_all_subcommands() {
         let cli = Cli::try_parse_from([
@@ -1498,7 +1425,6 @@ mod tests {
         ];
         for argv in cases { Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {argv:?}: {e}")); }
     }
-
     #[test]
     fn renders_hardened_systemd_user_unit_file() {
         let unit = render_systemd_unit(Path::new("/usr/local/bin/cloak"), 8742, Some("http://127.0.0.1:11434"));

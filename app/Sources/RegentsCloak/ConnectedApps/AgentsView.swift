@@ -2,7 +2,6 @@ import CloakChat
 import CloakDoor
 import CloakSupervisor
 import SwiftUI
-
 /// Connected Apps: per-app destinations, spending limits, scoped pause, and inspectable request history.
 struct AgentsView: View {
     let door: Door
@@ -14,7 +13,6 @@ struct AgentsView: View {
     let showDoorSettings: () -> Void
     let showFunds: () -> Void
     @Binding var pendingInspectRequestID: UUID?
-
     @State private var showingAddApp = false
     @State private var configuringAppID: UUID?
     @State private var removing: AgentApp?
@@ -46,7 +44,6 @@ struct AgentsView: View {
     @State var yukonTools = YukonToolStatus(yukonPath: nil, regentsPath: nil)
     @State var yukonNote: String?
     @ScaledMetric(relativeTo: .callout) private var toolSymbolWidth: CGFloat = 18
-
     private var anyAppUsesNoVMRail: Bool {
         let isNoVM: (Door.MacRoute) -> Bool = { route in
             guard AppSettings.doorRouteRefusal(for: route, in: .standard) == nil else { return false }
@@ -62,13 +59,11 @@ struct AgentsView: View {
             !$0.policy.isPaused && (isNoVM(door.effectiveRoute(for: $0)) || $0.policy.allowedAlternatives.contains(where: isNoVM))
         }
     }
-
     var body: some View {
         let line = DoorLine(door.state, running: supervisor.phase == .running || anyAppUsesNoVMRail)
         let dailyLimit: UInt64? = settings.spendGuardEnabled
             ? (ArcUSDC.parseUSD(settings.spendDailyLimitUSD)?.microUnits ?? SpendPolicy.defaultDailyLimitMicroUSD) : nil
         let snapshot = door.spendSnapshot
-
         ScrollViewReader { proxy in
             Form {
                 appsSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
@@ -110,7 +105,6 @@ struct AgentsView: View {
             Button("Remove", role: .destructive) { door.remove(app.id) }
         } message: { _ in Text("Its API key stops working at once.") }
     }
-
     @ViewBuilder private func appsSection(line: DoorLine, snapshot: SpendSnapshot, dailyLimit: UInt64?) -> some View {
         Section {
             if door.apps.isEmpty {
@@ -182,16 +176,13 @@ struct AgentsView: View {
             Text("Connect gives each app its own key and backs up its settings, so Disconnect puts them back.")
         }
     }
-
     private func doorState(_ line: DoorLine) -> (text: String, tone: Tone) {
         if settings.doorPaused { return ("Paused", .attention) }
         return switch line { case .open: ("Ready", .ready); case .opening: ("Opening", .working); case .stopped: ("Needs Tor", .attention); case .refused: ("Can't open", .blocked) }
     }
-
     private func appState(_ app: AgentApp, line: DoorLine) -> (text: String, tone: Tone) {
         (settings.doorPaused || app.policy.isPaused) ? ("Paused", .attention) : (line == .open ? ("Ready", .ready) : ("Waiting", .off))
     }
-
     private func toolState(wired: Bool, busy: Bool) -> (text: String, tone: Tone) {
         switch (busy, wired) {
         case (true, false): ("Connecting", .working)
@@ -200,7 +191,6 @@ struct AgentsView: View {
         case (false, false): ("Not connected", .off)
         }
     }
-
     @ViewBuilder private var detectedToolsRows: some View {
         ForEach(detectedTools) { tool in
             let wiring = wiredTools[tool.id], isWired = wiring != nil, isBusy = wiringToolID == tool.id
@@ -257,7 +247,6 @@ struct AgentsView: View {
         }
         if let wireError { Text(wireError).font(.caption).foregroundStyle(.orange) }
     }
-
     private func refreshDetectedTools() async {
         let baseURL = door.baseURL, openAIBaseURL = door.address, contextMCPURL = door.contextMCPURL, registeredApps = door.apps
         let (tools, wired, mcpWired) = await Task.detached(priority: .utility) {
@@ -274,7 +263,6 @@ struct AgentsView: View {
         }.value
         detectedTools = tools; wiredTools = wired; wiredContextMCP = mcpWired
     }
-
     private func connectTool(_ tool: DetectedCodingTool) {
         wiringToolID = tool.id; wireError = nil
         Task { @MainActor in
@@ -282,12 +270,13 @@ struct AgentsView: View {
             if let existing = door.apps.first(where: { $0.name == tool.name }) { door.remove(existing.id) }
             guard let pass = await door.add(tool.name) else { wireError = door.problem ?? "Couldn't issue a Cloak API key for \(tool.name)."; return }
             do {
-                lastWireOutcome = try AgentAutoWirer.wire(tool: tool, baseURL: door.baseURL, openAIBaseURL: door.address, apiKey: pass)
+                let hermesProfile = tool.id == "hermes" ? AppDelegate.hermesModelProfile(for: settings) : nil
+                lastWireOutcome = try AgentAutoWirer.wire(tool: tool, baseURL: door.baseURL, openAIBaseURL: door.address, apiKey: pass, hermesModel: hermesProfile)
                 wiredTools[tool.id] = WiredTool(registeredID: door.apps.first { $0.matches(apiKey: pass) }?.id)
+                if AgentAutoWirer.isContextMCPWired(toolID: tool.id, contextMCPURL: door.contextMCPURL) { wiredContextMCP.insert(tool.id) }
             } catch { wireError = "Couldn't configure \(tool.name): \(error.localizedDescription)" }
         }
     }
-
     private func disconnectTool(_ tool: DetectedCodingTool) {
         wiringToolID = tool.id; wireError = nil
         Task { @MainActor in
@@ -301,7 +290,6 @@ struct AgentsView: View {
             } catch { wireError = "Couldn't restore \(tool.name) config: \(error.localizedDescription)" }
         }
     }
-
     private func toggleContextMCP(for tool: DetectedCodingTool, currentlyWired: Bool) {
         wiringMCPToolID = tool.id; wireError = nil
         Task { @MainActor in
@@ -321,7 +309,6 @@ struct AgentsView: View {
             } catch { wireError = "Couldn't update Context MCP for \(tool.name): \(error.localizedDescription)" }
         }
     }
-
     private func testWiredTool(_ tool: DetectedCodingTool) {
         testingToolID = tool.id; wireError = nil
         Task { @MainActor in
@@ -330,7 +317,6 @@ struct AgentsView: View {
             toolTestResults[tool.id] = await door.verifyConnection(using: wiredKey)
         }
     }
-
     private func toolTestLine(_ check: Door.ConnectionCheck) -> String {
         guard check.ok else { return check.summary }
         var parts = ["Working"]
@@ -339,7 +325,6 @@ struct AgentsView: View {
         parts.append(settings.doorMaskEntities || settings.doorBlockSecrets ? "Firewall on" : "Firewall off")
         return parts.joined(separator: " · ")
     }
-
     private func handleFirewallArrival(proxy: ScrollViewProxy) {
         guard ArrivalCueStore.shared.isFresh(.firewallRules) else { return }
         showCustomFirewallRules = true
@@ -347,14 +332,12 @@ struct AgentsView: View {
             withAnimation(Motion.settle) { proxy.scrollTo("firewall-rules", anchor: .center) }
         }
     }
-
     private func openPendingRequestIfNeeded() {
         guard let targetID = pendingInspectRequestID else { return }
         pendingInspectRequestID = nil
         guard let req = door.requests.first(where: { $0.id == targetID }) else { return }
         if let receipt = req.sentReceipt { inspectingReceipt = receipt } else if !req.messages.isEmpty { openedTexts = req.id }
     }
-
     @ViewBuilder private var defaultDestinationRows: some View {
         let allowedRails = DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
         SettingsMenuRow("Default route", value: settings.doorPayment.title, selection: $settings.doorPayment) {
@@ -387,7 +370,6 @@ struct AgentsView: View {
             }
         }
     }
-
     @ViewBuilder private var activitySection: some View {
         Section {
             if door.requests.isEmpty {
@@ -409,7 +391,6 @@ struct AgentsView: View {
             }
         }
     }
-
     private func summary(at now: Date) -> [String] {
         let recent = door.requests.filter { now.timeIntervalSince($0.started) < 24 * 60 * 60 }
         guard !recent.isEmpty else { return ["None"] }

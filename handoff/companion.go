@@ -1,5 +1,4 @@
 package main
-
 import (
 	"bytes"
 	"context"
@@ -29,7 +28,6 @@ import (
 	"strings"
 	"time"
 )
-
 var (
 	evmAddressPattern       = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
 	privKeyHexPattern       = regexp.MustCompile(`0x[0-9a-fA-F]{64}`)
@@ -43,18 +41,15 @@ var (
 	}
 	errStreamLeakBlocked = errors.New("response blocked by privacy leak guard")
 )
-
 func companionSignatureHex(deviceHashHex string, body []byte) string {
 	key := sha256.Sum256([]byte("cloak-companion-sig-v1:" + deviceHashHex))
 	mac := hmac.New(sha256.New, key[:])
 	_, _ = mac.Write(body)
 	return hex.EncodeToString(mac.Sum(nil))
 }
-
 func companionSignature(deviceHashHex string, body []byte) string {
 	return "hmac-sha256=" + companionSignatureHex(deviceHashHex, body)
 }
-
 func normalizeDeviceKind(raw string) (string, bool) {
 	k := strings.ToLower(strings.TrimSpace(raw))
 	if k == "" {
@@ -62,7 +57,6 @@ func normalizeDeviceKind(raw string) (string, bool) {
 	}
 	return k, allowedDeviceKinds[k]
 }
-
 func normalizeCapabilities(raw []string) ([]string, bool) {
 	if len(raw) == 0 {
 		return append([]string(nil), defaultMeshCapabilities...), true
@@ -84,7 +78,6 @@ func normalizeCapabilities(raw []string) ([]string, bool) {
 	}
 	return out, true
 }
-
 func writeSignedJSON(w http.ResponseWriter, code int, deviceHashHex string, body []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	if deviceHashHex != "" {
@@ -93,7 +86,6 @@ func writeSignedJSON(w http.ResponseWriter, code int, deviceHashHex string, body
 	w.WriteHeader(code)
 	_, _ = w.Write(body)
 }
-
 func parseBareOrigin(raw string, maxLen int) (*url.URL, bool) {
 	if raw == "" || len(raw) > maxLen {
 		return nil, false
@@ -104,12 +96,10 @@ func parseBareOrigin(raw string, maxLen int) (*url.URL, bool) {
 	}
 	return u, true
 }
-
 func validTailscaleOrigin(raw string) bool {
 	u, ok := parseBareOrigin(raw, 512)
 	return ok && u.Scheme == "https" && strings.HasSuffix(strings.ToLower(u.Hostname()), ".ts.net")
 }
-
 func validLANOrigin(raw string) bool {
 	u, ok := parseBareOrigin(raw, 256)
 	if !ok || (u.Scheme != "http" && u.Scheme != "https") {
@@ -125,9 +115,7 @@ func validLANOrigin(raw string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && (ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback())
 }
-
 func validFingerprint(fp string) bool { return fingerprintRegex.MatchString(fp) }
-
 func validSPKIPin(pin string) bool {
 	trimmed := strings.TrimSpace(pin)
 	if trimmed == "" || len(trimmed) > 128 {
@@ -142,7 +130,6 @@ func validSPKIPin(pin string) bool {
 	b, err := base64.StdEncoding.DecodeString(trimmed)
 	return err == nil && len(b) == 32
 }
-
 func computeCertSPKIPin(cert *x509.Certificate) string {
 	if cert == nil || len(cert.RawSubjectPublicKeyInfo) == 0 {
 		return ""
@@ -150,7 +137,6 @@ func computeCertSPKIPin(cert *x509.Certificate) string {
 	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	return "sha256/" + base64.StdEncoding.EncodeToString(sum[:])
 }
-
 func loadOptionalTLSConfig(certPath, keyPath string) (*tls.Config, string, error) {
 	certPath, keyPath = strings.TrimSpace(certPath), strings.TrimSpace(keyPath)
 	if certPath == "" && keyPath == "" {
@@ -174,9 +160,14 @@ func loadOptionalTLSConfig(certPath, keyPath string) (*tls.Config, string, error
 		Certificates: []tls.Certificate{cert},
 	}, pin, nil
 }
-
 func decodeKeyOrSigBytes(raw string) ([]byte, error) {
 	trimmed := strings.TrimSpace(raw)
+	for _, prefix := range []string{"ecdsa-p256-sha256=", "ed25519="} {
+		if len(trimmed) > len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
+			trimmed = strings.TrimSpace(trimmed[len(prefix):])
+			break
+		}
+	}
 	if trimmed == "" {
 		return nil, errors.New("empty")
 	}
@@ -194,7 +185,6 @@ func decodeKeyOrSigBytes(raw string) ([]byte, error) {
 	}
 	return nil, errors.New("invalid encoding")
 }
-
 func parseDevicePublicKey(raw string) (any, error) {
 	b, err := decodeKeyOrSigBytes(raw)
 	if err != nil {
@@ -221,7 +211,6 @@ func parseDevicePublicKey(raw string) (any, error) {
 	}
 	return nil, errors.New("unsupported device public key")
 }
-
 func validDevicePublicKey(raw string) bool {
 	if len(raw) > 512 {
 		return false
@@ -229,7 +218,6 @@ func validDevicePublicKey(raw string) bool {
 	_, err := parseDevicePublicKey(raw)
 	return err == nil
 }
-
 func verifyApprovalSignature(pubKeyStr, sigStr, approvalID, challengeNonce, decision string) bool {
 	pub, err := parseDevicePublicKey(pubKeyStr)
 	if err != nil {
@@ -273,7 +261,6 @@ func verifyApprovalSignature(pubKeyStr, sigStr, approvalID, challengeNonce, deci
 		return false
 	}
 }
-
 func desktopPlatform() string {
 	switch runtime.GOOS {
 	case "darwin":
@@ -286,7 +273,6 @@ func desktopPlatform() string {
 		return "unknown"
 	}
 }
-
 func desktopLocalRoute() string {
 	switch desktopPlatform() {
 	case "macos":
@@ -299,7 +285,6 @@ func desktopLocalRoute() string {
 		return "cloak_desktop_local"
 	}
 }
-
 func buildPairingURL(invite, lan, serverOrigin, bonjour, desktopName, fp, spkiPin string) string {
 	q := url.Values{"v": {"2"}, "invite": {invite}, "platform": {desktopPlatform()}}
 	for _, kv := range [][2]string{
@@ -312,13 +297,11 @@ func buildPairingURL(invite, lan, serverOrigin, bonjour, desktopName, fp, spkiPi
 	}
 	return (&url.URL{Scheme: "regentsmobile", Host: "cloak-pair", RawQuery: q.Encode()}).String()
 }
-
 var forbiddenLeakFragments = []string{
 	"/users/", "/library/", "/volumes/", "/private/var/", "c:/users/", "/appdata/",
 	"c:/programdata/", "/home/", "/root/", "file://", "privatekeyhex", "private_key",
 	"seedphrase", "seed_phrase", "mnemonic", "nsec1", "xprv", "\"sk-", "\"inf_", "\"vk-", "~/",
 }
-
 func containsForbiddenLeak(raw string) bool {
 	lower := strings.NewReplacer(`\/`, "/", `\\`, "/", `\`, "/").Replace(strings.ToLower(raw))
 	for _, frag := range forbiddenLeakFragments {
@@ -328,7 +311,6 @@ func containsForbiddenLeak(raw string) bool {
 	}
 	return privKeyHexPattern.MatchString(raw)
 }
-
 func marshalRedacted(v any, errMsg string) ([]byte, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -339,14 +321,11 @@ func marshalRedacted(v any, errMsg string) ([]byte, error) {
 	}
 	return raw, nil
 }
-
 func validOptionalAddress(addr *string) bool {
 	return addr == nil || evmAddressPattern.MatchString(*addr)
 }
 func nonEmptyBounded(s string, max int) bool { return len(strings.TrimSpace(s)) > 0 && len(s) <= max }
-
 // --- Signed, Read-Only Local Wallets Summary ---
-
 type boundlessWalletSummary struct {
 	Status                string  `json:"status"`
 	ChainID               uint64  `json:"chainID"`
@@ -358,7 +337,6 @@ type boundlessWalletSummary struct {
 	TotalMicroUSD         uint64  `json:"totalMicroUSD"`
 	CanRefill             bool    `json:"canRefill"`
 }
-
 type surplusWalletSummary struct {
 	Status                string  `json:"status"`
 	BillingMode           string  `json:"billingMode"`
@@ -371,7 +349,6 @@ type surplusWalletSummary struct {
 	TotalMicroUSD         uint64  `json:"totalMicroUSD"`
 	CanRefill             bool    `json:"canRefill"`
 }
-
 type veniceWalletSummary struct {
 	Status                string  `json:"status"`
 	BillingMode           string  `json:"billingMode"`
@@ -385,7 +362,6 @@ type veniceWalletSummary struct {
 	TotalMicroUSD         uint64  `json:"totalMicroUSD"`
 	CanRefill             bool    `json:"canRefill"`
 }
-
 type arcBridgeSummary struct {
 	Status                 string  `json:"status"`
 	ChainID                uint64  `json:"chainID"`
@@ -399,7 +375,6 @@ type arcBridgeSummary struct {
 	BridgeAvailable        bool    `json:"bridgeAvailable"`
 	CanRefill              bool    `json:"canRefill"`
 }
-
 type shieldedWalletSummary struct {
 	Status              string  `json:"status"`
 	Network             string  `json:"network"`
@@ -409,7 +384,6 @@ type shieldedWalletSummary struct {
 	ShieldedBalanceText *string `json:"shieldedBalanceText"`
 	IsAvailable         bool    `json:"isAvailable"`
 }
-
 type walletSummary struct {
 	Version                int                    `json:"version"`
 	GeneratedAt            string                 `json:"generatedAt"`
@@ -424,7 +398,6 @@ type walletSummary struct {
 	Arc                    arcBridgeSummary       `json:"arc"`
 	Shielded               shieldedWalletSummary  `json:"shielded"`
 }
-
 var (
 	allowedWalletStatuses   = map[string]bool{"ready": true, "low": true, "not_created": true, "checking": true, "error": true, "disabled": true}
 	allowedArcStatuses      = map[string]bool{"idle": true, "bridging": true, "pending_attestation": true, "not_created": true, "disabled": true}
@@ -434,6 +407,7 @@ var (
 	allowedApprovalKinds    = map[string]bool{
 		"arc_bridge": true, "shielded_withdrawal": true, "spend_cap_override": true, "wallet_transfer": true,
 		"railgun_shielded": true, "privacy_pools_v2": true, "zkapi_credential": true, "pq_frame_tx": true,
+		"secret_tripwire": true, "permission_center": true,
 	}
 	allowedASPStatuses = map[string]bool{"": true, "verified": true, "pending": true, "not_applicable": true}
 	allowedVaultWalletKinds = map[string]bool{"venice": true, "surplus": true, "tempo": true, "arc": true}
@@ -444,11 +418,9 @@ var (
 		"cloak_desktop_local": true,
 	}
 )
-
 func walletDisabled(status string, addr *string, total uint64) bool {
 	return status == "disabled" && addr == nil && total == 0
 }
-
 func validateWalletSummary(w *walletSummary) ([]byte, error) {
 	switch {
 	case w == nil:
@@ -482,9 +454,7 @@ func validateWalletSummary(w *walletSummary) ([]byte, error) {
 	}
 	return marshalRedacted(w, "wallet summary failed redaction check")
 }
-
 // --- Remote Face ID Co-Sign Approval Queue ---
-
 type approvalPrivacyMetadata struct {
 	ProtocolBadge       *string `json:"protocolBadge,omitempty"`
 	ASPStatus           *string `json:"aspStatus,omitempty"`
@@ -497,7 +467,6 @@ type approvalPrivacyMetadata struct {
 	SpendGuardrailCap   *string `json:"spendGuardrailCap,omitempty"`
 	FormalModelRef      *string `json:"formalModelRef,omitempty"`
 }
-
 func validateOptionalPrivacyMetadata(kind string, meta *approvalPrivacyMetadata) error {
 	if meta == nil {
 		return nil
@@ -524,7 +493,6 @@ func validateOptionalPrivacyMetadata(kind string, meta *approvalPrivacyMetadata)
 	}
 	return nil
 }
-
 type approvalCreateInput struct {
 	ID                 string                   `json:"id"`
 	Kind               string                   `json:"kind"`
@@ -539,7 +507,6 @@ type approvalCreateInput struct {
 	TTLSeconds         int                      `json:"ttlSeconds,omitempty"`
 	PrivacyMetadata    *approvalPrivacyMetadata `json:"privacyMetadata,omitempty"`
 }
-
 type approvalRecord struct {
 	ID                 string                   `json:"id"`
 	Kind               string                   `json:"kind"`
@@ -563,7 +530,6 @@ type approvalRecord struct {
 	Signature          *string                  `json:"signature,omitempty"`
 	Note               *string                  `json:"note,omitempty"`
 }
-
 type approvalDecisionRequest struct {
 	Decision          string  `json:"decision"`
 	ChallengeNonce    string  `json:"challengeNonce"`
@@ -572,21 +538,18 @@ type approvalDecisionRequest struct {
 	Signature         *string `json:"signature,omitempty"`
 	Note              *string `json:"note,omitempty"`
 }
-
 type approvalDecisionResponse struct {
 	ID                string `json:"id"`
 	Status            string `json:"status"`
 	DecidedAt         string `json:"decidedAt"`
 	BiometricVerified bool   `json:"biometricVerified"`
 }
-
 func (s *server) nowTime() time.Time {
 	if s.clock != nil {
 		return s.clock().UTC()
 	}
 	return time.Now().UTC()
 }
-
 func (s *server) sweepExpiredApprovalsLocked(now time.Time) bool {
 	changed := false
 	for i := range s.store.data.Approvals {
@@ -598,17 +561,14 @@ func (s *server) sweepExpiredApprovalsLocked(now time.Time) bool {
 	}
 	return changed
 }
-
 func (s *server) sweepAndSaveApprovalsLocked(now time.Time) {
 	if s.sweepExpiredApprovalsLocked(now) {
 		_ = s.store.save(s.store.data)
 	}
 }
-
 func findApproval(list []approvalRecord, id string) int {
 	return slices.IndexFunc(list, func(r approvalRecord) bool { return strings.EqualFold(r.ID, id) })
 }
-
 func (s *server) createApprovalLocked(in *approvalCreateInput) (*approvalRecord, error) {
 	switch {
 	case in == nil:
@@ -663,7 +623,6 @@ func (s *server) createApprovalLocked(in *approvalCreateInput) (*approvalRecord,
 	}
 	return &rec, nil
 }
-
 func (s *server) cancelApprovalLocked(id string) error {
 	if !uuid.MatchString(id) {
 		return errors.New("invalid approval ID")
@@ -684,7 +643,6 @@ func (s *server) cancelApprovalLocked(id string) error {
 	db.Approvals = approvals
 	return s.store.save(db)
 }
-
 func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath string) {
 	if r.Method == "GET" && subpath == "pending" {
 		if _, ok := s.requirePairedLocked(w, r); !ok {
@@ -701,7 +659,6 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 		reply(w, 200, map[string]any{"approvals": pendingList})
 		return
 	}
-
 	parts := strings.Split(subpath, "/")
 	if r.Method != "POST" || len(parts) != 2 || parts[1] != "decision" || !uuid.MatchString(parts[0]) {
 		http.NotFound(w, r)
@@ -734,7 +691,6 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 		http.Error(w, "signature too long", 400)
 		return
 	}
-
 	dev, ok := s.requirePairedDeviceLocked(w, r)
 	if !ok {
 		return
@@ -785,9 +741,7 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 	wakeDesktop()
 	reply(w, 200, approvalDecisionResponse{ID: target.ID, Status: target.Status, DecidedAt: decidedAt, BiometricVerified: target.BiometricVerified})
 }
-
 // --- .cloakvault Guardian Protocol ---
-
 const (
 	vaultFormatName   = "regents-cloak-wallet-vault"
 	vaultKDFName      = "pbkdf2-hmac-sha512"
@@ -795,7 +749,6 @@ const (
 	vaultMaxRounds    = 5_000_000
 	vaultMinCipherLen = 28 // 12-byte nonce + 16-byte Poly1305 tag
 )
-
 type vaultEnvelope struct {
 	Format           string `json:"format"`
 	Version          int    `json:"version"`
@@ -804,7 +757,6 @@ type vaultEnvelope struct {
 	SaltBase64       string `json:"saltBase64"`
 	CiphertextBase64 string `json:"ciphertextBase64"`
 }
-
 type guardianBundle struct {
 	SchemaVersion   int               `json:"schemaVersion"`
 	BundleID        string            `json:"bundleID"`
@@ -815,13 +767,11 @@ type guardianBundle struct {
 	EnvelopeSHA256  string            `json:"envelopeSHA256"`
 	Envelope        vaultEnvelope     `json:"envelope"`
 }
-
 func computeVaultEnvelopeSHA256(env vaultEnvelope) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%s|%d|%s|%s",
 		env.Format, env.Version, env.KDF, env.Rounds, env.SaltBase64, env.CiphertextBase64)))
 	return hex.EncodeToString(sum[:])
 }
-
 func validateGuardianBundle(b *guardianBundle) ([]byte, error) {
 	switch {
 	case b == nil:
@@ -867,7 +817,6 @@ func validateGuardianBundle(b *guardianBundle) ([]byte, error) {
 	}
 	return marshalRedacted(b, "guardian bundle failed redaction check")
 }
-
 func (s *server) serveGuardianBundle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		http.NotFound(w, r)
@@ -893,14 +842,11 @@ func (s *server) serveGuardianBundle(w http.ResponseWriter, r *http.Request) {
 	}
 	writeSignedJSON(w, 200, deviceHash, raw)
 }
-
 // --- Companion Live Broker (wallets/summary & chat/turn) ---
-
 type chatHistoryMessage struct {
 	Role string `json:"role"`
 	Text string `json:"text"`
 }
-
 type chatTurnRequest struct {
 	TurnID          string               `json:"turnID"`
 	ThreadID        string               `json:"threadID,omitempty"`
@@ -910,7 +856,6 @@ type chatTurnRequest struct {
 	SharedFolderIDs []string             `json:"sharedFolderIDs,omitempty"`
 	MaxTokens       *int                 `json:"maxTokens,omitempty"`
 }
-
 type chatTurnResponse struct {
 	TurnID              string   `json:"turnID"`
 	ThreadID            string   `json:"threadID"`
@@ -922,7 +867,6 @@ type chatTurnResponse struct {
 	LatencyMs           int64    `json:"latencyMs"`
 	CompletedAt         string   `json:"completedAt"`
 }
-
 type companionRequest struct {
 	Ticket                 string                         `json:"ticket"`
 	Operation              string                         `json:"operation"`
@@ -933,19 +877,16 @@ type companionRequest struct {
 	RawPayload             json.RawMessage                `json:"rawPayload,omitempty"`
 	YieldDarkbloom         bool                           `json:"yieldDarkbloom,omitempty"`
 }
-
 type companionResponse struct {
 	Code int    `json:"code"`
 	Body []byte `json:"body,omitempty"`
 }
-
 func (s *server) cancelActiveStreamsLocked() {
 	for id, cancel := range s.activeStreams {
 		cancel()
 		delete(s.activeStreams, id)
 	}
 }
-
 func (s *server) registerStreamLocked(parent context.Context) (context.Context, func()) {
 	if s.activeStreams == nil {
 		s.activeStreams = make(map[uint64]context.CancelFunc)
@@ -961,28 +902,24 @@ func (s *server) registerStreamLocked(parent context.Context) (context.Context, 
 		s.mu.Unlock()
 	}
 }
-
 func (s *server) activateEmergencyLock() {
 	s.mu.Lock()
 	s.meshLocked = true
 	s.cancelActiveStreamsLocked()
 	s.mu.Unlock()
 }
-
 func (s *server) isMeshLocked() bool {
 	s.mu.Lock()
 	locked := s.meshLocked
 	s.mu.Unlock()
 	return locked
 }
-
 func (s *server) resetCompanionLocked() {
 	s.walletCache = nil
 	s.meshLocked = false
 	s.cancelActiveStreamsLocked()
 	s.companion.reset(companionResponse{Code: 403})
 }
-
 func (s *server) serveWalletsSummary(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		http.NotFound(w, r)
@@ -1020,7 +957,6 @@ func (s *server) serveWalletsSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	writeSignedJSON(w, 200, deviceHash, clean)
 }
-
 func validateChatTurnRequest(req *chatTurnRequest) error {
 	if req == nil || !uuid.MatchString(req.TurnID) {
 		return errors.New("invalid turnID")
@@ -1057,7 +993,6 @@ func validateChatTurnRequest(req *chatTurnRequest) error {
 	}
 	return nil
 }
-
 func validateChatTurnResponse(body []byte, expectedTurnID string) ([]byte, error) {
 	var resp chatTurnResponse
 	if err := strict(strings.NewReader(string(body)), &resp); err != nil {
@@ -1081,7 +1016,6 @@ func validateChatTurnResponse(body []byte, expectedTurnID string) ([]byte, error
 	}
 	return json.Marshal(resp)
 }
-
 func (s *server) serveChatTurn(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		http.NotFound(w, r)
@@ -1114,13 +1048,11 @@ func (s *server) serveChatTurn(w http.ResponseWriter, r *http.Request) {
 	defer endStream()
 	yieldFn := s.YieldDarkbloomForMeshTurn
 	s.mu.Unlock()
-
 	yielded, releaseDarkbloom := invokeDarkbloomYield(turnCtx, yieldFn, "chat-turn")
 	defer releaseDarkbloom()
 	if yielded {
 		w.Header().Set("X-Cloak-Darkbloom-Yielded", "true")
 	}
-
 	if _, ok := s.requirePairedLocked(w, r); !ok {
 		return
 	}
@@ -1150,9 +1082,7 @@ func (s *server) serveChatTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	writeSignedJSON(w, 200, "", clean)
 }
-
 // --- Remote Desktop Control & Idle Earn (CloakDoor Pause, Darkbloom/Antseed, Emergency Lock) ---
-
 var (
 	allowedDesktopPlatforms = map[string]bool{"macos": true, "windows": true, "linux": true, "unknown": true}
 	allowedEarnProviders    = map[string]bool{"darkbloom": true, "antseed": true}
@@ -1162,7 +1092,6 @@ var (
 		"paused_qos": true, "not_set_up": true, "coming_soon": true, "unavailable": true, "error": true,
 	}
 )
-
 type earnProviderStatus struct {
 	ID                 string  `json:"id"`
 	Name               string  `json:"name"`
@@ -1175,11 +1104,9 @@ type earnProviderStatus struct {
 	Settlement         string  `json:"settlement"`
 	Detail             string  `json:"detail"`
 }
-
 type earnStatus struct {
 	Providers []earnProviderStatus `json:"providers"`
 }
-
 type remoteControlStatus struct {
 	Version           int        `json:"version"`
 	Platform          string     `json:"platform"`
@@ -1187,23 +1114,21 @@ type remoteControlStatus struct {
 	SecurityProfile   string     `json:"securityProfile"`
 	AppsPaused        bool       `json:"appsPaused"`
 	ConnectedAppCount int        `json:"connectedAppCount"`
+	ActiveAtKeyboard  bool       `json:"activeAtKeyboard"`
+	IdleSeconds       int        `json:"idleSeconds,omitempty"`
 	Earn              earnStatus `json:"earn"`
 	UpdatedAt         string     `json:"updatedAt"`
 }
-
 type controlAppsRequest struct {
 	Paused bool `json:"paused"`
 }
-
 type controlEarnRequest struct {
 	Provider string `json:"provider"`
 	Action   string `json:"action"`
 }
-
 type controlSecurityProfileRequest struct {
 	SecurityProfile string `json:"securityProfile"`
 }
-
 func validateControlStatus(body []byte) ([]byte, error) {
 	var st remoteControlStatus
 	if err := strict(strings.NewReader(string(body)), &st); err != nil {
@@ -1226,6 +1151,8 @@ func validateControlStatus(body []byte) ([]byte, error) {
 		return nil, errors.New("invalid securityProfile")
 	case st.ConnectedAppCount < 0 || st.ConnectedAppCount > 1000:
 		return nil, errors.New("invalid connectedAppCount")
+	case st.IdleSeconds < 0:
+		return nil, errors.New("invalid idleSeconds")
 	case func() bool { _, err := time.Parse(time.RFC3339, st.UpdatedAt); return err != nil }():
 		return nil, errors.New("invalid updatedAt timestamp")
 	case len(st.Earn.Providers) > 8:
@@ -1250,14 +1177,12 @@ func validateControlStatus(body []byte) ([]byte, error) {
 	}
 	return marshalRedacted(st, "control status failed redaction check")
 }
-
 func (s *server) serveControl(w http.ResponseWriter, r *http.Request, subpath string) {
 	if !s.requirePaired(w, r) {
 		return
 	}
 	var op string
 	var reqPayload companionRequest
-
 	switch {
 	case r.Method == "GET" && subpath == "status":
 		op = "control-status"
@@ -1300,7 +1225,6 @@ func (s *server) serveControl(w http.ResponseWriter, r *http.Request, subpath st
 		http.NotFound(w, r)
 		return
 	}
-
 	deviceHash, ok := s.requirePairedLocked(w, r)
 	if !ok {
 		return
@@ -1328,9 +1252,7 @@ func (s *server) serveControl(w http.ResponseWriter, r *http.Request, subpath st
 	}
 	writeSignedJSON(w, 200, deviceHash, clean)
 }
-
 // --- Cloak Mesh: Streaming Inference, Model Discovery, Embeddings, Decisions & Tailscale Persistence ---
-
 type ChatStreamMeta struct {
 	Route            string   `json:"route"`
 	Model            string   `json:"model"`
@@ -1338,7 +1260,6 @@ type ChatStreamMeta struct {
 	UsedFolderIDs    []string `json:"usedFolderIDs,omitempty"`
 	DarkbloomYielded bool     `json:"darkbloomYielded"`
 }
-
 type (
 	ChatStreamCallback     func(ctx context.Context, req *chatTurnRequest, emit func(delta string) error) (*ChatStreamMeta, error)
 	ModelsCallback         func(ctx context.Context) ([]meshModelInfo, error)
@@ -1346,13 +1267,11 @@ type (
 	DarkbloomYieldCallback func(ctx context.Context, operation string) (yielded bool, release func())
 	TailscaleProbe         func(ctx context.Context) (origin string, bindIP string, err error)
 )
-
 type chatStreamMetaEvent struct {
 	Route            string `json:"route"`
 	Model            string `json:"model"`
 	DarkbloomYielded bool   `json:"darkbloomYielded"`
 }
-
 type chatStreamDoneEvent struct {
 	Reply         string   `json:"reply"`
 	Route         string   `json:"route"`
@@ -1361,7 +1280,6 @@ type chatStreamDoneEvent struct {
 	LatencyMs     int64    `json:"latencyMs"`
 	Signature     string   `json:"signature,omitempty"`
 }
-
 type meshModelInfo struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
@@ -1372,15 +1290,12 @@ type meshModelInfo struct {
 	Capabilities []string `json:"capabilities"`
 	Quant        string   `json:"quant"`
 }
-
 type meshModelsResponse struct {
 	Models []meshModelInfo `json:"models"`
 }
-
 func writeMeshLockedError(w http.ResponseWriter) {
 	reply(w, 403, map[string]string{"error": "emergency_local_lock_active", "message": "Cloak Desktop is locked to Local only."})
 }
-
 func invokeDarkbloomYield(ctx context.Context, fn DarkbloomYieldCallback, op string) (bool, func()) {
 	if fn == nil {
 		return false, func() {}
@@ -1391,14 +1306,12 @@ func invokeDarkbloomYield(ctx context.Context, fn DarkbloomYieldCallback, op str
 	}
 	return yielded, release
 }
-
 func randomUUIDv4() string {
 	var b [16]byte
 	_, _ = crand.Read(b[:])
 	b[6], b[8] = (b[6]&0x0f)|0x40, (b[8]&0x3f)|0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
-
 func writeSSE(w http.ResponseWriter, flusher http.Flusher, event string, payload any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -1412,14 +1325,12 @@ func writeSSE(w http.ResponseWriter, flusher http.Flusher, event string, payload
 	}
 	return nil
 }
-
 func writeSSEErr(w http.ResponseWriter, flusher http.Flusher, msg string) {
 	if msg == "" || len(msg) > 256 || containsForbiddenLeak(msg) {
 		msg = "local inference error"
 	}
 	_ = writeSSE(w, flusher, "error", map[string]string{"error": msg})
 }
-
 func (s *server) emitCancelOrErr(w http.ResponseWriter, flusher http.Flusher, ctx context.Context, err error) {
 	if ctx.Err() != nil {
 		if s.isMeshLocked() {
@@ -1431,7 +1342,6 @@ func (s *server) emitCancelOrErr(w http.ResponseWriter, flusher http.Flusher, ct
 		writeSSEErr(w, flusher, strings.TrimSpace(err.Error()))
 	}
 }
-
 func (s *server) dispatchBrokerCtx(ctx context.Context, limit int, timeout time.Duration, req companionRequest) (companionResponse, error) {
 	s.mu.Lock()
 	if len(s.companion.calls) >= limit {
@@ -1465,7 +1375,6 @@ func (s *server) dispatchBrokerCtx(ctx context.Context, limit int, timeout time.
 		return companionResponse{Code: 504}, errors.New("Cloak Desktop timed out")
 	}
 }
-
 func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		http.NotFound(w, r)
@@ -1505,10 +1414,8 @@ func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 	turnCtx, endStream := s.registerStreamLocked(r.Context())
 	defer endStream()
 	s.mu.Unlock()
-
 	yielded, releaseDarkbloom := invokeDarkbloomYield(turnCtx, yieldFn, "chat-stream")
 	defer releaseDarkbloom()
-
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -1518,7 +1425,6 @@ func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(200)
 	flusher, _ := w.(http.Flusher)
-
 	start, route, model := time.Now(), desktopLocalRoute(), "local"
 	if req.Model != nil && strings.TrimSpace(*req.Model) != "" {
 		model = strings.TrimSpace(*req.Model)
@@ -1531,7 +1437,6 @@ func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 	if usedFolders == nil {
 		usedFolders = []string{}
 	}
-
 	if cb != nil {
 		leaked := false
 		emit := func(delta string) error {
@@ -1585,7 +1490,6 @@ func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 		}
 		route, model = streamedRoute, streamedModel
 	}
-
 	if turnCtx.Err() != nil {
 		s.emitCancelOrErr(w, flusher, turnCtx, nil)
 		return
@@ -1608,7 +1512,6 @@ func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 	done.Signature = companionSignatureHex(deviceHash, unsigned)
 	_ = writeSSE(w, flusher, "done", done)
 }
-
 func (s *server) serveBrokerChatStream(
 	w http.ResponseWriter, flusher http.Flusher, turnCtx context.Context, endStream func(),
 	req *chatTurnRequest, yielded bool, replyBuf *strings.Builder,
@@ -1637,7 +1540,6 @@ func (s *server) serveBrokerChatStream(
 		s.companion.calls = slices.DeleteFunc(s.companion.calls, func(p *pendingCall[companionRequest, companionResponse]) bool { return p == call })
 		s.mu.Unlock()
 	}()
-
 	emitDelta := func(delta string) bool {
 		if delta == "" {
 			return true
@@ -1650,13 +1552,11 @@ func (s *server) serveBrokerChatStream(
 		replyBuf.WriteString(delta)
 		return writeSSE(w, flusher, "delta", map[string]string{"text": delta}) == nil
 	}
-
 	const idleTimeout = 75 * time.Second
 	idleTimer := time.NewTimer(idleTimeout)
 	defer idleTimer.Stop()
 	maxTimer := time.NewTimer(10 * time.Minute)
 	defer maxTimer.Stop()
-
 	var res companionResponse
 	for {
 		select {
@@ -1734,7 +1634,6 @@ func (s *server) serveBrokerChatStream(
 		}
 	}
 }
-
 func validLoopbackDoorURL(raw string) string {
 	u, ok := parseBareOrigin(strings.TrimRight(strings.TrimSpace(raw), "/"), 256)
 	if !ok || (u.Scheme != "http" && u.Scheme != "https") {
@@ -1745,14 +1644,12 @@ func validLoopbackDoorURL(raw string) string {
 	}
 	return strings.TrimRight(u.String(), "/")
 }
-
 func (s *server) doorBaseURL() string {
 	if s.doorURL != "" {
 		return validLoopbackDoorURL(s.doorURL)
 	}
 	return validLoopbackDoorURL(os.Getenv("CLOAK_DOOR_URL"))
 }
-
 func proxyLoopbackDoor(ctx context.Context, method, targetURL string, body []byte) (int, []byte, error) {
 	var r io.Reader
 	if body != nil {
@@ -1779,7 +1676,6 @@ func proxyLoopbackDoor(ctx context.Context, method, targetURL string, body []byt
 	}
 	return resp.StatusCode, data, nil
 }
-
 func (s *server) callBridge(ctx context.Context, method, op string, rawBody []byte, yielded bool, bridgeCB ModelBridgeCallback, door string) (int, []byte, error) {
 	switch {
 	case bridgeCB != nil:
@@ -1793,7 +1689,6 @@ func (s *server) callBridge(ctx context.Context, method, op string, rawBody []by
 		return res.Code, res.Body, err
 	}
 }
-
 func normalizeModelsResponse(raw []byte) ([]byte, error) {
 	if len(raw) > maxBody || containsForbiddenLeak(string(raw)) {
 		return nil, errors.New("models response failed redaction")
@@ -1822,7 +1717,6 @@ func normalizeModelsResponse(raw []byte) ([]byte, error) {
 	}
 	return marshalRedacted(meshModelsResponse{Models: models}, "models response failed redaction")
 }
-
 func (s *server) serveModels(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		http.NotFound(w, r)
@@ -1841,7 +1735,6 @@ func (s *server) serveModels(w http.ResponseWriter, r *http.Request) {
 	turnCtx, endStream := s.registerStreamLocked(r.Context())
 	defer endStream()
 	s.mu.Unlock()
-
 	var (
 		code int
 		raw  []byte
@@ -1876,7 +1769,6 @@ func (s *server) serveModels(w http.ResponseWriter, r *http.Request) {
 	}
 	writeSignedJSON(w, 200, deviceHash, clean)
 }
-
 func (s *server) serveModelBridge(w http.ResponseWriter, r *http.Request, op string) {
 	if r.Method != "POST" {
 		http.NotFound(w, r)
@@ -1905,13 +1797,11 @@ func (s *server) serveModelBridge(w http.ResponseWriter, r *http.Request, op str
 	turnCtx, endStream := s.registerStreamLocked(r.Context())
 	defer endStream()
 	s.mu.Unlock()
-
 	yielded, releaseDarkbloom := invokeDarkbloomYield(turnCtx, yieldFn, op)
 	defer releaseDarkbloom()
 	if yielded {
 		w.Header().Set("X-Cloak-Darkbloom-Yielded", "true")
 	}
-
 	code, resp, err := s.callBridge(turnCtx, "POST", op, rawBody, yielded, bridgeCB, door)
 	if err != nil {
 		if turnCtx.Err() == nil {
@@ -1933,7 +1823,6 @@ func (s *server) serveModelBridge(w http.ResponseWriter, r *http.Request, op str
 	}
 	http.Error(w, http.StatusText(code), code)
 }
-
 func isTailscaleIP(ip net.IP) bool {
 	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() {
 		return false
@@ -1943,7 +1832,6 @@ func isTailscaleIP(ip net.IP) bool {
 	}
 	return len(ip) == net.IPv6len && ip[0] == 0xfd && ip[1] == 0x7a && ip[2] == 0x11 && ip[3] == 0x5c && ip[4] == 0xa1 && ip[5] == 0xe0
 }
-
 func detectTailscaleBindIP() string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -1968,7 +1856,6 @@ func detectTailscaleBindIP() string {
 	}
 	return v6
 }
-
 func defaultTailscaleProbe(_ context.Context) (string, string, error) {
 	ip := detectTailscaleBindIP()
 	if ip == "" {
@@ -1976,7 +1863,6 @@ func defaultTailscaleProbe(_ context.Context) (string, string, error) {
 	}
 	return strings.TrimRight(strings.TrimSpace(os.Getenv("CLOAK_HANDOFF_TAILSCALE_ORIGIN")), "/"), ip, nil
 }
-
 // ResolveTailscaleOrigin waits cleanly for Tailscale readiness without ever falling back to 0.0.0.0.
 func ResolveTailscaleOrigin(ctx context.Context, savedOrigin string, probe TailscaleProbe, retryInterval time.Duration) (string, string, error) {
 	if probe == nil {
@@ -2009,7 +1895,6 @@ func ResolveTailscaleOrigin(ctx context.Context, savedOrigin string, probe Tails
 		}
 	}
 }
-
 func (s *server) persistTailscaleOrigin(origin string) error {
 	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
 	if origin == "" || !validTailscaleOrigin(origin) {
@@ -2023,4 +1908,91 @@ func (s *server) persistTailscaleOrigin(origin string) error {
 	db := s.store.data
 	db.TailscaleOrigin = origin
 	return s.store.save(db)
+}
+func validProbeNonce(s string) bool {
+	if len(s) < 16 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+func validKeyIDPrefix(s string) bool {
+	if len(s) < 16 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+func (s *server) fingerprintLocked() string {
+	if s.store.data.Fingerprint != "" {
+		return s.store.data.Fingerprint
+	}
+	return s.store.fingerprint
+}
+func (s *server) serveProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" {
+		http.NotFound(w, r)
+		return
+	}
+	qNonce, hNonce := strings.TrimSpace(r.URL.Query().Get("nonce")), strings.TrimSpace(r.Header.Get("X-Cloak-Challenge"))
+	if qNonce != "" && hNonce != "" && qNonce != hNonce {
+		http.Error(w, "mismatched probe nonce", 400)
+		return
+	}
+	nonce := qNonce
+	if nonce == "" {
+		nonce = hNonce
+	}
+	if !validProbeNonce(nonce) {
+		http.Error(w, "invalid probe nonce", 400)
+		return
+	}
+	kid := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Cloak-Key-Id")))
+	if kid == "" {
+		kid = strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kid")))
+	}
+	if kid != "" && !validKeyIDPrefix(kid) {
+		http.Error(w, "invalid key id", 400)
+		return
+	}
+	s.mu.Lock()
+	devices := s.store.data.pairedDevices()
+	if len(devices) == 0 {
+		s.mu.Unlock()
+		http.Error(w, "no paired device", 404)
+		return
+	}
+	chosen, matched := devices[0], kid == ""
+	if kid != "" {
+		for _, d := range devices {
+			if strings.HasPrefix(strings.ToLower(d.Hash), kid) {
+				chosen, matched = d, true
+				break
+			}
+		}
+	}
+	fp, desktop, hash := s.fingerprintLocked(), s.desktop, chosen.Hash
+	s.mu.Unlock()
+	if !matched {
+		http.Error(w, "paired device not found", 404)
+		return
+	}
+	raw, err := json.Marshal(map[string]string{
+		"nonce": nonce, "fingerprint": fp, "deviceName": desktop, "platform": desktopPlatform(),
+	})
+	if err != nil {
+		http.Error(w, "probe error", 500)
+		return
+	}
+	writeSignedJSON(w, 200, hash, raw)
 }

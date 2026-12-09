@@ -2,7 +2,6 @@ import CloakChat
 import CryptoKit
 import Foundation
 import Testing
-
 @Suite("Cloak Mac Companion Bridge v2")
 struct CloakCompanionBridgeTests {
     @Test("Bonjour TXT record round-trips metadata and rejects invalid records")
@@ -15,7 +14,6 @@ struct CloakCompanionBridgeTests {
         var tampered = txt; tampered["fp"] = Data("bad-fp".utf8)
         #expect(CloakBonjourMetadata(txtRecord: tampered) == nil)
     }
-
     @Test("Pairing payload parses dual LAN + Tailscale URL and JSON formats cleanly")
     func pairingPayloadDualURLAndJSON() throws {
         let parsed = try CloakPairingPayload.parse("regentsmobile://cloak-pair?v=2&invite=abc123token&lan=http://192.168.1.42:17654&server=https://mac.tailnet.ts.net:8443&bonjour=MacBook%20Pro&name=MacBook%20Pro&fp=abcdef0123456789")
@@ -25,7 +23,6 @@ struct CloakCompanionBridgeTests {
         let fromJSON = try CloakPairingPayload.parse(#"{"v":2,"type":"cloak-pair","invite":"abc123token","lan":"http://studio.local:17654","server":"https://mac.tailnet.ts.net:8443","bonjour":"Studio","name":"Studio","fp":"abcdef0123456789"}"#)
         #expect(fromJSON.lanOrigin?.host == "studio.local"); #expect(fromJSON.tailscaleOrigin?.host == "mac.tailnet.ts.net")
     }
-
     @Test("Pairing payload rejects public HTTP LAN hosts, non-ts.net servers, and missing endpoints")
     func pairingPayloadValidationRejections() {
         #expect(throws: CloakPairingPayload.ParseError.invalidLANOrigin) { try CloakPairingPayload.parse("regentsmobile://cloak-pair?v=2&invite=tok&lan=http://8.8.8.8:17654") }
@@ -33,7 +30,6 @@ struct CloakCompanionBridgeTests {
         #expect(throws: CloakPairingPayload.ParseError.missingEndpoint) { try CloakPairingPayload.parse("regentsmobile://cloak-pair?v=2&invite=tok") }
         #expect(throws: CloakPairingPayload.ParseError.invalidFingerprint) { try CloakPairingPayload.parse("regentsmobile://cloak-pair?v=2&invite=tok&lan=http://10.0.0.2:17654&fp=ZZZZ") }
     }
-
     @Test("X-Cloak-Signature HMAC-SHA256 verifies valid payloads and rejects tampering")
     func companionSignatureVerification() {
         let bearer = "test-device-bearer-token-32-bytes-0001", deviceHash = CloakCompanionSignature.sha256Hex(bearer)
@@ -44,7 +40,6 @@ struct CloakCompanionBridgeTests {
         #expect(!CloakCompanionSignature.verify(header: header, body: Data("{\"version\":1,\"totalSpendableMicroUSD\":99}".utf8), bearerToken: bearer))
         #expect(!CloakCompanionSignature.verify(header: header, body: body, bearerToken: "wrong-token"))
     }
-
     private func makeValidSummary(profile: SecurityProfile = .privateCloud) -> CloakCompanionWalletsSummary {
         let on = profile == .privateCloud
         return CloakCompanionWalletsSummary(
@@ -57,7 +52,6 @@ struct CloakCompanionBridgeTests {
             shielded: .init(status: .locked, network: "Ethereum", chainID: 1, torPosture: .offline, noteCount: 0, shieldedBalanceText: nil, isAvailable: false)
         )
     }
-
     @Test("Wallet summary redactor allows clean summaries and blocks secrets, paths, and profile leaks")
     func walletSummaryRedaction() throws {
         #expect(!(try CloakCompanionRedactor.validatedSummaryData(makeValidSummary(profile: .privateCloud))).isEmpty)
@@ -70,7 +64,6 @@ struct CloakCompanionBridgeTests {
         let profileLeak = CloakCompanionWalletsSummary(generatedAt: "2026-12-06T23:30:00Z", deviceName: "Mac", securityProfile: .localOnly, totalSpendableMicroUSD: 16_000_000, formattedTotalUSD: "$16.00", isLowBalance: false, boundless: priv.boundless, surplus: priv.surplus, venice: priv.venice, arc: priv.arc, shielded: loc.shielded)
         #expect(throws: CloakCompanionRedactor.RedactionError.securityProfileViolation) { try CloakCompanionRedactor.validatedSummaryData(profileLeak) }
     }
-
     @Test("Remote approval policy enforces shielded, large Arc bridge, daily cap, and overflow safety")
     func remoteApprovalPolicyEvaluation() {
         let policy = CloakRemoteApprovalPolicy(dailyAutoApproveCapMicroUSD: 50_000_000, largeArcBridgeThresholdMicroUSD: 25_000_000)
@@ -85,7 +78,6 @@ struct CloakCompanionBridgeTests {
             if case .requireLocalConfirmation = policy.evaluate(kind: kind, amountMicroUSD: 1_000, spentTodayMicroUSD: 0, isPhonePaired: false) {} else { Issue.record("\(kind.rawValue) must require local confirmation when unpaired") }
         }
     }
-
     @Test("Guardian bundle wraps encrypted .cloakvault envelope without exposing plaintext keys")
     func guardianBundleIntegrity() throws {
         let secretKeyHex = "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
@@ -101,7 +93,6 @@ struct CloakCompanionBridgeTests {
         #expect(throws: CloakGuardianBuilder.GuardianError.checksumMismatch) { try CloakGuardianBuilder.verifyIntegrity(tampered) }
         #expect(try WalletRecoveryVault.open(data: try JSONEncoder().encode(bundle.envelope), passphrase: "correct-horse-battery-staple").entries.count == 2)
     }
-
     @Test("Remote chat turn folder policy authorizes only folders both approved on Mac and shared with iPhone")
     func remoteChatTurnFolderPolicy() throws {
         let dirA = FileManager.default.temporaryDirectory.appendingPathComponent("cloak-test-a-\(UUID().uuidString)")
@@ -112,14 +103,12 @@ struct CloakCompanionBridgeTests {
         #expect(CloakRemoteChatPolicy.authorizeFolders(requestedIDs: [folderA.id], sharedIDs: [folderA.id], approvedFolders: [folderA, folderB])?.map(\.id) == [folderA.id])
         #expect(CloakRemoteChatPolicy.authorizeFolders(requestedIDs: [folderA.id, folderB.id], sharedIDs: [folderA.id], approvedFolders: [folderA, folderB]) == nil)
     }
-
     @Test("Bonjour metadata carries cross-platform os key and control/earn capabilities")
     func bonjourCrossPlatformMetadata() throws {
         let txt = CloakBonjourMetadata(deviceName: "Sean Workstation", fingerprint: "0123456789abcdef", platform: .linux).txtRecordDictionary()
         let parsed = try #require(CloakBonjourMetadata(txtRecord: txt))
         #expect(parsed.platform == .linux); #expect(parsed.capabilities.contains("control")); #expect(parsed.capabilities.contains("earn"))
     }
-
     @Test("Control status redactor allows clean Darkbloom/Antseed status and rejects local path leaks")
     func controlStatusRedaction() throws {
         let clean = CloakCompanionControlStatus(platform: .macos, deviceName: "Sean Mac Studio", securityProfile: .privateCloud, appsPaused: false, connectedAppCount: 2, earn: .init(providers: [
@@ -129,5 +118,14 @@ struct CloakCompanionBridgeTests {
         #expect(!(try CloakCompanionRedactor.validatedControlStatusData(clean)).isEmpty)
         let leaked = CloakCompanionControlStatus(platform: .macos, deviceName: "/Users/sean/MacStudio", securityProfile: .localOnly, appsPaused: true, connectedAppCount: 0, earn: .init(providers: []), updatedAt: "2026-12-07T19:00:00Z")
         #expect(throws: CloakCompanionRedactor.RedactionError.forbiddenSecretOrPathDetected) { try CloakCompanionRedactor.validatedControlStatusData(leaked) }
+        let withPresence = CloakCompanionControlStatus(platform: .macos, deviceName: "Studio", securityProfile: .privateCloud, appsPaused: false, connectedAppCount: 1, activeAtKeyboard: true, idleSeconds: 12, earn: .init(providers: []), updatedAt: "2026-12-09T12:00:00Z")
+        let encoded = try CloakCompanionRedactor.validatedControlStatusData(withPresence)
+        let decoded = try JSONDecoder().decode(CloakCompanionControlStatus.self, from: encoded)
+        #expect(decoded.activeAtKeyboard && decoded.idleSeconds == 12)
+        let policy = CloakRemoteApprovalPolicy()
+        for kind in [CloakRemoteApprovalKind.secretTripwire, .permissionCenter] {
+            #expect(!kind.isPrivateMoneyRail)
+            if case .requireRemoteFaceID = policy.evaluate(kind: kind, amountMicroUSD: 0, spentTodayMicroUSD: 0, isPhonePaired: true) {} else { Issue.record("\(kind.rawValue) must require Face ID when paired") }
+        }
     }
 }

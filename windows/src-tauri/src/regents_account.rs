@@ -1,20 +1,17 @@
 //! Thin Tauri v2 IPC bridge over `cloak_core::regents_account::RegentsAccountManager`.
-
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-
 use cloak_core::regents_account::{
     DEFAULT_REGENTS_API_BASE, DeviceLinkPollStatus, PendingDeviceLink, RegentsAccountError,
     RegentsAccountManager, RegentsAccountStatusDto, RegentsAccountSummary,
+    RegentsDirectoryResponse, RegentsInboxApprovalRequest, RegentsInboxItem, RegentsInboxResponse,
     assert_profile_allows_regents_account,
 };
 use cloak_core::{SecretStore, SecurityProfile};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
-
 use crate::{AppError, CloakRuntime, lock_state};
-
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum DeviceLinkPollOutcomeDto {
@@ -22,7 +19,6 @@ pub enum DeviceLinkPollOutcomeDto {
     #[serde(rename_all = "camelCase")] Approved { device_id: String, account: RegentsAccountSummary },
     Denied, Expired, Consumed,
 }
-
 impl From<DeviceLinkPollStatus> for DeviceLinkPollOutcomeDto {
     fn from(s: DeviceLinkPollStatus) -> Self {
         match s {
@@ -34,11 +30,8 @@ impl From<DeviceLinkPollStatus> for DeviceLinkPollOutcomeDto {
         }
     }
 }
-
 camel_struct!(@ser pub struct RegentsAccountPollResultDto { pub poll: DeviceLinkPollOutcomeDto, pub status: RegentsAccountStatusDto });
-
 pub struct RegentsAccountRuntime { manager: RegentsAccountManager, pending: Mutex<Option<PendingDeviceLink>> }
-
 impl RegentsAccountRuntime {
     pub fn open(data_dir: &Path) -> Self {
         let api_base = std::env::var("CLOAK_REGENTS_API_BASE").ok().map(|v| v.trim().to_string())
@@ -47,7 +40,6 @@ impl RegentsAccountRuntime {
             .unwrap_or_else(|_| RegentsAccountManager::new(data_dir, SecretStore::new(data_dir)).expect("default HTTPS manager"));
         Self { manager, pending: Mutex::new(None) }
     }
-
     #[cfg(test)]
     pub(crate) fn with_test_api_base(data_dir: &Path, api_base: &str) -> Self {
         Self {
@@ -55,21 +47,36 @@ impl RegentsAccountRuntime {
             pending: Mutex::new(None),
         }
     }
-
     pub fn clear_pending(&self) { if let Ok(mut s) = self.pending.lock() { *s = None; } }
-
     pub fn status(&self, profile: SecurityProfile) -> Result<RegentsAccountStatusDto, AppError> {
         if !profile.allows_cloud_integrations() { self.clear_pending(); }
         self.manager.status(profile).map_err(map_account_error)
     }
-
     pub async fn start_link(&self, profile: SecurityProfile, cloak_version: &str) -> Result<PendingDeviceLink, AppError> {
+        self.start_link_with_metadata(profile, cloak_version, None, None).await
+    }
+    pub async fn start_link_with_metadata(&self, profile: SecurityProfile, cloak_version: &str, tailscale_origin: Option<&str>, fingerprint: Option<&str>) -> Result<PendingDeviceLink, AppError> {
         let (platform, label) = device_platform_and_label();
-        let pending = self.manager.start_device_link(profile, &label, platform, cloak_version).await.map_err(map_account_error)?;
+        let pending = self.manager.start_device_link_with_metadata(profile, &label, platform, cloak_version, tailscale_origin, fingerprint).await.map_err(map_account_error)?;
         *lock_state(&self.pending)? = Some(pending.clone());
         Ok(pending)
     }
-
+    #[allow(dead_code)]
+    pub async fn report_presence(&self, profile: SecurityProfile, active_at_keyboard: bool, idle_seconds: Option<u64>, tailscale_origin: Option<&str>, fingerprint: Option<&str>) -> Result<(), AppError> {
+        self.manager.report_presence(profile, active_at_keyboard, idle_seconds, tailscale_origin, fingerprint).await.map_err(map_account_error)
+    }
+    #[allow(dead_code)]
+    pub async fn fetch_directory(&self, profile: SecurityProfile) -> Result<RegentsDirectoryResponse, AppError> {
+        self.manager.fetch_directory(profile).await.map_err(map_account_error)
+    }
+    #[allow(dead_code)]
+    pub async fn fetch_inbox(&self, profile: SecurityProfile) -> Result<RegentsInboxResponse, AppError> {
+        self.manager.fetch_inbox(profile).await.map_err(map_account_error)
+    }
+    #[allow(dead_code)]
+    pub async fn post_inbox_approval(&self, profile: SecurityProfile, req: &RegentsInboxApprovalRequest) -> Result<RegentsInboxItem, AppError> {
+        self.manager.post_inbox_approval(profile, req).await.map_err(map_account_error)
+    }
     pub async fn poll_link(&self, profile: SecurityProfile) -> Result<RegentsAccountPollResultDto, AppError> {
         if !profile.allows_cloud_integrations() { self.clear_pending(); }
         let pending = lock_state(&self.pending)?.clone().ok_or_else(|| {
@@ -84,31 +91,26 @@ impl RegentsAccountRuntime {
             Err(err) => Err(map_account_error(err)),
         }
     }
-
     pub fn active_qr_url(&self, profile: SecurityProfile) -> Result<String, AppError> {
         assert_profile_allows_regents_account(profile).map_err(map_account_error)?;
         Ok(lock_state(&self.pending)?.as_ref()
             .ok_or_else(|| AppError::InvalidInput("Start a Regents Account QR code first.".into()))?.qr_url.clone())
     }
-
     pub async fn refresh(&self, profile: SecurityProfile) -> Result<RegentsAccountStatusDto, AppError> {
         self.manager.refresh_summary(profile).await.map_err(map_account_error)?;
         self.manager.status(profile).map_err(map_account_error)
     }
-
     pub async fn disconnect(&self, profile: SecurityProfile) -> Result<RegentsAccountStatusDto, AppError> {
         self.clear_pending();
         let _ = self.manager.disconnect(profile).await.map_err(map_account_error)?;
         self.manager.status(profile).map_err(map_account_error)
     }
 }
-
 fn device_platform_and_label() -> (&'static str, String) {
     let (platform, os_pretty) = if cfg!(windows) { ("windows", "Windows") }
         else if cfg!(target_os = "linux") { ("linux", "Linux") } else { ("macos", "macOS") };
     (platform, format!("{} ({os_pretty})", crate::platform_io::host_device_name("This PC")))
 }
-
 fn map_account_error(err: RegentsAccountError) -> AppError {
     match err {
         RegentsAccountError::ProfileBlocked(m) => AppError::SecurityProfileBlocked(m),
@@ -118,7 +120,6 @@ fn map_account_error(err: RegentsAccountError) -> AppError {
         other => AppError::Runtime(other.to_string()),
     }
 }
-
 tauri_rt_cmd!(pub get_regents_account_state() -> RegentsAccountStatusDto, |rt| rt.regents_account.status(rt.door_state.config().security_profile()));
 #[tauri::command]
 pub async fn start_regents_device_link(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<PendingDeviceLink, AppError> {
@@ -133,11 +134,9 @@ pub async fn open_regents_device_link_browser(app: AppHandle, runtime: State<'_,
 }
 tauri_rt_cmd!(pub refresh_regents_account() -> RegentsAccountStatusDto, |rt| rt.regents_account.refresh(rt.door_state.config().security_profile()).await);
 tauri_rt_cmd!(pub disconnect_regents_account() -> RegentsAccountStatusDto, |rt| rt.regents_account.disconnect(rt.door_state.config().security_profile()).await);
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[tokio::test]
     async fn profile_gate_blocks_start_and_reports_disallowed_without_network() {
         let dir = tempfile::tempdir().unwrap();

@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
 use cloak_core::{SecurityProfile, storage::{default_data_dir, write_owner_only_atomically}};
 use hmac::{Hmac, Mac};
 use reqwest::Client;
@@ -11,9 +10,7 @@ use serde_json::Value;
 use sha2::Sha256;
 use thiserror::Error;
 use url::{Host, Url};
-
 use crate::chat_stream::{ChatStreamError, read_chat_stream};
-
 /// Strictly validates that `raw_url` is plain HTTP targeting ONLY loopback
 /// (`127.0.0.1`, `localhost`, or `[::1]`) with no credentials/userinfo.
 /// Fail-closed: rejects HTTPS, remote IPs, RFC1918 LAN IPs, and malformed URLs.
@@ -34,7 +31,6 @@ pub fn is_loopback_url(raw_url: &str) -> bool {
         None => false,
     }
 }
-
 /// Distinguishes Cloak's owned on-device runtime from external loopback HTTP
 /// servers whose execution locality Cloak cannot cryptographically prove
 /// (e.g. LM Studio with LM Link or remote MCP forwarding).
@@ -45,7 +41,6 @@ pub enum ExecutionLocality {
     #[default]
     ExternalLoopbackUnverified,
 }
-
 pub fn external_loopback_locality_note(kind: &str) -> String {
     if kind.eq_ignore_ascii_case("LM Studio") {
         "External loopback API — execution location is not verified by Cloak (LM Link or remote MCP tools may forward requests off-device).".into()
@@ -53,7 +48,6 @@ pub fn external_loopback_locality_note(kind: &str) -> String {
         "External loopback API — execution location is not verified by Cloak (remote plugins or proxies configured in this server may leave this device).".into()
     }
 }
-
 /// Network-scoped exposure consent guard modeled on Llama-macOS's
 /// `NetworkExposureGuard`: non-loopback serving requires explicit consent bound
 /// to the current network fingerprint and auto-revokes on any network change.
@@ -63,21 +57,17 @@ pub enum ExposureScope {
     LoopbackOnly,
     LanWithConsent { network_fingerprint: String, granted_at_unix: u64 },
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkExposureGuard {
     scope: ExposureScope,
 }
-
 impl Default for NetworkExposureGuard {
     fn default() -> Self { Self::new() }
 }
-
 impl NetworkExposureGuard {
     pub fn new() -> Self { Self { scope: ExposureScope::LoopbackOnly } }
     pub fn scope(&self) -> &ExposureScope { &self.scope }
     pub fn revoke(&mut self) { self.scope = ExposureScope::LoopbackOnly; }
-
     pub fn grant_for_network(&mut self, network_fingerprint: impl Into<String>) -> Result<(), LocalServerError> {
         let fp = network_fingerprint.into().trim().to_string();
         if fp.is_empty() {
@@ -87,7 +77,6 @@ impl NetworkExposureGuard {
         self.scope = ExposureScope::LanWithConsent { network_fingerprint: fp, granted_at_unix: now };
         Ok(())
     }
-
     /// Returns `true` if non-loopback exposure is currently authorized for
     /// `current_network_fingerprint`; automatically revokes to `LoopbackOnly`
     /// and returns `false` if the network changed or became unknown.
@@ -105,21 +94,17 @@ impl NetworkExposureGuard {
         }
     }
 }
-
 /// Request input modalities checked against exact target evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum InputModality { Text, Image, Audio }
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RequirementMode { #[default] None, Optional, Required }
-
 /// Provenance of a target's capability/context evidence; ordered from weakest to strongest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EvidenceSource { Unknown, NameInferred, ProviderDeclared, Qualified }
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionRequirements {
@@ -131,7 +116,6 @@ pub struct ExecutionRequirements {
     #[serde(default)] pub minimum_evidence: Option<EvidenceSource>,
     #[serde(default)] pub strict_capability_matching: bool,
 }
-
 impl ExecutionRequirements {
     pub fn has_strict_feature_requirements(&self) -> bool {
         self.required_input_modalities.iter().any(|m| *m != InputModality::Text)
@@ -140,7 +124,6 @@ impl ExecutionRequirements {
             || self.requested_context_budget.is_some()
     }
 }
-
 /// Endpoint-specific capability & serving-context observation (distinct from model-family heuristics).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,7 +141,6 @@ pub struct TargetEvidence {
     pub source: EvidenceSource,
     #[serde(default)] pub explicit_manual_legacy: bool,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetRejection {
@@ -166,7 +148,6 @@ pub struct TargetRejection {
     pub exact_model_id: String,
     pub reason: String,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetSelectionDecision {
@@ -177,7 +158,6 @@ pub struct TargetSelectionDecision {
     pub legacy_choice_endpoint_id: Option<String>,
     pub legacy_choice_model_id: Option<String>,
 }
-
 /// Estimates prompt tokens from an OpenAI-compatible JSON payload while preventing base64
 /// image/audio data URIs from inflating the text token estimate.
 fn estimate_prompt_tokens_excluding_media_blobs(v: &Value) -> u64 {
@@ -203,7 +183,6 @@ fn estimate_prompt_tokens_excluding_media_blobs(v: &Value) -> u64 {
         _ => 0,
     }
 }
-
 /// Extracts request requirements from an OpenAI-compatible JSON payload without storing prompt content.
 pub fn extract_execution_requirements(body: &Value, operation: &str, strict: bool) -> ExecutionRequirements {
     let mut modalities = BTreeSet::from([InputModality::Text]);
@@ -249,7 +228,6 @@ pub fn extract_execution_requirements(body: &Value, operation: &str, strict: boo
         strict_capability_matching: strict,
     }
 }
-
 /// Applies LM Studio native `GET /api/v0/models` metadata (`loaded_context_length`, `type: "vlm"`,
 /// `capabilities: ["tool_use"]`) to upgrade `TargetEvidence` to `ProviderDeclared`.
 pub fn apply_lm_studio_v0_metadata(evidence: &mut [TargetEvidence], root: &Value) {
@@ -287,7 +265,6 @@ pub fn apply_lm_studio_v0_metadata(evidence: &mut [TargetEvidence], root: &Value
         }
     }
 }
-
 /// Applies Ollama native `POST /api/show` metadata (pure manifest read, never loads the model)
 /// to upgrade `TargetEvidence` to `ProviderDeclared`.
 pub fn apply_ollama_show_metadata(ev: &mut TargetEvidence, root: &Value) {
@@ -327,7 +304,6 @@ pub fn apply_ollama_show_metadata(ev: &mut TargetEvidence, root: &Value) {
         ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
     }
 }
-
 /// Applies `llama-server` native `GET /props` metadata (`default_generation_settings.n_ctx`,
 /// `modalities.vision`, `modalities.audio`, `chat_template_caps`) to upgrade `TargetEvidence` to `ProviderDeclared`.
 pub fn apply_llama_server_props_metadata(evidence: &mut [TargetEvidence], root: &Value) {
@@ -354,7 +330,6 @@ pub fn apply_llama_server_props_metadata(evidence: &mut [TargetEvidence], root: 
         ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
     }
 }
-
 /// Parses exact per-target capability & context evidence from a `/v1/models` JSON response.
 /// Never upgrades `NameInferred` heuristics into `ProviderDeclared` or `Qualified`.
 pub fn parse_target_evidence_from_models_list(
@@ -432,7 +407,6 @@ pub fn parse_target_evidence_from_models_list(
     }
     out
 }
-
 fn normalize_cap_token(raw: &str) -> String {
     let low = raw.trim().to_ascii_lowercase();
     match low.as_str() {
@@ -444,7 +418,6 @@ fn normalize_cap_token(raw: &str) -> String {
         other => other.to_string(),
     }
 }
-
 /// Evaluates candidate targets against `ExecutionRequirements` without ever copying Mesh's
 /// unsafe `media_capable_targets` fallback (strict mode returns `selected: None` when no target
 /// proves eligibility). Also reports shadow-mode differences from legacy first-candidate selection.
@@ -524,17 +497,14 @@ pub fn evaluate_target_candidates(
         legacy_choice_endpoint_id: legacy_ep, legacy_choice_model_id: legacy_model,
     }
 }
-
 /// Separate execution class for owned remote devices (`LocalOnly` always stays on this device).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RemoteExecutionClass { ThisDeviceOnly, OwnedRemoteDevice }
-
 /// Separates inference scope from model management, plugin installation, and wallet actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PeerAuthority { InferenceOnly, ModelManagement, PluginManagement, WalletActions }
-
 /// Non-transitive approved device scope: can ONLY narrow via set intersection & revocation,
 /// never expand from a remote peer's wider allowlist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -544,17 +514,14 @@ pub struct ApprovedDeviceScope {
     pub execution_class: RemoteExecutionClass,
     pub authority: PeerAuthority,
 }
-
 impl ApprovedDeviceScope {
     pub fn local_only() -> Self {
         Self { allowed_endpoint_ids: BTreeSet::new(), execution_class: RemoteExecutionClass::ThisDeviceOnly, authority: PeerAuthority::InferenceOnly }
     }
-
     pub fn for_owned_inference_devices(ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
         let allowed_endpoint_ids = ids.into_iter().map(|s| s.into().trim().to_string()).filter(|s| !s.is_empty()).collect();
         Self { allowed_endpoint_ids, execution_class: RemoteExecutionClass::OwnedRemoteDevice, authority: PeerAuthority::InferenceOnly }
     }
-
     /// Narrows this scope against live policy and revocations. Pure intersection: never expands.
     pub fn narrow_with(&self, current_policy_allowed: &BTreeSet<String>, revoked: &BTreeSet<String>) -> Self {
         let narrowed = self.allowed_endpoint_ids.iter()
@@ -562,7 +529,6 @@ impl ApprovedDeviceScope {
             .cloned().collect();
         Self { allowed_endpoint_ids: narrowed, execution_class: self.execution_class, authority: self.authority }
     }
-
     /// Transport-boundary check executed before sending any request to an owned remote peer.
     pub fn authorize_destination(
         &self,
@@ -582,7 +548,6 @@ impl ApprovedDeviceScope {
         Ok(())
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredLocalServer {
@@ -592,7 +557,6 @@ pub struct DiscoveredLocalServer {
     #[serde(default)] pub locality_note: String,
     #[serde(default)] pub target_evidence: Vec<TargetEvidence>,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshPeerConfig {
@@ -601,7 +565,6 @@ pub struct MeshPeerConfig {
     #[serde(default)] pub tailscale_host: Option<String>, #[serde(default = "default_peer_enabled")] pub enabled: bool,
 }
 fn default_peer_enabled() -> bool { true }
-
 impl MeshPeerConfig {
     pub fn validate(&self) -> Result<(), LocalServerError> {
         let url = Url::parse(&self.base_url).map_err(|e| LocalServerError::MeshConfigInvalid(e.to_string()))?;
@@ -615,10 +578,8 @@ impl MeshPeerConfig {
         Ok(())
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct MeshPeerRegistry { path: PathBuf }
-
 impl MeshPeerRegistry {
     pub fn default_path() -> PathBuf { default_data_dir().join("mesh-peers.json") }
     pub fn open(path: impl Into<PathBuf>) -> Self { Self { path: path.into() } }
@@ -647,12 +608,9 @@ impl MeshPeerRegistry {
         write_owner_only_atomically(&self.path, &bytes).map_err(|e| LocalServerError::MeshConfigInvalid(e.to_string()))
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct CloakMeshClient { peer: MeshPeerConfig, http: Client }
-
 type HmacSha256 = Hmac<Sha256>;
-
 impl CloakMeshClient {
     pub fn new(peer: MeshPeerConfig) -> Result<Self, LocalServerError> {
         peer.validate()?;
@@ -713,7 +671,6 @@ impl CloakMeshClient {
         self.post_json(path, body).await
     }
 }
-
 #[derive(Debug, Error)]
 pub enum LocalServerError {
     #[error(
@@ -733,7 +690,6 @@ pub enum LocalServerError {
     #[error("Local server reply failed: {0}")]
     Stream(#[from] ChatStreamError),
 }
-
 /// Loopback-only HTTP client for local OpenAI-compatible inference servers
 /// (`Ollama`, `LM Studio`, `llama-server`, `Jan`). Never follows redirects and
 /// never uses system HTTP proxies so local prompts cannot be diverted off-device.
@@ -742,7 +698,6 @@ pub struct LocalLoopbackClient {
     base_url: String,
     http: Client,
 }
-
 impl LocalLoopbackClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, LocalServerError> {
         let raw = base_url.into();
@@ -762,11 +717,9 @@ impl LocalLoopbackClient {
             http,
         })
     }
-
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
-
     pub async fn fetch_models(&self) -> Result<Vec<u8>, LocalServerError> {
         if !is_loopback_url(&self.base_url) {
             return Err(LocalServerError::NonLoopbackRejected(self.base_url.clone()));
@@ -786,7 +739,6 @@ impl LocalLoopbackClient {
             .map(|b| b.to_vec())
             .map_err(|e| LocalServerError::Unreachable(e.to_string()))
     }
-
     pub async fn chat_completions(&self, body: &[u8]) -> Result<Vec<u8>, LocalServerError> {
         self.post_chat(body)
             .await?
@@ -795,7 +747,6 @@ impl LocalLoopbackClient {
             .map(|b| b.to_vec())
             .map_err(|e| LocalServerError::Unreachable(e.to_string()))
     }
-
     pub async fn embeddings(&self, body: &[u8]) -> Result<Vec<u8>, LocalServerError> {
         if !is_loopback_url(&self.base_url) { return Err(LocalServerError::NonLoopbackRejected(self.base_url.clone())); }
         let resp = self.http.post(format!("{}/v1/embeddings", self.base_url))
@@ -804,7 +755,67 @@ impl LocalLoopbackClient {
         if !resp.status().is_success() { return Err(LocalServerError::InvalidStatus(resp.status().as_u16())); }
         resp.bytes().await.map(|b| b.to_vec()).map_err(|e| LocalServerError::Unreachable(e.to_string()))
     }
-
+    pub async fn chat_completions_stream(
+        &self,
+        body: &[u8],
+        redaction_map: Option<cloak_core::RedactionMap>,
+    ) -> Result<tokio::sync::mpsc::Receiver<crate::provider_stream::StreamEvent>, LocalServerError> {
+        let mut parsed: Value = serde_json::from_slice(body).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = parsed.as_object_mut() { obj.insert("stream".into(), Value::Bool(true)); }
+        let encoded = serde_json::to_vec(&parsed).unwrap_or_else(|_| body.to_vec());
+        let mut resp = self.post_chat(&encoded).await?;
+        let is_sse = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+        let (tx, rx) = tokio::sync::mpsc::channel(32);
+        let host = self.base_url.clone();
+        tokio::spawn(async move {
+            use crate::provider_stream::{IncrementalSseTranslator, StreamEvent};
+            if is_sse {
+                let mut tr = IncrementalSseTranslator::new(host, None, redaction_map);
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            for ev in tr.push_bytes(&chunk) { if tx.send(ev).await.is_err() { return; } }
+                        }
+                        Ok(None) => {
+                            let _ = tx.send(StreamEvent::Cancelled { upstream_confirmed: false }).await;
+                            return;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(StreamEvent::Failed { code: "local_stream_failed".into(), message: e.to_string() }).await;
+                            return;
+                        }
+                    }
+                }
+            } else if let Ok(raw) = resp.bytes().await {
+                let (final_bytes, _) = match redaction_map { Some(ref m) => cloak_core::PrivacyShield::restore_completion_json(&raw, m), None => (raw.to_vec(), 0) };
+                if let Ok(v) = serde_json::from_slice::<Value>(&final_bytes) {
+                    let _ = tx.send(StreamEvent::Started { upstream_request_id: v.get("id").and_then(Value::as_str).map(str::to_string), served_host: host, model_version: v.get("model").and_then(Value::as_str).map(str::to_string) }).await;
+                    if let Some(r) = v.pointer("/choices/0/message/reasoning_content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        let _ = tx.send(StreamEvent::ReasoningDelta { text: r.into() }).await;
+                    }
+                    if let Some(t) = v.pointer("/choices/0/message/content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        let _ = tx.send(StreamEvent::TextDelta { text: t.into() }).await;
+                    }
+                    if let Some(tcs) = v.pointer("/choices/0/message/tool_calls").and_then(Value::as_array) {
+                        for (i, tc) in tcs.iter().enumerate() {
+                            let _ = tx.send(StreamEvent::ToolCallDelta {
+                                index: tc.get("index").and_then(Value::as_u64).unwrap_or(i as u64) as usize,
+                                id: tc.get("id").and_then(Value::as_str).map(str::to_string),
+                                name: tc.pointer("/function/name").and_then(Value::as_str).map(str::to_string),
+                                arguments_delta: tc.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("").into(),
+                            }).await;
+                        }
+                    }
+                    let finish = v.pointer("/choices/0/finish_reason").and_then(Value::as_str).unwrap_or("stop").into();
+                    let usage = v.get("usage").and_then(cloak_core::NormalizedTokenUsage::from_usage_value);
+                    let _ = tx.send(StreamEvent::Completed { finish_reason: finish, usage, cost: None, tool_calls: Vec::new() }).await;
+                } else {
+                    let _ = tx.send(StreamEvent::Failed { code: "invalid_upstream_response".into(), message: "Local server returned unreadable JSON.".into() }).await;
+                }
+            }
+        });
+        Ok(rx)
+    }
     /// Asks for a streamed reply (`body` sets `"stream": true`), hands each
     /// piece of its text to `on_text` as it arrives, and returns the whole text.
     /// Dropping the future closes the connection, which ends the reply.
@@ -816,7 +827,6 @@ impl LocalLoopbackClient {
         let resp = self.post_chat(body).await?;
         Ok(read_chat_stream(resp, None, on_text).await?.text)
     }
-
     async fn post_chat(&self, body: &[u8]) -> Result<reqwest::Response, LocalServerError> {
         if !is_loopback_url(&self.base_url) {
             return Err(LocalServerError::NonLoopbackRejected(self.base_url.clone()));
@@ -843,7 +853,6 @@ impl LocalLoopbackClient {
         Ok(resp)
     }
 }
-
 fn extract_local_error_message(body: &str) -> Option<String> {
     let trimmed = body.trim();
     if trimmed.is_empty() {
@@ -863,7 +872,6 @@ fn extract_local_error_message(body: &str) -> Option<String> {
     }
     Some(trimmed.chars().take(400).collect())
 }
-
 /// Probes standard loopback OpenAI-compatible local AI servers (`127.0.0.1` only).
 pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocalServer> {
     let targets = [
@@ -881,7 +889,6 @@ pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocal
     else {
         return Vec::new();
     };
-
     let mut handles = Vec::with_capacity(targets.len());
     for (kind, base) in targets {
         let http = client.clone();
@@ -945,7 +952,6 @@ pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocal
             })
         }));
     }
-
     let mut discovered = Vec::new();
     for handle in handles {
         if let Ok(Some(item)) = handle.await {
@@ -954,7 +960,6 @@ pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocal
     }
     discovered
 }
-
 pub fn classify_discovered_model_capabilities(model_id: &str) -> Vec<String> {
     let low = model_id.to_ascii_lowercase();
     let mut caps: Vec<String> = [
@@ -966,11 +971,9 @@ pub fn classify_discovered_model_capabilities(model_id: &str) -> Vec<String> {
     if caps.is_empty() || caps == ["vision"] { caps.push("chat".into()); }
     caps
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn loopback_validator_strictly_rejects_non_loopback_urls() {
         for ok in ["http://127.0.0.1:11434", "http://localhost:1234", "http://[::1]:8080"] { assert!(is_loopback_url(ok)); }
@@ -979,7 +982,6 @@ mod tests {
         }
         assert!(matches!(LocalLoopbackClient::new("http://192.168.1.10:11434"), Err(LocalServerError::NonLoopbackRejected(_))));
     }
-
     #[test]
     fn capability_tagging_and_mesh_peer_registry_pinning() {
         assert!(classify_discovered_model_capabilities("nomic-embed-text-v1.5").contains(&"embeddings".to_string()));
@@ -1005,7 +1007,6 @@ mod tests {
         assert!(!client.verify_hmac_signature(1_800_000_000, "POST", "/v1/chat/stream", b"tampered", &hdrs[3].1, 1_800_000_010, 60));
         assert!(reg.list().len() == 1 && reg.unpair("home-rig").unwrap() && reg.list().is_empty());
     }
-
     #[test]
     fn exact_target_evidence_separates_identical_model_ids_and_forbids_unsafe_fallback() {
         let now = 1_800_000_000u64;
@@ -1035,25 +1036,21 @@ mod tests {
         assert_eq!(decision.selected.as_ref().map(|s| s.endpoint_id.as_str()), Some("http://127.0.0.1:1234"));
         assert!(decision.shadow_differs_from_legacy);
         assert_eq!(decision.rejected.len(), 1);
-
         // When NO target satisfies mandatory image input, strict mode returns None (NEVER copies Mesh's unsafe fallback).
         let no_match = evaluate_target_candidates(std::slice::from_ref(&ep_text), &req, now + 10);
         assert!(no_match.selected.is_none());
         assert_eq!(no_match.rejected.len(), 1);
-
         // Name-inferred heuristic MUST NOT satisfy strict mandatory requirements.
         let inferred = TargetEvidence {
             source: EvidenceSource::NameInferred, advertised_capabilities: vec!["chat".into(), "vision".into(), "tools".into()],
             ..ep_vision.clone()
         };
         assert!(evaluate_target_candidates(&[inferred], &req, now + 10).selected.is_none());
-
         // Explicit manual legacy endpoint remains usable under non-strict explicit mode.
         let legacy = TargetEvidence { explicit_manual_legacy: true, ..ep_text };
         let non_strict = ExecutionRequirements { strict_capability_matching: false, minimum_evidence: None, ..req };
         assert_eq!(evaluate_target_candidates(&[legacy], &non_strict, now + 10).selected.as_ref().map(|s| s.endpoint_id.as_str()), Some("http://127.0.0.1:11434"));
     }
-
     #[test]
     fn approved_device_scope_only_narrows_and_enforces_local_only_and_authority() {
         let scope = ApprovedDeviceScope::for_owned_inference_devices(["laptop", "workstation"]);
@@ -1068,7 +1065,6 @@ mod tests {
         assert!(narrowed.authorize_destination("laptop", PeerAuthority::WalletActions, SecurityProfile::PrivateCloud).is_err());
         assert!(narrowed.authorize_destination("laptop", PeerAuthority::InferenceOnly, SecurityProfile::LocalOnly).is_err());
     }
-
     #[test]
     fn base64_image_does_not_inflate_context_budget_and_native_local_probes_upgrade_evidence() {
         // 1. A 900 KB base64 PNG data URI with max_tokens=1024 MUST NOT look like 300k text tokens.
@@ -1081,7 +1077,6 @@ mod tests {
         assert!(req.required_input_modalities.contains(&InputModality::Image));
         let budget = req.requested_context_budget.unwrap();
         assert!(budget > 2_000 && budget < 4_096, "expected ~2.1k tokens, got {budget}");
-
         // 2. Native metadata enrichment upgrades Ollama, LM Studio, and llama-server to ProviderDeclared.
         let raw_list = serde_json::json!({"data": [{"id": "qwen3-vl:8b"}]});
         let mut lm_ev = parse_target_evidence_from_models_list("LM Studio", "http://127.0.0.1:1234", &raw_list, 100, 300);
@@ -1094,7 +1089,6 @@ mod tests {
         assert!(lm_ev[0].advertised_capabilities.contains(&"vision".into()) && lm_ev[0].advertised_capabilities.contains(&"tools".into()));
         // Now the 900 KB base64 image request passes strict evaluation against this 16k target!
         assert!(evaluate_target_candidates(&lm_ev, &req, 110).selected.is_some());
-
         let mut ol_ev = parse_target_evidence_from_models_list("Ollama", "http://127.0.0.1:11434", &raw_list, 100, 300);
         apply_ollama_show_metadata(&mut ol_ev[0], &serde_json::json!({
             "capabilities": ["completion", "vision", "tools"], "parameters": "temperature 0.7\nnum_ctx 8192",
@@ -1103,7 +1097,6 @@ mod tests {
         assert_eq!(ol_ev[0].source, EvidenceSource::ProviderDeclared);
         assert_eq!(ol_ev[0].serving_context_limit, Some(8192));
         assert!(ol_ev[0].advertised_capabilities.contains(&"vision".into()) && ol_ev[0].advertised_capabilities.contains(&"tools".into()));
-
         let mut ll_ev = parse_target_evidence_from_models_list("llama-server", "http://127.0.0.1:8080", &raw_list, 100, 300);
         apply_llama_server_props_metadata(&mut ll_ev, &serde_json::json!({
             "default_generation_settings": {"n_ctx": 32768}, "modalities": {"vision": false, "audio": false},
@@ -1114,7 +1107,6 @@ mod tests {
         assert!(!ll_ev[0].advertised_capabilities.contains(&"vision".into()));
         assert!(evaluate_target_candidates(&ll_ev, &req, 110).selected.is_none());
     }
-
     #[test]
     fn external_locality_and_network_exposure_guard_revoke_on_network_change() {
         assert!(external_loopback_locality_note("LM Studio").contains("LM Link"));
@@ -1130,7 +1122,6 @@ mod tests {
         assert_eq!(guard.scope(), &ExposureScope::LoopbackOnly);
         assert!(!guard.check_or_revoke(Some("wifi:home-ssid")));
     }
-
     #[tokio::test]
     async fn loopback_client_refuses_http_redirects_fail_closed() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

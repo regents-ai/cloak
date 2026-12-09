@@ -3,7 +3,6 @@ import CloakChat
 import CloakControl
 import CloakDoor
 import CloakSupervisor
-
 extension AppDelegate {
     /// Opens the Connected Apps door while Cloak is Running or any no-VM route is available, closing it otherwise.
     func turnDoor() {
@@ -28,5 +27,28 @@ extension AppDelegate {
             await last?.value
             if shouldOpen { await door.open() } else { await door.close() }
         }
+    }
+    static func hermesModelProfile(for settings: AppSettings = .standard) -> AgentAutoWirer.HermesModelProfile {
+        let forced = settings.doorModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let route = settings.doorPayment.macRoute
+        let model: String = if !forced.isEmpty { forced } else {
+            switch route {
+            case .local: settings.externalLocalSelection?.modelID ?? settings.answerModel ?? "cloak"
+            case .near: settings.nearModel
+            case .venice: settings.veniceModel?.id ?? "cloak"
+            case .surplus: settings.surplusModel?.id ?? "cloak"
+            case .tempo, .zkapi: settings.vModel ?? "cloak"
+            default: "cloak"
+            }
+        }
+        let low = model.lowercased()
+        let ctx = route == .local ? 32_768 : (["claude", "gemini", "deepseek-v4"].contains(where: low.contains) ? 200_000 : 128_000)
+        let vision = ["vl", "vision", "4o", "sonnet", "opus", "gemini", "gemma-4", "qwen3.5", "pixtral"].contains(where: low.contains)
+        let reasoning = ["r1", "o1", "o3", "o4", "reason", "think", "qwen3", "deepseek", "opus", "sonnet"].contains(where: low.contains)
+        return AgentAutoWirer.HermesModelProfile(defaultModel: model, contextLength: ctx, maxTokens: 8_192, supportsVision: vision, supportsTools: true, supportsReasoning: reasoning, includeCloakMcp: true)
+    }
+    func syncWiredHermesIfNeeded() {
+        let baseURL = door.baseURL, openAIBaseURL = door.address, profile = Self.hermesModelProfile()
+        Task.detached(priority: .utility) { _ = try? AgentAutoWirer.syncHermesProfile(baseURL: baseURL, openAIBaseURL: openAIBaseURL, profile: profile) }
     }
 }

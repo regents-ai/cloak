@@ -110,6 +110,18 @@ private actor MockRegentsTransport: RegentsAccountTransport {
             revoked = true
             return RegentsHTTPResponse(statusCode: 200, body: Data("{\"revoked\":true}".utf8))
         }
+        if path.hasSuffix("/cloak/presence") {
+            return RegentsHTTPResponse(statusCode: 200, body: Data("{\"ok\":true}".utf8))
+        }
+        if path.hasSuffix("/cloak/directory") {
+            return RegentsHTTPResponse(statusCode: 200, body: Data(#"{"devices":[{"deviceId":"dev_mac_swift","platform":"macos","label":"MacBook Pro","tailscaleOrigin":"https://mbp.tailnet.ts.net:8443","fingerprint":"0123456789abcdef","activeAtKeyboard":true,"idleSeconds":5,"lastSeenAtUnix":2000000100}]}"#.utf8))
+        }
+        if path.hasSuffix("/cloak/inbox") {
+            if request.httpMethod == "POST" {
+                return RegentsHTTPResponse(statusCode: 201, body: Data(#"{"id":"inb_1","kind":"secret_tripwire","title":"Secret blocked","summary":"API key detected","status":"pending","deviceId":"dev_mac_swift","createdAtUnix":2000000100}"#.utf8))
+            }
+            return RegentsHTTPResponse(statusCode: 200, body: Data(#"{"items":[{"id":"inb_1","kind":"secret_tripwire","title":"Secret blocked","summary":"API key detected","status":"pending","deviceId":"dev_mac_swift","createdAtUnix":2000000100}]}"#.utf8))
+        }
         return RegentsHTTPResponse(statusCode: 404, body: Data("{}".utf8))
     }
 }
@@ -178,5 +190,32 @@ struct RegentsAccountTests {
         #expect(throws: RegentsAccountError.httpsRequired) {
             _ = try RegentsAccountClient(apiBase: URL(string: "http://regents.sh")!)
         }
+    }
+    @Test("Presence, directory, and inbox obey PrivateCloud-only gate and https://*.ts.net validation")
+    func presenceDirectoryInboxAndTailscaleGate() async throws {
+        let storage = InMemoryRegentsStorage(), transport = MockRegentsTransport()
+        let client = try RegentsAccountClient(storage: storage, transport: transport, nowUnix: { 2_000_000_000 })
+        do {
+            _ = try await client.startDeviceLink(profile: .privateCloud, deviceLabel: "Mac", cloakVersion: "0.7.3", tailscaleOrigin: "https://evil.example.com")
+            Issue.record("Expected invalidEndpoint for non-ts.net tailscaleOrigin")
+        } catch RegentsAccountError.invalidEndpoint {}
+        let pending = try await client.startDeviceLink(profile: .privateCloud, deviceLabel: "Mac", cloakVersion: "0.7.3", tailscaleOrigin: "https://mbp.tailnet.ts.net:8443", fingerprint: "0123456789abcdef")
+        await transport.setApproved(true)
+        _ = try await client.pollDeviceLink(profile: .privateCloud, pending: pending)
+        let reqsBeforeRestricted = await transport.requestCount
+        for restricted in [SecurityProfile.localOnly, .anonCloud] {
+            do { try await client.reportPresence(profile: restricted, activeAtKeyboard: true, idleSeconds: 2); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
+            do { _ = try await client.fetchDirectory(profile: restricted); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
+            do { _ = try await client.fetchInbox(profile: restricted); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
+            do { _ = try await client.postInboxApproval(profile: restricted, request: .init(kind: "secret_tripwire", title: "T", summary: "S")); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
+        }
+        #expect(await transport.requestCount == reqsBeforeRestricted)
+        try await client.reportPresence(profile: .privateCloud, activeAtKeyboard: true, idleSeconds: 5, tailscaleOrigin: "https://mbp.tailnet.ts.net:8443", fingerprint: "0123456789abcdef")
+        let dir = try await client.fetchDirectory(profile: .privateCloud)
+        #expect(dir.devices.first?.activeAtKeyboard == true && dir.devices.first?.tailscaleOrigin == "https://mbp.tailnet.ts.net:8443")
+        let posted = try await client.postInboxApproval(profile: .privateCloud, request: .init(kind: "secret_tripwire", title: "Secret blocked", summary: "API key detected"))
+        #expect(posted.id == "inb_1" && posted.kind == "secret_tripwire")
+        let inbox = try await client.fetchInbox(profile: .privateCloud)
+        #expect(inbox.items.count == 1)
     }
 }

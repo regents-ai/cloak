@@ -1,11 +1,9 @@
 import CloakFFI
 import Foundation
-
 public struct DetectedCodingTool: Identifiable, Equatable, Hashable, Sendable, Decodable {
     public let id, name, path: String
     public init(id: String, name: String, path: String) { self.id = id; self.name = name; self.path = path }
 }
-
 public enum LocalToolDetector {
     public struct Spec: Sendable, Equatable {
         public let id, name: String
@@ -14,7 +12,6 @@ public enum LocalToolDetector {
             self.id = id; self.name = name; self.binaries = binaries; self.appBundles = appBundles; self.configDirs = configDirs
         }
     }
-
     public static let knownSpecs: [Spec] = [
         Spec(id: "claude-code", name: "Claude Code", binaries: ["claude"]),
         Spec(id: "antigravity", name: "Antigravity", binaries: ["agy", "antigravity"], appBundles: ["/Applications/Antigravity.app", "/Applications/Antigravity IDE.app"], configDirs: [".gemini/antigravity"]),
@@ -25,13 +22,12 @@ public enum LocalToolDetector {
         Spec(id: "pi", name: "Pi", binaries: ["pi"], configDirs: [".pi/agent"]),
         Spec(id: "prime-agent", name: "Prime Agent", binaries: ["prime-agent"]),
         Spec(id: "fx", name: "fx (Vercel Labs)", binaries: ["fx"]),
-        Spec(id: "hermes", name: "Hermes", binaries: ["hermes"]),
+        Spec(id: "hermes", name: "Hermes", binaries: ["hermes"], appBundles: ["/Applications/Hermes Agent.app", "/Applications/Hermes.app"], configDirs: [".hermes/config.yaml"]),
         Spec(id: "aider", name: "Aider", binaries: ["aider"]),
         Spec(id: "cline", name: "Cline", binaries: ["cline"]),
         Spec(id: "continue", name: "Continue", binaries: ["cn", "continue"]),
         Spec(id: "zed", name: "Zed", binaries: ["zed"], appBundles: ["/Applications/Zed.app"]),
     ]
-
     public static func defaultSearchDirectories(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
         var seen = Set<String>()
         let nvmBins = ((try? FileManager.default.contentsOfDirectory(at: home.appending(path: ".nvm/versions/node"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
@@ -41,9 +37,7 @@ public enum LocalToolDetector {
             + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { URL(filePath: String($0)) }
         return candidates.filter { let p = $0.standardizedFileURL.path; return !p.isEmpty && seen.insert(p).inserted }
     }
-
     private struct DetectReq: Encodable { let home, baseUrl, openaiBaseUrl: String; let searchDirs: [String]?; let checkAppBundles: Bool }
-
     public static func detectInstalled(
         specs: [Spec] = knownSpecs, searchDirectories: [URL]? = nil, checkAppBundles: Bool = true,
         home: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -60,7 +54,7 @@ public enum LocalToolDetector {
             }
             guard checkAppBundles else { return nil }
             if let b = spec.appBundles.first(where: { fm.fileExists(atPath: $0) }) { return DetectedCodingTool(id: spec.id, name: spec.name, path: b) }
-            if let c = spec.configDirs.map({ home.appending(path: $0).path }).first(where: { var d: ObjCBool = false; return fm.fileExists(atPath: $0, isDirectory: &d) && d.boolValue }) {
+            if let c = spec.configDirs.map({ home.appending(path: $0).path }).first(where: { fm.fileExists(atPath: $0) }) {
                 return DetectedCodingTool(id: spec.id, name: spec.name, path: c)
             }
             return nil

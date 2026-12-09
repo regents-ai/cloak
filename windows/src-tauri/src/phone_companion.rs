@@ -3,7 +3,6 @@
 //! lines + stderr wake pipe, seals the storage key in `SecretStore`, enforces `SecurityProfile`
 //! fail-closed, routes iPhone chat turns strictly to loopback local models, and packages
 //! Guardian `.cloakvault` envelopes in memory with zeroization.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -12,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{SecondsFormat, Utc};
@@ -29,22 +27,18 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 use uuid::Uuid;
 use zeroize::Zeroize;
-
 use crate::contract::{ChatHistoryMessage, ChatRole};
 use crate::{
     AppError, CloakRuntime, dispatch_local_loopback, local_chat_messages, local_memory, lock_state,
     pins, session_log,
 };
-
 pub const EVENT_PHONE_COMPANION_UPDATED: &str = "cloak://phone-companion-updated";
 pub const HANDOFF_DEFAULT_PORT: u16 = 17654;
-
 const KEY_DOMAIN: &[u8] = b"regents-cloak/phone-handoff/key/v1";
 const KEY_FILE: &str = "phone-handoff.key";
 const STORE_FILE: &str = "phone-handoff.sealed";
 const TAILSCALE_ORIGIN_FILE: &str = "phone-handoff-tailscale.txt";
 const MAX_LINE_BYTES: usize = 24 * 1024 * 1024;
-
 // Public IPC DTOs
 camel_struct!(pub struct PhoneApprovalPrivacyMetadataDto {
     #[serde(default)] pub protocol_badge: Option<String>,
@@ -86,7 +80,6 @@ camel_struct!(pub struct PhonePairingInviteDto {
     pub url: String, pub invite: String, pub lan_origin: Option<String>,
     pub tailscale_origin: Option<String>, pub fingerprint: String, pub expires_at: String,
 });
-
 // Internal Go Helper Wire Payloads (`handoff/server.go`, `handoff/companion.go`)
 camel_struct!(@de struct GoTransferMessage { text: String });
 camel_struct!(@de struct GoTransfer { id: String, #[serde(rename = "threadID")] thread_id: String, title: String, messages: Vec<GoTransferMessage> });
@@ -120,10 +113,8 @@ camel_struct!(@de struct GoCompanionRequest {
 camel_struct!(@de struct GoCompanionDelivery { request: Option<GoCompanionRequest> });
 camel_struct!(@de struct GoScreenRequest { ticket: String, operation: String });
 camel_struct!(@de struct GoScreenDelivery { request: Option<GoScreenRequest> });
-
 struct HelperProcess { child: Child, _job: Option<ProcessJobObject>, input: ChildStdin, output: BufReader<ChildStdout> }
 impl Drop for HelperProcess { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
-
 impl HelperProcess {
     fn exchange(&mut self, message: &Value) -> Result<Value, String> {
         serde_json::to_writer(&mut self.input, message).map_err(|e| e.to_string())?;
@@ -136,10 +127,8 @@ impl HelperProcess {
         Ok(result)
     }
 }
-
 /// Decouples `AppHandle` from headless unit tests (avoids Windows `0xc0000139` under `cargo test --lib`).
 type CompanionEmitCallback = Arc<dyn Fn() + Send + Sync>;
-
 pub struct PhoneCompanionRuntime {
     data_dir: PathBuf,
     helper: Mutex<Option<HelperProcess>>,
@@ -148,7 +137,6 @@ pub struct PhoneCompanionRuntime {
     app_handle: OnceLock<AppHandle>,
     emit_callback: OnceLock<CompanionEmitCallback>,
 }
-
 impl PhoneCompanionRuntime {
     pub fn open(data_dir: &Path) -> Self {
         Self {
@@ -171,7 +159,6 @@ impl PhoneCompanionRuntime {
             let _ = proc.exchange(&json!({ "command": "mesh-lock" }));
         }
     }
-
     fn saved_tailscale_origin(&self) -> Option<String> {
         let raw = fs::read_to_string(self.data_dir.join(TAILSCALE_ORIGIN_FILE)).ok()?;
         let t = raw.trim();
@@ -184,7 +171,6 @@ impl PhoneCompanionRuntime {
             _ => { let _ = fs::remove_file(path); }
         }
     }
-
     fn load_or_create_key(&self) -> Result<Vec<u8>, String> {
         let (store, key_path) = (SecretStore::new(&self.data_dir), self.data_dir.join(KEY_FILE));
         match fs::read(&key_path) {
@@ -199,14 +185,12 @@ impl PhoneCompanionRuntime {
             Err(_) => Err("Could not open the sealed iPhone companion key.".to_string()),
         }
     }
-
     fn public_fingerprint(&self) -> String {
         match self.load_or_create_key() {
             Ok(mut key) => { let fp = derive_companion_fingerprint(&key); key.zeroize(); fp }
             Err(_) => "0000000000000000".to_string(),
         }
     }
-
     fn resolve_verified_binary(&self) -> Result<PathBuf, String> {
         let located = locate_handoff_sidecar();
         if pins::is_pinned(pins::PINS, pins::HANDOFF) {
@@ -217,7 +201,6 @@ impl PhoneCompanionRuntime {
         }
         located.ok_or_else(|| "Bundled iPhone companion service (`cloak-handoff`) is not installed in this build.".to_string())
     }
-
     fn exchange_with_helper(&self, request: &Value) -> Result<Value, String> {
         let mut slot = self.helper.lock().map_err(|_| "iPhone companion service is busy.".to_string())?;
         if let Some(proc) = slot.as_mut() && proc.child.try_wait().map_err(|e| e.to_string())?.is_some() { *slot = None; }
@@ -252,7 +235,6 @@ impl PhoneCompanionRuntime {
         }
         slot.as_mut().ok_or_else(|| "iPhone companion helper unavailable.".to_string())?.exchange(request)
     }
-
     pub fn ensure_drain_loop(self: &Arc<Self>, runtime: Arc<CloakRuntime>) {
         let Ok(mut started) = self.drain_started.lock() else { return; };
         if *started { return; }
@@ -267,7 +249,6 @@ impl PhoneCompanionRuntime {
             }
         });
     }
-
     async fn drain_pending_callbacks(&self, runtime: &Arc<CloakRuntime>) {
         for _ in 0..16 {
             let mut handled_any = false;
@@ -292,9 +273,7 @@ impl PhoneCompanionRuntime {
             if !handled_any { break; }
         }
     }
-
     fn helper_command(&self, payload: Value) -> Result<Value, String> { self.exchange_with_helper(&payload) }
-
     pub fn send_stream_chunk(&self, ticket: &str, text: &str) -> bool {
         if text.is_empty() { return true; }
         self.helper_command(json!({ "command": "companion-stream-chunk", "id": ticket, "text": text }))
@@ -302,7 +281,6 @@ impl PhoneCompanionRuntime {
             .and_then(|v| v.get("ok").and_then(Value::as_bool))
             .unwrap_or(false)
     }
-
     fn empty_status(
         &self, available: bool, device_name: String, detected_lan_origin: Option<String>,
         saved_tailscale_origin: Option<String>, fingerprint: String, problem: Option<String>,
@@ -314,18 +292,15 @@ impl PhoneCompanionRuntime {
             devices: Vec::new(), problem,
         }
     }
-
     async fn run_cmd(self: &Arc<Self>, payload: Value) -> Result<Value, AppError> {
         let c = Arc::clone(self);
         tokio::task::spawn_blocking(move || c.helper_command(payload))
             .await.map_err(|e| AppError::Runtime(e.to_string()))?.map_err(AppError::Runtime)
     }
-
     async fn run_cmd_and_status(self: &Arc<Self>, runtime: &Arc<CloakRuntime>, payload: Value, start_if_unpaired: bool, sync_wallets: bool) -> Result<PhoneCompanionStatusDto, AppError> {
         self.run_cmd(payload).await?;
         Ok(self.status(runtime, start_if_unpaired, sync_wallets).await)
     }
-
     pub async fn status(self: &Arc<Self>, runtime: &Arc<CloakRuntime>, start_if_unpaired: bool, sync_wallets: bool) -> PhoneCompanionStatusDto {
         self.ensure_drain_loop(Arc::clone(runtime));
         let (available, device_name, lan, ts, fp) = (
@@ -362,7 +337,6 @@ impl PhoneCompanionRuntime {
         }
     }
 }
-
 async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanionRequest) -> (u16, Option<Vec<u8>>) {
     match req.operation.as_str() {
         "wallets-summary" => match build_redacted_wallet_summary(runtime).await {
@@ -441,20 +415,26 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
         _ => (404, None),
     }
 }
-
 fn desktop_platform_wire_name() -> &'static str {
     if cfg!(windows) { "windows" } else if cfg!(target_os = "linux") { "linux" } else if cfg!(target_os = "macos") { "macos" } else { "unknown" }
 }
-
 pub fn local_chat_route_wire_name() -> &'static str {
     if cfg!(windows) { "cloak_windows_local" }
     else if cfg!(target_os = "linux") { "cloak_linux_local" }
     else { "cloak_mac_local" }
 }
-
+fn desktop_keyboard_presence(runtime: &Arc<CloakRuntime>) -> (bool, u64) {
+    if runtime.phone_companion.app_handle().is_some_and(|app| app.webview_windows().values().any(|w| w.is_focused().unwrap_or(false))) {
+        return (true, 0);
+    }
+    let idle = runtime.door_state.list_recent_activity().first()
+        .map(|e| (Utc::now() - e.timestamp).num_seconds().max(0) as u64).unwrap_or(60);
+    (idle < 45, idle)
+}
 fn build_control_status_json(runtime: &Arc<CloakRuntime>) -> Value {
     let cfg = runtime.door_state.config();
     let app_count = runtime.door_state.list_apps().len();
+    let (active_at_keyboard, idle_seconds) = desktop_keyboard_presence(runtime);
     json!({
         "version": 1,
         "platform": desktop_platform_wire_name(),
@@ -462,6 +442,8 @@ fn build_control_status_json(runtime: &Arc<CloakRuntime>) -> Value {
         "securityProfile": security_profile_wire_name(cfg.security_profile()),
         "appsPaused": cfg.door_paused,
         "connectedAppCount": app_count,
+        "activeAtKeyboard": active_at_keyboard,
+        "idleSeconds": idle_seconds,
         "earn": {
             "providers": [
                 {
@@ -481,14 +463,12 @@ fn build_control_status_json(runtime: &Arc<CloakRuntime>) -> Value {
         "updatedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
     })
 }
-
 pub fn note_darkbloom_yield_for_mesh_turn(operation: &str, requested: bool) -> bool {
     if requested {
         session_log::note("mesh", format!("Darkbloom idle-earn yield hook invoked for mesh {operation}"));
     }
     false
 }
-
 fn handle_mesh_models(runtime: &Arc<CloakRuntime>) -> (u16, Option<Vec<u8>>) {
     let Ok(enhanced) = runtime.local_models_enhanced_internal() else { return (503, None); };
     let loaded_id = runtime.managed_llama.status().model_id;
@@ -508,7 +488,6 @@ fn handle_mesh_models(runtime: &Arc<CloakRuntime>) -> (u16, Option<Vec<u8>>) {
         _ => (500, None),
     }
 }
-
 async fn handle_mesh_embeddings(runtime: &Arc<CloakRuntime>, payload: Option<&Value>) -> (u16, Option<Vec<u8>>) {
     let Some(body) = payload.and_then(|v| serde_json::to_vec(v).ok()) else { return (400, None); };
     let base = runtime.managed_llama.status().base_url
@@ -523,7 +502,6 @@ async fn handle_mesh_embeddings(runtime: &Arc<CloakRuntime>, payload: Option<&Va
         Err(e) => (503, serde_json::to_vec(&json!({ "error": sanitize_model_label(&e.to_string()) })).ok()),
     }
 }
-
 async fn handle_mesh_door_bridge(runtime: &Arc<CloakRuntime>, op: &str, payload: Option<&Value>) -> (u16, Option<Vec<u8>>) {
     let Some(body) = payload.and_then(|v| serde_json::to_vec(v).ok()) else { return (400, None); };
     let crate::contract::DoorStateDto::Open { port } = runtime.door() else {
@@ -543,7 +521,6 @@ async fn handle_mesh_door_bridge(runtime: &Arc<CloakRuntime>, op: &str, payload:
         Err(_) => (503, serde_json::to_vec(&json!({ "error": "Local decision engine unreachable." })).ok()),
     }
 }
-
 async fn handle_remote_local_chat_turn(
     runtime: &Arc<CloakRuntime>,
     ticket: &str,
@@ -587,7 +564,6 @@ async fn handle_remote_local_chat_turn(
     });
     serde_json::to_vec(&body).map(|b| (200, Some(b))).unwrap_or((500, None))
 }
-
 pub(crate) async fn build_redacted_wallet_summary(runtime: &Arc<CloakRuntime>) -> Result<Value, String> {
     let cfg = runtime.door_state.config();
     let (profile, device_name, generated_at) = (cfg.security_profile(), device_display_name(), Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true));
@@ -639,7 +615,6 @@ pub(crate) async fn build_redacted_wallet_summary(runtime: &Arc<CloakRuntime>) -
     }
     Ok(payload)
 }
-
 #[allow(clippy::too_many_arguments)]
 fn build_wallet_summary_json(
     device_name: &str, generated_at: &str, security_profile: &str,
@@ -666,26 +641,22 @@ fn build_wallet_summary_json(
             "noteCount": 0, "shieldedBalanceText": Value::Null, "isAvailable": false }
     })
 }
-
 fn build_restricted_wallet_summary_json(device_name: &str, generated_at: &str, profile: SecurityProfile) -> Value {
     build_wallet_summary_json(
         device_name, generated_at, security_profile_wire_name(profile), 0, "$0.00", false,
         ("disabled", None, 0, 0, 0), ("disabled", "wallet", None), ("disabled", "wallet", None, 0), ("disabled", None, 0, 0),
     )
 }
-
 // Pure helpers
 pub fn security_profile_wire_name(profile: SecurityProfile) -> &'static str {
     match profile { SecurityProfile::LocalOnly => "localOnly", SecurityProfile::AnonCloud => "anonCloud", SecurityProfile::PrivateCloud => "privateCloud" }
 }
-
 pub fn derive_companion_fingerprint(key: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(b"cloak-companion-public-fp-v1:");
     h.update(key);
     hex::encode(&h.finalize()[..8])
 }
-
 pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
     for probe in ["1.1.1.1:80", "192.168.0.1:80", "10.0.0.1:80", "172.16.0.1:80"] {
         let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else { continue; };
@@ -695,15 +666,12 @@ pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
     }
     None
 }
-
 pub fn detect_primary_lan_origin(port: u16) -> Option<String> { detect_primary_lan_ipv4().map(|ip| format!("http://{ip}:{port}")) }
-
 pub fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
     if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_multicast() { return false; }
     let [a, b, _, _] = ip.octets();
     a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168) || (a == 100 && (64..=127).contains(&b))
 }
-
 pub fn is_valid_tailscale_origin(raw: &str) -> bool {
     let t = raw.trim();
     if t.is_empty() || t.len() > 512 { return false; }
@@ -712,12 +680,10 @@ pub fn is_valid_tailscale_origin(raw: &str) -> bool {
         && p.fragment().is_none() && matches!(p.path(), "" | "/")
         && p.host_str().is_some_and(|h| { let l = h.to_ascii_lowercase(); l.ends_with(".ts.net") && l.len() > ".ts.net".len() })
 }
-
 pub fn compute_vault_envelope_sha256(env: &VaultEnvelope) -> String {
     let canonical = format!("{}|{}|{}|{}|{}|{}", env.format, env.version, env.kdf, env.rounds, env.salt_base64, env.ciphertext_base64);
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
-
 pub fn contains_forbidden_leak(raw: &str) -> bool {
     let norm = raw.to_ascii_lowercase().replace("\\/", "/").replace("\\\\", "/").replace('\\', "/");
     const FRAGS: &[&str] = &[
@@ -728,25 +694,20 @@ pub fn contains_forbidden_leak(raw: &str) -> bool {
     if FRAGS.iter().any(|f| norm.contains(f)) { return true; }
     raw.as_bytes().windows(66).any(|w| w[0] == b'0' && matches!(w[1], b'x' | b'X') && w[2..].iter().all(u8::is_ascii_hexdigit))
 }
-
 fn sanitized_address(raw: Option<&str>) -> Option<String> { raw.filter(|a| is_valid_evm_address(a)).map(str::to_string) }
-
 fn sanitize_model_label(raw: &str) -> String {
     let t = raw.trim();
     if t.is_empty() || contains_forbidden_leak(t) { return "Local Model".to_string(); }
     t.rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).unwrap_or("Local Model").chars().take(120).collect()
 }
-
 fn device_display_name() -> String {
     let fallback = if cfg!(windows) { "Cloak on Windows" } else if cfg!(target_os = "linux") { "Cloak on Linux" } else { "Cloak Desktop" };
     let name = crate::platform_io::host_device_name(fallback);
     if contains_forbidden_leak(&name) { fallback.to_string() } else { name }
 }
-
 fn wallet_kind_wire_name(kind: WalletKind) -> &'static str {
     match kind { WalletKind::Venice => "venice", WalletKind::Surplus => "surplus", WalletKind::Tempo => "tempo", WalletKind::Arc => "arc" }
 }
-
 fn build_guardian_bundle_value(entries: &[VaultEntry], passphrase: &str, device_name: &str, rounds: u32) -> Result<Value, AppError> {
     let now = Utc::now();
     let sealed_bytes = WalletRecoveryVault::seal(entries, passphrase, rounds, now).map_err(|e| AppError::Vault(e.to_string()))?;
@@ -768,10 +729,8 @@ fn build_guardian_bundle_value(entries: &[VaultEntry], passphrase: &str, device_
     }
     Ok(bundle)
 }
-
 // Tauri v2 IPC Commands (Shared Windows + Linux)
 tauri_rt_cmd!(pub get_phone_companion_status(sync_wallets: Option<bool>) -> PhoneCompanionStatusDto, |rt| Ok(rt.phone_companion.status(rt, false, sync_wallets.unwrap_or(false)).await));
-
 tauri_rt_cmd!(pub create_phone_pairing_invite(tailscale_origin: Option<String>) -> PhonePairingInviteDto, |rt| {
     rt.phone_companion.ensure_drain_loop(Arc::clone(rt));
     let clean_ts = match tailscale_origin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -796,7 +755,6 @@ tauri_rt_cmd!(pub create_phone_pairing_invite(tailscale_origin: Option<String>) 
         expires_at: res.get("expiresAt").and_then(Value::as_str).unwrap_or_default().to_string(),
     })
 });
-
 tauri_rt_cmd!(pub approve_phone_pairing(request_id: String) -> PhoneCompanionStatusDto, |rt| {
     rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "approve", "id": request_id }), true, true).await
 });
@@ -837,11 +795,9 @@ tauri_rt_cmd!(pub pair_mesh_peer(peer: MeshPeerConfig) -> MeshPeerConfig, |rt| {
 tauri_rt_cmd!(pub unpair_mesh_peer(peer_id: String) -> bool, |rt| {
     rt.mesh_peers.unpair(peer_id.trim()).map_err(|e| AppError::InvalidInput(e.to_string()))
 });
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn validates_tailscale_origins_strictly() {
         for ok in ["https://workstation.tail1234.ts.net", "https://pc.tail1234.ts.net:8443/"] { assert!(is_valid_tailscale_origin(ok)); }
@@ -849,13 +805,11 @@ mod tests {
             assert!(!is_valid_tailscale_origin(bad));
         }
     }
-
     #[test]
     fn validates_usable_lan_ipv4_addresses() {
         for ip in [(192,168,1,42), (10,0,12,5), (172,20,1,8), (100,101,102,103)] { assert!(is_usable_lan_ipv4(Ipv4Addr::new(ip.0, ip.1, ip.2, ip.3))); }
         for ip in [(127,0,0,1), (169,254,1,1), (8,8,8,8)] { assert!(!is_usable_lan_ipv4(Ipv4Addr::new(ip.0, ip.1, ip.2, ip.3))); }
     }
-
     #[test]
     fn leak_guard_blocks_windows_linux_macos_paths_and_private_keys() {
         for bad in [r"C:\Users\alice\AppData\Local\Cloak", r#"{"model":"C:\\Users\\alice\\qwen.gguf"}"#, "/home/alice/.config/regents-cloak",
@@ -864,14 +818,12 @@ mod tests {
         }
         assert!(!contains_forbidden_leak("0x71C7656EC7ab88b098defB751B7401B5f6d8976F") && !contains_forbidden_leak("Workstation-Win11"));
     }
-
     #[test]
     fn fingerprint_is_16_lowercase_hex_chars() {
         let fp = derive_companion_fingerprint(&[0x42u8; 32]);
         assert_eq!(fp.len(), 16);
         assert!(fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     }
-
     #[test]
     fn guardian_bundle_checksum_and_redaction_match_handoff_and_ios() {
         let entry = |kind, key: &str| {
@@ -888,7 +840,6 @@ mod tests {
         assert_eq!(bundle["envelopeSHA256"].as_str().unwrap(), compute_vault_envelope_sha256(&env));
         assert!(!contains_forbidden_leak(&serde_json::to_string(&bundle).unwrap()));
     }
-
     #[test]
     fn restricted_security_profiles_disable_all_cloud_wallets() {
         for profile in [SecurityProfile::LocalOnly, SecurityProfile::AnonCloud] {
@@ -899,7 +850,6 @@ mod tests {
             assert!(!contains_forbidden_leak(&val.to_string()));
         }
     }
-
     #[test]
     fn local_chat_route_matches_current_platform() {
         let expected = if cfg!(windows) { "cloak_windows_local" }

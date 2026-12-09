@@ -52,7 +52,6 @@ macro_rules! tauri_emit_cmd {
 macro_rules! tauri_sync_cmd { ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? => $body:expr) => { #[tauri::command] $v fn $fn_name($($arg: $ty),*) $(-> $ret)? { $body } }; }
 #[allow(unused_macros)]
 macro_rules! tauri_async_cmd { ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? => $body:expr) => { #[tauri::command] $v async fn $fn_name($($arg: $ty),*) $(-> $ret)? { $body } }; }
-
 mod agent_tasks; mod attachments; mod chat_history; mod clipboard_guard; pub mod contract;
 mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds;
 mod library; mod local_memory; mod login_item; mod memory; mod near_traces; mod net_telemetry;
@@ -61,7 +60,6 @@ mod recipes; mod regents_account; mod rewording; mod session_log; mod shielded_h
 mod shielded_phase3; mod shielded_wallet; mod supertonic; mod trust_proofs;
 mod wallet_vault; mod websites; mod workspace_agent; mod workspace_media; mod workspace_voice;
 mod zcash_vault; mod zcash_wallet;
-
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,7 +68,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use chrono::Utc;
 use cloak_core::{
-    AgentAutoWirer, ArcBridgeJournal, BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind,
+    AgentAutoWirer, ArcBridgeJournal, BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind, HermesModelProfile, TargetShell,
     BridgeTransferJournal, BridgeTransferRecord, ChainBalanceInputs, ChainBalanceSummary,
     CloakConfig, CloudSpendSummary, ConnectedAppPolicy, ConnectedAppRecord, CoverTrafficPolicy,
     CrossRailBridgePolicy, CrossRailBridgeViolation, DEFAULT_DOOR_PORT,
@@ -132,7 +130,6 @@ use crate::contract::{
     normalize_bridge_status, parse_network_id, takes_response_effort,
 };
 use crate::control::{Control, Part};
-
 const EVENT_STATE_CHANGED: &str = "cloak://state-changed";
 const EVENT_APPS_CHANGED: &str = "cloak://apps-changed";
 const EVENT_ACTIVITY_CHANGED: &str = "cloak://activity-changed";
@@ -164,7 +161,6 @@ const REVIEW_CHANGED: &str = "The text, route, or context changed after preview.
 const NO_BACKUP_FILE: &str = "Choose a backup file.";
 const PROJECT_GONE: &str = "That project is no longer saved.";
 const APP_GONE: &str = "That app is no longer connected.";
-
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error("Cloak needs to restart. Quit Cloak, then open it again.")]
@@ -182,7 +178,6 @@ pub enum AppError {
     #[error("Cloak couldn't open that window. Try again.")]
     Window,
 }
-
 impl From<tokio::task::JoinError> for AppError {
     fn from(_: tokio::task::JoinError) -> Self { Self::Runtime("Cloak was interrupted. Try again.".to_string()) }
 }
@@ -192,20 +187,16 @@ impl From<tauri::Error> for AppError {
 impl serde::Serialize for AppError {
     fn serialize<S: serde::ser::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_str(&self.to_string()) }
 }
-
 pub(crate) fn lock_state<T>(m: &Mutex<T>) -> Result<MutexGuard<'_, T>, AppError> { m.lock().map_err(|_| AppError::StateLock) }
-
 fn logged<E: std::fmt::Debug + std::fmt::Display>(part: &'static str, kind: fn(String) -> AppError) -> impl Fn(E) -> AppError {
     move |error| { session_log::note(part, format!("{error:?}")); kind(error.to_string()) }
 }
-
 fn note_failure(part: &'static str, failure: &cloak_door::DoorFailure) {
     session_log::note(part, match failure.detail.as_str() {
         "" => failure.code.to_string(),
         detail => format!("{}: {detail}", failure.code),
     });
 }
-
 async fn near_client() -> Result<NearSidecarClient, cloak_door::DoorFailure> {
     let (reason, detail) = match pins::checked(pins::NEAR, locate_near_sidecar()).await {
         Ok(helper) => return Ok(NearSidecarClient::new(helper)),
@@ -214,9 +205,7 @@ async fn near_client() -> Result<NearSidecarClient, cloak_door::DoorFailure> {
     let code = match reason { cloak_core::control::Reason::PartChanged => "near_sidecar_changed", _ => "near_sidecar_missing" };
     Err(cloak_door::DoorFailure::new(reqwest::StatusCode::SERVICE_UNAVAILABLE, code, reason.to_string()).with_detail(detail))
 }
-
 type Helper = Arc<tokio::sync::Mutex<Option<Arc<SenderSidecarClient>>>>;
-
 async fn start_helper(helper: Helper, data_dir: PathBuf) -> Result<Arc<SenderSidecarClient>, cloak_door::DoorFailure> {
     let mut running = helper.lock().await;
     if let Some(started) = running.as_ref() { return Ok(Arc::clone(started)); }
@@ -231,17 +220,14 @@ async fn start_helper(helper: Helper, data_dir: PathBuf) -> Result<Arc<SenderSid
     *running = Some(Arc::clone(&started));
     Ok(started)
 }
-
 fn noted<E: std::fmt::Debug>(part: &'static str, words: &'static str) -> impl Fn(E) -> String {
     move |error| { session_log::note(part, format!("{error:?}")); words.to_string() }
 }
-
 #[derive(Debug, Clone)]
 struct CachedBridgeQuote {
     origin: BridgeAsset, destination: BridgeAsset, recipient: String,
     quote: RelayBridgeQuote, fee_usd: String, amount_micros: Option<u64>,
 }
-
 pub struct CloakRuntime {
     data_dir: PathBuf, home_dir: PathBuf, door_state: DoorState,
     local_upstream: Arc<LoopbackUpstreamAdapter>, composite_upstream: Arc<CompositeUpstreamAdapter>,
@@ -280,9 +266,7 @@ pub struct CloakRuntime {
     app_handle: std::sync::OnceLock<AppHandle>,
     vm_memory_reclaimed: AtomicBool,
 }
-
 pub(crate) struct HeavyLeaseGuard { governor: Arc<cloak_core::MemoryGovernor>, kind: cloak_core::HeavyModelKind }
-
 impl HeavyLeaseGuard {
     pub(crate) fn acquire(
         governor: Arc<cloak_core::MemoryGovernor>,
@@ -302,11 +286,9 @@ impl HeavyLeaseGuard {
         (Self { governor, kind }, plan)
     }
 }
-
 impl Drop for HeavyLeaseGuard {
     fn drop(&mut self) { self.governor.release_heavy(self.kind, Instant::now()); }
 }
-
 pub(crate) fn open_kv_cache_for_dir(data_dir: &Path) -> EncryptedKvCache {
     const KV_KEY_DOMAIN: &[u8] = b"regents-cloak/kv-cache-key/v1";
     let dir = EncryptedKvCache::default_dir(data_dir);
@@ -327,16 +309,13 @@ pub(crate) fn open_kv_cache_for_dir(data_dir: &Path) -> EncryptedKvCache {
     EncryptedKvCache::open(&dir, DEFAULT_KV_CACHE_MAX_BYTES, mode)
         .unwrap_or_else(|_| EncryptedKvCache::open(std::env::temp_dir().join("cloak-kv-cache-fallback"), DEFAULT_KV_CACHE_MAX_BYTES, KvCacheKeyMode::Ephemeral).expect("open fallback kv cache"))
 }
-
 pub(crate) fn inspect_gguf_file(path: &Path) -> Result<GgufMetadata, cloak_core::GgufError> { parse_gguf_header_path(path) }
-
 pub(crate) fn extract_gguf_capabilities(weights_path: Option<&Path>, has_mmproj: bool, has_drafters: bool) -> Vec<String> {
     let mut caps = weights_path.and_then(|p| inspect_gguf_file(p).ok()).map(|m| m.capabilities).unwrap_or_default();
     if has_mmproj && !caps.iter().any(|c| c == "vision") { caps.push("vision".into()); }
     if has_drafters && !caps.iter().any(|c| c == "speculative") { caps.push("speculative".into()); }
     caps
 }
-
 fn build_custom_override_model_dto(ov: &UserModelOverride, path: &Path, pinned: bool) -> GgufModelStatusDto {
     let installed = path.is_file();
     let total_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -360,7 +339,6 @@ fn build_custom_override_model_dto(ov: &UserModelOverride, path: &Path, pinned: 
         is_user_override: true,
     }
 }
-
 pub(crate) fn require_clearnet_allowed(profile: SecurityProfile, feature: &str) -> Result<(), AppError> {
     match profile {
         SecurityProfile::PrivateCloud => Ok(()),
@@ -372,14 +350,12 @@ pub(crate) fn require_clearnet_allowed(profile: SecurityProfile, feature: &str) 
         ))),
     }
 }
-
 pub(crate) fn linux_llama_bwrap_wrapper_path() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     { Some(storage::default_runtime_dir().join("llama-bwrap-wrapper.sh")) }
     #[cfg(not(target_os = "linux"))]
     { None }
 }
-
 pub(crate) fn maybe_wrap_llama_with_bwrap(worker: &Path, models_dir: &Path) -> PathBuf {
     #[cfg(target_os = "linux")]
     {
@@ -422,10 +398,8 @@ pub(crate) fn maybe_wrap_llama_with_bwrap(worker: &Path, models_dir: &Path) -> P
     #[cfg(not(target_os = "linux"))]
     { let _ = models_dir; worker.to_path_buf() }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DownloadStop { Pause, Cancel }
-
 impl CloakRuntime {
     pub fn open_default() -> Self {
         Self::open_in_dir(storage::default_data_dir(), storage::user_home_dir().unwrap_or_else(|| PathBuf::from(".")))
@@ -635,6 +609,8 @@ impl CloakRuntime {
     fn save_config_and_sync(&self, cfg: &CloakConfig) -> Result<(), AppError> {
         self.workspace_runs.invalidate();
         self.composite_upstream.sync_from_config(cfg);
+        let base = format!("http://127.0.0.1:{}", cfg.door_port);
+        let _ = AgentAutoWirer::sync_hermes_profile(&base, &format!("{base}/v1"), &HermesModelProfile::from_config(cfg), &self.home_dir);
         self.door_nudge.notify_one();
         cfg.save(&self.config_path()).map_err(|_| AppError::Storage("Couldn't save your settings. Check free space, then try again.".to_string()))
     }
@@ -1029,7 +1005,8 @@ impl CloakRuntime {
             links.insert(spec.id.to_string(), id);
         }
         let backups = self.backups_dir();
-        let outcome = AgentAutoWirer::wire(&detected, &base_url, &openai_base_url, &created.one_time_api_key, &self.home_dir, Some(&backups))
+        let hp = (spec.id == "hermes").then(|| HermesModelProfile::from_config(&self.door_state.config()));
+        let outcome = AgentAutoWirer::wire_with_options(&detected, &base_url, &openai_base_url, &created.one_time_api_key, &self.home_dir, Some(&backups), TargetShell::current(), hp.as_ref())
             .map_err(logged("apps", AppError::AgentWire))?;
         Ok(outcome)
     }
@@ -1430,7 +1407,6 @@ impl CloakRuntime {
         self.phase3_status_for_vm(self.hyperv_supervisor.stop())
     }
 }
-
 fn wallet_kind_for_asset(asset: BridgeAsset) -> Option<WalletKind> {
     match asset {
         BridgeAsset::ArcUsdc => Some(WalletKind::Arc),
@@ -1439,15 +1415,12 @@ fn wallet_kind_for_asset(asset: BridgeAsset) -> Option<WalletKind> {
         BridgeAsset::EthereumEth => None,
     }
 }
-
 fn missing_bridge_wallet(asset: BridgeAsset) -> AppError {
     AppError::Bridge(format!("Create or open your {} wallet in Private Cloud first.", asset.short_label()))
 }
-
 fn format_key_fingerprint(sha256_hex: &str) -> String {
     format!("cloak-•••{}", sha256_hex.chars().take(6).collect::<String>())
 }
-
 fn enforce_core_profile_invariants(cfg: &mut CloakConfig) {
     let profile = cfg.security_profile();
     if profile.enforces_tor_and_cover() {
@@ -1461,7 +1434,6 @@ fn enforce_core_profile_invariants(cfg: &mut CloakConfig) {
     if !profile.allows_boundless_attribution() { cfg.firewall_snapshot.boundless_attribution = false; }
     if !profile.allows_route(cfg.default_route) { cfg.default_route = DoorRoute::Local; }
 }
-
 pub fn scrub_with_cloak_core(text: &str, mask_entities: bool, private_words_csv: &str) -> ScrubPreviewResult {
     let mut secret_kinds = Vec::new();
     for f in PrivacyShield::detect_secrets(text) {
@@ -1473,7 +1445,6 @@ pub fn scrub_with_cloak_core(text: &str, mask_entities: bool, private_words_csv:
         secret_kinds, entity_count: result.entity_count,
     }
 }
-
 fn sync_tray_and_emit(app: &AppHandle, snapshot: &AppStateSnapshot) {
     if let (Some(tray), Some(rt), Some(shown)) = (app.tray_by_id(TRAY_ID), app.try_state::<Arc<CloakRuntime>>(), app.try_state::<TrayShown>()) {
         let contents = tray_contents(&rt, snapshot);
@@ -1484,9 +1455,7 @@ fn sync_tray_and_emit(app: &AppHandle, snapshot: &AppStateSnapshot) {
     }
     let _ = app.emit(EVENT_STATE_CHANGED, snapshot);
 }
-
 tauri_rt_cmd!(get_app_state() -> AppStateSnapshot, |rt| Ok(rt.snapshot()));
-
 #[tauri::command]
 async fn set_security_profile(
     profile: SecurityProfile, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
@@ -1512,7 +1481,6 @@ async fn set_security_profile(
     let snapshot = emit_snapshot(&app, &runtime);
     Ok(snapshot)
 }
-
 #[tauri::command]
 async fn apply_firewall_preset(
     preset: FirewallPreset, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
@@ -1531,7 +1499,6 @@ async fn apply_firewall_preset(
     if tor_changed { let _ = app.emit(EVENT_TOR_CHANGED, ()); }
     Ok(snapshot)
 }
-
 #[tauri::command]
 async fn update_firewall_rule(
     patch: FirewallRulePatch, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
@@ -1566,7 +1533,6 @@ async fn update_firewall_rule(
     if tor_patch_sent || updated.firewall_snapshot.token_tor != prev_tor { shielded_wallet.stop_session().await; }
     Ok(emit_snapshot(&app, &runtime))
 }
-
 tauri_rt_cmd!(get_neural_pii_status() -> NeuralPiiStatusSnapshot, |rt| Ok(rt.neural_pii.snapshot()));
 tauri_emit_cmd!(download_neural_pii_model() -> NeuralPiiStatusSnapshot, |app, rt| {
     require_clearnet_allowed(rt.door_state.config().security_profile(), "Smart masking model download")?;
@@ -1589,19 +1555,16 @@ tauri_emit_cmd!(update_spend_policy(patch: SpendPolicyPatch) -> AppStateSnapshot
     };
     update_cfg_and_emit(&app, rt, |cfg| cfg.apply_spend_policy_patch(core_patch))
 });
-
 fn emit_snapshot(app: &AppHandle, runtime: &CloakRuntime) -> AppStateSnapshot {
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(app, &snapshot);
     snapshot
 }
-
 fn update_cfg_and_emit(app: &AppHandle, runtime: &CloakRuntime, mutate: impl FnOnce(&mut CloakConfig)) -> Result<AppStateSnapshot, AppError> {
     let updated = runtime.door_state.update_config(mutate);
     runtime.save_config_and_sync(&updated)?;
     Ok(emit_snapshot(app, runtime))
 }
-
 #[tauri::command]
 async fn update_settings(patch: contract::AppSettingsPatch, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
     if let Some(Some(pct)) = patch.surplus_min_discount_pct && !(1..=99).contains(&pct) {
@@ -1646,7 +1609,6 @@ async fn update_settings(patch: contract::AppSettingsPatch, app: AppHandle, runt
     if check_updates { tauri::async_runtime::spawn(look_for_update(app.clone())); }
     Ok(snap)
 }
-
 fn choose_quick_bar_shortcut(app: &AppHandle, runtime: &CloakRuntime, shortcut: Option<String>) -> Result<(), AppError> {
     let keys = app.global_shortcut();
     let saved = runtime.door_state.config().quick_bar_shortcut;
@@ -1668,7 +1630,6 @@ fn choose_quick_bar_shortcut(app: &AppHandle, runtime: &CloakRuntime, shortcut: 
     *lock_state(&runtime.quick_bar_refusal)? = refusal;
     Ok(())
 }
-
 async fn look_for_update(app: AppHandle) {
     let runtime = app.state::<Arc<CloakRuntime>>();
     let profile = runtime.door_state.config().security_profile();
@@ -1685,7 +1646,6 @@ async fn look_for_update(app: AppHandle) {
     if let Ok(mut slot) = runtime.update_found.lock() { *slot = update.map(|u| u.version); }
     emit_snapshot(&app, &runtime);
 }
-
 tauri_emit_cmd!(set_door_port(port: u16) -> AppStateSnapshot, |_app, rt| { rt.move_door(port)?; Ok(rt.snapshot()) });
 tauri_sync_cmd!(open_door_again(runtime: State<'_, Arc<CloakRuntime>>) => runtime.door_nudge.notify_one());
 tauri_emit_cmd!(clear_spend_receipts() -> AppStateSnapshot, |app, rt| {
@@ -1693,11 +1653,9 @@ tauri_emit_cmd!(clear_spend_receipts() -> AppStateSnapshot, |app, rt| {
     let _ = app.emit(EVENT_ACTIVITY_CHANGED, ());
     Ok(rt.snapshot())
 });
-
 tauri_rt_cmd!(get_cloud_spend_summary(timeframe: String, provider: String) -> CloudSpendSummary, |rt| {
     Ok(summarize_spend_receipts(&rt.door_state.all_spend_receipts(), &timeframe, &provider, Utc::now()))
 });
-
 #[tauri::command]
 async fn export_cloud_spend_report(format: String, timeframe: String, provider: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<Option<CloudSpendExportResultDto>, AppError> {
     let is_json = match format.trim().to_ascii_lowercase().as_str() {
@@ -1714,20 +1672,16 @@ async fn export_cloud_spend_report(format: String, timeframe: String, provider: 
     Ok(platform_io::save_owner_only_dialog(app, "Export Cloud Activity", file_name, filter_name, ext, bytes, "Couldn't write the activity export. Check free space and permissions.").await?
         .map(|file_name| CloudSpendExportResultDto { file_name, entry_count, format: ext.to_string() }))
 }
-
 #[tauri::command]
 async fn reveal_ledger_backup(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<(), AppError> {
     let backup = runtime.door_state.quarantined_spend_ledger().ok_or_else(|| AppError::NotFound("No spending ledger backup.".to_string()))?;
     app.opener().reveal_item_in_dir(&backup).map_err(|_| AppError::Runtime("Couldn't show the backup in File Explorer. Try again.".to_string()))
 }
-
 tauri_emit_cmd!(reset_spend_ledger() -> AppStateSnapshot, |_app, rt| { rt.door_state.recover_corrupt_spend_ledger(0); Ok(rt.snapshot()) });
-
 fn saved_project_id(cfg: &CloakConfig, raw: &str) -> Result<Uuid, AppError> {
     Uuid::parse_str(raw.trim()).ok().filter(|id| cfg.project_by_id(*id).is_some())
         .ok_or_else(|| AppError::InvalidInput(PROJECT_GONE.to_string()))
 }
-
 tauri_emit_cmd!(upsert_project_profile(input: ProjectProfileInputDto) -> AppStateSnapshot, |_app, rt| {
     let name = input.name.trim();
     if name.is_empty() { return Err(AppError::InvalidInput("Project name cannot be empty.".to_string())); }
@@ -1752,7 +1706,6 @@ tauri_emit_cmd!(upsert_project_profile(input: ProjectProfileInputDto) -> AppStat
     rt.save_config_and_sync(&updated)?;
     Ok(rt.snapshot())
 });
-
 tauri_emit_cmd!(delete_project_profile(project_id: String) -> AppStateSnapshot, |_app, rt| {
     let id = Uuid::parse_str(project_id.trim()).map_err(|_| AppError::InvalidInput(PROJECT_GONE.to_string()))?;
     let updated = rt.door_state.update_config(|cfg| {
@@ -1765,7 +1718,6 @@ tauri_emit_cmd!(delete_project_profile(project_id: String) -> AppStateSnapshot, 
     }
     Ok(rt.snapshot())
 });
-
 tauri_emit_cmd!(set_active_project_profile(project_id: Option<String>) -> AppStateSnapshot, |_app, rt| {
     let parsed = match project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Some(saved_project_id(&rt.door_state.config(), raw)?), None => None,
@@ -1774,7 +1726,6 @@ tauri_emit_cmd!(set_active_project_profile(project_id: Option<String>) -> AppSta
     rt.save_config_and_sync(&updated)?;
     Ok(rt.snapshot())
 });
-
 #[tauri::command]
 async fn restore_defaults(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
     choose_quick_bar_shortcut(&app, &runtime, CloakConfig::default().quick_bar_shortcut)?;
@@ -1785,9 +1736,7 @@ async fn restore_defaults(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>)
     let (moved, login, snapshot) = (runtime.move_door(DEFAULT_DOOR_PORT), login_item::turn(false).map(|_| ()), emit_snapshot(&app, &runtime));
     forgotten.and(moved).and(login).map(|()| snapshot)
 }
-
 tauri_rt_cmd!(smart_private_suggestions() -> Vec<SmartPrivateSuggestionDto>, |rt| rt.smart_private_suggestions().await);
-
 tauri_emit_cmd!(set_chat_model(route: DoorRoute, model: String) -> AppStateSnapshot, |_app, rt| {
     let model = model.trim().to_string();
     if !route.is_cloud() || model.is_empty() { return Err(AppError::InvalidInput("Pick a model for a cloud provider.".to_string())); }
@@ -1795,7 +1744,6 @@ tauri_emit_cmd!(set_chat_model(route: DoorRoute, model: String) -> AppStateSnaps
     rt.save_config_and_sync(&updated)?;
     Ok(rt.snapshot())
 });
-
 tauri_emit_cmd!(set_default_route(route: DoorRoute, smart_auto_failover: Option<bool>) -> AppStateSnapshot, |_app, rt| {
     if let Some(refusal) = rt.door_state.config().security_profile().route_refusal(route) {
         return Err(AppError::SecurityProfileBlocked(refusal));
@@ -1808,7 +1756,6 @@ tauri_emit_cmd!(set_default_route(route: DoorRoute, smart_auto_failover: Option<
     rt.save_config_and_sync(&updated)?;
     Ok(rt.snapshot())
 });
-
 blocking_rt_cmd!(detect_coding_tools() -> Vec<DetectedCodingTool>, |rt| {
     let base = format!("http://127.0.0.1:{}", rt.door_port());
     let mut combined = LocalToolDetector::detect_installed(&rt.home_dir, &base, &format!("{base}/v1"), None, true);
@@ -1816,14 +1763,12 @@ blocking_rt_cmd!(detect_coding_tools() -> Vec<DetectedCodingTool>, |rt| {
     for t in LocalToolDetector::detect_wsl_tools() { if seen.insert((t.id.clone(), t.wsl)) { combined.push(t); } }
     Ok(combined)
 });
-
 tauri_emit_cmd!(wire_coding_tool(tool_id: String) -> WireOutcome, |_app, rt| {
     let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.wire_coding_tool_internal(&tool_id)).await?
 });
 tauri_emit_cmd!(unwire_coding_tool(tool_id: String) -> bool, |_app, rt| {
     let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.unwire_coding_tool_internal(&tool_id)).await?
 });
-
 tauri_rt_cmd!(test_door_connection() -> DoorConnectionCheck, |rt| {
     let (cfg, port) = (rt.door_state.config(), rt.door_port());
     let live = verify_door_connection(port, None).await;
@@ -1842,13 +1787,10 @@ tauri_rt_cmd!(test_door_connection() -> DoorConnectionCheck, |rt| {
         summary: format!("200 OK · {}ms · 127.0.0.1:{port} · {shield}", live.latency_ms),
     })
 });
-
 tauri_rt_cmd!(list_connected_apps() -> Vec<ConnectedAppDto>, |rt| Ok(rt.list_connected_apps_dto()));
-
 fn parse_app_id(raw: &str) -> Result<Uuid, AppError> {
     Uuid::parse_str(raw.trim()).map_err(|_| AppError::InvalidInput(APP_GONE.to_string()))
 }
-
 tauri_emit_cmd!(create_connected_app(name: String) -> CreatedAppResponse, |_app, rt| {
     let trimmed = name.trim().to_string();
     if trimmed.is_empty() { return Err(AppError::InvalidInput("App name cannot be empty.".to_string())); }
@@ -1880,10 +1822,8 @@ tauri_emit_cmd!(set_app_rules(app_id: String, rules: AppRulesDto) -> (), |_app, 
         p.is_paused = rules.paused;
     })
 });
-
 tauri_rt_cmd!(list_recent_activity() -> Vec<ActivityEntryDto>, |rt| Ok(rt.merged_recent_activity()));
 tauri_rt_cmd!(scrub_preview(text: String, mask_entities: bool) -> ScrubPreviewResult, |rt| Ok(rt.scrub_text(&text, mask_entities)));
-
 #[tauri::command]
 async fn send_chat_turn(request: ChatTurnRequest, on_reply: Channel<String>, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<ChatTurnResponse, AppError> {
     let turn = request.turn_id;
@@ -1893,18 +1833,14 @@ async fn send_chat_turn(request: ChatTurnRequest, on_reply: Channel<String>, app
     lock_state(&runtime.chat_turns)?.remove(&turn);
     response
 }
-
 tauri_rt_cmd!(stop_chat_turn(turn_id: Uuid) -> (), |rt| {
     if let Some(stop) = lock_state(&rt.chat_turns)?.get(&turn_id) { stop.send_replace(true); }
     Ok(())
 });
-
 async fn stop_pressed(mut stopped: watch::Receiver<bool>) { let _ = stopped.wait_for(|s| *s).await; }
-
 async fn unless_stopped<T>(stopped: &watch::Receiver<bool>, work: impl Future<Output = T>) -> Option<T> {
     tokio::select! { biased; () = stop_pressed(stopped.clone()) => None, done = work => Some(done) }
 }
-
 tauri_rt_cmd!(review_chat_turn(request: ChatTurnRequest) -> ChatTurnReviewDto, |rt| {
     if request.route == DoorRoute::Local { return Err(AppError::InvalidInput("Local AI requests stay on this PC.".to_string())); }
     let cfg = rt.door_state.config();
@@ -1928,12 +1864,10 @@ tauri_rt_cmd!(review_chat_turn(request: ChatTurnRequest) -> ChatTurnReviewDto, |
         cost_estimate, degraded_privacy_reason: cloud.degraded_privacy_reason,
     })
 });
-
 struct PreparedTurn<'r> {
     prompt: &'r str, history: &'r [ChatHistoryMessage],
     rag_hits: Vec<cloak_core::RagHit>, rag_context: Option<String>, scrub: ScrubPreviewResult,
 }
-
 async fn prepare_turn<'r>(request: &'r ChatTurnRequest, cfg: &CloakConfig, runtime: &Arc<CloakRuntime>) -> Result<PreparedTurn<'r>, AppError> {
     let trimmed = request.prompt.trim();
     let has_local_images = request.route == DoorRoute::Local
@@ -1962,7 +1896,6 @@ async fn prepare_turn<'r>(request: &'r ChatTurnRequest, cfg: &CloakConfig, runti
     let scrub = scrub_with_cloak_core(&scan, cfg.firewall_snapshot.mask_entities, &cfg.effective_private_words(None));
     Ok(PreparedTurn { prompt, history, rag_hits, rag_context, scrub })
 }
-
 fn sent_text<'r>(route: DoorRoute, written: &'r str, wording: &'r TurnWording, rewrite_mode: FirewallRewriteMode, profile: SecurityProfile) -> Result<&'r str, AppError> {
     let locked = || AppError::SecurityProfileBlocked(format!("Prompt rewriting is locked ON with the '{}' security profile.", profile.title()));
     match wording {
@@ -1976,14 +1909,11 @@ fn sent_text<'r>(route: DoorRoute, written: &'r str, wording: &'r TurnWording, r
         TurnWording::AsWritten => Err(AppError::InvalidInput("Rewording is on, so this message goes only once it is reworded on this PC.".to_string())),
     }
 }
-
 struct CloudRequest {
     body: Vec<u8>, masked_count: usize, redaction_map: RedactionMap, restores: bool,
     sent: SentRequestDto, fingerprint: String, pays: VenicePays, degraded_privacy_reason: Option<String>,
 }
-
 enum CloudPrepareOutcome { Ready(Box<CloudRequest>), NeuralPiiBlocked { reason: String, message: String } }
-
 fn prepare_cloud_request(request: &ChatTurnRequest, cfg: &CloakConfig, turn: &PreparedTurn, neural_pii: &cloak_core::NeuralPiiManager) -> Result<CloudPrepareOutcome, AppError> {
     let scrub_secrets = request.allow_scrub_and_send && turn.scrub.secret_count > 0;
     let messages = cloud_chat_messages(None, turn.history, turn.prompt, scrub_secrets);
@@ -2027,33 +1957,26 @@ fn prepare_cloud_request(request: &ChatTurnRequest, cfg: &CloakConfig, turn: &Pr
         degraded_privacy_reason: protected.degraded_privacy_reason,
     })))
 }
-
 fn request_fingerprint(sent: &SentRequestDto, body: &[u8]) -> String {
     let mut bytes = format!("{:?} {} {}\n", sent.route, sent.via_tor, sent.spending_method).into_bytes();
     bytes.extend_from_slice(body);
     sha256_hex(&bytes)
 }
-
 fn matches_review(request: &ChatTurnRequest, cloud: &CloudRequest) -> bool {
     request.reviewed.as_ref().is_none_or(|r| *r == cloud.fingerprint)
 }
-
 fn secret_block_reason(scrub: &ScrubPreviewResult) -> String {
     let s = if scrub.secret_count == 1 { "1 secret".to_string() } else { format!("{} secrets", scrub.secret_count) };
     format!("Blocked before leaving this PC: detected {s} ({}). Scrub secrets or switch to Local AI.", scrub.secret_kinds.join(", "))
 }
-
 fn unreadable_message() -> AppError { AppError::InvalidInput("Could not read the outgoing message.".to_string()) }
-
 fn append_context_chips(g: &mut Vec<String>, masked_count: usize, citations: Option<&[RagCitationDto]>) {
     if masked_count > 0 { g.push(masked_chip(masked_count)); }
     if let Some(c) = citations { g.push(citations_chip(c.len())); }
 }
-
 fn restore_bytes_if(restores: bool, bytes: Vec<u8>, map: &RedactionMap) -> (Vec<u8>, u32) {
     if restores { let (b, n) = PrivacyShield::restore_completion_json(&bytes, map); (b, n as u32) } else { (bytes, 0) }
 }
-
 #[allow(clippy::too_many_arguments)]
 fn make_chat_activity(
     id: &str, timestamp: &str, route: DoorRoute, model: &str, status: &str,
@@ -2067,7 +1990,6 @@ fn make_chat_activity(
         privacy_mode, signature_status, redacted_wire_preview,
     }
 }
-
 async fn answer_chat_turn(
     request: ChatTurnRequest, on_reply: &Channel<String>, stopped: watch::Receiver<bool>,
     app: &AppHandle, runtime: &Arc<CloakRuntime>,
@@ -2490,7 +2412,6 @@ async fn answer_chat_turn(
         surplus_receipt: cloud.surplus_receipt, usage_receipt, degraded_privacy_reason, ..ChatTurnResponse::default()
     })
 }
-
 #[derive(Default)]
 struct CloudReply {
     reply: String, tokens: Option<Tokens>, venice_cost: Option<VeniceCost>, restored_count: u32,
@@ -2498,7 +2419,6 @@ struct CloudReply {
     near_signature: Option<NearSignatureDto>, attestation_summary: Option<String>,
     guarantees: Vec<String>, activity_summary: String, failure: Option<ChatTurnFailure>, stopped: bool,
 }
-
 impl CloudReply {
     fn completed(rail: &str, model: &str, answer: Option<String>, near_signature: Option<NearSignatureDto>, attestation_summary: Option<String>, guarantees: Vec<String>) -> Self {
         Self {
@@ -2520,18 +2440,15 @@ impl CloudReply {
         }
     }
 }
-
 fn transport_chip(via_tor: bool) -> String { if via_tor { "Over Tor" } else { "Direct connection" }.to_string() }
 fn masked_chip(n: usize) -> String { if n == 1 { "1 personal detail replaced".to_string() } else { format!("{n} personal details replaced") } }
 fn citations_chip(n: usize) -> String { if n == 1 { "1 Library note".to_string() } else { format!("{n} Library notes") } }
-
 struct LocalReply { reply: String, model: String, guarantees: Vec<String>, failure: Option<ChatTurnFailure>, stopped: bool }
 impl LocalReply {
     fn stopped(model: &str) -> Self {
         Self { reply: String::new(), model: model.to_string(), guarantees: vec![STAYED_LOCAL.to_string(), "$0.00".to_string()], failure: Some(ChatTurnFailure::MayHaveSent), stopped: true }
     }
 }
-
 fn extract_assistant_text(bytes: &[u8]) -> Option<String> {
     serde_json::from_slice::<Value>(bytes).ok()?.get("choices")?.as_array()?.first()?.get("message")?.get("content")?.as_str().map(str::to_string)
 }
@@ -2573,10 +2490,8 @@ fn chat_scan_text(prompt: &str, attachments: &[ChatAttachment], notes: Option<&s
 fn attachments_stay_local(request: &ChatTurnRequest) -> bool {
     request.route == DoorRoute::Local || (request.attachments.is_empty() && request.history.iter().all(|m| m.attachments.is_empty()))
 }
-
 const MAX_VISION_IMAGES_PER_TURN: usize = 4;
 const MAX_MULTIMODAL_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
-
 fn sent_images(attachments: &[ChatAttachment]) -> impl Iterator<Item = (&str, &str)> {
     attachments.iter().filter(|a| a.kind == ChatAttachmentKind::Image)
         .filter_map(|a| Some((a.image_mime_type.as_deref().unwrap_or("image/png"), a.image_data_base64.as_deref()?)))
@@ -2694,7 +2609,6 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
     let collected: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() { format!("{collected}…") } else { collected }
 }
-
 tauri_rt_cmd!(discover_local_servers() -> Vec<DiscoveredLocalServerDto>, |rt| {
     let active_url = rt.door_state.config().local_server_url;
     Ok(discover_loopback_servers(Duration::from_millis(800)).await.into_iter().map(|s| {
@@ -2712,9 +2626,7 @@ tauri_rt_cmd!(discover_local_servers() -> Vec<DiscoveredLocalServerDto>, |rt| {
         }
     }).collect())
 });
-
 tauri_emit_cmd!(set_local_server(base_url: Option<String>, model: Option<String>) -> AppStateSnapshot, |_app, rt| rt.set_local_server_internal(base_url, model));
-
 blocking_rt_cmd!(list_rag_folders() -> Vec<RagFolderDto>, |rt| rt.list_rag_folders_internal());
 blocking_rt_cmd!(add_rag_folder(path: String) -> RagFolderDto, |rt| rt.add_rag_folder_internal(&path));
 blocking_rt_cmd!(remove_rag_folder(folder_id: String) -> bool, |rt| rt.remove_rag_folder_internal(&folder_id));
@@ -2723,13 +2635,11 @@ blocking_rt_cmd!(get_rag_index_size() -> RagIndexSize, |rt| rt.rag_index_size_in
 blocking_rt_cmd!(clear_rag_index() -> RagIndexSize, |rt| rt.clear_rag_index_internal());
 blocking_rt_cmd!(get_provider_credentials_status() -> ProviderCredentialsStatusDto, |rt| rt.provider_credentials_status());
 blocking_rt_cmd!(search_rag(query: String, limit: Option<usize>) -> Vec<RagHitDto>, |rt| rt.search_rag_internal(&query, limit.unwrap_or(6).clamp(1, 50)));
-
 blocking_rt_cmd!(set_near_api_key(api_key: Option<String>) -> ProviderCredentialsStatusDto, |rt| {
     rt.workspace_runs.invalidate();
     lock_state(&rt.credentials)?.set_near_api_key(api_key).map_err(|e| AppError::Storage(e.to_string()))?;
     rt.provider_credentials_status()
 });
-
 tauri_rt_cmd!(verify_near_tee(model: Option<String>) -> NearAttestationResultDto, |rt| {
     let cfg = rt.door_state.config();
     if let Some(refusal) = cfg.security_profile().route_refusal(DoorRoute::Near) {
@@ -2761,7 +2671,6 @@ tauri_rt_cmd!(verify_near_tee(model: Option<String>) -> NearAttestationResultDto
         Err(err) => { note_failure("near", &err); rt.trust_state.check_stopped(&target_model, err.code); Ok(failed(err.message)) }
     }
 });
-
 tauri_rt_cmd!(set_venice_api_key(api_key: Option<String>) -> ProviderCredentialsStatusDto, |rt| {
     let r = Arc::clone(rt);
     let status = tokio::task::spawn_blocking(move || {
@@ -2771,7 +2680,6 @@ tauri_rt_cmd!(set_venice_api_key(api_key: Option<String>) -> ProviderCredentials
     expiry_care::sync_venice_key_expiry(rt, None).await;
     Ok(status)
 });
-
 tauri_rt_cmd!(test_venice_connection() -> VeniceConnectionCheckDto, |rt| {
     let cfg = rt.door_state.config();
     if let Some(refusal) = cfg.security_profile().route_refusal(DoorRoute::Venice) {
@@ -2797,7 +2705,6 @@ tauri_rt_cmd!(test_venice_connection() -> VeniceConnectionCheckDto, |rt| {
         Err(err) => { note_failure("venice", &err); Ok(not_conn(err.message)) }
     }
 });
-
 tauri_rt_cmd!(list_provider_models(route: DoorRoute) -> Value, |rt| {
     let cfg = rt.door_state.config();
     if let Some(refusal) = cfg.security_profile().route_refusal(route) { return Err(AppError::SecurityProfileBlocked(refusal)); }
@@ -2848,27 +2755,22 @@ tauri_rt_cmd!(list_provider_models(route: DoorRoute) -> Value, |rt| {
         AppError::Runtime("Cloak couldn't read the provider's model list. Try again.".to_string())
     })
 });
-
 tauri_rt_cmd!(list_vault_wallets() -> Vec<VaultWalletDto>, |rt| Ok(lock_state(&rt.credentials)?.list_wallets()));
-
 tauri_rt_cmd!(set_provider_api_key(provider_id: String, api_key: Option<String>) -> ProviderCredentialsStatusDto, |rt| {
     let pid = cloak_core::ProviderId::parse(&provider_id);
     lock_state(&rt.credentials)?.set_provider_api_key(pid.as_str(), api_key).map_err(|e| AppError::Vault(e.to_string()))?;
     rt.door_state.invalidate_models_cache(pid.door_route());
     rt.provider_credentials_status()
 });
-
 #[tauri::command]
 fn list_provider_definitions() -> Value {
     serde_json::to_value(cloak_core::ProviderRegistry::bundled().list()).unwrap_or_else(|_| json!([]))
 }
-
 #[tauri::command]
 fn start_openrouter_pkce(callback_port: u16) -> Result<Value, AppError> {
     let sess = cloak_door::OpenRouterPkceSession::start(callback_port, Utc::now()).map_err(AppError::Runtime)?;
     Ok(json!({ "authUrl": sess.auth_url, "callbackUrl": sess.callback_url, "state": sess.state, "challenge": sess.challenge, "expiresAt": sess.expires_at.to_rfc3339() }))
 }
-
 blocking_rt_cmd!(create_local_wallet(kind: String, label: String) -> VaultWalletDto, |rt| {
     if kind.eq_ignore_ascii_case("zkapi") {
         return Err(AppError::InvalidInput("zkAPI uses a sealed LUKS2 payment disk inside the Phase-3 Hyper-V microVM rather than a host .cloakvault wallet. Create a Tempo, Venice, Surplus, or Arc wallet here.".into()));
@@ -2876,13 +2778,11 @@ blocking_rt_cmd!(create_local_wallet(kind: String, label: String) -> VaultWallet
     let core_kind: WalletKind = serde_json::from_value(Value::String(kind)).map_err(|_| AppError::InvalidInput("Unknown wallet kind.".into()))?;
     lock_state(&rt.credentials)?.create_wallet(core_kind, label).map_err(|e| AppError::Vault(e.to_string()))
 });
-
 blocking_rt_cmd!(export_cloakvault(passphrase: String, destination_path: String) -> VaultExportResultDto, |rt| {
     let trimmed = destination_path.trim();
     if trimmed.is_empty() { return Err(AppError::InvalidInput("Choose where to save the backup.".to_string())); }
     lock_state(&rt.credentials)?.export_cloakvault(&passphrase, Path::new(trimmed)).map_err(|e| AppError::Vault(e.to_string()))
 });
-
 tauri_async_cmd!(inspect_cloakvault(source_path: String, passphrase: String) -> Result<VaultInspectResultDto, AppError> => {
     let trimmed = source_path.trim().to_string();
     if trimmed.is_empty() { return Err(AppError::InvalidInput(NO_BACKUP_FILE.to_string())); }
@@ -2890,13 +2790,11 @@ tauri_async_cmd!(inspect_cloakvault(source_path: String, passphrase: String) -> 
         EncryptedCredentialStore::inspect_cloakvault(Path::new(&trimmed), &passphrase).map_err(|e| AppError::Vault(e.to_string()))
     }).await?
 });
-
 blocking_rt_cmd!(import_cloakvault(source_path: String, passphrase: String) -> VaultImportResultDto, |rt| {
     let trimmed = source_path.trim();
     if trimmed.is_empty() { return Err(AppError::InvalidInput(NO_BACKUP_FILE.to_string())); }
     lock_state(&rt.credentials)?.import_cloakvault(Path::new(trimmed), &passphrase).map_err(|e| AppError::Vault(e.to_string()))
 });
-
 tauri_rt_cmd!(get_wallet_balances() -> ChainBalanceSummaryDto, |rt| rt.compute_wallet_balances().await);
 tauri_rt_cmd!(quote_chain_bridge(request: BridgeQuoteRequestDto) -> BridgeQuoteDto, |rt| {
     funds::ensure_wallet_terms(&rt.door_state.config())?;
@@ -2919,7 +2817,6 @@ tauri_rt_cmd!(shred_kv_cache() -> ShredKvCacheOutcomeDto, |rt| {
     Ok(ShredKvCacheOutcomeDto { shredded_count, status: rt.kv_cache_status_internal() })
 });
 blocking_rt_cmd!(set_kv_cache_persistent(persistent: bool) -> EncryptedKvCacheStatus, |rt| rt.set_kv_cache_persistent_internal(persistent));
-
 #[tauri::command]
 async fn open_user_model_overrides(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<UserModelOverridesReport, AppError> {
     let rt = Arc::clone(&runtime);
@@ -2928,7 +2825,6 @@ async fn open_user_model_overrides(app: AppHandle, runtime: State<'_, Arc<CloakR
         .or_else(|_| app.opener().reveal_item_in_dir(&path));
     Ok(runtime.user_model_overrides_internal())
 }
-
 #[tauri::command]
 async fn download_gguf_model(model_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<GgufModelStatusDto, AppError> {
     let spec = find_curated_model(model_id.trim(), None).map_err(logged("model", AppError::Model))?;
@@ -2937,7 +2833,6 @@ async fn download_gguf_model(model_id: String, app: AppHandle, runtime: State<'_
     run_download(&app, &runtime, &spec.id, &spec.display_name, &spec.files, on_disk).await?;
     Ok(GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec)))
 }
-
 #[tauri::command]
 async fn download_unfiltered_adapter(model_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<UnfilteredAdapterDto, AppError> {
     let spec = find_curated_model(model_id.trim(), None).map_err(logged("model", AppError::Model))?;
@@ -2947,7 +2842,6 @@ async fn download_unfiltered_adapter(model_id: String, app: AppHandle, runtime: 
     run_download(&app, &runtime, &adapter.id, "Unfiltered adapter", std::slice::from_ref(&adapter.file), on_disk).await?;
     Ok(UnfilteredAdapterDto::from(&inspect_adapter_on_disk(&models_dir, adapter)))
 }
-
 async fn run_download(app: &AppHandle, runtime: &CloakRuntime, id: &str, name: &str, files: &[ModelFileSpec], on_disk: impl Fn() -> u64) -> Result<(), AppError> {
     let models_dir = default_models_dir(&runtime.data_dir);
     let total_bytes: u64 = files.iter().map(|f| f.size).sum();
@@ -3018,10 +2912,8 @@ async fn run_download(app: &AppHandle, runtime: &CloakRuntime, id: &str, name: &
         Err(err) => { let msg = err.to_string(); emit_progress(0, 0.0, "failed", msg.clone()); Err(AppError::Model(msg)) }
     }
 }
-
 tauri_rt_cmd!(pause_gguf_download(model_id: String) -> bool, |rt| rt.stop_download(&model_id, DownloadStop::Pause));
 tauri_rt_cmd!(cancel_gguf_download(model_id: String) -> bool, |rt| rt.stop_download(&model_id, DownloadStop::Cancel));
-
 #[tauri::command]
 async fn delete_gguf_model(model_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<bool, AppError> {
     let trimmed = model_id.trim().to_string();
@@ -3034,7 +2926,6 @@ async fn delete_gguf_model(model_id: String, app: AppHandle, runtime: State<'_, 
     emit_snapshot(&app, &runtime);
     Ok(deleted)
 }
-
 #[tauri::command]
 async fn show_gguf_model(model_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<(), AppError> {
     let spec = find_curated_model(model_id.trim(), None).map_err(logged("model", AppError::Model))?;
@@ -3044,10 +2935,8 @@ async fn show_gguf_model(model_id: String, app: AppHandle, runtime: State<'_, Ar
         AppError::Model("Cloak couldn't open the model's folder. Try again.".to_string())
     })
 }
-
 tauri_rt_cmd!(started_commands() -> Vec<Vec<String>>, |rt| Ok([rt.tor_manager.command(), rt.managed_llama.command()].into_iter().flatten().collect()));
 tauri_rt_cmd!(get_managed_llama_status() -> ManagedLlamaStatusDto, |rt| Ok(rt.managed_llama_status_dto(rt.managed_llama.status())));
-
 fn taskmarket_err(e: cloak_core::TaskmarketError) -> AppError {
     match e {
         cloak_core::TaskmarketError::NetworkGateBlocked(m) | cloak_core::TaskmarketError::TorRequired(m) => AppError::SecurityProfileBlocked(m),
@@ -3059,7 +2948,6 @@ fn tm_parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, AppError> {
     serde_json::from_value(if v.is_null() { json!({}) } else { v }).map_err(|e| AppError::InvalidInput(format!("invalid taskmarket params: {e}")))
 }
 fn tm_val<T: serde::Serialize>(v: T) -> Result<Value, AppError> { serde_json::to_value(v).map_err(|e| AppError::Runtime(e.to_string())) }
-
 fn taskmarket_snapshot_json(c: &cloak_core::TaskmarketController) -> Result<Value, AppError> {
     let mut v = tm_val(c.snapshot())?;
     let platform = if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "linux") { "linux" } else { "macos" };
@@ -3071,7 +2959,6 @@ fn taskmarket_snapshot_json(c: &cloak_core::TaskmarketController) -> Result<Valu
     }
     Ok(v)
 }
-
 pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, params: Value) -> Result<Value, AppError> {
     let mut c = cloak_core::TaskmarketController::open(rt.data_dir.clone()).map_err(taskmarket_err)?;
     let cfg = rt.door_state.config();
@@ -3263,9 +3150,7 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
         _ => Err(AppError::InvalidInput(format!("unsupported taskmarket action: {action}"))),
     }
 }
-
 tauri_rt_cmd!(taskmarket_action(action: String, params: Value) -> Value, |rt| run_taskmarket_action(rt, &action, params).await);
-
 async fn start_managed_llama_internal(runtime: &Arc<CloakRuntime>, model_id: &str, load_vision_mmproj: bool) -> Result<(cloak_door::ManagedLlamaStatus, String), AppError> {
     runtime.workspace_runs.invalidate();
     runtime.set_model_stop(None);
@@ -3365,7 +3250,6 @@ async fn start_managed_llama_internal(runtime: &Arc<CloakRuntime>, model_id: &st
     session_log::note("model", format!("started {display_name}{}", if load_vision_mmproj { " (vision mmproj)" } else { "" }));
     Ok((status, display_name))
 }
-
 #[tauri::command]
 async fn start_managed_llama(model_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<ManagedLlamaStatusDto, AppError> {
     let (status, display_name) = start_managed_llama_internal(&runtime, &model_id, false).await?;
@@ -3373,7 +3257,6 @@ async fn start_managed_llama(model_id: String, app: AppHandle, runtime: State<'_
     sync_tray_and_emit(&app, &snap);
     Ok(runtime.managed_llama_status_dto(status))
 }
-
 #[tauri::command]
 async fn stop_managed_llama(runtime: State<'_, Arc<CloakRuntime>>) -> Result<ManagedLlamaStatusDto, AppError> {
     runtime.workspace_runs.invalidate();
@@ -3384,13 +3267,11 @@ async fn stop_managed_llama(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Man
     runtime.point_local_upstream()?;
     Ok(runtime.managed_llama_status_dto(status))
 }
-
 blocking_rt_cmd!(get_phase3_runtime_status() -> Phase3RuntimeStatusDto, |rt| Ok(rt.phase3_runtime_status()));
 tauri_async_cmd!(start_tor_daemon(control: State<'_, Arc<Control>>) -> Result<Phase3RuntimeStatusDto, AppError> => control.press(Part::Tor, true).await);
 tauri_async_cmd!(stop_tor_daemon(control: State<'_, Arc<Control>>) -> Result<Phase3RuntimeStatusDto, AppError> => control.press(Part::Tor, false).await);
 tauri_async_cmd!(start_zkapi_vm(control: State<'_, Arc<Control>>) -> Result<Phase3RuntimeStatusDto, AppError> => control.press(Part::SealedVm, true).await);
 tauri_async_cmd!(stop_zkapi_vm(control: State<'_, Arc<Control>>) -> Result<Phase3RuntimeStatusDto, AppError> => control.press(Part::SealedVm, false).await);
-
 async fn run_tor(app: &AppHandle, runtime: &Arc<CloakRuntime>, start: bool) -> Result<Phase3RuntimeStatusDto, AppError> {
     let rt = Arc::clone(runtime);
     let status = tokio::task::spawn_blocking(move || if start { rt.start_tor_daemon_internal() } else { Ok(rt.stop_tor_daemon_internal()) }).await?;
@@ -3403,7 +3284,6 @@ async fn run_tor(app: &AppHandle, runtime: &Arc<CloakRuntime>, start: bool) -> R
     let _ = app.emit(EVENT_TOR_CHANGED, ());
     status
 }
-
 async fn run_vm(app: &AppHandle, runtime: &Arc<CloakRuntime>, start: bool) -> Result<Phase3RuntimeStatusDto, AppError> {
     let rt = Arc::clone(runtime);
     let status = tokio::task::spawn_blocking(move || {
@@ -3420,7 +3300,6 @@ async fn run_vm(app: &AppHandle, runtime: &Arc<CloakRuntime>, start: bool) -> Re
     let _ = app.emit(EVENT_TOR_CHANGED, ());
     status
 }
-
 fn present_tripwire_hud(app: &AppHandle, runtime: &CloakRuntime, prompt: TripwirePromptEvent) -> Result<(), AppError> {
     *lock_state(&runtime.active_tripwire)? = Some(prompt.clone());
     let (window, created) = ensure_tripwire_window(app).ok_or(AppError::Window)?;
@@ -3432,28 +3311,23 @@ fn present_tripwire_hud(app: &AppHandle, runtime: &CloakRuntime, prompt: Tripwir
     if is_wayland_session() { notify_linux_tripwire(&prompt); }
     Ok(())
 }
-
 tauri_async_cmd!(toggle_quick_bar(app: AppHandle) -> Result<(), AppError> => toggle_quickbar_window(&app));
 tauri_async_cmd!(toggle_command_wheel(app: AppHandle) -> Result<(), AppError> => toggle_command_wheel_window(&app, false));
-
 tauri_async_cmd!(open_chat_with_draft(app: AppHandle, text: String) -> Result<(), AppError> => {
     let created = show_main_window(&app);
     emit_with_retry(&app, Some("main"), EVENT_CHAT_COMPOSE, text, created, 350);
     Ok(())
 });
-
 tauri_async_cmd!(open_main_window(app: AppHandle, screen: String) -> Result<(), AppError> => match screen.as_str() {
     "chat" | "local" | "local-models" | "library" | "websites" | "voice" | "inbox" | "profile" | "projects" | "offline"
     | "cloud" | "zkapi" | "apps" | "activity" | "permissions" | "privateFunds" | "local-work" | "darkbloom" | "taskmarket"
     | "general" | "settings" | "status" | "advanced" | "feedback" | "trust-proofs" | "tour" | "updates" => { open_screen(&app, &screen); Ok(()) }
     other => Err(AppError::InvalidInput(format!("No screen named {other}."))),
 });
-
 tauri_async_cmd!(open_new_chat(app: AppHandle, route: DoorRoute) -> Result<(), AppError> => {
     show_main_window(&app);
     Ok(app.emit_to("main", EVENT_CHAT_NEW, route)?)
 });
-
 #[tauri::command]
 async fn preview_tripwire_hud(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<(), AppError> {
     present_tripwire_hud(&app, &runtime, TripwirePromptEvent {
@@ -3462,12 +3336,10 @@ async fn preview_tripwire_hud(app: AppHandle, runtime: State<'_, Arc<CloakRuntim
         can_reroute_local: true, timeout_seconds: 8,
     })
 }
-
 fn take_matching_tripwire(slot: &Mutex<Option<TripwirePromptEvent>>, prompt_id: &str) -> Result<(Option<TripwirePromptEvent>, bool), AppError> {
     let mut g = lock_state(slot)?;
     if g.as_ref().is_some_and(|p| prompt_id.is_empty() || p.id == prompt_id) { Ok((g.take(), false)) } else { Ok((None, g.is_some())) }
 }
-
 tauri_emit_cmd!(resolve_tripwire_decision(prompt_id: String, decision: TripwireDecision) -> (), |app, rt| {
     let (active, has_newer) = take_matching_tripwire(&rt.active_tripwire, &prompt_id)?;
     if let Some(prompt) = active {
@@ -3492,7 +3364,6 @@ tauri_emit_cmd!(resolve_tripwire_decision(prompt_id: String, decision: TripwireD
     }
     Ok(())
 });
-
 #[tauri::command]
 async fn prepare_for_update(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<(), AppError> {
     app.state::<websites::ActiveImport>().cancel_all();
@@ -3502,7 +3373,6 @@ async fn prepare_for_update(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>
     let _ = tokio::task::spawn_blocking(move || rt.shutdown_subprocesses()).await;
     Ok(())
 }
-
 // Linux Desktop Helpers (Wayland/NVIDIA WebKitGTK guard, Autostart, Quick Bar IPC)
 pub fn should_disable_webkit_dmabuf(has_nvidia: bool, is_wayland: bool, existing_env: Option<&str>) -> bool {
     has_nvidia && is_wayland && existing_env.is_none_or(|v| v.trim().is_empty())
@@ -3575,7 +3445,6 @@ fn notify_linux_tripwire(prompt: &TripwirePromptEvent) {
 const QUICKBAR_MAX_LINE_BYTES: usize = 4096;
 #[cfg(unix)]
 const QUICKBAR_IO_TIMEOUT: Duration = Duration::from_secs(2);
-
 #[cfg(unix)]
 fn verify_unix_peer_same_uid(stream: &std::os::unix::net::UnixStream) -> bool {
     use std::os::unix::io::AsRawFd;
@@ -3595,7 +3464,6 @@ fn verify_unix_peer_same_uid(stream: &std::os::unix::net::UnixStream) -> bool {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     { let _ = fd; false }
 }
-
 #[cfg(unix)]
 fn read_quickbar_command(stream: &mut std::os::unix::net::UnixStream) -> Option<String> {
     use std::io::{BufRead, BufReader, Read};
@@ -3608,7 +3476,6 @@ fn read_quickbar_command(stream: &mut std::os::unix::net::UnixStream) -> Option<
     if buf.len() > QUICKBAR_MAX_LINE_BYTES { return None; }
     String::from_utf8(buf).ok().map(|s| s.trim().to_string())
 }
-
 #[cfg(unix)]
 fn bind_owner_only_unix_socket(sock_path: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -3626,7 +3493,6 @@ fn bind_owner_only_unix_socket(sock_path: &Path) -> std::io::Result<std::os::uni
     fs::rename(&tmp_path, sock_path)?;
     Ok(listener)
 }
-
 #[cfg(unix)]
 fn spawn_quickbar_unix_listener(app: AppHandle) {
     use std::io::Write;
@@ -3648,7 +3514,6 @@ fn spawn_quickbar_unix_listener(app: AppHandle) {
         }
     });
 }
-
 // Window, Tray & Platform Helpers (Lazy WebView Creation + 30s Hibernation)
 #[derive(Default)]
 struct WindowHibernator(Mutex<HashMap<String, u64>>);
@@ -3719,23 +3584,18 @@ fn ensure_traypanel_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> { e
 fn ensure_tripwire_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> { ensure_utility_window(app, "tripwire", "Cloak Secret Tripwire", (440.0, 170.0), false, true, false) }
 pub(crate) fn ensure_permission_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> { ensure_utility_window(app, "permission", "Cloak Permission Request", (440.0, 290.0), false, true, false) }
 fn ensure_commandwheel_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> { ensure_utility_window(app, "commandwheel", "Cloak Command Wheel", (464.0, 464.0), true, false, true) }
-
 #[derive(Default)]
 struct CommandWheelOpenedAt(Mutex<Option<Instant>>);
-
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CommandWheelOpenedPayload { hold_mode: bool }
-
 fn command_wheel_shortcut() -> Option<Shortcut> { COMMAND_WHEEL_SHORTCUT.parse::<Shortcut>().ok() }
-
 #[allow(clippy::too_many_arguments)]
 fn clamped_wheel_origin(cursor_x: f64, cursor_y: f64, width: i32, height: i32, work_x: i32, work_y: i32, work_w: i32, work_h: i32, margin: i32) -> (i32, i32) {
     let (left, top) = (work_x + margin, work_y + margin);
     let (right, bottom) = ((work_x + work_w - width - margin).max(left), (work_y + work_h - height - margin).max(top));
     ((cursor_x.round() as i32 - width / 2).clamp(left, right), (cursor_y.round() as i32 - height / 2).clamp(top, bottom))
 }
-
 fn toggle_command_wheel_window(app: &AppHandle, hold_mode: bool) -> Result<(), AppError> {
     if let Some(win) = app.get_webview_window("commandwheel") && win.is_visible().unwrap_or(false) {
         win.hide()?;
@@ -3759,7 +3619,6 @@ fn toggle_command_wheel_window(app: &AppHandle, hold_mode: bool) -> Result<(), A
     emit_with_retry(app, Some("commandwheel"), EVENT_COMMAND_WHEEL_OPENED, CommandWheelOpenedPayload { hold_mode }, created, 250);
     Ok(())
 }
-
 /// Applies an OS memory-pressure signal to the local runtime: evicts idle auxiliary/heavy
 /// models via `MemoryGovernor`, reclaims idle Sealed VM RAM, and destroys hidden WebViews.
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
@@ -3787,7 +3646,6 @@ fn apply_memory_pressure(app: Option<&AppHandle>, rt: &CloakRuntime, level: cloa
     }
     session_log::note("memory", format!("reclaimed idle runtimes on {level:?} OS memory pressure"));
 }
-
 fn spawn_os_memory_pressure_monitor(app: AppHandle, rt: Arc<CloakRuntime>) {
     #[cfg(target_os = "windows")]
     {
@@ -3832,7 +3690,6 @@ fn spawn_os_memory_pressure_monitor(app: AppHandle, rt: Arc<CloakRuntime>) {
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     { let _ = (app, rt); }
 }
-
 fn show_main_window(app: &AppHandle) -> bool {
     if let Some((win, created)) = ensure_main_window(app) {
         let _ = win.unminimize(); let _ = win.show(); let _ = win.set_focus();
@@ -3855,10 +3712,8 @@ fn toggle_quickbar_window(app: &AppHandle) -> Result<(), AppError> {
     else { let _ = win.center(); win.show()?; let _ = win.set_focus(); }
     Ok(())
 }
-
 #[derive(Default)]
 struct TrayPanelHidden(Mutex<Option<Instant>>);
-
 fn toggle_tray_panel(app: &AppHandle, pointer: PhysicalPosition<f64>) {
     if app.state::<TrayPanelHidden>().0.lock().is_ok_and(|h| matches!(*h, Some(at) if at.elapsed() < TRAY_PANEL_REOPEN_DELAY)) {
         if let Some(p) = app.get_webview_window("traypanel") { hide_and_hibernate(app, &p, "traypanel", None); }
@@ -3875,14 +3730,12 @@ fn toggle_tray_panel(app: &AppHandle, pointer: PhysicalPosition<f64>) {
     }
     let _ = panel.show(); let _ = panel.set_focus();
 }
-
 #[cfg(target_os = "linux")]
 fn toggle_tray_panel_centered(app: &AppHandle) {
     let Some((panel, _)) = ensure_traypanel_window(app) else { return; };
     if panel.is_visible().unwrap_or(false) { hide_and_hibernate(app, &panel, "traypanel", None); return; }
     let _ = panel.center(); let _ = panel.show(); let _ = panel.set_focus();
 }
-
 pub(crate) fn position_hud_window(window: &WebviewWindow, _height: f64) {
     if let Ok(Some(monitor)) = window.current_monitor() {
         let (work, scale) = (monitor.work_area(), monitor.scale_factor().max(1.0));
@@ -3895,7 +3748,6 @@ pub(crate) fn position_hud_window(window: &WebviewWindow, _height: f64) {
         let _ = window.set_position(PhysicalPosition::new(x, y));
     }
 }
-
 #[cfg(target_os = "windows")]
 fn apply_windows_mica(window: &WebviewWindow) {
     use tauri::window::{Effect, EffectsBuilder};
@@ -3903,7 +3755,6 @@ fn apply_windows_mica(window: &WebviewWindow) {
 }
 #[cfg(not(target_os = "windows"))]
 fn apply_windows_mica(_window: &WebviewWindow) {}
-
 #[cfg(target_os = "windows")]
 fn configure_tripwire_non_activating(window: &WebviewWindow) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
@@ -3917,14 +3768,12 @@ fn configure_tripwire_non_activating(window: &WebviewWindow) {
 }
 #[cfg(not(target_os = "windows"))]
 fn configure_tripwire_non_activating(_window: &WebviewWindow) {}
-
 #[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum PinnedAppCloud {
     ChooseProvider { providers: Vec<cloak_core::DoorRoute> },
     Switch { enabled: bool, can_switch: bool, detail: String },
 }
-
 fn pinned_app_cloud(policy: &ConnectedAppPolicy, cfg: &CloakConfig, smart_plan: &[DoorRoute]) -> PinnedAppCloud {
     let (profile, primary) = (cfg.security_profile(), policy.route.unwrap_or(cfg.default_route));
     if cfg.door_paused || policy.is_paused {
@@ -3944,7 +3793,6 @@ fn pinned_app_cloud(policy: &ConnectedAppPolicy, cfg: &CloakConfig, smart_plan: 
         PinnedAppCloud::ChooseProvider { providers: DoorRoute::ALL.into_iter().filter(|r| r.is_cloud() && profile.allows_route(*r)).collect() }
     }
 }
-
 #[derive(PartialEq)]
 struct TrayContents {
     pinned: Vec<PinnedApp>, status: String, door_paused: bool, allows_cloud: bool,
@@ -3953,14 +3801,12 @@ struct TrayContents {
 #[derive(PartialEq, serde::Serialize)]
 struct PinnedApp { id: Uuid, name: String, cloud: PinnedAppCloud }
 struct TrayShown(Mutex<TrayContents>);
-
 fn pinned_apps(runtime: &CloakRuntime) -> Vec<PinnedApp> {
     let cfg = runtime.door_state.config();
     let smart_plan = runtime.door_state.smart_private_plan(cfg.smart_private_preset, |_| true);
     runtime.door_state.list_apps().into_iter().filter(|a| a.policy.pinned_to_menu_bar)
         .map(|a| PinnedApp { cloud: pinned_app_cloud(&a.policy, &cfg, &smart_plan), id: a.id, name: a.name }).collect()
 }
-
 fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayContents {
     let cfg = runtime.door_state.config();
     TrayContents {
@@ -3971,7 +3817,6 @@ fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayCon
         tor_on: matches!(runtime.tor_manager.status().state, cloak_core::TorState::Starting | cloak_core::TorState::Bootstrapped),
     }
 }
-
 fn tray_menu<M: Manager<tauri::Wry>>(manager: &M, c: &TrayContents) -> tauri::Result<Menu<tauri::Wry>> {
     let item = |id: &str, title: &str| MenuItem::with_id(manager, id, title, true, None::<&str>);
     let sep = || PredefinedMenuItem::separator(manager);
@@ -4017,7 +3862,6 @@ fn tray_menu<M: Manager<tauri::Wry>>(manager: &M, c: &TrayContents) -> tauri::Re
     ])?;
     Ok(menu)
 }
-
 fn save_pinned_app_choice(app: &AppHandle, item_id: &str) {
     let Some(rt) = app.try_state::<Arc<CloakRuntime>>() else { return; };
     let saved = if let Some(app_id) = item_id.strip_prefix("app-cloud:") {
@@ -4032,12 +3876,10 @@ fn save_pinned_app_choice(app: &AppHandle, item_id: &str) {
     if saved.is_err() { show_main_window(app); }
     emit_snapshot(app, &rt);
 }
-
 tauri_rt_cmd!(get_pinned_apps() -> Vec<PinnedApp>, |rt| Ok(pinned_apps(rt)));
 tauri_emit_cmd!(set_pinned_app_cloud(app_id: String, cloud: bool, provider: Option<DoorRoute>) -> (), |_app, rt| {
     rt.update_app_policy(parse_app_id(&app_id)?, |p| { p.local_only = !cloud; if let Some(r) = provider { p.route = Some(r); } })
 });
-
 fn setup_tray(app: &tauri::App, runtime: &CloakRuntime, initial: &AppStateSnapshot) -> tauri::Result<()> {
     let contents = tray_contents(runtime, initial);
     let menu = tray_menu(app, &contents)?;
@@ -4087,7 +3929,6 @@ fn setup_tray(app: &tauri::App, runtime: &CloakRuntime, initial: &AppStateSnapsh
     builder.build(app)?;
     Ok(())
 }
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = Arc::new(CloakRuntime::open_default());
@@ -4322,7 +4163,6 @@ pub fn run() {
             }
         });
 }
-
 #[cfg(test)]
 struct TempDirGuard(PathBuf);
 #[cfg(test)]
@@ -4338,7 +4178,6 @@ impl TempDirGuard {
 impl Drop for TempDirGuard {
     fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

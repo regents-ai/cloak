@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
 use axum::http::StatusCode;
 use cloak_core::{
     CloakConfig, DoorRoute, EncryptedCredentialStore, SURPLUS_API_ORIGIN, SURPLUS_BASE_USDC,
@@ -24,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-
 use crate::chat_stream::{ChatStreamError, StreamedReply, read_chat_stream};
 use crate::error::DoorFailure;
 use crate::sender::{
@@ -33,13 +31,11 @@ use crate::sender::{
 };
 use crate::server::{BoxFuture, LoopbackUpstreamAdapter, UpstreamAdapter};
 use crate::zkapi::ZkApiClient;
-
 pub const DEFAULT_NEAR_MODEL: &str = "Qwen/Qwen3.8-27B";
 pub const NEAR_KEY_WORDS: &str = "Add your NEAR key in Private Cloud.";
 pub const VENICE_KEY_WORDS: &str = "Add your Venice key in Private Cloud.";
 pub const VENICE_WALLET_WORDS: &str = "Create a Venice wallet in Private Cloud.";
 pub const SURPLUS_WALLET_WORDS: &str = "Create or fund a Surplus Base wallet (or add a Surplus API key) in Private Cloud.";
-
 const NEAR_TOR_STOPPED_WORDS: &str = "Start Cloak to route NEAR AI Gateway through Tor, or turn off Tor for NEAR in Private Cloud.";
 const NEAR_HELPER_QUIT_WORDS: &str = "Cloak's NEAR helper quit before it answered. Try again.";
 const NEAR_HELPER_START_WORDS: &str = "Cloak's NEAR helper didn't start. Install Cloak again, then try again.";
@@ -47,7 +43,6 @@ const SIDECAR_TIMEOUT: Duration = Duration::from_secs(120);
 const SEALED_VM_WORDS: &str = "zkAPI Anon Inference needs the Sealed VM. Start it in Private Cloud, then try again.";
 const SIGNATURE_INVALID_STOP: &str = "the reply was refused: response signature failed verification:";
 const SIGNATURE_REQUIRED_STOP: &str = "the reply was refused: required response signature unavailable:";
-
 fn locate_sidecar(env_var: &str, stem: &str, guest_subdir: &str) -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var(env_var) {
         let p = PathBuf::from(explicit.trim());
@@ -85,10 +80,8 @@ fn locate_sidecar(env_var: &str, stem: &str, guest_subdir: &str) -> Option<PathB
     }
     None
 }
-
 pub fn locate_near_sidecar() -> Option<PathBuf> { locate_sidecar("CLOAK_NEAR_BIN", "cloak-near", "near") }
 pub fn locate_sender_sidecar() -> Option<PathBuf> { locate_sidecar("CLOAK_SENDER_BIN", "cloak-sender", "sender") }
-
 pub fn locate_handoff_sidecar() -> Option<PathBuf> {
     if let Some(found) = locate_sidecar("CLOAK_HANDOFF_BIN", "cloak-handoff", "handoff") {
         return Some(found);
@@ -103,10 +96,8 @@ pub fn locate_handoff_sidecar() -> Option<PathBuf> {
     }
     None
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NearRoute { Direct, Tor(SocketAddr) }
-
 impl NearRoute {
     pub fn pick(near_tor: bool, cloak_tor: Option<SocketAddr>) -> Option<Self> {
         if near_tor { cloak_tor.map(Self::Tor) } else { Some(Self::Direct) }
@@ -119,7 +110,6 @@ impl NearRoute {
         }
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NearAttestationProof {
@@ -133,7 +123,6 @@ pub struct NearAttestationProof {
     pub tls_key_exchange: Option<String>,
     pub hybrid_pqc: bool,
 }
-
 impl NearAttestationProof {
     pub fn summary(&self) -> String {
         let s = if self.model_servers == 1 { "1 server".into() } else { format!("{} servers", self.model_servers) };
@@ -141,78 +130,62 @@ impl NearAttestationProof {
         format!("NEAR TEE verified ({s}, {g}{})", if self.hybrid_pqc { " · PQ-TLS" } else { "" })
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NearCompletionResult {
     pub proof: NearAttestationProof,
     pub reply_bytes: Vec<u8>,
     pub signature: NearResponseSignature,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum NearSigner {
     #[serde(rename = "provider_tee")] ModelServer,
     #[serde(rename = "gateway")] Gateway,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum NearResponseSignature {
     Verified { kind: NearSigner, chat_id: String, signing_algo: String, signing_address: String, request_hash: String, response_hash: String },
     Unavailable { chat_id: Option<String>, detail: String },
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NearAskStop {
     pub failure: DoorFailure,
     pub sent: bool,
     pub signature_block: Option<NearSignatureBlock>,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NearSignatureBlock { Invalid, RequiredButUnavailable }
-
 impl From<NearAskStop> for DoorFailure {
     fn from(stop: NearAskStop) -> Self { stop.failure }
 }
-
 struct HelperBroke { failure: DoorFailure, delivered: bool }
 impl From<HelperBroke> for DoorFailure {
     fn from(b: HelperBroke) -> Self { b.failure }
 }
-
 fn near_stop(failure: DoorFailure, sent: bool) -> NearAskStop {
     NearAskStop { failure, sent, signature_block: None }
 }
-
 fn near_unreadable(detail: &str) -> DoorFailure {
     DoorFailure::new(StatusCode::BAD_GATEWAY, "invalid_upstream_response", "Cloak's NEAR helper may be damaged. Install Cloak again, then try again.").with_detail(detail)
 }
-
 #[derive(Debug, Clone)]
 pub struct NearSidecarClient { sidecar_path: PathBuf }
-
 impl NearSidecarClient {
     pub fn new(sidecar_path: impl Into<PathBuf>) -> Self { Self { sidecar_path: sidecar_path.into() } }
-
     pub fn discover() -> Result<Self, DoorFailure> {
         locate_near_sidecar().map(Self::new).ok_or_else(|| {
             DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "near_sidecar_missing", "Cloak's NEAR helper is missing. Install Cloak again to put it back, then try again.")
                 .with_detail("cloak-near was not found; build guest/near or set CLOAK_NEAR_BIN")
         })
     }
-
     pub fn sidecar_path(&self) -> &Path { &self.sidecar_path }
-
     pub async fn models(&self, route: NearRoute, require_pq: bool) -> Result<Vec<u8>, DoorFailure> {
         parse_near_models_answer(&self.exchange(&json!({"request": "models", "route": route.line(), "require_pq": require_pq})).await?, route.via_tor())
     }
-
     pub async fn check(&self, model: &str, route: NearRoute, proof_age_secs: u64, require_pq: bool) -> Result<NearAttestationProof, DoorFailure> {
         let req = json!({"request": "check", "model": model, "route": route.line(), "proof_age": proof_age_secs, "require_pq": require_pq});
         parse_near_check_answer(&self.exchange(&req).await?, route.via_tor())
     }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn ask(
         &self, model: &str, api_key: &str, openai_body: &[u8], route: NearRoute,
@@ -230,7 +203,6 @@ impl NearSidecarClient {
         let answer = self.exchange(&req).await.map_err(|b| near_stop(b.failure, b.delivered))?;
         parse_near_ask_answer(&answer, route.via_tor())
     }
-
     async fn exchange(&self, request: &Value) -> Result<Value, HelperBroke> {
         let mut line = serde_json::to_vec(request)
             .map_err(|_| HelperBroke { failure: DoorFailure::unreadable_request("the cloak-near request did not serialize"), delivered: false })?;
@@ -263,7 +235,6 @@ impl NearSidecarClient {
         if outcome.is_ok() { *slot = Some(helper); }
         outcome.map_err(|failure| HelperBroke { failure, delivered })
     }
-
     fn start(&self) -> Result<RunningHelper, DoorFailure> {
         let io_err = |w: &str| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "near_sidecar_io", NEAR_HELPER_START_WORDS).with_detail(format!("no {w} pipe to cloak-near"));
         let mut cmd = Command::new(&self.sidecar_path);
@@ -281,15 +252,12 @@ impl NearSidecarClient {
         Ok(RunningHelper { path: self.sidecar_path.clone(), child, stdin, stdout, _job })
     }
 }
-
 pub fn shutdown_near_helper() {
     if let Ok(mut slot) = NEAR_HELPER.try_lock() && let Some(mut h) = slot.take() {
         let _ = h.child.start_kill();
     }
 }
-
 static NEAR_HELPER: tokio::sync::Mutex<Option<RunningHelper>> = tokio::sync::Mutex::const_new(None);
-
 struct RunningHelper {
     path: PathBuf,
     child: Child,
@@ -297,13 +265,11 @@ struct RunningHelper {
     stdout: BufReader<ChildStdout>,
     _job: Option<cloak_core::ProcessJobObject>,
 }
-
 fn fresh_tor_identity() -> String {
     let mut b = [0u8; 8];
     OsRng.fill_bytes(&mut b);
     hex::encode(b)
 }
-
 #[derive(Deserialize)]
 struct WireProofLine {
     passed_at: u64, model_servers: usize, gpus: usize, model_key: String, gateway_tls_key_sha256: String,
@@ -311,7 +277,6 @@ struct WireProofLine {
     #[serde(default)] tls_cipher_suite: Option<String>,
     #[serde(default)] tls_key_exchange: Option<String>,
 }
-
 impl From<WireProofLine> for NearAttestationProof {
     fn from(w: WireProofLine) -> Self {
         let hybrid_pqc = w.tls_key_exchange.as_deref().is_some_and(|k| k.to_ascii_uppercase().contains("MLKEM"));
@@ -322,7 +287,6 @@ impl From<WireProofLine> for NearAttestationProof {
         }
     }
 }
-
 fn parse_stopped_failure(val: &Value, use_tor: bool) -> DoorFailure {
     let stop = val.get("stop").and_then(Value::as_str).unwrap_or("failed");
     let code_num = val.get("code").and_then(Value::as_u64);
@@ -352,7 +316,6 @@ fn parse_stopped_failure(val: &Value, use_tor: bool) -> DoorFailure {
     };
     DoorFailure::new(status, code, msg).with_detail(detail)
 }
-
 pub fn parse_near_models_answer(val: &Value, use_tor: bool) -> Result<Vec<u8>, DoorFailure> {
     match val.get("answer").and_then(Value::as_str) {
         Some("models") => serde_json::to_vec(val.get("models").ok_or_else(|| near_unreadable("the models answer has no models"))?)
@@ -361,7 +324,6 @@ pub fn parse_near_models_answer(val: &Value, use_tor: bool) -> Result<Vec<u8>, D
         _ => Err(near_unreadable("cloak-near answered a models request unexpectedly")),
     }
 }
-
 pub fn parse_near_check_answer(val: &Value, use_tor: bool) -> Result<NearAttestationProof, DoorFailure> {
     match val.get("answer").and_then(Value::as_str) {
         Some("passed") => {
@@ -373,10 +335,8 @@ pub fn parse_near_check_answer(val: &Value, use_tor: bool) -> Result<NearAttesta
         _ => Err(near_unreadable("cloak-near answered a check unexpectedly")),
     }
 }
-
 #[derive(Deserialize)]
 struct WireReplied { proof: WireProofLine, reply: Value, signature: NearResponseSignature }
-
 pub fn parse_near_ask_answer(val: &Value, use_tor: bool) -> Result<NearCompletionResult, NearAskStop> {
     match val.get("answer").and_then(Value::as_str) {
         Some("replied") => {
@@ -401,10 +361,8 @@ pub fn parse_near_ask_answer(val: &Value, use_tor: bool) -> Result<NearCompletio
         _ => Err(near_stop(near_unreadable("cloak-near answered an ask unexpectedly"), true)),
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VeniceModelsResult { pub models_json: Vec<u8>, pub model_ids: Vec<String>, pub via_tor: bool, pub latency_ms: u64 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VeniceModelRateLimit {
@@ -414,7 +372,6 @@ pub struct VeniceModelRateLimit {
     pub tokens_per_minute: Option<u64>,
     pub tokens_per_day: Option<u64>,
 }
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VeniceKeyCreditBalance {
@@ -428,15 +385,12 @@ pub struct VeniceKeyCreditBalance {
     pub checked_at: String,
     pub via_tor: bool,
 }
-
 #[derive(Clone)]
 pub struct VeniceClient { sender: Arc<SenderSidecarClient>, identity: String, via_tor: bool }
-
 impl VeniceClient {
     pub fn new(sender: Arc<SenderSidecarClient>, identity: impl Into<String>, via_tor: bool) -> Self {
         Self { sender, identity: identity.into(), via_tor }
     }
-
     async fn ask(&self, method: &'static str, path: &str, key: Option<&str>, body: Option<&[u8]>) -> Result<VeniceAnswer, DoorFailure> {
         let mut hdrs = BTreeMap::new();
         if let Some(k) = key.map(str::trim) {
@@ -451,11 +405,9 @@ impl VeniceClient {
         if !(200..300).contains(&ans.status) { return Err(map_venice_http_error(ans.status)); }
         Ok(ans)
     }
-
     async fn whole(&self, ans: VeniceAnswer) -> Result<Vec<u8>, DoorFailure> {
         ans.whole().await.map_err(|s| venice_send_failure(s, self.via_tor))
     }
-
     pub async fn fetch_models(&self, api_key: &str) -> Result<VeniceModelsResult, DoorFailure> {
         let t0 = Instant::now();
         let ans = self.ask("GET", "models", Some(api_key), None).await?;
@@ -467,7 +419,6 @@ impl VeniceClient {
             .unwrap_or_default();
         Ok(VeniceModelsResult { models_json: bytes, model_ids, via_tor: self.via_tor, latency_ms })
     }
-
     pub async fn fetch_api_key_balance(&self, api_key: &str) -> Result<VeniceKeyCreditBalance, DoorFailure> {
         let a = self.fetch_account_status(api_key).await?;
         Ok(VeniceKeyCreditBalance {
@@ -481,20 +432,16 @@ impl VeniceClient {
             via_tor: a.via_tor,
         })
     }
-
     pub async fn fetch_account_status(&self, api_key: &str) -> Result<VeniceAccountStatus, DoorFailure> {
         let bytes = self.whole(self.ask("GET", "api_keys/rate_limits", Some(api_key), None).await?).await?;
         VeniceAccountStatus::parse_rate_limits_body(&bytes, self.via_tor).ok_or_else(DoorFailure::invalid_upstream)
     }
-
     pub async fn fetch_text_models(&self) -> Result<Vec<u8>, DoorFailure> {
         self.whole(self.ask("GET", "models?type=text", None, None).await?).await
     }
-
     pub async fn chat_completions(&self, api_key: &str, openai_body: &[u8]) -> Result<Vec<u8>, DoorFailure> {
         self.whole(self.ask("POST", "chat/completions", Some(api_key), Some(openai_body)).await?).await
     }
-
     pub async fn stream_chat_completions(&self, api_key: &str, model: &str, openai_body: &[u8], on_text: impl FnMut(&str)) -> Result<StreamedReply, DoorFailure> {
         let ans = self.ask("POST", "chat/completions", Some(api_key), Some(openai_body)).await?;
         read_chat_stream(ans, Some(model), on_text).await.map_err(|err| match err {
@@ -503,9 +450,7 @@ impl VeniceClient {
                 .with_detail(format!("the reply did not finish: {e}")),
         })
     }
-
     pub fn chat_url(&self) -> String { format!("{VENICE_API}chat/completions") }
-
     pub async fn stream_wallet_chat_completions(&self, sign_in: &str, model: &str, openai_body: &[u8], on_text: impl FnMut(&str)) -> Result<StreamedReply, VeniceStop> {
         let ans = self.ask_with_wallet(sign_in, openai_body).await?;
         if ans.status != 200 {
@@ -520,7 +465,6 @@ impl VeniceClient {
             ChatStreamError::ContentFiltered | ChatStreamError::EmptyReply => VeniceStop::new(VeniceStopKind::Failed, true, err.to_string()),
         })
     }
-
     pub async fn wallet_chat_completions(&self, sign_in: &str, openai_body: &[u8]) -> Result<Vec<u8>, VeniceStop> {
         let ans = self.ask_with_wallet(sign_in, openai_body).await?;
         let st = ans.status;
@@ -528,33 +472,27 @@ impl VeniceClient {
         if st != 200 { return Err(VeniceStop::answered(st, &body, true)); }
         Ok(body)
     }
-
     async fn ask_with_wallet(&self, sign_in: &str, openai_body: &[u8]) -> Result<VeniceAnswer, VeniceStop> {
         let hdrs = BTreeMap::from([("sign-in-with-x", sign_in.into()), ("content-type", "application/json".into())]);
         self.sender.venice_stream(&self.identity, "POST", &self.chat_url(), hdrs, Some(openai_body)).await
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct SurplusCompletionResult {
     pub body: Vec<u8>,
     pub receipt: SurplusTurnReceipt,
     pub payment_scheme: Option<SurplusPaymentScheme>,
 }
-
 #[derive(Clone)]
 pub struct SurplusClient { sender: Arc<SenderSidecarClient>, identity: String, via_tor: bool }
-
 impl SurplusClient {
     pub fn new(sender: Arc<SenderSidecarClient>, identity: impl Into<String>, via_tor: bool) -> Self {
         Self { sender, identity: identity.into(), via_tor }
     }
-
     fn map_send_err(&self, s: VeniceStop) -> DoorFailure {
         let code = if s.kind == VeniceStopKind::Unreachable { "surplus_unreachable" } else { "surplus_failed" };
         DoorFailure::new(StatusCode::BAD_GATEWAY, code, s.kind.words(self.via_tor)).with_detail(s.detail)
     }
-
     pub async fn fetch_catalog(&self, api_key: Option<&str>) -> Result<(Vec<u8>, Vec<SurplusCatalogModel>), DoorFailure> {
         let url = format!("{SURPLUS_API_ORIGIN}/v1/models");
         is_allowed_surplus_url(&url).map_err(|e| DoorFailure::new(StatusCode::FORBIDDEN, "surplus_url_blocked", e.to_string()))?;
@@ -570,7 +508,6 @@ impl SurplusClient {
             .await.ok().filter(|(s, _, _)| (200..300).contains(s)).and_then(|(_, _, b)| serde_json::from_slice::<Value>(&b).ok());
         Ok((body.clone(), parse_surplus_catalog(&body, mkt.as_ref())))
     }
-
     pub async fn fetch_providers(&self) -> Result<SurplusProviderCatalog, DoorFailure> {
         let hdrs = BTreeMap::from([("accept".into(), "application/json".into())]);
         let (st, _, body) = self.sender.surplus_whole(&self.identity, "GET", &format!("{SURPLUS_API_ORIGIN}/api/providers"), hdrs, None).await.map_err(|s| self.map_send_err(s))?;
@@ -579,7 +516,6 @@ impl SurplusClient {
         }
         Ok(parse_surplus_providers(&body))
     }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn chat_completions<F: FnMut(SurplusPaymentGuard) -> Result<(), String>>(
         &self, openai_body: &[u8], requested_model: Option<&str>, require_zdr: bool,
@@ -662,7 +598,6 @@ impl SurplusClient {
         merge_json_receipt_fields(&paid_body, &mut receipt);
         Ok(SurplusCompletionResult { body: paid_body, receipt, payment_scheme: Some(terms.scheme) })
     }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn probe_route<F: FnMut(SurplusPaymentGuard) -> Result<(), String>>(
         &self, model: &str, require_zdr: bool, privacy_level: SurplusPrivacyLevel,
@@ -685,7 +620,6 @@ impl SurplusClient {
         Ok(SurplusRouteProbeResult { ok: true, model: model.into(), latency_ms, summary: format!("Route verified via {by} in {latency_ms} ms{cost}"), receipt: Some(res.receipt) })
     }
 }
-
 fn inject_surplus_body_policy(body: &[u8], privacy: SurplusPrivacyLevel, pin: Option<&str>) -> Result<Vec<u8>, DoorFailure> {
     let mut val: Value = serde_json::from_slice(body).map_err(|_| DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", "Body must be JSON."))?;
     if let Some(obj) = val.as_object_mut() {
@@ -698,7 +632,6 @@ fn inject_surplus_body_policy(body: &[u8], privacy: SurplusPrivacyLevel, pin: Op
     }
     serde_json::to_vec(&val).map_err(|e| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_encode_failed", e.to_string()))
 }
-
 fn merge_json_receipt_fields(body: &[u8], receipt: &mut SurplusTurnReceipt) {
     let Ok(val) = serde_json::from_slice::<Value>(body) else { return; };
     let u = val.get("usage");
@@ -706,7 +639,6 @@ fn merge_json_receipt_fields(body: &[u8], receipt: &mut SurplusTurnReceipt) {
     let list = u.and_then(|u| u.get("list_cost_micro")).or_else(|| val.get("list_cost_micro")).and_then(Value::as_u64);
     receipt.merge_inline_costs(val.get("model").and_then(Value::as_str), buyer, list);
 }
-
 fn parse_surplus_catalog(models_body: &[u8], markets: Option<&Value>) -> Vec<SurplusCatalogModel> {
     let mut mkt_map = BTreeMap::new();
     if let Some(arr) = markets.and_then(|v| v.get("markets").or_else(|| v.get("data")).or(Some(v))).and_then(Value::as_array) {
@@ -744,7 +676,6 @@ fn parse_surplus_catalog(models_body: &[u8], markets: Option<&Value>) -> Vec<Sur
         })
     }).collect()
 }
-
 fn parse_surplus_providers(body: &[u8]) -> SurplusProviderCatalog {
     let Ok(root) = serde_json::from_slice::<Value>(body) else { return SurplusProviderCatalog::default(); };
     let providers: Vec<SurplusUpstreamProvider> = root.get("providers").or_else(|| root.get("data")).or(Some(&root))
@@ -766,7 +697,6 @@ fn parse_surplus_providers(body: &[u8]) -> SurplusProviderCatalog {
         providers,
     }
 }
-
 fn venice_door_list(listed: &[u8], all_tiers: bool) -> Result<Vec<u8>, DoorFailure> {
     #[derive(Deserialize)] struct Listed { data: Vec<Value> }
     #[derive(Deserialize)] struct Entry { id: String, #[serde(rename = "type")] kind: String, model_spec: Spec }
@@ -776,7 +706,6 @@ fn venice_door_list(listed: &[u8], all_tiers: bool) -> Result<Vec<u8>, DoorFailu
     #[derive(Deserialize)] struct Prices { input: Price, output: Price }
     #[derive(Deserialize)] struct Price { usd: f64 }
     #[derive(Deserialize)] struct Dep { #[serde(rename = "autoRemap")] auto_remap: bool }
-
     let listed: Listed = serde_json::from_slice(listed).map_err(|_| DoorFailure::invalid_upstream())?;
     let data: Vec<Value> = listed.data.into_iter()
         .filter_map(|e| serde_json::from_value::<Entry>(e).ok())
@@ -786,7 +715,6 @@ fn venice_door_list(listed: &[u8], all_tiers: bool) -> Result<Vec<u8>, DoorFailu
         .collect();
     Ok(json!({"object": "list", "data": data}).to_string().into_bytes())
 }
-
 fn venice_send_failure(stop: VeniceStop, via_tor: bool) -> DoorFailure {
     let (st, code, kind) = if stop.sent {
         (StatusCode::BAD_GATEWAY, "venice_failed", VeniceStopKind::Failed)
@@ -795,7 +723,6 @@ fn venice_send_failure(stop: VeniceStop, via_tor: bool) -> DoorFailure {
     };
     DoorFailure::new(st, code, kind.words(via_tor)).with_detail(stop.detail)
 }
-
 fn venice_door_body(body: &[u8]) -> Result<Vec<u8>, DoorFailure> {
     let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
         return Err(DoorFailure::invalid("The body must be a JSON object."));
@@ -803,7 +730,6 @@ fn venice_door_body(body: &[u8]) -> Result<Vec<u8>, DoorFailure> {
     fields.entry("venice_parameters").or_insert_with(|| json!({"include_venice_system_prompt": false, "enable_web_search": "off"}));
     Ok(Value::Object(fields).to_string().into_bytes())
 }
-
 fn venice_wallet_failure(stop: VeniceStop, via_tor: bool) -> DoorFailure {
     let (st, code) = match stop.kind {
         _ if !stop.sent => (StatusCode::SERVICE_UNAVAILABLE, "venice_unavailable"),
@@ -815,15 +741,12 @@ fn venice_wallet_failure(stop: VeniceStop, via_tor: bool) -> DoorFailure {
     };
     DoorFailure::new(st, code, stop.kind.words(via_tor))
 }
-
 pub fn cloak_stopped() -> DoorFailure {
     DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "cloak_stopped", "Cloak was paused or stopped. Start it, then try again.")
 }
-
 pub(crate) fn venice_other_model() -> DoorFailure {
     DoorFailure::new(StatusCode::BAD_GATEWAY, "venice_other_model", "Venice answered from a different model, so the answer is not shown.")
 }
-
 fn map_venice_http_error(status: u16) -> DoorFailure {
     let (http, code, msg) = match status {
         401 | 403 => (StatusCode::UNAUTHORIZED, "venice_unauthorized", "Venice didn't accept your key. Replace it in Private Cloud."),
@@ -834,7 +757,6 @@ fn map_venice_http_error(status: u16) -> DoorFailure {
     };
     DoorFailure::new(http, code, msg).with_detail(format!("Venice answered status {status}"))
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloudRouteSettings {
     pub near_tor: bool,
@@ -863,7 +785,6 @@ pub struct CloudRouteSettings {
     pub chutes_e2ee_enabled: bool,
     pub spend_policy: SpendPolicy,
 }
-
 impl Default for CloudRouteSettings {
     fn default() -> Self {
         Self {
@@ -879,7 +800,6 @@ impl Default for CloudRouteSettings {
         }
     }
 }
-
 impl CloudRouteSettings {
     pub fn from_config(cfg: &CloakConfig) -> Self {
         Self {
@@ -911,15 +831,12 @@ impl CloudRouteSettings {
         }
     }
 }
-
 enum VenicePayer { Key(String), Wallet { address: String, key: WalletSigningKey } }
-
 pub type NearClientSource = Arc<dyn Fn() -> BoxFuture<'static, Result<NearSidecarClient, DoorFailure>> + Send + Sync>;
 pub type SenderClientSource = Arc<dyn Fn() -> BoxFuture<'static, Result<Arc<SenderSidecarClient>, DoorFailure>> + Send + Sync>;
 pub type CloakTorSource = Arc<dyn Fn() -> Option<SocketAddr> + Send + Sync>;
 pub type SurplusGuardReader = Arc<dyn Fn() -> Option<SurplusPaymentGuard> + Send + Sync>;
 pub type SurplusGuardWriter = Arc<dyn Fn(Option<SurplusPaymentGuard>) -> Result<(), String> + Send + Sync>;
-
 pub struct CompositeUpstreamAdapter {
     local: Arc<LoopbackUpstreamAdapter>,
     credentials: Arc<Mutex<EncryptedCredentialStore>>,
@@ -935,7 +852,6 @@ pub struct CompositeUpstreamAdapter {
     surplus_guard_writer: Mutex<Option<SurplusGuardWriter>>,
     zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
 }
-
 impl CompositeUpstreamAdapter {
     pub fn new(local: Arc<LoopbackUpstreamAdapter>, credentials: Arc<Mutex<EncryptedCredentialStore>>, settings: Arc<Mutex<CloudRouteSettings>>) -> Self {
         Self {
@@ -945,37 +861,30 @@ impl CompositeUpstreamAdapter {
             surplus_guard_reader: Mutex::new(None), surplus_guard_writer: Mutex::new(None), zkapi_client: Mutex::new(None),
         }
     }
-
     pub fn with_near_client(mut self, source: NearClientSource) -> Self { self.near_client = Some(source); self }
     pub fn with_cloak_tor(mut self, source: CloakTorSource) -> Self { self.cloak_tor = Some(source); self }
     pub fn with_helper_sender(mut self, source: SenderClientSource) -> Self { self.helper_sender = Some(source); self }
     pub fn with_tempo_deposit_path(mut self, path: Option<PathBuf>) -> Self { self.tempo_deposit_path = path; self }
     pub fn with_tempo_gate(mut self, gate: Arc<tokio::sync::Mutex<()>>) -> Self { self.tempo_gate = gate; self }
     pub fn with_surplus_gate(mut self, gate: Arc<tokio::sync::Mutex<()>>) -> Self { self.surplus_gate = gate; self }
-
     pub fn set_surplus_guard_hooks(&self, reader: SurplusGuardReader, writer: SurplusGuardWriter) {
         if let Ok(mut g) = self.surplus_guard_reader.lock() { *g = Some(reader); }
         if let Ok(mut g) = self.surplus_guard_writer.lock() { *g = Some(writer); }
     }
-
     pub fn with_zkapi_client(self, client: Option<Arc<ZkApiClient>>) -> Self { self.set_zkapi_client(client); self }
     pub fn set_vm_sender_client(&self, client: Option<Arc<SenderSidecarClient>>) { if let Ok(mut g) = self.vm_sender_client.lock() { *g = client; } }
     pub fn vm_sender_client(&self) -> Option<Arc<SenderSidecarClient>> { self.vm_sender_client.lock().ok().and_then(|g| g.clone()) }
     pub fn set_zkapi_client(&self, client: Option<Arc<ZkApiClient>>) { if let Ok(mut g) = self.zkapi_client.lock() { *g = client; } }
     pub fn sync_from_config(&self, cfg: &CloakConfig) { if let Ok(mut g) = self.settings.lock() { *g = CloudRouteSettings::from_config(cfg); } }
-
     fn current_settings(&self) -> CloudRouteSettings { self.settings.lock().map(|g| g.clone()).unwrap_or_default() }
-
     async fn build_near_client(&self) -> Result<NearSidecarClient, DoorFailure> {
         match &self.near_client { Some(s) => s().await, None => NearSidecarClient::discover() }
     }
-
     fn near_route(&self, near_tor: bool) -> Result<NearRoute, DoorFailure> {
         let words = if self.cloak_tor.is_some() { NEAR_TOR_STOPPED_WORDS } else { "NEAR AI through Tor works only in the Cloak app." };
         NearRoute::pick(near_tor, self.cloak_tor.as_ref().and_then(|t| t()))
             .ok_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "tor_down", words))
     }
-
     fn venice_payer(&self, pays: VenicePays) -> Result<VenicePayer, DoorFailure> {
         let guard = self.credentials.lock().ok();
         match pays {
@@ -986,14 +895,12 @@ impl CompositeUpstreamAdapter {
                 .ok_or_else(|| DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "venice_wallet_required", VENICE_WALLET_WORDS)),
         }
     }
-
     fn surplus_credentials(&self) -> (Option<String>, Option<(String, WalletSigningKey)>) {
         self.credentials.lock().ok().map(|c| (
             c.surplus_api_key().map(str::to_string),
             c.wallet_address_for_kind(WalletKind::Surplus).map(str::to_string).zip(c.wallet_signing_key_for_kind(WalletKind::Surplus)),
         )).unwrap_or((None, None))
     }
-
     async fn venice_sender(&self, token_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
         if token_tor { return self.vm_sender_client().ok_or_else(cloak_stopped); }
         let unavail = |w: String| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_sidecar_unavailable", w);
@@ -1002,17 +909,14 @@ impl CompositeUpstreamAdapter {
         };
         src().await.map_err(|s| unavail(s.message).with_detail(s.detail))
     }
-
     fn load_tempo_deposit(&self) -> Option<Value> {
         let val: Value = serde_json::from_slice(&std::fs::read(self.tempo_deposit_path.as_ref()?).ok()?).ok()?;
         (!val.is_null()).then_some(val)
     }
-
     fn require_compat_key(&self, route: DoorRoute) -> Result<String, DoorFailure> {
         self.credentials.lock().ok().and_then(|c| c.provider_api_key(route.as_str()).map(str::to_string))
             .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "provider_api_key_missing", format!("Add your {} API key in Private Cloud.", route.provider_name())))
     }
-
     async fn compat_transport(&self, route: DoorRoute, s: &CloudRouteSettings, identity: &str) -> Result<crate::openai_compat::CompatTransport, DoorFailure> {
         let via_tor = if route == DoorRoute::PrimeInference { s.prime_tor } else { s.token_tor };
         if via_tor {
@@ -1024,7 +928,6 @@ impl CompositeUpstreamAdapter {
         }
     }
 }
-
 impl UpstreamAdapter for CompositeUpstreamAdapter {
     fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
@@ -1067,7 +970,6 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
             }
         })
     }
-
     fn complete<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
             match route {
@@ -1156,9 +1058,11 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
             }
         })
     }
-
     fn complete_stream<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str, redaction_map: Option<cloak_core::RedactionMap>) -> BoxFuture<'a, Result<tokio::sync::mpsc::Receiver<crate::provider_stream::StreamEvent>, DoorFailure>> {
         Box::pin(async move {
+            if route == DoorRoute::Local {
+                return self.local.complete_stream(route, openai_body, identity, redaction_map).await;
+            }
             if matches!(route, DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes) {
                 let key = self.require_compat_key(route)?;
                 let s = self.current_settings();
@@ -1177,12 +1081,10 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
             Ok(rx)
         })
     }
-
     fn embeddings<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         self.local.embeddings(route, openai_body)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1190,9 +1092,7 @@ mod tests {
     use crate::zkapi::{PAY_FRAME_ANSWER, PayAnswerPayload, PayConnection, read_pay_frame, write_pay_frame};
     use cloak_core::SecretStore;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
     type VeniceReply = (u16, String);
-
     fn fake_sender(name: &'static str, venice: impl Fn(&Value) -> VeniceReply + Send + 'static) -> (SocketAddr, Arc<Mutex<Vec<Value>>>) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
@@ -1221,7 +1121,6 @@ mod tests {
         });
         (addr, asked)
     }
-
     fn counted(addr: SocketAddr, opened: &Arc<AtomicUsize>) -> Arc<SenderSidecarClient> {
         let o = Arc::clone(opened);
         Arc::new(SenderSidecarClient::with_opener(Arc::new(move || {
@@ -1231,7 +1130,6 @@ mod tests {
             Ok(PayConnection { stream: Box::new(s), hang_up: Box::new(move || { let _ = p.shutdown(std::net::Shutdown::Both); }) })
         })))
     }
-
     fn venice_named(name: &'static str) -> impl Fn(&Value) -> VeniceReply + Send + 'static {
         move |req| if req["url"].as_str().unwrap_or("").ends_with("models?type=text") {
             (200, json!({"data": [{"id": name, "type": "text", "model_spec": {"name": name, "privacy": "private", "offline": false, "availableContextTokens": 32768, "capabilities": {"supportsTeeAttestation": false}, "pricing": {"input": {"usd": 0.5}, "output": {"usd": 2.0}}}}]}).to_string())
@@ -1239,7 +1137,6 @@ mod tests {
             (200, json!({"choices": [{"message": {"role": "assistant", "content": name}}]}).to_string())
         }
     }
-
     #[test]
     fn parses_near_helper_protocol_answers_and_hybrid_pqc() {
         let passed = json!({"answer": "passed", "sent": false, "proof": {"passed_at": 1764630000u64, "model_servers": 3, "gpus": 8, "model_key": "aa".repeat(32), "gateway_tls_key_sha256": "bb".repeat(32), "tls_protocol": "TLS 1.3", "tls_key_exchange": "X25519MLKEM768"}});
@@ -1252,7 +1149,6 @@ mod tests {
         let stopped = json!({"answer": "stopped", "sent": false, "stop": "refused", "text": "MRTD mismatch"});
         assert_eq!(parse_near_check_answer(&stopped, false).unwrap_err().code, "attestation_failed");
     }
-
     #[test]
     fn the_door_lists_venices_private_models_with_their_prices() {
         let spec = |priv_: &str, tee: bool, off: bool, i: f64, o: f64| json!({"name": "M", "privacy": priv_, "offline": off, "availableContextTokens": 131_072, "capabilities": {"supportsTeeAttestation": tee}, "pricing": {"input": {"usd": i}, "output": {"usd": o}}});
@@ -1273,7 +1169,6 @@ mod tests {
         assert_eq!(crate::hold::charge(br#"{"usage":{"prompt_tokens":1000,"completion_tokens":500}}"#, p, 50_000), 1_500);
         assert_eq!(venice_door_list(b"<html>", false).unwrap_err().code, "invalid_upstream_response");
     }
-
     #[tokio::test]
     async fn venice_key_wallet_and_failure_semantics() {
         let (addr, asked) = fake_sender("h", |req| match req["headers"]["sign-in-with-x"].as_str() {
@@ -1294,7 +1189,6 @@ mod tests {
         assert_eq!(client.stream_wallet_chat_completions("unfunded", "m", body, |_| {}).await.unwrap_err().kind, VeniceStopKind::NoBalance);
         assert_eq!(client.stream_wallet_chat_completions("turned-down", "m", body, |_| {}).await.unwrap_err().kind, VeniceStopKind::SignIn);
         assert!(!asked.lock().unwrap().is_empty());
-
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_addr = closed.local_addr().unwrap();
         drop(closed);
@@ -1303,7 +1197,6 @@ mod tests {
         assert_eq!(err.code, "venice_unavailable");
         assert!(crate::hold::nothing_charged(&err));
     }
-
     #[tokio::test]
     async fn composite_adapter_routes_boundless_venice_zkapi_and_pay_with() {
         let dir = tempfile::tempdir().unwrap();
@@ -1340,18 +1233,15 @@ mod tests {
         assert!(String::from_utf8_lossy(&adapter.complete(DoorRoute::Tempo, ask(), &id).await.unwrap()).contains("tempo live"));
         assert!(String::from_utf8_lossy(&adapter.complete(DoorRoute::Venice, ask(), &id).await.unwrap()).contains("\"vm\""));
         assert!(String::from_utf8_lossy(&adapter.complete(DoorRoute::Zkapi, ask(), &id).await.unwrap()).contains("zkapi live"));
-
         settings.lock().unwrap().token_tor = false;
         assert!(String::from_utf8_lossy(&adapter.complete(DoorRoute::Venice, ask(), &id).await.unwrap()).contains("\"helper\""));
         assert_eq!(h_starts.load(Ordering::SeqCst), 1);
-
         settings.lock().unwrap().venice_pays = VenicePays::Wallet;
         assert_eq!(adapter.complete(DoorRoute::Venice, ask(), &id).await.unwrap_err().code, "venice_wallet_required");
         creds.lock().unwrap().create_wallet(WalletKind::Venice, "Venice").unwrap();
         assert!(String::from_utf8_lossy(&adapter.complete(DoorRoute::Venice, ask(), &id).await.unwrap()).contains("\"helper\""));
         assert!(h_asked.lock().unwrap().iter().any(|r| r["op"] == "venice_sign"));
     }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn near_sidecar_subprocess_and_tor_only_gate() {
@@ -1366,7 +1256,6 @@ mod tests {
         let res = client.ask("Qwen/Qwen3.8-27B", "k", br#"{"model":"Qwen/Qwen3.8-27B","messages":[]}"#, NearRoute::Direct, 600, false, true).await.unwrap();
         assert!(String::from_utf8_lossy(&res.reply_bytes).contains("Attested reply"));
         assert!(String::from_utf8_lossy(&client.models(NearRoute::Direct, false).await.unwrap()).contains("line-4"));
-
         let socks = SocketAddr::from(([127, 0, 0, 1], 19050));
         assert_eq!(NearRoute::pick(true, None), None);
         assert_eq!(NearRoute::pick(true, Some(socks)), Some(NearRoute::Tor(socks)));
