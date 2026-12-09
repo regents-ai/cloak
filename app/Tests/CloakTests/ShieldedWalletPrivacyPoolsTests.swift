@@ -177,4 +177,18 @@ struct ShieldedWalletPrivacyPoolsTests {
         #expect(!doubleSign.isAllowed)
         #expect(doubleSign.blockCode == "pp_p2_double_sign_blocked")
     }
+
+    @Test("PrivacyPoolsStatusLabel formats engine statuses cleanly and live state decodes optional keystore fields")
+    func statusLabelsAndOptionalKeystoreFields() throws {
+        #expect(PrivacyPoolsStatusLabel.display("deposit_asp_screening_pending") == "Pending ASP screening")
+        #expect(PrivacyPoolsStatusLabel.display("in_flight_submitted") == "Confirming on-chain")
+        #expect(PrivacyPoolsStatusLabel.display("ragequit_confirmed") == "Ragequit confirmed")
+        #expect(PrivacyPoolsStatusLabel.display("expired_not_spent") == "Quote expired (restored)")
+        let json = """
+        {"supportedOnChain":true,"chainId":8453,"chainName":"base","workerAvailable":true,"workerHint":"ok","artifactsReady":true,"cachedCircuits":["deposit"],"missingCircuits":[],"syncedBlock":100,"lastVerifiedAspRoot":"123","verifierCodehashVerified":true,"relayerProcessorVerified":true,"perTxTorIsolated":true,"routes":[],"notes":[],"inFlightOps":[],"spendableByAsset":{},"pendingByAsset":{},"keystoreRegistered":true,"viewingPublicKey":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        """
+        let decoded = try JSONDecoder().decode(PrivacyPoolsLiveState.self, from: Data(json.utf8))
+        #expect(decoded.keystoreRegistered == true)
+        #expect(decoded.viewingPublicKey?.hasPrefix("0xaaaa") == true)
+    }
 }

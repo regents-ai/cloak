@@ -121,6 +121,7 @@ const OPS = {
   get_commitment_timestamps: (p) => adapter.getCommitmentTimestamps({ ...p, brokerHttp }),
   compute_label_hashes: (p) => adapter.computeLabelHashes(p),
   decrypt_note_data: (p) => adapter.decryptNoteData({ ...p, volatileKeys: volatileSessionKeys }),
+  scan_notes_for_account: (p) => adapter.scanNotesForAccount({ ...p, volatileKeys: volatileSessionKeys, brokerHttp }),
   quote_yield_deposit: (p) => adapter.quoteYieldDeposit({ ...p, brokerHttp }),
   quote_yield_withdraw: (p) => adapter.quoteYieldWithdraw({ ...p, brokerHttp }),
   verify_relayer_details: (p) => adapter.verifyRelayerDetails({ ...p, brokerHttp }),

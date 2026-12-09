@@ -330,11 +330,13 @@ const KEYSTORE_WRITE_ABI = [
   ...fnAbi("setViewingKey", [{ name: "_viewingKey", type: "bytes32" }], [], "nonpayable"),
 ];
 const POOL_VAULT_LEAVES_INSERTED_ABI = [{ type: "event", name: "LeavesInserted", inputs: [{ name: "_newLeaves", type: "uint256[]", indexed: false }, { name: "_root", type: "uint256", indexed: false }, { name: "_startIndex", type: "uint256", indexed: false }] }];
+const POOL_VAULT_NOTE_ABI = [{ type: "event", name: "Note", inputs: [{ name: "_hint", type: "bytes32", indexed: true }, { name: "_data", type: "bytes", indexed: false }] }];
 const KEYSTORE_EVENTS_ABI = [
   { type: "event", name: "LeafInserted", inputs: [{ name: "_newLeaf", type: "uint256", indexed: false }, { name: "_root", type: "uint256", indexed: false }, { name: "_leafIndex", type: "uint256", indexed: false }] },
   { type: "event", name: "LeafUpdated", inputs: [{ name: "_newLeaf", type: "uint256", indexed: false }, { name: "_root", type: "uint256", indexed: false }, { name: "_leafIndex", type: "uint256", indexed: false }] },
 ];
 const LEAVES_INSERTED_TOPIC = keccak256(toBytes("LeavesInserted(uint256[],uint256,uint256)"));
+const NOTE_EVENT_TOPIC = keccak256(toBytes("Note(bytes32,bytes)"));
 const LEAF_INSERTED_TOPIC = keccak256(toBytes("LeafInserted(uint256,uint256,uint256)"));
 const LEAF_UPDATED_TOPIC = keccak256(toBytes("LeafUpdated(uint256,uint256,uint256)"));
 const MIN_PLAUSIBLE_NOTE_TIMESTAMP = 1_000_000_000n;
@@ -429,96 +431,39 @@ async function createWitnessContext(volatileKeys, ownerAddress, action) {
   return { hashService, ncs, witnessSvc, keystoreLeaf, makeNote };
 }
 
-export async function proveDepositFromLocalCache({
-  circuitFiles,
-  witness,
-  verifyOnChain = null,
-  brokerHttp = null,
-}) {
+export async function proveDepositFromLocalCache({ circuitFiles, witness, verifyOnChain = null, brokerHttp = null }) {
   const { formatted, localVerified, onChainVerified, proveMs } = await proveAndVerify({
-    circuitName: "deposit",
-    circuitFiles,
-    prove: (ps) => ps.proveDeposit(witness),
-    verify: (ps, pr) => ps.verifyDeposit(pr),
-    label: "deposit proof",
-    verifyOnChain,
-    verifierAbi: DEPOSIT_VERIFIER_ABI,
-    brokerHttp,
+    circuitName: "deposit", circuitFiles, prove: (ps) => ps.proveDeposit(witness), verify: (ps, pr) => ps.verifyDeposit(pr),
+    label: "deposit proof", verifyOnChain, verifierAbi: DEPOSIT_VERIFIER_ABI, brokerHttp,
   });
-  return {
-    localVerified,
-    onChainVerified,
-    proveMs,
-    pA: formatted.pA.map(String),
-    pB: formatted.pB.map((row) => row.map(String)),
-    pC: formatted.pC.map(String),
-    pubSignals: formatted.pubSignals.map(String),
-  };
+  return { localVerified, onChainVerified, proveMs, pA: formatted.pA.map(String), pB: formatted.pB.map((r) => r.map(String)), pC: formatted.pC.map(String), pubSignals: formatted.pubSignals.map(String) };
 }
 
 export async function checkContractCodehash({ rpcUrl, address, expectedCodehash, opId, brokerHttp }) {
-  const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
-  const code = await rpc.rpcCall("eth_getCode", [address, "latest"]);
+  const code = await new BrokerRpcInteractor(rpcUrl, brokerHttp, opId).rpcCall("eth_getCode", [address, "latest"]);
   if (!code || code === "0x") throw new Error(`No bytecode deployed at ${address}`);
   const actualCodehash = keccak256(code);
-  return {
-    address,
-    actualCodehash,
-    expectedCodehash,
-    matches: actualCodehash.toLowerCase() === String(expectedCodehash).toLowerCase(),
-  };
+  return { address, actualCodehash, expectedCodehash, matches: actualCodehash.toLowerCase() === String(expectedCodehash).toLowerCase() };
 }
 
-export async function syncBulkAspAndVerifyOnChain({
-  aspBaseUrl,
-  rpcUrl,
-  chainId,
-  entrypoint,
-  aspRegistry,
-  trackedLabels = [],
-  includeLeaves = false,
-  opId,
-  brokerHttp,
-}) {
-  const aspHttp = new BrokerHttpClient(brokerHttp, "pp_asp", opId);
-  const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
-  const base = aspBaseUrl.replace(/\/$/, "");
-  const aspData = await aspHttp.get(
-    `${base}/association-set/leaves?chainId=${chainId}&entrypoint=${entrypoint}`,
-  );
+export async function syncBulkAspAndVerifyOnChain({ aspBaseUrl, rpcUrl, chainId, entrypoint, aspRegistry, trackedLabels = [], includeLeaves = false, opId, brokerHttp }) {
+  const aspHttp = new BrokerHttpClient(brokerHttp, "pp_asp", opId), rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
+  const aspData = await aspHttp.get(`${aspBaseUrl.replace(/\/$/, "")}/association-set/leaves?chainId=${chainId}&entrypoint=${entrypoint}`);
   const leavesRaw = Array.isArray(aspData?.leaves) ? aspData.leaves : [];
   if (leavesRaw.length === 0) throw new Error("ASP returned empty association set leaves");
-
-  const onChainRootBigInt = BigInt(
-    await rpc.readContract({ address: aspRegistry, abi: ASP_REGISTRY_ABI, functionName: "latestASPRoot" }),
-  );
-  const hashService = await getPoseidonService();
-  const ncs = new NoteComputationService({ hashService, cryptoService: new CryptoService() });
-  const merkle = new MerkleService({ hashService });
+  const onChainRootBigInt = BigInt(await rpc.readContract({ address: aspRegistry, abi: ASP_REGISTRY_ABI, functionName: "latestASPRoot" }));
+  const hashService = await getPoseidonService(), ncs = new NoteComputationService({ hashService, cryptoService: new CryptoService() });
   const leavesHex = leavesRaw.map((l) => bigintToHex(BigInt(l)));
-  const computedRootBigInt = BigInt(merkle.generateTree(leavesHex).root);
-  const leafSet = new Set(leavesRaw.map((l) => BigInt(l).toString()));
-  const trackedLabelHashes = {};
-  const approvedLabels = [];
+  const computedRootBigInt = BigInt(new MerkleService({ hashService }).generateTree(leavesHex).root);
+  const leafSet = new Set(leavesRaw.map((l) => BigInt(l).toString())), trackedLabelHashes = {}, approvedLabels = [];
   for (const rawLabel of trackedLabels.map(String)) {
     try {
       const labelHashHex = ncs.computeLabelHash(bigintToHex(BigInt(rawLabel)));
-      const labelHashDec = BigInt(labelHashHex).toString();
       trackedLabelHashes[rawLabel] = bigintToHex(BigInt(labelHashHex));
-      if (leafSet.has(labelHashDec)) approvedLabels.push(rawLabel);
-    } catch {
-      // Ignore malformed tracked label strings; they never match ASP leaves.
-    }
+      if (leafSet.has(BigInt(labelHashHex).toString())) approvedLabels.push(rawLabel);
+    } catch { /* ignore malformed label */ }
   }
-  return {
-    onChainRoot: onChainRootBigInt.toString(),
-    computedRoot: computedRootBigInt.toString(),
-    leafCount: leavesRaw.length,
-    rootMatchesOnChain: computedRootBigInt === onChainRootBigInt,
-    approvedLabels,
-    trackedLabelHashes,
-    ...(includeLeaves ? { leavesHex } : {}),
-  };
+  return { onChainRoot: onChainRootBigInt.toString(), computedRoot: computedRootBigInt.toString(), leafCount: leavesRaw.length, rootMatchesOnChain: computedRootBigInt === onChainRootBigInt, approvedLabels, trackedLabelHashes, ...(includeLeaves ? { leavesHex } : {}) };
 }
 
 export async function getLatestAspRoot({ rpcUrl, aspRegistry, opId, brokerHttp }) {
@@ -671,6 +616,73 @@ export async function decryptNoteData({ noteData, volatileKeys }) {
   } catch { return { matched: false }; }
 }
 
+export async function scanNotesForAccount({
+  aspBaseUrl, rpcUrl, chainId, entrypoint, poolVault, ownerAddress, fromBlock = 0, snapshotBlock = 0, toBlock = null,
+  knownCommitments = [], volatileKeys, opId, brokerHttp,
+}) {
+  if (!volatileKeys?.viewingPrivateKey || !volatileKeys?.privateNullifyingKey) {
+    throw new Error("Worker session locked; derive/unlock keys before scanning notes");
+  }
+  const aspHttp = new BrokerHttpClient(brokerHttp, "pp_asp", opId);
+  const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
+  const endBlock = toBlock != null ? BigInt(toBlock) : BigInt(await rpc.getBlockNumber());
+  const startBlock = BigInt(fromBlock);
+  if (endBlock < startBlock) return { discoveredNotes: [], scannedToBlock: endBlock.toString(), scanComplete: true };
+  const candidates = [];
+  let aspOk = false, highestAspBlock = startBlock > 0n ? startBlock - 1n : 0n;
+  if (aspBaseUrl && entrypoint) {
+    try {
+      const qs = new URLSearchParams({ entrypoint, since: startBlock.toString(), until: endBlock.toString() });
+      const raw = await aspHttp.get(`${aspBaseUrl.replace(/\/$/, "")}/${chainId}/public/note-events?${qs}`);
+      const rows = Array.isArray(raw) ? raw : (Array.isArray(raw?.events) ? raw.events : []);
+      for (const ev of rows) {
+        if (ev?.ephemeralPubKey && ev?.encryptedPayload && ev.encryptedPayload !== "0x") {
+          candidates.push({ ephemeralPubKey: ev.ephemeralPubKey, encryptedPayload: ev.encryptedPayload, txHash: ev.txHash ?? null });
+          if (ev.blockNumber != null) { const bn = BigInt(ev.blockNumber); if (bn > highestAspBlock) highestAspBlock = bn; }
+        }
+      }
+      aspOk = true;
+    } catch { /* ASP note-events optional; fall back to bounded on-chain Note logs */ }
+  }
+  const tailStart = aspOk ? (highestAspBlock + 1n > startBlock ? highestAspBlock + 1n : startBlock) : (BigInt(snapshotBlock) + 1n > startBlock ? BigInt(snapshotBlock) + 1n : startBlock);
+  let scanComplete = aspOk;
+  if (tailStart <= endBlock && endBlock - tailStart <= 50_000n) {
+    const logs = await fetchTypedLogsRange(rpc, poolVault, [NOTE_EVENT_TOPIC], tailStart, endBlock);
+    for (const log of logs) {
+      try {
+        const rawHex = String(decodeEventLog({ abi: POOL_VAULT_NOTE_ABI, data: log.data, topics: log.topics }).args._data ?? "");
+        if (rawHex.startsWith("0x") && rawHex.length > 66) {
+          candidates.push({ ephemeralPubKey: `0x${rawHex.slice(2, 66)}`, encryptedPayload: `0x${rawHex.slice(66)}`, txHash: log.transactionHash ?? null });
+        }
+      } catch { /* skip malformed log */ }
+    }
+    if (!aspOk && tailStart === startBlock) scanComplete = true;
+  }
+  const cryptoService = new CryptoService(), hashService = await getPoseidonService();
+  const ncs = new NoteComputationService({ hashService, cryptoService });
+  const known = new Set(knownCommitments.map(String)), discoveredNotes = [];
+  for (const ev of candidates) {
+    try {
+      const dec = ncs.decodeNotePayload(cryptoService.decrypt(ev.encryptedPayload, cryptoService.ecdh(volatileKeys.viewingPrivateKey, ev.ephemeralPubKey)));
+      const noteAddressHash = ncs.computeNoteAddressHash(ownerAddress, dec.noteSecret);
+      const commitmentHex = ncs.computeFullCommitment({ noteAddressHash, tokenId: dec.tokenId, value: dec.value, label: dec.label });
+      const commitment = BigInt(commitmentHex).toString();
+      if (known.has(commitment)) continue;
+      const createdAt = BigInt(await rpc.readContract({ address: poolVault, abi: POOL_VAULT_COMMITMENTS_ABI, functionName: "commitments", args: [BigInt(commitment)] }));
+      if (createdAt < MIN_PLAUSIBLE_NOTE_TIMESTAMP) continue;
+      const nullifier = BigInt(ncs.computeNullifier(volatileKeys.privateNullifyingKey, commitmentHex)).toString();
+      const spentAt = BigInt(await rpc.readContract({ address: poolVault, abi: POOL_VAULT_SPENT_ABI, functionName: "spentNullifiers", args: [BigInt(nullifier)] }));
+      known.add(commitment);
+      discoveredNotes.push({
+        commitment, nullifier, label: BigInt(dec.label).toString(), labelHash: bigintToHex(BigInt(ncs.computeLabelHash(dec.label))),
+        noteSecret: dec.noteSecret, tokenId: dec.tokenId, value: BigInt(dec.value).toString(),
+        createdAtTimestamp: createdAt.toString(), spent: spentAt > 0n, txHash: ev.txHash,
+      });
+    } catch { /* trial-decrypt miss */ }
+  }
+  return { discoveredNotes, scannedToBlock: scanComplete ? endBlock.toString() : null, scanComplete };
+}
+
 export async function quoteYieldDeposit({ rpcUrl, shareTokenAddress, ppRouterAddress, underlyingBudgetRaw, opId, brokerHttp }) {
   const budget = BigInt(underlyingBudgetRaw);
   if (budget <= 0n) throw new Error("underlyingBudgetRaw must be greater than zero");
@@ -790,193 +802,86 @@ export async function computeNoteCommitmentAndNullifier({
 }
 
 export async function proveAndEncodeDeposit({
-  circuitFiles,
-  witness,
-  volatileKeys = null,
-  ownerAddress = null,
-  noteSecretHex = null,
-  depositSecretHex = null,
-  aspPublicKey = null,
-  noteData = { hint: ZERO_BYTES32, data: "0x" },
-  aspCiphertext = "0x",
-  routerMode = null,
-  maxUnderlyingIn = null,
-  verifyOnChain = null,
-  brokerHttp = null,
+  circuitFiles, witness, volatileKeys = null, ownerAddress = null, noteSecretHex = null, depositSecretHex = null,
+  aspPublicKey = null, noteData = { hint: ZERO_BYTES32, data: "0x" }, aspCiphertext = "0x", routerMode = null,
+  maxUnderlyingIn = null, verifyOnChain = null, brokerHttp = null,
 }) {
-  let resolvedWitness = witness;
-  let resolvedNoteData = noteData;
-  let resolvedAspCiphertext = aspCiphertext;
-  let derivedMeta = null;
-
+  let resolvedWitness = witness, resolvedNoteData = noteData, resolvedAspCiphertext = aspCiphertext, derivedMeta = null;
   if (ownerAddress && noteSecretHex && depositSecretHex) {
     if (!volatileKeys?.privateNullifyingKey || !volatileKeys?.viewingPublicKey) {
       throw new Error("Privacy Pools worker session is locked; derive/unlock keys before deposit proving");
     }
-    const hashService = await getPoseidonService();
-    const cryptoService = new CryptoService();
+    const hashService = await getPoseidonService(), cryptoService = new CryptoService();
     const ncs = new NoteComputationService({ hashService, cryptoService });
     const noteAddressHash = ncs.computeNoteAddressHash(ownerAddress, noteSecretHex);
-    const tokenId = witness.tokenId;
-    const value = witness.value;
+    const { tokenId, value } = witness;
     const precommitment = ncs.computePrecommitment(noteAddressHash, tokenId, value);
     const label = ncs.computeLabel(precommitment, depositSecretHex);
     const commitment = ncs.computeFullCommitment({ noteAddressHash, tokenId, value, label });
     const nullifier = ncs.computeNullifier(volatileKeys.privateNullifyingKey, commitment);
-    resolvedNoteData = ncs.generateNoteData(
-      { noteSecret: noteSecretHex, value, tokenId, label },
-      volatileKeys.viewingPublicKey,
-    );
+    resolvedNoteData = ncs.generateNoteData({ noteSecret: noteSecretHex, value, tokenId, label }, volatileKeys.viewingPublicKey);
     const context = new EvmContextHashService().computeDepositContext(resolvedNoteData);
     resolvedWitness = { noteAddressHash, tokenId, value, context, depositSecret: depositSecretHex };
     if (aspPublicKey) {
       const eph = cryptoService.generateEphemeralKeyPair();
-      const shared = cryptoService.ecdh(eph.privateKey, aspPublicKey);
-      const enc = cryptoService.encrypt(
-        new TextEncoder().encode(
-          JSON.stringify({ noteAddressHash, tokenId, value, depositSecret: depositSecretHex, metadata: "0x0" }),
-        ),
-        shared,
-      );
+      const enc = cryptoService.encrypt(new TextEncoder().encode(JSON.stringify({ noteAddressHash, tokenId, value, depositSecret: depositSecretHex, metadata: "0x0" })), cryptoService.ecdh(eph.privateKey, aspPublicKey));
       resolvedAspCiphertext = `0x${eph.publicKey.slice(2)}${enc.slice(2)}`;
     }
     const labelHash = ncs.computeLabelHash(label);
-    derivedMeta = {
-      noteAddressHash,
-      label: BigInt(label).toString(),
-      labelHash: bigintToHex(BigInt(labelHash)),
-      commitment: BigInt(commitment).toString(),
-      nullifier: nullifier ? BigInt(nullifier).toString() : null,
-    };
+    derivedMeta = { noteAddressHash, label: BigInt(label).toString(), labelHash: bigintToHex(BigInt(labelHash)), commitment: BigInt(commitment).toString(), nullifier: nullifier ? BigInt(nullifier).toString() : null };
   } else if (witness.context === "auto" || !witness.context) {
     resolvedWitness = { ...witness, context: new EvmContextHashService().computeDepositContext(resolvedNoteData) };
   }
   const { formatted, localVerified, onChainVerified, proveMs } = await proveAndVerify({
-    circuitName: "deposit",
-    circuitFiles,
-    prove: (ps) => ps.proveDeposit(resolvedWitness),
-    verify: (ps, pr) => ps.verifyDeposit(pr),
-    label: "deposit",
-    verifyOnChain,
-    verifierAbi: DEPOSIT_VERIFIER_ABI,
-    brokerHttp,
+    circuitName: "deposit", circuitFiles, prove: (ps) => ps.proveDeposit(resolvedWitness), verify: (ps, pr) => ps.verifyDeposit(pr),
+    label: "deposit", verifyOnChain, verifierAbi: DEPOSIT_VERIFIER_ABI, brokerHttp,
   });
-  let calldata;
-  let functionName;
+  let calldata, functionName;
   if (routerMode === "erc20") {
-    calldata = encodeFunctionData({
-      abi: PP_ROUTER_DEPOSIT_ABI,
-      functionName: "depositExactShares",
-      args: [formatted, resolvedNoteData, resolvedAspCiphertext, BigInt(maxUnderlyingIn)],
-    });
+    calldata = encodeFunctionData({ abi: PP_ROUTER_DEPOSIT_ABI, functionName: "depositExactShares", args: [formatted, resolvedNoteData, resolvedAspCiphertext, BigInt(maxUnderlyingIn)] });
     functionName = "depositExactShares";
   } else if (routerMode === "native") {
-    calldata = encodeFunctionData({
-      abi: PP_ROUTER_DEPOSIT_NATIVE_ABI,
-      functionName: "depositExactSharesNative",
-      args: [formatted, resolvedNoteData, resolvedAspCiphertext],
-    });
+    calldata = encodeFunctionData({ abi: PP_ROUTER_DEPOSIT_NATIVE_ABI, functionName: "depositExactSharesNative", args: [formatted, resolvedNoteData, resolvedAspCiphertext] });
     functionName = "depositExactSharesNative";
   } else {
-    calldata = encodeFunctionData({
-      abi: ENTRYPOINT_DEPOSIT_ABI,
-      functionName: "deposit",
-      args: [formatted, resolvedNoteData, resolvedAspCiphertext],
-    });
+    calldata = encodeFunctionData({ abi: ENTRYPOINT_DEPOSIT_ABI, functionName: "deposit", args: [formatted, resolvedNoteData, resolvedAspCiphertext] });
     functionName = decodeFunctionData({ abi: ENTRYPOINT_DEPOSIT_ABI, data: calldata }).functionName;
   }
-  return {
-    localVerified,
-    onChainVerified,
-    proveMs,
-    selector: calldata.slice(0, 10),
-    functionName,
-    calldata,
-    pubSignals: formatted.pubSignals.map(String),
-    ...(derivedMeta ?? {}),
-  };
+  return { localVerified, onChainVerified, proveMs, selector: calldata.slice(0, 10), functionName, calldata, pubSignals: formatted.pubSignals.map(String), ...(derivedMeta ?? {}) };
 }
 
 export async function proveAndEncodeRagequit({
-  circuitFiles,
-  volatileKeys,
-  ownerAddress,
-  tokenId,
-  valueHex,
-  labelHex,
-  noteSecretHex,
-  keystoreLeavesHex = null,
-  requireSyncedTrees = false,
-  createdAtBlockHex = "0xa7d000",
-  txHashHex = `0x${"11".repeat(32)}`,
-  verifyOnChain = null,
-  brokerHttp = null,
+  circuitFiles, volatileKeys, ownerAddress, tokenId, valueHex, labelHex, noteSecretHex, keystoreLeavesHex = null,
+  requireSyncedTrees = false, createdAtBlockHex = "0xa7d000", txHashHex = `0x${"11".repeat(32)}`, verifyOnChain = null, brokerHttp = null,
 }) {
   if (requireSyncedTrees && (!Array.isArray(keystoreLeavesHex) || keystoreLeavesHex.length === 0)) {
     throw new Error("Synced keystoreLeavesHex is required for live ragequit execution (refusing 1-leaf stub)");
   }
   const { witnessSvc, keystoreLeaf, makeNote } = await createWitnessContext(volatileKeys, ownerAddress, "ragequit");
-  const note = makeNote({
-    tokenId,
-    value: valueHex,
-    label: labelHex,
-    noteSecret: noteSecretHex,
-    status: "ACTIVE",
-    createdAtBlock: createdAtBlockHex,
-    txHash: txHashHex,
-  });
+  const note = makeNote({ tokenId, value: valueHex, label: labelHex, noteSecret: noteSecretHex, status: "ACTIVE", createdAtBlock: createdAtBlockHex, txHash: txHashHex });
   const rqWitness = await witnessSvc.buildRagequitWitness({
-    note,
-    ownerAddress,
-    privateNullifyingKey: volatileKeys.privateNullifyingKey,
-    privateRevocableKey: volatileKeys.privateRevocableKey,
-    tokenId,
-    label: labelHex,
-    keystoreLeaves: Array.isArray(keystoreLeavesHex) && keystoreLeavesHex.length > 0 ? keystoreLeavesHex : [keystoreLeaf],
+    note, ownerAddress, privateNullifyingKey: volatileKeys.privateNullifyingKey, privateRevocableKey: volatileKeys.privateRevocableKey,
+    tokenId, label: labelHex, keystoreLeaves: Array.isArray(keystoreLeavesHex) && keystoreLeavesHex.length > 0 ? keystoreLeavesHex : [keystoreLeaf],
   });
   const { formatted, localVerified, onChainVerified, proveMs } = await proveAndVerify({
-    circuitName: "ragequit",
-    circuitFiles,
-    prove: (ps) => ps.proveRagequit(rqWitness.witness),
-    verify: (ps, pr) => ps.verifyRagequit(pr),
-    label: "ragequit",
-    verifyOnChain,
-    verifierAbi: RAGEQUIT_VERIFIER_ABI,
-    brokerHttp,
+    circuitName: "ragequit", circuitFiles, prove: (ps) => ps.proveRagequit(rqWitness.witness), verify: (ps, pr) => ps.verifyRagequit(pr),
+    label: "ragequit", verifyOnChain, verifierAbi: RAGEQUIT_VERIFIER_ABI, brokerHttp,
   });
   const calldata = encodeFunctionData({ abi: POOL_VAULT_RAGEQUIT_ABI, functionName: "ragequit", args: [formatted] });
   const decoded = decodeFunctionData({ abi: POOL_VAULT_RAGEQUIT_ABI, data: calldata });
-  return {
-    localVerified,
-    onChainVerified,
-    proveMs,
-    selector: calldata.slice(0, 10),
-    functionName: decoded.functionName,
-    calldata,
-    nullifierHash: String(rqWitness.nullifierHash),
-    commitment: String(rqWitness.commitment),
-    pubSignals: formatted.pubSignals.map(String),
-  };
+  return { localVerified, onChainVerified, proveMs, selector: calldata.slice(0, 10), functionName: decoded.functionName, calldata, nullifierHash: String(rqWitness.nullifierHash), commitment: String(rqWitness.commitment), pubSignals: formatted.pubSignals.map(String) };
 }
 
 export function restructureTransactPubSignals(proofResult, nInputs, mOutputs) {
-  const { publicSignals } = proofResult ?? {};
-  const expectedLen = nInputs + mOutputs + 6;
+  const { publicSignals } = proofResult ?? {}, expectedLen = nInputs + mOutputs + 6;
   if (!Array.isArray(publicSignals) || publicSignals.length !== expectedLen) {
     throw new Error(`Expected ${expectedLen} transact publicSignals for ${nInputs}x${mOutputs}, got ${publicSignals?.length ?? 0}`);
   }
-  const nullifiers = publicSignals.slice(0, nInputs).map((s) => BigInt(s));
-  const outputCommitments = publicSignals.slice(nInputs, nInputs + mOutputs).map((s) => BigInt(s));
-  const base = nInputs + mOutputs;
+  const b = nInputs + mOutputs;
   return [
-    nullifiers,
-    outputCommitments,
-    [BigInt(publicSignals[base])],
-    [BigInt(publicSignals[base + 1])],
-    [BigInt(publicSignals[base + 2])],
-    [BigInt(publicSignals[base + 3])],
-    [BigInt(publicSignals[base + 4])],
-    [BigInt(publicSignals[base + 5])],
+    publicSignals.slice(0, nInputs).map(BigInt), publicSignals.slice(nInputs, b).map(BigInt),
+    [BigInt(publicSignals[b])], [BigInt(publicSignals[b + 1])], [BigInt(publicSignals[b + 2])],
+    [BigInt(publicSignals[b + 3])], [BigInt(publicSignals[b + 4])], [BigInt(publicSignals[b + 5])],
   ];
 }
 
