@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use cloak_core::regents_account::{
     DEFAULT_REGENTS_API_BASE, DeviceLinkPollStatus, PendingDeviceLink, RegentsAccountError,
     RegentsAccountManager, RegentsAccountStatusDto, RegentsAccountSummary,
-    RegentsDirectoryResponse, RegentsInboxApprovalRequest, RegentsInboxItem, RegentsInboxResponse,
+    RegentsDirectoryResponse, RegentsInboxApprovalRequest, RegentsInboxCreateResponse, RegentsInboxResponse,
     assert_profile_allows_regents_account,
 };
 use cloak_core::{SecretStore, SecurityProfile};
@@ -74,7 +74,7 @@ impl RegentsAccountRuntime {
         self.manager.fetch_inbox(profile).await.map_err(map_account_error)
     }
     #[allow(dead_code)]
-    pub async fn post_inbox_approval(&self, profile: SecurityProfile, req: &RegentsInboxApprovalRequest) -> Result<RegentsInboxItem, AppError> {
+    pub async fn post_inbox_approval(&self, profile: SecurityProfile, req: &RegentsInboxApprovalRequest) -> Result<RegentsInboxCreateResponse, AppError> {
         self.manager.post_inbox_approval(profile, req).await.map_err(map_account_error)
     }
     pub async fn poll_link(&self, profile: SecurityProfile) -> Result<RegentsAccountPollResultDto, AppError> {

@@ -114,13 +114,14 @@ private actor MockRegentsTransport: RegentsAccountTransport {
             return RegentsHTTPResponse(statusCode: 200, body: Data("{\"ok\":true}".utf8))
         }
         if path.hasSuffix("/cloak/directory") {
-            return RegentsHTTPResponse(statusCode: 200, body: Data(#"{"devices":[{"deviceId":"dev_mac_swift","platform":"macos","label":"MacBook Pro","tailscaleOrigin":"https://mbp.tailnet.ts.net:8443","fingerprint":"0123456789abcdef","activeAtKeyboard":true,"idleSeconds":5,"lastSeenAtUnix":2000000100}]}"#.utf8))
+            return RegentsHTTPResponse(statusCode: 200, body: Data(#"{"privyUserId":"did:privy:swift001","desktopActiveAtKeyboard":true,"cloakDesktops":[{"deviceId":"dev_mac_swift","platform":"macos","label":"MacBook Pro","boxPubKeyB64Url":"mockBox","tailscaleOrigin":"https://mbp.tailnet.ts.net:8443","fingerprint":"0123456789abcdef","activeAtKeyboard":true,"lastSeenAtUnix":2000000100}],"cloudSprites":[{"id":7,"spriteName":"dev-sprite","url":"https://dev.sprites.dev","status":"stopped","observedAt":"2026-12-09T14:00:00Z","wakeOnOpenOnly":true}],"siwaAgents":[{"id":"agt_1","name":"Hermes","harness":"hermes","wallet":"0x2222222222222222222222222222222222222222","lastContactAt":null}]}"#.utf8))
         }
         if path.hasSuffix("/cloak/inbox") {
+            let item = #"{"id":"inb_1","kind":"cloak_approval","approvalKind":"secret_tripwire","machineId":"dev_mac_swift","machineName":"MacBook Pro","title":"Secret blocked","summary":"API key detected","status":"pending","pushSuppressedReason":"desktop_keyboard_active","createdAt":"2026-12-09T14:00:00Z"}"#
             if request.httpMethod == "POST" {
-                return RegentsHTTPResponse(statusCode: 201, body: Data(#"{"id":"inb_1","kind":"secret_tripwire","title":"Secret blocked","summary":"API key detected","status":"pending","deviceId":"dev_mac_swift","createdAtUnix":2000000100}"#.utf8))
+                return RegentsHTTPResponse(statusCode: 201, body: Data("{\"item\":\(item),\"suppressMobilePush\":true}".utf8))
             }
-            return RegentsHTTPResponse(statusCode: 200, body: Data(#"{"items":[{"id":"inb_1","kind":"secret_tripwire","title":"Secret blocked","summary":"API key detected","status":"pending","deviceId":"dev_mac_swift","createdAtUnix":2000000100}]}"#.utf8))
+            return RegentsHTTPResponse(statusCode: 200, body: Data("{\"desktopActiveAtKeyboard\":true,\"items\":[\(item)]}".utf8))
         }
         return RegentsHTTPResponse(statusCode: 404, body: Data("{}".utf8))
     }
@@ -207,15 +208,15 @@ struct RegentsAccountTests {
             do { try await client.reportPresence(profile: restricted, activeAtKeyboard: true, idleSeconds: 2); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
             do { _ = try await client.fetchDirectory(profile: restricted); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
             do { _ = try await client.fetchInbox(profile: restricted); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
-            do { _ = try await client.postInboxApproval(profile: restricted, request: .init(kind: "secret_tripwire", title: "T", summary: "S")); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
+            do { _ = try await client.postInboxApproval(profile: restricted, request: .init(approvalKind: "secret_tripwire", title: "T", summary: "S")); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
         }
         #expect(await transport.requestCount == reqsBeforeRestricted)
         try await client.reportPresence(profile: .privateCloud, activeAtKeyboard: true, idleSeconds: 5, tailscaleOrigin: "https://mbp.tailnet.ts.net:8443", fingerprint: "0123456789abcdef")
         let dir = try await client.fetchDirectory(profile: .privateCloud)
-        #expect(dir.devices.first?.activeAtKeyboard == true && dir.devices.first?.tailscaleOrigin == "https://mbp.tailnet.ts.net:8443")
-        let posted = try await client.postInboxApproval(profile: .privateCloud, request: .init(kind: "secret_tripwire", title: "Secret blocked", summary: "API key detected"))
-        #expect(posted.id == "inb_1" && posted.kind == "secret_tripwire")
+        #expect(dir.desktopActiveAtKeyboard && dir.cloakDesktops.first?.activeAtKeyboard == true && dir.cloakDesktops.first?.tailscaleOrigin == "https://mbp.tailnet.ts.net:8443" && dir.cloudSprites.first?.id == "7" && dir.siwaAgents.count == 1)
+        let posted = try await client.postInboxApproval(profile: .privateCloud, request: .init(approvalKind: "secret_tripwire", machineId: "dev_mac_swift", machineName: "MacBook Pro", title: "Secret blocked", summary: "API key detected"))
+        #expect(posted.suppressMobilePush && posted.item.id == "inb_1" && posted.item.kind == "cloak_approval" && posted.item.approvalKind == "secret_tripwire")
         let inbox = try await client.fetchInbox(profile: .privateCloud)
-        #expect(inbox.items.count == 1)
+        #expect(inbox.desktopActiveAtKeyboard && inbox.items.count == 1)
     }
 }

@@ -36,8 +36,14 @@ public struct LinkedPrivyWallet: Codable, Equatable, Hashable, Identifiable, Sen
 public struct LinkedRegentsDevice: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String { deviceId }
     public let deviceId: String, platform: String, label: String, boxPubKeyB64Url: String, lastSeenAtUnix: Int64
-    public init(deviceId: String, platform: String, label: String, boxPubKeyB64Url: String, lastSeenAtUnix: Int64) {
+    public init(deviceId: String, platform: String, label: String, boxPubKeyB64Url: String = "", lastSeenAtUnix: Int64) {
         self.deviceId = deviceId; self.platform = platform; self.label = label; self.boxPubKeyB64Url = boxPubKeyB64Url; self.lastSeenAtUnix = lastSeenAtUnix
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deviceId = try c.decode(String.self, forKey: .deviceId); platform = try c.decode(String.self, forKey: .platform)
+        label = try c.decode(String.self, forKey: .label); boxPubKeyB64Url = (try? c.decodeIfPresent(String.self, forKey: .boxPubKeyB64Url)) ?? ""
+        lastSeenAtUnix = try c.decode(Int64.self, forKey: .lastSeenAtUnix)
     }
 }
 public struct RegentsAccountSummary: Codable, Equatable, Sendable {
@@ -80,39 +86,69 @@ public struct SealedRegentsAccountSession: Codable, Equatable, Sendable {
     public let deviceSigningPubKeyB64Url: String, deviceBoxPubKeyB64Url: String
     public var account: RegentsAccountSummary
 }
+private func decodeFlexibleID<K: CodingKey>(_ c: KeyedDecodingContainer<K>, forKey key: K) -> String {
+    if let s = try? c.decode(String.self, forKey: key) { return s }
+    if let i = try? c.decode(Int64.self, forKey: key) { return String(i) }
+    return ""
+}
 public struct RegentsDirectoryEntry: Codable, Equatable, Identifiable, Sendable {
     public var id: String { deviceId }
     public let deviceId, platform, label: String
-    public let tailscaleOrigin, fingerprint: String?
-    public let activeAtKeyboard: Bool?, idleSeconds: Int?, lastSeenAtUnix: Int64?
-    public init(deviceId: String, platform: String, label: String, tailscaleOrigin: String? = nil, fingerprint: String? = nil,
-                activeAtKeyboard: Bool? = nil, idleSeconds: Int? = nil, lastSeenAtUnix: Int64? = nil) {
-        self.deviceId = deviceId; self.platform = platform; self.label = label; self.tailscaleOrigin = tailscaleOrigin
-        self.fingerprint = fingerprint; self.activeAtKeyboard = activeAtKeyboard; self.idleSeconds = idleSeconds; self.lastSeenAtUnix = lastSeenAtUnix
+    public let boxPubKeyB64Url, tailscaleOrigin, fingerprint: String?
+    public let activeAtKeyboard: Bool?, lastSeenAtUnix: Int64?
+    public init(deviceId: String, platform: String, label: String, boxPubKeyB64Url: String? = nil, tailscaleOrigin: String? = nil, fingerprint: String? = nil, activeAtKeyboard: Bool? = nil, lastSeenAtUnix: Int64? = nil) {
+        self.deviceId = deviceId; self.platform = platform; self.label = label; self.boxPubKeyB64Url = boxPubKeyB64Url
+        self.tailscaleOrigin = tailscaleOrigin; self.fingerprint = fingerprint; self.activeAtKeyboard = activeAtKeyboard; self.lastSeenAtUnix = lastSeenAtUnix
+    }
+}
+public struct RegentsDirectorySprite: Codable, Equatable, Identifiable, Sendable {
+    public let id, spriteName, status: String; public let url, observedAt: String?; public let wakeOnOpenOnly: Bool
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = decodeFlexibleID(c, forKey: .id); spriteName = (try? c.decode(String.self, forKey: .spriteName)) ?? ""
+        url = try? c.decodeIfPresent(String.self, forKey: .url); status = (try? c.decode(String.self, forKey: .status)) ?? "stopped"
+        observedAt = try? c.decodeIfPresent(String.self, forKey: .observedAt); wakeOnOpenOnly = (try? c.decode(Bool.self, forKey: .wakeOnOpenOnly)) ?? true
+    }
+}
+public struct RegentsDirectoryAgent: Codable, Equatable, Identifiable, Sendable {
+    public let id, name, harness, wallet: String; public let lastContactAt: String?
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = decodeFlexibleID(c, forKey: .id); name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        harness = (try? c.decode(String.self, forKey: .harness)) ?? ""; wallet = (try? c.decode(String.self, forKey: .wallet)) ?? ""
+        lastContactAt = try? c.decodeIfPresent(String.self, forKey: .lastContactAt)
     }
 }
 public struct RegentsDirectoryResponse: Codable, Equatable, Sendable {
-    public let devices: [RegentsDirectoryEntry]
-    public init(devices: [RegentsDirectoryEntry] = []) { self.devices = devices }
+    public let privyUserId: String; public let desktopActiveAtKeyboard: Bool
+    public let cloakDesktops: [RegentsDirectoryEntry]; public let cloudSprites: [RegentsDirectorySprite]; public let siwaAgents: [RegentsDirectoryAgent]
+    public init(privyUserId: String = "", desktopActiveAtKeyboard: Bool = false, cloakDesktops: [RegentsDirectoryEntry] = [], cloudSprites: [RegentsDirectorySprite] = [], siwaAgents: [RegentsDirectoryAgent] = []) {
+        self.privyUserId = privyUserId; self.desktopActiveAtKeyboard = desktopActiveAtKeyboard
+        self.cloakDesktops = cloakDesktops; self.cloudSprites = cloudSprites; self.siwaAgents = siwaAgents
+    }
 }
 public struct RegentsInboxItem: Codable, Equatable, Identifiable, Sendable {
     public let id, kind, title, summary, status: String
-    public let deviceId: String?, createdAtUnix: Int64?, expiresAtUnix: Int64?
-    public init(id: String, kind: String, title: String, summary: String, status: String, deviceId: String? = nil, createdAtUnix: Int64? = nil, expiresAtUnix: Int64? = nil) {
-        self.id = id; self.kind = kind; self.title = title; self.summary = summary; self.status = status
-        self.deviceId = deviceId; self.createdAtUnix = createdAtUnix; self.expiresAtUnix = expiresAtUnix
+    public let approvalKind, externalId, machineId, machineName, pushSuppressedReason, createdAt, expiresAt, updatedAt: String?
+    public init(id: String, kind: String, approvalKind: String? = nil, externalId: String? = nil, machineId: String? = nil, machineName: String? = nil, title: String, summary: String, status: String, pushSuppressedReason: String? = nil, createdAt: String? = nil, expiresAt: String? = nil, updatedAt: String? = nil) {
+        self.id = id; self.kind = kind; self.approvalKind = approvalKind; self.externalId = externalId; self.machineId = machineId
+        self.machineName = machineName; self.title = title; self.summary = summary; self.status = status
+        self.pushSuppressedReason = pushSuppressedReason; self.createdAt = createdAt; self.expiresAt = expiresAt; self.updatedAt = updatedAt
     }
 }
 public struct RegentsInboxResponse: Codable, Equatable, Sendable {
-    public let items: [RegentsInboxItem]
-    public init(items: [RegentsInboxItem] = []) { self.items = items }
+    public let desktopActiveAtKeyboard: Bool; public let items: [RegentsInboxItem]
+    public init(desktopActiveAtKeyboard: Bool = false, items: [RegentsInboxItem] = []) { self.desktopActiveAtKeyboard = desktopActiveAtKeyboard; self.items = items }
+}
+public struct RegentsInboxCreateResponse: Codable, Equatable, Sendable {
+    public let item: RegentsInboxItem; public let suppressMobilePush: Bool
 }
 public struct RegentsInboxApprovalRequest: Codable, Equatable, Sendable {
     public let kind, title, summary: String
-    public let amountMicroUsd: UInt64?, formattedAmount, reason: String?, ttlSeconds: Int?
-    public init(kind: String, title: String, summary: String, amountMicroUsd: UInt64? = nil, formattedAmount: String? = nil, reason: String? = nil, ttlSeconds: Int? = nil) {
-        self.kind = kind; self.title = title; self.summary = summary; self.amountMicroUsd = amountMicroUsd
-        self.formattedAmount = formattedAmount; self.reason = reason; self.ttlSeconds = ttlSeconds
+    public let approvalKind, externalId, machineId, machineName, expiresAt: String?
+    public init(kind: String = "cloak_approval", approvalKind: String? = nil, externalId: String? = nil, machineId: String? = nil, machineName: String? = nil, title: String, summary: String, expiresAt: String? = nil) {
+        self.kind = kind; self.approvalKind = approvalKind; self.externalId = externalId; self.machineId = machineId
+        self.machineName = machineName; self.title = title; self.summary = summary; self.expiresAt = expiresAt
     }
 }
 public protocol RegentsAccountSessionStorage: Sendable {
@@ -318,14 +354,14 @@ public struct RegentsAccountClient: Sendable {
         guard (200..<300).contains(resp.statusCode) else { throw .network("Inbox returned HTTP \(resp.statusCode).") }
         return try decodeJSON(resp.body, error: "malformed inbox response")
     }
-    public func postInboxApproval(profile: SecurityProfile, request: RegentsInboxApprovalRequest) async throws(RegentsAccountError) -> RegentsInboxItem {
+    public func postInboxApproval(profile: SecurityProfile, request: RegentsInboxApprovalRequest) async throws(RegentsAccountError) -> RegentsInboxCreateResponse {
         try Self.assertAllowed(in: profile)
         guard let session = try storage.load() else { throw .challengeRejected("No Regents account is connected.") }
         let body = try encodeJSON(request, error: "could not encode inbox approval")
         let resp = try await sendRequest(path: "api/v1/cloak/inbox", method: "POST", bearer: session.deviceSessionToken, bodyData: body)
         if resp.statusCode == 401 || resp.statusCode == 403 { try? storage.clear(); throw .challengeRejected("Regents session was revoked; local session cleared.") }
         guard (200..<300).contains(resp.statusCode) else { throw .network("Inbox approval returned HTTP \(resp.statusCode).") }
-        return try decodeJSON(resp.body, error: "malformed inbox item")
+        return try decodeJSON(resp.body, error: "malformed inbox create response")
     }
     @discardableResult
     public func disconnect(profile: SecurityProfile) async throws(RegentsAccountError) -> Bool {

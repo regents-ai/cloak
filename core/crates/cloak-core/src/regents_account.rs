@@ -71,6 +71,7 @@ pub struct LinkedRegentsDevice {
     pub device_id: String,
     pub platform: String,
     pub label: String,
+    #[serde(default)]
     pub box_pub_key_b64_url: String,
     pub last_seen_at_unix: i64,
 }
@@ -134,38 +135,79 @@ struct SealedRegentsSession {
     device_box_pub_key_b64_url: String,
     account: RegentsAccountSummary,
 }
+fn de_flexible_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => Ok(s), serde_json::Value::Number(n) => Ok(n.to_string()),
+        _ => Ok(String::new()),
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegentsDirectoryEntry {
     pub device_id: String, pub platform: String, pub label: String,
+    #[serde(default)] pub box_pub_key_b64_url: Option<String>,
     #[serde(default)] pub tailscale_origin: Option<String>,
     #[serde(default)] pub fingerprint: Option<String>,
-    #[serde(default)] pub active_at_keyboard: Option<bool>,
-    #[serde(default)] pub idle_seconds: Option<u64>,
+    #[serde(default)] pub active_at_keyboard: bool,
     #[serde(default)] pub last_seen_at_unix: i64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegentsDirectorySprite {
+    #[serde(default, deserialize_with = "de_flexible_id")] pub id: String,
+    #[serde(default)] pub sprite_name: String, #[serde(default)] pub url: Option<String>,
+    #[serde(default)] pub status: String, #[serde(default)] pub observed_at: Option<String>,
+    #[serde(default)] pub wake_on_open_only: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegentsDirectoryAgent {
+    #[serde(default, deserialize_with = "de_flexible_id")] pub id: String,
+    #[serde(default)] pub name: String, #[serde(default)] pub harness: String,
+    #[serde(default)] pub wallet: String, #[serde(default)] pub last_contact_at: Option<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RegentsDirectoryResponse { #[serde(default)] pub devices: Vec<RegentsDirectoryEntry> }
+pub struct RegentsDirectoryResponse {
+    #[serde(default)] pub privy_user_id: String,
+    #[serde(default)] pub desktop_active_at_keyboard: bool,
+    #[serde(default)] pub cloak_desktops: Vec<RegentsDirectoryEntry>,
+    #[serde(default)] pub cloud_sprites: Vec<RegentsDirectorySprite>,
+    #[serde(default)] pub siwa_agents: Vec<RegentsDirectoryAgent>,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegentsInboxItem {
-    pub id: String, pub kind: String, pub title: String, pub summary: String, pub status: String,
-    #[serde(default)] pub device_id: Option<String>,
-    #[serde(default)] pub created_at_unix: i64,
-    #[serde(default)] pub expires_at_unix: Option<i64>,
+    pub id: String, pub kind: String, #[serde(default)] pub approval_kind: Option<String>,
+    #[serde(default)] pub external_id: Option<String>, #[serde(default)] pub machine_id: Option<String>,
+    #[serde(default)] pub machine_name: Option<String>, pub title: String, pub summary: String, pub status: String,
+    #[serde(default)] pub push_suppressed_reason: Option<String>,
+    #[serde(default)] pub created_at: String, #[serde(default)] pub expires_at: Option<String>,
+    #[serde(default)] pub updated_at: Option<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RegentsInboxResponse { #[serde(default)] pub items: Vec<RegentsInboxItem> }
+pub struct RegentsInboxResponse {
+    #[serde(default)] pub desktop_active_at_keyboard: bool,
+    #[serde(default)] pub items: Vec<RegentsInboxItem>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegentsInboxCreateResponse {
+    pub item: RegentsInboxItem,
+    #[serde(default)] pub suppress_mobile_push: bool,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegentsInboxApprovalRequest {
-    pub kind: String, pub title: String, pub summary: String,
-    #[serde(skip_serializing_if = "Option::is_none")] pub amount_micro_usd: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub formatted_amount: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub ttl_seconds: Option<u64>,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub approval_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub external_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub machine_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub machine_name: Option<String>,
+    pub title: String, pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub metadata: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub expires_at: Option<String>,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -544,7 +586,7 @@ impl RegentsAccountManager {
     pub async fn fetch_inbox(&self, profile: SecurityProfile) -> Result<RegentsInboxResponse, RegentsAccountError> {
         self.authed_request(profile, reqwest::Method::GET, "/api/v1/cloak/inbox", None).await?.json().await.map_err(|e| RegentsAccountError::Protocol(e.to_string()))
     }
-    pub async fn post_inbox_approval(&self, profile: SecurityProfile, req: &RegentsInboxApprovalRequest) -> Result<RegentsInboxItem, RegentsAccountError> {
+    pub async fn post_inbox_approval(&self, profile: SecurityProfile, req: &RegentsInboxApprovalRequest) -> Result<RegentsInboxCreateResponse, RegentsAccountError> {
         let body = serde_json::to_value(req).map_err(|e| RegentsAccountError::Protocol(e.to_string()))?;
         self.authed_request(profile, reqwest::Method::POST, "/api/v1/cloak/inbox", Some(body)).await?.json().await.map_err(|e| RegentsAccountError::Protocol(e.to_string()))
     }
@@ -674,11 +716,11 @@ mod tests {
                                 (200, serde_json::json!({"ok": true, "activeAtKeyboard": v["activeAtKeyboard"]}).to_string())
                             }
                             "/api/v1/cloak/directory" if auth.as_deref().is_some_and(|t| st.active_tokens.contains_key(t)) => {
-                                (200, serde_json::json!({"devices": [{"deviceId": "dev_mac_01", "platform": "macos", "label": "MacBook", "tailscaleOrigin": "https://mac.tailnet.ts.net:8443", "fingerprint": "0123456789abcdef", "activeAtKeyboard": true, "idleSeconds": 4, "lastSeenAtUnix": 1796614900}]}).to_string())
+                                (200, serde_json::json!({"privyUserId": "did:privy:test123", "desktopActiveAtKeyboard": true, "cloakDesktops": [{"deviceId": "dev_mac_01", "platform": "macos", "label": "MacBook", "boxPubKeyB64Url": "mockBox", "tailscaleOrigin": "https://mac.tailnet.ts.net:8443", "fingerprint": "0123456789abcdef", "activeAtKeyboard": true, "lastSeenAtUnix": 1796614900}], "cloudSprites": [{"id": 7, "spriteName": "dev-sprite", "url": "https://dev.sprites.dev", "status": "stopped", "observedAt": "2026-12-09T14:00:00Z", "wakeOnOpenOnly": true}], "siwaAgents": [{"id": "agt_1", "name": "Hermes", "harness": "hermes", "wallet": "0x1111111111111111111111111111111111111111", "lastContactAt": null}]}).to_string())
                             }
                             "/api/v1/cloak/inbox" if auth.as_deref().is_some_and(|t| st.active_tokens.contains_key(t)) => {
-                                let item = serde_json::json!({"id": "inb_01", "kind": v["kind"].as_str().unwrap_or("secret_tripwire"), "title": v["title"].as_str().unwrap_or("Secret Tripwire"), "summary": v["summary"].as_str().unwrap_or("Blocked key"), "status": "pending", "createdAtUnix": 1796614900});
-                                if req.starts_with("POST ") { (201, item.to_string()) } else { (200, serde_json::json!({"items": [item]}).to_string()) }
+                                let item = serde_json::json!({"id": "inb_01", "kind": v["kind"].as_str().unwrap_or("cloak_approval"), "approvalKind": v["approvalKind"].as_str().or(Some("secret_tripwire")), "machineId": "dev_mac_01", "machineName": "MacBook", "title": v["title"].as_str().unwrap_or("Secret Tripwire"), "summary": v["summary"].as_str().unwrap_or("Blocked key"), "status": "pending", "pushSuppressedReason": "desktop_keyboard_active", "createdAt": "2026-12-09T14:00:00Z"});
+                                if req.starts_with("POST ") { (201, serde_json::json!({"item": item, "suppressMobilePush": true}).to_string()) } else { (200, serde_json::json!({"desktopActiveAtKeyboard": true, "items": [item]}).to_string()) }
                             }
                             "/api/v1/cloak/device-link/revoke" => {
                                 if let Some(tok) = auth { st.active_tokens.remove(&tok); }
@@ -742,10 +784,12 @@ mod tests {
         // Presence, directory & inbox strictly enforce PrivateCloud & https://*.ts.net origin validation.
         assert!(mgr.report_presence(SecurityProfile::PrivateCloud, true, Some(5), Some("https://evil.example.com"), None).await.is_err());
         mgr.report_presence(SecurityProfile::PrivateCloud, true, Some(5), Some("https://mac.tailnet.ts.net:8443"), Some("0123456789abcdef")).await.unwrap();
-        assert_eq!(mgr.fetch_directory(SecurityProfile::PrivateCloud).await.unwrap().devices.len(), 1);
-        let posted = mgr.post_inbox_approval(SecurityProfile::PrivateCloud, &RegentsInboxApprovalRequest { kind: "secret_tripwire".into(), title: "Blocked AWS Key".into(), summary: "Hermes prompt".into(), amount_micro_usd: None, formatted_amount: None, reason: Some("Secret detected".into()), ttl_seconds: Some(60) }).await.unwrap();
-        assert_eq!(posted.kind, "secret_tripwire");
-        assert_eq!(mgr.fetch_inbox(SecurityProfile::PrivateCloud).await.unwrap().items.len(), 1);
+        let directory = mgr.fetch_directory(SecurityProfile::PrivateCloud).await.unwrap();
+        assert!(directory.desktop_active_at_keyboard && directory.cloak_desktops.len() == 1 && directory.cloud_sprites.len() == 1 && directory.siwa_agents.len() == 1);
+        let posted = mgr.post_inbox_approval(SecurityProfile::PrivateCloud, &RegentsInboxApprovalRequest { kind: "cloak_approval".into(), approval_kind: Some("secret_tripwire".into()), external_id: None, machine_id: Some("dev_mac_01".into()), machine_name: Some("MacBook".into()), title: "Blocked AWS Key".into(), summary: "Hermes prompt".into(), metadata: None, expires_at: None }).await.unwrap();
+        assert!(posted.suppress_mobile_push && posted.item.kind == "cloak_approval" && posted.item.approval_kind.as_deref() == Some("secret_tripwire"));
+        let inbox = mgr.fetch_inbox(SecurityProfile::PrivateCloud).await.unwrap();
+        assert!(inbox.desktop_active_at_keyboard && inbox.items.len() == 1);
         let reqs_before_gate = state.lock().unwrap().request_count;
         for blocked in [SecurityProfile::LocalOnly, SecurityProfile::AnonCloud] {
             assert!(matches!(mgr.report_presence(blocked, true, Some(0), None, None).await, Err(RegentsAccountError::ProfileBlocked(_))));
