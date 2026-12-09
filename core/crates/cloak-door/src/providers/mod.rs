@@ -1,0 +1,101 @@
+//! Concrete cloud provider adapters built on top of [`crate::openai_compat::OpenAiCompatAdapter`].
+
+pub mod akashml;
+pub mod chutes;
+pub mod deepinfra;
+pub mod engy;
+pub mod openrouter;
+pub mod prime;
+
+use cloak_core::{DoorRoute, RedactionMap};
+use tokio::sync::mpsc;
+use crate::{
+    cloud::CloudRouteSettings,
+    error::DoorFailure,
+    openai_compat::{CompatTransport, OpenAiCompatAdapter, OpenAiCompatHooks},
+    provider_stream::StreamEvent,
+};
+
+pub use akashml::{AKASHML_API_BASE, AkashMlHooks};
+pub use chutes::{
+    CHUTES_API_BASE, CHUTES_STANDARD_HTTPS_WARNING, CHUTES_WINDOWS_UNSUPPORTED_NOTE,
+    ChutesAttestationBundle, ChutesAttestationPolicy, ChutesAttestedE2eeSession, ChutesE2eeError,
+    ChutesStandardHttpsHooks, EncryptedE2eeChunk, EncryptedE2eeRequest, fresh_challenge_nonce,
+};
+pub use deepinfra::{DEEPINFRA_API_BASE, DeepInfraHooks};
+pub use engy::{ENGY_API_BASE, EngyHooks, TOPLOC_UNVERIFIED_NOTE, extract_toploc_evidence};
+pub use openrouter::{
+    OPENROUTER_API_BASE, OPENROUTER_AUTH_URL, OpenRouterHooks, OpenRouterPkceSession,
+    OpenRouterZdrStatus, ensure_prompt_cache_prefix_stable, exchange_and_inspect_pkce_key,
+    parse_openrouter_key_info,
+};
+pub use prime::PrimeHooks;
+
+enum CompatProviderHooks {
+    Prime(PrimeHooks),
+    OpenRouter(OpenRouterHooks),
+    Engy(EngyHooks),
+    DeepInfra(DeepInfraHooks),
+    AkashMl(AkashMlHooks),
+    Chutes(ChutesStandardHttpsHooks),
+}
+
+impl CompatProviderHooks {
+    fn for_route(route: DoorRoute, s: &CloudRouteSettings) -> Option<Self> {
+        Some(match route {
+            DoorRoute::PrimeInference => Self::Prime(PrimeHooks { team_id: s.prime_team_id.clone(), show_gateway_models: s.prime_show_gateway_models, ..Default::default() }),
+            DoorRoute::OpenRouter => Self::OpenRouter(OpenRouterHooks { allowed_hosts: s.openrouter_allowed_hosts.clone(), require_zdr: s.openrouter_require_zdr, allow_plugins: false, attribution_opt_in: s.openrouter_attribution, security_profile: cloak_core::SecurityProfile::PrivateCloud }),
+            DoorRoute::Engy => Self::Engy(EngyHooks { require_zdr: s.engy_require_zdr, allowed_regions: s.engy_allowed_regions.clone(), request_toploc: s.engy_request_toploc }),
+            DoorRoute::DeepInfra => Self::DeepInfra(DeepInfraHooks),
+            DoorRoute::AkashMl => Self::AkashMl(AkashMlHooks),
+            DoorRoute::Chutes => Self::Chutes(ChutesStandardHttpsHooks),
+            _ => return None,
+        })
+    }
+}
+
+impl OpenAiCompatHooks for CompatProviderHooks {
+    fn provider_id(&self) -> &'static str {
+        match self { Self::Prime(h) => h.provider_id(), Self::OpenRouter(h) => h.provider_id(), Self::Engy(h) => h.provider_id(), Self::DeepInfra(h) => h.provider_id(), Self::AkashMl(h) => h.provider_id(), Self::Chutes(h) => h.provider_id() }
+    }
+    fn base_url(&self) -> String {
+        match self { Self::Prime(h) => h.base_url(), Self::OpenRouter(h) => h.base_url(), Self::Engy(h) => h.base_url(), Self::DeepInfra(h) => h.base_url(), Self::AkashMl(h) => h.base_url(), Self::Chutes(h) => h.base_url() }
+    }
+    fn extra_headers(&self) -> std::collections::BTreeMap<String, String> {
+        match self { Self::Prime(h) => h.extra_headers(), Self::OpenRouter(h) => h.extra_headers(), Self::Engy(h) => h.extra_headers(), Self::DeepInfra(h) => h.extra_headers(), Self::AkashMl(h) => h.extra_headers(), Self::Chutes(h) => h.extra_headers() }
+    }
+    fn prepare_chat_body(&self, body: &mut serde_json::Value) -> Result<(), DoorFailure> {
+        match self { Self::Prime(h) => h.prepare_chat_body(body), Self::OpenRouter(h) => h.prepare_chat_body(body), Self::Engy(h) => h.prepare_chat_body(body), Self::DeepInfra(h) => h.prepare_chat_body(body), Self::AkashMl(h) => h.prepare_chat_body(body), Self::Chutes(h) => h.prepare_chat_body(body) }
+    }
+    fn normalize_models(&self, body: Vec<u8>) -> Result<Vec<u8>, DoorFailure> {
+        match self { Self::Prime(h) => h.normalize_models(body), Self::OpenRouter(h) => h.normalize_models(body), Self::Engy(h) => h.normalize_models(body), Self::DeepInfra(h) => h.normalize_models(body), Self::AkashMl(h) => h.normalize_models(body), Self::Chutes(h) => h.normalize_models(body) }
+    }
+    fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure {
+        match self { Self::Prime(h) => h.map_http_error(status, body), Self::OpenRouter(h) => h.map_http_error(status, body), Self::Engy(h) => h.map_http_error(status, body), Self::DeepInfra(h) => h.map_http_error(status, body), Self::AkashMl(h) => h.map_http_error(status, body), Self::Chutes(h) => h.map_http_error(status, body) }
+    }
+}
+
+pub async fn compat_list_models(route: DoorRoute, s: &CloudRouteSettings, api_key: Option<&str>, transport: CompatTransport) -> Result<Vec<u8>, DoorFailure> {
+    let hooks = CompatProviderHooks::for_route(route, s).ok_or_else(DoorFailure::invalid_upstream)?;
+    OpenAiCompatAdapter::new(hooks, transport).discover_models(api_key).await.map_err(DoorFailure::from)
+}
+
+pub async fn compat_complete(route: DoorRoute, s: &CloudRouteSettings, api_key: &str, body: &[u8], transport: CompatTransport) -> Result<Vec<u8>, DoorFailure> {
+    let hooks = CompatProviderHooks::for_route(route, s).ok_or_else(DoorFailure::invalid_upstream)?;
+    OpenAiCompatAdapter::new(hooks, transport).complete_once(api_key, body).await.map_err(DoorFailure::from)
+}
+
+pub async fn compat_stream(
+    route: DoorRoute, s: &CloudRouteSettings, api_key: &str, body: Vec<u8>, redaction_map: Option<RedactionMap>, transport: CompatTransport,
+) -> Result<mpsc::Receiver<StreamEvent>, DoorFailure> {
+    let hooks = CompatProviderHooks::for_route(route, s).ok_or_else(DoorFailure::invalid_upstream)?;
+    let (tx, rx) = mpsc::channel(32);
+    let key = api_key.to_string();
+    tokio::spawn(async move {
+        let adapter = OpenAiCompatAdapter::new(hooks, transport);
+        if let Err(err) = adapter.stream_completion(&key, &body, None, redaction_map, tx.clone()).await {
+            let _ = tx.send(crate::provider_stream::failure_to_stream_event(&DoorFailure::from(err))).await;
+        }
+    });
+    Ok(rx)
+}

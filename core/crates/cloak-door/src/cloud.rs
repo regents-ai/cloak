@@ -1007,6 +1007,22 @@ impl CompositeUpstreamAdapter {
         let val: Value = serde_json::from_slice(&std::fs::read(self.tempo_deposit_path.as_ref()?).ok()?).ok()?;
         (!val.is_null()).then_some(val)
     }
+
+    fn require_compat_key(&self, route: DoorRoute) -> Result<String, DoorFailure> {
+        self.credentials.lock().ok().and_then(|c| c.provider_api_key(route.as_str()).map(str::to_string))
+            .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "provider_api_key_missing", format!("Add your {} API key in Private Cloud.", route.provider_name())))
+    }
+
+    async fn compat_transport(&self, route: DoorRoute, s: &CloudRouteSettings, identity: &str) -> Result<crate::openai_compat::CompatTransport, DoorFailure> {
+        let via_tor = if route == DoorRoute::PrimeInference { s.prime_tor } else { s.token_tor };
+        if via_tor {
+            Ok(crate::openai_compat::CompatTransport::via_sender(self.venice_sender(true).await?, identity, true))
+        } else if let Ok(sender) = self.venice_sender(false).await {
+            Ok(crate::openai_compat::CompatTransport::via_sender(sender, identity, false))
+        } else {
+            crate::openai_compat::CompatTransport::direct()
+        }
+    }
 }
 
 impl UpstreamAdapter for CompositeUpstreamAdapter {
@@ -1043,33 +1059,10 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 }
                 route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
                     | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes) => {
-                    let pid = route.as_str();
-                    let key = self.credentials.lock().ok().and_then(|c| c.provider_api_key(pid).map(str::to_string));
+                    let key = self.credentials.lock().ok().and_then(|c| c.provider_api_key(route.as_str()).map(str::to_string));
                     let s = self.current_settings();
-                    let via_tor = if route == DoorRoute::PrimeInference { s.prime_tor } else { s.token_tor };
-                    let transport = if via_tor {
-                        crate::openai_compat::CompatTransport::via_sender(self.venice_sender(true).await?, fresh_64_hex_identity(), true)
-                    } else if let Ok(sender) = self.venice_sender(false).await {
-                        crate::openai_compat::CompatTransport::via_sender(sender, fresh_64_hex_identity(), false)
-                    } else {
-                        crate::openai_compat::CompatTransport::direct()?
-                    };
-                    let base = cloak_core::ProviderRegistry::bundled().for_route(route)
-                        .map(|d| d.base_url.clone()).ok_or_else(DoorFailure::invalid_upstream)?;
-                    struct StaticHooks(&'static str, String, Option<String>);
-                    impl crate::openai_compat::OpenAiCompatHooks for StaticHooks {
-                        fn provider_id(&self) -> &'static str { self.0 }
-                        fn base_url(&self) -> String { self.1.clone() }
-                        fn extra_headers(&self) -> BTreeMap<String, String> {
-                            let mut h = BTreeMap::new();
-                            if self.0 == "prime_inference" && let Some(ref tid) = self.2 && !tid.trim().is_empty() {
-                                h.insert("x-prime-team-id".into(), tid.trim().into());
-                            }
-                            h
-                        }
-                    }
-                    crate::openai_compat::OpenAiCompatAdapter::new(StaticHooks(pid, base, s.prime_team_id), transport)
-                        .discover_models(key.as_deref()).await.map_err(DoorFailure::from)
+                    let transport = self.compat_transport(route, &s, &fresh_64_hex_identity()).await?;
+                    crate::providers::compat_list_models(route, &s, key.as_deref(), transport).await
                 }
             }
         })
@@ -1155,36 +1148,33 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 }
                 route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
                     | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes) => {
-                    let pid = route.as_str();
-                    let key = self.credentials.lock().ok().and_then(|c| c.provider_api_key(pid).map(str::to_string))
-                        .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "provider_api_key_missing", format!("Add your {} API key in Private Cloud.", route.provider_name())))?;
+                    let key = self.require_compat_key(route)?;
                     let s = self.current_settings();
-                    let via_tor = if route == DoorRoute::PrimeInference { s.prime_tor } else { s.token_tor };
-                    let transport = if via_tor {
-                        crate::openai_compat::CompatTransport::via_sender(self.venice_sender(true).await?, identity, true)
-                    } else if let Ok(sender) = self.venice_sender(false).await {
-                        crate::openai_compat::CompatTransport::via_sender(sender, identity, false)
-                    } else {
-                        crate::openai_compat::CompatTransport::direct()?
-                    };
-                    let base = cloak_core::ProviderRegistry::bundled().for_route(route)
-                        .map(|d| d.base_url.clone()).ok_or_else(DoorFailure::invalid_upstream)?;
-                    struct StaticHooks(&'static str, String, Option<String>);
-                    impl crate::openai_compat::OpenAiCompatHooks for StaticHooks {
-                        fn provider_id(&self) -> &'static str { self.0 }
-                        fn base_url(&self) -> String { self.1.clone() }
-                        fn extra_headers(&self) -> BTreeMap<String, String> {
-                            let mut h = BTreeMap::new();
-                            if self.0 == "prime_inference" && let Some(ref tid) = self.2 && !tid.trim().is_empty() {
-                                h.insert("x-prime-team-id".into(), tid.trim().into());
-                            }
-                            h
-                        }
-                    }
-                    crate::openai_compat::OpenAiCompatAdapter::new(StaticHooks(pid, base, s.prime_team_id), transport)
-                        .complete_once(&key, &openai_body).await.map_err(DoorFailure::from)
+                    let transport = self.compat_transport(route, &s, identity).await?;
+                    crate::providers::compat_complete(route, &s, &key, &openai_body, transport).await
                 }
             }
+        })
+    }
+
+    fn complete_stream<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str, redaction_map: Option<cloak_core::RedactionMap>) -> BoxFuture<'a, Result<tokio::sync::mpsc::Receiver<crate::provider_stream::StreamEvent>, DoorFailure>> {
+        Box::pin(async move {
+            if matches!(route, DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes) {
+                let key = self.require_compat_key(route)?;
+                let s = self.current_settings();
+                let transport = self.compat_transport(route, &s, identity).await?;
+                return crate::providers::compat_stream(route, &s, &key, openai_body, redaction_map, transport).await;
+            }
+            let raw = self.complete(route, openai_body, identity).await?;
+            let (final_bytes, _) = match redaction_map { Some(ref m) => cloak_core::PrivacyShield::restore_completion_json(&raw, m), None => (raw, 0) };
+            let parsed: Value = serde_json::from_slice(&final_bytes).map_err(|_| DoorFailure::invalid_upstream())?;
+            let text = parsed.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").to_string();
+            let finish = parsed.pointer("/choices/0/finish_reason").and_then(Value::as_str).unwrap_or("stop").to_string();
+            let usage = parsed.get("usage").and_then(cloak_core::NormalizedTokenUsage::from_usage_value);
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            if !text.is_empty() { let _ = tx.send(crate::provider_stream::StreamEvent::TextDelta { text }).await; }
+            let _ = tx.send(crate::provider_stream::StreamEvent::Completed { finish_reason: finish, usage, cost: None, tool_calls: Vec::new() }).await;
+            Ok(rx)
         })
     }
 

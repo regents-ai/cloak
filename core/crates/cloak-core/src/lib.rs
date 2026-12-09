@@ -45,6 +45,7 @@ pub mod memory_governor;
 pub mod models;
 pub mod neural_pii;
 pub mod permissions;
+pub mod prime;
 pub mod privacy_shield;
 pub mod private_inbox;
 pub mod projects;
@@ -148,6 +149,11 @@ pub use models::{
 pub use neural_pii::{
     DEVELOPER_ALLOW_LIST, NeuralDetectionError, NeuralPiiManager, NeuralPiiStatus,
     NeuralPiiStatusSnapshot, NeuralSpan, NeuralSpanDetector, TRACKED_LABELS, alias_kind,
+};
+pub use prime::{
+    PRIME_ALLOWED_HEADERS, PRIME_API_BASE, PRIME_API_ORIGIN, PRIME_DEFAULT_CONTEXT_WINDOW,
+    PRIME_DEFAULT_MAX_OUTPUT_TOKENS, PRIME_LOCAL_SPEND_CAP_DISCLAIMER, PrimeCatalogModel,
+    PrimeHostClass, is_allowed_prime_url, parse_prime_models,
 };
 pub use privacy_shield::{
     NeuralPIIFailurePolicy, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy, RedactionMap,

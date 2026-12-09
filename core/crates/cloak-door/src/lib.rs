@@ -14,16 +14,32 @@ pub mod llama_runtime;
 pub mod local_server;
 pub mod openai_compat;
 pub mod provider_stream;
+pub mod providers;
 pub mod responses;
 pub mod rewrite;
 pub mod sender;
 pub mod server;
+pub mod serving_router;
 pub mod zkapi;
 
 pub use anthropic::{AnthropicBridge, TranslatedAnthropic};
 pub use chat_stream::{ChatStreamError, StreamToolCall, StreamedReply, Tokens, VeniceCost};
 pub use openai_compat::{CompatTransport, DispatchOutcome, OpenAiCompatAdapter, OpenAiCompatHooks, build_pinned_direct_client, default_http_error};
 pub use provider_stream::{IncrementalSseTranslator, StreamEvent, encode_openai_sse_chunk, failure_to_stream_event, stream_error_event};
+pub use providers::{
+    AKASHML_API_BASE, AkashMlHooks, CHUTES_API_BASE, CHUTES_STANDARD_HTTPS_WARNING,
+    CHUTES_WINDOWS_UNSUPPORTED_NOTE, ChutesAttestationBundle, ChutesAttestationPolicy,
+    ChutesAttestedE2eeSession, ChutesE2eeError, ChutesStandardHttpsHooks, DEEPINFRA_API_BASE,
+    DeepInfraHooks, ENGY_API_BASE, EncryptedE2eeChunk, EncryptedE2eeRequest, EngyHooks,
+    OPENROUTER_API_BASE, OPENROUTER_AUTH_URL, OpenRouterHooks, OpenRouterPkceSession,
+    OpenRouterZdrStatus, PrimeHooks, TOPLOC_UNVERIFIED_NOTE, compat_complete, compat_list_models,
+    compat_stream, ensure_prompt_cache_prefix_stable, exchange_and_inspect_pkce_key,
+    extract_toploc_evidence, fresh_challenge_nonce, parse_openrouter_key_info,
+};
+pub use serving_router::{
+    AdaptiveConcurrencyController, RouteSelection, ServingRouter, ThermalLevel, WorkerDescriptor,
+    WorkerKind, WorkerState, prefix_affinity_key,
+};
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, NEAR_KEY_WORDS, NearAskStop,
     NearAttestationProof, NearCompletionResult, NearResponseSignature, NearRoute,
