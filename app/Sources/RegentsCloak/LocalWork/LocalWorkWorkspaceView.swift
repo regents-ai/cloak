@@ -125,16 +125,20 @@ struct TaskmarketView: View {
     private var headerAndGateSection: some View {
         @Bindable var store = store
         return Section("Security Gate, Wallet & Connection") {
-            HStack(spacing: 8) {
-                Text("Taskmarket").font(.headline)
-                if let gate = store.snap?.networkGate { StatusPill(gate.allowed ? "Gate Open" : "Blocked", gate.allowed ? .ready : .blocked) } else { StatusPill("Loading", .working) }
-                StatusPill("Compute: Local only", .ready, symbol: "lock.laptopcomputer")
-                StatusPill(TaskmarketNetwork.badge(for: store.activeChainID), .working)
-                StatusPill(store.snap?.hasLegalReceipt == true ? "Legal Accepted" : "Legal Unaccepted", store.snap?.hasLegalReceipt == true ? .ready : .attention)
-                Spacer()
-                if store.isBusy { ProgressView().controlSize(.small) }
-                Button("Legal Terms…") { store.openLegalConsent() }.buttonStyle(.bordered).controlSize(.small).disabled(store.snap?.networkGate.allowed != true).accessibilityIdentifier("cloak.taskmarket.legalButton")
-                Button("Refresh") { Task { await store.syncProfileAndLoad() } }.buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.refresh")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("Taskmarket").font(.headline).fixedSize(horizontal: true, vertical: false)
+                    Spacer()
+                    if store.isBusy { ProgressView().controlSize(.small) }
+                    Button("Legal Terms…") { store.openLegalConsent() }.buttonStyle(.bordered).controlSize(.small).fixedSize(horizontal: true, vertical: false).disabled(store.snap?.networkGate.allowed != true).accessibilityIdentifier("cloak.taskmarket.legalButton")
+                    Button("Refresh") { Task { await store.syncProfileAndLoad() } }.buttonStyle(.bordered).controlSize(.small).fixedSize(horizontal: true, vertical: false).accessibilityIdentifier("cloak.taskmarket.refresh")
+                }
+                HStack(spacing: 8) {
+                    if let gate = store.snap?.networkGate { StatusPill(gate.allowed ? "Gate Open" : "Blocked", gate.allowed ? .ready : .blocked) } else { StatusPill("Loading", .working) }
+                    StatusPill("Compute: Local only", .ready, symbol: "lock.laptopcomputer")
+                    StatusPill(TaskmarketNetwork.badge(for: store.activeChainID), .working)
+                    StatusPill(store.snap?.hasLegalReceipt == true ? "Legal Accepted" : "Legal Unaccepted", store.snap?.hasLegalReceipt == true ? .ready : .attention)
+                }
             }
             if store.snap?.config.requireTor == true {
                 HStack(spacing: 10) {

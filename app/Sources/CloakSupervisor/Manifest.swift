@@ -114,7 +114,9 @@ public struct Manifest: Codable, Sendable, Equatable {
         guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileReadNoSuchFile) }
         let url = resources.appending(path: "manifest.json")
         let m = try JSONDecoder.snakeCase.decode(Manifest.self, from: Data(contentsOf: url))
-        let expected = Part.core + (m.answerModels.contains { $0.engine == .vmlx } ? [.vmlxWorker, .vmlxMetallib] : []) + (m.answerModels.contains { $0.engine == .nano } ? [.nanoWorker, .nanoEngine, .nanoPreset] : []) + (m.pack(.privacyPoolsV2) != nil ? [.privacyPoolsNode, .privacyPoolsWorker] : []) + (m.pack(.zcash)?.parts ?? [])
+        let hasBundledPPV2 = FileManager.default.isReadableFile(atPath: resources.appending(path: "anon_funds_ppv2/node").path)
+        let bundledZcash: [Part] = FileManager.default.isReadableFile(atPath: resources.appending(path: "anon_funds_zcash/cloak-zcash-wallet").path) ? ([.zcashWallet] + (FileManager.default.isReadableFile(atPath: resources.appending(path: "anon_funds_zcash/params/sapling-spend.params").path) ? [.zcashSaplingSpend, .zcashSaplingOutput] : [])) : []
+        let expected = Part.core + (m.answerModels.contains { $0.engine == .vmlx } ? [.vmlxWorker, .vmlxMetallib] : []) + (m.answerModels.contains { $0.engine == .nano } ? [.nanoWorker, .nanoEngine, .nanoPreset] : []) + ((m.pack(.privacyPoolsV2) != nil || hasBundledPPV2) ? [.privacyPoolsNode, .privacyPoolsWorker] : []) + (m.pack(.zcash)?.parts ?? bundledZcash)
         let pinned = Set(m.pins.map(\.part))
         guard m.pins.map(\.part).sorted(by: { $0.rawValue < $1.rawValue }) == expected.sorted(by: { $0.rawValue < $1.rawValue }),
               m.answerModels.contains(where: { $0.name == m.model }),

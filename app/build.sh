@@ -119,6 +119,7 @@ if [ -n "$dev" ]; then
 	sign "$app/Contents/Helpers/cloak-wallet-testchain"
 	cp "$bin/cloak-workspace-agent" "$app/Contents/Helpers/"
 	ditto "$bin/Nanocode_Nanocode.bundle" "$app/Contents/Helpers/Nanocode_Nanocode.bundle"
+	sign "$app/Contents/Helpers/Nanocode_Nanocode.bundle"
 	cp app/.build/checkouts/nanocode-swift/LICENSE-APACHE app/.build/checkouts/nanocode-swift/LICENSE-MIT "$app/Contents/Resources/Nanocode-Licenses/"
 	sign "$app/Contents/Helpers/cloak-workspace-agent"
 fi
