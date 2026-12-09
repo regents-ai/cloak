@@ -158,12 +158,14 @@ pub struct EncryptedCredentialStore {
     path: PathBuf,
     secret_store: SecretStore,
     payload: PersistedCredentials,
+    locked_reason: Option<String>,
 }
 
 impl fmt::Debug for EncryptedCredentialStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EncryptedCredentialStore")
             .field("path", &self.path)
+            .field("locked", &self.locked_reason.is_some())
             .field("has_near_key", &self.has_near_key())
             .field("has_venice_key", &self.has_venice_key())
             .field("has_surplus_key", &self.has_surplus_key())
@@ -193,7 +195,31 @@ impl EncryptedCredentialStore {
         } else {
             PersistedCredentials::default()
         };
-        Ok(Self { path, secret_store, payload })
+        Ok(Self { path, secret_store, payload, locked_reason: None })
+    }
+
+    /// Opens a fail-closed read-only placeholder when an existing `credentials.enc` could not be unlocked.
+    /// Preserves the on-disk file untouched and rejects all mutations so newly funded wallets can never be lost in a throwaway store.
+    pub fn open_locked(path: impl Into<PathBuf>, secret_store: SecretStore, reason: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            secret_store,
+            payload: PersistedCredentials::default(),
+            locked_reason: Some(reason.into()),
+        }
+    }
+
+    pub fn is_locked(&self) -> bool { self.locked_reason.is_some() }
+    pub fn locked_reason(&self) -> Option<&str> { self.locked_reason.as_deref() }
+
+    fn ensure_unlocked(&self) -> Result<(), CredentialError> {
+        if let Some(reason) = &self.locked_reason {
+            return Err(CredentialError::CorruptedStore(format!(
+                "Saved credentials at {} could not be unlocked ({reason}). Cloak refuses to create new wallets or overwrite saved keys until the vault is unlocked or recovered.",
+                self.path.display()
+            )));
+        }
+        Ok(())
     }
 
     pub fn path(&self) -> &Path { &self.path }
@@ -205,16 +231,19 @@ impl EncryptedCredentialStore {
     pub fn surplus_api_key(&self) -> Option<&str> { trimmed_key(&self.payload.surplus_api_key) }
 
     pub fn set_near_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         replace_key(&mut self.payload.near_api_key, key);
         self.persist()
     }
 
     pub fn set_venice_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         replace_key(&mut self.payload.venice_api_key, key);
         self.persist()
     }
 
     pub fn set_surplus_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         replace_key(&mut self.payload.surplus_api_key, key);
         self.persist()
     }
@@ -232,6 +261,7 @@ impl EncryptedCredentialStore {
     pub fn has_provider_key(&self, provider_id: &str) -> bool { self.provider_api_key(provider_id).is_some() }
 
     pub fn set_provider_api_key(&mut self, provider_id: &str, key: Option<String>) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         let id = crate::provider_registry::ProviderId::parse(provider_id);
         match id.as_str() {
             "near" => return self.set_near_api_key(key),
@@ -254,6 +284,7 @@ impl EncryptedCredentialStore {
     }
 
     pub fn set_provider_key_meta(&mut self, provider_id: &str, meta: Option<ProviderKeyMetadata>) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         let norm = crate::provider_registry::ProviderId::parse(provider_id).as_str().to_string();
         match meta {
             Some(m) => { self.payload.provider_key_meta.insert(norm, m); }
@@ -272,6 +303,7 @@ impl EncryptedCredentialStore {
     }
 
     pub fn create_wallet(&mut self, kind: WalletKind, label: impl Into<String>) -> Result<VaultWalletSummary, CredentialError> {
+        self.ensure_unlocked()?;
         let (address, private_key_hex) = generate_secp256k1_evm_keypair();
         let clean = label.into().trim().to_string();
         let wallet = StoredWallet {
@@ -313,6 +345,7 @@ impl EncryptedCredentialStore {
     }
 
     pub fn export_cloakvault_with_rounds(&self, passphrase: &str, destination: &Path, rounds: u32) -> Result<VaultExportSummary, CredentialError> {
+        self.ensure_unlocked()?;
         let entries: Vec<VaultEntry> = self
             .payload
             .wallets
@@ -347,6 +380,7 @@ impl EncryptedCredentialStore {
     }
 
     pub fn import_cloakvault(&mut self, source: &Path, passphrase: &str) -> Result<VaultImportSummary, CredentialError> {
+        self.ensure_unlocked()?;
         let payload = WalletRecoveryVault::open(&fs::read(source)?, passphrase)?;
         let mut existing: HashSet<(WalletKind, String)> = self
             .payload
@@ -377,6 +411,7 @@ impl EncryptedCredentialStore {
     }
 
     fn persist(&self) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         let mut plain = serde_json::to_vec(&self.payload).map_err(|e| CredentialError::CorruptedStore(e.to_string()))?;
         let sealed = self.secret_store.protect(&plain, CREDENTIALS_ENTROPY);
         plain.zeroize();
@@ -475,5 +510,20 @@ mod tests {
         assert_eq!((first.imported_count, first.skipped_duplicates), (2, 0));
         let second = store2.import_cloakvault(&vault_file, pass).unwrap();
         assert_eq!((second.imported_count, second.skipped_duplicates, second.wallets.len()), (0, 2, 2));
+    }
+
+    #[test]
+    fn locked_store_fails_closed_and_preserves_existing_credentials_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let cred_path = dir.path().join("credentials.enc");
+        fs::write(&cred_path, b"corrupt-or-unreadable-vault-bytes").unwrap();
+        let mut locked = EncryptedCredentialStore::open_locked(&cred_path, SecretStore::new(dir.path()), "keyring locked");
+        assert!(locked.is_locked());
+        assert_eq!(locked.locked_reason(), Some("keyring locked"));
+        assert!(locked.create_wallet(WalletKind::Tempo, "Blocked").is_err());
+        assert!(locked.set_near_api_key(Some("near-key".into())).is_err());
+        assert!(locked.set_provider_api_key("venice", Some("venice-key".into())).is_err());
+        assert!(locked.export_cloakvault_with_rounds("pw", &dir.path().join("out.cloakvault"), 100_000).is_err());
+        assert_eq!(fs::read(&cred_path).unwrap(), b"corrupt-or-unreadable-vault-bytes");
     }
 }

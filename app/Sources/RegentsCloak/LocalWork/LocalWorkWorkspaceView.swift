@@ -690,7 +690,7 @@ struct TaskmarketView: View {
     private var postTaskSheet: some View {
         @Bindable var store = store
         let rewardMicro = TaskmarketHelpers.parseMicro(store.postRewardUSD)
-        let durSecs = UInt64(max(1.0, (Double(store.postDurationHours.trimmingCharacters(in: .whitespaces)) ?? 24) * 3600).rounded())
+        let durSecs = TaskmarketHelpers.parseDurationSeconds(store.postDurationHours)
         let tags = store.postTags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return VStack(alignment: .leading, spacing: 12) {
             HStack {

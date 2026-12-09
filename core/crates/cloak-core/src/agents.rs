@@ -846,8 +846,88 @@ fn extract_api_key_from_env_text(text: &str) -> Option<String> {
     None
 }
 
+/// Strips JSONC `//` line comments, `/* ... */` block comments, and trailing commas outside string literals.
+fn strip_jsonc(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut no_comments = String::with_capacity(raw.len());
+    let (mut i, mut in_str, mut esc) = (0usize, false, false);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            let ch = raw[i..].chars().next().unwrap();
+            no_comments.push(ch);
+            if esc { esc = false; } else if b == b'\\' { esc = true; } else if b == b'"' { in_str = false; }
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'"' {
+            in_str = true; no_comments.push('"'); i += 1;
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' { no_comments.push('\n'); }
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            let ch = raw[i..].chars().next().unwrap();
+            no_comments.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    // Strip trailing commas before `}` or `]` outside string literals.
+    let nb = no_comments.as_bytes();
+    let mut out = String::with_capacity(no_comments.len());
+    let (mut i, mut in_str, mut esc) = (0usize, false, false);
+    while i < nb.len() {
+        let b = nb[i];
+        if in_str {
+            let ch = no_comments[i..].chars().next().unwrap();
+            out.push(ch);
+            if esc { esc = false; } else if b == b'\\' { esc = true; } else if b == b'"' { in_str = false; }
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'"' {
+            in_str = true; out.push('"'); i += 1;
+        } else if b == b',' {
+            let mut look = i + 1;
+            while look < nb.len() && nb[look].is_ascii_whitespace() { look += 1; }
+            if matches!(nb.get(look), Some(b'}' | b']')) { i += 1; continue; }
+            out.push(','); i += 1;
+        } else {
+            let ch = no_comments[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn parse_jsonc_object(raw: &str) -> Result<Map<String, Value>, AgentError> {
+    let cleaned = strip_jsonc(raw.trim_start_matches('\u{feff}'));
+    if cleaned.trim().is_empty() { return Ok(Map::new()); }
+    match serde_json::from_str::<Value>(&cleaned)? {
+        Value::Object(map) => Ok(map),
+        _ => Err(AgentError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "existing JSON settings file is not a JSON object",
+        ))),
+    }
+}
+
 fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
-    match serde_json::from_slice::<Value>(&fs::read(path).ok()?).ok()? { Value::Object(map) => Some(map), _ => None }
+    let raw = fs::read_to_string(path).ok()?;
+    parse_jsonc_object(&raw).ok()
+}
+
+fn read_json_object_strict(path: &Path) -> Result<Map<String, Value>, AgentError> {
+    if !path.exists() { return Ok(Map::new()); }
+    let raw = fs::read_to_string(path)?;
+    parse_jsonc_object(&raw)
 }
 
 fn json_str_at(path: &Path, keys: &[&str]) -> Option<String> {
@@ -874,7 +954,7 @@ fn save_text_backup_once(target: &Path, backup_file: &Path) -> Result<(), AgentE
 
 fn merge_claude_code_settings(target: &Path, base_url: &str, api_key: &str, backup_file: &Path) -> Result<(), AgentError> {
     let existed = target.exists();
-    let mut root = read_json_object(target).unwrap_or_default();
+    let mut root = read_json_object_strict(target)?;
     let mut env = root.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
     if !backup_file.exists() {
         let previous_values = CLAUDE_ENV_KEYS
@@ -894,22 +974,28 @@ fn restore_claude_code_settings(target: &Path, backup_file: &Path) -> Result<boo
     let Some(mut root) = read_json_object(target) else { return Ok(false) };
     let Some(mut env) = root.get("env").and_then(Value::as_object).cloned() else { return Ok(false) };
     let backup: Option<JsonBackup> = fs::read(backup_file).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let mut changed = false;
     for key in CLAUDE_ENV_KEYS {
         if let Some(Some(prev)) = backup.as_ref().and_then(|b| b.previous_values.get(*key)) {
-            env.insert((*key).into(), Value::String(prev.clone()));
-        } else { env.remove(*key); }
+            if env.get(*key).and_then(Value::as_str) != Some(prev.as_str()) {
+                env.insert((*key).into(), Value::String(prev.clone()));
+                changed = true;
+            }
+        } else if env.remove(*key).is_some() {
+            changed = true;
+        }
     }
+    if !changed { return Ok(false); }
     if env.is_empty() { root.remove("env"); } else { root.insert("env".into(), Value::Object(env)); }
     if root.is_empty() && backup.as_ref().is_some_and(|b| !b.existed) {
         let _ = fs::remove_file(target);
     } else { write_json_pretty(target, &root)?; }
-    let _ = fs::remove_file(backup_file);
     Ok(true)
 }
 
 fn merge_named_entry(target: &Path, section_key: &str, entry_key: &str, value: Value, backup_file: &Path) -> Result<(), AgentError> {
+    let mut root = read_json_object_strict(target)?;
     save_text_backup_once(target, backup_file)?;
-    let mut root = read_json_object(target).unwrap_or_default();
     let mut section = root.get(section_key).and_then(Value::as_object).cloned().unwrap_or_default();
     section.insert(entry_key.into(), value);
     root.insert(section_key.into(), Value::Object(section));
@@ -923,13 +1009,18 @@ fn merge_provider_entry(target: &Path, section_key: &str, value: Value, backup_f
 fn restore_provider_entry(target: &Path, section_key: &str, entry_key: &str, backup_file: &Path) -> Result<bool, AgentError> {
     let Some(mut root) = read_json_object(target) else { return Ok(false) };
     let Some(mut section) = root.get(section_key).and_then(Value::as_object).cloned() else { return Ok(false) };
+    if section.remove(entry_key).is_none() { return Ok(false); }
     let backup: Option<TextBackup> = fs::read(backup_file).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    section.remove(entry_key);
     if section.is_empty() { root.remove(section_key); } else { root.insert(section_key.into(), Value::Object(section)); }
     if root.is_empty() && backup.as_ref().is_some_and(|b| !b.existed) {
         let _ = fs::remove_file(target);
-    } else { write_json_pretty(target, &root)?; }
-    let _ = fs::remove_file(backup_file);
+    } else if let Some(orig) = backup.as_ref().and_then(|b| b.previous_content.as_deref())
+        && parse_jsonc_object(orig).ok().as_ref() == Some(&root)
+    {
+        storage::write_owner_only_atomically(target, orig.as_bytes())?;
+    } else {
+        write_json_pretty(target, &root)?;
+    }
     Ok(true)
 }
 
@@ -962,7 +1053,6 @@ fn remove_managed_block_with_markers(target: &Path, start: &str, end: &str, back
         let content = if cleaned.is_empty() { String::new() } else { format!("{cleaned}\n") };
         storage::write_owner_only_atomically(target, content.as_bytes())?;
     }
-    let _ = fs::remove_file(backup_file);
     Ok(true)
 }
 
@@ -1104,5 +1194,33 @@ mod tests {
             assert!(AgentAutoWirer::unwire_context_mcp(id, home, None).unwrap(), "{id} mcp unwire");
             assert!(!AgentAutoWirer::is_context_mcp_wired(id, mcp_url, home), "{id} mcp unwired");
         }
+    }
+    #[test]
+    fn jsonc_settings_preserved_malformed_fails_closed_and_backup_never_deleted() {
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = home_dir.path();
+        let (base_url, openai_url, api_key) = ("http://127.0.0.1:8742", "http://127.0.0.1:8742/v1", format!("cloak-{}", "d".repeat(64)));
+        let opencode_cfg = home.join(".config/opencode/opencode.json");
+        let original_jsonc = "// User custom OpenCode JSONC\n{\n  /* Keep my theme & provider */\n  \"theme\": \"solarized\",\n  \"provider\": {\n    \"custom\": { \"name\": \"MyLocal\", },\n  },\n}\n";
+        storage::write_owner_only_atomically(&opencode_cfg, original_jsonc.as_bytes()).unwrap();
+        let opencode = mk_tool("opencode", "OpenCode", "/usr/local/bin/opencode");
+        AgentAutoWirer::wire(&opencode, base_url, openai_url, &api_key, home, None).unwrap();
+        let wired_obj = read_json_object(&opencode_cfg).unwrap();
+        assert_eq!(wired_obj["theme"], json!("solarized"));
+        assert_eq!(wired_obj["provider"]["custom"]["name"], json!("MyLocal"));
+        assert!(wired_obj["provider"].get("cloak").is_some());
+        let backup_path = home.join(".cloak/agent-backups/opencode.json");
+        assert!(backup_path.exists());
+        assert!(AgentAutoWirer::unwire("opencode", home, None).unwrap());
+        assert!(!AgentAutoWirer::unwire("opencode", home, None).unwrap());
+        assert!(backup_path.exists(), "backup file must be preserved on disconnect");
+        assert_eq!(fs::read_to_string(&opencode_cfg).unwrap(), original_jsonc);
+
+        // Malformed JSON must fail closed instead of wiping existing user settings.
+        let broken_claude = home.join(".claude/settings.json");
+        storage::write_owner_only_atomically(&broken_claude, b"{ \"theme\": \"dark\", broken").unwrap();
+        let claude = mk_tool("claude-code", "Claude Code", "/usr/local/bin/claude");
+        assert!(AgentAutoWirer::wire(&claude, base_url, openai_url, &api_key, home, None).is_err());
+        assert_eq!(fs::read_to_string(&broken_claude).unwrap(), "{ \"theme\": \"dark\", broken");
     }
 }

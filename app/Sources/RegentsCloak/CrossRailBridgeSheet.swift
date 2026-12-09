@@ -11,7 +11,7 @@ struct CrossRailBridgeSheet: View {
     @State private var origin: BridgeAsset = .arcUSDC
     @State private var destination: BridgeAsset = .baseUSDC
     @State private var amountText = "5"; @State private var customRecipient = ""; @State private var useCustomRecipient = false
-    @State private var liveQuote: RelayBridgeQuote?; @State private var quoting = false; @State private var executing = false
+    @State private var liveQuote: RelayBridgeQuote?; @State private var quotedRecipient: String?; @State private var quoting = false; @State private var executing = false
     @State private var checkingIDs: Set<String> = []; @State private var pollTasks: [String: Task<Void, Never>] = [:]
     @State private var errorMessage: String?; @State private var successNotice: String?
     @State private var records: [CrossRailBridgeJournal.Record] = []; @State private var journalCorruption: CorruptLedgerState?
@@ -86,10 +86,12 @@ struct CrossRailBridgeSheet: View {
         .onDisappear { pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll() }
         .onChange(of: origin) {
             if origin == destination { destination = BridgeAsset.allCases.first { $0 != origin } ?? .baseUSDC }
-            amountText = origin.defaultPresets.first ?? "5"; liveQuote = nil; errorMessage = nil
+            amountText = origin.defaultPresets.first ?? "5"; liveQuote = nil; quotedRecipient = nil; errorMessage = nil
         }
-        .onChange(of: destination) { liveQuote = nil; errorMessage = nil }
-        .onChange(of: amountText) { liveQuote = nil }
+        .onChange(of: destination) { liveQuote = nil; quotedRecipient = nil; errorMessage = nil }
+        .onChange(of: amountText) { liveQuote = nil; quotedRecipient = nil }
+        .onChange(of: useCustomRecipient) { liveQuote = nil; quotedRecipient = nil; errorMessage = nil }
+        .onChange(of: customRecipient) { liveQuote = nil; quotedRecipient = nil; errorMessage = nil }
     }
 
     private var routeSection: some View {
@@ -158,6 +160,7 @@ struct CrossRailBridgeSheet: View {
                     if quote.executionKind == .baseEip3009Permit { StatusPill("Gasless", .ready) }
                 }
             }
+            if let quotedRecipient { CopyableAddressRow("Recipient", value: quotedRecipient, copyTitle: "Copy recipient address") }
             if let depAddr = quote.depositAddress { CopyableAddressRow("Relay deposit address", value: depAddr, copyTitle: "Copy deposit address") }
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "eye").foregroundStyle(.orange).padding(.top, 1).accessibilityHidden(true)
@@ -166,7 +169,7 @@ struct CrossRailBridgeSheet: View {
             HStack(spacing: 8) {
                 if executing { ProgressView().controlSize(.small); Text(origin == .baseUSDC ? "Signing gasless EIP-3009 permit…" : "Signing & broadcasting on \(origin.network.name)…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
-                Button("Discard") { liveQuote = nil }.disabled(executing)
+                Button("Discard") { liveQuote = nil; quotedRecipient = nil }.disabled(executing)
                 Button(origin == .ethereumETH ? "Quote in Anon Inference…" : "Confirm & Bridge") { Task { await execute(quote) } }.buttonStyle(.cloakProminent).disabled(executing)
             }
         }
@@ -207,24 +210,34 @@ struct CrossRailBridgeSheet: View {
 
     private func fetchQuote() async {
         guard let userAddr = originAddress, let atomic = origin.parseAtomicAmount(amountText) else { return }
+        let requestedRecipient = effectiveRecipient
         errorMessage = nil; successNotice = nil; quoting = true; defer { quoting = false }
         do throws(RemoteStop) {
-            let quote = try await CrossRailBridgeClient.quote(from: origin, to: destination, user: userAddr, recipient: effectiveRecipient, amountAtomic: atomic, exchange: exchange)
+            let quote = try await CrossRailBridgeClient.quote(from: origin, to: destination, user: userAddr, recipient: requestedRecipient, amountAtomic: atomic, exchange: exchange)
             switch CrossRailBridgePolicy.validate(quote: quote, origin: origin, destination: destination, profile: settings.securityProfile, spendPolicy: AppSettings.spendPolicy(in: .standard)) {
-            case .success: liveQuote = quote
-            case .failure(let v): liveQuote = nil; errorMessage = v.message
+            case .success:
+                guard requestedRecipient.caseInsensitiveCompare(effectiveRecipient) == .orderedSame else {
+                    liveQuote = nil; quotedRecipient = nil; errorMessage = "Recipient changed while fetching the quote. Request a fresh quote."; return
+                }
+                liveQuote = quote; quotedRecipient = requestedRecipient
+            case .failure(let v): liveQuote = nil; quotedRecipient = nil; errorMessage = v.message
             }
-        } catch { liveQuote = nil; errorMessage = error.detail }
+        } catch { liveQuote = nil; quotedRecipient = nil; errorMessage = error.detail }
     }
 
     private func execute(_ quote: RelayBridgeQuote) async {
         guard journalCorruption == nil else { errorMessage = "Bridge history is quarantined. Reset the corrupt journal before starting a new bridge."; return }
         guard !zkAPIClearnetBlocked else { errorMessage = "Bridging to or from Anon Inference (zkAPI ETH) requires Tor to stay enabled."; return }
         guard !needsTorRunning else { errorMessage = "Start Cloak (Tor) before submitting this bridge."; return }
+        let recipient = effectiveRecipient
+        guard let quoted = quotedRecipient, quoted.caseInsensitiveCompare(recipient) == .orderedSame else {
+            liveQuote = nil; quotedRecipient = nil
+            errorMessage = "The recipient address changed after this quote was fetched. Get a fresh live quote before sending."; return
+        }
         if case .failure(let v) = CrossRailBridgePolicy.validate(quote: quote, origin: origin, destination: destination, profile: settings.securityProfile, spendPolicy: AppSettings.spendPolicy(in: .standard)) {
             errorMessage = v.message; return
         }
-        let recipient = effectiveRecipient; errorMessage = nil; successNotice = nil; executing = true; defer { executing = false }
+        errorMessage = nil; successNotice = nil; executing = true; defer { executing = false }
         var journaled = false
         do throws(RemoteStop) {
             var originTxHash: String?; var initialStatus = "submitted"
@@ -255,10 +268,10 @@ struct CrossRailBridgeSheet: View {
                 }
                 saveRecord(quote: quote, recipient: recipient, status: "awaiting_eth_confirm", originTxHash: nil)
                 successNotice = "Prepared an Anon Inference ETH transfer over Tor to Relay deposit \(dep.prefix(10))…. Confirm the quote in Funds → Anon Inference to complete."
-                liveQuote = nil; openZkAPITab?(); return
+                liveQuote = nil; quotedRecipient = nil; openZkAPITab?(); return
             }
             saveRecord(quote: quote, recipient: recipient, status: initialStatus, originTxHash: originTxHash)
-            liveQuote = nil
+            liveQuote = nil; quotedRecipient = nil
             successNotice = "Bridge submitted (\(quote.amountInFormatted) \(quote.amountInSymbol) → ~\(quote.amountOutFormatted) \(quote.amountOutSymbol), \(quote.formattedETA)). Check status below or refresh balances shortly."
             scheduleBoundedStatusPolling(for: quote.requestId)
         } catch {

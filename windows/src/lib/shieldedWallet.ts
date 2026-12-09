@@ -49,7 +49,15 @@ export function formatShieldedCeiling(unitsStr: string, decimals: number, symbol
   return formatShieldedUnits((v / cut + (v % cut > 0n ? 1n : 0n)).toString(), 6, symbol, 6);
 }
 export function parseShieldedAmount(text: string, decimals: number): ParsedAmountResult {
-  const parts = text.trim().replace(/,/g, "").split("."), [whole = "", fraction = ""] = parts;
+  const trimmed = text.trim();
+  let normalized = trimmed;
+  if (trimmed.includes(",")) {
+    // Reject decimal commas (e.g. European "1,5") and single-comma ambiguous values ("1,500") so they can never cause a 10x/1000x send.
+    const unambiguousUsGrouped = /^\d{1,3}(,\d{3})+\.\d+$/.test(trimmed) || /^\d{1,3}(,\d{3}){2,}$/.test(trimmed);
+    if (!unambiguousUsGrouped) return { ok: false, reason: "invalid" };
+    normalized = trimmed.replace(/,/g, "");
+  }
+  const parts = normalized.split("."), [whole = "", fraction = ""] = parts;
   if ((!whole && !fraction) || parts.length > 2 || !/^\d*$/.test(whole) || !/^\d*$/.test(fraction)) return { ok: false, reason: "invalid" };
   if (fraction.length > decimals) return { ok: false, reason: "tooPrecise" };
   const value = BigInt(`${whole || "0"}${fraction.padEnd(decimals, "0")}`);

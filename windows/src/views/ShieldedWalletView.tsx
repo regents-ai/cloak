@@ -113,7 +113,7 @@ export function ShieldedWalletView({
   const [actionModal, setActionModal] = useState<{ kind: ShieldedActionKind; initialAmount?: string } | null>(null);
   const [create, setCreate] = useState<{ active: boolean; phrase: string | null; confirmed: boolean }>({ active: false, phrase: null, confirmed: false });
   const [revealedPhrase, setRevealedPhrase] = useState<string | null>(null), [activityFilter, setActivityFilter] = useState<"all" | "deposit" | "send" | "withdraw">("all"), [activityLimit, setActivityLimit] = useState(50);
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]), phase2SeqRef = useRef(0);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]), phase2SeqRef = useRef(0), syncSeqRef = useRef(0);
   const dev = deviceNoun(platform), vaultName = secretBackingName(platform), acctLabel = secretAccountLabel(platform);
 
   const refreshPhase2 = useCallback(async () => {
@@ -153,14 +153,23 @@ export function ShieldedWalletView({
   const phraseAct = useAsyncAction(async () => { setRevealedPhrase(await shieldedWalletIpc.revealPhrase()); }, setErrorMsg);
 
   const handleSelectNet = (net: ShieldedWalletNetwork) => void runSafe(async () => {
-    phase2SeqRef.current += 1; setRevealedPhrase(null); setStealth(null); setSyncing(false); setSyncProg(null); setArtifactProg(null);
+    phase2SeqRef.current += 1; syncSeqRef.current += 1; setRevealedPhrase(null); setStealth(null); setSyncing(false); setSyncProg(null); setArtifactProg(null);
     await openAndSync(await shieldedWalletIpc.setNetwork(net), true);
     onAnnounce(`Cloak Private Funds network switched to ${net}`);
   });
   const handleSync = async () => {
-    if (syncing) return; setSyncing(true); setSyncProg(null);
-    await runSafe(async () => { setStatus(await shieldedWalletIpc.sync()); await refreshPhase2(); setSyncSeq((n) => n + 1); onAnnounce("Cloak Private Funds synced"); });
-    setSyncing(false); setSyncProg(null);
+    if (syncing) return;
+    const seq = ++syncSeqRef.current;
+    setSyncing(true); setSyncProg(null);
+    try {
+      await runSafe(async () => {
+        const next = await shieldedWalletIpc.sync();
+        if (syncSeqRef.current !== seq) return;
+        setStatus(next); await refreshPhase2(); setSyncSeq((n) => n + 1); onAnnounce("Cloak Private Funds synced");
+      });
+    } finally {
+      if (syncSeqRef.current === seq) { setSyncing(false); setSyncProg(null); }
+    }
   };
   const copySecret = (v: string, l: string, sens: boolean) => void shieldedWalletIpc.copySecret(v, sens).then((s) => onAnnounce(`${l} copied (auto-clears in ${s}s)`), (e) => onAnnounce(errText(e)));
   const onTabKey = (i: number, e: React.KeyboardEvent) => {
@@ -217,7 +226,7 @@ export function ShieldedWalletView({
           <button type="button" className="cloak-btn-secondary text-[12px]" onClick={() => setModal("terms")}>Beta Terms…</button>
           {tMeta && TransportIcon && <StatusPill tone={tMeta.pillTone} icon={<TransportIcon aria-hidden="true" className="h-3 w-3" />}>{tMeta.pillLabel}</StatusPill>}
           {status.hasWallet && (syncing
-            ? <button type="button" className="cloak-btn-secondary" onClick={async () => { await shieldedWalletIpc.close().catch(() => {}); setSyncing(false); setSyncProg(null); onAnnounce("Paused sync (checkpoint preserved)"); void refreshStatus(); }}>Pause sync</button>
+            ? <button type="button" className="cloak-btn-secondary" onClick={async () => { syncSeqRef.current += 1; await shieldedWalletIpc.close().catch(() => {}); setSyncing(false); setSyncProg(null); onAnnounce("Paused sync (checkpoint preserved)"); void refreshStatus(); }}>Pause sync</button>
             : <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={!onlineAllowed || !status.sidecarVerified} onClick={() => void handleSync()}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5" /><span>{hasPaused ? "Resume" : "Sync"}</span></button>)}
         </div>
       </header>

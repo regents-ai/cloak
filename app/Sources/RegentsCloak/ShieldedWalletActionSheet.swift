@@ -285,7 +285,9 @@ struct ShieldedWalletActionSheet: View {
             defer { sends -= 1; if sends == 0 { step = nil } }
             do { transactions += try await wallet.send(review.quote) { step = $0 } }
             catch {
-                if error is ShieldedWalletFailure { self.review = nil }
+                let keepReview = (error is CancellationError)
+                    || ((error as? ShieldedWalletProblem)?.message == ShieldedWalletProblem.authenticationCancelled.message)
+                if !keepReview { self.review = nil }
                 show(error)
             }
         }

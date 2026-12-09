@@ -45,15 +45,62 @@ public struct LocalMemoryStore: Sendable {
         return Contents(user: user, memory: memory)
     }
 
+    private static let hermesBlockStart = "<!-- cloak-memory:start -->"
+    private static let hermesBlockEnd = "<!-- cloak-memory:end -->"
+
     public func save(_ contents: Contents, syncHermes: Bool = false) throws {
         let user = Self.clamped(contents.user, limit: Self.userLimit), memory = Self.clamped(contents.memory, limit: Self.memoryLimit)
-        func writePair(dir: URL, uFile: URL, mFile: URL) throws {
-            try PrivateJSONDirectory.prepare(dir)
-            try Places.writeOwnerOnlyAtomically(Data(user.utf8), to: uFile, excludeFromBackup: true)
-            try Places.writeOwnerOnlyAtomically(Data(memory.utf8), to: mFile, excludeFromBackup: true)
+        try Places.makeOwnerOnly(folder)
+        var included = folder; var values = URLResourceValues(); values.isExcludedFromBackup = false; try? included.setResourceValues(values)
+        let neverIndex = folder.appending(path: ".metadata_never_index")
+        if !FileManager.default.fileExists(atPath: neverIndex.path) {
+            FileManager.default.createFile(atPath: neverIndex.path, contents: Data(), attributes: [.posixPermissions: 0o600])
         }
-        try writePair(dir: folder, uFile: userFile, mFile: memoryFile)
-        if syncHermes { try writePair(dir: hermesFolder, uFile: hermesUserFile, mFile: hermesMemoryFile) }
+        try Places.writeOwnerOnlyAtomically(Data(user.utf8), to: userFile, excludeFromBackup: false)
+        try Places.writeOwnerOnlyAtomically(Data(memory.utf8), to: memoryFile, excludeFromBackup: false)
+        if syncHermes {
+            try mergeIntoHermes(text: user, to: hermesUserFile)
+            try mergeIntoHermes(text: memory, to: hermesMemoryFile)
+        }
+    }
+
+    /// Non-destructively syncs Cloak memory to `~/.hermes/memories` without overwriting/truncating existing
+    /// Hermes notes and without excluding `~/.hermes/memories` from Time Machine backups.
+    private func mergeIntoHermes(text: String, to file: URL) throws {
+        if (try? hermesFolder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { return }
+        if (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { return }
+        let trimmedNew = text.trimmed
+        let existing = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        if trimmedNew.isEmpty {
+            // Never wipe an existing Hermes file when Cloak's buffer is empty.
+            return
+        }
+        try Places.makeOwnerOnly(hermesFolder)
+        let merged: String
+        if existing.trimmed.isEmpty {
+            merged = text
+        } else {
+            let base = Self.stripCloakBlock(from: existing).trimmingCharacters(in: .whitespacesAndNewlines)
+            if base.isEmpty {
+                merged = "\(Self.hermesBlockStart)\n\(text)\n\(Self.hermesBlockEnd)\n"
+            } else if base == trimmedNew || base.contains(trimmedNew) {
+                // Hermes already contains all of Cloak's text (possibly longer); never truncate Hermes.
+                return
+            } else {
+                merged = "\(base)\n\n\(Self.hermesBlockStart)\n\(text)\n\(Self.hermesBlockEnd)\n"
+            }
+        }
+        guard merged != existing else { return }
+        try Places.writeOwnerOnlyAtomically(Data(merged.utf8), to: file, excludeFromBackup: false)
+    }
+
+    private static func stripCloakBlock(from text: String) -> String {
+        guard let startRange = text.range(of: hermesBlockStart),
+              let endRange = text.range(of: hermesBlockEnd, range: startRange.upperBound..<text.endIndex)
+        else { return text }
+        var out = text
+        out.removeSubrange(startRange.lowerBound..<endRange.upperBound)
+        return out
     }
 
     public func importFromHermes() throws -> Contents? {

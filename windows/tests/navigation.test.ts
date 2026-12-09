@@ -97,6 +97,13 @@ test("Ctrl+Alt+1..6 switch spheres, Ctrl+Alt+S toggles Chat drawer, and Ctrl+, o
   assert.deepEqual(shortcutFor(keyEvent({ key: "f", code: "KeyF" })), { kind: "find" });
   assert.deepEqual(shortcutFor(keyEvent({ key: "[", code: "BracketLeft" })), { kind: "back" });
   assert.deepEqual(shortcutFor(keyEvent({ ctrlKey: false, altKey: true, key: "ArrowLeft", code: "ArrowLeft" })), { kind: "back" });
+  // W1: Windows AltGr (Ctrl+Alt / AltGraph) and editable targets must never hijack European keyboard characters (@ # { [ ] } €)
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "@", code: "KeyQ", getModifierState: (k: string) => k === "AltGraph" })), null);
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "²", code: "Digit2", getModifierState: (k: string) => k === "AltGraph" })), null);
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "{", code: "Digit7" })), null);
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "2", code: "Digit2", target: { tagName: "TEXTAREA" } as unknown as EventTarget })), null);
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "s", code: "KeyS", target: { tagName: "INPUT" } as unknown as EventTarget })), null);
+  assert.equal(shortcutFor(keyEvent({ altKey: true, key: "1", code: "Digit1", target: { tagName: "DIV", isContentEditable: true } as unknown as EventTarget })), null);
 });
 
 test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak alerts", () => {

@@ -371,18 +371,34 @@ private final class QuickBarState {
 
 @MainActor
 private final class HotKey {
+    private static let hotKeySignature = OSType(0x434C_4B51)
+    private static let hotKeyID: UInt32 = 1
     var pressed: () -> Void = {}; private var registered: EventHotKeyRef?
     init() {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, _, ctx in
-            MainActor.assumeIsolated { Unmanaged<HotKey>.fromOpaque(ctx!).takeUnretainedValue().pressed() }; return noErr
+        let installed = InstallEventHandler(GetApplicationEventTarget(), { _, event, ctx in
+            guard let event, let ctx else { return OSStatus(eventNotHandledErr) }
+            var hk = EventHotKeyID()
+            let status = GetEventParameter(
+                event,
+                EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID),
+                nil,
+                MemoryLayout<EventHotKeyID>.size,
+                nil,
+                &hk
+            )
+            guard status == noErr, hk.signature == HotKey.hotKeySignature, hk.id == HotKey.hotKeyID else {
+                return OSStatus(eventNotHandledErr)
+            }
+            MainActor.assumeIsolated { Unmanaged<HotKey>.fromOpaque(ctx).takeUnretainedValue().pressed() }; return noErr
         }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), nil)
         precondition(installed == noErr, "the quick prompt's key handler was not installed")
     }
     var holds: Bool { registered != nil }
     func register(_ shortcut: Shortcut) -> Bool {
         var made: EventHotKeyRef?
-        guard RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, EventHotKeyID(signature: OSType(0x434C_4B51), id: 1), GetApplicationEventTarget(), 0, &made) == noErr else { return false }
+        guard RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, EventHotKeyID(signature: Self.hotKeySignature, id: Self.hotKeyID), GetApplicationEventTarget(), 0, &made) == noErr else { return false }
         clear(); registered = made; return true
     }
     func clear() { if let registered { UnregisterEventHotKey(registered) }; registered = nil }

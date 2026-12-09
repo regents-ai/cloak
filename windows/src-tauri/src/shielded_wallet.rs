@@ -613,6 +613,7 @@ pub fn format_activity_receipt_json(entries: &[ShieldedActivityEntryDto], includ
 struct LiveSession {
     client: ShieldedEngineClient, network: ShieldedWalletNetwork, transport_mode: TransportModeDto,
     opened: ShieldedOpenedDto, snapshot: Option<Value>, state_file_v2: PathBuf, state_file: PathBuf, pending_quote: Option<(String, Value)>,
+    allowed_extra_hosts: HashSet<String>,
 }
 
 fn force_kill_pid(pid: u32) {
@@ -630,12 +631,13 @@ pub struct ShieldedWalletManager {
     active_child_pid: Arc<AtomicU32>, active_tunnel_shutdown: Mutex<Option<watch::Sender<bool>>>,
     clipboard: Mutex<Option<Arc<AutoClearClipboard>>>, phase3_ledger: Phase3ExecutionLedger,
     session_generation: std::sync::atomic::AtomicU64, locked_reason: Mutex<Option<String>>, last_activity_unix: std::sync::atomic::AtomicI64,
+    extra_allowed_hosts: Mutex<HashSet<String>>,
 }
 impl ShieldedWalletManager {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         let dir = data_dir.into();
         let saved_net = fs::read_to_string(dir.join("Shielded Wallet").join("network.txt")).ok().and_then(|s| ShieldedChainId::from_str_loose(&s)).unwrap_or(ShieldedChainId::Ethereum);
-        Self { vault: ShieldedWalletVault::new(dir.clone()), phase3_ledger: Phase3ExecutionLedger::open(&dir), data_dir: dir, network: Mutex::new(saved_net), session: tokio::sync::Mutex::new(None), active_child_pid: Arc::new(AtomicU32::new(0)), active_tunnel_shutdown: Mutex::new(None), clipboard: Mutex::new(None), session_generation: std::sync::atomic::AtomicU64::new(0), locked_reason: Mutex::new(None), last_activity_unix: std::sync::atomic::AtomicI64::new(chrono::Utc::now().timestamp()) }
+        Self { vault: ShieldedWalletVault::new(dir.clone()), phase3_ledger: Phase3ExecutionLedger::open(&dir), data_dir: dir, network: Mutex::new(saved_net), session: tokio::sync::Mutex::new(None), active_child_pid: Arc::new(AtomicU32::new(0)), active_tunnel_shutdown: Mutex::new(None), clipboard: Mutex::new(None), session_generation: std::sync::atomic::AtomicU64::new(0), locked_reason: Mutex::new(None), last_activity_unix: std::sync::atomic::AtomicI64::new(chrono::Utc::now().timestamp()), extra_allowed_hosts: Mutex::new(HashSet::new()) }
     }
     pub fn touch_activity(&self) { self.last_activity_unix.store(chrono::Utc::now().timestamp(), Ordering::Relaxed); }
     pub fn session_generation(&self) -> u64 { self.session_generation.load(Ordering::SeqCst) }
@@ -643,7 +645,9 @@ impl ShieldedWalletManager {
     pub fn clear_lock(&self) { if let Ok(mut g) = self.locked_reason.lock() { *g = None; } self.touch_activity(); }
     pub async fn lock_session(&self, app: Option<&AppHandle>, reason: impl Into<String>) {
         let reason = reason.into();
-        if self.session.lock().await.is_none() { return; }
+        let has_live = self.active_child_pid.load(Ordering::SeqCst) != 0
+            || self.session.try_lock().map_or(true, |g| g.is_some());
+        if !has_live { return; }
         if let Ok(mut g) = self.locked_reason.lock() { *g = Some(reason.clone()); }
         self.stop_session().await;
         if let Some(a) = app { let _ = a.emit(EVENT_SHIELDED_WALLET_PROGRESS, ShieldedProgressEventDto::Locked { reason }); }
@@ -741,34 +745,71 @@ impl ShieldedWalletManager {
         };
         Ok((ShieldedEngineClient::new(Box::new(ChildWalletTransport::spawn(&verified, tunnel, test_port, &self.data_dir)?)), mode))
     }
+    fn register_broadcast_https_hosts(&self, broadcast: Option<&Value>) {
+        let Some(obj) = broadcast.and_then(Value::as_object) else { return };
+        let mut urls = Vec::new();
+        if let Some(b) = obj.get("broadcaster").and_then(Value::as_object) {
+            if let Some(u) = b.get("url").and_then(Value::as_str) { urls.push(u); }
+            if let Some(fbs) = b.get("fallbackBroadcasters").and_then(Value::as_array) {
+                for fb in fbs { if let Some(u) = fb.get("url").and_then(Value::as_str) { urls.push(u); } }
+            }
+        }
+        if let Some(r) = obj.get("relayAdapt7702").and_then(Value::as_object)
+            && let Some(u) = r.get("builderRpc").and_then(Value::as_str)
+        { urls.push(u); }
+        let mut hosts = self.extra_allowed_hosts.lock().unwrap_or_else(|e| e.into_inner());
+        for raw in urls {
+            if let Ok(parsed) = reqwest::Url::parse(raw.trim())
+                && parsed.scheme() == "https"
+                && let Some(host) = parsed.host_str()
+                && !host.is_empty()
+                && host.parse::<IpAddr>().is_err()
+                && !host.eq_ignore_ascii_case("localhost")
+            {
+                hosts.insert(host.to_ascii_lowercase());
+            }
+        }
+    }
     async fn ensure_open_session(&self, rt: &CloakRuntime, require_online: bool) -> Result<(), AppError> {
         if let Some(reason) = self.lock_reason() { return Err(AppError::InvalidInput(format!("Private Funds is locked ({reason}). Unlock with system authentication to continue."))); }
         self.touch_activity();
+        let extra_hosts = self.extra_allowed_hosts.lock().map(|g| g.clone()).unwrap_or_default();
         let (network, (desired_mode, _)) = (self.current_network(), self.compute_transport_status(rt));
         let mut guard = self.session.lock().await;
+        let session_gen = self.session_generation();
         if let Some(live) = guard.as_mut() {
-            if live.client.is_alive() && live.network == network && live.transport_mode == desired_mode {
+            if live.client.is_alive() && live.network == network && live.transport_mode == desired_mode && extra_hosts.is_subset(&live.allowed_extra_hosts) {
                 return if require_online && live.transport_mode == TransportModeDto::Offline { Err(AppError::SecurityProfileBlocked("Allowed connections is set to Local PC only. Saved balances remain available offline.".into())) } else { Ok(()) };
             }
             live.client.stop(); self.terminate_active_handles(); *guard = None;
         }
         let secret_bytes = self.vault.read_secret_bytes().map_err(vault_err)?.ok_or_else(|| AppError::InvalidInput("No wallet is saved on this PC.".into()))?;
         let folder = self.vault.prepare_folder().map_err(vault_err)?;
-        let net_cfg = build_network_config(network, &folder.join("test-chain.json"))?;
+        let mut net_cfg = build_network_config(network, &folder.join("test-chain.json"))?;
+        net_cfg.allowed_hosts.extend(extra_hosts.iter().cloned());
         let (mut client, mode) = self.spawn_engine_for_network(rt, Some(&net_cfg), require_online).await?;
         self.record_active_handles(&client);
         let (mut client, opened_res, folder, suffix) = tokio::task::spawn_blocking(move || { let o = client.open(&secret_bytes, &net_cfg.network_json, &folder); (client, o, folder, net_cfg.state_suffix) }).await.map_err(|e| AppError::Runtime(format!("Wallet open worker failed: {e}")))?;
+        if self.session_generation() != session_gen || self.lock_reason().is_some() {
+            client.stop(); self.terminate_active_handles();
+            return Err(AppError::Runtime("Wallet session was interrupted. Try again.".into()));
+        }
         let opened = match opened_res { Ok(o) => o, Err(err) => { client.stop(); self.terminate_active_handles(); return Err(err); } };
         let (state_file_v2, state_file) = (folder.join(format!("{}{suffix}.state2", opened.wallet_id)), folder.join(format!("{}{suffix}.state", opened.wallet_id)));
         let snapshot = opened.snapshot.clone();
-        *guard = Some(LiveSession { client, network, transport_mode: mode, opened, snapshot, state_file_v2, state_file, pending_quote: None });
+        *guard = Some(LiveSession { client, network, transport_mode: mode, opened, snapshot, state_file_v2, state_file, pending_quote: None, allowed_extra_hosts: extra_hosts });
         Ok(())
     }
     async fn with_live_session<T: Send + 'static>(&self, label: &str, f: impl FnOnce(&mut LiveSession) -> Result<T, AppError> + Send + 'static) -> Result<T, AppError> {
         let mut guard = self.session.lock().await;
+        let session_gen = self.session_generation();
         let Some(mut live) = guard.take() else { return Err(AppError::Runtime("Wallet session is not open.".into())); };
         let (mut live, res) = tokio::task::spawn_blocking(move || { let out = f(&mut live); (live, out) }).await.map_err(|e| AppError::Runtime(format!("{label} worker failed: {e}")))?;
-        if live.client.is_alive() { *guard = Some(live); }
+        if self.session_generation() == session_gen && self.lock_reason().is_none() && live.client.is_alive() {
+            *guard = Some(live);
+        } else {
+            live.client.stop();
+        }
         res
     }
     async fn run_live_op<T: Send + 'static>(&self, rt: &CloakRuntime, label: &str, require_online: bool, f: impl FnOnce(&mut LiveSession) -> Result<T, AppError> + Send + 'static) -> Result<T, AppError> {
@@ -933,6 +974,7 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
         "quote" => {
             let action: ShieldedAction = parse_payload(p.get("action").cloned())?;
             let broadcast = p.get("broadcast").cloned();
+            w.register_broadcast_https_hosts(broadcast.as_ref());
             to_val(w.run_live_op(rt, "Wallet quote", true, move |l| { let (quote, quote_id) = (l.client.quote(&action, broadcast.as_ref())?, uuid::Uuid::new_v4().to_string()); l.pending_quote = Some((quote_id.clone(), quote.clone())); Ok(ShieldedQuoteHandleDto { quote_id, quote }) }).await?)
         }
         "send" => {

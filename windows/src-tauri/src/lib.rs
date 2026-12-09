@@ -345,10 +345,16 @@ impl CloakRuntime {
         let mut config = CloakConfig::load_or_default(&config_path);
         enforce_core_profile_invariants(&mut config);
         let local_upstream = Arc::new(LoopbackUpstreamAdapter::new(config.local_server_url.clone().filter(|u| is_loopback_url(u))).expect("validated loopback local_server_url"));
+        let creds_path = data_dir.join("credentials.enc");
         let credentials = Arc::new(Mutex::new(
-            [data_dir.join("credentials.enc"), data_dir.join("credentials.recovery.enc"), data_dir.join(format!("credentials.recovery.{}.enc", Uuid::new_v4()))]
-                .into_iter().find_map(|p| EncryptedCredentialStore::open(&p, SecretStore::new(&data_dir)).inspect_err(|e| session_log::note("app", format!("could not open the saved keys: {e}"))).ok())
-                .unwrap_or_else(|| EncryptedCredentialStore::open(std::env::temp_dir().join(format!("cloak-credentials-{}.enc", Uuid::new_v4())), SecretStore::new(&data_dir)).expect("initialize fallback credential store")),
+            match EncryptedCredentialStore::open(&creds_path, SecretStore::new(&data_dir)) {
+                Ok(store) => store,
+                Err(e) => {
+                    let reason = e.to_string();
+                    session_log::note("app", format!("could not unlock saved credentials at {}: {reason} — staying fail-closed so no wallets are lost", creds_path.display()));
+                    EncryptedCredentialStore::open_locked(&creds_path, SecretStore::new(&data_dir), reason)
+                }
+            }
         ));
         let (tempo_gate, surplus_gate, venice_top_up_gate) = (Arc::new(tokio::sync::Mutex::new(())), Arc::new(tokio::sync::Mutex::new(())), Arc::new(tokio::sync::Mutex::new(())));
         let (cloud_settings, helper) = (Arc::new(Mutex::new(CloudRouteSettings::from_config(&config))), Helper::default());

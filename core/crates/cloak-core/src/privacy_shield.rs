@@ -203,28 +203,40 @@ impl PrivacyShield {
         let scan_text = Self::strip_invisible_smuggling_chars(text);
         if scan_text.len() < 12 { return Vec::new(); }
         let (mut seen, mut findings) = (HashSet::new(), Vec::new());
+        if scan_text.contains("PRIVATE KEY") && !find_pem_private_key_spans(&scan_text, true).is_empty() && seen.insert("Private Key (PEM)") {
+            findings.push(SecretFinding::new("Private Key (PEM)"));
+        }
         for rule in secret_rules() {
             if (rule.may_match)(&scan_text) && !collect_rule_spans(rule, &scan_text, true).is_empty() && seen.insert(rule.kind) {
                 findings.push(SecretFinding::new(rule.kind));
             }
         }
+        if !seen.contains("Seed Phrase")
+            && (!find_labeled_seed_phrase_spans(&scan_text, true).is_empty() || !find_bare_bip39_24_spans(&scan_text, true).is_empty())
+            && seen.insert("Seed Phrase")
+        {
+            findings.push(SecretFinding::new("Seed Phrase"));
+        }
         if (scan_text.as_bytes().contains(&b'=') || scan_text.as_bytes().contains(&b':')) && has_env_secret_hint(&scan_text) && find_env_secret_spans(&scan_text).next().is_some() && seen.insert("Env Secret") {
             findings.push(SecretFinding::new("Env Secret"));
-        }
-        if !seen.contains("Seed Phrase") && !find_bare_bip39_24_spans(&scan_text, true).is_empty() && seen.insert("Seed Phrase") {
-            findings.push(SecretFinding::new("Seed Phrase"));
         }
         findings
     }
     pub fn scrub_secrets(text: &str) -> (String, usize) {
         if text.len() < 12 { return (text.to_string(), 0); }
         let (mut current, mut total) = (Self::strip_invisible_smuggling_chars(text).into_owned(), 0usize);
+        if current.contains("PRIVATE KEY") {
+            let spans = find_pem_private_key_spans(&current, false);
+            if !spans.is_empty() { current = replace_spans_with_placeholder(&current, &spans, "[REDACTED_SECRET]"); total += spans.len(); }
+        }
         for rule in secret_rules() {
             if (rule.may_match)(&current) {
                 let spans = collect_rule_spans(rule, &current, false);
                 if !spans.is_empty() { current = replace_spans_with_placeholder(&current, &spans, "[REDACTED_SECRET]"); total += spans.len(); }
             }
         }
+        let labeled_seeds = find_labeled_seed_phrase_spans(&current, false);
+        if !labeled_seeds.is_empty() { current = replace_spans_with_placeholder(&current, &labeled_seeds, "[REDACTED_SECRET]"); total += labeled_seeds.len(); }
         let bare_seeds = find_bare_bip39_24_spans(&current, false);
         if !bare_seeds.is_empty() { current = replace_spans_with_placeholder(&current, &bare_seeds, "[REDACTED_SECRET]"); total += bare_seeds.len(); }
         if current.as_bytes().contains(&b'=') || current.as_bytes().contains(&b':') {
@@ -308,7 +320,6 @@ struct SecretRule { kind: &'static str, regex: Regex, may_match: fn(&str) -> boo
 #[derive(Clone, Copy)] enum RuleFilter { None, ExcludeAnthropicPrefix, BearerPlaceholderCheck }
 type SecretRuleSpec = (&'static str, &'static str, fn(&str) -> bool, RuleFilter);
 const SECRET_RULE_SPECS: &[SecretRuleSpec] = &[
-    ("Private Key (PEM)", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----", |s| s.contains("PRIVATE KEY"), RuleFilter::None),
     ("AWS Access Key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", |s| s.contains("AKIA") || s.contains("ASIA"), RuleFilter::None),
     ("Anthropic API Key", r"\bsk-ant-[A-Za-z0-9_-]{20,}\b", |s| s.contains("sk-ant-"), RuleFilter::None),
     ("OpenAI API Key", r"\bsk-(?:proj-|svcacct-|live-)?[A-Za-z0-9_-]{20,}\b", |s| s.contains("sk-"), RuleFilter::ExcludeAnthropicPrefix),
@@ -317,12 +328,60 @@ const SECRET_RULE_SPECS: &[SecretRuleSpec] = &[
     ("Slack Token", r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", |s| s.contains("xox"), RuleFilter::None),
     ("JWT", r"\beyJ[A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{8,}\b", |s| s.contains("eyJ"), RuleFilter::None),
     ("Bearer Token", r#"(?i)authorization["']?[ \t]*[:=][ \t]*["']?bearer[ \t]+([A-Za-z0-9._~+/=-]{20,})"#, |s| contains_ascii_case_insensitive(s, "bearer"), RuleFilter::BearerPlaceholderCheck),
-    ("Seed Phrase", r#"(?i)(?:mnemonic|seed[_ -]?phrase|recovery[_ -]?phrase)["']?[ \t]*[:=][ \t]*\|?[ \t]*\n?[ \t]*["']?[a-z]{3,12}(?:[ \t]+[a-z]{3,12}){11,23}\b"#, |s| contains_ascii_case_insensitive(s, "mnemonic") || contains_ascii_case_insensitive(s, "phrase"), RuleFilter::None),
     ("Wallet Private Key", r#"(?i)(?:private[_ -]?key|privkey|wallet[_ -]?key|eth[_ -]?key|signer[_ -]?key)["']?[ \t]*[:=\s][ \t]*\|?[ \t]*\n?[ \t]*["']?(?:0x)?[0-9a-f]{64}\b"#, |s| contains_ascii_case_insensitive(s, "key"), RuleFilter::None),
     ("Zcash Spending Key", r"(?i)\bsecret-extended-key-(?:main|test)1[02-9ac-hj-np-z]{40,}\b", |s| s.as_bytes().contains(&b'1') && contains_ascii_case_insensitive(s, "secret-extended-key-"), RuleFilter::None),
     ("Zcash Unified Viewing Key", r"(?i)\b(?:uview|uviewtest|uivk|uivktest)1[02-9ac-hj-np-z]{40,}\b", |s| s.as_bytes().contains(&b'1') && (contains_ascii_case_insensitive(s, "uview") || contains_ascii_case_insensitive(s, "uivk")), RuleFilter::None),
     ("Zcash Sapling Viewing Key", r"(?i)\bzxviews?(?:testsapling)?1[02-9ac-hj-np-z]{40,}\b", |s| s.as_bytes().contains(&b'1') && contains_ascii_case_insensitive(s, "zxview"), RuleFilter::None),
 ];
+static_regex!(pem_begin_regex, r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----");
+static_regex!(pem_end_regex, r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----");
+static_regex!(seed_label_regex, r#"(?i)\b(?:mnemonic|seed[_ -]?(?:phrase|words)|recovery[_ -]?(?:phrase|words))["']?[ \t]*(?:[:=][ \t]*\|?[ \t]*(?:\r?\n[ \t]*)?|\r?\n[ \t]*)["']?"#);
+fn is_pem_body_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() { return false; }
+    if let Some((hdr, _)) = t.split_once(':') {
+        let h = hdr.trim();
+        if !h.is_empty() && h.len() <= 24 && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && matches!(h.to_ascii_lowercase().as_str(), "proc-type" | "dek-info" | "version" | "comment" | "hash" | "charset")
+        { return true; }
+    }
+    t.len() >= 6 && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+fn find_pem_private_key_spans(text: &str, stop_at_first: bool) -> Vec<(usize, usize)> {
+    let (mut spans, mut pos) = (Vec::new(), 0usize);
+    while pos < text.len() {
+        let Some(begin) = pem_begin_regex().find_at(text, pos) else { break };
+        let after = begin.end();
+        let next_begin = pem_begin_regex().find_at(text, after).map(|m| m.start()).unwrap_or(text.len());
+        let end_pos = if let Some(end_m) = pem_end_regex().find(&text[after..next_begin]) {
+            after + end_m.end()
+        } else {
+            // Truncated PEM without END footer: consume contiguous PEM headers and base64 key body lines.
+            let mut cur = after;
+            let mut last_key_end = after;
+            while cur < next_begin {
+                let rel_nl = text[cur..next_begin].find('\n');
+                let line_end = rel_nl.map_or(next_begin, |n| cur + n);
+                let line = text[cur..line_end].trim_end_matches('\r');
+                if line.trim().is_empty() {
+                    cur = if rel_nl.is_some() { line_end + 1 } else { next_begin };
+                    continue;
+                }
+                if is_pem_body_line(line) {
+                    last_key_end = line_end;
+                    cur = if rel_nl.is_some() { line_end + 1 } else { next_begin };
+                } else {
+                    break;
+                }
+            }
+            last_key_end
+        };
+        spans.push((begin.start(), end_pos));
+        if stop_at_first { break; }
+        pos = end_pos;
+    }
+    spans
+}
 struct Bip39Index { words: Vec<&'static [u8]>, offsets: [usize; 27] }
 fn bip39_index() -> &'static Bip39Index {
     static IDX: OnceLock<Bip39Index> = OnceLock::new();
@@ -342,14 +401,106 @@ fn is_bip39_word(idx: &Bip39Index, lower: &[u8]) -> bool {
     let b = (lower[0] - b'a') as usize;
     idx.words[idx.offsets[b]..idx.offsets[b + 1]].binary_search(&lower).is_ok()
 }
-fn is_seed_separator(sep: &str) -> bool {
-    let (b, mut i) = (sep.as_bytes(), 0);
-    while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b',') { i += 1; }
-    if i == b.len() { return !b.is_empty(); }
-    let ds = i; while i < b.len() && b[i].is_ascii_digit() { i += 1; }
+fn parse_list_prefix(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() && (b[i].is_ascii_whitespace() || matches!(b[i], b',' | b';' | b'|')) { i += 1; }
+    if i >= b.len() { return None; }
+    if matches!(b[i], b'-' | b'*') && b.get(i + 1).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_whitespace() { i += 1; }
+        return Some(i);
+    }
+    let open = matches!(b[i], b'#' | b'[');
+    if open { i += 1; }
+    let ds = i;
+    while i < b.len() && b[i].is_ascii_digit() { i += 1; }
     let digits = i - ds;
-    if !(1..=2).contains(&digits) || i >= b.len() || !matches!(b[i], b'.' | b')' | b':') { return false; }
-    i += 1; i < b.len() && b[i..].iter().all(|c| c.is_ascii_whitespace())
+    if !(1..=2).contains(&digits) { return None; }
+    if i < b.len() && matches!(b[i], b'.' | b')' | b':' | b']' | b'-') {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_whitespace() { i += 1; }
+        return Some(i);
+    }
+    if open && i < b.len() && b[i].is_ascii_whitespace() {
+        while i < b.len() && b[i].is_ascii_whitespace() { i += 1; }
+        return Some(i);
+    }
+    None
+}
+fn is_seed_separator(sep: &str) -> bool {
+    if sep.is_empty() { return false; }
+    let b = sep.as_bytes();
+    if b.iter().all(|c| c.is_ascii_whitespace() || matches!(c, b',' | b';' | b'|')) { return true; }
+    parse_list_prefix(sep).is_some_and(|n| n == b.len())
+}
+fn leading_list_prefix_start(bytes: &[u8], word_start: usize) -> Option<usize> {
+    if word_start == 0 { return None; }
+    let mut i = word_start;
+    while i > 0 && bytes[i - 1].is_ascii_whitespace() && !matches!(bytes[i - 1], b'\n' | b'\r') { i -= 1; }
+    if i == 0 { return None; }
+    if matches!(bytes[i - 1], b'.' | b')' | b':' | b']' | b'-') {
+        let mut j = i - 1;
+        let de = j;
+        while j > 0 && bytes[j - 1].is_ascii_digit() { j -= 1; }
+        let digits = de - j;
+        if (1..=2).contains(&digits) {
+            if j > 0 && matches!(bytes[j - 1], b'#' | b'[') { j -= 1; }
+            if j == 0 || bytes[j - 1].is_ascii_whitespace() || matches!(bytes[j - 1], b',' | b';' | b'|' | b'"' | b'\'') {
+                return Some(j);
+            }
+        }
+    }
+    None
+}
+fn find_labeled_seed_phrase_spans(text: &str, stop_at_first: bool) -> Vec<(usize, usize)> {
+    if !(contains_ascii_case_insensitive(text, "mnemonic")
+        || contains_ascii_case_insensitive(text, "phrase")
+        || contains_ascii_case_insensitive(text, "seed"))
+    { return Vec::new(); }
+    let (idx, bytes) = (bip39_index(), text.as_bytes());
+    let (mut spans, mut pos) = (Vec::new(), 0usize);
+    while pos < text.len() {
+        let Some(anchor) = seed_label_regex().find_at(text, pos) else { break };
+        let mut i = anchor.end();
+        if let Some(p) = parse_list_prefix(&text[i..]) { i += p; }
+        let (mut count, mut bip39_hits, mut first_word, mut all_same, mut last_end) = (0usize, 0usize, [0u8; 12], true, i);
+        let mut prev_end: Option<usize> = None;
+        while i < bytes.len() && count < 24 {
+            if let Some(pe) = prev_end {
+                let mut next = i;
+                while next < bytes.len() && !bytes[next].is_ascii_alphabetic() { next += 1; }
+                if next >= bytes.len() || !is_seed_separator(&text[pe..next]) { break; }
+                i = next;
+            }
+            if !bytes[i].is_ascii_alphabetic() { break; }
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() { i += 1; }
+            let (end, len) = (i, i - start);
+            if !(3..=12).contains(&len)
+                || (end < bytes.len() && (bytes[end].is_ascii_digit() || matches!(bytes[end], b'_' | b'-' | b'/' | b'@' | b':')))
+            { break; }
+            let mut buf = [0u8; 12];
+            for j in 0..len { buf[j] = bytes[start + j].to_ascii_lowercase(); }
+            if len <= 8 && is_bip39_word(idx, &buf[..len]) { bip39_hits += 1; }
+            if count == 0 { first_word = buf; } else if buf != first_word { all_same = false; }
+            count += 1;
+            last_end = end;
+            prev_end = Some(end);
+        }
+        if count >= 12 && !all_same && bip39_hits * 4 >= count * 3 {
+            let mut span_end = last_end;
+            if bytes.get(span_end).is_some_and(|&b| b == b'"' || b == b'\'') && anchor.as_str().ends_with(|c| c == '"' || c == '\'') {
+                span_end += 1;
+            }
+            spans.push((anchor.start(), span_end));
+            if stop_at_first { break; }
+            pos = span_end;
+        } else {
+            pos = anchor.end();
+        }
+    }
+    spans
 }
 fn find_bare_bip39_24_spans(text: &str, stop_at_first: bool) -> Vec<(usize, usize)> {
     if text.len() < 95 { return Vec::new(); }
@@ -357,7 +508,10 @@ fn find_bare_bip39_24_spans(text: &str, stop_at_first: bool) -> Vec<(usize, usiz
     let (mut spans, mut run) = (Vec::<(usize, usize)>::new(), Vec::<(usize, usize, [u8; 8])>::new());
     let flush = |run: &mut Vec<(usize, usize, [u8; 8])>, spans: &mut Vec<(usize, usize)>| -> bool {
         let hit = run.len() >= 24 && run.iter().any(|w| w.2 != run[0].2);
-        if hit { spans.push((run[0].0, run[run.len() - 1].1)); }
+        if hit {
+            let span_start = leading_list_prefix_start(bytes, run[0].0).unwrap_or(run[0].0);
+            spans.push((span_start, run[run.len() - 1].1));
+        }
         run.clear(); hit
     };
     let mut i = 0;
@@ -365,8 +519,12 @@ fn find_bare_bip39_24_spans(text: &str, stop_at_first: bool) -> Vec<(usize, usiz
         if !bytes[i].is_ascii_alphabetic() { i += 1; continue; }
         let start = i; while i < bytes.len() && bytes[i].is_ascii_alphabetic() { i += 1; }
         let (end, len) = (i, i - start);
+        let bad_prev = start > 0
+            && (bytes[start - 1].is_ascii_digit()
+                || matches!(bytes[start - 1], b'_' | b'-' | b'/' | b'@')
+                || (bytes[start - 1] == b'.' && leading_list_prefix_start(bytes, start).is_none()));
         if !(3..=8).contains(&len)
-            || (start > 0 && (bytes[start - 1].is_ascii_digit() || matches!(bytes[start - 1], b'_' | b'-' | b'/' | b'@' | b'.')))
+            || bad_prev
             || (end < bytes.len() && (bytes[end].is_ascii_digit() || matches!(bytes[end], b'_' | b'-' | b'/' | b'@' | b':')))
         {
             if !run.is_empty() && flush(&mut run, &mut spans) && stop_at_first { return spans; }
@@ -811,5 +969,31 @@ mod tests {
             "apple apple apple apple apple apple apple apple apple apple apple apple apple apple apple apple apple apple apple apple apple apple apple apple",
             "abandon ability able about above absent absorb abstract absurd abuse access accident",
         ] { assert!(PrivacyShield::detect_secrets(safe).is_empty(), "False positive on prose: {safe}"); }
+    }
+    #[test]
+    fn scrubs_full_and_truncated_pem_bodies_and_multiline_numbered_comma_seed_phrases() {
+        let pem = "Keep header note.\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACB1234567890abcdefSECRETBODYLINE999999==\n-----END OPENSSH PRIVATE KEY-----\nKeep footer note.";
+        assert!(secret_kinds(pem).iter().any(|k| k == "Private Key (PEM)"));
+        let (scrubbed_pem, pem_n) = PrivacyShield::scrub_secrets(pem);
+        assert!(pem_n >= 1 && scrubbed_pem.contains("[REDACTED_SECRET]"));
+        assert!(!scrubbed_pem.contains("SECRETBODYLINE") && !scrubbed_pem.contains("b3BlbnNzaC") && !scrubbed_pem.contains("END OPENSSH PRIVATE KEY"));
+        assert!(scrubbed_pem.contains("Keep header note.") && scrubbed_pem.contains("Keep footer note."));
+
+        let truncated_pem = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC9SECRET\nAAOCAQ8AMIIBCgKCAQEA1234567890==\nSafe follow-up line here.";
+        let (scrubbed_trunc, trunc_n) = PrivacyShield::scrub_secrets(truncated_pem);
+        assert!(trunc_n >= 1 && !scrubbed_trunc.contains("MIIEvQIBADAN") && !scrubbed_trunc.contains("AAOCAQ8AMIIBCg") && scrubbed_trunc.contains("Safe follow-up line here."));
+
+        let variant_seeds = [
+            "mnemonic:\n1. abandon\n2. ability\n3. able\n4. about\n5. above\n6. absent\n7. absorb\n8. abstract\n9. absurd\n10. abuse\n11. access\n12. accident",
+            "seed phrase: abandon, ability, able, about, above, absent, absorb, abstract, absurd, abuse, access, accident",
+            "recovery phrase:\n1) abandon 2) ability 3) able 4) about\n5) above 6) absent 7) absorb 8) abstract\n9) absurd 10) abuse 11) access 12) accident",
+            "seed_phrase = \"1.abandon 2.ability 3.able 4.about 5.above 6.absent 7.absorb 8.abstract 9.absurd 10.abuse 11.access 12.accident\"",
+            "1.abandon\n2.ability\n3.able\n4.about\n5.above\n6.absent\n7.absorb\n8.abstract\n9.absurd\n10.abuse\n11.access\n12.accident\n13.account\n14.accuse\n15.achieve\n16.acid\n17.acoustic\n18.acquire\n19.across\n20.act\n21.action\n22.actor\n23.actress\n24.actual",
+        ];
+        for seed in variant_seeds {
+            assert!(secret_kinds(seed).iter().any(|k| k == "Seed Phrase"), "Failed to detect seed: {seed}");
+            let (scrubbed, n) = PrivacyShield::scrub_secrets(seed);
+            assert!(n >= 1 && !scrubbed.contains("accident") && !scrubbed.contains("abandon"), "Leaked seed words in: {scrubbed}");
+        }
     }
 }

@@ -150,7 +150,7 @@ final class TaskmarketStore {
     }
     func resetCorruptSpendLedger() async { let dir = dataDir; await runFFI { try CloakFFI.invoke("taskmarket.reset_corrupt_spend_ledger", params: TMDirReq(dataDir: dir)) as TMSnapshot } onSuccess: { applySnapshot($0); notice = "Reset corrupt spend ledger quarantine." } }
     // MARK: - Grants
-    func saveGrant() async { let hours = Double(grantExpiryHours.trimmingCharacters(in: .whitespaces)) ?? 24; await updateGrant(feeMicro: TaskmarketHelpers.parseMicro(feeCapUSD), expiresAt: ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(max(1, hours) * 3600))) }
+    func saveGrant() async { let hours = max(1.0, TaskmarketHelpers.parseDurationHours(grantExpiryHours)); await updateGrant(feeMicro: TaskmarketHelpers.parseMicro(feeCapUSD), expiresAt: ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(hours * 3600))) }
     func updateGrant(feeMicro: UInt64? = nil, expiresAt: String? = nil, maxCommitments: Int? = nil) async {
         let dir = dataDir
         await runFFI {
@@ -215,7 +215,7 @@ final class TaskmarketStore {
     func openPostTaskSheet() { postChain = TaskmarketNetwork(rawValue: activeChainID) ?? .baseSepolia; activeSheet = .postTask }
     /// Bug 29.1 & 29.3: Validates preset (`standard | fast | flexible`), awaits chain switch error-checked (zero 60ms sleep!).
     func submitPostTaskDraft() async {
-        let rewardMicro = TaskmarketHelpers.parseMicro(postRewardUSD); let feeMicro = TaskmarketHelpers.parseMicro(postFeeUSD); let durSecs = UInt64(max(1.0, (Double(postDurationHours.trimmingCharacters(in: .whitespaces)) ?? 24) * 3600).rounded()); let tags = postTags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let rewardMicro = TaskmarketHelpers.parseMicro(postRewardUSD); let feeMicro = TaskmarketHelpers.parseMicro(postFeeUSD); let durSecs = TaskmarketHelpers.parseDurationSeconds(postDurationHours); let tags = postTags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let desc = postDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !desc.isEmpty, rewardMicro > 0 else { return }
         if activeChainID != postChain.rawValue { guard await patchConfig(chainId: postChain.rawValue) else { return } }
