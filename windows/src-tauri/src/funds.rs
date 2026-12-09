@@ -229,7 +229,7 @@ funds_cmds! { zkapi_quote
 }
 
 #[tauri::command]
-pub async fn top_up_venice_credit(amount_micro_usd: u64, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<VeniceTopUpOutcome, AppError> {
+pub async fn top_up_venice_credit(amount_micro_usd: u64, before_usdc_micro_usd: Option<u64>, before_credit_micro_usd: Option<u64>, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<VeniceTopUpOutcome, AppError> {
     let _in_flight = runtime.venice_top_up_gate.try_lock().map_err(|_| AppError::Runtime("A Venice top-up is already in progress. Wait for it to finish.".into()))?;
     let cfg = runtime.door_state.config();
     ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
@@ -240,7 +240,7 @@ pub async fn top_up_venice_credit(amount_micro_usd: u64, app: AppHandle, runtime
     }
     let ((addr, key), sender) = (wallet_addr_and_key(&runtime, WalletKind::Venice)?, runtime.ensure_sender_client().await?);
     let set_guard = |g: Option<cloak_core::VeniceTopUpGuard>| runtime.save_config_and_sync(&runtime.door_state.update_config(|c| c.venice_uncertain_top_up = g));
-    if let Err(err) = set_guard(Some(cloak_core::VeniceTopUpGuard { address: addr.clone(), amount_micro_usd, started_at_unix: now, expires_at_unix: now.saturating_add(300) })) { let _ = set_guard(None); return Err(err); }
+    if let Err(err) = set_guard(Some(cloak_core::VeniceTopUpGuard { address: addr.clone(), amount_micro_usd, started_at_unix: now, expires_at_unix: now.saturating_add(300), before_usdc_micro_usd, before_credit_micro_usd })) { let _ = set_guard(None); return Err(err); }
     let result = sender.add_venice_credit(&key, &addr, amount_micro_usd, &fresh_64_hex_identity()).await;
     drop(key);
     let outcome = VeniceTopUpOutcome::new(result, cfg.firewall_snapshot.token_tor);

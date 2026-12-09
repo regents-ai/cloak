@@ -1,11 +1,9 @@
 import CloakChat
 import Foundation
 import Testing
-
 @Suite("Shielded Wallet Phase 2A — Pool Anonymity, Hints, Notes & Activity")
 struct ShieldedWalletPhase2Tests {
     private static let nowUnix: Int64 = 1_765_000_000
-
     private static func freshPoolSnapshot(asOfUnix: Int64 = nowUnix - 120) -> PoolAnonymitySnapshot {
         PoolAnonymitySnapshot(chainId: 1, asOfUnix: asOfUnix, staleAfterSeconds: 1800, buckets: [
             PoolBucketStat(tokenSymbol: "USDC", bucketAmountDecimal: "100", depositCount: 48, exitCount: 39, windowDays: 30),
@@ -16,7 +14,6 @@ struct ShieldedWalletPhase2Tests {
             PoolBucketStat(tokenSymbol: "ETH", bucketAmountDecimal: "1", depositCount: 65, exitCount: 59, windowDays: 30),
         ])
     }
-
     @Test("Decodes pool_stats JSON-RPC payload in both camelCase and snake_case")
     func decodesPoolStatsBothCasings() throws {
         let camelJSON = #"{"chainId":1,"asOfUnix":1764999800,"staleAfterSeconds":1800,"buckets":[{"tokenSymbol":"USDC","bucketAmountDecimal":"100","depositCount":48,"exitCount":39,"windowDays":30}]}"#
@@ -25,7 +22,6 @@ struct ShieldedWalletPhase2Tests {
         #expect(camel.chainId == 1); #expect(camel.isDistinctDepositorEstimate == false); #expect(camel.disclaimer.contains("not distinct depositors"))
         #expect(camel.buckets.count == 1); #expect(camel.buckets[0].formattedAmountLabel == "100 USDC"); #expect(camel == snake)
     }
-
     @Test("Decodes notes_and_utxos JSON-RPC payload across all five NoteLockReason cases")
     func decodesNotesAndLockReasons() throws {
         let json = """
@@ -50,7 +46,6 @@ struct ShieldedWalletPhase2Tests {
         let inFlight = try #require(snapshot.notes.first { $0.id == "n3" })
         #expect(inFlight.lockReason.liveDetail(nowUnix: Self.nowUnix).contains("0xabcdef..7890"))
     }
-
     @Test("Decodes activity_history JSON-RPC payload with snake_case and camelCase enum variants")
     func decodesActivityHistory() throws {
         let json = #"{"chain_id":1,"as_of_unix":1765000000,"is_encrypted_at_rest":true,"entries":[{"id":"a1","kind":"private_ai_fund","token_symbol":"USDC","amount_decimal":"25","fee_decimal":"0.10","status":"poi_standby","timestamp_unix":1764999000,"tx_hash":"0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001","counterparty_label":"Private AI rail","broadcast_mode":"relay_adapt_7702"}]}"#
@@ -59,28 +54,24 @@ struct ShieldedWalletPhase2Tests {
         let entry = try #require(snapshot.entries.first)
         #expect(entry.kind == .privateAiFund); #expect(entry.status == .poiStandby); #expect(entry.broadcastMode == .relayAdapt7702); #expect(entry.formattedSignedAmount == "−25 USDC")
     }
-
     @Test("Popular exact or fee-adjusted bucket amounts produce no unique-amount warning")
     func popularBucketAmountIsQuiet() {
         let snapshot = Self.freshPoolSnapshot()
         #expect(ShieldedPrivacyHintEngine.evaluate(ShieldedHintContext(action: .shield, tokenSymbol: "USDC", amountDecimal: "100", poolSnapshot: snapshot, transport: .tor, nowUnix: Self.nowUnix)).isEmpty)
         #expect(ShieldedPrivacyHintEngine.evaluate(ShieldedHintContext(action: .unshield, tokenSymbol: "USDC", amountDecimal: "99.75", poolSnapshot: snapshot, transport: .tor, nowUnix: Self.nowUnix)).isEmpty)
     }
-
     @Test("Unique non-bucket amount flags caution and suggests nearest popular bucket")
     func uniqueAmountSuggestsNearestPopularBucket() throws {
         let hints = ShieldedPrivacyHintEngine.evaluate(ShieldedHintContext(action: .shield, tokenSymbol: "USDC", amountDecimal: "137.42", poolSnapshot: Self.freshPoolSnapshot(), transport: .tor, nowUnix: Self.nowUnix))
         let uniqueHint = try #require(hints.first { $0.code == .uniqueAmount })
         #expect(uniqueHint.severity == .caution); #expect(uniqueHint.suggestedBucketAmount == "100"); #expect(uniqueHint.detail.contains("not distinct depositors"))
     }
-
     @Test("Dust amount flags dustAmount and suggests smallest active bucket")
     func dustAmountFlagsCaution() throws {
         let hints = ShieldedPrivacyHintEngine.evaluate(ShieldedHintContext(action: .shield, tokenSymbol: "USDC", amountDecimal: "1.25", poolSnapshot: Self.freshPoolSnapshot(), transport: .tor, nowUnix: Self.nowUnix))
         let dustHint = try #require(hints.first { $0.code == .dustAmount })
         #expect(dustHint.severity == .caution); #expect(dustHint.suggestedBucketAmount == "100"); #expect(!hints.contains { $0.code == .uniqueAmount })
     }
-
     @Test("Stale pool snapshot strictly suppresses all bucket and dust suggestions")
     func staleSnapshotSuppressesBucketAdvice() {
         let staleSnapshot = Self.freshPoolSnapshot(asOfUnix: Self.nowUnix - 7200); #expect(staleSnapshot.isStale(nowUnix: Self.nowUnix))
@@ -91,7 +82,6 @@ struct ShieldedWalletPhase2Tests {
         #expect(!dustHints.contains { $0.code == .dustAmount }); #expect(dustHints.allSatisfy { $0.suggestedBucketAmount == nil })
         #expect(Self.freshPoolSnapshot(asOfUnix: Self.nowUnix + 900).isStale(nowUnix: Self.nowUnix))
     }
-
     @Test("Round-trip timing flags unshield shortly after a similar-sized shield, not after window expires")
     func roundTripTimingCorrelation() throws {
         let recentShield = ShieldedActivityEntry(id: "shield-recent", kind: .shield, tokenSymbol: "USDC", amountDecimal: "500", feeDecimal: "1.25", status: .confirmed, timestampUnix: Self.nowUnix - 3 * 3600, txHash: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", counterpartyLabel: "Self", broadcastMode: .selfEoa)
@@ -101,7 +91,6 @@ struct ShieldedWalletPhase2Tests {
         let laterHints = ShieldedPrivacyHintEngine.evaluate(ShieldedHintContext(action: .unshield, tokenSymbol: "USDC", amountDecimal: "498.75", poolSnapshot: Self.freshPoolSnapshot(), recentActivity: [recentShield], transport: .tor, nowUnix: Self.nowUnix + 36 * 3600))
         #expect(!laterHints.contains { $0.code == .roundTripTiming })
     }
-
     @Test("Split batch, multi-note consolidation, dust change, and clearnet transport hints fire accurately")
     func splitBatchNotesAndClearnetHints() {
         let notes = [
@@ -115,7 +104,6 @@ struct ShieldedWalletPhase2Tests {
         #expect(!privateHints.contains { $0.code == .uniqueAmount })
         #expect(privateHints.contains { $0.code == .splitBatchOrChange && $0.title.contains("3 recipients") })
     }
-
     @Test("Redacted export is the default and strips full 0zk addresses, 0x EOAs, and full tx hashes")
     func redactedByDefaultScrubsSensitiveIdentifiers() {
         let full0zk = "0zk1qyq8secretrecipient9876543210abcdefghijklmnopqrstuvwxyz", fullEOA = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", fullTx = "0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001"
@@ -128,7 +116,6 @@ struct ShieldedWalletPhase2Tests {
         let fullCSV = ShieldedActivityExporter.exportCSV(entries, mode: .full)
         #expect(fullCSV.contains(full0zk)); #expect(fullCSV.contains(fullEOA)); #expect(fullCSV.contains(fullTx))
     }
-
     @Test("CSV exporter neutralizes formula injection prefixes and applies RFC-4180 quoting",
           arguments: ["=CMD|' /C calc'!A0", "+SUM(A1:A2)", "-2+3+cmd|' /C calc'!A0", "@SUM(1+1)*cmd|' /C calc'!A0", "\t=1+1", "   =HYPERLINK(\"https://evil.example\")"])
     func csvFormulaInjectionIsNeutralized(payload: String) {
@@ -139,12 +126,10 @@ struct ShieldedWalletPhase2Tests {
         let csv = ShieldedActivityExporter.exportCSV([entry], mode: .redacted)
         #expect(csv.contains("\r\n")); #expect(csv.contains("'\(payload.replacingOccurrences(of: "\"", with: "\"\""))"))
     }
-
     @Test("CSV quoting escapes embedded commas, quotes, and newlines per RFC-4180")
     func csvEscapesSpecialCharacters() {
         #expect(ShieldedActivityExporter.safeCSVCell("Treasury, \"Main\"\nLine 2") == "\"Treasury, \"\"Main\"\"\nLine 2\"")
     }
-
     @Test("Preview data source satisfies Phase 2 seam cleanly")
     func previewDataSourceLoadsAllThreePayloads() async throws {
         let source = ShieldedWalletPhase2PreviewSource(referenceNowUnix: Self.nowUnix)
@@ -152,7 +137,6 @@ struct ShieldedWalletPhase2Tests {
         #expect(!pool.isStale(nowUnix: Self.nowUnix)); #expect(pool.availableTokenSymbols.contains("USDC")); #expect(pool.availableTokenSymbols.contains("ETH"))
         #expect(!notes.spendableNotes.isEmpty); #expect(!notes.lockedNotes.isEmpty); #expect(!notes.spentNotes.isEmpty); #expect(activity.isEncryptedAtRest); #expect(activity.entries.count == 4)
     }
-
     @Test("Break-UI hardening: positive amount parsing, dust floor, no negative zero, clock skew, plurals, and countdown roll-up")
     func breakUIDecimalDustClockSkewAndPlurals() {
         #expect(ShieldedDecimalParser.parsePositiveAmount("-100") == nil); #expect(ShieldedDecimalParser.parsePositiveAmount("0") == nil); #expect(ShieldedDecimalParser.parsePositiveAmount("0.0000") == nil)
@@ -169,7 +153,6 @@ struct ShieldedWalletPhase2Tests {
         #expect(NoteLockReason.unconfirmedBlock(confirmations: 1, required: 12).liveDetail(nowUnix: Self.nowUnix) == "1 of 12 block confirmations.")
         #expect(NoteLockReason.formatCountdown(90_000) == "1d 1h"); #expect(NoteLockReason.formatCountdown(172_800) == "2d")
     }
-
     @Test("Pool advisor covers deposit crowds, TVL share, tree/ASP context, exit funding crowd, ±5% own-deposit correlation, and timestamp clamp")
     func poolAdvisorDepositWithdrawAndPrivacyPoolsChecks() throws {
         let ts = PoolTokenStats(

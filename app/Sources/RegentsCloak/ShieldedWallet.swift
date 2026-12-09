@@ -405,7 +405,10 @@ final class ShieldedWallet {
 
     func quote(_ action: ShieldedWalletAction, broadcast: ShieldedBroadcastOptions = .selfEoa) async throws -> ShieldedQuote {
         guard online else { throw ShieldedWalletProblem.offline }
-        return try await engine().quote(action, broadcast: broadcast)
+        let gen = sessionGeneration
+        let q = try await engine().quote(action, broadcast: broadcast)
+        guard showing, sessionGeneration == gen else { throw CancellationError() }
+        return q
     }
 
     func send(_ quote: ShieldedQuote, progress: @escaping (ShieldedWalletSendStep) -> Void) async throws -> [String] {

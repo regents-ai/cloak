@@ -1,10 +1,8 @@
 import CloakChat
 import Foundation
 import Testing
-
 @Suite("Shielded Wallet Phase 4B — USB-Only Hardware-Derived Custody & 2-Hop AI Activation")
 struct ShieldedWalletHardwareCustodyTests {
-
     @Test("USB-only policy blocks Bluetooth/BLE, EOL Nano S, and unsafe Ledger/Trezor versions fail-closed")
     func usbPolicyBlocksUnsafeTransportsAndVersions() {
         // Bluetooth/BLE MUST be blocked even with safe firmware & app versions.
@@ -17,7 +15,6 @@ struct ShieldedWalletHardwareCustodyTests {
         )
         #expect(!ble.isAllowed)
         #expect(ble.blockReason?.contains("Bluetooth") == true)
-
         // Ledger Ethereum app < 1.11.0 MUST be blocked fail-closed.
         let oldApp = ShieldedHardwarePolicy.evaluate(
             vendor: "ledger",
@@ -28,7 +25,6 @@ struct ShieldedWalletHardwareCustodyTests {
         )
         #expect(!oldApp.isAllowed)
         #expect(oldApp.blockReason?.contains("1.11.0") == true)
-
         // EOL Ledger Nano S MUST be blocked fail-closed.
         let eol = ShieldedHardwarePolicy.evaluate(
             vendor: "ledger",
@@ -39,7 +35,6 @@ struct ShieldedWalletHardwareCustodyTests {
         )
         #expect(!eol.isAllowed)
         #expect(eol.blockReason?.contains("end-of-life") == true)
-
         // Outdated Trezor Safe 3 firmware (< 2.7.0) MUST be blocked fail-closed.
         let oldTrezor = ShieldedHardwarePolicy.evaluate(
             vendor: "trezor",
@@ -49,7 +44,6 @@ struct ShieldedWalletHardwareCustodyTests {
             appVersion: nil
         )
         #expect(!oldTrezor.isAllowed)
-
         // Safe USB Ledger Nano X and Trezor Safe 3 MUST pass.
         let safeLedger = ShieldedHardwarePolicy.evaluate(
             vendor: "ledger",
@@ -59,7 +53,6 @@ struct ShieldedWalletHardwareCustodyTests {
             appVersion: "1.12.0"
         )
         #expect(safeLedger.isAllowed)
-
         let safeTrezor = ShieldedHardwarePolicy.evaluate(
             vendor: "trezor",
             model: "trezor_safe_3",
@@ -69,13 +62,11 @@ struct ShieldedWalletHardwareCustodyTests {
         )
         #expect(safeTrezor.isAllowed)
     }
-
     @Test("Ledger 64-byte USB HID APDU framing and Trezor wire framing round-trip cleanly")
     func hidFramersRoundTrip() {
         #expect(LedgerHIDFramer.getAppConfigurationAPDU == Data([0xE0, 0x06, 0x00, 0x00, 0x00]))
         let parsedVer = LedgerHIDFramer.parseAppConfigurationResponse(Data([0x01, 1, 12, 0, 0x90, 0x00]))
         #expect(parsedVer == HardwareSemVer(major: 1, minor: 12, patch: 0))
-
         let challenge = ShieldedHardwareDisclosure.challengeMessage(accountIndex: 0)
         let apdus = LedgerHIDFramer.signPersonalMessageAPDUs(accountIndex: 0, message: challenge)
         #expect(!apdus.isEmpty)
@@ -83,12 +74,10 @@ struct ShieldedWalletHardwareCustodyTests {
         #expect(packets.count >= 2)
         #expect(packets.allSatisfy { $0.count == 64 })
         #expect(LedgerHIDFramer.unframeHIDPackets(packets) == apdus[0])
-
         let trezorPackets = TrezorWireFramer.frameWireMessage(messageType: 0, payload: Data())
         #expect(trezorPackets.count == 1)
         #expect(trezorPackets[0].prefix(3) == Data([0x3F, 0x23, 0x23])) // "?##"
     }
-
     @Test("2-hop PrivateAIFundingQuote preserves 24-field golden vector when nil and binds field #25 when set")
     func twoHopAiQuoteDigestAndVerifier() {
         let fixedNow: Int64 = 1_760_000_000
@@ -126,7 +115,6 @@ struct ShieldedWalletHardwareCustodyTests {
             baseline.computeCanonicalSha256()
                 == "0ec9b700b762be7a3e780dac85084b9d1575c2bcc26c16182a4c19c2c7c1fe5e"
         )
-
         let escrow = "0x000000000000000000000000000000000000a101"
         let twoHop = PrivateAIFundingQuote(
             quoteId: baseline.quoteId,
@@ -152,7 +140,6 @@ struct ShieldedWalletHardwareCustodyTests {
             residualRisks: []
         )
         #expect(twoHop.computeCanonicalSha256() != baseline.computeCanonicalSha256())
-
         let mainEOA = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
         let req = PrivateAIFundingQuoteRequest(
             target: .veniceBaseUsdc,
@@ -172,7 +159,6 @@ struct ShieldedWalletHardwareCustodyTests {
             nowUnix: fixedNow
         )
         #expect(ok.isApproved)
-
         // Destination equal to main public EOA MUST fail closed!
         let linked = PrivateAIFundingQuote(
             quoteId: baseline.quoteId,
@@ -206,7 +192,6 @@ struct ShieldedWalletHardwareCustodyTests {
         )
         #expect(!blocked.isApproved)
     }
-
     @Test("Live Rust cloak-wallet subprocess hardwareDevices RPC decodes cleanly in Swift")
     func liveRustHardwareDevicesRoundTrip() throws {
         guard let binary = locateCompiledWalletBinary() else { return }
@@ -218,12 +203,10 @@ struct ShieldedWalletHardwareCustodyTests {
         proc.standardOutput = stdoutPipe
         proc.standardError = FileHandle.nullDevice
         try proc.run()
-
         try stdinPipe.fileHandleForWriting.write(contentsOf: Data("{\"op\":\"hardwareDevices\",\"accountIndex\":0}\n".utf8))
         try stdinPipe.fileHandleForWriting.close()
         proc.waitUntilExit()
         #expect(proc.terminationStatus == 0)
-
         let rawOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
         let line = try #require(String(decoding: rawOut, as: UTF8.self).split(separator: "\n").first)
         let obj = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
@@ -235,7 +218,6 @@ struct ShieldedWalletHardwareCustodyTests {
         #expect(resp.challengeMessage == ShieldedHardwareDisclosure.challengeMessage(accountIndex: 0))
         #expect(resp.minimumVersions.ledgerEthereumApp == ShieldedHardwarePolicy.minLedgerEthereumApp.description)
     }
-
     private func locateCompiledWalletBinary() -> URL? {
         let envTarget = ProcessInfo.processInfo.environment["CARGO_TARGET_DIR"]
         var candidates: [String] = []

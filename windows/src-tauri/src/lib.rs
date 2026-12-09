@@ -221,6 +221,7 @@ pub struct CloakRuntime {
     door_server: tokio::sync::Mutex<Option<DoorServer>>, door_nudge: tokio::sync::Notify,
     persisted_apps: Mutex<Vec<ConnectedAppRecord>>, tool_app_links: Mutex<HashMap<String, Uuid>>,
     ui_activity: Mutex<Vec<ActivityEntryDto>>, active_tripwire: Mutex<Option<TripwirePromptEvent>>,
+    active_tripwire_reply: Mutex<Option<(String, oneshot::Sender<TripwireDecision>)>>,
     workspace_runs: recipes::WorkspaceRuns, agent_tasks: agent_tasks::AgentTasks, guest_tor: agent_tasks::GuestTor,
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>, chat_identities: Mutex<HashMap<String, (DoorRoute, String)>>,
     downloads: Mutex<HashMap<String, Option<oneshot::Sender<DownloadStop>>>>, model_stop: Mutex<Option<ModelStopDto>>,
@@ -390,7 +391,7 @@ impl CloakRuntime {
             cached_bridge_quotes: Default::default(), bridge_fee_cache: Default::default(), cctp_attestations: Default::default(),
             managed_llama: Arc::new(ManagedLlamaRuntime::new()), tor_manager, helper, zkapi_client: Default::default(), door: Mutex::new(DoorStateDto::Closed),
             door_server: Default::default(), door_nudge: Default::default(), persisted_apps: Mutex::new(loaded_apps), tool_app_links: Default::default(),
-            ui_activity: Default::default(), active_tripwire: Default::default(), workspace_runs: Default::default(), agent_tasks: Default::default(),
+            ui_activity: Default::default(), active_tripwire: Default::default(), active_tripwire_reply: Default::default(), workspace_runs: Default::default(), agent_tasks: Default::default(),
             guest_tor: Default::default(), chat_turns: Default::default(), chat_identities: Default::default(), downloads: Default::default(),
             model_stop: Default::default(), quick_bar_refusal: Default::default(), update_found: Default::default(), trust_state: Default::default(),
             expiry_nudge: Default::default(), parity, neural_pii, memory_governor, expiry_schedule: Default::default(), tempo_gate, surplus_gate,
@@ -1683,12 +1684,19 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 let grd = lock_state(&rt.credentials)?;
                 (grd.surplus_api_key().map(str::to_string), grd.wallet_address_for_kind(WalletKind::Surplus).zip(grd.wallet_private_key_for_kind(WalletKind::Surplus)).map(|(a, k)| (a.to_string(), cloak_core::WalletSigningKey::new(k.to_string()))))
             };
-            if cfg.surplus_uncertain_payment.is_some() { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
+            let now_unix = Utc::now().timestamp().max(0) as u64;
+            if let Some(ref g_entry) = cfg.surplus_uncertain_payment {
+                if now_unix >= g_entry.expires_at_unix { let _ = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None); }
+                else { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
+            }
             if api_key.is_none() && signing_wallet.is_none() && !(fw.token_tor && rt.vm_sender().is_none()) { return Ok(ctx.not_sent(cloak_door::SURPLUS_WALLET_WORDS, g, "No Surplus wallet or key")); }
             let sender = match ctx.sender("Surplus", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
             let _surplus_lock = rt.surplus_gate.lock().await;
             let live = rt.door_state.config();
-            if live.surplus_uncertain_payment.is_some() { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
+            if let Some(ref g_entry) = live.surplus_uncertain_payment {
+                if Utc::now().timestamp().max(0) as u64 >= g_entry.expires_at_unix { let _ = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None); }
+                else { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
+            }
             let client = cloak_door::SurplusClient::new(sender, rt.chat_identity(&ctx.request.chat_id, DoorRoute::Surplus)?, fw.token_tor);
             let signed_guard = Arc::new(AtomicBool::new(false));
             let sg_cb = Arc::clone(&signed_guard);
@@ -1807,27 +1815,49 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
 }
 
 async fn answer_chat_turn(
-    request: ChatTurnRequest, on_reply: &Channel<String>, stopped: watch::Receiver<bool>, app: &AppHandle, runtime: &Arc<CloakRuntime>,
+    mut request: ChatTurnRequest, on_reply: &Channel<String>, stopped: watch::Receiver<bool>, app: &AppHandle, runtime: &Arc<CloakRuntime>,
 ) -> Result<ChatTurnResponse, AppError> {
     let cfg = runtime.door_state.config();
-    let turn = prepare_turn(&request, &cfg, runtime).await?;
-    let citations = (!turn.rag_hits.is_empty()).then(|| turn.rag_hits.iter().map(RagCitationDto::from).collect::<Vec<_>>());
+    let mut turn = prepare_turn(&request, &cfg, runtime).await?;
+    let mut citations = (!turn.rag_hits.is_empty()).then(|| turn.rag_hits.iter().map(RagCitationDto::from).collect::<Vec<_>>());
     let (fw, now, turn_id) = (&cfg.firewall_snapshot, Utc::now().to_rfc3339(), request.turn_id.to_string());
 
     if blocks_before_send(&request, fw.block_secrets, turn.scrub.secret_count) {
-        let reason = secret_block_reason(&turn.scrub);
-        let scrub = turn.scrub;
-        let summary = match scrub.secret_count { 1 => format!("Blocked 1 secret before {}", request.route.display_name()), n => format!("Blocked {n} secrets before {}", request.route.display_name()) };
-        runtime.record_ui_activity(make_chat_activity(&turn_id, &now, request.route, &request.model, "blocked", scrub.secret_count as u32, scrub.entity_count as u32, scrub.secret_kinds.clone(), 0, summary, "Blocked before sending".into(), None, format!("Found {}. Nothing was sent.", scrub.secret_kinds.join(", "))));
-        if fw.tripwire_hud {
-            let _ = present_tripwire_hud(app, runtime, TripwirePromptEvent { id: turn_id.clone(), app_name: "Cloak Chat".into(), destination: request.route.display_name().into(), secret_kinds: scrub.secret_kinds.clone(), can_reroute_local: true, timeout_seconds: 8 });
+        let decision = if fw.tripwire_hud {
+            let (tx, rx) = oneshot::channel();
+            if let Ok(mut slot) = lock_state(&runtime.active_tripwire_reply) { *slot = Some((turn_id.clone(), tx)); }
+            if present_tripwire_hud(app, runtime, TripwirePromptEvent { id: turn_id.clone(), app_name: "Cloak Chat".into(), destination: request.route.display_name().into(), secret_kinds: turn.scrub.secret_kinds.clone(), can_reroute_local: true, timeout_seconds: 8 }).is_ok() {
+                match tokio::time::timeout(Duration::from_secs(9), rx).await { Ok(Ok(d)) => d, _ => TripwireDecision::Block }
+            } else { TripwireDecision::Block }
+        } else { TripwireDecision::Block };
+        if let Ok(mut slot) = lock_state(&runtime.active_tripwire_reply) && slot.as_ref().is_some_and(|(id, _)| id == &turn_id) { slot.take(); }
+        if let Ok((Some(_), has_newer)) = take_matching_tripwire(&runtime.active_tripwire, &turn_id) && !has_newer { hide_and_hibernate(app, "tripwire", None); }
+        match decision {
+            TripwireDecision::ScrubAndSend => {
+                drop(turn);
+                request.allow_scrub_and_send = true;
+                turn = prepare_turn(&request, &cfg, runtime).await?;
+            }
+            TripwireDecision::RerouteLocal => {
+                drop(turn);
+                request.route = DoorRoute::Local;
+                request.model = cfg.default_model.clone();
+                turn = prepare_turn(&request, &cfg, runtime).await?;
+                citations = (!turn.rag_hits.is_empty()).then(|| turn.rag_hits.iter().map(RagCitationDto::from).collect::<Vec<_>>());
+            }
+            TripwireDecision::Block => {
+                let reason = secret_block_reason(&turn.scrub);
+                let scrub = turn.scrub;
+                let summary = match scrub.secret_count { 1 => format!("Blocked 1 secret before {}", request.route.display_name()), n => format!("Blocked {n} secrets before {}", request.route.display_name()) };
+                runtime.record_ui_activity(make_chat_activity(&turn_id, &now, request.route, &request.model, "blocked", scrub.secret_count as u32, scrub.entity_count as u32, scrub.secret_kinds.clone(), 0, summary, "Blocked before sending".into(), None, format!("Found {}. Nothing was sent.", scrub.secret_kinds.join(", "))));
+                emit_snapshot(app, runtime);
+                return Ok(ChatTurnResponse {
+                    id: turn_id, route: request.route, model: request.model, reply: reason.clone(), blocked: true, block_reason: Some(reason),
+                    secrets_detected: scrub.secret_count as u32, secret_kinds: scrub.secret_kinds, entities_masked: scrub.entity_count as u32,
+                    guarantees: vec!["Nothing sent".into(), "Secret never saved".into()], timestamp: now, citations, ..Default::default()
+                });
+            }
         }
-        emit_snapshot(app, runtime);
-        return Ok(ChatTurnResponse {
-            id: turn_id, route: request.route, model: request.model, reply: reason.clone(), blocked: true, block_reason: Some(reason),
-            secrets_detected: scrub.secret_count as u32, secret_kinds: scrub.secret_kinds, entities_masked: scrub.entity_count as u32,
-            guarantees: vec!["Nothing sent".into(), "Secret never saved".into()], timestamp: now, citations, ..Default::default()
-        });
     }
 
     if request.route == DoorRoute::Local {
@@ -2046,15 +2076,13 @@ rt_cmds! { blocking
     search_rag(query: String, limit: Option<usize>) -> Vec<RagHitDto>, |rt| rt.search_rag_scoped(&query, limit.unwrap_or(6).clamp(1, 50), None);
     set_near_api_key(api_key: Option<String>) -> ProviderCredentialsStatusDto, |rt| { rt.workspace_runs.invalidate(); lock_state(&rt.credentials)?.set_near_api_key(api_key).map_err(|e| AppError::Storage(e.to_string()))?; rt.provider_credentials_status() };
     create_local_wallet(kind: String, label: String) -> VaultWalletDto, |rt| {
+        funds::ensure_wallet_terms(&rt.door_state.config())?;
         if kind.eq_ignore_ascii_case("zkapi") { return Err(AppError::InvalidInput("zkAPI uses a sealed LUKS2 payment disk inside the Phase-3 Hyper-V microVM rather than a host .cloakvault wallet. Create a Tempo, Venice, Surplus, or Arc wallet here.".into())); }
         let k: WalletKind = serde_json::from_value(Value::String(kind)).map_err(|_| AppError::InvalidInput("Unknown wallet kind.".into()))?;
         lock_state(&rt.credentials)?.create_wallet(k, label).map_err(|e| AppError::Vault(e.to_string()))
     };
-    export_cloakvault(passphrase: String, destination_path: String) -> VaultExportResultDto, |rt| {
-        let p = destination_path.trim(); if p.is_empty() { return Err(AppError::InvalidInput("Choose where to save the backup.".into())); }
-        lock_state(&rt.credentials)?.export_cloakvault(&passphrase, Path::new(p)).map_err(|e| AppError::Vault(e.to_string()))
-    };
     import_cloakvault(source_path: String, passphrase: String) -> VaultImportResultDto, |rt| {
+        funds::ensure_wallet_terms(&rt.door_state.config())?;
         let p = source_path.trim(); if p.is_empty() { return Err(AppError::InvalidInput(NO_BACKUP_FILE.into())); }
         lock_state(&rt.credentials)?.import_cloakvault(Path::new(p), &passphrase).map_err(|e| AppError::Vault(e.to_string()))
     };
@@ -2064,6 +2092,18 @@ rt_cmds! { blocking
     get_user_model_overrides() -> UserModelOverridesReport, |rt| Ok(rt.user_model_overrides_internal());
     set_kv_cache_persistent(persistent: bool) -> EncryptedKvCacheStatus, |rt| rt.set_kv_cache_persistent_internal(persistent);
     get_phase3_runtime_status() -> Phase3RuntimeStatusDto, |rt| Ok(rt.phase3_runtime_status());
+}
+
+#[tauri::command]
+async fn export_cloakvault(passphrase: String, destination_path: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<VaultExportResultDto, AppError> {
+    funds::ensure_wallet_terms(&runtime.door_state.config())?;
+    let p = destination_path.trim().to_string();
+    if p.is_empty() { return Err(AppError::InvalidInput("Choose where to save the backup.".into())); }
+    if !funds::confirm_owner_for(&app, "Confirm it's you to export your Cloak wallet backup.").await? {
+        return Err(AppError::Vault("Backup cancelled — owner confirmation was not completed.".into()));
+    }
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || lock_state(&rt.credentials)?.export_cloakvault(&passphrase, Path::new(&p)).map_err(|e| AppError::Vault(e.to_string()))).await?
 }
 
 tauri_async_cmd!(inspect_cloakvault(source_path: String, passphrase: String) -> Result<VaultInspectResultDto, AppError> => {
@@ -2540,8 +2580,14 @@ fn record_tripwire_activity(rt: &CloakRuntime, prompt: TripwirePromptEvent, deci
     });
 }
 tauri_emit_cmd!(resolve_tripwire_decision(prompt_id: String, decision: TripwireDecision) -> (), |app, rt| {
+    let delivered_live = {
+        let mut slot = lock_state(&rt.active_tripwire_reply)?;
+        if slot.as_ref().is_some_and(|(id, _)| prompt_id.is_empty() || id == &prompt_id) {
+            slot.take().is_some_and(|(_, tx)| tx.send(decision).is_ok())
+        } else { false }
+    };
     let (active, has_newer) = take_matching_tripwire(&rt.active_tripwire, &prompt_id)?;
-    if let Some(prompt) = active { record_tripwire_activity(rt, prompt, decision, "Your choice was recorded. Secrets are never saved."); }
+    if !delivered_live && let Some(prompt) = active { record_tripwire_activity(rt, prompt, decision, "Your choice was recorded. Secrets are never saved."); }
     if !has_newer { hide_and_hibernate(&app, "tripwire", None); }
     Ok(())
 });
@@ -2711,7 +2757,7 @@ fn ensure_utility_window(app: &AppHandle, label: &str) -> Option<(WebviewWindow,
 }
 pub(crate) fn ensure_permission_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> { ensure_utility_window(app, "permission") }
 
-#[derive(Default)] struct CommandWheelOpenedAt(Mutex<Option<Instant>>);
+#[derive(Default)] struct CommandWheelOpenedAt(Mutex<Option<(Instant, bool)>>);
 #[derive(Default)] struct TrayPanelHidden(Mutex<Option<Instant>>);
 camel_struct!(@ser struct CommandWheelOpenedPayload { hold_mode: bool });
 fn command_wheel_shortcut() -> Option<Shortcut> { COMMAND_WHEEL_SHORTCUT.parse::<Shortcut>().ok() }
@@ -2738,7 +2784,7 @@ fn toggle_command_wheel_window(app: &AppHandle, hold_mode: bool) -> Result<(), A
     }
     let (win, created) = ensure_utility_window(app, "commandwheel").ok_or(AppError::Window)?;
     if !app.cursor_position().is_ok_and(|c| clamp_window_to_monitor(&win, c, false)) { let _ = win.center(); }
-    if let Ok(mut opened) = app.state::<CommandWheelOpenedAt>().0.lock() { *opened = Some(Instant::now()); }
+    if let Ok(mut opened) = app.state::<CommandWheelOpenedAt>().0.lock() { *opened = Some((Instant::now(), hold_mode)); }
     win.show()?; let _ = win.set_focus();
     emit_with_retry(app, Some("commandwheel"), EVENT_COMMAND_WHEEL_OPENED, CommandWheelOpenedPayload { hold_mode }, created, 250);
     Ok(())
@@ -3011,7 +3057,10 @@ pub fn run() {
             if command_wheel_shortcut().is_some_and(|w| w == *shortcut) {
                 match event.state() {
                     ShortcutState::Pressed => { let _ = toggle_command_wheel_window(app, true); }
-                    ShortcutState::Released => if app.get_webview_window("commandwheel").is_some_and(|w| w.is_visible().unwrap_or(false)) { let _ = app.emit_to("commandwheel", EVENT_COMMAND_WHEEL_RELEASED, ()); },
+                    ShortcutState::Released => {
+                        if let Ok(mut opened) = app.state::<CommandWheelOpenedAt>().0.lock() && let Some((_, hold)) = opened.as_mut() { *hold = false; }
+                        if app.get_webview_window("commandwheel").is_some_and(|w| w.is_visible().unwrap_or(false)) { let _ = app.emit_to("commandwheel", EVENT_COMMAND_WHEEL_RELEASED, ()); }
+                    }
                 }
             } else if event.state() == ShortcutState::Pressed { let _ = toggle_quickbar_window(app); }
         }).build())
@@ -3030,8 +3079,11 @@ pub fn run() {
                         memory::trim_process_memory();
                     }
                     "permission" => if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() { rt.parity.deny_active_prompt(); },
-                    "tripwire" => if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() && let Ok((Some(prompt), _)) = take_matching_tripwire(&rt.active_tripwire, "") {
-                        record_tripwire_activity(&rt, prompt, TripwireDecision::Block, "Window closed — blocked fail-closed. Secrets are never saved.");
+                    "tripwire" => if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() {
+                        let delivered_live = lock_state(&rt.active_tripwire_reply).ok().and_then(|mut s| s.take()).is_some_and(|(_, tx)| tx.send(TripwireDecision::Block).is_ok());
+                        if let Ok((Some(prompt), _)) = take_matching_tripwire(&rt.active_tripwire, "") && !delivered_live {
+                            record_tripwire_activity(&rt, prompt, TripwireDecision::Block, "Window closed — blocked fail-closed. Secrets are never saved.");
+                        }
                     },
                     _ => {}
                 }
@@ -3044,7 +3096,7 @@ pub fn run() {
             }
             WindowEvent::Focused(false)
                 if window.label() == "commandwheel"
-                    && !window.state::<CommandWheelOpenedAt>().0.lock().is_ok_and(|at| at.is_some_and(|t| t.elapsed() < COMMAND_WHEEL_FOCUS_GUARD)) =>
+                    && !window.state::<CommandWheelOpenedAt>().0.lock().is_ok_and(|at| at.is_some_and(|(t, hold)| hold || t.elapsed() < COMMAND_WHEEL_FOCUS_GUARD)) =>
             {
                 hide_and_hibernate(window.app_handle(), "commandwheel", Some(EVENT_COMMAND_WHEEL_HIDDEN));
             }

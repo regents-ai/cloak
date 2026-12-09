@@ -21,6 +21,7 @@ final class Updates: NSObject {
     private lazy var updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: userDriver, delegate: self)
     private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "updates")
     private let updatesEnabled = !Places.isDev && Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil
+    private static let savedAutoCheckKey = "cloak.updates.userChecksAutomatically"
     private var updaterStarted = false
     private var profileObserver: NSObjectProtocol?
 
@@ -44,8 +45,17 @@ final class Updates: NSObject {
 
     private func applySecurityProfile() {
         guard updatesEnabled else { return }
-        if profileAllowsClearnetUpdates { startUpdaterIfNeeded() }
-        else { updater.automaticallyChecksForUpdates = false }
+        if profileAllowsClearnetUpdates {
+            if UserDefaults.standard.object(forKey: Self.savedAutoCheckKey) != nil {
+                updater.automaticallyChecksForUpdates = UserDefaults.standard.bool(forKey: Self.savedAutoCheckKey)
+            }
+            startUpdaterIfNeeded()
+        } else {
+            if UserDefaults.standard.object(forKey: Self.savedAutoCheckKey) == nil {
+                UserDefaults.standard.set(updater.automaticallyChecksForUpdates, forKey: Self.savedAutoCheckKey)
+            }
+            updater.automaticallyChecksForUpdates = false
+        }
     }
 
     var updatesAvailabilityReason: String? {
@@ -61,6 +71,7 @@ final class Updates: NSObject {
         get { (updatesEnabled && profileAllowsClearnetUpdates) ? updater.automaticallyChecksForUpdates : false }
         set {
             guard updatesEnabled else { return }
+            UserDefaults.standard.set(newValue, forKey: Self.savedAutoCheckKey)
             let effective = profileAllowsClearnetUpdates ? newValue : false
             updater.automaticallyChecksForUpdates = effective
             if effective { startUpdaterIfNeeded() }

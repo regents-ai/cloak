@@ -273,7 +273,7 @@ export function VeniceTopUpModal({ open, credit, uncertainTopUp = null, onStateU
       onConfirm: () => void run(async () => {
         const before: SentTopUp = { amountMicroUsd: micros, beforeUsdcMicro: funds, beforeCreditUsd: credit?.walletCreditUsd ?? null };
         setSent(null); setNote({ tone: "muted", text: "Topping up…" });
-        const o = await cloakIpc.topUpVeniceCredit(micros);
+        const o = await cloakIpc.topUpVeniceCredit(micros, funds, credit?.walletCreditUsd != null ? Math.round(credit.walletCreditUsd * 1_000_000) : null);
         if (o.outcome === "added") { const text = `Added ${dollarsToCents(o.credited)} credit.`; setNote({ tone: "ok", text }); onAnnounce(text); }
         else if (o.uncertain) { setSent(before); setNote({ tone: "warn", text: o.message }); } else setNote({ tone: "error", text: o.message });
         await onRefresh();

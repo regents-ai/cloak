@@ -567,8 +567,9 @@ impl ShieldedEngineClient {
     }
     pub fn sync(&mut self, on_progress: Option<&ProgressSink>) -> Result<Value, AppError> { Ok(self.call_op("sync", &json!({}), on_progress)?) }
     pub fn faucet(&mut self) -> Result<Value, AppError> { Ok(self.call_op("faucet", &json!({}), None)?) }
-    pub fn quote(&mut self, action: &ShieldedAction) -> Result<Value, AppError> {
-        let raw = self.call_op("quote", &json!({ "action": action }), None)?;
+    pub fn quote(&mut self, action: &ShieldedAction, broadcast: Option<&Value>) -> Result<Value, AppError> {
+        let body = match broadcast { Some(b) if !b.is_null() => json!({ "action": action, "broadcast": b }), _ => json!({ "action": action }) };
+        let raw = self.call_op("quote", &body, None)?;
         if !Self::decode_reply::<ShieldedAction>(raw.get("action").cloned().unwrap_or(Value::Null), BAD_WALLET_REPLY)?.matches(action) { return Err(AppError::Runtime("The quote didn’t match your request. Review again.".into())); }
         Ok(raw)
     }
@@ -931,7 +932,8 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
         "newPhrase" => to_val((*w.run_offline_engine(rt, "Wallet phrase", |c| c.phrase()).await?).clone()),
         "quote" => {
             let action: ShieldedAction = parse_payload(p.get("action").cloned())?;
-            to_val(w.run_live_op(rt, "Wallet quote", true, move |l| { let (quote, quote_id) = (l.client.quote(&action)?, uuid::Uuid::new_v4().to_string()); l.pending_quote = Some((quote_id.clone(), quote.clone())); Ok(ShieldedQuoteHandleDto { quote_id, quote }) }).await?)
+            let broadcast = p.get("broadcast").cloned();
+            to_val(w.run_live_op(rt, "Wallet quote", true, move |l| { let (quote, quote_id) = (l.client.quote(&action, broadcast.as_ref())?, uuid::Uuid::new_v4().to_string()); l.pending_quote = Some((quote_id.clone(), quote.clone())); Ok(ShieldedQuoteHandleDto { quote_id, quote }) }).await?)
         }
         "send" => {
             let quote_id = p.get("quoteId").and_then(Value::as_str).ok_or_else(|| AppError::InvalidInput("Missing quoteId.".into()))?.to_string();
@@ -1128,7 +1130,7 @@ mod tests {
         let seen_r = Arc::clone(&seen);
         let sink = move |evt: ShieldedProgressEventDto| seen_r.lock().unwrap().push(evt);
         assert_eq!(c2.sync(Some(&sink)).unwrap()["block"], 42);
-        let q = c2.quote(&ShieldedAction::Deposit { token: None, amount: "100000000000000000".into() }).unwrap();
+        let q = c2.quote(&ShieldedAction::Deposit { token: None, amount: "100000000000000000".into() }, None).unwrap();
         assert_eq!((q["arrives"].as_str(), c2.send(&q, Some(&sink)).unwrap()["transactions"].clone(), seen.lock().unwrap().len()), (Some("99750000000000000"), json!(["0xabc123"]), 2));
         assert!(c2.pool_stats(ShieldedChainId::Ethereum).unwrap()["status"] == "unavailable" && c2.is_alive());
         let n2 = c2.notes_and_utxos().unwrap();

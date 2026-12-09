@@ -160,7 +160,7 @@ private struct RegentsAccountLinkSheet: View {
                     guard liveProfile.allowsCloudIntegrations else { pending = nil; errorText = "Paused under \(liveProfile.title)."; return }
                     remainingSeconds = Int(max(0, started.expiresAtUnix - Int64(Date().timeIntervalSince1970)))
                     do {
-                        switch try await client.pollDeviceLink(profile: liveProfile, pending: started) {
+                        switch try await client.pollDeviceLink(profile: liveProfile, pending: started, currentProfile: { AppSettings.securityProfile(in: .standard) }) {
                         case .pending: statusText = "Waiting for approval on Regents iOS or browser…"; continue
                         case .approved:
                             guard liveProfile.allowsCloudIntegrations else { pending = nil; return }

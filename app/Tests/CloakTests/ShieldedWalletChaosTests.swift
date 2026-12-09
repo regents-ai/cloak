@@ -2,7 +2,6 @@ import CloakChat
 import Darwin
 import Foundation
 import Testing
-
 /// RailOxide Phase 4A — Deterministic 5-Vector Swift Chaos Harness (temp dir + local sockets only).
 @Suite("Shielded Wallet Phase 4A — 5-Vector Chaos Harness")
 struct ShieldedWalletChaosTests {
@@ -11,7 +10,6 @@ struct ShieldedWalletChaosTests {
     private static let usdcUsdFeed = ShieldedWalletPhase3PreviewSource.chainlinkUsdcUsdFeed, cowRouter = ShieldedWalletPhase3PreviewSource.cowVaultRelayer
     private static let ephemeralVenice = ShieldedWalletPhase3PreviewSource.sampleEphemeralVenice, ephemeralBoundless = ShieldedWalletPhase3PreviewSource.sampleEphemeralBoundless
     private static let mainEOA = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
-
     @Test("Vector 1A: Real SIGKILL mid-save truncating .cloakvault fails closed with zero secret leak")
     func vector1RealSigkillMidSaveTruncatesVaultAndFailsClosed() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("cloak-chaos-v1-\(UUID().uuidString)", isDirectory: true)
@@ -25,7 +23,6 @@ struct ShieldedWalletChaosTests {
         let atomicURL = tempDir.appendingPathComponent("atomic.cloakvault")
         try WalletRecoveryVault.write(sealed, to: atomicURL)
         #expect((((try FileManager.default.attributesOfItem(atPath: atomicURL.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o777) == 0o600)
-
         let partialURL = tempDir.appendingPathComponent("sigkilled.cloakvault"), fullSrcURL = tempDir.appendingPathComponent("full-source.cloakvault")
         try sealed.write(to: fullSrcURL)
         let readyPipe = Pipe(), proc = Process()
@@ -40,11 +37,9 @@ struct ShieldedWalletChaosTests {
         catch { if case .invalidEnvelope = error {} else { Issue.record("Expected invalidEnvelope on SIGKILL truncation, got \(error)") } }
         #expect(try Data(contentsOf: partialURL) == partialBytes)
     }
-
     private static func mutateEnvelopeJSON(_ sealed: Data, _ mutate: (inout [String: Any]) -> Void) throws -> Data {
         var obj = try #require(try JSONSerialization.jsonObject(with: sealed) as? [String: Any]); mutate(&obj); return try JSONSerialization.data(withJSONObject: obj)
     }
-
     @Test("Vector 1B: .cloakvault AAD downgrade, salt/nonce/ciphertext/tag bit-flips, and wrong passphrase fail closed")
     func vector1VaultBitFlipAndDowngradeMatrixFailsClosed() throws {
         let passphrase = "chaos-vault-passphrase-2026", keyHex = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
@@ -69,7 +64,6 @@ struct ShieldedWalletChaosTests {
             #expect(throws: WalletRecoveryVault.VaultError.authenticationFailed) { _ = try WalletRecoveryVault.open(data: badCipherData, passphrase: passphrase) }
         }
     }
-
     private static func makeSwapPair(expiresAtUnix: Int64? = nil, oracleUpdatedAtUnix: Int64? = nil, feeDecimal: String = "2.5", priceImpactBps: Int = 25, slippageBps: Int = 50, expectedBuy: String = "997.5", minBuy: String = "992.6") -> (PrivateSwapQuoteRequest, PrivateSwapQuote) {
         let req = PrivateSwapQuoteRequest(sourceChainId: .ethereum, destinationChainId: .base, sellTokenSymbol: "USDC", sellTokenAddress: usdcMainnet, buyTokenSymbol: "USDC", buyTokenAddress: usdcBase, sellAmountDecimal: "1000", maxSlippageBps: 50, preferredRail: .across)
         let quote = PrivateSwapQuote(
@@ -80,7 +74,6 @@ struct ShieldedWalletChaosTests {
         )
         return (req, quote)
     }
-
     @Test("Vector 2: Hostile fee/impact/decimal payloads rejected and 12-way concurrent replay race approves strictly ONCE")
     func vector2HostileQuotePayloadsAndConcurrentReplayRace() async {
         let (reqFee, abusiveFee) = Self.makeSwapPair(feeDecimal: "200", priceImpactBps: 450)
@@ -96,7 +89,6 @@ struct ShieldedWalletChaosTests {
         }
         #expect(approvals == 1, "Atomic ConsumedSwapQuoteLedger must allow strictly 1 execution under concurrent replay race")
     }
-
     @Test("Vector 3: Exact expiry, stale oracle, and +121s future-skew boundaries fail closed")
     func vector3ExactExpiryStalenessAndFutureSkewBoundaries() {
         let (req, valid) = Self.makeSwapPair()
@@ -109,7 +101,6 @@ struct ShieldedWalletChaosTests {
         let futureRes = PrivateSwapQuoteVerifier.verify(quote: futureQuote, against: futureReq, nowUnix: Self.nowUnix)
         #expect(!futureRes.isApproved); #expect(futureRes.reasons.contains { if case .oracleFutureSkew = $0 { return true }; return false })
     }
-
     @Test("Vector 4A: Mid-handshake & mid-stream Tor socket drops fail closed with 0 clearnet bytes leaked")
     func vector4TorCircuitDropsFailClosedZeroClearnetLeak() async throws {
         let clearnetCanary = try LocalClearnetCanaryListener(); defer { clearnetCanary.stop() }
@@ -125,7 +116,6 @@ struct ShieldedWalletChaosTests {
         }
         #expect(clearnetCanary.acceptedCount == 0, "ZERO clearnet bytes may ever leak on Tor failure!")
     }
-
     @Test("Vector 4B: Live SecurityProfile downgrade races enforce AnonCloud Tor lock and LocalOnly offline cutoff")
     func vector4SecurityProfileDowngradeRacesEnforceStrictPolicy() {
         let (swapReq, swapQuote) = Self.makeSwapPair()
@@ -144,7 +134,6 @@ struct ShieldedWalletChaosTests {
         #expect(!PrivateSwapQuoteVerifier.verify(quote: swapQuote, against: swapReq, securityProfile: .localOnly, nowUnix: Self.nowUnix).isApproved)
         #expect(!PrivateAIFundingVerifier.verify(quote: veniceQuote, against: veniceReq, securityProfile: .localOnly, nowUnix: Self.nowUnix).isApproved)
     }
-
     @Test("Vector 5: SweepEphemeralRequest encodes strictly addressIndex with zero destination override surface")
     func vector5SweepRequestSchemaContainmentAndAuditChecks() throws {
         let json = try #require(try JSONSerialization.jsonObject(with: try SweepEphemeralRequest(addressIndex: 4).encodeRPC()) as? [String: Any])
@@ -156,7 +145,6 @@ struct ShieldedWalletChaosTests {
         #expect(!(try Self.makeAuditReport(opaqueStateFilename: false)).allCriticalChecksPassing)
         #expect(!(try Self.makeAuditReport(tlsResumptionDisabled: false)).allCriticalChecksPassing)
     }
-
     private static func makeAuditReport(stateFileEncryptedV2: Bool = true, statePermissionsOctal: String = "0600", opaqueStateFilename: Bool = true, tamperedArtifactPaths: [String] = [], tlsResumptionDisabled: Bool = true, ephemeralReuseCount: Int = 0, mainEoaCollisionCount: Int = 0) throws -> PrivacyAuditReport {
         let obj: [String: Any] = [
             "chainId": 1, "auditedAtUnix": Self.nowUnix, "stateFileEncryptedV2": stateFileEncryptedV2, "statePermissionsOctal": statePermissionsOctal, "opaqueStateFilename": opaqueStateFilename,
@@ -166,7 +154,6 @@ struct ShieldedWalletChaosTests {
         ]
         return try PrivacyAuditReport.decodeRPC(try JSONSerialization.data(withJSONObject: obj))
     }
-
     @Test("RED-4A: ConsumedSwapQuoteLedger must reject monotonic clock rollback resurrecting an expired quote")
     func chaosRed4aClockRollbackMustNotResurrectExpiredQuoteInLedger() async {
         let ledger = ConsumedSwapQuoteLedger()
@@ -177,22 +164,18 @@ struct ShieldedWalletChaosTests {
         let second = await ledger.verifyAndConsumeSwap(quote: expiredQuote, against: req2, securityProfile: .privateCloud, nowUnix: rolledBackNow)
         #expect(!second.isApproved, "RED-4A CLOCK ROLLBACK: ConsumedSwapQuoteLedger approved an already-expired quote after nowUnix rolled backward by 300s!")
     }
-
     @Test("RED-4B: Swap & Private AI verifiers must reject unbounded far-future quote TTLs (1 year)")
     func chaosRed4bFarFutureQuoteTTLMustFailClosed() {
         let (swapReq, farFutureSwap) = Self.makeSwapPair(expiresAtUnix: Self.nowUnix + 365 * 86_400)
         #expect(!PrivateSwapQuoteVerifier.verify(quote: farFutureSwap, against: swapReq, securityProfile: .privateCloud, nowUnix: Self.nowUnix).isApproved, "RED-4B UNBOUNDED TTL: PrivateSwapQuoteVerifier accepted a 1-year expiresAtUnix!")
     }
-
     @Test("RED-5B: PrivacyAuditReport.allCriticalChecksPassing must fail closed on unencrypted v1 state or 0644 permissions")
     func chaosRed5bPrivacyAuditReportMustFailClosedOnInsecurePermsOrUnencryptedState() throws {
         #expect(!(try Self.makeAuditReport(statePermissionsOctal: "0644")).allCriticalChecksPassing, "RED-5B AUDIT GAP: world-readable state file!")
         #expect(!(try Self.makeAuditReport(stateFileEncryptedV2: false)).allCriticalChecksPassing, "RED-5B AUDIT GAP: unencrypted state file!")
     }
 }
-
 private enum ChaosSocks5Mode: String, Sendable { case dropAfterGreeting, dropAfterAuth, connectRefusedReply, dropMidStreamAfterConnect }
-
 private final class LocalClearnetCanaryListener: @unchecked Sendable {
     let port: UInt16; private let listenFD: Int32; private let lock = NSLock(); private var count = 0
     var acceptedCount: Int { lock.lock(); defer { lock.unlock() }; return count }
@@ -212,7 +195,6 @@ private final class LocalClearnetCanaryListener: @unchecked Sendable {
     }
     func stop() { Darwin.shutdown(listenFD, SHUT_RDWR); Darwin.close(listenFD) }
 }
-
 private final class ChaosUnixSocks5Server: @unchecked Sendable {
     let socketPath: String; private let listenFD: Int32; private let mode: ChaosSocks5Mode
     init(mode: ChaosSocks5Mode) throws {
@@ -244,7 +226,6 @@ private final class ChaosUnixSocks5Server: @unchecked Sendable {
         bytes.withUnsafeBytes { ptr in var sent = 0; while sent < bytes.count { let n = Darwin.write(fd, ptr.baseAddress!.advanced(by: sent), bytes.count - sent); if n <= 0 { break }; sent += n } }
     }
 }
-
 private func sendConnectAndRead(port: UInt16, request: String, payload: String) throws -> String {
     let fd = socket(AF_INET, SOCK_STREAM, 0); guard fd >= 0 else { throw POSIXError(.EIO) }; defer { Darwin.close(fd) }
     var tv = timeval(tv_sec: 5, tv_usec: 0); setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))

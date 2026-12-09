@@ -3,7 +3,7 @@ import { ArrowDownLeft, ArrowUpRight, CheckCircle2, Copy, Loader2, RefreshCw, Se
 import { Modal, StatusPill } from "./Controls";
 import { AlertBanner, FormRow, PrivacyHintsList, SubtlePanel, TechnicalErrorBanner } from "./primitives";
 import type {
-  PoolBucketDto, ShieldedAction, ShieldedActionKind, ShieldedActivityEntryDto, ShieldedNoteDto,
+  PoolBucketDto, ShieldedAction, ShieldedActionKind, ShieldedActivityEntryDto, ShieldedBroadcastMode, ShieldedNoteDto,
   ShieldedOpenedDto, ShieldedQuoteHandleDto, ShieldedSnapshotDto, ShieldedWalletNetwork, TransportMode,
 } from "../types/shieldedWallet";
 import { chainDisplayName, evaluatePrivacyHints, formatShieldedCeiling, formatShieldedEntry, formatShieldedUnits, networkKeyToChainId, parseShieldedAmount, shortShieldedAddress } from "../lib/shieldedWallet";
@@ -79,13 +79,13 @@ export function ShieldedWalletActionModal({
 }) {
   const id = useId(), amountRef = useRef<HTMLInputElement | null>(null), rcptRef = useRef<HTMLInputElement | null>(null), prevRef = useRef({ open: false, kind });
   const tokens = useMemo<TokenChoice[]>(() => !snapshot ? [] : kind === "deposit" ? snapshot.public.map((t) => ({ id: t.token ?? "ETH", address: t.token, symbol: t.symbol, decimals: t.decimals, balanceUnits: t.amount })) : snapshot.private.map((t) => ({ id: t.token, address: t.token, symbol: t.symbol, decimals: t.decimals, balanceUnits: t.available })), [kind, snapshot]);
-  const [tokenId, setTokenId] = useState(""), [amount, setAmount] = useState(initialAmount ?? ""), [recipient, setRecipient] = useState("");
+  const [tokenId, setTokenId] = useState(""), [amount, setAmount] = useState(initialAmount ?? ""), [recipient, setRecipient] = useState(""), [broadcastMode, setBroadcastMode] = useState<ShieldedBroadcastMode>("selfEoa");
   const [fieldError, setFieldError] = useState<{ field: "amount" | "to" | "general"; message: string } | null>(null);
   const [review, setReview] = useState<{ handle: ShieldedQuoteHandleDto; token: TokenChoice } | null>(null), [sendStep, setSendStep] = useState<string | null>(null), [hashes, setHashes] = useState<string[]>([]);
 
   useEffect(() => {
     const reset = (open && !prevRef.current.open) || (open && prevRef.current.kind !== kind); prevRef.current = { open, kind };
-    if (reset) { setTokenId(tokens[0]?.id ?? ""); setAmount(initialAmount ?? ""); setRecipient(""); setFieldError(null); setReview(null); setSendStep(null); setHashes([]); }
+    if (reset) { setTokenId(tokens[0]?.id ?? ""); setAmount(initialAmount ?? ""); setRecipient(""); setBroadcastMode("selfEoa"); setFieldError(null); setReview(null); setSendStep(null); setHashes([]); }
   }, [open, kind, initialAmount]);
   useEffect(() => { if (open && !tokenId && tokens[0]) setTokenId(tokens[0].id); }, [open, tokenId, tokens]);
   useTauriEvent(shieldedWalletIpc.onProgress, (evt) => { if (open && evt.kind === "step") setSendStep(evt.step); });
@@ -94,7 +94,7 @@ export function ShieldedWalletActionModal({
   const hints = useMemo(() => !selectedToken ? [] : evaluatePrivacyHints({ kind, symbol: selectedToken.symbol, decimals: selectedToken.decimals, amountUnits: parsedAmount?.ok ? parsedAmount.units ?? null : null, transportMode, buckets, recentActivity, notes }), [selectedToken, kind, parsedAmount, transportMode, buckets, recentActivity, notes]);
   const onlineAllowed = transportMode === "tor" || transportMode === "directDegraded", copy = ACTION_COPY[kind], ActionIcon = copy.Icon;
 
-  const quoteAct = useAsyncAction(async (action: ShieldedAction, token: TokenChoice) => { setReview({ handle: await shieldedWalletIpc.quote(action), token }); }, (message) => setFieldError({ field: "general", message }));
+  const quoteAct = useAsyncAction(async (action: ShieldedAction, token: TokenChoice) => { setReview({ handle: await shieldedWalletIpc.quote(action, kind === "deposit" ? undefined : { mode: broadcastMode }), token }); }, (message) => setFieldError({ field: "general", message }));
   const sendAct = useAsyncAction(async () => {
     if (!review || hashes.length) return;
     setFieldError(null); setSendStep("proving");
@@ -145,6 +145,15 @@ export function ShieldedWalletActionModal({
             <FormRow label="Recipient" htmlFor={`${id}-to`} actions={kind === "withdraw" && opened.publicAddress && <button type="button" className="text-[12px] font-medium underline underline-offset-2 cursor-pointer text-sec" onClick={() => setRecipient(opened.publicAddress ?? "")}>Use my public address</button>}>
               <input ref={rcptRef} id={`${id}-to`} name="recipient" type="text" autoComplete="off" value={recipient} onChange={(e) => { setRecipient(e.target.value); if (fieldError?.field === "to") setFieldError(null); }} aria-invalid={fieldError?.field === "to" ? "true" : undefined} aria-describedby={fieldError?.field === "to" ? `${id}-to-err` : undefined} placeholder={kind === "send" ? "0zk…" : "0x…"} className="cloak-input font-mono-cloak w-full text-[12.5px]" />
               {fieldError?.field === "to" && <p id={`${id}-to-err`} className="text-[12px] text-err">{fieldError.message}</p>}
+            </FormRow>
+          )}
+          {kind !== "deposit" && network !== "testChain" && (
+            <FormRow label="Broadcast mode" htmlFor={`${id}-bcast`}>
+              <select id={`${id}-bcast`} value={broadcastMode} onChange={(e) => setBroadcastMode(e.target.value as ShieldedBroadcastMode)} className="cloak-input w-full text-[12.5px]">
+                <option value="selfEoa">Self-broadcast (own public EOA gas)</option>
+                <option value="publicBroadcaster">Public Broadcaster (gasless, hides EOA)</option>
+                <option value="relayAdapt7702">EIP-7702 Relay Adapt (sponsored gas)</option>
+              </select>
             </FormRow>
           )}
           <PrivacyHintsList hints={hints} title="Privacy hints (non-blocking)" />

@@ -13,7 +13,7 @@ export const QUADRANT_META: Record<CommandWheelQuadrant, { id: CommandWheelQuadr
 export interface CommandWheelItem { id: CommandWheelActionId; quadrant: CommandWheelQuadrant; title: string; isActive: boolean; isEnabled: boolean; disabledReason: string | null; }
 export interface CommandWheelSnapshot { hubTitle: string; hubSubtitle: string; items: Record<CommandWheelQuadrant, readonly CommandWheelItem[]>; }
 export type CommandWheelHit = { kind: "center" } | { kind: "ring1"; quadrant: CommandWheelQuadrant } | { kind: "ring2"; quadrant: CommandWheelQuadrant; sliceIndex: number };
-export const COMMAND_WHEEL_GEOMETRY = { panelDiameter: 464, hubRadius: 54, ring1InnerRadius: 60, ring1OuterRadius: 128, ring2InnerRadius: 136, ring2OuterRadius: 216, ring2TotalSpanDegrees: 148, ring2HysteresisDegrees: 12, sliceCount: 4 } as const;
+export const COMMAND_WHEEL_GEOMETRY = { panelDiameter: 464, hubRadius: 54, ring1InnerRadius: 60, ring1OuterRadius: 126, ring2InnerRadius: 130, ring2OuterRadius: 216, ring2TotalSpanDegrees: 148, ring2HysteresisDegrees: 8, sliceCount: 4 } as const;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 const isRev = (q: CommandWheelQuadrant) => q === "south" || q === "west";

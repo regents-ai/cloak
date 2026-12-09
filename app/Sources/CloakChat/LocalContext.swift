@@ -65,7 +65,11 @@ public struct LocalMemoryStore: Sendable {
 
     public var hasHermesMemories: Bool { FileManager.default.fileExists(atPath: hermesUserFile.path) || FileManager.default.fileExists(atPath: hermesMemoryFile.path) }
 
-    private func readTrimmed(_ url: URL, limit: Int) -> String { (try? String(contentsOf: url, encoding: .utf8)).map { Self.clamped($0, limit: limit) } ?? "" }
+    private func readTrimmed(_ url: URL, limit: Int) -> String {
+        if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { return "" }
+        if (try? url.deletingLastPathComponent().resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { return "" }
+        return (try? String(contentsOf: url, encoding: .utf8)).map { Self.clamped($0, limit: limit) } ?? ""
+    }
 
     private func preferHermesIfNewer(local: URL, localText: String, hermes: URL, limit: Int) -> String? {
         guard FileManager.default.fileExists(atPath: hermes.path) else { return nil }

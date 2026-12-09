@@ -275,6 +275,8 @@ impl NearSidecarClient {
             DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "near_sidecar_spawn_failed", NEAR_HELPER_START_WORDS)
                 .with_detail(format!("starting cloak-near: {e}"))
         })?;
+        let pid = child.id().unwrap_or(0);
+        NEAR_HELPER_PID.store(pid, std::sync::atomic::Ordering::SeqCst);
         let _job = child.id().and_then(|pid| cloak_core::ProcessJobObject::attach_pid(pid).ok());
         let stdin = child.stdin.take().ok_or_else(|| io_err("stdin"))?;
         let stdout = BufReader::new(child.stdout.take().ok_or_else(|| io_err("stdout"))?);
@@ -283,11 +285,28 @@ impl NearSidecarClient {
 }
 
 pub fn shutdown_near_helper() {
+    let pid = NEAR_HELPER_PID.swap(0, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut slot) = NEAR_HELPER.try_lock() && let Some(mut h) = slot.take() {
         let _ = h.child.start_kill();
+        return;
+    }
+    if pid > 0 {
+        #[cfg(unix)]
+        {
+            let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
+        #[cfg(windows)]
+        {
+            let mut cmd = std::process::Command::new("taskkill");
+            cmd.args(["/PID", &pid.to_string(), "/F"]);
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+            let _ = cmd.status();
+        }
     }
 }
 
+static NEAR_HELPER_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static NEAR_HELPER: tokio::sync::Mutex<Option<RunningHelper>> = tokio::sync::Mutex::const_new(None);
 
 struct RunningHelper {

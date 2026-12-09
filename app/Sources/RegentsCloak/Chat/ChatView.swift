@@ -446,7 +446,7 @@ private struct ChatDetailPane: View {
                     } else {
                         Turns(chat: chat, conversation: conversation, showAgents: showAgents, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showPhonePairing: { showingPhone = true })
                         Divider()
-                        Compose(chat: chat, showDetails: showDetails, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showLocalAccessSettings: showLocalAccessSettings)
+                        Compose(chat: chat, fixedConversationID: fixedConversationID, showDetails: showDetails, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showLocalAccessSettings: showLocalAccessSettings)
                     }
                 }
                 .background(Color(nsColor: .windowBackgroundColor))

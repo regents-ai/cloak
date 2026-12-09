@@ -7,6 +7,7 @@ import { Modal, StatusPill } from "./Controls";
 import { AlertBanner, ConfirmActionBar, CopyableField, FormRow, KvList, MetricStrip, PresetChips, SubtlePanel, TechnicalErrorBanner } from "./primitives";
 
 const ASSETS: BridgeAsset[] = ["arcUSDC", "baseUSDC", "tempoUSDCe", "ethereumETH"];
+const ORIGIN_ASSETS: BridgeAsset[] = ["arcUSDC", "baseUSDC", "tempoUSDCe"];
 const CHAIN_ID: Record<BridgeAsset, string> = { arcUSDC: "arc", baseUSDC: "base", tempoUSDCe: "tempo", ethereumETH: "ethereum" };
 
 export function BridgeModal({ open, securityProfile, balances, onClose, onBalancesChanged, onAnnounce }: {
@@ -42,9 +43,9 @@ export function BridgeModal({ open, securityProfile, balances, onClose, onBalanc
           <form onSubmit={(e) => { e.preventDefault(); if (!quoteAct.busy && !execAct.busy) void quoteAct.run(); }} className="space-y-3.5">
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-end gap-2">
               <FormRow label="From" htmlFor="bridge-origin" className="min-w-0">
-                <select id="bridge-origin" value={f.origin} className="cloak-input w-full" onChange={(e) => { const n = e.target.value as BridgeAsset; setPair(n, n === f.dest ? (ASSETS.find((a) => a !== n) ?? "baseUSDC") : f.dest); }}>{ASSETS.map((a) => <option key={a} value={a}>{BRIDGE_ASSET_META[a].displayName}</option>)}</select>
+                <select id="bridge-origin" value={f.origin} className="cloak-input w-full" onChange={(e) => { const n = e.target.value as BridgeAsset; setPair(n, n === f.dest ? (ASSETS.find((a) => a !== n) ?? "baseUSDC") : f.dest); }}>{ORIGIN_ASSETS.map((a) => <option key={a} value={a}>{BRIDGE_ASSET_META[a].displayName}</option>)}</select>
               </FormRow>
-              <button type="button" onClick={() => setPair(f.dest, f.origin)} aria-label="Swap source and destination chains" title="Swap chains" className="cloak-btn-secondary inline-flex h-[34px] w-[34px] items-center justify-center p-0"><ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" /></button>
+              <button type="button" disabled={f.dest === "ethereumETH"} onClick={() => { if (f.dest !== "ethereumETH") setPair(f.dest, f.origin); }} aria-label="Swap source and destination chains" title={f.dest === "ethereumETH" ? "Ethereum ETH is destination-only here" : "Swap chains"} className="cloak-btn-secondary inline-flex h-[34px] w-[34px] items-center justify-center p-0 disabled:opacity-45"><ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" /></button>
               <FormRow label="To" htmlFor="bridge-destination" className="min-w-0">
                 <select id="bridge-destination" value={f.dest} className="cloak-input w-full" onChange={(e) => { setF((p) => ({ ...p, dest: e.target.value as BridgeAsset })); clear(); }}>{ASSETS.filter((a) => a !== f.origin).map((a) => <option key={a} value={a}>{BRIDGE_ASSET_META[a].displayName}</option>)}</select>
               </FormRow>

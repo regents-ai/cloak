@@ -5,7 +5,6 @@ import CryptoKit
 import Foundation
 import Synchronization
 import Testing
-
 @Suite("Cross-Provider Accounting (Boundless, NEAR AI, zkAPI ETH)")
 struct CrossProviderAccountingTests {
     private static func httpPost(port: UInt16, path: String, auth: String, body: String) async throws -> (status: Int, body: String) {
@@ -14,9 +13,7 @@ struct CrossProviderAccountingTests {
         let (data, response) = try await URLSession.shared.data(for: req)
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, String(decoding: data, as: UTF8.self))
     }
-
     // MARK: - 1. Boundless (Tempo USDC.e MPP)
-
     @Test("Boundless Remote.sendWithReceipt measures exact Tempo channel voucher delta and parses tokens")
     func boundlessVoucherDeltaAndTokenParsing() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "cloak-boundless-receipt-\(UUID().uuidString)")
@@ -34,7 +31,6 @@ struct CrossProviderAccountingTests {
         let usage = CloudUsageReceipt.forBoundlessCompletion(voucherDeltaMicroUSD: answer.voucherDeltaMicroUSD, promptTokens: answer.tokens?.input, answerTokens: answer.tokens?.output)
         #expect(usage.fundingKind == .walletPayment); #expect(usage.costSource == .reported); #expect(usage.status == .settled); #expect(usage.computeValueMicroUSD == 4_500); #expect(usage.shortBadgeText == "$0.0045")
     }
-
     @Test("Connected Apps Boundless settles exact voucher delta, marks missing usage ambiguous, and releases pre-charge stops")
     @MainActor
     func connectedAppsBoundlessVoucherAndAmbiguity() async throws {
@@ -61,24 +57,19 @@ struct CrossProviderAccountingTests {
         let door = Door(file: folder.appending(path: "apps"), wallet: walletDir, parts: Door.Parts(reword: { texts throws(RewriteStop) in texts }, queue: PayQueue { _, _ in throw POSIXError(.EIO) }, exchange: exchange, wallet: { "0x1111111111111111111111111111111111111111" }, key: { Data(repeating: 0x22, count: 32) }, sealing: { key }, macRoute: { .tempo }, spendLedger: ledger, spendPolicy: { SpendPolicy(enabled: true, dailyLimitMicroUSD: 5_000_000, perCallLimitMicroUSD: 500_000, allowedNetworks: [.tempo]) }), port: { 0 })
         await door.open(); try #require(door.state == .open); defer { Task { await door.close() } }
         let pass = try #require(await door.add("Boundless App"))
-
         let r1 = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", auth: "Bearer \(pass)", body: #"{"model":"deepseek/deepseek-v4-flash-0731","messages":[{"role":"user","content":"Hello"}]}"#)
         #expect(r1.status == 200)
         let receipt1 = try #require((await ledger.snapshot()).recentReceipts.first)
         #expect(receipt1.network == .tempo); #expect(receipt1.asset == "USDC.e"); #expect(receipt1.status == .settled); #expect(receipt1.costSource == .reported); #expect(receipt1.actualChargeMicroUSD == 3_200)
         #expect(door.requests.first?.sentReceipt?.usage?.costSource == .reported); #expect(door.requests.first?.sentReceipt?.usage?.computeValueMicroUSD == 3_200)
-
         let r2 = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", auth: "Bearer \(pass)", body: #"{"model":"deepseek/deepseek-v4-flash-0731","messages":[{"role":"user","content":"Unpriced"}]}"#)
         #expect(r2.status == 200)
         let receipt2 = try #require((await ledger.snapshot()).recentReceipts.first)
         #expect(receipt2.status == .ambiguous); #expect(receipt2.costSource == .unknown); #expect(door.requests.first?.sentReceipt?.usage?.status == .unresolved)
-
         let r3 = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", auth: "Bearer \(pass)", body: #"{"model":"deepseek/deepseek-v4-flash-0731","messages":[{"role":"user","content":"No funds"}]}"#)
         #expect(r3.status == 402); #expect(try #require((await ledger.snapshot()).recentReceipts.first).status == .failed)
     }
-
     // MARK: - 2. NEAR AI (API Key + Confidential TEE)
-
     @Test("Connected Apps NEAR AI enforces account-credit Spend Guardrails, estimates tokens, and releases rejected keys")
     @MainActor
     func connectedAppsNearSpendGuardrailsAndAccountCredits() async throws {
@@ -95,23 +86,18 @@ struct CrossProviderAccountingTests {
         }, spendLedger: ledger, spendPolicy: { policyBox.withLock { $0 } }), port: { 0 })
         await door.open(); try #require(door.state == .open); defer { Task { await door.close() } }
         let pass = try #require(await door.add("NEAR Client"))
-
         let r1 = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", auth: "Bearer \(pass)", body: #"{"model":"Qwen/Qwen3.8-27B","messages":[{"role":"user","content":"Audit"}]}"#)
         #expect(r1.status == 200)
         let receipt1 = try #require((await ledger.snapshot()).recentReceipts.first)
         #expect(receipt1.effectiveFundingKind == .accountCredit); #expect(receipt1.network == nil); #expect(receipt1.provider == "near"); #expect(receipt1.asset == "NEAR credits"); #expect(receipt1.status == .settled); #expect(receipt1.costSource == .estimated); #expect(receipt1.actualChargeMicroUSD == 50_000)
         #expect(door.requests.first?.sentReceipt?.usage?.fundingKind == .accountCredit); #expect(door.requests.first?.sentReceipt?.usage?.computeValueMicroUSD == 50_000)
-
         let r2 = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", auth: "Bearer \(pass)", body: #"{"model":"Qwen/Qwen3.8-27B","messages":[{"role":"user","content":"Bad key"}]}"#)
         #expect(r2.status == 401); #expect(try #require((await ledger.snapshot()).recentReceipts.first).status == .failed)
-
         policyBox.withLock { $0.dailyLimitMicroUSD = 40_000 }
         let r3 = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", auth: "Bearer \(pass)", body: #"{"model":"Qwen/Qwen3.8-27B","messages":[{"role":"user","content":"Over cap"}]}"#)
         #expect(r3.status == 402); #expect(r3.body.contains("budget_limit_exceeded"))
     }
-
     // MARK: - 3. zkAPI (Anon Inference ETH)
-
     @Test("zkAPI Payer.sendWithReceipt parses tokens, formats expiry countdown, and Door marks missing usage ambiguous")
     @MainActor
     func zkAPIUsageReceiptsAndExpiryCountdown() async throws {
@@ -126,10 +112,8 @@ struct CrossProviderAccountingTests {
         #expect(answer.text == "Private reply"); #expect(answer.tokens == Tokens(input: 300, output: 150)); #expect(answer.model == "anthropic/claude-sonnet-5.5")
         #expect(payer.expiryCountdownText(now: Date(timeIntervalSince1970: 1_800_000_000)) == "24 days left")
         #expect(payer.expiryCountdownText(now: fixedExpiry.addingTimeInterval(60)) == "Expired")
-
         let ethReceipt = CloudUsageReceipt.forZkAPICompletion(ethDeltaGwei: 500_000, promptTokens: 300, answerTokens: 150, inputPerMillionUSD: Decimal(3), outputPerMillionUSD: Decimal(15))
         #expect(ethReceipt.ethSpentGwei == 500_000); #expect(ethReceipt.shortBadgeText == "0.0005 ETH"); #expect(ethReceipt.status == .settled)
-
         let folder = FileManager.default.temporaryDirectory.appending(path: "cloak-door-zk-unk-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: folder) }
         let ledger = SpendLedger(file: folder.appending(path: "spend.json"))
@@ -146,9 +130,7 @@ struct CrossProviderAccountingTests {
         #expect(zkReceipt.network == .ethereum); #expect(zkReceipt.asset == "ETH"); #expect(zkReceipt.status == .ambiguous); #expect(zkReceipt.costSource == .unknown)
         #expect(door.requests.first?.sentReceipt?.usage?.status == .unresolved)
     }
-
     // MARK: - 4. UnifiedBalanceSummary Cross-Provider Honest Readiness
-
     @Test("UnifiedBalanceSummary reports honest check-failed, key-rejected, expired, closed, and deposit-needed states")
     func unifiedBalanceCrossProviderHonestReadiness() {
         let s1 = UnifiedBalanceSummary(inputs: .init(profile: .privateCloud, boundlessReadFailed: true, nearKeySaved: true, nearKeyRejected: true, zkAPIPrivateGwei: 0, zkAPIFundingWei: 5_000_000_000_000_000))

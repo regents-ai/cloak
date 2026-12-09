@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { CheckCircle2, Command, Info, Laptop, Play, ShieldAlert, ShieldCheck, Slash, SlidersHorizontal, Square, Trash2, X } from "lucide-react";
 import WindowsUpdates from "../components/WindowsUpdates";
 import { CoverLog, SessionLog, StartedCommands } from "../components/DiagnosticsLogs";
@@ -74,7 +75,8 @@ export function GeneralView({
   checkUpdates: boolean; onUpdatesChecked: () => void; trustProofsRequestSeq?: number; phonePairRequestSeq?: number;
 }) {
   const [tab, setTab] = useState<SettingsTab>(requestedTab?.tab ?? "preferences"), [modal, setModal] = useState<null | "credits" | "restore" | "trust">(null);
-  const [techOpen, setTechOpen] = useState(false), [memory, setMemory] = useState<MemoryDto | null>(null), [kvCache, setKvCache] = useState<EncryptedKvCacheStatusDto | null>(null), [portDraft, setPortDraft] = useState(String(state.doorPort));
+  const [techOpen, setTechOpen] = useState(false), [memory, setMemory] = useState<MemoryDto | null>(null), [kvCache, setKvCache] = useState<EncryptedKvCacheStatusDto | null>(null), [portDraft, setPortDraft] = useState(String(state.doorPort)), [appVersion, setAppVersion] = useState("0.9.6");
+  useEffect(() => { void getVersion().then(setAppVersion).catch(() => {}); }, []);
   const daemonAct = useKeyedAsync(onAnnounce), kvAct = useAsyncAction(async (fn: () => Promise<void>) => fn(), onAnnounce);
   const portAct = useAsyncAction(async () => {
     const t = portDraft.trim(); if (t === String(state.doorPort)) return;
@@ -171,8 +173,8 @@ export function GeneralView({
           </SectionCard>
           <SectionCard headingId="about-heading" title="Verification & About" className="p-5 space-y-3">
             <KvList className="divide-y divide-hairline [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0" rows={[
-              { label: "Release", value: `v0.9.4 · ${platformLabel(state.platform)}`, mono: true },
-              { label: <div><p className="text-[13.5px] font-medium text-ink">Trust &amp; Proofs</p><p className="text-[12px] text-sec">Proof of what Cloak runs and sends (TEE attestation, manifest pins, 23 TLA+ &amp; Z3 formal proofs).</p></div>, value: "", actions: <button type="button" className="cloak-btn-primary inline-flex shrink-0 items-center gap-1.5" onClick={() => setModal("trust")}><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />Open…</button> },
+              { label: "Release", value: `v${appVersion} · ${platformLabel(state.platform)}`, mono: true },
+              { label: <div><p className="text-[13.5px] font-medium text-ink">Trust &amp; Proofs</p><p className="text-[12px] text-sec">Proof of what Cloak runs and sends (TEE attestation, manifest pins, 31 TLA+ &amp; Z3 formal proofs).</p></div>, value: "", actions: <button type="button" className="cloak-btn-primary inline-flex shrink-0 items-center gap-1.5" onClick={() => setModal("trust")}><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />Open…</button> },
               { label: <span className="text-[13.5px] font-medium text-ink">Welcome Tour</span>, value: "", actions: <button type="button" className="cloak-btn-secondary" onClick={onOpenTour}>Open Tour…</button> },
               { label: <span className="text-[13.5px] font-medium text-ink">Credits &amp; Licenses</span>, value: "", actions: <button type="button" className="cloak-btn-secondary" onClick={() => setModal("credits")}>Open Credits…</button> },
             ]} />

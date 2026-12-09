@@ -243,10 +243,12 @@ export function ChatView({
   const [sentFor, setSentFor] = useState<string | null>(null), [review, setReview] = useState<{ of: "box" | "unsent"; ready: ReadyReview; stale: boolean } | null>(null), [reviewBusy, setReviewBusy] = useState(false);
   const [continuing, setContinuing] = useState<ContinueSource | null>(null), reviewChat = useRef<string | null>(null), [modelFocus, setModelFocus] = useState(0), [preview, setPreview] = useState<ScrubPreviewResult | null>(null), [error, setError] = useState<{ chat: string; text: string } | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null), modelSelectRef = useRef<HTMLSelectElement | null>(null), composerRef = useRef<HTMLTextAreaElement | null>(null), composerFormRef = useRef<HTMLFormElement | null>(null), wasAnswering = useRef(false), onScreen = useRef(false), readingId = useReading();
-  const [sentCount, setSentCount] = useState(0), draftKey = `${chat.id}:${route}:${sentCount}`, [drafts, setDrafts] = useState<{ key: string; files: ChatAttachment[]; notice: string | null }>({ key: draftKey, files: [], notice: null });
+  const [sentCount, setSentCount] = useState(0), draftKey = `${chat.id}:${route}:${sentCount}`, draftKeyRef = useRef(draftKey), [drafts, setDrafts] = useState<{ key: string; files: ChatAttachment[]; notice: string | null }>({ key: draftKey, files: [], notice: null });
+  draftKeyRef.current = draftKey;
   if (drafts.key !== draftKey) setDrafts({ key: draftKey, files: [], notice: null });
   const { files: draftFiles, notice: draftNotice } = drafts;
   const [attaching, setAttaching] = useState(0), [attachingRecordings, setAttachingRecordings] = useState(0), [dropping, setDropping] = useState(false);
+  useEffect(() => { setAttaching(0); setAttachingRecordings(0); }, [draftKey]);
   const [modal, setModal] = useState<null | "projects" | "quickstart">(null), [exportedTraceIds, setExportedTraceIds] = useState<Set<string>>(() => new Set()), [traceBusy, setTraceBusy] = useState(false), [phonePairedName, setPhonePairedName] = useState<string | null>(null);
   const [trioGuideDismissed, setTrioGuideDismissed] = useState(() => { try { return window.localStorage.getItem("sh.regents.cloak.trioGuideDismissed") === "true"; } catch { return false; } });
 
@@ -349,7 +351,7 @@ export function ChatView({
     if (!paths.length) return;
     const key = draftKey, recs = paths.filter(isRecording).length; setAttaching((n) => n + 1); setAttachingRecordings((n) => n + recs);
     const read = await Promise.allSettled(paths.map(async (p) => photoForLocalModel(await cloakIpc.readChatAttachment(p))));
-    setAttaching((n) => n - 1); setAttachingRecordings((n) => n - recs);
+    if (draftKeyRef.current === key) { setAttaching((n) => Math.max(0, n - 1)); setAttachingRecordings((n) => Math.max(0, n - recs)); }
     onAttached(key, read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])), read.flatMap((r) => (r.status === "rejected" ? [errText(r.reason)] : [])));
   };
   const onDragDrop = useEffectEvent((ev: DragDropEvent) => {

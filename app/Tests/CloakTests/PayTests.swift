@@ -6,7 +6,6 @@ import CryptoKit
 import Foundation
 import Synchronization
 import Testing
-
 /// V's payment on the Mac against a stand-in for the guest's payer over socketpair (`Pay.exchange`).
 @MainActor
 @Suite
@@ -33,7 +32,6 @@ struct PayTests {
             frame.withUnsafeBytes { bytes in var sent = 0; while sent < bytes.count { let n = write(socket, bytes.baseAddress! + sent, bytes.count - sent); guard n > 0 else { return }; sent += n } }
         }
     }
-
     final class StandIn: Sendable {
         let pending: AsyncStream<Far>; private let hand: AsyncStream<Far>.Continuation
         private let kept = Mutex<[Far]>([]); private let answers: Mutex<[String: String]>
@@ -66,7 +64,6 @@ struct PayTests {
             return data
         }
     }
-
     static let address = "0x" + String(repeating: "a1", count: 20), identity = String(repeating: "ab", count: 32), quoteID = String(repeating: "c3", count: 32)
     static let body = Data(#"{"model":"cheap","messages":[{"role":"user","content":"Name a calm colour."}],"stream":false}"#.utf8)
     static func view(note: Bool) -> String {
@@ -80,7 +77,6 @@ struct PayTests {
     static let atRest = ["V": view(note: false), "GET /admin/funding/address": funding("ready"), "GET /admin/withdrawal": withdrawal("no_note"), "GET /admin/return": returning("ready")]
     static func payer(_ standIn: StandIn) -> Payer { Payer(queue: PayQueue(line: standIn.line), running: { true }, expiry: nil, keep: { _ in }, chosen: { nil }) }
     static func until(_ condition: @escaping @MainActor () -> Bool) async { for await met in Observations(condition) where met { return } }
-
     @Test func openingRefreshingAndFollowingSendNoQuoteAndNoApprove() async {
         let standIn = StandIn(answers: ["V": Self.view(note: true), "GET /admin/funding/address": Self.funding("deposit_pending"), "GET /admin/withdrawal": Self.withdrawal("withdrawal_pending"), "GET /admin/return": Self.returning("return_pending"), "POST /admin/funding/deposit": Self.funding("confirming"), "POST /admin/withdrawal": Self.withdrawal("confirming"), "POST /admin/return": Self.returning("return_pending")])
         let payer = Self.payer(standIn); for _ in 0..<3 { await payer.refresh() }
@@ -95,7 +91,6 @@ struct PayTests {
             }
         }
     }
-
     @Test func anApproveIsSentOnlyFromConfirmAndNeverForAnExpiredQuote() async {
         let now = Int64(Date.now.timeIntervalSince1970 * 1000); var answers = Self.atRest
         answers["POST /admin/funding/quote"] = Self.quote(expires: now + 30_000); answers["POST /admin/funding/approve"] = Self.funding("deposit_pending")
@@ -109,7 +104,6 @@ struct PayTests {
         let quotes = standIn.routes.count { $0 == "POST /admin/funding/quote" }; await payer.confirm()
         #expect(approves.count == 1); #expect(standIn.routes.count { $0 == "POST /admin/funding/quote" } == quotes + 1); #expect(payer.review?.quote.expired(at: .now) == true)
     }
-
     @Test func aStopIsAboutItsOwnPress() async throws {
         var answers = Self.atRest; answers["POST /admin/funding/quote"] = Self.quote(expires: Int64(Date.now.timeIntervalSince1970 * 1000) + 30_000)
         let standIn = StandIn(answers: answers), payer = Self.payer(standIn); var pending = standIn.pending.makeAsyncIterator()
@@ -122,7 +116,6 @@ struct PayTests {
         if case .quote(let stop)? = payer.stop { #expect(stop.code == .ended) } else { Issue.record("the quote stopped as \(String(describing: payer.stop))") }
         payer.cancelReview()
     }
-
     @Test func aCallToReadNowCutsTheWaitShortOneRoundAtATime() async throws {
         let standIn = StandIn(answers: ["GET /admin/funding/address": Self.funding("deposit_pending"), "GET /admin/withdrawal": Self.withdrawal("no_note"), "GET /admin/return": Self.returning("ready"), "POST /admin/funding/deposit": Self.funding("deposit_pending")])
         let payer = Self.payer(standIn); var pending = standIn.pending.makeAsyncIterator(); var rounds: Int { standIn.routes.count { $0 == "V" } }; let soon = Duration.seconds(5)
@@ -134,7 +127,6 @@ struct PayTests {
         standIn.set("GET /admin/funding/address", Self.funding("ready")); third.answer(Self.view(note: false))
         await Self.until { !payer.reading }; #expect(payer.state == .none); #expect(rounds == 3)
     }
-
     @Test func aReadBegunBeforeAnApprovesAnswerDoesNotLandOverIt() async throws {
         var answers = Self.atRest; answers["POST /admin/funding/quote"] = Self.quote(expires: Int64(Date.now.timeIntervalSince1970 * 1000) + 30_000)
         let standIn = StandIn(answers: answers), payer = Self.payer(standIn); var pending = standIn.pending.makeAsyncIterator()
@@ -146,13 +138,11 @@ struct PayTests {
         older.answer(Self.funding("ready")); let next = try #require(await pending.next()); #expect(next.route == "V"); #expect(payer.funding?.phase == "deposit_pending"); #expect(payer.state == .depositing("finalizing"))
         standIn.set("GET /admin/funding/address", Self.funding("ready")); standIn.set("V", Self.view(note: false)); next.answer(Self.view(note: false)); await Self.until { !payer.reading }
     }
-
     @Test func aDepositsFeeAndTotalAreShownInDollarsAtTheQuotesOwnRate() async {
         var answers = Self.atRest; answers["POST /admin/funding/quote"] = Self.quote(expires: Int64(Date.now.timeIntervalSince1970 * 1000) + 30_000)
         let payer = Self.payer(StandIn(answers: answers)); await payer.quoteDeposit(microUSD: 20_000_000); let quote = payer.review?.quote
         #expect(quote?.dollars(wei: "100000000000000") == Decimal(string: "0.4")); #expect(quote?.dollars(wei: "5100000000000000") == Decimal(string: "20.4"))
     }
-
     @Test func twoPressesSendTwoRequests() async throws {
         let standIn = StandIn(answers: ["GET /v1/models": Self.models, "R": SendTests.said("Bubbles.")]), payer = Self.payer(standIn), conversation = SendTests.conversation, turn = conversation.turns[2].id
         async let first = payer.send(turn, in: conversation, identity: Self.identity); async let second = payer.send(turn, in: conversation, identity: Self.identity)
@@ -160,7 +150,6 @@ struct PayTests {
         let requests = standIn.frames.compactMap(\.request); #expect(requests.map(\.identity) == [Self.identity, Self.identity])
         let bodies = requests.map { try? JSONSerialization.jsonObject(with: Data($0.body.utf8)) as? NSDictionary }; #expect(bodies.count == 2 && bodies[0] != nil && bodies[0] == bodies[1])
     }
-
     @Test func oneRequestIsOutAtATimeAndTheOwnersGoFirst() async throws {
         let standIn = StandIn(), queue = PayQueue(line: standIn.line); var pending = standIn.pending.makeAsyncIterator()
         let first = Task { try await queue.complete(Self.body, identity: "door 1", rank: .door) }; let out = try #require(await pending.next()); #expect(out.request?.identity == "door 1")
@@ -170,7 +159,6 @@ struct PayTests {
         next.answer(SendTests.said("two")); let last = try #require(await pending.next()); #expect(last.request?.identity == "door 2"); last.answer(SendTests.said("three"))
         _ = try await (first.value, second.value, third.value); #expect(!queue.sending)
     }
-
     @Test func aRequestBeingSentIsNotCutForAnother() async throws {
         let standIn = StandIn(), queue = PayQueue(line: standIn.line); var pending = standIn.pending.makeAsyncIterator()
         let door = Task { try await queue.complete(Self.body, identity: "door", rank: .door) }; let out = try #require(await pending.next())
@@ -180,7 +168,6 @@ struct PayTests {
         let next = try #require(await pending.next()); #expect(next.request?.identity == "owner"); next.answer(SendTests.said("the owner's"))
         #expect(try await owner.value == Data(SendTests.said("the owner's").utf8))
     }
-
     @Test func aHoldThatGoesQuietEndsAtTheLimitWithNothingSent() async throws {
         let standIn = StandIn(), queue = PayQueue(line: standIn.line, hold: .milliseconds(300)); var pending = standIn.pending.makeAsyncIterator()
         let request = Task { try await queue.complete(Self.body, identity: Self.identity, rank: .owner) }; let far = try #require(await pending.next())
@@ -188,14 +175,12 @@ struct PayTests {
         let stop = await #expect(throws: PayStop.self) { try await request.value }
         #expect(stop?.code == .heldTooLong); #expect(standIn.frames.count == 1); #expect(!queue.sending)
     }
-
     @Test(arguments: [("migrating", "withdrawal_pending"), ("active", "mystery")])
     func aPhaseNotKnownMakesNoCall(funding: String, withdrawal: String) async {
         let standIn = StandIn(answers: ["V": Self.view(note: true), "GET /admin/funding/address": Self.funding(funding), "GET /admin/withdrawal": Self.withdrawal(withdrawal), "GET /admin/return": Self.returning("return_pending")])
         let payer = Self.payer(standIn); await payer.refresh()
         #expect(payer.state == .failed(funding == "migrating" ? funding : withdrawal)); #expect(!standIn.routes.contains { $0.hasPrefix("POST") })
     }
-
     @Test func aRequestFrameCarriesOnlyIdentityAndBody() async throws {
         let standIn = StandIn(answers: ["GET /v1/models": Self.models, "R": SendTests.said("Bubbles.")]), payer = Self.payer(standIn), conversation = SendTests.conversation
         #expect(try await payer.send(conversation.turns[2].id, in: conversation, identity: Self.identity) == "Bubbles.")
@@ -206,7 +191,6 @@ struct PayTests {
         #expect(body["messages"] as? [[String: String]] == [["role": "user", "content": "Name a calm colour."], ["role": "assistant", "content": "Sage green."], ["role": "user", "content": "Suggest a goldfish name."]])
         for text in conversation.turns.map(\.original) + ["Skip this."] { #expect(frame.payload.range(of: Data(text.utf8)) == nil) }
     }
-
     @Test func aRewordingThatStopsSendsNoRequest() async throws {
         let folder = URL(filePath: "/tmp").appending(path: "cloak-pay-\(UUID().uuidString.prefix(8))"); defer { try? FileManager.default.removeItem(at: folder) }
         let standIn = StandIn(answers: ["GET /v1/models": Self.models, "R": SendTests.said("Sent too soon.")])
@@ -218,7 +202,6 @@ struct PayTests {
         let response = String(decoding: await Self.ask(pair[1], request), as: UTF8.self)
         #expect(response.hasPrefix("HTTP/1.1 502")); #expect(response.contains("rewrite_failed")); #expect(standIn.routes == ["GET /v1/models"]); await door.close()
     }
-
     @Test(.timeLimit(.minutes(1)), arguments: [Payment.zkapi, .tempo])
     func anAppThatLeavesBeforeItsRequestIsSentIsNotCharged(paying payment: Payment) async throws {
         let folder = URL(filePath: "/tmp").appending(path: "cloak-pay-\(UUID().uuidString.prefix(8))"); defer { try? FileManager.default.removeItem(at: folder) }
@@ -235,9 +218,7 @@ struct PayTests {
         await Self.until { door.requests.first?.stage == .left(paid: false) }; await door.close()
         #expect(payer.routes == (payment == .zkapi ? ["GET /v1/models"] : [])); #expect(sender.read.map { $0["op"] as? String } == (payment == .tempo ? ["models"] : []))
     }
-
     @Observable final class CoverRun { var cover: Bool? = true; var setting = true; var stageAtRestart: AgentRequest.Stage? }
-
     @Test(.timeLimit(.minutes(1)))
     func aCoverSwitchWhileAPaidRequestIsOutRestartsOnlyOnceItHasEnded() async throws {
         let folder = URL(filePath: "/tmp").appending(path: "cloak-pay-\(UUID().uuidString.prefix(8))"); defer { try? FileManager.default.removeItem(at: folder) }
@@ -253,7 +234,6 @@ struct PayTests {
         out.answer(SendTests.said("Sage green.")); #expect(String(decoding: await response.value, as: UTF8.self).hasPrefix("HTTP/1.1 200"))
         await Self.until { run.cover == nil }; #expect(run.stageAtRestart == .answered); await door.close()
     }
-
     static func ask(_ socket: Int32, _ request: Data) async -> Data {
         await withCheckedContinuation { done in
             Thread {

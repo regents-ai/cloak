@@ -78,7 +78,7 @@ function VaultModals({ modal, platform, initialKind, initialLabel, onClose, onCr
   if (modal === "createWallet") return (
     <Modal open title="New Wallet" subtitle={`Creates a new wallet, encrypted to ${secretAccountLabel(platform)} right away.`} onClose={onClose}>
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (!act.busy) void act.run("create"); }}>
-        <FormRow label="Network" htmlFor="wallet-kind-select"><select id="wallet-kind-select" value={nw.kind} onChange={(e) => setNw((w) => ({ ...w, kind: e.target.value as VaultWalletKind }))} className="cloak-input w-full">{(["venice", "surplus", "tempo", "arc", "zkapi"] as VaultWalletKind[]).map((k) => <option key={k} value={k}>{VAULT_WALLET_KIND_META[k].label} · {VAULT_WALLET_KIND_META[k].asset}</option>)}</select></FormRow>
+        <FormRow label="Network" htmlFor="wallet-kind-select"><select id="wallet-kind-select" value={nw.kind} onChange={(e) => setNw((w) => ({ ...w, kind: e.target.value as VaultWalletKind }))} className="cloak-input w-full">{(["venice", "surplus", "tempo", "arc"] as VaultWalletKind[]).map((k) => <option key={k} value={k}>{VAULT_WALLET_KIND_META[k].label} · {VAULT_WALLET_KIND_META[k].asset}</option>)}</select></FormRow>
         <FormRow label="Wallet label" htmlFor="wallet-label-input" error={act.error}><input id="wallet-label-input" type="text" data-autofocus value={nw.label} onChange={(e) => setNw((w) => ({ ...w, label: e.target.value }))} placeholder="e.g. Workstation Base Wallet" className="cloak-input w-full" /></FormRow>
         <ConfirmActionBar confirmLabel="Create Wallet" busyLabel="Creating…" busy={act.busy} submitType="submit" onCancel={onClose} />
       </form>
