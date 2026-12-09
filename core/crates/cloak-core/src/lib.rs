@@ -72,8 +72,8 @@ pub use agent_task::{
     TaskLines, run_task,
 };
 pub use agents::{
-    AgentAutoWirer, AgentError, DetectedCodingTool, LocalToolDetector, TargetShell, ToolSpec,
-    WireOutcome, WiringMode,
+    AgentAutoWirer, AgentError, DetectedCodingTool, LocalToolDetector, PrimeModelCompat,
+    PrimeModelProfile, TargetShell, ToolSpec, WireOutcome, WiringMode,
 };
 pub use attachments::{
     PdfPages, extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment,

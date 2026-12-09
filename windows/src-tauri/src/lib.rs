@@ -76,9 +76,9 @@ use cloak_core::{
     DEFAULT_HUGGINGFACE_BASE_URL, DEFAULT_KV_CACHE_MAX_BYTES, EncryptedCredentialStore,
     EncryptedKvCache, EncryptedKvCacheStatus, GgufMetadata, HyperVGuestConfig,
     HyperVGuestSupervisor, KvCacheKeyMode, LocalFolderRagIndex, LocalToolDetector, ModelError,
-    ModelFileSpec, ModelUpdateInfo, PlatformKind, PrivacyShield, PrivacyShieldError,
+    ModelFileSpec, ModelUpdateInfo, PlatformKind, PrimeModelProfile, PrivacyShield, PrivacyShieldError,
     PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote, ScrubEngine, SecretStore,
-    SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber, TorManager,
+    SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber, TargetShell, TorManager,
     UserModelOverride, UserModelOverridesReport, WalletKind, autofit_context_tokens,
     check_model_updates, default_models_dir, delete_model_files,
     delete_model_preserving_shared_sidecars, detect_system_memory_gib, download_files,
@@ -627,7 +627,31 @@ impl CloakRuntime {
         self.workspace_runs.invalidate();
         self.composite_upstream.sync_from_config(cfg);
         self.door_nudge.notify_one();
+        self.sync_prime_agent_if_wired(cfg);
         cfg.save(&self.config_path()).map_err(|_| AppError::Storage("Couldn't save your settings. Check free space, then try again.".to_string()))
+    }
+    fn current_prime_model_profile(&self, cfg: &CloakConfig) -> PrimeModelProfile {
+        let prime_policy = self.door_state.list_apps().into_iter().find(|a| a.name == "Prime Agent").map(|a| a.policy);
+        let mut prof = PrimeModelProfile::from_config(
+            cfg,
+            prime_policy.as_ref().and_then(|p| p.route),
+            prime_policy.as_ref().is_some_and(|p| p.local_only),
+        );
+        if let Some(ov) = prime_policy.as_ref().and_then(|p| p.model_override.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+            let r = if prime_policy.as_ref().is_some_and(|p| p.local_only) || cfg.security_profile() == SecurityProfile::LocalOnly {
+                DoorRoute::Local
+            } else {
+                prime_policy.as_ref().and_then(|p| p.route).unwrap_or(cfg.default_route)
+            };
+            prof = PrimeModelProfile::from_route_and_model(r, Some(ov), Some(&cloak_core::SignedCatalog::bundled()));
+        }
+        prof
+    }
+    fn sync_prime_agent_if_wired(&self, cfg: &CloakConfig) {
+        let openai_url = format!("http://127.0.0.1:{}/v1", self.door_port());
+        let profile = self.current_prime_model_profile(cfg);
+        let backups = self.backups_dir();
+        let _ = AgentAutoWirer::sync_prime_agent_profile(&openai_url, &profile, &self.home_dir, Some(&backups));
     }
     fn save_apps_snapshot(&self, apps: &[ConnectedAppRecord]) -> Result<(), AppError> {
         const UNSAVED: &str = "Couldn't save your connected apps. Check free space, then try again.";
@@ -974,6 +998,7 @@ impl CloakRuntime {
         *g = records;
         self.door_state.set_app_policy(app_id, policy);
         self.door_nudge.notify_one();
+        self.sync_prime_agent_if_wired(&self.door_state.config());
         self.emit_apps_changed();
         Ok(())
     }
@@ -1020,8 +1045,11 @@ impl CloakRuntime {
             links.insert(spec.id.to_string(), id);
         }
         let backups = self.backups_dir();
-        let outcome = AgentAutoWirer::wire(&detected, &base_url, &openai_base_url, &created.one_time_api_key, &self.home_dir, Some(&backups))
-            .map_err(logged("apps", AppError::AgentWire))?;
+        let prime_profile = (spec.id == "prime-agent").then(|| self.current_prime_model_profile(&self.door_state.config()));
+        let outcome = AgentAutoWirer::wire_with_options(
+            &detected, &base_url, &openai_base_url, &created.one_time_api_key,
+            &self.home_dir, Some(&backups), TargetShell::current(), prime_profile.as_ref(),
+        ).map_err(logged("apps", AppError::AgentWire))?;
         Ok(outcome)
     }
     pub fn unwire_coding_tool_internal(&self, tool_id: &str) -> Result<bool, AppError> {

@@ -13,7 +13,7 @@ use cloak_core::{
     DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel, LocalFolderRagIndex,
     LocalToolDetector, MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine,
     MCPFirewallPolicy, OpKind, PermissionCenter, PermissionDuration, PlatformKind, PrepareOpRequest,
-    PrivacyShieldPolicy, PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck,
+    PrimeModelProfile, PrivacyShieldPolicy, PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck,
     RegentsAccountManager, ScrubEngine, ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger,
     SpendPolicy, TaskCheckSpec, TaskFilter, TaskmarketController,
     autofit_context_tokens, check_hyperv_preflight, check_model_updates, constant_time_eq, control,
@@ -689,7 +689,15 @@ fn run_agents(action: AgentsAction) -> CliRes {
                 name: LocalToolDetector::spec_by_id(&tool_id).map(|s| s.name.to_string()).unwrap_or_else(|| tool_id.clone()),
                 path: tool_id, wired: false, wsl: false,
             };
-            let out = AgentAutoWirer::wire(&tool, &base, &format!("{base}/v1"), &api_key.unwrap_or_else(generate_app_api_key), &home, None).ctx("cloak agents wire")?;
+            let prime_profile = (tool.id == "prime-agent").then(|| {
+                let path = storage::default_config_dir().join("config.json");
+                if path.exists() { PrimeModelProfile::from_config(&CloakConfig::load_or_default(&path), None, false) }
+                else { PrimeModelProfile::conservative_fallback() }
+            });
+            let out = AgentAutoWirer::wire_with_options(
+                &tool, &base, &format!("{base}/v1"), &api_key.unwrap_or_else(generate_app_api_key),
+                &home, None, cloak_core::TargetShell::current(), prime_profile.as_ref(),
+            ).ctx("cloak agents wire")?;
             Ok(emit_json_or(json, &out, |o| {
                 println!("Wired {} ({})\n{}", o.tool_name, o.config_path, o.summary);
                 if let Some(hint) = &o.launch_hint { println!("Next: {hint}"); }

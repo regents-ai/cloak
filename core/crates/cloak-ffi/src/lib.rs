@@ -469,5 +469,18 @@ mod tests {
         assert_eq!(zdr["result"]["status"], "safetyRetentionPossible");
         let cat = call("catalog.load_verified", json!({}));
         assert_eq!(cat["result"]["schemaVersion"], 1);
+        let prime_home = tempfile::tempdir().unwrap();
+        let w = call("agents.wire", json!({
+            "tool": { "id": "prime-agent", "name": "Prime Agent", "path": "/usr/local/bin/prime-agent", "wired": false, "wsl": false },
+            "apiKey": "cloak-testkey", "baseUrl": "http://127.0.0.1:8742", "openaiBaseUrl": "http://127.0.0.1:8742/v1",
+            "home": prime_home.path(),
+            "primeModel": { "name": "Cloak (Local · Qwen 3.5 4B)", "contextWindow": 32768, "maxTokens": 8192, "reasoning": true, "input": ["text", "image"], "compat": { "supportsStore": false, "supportsDeveloperRole": false, "supportsReasoningEffort": true, "supportsUsageInStreaming": false, "maxTokensField": "max_tokens", "supportsStrictMode": false, "sendSessionAffinityHeaders": false, "supportsLongCacheRetention": false } }
+        }));
+        assert_eq!(w["ok"], true);
+        let s = call("agents.sync_prime_profile", json!({
+            "openaiBaseUrl": "http://127.0.0.1:8742/v1", "home": prime_home.path(),
+            "primeModel": { "name": "Cloak (NEAR · GLM 5.3 Flash)", "contextWindow": 1048576, "maxTokens": 16384, "reasoning": true, "input": ["text", "image"], "compat": { "supportsStore": false, "supportsDeveloperRole": false, "supportsReasoningEffort": false, "supportsUsageInStreaming": false, "maxTokensField": "max_tokens", "supportsStrictMode": false, "sendSessionAffinityHeaders": false, "supportsLongCacheRetention": false } }
+        }));
+        assert_eq!((s["ok"].clone(), s["result"]["changed"].clone()), (json!(true), json!(true)));
     }
 }

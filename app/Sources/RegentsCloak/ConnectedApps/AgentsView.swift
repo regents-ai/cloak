@@ -282,7 +282,8 @@ struct AgentsView: View {
             if let existing = door.apps.first(where: { $0.name == tool.name }) { door.remove(existing.id) }
             guard let pass = await door.add(tool.name) else { wireError = door.problem ?? "Couldn't issue a Cloak API key for \(tool.name)."; return }
             do {
-                lastWireOutcome = try AgentAutoWirer.wire(tool: tool, baseURL: door.baseURL, openAIBaseURL: door.address, apiKey: pass)
+                let primeModel = tool.id == "prime-agent" ? AppDelegate.current?.currentPrimeModelProfile() : nil
+                lastWireOutcome = try AgentAutoWirer.wire(tool: tool, baseURL: door.baseURL, openAIBaseURL: door.address, apiKey: pass, primeModel: primeModel)
                 wiredTools[tool.id] = WiredTool(registeredID: door.apps.first { $0.matches(apiKey: pass) }?.id)
             } catch { wireError = "Couldn't configure \(tool.name): \(error.localizedDescription)" }
         }
