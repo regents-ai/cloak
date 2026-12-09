@@ -20,10 +20,10 @@ export function PrivacyFactMatrix({ def, disclaimer }: { def: ProviderDefinition
   ];
   return (
     <div className="rounded-[8px] border border-hairline bg-card/60 p-3 space-y-1.5 text-[12px]">
-      <div className="flex items-center justify-between gap-2"><span className="font-semibold">Privacy Fact Matrix · {def.displayName}</span><span className="text-[11px] text-muted">Tor: {camelLabel(def.torSupport)}</span></div>
-      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">{rows.map(([k, v]) => <div key={k} className="flex items-baseline justify-between gap-2 border-b border-hairline/40 pb-0.5"><dt className="text-muted">{k}</dt><dd className="font-medium text-right">{v}</dd></div>)}</dl>
-      <p className="text-[11px] text-muted">Policy source: {m.retentionPolicy.policySource} (checked {m.retentionPolicy.checkedAt})</p>
-      {disclaimer && <p className="text-[11px] text-amber-500 font-medium">{disclaimer}</p>}
+      <div className="flex flex-wrap min-w-0 items-center justify-between gap-2"><span className="min-w-0 font-semibold [overflow-wrap:anywhere]">Privacy Fact Matrix · {def.displayName}</span><span className="shrink-0 text-[11px] text-muted">Tor: {camelLabel(def.torSupport)}</span></div>
+      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">{rows.map(([k, v]) => <div key={k} className="flex items-baseline justify-between gap-2 border-b border-hairline/40 pb-0.5"><dt className="shrink-0 text-muted">{k}</dt><dd className="min-w-0 font-medium text-right [overflow-wrap:anywhere]">{v}</dd></div>)}</dl>
+      <p className="min-w-0 text-[11px] text-muted [overflow-wrap:anywhere]">Policy source: {m.retentionPolicy.policySource} (checked {m.retentionPolicy.checkedAt})</p>
+      {disclaimer && <p className="text-[11px] text-warn font-medium [overflow-wrap:anywhere]">{disclaimer}</p>}
     </div>
   );
 }

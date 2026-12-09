@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
 
 const MAX_INBOX_ITEM_CHARS: usize = 64_000;
+const MAX_INBOX_TITLE_CHARS: usize = 200;
 
 #[derive(Debug, Error)]
 pub enum PrivateInboxError {
@@ -138,7 +139,7 @@ impl PrivateInboxStore {
         if trimmed.is_empty() { return Err(PrivateInboxError::EmptyContent); }
         let clipped: String = trimmed.chars().take(MAX_INBOX_ITEM_CHARS).collect();
         let derived_title = title
-            .map(|t| t.trim().to_string())
+            .map(|t| t.trim().chars().take(MAX_INBOX_TITLE_CHARS).collect::<String>())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| clipped.lines().next().unwrap_or("Untitled note").chars().take(72).collect());
         let now = Utc::now();

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { CheckCircle2, FlaskConical } from "lucide-react";
 import type { SecretFirewallDemoResult } from "../types/cloak";
-import { cloakIpc } from "../lib/ipc";
+import { cloakIpc, plural } from "../lib/ipc";
 import { useAsyncAction } from "../lib/hooks";
 import { StatusPill } from "./Controls";
 
@@ -22,8 +22,8 @@ export function SecretFirewallDemoCard({ onAnnounce }: { onAnnounce: (msg: strin
       {result && (
         <div role="status" className={`rounded-[8px] bg-subtle border p-3 space-y-2 text-[12px] ${ok ? "border-hairline" : "border-err-border"}`}>
           <p className="flex items-center gap-1.5 font-medium"><CheckCircle2 aria-hidden="true" className={`h-4 w-4 shrink-0 ${ok ? "text-ok" : "text-err"}`} /><span>{result.summary}</span></p>
-          {result.detectedSecretKinds.length > 0 && <div className="flex flex-wrap items-center gap-1.5">{result.detectedSecretKinds.map((k) => <StatusPill key={k} tone="red">Blocked: {k}</StatusPill>)}<span className="text-[11px] tabular-nums text-muted">{result.bytesSent} bytes sent</span></div>}
-          <div className="space-y-1 font-mono-cloak text-[11px] text-sec"><p><strong className="text-ink">Masked:</strong> {result.maskedPiiOutput}</p><p><strong className="text-ink">Restored:</strong> {result.restoredPiiOutput}</p></div>
+          {result.detectedSecretKinds.length > 0 && <div className="flex flex-wrap items-center gap-1.5">{result.detectedSecretKinds.map((k) => <StatusPill key={k} tone="red">Blocked: {k}</StatusPill>)}<span className="text-[11px] tabular-nums text-muted">{plural(result.bytesSent, "byte", "bytes")} sent</span></div>}
+          <div className="space-y-1 font-mono-cloak text-[11px] text-sec"><p className="[overflow-wrap:anywhere]"><strong className="text-ink">Masked:</strong> {result.maskedPiiOutput}</p><p className="[overflow-wrap:anywhere]"><strong className="text-ink">Restored:</strong> {result.restoredPiiOutput}</p></div>
         </div>
       )}
       {runDemo.error && <p role="alert" className="text-[12px] text-err">{runDemo.error}</p>}

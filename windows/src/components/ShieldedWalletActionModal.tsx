@@ -35,8 +35,8 @@ export function ShieldedTxStepModal({ open, title, subtitle, busy, onClose, step
         <div className="space-y-4">
           <dl className="divide-y divide-hairline rounded-[8px] bg-subtle border border-hairline text-[12.5px]">
             {review.rows.filter((r) => r.show !== false).map((r) => r.full ? (
-              <div key={r.label} className="space-y-1.5 px-3.5 py-2.5"><div className="flex items-center justify-between gap-2"><dt className="text-sec">{r.label}</dt>{r.action}</div><dd className="font-mono-cloak text-[11.5px] leading-relaxed [overflow-wrap:anywhere] select-all">{r.value}</dd></div>
-            ) : <div key={r.label} className="flex items-center justify-between gap-3 px-3.5 py-2"><dt className="text-sec">{r.label}</dt><dd className={`tabular-nums ${r.mono ? "font-mono-cloak" : ""}`}>{r.value}</dd></div>)}
+              <div key={r.label} className="space-y-1.5 px-3.5 py-2.5"><div className="flex items-center justify-between gap-2"><dt className="text-sec">{r.label}</dt>{r.action}</div><dd className="min-w-0 font-mono-cloak text-[11.5px] leading-relaxed [overflow-wrap:anywhere] select-all">{r.value}</dd></div>
+            ) : <div key={r.label} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2"><dt className="shrink-0 text-sec">{r.label}</dt><dd className={`min-w-0 tabular-nums [overflow-wrap:anywhere] ${r.mono ? "font-mono-cloak" : ""}`}>{r.value}</dd></div>)}
           </dl>
           {review.extra}
           <TechnicalErrorBanner error={review.error ?? null} />

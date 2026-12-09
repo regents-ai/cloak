@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Circle, Eye, KeyRound, LoaderCircle, RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles } from "lucide-react";
 import { DOOR_ROUTE_META, type CloudCostEstimate, type NearSignature, type ReviewMessage, type SentRequest, type SurplusTurnReceipt } from "../types/cloak";
-import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime, plural } from "../lib/ipc";
+import { formatDateTime, formatDecimalString, formatInt } from "../lib/format";
 import type { PendingTurn } from "../lib/chatHistory";
 import type { CloudRoute } from "../lib/models";
 import { Modal } from "./Controls";
@@ -49,10 +50,10 @@ export function SignatureLine({ signature, answer }: { signature: NearSignature;
   const color = signatureVerified(signature) ? "text-info" : "text-err", rows = sigPairs(signature), [title, detail] = SIG_COPY[signature.state];
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} className={`inline-flex items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 -mx-1.5 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 hover:bg-hover ${color}`}><SigIcon s={signature} className="h-3.5 w-3.5 shrink-0" />{title}</button>
+      <button type="button" onClick={() => setOpen(true)} className={`inline-flex max-w-full items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 -mx-1.5 text-left text-[11.5px] font-medium [overflow-wrap:anywhere] cursor-pointer transition-colors duration-150 hover:bg-hover ${color}`}><SigIcon s={signature} className="h-3.5 w-3.5 shrink-0" />{title}</button>
       <Modal open={open} title="NEAR response" onClose={close}><div className="space-y-3">
-        <div className="flex items-start gap-2"><span className={color}><SigIcon s={signature} className="mt-0.5 h-4 w-4 shrink-0" /></span><div className="space-y-1"><p className="text-[13px] font-semibold">{title}</p><p className="text-[12.5px] text-sec">{detail}</p></div></div>
-        {answer !== undefined && (!full ? <button type="button" className="cloak-btn-secondary" onClick={() => setFull(true)}>See full response</button> : <div className="space-y-3"><p className="max-h-56 overflow-y-auto overscroll-contain whitespace-pre-wrap rounded-[9px] bg-subtle border border-hairline px-3 py-2.5 text-[12.5px] leading-relaxed select-text">{answer}</p>{rows.length > 0 && kv(rows, true)}</div>)}
+        <div className="flex items-start gap-2"><span className={color}><SigIcon s={signature} className="mt-0.5 h-4 w-4 shrink-0" /></span><div className="min-w-0 space-y-1 [overflow-wrap:anywhere]"><p className="text-[13px] font-semibold">{title}</p><p className="text-[12.5px] text-sec">{detail}</p></div></div>
+        {answer !== undefined && (!full ? <button type="button" className="cloak-btn-secondary" onClick={() => setFull(true)}>See full response</button> : <div className="space-y-3"><p className="max-h-56 overflow-y-auto overscroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[9px] bg-subtle border border-hairline px-3 py-2.5 text-[12.5px] leading-relaxed select-text">{answer}</p>{rows.length > 0 && kv(rows, true)}</div>)}
       </div></Modal>
     </>
   );
@@ -70,9 +71,9 @@ const PREPARING_DETAIL = "Cloak is preparing the request. Details appear when it
 export function PendingTurnRow({ pending, cloakStarted, onShowSent }: { pending: PendingTurn; cloakStarted: number | null; onShowSent: () => void }) {
   const [explaining, setExplaining] = useState(false), local = pending.route === "local", sending = pending.sentRequest !== undefined;
   return (
-    <div className="flex h-8 items-center gap-2 px-1 text-[12.5px] text-sec">
+    <div className="flex min-h-8 items-center gap-2 px-1 text-[12.5px] text-sec">
       <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" />
-      <span role="status" className="relative">{cloakStarted !== null ? "Starting Cloak" : local ? "Answering" : sending ? "Sending" : <><button type="button" title={PREPARING_DETAIL} aria-expanded={explaining} onClick={() => setExplaining((v) => !v)} onBlur={() => setExplaining(false)} className="cursor-pointer rounded-[6px] px-1 -mx-1 transition-colors duration-150 hover:bg-hover">Preparing</button>{explaining && <span className="absolute bottom-full left-0 z-10 mb-1.5 w-64 rounded-[9px] bg-card border border-strong shadow-[var(--shadow-float)] px-3 py-2 text-[12px] text-ink">{PREPARING_DETAIL}</span>}</>}</span>
+      <span role="status" className="relative">{cloakStarted !== null ? "Starting Cloak" : local ? "Answering" : sending ? "Sending" : <><button type="button" title={PREPARING_DETAIL} aria-expanded={explaining} onClick={() => setExplaining((v) => !v)} onBlur={() => setExplaining(false)} className="cursor-pointer rounded-[6px] px-1 -mx-1 transition-colors duration-150 hover:bg-hover">Preparing</button>{explaining && <span className="absolute bottom-full left-0 z-10 mb-1.5 w-[min(16rem,calc(100vw-2rem))] rounded-[9px] bg-card border border-strong shadow-[var(--shadow-float)] px-3 py-2 text-[12px] text-ink">{PREPARING_DETAIL}</span>}</>}</span>
       {cloakStarted !== null ? <Elapsed since={cloakStarted} /> : (local || sending) && <Elapsed since={pending.started} />}{sending && <SentButton onClick={onShowSent} />}
     </div>
   );
@@ -86,15 +87,15 @@ function RequestSections({ request, sent, earlier = [], costEstimate }: { reques
   })() : null;
   return (
     <>
-      <Section title="Destination">{kv([["Route", `${DOOR_ROUTE_META[request.route].label} · ${request.model}`], ["Transport", request.viaTor ? "Tor" : "Direct HTTPS"], ["Rewriting", request.rewrittenLocally ? "Rewritten on this PC" : "Original wording"], ["Sent", new Date(request.sentAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }), sent]])}</Section>
-      <Section title="Outgoing message"><p className="max-h-48 overflow-y-auto overscroll-contain whitespace-pre-wrap text-[12.5px] leading-relaxed select-text">{request.message}</p></Section>
+      <Section title="Destination">{kv([["Route", `${DOOR_ROUTE_META[request.route].label} · ${request.model}`], ["Transport", request.viaTor ? "Tor" : "Direct HTTPS"], ["Rewriting", request.rewrittenLocally ? "Rewritten locally" : "Original wording"], ["Sent", formatDateTime(request.sentAt, { dateStyle: "medium", timeStyle: "short" }), sent]])}</Section>
+      <Section title="Outgoing message"><p dir="auto" className="max-h-48 overflow-y-auto overscroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] leading-relaxed select-text">{request.message}</p></Section>
       <Section title="Replacements">
-        <p className="text-[12.5px] font-medium">{request.maskedCount === 0 ? "No personal details replaced" : request.maskedCount === 1 ? "1 detail replaced" : `${request.maskedCount} details replaced`}</p>
-        {request.secretsScrubbed > 0 && <p className="text-[12.5px] font-medium">{request.secretsScrubbed === 1 ? "1 secret removed" : `${request.secretsScrubbed} secrets removed`}</p>}
+        <p className="text-[12.5px] font-medium">{request.maskedCount === 0 ? "No personal details replaced" : plural(request.maskedCount, "detail replaced", "details replaced")}</p>
+        {request.secretsScrubbed > 0 && <p className="text-[12.5px] font-medium">{plural(request.secretsScrubbed, "secret removed", "secrets removed")}</p>}
       </Section>
       <Section title="Included context">
-        {kv([["Earlier messages", String(request.earlierMessages)], ["Local notes", request.noteFiles.length ? request.noteFiles.join(", ") : "None"]])}
-        {earlier.length > 0 && <details><summary className="cursor-pointer text-[12px] font-medium text-sec">Show messages</summary><ol className="mt-2 max-h-56 space-y-2 overflow-y-auto overscroll-contain">{earlier.map((m, i) => <li key={i} className="space-y-0.5"><p className="text-[11px] font-semibold text-muted">{m.role === "user" ? "Earlier message" : "Earlier reply"}</p><p className="whitespace-pre-wrap rounded-[6px] bg-card border border-hairline px-2 py-1.5 text-[12px] leading-relaxed select-text">{m.content}</p></li>)}</ol></details>}
+        {kv([["Earlier messages", formatInt(request.earlierMessages)], ["Local notes", request.noteFiles.length ? request.noteFiles.join(", ") : "None"]])}
+        {earlier.length > 0 && <details><summary className="cursor-pointer text-[12px] font-medium text-sec">Show messages</summary><ol className="mt-2 max-h-56 space-y-2 overflow-y-auto overscroll-contain">{earlier.map((m, i) => <li key={i} className="space-y-0.5"><p className="text-[11px] font-semibold text-muted">{m.role === "user" ? "Earlier message" : "Earlier reply"}</p><p dir="auto" className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[6px] bg-card border border-hairline px-2 py-1.5 text-[12px] leading-relaxed select-text">{m.content}</p></li>)}</ol></details>}
       </Section>
       <Section title="Spending">
         {kv([["Payment", request.spendingMethod], ["Details", request.spendingDetail], ["Est. tokens", costEstimate ? `~${costEstimate.approxInputTokens.toLocaleString()} in · ${costEstimate.typicalReplyMinTokens.toLocaleString()}–${costEstimate.typicalReplyMaxTokens.toLocaleString()} out` : `~${pre?.promptTokens.toLocaleString()} prompt tokens`, Boolean(costEstimate || pre)], [costEstimate ? "Est. cost" : "Est. compute", costEstimate ? `${costEstimate.displayRange} (${costEstimate.fundingSourceLabel})` : `${pre?.rangeText} (${pre?.rail})`, Boolean(costEstimate || pre)]])}
@@ -118,12 +119,12 @@ export const ReviewDialog = ({ review, stale, busy, onRefresh, onSend, onClose }
 export function SurplusReceiptLine({ receipt, onAnnounce }: { receipt: SurplusTurnReceipt; onAnnounce?: (msg: string) => void }) {
   const report = `=== Regents Cloak · Surplus Model Mismatch Report (Secret-Free) ===\nRequested model: ${receipt.requestedModel ?? "unknown"}\nActual model:    ${receipt.actualModel ?? "unknown"}\nProvider:        ${receipt.provider ?? "unknown"}\nProvider family: ${receipt.providerFamily ?? "n/a"}\nPayment scheme:  ${receipt.paymentScheme ?? "api_key"}\nRequest ID:      ${receipt.requestId ?? "n/a"}\nCost USD:        ${receipt.costUsd ?? "n/a"}\nNote: Contains zero prompts, replies, API keys, or private keys.`;
   return (
-    <div className={`flex flex-wrap items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-[11.5px] ${receipt.modelMismatch ? "cloak-tone-warn text-warn" : "bg-subtle border border-hairline text-sec"}`}>
-      <span className="inline-flex flex-wrap items-center gap-1.5">
+    <div className={`flex flex-wrap items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-[11.5px] [overflow-wrap:anywhere] ${receipt.modelMismatch ? "cloak-tone-warn text-warn" : "bg-subtle border border-hairline text-sec"}`}>
+      <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]">
         {receipt.modelMismatch ? <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> : <Sparkles aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-info" />}
         <span className="font-medium text-ink">Served by {receipt.provider ?? "Surplus"}</span>
-        {receipt.costUsd !== null && <span className="tabular-nums">· ${receipt.costUsd}</span>}
-        {receipt.discountPct !== null && receipt.discountPct > 0 && <span className="font-semibold text-ok">· {Math.round(receipt.discountPct)}% saved</span>}
+        {receipt.costUsd !== null && <span className="tabular-nums">· ${formatDecimalString(receipt.costUsd, 4)}</span>}
+        {receipt.discountPct !== null && Number.isFinite(receipt.discountPct) && receipt.discountPct > 0 && <span className="font-semibold text-ok">· {Math.round(receipt.discountPct)}% saved</span>}
         {receipt.modelMismatch && <span>· Model mismatch ({receipt.actualModel ?? "different model"} instead of {receipt.requestedModel ?? "requested model"})</span>}
       </span>
       {receipt.modelMismatch && <CopyButton value={report} label="Copy mismatch report" announceMsg="Copied secret-free Surplus mismatch report." onAnnounce={onAnnounce} className="cloak-btn-secondary py-0.5 text-[11px]" />}
@@ -139,7 +140,7 @@ export function SentDialog({ request, signature, surplusReceipt, restoredCount, 
       {request && <div className="space-y-4">
         <RequestSections request={request} sent />
         {request.route === "near" && <Section title="Response signature">{signature ? <><p className={`flex items-center gap-1.5 text-[12.5px] font-semibold ${signatureVerified(signature) ? "text-info" : "text-err"}`}><SigIcon s={signature} className="h-3.5 w-3.5 shrink-0" />{SIG_COPY[signature.state][0]}</p>{sigPairs(signature).length > 0 && kv(sigPairs(signature), true)}</> : <p className="text-[12.5px] text-sec">{waiting ? "Waiting" : "None"}</p>}</Section>}
-        {request.route === "surplus" && surplusReceipt && <Section title="Surplus routing receipt">{kv([["Provider", surplusReceipt.provider ?? "Surplus"], ["Requested", surplusReceipt.requestedModel ?? request.model], ["Served", surplusReceipt.actualModel ?? surplusReceipt.requestedModel ?? request.model], ["Payment", surplusReceipt.paymentScheme ?? "api_key"], ["Cost", `$${surplusReceipt.costUsd}`, surplusReceipt.costUsd !== null], ["Savings", `${Math.round(surplusReceipt.discountPct ?? 0)}% vs list price`, surplusReceipt.discountPct !== null], ["Request ID", surplusReceipt.requestId, Boolean(surplusReceipt.requestId)], ["Routing time", `${surplusReceipt.routingDecisionMs} ms`, surplusReceipt.routingDecisionMs !== null]], true)}</Section>}
+        {request.route === "surplus" && surplusReceipt && <Section title="Surplus routing receipt">{kv([["Provider", surplusReceipt.provider ?? "Surplus"], ["Requested", surplusReceipt.requestedModel ?? request.model], ["Served", surplusReceipt.actualModel ?? surplusReceipt.requestedModel ?? request.model], ["Payment", surplusReceipt.paymentScheme ?? "api_key"], ["Cost", `$${formatDecimalString(surplusReceipt.costUsd, 4)}`, surplusReceipt.costUsd !== null], ["Savings", `${Math.round(surplusReceipt.discountPct ?? 0)}% vs list price`, surplusReceipt.discountPct !== null], ["Request ID", surplusReceipt.requestId, Boolean(surplusReceipt.requestId)], ["Routing time", `${formatInt(surplusReceipt.routingDecisionMs ?? 0)} ms`, surplusReceipt.routingDecisionMs !== null]], true)}</Section>}
         <div className="flex items-center gap-3 pt-3 border-t border-hairline"><button type="button" className="cloak-btn-secondary" disabled={!isTauriRuntime()} onClick={() => void exportReceipt()}>Export Receipt…</button>{saved && <span className="min-w-0 truncate text-[12px] text-sec">{saved}</span>}<button type="button" className="cloak-btn-primary ml-auto" onClick={onClose}>Done</button></div>
       </div>}
     </Modal>

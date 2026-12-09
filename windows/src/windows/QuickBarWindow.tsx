@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { formatMicroUsd, routeAllowedInProfile, type AppStateSnapshot, type ChatTurnResponse, type DoorRoute, type ScrubPreviewResult } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, plural } from "../lib/ipc";
-import { errText } from "../lib/format";
+import { errText, formatInt } from "../lib/format";
 import { useTauriEvent } from "../lib/hooks";
 import { startAnswerModel } from "../lib/answerModel";
 import { useDictation } from "../lib/voiceCapture";
@@ -107,7 +107,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: { onCloseBrowserPrevie
     <div className="flex h-full w-full flex-col overflow-hidden rounded-[12px] bg-card border border-strong shadow-[var(--shadow-float)]">
       <div data-tauri-drag-region className="flex items-center justify-between gap-2 px-4 py-2.5 select-none bg-mica border-b border-hairline">
         <div data-tauri-drag-region className="flex items-center gap-2 min-w-0"><CloakTileLogo size={22} /><span className="text-[13px] font-semibold tracking-tight">Cloak Quick Bar</span>{state?.quickBarShortcut && <kbd className="font-mono-cloak rounded bg-card border border-hairline px-1.5 py-0.5 text-[10.5px] text-muted">{state.quickBarShortcut}</kbd>}</div>
-        <div className="flex h-9 items-center gap-1.5">
+        <div className="flex min-h-9 shrink-0 items-center gap-1.5">
           {(readyClouds.near || readyClouds.surplus) && (
             <div role="group" aria-label="Quick Bar route" title="Switch between local answers on this PC and Private Cloud." className="inline-flex rounded-[6px] bg-card border border-hairline p-0.5">
               {routeBtns.filter((b) => b.show).map(({ id, label, title, Icon }) => <button key={id} type="button" aria-pressed={route === id} title={title} onClick={() => void selectRoute(id).catch(fail)} className={`inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer ${route === id ? "bg-cta text-cta-text shadow-[0_1px_2px_rgba(0,0,0,0.12)]" : "text-sec hover:bg-hover hover:text-ink"}`}><Icon aria-hidden="true" className="h-3 w-3" />{label}</button>)}
@@ -120,9 +120,9 @@ export function QuickBarWindow({ onCloseBrowserPreview }: { onCloseBrowserPrevie
       <form onSubmit={handleSubmit} className="p-3.5 space-y-2.5">
         <label htmlFor="quickbar-prompt" className="sr-only">Question</label>
         <textarea id="quickbar-prompt" ref={promptInputRef} autoFocus rows={3} value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSubmit(); } }} placeholder={dictating ? "Listening offline on this PC…" : transcribing ? "Transcribing on this PC…" : "Ask Cloak anything privately…"} className="cloak-input w-full resize-none" />
-        <div className="flex h-7 min-w-0 items-center gap-1.5">
-          <Chip label={attached ? `Clipboard (${attached.length} chars)` : "Attach Clipboard"} icon={attached ? <ClipboardCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> : <ClipboardPaste aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone={attached ? (clipboardHasSecrets ? "amber" : "green") : "neutral"} pressed={attached !== null} shrinks onClick={() => { if (attached) setAttached(null); else attachClipboard().catch(fail); }} />
-          {folderCount > 0 && <Chip label={searchFolders ? `Folders ON (${folderCount})` : "Search Folders"} icon={searchFolders ? <FolderCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> : <Folder aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone={searchFolders ? "green" : "neutral"} pressed={searchFolders} onClick={() => setSearchFolders((on) => !on)} />}
+        <div className="flex flex-wrap min-h-7 min-w-0 items-center gap-1.5 py-0.5">
+          <Chip label={attached ? `Clipboard (${plural(attached.length, "char", "chars")})` : "Attach Clipboard"} icon={attached ? <ClipboardCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> : <ClipboardPaste aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone={attached ? (clipboardHasSecrets ? "amber" : "green") : "neutral"} pressed={attached !== null} shrinks onClick={() => { if (attached) setAttached(null); else attachClipboard().catch(fail); }} />
+          {folderCount > 0 && <Chip label={searchFolders ? `Folders ON (${formatInt(folderCount)})` : "Search Folders"} icon={searchFolders ? <FolderCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> : <Folder aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone={searchFolders ? "green" : "neutral"} pressed={searchFolders} onClick={() => setSearchFolders((on) => !on)} />}
           {(attached !== null || clipboardAvailable) && <>{PRESETS.map(({ title, prefix, Icon }) => <Chip key={title} label={title} icon={<Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone="neutral" disabled={turn !== null} onClick={() => void applyPreset(prefix).catch(fail)} />)}<Chip label="Scrub Secrets" icon={<Eraser aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />} tone={clipboardHasSecrets ? "amber" : "neutral"} describedBy={clipboardHasSecrets ? "quickbar-clipboard-secrets" : undefined} onClick={() => void scrubClipboard().catch(fail)} /></>}
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -143,8 +143,8 @@ export function QuickBarWindow({ onCloseBrowserPreview }: { onCloseBrowserPrevie
           {attached && clipboardHasSecrets && <p id="quickbar-clipboard-secrets" className="mb-2 flex items-start gap-1.5 text-[11.5px] text-warn"><ShieldAlert aria-hidden="true" className="mt-px h-3.5 w-3.5 shrink-0" />Clipboard contains {attached.secretKinds.join(", ")}. Click Scrub Secrets before sharing externally.</p>}
           {notice && <p className="mb-2 flex items-start gap-1.5 text-[11.5px] text-sec"><CircleCheck aria-hidden="true" className="mt-px h-3.5 w-3.5 shrink-0 text-ok" />{notice}</p>}
         </div>
-        {turn ? <div className="space-y-1.5"><div className="flex items-center justify-between gap-2"><span className="text-[11.5px] font-semibold">{turn.model}</span><StatusPill tone="neutral">Answering</StatusPill></div>{answer && <AnswerText text={answer} />}</div>
-          : reply ? <div className="space-y-1.5"><div className="flex items-center justify-between gap-2"><span className="text-[11.5px] font-semibold">{reply.model}</span><StatusPill tone={reply.blocked ? "red" : reply.failure ? "amber" : "green"}>{reply.blocked ? "Blocked" : reply.stopped ? "Stopped" : reply.failure ? "Not answered" : reply.route === "local" ? "On-device" : "Scrubbed"}</StatusPill></div>{reply.stopped ? (answer ? <AnswerText text={answer} /> : <p className="text-sec">{reply.reply || "Nothing left this PC."}</p>) : <div role={reply.failure ? "alert" : undefined} className={reply.failure ? "text-err" : "text-ink"}><AnswerText text={reply.reply} /></div>}</div>
+        {turn ? <div className="space-y-1.5"><div className="flex items-center justify-between gap-2"><span className="min-w-0 truncate text-[11.5px] font-semibold" title={turn.model}>{turn.model}</span><StatusPill tone="neutral">Answering</StatusPill></div>{answer && <AnswerText text={answer} />}</div>
+          : reply ? <div className="space-y-1.5"><div className="flex items-center justify-between gap-2"><span className="min-w-0 truncate text-[11.5px] font-semibold" title={reply.model}>{reply.model}</span><StatusPill tone={reply.blocked ? "red" : reply.failure ? "amber" : "green"}>{reply.blocked ? "Blocked" : reply.stopped ? "Stopped" : reply.failure ? "Not answered" : reply.route === "local" ? "On-device" : "Scrubbed"}</StatusPill></div>{reply.stopped ? (answer ? <AnswerText text={answer} /> : <p className="text-sec">{reply.reply || "Nothing left this PC."}</p>) : <div role={reply.failure ? "alert" : undefined} className={reply.failure ? "text-err" : "text-ink"}><AnswerText text={reply.reply} /></div>}</div>
           : error === null ? <p className="text-muted">Press <kbd className="font-mono-cloak">Esc</kbd> to hide.</p> : null}
         {answerText.trim() && (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">

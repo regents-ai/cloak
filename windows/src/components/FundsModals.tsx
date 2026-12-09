@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, Eye, EyeOff, QrCode, RefreshCw } from "lucide-react";
 import { VAULT_WALLET_KIND_META, dollarsToCents, ethExact, ethText, ethTextGwei, exactUsd, parseArcUsd, parseDepositDollars, parseTopUpUsd, weiFromEth, zkapiBand, zkapiConfirmBlock, zkapiQuoteDollars, type AppStateSnapshot, type ArcBridges, type Stop, type VaultWalletDto, type VeniceCreditBalanceDto, type VeniceTopUpGuard, type ZkApiQuote, type ZkApiRoute, type ZkApiWalletStatusDto, type ZkApiWithdrawalFee } from "../types/cloak";
-import { errText, formatCountdown, shortMiddle } from "../lib/format";
+import { errText, formatCountdown, formatDateTime, shortMiddle } from "../lib/format";
 import { useAsyncAction, usePolling } from "../lib/hooks";
 import { cloakIpc } from "../lib/ipc";
 import { ConfirmModal, Disclosure, HoldToConfirmButton, Modal, SegmentedControl, StatusPill } from "./Controls";
@@ -99,13 +99,15 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
     if (refreshingRef.current) return;
     refreshingRef.current = true; setReading(true);
     try {
-      const next = await cloakIpc.getZkapiWalletStatus(retry), k = next.state.kind;
+      const next = await cloakIpc.getZkapiWalletStatus(retry);
+      if (!next?.state || !next?.wallet) { setStatus(null); return; }
+      const k = next.state.kind;
       setStatus(next); setReadStop(null); if (k !== "ready" && k !== "settling") setPreview(null);
-      setReview((c) => !c ? c : c.route === "funding" ? (["depositing", "ready", "settling"].includes(k) ? null : c) : c.route === "withdrawal" ? ((next.state.kind === "withdrawing" && !["quoted", "reverted"].includes(next.state.phase)) || k === "none" || k === "taken" ? null : c) : (next.wallet.returning.phase === "return_pending" ? null : c));
+      setReview((c) => !c ? c : c.route === "funding" ? (["depositing", "ready", "settling"].includes(k) ? null : c) : c.route === "withdrawal" ? ((next.state.kind === "withdrawing" && !["quoted", "reverted"].includes(next.state.phase)) || k === "none" || k === "taken" ? null : c) : (next.wallet.returning?.phase === "return_pending" ? null : c));
     } catch (err) { setReadStop(errText(err)); } finally { refreshingRef.current = false; setReading(false); }
   };
   useEffect(() => { if (vmRunning) void refresh(); else { setStatus(null); setReview(null); setPreview(null); setReadStop(null); } }, [vmRunning]);
-  const moving = status !== null && (["depositing", "withdrawing", "settling"].includes(status.state.kind) || status.wallet.returning.phase === "return_pending");
+  const moving = Boolean(status?.state && ["depositing", "withdrawing", "settling"].includes(status.state.kind)) || status?.wallet?.returning?.phase === "return_pending";
   usePolling(vmRunning && (moving || (review !== null && review.quote.expiresAt > now && readStop === null)), readStop ? 15_000 : 10_000, () => refresh());
   usePolling(true, review !== null && review.route !== "return" ? 1000 : 60_000, () => setNow(Date.now()));
 
@@ -136,21 +138,21 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
   const cancelReview = () => { setReview(null); setPreview(null); };
   const pressDeposit = () => { const { micros } = parseDepositDollars(dep.text); if (micros === null) return setDep((p) => ({ ...p, wrong: true })); setDep((p) => ({ ...p, wrong: false })); void ask("funding", async () => ({ route: "funding", quote: await cloakIpc.quoteZkapiDeposit(micros), microUsd: micros })); };
   const reviewSend = () => {
-    const to = send.to.trim(), wei = weiFromEth(send.amt), bal = status?.wallet.funding.ethBalance ?? "", held = digits(bal);
+    const to = send.to.trim(), wei = weiFromEth(send.amt), bal = status?.wallet?.funding?.ethBalance ?? "", held = digits(bal);
     const err = !ETH_ADDR.test(to) ? "Enter an Ethereum address: 0x and 40 characters." : wei === null ? "Enter an amount in ETH, such as 0.005." : held !== null && BigInt(wei) > held ? "That's more than the balance." : null;
     if (err) return setSend((p) => ({ ...p, err }));
     setSend((p) => ({ ...p, open: false, err: null })); void ask("return", async () => ({ route: "return", quote: await cloakIpc.quoteZkapiSendEth(to, wei === bal ? "" : wei!), to, wei: wei === bal ? "" : wei! }));
   };
 
-  const wallet = status?.wallet ?? null, chain = wallet?.view.chain ?? null, chainBal = digits(chain?.balanceWei), chainNote = chain?.note?.status ?? null;
+  const wallet = status?.wallet ?? null, chain = wallet?.view?.chain ?? null, chainBal = digits(chain?.balanceWei), chainNote = chain?.note?.status ?? null;
   const depositBlock = chain ? (chain.paused ? "Paused by operator" : chainNote === "active" ? "One deposit at a time" : null) : null;
   const withdrawBlock = chain ? (chain.paused ? "Paused by operator" : chainNote !== "active" ? "Nothing to withdraw" : null) : null;
   const sendBlock = chain ? (chainNote === "active" ? "Withdraw active deposit first" : chainBal === 0n ? "Nothing to send" : null) : null;
-  const expiryTs = wallet?.view.wallet.note?.expiryTs ?? null, band = expiryTs !== null ? zkapiBand(expiryTs, now) : null;
-  const pill = status ? (status.state.kind === "ready" && band === "due" ? { tone: "red" as const, label: "Expired" } : ZK_PILL[status.state.kind]) : null;
+  const expiryTs = wallet?.view?.wallet?.note?.expiryTs ?? null, band = expiryTs !== null ? zkapiBand(expiryTs, now) : null;
+  const pill = status?.state ? (status.state.kind === "ready" && band === "due" ? { tone: "red" as const, label: "Expired" } : (ZK_PILL[status.state.kind] ?? null)) : null;
 
   const reviewBlock = (shown: ZkApiReview) => {
-    const { quote } = shown, timed = shown.route !== "return", expired = quote.expiresAt <= now, block = status ? zkapiConfirmBlock(status, shown.route, quote) : null, copy = ZK_COPY[shown.route];
+    const { quote } = shown, timed = shown.route !== "return", expired = quote.expiresAt <= now, block = status?.state && status?.wallet ? zkapiConfirmBlock(status, shown.route, quote) : null, copy = ZK_COPY[shown.route];
     const cost = (wei: string) => { const eth = ethText(wei); if (!eth) return "Not read"; const d = zkapiQuoteDollars(quote, wei); return d === null ? eth : `${eth}, about ${dollarsToCents(d)}`; };
     const bal = digits(chain?.balanceWei), tot = digits(quote.requiredTotalWei), fee = digits(quote.requiredFeeWei);
     return (
@@ -192,7 +194,7 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
   return (
     <SubtlePanel className="space-y-3 p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><p className="text-[13px] font-semibold">zkAPI Deposit</p>{pill && <StatusPill tone={pill.tone}>{pill.label}</StatusPill>}</div><button type="button" disabled={!vmRunning || reading} onClick={() => void refresh()} className="cloak-btn-secondary inline-flex items-center gap-1"><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${reading ? "animate-spin" : ""}`} />Refresh</button></div>
-      {!vmRunning && <div className="flex h-9 items-center justify-between gap-3"><p className="min-w-0 text-[12px] leading-4 line-clamp-2 text-sec">{stop ? (stop.startAgain ? stop.title : `${stop.title} ${stop.remedy}`) : "Start Tor and the Sealed VM to see this wallet."}</p>{stop?.startAgain && <button type="button" disabled={starting} onClick={onStartAgain} className="cloak-btn-secondary shrink-0">{starting ? "Starting…" : "Start Again"}</button>}</div>}
+      {!vmRunning && <div className="flex min-h-9 items-center justify-between gap-3"><p className="min-w-0 text-[12px] leading-4 line-clamp-2 text-sec">{stop ? (stop.startAgain ? stop.title : `${stop.title} ${stop.remedy}`) : "Start Tor and the Sealed VM to see this wallet."}</p>{stop?.startAgain && <button type="button" disabled={starting} onClick={onStartAgain} className="cloak-btn-secondary shrink-0">{starting ? "Starting…" : "Start Again"}</button>}</div>}
       <NoteLine note={readStop ? { tone: "error", text: readStop } : status?.stop ? { tone: "error", text: status.stop } : null} lines={2} />
       {wallet && (
         <div className="space-y-2">
@@ -222,9 +224,9 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
           {s.kind === "depositing" && <div className="space-y-1.5"><KvList rows={[{ label: "Depositing", value: wallet.funding.transactionHash ? shortHash(wallet.funding.transactionHash) : "" }]} /><p className="text-[11.5px] text-sec">{ZK_STAGE[s.stage] ?? "Sent. Waiting for confirmation."}</p></div>}
           {(s.kind === "ready" || s.kind === "settling") && (
             <div className="space-y-1.5">
-              <KvList rows={[{ label: "Balance", value: `${ethTextGwei(wallet.withdrawal.privateBalance)} · ${s.kind === "settling" ? "Settling the last request" : "Ready"}` }, { label: "Expires", value: expiryTs !== null ? new Date(expiryTs * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "", show: expiryTs !== null }]} />
+              <KvList rows={[{ label: "Balance", value: `${ethTextGwei(wallet.withdrawal.privateBalance)} · ${s.kind === "settling" ? "Settling the last request" : "Ready"}` }, { label: "Expires", value: expiryTs !== null ? formatDateTime(expiryTs, { dateStyle: "medium", timeStyle: "short" }) : "", show: expiryTs !== null }]} />
               {expiryTs !== null && <ToggleRow title="Auto-withdraw" description="Automatically withdraws unspent ETH back to your wallet 3 days before expiry while Cloak is open and running." checked={autoWithdraw} onChange={(on) => { setDepositNote(null); void cloakIpc.updateSettings({ autoWithdrawBeforeExpiry: on }).then(onStateUpdated).catch((e) => setDepositNote({ tone: "error", text: errText(e) })); }} />}
-              <p className={`min-h-4 text-[12px] leading-4 ${band === "due" ? "text-err" : "text-warn"}`}>{expiryTs !== null && band === "near" ? `Expires ${new Date(expiryTs * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" })}. Withdraw before then.` : band === "due" ? "Expired. Withdraw now." : null}</p>
+              <p className={`min-h-4 text-[12px] leading-4 ${band === "due" ? "text-err" : "text-warn"}`}>{expiryTs !== null && band === "near" ? `Expires ${formatDateTime(expiryTs, { day: "numeric", month: "short" })}. Withdraw before then.` : band === "due" ? "Expired. Withdraw now." : null}</p>
               <p className="text-[11.5px] leading-4 text-sec">After the expiry the service&apos;s operator can claim the deposit, spent or not. Chats spend from this deposit using fresh one-time keys. To add more ETH, withdraw first and make a new deposit.</p>
               {withdrawRow(band === "near" || band === "due", true)}
             </div>
@@ -345,8 +347,8 @@ export function ArcTransfersModal({ open, veniceAddress, onBalancesChanged, onAn
     });
   };
   const checkBurn = (h: string) => run("Checking…", async () => { const c = await cloakIpc.checkCctpBurn(h); return c.alreadyMinted ? `Burn ${shortHash(h.trim())} was already minted on Base — cleared from pending queue.` : c.ready ? "Circle is ready. Choose a Base ETH gas wallet and press Mint to receive it on Base." : `Circle hasn't finished burn ${shortHash(h.trim())} yet. Check again in a few seconds.`; });
-  const textRow = (id: string, label: string, val: string, onChange: (v: string) => void, ph: string, extra?: ReactNode) => <div className="flex items-center gap-2"><label htmlFor={id} className="text-[12.5px] font-medium w-[72px] shrink-0">{label}</label><input id={id} type="text" value={val} onChange={(e) => onChange(e.target.value)} placeholder={ph} className="cloak-input font-mono-cloak min-w-0 flex-1" />{extra}</div>;
-  const amtRow = (id: string, label: string, val: string, onChange: (v: string) => void, btn: string, onClick: () => void, primary = true) => <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-2"><label htmlFor={id} className="text-[12.5px] font-medium w-[72px] shrink-0">{label}</label><span className="text-muted">$</span><input id={id} type="text" inputMode="decimal" value={val} onChange={(e) => onChange(e.target.value)} className="cloak-input font-mono-cloak w-[110px]" /></div><button type="button" disabled={busy} onClick={onClick} className={primary ? "cloak-btn-primary" : "cloak-btn-secondary"}>{btn}</button></div>;
+  const textRow = (id: string, label: string, val: string, onChange: (v: string) => void, ph: string, extra?: ReactNode) => <div className="flex flex-wrap items-center gap-2"><label htmlFor={id} className="text-[12.5px] font-medium min-w-[72px] shrink-0">{label}</label><input id={id} type="text" value={val} onChange={(e) => onChange(e.target.value)} placeholder={ph} className="cloak-input font-mono-cloak min-w-0 flex-1" />{extra}</div>;
+  const amtRow = (id: string, label: string, val: string, onChange: (v: string) => void, btn: string, onClick: () => void, primary = true) => <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><label htmlFor={id} className="text-[12.5px] font-medium min-w-[72px] shrink-0">{label}</label><span className="text-muted">$</span><input id={id} type="text" inputMode="decimal" value={val} onChange={(e) => onChange(e.target.value)} className="cloak-input font-mono-cloak w-[110px]" /></div><button type="button" disabled={busy} onClick={onClick} className={primary ? "cloak-btn-primary" : "cloak-btn-secondary"}>{btn}</button></div>;
 
   return (
     <>
