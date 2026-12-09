@@ -160,9 +160,9 @@ private struct ConversationPoppedOutCard: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button(action: onToggleDrawer) {
-                    Image(systemName: "sidebar.left").font(.body)
+                    Image(systemName: "sidebar.left").font(.body).frame(width: 26, height: 26)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93))
                 .tip("Toggle Conversation Sidebar (⌘⌥S)")
                 .accessibilityLabel("Toggle Conversation Sidebar")
                 Text(title).font(.headline).lineLimit(1)
@@ -176,7 +176,7 @@ private struct ConversationPoppedOutCard: View {
                 Text("“\(title)” is popped out so you can keep talking alongside other work. Your draft, attachments, and model stay in sync.")
             } actions: {
                 HStack(spacing: 10) {
-                    Button("Focus Window", action: onFocus).buttonStyle(.borderedProminent)
+                    Button("Focus Window", action: onFocus).buttonStyle(.cloakProminent)
                     Button("Return to Main Window", action: onReturn)
                 }
             }
@@ -282,8 +282,9 @@ private struct ChatDetailPane: View {
                     Image(systemName: "sidebar.left")
                         .font(.body)
                         .foregroundStyle(selection.chatDrawerOpen ? Color.accentColor : .secondary)
+                        .frame(width: 26, height: 26)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93))
                 .tip(selection.chatDrawerOpen ? "Hide Conversation Sidebar (⌘⌥S)" : "Show Conversation Sidebar (⌘⌥S)")
                 .accessibilityLabel(selection.chatDrawerOpen ? "Hide Conversation Sidebar" : "Show Conversation Sidebar")
             }
@@ -306,7 +307,7 @@ private struct ChatDetailPane: View {
                             Text(usage.compactLabel).font(.caption.weight(.medium)).monospacedDigit()
                         }.padding(.horizontal, 6).padding(.vertical, 3)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.96))
                     .tip(usage.detailTooltip).accessibilityLabel("Thread usage: \(usage.compactLabel)")
                 }
                 WalletButton(chat: chat, v: kind == .v)
@@ -322,7 +323,7 @@ private struct ChatDetailPane: View {
                     Label("Return", systemImage: "arrow.down.right.and.arrow.up.left")
                         .font(.caption.weight(.medium))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.cloakPush)
                 .controlSize(.small)
                 .tip("Return this conversation to the Main Window (⌘⇧P)")
                 .accessibilityLabel("Return to Main Window")
@@ -330,17 +331,17 @@ private struct ChatDetailPane: View {
                 Button {
                     if let id = activeConversation?.id { AppDelegate.current?.popOutConversation(id) }
                 } label: {
-                    Image(systemName: "rectangle.portrait.and.arrow.right").font(.body)
+                    Image(systemName: "rectangle.portrait.and.arrow.right").font(.body).frame(width: 26, height: 26)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93))
                 .disabled(!chat.isOpen || activeConversation == nil)
                 .tip("Open Conversation in New Window (⌘⇧P)")
                 .accessibilityLabel("Open Conversation in New Window")
 
                 Button(action: openModeSettings) {
-                    Image(systemName: "slider.horizontal.3").font(.body)
+                    Image(systemName: "slider.horizontal.3").font(.body).frame(width: 26, height: 26)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93))
                 .tip(kind == .llama ? "Manage Local Models" : "Manage Cloud Models & Credits")
                 .accessibilityLabel("Model Settings")
             }
@@ -354,9 +355,9 @@ private struct ChatDetailPane: View {
     @ViewBuilder private var phonePairingHeaderButton: some View {
         if let pairedName = chat.phone.state.name {
             Button { showingPhone = true } label: {
-                Image(systemName: "iphone").font(.body).foregroundStyle(.green)
+                Image(systemName: "iphone").font(.body).foregroundStyle(.green).frame(width: 26, height: 26)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93))
             .tip("Paired with \(pairedName) · Review chat handoff or sync .cloakvault")
             .accessibilityLabel("iPhone paired: \(pairedName)")
         } else if chat.phone.state.pending != nil {
@@ -364,7 +365,7 @@ private struct ChatDetailPane: View {
                 Label("Approve iPhone", systemImage: "iphone.badge.exclamationmark")
                     .font(.caption.weight(.medium))
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.cloakProminent)
             .tint(.orange)
             .controlSize(.small)
             .tip("An iPhone is waiting for your approval to pair with this Mac")
@@ -376,15 +377,15 @@ private struct ChatDetailPane: View {
                         .font(.caption.weight(.medium))
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.cloakPush)
                 .controlSize(.small)
                 .tip("Pair Regents Mobile on iPhone over Wi-Fi or Tailscale (optional)")
                 .accessibilityLabel("Pair iPhone")
 
                 Button { showingPhone = true } label: {
-                    Image(systemName: "iphone").font(.body)
+                    Image(systemName: "iphone").font(.body).frame(width: 26, height: 26)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93))
                 .tip("Pair Regents Mobile on iPhone over Wi-Fi or Tailscale (optional)")
                 .accessibilityLabel("Pair iPhone")
             }
@@ -415,7 +416,7 @@ private struct ChatDetailPane: View {
                 Text(again ? "Tried again, and your saved chats still couldn't be opened. \(reason)" : "Your saved chats couldn't be opened. \(reason)")
             } actions: {
                 HStack(spacing: 8) {
-                    Button("Try Again") { Task { await chat.open() } }.buttonStyle(.borderedProminent)
+                    Button("Try Again") { Task { await chat.open() } }.buttonStyle(.cloakProminent)
                     Button("Continue Without Saving") { chat.openWithoutKeychain() }
                     Button("Keychain Access…") {
                         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Keychain Access.app"))
@@ -449,7 +450,7 @@ private struct ChatDetailPane: View {
                     } else {
                         Turns(chat: chat, conversation: conversation, showAgents: showAgents, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showPhonePairing: { showingPhone = true })
                         Divider()
-                        Compose(chat: chat, showDetails: showDetails, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showLocalAccessSettings: showLocalAccessSettings)
+                        Compose(chat: chat, fixedConversationID: fixedConversationID, showDetails: showDetails, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showLocalAccessSettings: showLocalAccessSettings)
                     }
                 }
                 .background(Color(nsColor: .windowBackgroundColor))
@@ -493,7 +494,7 @@ private struct WalletButton: View {
                 Text("Credits").font(.caption.weight(.medium))
             }.padding(.horizontal, 6).padding(.vertical, 3)
         }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("AI Credits").tip(warning.map { "AI Credits. \($0.1)" } ?? "Manage AI Credits").accessibilityValue(warning?.1 ?? "").disabled(!chat.isOpen)
+        .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.96))
+        .accessibilityLabel("Cloud AI").tip(warning.map { "Cloud AI. \($0.1)" } ?? "Manage Cloud AI & balances").accessibilityValue(warning?.1 ?? "").disabled(!chat.isOpen)
     }
 }

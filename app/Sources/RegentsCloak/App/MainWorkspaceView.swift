@@ -194,6 +194,13 @@ struct MainWorkspaceView: View {
                 default: break
                 }
             }
+            if flags == .command, key == "[" {
+                if selection.followReturnLink() != nil { return true }
+                if selection.sphere == .cloudAndCredits, AppDelegate.current?.settingsSelection.cloudProvider != .wallets {
+                    AppDelegate.current?.settingsSelection.cloudProvider = .wallets
+                    return true
+                }
+            }
             if flags == [.command, .shift], key == "p" {
                 if selection.sphere == .chat, let id = chat.selection {
                     if selection.poppedOutConversationID == id { AppDelegate.current?.dockPoppedOutConversation() }
@@ -249,6 +256,7 @@ struct MainWorkspaceView: View {
             .clipped()
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+        .buttonStyle(.cloakPush)
         .sheet(isPresented: $selection.showingCreditsSheet) {
             CreditsView(onClose: { selection.showingCreditsSheet = false })
                 .frame(minWidth: 520, minHeight: 460)
@@ -357,6 +365,8 @@ private struct CompactAppRail: View {
     let door: Door
     let indicator: MenuBarIndicator
     let showSettings: () -> Void
+    @Namespace private var railNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let railWidth: CGFloat = 72
 
@@ -382,9 +392,10 @@ private struct CompactAppRail: View {
                     badgeCount: badgeCount(for: sphere),
                     badgeColor: sphere == .connectedApps ? .green : .accentColor,
                     hasUnreadDot: sphere == .chat && indicator.hasUnreadAnswer,
-                    isPoppedOut: sphere == .chat && selection.poppedOutConversationID != nil
+                    isPoppedOut: sphere == .chat && selection.poppedOutConversationID != nil,
+                    selectionNS: railNS
                 ) {
-                    selection.navigate(to: sphere)
+                    withAnimation(reduceMotion ? nil : Motion.quick) { selection.navigate(to: sphere) }
                     if sphere == .chat { indicator.hasUnreadAnswer = false }
                 }
             }
@@ -408,6 +419,7 @@ private struct CompactAppRail: View {
                     badgeColor: .secondary,
                     hasUnreadDot: false,
                     isPoppedOut: false,
+                    selectionNS: nil,
                     action: showSettings
                 )
             }
@@ -437,9 +449,11 @@ private struct RailButton: View {
     let badgeColor: Color
     let hasUnreadDot: Bool
     let isPoppedOut: Bool
+    let selectionNS: Namespace.ID?
     let action: () -> Void
 
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -448,6 +462,8 @@ private struct RailButton: View {
                     Image(systemName: symbol)
                         .font(.system(size: 16, weight: selected ? .semibold : .regular))
                         .foregroundStyle(selected ? Color.accentColor : (hovering ? .primary : .secondary))
+                        .scaleEffect(hovering && !reduceMotion ? 1.06 : 1.0)
+                        .animation(reduceMotion ? nil : .hover, value: hovering)
                         .frame(width: 26, height: 22)
                         .accessibilityHidden(true)
 
@@ -472,23 +488,26 @@ private struct RailButton: View {
                 }
                 Text(title)
                     .font(.system(size: 10, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? .primary : .secondary)
+                    .foregroundStyle(selected ? .primary : (hovering ? .primary : .secondary))
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.16) : (hovering ? Color.primary.opacity(0.07) : Color.clear))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(selected ? Color.accentColor.opacity(0.32) : Color.clear, lineWidth: 0.75)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background {
+                if selected {
+                    let pill = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.16))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.accentColor.opacity(0.34), lineWidth: 0.75))
+                    if let selectionNS {
+                        pill.matchedGeometryEffect(id: "railSelection", in: selectionNS)
+                    } else {
+                        pill
+                    }
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile(cornerRadius: 10, pressScale: 0.95, hoverOpacity: 0.08, suppressHover: selected))
         .onHover { hovering = $0 }
         .tip("\(fullTitle) (\(shortcutHint))")
         .accessibilityLabel(fullTitle)
@@ -507,15 +526,16 @@ private struct ReturnBreadcrumbBar: View {
                 Label("Return to \(label)", systemImage: "chevron.left")
                     .font(.caption.weight(.medium))
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.cloakPush)
             .controlSize(.small)
             Spacer()
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.10))
             .accessibilityLabel("Dismiss return bar")
         }
         .padding(.horizontal, 16)

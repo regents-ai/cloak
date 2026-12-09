@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { KeyRound, Plus, QrCode, RefreshCw, Server, ShieldCheck, Smartphone, Trash2, Unlink, Wifi } from "lucide-react";
 import { Modal, StatusPill } from "./Controls";
-import { AlertBanner, ConfirmActionBar, CopyButton, FormRow, QrCodeSvg, SectionCard, SubtlePanel, useQuoteCountdown } from "./primitives";
+import { AlertBanner, ConfirmActionBar, CopyButton, FormRow, QrCodeSvg, SectionCard, ShowMoreFooter, SubtlePanel, useQuoteCountdown } from "./primitives";
 import { formatCountdown } from "../lib/format";
 import { useAsyncAction, usePolling, useTauriEvent } from "../lib/hooks";
-import { cloakIpc } from "../lib/ipc";
+import { cloakIpc, plural } from "../lib/ipc";
 import type { MeshPeerConfigDto, PhoneCompanionStatusDto, PhonePairingInviteDto } from "../types/cloak";
 import { type CloakPlatform, deviceNoun } from "../lib/platform";
 
@@ -15,13 +15,14 @@ const MESH_FIELDS: [keyof typeof EMPTY_MESH, string, string, string, boolean, bo
   ["ed25519PubkeyHex", "Ed25519 Public Key (64 hex)", "mesh-peer-ed25519", "64 lowercase hex characters", true, false], ["tailscaleHost", "Optional Tailscale Hostname", "mesh-peer-ts", "gpu-rig.tailnet.ts.net", true, false],
 ];
 const ItemList = ({ title, rows }: { title?: string; rows: Array<{ key: string; primary: ReactNode; secondary?: ReactNode; mono?: boolean; action: ReactNode }> }) => (
-  <div className="space-y-1.5">{title && <p className="text-[12px] font-medium text-sec">{title}</p>}<ul className="space-y-1.5">{rows.map((r) => <li key={r.key} className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-hairline bg-subtle px-3 py-2 text-[12px]"><div className="min-w-0"><p className="truncate font-medium">{r.primary}</p>{r.secondary && <p className={`truncate text-[11px] text-muted ${r.mono ? "font-mono-cloak" : ""}`}>{r.secondary}</p>}</div>{r.action}</li>)}</ul></div>
+  <div className="space-y-1.5">{title && <p className="text-[12px] font-medium text-sec">{title}</p>}<ul className="space-y-1.5">{rows.map((r) => <li key={r.key} className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-hairline bg-subtle px-3 py-2 text-[12px]"><div className="min-w-0 flex-1">{typeof r.primary === "string" ? <p className="truncate font-medium" title={r.primary}>{r.primary}</p> : <div className="min-w-0 font-medium">{r.primary}</div>}{r.secondary && <p className={`truncate text-[11px] text-muted ${r.mono ? "font-mono-cloak" : ""}`} title={typeof r.secondary === "string" ? r.secondary : undefined}>{r.secondary}</p>}</div>{r.action}</li>)}</ul></div>
 );
 
 export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 }: { platform: CloakPlatform; onAnnounce: (msg: string) => void; openPairModalSeq?: number }) {
   const [status, setStatus] = useState<PhoneCompanionStatusDto | null>(null), [meshPeers, setMeshPeers] = useState<MeshPeerConfigDto[]>([]);
   const [modal, setModal] = useState<null | "pair" | "guardian" | "mesh">(null), [invite, setInvite] = useState<PhonePairingInviteDto | null>(null);
   const [tailscale, setTailscale] = useState(""), [confirmDisconnect, setConfirmDisconnect] = useState(false), [guardian, setGuardian] = useState({ pass: "", confirm: "" }), [meshForm, setMeshForm] = useState(EMPTY_MESH), pollingRef = useRef(false);
+  const [approvalsLimit, setApprovalsLimit] = useState(50), [inboxLimit, setInboxLimit] = useState(50);
 
   const loadStatus = useCallback(async (sync = false) => { try { const next = await cloakIpc.getPhoneCompanionStatus(sync); setStatus(next); setTailscale((p) => p || (next.savedTailscaleOrigin ?? "")); if (!next.inviting && !next.pendingDeviceName) setInvite(null); } catch { /* keep last */ } }, []);
   const loadPeers = useCallback(async () => { try { setMeshPeers(await cloakIpc.listMeshPeers()); } catch { /* keep last */ } }, []);
@@ -52,36 +53,42 @@ export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 
         badge={<span className="rounded-full bg-subtle border border-hairline px-2 py-0.5 text-[11px] font-medium text-sec">Regents iOS 3.0</span>}
         subtitle={<>Pair Regents Mobile on iPhone over local Wi-Fi or Tailscale for read-only local wallet visibility, local-model Chat Continuity on this {noun}, Face ID co-sign approvals, and encrypted <code className="font-mono-cloak">.cloakvault</code> Guardian backup.</>}
         actions={pairedName ? <StatusPill tone="green" icon={<Smartphone aria-hidden="true" className="h-3 w-3" />}>Paired</StatusPill> : pendingName ? <StatusPill tone="amber" icon={<Smartphone aria-hidden="true" className="h-3 w-3" />}>Awaiting approval</StatusPill> : <StatusPill tone="neutral">Not paired</StatusPill>}>
-        {status?.detectedLanOrigin && <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px] text-sec"><span className="inline-flex items-center gap-1.5"><Wifi aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />LAN ready · <code className="font-mono-cloak">{status.detectedLanOrigin}</code></span>{status.savedTailscaleOrigin && <span className="font-mono-cloak text-[11.5px] text-muted">Failover: {status.savedTailscaleOrigin}</span>}</SubtlePanel>}
+        {status?.detectedLanOrigin && <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px] text-sec"><span className="inline-flex min-w-0 items-center gap-1.5 [overflow-wrap:anywhere]"><Wifi aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>LAN ready · <code className="font-mono-cloak [overflow-wrap:anywhere]">{status.detectedLanOrigin}</code></span></span>{status.savedTailscaleOrigin && <span className="min-w-0 font-mono-cloak text-[11.5px] text-muted [overflow-wrap:anywhere]">Failover: {status.savedTailscaleOrigin}</span>}</SubtlePanel>}
         {pendingName && status?.requestId && <AlertBanner tone="warn" actions={<><button type="button" className="cloak-btn-secondary" disabled={cardAct.busy} onClick={revoke}>Decline</button><button type="button" className="cloak-btn-primary" disabled={cardAct.busy} onClick={approve}>Allow iPhone</button></>}><p className="text-[12.5px] font-medium">Allow <strong>{pendingName}</strong> to connect as your Cloak companion?</p></AlertBanner>}
 
         {pairedName ? (
           <div className="space-y-3 pt-1">
             <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
-              <div className="min-w-0 space-y-0.5"><p className="truncate text-[13.5px] font-semibold">{pairedName}</p><p className="text-[11.5px] text-muted">Signed read-only wallet summary &amp; local-model Chat Continuity active</p></div>
+              <div className="min-w-0 flex-1 space-y-0.5"><p className="truncate text-[13.5px] font-semibold" title={pairedName}>{pairedName}</p><p className="text-[11.5px] text-muted">Signed read-only wallet summary &amp; local-model Chat Continuity active</p></div>
               <div className="flex shrink-0 items-center gap-2">
                 <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={cardAct.busy} onClick={() => runPhone(() => cloakIpc.getPhoneCompanionStatus(true), "iPhone Companion refreshed")}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${cardAct.busy ? "animate-spin" : ""}`} />Refresh</button>
                 {confirmDisconnect ? <><button type="button" className="cloak-btn-secondary" disabled={cardAct.busy} onClick={() => setConfirmDisconnect(false)}>Cancel</button><button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-err" disabled={cardAct.busy} onClick={revoke}>Confirm Disconnect</button></> : <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={cardAct.busy} onClick={() => setConfirmDisconnect(true)}><Unlink aria-hidden="true" className="h-3.5 w-3.5" />Disconnect</button>}
               </div>
             </SubtlePanel>
             <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
-              <div className="flex items-center gap-2 text-[12.5px]"><ShieldCheck aria-hidden="true" className={`h-4 w-4 shrink-0 ${status?.hasGuardianBundle ? "text-ok" : "text-muted"}`} /><span>{status?.hasGuardianBundle ? "Encrypted .cloakvault Guardian backup synced to iPhone" : "iPhone Guardian backup not staged yet"}</span></div>
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2 text-[12.5px]"><ShieldCheck aria-hidden="true" className={`h-4 w-4 shrink-0 ${status?.hasGuardianBundle ? "text-ok" : "text-muted"}`} /><span className="min-w-0 [overflow-wrap:anywhere]">{status?.hasGuardianBundle ? "Encrypted .cloakvault Guardian backup synced to iPhone" : "iPhone Guardian backup not staged yet"}</span></div>
+              <div className="flex shrink-0 items-center gap-2">
                 {status?.hasGuardianBundle && <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1" disabled={cardAct.busy} onClick={() => runPhone(() => cloakIpc.clearPhoneGuardianVault(), "Cleared staged iPhone Guardian vault envelope.")}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Clear</button>}
                 <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={cardAct.busy} onClick={() => { guardianAct.clearError(); setModal("guardian"); }}><KeyRound aria-hidden="true" className="h-3.5 w-3.5" />{status?.hasGuardianBundle ? "Update Guardian…" : "Sync .cloakvault…"}</button>
               </div>
             </SubtlePanel>
-            {pendingApprovals.length > 0 && <ItemList title="Waiting for Face ID on iPhone" rows={pendingApprovals.map((r) => ({ key: r.id, primary: r.title, secondary: `${r.formattedAmount} · ${r.reason}`, action: <button type="button" className="cloak-btn-secondary shrink-0" disabled={cardAct.busy} onClick={() => runPhone(() => cloakIpc.cancelPhoneApproval(r.id), "Cancelled remote Face ID approval request.")}>Cancel</button> }))} />}
-            {(status?.inbox.length ?? 0) > 0 && <ItemList title="Received chats from iPhone" rows={status!.inbox.map((i) => ({ key: i.id, primary: `${i.title} (${i.messageCount} messages)`, secondary: i.preview || undefined, action: <button type="button" className="cloak-btn-secondary shrink-0" disabled={cardAct.busy} onClick={() => runPhone(() => cloakIpc.ackPhoneTransfer(i.id), "Dismissed received iPhone chat transfer.")}>Dismiss</button> }))} />}
+            {pendingApprovals.length > 0 && <>
+              <ItemList title="Waiting for Face ID on iPhone" rows={pendingApprovals.slice(0, approvalsLimit).map((r) => ({ key: r.id, primary: r.title, secondary: `${r.formattedAmount} · ${r.reason}`, action: <button type="button" className="cloak-btn-secondary shrink-0" disabled={cardAct.busy} onClick={() => runPhone(() => cloakIpc.cancelPhoneApproval(r.id), "Cancelled remote Face ID approval request.")}>Cancel</button> }))} />
+              <ShowMoreFooter shown={approvalsLimit} total={pendingApprovals.length} onMore={() => setApprovalsLimit((n) => n + 50)} />
+            </>}
+            {(status?.inbox.length ?? 0) > 0 && <>
+              <ItemList title="Received chats from iPhone" rows={status!.inbox.slice(0, inboxLimit).map((i) => ({ key: i.id, primary: `${i.title} (${plural(i.messageCount, "message", "messages")})`, secondary: i.preview || undefined, action: <button type="button" className="cloak-btn-secondary shrink-0" disabled={cardAct.busy} onClick={() => runPhone(() => cloakIpc.ackPhoneTransfer(i.id), "Dismissed received iPhone chat transfer.")}>Dismiss</button> }))} />
+              <ShowMoreFooter shown={inboxLimit} total={status!.inbox.length} onMore={() => setInboxLimit((n) => n + 50)} />
+            </>}
           </div>
         ) : <div className="flex flex-wrap items-center justify-between gap-3 pt-1"><span className="text-[12px] text-muted">Scan once with Regents Mobile on the same Wi-Fi. No account required.</span><button type="button" className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5" disabled={!(status?.available ?? true) || cardAct.busy} onClick={() => { cardAct.clearError(); setModal("pair"); }}><QrCode aria-hidden="true" className="h-3.5 w-3.5" />Pair iPhone…</button></div>}
 
         <div className="space-y-2.5 border-t border-hairline pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-[13px] font-semibold">Cloak Mesh · Desktop &amp; GPU Rigs</p><p className="text-[11.5px] text-sec">Pair a remote Cloak Desktop or headless GPU host over pinned TLS 1.3 + Ed25519 Tailscale while keeping Privacy Shield local.</p></div><button type="button" className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1" disabled={meshAct.busy} onClick={() => { meshAct.clearError(); setModal("mesh"); }}><Plus aria-hidden="true" className="h-3.5 w-3.5" />Pair GPU Rig…</button></div>
+          <div className="flex flex-wrap items-center justify-between gap-2"><div className="min-w-0 flex-1"><p className="text-[13px] font-semibold">Cloak Mesh · Desktop &amp; GPU Rigs</p><p className="text-[11.5px] text-sec">Pair a remote Cloak Desktop or headless GPU host over pinned TLS 1.3 + Ed25519 Tailscale while keeping Privacy Shield local.</p></div><button type="button" className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1" disabled={meshAct.busy} onClick={() => { meshAct.clearError(); setModal("mesh"); }}><Plus aria-hidden="true" className="h-3.5 w-3.5" />Pair GPU Rig…</button></div>
           {!meshPeers.length ? <p className="text-[12px] text-muted">No desktop mesh peers paired yet.</p> : (
             <ItemList rows={meshPeers.map((peer) => ({
               key: peer.id, mono: true, secondary: `${peer.baseUrl} · spki:${peer.spkiSha256Pin.slice(0, 12)}…`,
-              primary: <span className="inline-flex items-center gap-1.5"><Server aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sec" /><span>{peer.name}</span><StatusPill tone={peer.enabled ? "green" : "neutral"}>{peer.enabled ? "Pinned TLS" : "Disabled"}</StatusPill></span>,
+              primary: <div className="flex min-w-0 items-center gap-1.5"><Server aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sec" /><span className="min-w-0 truncate" title={peer.name}>{peer.name}</span><StatusPill tone={peer.enabled ? "green" : "neutral"}>{peer.enabled ? "Pinned TLS" : "Disabled"}</StatusPill></div>,
               action: <button type="button" className="cloak-btn-secondary shrink-0 inline-flex items-center gap-1" disabled={meshAct.busy} onClick={() => void meshAct.run(async () => { await cloakIpc.unpairMeshPeer(peer.id); await loadPeers(); onAnnounce(`Unpaired Cloak Mesh peer ${peer.name}.`); })}><Unlink aria-hidden="true" className="h-3 w-3" />Unpair</button>,
             }))} />
           )}
@@ -92,7 +99,7 @@ export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 
       <Modal open={modal === "mesh"} title="Pair Cloak Mesh Desktop / GPU Rig" onClose={() => setModal(null)} maxWidth="max-w-md">
         <div className="space-y-3">
           <p className="text-[12px] text-sec">Requires credential-free <code className="font-mono-cloak">https://</code> with a 64-hex TLS 1.3 SPKI pin and Ed25519 public key.</p>
-          {MESH_FIELDS.map(([key, label, id, ph, mono, auto]) => <FormRow key={key} label={label} htmlFor={id}><input id={id} type={key === "baseUrl" ? "url" : "text"} value={meshForm[key]} onChange={(e) => setMeshForm((p) => ({ ...p, [key]: e.target.value }))} placeholder={ph} className={`cloak-input w-full${mono ? " font-mono-cloak" : ""}`} data-autofocus={auto || undefined} /></FormRow>)}
+          {MESH_FIELDS.map(([key, label, id, ph, mono, auto]) => <FormRow key={key} label={label} htmlFor={id}><input id={id} type={key === "baseUrl" ? "url" : "text"} maxLength={key === "spkiSha256Pin" || key === "ed25519PubkeyHex" ? 64 : undefined} value={meshForm[key]} onChange={(e) => setMeshForm((p) => ({ ...p, [key]: e.target.value }))} placeholder={ph} className={`cloak-input w-full${mono ? " font-mono-cloak" : ""}`} data-autofocus={auto || undefined} /></FormRow>)}
           {meshAct.error && <p role="alert" className="text-[12px] text-err">{meshAct.error}</p>}
           <ConfirmActionBar confirmLabel="Pair Peer" busyLabel="Pairing…" busy={meshAct.busy} onCancel={() => setModal(null)} onConfirm={() => void meshAct.run(async () => { const peer = await cloakIpc.pairMeshPeer({ id: meshForm.id.trim(), name: meshForm.name.trim(), baseUrl: meshForm.baseUrl.trim(), spkiSha256Pin: meshForm.spkiSha256Pin.trim(), ed25519PubkeyHex: meshForm.ed25519PubkeyHex.trim(), tailscaleHost: meshForm.tailscaleHost.trim() || null, enabled: true }); setModal(null); setMeshForm(EMPTY_MESH); await loadPeers(); onAnnounce(`Paired Cloak Mesh peer ${peer.name}.`); })} />
         </div>
@@ -101,7 +108,7 @@ export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 
       <Modal open={modal === "pair"} title="Pair Regents Mobile (iPhone)" onClose={() => setModal(null)} maxWidth="max-w-md">
         <div className="space-y-4">
           <ol className="list-decimal space-y-1 pl-4 text-[12.5px] leading-relaxed text-sec"><li>Open <strong>Regents Mobile</strong> on your iPhone on the same Wi-Fi (or add a Tailscale HTTPS address below for remote access).</li><li>Click <strong>Create five-minute pairing QR</strong> below.</li><li>Tap <strong>Scan QR</strong> in Regents Mobile, then click <strong>Allow iPhone</strong> here.</li></ol>
-          <FormRow label="Optional Tailscale HTTPS address" htmlFor="phone-tailscale-origin"><input id="phone-tailscale-origin" type="url" value={tailscale} onChange={(e) => setTailscale(e.target.value)} placeholder="https://my-pc.tailnet.ts.net:8443" className="cloak-input font-mono-cloak w-full" /></FormRow>
+          <FormRow label="Optional Tailscale HTTPS address" htmlFor="phone-tailscale-origin"><input id="phone-tailscale-origin" type="url" maxLength={512} value={tailscale} onChange={(e) => setTailscale(e.target.value)} placeholder="https://my-pc.tailnet.ts.net:8443" className="cloak-input font-mono-cloak w-full" /></FormRow>
           {invite && !inviteExpired ? (
             <div className="flex flex-col items-center gap-3">
               <QrCodeSvg value={invite.url} size={196} ariaLabel="QR code to pair Regents Mobile on iPhone with this Cloak companion" />

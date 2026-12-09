@@ -33,7 +33,7 @@ struct NearGatewayTabBar: View {
             }
             Spacer(minLength: 8)
             if chat.nearMode.hasKey == false {
-                Button(action: showNearSettings) { Label("Add NEAR Key", systemImage: "key").font(.caption.weight(.medium)) }.buttonStyle(.bordered).controlSize(.small)
+                Button(action: showNearSettings) { Label("Add NEAR Key", systemImage: "key").font(.caption.weight(.medium)) }.buttonStyle(.cloakPush).controlSize(.small)
             }
         }.padding(.horizontal, 16).padding(.top, 4).background(Color(nsColor: .windowBackgroundColor)).onAppear { chat.nearMode.traces.refresh() }
     }
@@ -129,7 +129,7 @@ struct NearGatewayTracesView: View {
                 Spacer(minLength: 0)
                 Button { traces.openGatewayAppOrWebsite() } label: {
                     Label(installed ? "Open NEAR AI Gateway" : "Get NEAR AI Gateway", systemImage: installed ? "arrow.up.forward.app" : "arrow.up.right.square")
-                }.buttonStyle(.borderedProminent).controlSize(.small)
+                }.buttonStyle(.cloakProminent).controlSize(.small)
             }
         }
     }

@@ -2,7 +2,6 @@ import CloakChat
 import Darwin
 import Foundation
 import Testing
-
 @Suite("Shielded Wallet Phase 1 — Tor Tunnel, Clipboard, EIP-55 & Transport Policy")
 struct ShieldedWalletPhase1Tests {
     @Test("SecurityProfile transport matrix enforces offline Local only, Tor-locked Anon only, and Tor-default All modes")
@@ -14,7 +13,6 @@ struct ShieldedWalletPhase1Tests {
         #expect(ShieldedWalletTransportPolicy.decide(profile: .privateCloud, allowDirectWithoutTor: false) == .torRequired)
         #expect(ShieldedWalletTransportPolicy.decide(profile: .privateCloud, allowDirectWithoutTor: true) == .directClearnetOptIn)
     }
-
     @Test("Pure-Swift Keccak-256 EIP-55 accepts official vectors and rejects single-char mixed-case typos")
     func eip55OfficialVectorsAndStrictMixedCaseRejection() {
         let validVectors = [
@@ -33,7 +31,6 @@ struct ShieldedWalletPhase1Tests {
         #expect(ShieldedEIP55.validate("5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed") == .invalidFormat)
         #expect(ShieldedEIP55.validate("0xzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz") == .invalidFormat)
     }
-
     @Test("CONNECT parser enforces port 443 and extracts Proxy-Authorization circuit tags")
     func connectHeaderParserRejectsNon443AndExtractsCircuitTag() {
         let auth = Data("broadcast:7".utf8).base64EncodedString()
@@ -43,7 +40,6 @@ struct ShieldedWalletPhase1Tests {
         #expect(ShieldedWalletTunnel.parseConnect(in: Data("CONNECT ethereum-rpc.publicnode.com:80 HTTP/1.1\r\n".utf8)) == nil)
         #expect(ShieldedWalletTunnel.parseConnect(in: Data("GET / HTTP/1.1\r\n".utf8)) == nil)
     }
-
     @Test("Tor tunnel sends RFC 1928+1929 IsolateSOCKSAuth with unique per-op creds, ATYP=0x03 remote DNS, and relays bytes")
     func torTunnelPerformsSocks5IsolateAuthRemoteDNSAndRelaysBytes() async throws {
         let mock = try MockUnixSocks5Server(rejectAuth: false); defer { mock.stop() }
@@ -62,7 +58,6 @@ struct ShieldedWalletPhase1Tests {
         #expect(records[0].username.contains("sync:1")); #expect(records[1].username.contains("broadcast:2"))
         #expect(records[0].username != records[1].username); #expect(records[0].password != records[1].password)
     }
-
     @Test("Tor tunnel rejects non-allowlisted host with 403 Forbidden without dialing Tor")
     func torTunnelBlocksNonAllowlistedHostWith403WithoutTouchingTor() async throws {
         let mock = try MockUnixSocks5Server(rejectAuth: false); defer { mock.stop() }
@@ -70,7 +65,6 @@ struct ShieldedWalletPhase1Tests {
         let resp = try sendConnectOnly(port: tunnel.port, request: "CONNECT evil.example.com:443 HTTP/1.1\r\n\r\n")
         #expect(resp.contains("403 Forbidden")); #expect(mock.snapshotRecords().isEmpty)
     }
-
     @Test("Tor tunnel fails closed with 502 Bad Gateway when Tor socket is missing or rejects auth — zero clearnet fallback")
     func torTunnelFailsClosedWith502WhenTorUnavailable() async throws {
         let missingPath = "/tmp/cloak-sw-missing-tor-\(UUID().uuidString).sock"
@@ -80,7 +74,6 @@ struct ShieldedWalletPhase1Tests {
         let tunnelBroken = try await ShieldedWalletTunnel.start(allowing: ["ethereum-rpc.publicnode.com"], transport: .tor(socketPath: brokenTor.socketPath)); defer { tunnelBroken.stop() }
         #expect(try sendConnectOnly(port: tunnelBroken.port, request: "CONNECT ethereum-rpc.publicnode.com:443 HTTP/1.1\r\n\r\n").contains("502 Bad Gateway"))
     }
-
     @Test("Clipboard auto-clears secrets after delay, preserves unrelated user copies, and wipes immediately on lock")
     @MainActor
     func clipboardAutoClearAndChangeCountSafety() async throws {
@@ -99,7 +92,6 @@ struct ShieldedWalletPhase1Tests {
         clipboard.clearNowIfOwned(); #expect(backing.currentText == nil); #expect(backing.clearCalls == 2)
     }
 }
-
 @MainActor
 private final class MockPasteboardBacking: ShieldedPasteboardBacking {
     private(set) var changeCount = 0; private(set) var currentText: String?; private(set) var lastConcealed = false; private(set) var clearCalls = 0
@@ -107,13 +99,10 @@ private final class MockPasteboardBacking: ShieldedPasteboardBacking {
     func simulateExternalUserCopy(_ text: String) { changeCount += 1; currentText = text }
     func clear() { changeCount += 1; currentText = nil; clearCalls += 1 }
 }
-
 private struct Socks5Record: Sendable { let greeting: [UInt8]; let username, password, host: String; let atyp: UInt8; let port: UInt16 }
-
 private final class MockUnixSocks5Server: @unchecked Sendable {
     let socketPath: String; private let listenFD: Int32; private let rejectAuth: Bool
     private let lock = NSLock(); private var records: [Socks5Record] = []; private var stopped = false
-
     init(rejectAuth: Bool) throws {
         self.rejectAuth = rejectAuth; self.socketPath = "/tmp/csw-\(UUID().uuidString.prefix(12)).sock"; _ = unlink(socketPath)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0); guard fd >= 0 else { throw POSIXError(.EIO) }
@@ -125,11 +114,9 @@ private final class MockUnixSocks5Server: @unchecked Sendable {
         self.listenFD = fd
         Thread { [weak self] in self?.acceptLoop() }.start()
     }
-
     func snapshotRecords() -> [Socks5Record] { lock.lock(); defer { lock.unlock() }; return records }
     func stop() { lock.lock(); stopped = true; lock.unlock(); Darwin.shutdown(listenFD, SHUT_RDWR); Darwin.close(listenFD); _ = unlink(socketPath) }
     private func acceptLoop() { while true { let cfd = Darwin.accept(listenFD, nil, nil); if cfd < 0 { break }; handleClient(cfd); Darwin.close(cfd) } }
-
     private func handleClient(_ fd: Int32) {
         guard let greeting = readExact(fd, count: 3) else { return }
         writeAll(fd, [0x05, 0x02])
@@ -146,7 +133,6 @@ private final class MockUnixSocks5Server: @unchecked Sendable {
         var buf = [UInt8](repeating: 0, count: 1024); let n = Darwin.read(fd, &buf, buf.count)
         if n > 0 { writeAll(fd, Array("echo:".utf8) + buf[0..<n]) }
     }
-
     private func readExact(_ fd: Int32, count: Int) -> [UInt8]? {
         var out = [UInt8](repeating: 0, count: count), offset = 0
         while offset < count { let n = out.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress!.advanced(by: offset), count - offset) }; if n <= 0 { return nil }; offset += n }
@@ -157,7 +143,6 @@ private final class MockUnixSocks5Server: @unchecked Sendable {
         while offset < bytes.count { let n = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!.advanced(by: offset), bytes.count - offset) }; if n <= 0 { break }; offset += n }
     }
 }
-
 private func connectLoopback(port: UInt16) throws -> Int32 {
     let fd = socket(AF_INET, SOCK_STREAM, 0); guard fd >= 0 else { throw POSIXError(.EIO) }
     var tv = timeval(tv_sec: 5, tv_usec: 0)
@@ -168,14 +153,12 @@ private func connectLoopback(port: UInt16) throws -> Int32 {
     guard rc == 0 else { Darwin.close(fd); throw POSIXError(.ECONNREFUSED) }
     return fd
 }
-
 private func sendConnectOnly(port: UInt16, request: String) throws -> String {
     let fd = try connectLoopback(port: port); defer { Darwin.close(fd) }
     let reqBytes = Array(request.utf8); _ = reqBytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, reqBytes.count) }
     var buf = [UInt8](repeating: 0, count: 1024); let n = Darwin.read(fd, &buf, buf.count)
     return n > 0 ? String(decoding: buf[0..<n], as: UTF8.self) : ""
 }
-
 private func sendConnectAndPayload(port: UInt16, request: String, payload: String) throws -> (header: String, body: String) {
     let fd = try connectLoopback(port: port); defer { Darwin.close(fd) }
     let reqBytes = Array(request.utf8); _ = reqBytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, reqBytes.count) }

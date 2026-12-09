@@ -73,7 +73,7 @@ struct ShieldedWalletActionSheet: View {
                             Text(wallet.syncs > 0 ? "Syncing wallet balances…" : "Sync first to choose a token.").foregroundStyle(.secondary)
                             Spacer()
                             if wallet.syncs > 0 { ProgressView().controlSize(.small) }
-                            else { Button("Sync now") { wallet.sync() }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!wallet.online) }
+                            else { Button("Sync now") { wallet.sync() }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!wallet.online) }
                         }
                     } else { Picker("Token", selection: $tokenID) { ForEach(tokens) { Text(name(of: $0, among: tokens)).tag(Optional($0.id)) } } }
                     HStack {
@@ -285,7 +285,9 @@ struct ShieldedWalletActionSheet: View {
             defer { sends -= 1; if sends == 0 { step = nil } }
             do { transactions += try await wallet.send(review.quote) { step = $0 } }
             catch {
-                if error is ShieldedWalletFailure { self.review = nil }
+                let keepReview = (error is CancellationError)
+                    || ((error as? ShieldedWalletProblem)?.message == ShieldedWalletProblem.authenticationCancelled.message)
+                if !keepReview { self.review = nil }
                 show(error)
             }
         }

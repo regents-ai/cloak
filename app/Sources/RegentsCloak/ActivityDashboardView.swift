@@ -131,7 +131,7 @@ struct ActivityDashboardView: View {
             }
             Spacer()
             Button("Test firewall…") { showingFirewallTest = true }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.cloakProminent)
                 .arrivalPulse(.activityTimeline, cornerRadius: 7)
                 .tip("Run an interactive local test of secret blocking and PII masking with zero network traffic.")
             Button("Permissions", action: openPermissions)
@@ -259,7 +259,7 @@ struct FirewallTestSheet: View {
                         Spacer()
                         ForEach(SecretFirewallDemo.SamplePreset.allCases) { preset in
                             Button(preset.rawValue) { inputText = preset.text; runTest() }
-                                .buttonStyle(.bordered).controlSize(.mini)
+                                .buttonStyle(.cloakPush).controlSize(.mini)
                         }
                     }
                     TextEditor(text: $inputText)
@@ -323,7 +323,7 @@ struct FirewallTestSheet: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Done", action: onClose).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
         }
         .onAppear { if report == nil { runTest() } }
         .onExitCommand(perform: onClose)

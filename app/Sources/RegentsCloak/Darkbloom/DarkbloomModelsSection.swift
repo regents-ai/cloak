@@ -98,13 +98,13 @@ struct DarkbloomModelsSection: View {
             }
         } else if model.downloaded {
             if isSelected, mode.isOn, !mode.isModelServing(model) {
-                Button("Switch", action: onRequestSwitch).buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Switch", action: onRequestSwitch).buttonStyle(.cloakProminent).controlSize(.small)
             } else {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).tip("Downloaded").accessibilityLabel("Downloaded")
             }
         } else if isSelected {
             Button { mode.downloadModel(model.id) } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
-                .buttonStyle(.borderedProminent).controlSize(.small)
+                .buttonStyle(.cloakProminent).controlSize(.small)
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.accentColor, lineWidth: flashDownload ? 2 : 0).padding(-3).opacity(flashDownload ? 1 : 0))
                 .animation(reduceMotion ? nil : Motion.quick, value: flashDownload)
         } else {

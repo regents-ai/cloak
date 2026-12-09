@@ -501,6 +501,8 @@ dependencies = [
  "reqwest",
  "ring",
  "rusqlite",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2",

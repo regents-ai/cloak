@@ -248,12 +248,72 @@ impl DoorState {
     pub fn config(&self) -> CloakConfig { self.inner.lock().unwrap().config.clone() }
     pub fn update_config(&self, f: impl FnOnce(&mut CloakConfig)) -> CloakConfig { let mut g = self.inner.lock().unwrap(); f(&mut g.config); g.config.clone() }
     pub fn spend_snapshot(&self) -> SpendSnapshot { self.inner.lock().unwrap().spend_ledger.snapshot(Utc::now()) }
+    pub(crate) fn authorize_direct_spend(&self, quote: &SpendQuote, policy: &SpendPolicy, now: chrono::DateTime<Utc>) -> SpendDecision {
+        self.inner.lock().unwrap().spend_ledger.authorize(quote, policy, None, None, None, now)
+    }
+    pub(crate) fn settle_direct_spend(&self, reservation_id: Uuid, actual_micro_usd: u64, tx_hash: Option<String>, cost_source: SpendCostSource) {
+        self.inner.lock().unwrap().spend_ledger.settle_detailed(reservation_id, actual_micro_usd, None, tx_hash, Some(cost_source), None, None);
+    }
+    pub(crate) fn release_direct_spend(&self, reservation_id: Uuid, failed: bool) {
+        self.inner.lock().unwrap().spend_ledger.release(reservation_id, failed);
+    }
+    pub(crate) fn mark_direct_spend_ambiguous(&self, reservation_id: Uuid) {
+        self.inner.lock().unwrap().spend_ledger.mark_ambiguous(reservation_id);
+    }
     pub fn all_spend_receipts(&self) -> Vec<SpendReceipt> { self.inner.lock().unwrap().spend_ledger.all_receipts() }
     pub fn clear_spend_receipts(&self) { self.inner.lock().unwrap().spend_ledger.clear_history(); }
     pub fn quarantined_spend_ledger(&self) -> Option<PathBuf> { self.inner.lock().unwrap().spend_ledger.quarantined_file_path().map(Path::to_path_buf) }
     pub fn recover_corrupt_spend_ledger(&self, carry_forward_micro_usd: u64) -> Option<String> {
         self.inner.lock().unwrap().spend_ledger.acknowledge_and_reset_corrupt_ledger(carry_forward_micro_usd, Utc::now()).map(|p| p.to_string_lossy().into_owned())
     }
+}
+
+impl cloak_core::orbio::OrbioSpendSink for DoorState {
+    fn authorize(
+        &self,
+        quote: &SpendQuote,
+        policy: &cloak_core::SpendPolicy,
+        now: chrono::DateTime<Utc>,
+    ) -> SpendDecision {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spend_ledger
+            .authorize(quote, policy, None, None, None, now)
+    }
+
+    fn release(&self, reservation_id: Uuid, failed: bool) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spend_ledger
+            .release(reservation_id, failed);
+    }
+
+    fn mark_ambiguous(&self, reservation_id: Uuid, source: Option<SpendCostSource>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match source {
+            Some(s) => g.spend_ledger.mark_ambiguous_with_source(reservation_id, s),
+            None => g.spend_ledger.mark_ambiguous(reservation_id),
+        }
+    }
+
+    fn settle(
+        &self,
+        reservation_id: Uuid,
+        actual_micro_usd: u64,
+        source: SpendCostSource,
+        tx_hash: Option<String>,
+    ) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spend_ledger
+            .settle_detailed(reservation_id, actual_micro_usd, None, tx_hash, Some(source), None, None);
+    }
+}
+
+impl DoorState {
     pub fn create_app(&self, name: impl Into<String>) -> CreatedAppResponse {
         let clean = name.into().trim().to_string();
         let one_time_api_key = generate_app_api_key();
@@ -424,6 +484,9 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
         DoorRoute::PrimeInference => "prime_unavailable", DoorRoute::OpenRouter => "openrouter_unavailable",
         DoorRoute::Engy => "engy_unavailable", DoorRoute::DeepInfra => "deepinfra_unavailable",
         DoorRoute::AkashMl => "akashml_unavailable", DoorRoute::Chutes => "chutes_unavailable",
+        DoorRoute::OrbioIncognito => "orbio_incognito_unavailable", DoorRoute::OrbioGateway => "orbio_gateway_unavailable",
+        DoorRoute::OpenGradientPrivate => "opengradient_private_unavailable",
+        DoorRoute::OpenGradientVerified => "opengradient_verified_unavailable",
     }
 }
 
@@ -457,7 +520,9 @@ fn effective_model(route: DoorRoute, ordered: &[String], forced: Option<&str>, a
         DoorRoute::Venice => pick.ok_or_else(|| miss("venice_unavailable", "Venice lists no private models right now.")),
         DoorRoute::Surplus => pick.ok_or_else(|| miss("surplus_unavailable", "Surplus Intelligence lists no models right now.")),
         DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
-        | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => {
+        | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
+        | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
+        | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => {
             pick.ok_or_else(|| miss(unavailable_code(route), &format!("{} lists no models right now.", route.provider_name())))
         }
         DoorRoute::Tempo | DoorRoute::Zkapi if anthropic => pick.ok_or_else(|| DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", "The provider lists no models right now.")),
@@ -756,14 +821,18 @@ fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<A
         (DoorRoute::Local, vec![DoorRoute::Local])
     } else {
         let primary = policy.route.unwrap_or(default_route);
-        let failover = if g.config.smart_auto_failover {
-            g.provider_health.failover(primary, g.config.smart_private_preset, g.config.security_profile(), Instant::now())
-        } else { Vec::new() };
-        let mut cands = vec![primary];
-        for r in policy.allowed_alternatives.iter().copied().chain(failover) {
-            if !cands.contains(&r) { cands.push(r); }
+        if primary == DoorRoute::OrbioIncognito {
+            (primary, vec![primary])
+        } else {
+            let failover = if g.config.smart_auto_failover {
+                g.provider_health.failover(primary, g.config.smart_private_preset, g.config.security_profile(), Instant::now())
+            } else { Vec::new() };
+            let mut cands = vec![primary];
+            for r in policy.allowed_alternatives.iter().copied().chain(failover) {
+                if !cands.contains(&r) { cands.push(r); }
+            }
+            (primary, cands)
         }
-        (primary, cands)
     };
     let eff = g.config.effective_door_model(policy.project_id);
     Ok(AdmittedApp {
@@ -1132,6 +1201,10 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 (DoorRoute::DeepInfra, _) => (SpendFundingKind::AccountCredit, None, "deepinfra", "DeepInfra credits"),
                 (DoorRoute::AkashMl, _) => (SpendFundingKind::AccountCredit, None, "akashml", "AkashML credits"),
                 (DoorRoute::Chutes, _) => (SpendFundingKind::AccountCredit, None, "chutes", "Chutes credits"),
+                (DoorRoute::OrbioIncognito, _) => (SpendFundingKind::AccountCredit, None, "orbio_incognito", "Orbio USD"),
+                (DoorRoute::OrbioGateway, _) => (SpendFundingKind::AccountCredit, None, "orbio_gateway", "Orbio USD"),
+                (DoorRoute::OpenGradientPrivate, _) => (SpendFundingKind::AccountCredit, None, "opengradient_private", "OpenGradient account"),
+                (DoorRoute::OpenGradientVerified, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "opengradient_verified", "OPG"),
                 (DoorRoute::Tempo | DoorRoute::Local, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Tempo), "boundless", "USDC.e"),
             };
             let policy = g.config.spend_policy.clone();
@@ -1198,7 +1271,14 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
         return err.into_http_response(anthropic);
     }
-    let is_streaming_compat = streaming && matches!(wire, WireFormat::ChatCompletions) && matches!(route, DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes);
+    if route == DoorRoute::OrbioIncognito && streaming {
+        if let Some(res_id) = reservation_id { state.inner.lock().unwrap().spend_ledger.release(res_id, false); }
+        if let Some(ref mut ph) = perm_hold { ph.release(); }
+        let err = DoorFailure::new(StatusCode::UNPROCESSABLE_ENTITY, "capability_unsupported", "Orbio Incognito does not support streaming (`stream: true`). Select Orbio Gateway explicitly for streaming.");
+        log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
+        return err.into_http_response(anthropic);
+    }
+    let is_streaming_compat = streaming && matches!(wire, WireFormat::ChatCompletions) && matches!(route, DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::OrbioGateway);
     if is_streaming_compat {
         let map = shield_policy.mask_entities.then(|| state.inner.lock().unwrap().redaction_maps.get(&session_key).cloned()).flatten();
         let mut rx = match state.upstream.complete_stream(route, outbound_bytes, &identity, map).await {

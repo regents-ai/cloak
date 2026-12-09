@@ -39,7 +39,7 @@ struct DownloadSection: View {
                 if download.isUnderWay { Button("Pause") { download.pause() } }
                 else {
                     Button(download.done > 0 ? "Continue" : "Download") { download.start() }
-                        .buttonStyle(.borderedProminent).disabled(download.blocked != nil)
+                        .buttonStyle(.cloakProminent).disabled(download.blocked != nil)
                 }
             }
         }

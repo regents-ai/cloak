@@ -83,6 +83,11 @@ final class OfflineDataManager {
 
     func download(_ dataset: OfflineDataset, upTo level: Int) {
         guard tasks[dataset.id] == nil else { return }
+        let profile = AppSettings.securityProfile(in: defaults)
+        guard profile == .privateCloud else {
+            errors[dataset.id] = "Offline data downloads use direct HTTPS and are paused under \(profile.title). Switch Connections to All modes to download."
+            return
+        }
         let targetLevel = min(max(level, dataset.minLevel), dataset.maxLevel)
         setSelectedLevel(targetLevel, for: dataset); errors[dataset.id] = nil
         let missing = missingFiles(for: dataset, upTo: targetLevel)
@@ -155,6 +160,15 @@ final class OfflineDataManager {
     }
 
     nonisolated private static func extractTarGz(archive: URL, into directory: URL) throws {
+        let modeList = Process(); modeList.executableURL = URL(filePath: "/usr/bin/tar"); modeList.arguments = ["-tvzf", archive.path]
+        let modeOut = Pipe(); modeList.standardOutput = modeOut; try modeList.run()
+        let modeText = String(data: modeOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""; modeList.waitUntilExit()
+        guard modeList.terminationStatus == 0 else { throw offlineError(Int(modeList.terminationStatus), "Couldn't inspect \(archive.lastPathComponent).") }
+        for line in modeText.split(whereSeparator: \.isNewline) {
+            guard let first = line.first, first == "-" || first == "d" else {
+                throw offlineError(1, "Refused a link or special entry in \(archive.lastPathComponent).")
+            }
+        }
         let list = Process(); list.executableURL = URL(filePath: "/usr/bin/tar"); list.arguments = ["-tzf", archive.path]
         let listOut = Pipe(); list.standardOutput = listOut; try list.run()
         let listed = String(data: listOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""; list.waitUntilExit()

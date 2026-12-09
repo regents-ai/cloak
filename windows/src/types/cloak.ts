@@ -2,7 +2,7 @@
 export type SecurityProfile = "localOnly" | "anonCloud" | "privateCloud";
 export type FirewallPreset = "standard" | "strict" | "paranoid";
 export type FirewallRewriteMode = "review" | "automatic" | "off";
-export type DoorRoute = "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes";
+export type DoorRoute = "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "orbio_incognito" | "orbio_gateway" | "opengradient_private" | "opengradient_verified";
 export type TripwireDecision = "block" | "scrubAndSend" | "rerouteLocal";
 export type ProjectRoutePreference = "keepCurrent" | DoorRoute;
 export type ChatAttachmentKind = "text" | "pdf" | "document" | "image" | "audio" | "video";
@@ -12,7 +12,7 @@ export type VenicePays = "wallet" | "key";
 export type ProofFreshness = "everyMessage" | "tenMinutes" | "oneHour";
 export type FreeMemory = "twoMinutes" | "fiveMinutes" | "fifteenMinutes" | "oneHour" | "never";
 export type SmartPrivatePreset = "fast" | "coding" | "reasoning";
-export type VaultWalletKind = "tempo" | "venice" | "surplus" | "arc" | "zkapi";
+export type VaultWalletKind = "tempo" | "venice" | "surplus" | "arc" | "opengradient" | "zkapi";
 export type BridgeAsset = "arcUSDC" | "baseUSDC" | "tempoUSDCe" | "ethereumETH";
 export type StopPart = "tor" | "vm";
 export type VoiceNoteSource = "liveMic" | "importedAudio";
@@ -317,7 +317,7 @@ export interface TaskmarketSnapshotDto {
 export const RESPONSE_EFFORT_META: Record<ResponseEffort, { title: string; detail: string }> = { low: { title: "Quick", detail: "Brief reasoning for quick everyday replies" }, medium: { title: "Standard", detail: "Standard reasoning for everyday coding and writing" }, high: { title: "Thorough", detail: "Thorough reasoning for hard math, debugging, and architecture" } };
 export const FREE_MEMORY_OPTS: Array<{ value: FreeMemory; label: string }> = [{ value: "twoMinutes", label: "2 min" }, { value: "fiveMinutes", label: "5 min" }, { value: "fifteenMinutes", label: "15 min" }, { value: "oneHour", label: "1 hour" }, { value: "never", label: "Never" }];
 export const PROOF_FRESHNESS_OPTS: Array<{ value: ProofFreshness; label: string }> = [{ value: "everyMessage", label: "Every message" }, { value: "tenMinutes", label: "10 minutes" }, { value: "oneHour", label: "1 hour" }];
-export const VAULT_WALLET_KIND_META: Record<VaultWalletKind, { label: string; asset: string }> = { tempo: { label: "Tempo", asset: "USDC.e on Tempo" }, venice: { label: "Venice", asset: "USDC on Base" }, surplus: { label: "Surplus", asset: "USDC on Base (isolated)" }, arc: { label: "Arc", asset: "USDC on Arc Mainnet" }, zkapi: { label: "zkAPI", asset: "ETH on Ethereum Mainnet" } };
+export const VAULT_WALLET_KIND_META: Record<VaultWalletKind, { label: string; asset: string }> = { tempo: { label: "Tempo", asset: "USDC.e on Tempo" }, venice: { label: "Venice", asset: "USDC on Base" }, surplus: { label: "Surplus", asset: "USDC on Base (isolated)" }, arc: { label: "Arc", asset: "USDC on Arc Mainnet" }, opengradient: { label: "OpenGradient", asset: "$OPG + ETH gas on Base (isolated)" }, zkapi: { label: "zkAPI", asset: "ETH on Ethereum Mainnet" } };
 const usdBridge = (displayName: string, shortLabel: string, symbol: string, gasSummary: string) => ({ displayName, shortLabel, symbol, isUsdStablecoin: true, gasSummary, presets: ["5", "10", "25"] });
 export const BRIDGE_ASSET_META: Record<BridgeAsset, { displayName: string; shortLabel: string; symbol: string; isUsdStablecoin: boolean; gasSummary: string; presets: string[] }> = {
   arcUSDC: usdBridge("Arc · USDC", "Arc", "USDC", "Paid in Arc USDC, no ETH needed"), baseUSDC: usdBridge("Base · USDC (Venice)", "Base", "USDC", "Gasless EIP-3009 permit ($0.00 Base ETH needed)"),
@@ -341,6 +341,10 @@ export const DOOR_ROUTE_META: Record<DoorRoute, { label: string; shortLabel: str
   prime_inference: { label: "Prime Inference", shortLabel: "Prime" }, openrouter: { label: "OpenRouter", shortLabel: "OpenRouter" },
   engy: { label: "Engy (SN53)", shortLabel: "Engy" }, deepinfra: { label: "DeepInfra", shortLabel: "DeepInfra" },
   akashml: { label: "AkashML", shortLabel: "AkashML" }, chutes: { label: "Chutes (SN64)", shortLabel: "Chutes" },
+  orbio_incognito: { label: "Orbio Incognito", shortLabel: "Orbio (Incognito)" },
+  orbio_gateway: { label: "Orbio Gateway", shortLabel: "Orbio" },
+  opengradient_private: { label: "OpenGradient Private", shortLabel: "OG Private" },
+  opengradient_verified: { label: "OpenGradient Verified", shortLabel: "OG Verified" },
 };
 export const AI_PROFILE_CATEGORIES: Array<{ id: AiProfileCategory; title: string; hint: string }> = (
   [["about_me", "About Me", "Role, background, and domain expertise."], ["how_i_work", "How I Work", "Communication style, tools, and formatting preferences."], ["my_projects", "My Projects", "Active workstreams, repos, and long-term goals."], ["what_ive_learned", "What I've Learned", "Notes, principles, and reusable references."], ["my_instructions", "My Instructions", "Standing rules for Local AI responses."]] as const
@@ -349,7 +353,7 @@ export const AI_PROFILE_CATEGORIES: Array<{ id: AiProfileCategory; title: string
 export const modelFixTitle = (fix: "download" | "repair", downloading: boolean) => downloading ? "Downloading Model…" : fix === "repair" ? "Repair Model" : "Download Model";
 export const firstStop = (s: Phase3RuntimeStatusDto): { part: StopPart; stop: Stop } | null => s.torStop ? { part: "tor", stop: s.torStop } : s.vmStop ? { part: "vm", stop: s.vmStop } : null;
 export const routeAllowedInProfile = (route: DoorRoute, profile: SecurityProfile) => route === "local" || (route === "zkapi" ? profile !== "localOnly" : profile === "privateCloud");
-export const routeRewords = (route: DoorRoute) => route === "zkapi" || route === "venice" || route === "tempo" || route === "surplus";
+export const routeRewords = (route: DoorRoute) => route === "zkapi" || route === "venice" || route === "tempo" || route === "surplus" || route === "opengradient_verified";
 export const enforcesPromptRewriting = (profile: SecurityProfile) => profile === "anonCloud";
 
 const DIGITS = /^\d+$/;
@@ -359,15 +363,23 @@ function microsFromDigits(whole: string, frac: string): number | null {
   const m = BigInt(whole) * 1_000_000n + BigInt(frac.padEnd(6, "0"));
   return m <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(m) : null;
 }
+const USD_FMT = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const USD_TINY_FMT = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 4, maximumFractionDigits: 4 });
+const RTF = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const DATE_MED = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 export const formatMicroUsd = (microUsd: number): string => {
   if (!Number.isFinite(microUsd)) return "$0.00";
   const sign = microUsd < 0 ? "-" : "", d = Math.abs(microUsd) / 1_000_000;
-  return d === 0 ? "$0.00" : d < 0.0001 ? `${sign}<$0.0001` : `${sign}$${d.toFixed(d < 0.01 ? 4 : 2)}`;
+  return d === 0 ? "$0.00" : d < 0.0001 ? `${sign}<$0.0001` : `${sign}${(d < 0.01 ? USD_TINY_FMT : USD_FMT).format(d)}`;
 };
 export const parseUsdToMicro = (raw: string): number | null => { const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(raw.trim().replace(/^\$/, "")); return m ? microsFromDigits(m[1], m[2] ?? "") : null; };
 export const parseArcUsd = (raw: string): number | null => { const t = raw.trim().replace(/^\$/, "").replaceAll(",", ""), p = t.split("."); return !t || p.length > 2 ? null : microsFromDigits(p[0] || "0", p[1] ?? ""); };
 export const parseTopUpUsd = (raw: string): number | null => { const p = raw.trim().replace(/^\$/, "").split("."), m = p.length <= 2 ? microsFromDigits(p[0], p[1] ?? "") : null; return m && m > 0 ? m : null; };
-export const exactUsd = (micros: number): string => (!Number.isFinite(micros) ? "$0.00" : ((s) => `$${Math.floor(s / 1_000_000)}.${String(s % 1_000_000).padStart(6, "0").replace(/0{1,4}$/, "")}`)(Math.max(0, Math.trunc(micros))));
+export const exactUsd = (micros: number): string => {
+  if (!Number.isFinite(micros) || micros <= 0) return "$0.00";
+  const s = Math.trunc(micros), whole = Math.floor(s / 1_000_000).toLocaleString("en-US"), frac = String(s % 1_000_000).padStart(6, "0").replace(/0{1,4}$/, "");
+  return `$${whole}.${frac}`;
+};
 export const dollarsToCents = (d: number): string => (!Number.isFinite(d) ? "$0.00" : d > 0 && d < 0.01 ? "<$0.01" : d < 0 && d > -0.01 ? "-<$0.01" : d.toLocaleString("en-US", { style: "currency", currency: "USD" }));
 export function ethText(wei: string, up = false): string | null {
   if (!DIGITS.test(wei)) return null;
@@ -401,10 +413,26 @@ export function zkapiQuoteDollars(quote: ZkApiQuote, wei: string): number | null
   const principal = BigInt(quote.principalWei);
   return principal === 0n ? null : Number((BigInt(quote.inputMicroUsd) * BigInt(wei) * 1_000n) / principal) / 1e9;
 }
+export interface OrbioAccountKeyInfoDto { balanceUsd: number | null; usageUsd: number | null; limitUsd: number | null; appFeeBps: number | null; label: string | null; scopes: string[]; checkedAt: string; }
+export interface OrbioConnectionStatusDto { state: "disconnected" | "connected" | "suspendedByProfile" | "refreshUncertain" | "revoked"; allowedInCurrentProfile: boolean; profileNotice: string | null; clientId: string; grantedScopes: string[]; expiresAtUnix: number | null; keyInfo: OrbioAccountKeyInfoDto | null; uncertainReason: string | null; }
+export interface OrbioEvidenceScopeDto { provider: "phala" | "near" | "orbio-private"; softwareTrust: string; keySource: string; upstreamEvidence: string; composePinned: boolean; keyCustodyAppraised: boolean; honestyNote: string; }
+export interface OrbioVerificationReceiptDto { operationId: string; receiptId: string | null; servingProvider: string; model: string; protocol: string; outcome: string; scope: OrbioEvidenceScopeDto; attestationChecks: string[]; receiptChecks: string[]; promptTokens: number | null; completionTokens: number | null; costStatus: string; chargeNotice: string | null; recordedAt: string; }
+export interface OrbioSuiteStatusDto { connection: OrbioConnectionStatusDto; incognitoWorkerReady: boolean; incognitoWorkerDetail: string; torQualified: boolean; recentReceipts: OrbioVerificationReceiptDto[]; unresolvedOperations: number; }
+export interface OrbioPrivateModelDto { provider: "phala" | "near" | "orbio-private"; id: string; name: string; contextLength: number | null; maxOutputTokens: number | null; inputUsdPerMtok: number | null; outputUsdPerMtok: number | null; }
+export interface OrbioGatewayModelDto { id: string; name: string; contextLength: number | null; supportsTools: boolean; supportsVision: boolean; inputUsdPerMtok: number | null; outputUsdPerMtok: number | null; }
+export interface OrbioPrivateTextResultDto { operationId: string; provider: string; model: string; text: string; reasoning: string | null; receipt: OrbioVerificationReceiptDto; }
+export interface OrbioToolSpecDto { name: string; description: string; category: string; requiresSocialScope: boolean; requiresPublishConsent: boolean; estimatedCostMicroUsd: number | null; }
+export interface OrbioInfraToolSpecDto { name: string; description: string; mutatesRemoteState: boolean; requiresExpiryConsent: boolean; }
+
 export const formatMicroUsdInput = (microUsd: number) => (microUsd / 1_000_000).toFixed(2);
 export const formatRelativeTime = (iso: string): string => {
   const parsed = Date.parse(iso);
-  if (!Number.isFinite(parsed)) return "Unknown";
-  const s = Math.floor((Date.now() - parsed) / 1000);
-  return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
+  if (!Number.isFinite(parsed) || parsed <= 0) return "Unknown";
+  const diffSec = Math.round((parsed - Date.now()) / 1000), abs = Math.abs(diffSec);
+  if (diffSec > 0 && diffSec <= 300) return "just now";
+  if (abs < 60) return "just now";
+  if (abs < 3600) return RTF.format(Math.trunc(diffSec / 60), "minute");
+  if (abs < 86400) return RTF.format(Math.trunc(diffSec / 3600), "hour");
+  if (abs < 7 * 86400) return RTF.format(Math.trunc(diffSec / 86400), "day");
+  return DATE_MED.format(new Date(parsed));
 };

@@ -29,8 +29,9 @@ struct ChatProviderModelPicker: View {
             serverModels = nil
             showingModels.toggle()
         } label: {
-            Label("Models", systemImage: "square.stack").labelStyle(.iconOnly)
+            Label("Models", systemImage: "square.stack").labelStyle(.iconOnly).frame(width: 26, height: 26)
         }
+        .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93))
         .disabled(!chat.isOpen)
         .accessibilityLabel("Choose \(providerName) model")
         .tip("Choose a model on \(providerName)")

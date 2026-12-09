@@ -390,7 +390,7 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
     ));
 
     // Case B: Builder returns valid aggregate -> ReturnedAggregateVerified
-    let valid_agg = build_mock_aggregate_proof_hex(&spec, &[deps_hex.clone()], b"valid-proof");
+    let valid_agg = build_mock_aggregate_proof_hex(&spec, std::slice::from_ref(&deps_hex), b"valid-proof");
     let with_agg = MockTransport {
         ack: AggregatorAck {
             receipt_id: "rcpt-002".to_string(),

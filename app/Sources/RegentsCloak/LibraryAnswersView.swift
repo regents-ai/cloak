@@ -78,7 +78,7 @@ struct LibraryAnswersView: View {
             Text("No Folders").font(.title3.weight(.semibold))
             Text("Drop a folder of contracts, notes, or PDFs here, or choose Add Folder. Documents stay on this Mac and hidden files such as .env are never indexed.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
-            Button("Add Folder…") { pickingFolder = true }.buttonStyle(.borderedProminent)
+            Button("Add Folder…") { pickingFolder = true }.buttonStyle(.cloakProminent)
                 .arrivalPulse(.libraryAddOrSearch, cornerRadius: 8)
         }
         .padding(28).frame(maxWidth: .infinity, minHeight: 240)
@@ -166,7 +166,7 @@ struct LibraryAnswersView: View {
             .arrivalPulse(.libraryAddOrSearch, cornerRadius: 8)
             Button("Find Passages", action: search).disabled(!canSearch)
                 .tip(trimmedQuery.isEmpty ? "Enter a search phrase first." : "Search indexed passages in approved folders.")
-            Button("Ask Local Model", action: ask).buttonStyle(.borderedProminent).disabled(!canAsk)
+            Button("Ask Local Model", action: ask).buttonStyle(.cloakProminent).disabled(!canAsk)
                 .tip(trimmedQuery.isEmpty ? "Enter a question first." : (!canAsk ? "Download or enable a built-in Local model (or Apple Intelligence) to answer with citations." : "Answer using citations from your approved folders on this Mac."))
             if searching || asking { Button("Stop", action: cancelWork).keyboardShortcut(.cancelAction) }
         }
@@ -177,7 +177,7 @@ struct LibraryAnswersView: View {
             HStack(spacing: 6) {
                 Text("Try:").font(.caption).foregroundStyle(.secondary)
                 ForEach(Self.starterPrompts, id: \.self) { prompt in
-                    Button(prompt) { activeQuery = prompt; query = prompt; search() }.buttonStyle(.bordered).controlSize(.small)
+                    Button(prompt) { activeQuery = prompt; query = prompt; search() }.buttonStyle(.cloakPush).controlSize(.small)
                 }
                 Spacer()
             }
@@ -411,7 +411,7 @@ struct WorkspaceModelNotice: View {
                 HStack(spacing: 6) {
                     if let download = chat.answerDownload, download.fits, download.state != .installed, !download.isUnderWay {
                         Button("Download") { chat.settings.answerModel = download.model.name; download.start() }
-                            .controlSize(.small).buttonStyle(.borderedProminent)
+                            .controlSize(.small).buttonStyle(.cloakProminent)
                     }
                     Button("Models…", action: openModels).controlSize(.small)
                 }

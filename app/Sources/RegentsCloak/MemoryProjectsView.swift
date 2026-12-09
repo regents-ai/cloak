@@ -79,7 +79,7 @@ struct MemoryProjectsView: View {
                     memoryStatus = ("Checkpoint failed", .attention)
                 }
             }
-            Button("History…") { showingHistory = true }.buttonStyle(.borderedProminent)
+            Button("History…") { showingHistory = true }.buttonStyle(.cloakProminent)
         }
     }
 
@@ -132,7 +132,7 @@ struct MemoryProjectsView: View {
                 memoryEditor("About You (USER.md)", text: $userMemory, limit: LocalMemoryStore.userLimit, minH: 84, maxH: 120)
                 memoryEditor("Notes (MEMORY.md)", text: $notesMemory, limit: LocalMemoryStore.memoryLimit, minH: 100, maxH: 160)
                 HStack(spacing: 8) {
-                    Button("Save Memory", action: saveMemory).buttonStyle(.borderedProminent).controlSize(.small).disabled(!memoryDirty)
+                    Button("Save Memory", action: saveMemory).buttonStyle(.cloakProminent).controlSize(.small).disabled(!memoryDirty)
                     if memoryStore.hasHermesMemories { Button("Import Hermes", action: importHermes).controlSize(.small) }
                     Button("Open Folder", action: openMemoryFolder).controlSize(.small)
                     Spacer()

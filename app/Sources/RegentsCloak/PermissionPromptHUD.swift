@@ -195,7 +195,7 @@ private struct PermissionPromptHUDView: View {
                     }.controlSize(.small).disabled(missingCategories)
                     Button("Allow for 1 hour") {
                         decide(.allowForOneHour(categories: state.selectedCategories, inferenceBudgetMicroUSD: state.selectedInferenceBudgetMicroUSD))
-                    }.buttonStyle(.borderedProminent).controlSize(.small).disabled(missingCategories)
+                    }.buttonStyle(.cloakProminent).controlSize(.small).disabled(missingCategories)
                 }
             }
             .padding(14)

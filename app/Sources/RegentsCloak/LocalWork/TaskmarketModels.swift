@@ -203,7 +203,25 @@ enum TaskmarketHelpers {
         let addr = resp["withdrawalAddress"] as? String; return (clean, addr)
     }
     static func nonEmpty(_ s: String) -> String? { let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? nil : trimmed }
-    static func parseMicro(_ s: String) -> UInt64 { UInt64(((Double(s.trimmingCharacters(in: .whitespaces)) ?? 0) * 1_000_000).rounded()) }
+    static func parseMicro(_ s: String) -> UInt64 {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let d = Double(trimmed), d.isFinite, d > 0 else { return 0 }
+        let scaled = (d * 1_000_000).rounded()
+        guard scaled.isFinite, scaled >= 0 else { return 0 }
+        let maxSafe = Double(UInt64.max).nextDown
+        if scaled >= maxSafe { return UInt64.max }
+        return UInt64(scaled)
+    }
+    static func parseDurationHours(_ s: String, defaultHours: Double = 24, maxHours: Double = 87_600) -> Double {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let d = Double(trimmed), d.isFinite, d > 0 else { return defaultHours }
+        return min(maxHours, max(1.0 / 3600.0, d))
+    }
+    static func parseDurationSeconds(_ s: String, defaultHours: Double = 24) -> UInt64 {
+        let secs = (parseDurationHours(s, defaultHours: defaultHours) * 3600.0).rounded()
+        guard secs.isFinite, secs >= 1 else { return UInt64(defaultHours * 3600.0) }
+        return UInt64(min(secs, 87_600.0 * 3600.0))
+    }
     static func formatMicro(_ v: UInt64) -> String { ArcUSDC(microUnits: v).formattedUSD }
     static func formatSignedMicro(_ v: Int64) -> String { (v < 0 ? "-" : "") + ArcUSDC(microUnits: UInt64(v.magnitude)).formattedUSD }
     static func formatWei(_ wei: String) -> String { String(format: "%.4f", (Double(wei) ?? 0) / 1e18) }

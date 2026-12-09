@@ -40,7 +40,7 @@ struct ShieldedChainPickerStrip: View {
                         }.padding(.horizontal, 10).padding(.vertical, 7)
                             .background(sel ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(sel ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.09), lineWidth: sel ? 1.5 : 1))
-                    }.buttonStyle(.plain).accessibilityElement(children: .ignore).accessibilityLabel(chain.name)
+                    }.buttonStyle(.tactile(cornerRadius: 8, pressScale: 0.97, hoverOpacity: 0.07, suppressHover: sel)).accessibilityElement(children: .ignore).accessibilityLabel(chain.name)
                         .accessibilityValue("\(chain.hasNativeRailgunPool ? "Native shielded pool" : "Cross-chain destination"), rails \(rails)\(chain.isTestnet ? ", test funds" : "")")
                         .accessibilityAddTraits(sel ? [.isSelected] : [])
                 }
@@ -175,7 +175,7 @@ struct ShieldedPrivateSwapView: View {
             HStack {
                 if isSubmitting { ProgressView().controlSize(.small); Text(isAuthenticating ? "Waiting for Touch ID…" : "Submitting verified swap…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
-                Button("Confirm with Touch ID") { confirmSwap(quote: quote, request: currentRequest) }.buttonStyle(.borderedProminent).disabled(!verification.isApproved || isSubmitting)
+                Button("Confirm with Touch ID") { confirmSwap(quote: quote, request: currentRequest) }.buttonStyle(.cloakProminent).disabled(!verification.isApproved || isSubmitting)
             }
         }
     }
@@ -278,9 +278,9 @@ struct ShieldedFundPrivateAIView: View {
                 HStack(spacing: 8) {
                     ForEach(selectedTarget.presetSourceAmounts, id: \.self) { p in
                         if amountText.trimmingCharacters(in: .whitespacesAndNewlines) == p {
-                            Button("\(p) \(sourceSymbol)") { amountText = p; invalidateQuote() }.controlSize(.small).buttonStyle(.borderedProminent)
+                            Button("\(p) \(sourceSymbol)") { amountText = p; invalidateQuote() }.controlSize(.small).buttonStyle(.cloakProminent)
                         } else {
-                            Button("\(p) \(sourceSymbol)") { amountText = p; invalidateQuote() }.controlSize(.small).buttonStyle(.bordered)
+                            Button("\(p) \(sourceSymbol)") { amountText = p; invalidateQuote() }.controlSize(.small).buttonStyle(.cloakPush)
                         }
                     }
                     Spacer()
@@ -359,7 +359,7 @@ struct ShieldedFundPrivateAIView: View {
             HStack {
                 if isSubmitting { ProgressView().controlSize(.small); Text(isAuthenticating ? "Waiting for Touch ID…" : "Funding \(quote.target.shortTitle)…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
-                Button("Fund \(quote.target.shortTitle) with Touch ID") { confirmFunding(quote: quote, request: currentRequest) }.buttonStyle(.borderedProminent).disabled(!verification.isApproved || isSubmitting)
+                Button("Fund \(quote.target.shortTitle) with Touch ID") { confirmFunding(quote: quote, request: currentRequest) }.buttonStyle(.cloakProminent).disabled(!verification.isApproved || isSubmitting)
             }
         }
     }
@@ -437,8 +437,8 @@ private struct PrivateAITargetCard: View {
                     }
                     Text(target.subtitle).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 }
-            }.padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).opacity(isAllowed ? 1 : 0.6)
-        }.buttonStyle(.plain).accessibilityElement(children: .ignore).accessibilityLabel(target.title)
+            }.padding(.horizontal, 8).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).opacity(isAllowed ? 1 : 0.6)
+        }.buttonStyle(.tactile(cornerRadius: 8, pressScale: 0.985, hoverOpacity: 0.07)).accessibilityElement(children: .ignore).accessibilityLabel(target.title)
             .accessibilityValue(isAllowed ? target.subtitle : "Blocked by current security profile. \(target.subtitle)").accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }

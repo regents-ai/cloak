@@ -29,7 +29,7 @@ use cloak_wallet::{
 };
 use serde_json::{Value, json};
 use support::{
-    BASE_PUBLIC_RPC, EnvGuard, SEPOLIA_PUBLIC_RPC, circuit_files_json, curl_rpc,
+    BASE_PUBLIC_RPC, EnvGuard, SEPOLIA_PUBLIC_RPC, base_fork_rpc_url, circuit_files_json, curl_rpc,
     default_pp_cache_dir, encode_erc20_word_call, find_node_bin, fork_max_fee, parse_u256_hex,
     parse_u64_hex, sign_eip1559_raw, sign_pp_derivation, spawn_anvil_fork, spawn_connect_proxy,
     temp_dir, wait_for_mined_receipt, worker_script_path,
@@ -145,7 +145,7 @@ async fn gate1_sepolia_live_fork_real_groth16_deposit_mined_onchain_and_relayer_
 
 #[tokio::test]
 async fn phase2_base_live_fork_ppusdc_to_zero_eth_ephemeral_eoa_x402_eip3009_and_permit2() {
-    let fork = spawn_anvil_fork(BASE_PUBLIC_RPC, 8_453);
+    let fork = spawn_anvil_fork(&base_fork_rpc_url(), 8_453);
     let manifests = frozen_chain_manifests();
     let base = manifests.iter().find(|m| m.chain_id == 8_453).unwrap();
 

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ArrowUpRight, BookOpen, CheckCircle2, Copy, Cpu, Download, FileCode2, FolderPlus, Gauge, HardDrive, Hash, Link2, MemoryStick, Pause, Pin, Play, RefreshCw, Search, Server, ShieldAlert, ShieldCheck, Square, Trash2, X } from "lucide-react";
 import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type ExtendedEvalSummaryDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type HfRepoInspectionDto, type HfSearchResponseDto, type ManagedLlamaStatusDto, type ModelArtifactDto, type ModelDownloadProgressEvent, type ModelUpdateInfoDto, type OfflineReadinessReportDto, type PinnedArtifactStoreDto, type PlatformIsolationPostureDto, type ProfileComparisonReportDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
-import { downloadWord, errText, formatBytes, formatBytesProgress, formatGib } from "../lib/format";
+import { downloadWord, errText, formatBytes, formatBytesProgress, formatGbValue, formatGib, formatInt } from "../lib/format";
 export { downloadWord, formatBytesProgress } from "../lib/format";
 import { useKeyedAsync, useTauriEvent } from "../lib/hooks";
 import { cloakIpc, isTauriRuntime, pickFolderDialog, pickLocalFile, plural } from "../lib/ipc";
+import { fileManagerLabel } from "../lib/platform";
 import { MODEL_CANDIDATES, candidateResources } from "../lib/modelCandidates";
 import { ConfirmModal, Disclosure, Modal, SegmentedControl, StatusPill } from "../components/Controls";
-import { AlertBanner, ConfirmActionBar, FormRow, ProgressBar, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
+import { AlertBanner, CollapsiblePills, ConfirmActionBar, FormRow, ProgressBar, SectionCard, ShowMoreFooter, SubtlePanel, ToggleRow } from "../components/primitives";
 
 const STANDARD_SERVERS = ["Ollama", "LM Studio", "llama-server", "Splash", "Jan"];
 const ROLE_LABELS: Record<string, string> = { everyday: "Everyday", fastSmall: "Fast & small", codingTools: "Coding & tools", specialist: "Specialist" };
@@ -15,14 +16,14 @@ const GGUF_BADGE: Record<string, string> = { vision: "Vision", audio: "Audio", e
 const hostPort = (u: string) => { try { return new URL(u).host; } catch { return u; } };
 
 const ProgressBarRow = ({ label, word, bytes, total, paused }: { label: string; word: string; bytes: number; total: number; paused: boolean }) => (
-  <div className="flex min-w-[240px] flex-1 items-center gap-3 text-[11.5px] tabular-nums text-sec">
+  <div className="flex min-w-0 w-full sm:min-w-[200px] flex-1 items-center gap-3 text-[11.5px] tabular-nums text-sec">
     <ProgressBar percent={(bytes / Math.max(total, 1)) * 100} label={label} tone={paused ? "warn" : "ok"} className="flex-1" />
     <span className="shrink-0">{word} · {formatBytesProgress(bytes, total)}</span>
   </div>
 );
 const HfLink = ({ repo, label, className = "" }: { repo: string; label: string; className?: string }) => <a href={`https://huggingface.co/${repo}`} target="_blank" rel="noreferrer" aria-label={label} className={`inline-flex items-center gap-0.5 text-sec underline-offset-2 hover:underline ${className}`}>Hugging Face<ArrowUpRight aria-hidden="true" className="h-3 w-3" /></a>;
 const PauseCancel = ({ name, onPause, onCancel }: { name: string; onPause: () => void; onCancel: () => void }) => (<><button type="button" aria-label={`Pause ${name}`} onClick={onPause} className="cloak-btn-secondary inline-flex items-center gap-1"><Pause aria-hidden="true" className="h-3 w-3" />Pause</button><button type="button" aria-label={`Cancel ${name}`} onClick={onCancel} className="cloak-btn-secondary inline-flex items-center gap-1"><X aria-hidden="true" className="h-3.5 w-3.5" />Cancel</button></>);
-const SettingRow = ({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) => <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0 flex-1"><p className="text-[13px] font-medium">{title}</p><p className="mt-0.5 truncate text-[12px] text-sec">{subtitle}</p></div><div className="w-[300px] max-w-full">{children}</div></div>;
+const SettingRow = ({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) => <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0 flex-1"><p className="text-[13px] font-medium">{title}</p><p className="mt-0.5 min-w-0 truncate text-[12px] text-sec" title={subtitle}>{subtitle}</p></div><div className="w-[300px] max-w-full">{children}</div></div>;
 
 export function LocalModelsView({ state, localServers, onRefreshServers, onStateUpdated, onAnnounce, embedded = false }: {
   state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[]; onRefreshServers: () => Promise<DiscoveredLocalServerDto[]>;
@@ -82,14 +83,14 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted">{ROLE_LABELS[model.role] ?? model.role}</span><span className="text-[13.5px] font-semibold">{model.name}</span>
+              <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted">{ROLE_LABELS[model.role] ?? model.role}</span><span className="text-[13.5px] font-semibold [overflow-wrap:anywhere]">{model.name}</span>
               {(model.recommended || model.hardwareRecommended || recSet.has(model.id)) && <StatusPill tone="green">Recommended</StatusPill>}
               {model.isUserOverride && <StatusPill tone="neutral">models.user.toml</StatusPill>}
               {update?.updateAvailable && <StatusPill tone="amber">Update available · {formatBytes(update.deltaBytes)}</StatusPill>}
-              {catalog?.memoryGb != null && catalog.memoryGb < model.needsMemoryGb && <span className="inline-flex" title="Needs more memory than this PC has"><StatusPill tone="amber">Needs {model.needsMemoryGb} GB RAM</StatusPill></span>}
+              {catalog?.memoryGb != null && catalog.memoryGb < model.needsMemoryGb && <span className="inline-flex" title="Needs more memory than this PC has"><StatusPill tone="amber">Needs {formatGbValue(model.needsMemoryGb)} RAM</StatusPill></span>}
               {running ? <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>Serving</StatusPill> : model.installed && <StatusPill tone="neutral">Installed</StatusPill>}
             </div>
-            <p className="text-[12px] text-sec">{model.quant}{model.sha256Prefix ? ` · sha256:${model.sha256Prefix}` : ""}{!model.isUserOverride && <> · <HfLink repo={model.repo} label={`View ${model.name} on Hugging Face`} /></>}</p>
+            <p className="text-[12px] text-sec [overflow-wrap:anywhere]">{model.quant}{model.sha256Prefix ? ` · sha256:${model.sha256Prefix}` : ""}{!model.isUserOverride && <> · <HfLink repo={model.repo} label={`View ${model.name} on Hugging Face`} /></>}</p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <button type="button" aria-label={`${pinned ? "Unpin" : "Pin"} ${model.name}`} title={pinned ? "Unpin favorite" : "Pin to top"}
@@ -124,11 +125,11 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11.5px]">
-          {downloading || paused ? <ProgressBarRow label={`${word} ${model.name}`} word={word} bytes={bytes} total={model.totalBytes} paused={paused} /> : <div className="flex flex-wrap items-center gap-4 tabular-nums text-sec"><span className="inline-flex items-center gap-1"><HardDrive aria-hidden="true" className="h-3.5 w-3.5" />Download: <strong>{model.downloadGb.toFixed(1)} GB</strong></span><span>Memory: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong></span><span>Tested context: <strong>{model.testedContext}</strong></span></div>}
-          <div className="flex flex-wrap gap-1.5">
+          {!model.installed && (downloading || paused) ? <ProgressBarRow label={`${word} ${model.name}`} word={word} bytes={bytes} total={model.totalBytes} paused={paused} /> : <div className="flex flex-wrap items-center gap-4 tabular-nums text-sec"><span className="inline-flex items-center gap-1"><HardDrive aria-hidden="true" className="h-3.5 w-3.5" />Download: <strong>{formatGbValue(model.downloadGb)}</strong></span><span>Memory: <strong>{formatGbValue(model.workingMemoryGb)}</strong></span><span>Tested context: <strong>{model.testedContext}</strong></span></div>}
+          <div className="flex flex-wrap items-center gap-1.5">
             {ggufBadges.map((c) => <span key={`gguf-${c}`} className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${c === "vision" || c === "audio" ? "bg-ok-bg text-ok" : "bg-subtle border border-hairline text-ink"}`}>{GGUF_BADGE[c]}</span>)}
             {model.hasVisionMmproj && !ggufBadges.includes("vision") && <span className="rounded-full bg-ok-bg px-2 py-0.5 text-[11px] font-medium text-ok">Vision</span>}
-            {model.capabilities.map((c) => <span key={c} className="rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium text-sec">{c}</span>)}
+            {(() => { const shown = new Set([...ggufBadges.map((c) => GGUF_BADGE[c].toLowerCase()), ...(model.hasVisionMmproj ? ["vision"] : [])]); return <CollapsiblePills items={model.capabilities.filter((c) => !shown.has(c.trim().toLowerCase()))} limit={4} className="flex flex-wrap items-center gap-1.5" pillClassName="max-w-[200px] truncate rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium text-sec" />; })()}
           </div>
         </div>
       </div>
@@ -156,9 +157,9 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
       </>}>
         {llama && (
           <SubtlePanel className="flex min-h-[54px] items-center justify-between gap-3 px-3.5 py-2.5 text-[12.5px]">
-            <div className="flex items-center gap-2 min-w-0"><span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${llamaStop ? "bg-warn" : llama.running ? "bg-ok" : "bg-muted"}`} />{llamaStop ? <p className="min-w-0 leading-4 line-clamp-2" title={`${llamaStop.title} ${llamaStop.remedy}`}><span className="font-medium">{llamaStop.title}</span> <span className="text-sec">{llamaStop.remedy}</span></p> : <span className="truncate">{llama.summary}</span>}</div>
+            <div className="flex items-center gap-2 min-w-0"><span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${llamaStop ? "bg-warn" : llama.running ? "bg-ok" : "bg-muted"}`} />{llamaStop ? <p className="min-w-0 leading-4 line-clamp-2" title={`${llamaStop.title} ${llamaStop.remedy}`}><span className="font-medium">{llamaStop.title}</span> <span className="text-sec">{llamaStop.remedy}</span></p> : <span className="min-w-0 truncate" title={llama.summary}>{llama.summary}</span>}</div>
             <div className="flex shrink-0 items-center gap-2">
-              {repairModel && (<><button type="button" onClick={() => void cloakIpc.showGgufModel(repairModel.id).catch((e) => catOp.setError(errText(e)))} className="cloak-btn-secondary shrink-0">Show in File Explorer</button><button type="button" disabled={catOp.busyKey?.startsWith("dl:")} onClick={() => downloadModel(repairModel)} className="cloak-btn-primary shrink-0">Repair Model</button></>)}
+              {repairModel && (<><button type="button" onClick={() => void cloakIpc.showGgufModel(repairModel.id).catch((e) => catOp.setError(errText(e)))} className="cloak-btn-secondary shrink-0">Show in {fileManagerLabel(state.platform)}</button><button type="button" disabled={catOp.busyKey?.startsWith("dl:")} onClick={() => downloadModel(repairModel)} className="cloak-btn-primary shrink-0">Repair Model</button></>)}
               {llama.running && <button type="button" disabled={llamaBusy} onClick={stopLlama} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1"><Square aria-hidden="true" className="h-3 w-3" />Stop Model</button>}
             </div>
           </SubtlePanel>
@@ -170,9 +171,9 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
         {!canCheckUpdates && <p className="text-[11.5px] text-muted">Model update checks are disabled under {state.securityProfile === "localOnly" ? "LocalOnly" : "zkAPI only"} profile.</p>}
         {updateMsg && <p className="text-[12px] text-sec">{updateMsg}</p>}
         {loading ? <div className="space-y-2.5" aria-busy="true">{[1, 2, 3].map((k) => <div key={k} className="cloak-subtle h-[88px]" />)}</div> : (<>
-          {([["Pinned Favorites", pinnedModels, true], [`Recommended for This PC (${hardwarePicks.length})`, hardwarePicks, false], [null, primaryModels, false]] as const).map(([label, list, hr], i) => list.length > 0 && <div key={i} className="space-y-2.5">{label && <p className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-muted">{label}</p>}{list.map(renderModelCard)}{hr && <hr className="border-hairline" />}</div>)}
-          {specialistModels.length > 0 && <Disclosure title="More models" subtitle={`${specialistModels.length} models`} open={disc.more} onToggle={() => setDisc((p) => ({ ...p, more: !p.more }))}><div className="space-y-2.5">{specialistModels.map(renderModelCard)}</div></Disclosure>}
-          <Disclosure title="Advanced · Overrides & Encrypted KV Cache" subtitle={meta.ovr?.diagnostics.length ? `${meta.ovr.diagnostics.length} diagnostic` : "models.user.toml · XChaCha20 KV"} open={disc.advanced} onToggle={() => setDisc((p) => ({ ...p, advanced: !p.advanced }))}>
+          {([["Pinned Favorites", pinnedModels, true], [`Recommended for This PC (${formatInt(hardwarePicks.length)})`, hardwarePicks, false], [null, primaryModels, false]] as const).map(([label, list, hr], i) => list.length > 0 && <div key={i} className="space-y-2.5">{label && <p className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-muted">{label}</p>}{list.map(renderModelCard)}{hr && <hr className="border-hairline" />}</div>)}
+          {specialistModels.length > 0 && <Disclosure title="More models" subtitle={plural(specialistModels.length, "model", "models")} open={disc.more} onToggle={() => setDisc((p) => ({ ...p, more: !p.more }))}><div className="space-y-2.5">{specialistModels.map(renderModelCard)}</div></Disclosure>}
+          <Disclosure title="Advanced · Overrides & Encrypted KV Cache" subtitle={meta.ovr?.diagnostics.length ? plural(meta.ovr.diagnostics.length, "diagnostic", "diagnostics") : "models.user.toml · XChaCha20 KV"} open={disc.advanced} onToggle={() => setDisc((p) => ({ ...p, advanced: !p.advanced }))}>
             <div className="space-y-3.5">
               <SubtlePanel className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -185,8 +186,8 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
                     <button type="button" onClick={() => void catOp.run("ovr", async () => { const ovr = await cloakIpc.openUserModelOverrides(); setMeta((p) => ({ ...p, ovr })); onAnnounce("Opened models.user.toml"); })} className="cloak-btn-primary inline-flex items-center gap-1.5"><FileCode2 aria-hidden="true" className="h-3.5 w-3.5" />Edit models.user.toml</button>
                   </div>
                 </div>
-                {meta.ovr?.path && <p className="font-mono-cloak truncate text-[11px] text-muted">{meta.ovr.path} · {plural(meta.ovr.overrides.length, "override", "overrides")}</p>}
-                {(meta.ovr?.diagnostics.length ?? 0) > 0 && <AlertBanner tone={meta.ovr!.diagnostics.some((d) => d.severity === "error") ? "err" : "warn"} title="models.user.toml diagnostics" icon={<ShieldAlert aria-hidden="true" className="h-4 w-4" />}><ul className="space-y-0.5 font-mono-cloak text-[11px]">{meta.ovr!.diagnostics.map((d, i) => <li key={`${d.line}-${d.key}-${i}`}>L{d.line} [{d.severity}] {d.key}: {d.message}</li>)}</ul></AlertBanner>}
+                {meta.ovr?.path && <p className="font-mono-cloak min-w-0 truncate text-[11px] text-muted" title={meta.ovr.path}>{meta.ovr.path} · {plural(meta.ovr.overrides.length, "override", "overrides")}</p>}
+                {(meta.ovr?.diagnostics.length ?? 0) > 0 && <AlertBanner tone={meta.ovr!.diagnostics.some((d) => d.severity === "error") ? "err" : "warn"} title="models.user.toml diagnostics" icon={<ShieldAlert aria-hidden="true" className="h-4 w-4" />}><ul className="space-y-0.5 font-mono-cloak text-[11px] [overflow-wrap:anywhere]">{meta.ovr!.diagnostics.map((d, i) => <li key={`${d.line}-${d.key}-${i}`}>L{d.line} [{d.severity}] {d.key}: {d.message}</li>)}</ul></AlertBanner>}
               </SubtlePanel>
               {meta.kv && (
                 <SubtlePanel className="space-y-2.5">
@@ -202,15 +203,15 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
               )}
             </div>
           </Disclosure>
-          <Disclosure title="Candidates" subtitle={`${MODEL_CANDIDATES.length} models`} open={disc.candidates} onToggle={() => setDisc((p) => ({ ...p, candidates: !p.candidates }))}>
+          <Disclosure title="Candidates" subtitle={plural(MODEL_CANDIDATES.length, "model", "models")} open={disc.candidates} onToggle={() => setDisc((p) => ({ ...p, candidates: !p.candidates }))}>
             <ul className="space-y-3">{MODEL_CANDIDATES.map((m) => {
               const fits = catalog?.memoryGb == null || catalog.memoryGb >= m.needsMemoryGb;
               return (
                 <li key={m.id} className={`space-y-0.5 ${fits ? "" : "opacity-78"}`}>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[13px] font-medium">{m.name}</span>
+                    <span className="text-[13px] font-medium [overflow-wrap:anywhere]">{m.name}</span>
                     <StatusPill tone={m.experimental ? "amber" : "neutral"}>{m.experimental ? "Experimental" : "Eval candidate"}</StatusPill>
-                    {!fits && <StatusPill tone="amber">Needs ≥{m.needsMemoryGb} GB</StatusPill>}
+                    {!fits && <StatusPill tone="amber">Needs ≥{formatGbValue(m.needsMemoryGb)}</StatusPill>}
                     <HfLink repo={m.repo} label={`View ${m.repo} on Hugging Face`} className="ml-auto text-[12px]" />
                   </div>
                   <p className="text-[12px] tabular-nums text-sec">{m.role} · {candidateResources(m)} · {m.engine}</p>
@@ -221,7 +222,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
             <p className="text-[12px] text-sec">Candidates are checked for task completion, speed, peak memory, loops and cancelling before they join Built-in Models. Cloak does not download or run them yet.</p>
           </Disclosure>
         </>)}
-        {catalog?.modelsDir && <p className="font-mono-cloak text-[11px] truncate text-muted">Models folder: {catalog.modelsDir}</p>}
+        {catalog?.modelsDir && <p className="font-mono-cloak text-[11px] min-w-0 truncate text-muted" title={catalog.modelsDir}>Models folder: {catalog.modelsDir}</p>}
       </SectionCard>
 
       <ModelStudioSection state={state} localServers={localServers} onStateUpdated={onStateUpdated} onAnnounce={onAnnounce} />
@@ -245,7 +246,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
                   )}
                 </div>
               </div>
-              {underWay || paused ? <ProgressBarRow label={`${word} ${rewording.name}`} word={word} bytes={bytes} total={rewording.totalBytes} paused={paused} /> : <div className="flex flex-wrap items-center gap-4 pt-0.5 text-[11.5px] tabular-nums text-sec"><span className="inline-flex items-center gap-1"><HardDrive aria-hidden="true" className="h-3.5 w-3.5" />Download: <strong>{formatBytes(rewording.totalBytes)}</strong></span><span>Memory: <strong>{rewording.needsMemoryGb} GB</strong></span></div>}
+              {underWay || paused ? <ProgressBarRow label={`${word} ${rewording.name}`} word={word} bytes={bytes} total={rewording.totalBytes} paused={paused} /> : <div className="flex flex-wrap items-center gap-4 pt-0.5 text-[11.5px] tabular-nums text-sec"><span className="inline-flex items-center gap-1"><HardDrive aria-hidden="true" className="h-3.5 w-3.5" />Download: <strong>{formatBytes(rewording.totalBytes)}</strong></span><span>Memory: <strong>{formatGbValue(rewording.needsMemoryGb)}</strong></span></div>}
             </div>
           );
         })()}
@@ -282,9 +283,9 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
                 <div className="flex flex-wrap gap-2">{srv.models.map((m) => {
                   const active = srv.active && state.defaultModel === m, key = `${srv.baseUrl}::${m}`, busy = srvOp.busyKey === key;
                   return (
-                    <div key={m} className={`inline-flex items-center gap-2 rounded-[7px] border bg-card pl-2.5 pr-1.5 py-1 text-[12px] ${active ? "border-ok-border" : "border-hairline"}`}>
-                      <code className="font-mono-cloak">{m}</code>
-                      <button type="button" disabled={active || busy} className={`${active ? "cloak-btn-secondary" : "cloak-btn-primary"} py-0.5 px-2 text-[11px]`}
+                    <div key={m} className={`inline-flex max-w-full min-w-0 items-center gap-2 rounded-[7px] border bg-card pl-2.5 pr-1.5 py-1 text-[12px] ${active ? "border-ok-border" : "border-hairline"}`}>
+                      <code className="font-mono-cloak min-w-0 truncate" title={m}>{m}</code>
+                      <button type="button" disabled={active || busy} className={`${active ? "cloak-btn-secondary" : "cloak-btn-primary"} shrink-0 py-0.5 px-2 text-[11px]`}
                         onClick={() => void srvOp.run(key, async () => { onStateUpdated(await cloakIpc.setLocalServer(srv.baseUrl, m)); await onRefreshServers(); onAnnounce(`Switched Local AI to ${m} on ${hostPort(srv.baseUrl)}`); })}>
                         {active ? "In use" : busy ? "Switching…" : "Use model"}
                       </button>
@@ -521,9 +522,9 @@ function ModelStudioSection({ state, localServers, onStateUpdated, onAnnounce }:
 /** Approved Local Folders (RAG) manager, hosted inside Local -> Offline Packs -> Local Access. */
 export function LocalFoldersSection({ platform, ragFolders, onRefreshRag, onAnnounce }: { platform: AppStateSnapshot["platform"]; ragFolders: RagFolderDto[]; onRefreshRag: () => Promise<RagFolderDto[]>; onAnnounce: (msg: string) => void }) {
   const [showManual, setShowManual] = useState(false), [manualPath, setManualPath] = useState(""), [ragSize, setRagSize] = useState<RagIndexSize | null>(null);
-  const [query, setQuery] = useState(""), [hits, setHits] = useState<RagHitDto[] | null>(null), op = useKeyedAsync();
+  const [query, setQuery] = useState(""), [hits, setHits] = useState<RagHitDto[] | null>(null), [folderLimit, setFolderLimit] = useState(50), op = useKeyedAsync();
   useEffect(() => { void cloakIpc.getRagIndexSize().then(setRagSize, (e) => op.setError(errText(e))); }, [ragFolders]);
-  const addByPath = (raw: string) => { const t = raw.trim(); if (!t) return op.setError("Enter a valid folder path on this PC."); void op.run("add", async () => { const a = await cloakIpc.addRagFolder(t); await onRefreshRag(); setManualPath(""); setShowManual(false); onAnnounce(`Indexed ${a.name} (${a.fileCount} files, ${a.chunkCount} passages)`); }); };
+  const addByPath = (raw: string) => { const t = raw.trim(); if (!t) return op.setError("Enter a valid folder path on this PC."); void op.run("add", async () => { const a = await cloakIpc.addRagFolder(t); await onRefreshRag(); setManualPath(""); setShowManual(false); onAnnounce(`Indexed ${a.name} (${plural(a.fileCount, "file", "files")}, ${plural(a.chunkCount, "passage", "passages")})`); }); };
 
   return (
     <>
@@ -534,36 +535,44 @@ export function LocalFoldersSection({ platform, ragFolders, onRefreshRag, onAnno
         <p className="text-[12.5px] text-sec">Indexes Markdown and plain-text notes, with their tags and links. Skips <code className="font-mono-cloak">.env</code> files, keys, <code className="font-mono-cloak">.git</code> and <code className="font-mono-cloak">.obsidian</code>. Your files never leave this PC.</p>
         {op.error && <p role="alert" className="text-[12.5px] text-err">{op.error}</p>}
         {!ragFolders.length ? <SubtlePanel className="p-4 text-[12.5px] text-sec">No folders yet. Click <strong>Add folder…</strong> so Local Chat can answer from your notes and cite the exact lines.</SubtlePanel> : (
-          <div className="cloak-subtle divide-y divide-hairline">{ragFolders.map((f) => { const busy = op.busyKey === `re:${f.id}`; return (
-            <div key={f.id} className="p-3.5 space-y-2">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1 space-y-0.5"><div className="flex flex-wrap items-center gap-2"><BookOpen aria-hidden="true" className="h-4 w-4 shrink-0 text-sec" /><span className="text-[13.5px] font-semibold">{f.name}</span>{f.watching && <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>Watching</StatusPill>}</div><p className="font-mono-cloak truncate text-[11.5px] text-muted" title={f.path}>{f.path}</p></div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button type="button" disabled={busy} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run(`re:${f.id}`, async () => { const u = await cloakIpc.reindexRagFolder(f.id); await onRefreshRag(); onAnnounce(`Reindexed ${u.name} (${u.chunkCount} passages)`); })}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />{busy ? "Reindexing…" : "Reindex"}</button>
-                  <button type="button" aria-label={`Remove ${f.name}`} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run(`rm:${f.id}`, async () => { await cloakIpc.removeRagFolder(f.id); await onRefreshRag(); setHits(null); onAnnounce(`Removed ${f.name} from local index`); })}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Remove</button>
+          <div>
+            <div className="cloak-subtle divide-y divide-hairline">{ragFolders.slice(0, folderLimit).map((f) => { const busy = op.busyKey === `re:${f.id}`; return (
+              <div key={f.id} className="p-3.5 space-y-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5"><div className="flex flex-wrap items-center gap-2"><BookOpen aria-hidden="true" className="h-4 w-4 shrink-0 text-sec" /><span className="text-[13.5px] font-semibold [overflow-wrap:anywhere]">{f.name}</span>{f.watching && <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>Watching</StatusPill>}</div><p className="font-mono-cloak min-w-0 truncate text-[11.5px] text-muted" title={f.path}>{f.path}</p></div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button type="button" disabled={busy} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run(`re:${f.id}`, async () => { const u = await cloakIpc.reindexRagFolder(f.id); await onRefreshRag(); onAnnounce(`Reindexed ${u.name} (${plural(u.chunkCount, "passage", "passages")})`); })}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />{busy ? "Reindexing…" : "Reindex"}</button>
+                    <button type="button" aria-label={`Remove ${f.name}`} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run(`rm:${f.id}`, async () => { await cloakIpc.removeRagFolder(f.id); await onRefreshRag(); setHits(null); onAnnounce(`Removed ${f.name} from local index`); })}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Remove</button>
+                  </div>
                 </div>
+                <div className="flex flex-wrap items-center gap-3.5 text-[11.5px] tabular-nums text-sec"><span>{plural(f.fileCount, "file", "files")}</span><span>{plural(f.chunkCount, "passage", "passages")}</span><span className="inline-flex items-center gap-1"><Hash aria-hidden="true" className="h-3 w-3" />{plural(f.tagCount, "tag", "tags")}</span><span className="inline-flex items-center gap-1"><Link2 aria-hidden="true" className="h-3 w-3" />{plural(f.wikilinkCount, "link", "links")}</span>{f.lastIndexedAt && <span className="text-muted">Indexed {formatRelativeTime(f.lastIndexedAt)}</span>}</div>
               </div>
-              <div className="flex flex-wrap items-center gap-3.5 text-[11.5px] tabular-nums text-sec"><span><strong>{f.fileCount}</strong> files</span><span><strong>{f.chunkCount}</strong> passages</span><span className="inline-flex items-center gap-1"><Hash aria-hidden="true" className="h-3 w-3" /><strong>{f.tagCount}</strong> tags</span><span className="inline-flex items-center gap-1"><Link2 aria-hidden="true" className="h-3 w-3" /><strong>{f.wikilinkCount}</strong> links</span>{f.lastIndexedAt && <span className="text-muted">Indexed {formatRelativeTime(f.lastIndexedAt)}</span>}</div>
-            </div>
-          ); })}</div>
+            ); })}</div>
+            <ShowMoreFooter shown={Math.min(folderLimit, ragFolders.length)} total={ragFolders.length} onMore={() => setFolderLimit((n) => n + 50)} />
+          </div>
         )}
         {(ragFolders.length > 0 || (ragSize?.chunkCount ?? 0) > 0) && (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[12px] tabular-nums text-sec">Index: {ragSize ? <><strong>{ragSize.fileCount}</strong> files · <strong>{ragSize.chunkCount}</strong> passages · <strong>{formatBytes(ragSize.bytes)}</strong></> : "…"}</p>
+            <p className="text-[12px] tabular-nums text-sec">Index: {ragSize ? `${plural(ragSize.fileCount, "file", "files")} · ${plural(ragSize.chunkCount, "passage", "passages")} · ${formatBytes(ragSize.bytes)}` : "…"}</p>
             <button type="button" disabled={op.busyKey === "clear" || !ragSize || ragSize.chunkCount === 0} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void op.run("clear", async () => { setRagSize(await cloakIpc.clearRagIndex()); await onRefreshRag(); setHits(null); onAnnounce("Cleared the folder index"); })}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "clear" ? "Clearing…" : "Clear Index"}</button>
           </div>
         )}
         <div className="space-y-3 border-t border-hairline pt-3">
           <form className="space-y-1.5" onSubmit={(e) => { e.preventDefault(); const q = query.trim(); if (!q) return setHits(null); void op.run("search", async () => setHits(await cloakIpc.searchRag(q, 6))); }}>
             <label htmlFor="rag-search-input" className="text-[12.5px] font-semibold block">Search notes</label>
-            <div className="flex gap-2"><input id="rag-search-input" type="search" value={query} onChange={(e) => setQuery(e.target.value)} disabled={!ragFolders.length} placeholder={ragFolders.length ? "Search words, #tags or [[links]]…" : "Add a folder to search it…"} className="cloak-input flex-1" /><button type="submit" disabled={op.busyKey === "search" || !ragFolders.length || !query.trim()} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Search aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "search" ? "Searching…" : "Search"}</button></div>
+            <div className="flex gap-2"><input id="rag-search-input" type="search" value={query} onChange={(e) => setQuery(e.target.value)} disabled={!ragFolders.length} placeholder={ragFolders.length ? "Search words, #tags or [[links]]…" : "Add a folder to search it…"} className="cloak-input min-w-0 flex-1" /><button type="submit" disabled={op.busyKey === "search" || !ragFolders.length || !query.trim()} className="cloak-btn-secondary shrink-0 inline-flex items-center gap-1.5"><Search aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "search" ? "Searching…" : "Search"}</button></div>
           </form>
           {hits !== null && (
             <div className="space-y-2">{!hits.length ? <p className="text-[12px] text-muted">No matches for &ldquo;{query}&rdquo;.</p> : hits.map((h, idx) => (
               <article key={`${h.folderId}-${h.relativePath}-${h.citation}-${idx}`} className="cloak-subtle p-3 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap items-center gap-2 min-w-0"><code className="font-mono-cloak text-[11.5px] font-semibold truncate text-ink">{h.relativePath}#{h.citation}</code>{h.title && <span className="text-[11.5px] text-sec">· {h.title}</span>}</div><span className="tabular-nums text-[11px] text-muted">Score {h.score.toFixed(2)}</span></div>
-                <p className="text-[12.5px] leading-relaxed text-sec">{h.snippet}</p>
-                {(h.tags.length > 0 || h.wikilinks.length > 0) && <div className="flex flex-wrap gap-1.5 pt-0.5">{h.tags.map((t) => <span key={`tag-${t}`} className="rounded-full bg-ok-bg px-2 py-0.5 text-[11px] font-medium text-ok">#{t}</span>)}{h.wikilinks.map((l) => <span key={`wl-${l}`} className="rounded-full bg-hover px-2 py-0.5 text-[11px] text-sec">[[{l}]]</span>)}</div>}
+                <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap items-center gap-2 min-w-0"><code className="font-mono-cloak text-[11.5px] font-semibold min-w-0 truncate text-ink" title={`${h.relativePath}#${h.citation}`}>{h.relativePath}#{h.citation}</code>{h.title && <span className="text-[11.5px] text-sec">· {h.title}</span>}</div><span className="tabular-nums text-[11px] text-muted">Score {h.score.toFixed(2)}</span></div>
+                <p className="text-[12.5px] leading-relaxed text-sec [overflow-wrap:anywhere]">{h.snippet}</p>
+                {(h.tags.length > 0 || h.wikilinks.length > 0) && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    <CollapsiblePills items={h.tags.map((t) => `#${t}`)} limit={4} className="flex flex-wrap gap-1.5" pillClassName="max-w-[200px] truncate rounded-full bg-ok-bg px-2 py-0.5 text-[11px] font-medium text-ok" />
+                    <CollapsiblePills items={h.wikilinks.map((l) => `[[${l}]]`)} limit={4} className="flex flex-wrap gap-1.5" pillClassName="max-w-[200px] truncate rounded-full bg-hover px-2 py-0.5 text-[11px] text-sec" />
+                  </div>
+                )}
               </article>
             ))}</div>
           )}

@@ -35,6 +35,14 @@ export interface LeanPcsWhirRequestDto { numVariables: number; syntheticSeedTag?
 export type LeanPcsWhirResponseDto = StatusRes<{
   result: { isZeroKnowledge: boolean; numVariables: number; committedWords: number; claimWireBytes: number; commitTimeUs: number; openTimeUs: number; verifyTimeUs: number; verifiedByUpstreamWhir: boolean; peakRssBytes: number; warning: string } | null;
 }>;
+export type ShieldedBroadcastMode = "self_eoa" | "public_broadcaster" | "relay_adapt_7702";
+export interface ShieldedBroadcasterSpecDto { url: string; railgunAddress: string; feeToken: string; feeAmount: string; maxFeeCap: string; }
+export interface ShieldedRelayAdapt7702SpecDto { contract: string; builderRpc: string; maxCoinbaseTip: string; }
+export interface ShieldedBroadcastOptionsDto {
+  mode: ShieldedBroadcastMode;
+  broadcaster?: ShieldedBroadcasterSpecDto;
+  relayAdapt7702?: ShieldedRelayAdapt7702SpecDto;
+}
 export interface ShieldedQuoteHandleDto { quoteId: string; quote: { action: ShieldedAction; protocolFee: string; arrives: string; networkFee: string; transactions: unknown[] }; }
 export interface ShieldedSentDto { transactions: string[]; snapshot: ShieldedSnapshotDto; }
 export type ShieldedProgressEventDto = { kind: "block"; block: number; target: number } | { kind: "step"; step: string } | { kind: "artifact"; circuit: string; done: number; total: number } | { kind: "locked"; reason: string };

@@ -26,8 +26,8 @@ struct Sidebar: View {
                     .font(.callout)
                     .focused($searching)
                 if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.tertiary) }
-                        .buttonStyle(.plain)
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.tertiary).frame(width: 18, height: 18) }
+                        .buttonStyle(.tactile(Circle(), pressScale: 0.90, hoverOpacity: 0.10))
                         .accessibilityLabel("Clear search")
                 }
             }
@@ -47,7 +47,7 @@ struct Sidebar: View {
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            .buttonStyle(.plain).textSelection(.disabled).disabled(!chat.isOpen).onHover { hoveringNewChat = $0 }
+            .buttonStyle(.tactile(cornerRadius: 8, pressScale: 0.98, hoverOpacity: 0.05)).textSelection(.disabled).disabled(!chat.isOpen).onHover { hoveringNewChat = $0 }
             .tip("Start a new chat (⌘N)").accessibilityLabel("New Chat").accessibilityAddTraits(isNewChatActive ? .isSelected : [])
             .padding(.horizontal, 10).padding(.bottom, 6)
 
@@ -131,8 +131,8 @@ private struct SidebarConversationRow: View {
                         .accessibilityLabel("Open in separate window").tip("Open in separate window")
                 }
                 if hovering {
-                    Button { chat.togglePin(conversation.id) } label: { Image(systemName: pinned ? "pin.slash" : "pin").imageScale(.small).foregroundStyle(.secondary).contentShape(.rect) }
-                        .buttonStyle(.plain).tip(pinWord).accessibilityLabel(pinWord)
+                    Button { chat.togglePin(conversation.id) } label: { Image(systemName: pinned ? "pin.slash" : "pin").imageScale(.small).foregroundStyle(.secondary).frame(width: 20, height: 20) }
+                        .buttonStyle(.tactile(Circle(), pressScale: 0.90)).tip(pinWord).accessibilityLabel(pinWord)
                 } else if unsaved {
                     Image(systemName: "externaldrive.badge.xmark").imageScale(.small).foregroundStyle(.tertiary)
                         .accessibilityLabel("Not saved").tip("Not saved. What's new here is gone when Cloak quits.")
@@ -201,7 +201,7 @@ private struct ProjectSwitcherRow: View {
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(active != nil ? Color.accentColor.opacity(0.28) : Color.primary.opacity(0.07), lineWidth: 0.75))
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).hover(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .tip(active.map { "Project: \($0.name). Click to switch or manage projects." } ?? "Switch or create a project to keep its folders, private words and routes apart.")
     }
 }

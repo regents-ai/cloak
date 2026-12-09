@@ -218,6 +218,7 @@ private struct TripwireHUDView: View {
 private struct HUDActionPill: View {
     let title: String; let symbol: String; let foreground: Color; let fill: Color; let stroke: Color; let action: () -> Void
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -226,9 +227,9 @@ private struct HUDActionPill: View {
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(hovering ? fill.opacity(1.15) : fill, in: Capsule())
                 .overlay(Capsule().strokeBorder(stroke, lineWidth: 1))
-                .contentShape(Capsule())
+                .animation(reduceMotion ? nil : .hover, value: hovering)
         }
-        .buttonStyle(.plain).onHover { hovering = $0 }
+        .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0)).onHover { hovering = $0 }
     }
 }
 

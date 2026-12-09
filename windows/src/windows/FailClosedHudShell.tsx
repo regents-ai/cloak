@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { formatCountdown } from "../lib/format";
 import { isTauriRuntime } from "../lib/ipc";
 import { useTauriEvent } from "../lib/hooks";
 
@@ -44,15 +45,13 @@ export function FailClosedHudShell({
   }, [promptKey, totalMs, onFailClosed]);
 
   return (
-    <div role="alertdialog" aria-label={ariaLabel} className={`flex h-full w-full flex-col justify-between rounded-[12px] ${paddingClass} select-none bg-card border ${borderClass} shadow-[var(--shadow-float)]`}>
-      <div className="space-y-2.5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-start gap-2.5 min-w-0">{icon}<div className="min-w-0"><p className="truncate text-[13px] font-semibold leading-tight">{title}</p><p className={`truncate ${subtitleClass}`}>{subtitle}</p></div></div>
-          <span className="tabular-nums shrink-0 rounded-full px-2 py-0.5 text-[11.5px] font-semibold text-warn bg-warn-bg">{secondsLeft}s</span>
-        </div>
-        {body}
+    <div role="alertdialog" aria-label={ariaLabel} className={`flex max-h-[calc(100vh-1rem)] w-full flex-col rounded-[12px] ${paddingClass} select-none bg-card border ${borderClass} shadow-[var(--shadow-float)]`}>
+      <div className="flex shrink-0 items-start justify-between gap-2">
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">{icon}<div className="min-w-0 flex-1"><p className="truncate text-[13px] font-semibold leading-tight" title={typeof title === "string" ? title : undefined}>{title}</p><p className={`truncate ${subtitleClass}`} title={typeof subtitle === "string" ? subtitle : undefined}>{subtitle}</p></div></div>
+        <span className="tabular-nums shrink-0 rounded-full px-2 py-0.5 text-[11.5px] font-semibold text-warn bg-warn-bg">{formatCountdown(secondsLeft)}</span>
       </div>
-      <div className="space-y-2.5">
+      {body && <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain mt-2.5 space-y-2.5">{body}</div>}
+      <div className="shrink-0 mt-2.5 space-y-2.5">
         <div className="h-[3px] w-full overflow-hidden rounded-full bg-hover" aria-hidden="true"><div key={promptKey} className="cloak-countdown-bar h-full rounded-full" style={{ animationDuration: `${totalMs}ms`, background: barColorVar }} /></div>
         <div className="flex flex-wrap items-center gap-2">{actions}</div>
       </div>

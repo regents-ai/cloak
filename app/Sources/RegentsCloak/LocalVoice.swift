@@ -408,7 +408,7 @@ struct VoiceMicButton: View {
                     .animation(.easeOut(duration: 0.08), value: voice.level))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.08))
         .tip(listening ? "Stop dictation (⌘⇧D)" : "Dictate on this Mac (⌘⇧D)")
         .accessibilityLabel(listening ? "Stop dictation" : "Dictate on this Mac")
     }
@@ -425,7 +425,7 @@ struct VoiceSpeakButton: View {
                 .foregroundStyle(speaking ? Color.accentColor : Color.secondary)
                 .frame(width: side, height: side).contentShape(.rect)
         }
-        .buttonStyle(.borderless).hover(Circle())
+        .buttonStyle(.tactile(Circle(), pressScale: 0.92))
         .tip(speaking ? "Stop reading" : "Read aloud on this Mac")
         .accessibilityLabel(speaking ? "Stop reading aloud" : "Read answer aloud")
     }

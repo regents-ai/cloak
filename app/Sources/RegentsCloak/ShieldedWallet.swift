@@ -252,7 +252,13 @@ final class ShieldedWallet {
         syncOpenState()
     }
     private func syncOpenState() { if settingsPaneOpen { open() } else { close() } }
-    func securityProfileChanged() { endSession(); reopen() }
+    func securityProfileChanged() {
+        if case .locked = phase {
+            if transportDecision != .torRequired { stopTor() }
+            return
+        }
+        endSession(); reopen()
+    }
     func open() {
         guard !showing else { return }
         installSleepObservers(); showing = true; touchActivity()
@@ -281,6 +287,7 @@ final class ShieldedWallet {
             defer { unlocking = false }
             do {
                 try await authenticateOwner(reason: "Unlock Cloak Private Funds")
+                if case .locked = phase { phase = .closed }
                 touchActivity(); reopen()
             } catch {
                 lockError = Self.message(for: error) ?? "Unlock was canceled."
@@ -330,9 +337,10 @@ final class ShieldedWallet {
     }
 
     func endSession() {
+        sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; ppRefreshing = false; artifactProgress = nil; ppProgress = nil
         ShieldedWalletClipboard.shared.clearNowIfOwned(); stopEngine()
         if transportDecision != .torRequired { stopTor() }
-        if case .opening = phase { reopen() }
+        if case .opening = phase, showing { reopen() }
     }
 
     func newPhrase() async throws -> String {
@@ -405,7 +413,10 @@ final class ShieldedWallet {
 
     func quote(_ action: ShieldedWalletAction, broadcast: ShieldedBroadcastOptions = .selfEoa) async throws -> ShieldedQuote {
         guard online else { throw ShieldedWalletProblem.offline }
-        return try await engine().quote(action, broadcast: broadcast)
+        let gen = sessionGeneration
+        let q = try await engine().quote(action, broadcast: broadcast)
+        guard showing, sessionGeneration == gen else { throw CancellationError() }
+        return q
     }
 
     func send(_ quote: ShieldedQuote, progress: @escaping (ShieldedWalletSendStep) -> Void) async throws -> [String] {
@@ -645,6 +656,7 @@ final class ShieldedWallet {
 
     func reopen() {
         guard showing else { return }
+        if case .locked = phase { return }
         sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; ppRefreshing = false; artifactProgress = nil; ppProgress = nil
         stopEngine(); resetSnapshots(); testChainMetadata = nil
         do {
@@ -658,7 +670,15 @@ final class ShieldedWallet {
         let opening = startSession()
         Task {
             do { _ = try await opening.value }
-            catch { guard session == opening, let msg = Self.message(for: error) else { return }; session = nil; phase = .failed(msg) }
+            catch {
+                guard session == opening else { return }
+                session = nil
+                if let msg = Self.message(for: error) {
+                    phase = .failed(msg)
+                } else if showing, case .opening = phase {
+                    phase = .failed("Cloak couldn’t open the wallet session. Try again.")
+                }
+            }
         }
     }
 
@@ -719,7 +739,11 @@ final class ShieldedWallet {
         try Task.checkCancellation()
         let eng = try await ShieldedWalletEngine.start(network: engineNetwork, transport: engineTransport, allowArtifactLoopback: true)
         do {
-            let opened = try await eng.open(secret: secret, network: cfg.json, stateDirectory: folder, requirePrewarmedArtifacts: requirePrewarmedArtifacts)
+            let opened = try await withTaskCancellationHandler {
+                try await eng.open(secret: secret, network: cfg.json, stateDirectory: folder, requirePrewarmedArtifacts: requirePrewarmedArtifacts)
+            } onCancel: {
+                Task { @MainActor in eng.end() }
+            }
             try Task.checkCancellation(); guard showing else { throw CancellationError() }
             live = eng; artifactStatus = opened.artifacts; phase = .ready(opened); touchActivity()
             apply(opened.snapshot, justSaved: false)

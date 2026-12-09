@@ -39,7 +39,7 @@ struct ShieldedAnonFundsTermsGateView: View {
                         HStack(spacing: 10) {
                             Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
                             Spacer()
-                            Button("Sign & Continue") { onAccept?() }.buttonStyle(.borderedProminent).disabled(!canSign)
+                            Button("Sign & Continue") { onAccept?() }.buttonStyle(.cloakProminent).disabled(!canSign)
                         }
                     }
                 }
@@ -68,7 +68,7 @@ struct ShieldedAnonFundsTermsGateView: View {
                             Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             if let onClose { Button("Cancel", action: onClose).keyboardShortcut(.cancelAction) }
-                            Button("Sign & Continue") { onAccept?() }.buttonStyle(.borderedProminent).disabled(!canSign).keyboardShortcut(.defaultAction)
+                            Button("Sign & Continue") { onAccept?() }.buttonStyle(.cloakProminent).disabled(!canSign).keyboardShortcut(.defaultAction)
                         }.padding(.top, 4)
                     }.padding(.horizontal, 22).padding(.vertical, 14)
                 }
@@ -135,7 +135,7 @@ struct ShieldedPrivacyPoolsTabView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Privacy Pools v2 is live on Base, Ethereum, and Sepolia — not on \(wallet.network.title).").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 8) {
-                            Button("Switch to Base") { wallet.network = .base }.buttonStyle(.borderedProminent)
+                            Button("Switch to Base") { wallet.network = .base }.buttonStyle(.cloakProminent)
                             Button("Switch to Ethereum") { wallet.network = .ethereum }
                         }
                     }.padding(.vertical, 4)
@@ -234,17 +234,17 @@ struct ShieldedPrivacyPoolsTabView: View {
                                 : (pp.lastVerifiedAspRoot.isEmpty ? "Click Sync ASP above to load the latest association set first." : nil))))
                 HStack(spacing: 8) {
                     Button { opSheet = OpLaunch(kind: .deposit, note: nil) } label: { Label("Deposit", systemImage: "arrow.down.circle.fill") }
-                        .buttonStyle(.borderedProminent).disabled(!canAct)
+                        .buttonStyle(.cloakProminent).disabled(!canAct)
                         .tip(prereqReason ?? "Shield ETH or USDC into Privacy Pools v2 over a fresh Tor circuit.")
                     Button { opSheet = OpLaunch(kind: .relayedWithdraw, note: nil) } label: { Label("Withdraw", systemImage: "arrow.up.circle") }
-                        .buttonStyle(.bordered).disabled(!canAct || !hasSpendable)
+                        .buttonStyle(.cloakPush).disabled(!canAct || !hasSpendable)
                         .tip(prereqReason ?? (!hasSpendable ? "Requires at least one ASP-approved spendable note." : "Privately withdraw via a relayer over a fresh Tor circuit."))
                     Button { opSheet = OpLaunch(kind: .privateTransfer, note: nil) } label: { Label("Transfer", systemImage: "paperplane") }
-                        .buttonStyle(.bordered).disabled(!canAct || !hasSpendable)
+                        .buttonStyle(.cloakPush).disabled(!canAct || !hasSpendable)
                         .tip(prereqReason ?? (!hasSpendable ? "Requires at least one ASP-approved spendable note." : "Privately transfer a shielded note over Tor."))
                     Spacer()
                     Button("Ragequit", role: .destructive) { opSheet = OpLaunch(kind: .ragequitPublicExit, note: nil) }
-                        .buttonStyle(.bordered).disabled(!canAct || !hasRagequit)
+                        .buttonStyle(.cloakPush).disabled(!canAct || !hasRagequit)
                         .tip(prereqReason ?? (!hasRagequit ? "No eligible note available for public Ragequit exit." : "Emergency public exit back to your original deposit address."))
                 }.padding(.top, 4)
                 if let prereqReason, wallet.online, pp.workerAvailable {
@@ -338,9 +338,9 @@ struct ShieldedPrivacyPoolsTabView: View {
                 case .downloading, .extracting:
                     Button("Cancel") { manager.cancel(.privacyPoolsV2) }.controlSize(.small)
                 case .stalePin:
-                    Button("Update \(sizeText)") { manager.startDownload(.privacyPoolsV2) }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!wallet.online)
+                    Button("Update \(sizeText)") { manager.startDownload(.privacyPoolsV2) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!wallet.online)
                 case .notInstalled, .failed:
-                    Button("Install \(sizeText)") { manager.startDownload(.privacyPoolsV2) }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!wallet.online)
+                    Button("Install \(sizeText)") { manager.startDownload(.privacyPoolsV2) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!wallet.online)
                 case .installed, .bundled:
                     if wallet.ppRefreshing || wallet.syncs > 0 || loadingPoolStats {
                         HStack(spacing: 6) {
@@ -516,7 +516,7 @@ private struct PrivacyPoolsOperationSheet: View {
                 Button(kind == .ragequitPublicExit ? "Confirm Ragequit" : "Confirm & Send") {
                     Task { await runExecute(plan) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.cloakProminent)
                 .tint(kind == .ragequitPublicExit ? .red : .accentColor)
                 .disabled(!wallet.online || executing || isExpired || (plan.requiresRagequitAck && !ragequitAck))
             } else {
@@ -527,7 +527,7 @@ private struct PrivacyPoolsOperationSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(preparing)
                 Button(preparing ? "Quoting…" : "Review quote") { Task { await runPrepare() } }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
                     .disabled(!wallet.online || preparing
                         || (kind != .ragequitPublicExit && amountText.trimmingCharacters(in: .whitespaces).isEmpty)
                         || ((kind == .relayedWithdraw || kind == .privateTransfer) && recipient.trimmingCharacters(in: .whitespaces).isEmpty))

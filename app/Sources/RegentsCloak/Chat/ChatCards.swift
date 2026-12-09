@@ -95,7 +95,7 @@ struct LlamaCard: View {
                             Button { chat.beginCloudContinuation(from: conversation, turn: turn) } label: {
                                 Label("Try a cloud model…", systemImage: "cloud").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                                     .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08))
                                 .tip("Open a linked cloud chat (NEAR \(Near.encryptionLabel) or another allowed provider) and review the exact outgoing request before sending. Local files and memory stay on this Mac.")
                         }
                         VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
@@ -141,7 +141,7 @@ private struct SentAttachmentChip: View {
                 if !hasText { Text("· Reattach to use").font(.caption2.weight(.medium)).foregroundStyle(.orange) }
             }.padding(.horizontal, 9).padding(.vertical, 4).background(.quaternary.opacity(0.65), in: Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08))
         .disabled(loaded == nil)
         .popover(isPresented: $inspecting, arrowEdge: .bottom) { if let loaded { LocalAttachmentPreviewPopover(attachment: loaded, modelSupportsImages: modelSupportsImages) } }
         .help(loaded != nil ? "Click to inspect extracted text, tables, transcript, or photo for \(file.name)." : "Extracted file text is cleared when Cloak quits for privacy. Reattach this file if you want follow-up turns to reference it.")

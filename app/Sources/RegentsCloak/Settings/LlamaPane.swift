@@ -215,7 +215,7 @@ struct LlamaPane: View {
                                 Button("Install") {
                                     settings.selectExternalLocal(nil); settings.answerModel = matching.model.name
                                     matching.start()
-                                }.controlSize(.small).buttonStyle(.borderedProminent).disabled(matching.blocked != nil)
+                                }.controlSize(.small).buttonStyle(.cloakProminent).disabled(matching.blocked != nil)
                             }
                         } else if let url = rec.repositoryURL {
                             Link(destination: url) { Label("Open on Hugging Face", systemImage: "arrow.up.right.square").labelStyle(.iconOnly) }.help("View \(rec.repo) on Hugging Face")

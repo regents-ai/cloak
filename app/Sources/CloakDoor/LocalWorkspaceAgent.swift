@@ -17,7 +17,15 @@ public final class LocalWorkspaceAgent {
     public func cancel() {
         revoked = true
         broker?.stop()
-        if process.isRunning { process.terminate() }
+        if process.isRunning {
+            let pid = process.processIdentifier
+            process.terminate()
+            if pid > 0 {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+                    if kill(pid, 0) == 0 { _ = kill(pid, SIGKILL) }
+                }
+            }
+        }
     }
 
     public static func confinement(port: UInt16) -> String {

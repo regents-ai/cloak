@@ -96,7 +96,7 @@ extension Chat {
                             }
                             latest.venice = chatConfig
                             self.stampTokenProvider(.venice, on: &latest)
-                            guard let shielded = self.protectCloudSend(turn, in: latest, allowDegradedNeural: allowDegradedNeural) else {
+                            guard let shielded = self.protectCloudSend(turn, in: latest, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else {
                                 self.sending[turn] = nil; return
                             }
                             self.recordSentReceipt(for: turn, prepared: shielded.prepared)

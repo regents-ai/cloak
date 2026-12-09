@@ -32,7 +32,7 @@ struct LibraryArchiveView: View {
                 }
                 let exportTip: String = pass.count < 12 ? "Enter a passphrase of at least 12 characters." : (pass != confirmation ? "Passphrase confirmation doesn't match." : "Export an AES-GCM encrypted .cloaklibrary archive.")
                 HStack(spacing: 10) {
-                    Button("Export intelligence backup…", action: exportIntelligence).buttonStyle(.borderedProminent).disabled(pass.count < 12 || pass != confirmation).tip(exportTip)
+                    Button("Export intelligence backup…", action: exportIntelligence).buttonStyle(.cloakProminent).disabled(pass.count < 12 || pass != confirmation).tip(exportTip)
                     Button("Restore archive…", action: restoreArchive).disabled(pass.isEmpty).tip(pass.isEmpty ? "Enter your archive passphrase above first." : "Decrypt and restore a .cloaklibrary archive.")
                 }
             }.disabled(working)

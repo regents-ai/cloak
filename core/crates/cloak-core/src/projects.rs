@@ -10,6 +10,9 @@ use crate::provider_registry::ProviderId;
 use crate::security_profile::DoorRoute;
 use crate::task_grant::{EscalationPolicy, RetentionRequirement};
 
+/// Maximum character length kept for a project's display name.
+pub const PROJECT_NAME_LIMIT: usize = 80;
+
 /// Maximum character length kept for a project's local-only notes.
 pub const PROJECT_LOCAL_NOTES_LIMIT: usize = 1_500;
 
@@ -20,6 +23,7 @@ pub enum ProjectRoutePreference {
     KeepCurrent,
     Local, Near, Venice, Tempo, Surplus, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Chutes,
+    OpenGradientPrivate, OpenGradientVerified,
 }
 
 impl ProjectRoutePreference {
@@ -31,6 +35,8 @@ impl ProjectRoutePreference {
             Self::PrimeInference => DoorRoute::PrimeInference, Self::OpenRouter => DoorRoute::OpenRouter,
             Self::Engy => DoorRoute::Engy, Self::DeepInfra => DoorRoute::DeepInfra,
             Self::AkashMl => DoorRoute::AkashMl, Self::Chutes => DoorRoute::Chutes,
+            Self::OpenGradientPrivate => DoorRoute::OpenGradientPrivate,
+            Self::OpenGradientVerified => DoorRoute::OpenGradientVerified,
         })
     }
 }
@@ -68,7 +74,7 @@ pub struct ProjectProfile {
 
 impl ProjectProfile {
     pub fn normalized(mut self) -> Self {
-        self.name = self.name.trim().into();
+        self.name = self.name.trim().chars().take(PROJECT_NAME_LIMIT).collect();
         let mut seen = Vec::new();
         for folder in self.approved_folders {
             let trimmed = folder.trim().to_string();

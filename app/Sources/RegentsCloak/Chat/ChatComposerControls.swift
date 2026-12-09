@@ -18,10 +18,10 @@ struct DraftAttachmentChip: View {
                     if let badge = item.detailBadge { Text("· \(badge)").font(.caption2).foregroundStyle(.secondary) }
                     if item.truncated { Text("· excerpt").font(.caption2).foregroundStyle(.secondary) }
                 }
-            }.buttonStyle(.plain).tip("Inspect extracted text, tables, transcript, or photo for \(item.name)")
+            }.buttonStyle(.tactile(Capsule(), pressScale: 0.97, outset: 2)).tip("Inspect extracted text, tables, transcript, or photo for \(item.name)")
                 .popover(isPresented: $inspecting, arrowEdge: .top) { LocalAttachmentPreviewPopover(attachment: item, modelSupportsImages: modelSupportsImages) }
-            Button(action: onRemove) { Label("Remove", systemImage: "xmark").labelStyle(.iconOnly).font(.system(size: removeSize, weight: .semibold)).foregroundStyle(.secondary) }
-                .buttonStyle(.plain).tip("Remove \(item.name)")
+            Button(action: onRemove) { Label("Remove", systemImage: "xmark").labelStyle(.iconOnly).font(.system(size: removeSize, weight: .semibold)).foregroundStyle(.secondary).frame(width: 16, height: 16) }
+                .buttonStyle(.tactile(Circle(), pressScale: 0.90, hoverOpacity: 0.12)).tip("Remove \(item.name)")
         }.padding(.horizontal, 9).padding(.vertical, 4).background(.quaternary.opacity(0.65), in: Capsule())
     }
 }
@@ -47,7 +47,7 @@ struct LocalComposeControls: View {
                     .glassEffect(.regular.interactive(), in: .capsule).tip("Response effort: \(effort.detail)")
             }
             Button(action: onAttachFiles) { pillLabel(symbol: "paperclip", title: "Attach") }
-                .buttonStyle(.plain).hover(Capsule()).glassEffect(.regular.interactive(), in: .capsule)
+                .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).glassEffect(.regular.interactive(), in: .capsule)
                 .tip("Attach local PDFs, documents, photos, audio/video files, Markdown, text, or code — or drag & drop them into the message box.")
             Button(action: onOpenLocalAccess) {
                 HStack(spacing: 5) {
@@ -55,7 +55,7 @@ struct LocalComposeControls: View {
                     Image(systemName: "person.crop.rectangle.stack").font(.caption.weight(.medium)).accessibilityHidden(true)
                     Text(activeCount > 0 ? "Local Access (\(activeCount))" : "Local Access").font(.caption.weight(.medium))
                 }.foregroundStyle(activeCount > 0 ? .primary : .secondary).padding(.horizontal, 9).frame(minHeight: 26).contentShape(.capsule)
-            }.buttonStyle(.plain).hover(Capsule()).glassEffect(.regular.interactive(), in: .capsule)
+            }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).glassEffect(.regular.interactive(), in: .capsule)
                 .tip("Configure offline-only Mac info, Hermes memory, approved folders, and macOS Calendar, Reminders & Contacts.")
         }
     }
@@ -84,15 +84,15 @@ struct AgentPill: View {
                         .foregroundStyle(isOn ? Color.green : Color.secondary).contentTransition(.symbolEffect(.replace))
                     Image(systemName: Chat.Kind.agentSymbol).foregroundStyle(HierarchicalShapeStyle.primary)
                     Text(Chat.Kind.agentName).font(.caption.weight(.medium)).foregroundStyle(HierarchicalShapeStyle.primary)
-                }.padding(.horizontal, 10).frame(minHeight: 28).hover(Capsule()).glassEffect(.regular.interactive(), in: .capsule).contentShape(.capsule)
+                }.padding(.horizontal, 10).frame(minHeight: 28).glassEffect(.regular.interactive(), in: .capsule).contentShape(.capsule)
             }
-            .buttonStyle(.plain).textSelection(.disabled).contentShape(.capsule)
+            .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).textSelection(.disabled)
             .animation(reduceMotion ? nil : Motion.quick, value: isOn)
             .onHover { hoveringPill = $0; schedulePopover() }
 
             Button { hoverTask?.cancel(); showingInfo.toggle() } label: {
-                Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary).frame(width: 24, height: 24).contentShape(Circle())
-            }.buttonStyle(.plain).accessibilityLabel("About Local Agent Box").help("About Local Agent Box")
+                Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary).frame(width: 24, height: 24)
+            }.buttonStyle(.tactile(Circle(), pressScale: 0.92)).accessibilityLabel("About Local Agent Box").help("About Local Agent Box")
         }
         .hoverPopover(isPresented: $showingInfo, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 0) {

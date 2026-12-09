@@ -36,6 +36,7 @@ import {
   bigintToHex,
 } from "@0xbow/privacy-pools-v2-sdk";
 import {
+  decodeEventLog,
   decodeFunctionData,
   decodeFunctionResult,
   encodeFunctionData,
@@ -310,7 +311,8 @@ const DEPOSIT_VERIFIER_ABI = verifyProofAbi("uint256[4]");
 const RAGEQUIT_VERIFIER_ABI = verifyProofAbi("uint256[7]");
 const ASP_REGISTRY_ABI = fnAbi("latestASPRoot", [], [{ name: "", type: "uint256" }]);
 const IS_KNOWN_ROOT_ABI = fnAbi("isKnownRoot", [{ name: "_root", type: "uint256" }], [{ name: "isKnown_", type: "bool" }]);
-const POOL_VAULT_SPENT_ABI = fnAbi("spentNullifiers", [{ name: "", type: "uint256" }], [{ name: "", type: "bool" }]);
+const POOL_VAULT_SPENT_ABI = fnAbi("spentNullifiers", [{ name: "_nullifierHash", type: "uint256" }], [{ name: "when_", type: "uint256" }]);
+const POOL_VAULT_COMMITMENTS_ABI = fnAbi("commitments", [{ name: "_commitmentHash", type: "uint256" }], [{ name: "createdAt_", type: "uint256" }]);
 const POOL_VAULT_RAGEQUIT_ABI = fnAbi("ragequit", [proofTuple("_proof", "uint256[7]")], [], "nonpayable");
 const POOL_VAULT_TRANSACT_ABI = fnAbi(
   "transact",
@@ -318,34 +320,30 @@ const POOL_VAULT_TRANSACT_ABI = fnAbi(
   [],
   "nonpayable",
 );
-const PP_ROUTER_DEPOSIT_ABI = fnAbi(
-  "depositExactShares",
-  [proofTuple("proof", "uint256[4]"), { name: "noteData", type: "tuple", components: [{ name: "hint", type: "bytes32" }, { name: "data", type: "bytes" }] }, { name: "aspCiphertext", type: "bytes" }, { name: "maxUnderlyingIn", type: "uint256" }],
-  [],
-  "nonpayable",
-);
-const PP_ROUTER_DEPOSIT_NATIVE_ABI = fnAbi(
-  "depositExactSharesNative",
-  [proofTuple("proof", "uint256[4]"), { name: "noteData", type: "tuple", components: [{ name: "hint", type: "bytes32" }, { name: "data", type: "bytes" }] }, { name: "aspCiphertext", type: "bytes" }],
-  [],
-  "payable",
-);
-const PP_ROUTER_WITHDRAW_ABI = fnAbi(
-  "withdrawToUnderlying",
-  [
-    proofTuple("proof", "uint256[][]"),
-    TRANSACT_PARAMS_TUPLE("transactParams"),
-    NOTE_DATA_TUPLE("noteData"),
-    { name: "minUnderlyingOut", type: "uint256" },
-  ],
-  [{ name: "toRecipient", type: "uint256" }, { name: "fee", type: "uint256" }],
-  "payable",
-);
-const PP_YIELD_TOKEN_VIEW_ABI = [
-  ...fnAbi("symbol", [], [{ name: "", type: "string" }]),
-  ...fnAbi("decimals", [], [{ name: "", type: "uint8" }]),
-  ...fnAbi("exchangeRate", [], [{ name: "", type: "uint256" }]),
+const KEYSTORE_READ_ABI = [
+  ...fnAbi("nullifyingKeys", [{ name: "_account", type: "address" }], [{ name: "nullifyingKeyHash_", type: "uint256" }]),
+  ...fnAbi("viewingKeys", [{ name: "_account", type: "address" }], [{ name: "viewingKey_", type: "bytes32" }]),
+  ...IS_KNOWN_ROOT_ABI,
 ];
+const KEYSTORE_WRITE_ABI = [
+  ...fnAbi("setAuthPolicy", [{ name: "_authDigest", type: "uint256" }, { name: "_nullifyingKeyHash", type: "uint256" }], [], "nonpayable"),
+  ...fnAbi("setViewingKey", [{ name: "_viewingKey", type: "bytes32" }], [], "nonpayable"),
+];
+const POOL_VAULT_LEAVES_INSERTED_ABI = [{ type: "event", name: "LeavesInserted", inputs: [{ name: "_newLeaves", type: "uint256[]", indexed: false }, { name: "_root", type: "uint256", indexed: false }, { name: "_startIndex", type: "uint256", indexed: false }] }];
+const KEYSTORE_EVENTS_ABI = [
+  { type: "event", name: "LeafInserted", inputs: [{ name: "_newLeaf", type: "uint256", indexed: false }, { name: "_root", type: "uint256", indexed: false }, { name: "_leafIndex", type: "uint256", indexed: false }] },
+  { type: "event", name: "LeafUpdated", inputs: [{ name: "_newLeaf", type: "uint256", indexed: false }, { name: "_root", type: "uint256", indexed: false }, { name: "_leafIndex", type: "uint256", indexed: false }] },
+];
+const LEAVES_INSERTED_TOPIC = keccak256(toBytes("LeavesInserted(uint256[],uint256,uint256)"));
+const LEAF_INSERTED_TOPIC = keccak256(toBytes("LeafInserted(uint256,uint256,uint256)"));
+const LEAF_UPDATED_TOPIC = keccak256(toBytes("LeafUpdated(uint256,uint256,uint256)"));
+const MIN_PLAUSIBLE_NOTE_TIMESTAMP = 1_000_000_000n;
+const STRICT_DECIMAL_RE = /^\d+$/;
+const PP_ROUTER_DEPOSIT_ABI = fnAbi("depositExactShares", [proofTuple("proof", "uint256[4]"), { name: "noteData", type: "tuple", components: [{ name: "hint", type: "bytes32" }, { name: "data", type: "bytes" }] }, { name: "aspCiphertext", type: "bytes" }, { name: "maxUnderlyingIn", type: "uint256" }], [], "nonpayable");
+const PP_ROUTER_DEPOSIT_NATIVE_ABI = fnAbi("depositExactSharesNative", [proofTuple("proof", "uint256[4]"), { name: "noteData", type: "tuple", components: [{ name: "hint", type: "bytes32" }, { name: "data", type: "bytes" }] }, { name: "aspCiphertext", type: "bytes" }], [], "payable");
+const PP_ROUTER_WITHDRAW_ABI = fnAbi("withdrawToUnderlying", [proofTuple("proof", "uint256[][]"), TRANSACT_PARAMS_TUPLE("transactParams"), NOTE_DATA_TUPLE("noteData"), { name: "minUnderlyingOut", type: "uint256" }], [{ name: "toRecipient", type: "uint256" }, { name: "fee", type: "uint256" }], "payable");
+const PP_ROUTER_QUOTE_ABI = [...fnAbi("quote", [{ name: "value", type: "uint256" }], [{ name: "underlyingNeeded", type: "uint256" }, { name: "total", type: "uint256" }]), ...fnAbi("quoteWithdraw", [{ name: "shares", type: "uint256" }], [{ name: "underlyingOut", type: "uint256" }])];
+const PP_YIELD_TOKEN_VIEW_ABI = [...fnAbi("symbol", [], [{ name: "", type: "string" }]), ...fnAbi("decimals", [], [{ name: "", type: "uint8" }]), ...fnAbi("exchangeRate", [], [{ name: "", type: "uint256" }]), ...fnAbi("previewDeposit", [{ name: "assets", type: "uint256" }], [{ name: "shares", type: "uint256" }]), ...fnAbi("previewRedeem", [{ name: "shares", type: "uint256" }], [{ name: "assets", type: "uint256" }])];
 
 let sharedPoseidonService = null;
 async function getPoseidonService() {
@@ -494,19 +492,31 @@ export async function syncBulkAspAndVerifyOnChain({
   const onChainRootBigInt = BigInt(
     await rpc.readContract({ address: aspRegistry, abi: ASP_REGISTRY_ABI, functionName: "latestASPRoot" }),
   );
-  const merkle = new MerkleService({ hashService: await getPoseidonService() });
+  const hashService = await getPoseidonService();
+  const ncs = new NoteComputationService({ hashService, cryptoService: new CryptoService() });
+  const merkle = new MerkleService({ hashService });
   const leavesHex = leavesRaw.map((l) => bigintToHex(BigInt(l)));
   const computedRootBigInt = BigInt(merkle.generateTree(leavesHex).root);
   const leafSet = new Set(leavesRaw.map((l) => BigInt(l).toString()));
-  const approvedLabels = trackedLabels.map(String).filter((l) => {
-    try { return leafSet.has(BigInt(l).toString()); } catch { return false; }
-  });
+  const trackedLabelHashes = {};
+  const approvedLabels = [];
+  for (const rawLabel of trackedLabels.map(String)) {
+    try {
+      const labelHashHex = ncs.computeLabelHash(bigintToHex(BigInt(rawLabel)));
+      const labelHashDec = BigInt(labelHashHex).toString();
+      trackedLabelHashes[rawLabel] = bigintToHex(BigInt(labelHashHex));
+      if (leafSet.has(labelHashDec)) approvedLabels.push(rawLabel);
+    } catch {
+      // Ignore malformed tracked label strings; they never match ASP leaves.
+    }
+  }
   return {
     onChainRoot: onChainRootBigInt.toString(),
     computedRoot: computedRootBigInt.toString(),
     leafCount: leavesRaw.length,
     rootMatchesOnChain: computedRootBigInt === onChainRootBigInt,
     approvedLabels,
+    trackedLabelHashes,
     ...(includeLeaves ? { leavesHex } : {}),
   };
 }
@@ -519,73 +529,187 @@ export async function getLatestAspRoot({ rpcUrl, aspRegistry, opId, brokerHttp }
   return { onChainRoot: onChainRootBigInt.toString() };
 }
 
-export async function syncMerkleTrees({
-  aspBaseUrl,
-  rpcUrl,
-  chainId,
-  poolVault,
-  keystore,
-  fromBlock = 0,
-  toBlock = null,
-  opId,
-  brokerHttp,
-}) {
+async function fetchTypedLogsRange(rpc, address, topics, fromBlock, toBlock, chunkSize = 10_000n) {
+  const out = [];
+  const fetchChunk = async (start, end) => {
+    try {
+      const logs = await rpc.rpcCall("eth_getLogs", [{
+        address,
+        topics,
+        fromBlock: `0x${start.toString(16)}`,
+        toBlock: `0x${end.toString(16)}`,
+      }]);
+      if (Array.isArray(logs)) out.push(...logs);
+    } catch (err) {
+      if (end <= start) throw err;
+      const msg = errMsg(err).toLowerCase();
+      const isRangeLimit = msg.includes("limit") || msg.includes("range") || msg.includes("too many") || msg.includes("exceed") || msg.includes("10000");
+      if (!isRangeLimit) throw err;
+      const mid = start + (end - start) / 2n;
+      await fetchChunk(start, mid);
+      await fetchChunk(mid + 1n, end);
+    }
+  };
+  for (let start = fromBlock; start <= toBlock; start += chunkSize) {
+    const end = start + chunkSize - 1n < toBlock ? start + chunkSize - 1n : toBlock;
+    await fetchChunk(start, end);
+  }
+  return out;
+}
+
+export async function syncMerkleTrees({ aspBaseUrl, rpcUrl, chainId, entrypoint = null, poolVault, keystore, fromBlock = 0, toBlock = null, opId, brokerHttp }) {
   const aspHttp = new BrokerHttpClient(brokerHttp, "pp_asp", opId);
   const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
   const base = aspBaseUrl.replace(/\/$/, "");
-  const normalizeLeaves = (arr) =>
-    (Array.isArray(arr) ? arr : []).map((l) => bigintToHex(BigInt(l)));
-
-  const fetchLeavesWithLogFallback = async (apiPath, contractAddr) => {
-    try {
-      const data = await aspHttp.get(`${base}${apiPath}`);
-      const leaves = normalizeLeaves(data?.leaves);
-      if (leaves.length > 0) return leaves;
-    } catch {
-      // Fall back to on-chain log extraction when indexer path is unavailable.
+  if (!entrypoint) throw new Error("entrypoint is required for Privacy Pools v2 event-snapshot tree sync");
+  const snapshot = await aspHttp.get(`${base}/${chainId}/public/event-snapshot/payload?entrypoint=${entrypoint}`);
+  if (!snapshot || typeof snapshot !== "object" || !Array.isArray(snapshot.leaves) || !Array.isArray(snapshot.keystoreLeaves)) {
+    throw new Error("ASP event-snapshot payload missing required leaves or keystoreLeaves arrays");
+  }
+  const stateLeavesHex = [], keystoreLeavesHex = [];
+  for (const row of snapshot.leaves) {
+    const idx = Number(row.leafIndex);
+    if (!Number.isSafeInteger(idx) || idx < 0) throw new Error(`Invalid state leafIndex in ASP snapshot: ${row.leafIndex}`);
+    stateLeavesHex[idx] = bigintToHex(BigInt(row.leaf));
+  }
+  for (const row of snapshot.keystoreLeaves) {
+    const idx = Number(row.leafIndex);
+    if (!Number.isSafeInteger(idx) || idx < 0) throw new Error(`Invalid keystore leafIndex in ASP snapshot: ${row.leafIndex}`);
+    keystoreLeavesHex[idx] = bigintToHex(BigInt(row.leaf));
+  }
+  const snapshotBlock = snapshot.snapshotBlockNumber != null ? BigInt(snapshot.snapshotBlockNumber) : (BigInt(fromBlock) > 0n ? BigInt(fromBlock) - 1n : 0n);
+  const endBlock = toBlock != null ? BigInt(toBlock) : BigInt(await rpc.getBlockNumber());
+  if (endBlock > snapshotBlock) {
+    const [stateLogs, ksLogs] = await Promise.all([
+      fetchTypedLogsRange(rpc, poolVault, [LEAVES_INSERTED_TOPIC], snapshotBlock + 1n, endBlock),
+      fetchTypedLogsRange(rpc, keystore, [[LEAF_INSERTED_TOPIC, LEAF_UPDATED_TOPIC]], snapshotBlock + 1n, endBlock),
+    ]);
+    for (const log of stateLogs) {
+      const decoded = decodeEventLog({ abi: POOL_VAULT_LEAVES_INSERTED_ABI, data: log.data, topics: log.topics });
+      if (decoded.eventName !== "LeavesInserted") continue;
+      const startIndex = Number(decoded.args._startIndex);
+      decoded.args._newLeaves.forEach((leaf, i) => { stateLeavesHex[startIndex + i] = bigintToHex(BigInt(leaf)); });
     }
-    const fromHex = `0x${BigInt(fromBlock).toString(16)}`;
-    const toParam = toBlock !== null && toBlock !== undefined ? `0x${BigInt(toBlock).toString(16)}` : "latest";
-    const logs = await rpc.rpcCall("eth_getLogs", [{ address: contractAddr, fromBlock: fromHex, toBlock: toParam }]);
-    const extracted = [];
-    for (const log of Array.isArray(logs) ? logs : []) {
-      const dataHex = typeof log?.data === "string" && log.data.length >= 66 ? `0x${log.data.slice(2, 66)}` : null;
-      const topicLeaf = Array.isArray(log?.topics) && log.topics.length >= 2 ? log.topics[1] : null;
-      const candidate = dataHex ?? topicLeaf;
-      if (candidate) {
-        try { extracted.push(bigintToHex(BigInt(candidate))); } catch { /* skip non-leaf logs */ }
+    for (const log of ksLogs) {
+      const decoded = decodeEventLog({ abi: KEYSTORE_EVENTS_ABI, data: log.data, topics: log.topics });
+      if (decoded.eventName === "LeafInserted" || decoded.eventName === "LeafUpdated") {
+        keystoreLeavesHex[Number(decoded.args._leafIndex)] = bigintToHex(BigInt(decoded.args._newLeaf));
       }
     }
-    return extracted;
-  };
-
-  const stateLeavesHex = await fetchLeavesWithLogFallback(
-    `/state-tree/leaves?chainId=${chainId}&poolVault=${poolVault}`,
-    poolVault,
-  );
-  const keystoreLeavesHex = await fetchLeavesWithLogFallback(
-    `/keystore-tree/leaves?chainId=${chainId}&keystore=${keystore}`,
-    keystore,
-  );
+  }
+  for (let i = 0; i < stateLeavesHex.length; i++) if (!stateLeavesHex[i]) throw new Error(`Sparse hole in synced state tree at index ${i}`);
+  for (let i = 0; i < keystoreLeavesHex.length; i++) if (!keystoreLeavesHex[i]) throw new Error(`Sparse hole in synced keystore tree at index ${i}`);
   const merkle = new MerkleService({ hashService: await getPoseidonService() });
   const stateRoot = stateLeavesHex.length > 0 ? BigInt(merkle.generateTree(stateLeavesHex).root).toString() : null;
   const keystoreRoot = keystoreLeavesHex.length > 0 ? BigInt(merkle.generateTree(keystoreLeavesHex).root).toString() : null;
-  const stateRootKnownOnChain = stateRoot !== null
-    ? Boolean(await rpc.readContract({ address: poolVault, abi: IS_KNOWN_ROOT_ABI, functionName: "isKnownRoot", args: [BigInt(stateRoot)] }))
-    : false;
-  const keystoreRootKnownOnChain = keystoreRoot !== null
-    ? Boolean(await rpc.readContract({ address: keystore, abi: IS_KNOWN_ROOT_ABI, functionName: "isKnownRoot", args: [BigInt(keystoreRoot)] }))
-    : false;
+  const stateRootKnownOnChain = stateRoot !== null ? Boolean(await rpc.readContract({ address: poolVault, abi: IS_KNOWN_ROOT_ABI, functionName: "isKnownRoot", args: [BigInt(stateRoot)] })) : false;
+  const keystoreRootKnownOnChain = keystoreRoot !== null ? Boolean(await rpc.readContract({ address: keystore, abi: IS_KNOWN_ROOT_ABI, functionName: "isKnownRoot", args: [BigInt(keystoreRoot)] })) : false;
+  return { snapshotBlockNumber: snapshotBlock.toString(), syncedToBlock: endBlock.toString(), stateLeavesHex, keystoreLeavesHex, stateLeafCount: stateLeavesHex.length, keystoreLeafCount: keystoreLeavesHex.length, stateRoot, keystoreRoot, stateRootKnownOnChain, keystoreRootKnownOnChain };
+}
+
+export async function checkKeystoreRegistration({ rpcUrl, keystore, ownerAddress, volatileKeys, opId, brokerHttp }) {
+  if (!volatileKeys?.privateNullifyingKey || !volatileKeys?.privateRevocableKey || !volatileKeys?.viewingPublicKey) {
+    throw new Error("Worker session locked; derive/unlock account before checking keystore registration");
+  }
+  const hashService = await getPoseidonService();
+  const ncs = new NoteComputationService({ hashService, cryptoService: new CryptoService() });
+  const authDigest = ncs.computeAuthDigest(volatileKeys.privateRevocableKey);
+  const nullifyingKeyHash = hashService.hash([volatileKeys.privateNullifyingKey]);
+  const keystoreLeaf = hashService.hash([ownerAddress, nullifyingKeyHash, authDigest]);
+  const viewingPublicKey = String(volatileKeys.viewingPublicKey);
+  const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
+  const [onChainNullifyingRaw, onChainViewingRaw] = await Promise.all([
+    rpc.readContract({ address: keystore, abi: KEYSTORE_READ_ABI, functionName: "nullifyingKeys", args: [ownerAddress] }),
+    rpc.readContract({ address: keystore, abi: KEYSTORE_READ_ABI, functionName: "viewingKeys", args: [ownerAddress] }),
+  ]);
+  const [onChainNullifying, onChainViewingHex] = [BigInt(onChainNullifyingRaw), String(onChainViewingRaw)];
+  const onChainViewingBig = BigInt(onChainViewingHex);
   return {
-    stateLeavesHex,
-    keystoreLeavesHex,
-    stateLeafCount: stateLeavesHex.length,
-    keystoreLeafCount: keystoreLeavesHex.length,
-    stateRoot,
-    keystoreRoot,
-    stateRootKnownOnChain,
-    keystoreRootKnownOnChain,
+    ownerAddress, keystore,
+    authPolicyRegistered: onChainNullifying !== 0n, authPolicyMatchesLocal: onChainNullifying === BigInt(nullifyingKeyHash),
+    viewingKeyRegistered: onChainViewingBig !== 0n, viewingKeyMatchesLocal: onChainViewingHex.toLowerCase() === viewingPublicKey.toLowerCase(),
+    keystoreLeaf: bigintToHex(BigInt(keystoreLeaf)), authDigest: bigintToHex(BigInt(authDigest)),
+    nullifyingKeyHash: bigintToHex(BigInt(nullifyingKeyHash)), viewingPublicKey,
+    onChainViewingKey: onChainViewingBig !== 0n ? onChainViewingHex : null,
+    setAuthPolicyCalldata: encodeFunctionData({ abi: KEYSTORE_WRITE_ABI, functionName: "setAuthPolicy", args: [BigInt(authDigest), BigInt(nullifyingKeyHash)] }),
+    setViewingKeyCalldata: encodeFunctionData({ abi: KEYSTORE_WRITE_ABI, functionName: "setViewingKey", args: [viewingPublicKey] }),
   };
+}
+
+export async function getRecipientViewingKey({ rpcUrl, keystore, recipientAddress, opId, brokerHttp }) {
+  const hex = String(await new BrokerRpcInteractor(rpcUrl, brokerHttp, opId).readContract({ address: keystore, abi: KEYSTORE_READ_ABI, functionName: "viewingKeys", args: [recipientAddress] }));
+  const registered = BigInt(hex) !== 0n;
+  return { recipientAddress, registered, viewingPublicKey: registered ? hex : null };
+}
+
+export async function getCommitmentTimestamps({ rpcUrl, poolVault, commitments = [], opId, brokerHttp }) {
+  const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
+  const timestamps = {};
+  for (const c of commitments) {
+    timestamps[String(c)] = BigInt(await rpc.readContract({ address: poolVault, abi: POOL_VAULT_COMMITMENTS_ABI, functionName: "commitments", args: [BigInt(c)] })).toString();
+  }
+  return { timestamps };
+}
+
+export async function computeLabelHashes({ labels = [] }) {
+  const ncs = new NoteComputationService({ hashService: await getPoseidonService(), cryptoService: new CryptoService() });
+  const labelHashes = {};
+  for (const l of labels) labelHashes[String(l)] = bigintToHex(BigInt(ncs.computeLabelHash(bigintToHex(BigInt(l)))));
+  return { labelHashes };
+}
+
+export async function decryptNoteData({ noteData, volatileKeys }) {
+  if (!volatileKeys?.viewingPrivateKey) throw new Error("Worker session locked; derive/unlock keys before decrypting noteData");
+  const rawHex = String(noteData?.data ?? "");
+  if (!rawHex.startsWith("0x") || rawHex.length <= 66) return { matched: false };
+  const cryptoService = new CryptoService();
+  const ncs = new NoteComputationService({ hashService: await getPoseidonService(), cryptoService });
+  try {
+    const sharedSecret = cryptoService.ecdh(volatileKeys.viewingPrivateKey, `0x${rawHex.slice(2, 66)}`);
+    const dec = ncs.decodeNotePayload(cryptoService.decrypt(`0x${rawHex.slice(66)}`, sharedSecret));
+    return { matched: true, noteSecret: dec.noteSecret, value: BigInt(dec.value).toString(), valueHex: bigintToHex(BigInt(dec.value)), tokenId: dec.tokenId, label: BigInt(dec.label).toString(), labelHex: bigintToHex(BigInt(dec.label)), labelHash: bigintToHex(BigInt(ncs.computeLabelHash(dec.label))) };
+  } catch { return { matched: false }; }
+}
+
+export async function quoteYieldDeposit({ rpcUrl, shareTokenAddress, ppRouterAddress, underlyingBudgetRaw, opId, brokerHttp }) {
+  const budget = BigInt(underlyingBudgetRaw);
+  if (budget <= 0n) throw new Error("underlyingBudgetRaw must be greater than zero");
+  const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
+  const spendNow = budget - (budget * 10n + 9_999n) / 10_000n;
+  const principal = spendNow - 2n;
+  if (principal <= 0n) throw new Error(`Yield deposit budget ${budget} is too small to cover router supply buffer and rate headroom`);
+  const [capacityRaw, exchangeRateRaw] = await Promise.all([
+    rpc.readContract({ address: shareTokenAddress, abi: PP_YIELD_TOKEN_VIEW_ABI, functionName: "previewDeposit", args: [principal] }),
+    rpc.readContract({ address: shareTokenAddress, abi: PP_YIELD_TOKEN_VIEW_ABI, functionName: "exchangeRate" }),
+  ]);
+  const capacity = BigInt(capacityRaw);
+  if (capacity <= 0n) throw new Error("Yield deposit budget buys zero shares at current exchange rate");
+  const probeValue = capacity > 10_000n ? capacity : 10_000n;
+  const probe = await rpc.readContract({ address: ppRouterAddress, abi: PP_ROUTER_QUOTE_ABI, functionName: "quote", args: [probeValue] });
+  const feeBps = BigInt(probe[1]) > probeValue ? ((BigInt(probe[1]) - probeValue) * 10_000n + probeValue - 1n) / probeValue : 0n;
+  let shares = feeBps === 0n ? capacity : (10_000n * (capacity + 1n) - 1n) / (10_000n + feeBps);
+  if (shares <= 0n) throw new Error("Yield deposit budget buys zero shares after fees");
+  let underlyingNeeded = BigInt((shares === probeValue ? probe : await rpc.readContract({ address: ppRouterAddress, abi: PP_ROUTER_QUOTE_ABI, functionName: "quote", args: [shares] }))[0]);
+  if (underlyingNeeded > spendNow) {
+    shares = (shares * spendNow) / underlyingNeeded;
+    if (shares <= 0n) throw new Error("Yield deposit budget cannot satisfy router quote");
+    underlyingNeeded = BigInt((await rpc.readContract({ address: ppRouterAddress, abi: PP_ROUTER_QUOTE_ABI, functionName: "quote", args: [shares] }))[0]);
+  }
+  if (underlyingNeeded > budget) throw new Error(`Router quote underlyingNeeded ${underlyingNeeded} exceeds budget ${budget}`);
+  return { sharesRaw: shares.toString(), underlyingNeededRaw: underlyingNeeded.toString(), maxUnderlyingInRaw: budget.toString(), exchangeRate: BigInt(exchangeRateRaw).toString() };
+}
+
+export async function quoteYieldWithdraw({ rpcUrl, shareTokenAddress, ppRouterAddress, shareAmountRaw, slippageBps = 100, opId, brokerHttp }) {
+  const [shares, bps] = [BigInt(shareAmountRaw), BigInt(slippageBps)];
+  if (shares <= 0n) throw new Error("shareAmountRaw must be greater than zero");
+  if (bps < 0n || bps >= 10_000n) throw new Error(`Invalid slippageBps: ${slippageBps}`);
+  const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
+  const [quotedUnderlyingRaw, exchangeRateRaw] = await Promise.all([
+    rpc.readContract({ address: ppRouterAddress, abi: PP_ROUTER_QUOTE_ABI, functionName: "quoteWithdraw", args: [shares] }),
+    rpc.readContract({ address: shareTokenAddress, abi: PP_YIELD_TOKEN_VIEW_ABI, functionName: "exchangeRate" }),
+  ]);
+  const quotedUnderlying = BigInt(quotedUnderlyingRaw);
+  return { shareAmountRaw: shares.toString(), quotedUnderlyingOutRaw: quotedUnderlying.toString(), minUnderlyingOutRaw: ((quotedUnderlying * (10_000n - bps)) / 10_000n).toString(), exchangeRate: BigInt(exchangeRateRaw).toString() };
 }
 
 export async function verifyRelayerDetails({
@@ -633,7 +757,7 @@ export async function checkNullifiersSpent({ rpcUrl, poolVault, nullifiers, opId
   let anySpent = false;
   let allSpent = nullifiers.length > 0;
   for (const nf of nullifiers) {
-    const spent = Boolean(
+    const spentAt = BigInt(
       await rpc.readContract({
         address: poolVault,
         abi: POOL_VAULT_SPENT_ABI,
@@ -641,6 +765,7 @@ export async function checkNullifiersSpent({ rpcUrl, poolVault, nullifiers, opId
         args: [BigInt(nf)],
       }),
     );
+    const spent = spentAt > 0n;
     results[String(nf)] = spent;
     if (spent) anySpent = true;
     else allSpent = false;
@@ -715,9 +840,11 @@ export async function proveAndEncodeDeposit({
       );
       resolvedAspCiphertext = `0x${eph.publicKey.slice(2)}${enc.slice(2)}`;
     }
+    const labelHash = ncs.computeLabelHash(label);
     derivedMeta = {
       noteAddressHash,
       label: BigInt(label).toString(),
+      labelHash: bigintToHex(BigInt(labelHash)),
       commitment: BigInt(commitment).toString(),
       nullifier: nullifier ? BigInt(nullifier).toString() : null,
     };
@@ -941,9 +1068,11 @@ export async function proveAndEncodeTransact1x1({
   recipientValueHex = null,
   recipientViewingPublicKey = null,
   recipientNotes = null,
+  createdAtTimestampHex = null,
   createdAtBlockHex = "0xa7d000",
   txHashHex = `0x${"11".repeat(32)}`,
 }) {
+  const effectiveTimestampHex = createdAtTimestampHex ?? createdAtBlockHex;
   if (requireSyncedTrees) {
     if (!Array.isArray(stateLeavesHex) || stateLeavesHex.length === 0) {
       throw new Error("Synced stateLeavesHex is required for live transact execution (refusing 1-leaf stub)");
@@ -953,6 +1082,9 @@ export async function proveAndEncodeTransact1x1({
     }
     if (!Array.isArray(aspLeavesHex) || aspLeavesHex.length === 0) {
       throw new Error("Synced aspLeavesHex is required for live transact execution (refusing 1-leaf stub)");
+    }
+    if (!effectiveTimestampHex || BigInt(effectiveTimestampHex) < MIN_PLAUSIBLE_NOTE_TIMESTAMP) {
+      throw new Error("On-chain commitment timestamp in seconds (>= 1e9) is required for live transact proofs (refusing block number or zero)");
     }
   }
   const { hashService, ncs, witnessSvc, keystoreLeaf, makeNote } = await createWitnessContext(
@@ -966,7 +1098,7 @@ export async function proveAndEncodeTransact1x1({
     label: labelHex,
     noteSecret: inputNoteSecretHex,
     status: "ACTIVE",
-    createdAtBlock: createdAtBlockHex,
+    createdAtBlock: effectiveTimestampHex,
     txHash: txHashHex,
   });
   const changeNote = makeNote({
@@ -1014,23 +1146,25 @@ export async function proveAndEncodeTransact1x1({
     throw new Error(`Unsupported transact output count ${outputCount} (supported: 1 or 2)`);
   }
   const circuitName = `transact_1x${outputCount}`;
-  const stateLeaf = hashService.hash([COMMITMENT_LEAF_TAG, inputNote.commitment, createdAtBlockHex]);
+  const stateLeaf = hashService.hash([COMMITMENT_LEAF_TAG, inputNote.commitment, effectiveTimestampHex]);
   const aspLeaf = ncs.computeLabelHash(labelHex);
 
-  const encryptNote = (noteSecret, value, viewingPubKey) => {
-    const key = viewingPubKey ?? volatileKeys?.viewingPublicKey;
-    if (!key) throw new Error("Viewing public key required to encrypt transact noteData");
-    return ncs.generateNoteData({ noteSecret, value, tokenId, label: labelHex }, key);
+  const encryptNote = (noteSecret, value, viewingPubKey, roleLabel) => {
+    if (!viewingPubKey || typeof viewingPubKey !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(viewingPubKey) || BigInt(viewingPubKey) === 0n) {
+      throw new Error(`${roleLabel} viewing public key is missing or unregistered; refusing to encrypt noteData`);
+    }
+    return ncs.generateNoteData({ noteSecret, value, tokenId, label: labelHex }, viewingPubKey);
   };
   const noteData = [
     ...resolvedChangeNotes.map(() =>
-      encryptNote(changeNoteSecretHex, changeValueHex, volatileKeys?.viewingPublicKey),
+      encryptNote(changeNoteSecretHex, changeValueHex, volatileKeys?.viewingPublicKey, "Sender"),
     ),
     ...resolvedRecipientNotes.map((rn, idx) =>
       encryptNote(
         rn.noteSecret ?? recipientNoteSecretHex,
         rn.value ?? recipientValueHex,
-        recipientNotes?.[idx]?.viewingPublicKey ?? recipientViewingPublicKey ?? volatileKeys?.viewingPublicKey,
+        recipientNotes?.[idx]?.viewingPublicKey ?? recipientViewingPublicKey,
+        "Recipient",
       ),
     ),
   ];
@@ -1156,11 +1290,28 @@ export async function fetchLiveRelayerQuote({
   if (!quote?.feeCommitment?.signedRelayerCommitment || !quote?.processor) {
     throw new Error("Relayer quote missing signedRelayerCommitment or processor");
   }
+  const rawFee = quote.feeAmount ?? quote.feeCommitment.feeAmount;
+  if (typeof rawFee !== "string" && typeof rawFee !== "number") {
+    throw new Error("Relayer quote missing feeAmount");
+  }
+  const feeAmount = String(rawFee).trim();
+  if (!STRICT_DECIMAL_RE.test(feeAmount)) {
+    throw new Error(`Relayer quote returned non-decimal feeAmount: ${feeAmount}`);
+  }
+  if (quote.feeCommitment.feeAmount !== undefined && String(quote.feeCommitment.feeAmount).trim() !== feeAmount) {
+    throw new Error("Relayer quote feeAmount disagrees with feeCommitment.feeAmount");
+  }
+  const expirationMs = Number(quote.feeCommitment.expiration);
+  if (!Number.isSafeInteger(expirationMs) || expirationMs <= 0) {
+    throw new Error("Relayer quote missing valid feeCommitment.expiration");
+  }
   return {
     endpoint,
     processor: quote.processor,
-    feeAmount: String(quote.feeAmount ?? quote.feeCommitment.feeAmount),
-    expirationMs: Number(quote.feeCommitment.expiration),
+    feeAmount,
+    amountSent: quote.amountSent ?? quote.feeCommitment.amountSent ?? null,
+    amountReceived: quote.amountReceived ?? quote.feeCommitment.amountReceived ?? null,
+    expirationMs,
     feeCommitment: quote.feeCommitment,
   };
 }

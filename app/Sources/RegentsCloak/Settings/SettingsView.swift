@@ -7,7 +7,7 @@ import SwiftUI
 
 /// Small, conventional native macOS Settings window (⌘,) focused strictly on app-wide
 /// preferences, runtime status & proofs, advanced options, and feedback.
-/// Operational workspaces (Local Models, Cloud & Credits, Connected Apps, Private Funds)
+/// Operational workspaces (Local Models, Cloud AI, Connected Apps, Private Funds)
 /// live in Cloak's single Main Window.
 struct SettingsView: View {
     enum GeneralSubTab: String, CaseIterable, Identifiable {
@@ -39,16 +39,28 @@ struct SettingsView: View {
         }
     }
 
-    /// Unified Cloud & Credits tabs: AI Credits first, then each cloud model provider.
+    /// Unified Cloud AI tabs: Overview first, then Private Cloud & zkAPI on top and Other Cloud Providers below.
+    enum CloudProviderGroup: String, CaseIterable, Identifiable {
+        case privateCloudAndZkapi = "Private Cloud & zkAPI"
+        case otherCloud = "Other Cloud Providers"
+        var id: Self { self }
+        var providers: [CloudProviderTab] {
+            switch self {
+            case .privateCloudAndZkapi: [.zkapi, .near, .boundless, .venice, .surplus, .chutes, .orbio, .openGradient]
+            case .otherCloud: [.primeInference, .openRouter, .engy, .deepInfra, .akashMl]
+            }
+        }
+    }
+
     enum CloudProviderTab: String, CaseIterable, Identifiable {
-        case wallets, near, boundless, venice, surplus, primeInference, openRouter, engy, deepInfra, akashMl, chutes, zkapi
+        case wallets, near, boundless, venice, surplus, primeInference, openRouter, engy, deepInfra, akashMl, chutes, orbio, openGradient, zkapi
         var id: Self { self }
         var title: String {
             switch self {
-            case .wallets: "AI Credits"; case .boundless: "Boundless"; case .near: "NEAR AI"
+            case .wallets: "Overview"; case .boundless: "Boundless"; case .near: "NEAR AI"
             case .surplus: "Surplus"; case .venice: "Venice"; case .zkapi: "Anon Inference"
             case .primeInference: "Prime"; case .openRouter: "OpenRouter"; case .engy: "Engy"
-            case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"
+            case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"; case .orbio: "Orbio"; case .openGradient: "OpenGradient"
             }
         }
         var symbol: String {
@@ -57,13 +69,31 @@ struct SettingsView: View {
             case .surplus: "chart.line.downtrend.xyaxis"; case .venice: "bolt.shield"; case .zkapi: "theatermasks"
             case .primeInference: "sparkles"; case .openRouter: "point.3.connected.trianglepath.dotted"
             case .engy: "bolt.horizontal.circle"; case .deepInfra: "server.rack"
-            case .akashMl: "cloud"; case .chutes: "lock.shield"
+            case .akashMl: "cloud"; case .chutes: "lock.shield"; case .orbio: "circle.dashed.inset.filled"; case .openGradient: "checkmark.shield"
+            }
+        }
+        var websiteURL: URL? {
+            switch self {
+            case .wallets: nil
+            case .zkapi: URL(string: "https://zkapi.openanonymity.ai")
+            case .near: URL(string: "https://cloud.near.ai")
+            case .boundless: URL(string: "https://boundless.network")
+            case .venice: URL(string: "https://venice.ai")
+            case .surplus: URL(string: "https://surplusintelligence.ai")
+            case .chutes: URL(string: "https://chutes.ai")
+            case .orbio: URL(string: "https://www.orbio.so")
+            case .openGradient: URL(string: "https://opengradient.ai")
+            case .primeInference: URL(string: "https://www.primeintellect.ai")
+            case .openRouter: URL(string: "https://openrouter.ai")
+            case .engy: URL(string: "https://engy.ai")
+            case .deepInfra: URL(string: "https://deepinfra.com")
+            case .akashMl: URL(string: "https://akashml.com")
             }
         }
         func isAllowed(in profile: SecurityProfile) -> Bool {
             switch self {
             case .wallets: profile.allowsAnyCloud
-            case .boundless, .surplus, .venice, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: profile.allowsTokenInference
+            case .boundless, .surplus, .venice, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbio, .openGradient: profile.allowsTokenInference
             case .near: profile.allowsNear
             case .zkapi: profile.allowsZkAPI
             }
@@ -77,7 +107,7 @@ struct SettingsView: View {
         var title: String {
             switch self {
             case .general: "Settings"; case .llama: "Local Models"
-            case .privateCloud: "Cloud & Credits"; case .anonFunds: "Private Funds"; case .connectedApps: "Connected Apps"
+            case .privateCloud: "Cloud AI"; case .anonFunds: "Private Funds"; case .connectedApps: "Connected Apps"
             }
         }
     }
@@ -149,6 +179,7 @@ struct SettingsView: View {
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
+        .buttonStyle(.cloakPush)
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -170,7 +201,7 @@ struct SettingsView: View {
     }
 }
 
-/// Cloud Models + AI Credits sphere inside the Main Window.
+/// Cloud AI sphere inside the Main Window.
 struct CloudAndCreditsView: View {
     let settings: AppSettings
     @Bindable var selection: SettingsView.Selection
@@ -197,16 +228,15 @@ struct CloudAndCreditsView: View {
     var body: some View {
         if !settings.securityProfile.allowsAnyCloud {
             VStack(spacing: 0) {
-                NetworkTrafficTopStrip(title: "Cloud & Credits")
+                NetworkTrafficTopStrip(title: "Cloud AI")
                 PrivateCloudDisabledPane(profile: settings.securityProfile, showGeneral: showGeneral)
                     .settingsPaneStyle()
             }
         } else {
             VStack(spacing: 0) {
-                SettingsSubTabBar(
-                    tabs: allowedTabs,
-                    selection: Binding(get: { activeTab }, set: { selection.cloudProvider = $0 }),
-                    title: \.title
+                CloudProviderTopBar(
+                    allowedTabs: allowedTabs,
+                    selection: Binding(get: { activeTab }, set: { selection.cloudProvider = $0 })
                 )
                 AppKitPaneDeck(selection: activeTab == .wallets) { isWallets in
                     AnyView(cloudContent(isWallets: isWallets))
@@ -239,29 +269,83 @@ struct CloudAndCreditsView: View {
     }
 }
 
+struct CloudProviderTopBar: View {
+    let allowedTabs: [SettingsView.CloudProviderTab]
+    @Binding var selection: SettingsView.CloudProviderTab
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var visibleGroups: [(group: SettingsView.CloudProviderGroup, providers: [SettingsView.CloudProviderTab])] {
+        SettingsView.CloudProviderGroup.allCases.compactMap { g in
+            let items = g.providers.filter { allowedTabs.contains($0) }
+            return items.isEmpty ? nil : (g, items)
+        }
+    }
+
+    var body: some View {
+        let onOverview = selection == .wallets
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection = .wallets } } label: {
+                    Label("Overview", systemImage: "square.grid.2x2")
+                        .font(.callout.weight(onOverview ? .semibold : .medium))
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(onOverview ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
+                        .foregroundStyle(onOverview ? Color.white : Color.primary)
+                }
+                .buttonStyle(.tactile(Capsule(), pressScale: 0.97, hoverOpacity: 0.08, suppressHover: onOverview))
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityIdentifier("cloak.cloud.overviewTab")
+
+                Menu {
+                    ForEach(visibleGroups, id: \.group.id) { entry in
+                        Section(entry.group.rawValue) {
+                            ForEach(entry.providers) { provider in
+                                Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection = provider } } label: {
+                                    Label(provider.title, systemImage: selection == provider ? "checkmark" : provider.symbol)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: onOverview ? "cloud" : selection.symbol)
+                        Text(onOverview ? "Providers" : selection.title)
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                    }
+                    .font(.callout.weight(onOverview ? .medium : .semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(onOverview ? Color.primary.opacity(0.08) : Color.accentColor, in: Capsule())
+                    .foregroundStyle(onOverview ? Color.primary : Color.white)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.tactile(Capsule(), pressScale: 0.97, hoverOpacity: 0.08, suppressHover: !onOverview))
+                .menuIndicator(.hidden)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel(onOverview ? "Providers" : "Provider: \(selection.title)")
+                .accessibilityIdentifier("cloak.cloud.providerMenu")
+
+                Spacer(minLength: 12)
+                NetworkTrafficSigil()
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(minWidth: 0, maxWidth: .infinity).background(.bar)
+            Divider()
+        }
+    }
+}
+
 struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
     let tabs: [Tab]; @Binding var selection: Tab; let title: (Tab) -> String
+    @Namespace private var activeTabNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 ViewThatFits(in: .horizontal) {
-                    Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: true, vertical: false)
-                    Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
-                        .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize(horizontal: true, vertical: false)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(tabs) { tab in
-                                let active = selection == tab
-                                Button(title(tab)) { selection = tab }
-                                    .buttonStyle(.plain)
-                                    .font(.caption.weight(active ? .semibold : .medium))
-                                    .padding(.horizontal, 10).padding(.vertical, 4)
-                                    .background(active ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
-                                    .foregroundStyle(active ? Color.white : Color.primary)
-                            }
-                        }
-                    }
+                    tabStrip
+                    ScrollView(.horizontal, showsIndicators: false) { tabStrip }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 NetworkTrafficSigil()
@@ -270,6 +354,38 @@ struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
             .frame(minWidth: 0, maxWidth: .infinity).background(.bar)
             Divider()
         }
+    }
+
+    private var tabStrip: some View {
+        HStack(spacing: 2) {
+            ForEach(tabs) { tab in
+                let active = selection == tab
+                Button {
+                    withAnimation(reduceMotion ? nil : Motion.quick) { selection = tab }
+                } label: {
+                    Text(title(tab))
+                        .font(.callout.weight(active ? .semibold : .medium))
+                        .foregroundStyle(active ? .primary : .secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10).padding(.vertical, 4.5)
+                        .background {
+                            if active {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.10), lineWidth: 0.5))
+                                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.25 : 0.08), radius: 2, y: 0.5)
+                                    .matchedGeometryEffect(id: "subTabActive", in: activeTabNS)
+                            }
+                        }
+                }
+                .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.97, hoverOpacity: 0.075, suppressHover: active))
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 

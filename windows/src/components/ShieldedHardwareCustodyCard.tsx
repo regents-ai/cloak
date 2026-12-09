@@ -6,7 +6,7 @@ import type { HardwareDeviceDto, HardwareDevicesResponseDto, HardwareDeriveResul
 import { formatHardwareModelName, formatHardwareTransport, shortShieldedAddress } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import { deviceNoun, secretBackingName, type CloakPlatform } from "../lib/platform";
-import { errText } from "../lib/format";
+import { errText, formatInt } from "../lib/format";
 import { useAsyncAction } from "../lib/hooks";
 
 const MonoInput = ({ id, label, value, placeholder, type = "text", onChange }: { id: string; label: string; value: string; placeholder: string; type?: string; onChange: (v: string) => void }) => (
@@ -76,7 +76,7 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
 
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[12.5px] font-semibold">Detected hardware devices{data && <span className="ml-2 font-normal text-[11.5px] tabular-nums text-sec">{allowed} allowed · {blocked} blocked</span>}</p>
+          <p className="text-[12.5px] font-semibold">Detected hardware devices{data && <span className="ml-2 font-normal text-[11.5px] tabular-nums text-sec">{formatInt(allowed)} allowed · {formatInt(blocked)} blocked</span>}</p>
           <button type="button" className="text-[11.5px] underline cursor-pointer text-sec" aria-expanded={showMinVer} onClick={() => setShowMinVer((v) => !v)}>{showMinVer ? "Hide minimum firmware policy" : "Minimum firmware policy"}</button>
         </div>
         {showMinVer && minVer && <SubtlePanel className="text-[11.5px] grid gap-1.5 sm:grid-cols-2 text-sec">{([["Ledger Ethereum App", `≥ ${minVer.ledgerEthereumApp}`], ["Ledger Nano S", "Blocked (EOL)", true], ["Ledger Nano S Plus", `≥ ${minVer.ledgerNanoSPlus}`], ["Ledger Nano X (USB only)", `≥ ${minVer.ledgerNanoX}`], ["Ledger Stax / Flex", `≥ ${minVer.ledgerStax} / ${minVer.ledgerFlex}`], ["Trezor One / Model T", `≥ ${minVer.trezorOne} / ${minVer.trezorModelT}`], ["Trezor Safe 3 / Safe 5", `≥ ${minVer.trezorSafe3} / ${minVer.trezorSafe5}`]] as Array<[string, string, boolean?]>).map(([k, v, err]) => <div key={k}>{k}: {err ? <strong className="text-err">{v}</strong> : <code className="font-mono-cloak">{v}</code>}</div>)}</SubtlePanel>}
@@ -95,7 +95,7 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
                     </div>
                     <StatusPill tone={d.versionAllowed ? "green" : "red"} icon={d.versionAllowed ? <CheckCircle2 aria-hidden="true" className="h-3 w-3" /> : <AlertTriangle aria-hidden="true" className="h-3 w-3" />}>{d.versionAllowed ? "Allowed" : "Blocked"}</StatusPill>
                   </div>
-                  {d.blockReason && <p id={`${id}-reason-${d.deviceId}`} className="text-[12px] text-err">{d.blockReason}</p>}
+                  {d.blockReason && <p id={`${id}-reason-${d.deviceId}`} className="min-w-0 text-[12px] text-err [overflow-wrap:anywhere]">{d.blockReason}</p>}
                 </li>
               );
             })}

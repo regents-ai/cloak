@@ -47,6 +47,24 @@ struct BrandMark: Shape {
     static let base = BrandMark(outlines: ["M54.921 110.034C85.359 110.034 110.034 85.402 110.034 55.017C110.034 24.6319 85.359 0 54.921 0C26.0432 0 2.35281 22.1714 0 50.3923H72.8467V59.6416H0C2.35281 87.8625 26.0432 110.034 54.921 110.034Z"], box: CGSize(width: 111, height: 111))
     static let ethereumTop = BrandMark(outlines: ["M12 2.2L5.8 12.3L12 16L18.2 12.3L12 2.2Z"], box: CGSize(width: 24, height: 24))
     static let ethereumBottom = BrandMark(outlines: ["M12 17.5L5.8 13.8L12 21.8L18.2 13.8L12 17.5Z"], box: CGSize(width: 24, height: 24))
+    static let chutes = BrandMark(outlines: [
+        "M38.01 39.6943C37.1263 41.1364 35.2525 41.4057 34.0442 40.2642L28.6738 35.1904C27.4656 34.049 27.4843 32.0273 28.7133 30.9115L34.1258 25.9979C40.1431 20.5352 48.069 18.406 55.6129 20.2255L59.6853 21.2078C59.8306 21.2428 59.9654 21.3165 60.0771 21.422C60.6663 21.9787 60.3364 23.0194 59.552 23.078L59.465 23.0845C52.0153 23.6409 45.1812 27.9913 40.9759 34.8542L38.01 39.6943Z",
+        "M15.296 36.5912C14.1726 37.8368 12.2763 37.7221 11.2913 36.349L0.547139 21.3709C-0.432786 20.0048 -0.0547272 18.0273 1.34794 17.1822L22.7709 4.27482C29.6029 0.158495 37.7319 -0.277291 44.8086 3.0934L60.3492 10.4956C60.5897 10.6101 60.7997 10.7872 60.9599 11.0106C61.8149 12.2025 60.8991 13.9056 59.5058 13.7148L50.2478 12.4467C42.8554 11.4342 35.4143 14.2848 30.1165 20.1587L15.296 36.5912Z",
+    ], box: CGSize(width: 62, height: 41))
+    static let prime = BrandMark(outlines: [
+        "M22.83 9.55C22.8 9.55 22.75 9.56 22.69 9.56L22.69 9.55C22.53 9.59 22.33 9.57 22.12 9.56C21.51 9.52 20.87 9.48 21.08 10.72C21.13 11 20.8 11.07 20.58 11.08C19.95 11.11 19.32 11.13 18.69 11.11C18.57 11.11 18.45 11.01 18.34 10.92L18.29 10.87C18.27 10.86 18.34 10.65 18.38 10.65C18.99 10.61 19.21 10.2 19.43 9.78C19.55 9.58 19.66 9.37 19.82 9.21C21.27 7.77 22.76 6.35 24.46 5.19C24.62 5.08 24.82 4.97 24.96 5.17C25.07 5.32 24.97 5.41 24.87 5.5L24.75 5.62C24.65 5.78 24.46 5.9 24.28 6.02C23.93 6.26 23.58 6.49 23.84 7.04C24.06 7.51 23.86 7.6 23.55 7.73L23.13 7.89C22.84 8 22.55 8.1 22.29 8.26C22.03 8.42 21.91 8.73 22.33 8.91C23.26 9.3 25.68 8.67 26.15 7.8C26.59 6.98 27.24 6.37 27.9 5.77L28.97 4.71C29.68 3.9 30.51 3.19 31.35 2.49L32.58 1.42C32.88 1.15 33 0.79 32.77 0.39C32.53 0 32.13 -0.05 31.76 0.04C29.3 0.62 26.92 1.4 24.8 2.86C21.43 5.19 18.05 7.51 14.64 9.8C13.48 10.57 12.77 10.19 12.39 8.85C11.52 5.85 10.26 3.24 6.64 2.84C5.31 2.69 4.34 3.52 4.53 4.83C4.63 5.5 4.54 6.13 4.22 6.76L4 7.17C3.51 8.13 3.01 9.1 2.7 10.11L2.62 10.38C2.34 11.22 1.99 12.28 3.66 12.33C3.73 12.34 3.86 12.51 3.85 12.57C3.81 12.73 3.74 12.91 3.62 12.99C2.01 14.18 0.69 15.61 0.13 17.55C-0.16 18.53 0.03 19.54 0.86 20.3C1.46 20.84 2.23 21.16 2.9 20.7C3.51 20.29 4.18 20.01 4.85 19.73C5.44 19.48 6.02 19.24 6.57 18.9L7.02 18.67C7.47 18.46 7.93 18.25 7.85 17.86C7.72 17.25 7.08 16.68 6.54 16.24C6.01 15.8 4.66 12.84 4.82 12.13C5.04 11.14 5.55 10.28 6.06 9.42C6.49 8.68 6.93 7.95 7.19 7.13C7.3 6.79 7.71 6.6 8.1 6.74C8.37 6.83 8.33 7.08 8.29 7.31L7.81 9.98L7.57 11.31C7.52 11.59 7.61 11.82 7.9 11.88C8.47 11.99 8.45 12.24 8.2 12.68C7.93 13.15 7.89 13.71 8.19 14.14C8.5 14.57 9.01 14.66 9.52 14.4C9.84 14.24 10.1 14.39 10.09 14.71C10.07 16.45 10.8 16.06 11.68 15.3L12.04 15.13L12.29 15.04C13.95 14.45 15.61 13.86 16.55 12.16C16.63 12.03 16.86 11.96 17.08 11.9C18.16 11.61 19.25 11.61 20.35 11.6C21.17 11.6 21.99 11.6 22.81 11.47C23.61 11.35 24.48 10.88 24.49 10.11C24.49 9.48 24.02 9.52 23.54 9.56C23.33 9.58 23.13 9.59 22.96 9.56L22.83 9.55Z",
+        "M10.21 18.29C10.01 19.62 10.51 20.75 12.58 20.73C14.35 20.66 16.35 19.59 18.3 18.22C19.59 17.32 20.7 16.37 21.43 14.96C21.96 13.93 21.68 13.1 20.88 12.37C20.53 12.05 20.19 12.02 19.8 12.4C18.39 13.78 16.64 14.53 14.85 15.28C14.39 15.47 13.87 15.57 13.35 15.67C11.95 15.92 10.52 16.19 10.21 18.29Z",
+    ], box: CGSize(width: 33, height: 21))
+    static let openRouter = BrandMark(outlines: [
+        "M303.95 17.2C346.74 17.2 381.44 51.89 381.44 94.69C381.44 137.48 346.74 172.18 303.95 172.18L380.81 249.04C390.57 258.8 383.66 275.5 369.85 275.5H148.97C77.64 275.5 19.82 217.68 19.82 146.35C19.82 75.02 77.64 17.2 148.97 17.2H303.95ZM148.97 68.86C106.17 68.86 71.48 103.55 71.48 146.35C71.48 189.14 106.17 223.84 148.97 223.84C191.76 223.84 226.46 189.14 226.46 146.35C226.46 103.55 191.76 68.86 148.97 68.86Z",
+    ], box: CGSize(width: 366, height: 259), origin: CGPoint(x: 19.82, y: 17.2))
+    static let akashML = BrandMark(outlines: [
+        "M8.26 13C8.43 13 8.57 12.86 8.57 12.69V5.45C8.57 5.08 8.51 4.74 8.38 4.44C8.25 4.14 8.07 3.88 7.84 3.67C7.62 3.45 7.35 3.29 7.04 3.17C6.73 3.06 6.39 3 6.03 3C5.54 3 5.09 3.14 4.68 3.41C4.28 3.68 3.99 4.06 3.82 4.55L1.02 12.47C0.93 12.73 1.12 13 1.39 13H2.51C2.68 13 2.83 12.89 2.88 12.73L5.39 5.39C5.46 5.19 5.54 5.03 5.62 4.92C5.71 4.81 5.83 4.75 5.99 4.75C6.48 4.75 6.73 5.04 6.73 5.62V12.69C6.73 12.86 6.87 13 7.04 13H8.26Z",
+        "M13.19 7.54C13.26 7.33 13.58 7.35 13.62 7.58L13.62 7.61C13.76 8.42 14.4 9.06 15.21 9.2L15.28 9.21C15.47 9.28 15.47 9.56 15.28 9.63L15.21 9.65C14.45 9.78 13.84 10.35 13.65 11.09L13.62 11.27C13.58 11.5 13.27 11.51 13.19 11.31L13.17 11.24C13.15 11.1 13.11 10.91 12.99 10.71C12.87 10.52 12.67 10.32 12.31 10.17C11.9 10 11.26 9.88 10.42 9.8C9.58 9.73 8.53 9.69 7.33 9.69H5C4.83 9.69 4.7 9.57 4.7 9.43C4.71 9.3 4.82 9.18 5.03 9.18H7.33C8.68 9.18 9.78 9.13 10.64 9.04C11.5 8.94 12.12 8.79 12.49 8.59C13.01 8.31 13.13 7.85 13.17 7.61L13.19 7.54Z",
+    ], box: CGSize(width: 16, height: 16))
+    static let surplusMark = BrandMark(outlines: [
+        "M9.2 2H20.8C21.5 2 21.8 2.8 21.3 3.3L14.2 10.2H18.4C20.5 10.2 22 11.8 22 13.9C22 15 21.5 16.1 20.7 16.9L15.4 22H3.2C2.5 22 2.2 21.2 2.7 20.7L9.8 13.8H5.6C3.5 13.8 2 12.2 2 10.1C2 9 2.5 7.9 3.3 7.1L9.2 2ZM10.7 8.4V10.7H8.4V13.3H10.7V15.6H13.3V13.3H15.6V10.7H13.3V8.4H10.7Z",
+    ], box: CGSize(width: 24, height: 24))
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
@@ -79,6 +97,82 @@ struct BoundlessTempoNote: View {
     var body: some View { VStack(alignment: .leading, spacing: 8) { Text(Self.words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true); HStack(spacing: 12) { Link("Boundless post", destination: Self.post); Link("Tempo", destination: URL(string: "https://tempo.xyz")!); Link("MPP", destination: URL(string: "https://mpp.dev")!); Link("GitHub", destination: URL(string: "https://github.com/tempoxyz/mpp-rs")!) } }.font(.callout).padding(14).frame(width: 310, alignment: .leading) }
 }
 struct EthereumMark: View { var size: CGFloat = 18; var body: some View { ZStack { BrandMark.ethereumTop.fill(.primary); BrandMark.ethereumBottom.fill(.primary.opacity(0.65)) }.frame(width: size, height: size).accessibilityHidden(true) } }
+struct EngyMark: View {
+    var size: CGFloat = 18
+    var body: some View {
+        let orange = Color(red: 0xF5 / 255.0, green: 0x51 / 255.0, blue: 0x1E / 255.0)
+        Canvas { ctx, sz in
+            let s = min(sz.width, sz.height) / 1024.0
+            let ox = (sz.width - 1024 * s) / 2, oy = (sz.height - 1024 * s) / 2
+            for r in [CGRect(x: 205, y: 246, width: 472, height: 132), CGRect(x: 347, y: 444, width: 472, height: 134), CGRect(x: 205, y: 647, width: 472, height: 132)] {
+                let rect = CGRect(x: ox + r.minX * s, y: oy + r.minY * s, width: r.width * s, height: r.height * s)
+                ctx.fill(Path(roundedRect: rect, cornerRadius: rect.height / 2), with: .color(orange))
+            }
+        }
+        .frame(width: size, height: size).accessibilityHidden(true)
+    }
+}
+struct DeepInfraMark: View {
+    var size: CGFloat = 18
+    var body: some View {
+        let blue = Color(red: 0x6F / 255.0, green: 0x7E / 255.0, blue: 0xFF / 255.0)
+        Canvas { ctx, sz in
+            let s = min(sz.width, sz.height) / 24.0
+            let ox = (sz.width - 24 * s) / 2, oy = (sz.height - 24 * s) / 2
+            let nodes: [(CGFloat, CGFloat)] = [
+                (4.2, 6.2), (4.2, 12), (4.2, 17.8),
+                (12, 3.2), (12, 9.1), (12, 14.9), (12, 20.8),
+                (19.8, 6.2), (19.8, 12), (19.8, 17.8),
+            ]
+            let edges: [(CGPoint, CGPoint)] = [
+                (.init(x: 6.8, y: 5.1), .init(x: 9.4, y: 4.1)), (.init(x: 6.8, y: 7.3), .init(x: 9.4, y: 8.2)),
+                (.init(x: 6.8, y: 11.0), .init(x: 9.4, y: 10.0)), (.init(x: 6.8, y: 13.0), .init(x: 9.4, y: 14.0)),
+                (.init(x: 6.8, y: 16.8), .init(x: 9.4, y: 15.8)), (.init(x: 6.8, y: 18.8), .init(x: 9.4, y: 19.8)),
+                (.init(x: 14.6, y: 4.1), .init(x: 17.2, y: 5.1)), (.init(x: 14.6, y: 8.2), .init(x: 17.2, y: 7.3)),
+                (.init(x: 14.6, y: 10.0), .init(x: 17.2, y: 11.0)), (.init(x: 14.6, y: 14.0), .init(x: 17.2, y: 13.0)),
+                (.init(x: 14.6, y: 15.8), .init(x: 17.2, y: 16.8)), (.init(x: 14.6, y: 19.8), .init(x: 17.2, y: 18.8)),
+            ]
+            for (a, b) in edges {
+                var p = Path(); p.move(to: CGPoint(x: ox + a.x * s, y: oy + a.y * s)); p.addLine(to: CGPoint(x: ox + b.x * s, y: oy + b.y * s))
+                ctx.stroke(p, with: .color(blue.opacity(0.85)), style: StrokeStyle(lineWidth: max(1.2, 1.8 * s), lineCap: .round))
+            }
+            for (nx, ny) in nodes {
+                let r = 2.05 * s
+                ctx.fill(Path(ellipseIn: CGRect(x: ox + nx * s - r, y: oy + ny * s - r, width: r * 2, height: r * 2)), with: .color(blue))
+            }
+        }
+        .frame(width: size, height: size).accessibilityHidden(true)
+    }
+}
+struct CloudProviderLogo: View {
+    let provider: SettingsView.CloudProviderTab; var size: CGFloat = 18
+    var body: some View {
+        Group {
+            switch provider {
+            case .zkapi: EthereumMark(size: size)
+            case .near: BrandMark.near.fill(.primary).frame(width: size * 0.9, height: size * 0.9)
+            case .boundless: BrandMark.boundless.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size, height: size)
+            case .venice: BrandMark.venice.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 0.92, height: size)
+            case .surplus: BrandMark.surplusMark.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 0.95, height: size * 0.95)
+            case .chutes: BrandMark.chutes.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 1.15, height: size * 0.78)
+            case .orbio:
+                ZStack {
+                    Circle().stroke(.primary, lineWidth: max(1.4, size * 0.11)).frame(width: size * 0.88, height: size * 0.88)
+                    Circle().fill(.primary).frame(width: size * 0.34, height: size * 0.34)
+                }
+            case .openGradient: Image(systemName: "checkmark.shield.fill").font(.system(size: size * 0.85, weight: .semibold)).foregroundStyle(.primary)
+            case .primeInference: BrandMark.prime.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 1.15, height: size * 0.76)
+            case .openRouter: BrandMark.openRouter.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 1.1, height: size * 0.8)
+            case .engy: EngyMark(size: size)
+            case .deepInfra: DeepInfraMark(size: size)
+            case .akashMl: BrandMark.akashML.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size, height: size)
+            case .wallets: Image(systemName: "square.grid.2x2").font(.system(size: size * 0.82, weight: .semibold))
+            }
+        }
+        .frame(width: size + 4, height: size + 4)
+        .accessibilityHidden(true)
+    }
+}
 private struct ExternalPillLink<Leading: View>: View {
     let title: String; let url: URL; let tip: String; @ViewBuilder var leading: () -> Leading
     var body: some View {
@@ -145,7 +239,7 @@ struct PartnerMarkGlyph: View {
             case .boundless: BrandMark.boundless.fill(.primary, style: FillStyle(eoFill: true)).frame(width: 18 * scale, height: 18 * scale)
             case .tempo: BrandMark.tempo.fill(.primary).frame(width: 14 * scale, height: 14 * scale)
             case .near: BrandMark.near.fill(.primary).frame(width: 16 * scale, height: 16 * scale)
-            case .surplus: Image(systemName: "chart.line.downtrend.xyaxis").font(.system(size: 15 * scale, weight: .semibold))
+            case .surplus: BrandMark.surplusMark.fill(.primary, style: FillStyle(eoFill: true)).frame(width: 17 * scale, height: 17 * scale)
             case .venice: BrandMark.venice.fill(.primary, style: FillStyle(eoFill: true)).frame(width: 17 * scale, height: 19 * scale)
             case .base: BrandMark.base.fill(.primary).frame(width: 16 * scale, height: 16 * scale)
             case .ethereum: EthereumMark(size: 18 * scale)
@@ -173,7 +267,7 @@ struct PrivateCloudBrandHeader: View {
         HStack(spacing: 6) {
             ForEach(spec.pills) { pill in ExternalPillLink(title: pill.title, url: pill.url, tip: "Open \(pill.url.host() ?? pill.title)") { EmptyView() } }
             Button("Overview…", action: showFunds).controlSize(.small).fixedSize()
-                .tip("Open Cloud & Funds Overview to inspect balances and providers.")
+                .tip("Open Cloud AI Overview to inspect balances and providers.")
         }
     }
     var body: some View {

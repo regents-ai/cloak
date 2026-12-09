@@ -54,7 +54,7 @@ struct LocalAccessPane: View {
                         memoryEditor(title: "About You", text: $userMemory, limit: LocalMemoryStore.userLimit, minH: 74, maxH: 110)
                         memoryEditor(title: "Notes", text: $notesMemory, limit: LocalMemoryStore.memoryLimit, minH: 90, maxH: 140)
                         HStack(spacing: 8) {
-                            Button("Save Memory", action: saveMemory).buttonStyle(.borderedProminent).controlSize(.small).disabled(!memoryDirty)
+                            Button("Save Memory", action: saveMemory).buttonStyle(.cloakProminent).controlSize(.small).disabled(!memoryDirty)
                             if hasHermesMemories { Button("Import Hermes", action: importHermes).controlSize(.small) }
                             Button("Open Folder", action: openMemoryFolder).controlSize(.small)
                             Spacer()

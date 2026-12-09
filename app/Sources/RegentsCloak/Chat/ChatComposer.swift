@@ -19,6 +19,7 @@ struct Compose: View {
     private struct FocusKey: Hashable { var selection: UUID?; var tick: Int }
 
     @Bindable var chat: Chat
+    var fixedConversationID: UUID? = nil
     let showDetails, showNearSettings, showLlamaSettings, showLocalAccessSettings: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var agentToast: Bool?; @State private var agentToastTask: Task<Void, Never>?
@@ -26,8 +27,11 @@ struct Compose: View {
     @ScaledMetric(relativeTo: .callout) private var toastDotSize: CGFloat = 7
     private static let attachmentsStayHere = "Attachments stay on this Mac. Drop files in a \(Chat.Kind.llama.name) chat, or paste a text excerpt here."
 
+    private func ensureTargetSelected() { if let id = fixedConversationID, chat.selection != id { chat.selection = id } }
+
     var body: some View {
-        let conversation = chat.selected, mode = conversation.map(chat.kind(of:)) ?? chat.kind
+        let conversation = fixedConversationID.flatMap { id in chat.conversations.first { $0.id == id } } ?? chat.selected
+        let mode = conversation.map(chat.kind(of:)) ?? chat.kind
         let agent = conversation.map(chat.isAgent) ?? false, near = conversation.map(chat.isNear) ?? false, llama = conversation.map(chat.isLlama) ?? false
         let running = conversation.flatMap { chat.agent.runs[$0.id] } != nil, answering = conversation.flatMap { chat.answering[$0.id] } != nil
         let neverReword = !agent && !near && !llama && chat.settings.neverReword
@@ -108,7 +112,7 @@ struct Compose: View {
                     InlineNoticeBanner(text: "Active model (\(chat.activeModelName(for: .llama))) can't view images — only text. Switch to a vision model before sending.", tone: .attention, symbol: "eye.slash.fill") {
                         if let vision = chat.recommendedVisionDownload {
                             Button(vision.state == .installed ? "Switch to \(vision.model.label)" : "Download \(vision.model.label)") { chat.switchToRecommendedVisionModel() }
-                                .buttonStyle(.borderedProminent).controlSize(.mini)
+                                .buttonStyle(.cloakProminent).controlSize(.mini)
                         }
                         Button("Models…", action: showLlamaSettings).controlSize(.mini)
                     }
@@ -124,7 +128,7 @@ struct Compose: View {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
                     Text(error).foregroundStyle(.secondary); Spacer(minLength: 0)
-                    Button { chat.localAttachmentError = nil } label: { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).font(.caption2) }.buttonStyle(.plain).tip("Dismiss")
+                    Button { chat.localAttachmentError = nil } label: { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).font(.caption2).frame(width: 18, height: 18) }.buttonStyle(.tactile(Circle(), pressScale: 0.90)).tip("Dismiss")
                 }.font(.caption)
             }
         }
@@ -144,25 +148,25 @@ struct Compose: View {
                 Image(systemName: "mic.slash").foregroundStyle(.orange).accessibilityHidden(true)
                 Text(voiceError.message).foregroundStyle(.secondary); Spacer(minLength: 0)
                 if let pane = voiceError.settingsPane { Button(pane.buttonTitle) { chat.voice.openSettings(pane) }.controlSize(.mini) }
-                Button { chat.voice.dismissError() } label: { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).font(.caption2) }.buttonStyle(.plain).tip("Dismiss")
+                Button { chat.voice.dismissError() } label: { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).font(.caption2).frame(width: 18, height: 18) }.buttonStyle(.tactile(Circle(), pressScale: 0.90)).tip("Dismiss")
             }.font(.caption)
         }
     }
 
     private func inputBubble(label: String, llama: Bool, agent: Bool, sends: Bool, running: Bool, answering: Bool, conversation: Conversation?) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextBox(text: $chat.draft, label: label, maxHeight: 160, autofocus: true, focusTrigger: FocusKey(selection: chat.selection, tick: chat.composerFocus), submit: chat.submit) { urls in
-                if llama { chat.attachLocalFiles(urls) } else { chat.cloudComposerNotice = Self.attachmentsStayHere }
+            TextBox(text: $chat.draft, label: label, maxHeight: 160, autofocus: true, focusTrigger: FocusKey(selection: conversation?.id ?? chat.selection, tick: chat.composerFocus), submit: { ensureTargetSelected(); chat.submit() }) { urls in
+                if llama { ensureTargetSelected(); chat.attachLocalFiles(urls) } else { chat.cloudComposerNotice = Self.attachmentsStayHere }
             }
             .overlay(alignment: .topLeading) {
                 if chat.draft.isEmpty { Text(label).foregroundStyle(.tertiary).padding(.leading, 7).padding(.top, 6).allowsHitTesting(false).accessibilityHidden(true) }
             }
             VoiceMicButton(voice: chat.voice) { chat.voice.toggleDictation(currentDraft: { chat.draft }) { chat.draft = $0 } }.padding(.bottom, 2)
             if !llama && !agent && !Chat.isBlank(chat.draft) {
-                Button { chat.openDraftCloudReview() } label: {
-                    Image(systemName: "eye").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 28, height: 28).contentShape(Circle())
+                Button { ensureTargetSelected(); chat.openDraftCloudReview() } label: {
+                    Image(systemName: "eye").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain).hover(Circle()).accessibilityLabel("Review cloud request").padding(.bottom, 2)
+                .buttonStyle(.tactile(Circle(), pressScale: 0.92)).accessibilityLabel("Review cloud request").padding(.bottom, 2)
                 .tip("Review cloud request — inspect destination, outgoing text, replacements, included context, and spending before sending.")
             }
             if running || answering, let conversation {
@@ -170,7 +174,7 @@ struct Compose: View {
                     .buttonStyle(RoundButtonStyle()).tip("Stop").keyboardShortcut(".", modifiers: .command).padding(.bottom, 2)
             } else {
                 let title = agent ? "Run" : llama ? "Ask" : sends ? "Send" : "Rewrite"
-                Button(title, systemImage: !agent && !llama && !sends ? "pencil.line" : "arrow.up") { chat.submit() }
+                Button(title, systemImage: !agent && !llama && !sends ? "pencil.line" : "arrow.up") { ensureTargetSelected(); chat.submit() }
                     .buttonStyle(RoundButtonStyle()).tip(llama ? localAskTip ?? title : title).disabled(!chat.canSubmit).padding(.bottom, 2)
             }
         }

@@ -106,7 +106,7 @@ struct CardOnRampSheet: View {
                     Text("Amount").font(.subheadline.weight(.semibold))
                     HStack(spacing: 8) {
                         ForEach([5, 10, 25, 50], id: \.self) { p in
-                            Button("$\(p)") { amountText = String(p); errorMessage = nil }.buttonStyle(.bordered).tint(amountText == String(p) ? .accentColor : nil)
+                            Button("$\(p)") { amountText = String(p); errorMessage = nil }.buttonStyle(.cloakPush).tint(amountText == String(p) ? .accentColor : nil)
                         }
                         HStack(spacing: 4) { Text("$").foregroundStyle(.secondary); TextField("Amount", text: $amountText).labelsHidden().frame(width: 64) }
                     }
@@ -123,11 +123,11 @@ struct CardOnRampSheet: View {
         } footer: {
             Button("Close") { dismiss() }.keyboardShortcut(.cancelAction); Spacer()
             if openedBrowser {
-                Button("Check Balance") { onRefresh(); dismiss() }.buttonStyle(.borderedProminent)
+                Button("Check Balance") { onRefresh(); dismiss() }.buttonStyle(.cloakProminent)
             } else {
                 Button(action: startCheckout) {
                     if loading { ProgressView().controlSize(.small) } else { Label("Continue with \(paymentMethod.title)", systemImage: "arrow.up.right") }
-                }.buttonStyle(.borderedProminent).disabled(loading)
+                }.buttonStyle(.cloakProminent).disabled(loading)
             }
         }.fixedSize(horizontal: false, vertical: true)
     }

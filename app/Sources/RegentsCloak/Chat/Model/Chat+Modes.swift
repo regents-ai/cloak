@@ -93,8 +93,14 @@ extension Chat {
         }
     }
 
-    func usesVenice(for conversation: Conversation?) -> Bool { settings.payProvider == .venice }
-    func usesSurplus(for conversation: Conversation?) -> Bool { settings.payProvider == .surplus }
+    func usesVenice(for conversation: Conversation?) -> Bool {
+        if let raw = conversation?.lastTokenProvider, let p = PayProvider(rawValue: raw) { return p == .venice }
+        return settings.payProvider == .venice
+    }
+    func usesSurplus(for conversation: Conversation?) -> Bool {
+        if let raw = conversation?.lastTokenProvider, let p = PayProvider(rawValue: raw) { return p == .surplus }
+        return settings.payProvider == .surplus
+    }
 
     func selectPayProvider(_ provider: PayProvider) {
         guard settings.payProvider != provider else { return }

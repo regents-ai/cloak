@@ -89,8 +89,12 @@ public final class NeuralPIIManager {
         unloadModel(); return true
     }
 
-    public func downloadAndLoad() {
+    public func downloadAndLoad(allowsClearnetDownload: Bool = true) {
         guard status != .downloading else { return }
+        guard allowsClearnetDownload else {
+            status = .failed("Model downloads use direct HTTPS and are paused outside All modes.")
+            return
+        }
         let store = self.store, size = self.size, variant = self.variant
         runLoadTask(initialStatus: .downloading, errorPrefix: "", logSuccess: true) {
             let cfg = URLSessionConfiguration.ephemeral; cfg.httpCookieStorage = nil; cfg.urlCache = nil; cfg.timeoutIntervalForRequest = 30; cfg.timeoutIntervalForResource = 120

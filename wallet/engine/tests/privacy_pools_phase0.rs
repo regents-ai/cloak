@@ -189,6 +189,7 @@ async fn phase0_sandbox_and_broken_tunnel_fail_closed_zero_clearnet_leak() {
 
 #[tokio::test]
 async fn phase0_broker_enforces_no_redirects_and_artifact_sha256_pinning() {
+    let _env = EnvGuard::clear_proxy();
     let (node, script) = (find_node_bin(), worker_script_path());
     let (canary_port, canary_hits) = spawn_canary_listener();
     let good_bytes = b"verified-ceremony-deposit-wasm-bytes-v1.1.0".to_vec();

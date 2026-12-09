@@ -136,12 +136,12 @@ private struct DarkbloomSetupSection: View {
                 case .notSetUp:
                     HStack(spacing: 8) {
                         Text("From darkbloom.dev").foregroundStyle(.secondary)
-                        Button("Install") { mode.install() }.buttonStyle(.borderedProminent).controlSize(.small)
+                        Button("Install") { mode.install() }.buttonStyle(.cloakProminent).controlSize(.small)
                     }
                 case .needsUpdate(let version):
                     HStack(spacing: 8) {
                         StatusPill("Update needed", .attention).tip("Darkbloom \(version) is installed; Cloak requires 0.10.16 or later.")
-                        Button("Update") { mode.install(updating: true) }.buttonStyle(.borderedProminent).controlSize(.small)
+                        Button("Update") { mode.install(updating: true) }.buttonStyle(.cloakProminent).controlSize(.small)
                     }
                 case .installing(let step):
                     HStack(spacing: 8) {
@@ -153,7 +153,7 @@ private struct DarkbloomSetupSection: View {
                     HStack(spacing: 6) {
                         StatusPill("Not connected", .off)
                         InfoButton("About Connect", hint: Self.connectBullets.joined(separator: " ")) { BulletNote(bullets: Self.connectBullets) }
-                        Button("Connect") { mode.connect() }.buttonStyle(.borderedProminent).controlSize(.small)
+                        Button("Connect") { mode.connect() }.buttonStyle(.cloakProminent).controlSize(.small)
                     }
                 case .failed(let failure):
                     HStack(spacing: 2) {
@@ -290,7 +290,7 @@ private struct DarkbloomResourceLimitsSection: View {
                     Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.tint).accessibilityHidden(true)
                     Text("Limits changed. Apply them to Darkbloom.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
-                    Button("Apply") { mode.start() }.buttonStyle(.borderedProminent).controlSize(.small)
+                    Button("Apply") { mode.start() }.buttonStyle(.cloakProminent).controlSize(.small)
                 }.padding(.vertical, 2)
             }
         } header: {

@@ -60,7 +60,7 @@ private struct AddressSection: View {
             } else {
                 HStack(spacing: 8) {
                     if CardOnRamp.isConfigured && securityProfile == .privateCloud {
-                        Button { onRampTarget = .ethereumETH(address: funding.address) } label: { Label("Add ETH", systemImage: "creditcard") }.buttonStyle(.borderedProminent)
+                        Button { onRampTarget = .ethereumETH(address: funding.address) } label: { Label("Add ETH", systemImage: "creditcard") }.buttonStyle(.cloakProminent)
                     }
                     if payer.activity == .quotingTransfer { ProgressView().controlSize(.small); Text("Fetching transfer quote over Tor…").font(.callout).foregroundStyle(.secondary) }
                     Spacer()
@@ -225,7 +225,7 @@ private struct WithdrawRow: View {
                 let btn = Button(previewing ? "Estimating…" : quoting ? "Quoting…" : "Withdraw") {
                     Task { if confirmBeforeQuote { await payer.previewWithdrawal() } else { await payer.quoteWithdrawal() } }
                 }.tip("Checks live Ethereum gas fees before starting a withdrawal.").disabled(payer.withdrawBlock != nil || payer.activity != nil)
-                if prominent { btn.buttonStyle(.borderedProminent) } else { btn }
+                if prominent { btn.buttonStyle(.cloakProminent) } else { btn }
             }
         }
     }
@@ -252,7 +252,7 @@ private struct WithdrawalPreviewRows: View {
                     if quoting { ProgressView().controlSize(.small); Text("Preparing withdrawal proof & quote over Tor…").font(.callout).foregroundStyle(.secondary) }
                     Spacer()
                     Button("Cancel", action: payer.cancelReview).disabled(quoting)
-                    Button(quoting ? "Preparing…" : "Start Withdrawal") { Task { await payer.quoteWithdrawal() } }.buttonStyle(.borderedProminent).disabled(quoting || block != nil || payer.activity != nil)
+                    Button(quoting ? "Preparing…" : "Start Withdrawal") { Task { await payer.quoteWithdrawal() } }.buttonStyle(.cloakProminent).disabled(quoting || block != nil || payer.activity != nil)
                 }
             }.id("v-withdrawal-preview-actions")
         }
@@ -265,7 +265,7 @@ private struct Amount: View {
         let dollars = Self.dollars(text)
         LabeledContent("Amount") {
             HStack(spacing: 6) {
-                ForEach(["5", "10", "20"], id: \.self) { p in Button("$\(p)") { text = p; wrong = false }.controlSize(.small).buttonStyle(.bordered).tint(text == p ? .accentColor : nil) }
+                ForEach(["5", "10", "20"], id: \.self) { p in Button("$\(p)") { text = p; wrong = false }.controlSize(.small).buttonStyle(.cloakPush).tint(text == p ? .accentColor : nil) }
                 Text("$").foregroundStyle(.secondary).padding(.leading, 4)
                 TextField("Amount", text: $text, prompt: Text("10")).labelsHidden().accessibilityLabel("Deposit amount in US dollars").frame(width: 56)
                     .onSubmit { if payer.depositBlock == nil && payer.activity == nil { deposit() } }.onChange(of: text) { wrong = false }
@@ -336,7 +336,7 @@ private struct ReviewRows: View {
                         if let block, !busy { Text(block.words).font(.callout).foregroundStyle(.secondary) }
                         Button(isWithdrawal ? "Close" : "Cancel", action: payer.cancelReview).disabled(isApproving)
                         Button(isQuoting ? "Quoting…" : isApproving ? "Submitting…" : (expired ? again : title)) { Task { await payer.confirm() } }
-                            .buttonStyle(.borderedProminent).disabled(busy || (!expired && block != nil))
+                            .buttonStyle(.cloakProminent).disabled(busy || (!expired && block != nil))
                     }
                 }.id("v-review-actions")
             }
