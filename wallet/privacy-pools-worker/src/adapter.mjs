@@ -34,6 +34,7 @@ import {
   assertDecodedPayoutRoutingMatchesQuote,
   assertFeeCommitmentLive,
   bigintToHex,
+  decodeNoteData,
 } from "@0xbow/privacy-pools-v2-sdk";
 import {
   decodeFunctionData,
@@ -1131,6 +1132,115 @@ export async function proveAndEncodeTransact1x1({
 }
 
 export const proveAndEncodeTransact = proveAndEncodeTransact1x1;
+
+const AMOUNT_BOUND_128 = 1n << 128n;
+
+export async function validateAndBuild1x2CompatibilityWitness(p) {
+  const {
+    volatileKeys, ownerAddress, tokenId = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+    inputValueHex, output0ValueHex, output1ValueHex, amountOutHex = "0x0", inputLabelHex,
+    output0LabelHex = inputLabelHex, output1LabelHex = inputLabelHex,
+    inputNoteSecretHex, output0NoteSecretHex, output1NoteSecretHex,
+    recipientAddress, recipientViewingPublicKey, processorAddress, signedFeeCommitment = null,
+    transactParamsDataHex = "0x", payoutRecipientAddress = null, feeAmount = "0", extraGas = false,
+    isWithdraw = null, createdAtTimestampHex = "0x67570000",
+    extraStateLeavesHex = [], extraKeystoreLeavesHex = [], extraAspLeavesHex = [],
+    overrideStateLeavesHex = null, overrideKeystoreLeavesHex = null, overrideAspLeavesHex = null,
+    expectedOutputCommitments = null, overrideContextHex = null,
+  } = p;
+  const [inVal, out0, out1, amtOut] = [inputValueHex, output0ValueHex, output1ValueHex, amountOutHex].map(BigInt);
+  const [inLbl, out0Lbl, out1Lbl] = [inputLabelHex, output0LabelHex, output1LabelHex].map(BigInt);
+  for (const [name, val] of [["inputValue", inVal], ["output0Value", out0], ["output1Value", out1], ["amountOut", amtOut]]) {
+    if (val < 0n || val >= AMOUNT_BOUND_128) throw new Error(`amount_bound_violation: ${name} out of [0, 2^128)`);
+  }
+  if (inVal !== out0 + out1 + amtOut) throw new Error(`value_conservation_violation: input ${inVal} != out0(${out0}) + out1(${out1}) + amountOut(${amtOut})`);
+  if (out0Lbl !== inLbl || out1Lbl !== inLbl) throw new Error("label_inheritance_violation: AW-L-01 requires both output labels (even if zero-value) to equal input label");
+
+  const { hashService, ncs, witnessSvc, keystoreLeaf, makeNote } = await createWitnessContext(volatileKeys, ownerAddress, "transact_1x2_compat");
+  const inputNote = makeNote({ tokenId, value: bigintToHex(inVal), label: bigintToHex(inLbl), noteSecret: inputNoteSecretHex, status: "ACTIVE", createdAtBlock: createdAtTimestampHex, txHash: `0x${"11".repeat(32)}` });
+  const changeNote = makeNote({ tokenId, value: bigintToHex(out0), label: bigintToHex(out0Lbl), noteSecret: output0NoteSecretHex, status: "PENDING" });
+  const recipientNote = makeNote({ tokenId, value: bigintToHex(out1), label: bigintToHex(out1Lbl), noteSecret: output1NoteSecretHex, status: "PENDING", owner: recipientAddress, isOwned: false });
+
+  if (Array.isArray(expectedOutputCommitments)) {
+    const actual = [BigInt(changeNote.commitment).toString(), BigInt(recipientNote.commitment).toString()];
+    if (expectedOutputCommitments.length !== 2 || BigInt(expectedOutputCommitments[0]).toString() !== actual[0] || BigInt(expectedOutputCommitments[1]).toString() !== actual[1]) {
+      throw new Error("output_commitment_mismatch: supplied output commitments do not match NoteCommitment");
+    }
+  }
+  const stateLeaf = hashService.hash([COMMITMENT_LEAF_TAG, inputNote.commitment, createdAtTimestampHex]);
+  const aspLeaf = ncs.computeLabelHash(bigintToHex(inLbl));
+  const nullifier = ncs.computeNullifier(volatileKeys.privateNullifyingKey, inputNote.commitment);
+  const stateLeaves = overrideStateLeavesHex ?? [stateLeaf, ...extraStateLeavesHex];
+  const keystoreLeaves = overrideKeystoreLeavesHex ?? [keystoreLeaf, ...extraKeystoreLeavesHex];
+  const aspLeaves = overrideAspLeavesHex ?? [aspLeaf, ...extraAspLeavesHex];
+  const has = (arr, leaf) => arr.some((l) => BigInt(l).toString() === BigInt(leaf).toString());
+  if (!has(keystoreLeaves, keystoreLeaf)) throw new Error("keystore_membership_violation: derived keystore leaf absent from keystore tree");
+  if (!has(stateLeaves, stateLeaf)) throw new Error("state_membership_violation: input state leaf absent from state tree");
+  if (!has(aspLeaves, aspLeaf)) throw new Error("asp_membership_violation: input label hash absent from ASP association set");
+
+  const noteData = [
+    ncs.generateNoteData({ noteSecret: output0NoteSecretHex, value: bigintToHex(out0), tokenId, label: bigintToHex(out0Lbl) }, volatileKeys.viewingPublicKey),
+    ncs.generateNoteData({ noteSecret: output1NoteSecretHex, value: bigintToHex(out1), tokenId, label: bigintToHex(out1Lbl) }, recipientViewingPublicKey),
+  ];
+  const transactParams = resolveCanonicalTransactParams({
+    processorAddress, transactParamsDataHex, signedFeeCommitment, tokenId,
+    payoutRecipient: payoutRecipientAddress ?? recipientAddress, feeAmount: String(feeAmount), extraGas, isWithdraw: isWithdraw ?? amtOut > 0n,
+  });
+  const canonicalContext = new EvmContextHashService().computeTransactContext(transactParams, noteData);
+  if (overrideContextHex && BigInt(overrideContextHex) !== BigInt(canonicalContext)) {
+    throw new Error("context_binding_violation: supplied context does not match canonical EvmContextHashService");
+  }
+  const resolvedTokenIdOut = amtOut === 0n ? EMPTY_ADDRESS : tokenId;
+  const merkle = new MerkleService({ hashService });
+  const [stateRoot, keystoreRoot, aspRoot] = [stateLeaves, keystoreLeaves, aspLeaves].map((ls) => merkle.generateTree(ls).root);
+  const witness = await witnessSvc.buildTransactWitness({
+    inputNotes: [inputNote], changeNotes: [changeNote], recipientNotes: [recipientNote],
+    ownerAddress, privateNullifyingKey: volatileKeys.privateNullifyingKey, privateRevocableKey: volatileKeys.privateRevocableKey,
+    tokenId, amountOut: bigintToHex(amtOut), tokenIdOut: resolvedTokenIdOut, context: canonicalContext, stateLeaves, keystoreLeaves, aspLeaves,
+  });
+  return {
+    tokenId, tokenIdOut: resolvedTokenIdOut,
+    input: {
+      value: inVal.toString(), label: inLbl.toString(), noteAddressHash: inputNote.noteAddressHash,
+      commitment: BigInt(inputNote.commitment).toString(), commitmentHex: inputNote.commitment,
+      nullifier: BigInt(nullifier).toString(), nullifierHex: nullifier,
+      stateLeaf: BigInt(stateLeaf).toString(), stateLeafHex: stateLeaf, labelHash: BigInt(aspLeaf).toString(), labelHashHex: aspLeaf,
+    },
+    keystoreLeaf: BigInt(keystoreLeaf).toString(), keystoreLeafHex: keystoreLeaf,
+    outputs: [
+      { role: "change", value: out0.toString(), label: out0Lbl.toString(), commitment: BigInt(changeNote.commitment).toString(), commitmentHex: changeNote.commitment },
+      { role: "recipient", value: out1.toString(), label: out1Lbl.toString(), commitment: BigInt(recipientNote.commitment).toString(), commitmentHex: recipientNote.commitment },
+    ],
+    amountOut: amtOut.toString(),
+    roots: { stateRoot: BigInt(stateRoot).toString(), stateRootHex: stateRoot, keystoreRoot: BigInt(keystoreRoot).toString(), keystoreRootHex: keystoreRoot, aspRoot: BigInt(aspRoot).toString(), aspRootHex: aspRoot },
+    canonicalContext: BigInt(canonicalContext).toString(), canonicalContextHex: canonicalContext, transactParams, noteData,
+    witnessPublicInputs: {
+      stateRoot: BigInt(witness.stateRoot).toString(), keystoreRoot: BigInt(witness.keystoreRoot).toString(),
+      associationSetRoot: BigInt(witness.associationSetRoot).toString(), amountOut: BigInt(witness.amountOut).toString(),
+      tokenIdOut: witness.tokenIdOut, context: BigInt(witness.context).toString(),
+    },
+    witness,
+  };
+}
+
+export async function recoverRecipientNoteFromNoteData({ volatileKeys, recipientAddress, noteData, stateLeavesHex, aspLeavesHex, createdAtTimestampHex }) {
+  if (!volatileKeys?.viewingPrivateKey || !volatileKeys?.privateNullifyingKey) throw new Error("Recipient worker session is locked; derive recipient keys first");
+  const hashService = await getPoseidonService();
+  const cryptoService = new CryptoService();
+  const ncs = new NoteComputationService({ hashService, cryptoService });
+  const { ephemeralPubKey, encryptedPayload } = decodeNoteData(noteData.data);
+  const decoded = ncs.decodeNotePayload(cryptoService.decrypt(encryptedPayload, cryptoService.ecdh(volatileKeys.viewingPrivateKey, ephemeralPubKey)));
+  const commitment = ncs.computeFullCommitment({ noteAddressHash: ncs.computeNoteAddressHash(recipientAddress, decoded.noteSecret), tokenId: decoded.tokenId, value: decoded.value, label: decoded.label });
+  const nullifier = ncs.computeNullifier(volatileKeys.privateNullifyingKey, commitment);
+  const stateLeaf = hashService.hash([COMMITMENT_LEAF_TAG, commitment, createdAtTimestampHex]);
+  const labelHash = ncs.computeLabelHash(decoded.label);
+  const has = (arr, leaf) => Array.isArray(arr) && arr.some((l) => BigInt(l).toString() === BigInt(leaf).toString());
+  return {
+    tokenId: decoded.tokenId, value: BigInt(decoded.value).toString(), label: BigInt(decoded.label).toString(),
+    commitment: BigInt(commitment).toString(), commitmentHex: commitment, nullifier: BigInt(nullifier).toString(), nullifierHex: nullifier,
+    stateLeafHex: stateLeaf, labelHashHex: labelHash, inStateTree: has(stateLeavesHex, stateLeaf), inAspTree: has(aspLeavesHex, labelHash),
+  };
+}
 
 export async function fetchLiveRelayerQuote({
   relayerBaseUrl,

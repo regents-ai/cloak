@@ -1,0 +1,305 @@
+{
+  "schema": "cloak-ppv2-compat/benchmark-report/v1",
+  "generatedAtUnix": 1796843578,
+  "sourceCommitSha": "1433200a191a5b42e55ac948160e127eb4d3fc13",
+  "pinnedRefs": {
+    "ppv2Monorepo": "0xbow-io/privacy-pools-v2-monorepo@61fac03acd1fc306164ddc234f7fac4147d04493",
+    "ppv2Sdk": "@0xbow/privacy-pools-v2-sdk@1.1.0",
+    "leanPcsPr15": "leanEthereum/leanPCS@db77697f4c3308ff182c6b7ee11f7b525db2f937",
+    "leanVm": "leanEthereum/leanVM@5e77be1c5fc2d4dbade2092993260b10bae593ae"
+  },
+  "hardware": {
+    "os": "Darwin",
+    "osRelease": "27.2.0",
+    "arch": "arm64",
+    "cpu": "Apple M4 Max",
+    "logicalCores": 16,
+    "ramBytes": 51539607552,
+    "pythonVersion": "3.14.7",
+    "gpu": {
+      "available": false,
+      "device": null,
+      "cudaVersion": null
+    }
+  },
+  "track1_ppv2BaselineCpu": {
+    "status": "measured",
+    "sdkPackage": "@0xbow/privacy-pools-v2-sdk@1.1.0",
+    "nodeVersion": "v26.8.1",
+    "workload": "ppv2-1x2-native-eth-witness-poseidon-merkle-notedata",
+    "hidingMode": "groth16_bn254_classical (witness + X25519 note encryption; Groth16 zkey optional)",
+    "groth16ArtifactsLocallyCached": false,
+    "runs": 5,
+    "coldWitnessPrepMs": 157.143,
+    "warmWitnessPrepRunsMs": [
+      7.333,
+      4.728,
+      5.393,
+      5.245,
+      6.831
+    ],
+    "recipientRestoreRunsMs": [
+      1.567,
+      1.123,
+      1.077,
+      1.058,
+      1.061
+    ],
+    "peakRssBytes": 261160960,
+    "noteDataCiphertextBytes": [
+      196,
+      196
+    ],
+    "warmWitnessPrepMedianMs": 5.393,
+    "recipientRestoreMedianMs": 1.077
+  },
+  "track2_leanPcsCandidateCpu": {
+    "status": "measured",
+    "wallSeconds": 4.077,
+    "evidenceNote": "leanPCS WHIR n=15 is EvidenceLevel::PcsOpeningVerified (NOT hiding, NOT ApplicationRelationVerified); leanSPHINCS is real upstream leanVM 5e77be1c",
+    "leanBenchReport": {
+      "generatedAtUnix": 1796843578,
+      "cloakCrate": "cloak-lean-interop@0.1.0",
+      "specProfiles": [
+        {
+          "profileId": "daisugi-devnet-0-abc42c65",
+          "dialect": "daisugi_devnet0",
+          "chainId": 701563864,
+          "elGenesisBlockHash": "0x3c3a46744395b7beae03e0f994ec80c46d1b8d7646aced7e7b0501dcded7765d",
+          "upstreamPins": {
+            "checkedDateUtc": "2026-12-06",
+            "leanPcsRev": "db77697f4c3308ff182c6b7ee11f7b525db2f937",
+            "leanVmRev": "5e77be1c5fc2d4dbade2092993260b10bae593ae",
+            "eelsRev": "95094cfed21c2397c2da6b5f51f64cfaf19e7d37",
+            "daisugiSpecRev": "abc42c6527e77abca7b601b770322fea0e7f16cb",
+            "ethrexRev": "efe722b2ee37951106fdbaf63c712e84a9510eba"
+          },
+          "hidingMode": "signature_aggregation_only",
+          "authParamSet": "eip-8288/leanSPHINCS-leanvm-daisugi-devnet0",
+          "interoperatingExecutionClients": 1,
+          "frameTxType": 6,
+          "submissionRpcMethod": "eth_sendProofWrapper",
+          "pqSigScheme": 16,
+          "proofScheme": 17,
+          "verifierIdHex": "0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf",
+          "maxStatementsPerTx": 4,
+          "maxStatementsPerWrapper": 1024,
+          "statementGasBudget": 500000,
+          "artifactManifestDigest": "keccak256:daisugi-devnet-0-nethermind-af50ed19-lighthouse-4b0a11e"
+        },
+        {
+          "profileId": "leanpcs-draft-20261206-pr15-db77697f",
+          "dialect": "lean_pcs_draft_pr15",
+          "chainId": 31337,
+          "upstreamPins": {
+            "checkedDateUtc": "2026-12-06",
+            "leanPcsRev": "db77697f4c3308ff182c6b7ee11f7b525db2f937",
+            "leanVmRev": "5e77be1c5fc2d4dbade2092993260b10bae593ae",
+            "eelsRev": "95094cfed21c2397c2da6b5f51f64cfaf19e7d37",
+            "daisugiSpecRev": "abc42c6527e77abca7b601b770322fea0e7f16cb",
+            "ethrexRev": "efe722b2ee37951106fdbaf63c712e84a9510eba"
+          },
+          "hidingMode": "non_zk_prototype_gf192",
+          "authParamSet": "eip-8288/leanSPHINCS-leanvm-v0",
+          "interoperatingExecutionClients": 0,
+          "frameTxType": 6,
+          "submissionRpcMethod": "eth_sendProofWrapper",
+          "pqSigScheme": 19,
+          "proofScheme": 17,
+          "verifierIdHex": "0x0000000000000000000000000000000000008288",
+          "maxStatementsPerTx": 4,
+          "maxStatementsPerWrapper": 1024,
+          "statementGasBudget": 60000,
+          "artifactManifestDigest": "keccak256:leanpcs-pr15-db77697f-gf192-nonzk-proto"
+        },
+        {
+          "profileId": "ethrex-eip8288-candidate-efe722b2",
+          "dialect": "ethrex_eip8288_candidate",
+          "chainId": 31337,
+          "upstreamPins": {
+            "checkedDateUtc": "2026-12-06",
+            "leanPcsRev": "db77697f4c3308ff182c6b7ee11f7b525db2f937",
+            "leanVmRev": "5e77be1c5fc2d4dbade2092993260b10bae593ae",
+            "eelsRev": "95094cfed21c2397c2da6b5f51f64cfaf19e7d37",
+            "daisugiSpecRev": "abc42c6527e77abca7b601b770322fea0e7f16cb",
+            "ethrexRev": "efe722b2ee37951106fdbaf63c712e84a9510eba"
+          },
+          "hidingMode": "non_zk_prototype_gf192",
+          "authParamSet": "eip-8288/leanSPHINCS-leanvm-v0",
+          "interoperatingExecutionClients": 1,
+          "frameTxType": 6,
+          "submissionRpcMethod": "eth_sendProofWrapper",
+          "pqSigScheme": 16,
+          "proofScheme": 17,
+          "verifierIdHex": "0x0000000000000000000000000000000000008288",
+          "maxStatementsPerTx": 4,
+          "maxStatementsPerWrapper": 1024,
+          "statementGasBudget": 60000,
+          "artifactManifestDigest": "keccak256:ethrex-efe722b2-eels-95094cfe"
+        }
+      ],
+      "cspBenchmarks": [
+        {
+          "schema": "ethereum/csp-benchmarks/v1-compatible",
+          "workload": "keccak256-merkle-membership-depth32-synthetic",
+          "proofSystemRevision": "db77697f4c3308ff182c6b7ee11f7b525db2f937",
+          "parameterSet": "leanpcs-pr15-gf192-prototype",
+          "hidingMode": "non_zk_prototype_gf192",
+          "isZeroKnowledge": false,
+          "evidenceLevel": "synthetic_fixture",
+          "securityBitsTarget": 128,
+          "runs": 5,
+          "coldProveMs": 0.018,
+          "warmProveMedianMs": 0.008,
+          "warmProveRunsMs": [
+            0.008,
+            0.008,
+            0.008,
+            0.009,
+            0.008
+          ],
+          "verifyMedianMs": 0.0,
+          "proofCalldataBytes": 276,
+          "preprocessingDownloadBytes": 0,
+          "peakRssBytes": 6225920,
+          "hardware": {
+            "os": "macos",
+            "arch": "aarch64",
+            "cpuCount": 16,
+            "rustcTargetFeatures": [
+              "neon"
+            ]
+          }
+        },
+        {
+          "schema": "ethereum/csp-benchmarks/v1-compatible",
+          "workload": "upstream-leanpcs-whir-pcs-claim-n15-gf2_64_gf2_192",
+          "proofSystemRevision": "db77697f4c3308ff182c6b7ee11f7b525db2f937",
+          "parameterSet": "leanpcs-pr15-whir-rate1_2-n15-nonzk",
+          "hidingMode": "non_zk_prototype_gf192",
+          "isZeroKnowledge": false,
+          "evidenceLevel": "pcs_opening_verified",
+          "securityBitsTarget": 128,
+          "runs": 1,
+          "coldProveMs": 6.701,
+          "warmProveMedianMs": 5.762,
+          "warmProveRunsMs": [
+            5.762
+          ],
+          "verifyMedianMs": 0.876,
+          "proofCalldataBytes": 442,
+          "preprocessingDownloadBytes": 0,
+          "peakRssBytes": 10043392,
+          "hardware": {
+            "os": "macos",
+            "arch": "aarch64",
+            "cpuCount": 16,
+            "rustcTargetFeatures": [
+              "neon"
+            ]
+          }
+        }
+      ],
+      "upstreamLeanpcsWhir": [
+        {
+          "numVariables": 15,
+          "committedWords": 32768,
+          "hidingMode": "non_zk_prototype_gf192",
+          "isZeroKnowledge": false,
+          "evidenceLevel": "pcs_opening_verified",
+          "hidingAttestation": {
+            "compiledHidingMode": "non_zk_prototype_gf192",
+            "isZeroKnowledge": false,
+            "backendId": "leanEthereum/leanPCS::pcs_claim-whir-gf192-nonzk",
+            "backendRevision": "db77697f4c3308ff182c6b7ee11f7b525db2f937",
+            "artifactManifestSha256": "keccak256:leanpcs-pr15-db77697f-gf192-nonzk-proto"
+          },
+          "evidence": {
+            "level": "pcs_opening_verified",
+            "specDigestHex": "0x8eaf6a3182035910a754cb3d7fc1690839e45f85276947464824b8d58e525438",
+            "targetDigestHex": "0x6dd4151410c85991fce1d02db73e7fa977af389fa16792744d17ffd2b44cceb8",
+            "hiding": {
+              "compiledHidingMode": "non_zk_prototype_gf192",
+              "isZeroKnowledge": false,
+              "backendId": "leanEthereum/leanPCS::pcs_claim-whir-gf192-nonzk",
+              "backendRevision": "db77697f4c3308ff182c6b7ee11f7b525db2f937",
+              "artifactManifestSha256": "keccak256:leanpcs-pr15-db77697f-gf192-nonzk-proto"
+            },
+            "summary": "Upstream leanPCS pcs_claim::verify succeeded over synthetic 2^15 GF(2^64) words (plain WHIR, NOT zero-knowledge, NOT an application-relation proof)"
+          },
+          "claimWireBytes": 442,
+          "claimHashHex": "0x6dd4151410c85991fce1d02db73e7fa977af389fa16792744d17ffd2b44cceb8",
+          "commitTimeUs": 939,
+          "openTimeUs": 5762,
+          "verifyTimeUs": 876,
+          "streamElements": 75,
+          "merkleBatchCount": 2,
+          "verifiedByUpstreamWhir": true,
+          "peakRssBytes": 10043392
+        }
+      ],
+      "leanBench": [
+        {
+          "schema": "leanEthereum/leanBench/v1-compatible",
+          "suite": "wallet-pq-authorization-leansphincs",
+          "algorithmParamSet": "eip-8288/leanSPHINCS-leanvm-v0",
+          "derivationProfileId": "erc8499-bip39-hash-v1",
+          "upstreamLeanVmRev": "5e77be1c5fc2d4dbade2092993260b10bae593ae",
+          "keygenMs": 49.58,
+          "erc8499RestoreMs": 0.664,
+          "coldSignMs": 87.516,
+          "warmSignMedianMs": 94.038,
+          "warmSignRunsMs": [
+            88.183,
+            94.038,
+            85.865,
+            96.017,
+            97.091
+          ],
+          "verifyMedianMs": 0.088,
+          "signatureBytes": 7740,
+          "publicKeyBytes": 32,
+          "cacheBytes": 0,
+          "peakRssBytes": 10420224,
+          "hardware": {
+            "os": "macos",
+            "arch": "aarch64",
+            "cpuCount": 16,
+            "rustcTargetFeatures": [
+              "neon"
+            ]
+          }
+        }
+      ],
+      "notes": [
+        "leanBench signing uses REAL upstream leanEthereum/leanVM `lean_sphincs` (5e77be1c): 32B PK, 7,740B signature, ERC-8499 HBKD/v1 seed.",
+        "upstream_leanpcs_whir executes REAL upstream leanEthereum/leanPCS `pcs_claim` (db77697f) WHIR commit/open/verify over 2^15 GF(2^64) words (non-ZK GF(2^192) prototype; synthetic only).",
+        "Do not conflate leanSPHINCS wallet benchmarks with XMSS/leanSig validator benchmarks or NIST SLH-DSA baselines.",
+        "No private wallet keys, phrases, or real user notes are included in this export."
+      ]
+    },
+    "hashTrackDecomposition": {
+      "trackA_preservePoseidonOverBn254": {
+        "stateCompatibility": "Preserves existing PPv2 commitments, LeanIMT state/keystore/ASP trees, and canonical nullifiers",
+        "dominantBottleneckHypothesis": "Non-native 254-bit prime modular multiplication inside binary-field GF(2^128) PIOP constraints (50-200x constraint blowup per Poseidon permutation vs. native BN254 R1CS)",
+        "binaryFieldArithmeticNote": "Proven in CloakPPv2.ValueConservation.binary_field_xor_breaks_integer_addition: 1x2 amounts also require explicit 128-bit bit/carry constraints"
+      },
+      "trackB_conservativeKeccak256": {
+        "stateCompatibility": "Requires new versioned note profile or new deployment (cannot preserve Poseidon commitments/nullifiers directly)",
+        "alignment": "Aligned with EF Nov 24 2026 PQAI-1 preference for Keccak-256 and native binary-field / Binius-style lookup tables"
+      }
+    }
+  },
+  "track3_colabGpuPilotGate": {
+    "gpuDetected": false,
+    "gpuInfo": {
+      "available": false,
+      "device": null,
+      "cudaVersion": null
+    },
+    "track2Status": "measured",
+    "recommendedAction": "Run single-payment CPU flamegraph first; only allocate Colab GPU credits if WHIR folding/NTT (not non-native BN254 Poseidon emulation or H2D copy) exceeds 50% of single-payment wall time.",
+    "referenceKernelRepo": "https://github.com/IrreducibleOSS/binius-gpu/blob/293cd240f0f73b37fa03f3082d616dc81d8cb3e5/README.md",
+    "compatibilityCaveat": "IrreducibleOSS/binius-gpu is NOT an integrated leanPCS GPU backend; any accelerator must match leanPCS GF(2^128) basis/encoding and pass CPU verification."
+  }
+}

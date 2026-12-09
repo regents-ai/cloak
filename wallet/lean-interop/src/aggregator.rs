@@ -17,8 +17,8 @@ use crate::{
     clear_sign::ClearSigningRecord,
     envelope::DependencyEnvelope,
     spec_profile::SpecFingerprint,
-    traits::{AggregatorAck, SyncAggregatorTransport},
-    verifier::LocalVerifier,
+    traits::{AggregatorAck, EvidenceLevel, SyncAggregatorTransport, VerificationEvidence},
+    verifier::{AggregateVerificationOutcome, LocalVerifier},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +51,21 @@ pub enum AggregationStage {
     },
 }
 
+impl AggregationStage {
+    /// Returns the exact verified [`EvidenceLevel`] established by this stage.
+    /// Note that `SubmittedToAggregator` does NOT upgrade evidence beyond `SignatureVerified`.
+    pub const fn evidence_level(&self) -> EvidenceLevel {
+        match self {
+            Self::LocalAuthAndProofVerified { .. } | Self::SubmittedToAggregator { .. } => {
+                EvidenceLevel::SignatureVerified
+            }
+            Self::ReturnedAggregateVerified { .. } => EvidenceLevel::AggregateVerified,
+            Self::IncludedInBlock { .. } => EvidenceLevel::Included,
+            Self::FinalizedUnderChainPolicy { .. } => EvidenceLevel::Finalized,
+        }
+    }
+}
+
 /// Stateful tracker enforcing monotonic, evidence-gated transitions for one submission.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,36 +73,48 @@ pub struct AggregationLifecycle {
     pub profile_id: String,
     pub spec_digest_hex: String,
     pub stage: AggregationStage,
+    pub evidence_level: EvidenceLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_evidence: Option<VerificationEvidence>,
 }
 
 impl AggregationLifecycle {
-    /// Step 1: requires `LocalVerifier::verify_envelope` to succeed first.
+    /// Step 1: requires `LocalVerifier::verify_envelope_with_evidence` to achieve `SignatureVerified`.
     pub fn start_verified(
         verifier: &LocalVerifier,
         envelope: &DependencyEnvelope,
         clear_sign: Option<&ClearSigningRecord>,
         forbidden_witnesses: &[&[u8]],
     ) -> Result<(Self, [u8; 32]), InteropError> {
-        let deps_hash = verifier.verify_envelope(envelope, clear_sign, forbidden_witnesses)?;
+        let (deps_hash, evidence) = verifier.verify_envelope_with_evidence(
+            envelope,
+            crate::verifier::AuthorizationRequirement::Required,
+            clear_sign,
+            forbidden_witnesses,
+        )?;
+        evidence.require(EvidenceLevel::SignatureVerified)?;
+        let stage = AggregationStage::LocalAuthAndProofVerified {
+            canonical_signing_hash_hex: format!(
+                "0x{}",
+                hex::encode(envelope.canonical_signing_hash)
+            ),
+            deps_hash_hex: format!("0x{}", hex::encode(deps_hash)),
+            local_audit_digest_hex: clear_sign
+                .map(|c| format!("0x{}", hex::encode(c.local_clear_signing_digest))),
+        };
         let lifecycle = Self {
             profile_id: envelope.spec.profile_id.clone(),
             spec_digest_hex: format!("0x{}", hex::encode(envelope.spec.canonical_digest())),
-            stage: AggregationStage::LocalAuthAndProofVerified {
-                canonical_signing_hash_hex: format!(
-                    "0x{}",
-                    hex::encode(envelope.canonical_signing_hash)
-                ),
-                deps_hash_hex: format!("0x{}", hex::encode(deps_hash)),
-                local_audit_digest_hex: clear_sign
-                    .map(|c| format!("0x{}", hex::encode(c.local_clear_signing_digest))),
-            },
+            evidence_level: stage.evidence_level(),
+            last_evidence: Some(evidence),
+            stage,
         };
         Ok((lifecycle, deps_hash))
     }
 
     /// Step 2 (and optional Step 3): submits to an untrusted aggregator and transitions
-    /// strictly to `SubmittedToAggregator` (on ack-only) or `ReturnedAggregateVerified`
-    /// ONLY if `LocalVerifier::verify_aggregator_response` cryptographically passes.
+    /// strictly to `SubmittedToAggregator` (on ack-only — keeping evidence at `SignatureVerified`)
+    /// or `ReturnedAggregateVerified` ONLY if `LocalVerifier` emits `EvidenceLevel::AggregateVerified`.
     pub fn submit_and_verify_response(
         &mut self,
         verifier: &LocalVerifier,
@@ -103,20 +130,31 @@ impl AggregationLifecycle {
                 "can only submit from LocalAuthAndProofVerified stage".to_string(),
             ));
         }
-        let verified_agg = verifier.verify_aggregator_response(expected_deps_hash, ack)?;
+        let outcome = verifier.verify_aggregator_response_with_evidence(expected_deps_hash, ack)?;
         let deps_hash_hex = format!("0x{}", hex::encode(expected_deps_hash));
-        self.stage = match verified_agg {
-            None => AggregationStage::SubmittedToAggregator {
-                receipt_id: ack.receipt_id.clone(),
-                endpoint: endpoint.to_string(),
-                deps_hash_hex,
-            },
-            Some(agg_digest) => AggregationStage::ReturnedAggregateVerified {
-                receipt_id: ack.receipt_id.clone(),
-                aggregate_digest_hex: format!("0x{}", hex::encode(agg_digest)),
-                deps_hash_hex,
-            },
-        };
+        match outcome {
+            AggregateVerificationOutcome::AckOnly { .. } => {
+                self.stage = AggregationStage::SubmittedToAggregator {
+                    receipt_id: ack.receipt_id.clone(),
+                    endpoint: endpoint.to_string(),
+                    deps_hash_hex,
+                };
+                self.evidence_level = EvidenceLevel::SignatureVerified;
+            }
+            AggregateVerificationOutcome::Verified {
+                aggregate_digest,
+                evidence,
+            } => {
+                evidence.require(EvidenceLevel::AggregateVerified)?;
+                self.stage = AggregationStage::ReturnedAggregateVerified {
+                    receipt_id: ack.receipt_id.clone(),
+                    aggregate_digest_hex: format!("0x{}", hex::encode(aggregate_digest)),
+                    deps_hash_hex,
+                };
+                self.evidence_level = EvidenceLevel::AggregateVerified;
+                self.last_evidence = Some(evidence);
+            }
+        }
         Ok(())
     }
 
@@ -143,6 +181,7 @@ impl AggregationLifecycle {
             tx_hash_hex,
             deps_hash_hex,
         };
+        self.evidence_level = EvidenceLevel::Included;
         Ok(())
     }
 
@@ -174,12 +213,13 @@ impl AggregationLifecycle {
             confirmations,
             tx_hash_hex,
         };
+        self.evidence_level = EvidenceLevel::Finalized;
         Ok(())
     }
 }
 
-/// Helper that builds a valid mock/builder aggregate proof matching `LocalVerifier`'s header check
-/// (used by `wallet/testchain` and unit tests).
+/// Legacy header-only mock aggregate helper retained solely for adversarial regression tests
+/// proving `LocalVerifier` rejects unverifiable header-only aggregate bytes fail-closed.
 pub fn build_mock_aggregate_proof_hex(
     spec: &SpecFingerprint,
     covered_deps_hashes_hex: &[String],
@@ -200,6 +240,39 @@ pub fn build_mock_aggregate_proof_hex(
     out.extend_from_slice(&header);
     out.extend_from_slice(&body);
     format!("0x{}", hex::encode(out))
+}
+
+/// Builds a REAL upstream `leanPCS` WHIR `LWHIR1` aggregate opening proof (`n = 15`) bound to
+/// `(spec.canonical_digest(), covered_deps_hashes_hex)` and verifiable via `pcs_claim::verify`.
+#[cfg(feature = "leanpcs-whir")]
+pub fn build_whir_aggregate_proof_hex(spec: &SpecFingerprint, covered_deps_hashes_hex: &[String], seed_bytes: &[u8]) -> String {
+    use crate::verifier::{WHIR_AGGREGATE_WIRE_MAGIC, whir_aggregate::{WhirAggregateWirePayload, WhirClaimOpeningWire, WhirPrunedBatchWire, derive_whir_binding_point}};
+    let (n, spec_digest) = (pcs_claim::MIN_VARIABLES, spec.canonical_digest());
+    let mut sorted = covered_deps_hashes_hex.to_vec(); sorted.sort(); sorted.dedup();
+    let mut seed_h = Keccak256::new();
+    seed_h.update(b"cloak-whir-agg-words-v1:"); seed_h.update(spec_digest);
+    for d in &sorted { seed_h.update(d.as_bytes()); }
+    seed_h.update(seed_bytes);
+    let seed_u64 = u64::from_be_bytes(seed_h.finalize()[..8].try_into().unwrap());
+    let words: Vec<primitives::field::F64> = (0..(1usize << n)).map(|i| primitives::field::F64((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(seed_u64))).collect();
+    let committed = pcs_claim::commit(words, true);
+    let claim = committed.claim_at(derive_whir_binding_point(n, &spec_digest, &sorted, &committed.commitment.root));
+    let claim_bytes = claim.encode();
+    let wire = pcs_claim::wire_proof(&pcs_claim::open(committed.words(), &committed.commitment, &claim, pcs_claim::Codeword::Free));
+    let pruned_batches = match wire.merkle_openings {
+        verifier::MerkleOpenings::Pruned(batches) => batches.into_iter().map(|b| WhirPrunedBatchWire {
+            leaf_data: b.leaf_data.into_iter().map(|row| row.into_iter().map(|k| k.0).collect()).collect(),
+            sibling_hashes: b.sibling_hashes,
+        }).collect(),
+        verifier::MerkleOpenings::Raw(_) => Vec::new(),
+    };
+    let payload = WhirAggregateWirePayload {
+        version: 1, spec_digest_hex: format!("0x{}", hex::encode(spec_digest)), covered_deps_hashes_hex: sorted,
+        claims: vec![WhirClaimOpeningWire { claim_bytes_hex: format!("0x{}", hex::encode(claim_bytes)), stream_limbs: wire.stream.into_iter().map(|e| [e.c0, e.c1, e.c2]).collect(), pruned_batches }],
+    };
+    let mut framed = Vec::from(WHIR_AGGREGATE_WIRE_MAGIC.as_slice());
+    framed.extend_from_slice(&serde_json::to_vec(&payload).expect("serialize LWHIR1 payload"));
+    format!("0x{}", hex::encode(framed))
 }
 
 /// Async JSON-RPC builder/Daisugi aggregator client over an caller-injected `reqwest::Client`

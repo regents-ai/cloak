@@ -127,6 +127,46 @@ pub struct ExecutionReceipt {
     pub upstream_request_id: Option<String>, pub completion_status: OperationState, pub recorded_at: DateTime<Utc>,
 }
 
+/// Settlement-receipt visibility boundary separating legacy public x402/MPP streams from private rails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum ReceiptVisibilityPolicy { PublicStreamAllowed, #[default] PrivateLocalEncryptedOnly, MerchantScopedRedacted }
+
+/// Private-rail settlements MUST NEVER be emitted to a public payment stream, even with truncated addresses.
+pub const fn may_emit_to_public_payment_stream(rail_is_private: bool, policy: ReceiptVisibilityPolicy) -> bool {
+    !rail_is_private && matches!(policy, ReceiptVisibilityPolicy::PublicStreamAllowed)
+}
+
+/// Bounded authority bridge from a `TaskGrant` to a scoped private-payment request (zero note secrets/witnesses).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct ShieldedAuthorityScope {
+    pub grant_id: Uuid, pub rail_id: String, pub asset_symbol: String, pub max_single_spend_atomic: u128,
+    pub remaining_budget_atomic: u128, pub allowed_merchants: Vec<String>, pub requires_host_owner_approval: bool,
+    pub receipt_visibility: ReceiptVisibilityPolicy, pub expires_at: Option<DateTime<Utc>>, pub revoked_at: Option<DateTime<Utc>>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct ShieldedSpendRequest {
+    pub merchant_id: String, pub asset_symbol: String, pub amount_atomic: u128, pub host_owner_approved: bool,
+    pub requests_note_secret_or_witness: bool, pub requested_receipt_visibility: ReceiptVisibilityPolicy,
+}
+impl ShieldedAuthorityScope {
+    pub fn evaluate_spend(&self, req: &ShieldedSpendRequest, now: DateTime<Utc>) -> GrantDecision {
+        let deny = |c: &str, r: &str| GrantDecision::Denied { code: c.into(), reason: r.into() };
+        if self.revoked_at.is_some() { return deny("shielded_scope_revoked", "Shielded authority scope was revoked."); }
+        if self.expires_at.is_some_and(|e| now >= e) { return deny("shielded_scope_expired", "Shielded authority scope expired."); }
+        if req.requests_note_secret_or_witness { return deny("note_secret_egress_forbidden", "Hosted agents may never access note secrets, nullifying keys, or raw witnesses."); }
+        if may_emit_to_public_payment_stream(true, req.requested_receipt_visibility)
+            || matches!(req.requested_receipt_visibility, ReceiptVisibilityPolicy::PublicStreamAllowed)
+            || matches!(self.receipt_visibility, ReceiptVisibilityPolicy::PublicStreamAllowed)
+        { return deny("private_receipt_public_stream_forbidden", "Private-rail receipts may never flow into a public payment stream."); }
+        if !self.asset_symbol.eq_ignore_ascii_case(&req.asset_symbol) { return deny("asset_mismatch", "Requested asset does not match shielded authority scope."); }
+        if !self.allowed_merchants.is_empty() && !self.allowed_merchants.iter().any(|m| m.eq_ignore_ascii_case(&req.merchant_id)) { return deny("merchant_not_allowed", "Merchant is outside shielded authority allowlist."); }
+        if req.amount_atomic == 0 || req.amount_atomic > self.max_single_spend_atomic { return deny("single_spend_cap_exceeded", "Spend exceeds per-payment shielded ceiling."); }
+        if req.amount_atomic > self.remaining_budget_atomic { return deny("budget_exceeded", "Spend exceeds remaining shielded authority budget."); }
+        if self.requires_host_owner_approval && !req.host_owner_approved { return deny("owner_approval_required", "Host owner confirmation is required before shielded execution."); }
+        GrantDecision::Allowed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +202,31 @@ mod tests {
         { let mut j = OperationJournal::open(path.clone()); let r = j.begin(None, ProviderId::PrimeInference, None, "abc".into(), now).unwrap(); j.transition(r.operation_id, OperationState::Streaming, None, now).unwrap(); }
         let rec = OperationJournal::open(path);
         assert_eq!((rec.records()[0].state, rec.records()[0].cost_status), (OperationState::OutcomeUnknown, CostStatus::CostPending));
+    }
+    #[test]
+    fn shielded_authority_scope_forbids_public_stream_and_note_secret_egress() {
+        let now = Utc::now();
+        assert!(!may_emit_to_public_payment_stream(true, ReceiptVisibilityPolicy::PublicStreamAllowed));
+        assert!(!may_emit_to_public_payment_stream(true, ReceiptVisibilityPolicy::PrivateLocalEncryptedOnly));
+        assert!(may_emit_to_public_payment_stream(false, ReceiptVisibilityPolicy::PublicStreamAllowed));
+
+        let scope = ShieldedAuthorityScope {
+            grant_id: Uuid::new_v4(), rail_id: "privacy-pools-v2".into(), asset_symbol: "ETH".into(),
+            max_single_spend_atomic: 100_000_000_000_000_000, remaining_budget_atomic: 200_000_000_000_000_000,
+            allowed_merchants: vec!["merchant.0xbow.example".into()], requires_host_owner_approval: true,
+            receipt_visibility: ReceiptVisibilityPolicy::PrivateLocalEncryptedOnly, expires_at: None, revoked_at: None,
+        };
+        let valid = ShieldedSpendRequest {
+            merchant_id: "merchant.0xbow.example".into(), asset_symbol: "ETH".into(), amount_atomic: 50_000_000_000_000_000,
+            host_owner_approved: true, requests_note_secret_or_witness: false,
+            requested_receipt_visibility: ReceiptVisibilityPolicy::MerchantScopedRedacted,
+        };
+        assert_eq!(scope.evaluate_spend(&valid, now), GrantDecision::Allowed);
+        let mut pub_leak = valid.clone(); pub_leak.requested_receipt_visibility = ReceiptVisibilityPolicy::PublicStreamAllowed;
+        assert!(matches!(scope.evaluate_spend(&pub_leak, now), GrantDecision::Denied { code, .. } if code == "private_receipt_public_stream_forbidden"));
+        let mut witness_req = valid.clone(); witness_req.requests_note_secret_or_witness = true;
+        assert!(matches!(scope.evaluate_spend(&witness_req, now), GrantDecision::Denied { code, .. } if code == "note_secret_egress_forbidden"));
+        let mut unapproved = valid.clone(); unapproved.host_owner_approved = false;
+        assert!(matches!(scope.evaluate_spend(&unapproved, now), GrantDecision::Denied { code, .. } if code == "owner_approval_required"));
     }
 }

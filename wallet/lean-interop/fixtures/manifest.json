@@ -1,6 +1,17 @@
 {
   "schema": "cloak-lean-interop/conformance-manifest/v1",
-  "checkedDateUtc": "2026-12-06",
+  "exportManifestSchema": "cloak-lean-interop/export-manifest/v1",
+  "checkedDateUtc": "2026-12-09",
+  "evidenceLadder": [
+    "synthetic_fixture",
+    "structurally_valid",
+    "signature_verified",
+    "pcs_opening_verified",
+    "application_relation_verified",
+    "aggregate_verified",
+    "included",
+    "finalized"
+  ],
   "license": "MIT OR Apache-2.0",
   "profiles": [
     {
@@ -53,6 +64,12 @@
     "daisugi_unknown_scheme_0x12",
     "corrupt_aggregator_proof",
     "stateful_stale_backup_rollback",
-    "non_zk_prototype_real_wallet_note"
+    "non_zk_prototype_real_wallet_note",
+    "missing_leanvm_native_fail_closed",
+    "forged_hiding_mode_real_note_bypass",
+    "fake_header_only_aggregate_rejected",
+    "empty_authorization_signature_rejected",
+    "synthetic_fixture_refused_as_application_proof",
+    "pcs_opening_refused_as_application_proof"
   ]
 }

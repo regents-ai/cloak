@@ -1,0 +1,283 @@
+{
+  "schema": "cloak-ppv2-compat/1x2-eth-vectors/v1",
+  "scope": {
+    "asset": "ETH (native)",
+    "tokenId": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+    "topology": "1x2 (1 input, 2 outputs, 1 provenance label)",
+    "ppv2MonorepoCommit": "61fac03acd1fc306164ddc234f7fac4147d04493",
+    "sdkPackage": "@0xbow/privacy-pools-v2-sdk@1.1.0",
+    "witnessClassification": "synthetic_test_fixture",
+    "publicOutflowConvention": "amountOut is total public outflow inclusive of any relayer fee leg (never double-counted)",
+    "productionClaim": false
+  },
+  "accounts": {
+    "senderPublicSummary": {
+      "signerAddress": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "revocableKeyIndex": "0x0",
+      "viewingPublicKey": "0x749af022bf7d52cad93609b35c81e020a5373fffbc2a7f193a4e910151b8cb61",
+      "keyFingerprintSha256": "61001c1d6faa9fe3fce5e646ed3bca8fb1e80ea396928c2028aeaf6e99274e84"
+    },
+    "recipientPublicSummary": {
+      "signerAddress": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+      "revocableKeyIndex": "0x0",
+      "viewingPublicKey": "0x5b34ff95fb3a8a87a0969eb0222ce943a40b55b2efe9212eb1aa4d187e6e2f0a",
+      "keyFingerprintSha256": "63c46b8f675b27332db0dc267b86518058329dbe41529c7c726df483205017a1"
+    }
+  },
+  "positiveVectors": [
+    {
+      "id": "pos-01-eth-1x2-private-transfer",
+      "description": "1.0 ETH input -> 0.4 ETH change + 0.6 ETH recipient + 0 ETH public outflow (single label)",
+      "tokenId": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+      "tokenIdOut": "0x0000000000000000000000000000000000000000",
+      "input": {
+        "value": "1000000000000000000",
+        "label": "1311768467463790320",
+        "noteAddressHash": "0x08d18fbcc65e35f13dd27e15c2a2eb26ed98e9bc6f1c20e5dbee6d320f4d179f",
+        "commitment": "15022413585278524818503092258826908574995272396185641455064583521271582838726",
+        "commitmentHex": "0x21366280afd5a6e99ef832a25ae002c921f657c481f762230bd947488ff44fc6",
+        "nullifier": "10763963226180097301379831372787728485240460673228092788205568492321240559019",
+        "nullifierHex": "0x17cc2ff20b0f70f3eb1b1f25765c36738f13b48958155462dcba099e1ca8adab",
+        "stateLeaf": "13870605615437030704452440047394537479136905894017651010713582783478087089769",
+        "stateLeafHex": "0x1eaa7c0ca0193e9c43fe84291f17f915f3142ec5ca95a5e47f434b4d8b1cfe69",
+        "labelHash": "14399171476201864677498016314093462737030647873140954009384353681516410028883",
+        "labelHashHex": "0x1fd5a46a0b16414b04e372542e7034cea294d846ff46e6df014e2c3a20ddc353"
+      },
+      "keystoreLeaf": "7718242999675655227872755137912028830305914335795937292284510833872157281048",
+      "keystoreLeafHex": "0x11105ee811a810f2b639ddbb281800edcf908686d28344361c0750e7639c0b18",
+      "outputs": [
+        {
+          "role": "change",
+          "value": "400000000000000000",
+          "label": "1311768467463790320",
+          "commitment": "21400322462010746300458365629821517349130532219912230713371902182935757116928",
+          "commitmentHex": "0x2f50273d0720cfa88ed2a56892d0f21bec7fa28edfcb23321defea5427c4d600"
+        },
+        {
+          "role": "recipient",
+          "value": "600000000000000000",
+          "label": "1311768467463790320",
+          "commitment": "8601045147982875725395326710978327969975381458783131901621691006388820054860",
+          "commitmentHex": "0x130404dfa7029001eeb2575af9a3a8cb6491cf37c22498cd18aaad2758d9134c"
+        }
+      ],
+      "amountOut": "0",
+      "roots": {
+        "stateRoot": "13870605615437030704452440047394537479136905894017651010713582783478087089769",
+        "stateRootHex": "0x1eaa7c0ca0193e9c43fe84291f17f915f3142ec5ca95a5e47f434b4d8b1cfe69",
+        "keystoreRoot": "7718242999675655227872755137912028830305914335795937292284510833872157281048",
+        "keystoreRootHex": "0x11105ee811a810f2b639ddbb281800edcf908686d28344361c0750e7639c0b18",
+        "aspRoot": "14399171476201864677498016314093462737030647873140954009384353681516410028883",
+        "aspRootHex": "0x1fd5a46a0b16414b04e372542e7034cea294d846ff46e6df014e2c3a20ddc353"
+      },
+      "canonicalContext": "102862799764209042492274685309306128896976524200957843061059663548964837729679",
+      "canonicalContextHex": "0xe36a480f9f926f9fc888a55a54e3673e5a226aeeb9106efd0ba9c47ca767258f",
+      "transactParams": {
+        "processor": "0x01a8Fa4dbb60187aD8d3c3d08E7Fb8C14198A461",
+        "data": "0x"
+      },
+      "witnessPublicInputs": {
+        "stateRoot": "13870605615437030704452440047394537479136905894017651010713582783478087089769",
+        "keystoreRoot": "7718242999675655227872755137912028830305914335795937292284510833872157281048",
+        "associationSetRoot": "14399171476201864677498016314093462737030647873140954009384353681516410028883",
+        "amountOut": "0",
+        "tokenIdOut": "0x0000000000000000000000000000000000000000",
+        "context": "102862799764209042492274685309306128896976524200957843061059663548964837729679"
+      },
+      "noteDataByteLengths": [
+        {
+          "hintLengthBytes": 32,
+          "ciphertextLengthBytes": 196
+        },
+        {
+          "hintLengthBytes": 32,
+          "ciphertextLengthBytes": 196
+        }
+      ],
+      "contextNote": "Deterministic reference context over fixed sample noteData fixtures; live runtime encrypts fresh X25519 ephemeral noteData and binds its exact context.",
+      "recipientIndependentRestoreVerified": {
+        "recoveredValueWei": "600000000000000000",
+        "recoveredCommitment": "8601045147982875725395326710978327969975381458783131901621691006388820054860",
+        "recoveredNullifier": "12937576171396530235657193005978908761823237304953720095108575299013514768348",
+        "inStateTree": true,
+        "inAspTree": true
+      }
+    },
+    {
+      "id": "pos-02-eth-1x2-withdraw-with-fee-leg",
+      "description": "1.0 ETH input -> 0.3 ETH change + 0.6 ETH recipient + 0.1 ETH public outflow (0.01 ETH fee included inside amountOut)",
+      "tokenId": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+      "tokenIdOut": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+      "input": {
+        "value": "1000000000000000000",
+        "label": "1311768467463790320",
+        "noteAddressHash": "0x08d18fbcc65e35f13dd27e15c2a2eb26ed98e9bc6f1c20e5dbee6d320f4d179f",
+        "commitment": "15022413585278524818503092258826908574995272396185641455064583521271582838726",
+        "commitmentHex": "0x21366280afd5a6e99ef832a25ae002c921f657c481f762230bd947488ff44fc6",
+        "nullifier": "10763963226180097301379831372787728485240460673228092788205568492321240559019",
+        "nullifierHex": "0x17cc2ff20b0f70f3eb1b1f25765c36738f13b48958155462dcba099e1ca8adab",
+        "stateLeaf": "13870605615437030704452440047394537479136905894017651010713582783478087089769",
+        "stateLeafHex": "0x1eaa7c0ca0193e9c43fe84291f17f915f3142ec5ca95a5e47f434b4d8b1cfe69",
+        "labelHash": "14399171476201864677498016314093462737030647873140954009384353681516410028883",
+        "labelHashHex": "0x1fd5a46a0b16414b04e372542e7034cea294d846ff46e6df014e2c3a20ddc353"
+      },
+      "keystoreLeaf": "7718242999675655227872755137912028830305914335795937292284510833872157281048",
+      "keystoreLeafHex": "0x11105ee811a810f2b639ddbb281800edcf908686d28344361c0750e7639c0b18",
+      "outputs": [
+        {
+          "role": "change",
+          "value": "300000000000000000",
+          "label": "1311768467463790320",
+          "commitment": "9702468004796809149615492640072599867260237558479867808201635388182632985594",
+          "commitmentHex": "0x157366fc009d713f7d66524abf6122bf9d42014fd560ff26ece0191c79d5f3fa"
+        },
+        {
+          "role": "recipient",
+          "value": "600000000000000000",
+          "label": "1311768467463790320",
+          "commitment": "8601045147982875725395326710978327969975381458783131901621691006388820054860",
+          "commitmentHex": "0x130404dfa7029001eeb2575af9a3a8cb6491cf37c22498cd18aaad2758d9134c"
+        }
+      ],
+      "amountOut": "100000000000000000",
+      "roots": {
+        "stateRoot": "13870605615437030704452440047394537479136905894017651010713582783478087089769",
+        "stateRootHex": "0x1eaa7c0ca0193e9c43fe84291f17f915f3142ec5ca95a5e47f434b4d8b1cfe69",
+        "keystoreRoot": "7718242999675655227872755137912028830305914335795937292284510833872157281048",
+        "keystoreRootHex": "0x11105ee811a810f2b639ddbb281800edcf908686d28344361c0750e7639c0b18",
+        "aspRoot": "14399171476201864677498016314093462737030647873140954009384353681516410028883",
+        "aspRootHex": "0x1fd5a46a0b16414b04e372542e7034cea294d846ff46e6df014e2c3a20ddc353"
+      },
+      "canonicalContext": "103869631010889926239521797487605119058855299353652206422595177686112850480460",
+      "canonicalContextHex": "0xe5a420b626fa679282d6285f2d0ce0cc21fab00b0ed2e370128736c5bd250d4c",
+      "transactParams": {
+        "processor": "0x01a8Fa4dbb60187aD8d3c3d08E7Fb8C14198A461",
+        "data": "0x00000000000000000000000070997970c51812dc3a010c7d01b50e0d17dc79c80000000000000000000000003333333333333333333333333333333333333333000000000000000000000000000000000000000000000000002386f26fc100000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "witnessPublicInputs": {
+        "stateRoot": "13870605615437030704452440047394537479136905894017651010713582783478087089769",
+        "keystoreRoot": "7718242999675655227872755137912028830305914335795937292284510833872157281048",
+        "associationSetRoot": "14399171476201864677498016314093462737030647873140954009384353681516410028883",
+        "amountOut": "100000000000000000",
+        "tokenIdOut": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+        "context": "103869631010889926239521797487605119058855299353652206422595177686112850480460"
+      },
+      "noteDataByteLengths": [
+        {
+          "hintLengthBytes": 32,
+          "ciphertextLengthBytes": 196
+        },
+        {
+          "hintLengthBytes": 32,
+          "ciphertextLengthBytes": 196
+        }
+      ],
+      "contextNote": "Deterministic reference context over fixed sample noteData fixtures; live runtime encrypts fresh X25519 ephemeral noteData and binds its exact context.",
+      "feeIncludedInAmountOutWei": "10000000000000000"
+    }
+  ],
+  "negativeVectors": [
+    {
+      "id": "neg-01-wrong-owner-or-auth-secret",
+      "category": "wrong_owner_or_authorization_secret",
+      "expectedOutcome": "reject",
+      "observedError": "keystore_membership_violation: derived keystore leaf absent from keystore tree",
+      "executedAgainst": "@0xbow/privacy-pools-v2-sdk@1.1.0 + adapter.mjs"
+    },
+    {
+      "id": "neg-02a-wrong-state-path",
+      "category": "wrong_state_merkle_path",
+      "expectedOutcome": "reject",
+      "observedError": "state_membership_violation: input state leaf absent from state tree",
+      "executedAgainst": "@0xbow/privacy-pools-v2-sdk@1.1.0 + adapter.mjs"
+    },
+    {
+      "id": "neg-02b-wrong-asp-path",
+      "category": "wrong_asp_merkle_path",
+      "expectedOutcome": "reject",
+      "observedError": "asp_membership_violation: input label hash absent from ASP association set",
+      "executedAgainst": "@0xbow/privacy-pools-v2-sdk@1.1.0 + adapter.mjs"
+    },
+    {
+      "id": "neg-03-incorrect-output-commitment",
+      "category": "incorrect_output_commitment",
+      "expectedOutcome": "reject",
+      "observedError": "output_commitment_mismatch: supplied output commitments do not match NoteCommitment",
+      "executedAgainst": "@0xbow/privacy-pools-v2-sdk@1.1.0 + adapter.mjs"
+    },
+    {
+      "id": "neg-04a-value-creation",
+      "category": "value_creation_violation",
+      "expectedOutcome": "reject",
+      "observedError": "value_conservation_violation: input 1000000000000000000 != out0(300000000000000000) + out1(600000000000000001) + amountOut(100000000000000000)",
+      "executedAgainst": "@0xbow/privacy-pools-v2-sdk@1.1.0 + adapter.mjs"
+    },
+    {
+      "id": "neg-04b-amount-bound-2pow128",
+      "category": "amount_bound_violation_ge_2pow128",
+      "expectedOutcome": "reject",
+      "observedError": "amount_bound_violation: inputValue out of [0, 2^128)",
+      "executedAgainst": "@0xbow/privacy-pools-v2-sdk@1.1.0 + adapter.mjs"
+    },
+    {
+      "id": "neg-05-zero-value-unauthorized-label",
+      "category": "zero_value_output_unauthorized_label_AW_L_01",
+      "expectedOutcome": "reject",
+      "observedError": "label_inheritance_violation: AW-L-01 requires both output labels (even if zero-value) to equal input label",
+      "executedAgainst": "@0xbow/privacy-pools-v2-sdk@1.1.0 + adapter.mjs"
+    },
+    {
+      "id": "neg-06a-changed-fee-in-quote",
+      "category": "mutated_fee_or_routing_context",
+      "expectedOutcome": "reject",
+      "observedError": "feeCommitment.feeAmount 10000000000000000 does not match expected feeAmount 99999999999999999",
+      "executedAgainst": "@0xbow/privacy-pools-v2-sdk@1.1.0 + adapter.mjs"
+    },
+    {
+      "id": "neg-06b-mutated-transaction-context",
+      "category": "mutated_transaction_context_hash",
+      "expectedOutcome": "reject",
+      "observedError": "context_binding_violation: supplied context does not match canonical EvmContextHashService",
+      "executedAgainst": "@0xbow/privacy-pools-v2-sdk@1.1.0 + adapter.mjs"
+    },
+    {
+      "id": "neg-07-reused-nullifier-and-upgrade",
+      "category": "reused_nullifier_across_transact_ragequit_and_verifier_upgrade",
+      "expectedOutcome": "reject",
+      "canonicalNullifierDecimal": "10763963226180097301379831372787728485240460673228092788205568492321240559019",
+      "enforcedBy": [
+        "formal/lean/CloakPPv2/SpentNullifierMonotonicity.lean::verifier_upgrade_cannot_revive_spent_note",
+        "wallet/engine/tests/ppv2_compat_vectors.rs",
+        "wallet/engine/tests/ppv2_recovery_demo_e2e.rs"
+      ]
+    },
+    {
+      "id": "neg-08-asp-root-update-during-preparation",
+      "category": "stale_asp_root_mid_preparation",
+      "expectedOutcome": "reject_and_require_reprove",
+      "enforcedBy": [
+        "formal/models/PrivacyPoolsV2Lifecycle.tla::NoSubmitWithExpiredQuoteOrStaleAspRoot",
+        "wallet/engine/tests/privacy_pools_phase1.rs::phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_outage",
+        "wallet/engine/tests/ppv2_compat_vectors.rs"
+      ]
+    },
+    {
+      "id": "neg-09-post-submit-http-timeout-lost-response",
+      "category": "lost_response_after_relay_submission",
+      "expectedOutcome": "persist_in_flight_and_reconcile_on_chain_spentNullifiers",
+      "enforcedBy": [
+        "wallet/engine/tests/ppv2_recovery_demo_e2e.rs",
+        "formal/conformance/ppv2-lost-response-recovery-valid.jsonl"
+      ]
+    },
+    {
+      "id": "neg-10-restart-with-unresolved-in-flight-payment",
+      "category": "restart_blocks_second_spend_until_chain_evidence_resolves",
+      "expectedOutcome": "reject_second_spend_while_unresolved_then_reconcile",
+      "enforcedBy": [
+        "wallet/engine/tests/ppv2_recovery_demo_e2e.rs",
+        "formal/models/PrivacyPoolsV2Lifecycle.tla::NoDoubleSpendAfterTimeoutOrCrash"
+      ]
+    }
+  ]
+}

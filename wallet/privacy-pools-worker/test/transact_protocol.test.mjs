@@ -9,12 +9,17 @@ import {
   bigintToHex,
 } from "@0xbow/privacy-pools-v2-sdk";
 import { encodeAbiParameters } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import {
+  buildReferenceSecretDerivationPayload,
+  deriveAccountFromSignature,
   proveAndEncodeDeposit,
   proveAndEncodeTransact,
+  recoverRecipientNoteFromNoteData,
   resolveCanonicalTransactParams,
   restructureTransactPubSignals,
   syncMerkleTrees,
+  validateAndBuild1x2CompatibilityWitness,
 } from "../src/adapter.mjs";
 
 const PROCESSOR = "0x38941e779407748844c546e4b84c714346c4b8f1";
@@ -211,4 +216,38 @@ test("proveAndEncodeDeposit fails closed when volatile keys are locked/absent", 
     }),
     /worker session is locked/i,
   );
+});
+
+test("validateAndBuild1x2CompatibilityWitness enforces AW-L-01, integer conservation, and independent recipient restore", async () => {
+  const sA = privateKeyToAccount("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
+  const rA = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+  const derive = async (a) => { const p = buildReferenceSecretDerivationPayload(a.address); return deriveAccountFromSignature({ signature: await a.signTypedData(p), signerAddress: a.address, addressHash: p.addressHash }); };
+  const [sender, recipient] = await Promise.all([derive(sA), derive(rA)]);
+  const eth = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
+  const base = {
+    volatileKeys: sender.volatileKeys, ownerAddress: sA.address, tokenId: eth,
+    inputValueHex: bigintToHex(10n ** 18n), output0ValueHex: bigintToHex(312_500_000_000_000_000n), output1ValueHex: bigintToHex(6n * 10n ** 17n), amountOutHex: bigintToHex(87_500_000_000_000_000n),
+    inputLabelHex: "0x123456789abcdef0", inputNoteSecretHex: `0x${"11".repeat(32)}`, output0NoteSecretHex: `0x${"22".repeat(32)}`, output1NoteSecretHex: `0x${"33".repeat(32)}`,
+    recipientAddress: rA.address, recipientViewingPublicKey: recipient.volatileKeys.viewingPublicKey, processorAddress: PROCESSOR,
+    signedFeeCommitment: makeSignedFeeCommitment({ recipient: rA.address, feeAmount: 87_500_000_000_000_000n, asset: eth }),
+    payoutRecipientAddress: rA.address, feeAmount: "87500000000000000", isWithdraw: true, createdAtTimestampHex: "0x67570000",
+  };
+  const valid = await validateAndBuild1x2CompatibilityWitness(base);
+  assert.equal(valid.outputs.length, 2);
+  assert.equal(valid.amountOut, "87500000000000000");
+
+  const h = new PoseidonHashService(); await h.initialize();
+  const { COMMITMENT_LEAF_TAG } = await import("@0xbow/privacy-pools-v2-sdk");
+  const recovered = await recoverRecipientNoteFromNoteData({
+    volatileKeys: recipient.volatileKeys, recipientAddress: rA.address, noteData: valid.noteData[1],
+    stateLeavesHex: [valid.input.stateLeafHex, h.hash([COMMITMENT_LEAF_TAG, valid.outputs[1].commitmentHex, "0x67570010"])],
+    aspLeavesHex: [valid.input.labelHashHex], createdAtTimestampHex: "0x67570010",
+  });
+  assert.equal(recovered.value, "600000000000000000");
+  assert.equal(recovered.commitment, valid.outputs[1].commitment);
+  assert.equal(recovered.inStateTree && recovered.inAspTree, true);
+
+  await assert.rejects(() => validateAndBuild1x2CompatibilityWitness({ ...base, output0ValueHex: bigintToHex(912_500_000_000_000_000n), output1ValueHex: "0x0", output1LabelHex: "0x99999999" }), /label_inheritance_violation/);
+  await assert.rejects(() => validateAndBuild1x2CompatibilityWitness({ ...base, output1ValueHex: "0x853a0d2313c0001" }), /value_conservation_violation/);
+  await assert.rejects(() => validateAndBuild1x2CompatibilityWitness({ ...base, inputValueHex: `0x${(1n << 128n).toString(16)}` }), /amount_bound_violation/);
 });

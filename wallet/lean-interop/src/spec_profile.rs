@@ -35,6 +35,14 @@ impl HidingMode {
     pub const fn is_zero_knowledge(self) -> bool {
         matches!(self, Self::ZkWhirGf128V1)
     }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NonZkPrototypeGf192 => "non_zk_prototype_gf192",
+            Self::ZkWhirGf128V1 => "zk_whir_gf128_v1",
+            Self::SignatureAggregationOnly => "signature_aggregation_only",
+        }
+    }
 }
 
 /// Distinct execution-layer transaction & aggregation dialects.
@@ -219,6 +227,18 @@ impl SpecFingerprint {
                     other.profile_id,
                     hex::encode(&other.canonical_digest()[..8])
                 ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Rejects any caller-forged `SpecFingerprint.hiding_mode` that contradicts a prover's
+    /// compile-time hiding capability.
+    pub fn assert_compiled_hiding_mode(&self, compiled: HidingMode) -> Result<(), InteropError> {
+        if self.hiding_mode != compiled {
+            return Err(InteropError::SpecMismatch {
+                expected: format!("compiled hiding_mode {}", compiled.as_str()),
+                actual: format!("caller spec hiding_mode {}", self.hiding_mode.as_str()),
             });
         }
         Ok(())

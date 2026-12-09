@@ -16,8 +16,15 @@ use crate::{
     InteropError,
     envelope::{LeanPcsProofFrame, PcsOpeningClaim},
     spec_profile::{HidingMode, SpecFingerprint},
-    traits::{LocalProofBundle, MembershipProofRequest, ProofProvider, WitnessClassification},
+    traits::{
+        EvidenceLevel, HidingAttestation, LocalProofBundle, MembershipProofRequest, ProofClass,
+        ProofProvider, VerificationEvidence, WitnessClassification,
+    },
 };
+
+pub const PROTOTYPE_MERKLE_BACKEND_ID: &str = "cloak-synthetic-keccak-merkle-d32-fixture";
+pub const UPSTREAM_WHIR_BACKEND_ID: &str = "leanEthereum/leanPCS::pcs_claim-whir-gf192-nonzk";
+pub const UPSTREAM_WHIR_BACKEND_REV: &str = "db77697f4c3308ff182c6b7ee11f7b525db2f937";
 
 /// Default depth matching the `leanPCS` draft benchmark (depth-32 Keccak Merkle tree).
 pub const KECCAK_MERKLE_DEPTH: u8 = 32;
@@ -76,17 +83,36 @@ impl ProofProvider for PrototypeKeccakMerkleProver {
         &self.spec
     }
 
+    fn compiled_hiding_mode(&self) -> HidingMode {
+        HidingMode::NonZkPrototypeGf192
+    }
+
+    fn compiled_proof_class(&self) -> ProofClass {
+        ProofClass::SyntheticPrototypeFixture
+    }
+
+    fn compiled_hiding_attestation(&self) -> HidingAttestation {
+        HidingAttestation::new(
+            self.compiled_hiding_mode(),
+            PROTOTYPE_MERKLE_BACKEND_ID,
+            self.spec.upstream_pins.lean_pcs_rev.clone(),
+            Some(self.spec.artifact_manifest_digest.clone()),
+        )
+    }
+
     fn prove_membership(
         &self,
         request: &MembershipProofRequest,
     ) -> Result<LocalProofBundle, InteropError> {
-        // Hard privacy gate: refuse real wallet notes under non-ZK prototype mode.
-        if !self.spec.hiding_mode.is_zero_knowledge()
+        let compiled = self.compiled_hiding_mode();
+        self.spec.assert_compiled_hiding_mode(compiled)?;
+        // Hard privacy gate: refuse real wallet notes under compiled non-ZK backend.
+        if !compiled.is_zero_knowledge()
             && request.classification == WitnessClassification::RealWalletNote
         {
             return Err(InteropError::NonZkPrototypeGuard(format!(
-                "refused RealWalletNote under non-ZK hiding_mode {:?}; synthetic test fixtures only until ZK-WHIR v1",
-                self.spec.hiding_mode
+                "refused RealWalletNote under compiled non-ZK hiding_mode {:?}; synthetic test fixtures only until audited hiding PCS",
+                compiled
             )));
         }
         if request.tree_depth == 0 || usize::from(request.tree_depth) != request.siblings.len() {
@@ -213,10 +239,22 @@ impl ProofProvider for PrototypeKeccakMerkleProver {
         let calldata_bytes = frame.encode_proof_bytes().len();
         let verify_time_us = verify_start.elapsed().as_micros() as u64;
 
+        let hiding_attestation = self.compiled_hiding_attestation();
+        let evidence = VerificationEvidence::new(
+            EvidenceLevel::SyntheticFixture,
+            format!("0x{}", hex::encode(self.spec.canonical_digest())),
+            format!("0x{}", hex::encode(statement)),
+            hiding_attestation.clone(),
+            "Local witness check + synthetic Merkle transcript fixture only (NOT a cryptographic application proof)",
+        );
+
         Ok(LocalProofBundle {
             spec: self.spec.clone(),
-            hiding_mode: self.spec.hiding_mode,
-            is_zero_knowledge: self.spec.hiding_mode == HidingMode::ZkWhirGf128V1,
+            hiding_mode: compiled,
+            is_zero_knowledge: compiled.is_zero_knowledge(),
+            proof_class: self.compiled_proof_class(),
+            hiding_attestation,
+            evidence,
             statement,
             piop_address: PROTOTYPE_MERKLE_PIOP_ADDRESS,
             piop_key,
@@ -250,6 +288,9 @@ pub struct UpstreamWhirProofTelemetry {
     pub committed_words: usize,
     pub hiding_mode: HidingMode,
     pub is_zero_knowledge: bool,
+    pub evidence_level: EvidenceLevel,
+    pub hiding_attestation: HidingAttestation,
+    pub evidence: VerificationEvidence,
     pub claim_wire_bytes: usize,
     pub claim_hash_hex: String,
     pub commit_time_us: u64,
@@ -261,6 +302,35 @@ pub struct UpstreamWhirProofTelemetry {
     pub peak_rss_bytes: u64,
 }
 
+/// Typed wrapper for upstream plain-WHIR prover (`leanPCS @ db77697f`), enforcing
+/// compile-time `HidingMode::NonZkPrototypeGf192` regardless of caller-supplied `SpecFingerprint`.
+#[cfg(feature = "leanpcs-whir")]
+pub struct UpstreamWhirProver {
+    spec: SpecFingerprint,
+}
+
+#[cfg(feature = "leanpcs-whir")]
+impl UpstreamWhirProver {
+    pub const COMPILED_HIDING_MODE: HidingMode = HidingMode::NonZkPrototypeGf192;
+
+    pub fn new(spec: SpecFingerprint) -> Self {
+        Self { spec }
+    }
+
+    pub const fn compiled_hiding_mode(&self) -> HidingMode {
+        Self::COMPILED_HIDING_MODE
+    }
+
+    pub fn prove_whir_claim(
+        &self,
+        classification: WitnessClassification,
+        num_variables: u8,
+        seed_tag: u64,
+    ) -> Result<UpstreamWhirProofTelemetry, InteropError> {
+        run_upstream_whir_pcs_roundtrip(&self.spec, classification, num_variables, seed_tag)
+    }
+}
+
 #[cfg(feature = "leanpcs-whir")]
 pub fn run_upstream_whir_pcs_roundtrip(
     spec: &SpecFingerprint,
@@ -268,7 +338,9 @@ pub fn run_upstream_whir_pcs_roundtrip(
     num_variables: u8,
     seed_tag: u64,
 ) -> Result<UpstreamWhirProofTelemetry, InteropError> {
-    if !spec.hiding_mode.is_zero_knowledge()
+    let compiled = UpstreamWhirProver::COMPILED_HIDING_MODE;
+    spec.assert_compiled_hiding_mode(compiled)?;
+    if !compiled.is_zero_knowledge()
         && classification == WitnessClassification::RealWalletNote
     {
         return Err(InteropError::NonZkPrototypeGuard(
@@ -330,13 +402,33 @@ pub fn run_upstream_whir_pcs_roundtrip(
         ));
     }
 
+    let claim_hash_hex = format!("0x{}", hex::encode(claim_hash));
+    let hiding_attestation = HidingAttestation::new(
+        compiled,
+        UPSTREAM_WHIR_BACKEND_ID,
+        UPSTREAM_WHIR_BACKEND_REV,
+        Some(spec.artifact_manifest_digest.clone()),
+    );
+    let evidence = VerificationEvidence::new(
+        EvidenceLevel::PcsOpeningVerified,
+        format!("0x{}", hex::encode(spec.canonical_digest())),
+        claim_hash_hex.clone(),
+        hiding_attestation.clone(),
+        format!(
+            "Upstream leanPCS pcs_claim::verify succeeded over synthetic 2^{num_variables} GF(2^64) words (plain WHIR, NOT zero-knowledge, NOT an application-relation proof)"
+        ),
+    );
+
     Ok(UpstreamWhirProofTelemetry {
         num_variables,
         committed_words: total_words,
-        hiding_mode: spec.hiding_mode,
-        is_zero_knowledge: spec.hiding_mode.is_zero_knowledge(),
+        hiding_mode: compiled,
+        is_zero_knowledge: compiled.is_zero_knowledge(),
+        evidence_level: EvidenceLevel::PcsOpeningVerified,
+        hiding_attestation,
+        evidence,
         claim_wire_bytes: claim_bytes.len(),
-        claim_hash_hex: format!("0x{}", hex::encode(claim_hash)),
+        claim_hash_hex,
         commit_time_us,
         open_time_us,
         verify_time_us,
@@ -414,13 +506,35 @@ mod tests {
             .expect("synthetic proof");
         assert!(!bundle.is_zero_knowledge);
         assert_eq!(bundle.hiding_mode, HidingMode::NonZkPrototypeGf192);
+        assert_eq!(bundle.proof_class, ProofClass::SyntheticPrototypeFixture);
+        assert_eq!(bundle.evidence.level, EvidenceLevel::SyntheticFixture);
+        assert!(matches!(
+            bundle.assert_application_relation_verified(),
+            Err(InteropError::InsufficientEvidence {
+                required: EvidenceLevel::ApplicationRelationVerified,
+                actual: EvidenceLevel::SyntheticFixture,
+            })
+        ));
         assert!(bundle.calldata_bytes > 84);
 
-        let mut real_note = synthetic;
+        let mut real_note = synthetic.clone();
         real_note.classification = WitnessClassification::RealWalletNote;
         assert!(matches!(
             prover.prove_membership(&real_note),
             Err(InteropError::NonZkPrototypeGuard(_))
+        ));
+
+        // Caller forging ZkWhirGf128V1 on a non-ZK prover MUST fail closed with SpecMismatch.
+        let mut forged_spec = SpecFingerprint::leanpcs_draft_pr15(31_337);
+        forged_spec.hiding_mode = HidingMode::ZkWhirGf128V1;
+        let forged_prover = PrototypeKeccakMerkleProver::new(forged_spec);
+        assert!(matches!(
+            forged_prover.prove_membership(&real_note),
+            Err(InteropError::SpecMismatch { .. })
+        ));
+        assert!(matches!(
+            forged_prover.prove_membership(&synthetic),
+            Err(InteropError::SpecMismatch { .. })
         ));
     }
 }
