@@ -2,8 +2,32 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike, Local, SecondsFormat, TimeZone, Utc};
-use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Datelike, Local, NaiveDate, SecondsFormat, TimeZone, Utc};
+use serde::{Deserialize, Deserializer, Serialize};
+
+const APPLE_REF_EPOCH_UNIX_SECS: f64 = 978_307_200.0;
+
+fn parse_flexible_ts_value(v: &serde_json::Value) -> Option<DateTime<Utc>> {
+    match v {
+        serde_json::Value::String(s) => DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc)),
+        serde_json::Value::Number(n) => {
+            let secs = n.as_f64().filter(|x| x.is_finite())? + APPLE_REF_EPOCH_UNIX_SECS;
+            DateTime::from_timestamp(secs.floor() as i64, ((secs - secs.floor()) * 1e9) as u32)
+        }
+        _ => None,
+    }
+}
+fn de_flexible_ts<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<Utc>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    parse_flexible_ts_value(&v).ok_or_else(|| serde::de::Error::custom("invalid timestamp"))
+}
+fn de_opt_flexible_ts<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    match v {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(val) => parse_flexible_ts_value(&val).map(Some).ok_or_else(|| serde::de::Error::custom("invalid timestamp")),
+    }
+}
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -116,14 +140,18 @@ pub enum SpendCostSource { Reported, Estimated, Unknown }
 #[serde(rename_all = "camelCase")]
 pub struct SpendQuote {
     pub idempotency_key: String,
+    #[serde(alias = "appID")]
     pub app_id: Option<Uuid>,
     pub service: String,
     pub provider: String,
     pub recipient: Option<String>,
     pub network: Option<PaymentNetworkId>,
+    #[serde(alias = "expectedChainID")]
     pub expected_chain_id: Option<u64>,
     pub asset: String,
+    #[serde(alias = "maxMicroUSD")]
     pub max_micro_usd: u64,
+    #[serde(alias = "leavesThisMac")]
     pub leaves_this_device: String,
     pub funding_kind: SpendFundingKind,
 }
@@ -156,6 +184,8 @@ pub enum SpendRejection {
     DuplicateInFlight { idempotency_key: String },
     #[error("Blocked by Cloak Spend Guardrails: spending ledger could not be verified ({reason}).{} Recover and reset Spend Guardrails in Connected Apps before resuming paid sends.", quarantined_path.as_deref().map(|p| format!(" Unreadable ledger preserved at {p}.")).unwrap_or_default())]
     LedgerCorrupted { quarantined_path: Option<String>, reason: String },
+    #[error("Blocked by Cloak Spend Guardrails: system clock moved backward before the ledger's last recorded timestamp. Restore accurate system time before resuming paid sends.")]
+    ClockRollback { observed: DateTime<Utc>, high_water_mark: DateTime<Utc> },
     #[error("Blocked by Cloak Spend Guardrails: spending ledger could not be persisted ({reason}). Signing and dispatch halted fail-closed.")]
     PersistenceFailed { reason: String },
 }
@@ -164,12 +194,13 @@ impl SpendRejection {
     pub const fn door_error_code(&self) -> &'static str {
         match self {
             Self::LedgerCorrupted { .. } => "spend_ledger_corrupted",
+            Self::ClockRollback { .. } => "spend_clock_rollback",
             Self::PersistenceFailed { .. } => "spend_ledger_persistence_failed",
             _ => "budget_limit_exceeded",
         }
     }
     pub const fn door_http_status(&self) -> u16 {
-        match self { Self::LedgerCorrupted { .. } | Self::PersistenceFailed { .. } => 503, _ => 402 }
+        match self { Self::LedgerCorrupted { .. } | Self::ClockRollback { .. } | Self::PersistenceFailed { .. } => 503, _ => 402 }
     }
 }
 
@@ -184,6 +215,7 @@ pub struct SpendReceipt {
     pub idempotency_key: String,
     #[serde(rename = "appID", alias = "appId")]
     pub app_id: Option<Uuid>,
+    #[serde(deserialize_with = "de_flexible_ts")]
     pub timestamp: DateTime<Utc>,
     pub service: String,
     pub provider: String,
@@ -305,6 +337,8 @@ struct PersistedLedger {
     monthly_committed_micro_usd: Option<BTreeMap<String, u64>>,
     #[serde(default, rename = "monthlyCommittedByAppMicroUSD", alias = "monthlyCommittedByAppMicroUsd")]
     monthly_committed_by_app_micro_usd: Option<BTreeMap<String, u64>>,
+    #[serde(default, deserialize_with = "de_opt_flexible_ts")]
+    high_water_timestamp: Option<DateTime<Utc>>,
 }
 
 pub struct SpendLedger {
@@ -315,6 +349,7 @@ pub struct SpendLedger {
     monthly_committed_by_app_micro_usd: BTreeMap<String, u64>,
     corrupt_state: Option<CorruptLedgerState>,
     quarantined_path: Option<PathBuf>,
+    high_water_timestamp: Option<DateTime<Utc>>,
     last_persistence_error: Option<String>,
     file: Option<PathBuf>,
     max_stored_receipts: usize,
@@ -378,6 +413,7 @@ fn prune_committed(main: &mut BTreeMap<String, u64>, by_app: &mut BTreeMap<Strin
 impl SpendLedger {
     const MAX_TRACKED_DAYS: usize = 14;
     const MAX_TRACKED_MONTHS: usize = 12;
+    const ALLOWED_CLOCK_SKEW_SECS: i64 = 300;
 
     pub fn in_memory() -> Self { Self::open(None, 200) }
 
@@ -390,6 +426,7 @@ impl SpendLedger {
             monthly_committed_by_app_micro_usd: BTreeMap::new(),
             corrupt_state: None,
             quarantined_path: None,
+            high_water_timestamp: None,
             last_persistence_error: None,
             file: file.clone(),
             max_stored_receipts,
@@ -403,10 +440,10 @@ impl SpendLedger {
             }
         };
 
-        let (loaded_receipts, ld, lda, lm, lma) = if let Ok(p) = serde_json::from_slice::<PersistedLedger>(&data) {
-            (p.receipts, Some(p.daily_committed_micro_usd), p.daily_committed_by_app_micro_usd, p.monthly_committed_micro_usd, p.monthly_committed_by_app_micro_usd)
+        let (loaded_receipts, ld, lda, lm, lma, loaded_hwm) = if let Ok(p) = serde_json::from_slice::<PersistedLedger>(&data) {
+            (p.receipts, Some(p.daily_committed_micro_usd), p.daily_committed_by_app_micro_usd, p.monthly_committed_micro_usd, p.monthly_committed_by_app_micro_usd, p.high_water_timestamp)
         } else if let Ok(legacy) = serde_json::from_slice::<Vec<SpendReceipt>>(&data) {
-            (legacy, None, None, None, None)
+            (legacy, None, None, None, None, None)
         } else {
             let quarantine = storage::quarantine_corrupt_file(&path, &data, "spend-ledger");
             let name = quarantine.as_ref().and_then(|p| p.file_name()).and_then(|s| s.to_str()).map(str::to_string);
@@ -438,6 +475,11 @@ impl SpendLedger {
                 if let Some((day, app)) = k.split_once('|') && day.len() >= 7 { add_micro(m, format!("{}|{app}", &day[..7]), amt); }
             }
         });
+        let mut hwm = loaded_hwm;
+        for r in &ledger.receipts { if hwm.is_none_or(|h| r.timestamp > h) { hwm = Some(r.timestamp); } }
+        if let Some(latest) = ledger.daily_committed_micro_usd.keys().max().and_then(|k| date_from_day_key(k))
+            && hwm.is_none_or(|h| latest > h) { hwm = Some(latest); }
+        ledger.high_water_timestamp = hwm;
         ledger
     }
 
@@ -466,10 +508,21 @@ impl SpendLedger {
                 SpendReceiptStatus::Released | SpendReceiptStatus::Failed => {}
             }
         }
-        let has_app_cap = quote.app_id.is_some() && (app_daily_limit_micro_usd.is_some() || app_monthly_limit_micro_usd.is_some() || app_per_call_limit_micro_usd.is_some());
-        if (policy.enabled || has_app_cap) && let Some(c) = &self.corrupt_state {
-            return SpendDecision::Rejected(SpendRejection::LedgerCorrupted { quarantined_path: c.quarantined_file.clone(), reason: c.reason.clone() });
+        if let Some(reason) = &self.last_persistence_error {
+            return SpendDecision::Rejected(SpendRejection::PersistenceFailed { reason: reason.clone() });
         }
+        let has_app_cap = quote.app_id.is_some() && (app_daily_limit_micro_usd.is_some() || app_monthly_limit_micro_usd.is_some() || app_per_call_limit_micro_usd.is_some());
+        if policy.enabled || has_app_cap {
+            if let Some(c) = &self.corrupt_state {
+                return SpendDecision::Rejected(SpendRejection::LedgerCorrupted { quarantined_path: c.quarantined_file.clone(), reason: c.reason.clone() });
+            }
+            if let Some(hwm) = self.high_water_timestamp
+                && ((hwm - now).num_seconds() > Self::ALLOWED_CLOCK_SKEW_SECS || day_key(now) < day_key(hwm) || month_key(now) < month_key(hwm))
+            {
+                return SpendDecision::Rejected(SpendRejection::ClockRollback { observed: now, high_water_mark: hwm });
+            }
+        }
+        let effective_now = self.high_water_timestamp.filter(|&h| now < h).unwrap_or(now);
         if policy.enabled {
             if quote.funding_kind == SpendFundingKind::WalletPayment {
                 let net = quote.network.unwrap_or(PaymentNetworkId::Base);
@@ -484,15 +537,15 @@ impl SpendLedger {
                     return SpendDecision::Rejected(SpendRejection::RecipientNotAllowed(quote.recipient.clone().unwrap_or_else(|| "(missing)".into())));
                 }
             }
-            let (ds, dr) = self.totals_today(now);
+            let (ds, dr) = self.totals_today(effective_now);
             let daily = (policy.daily_limit_micro_usd, policy.daily_limit_micro_usd.saturating_sub(ds.saturating_add(dr)));
-            let monthly = policy.monthly_limit_micro_usd.map(|l| { let (ms, mr) = self.totals_this_month(now); (l, l.saturating_sub(ms.saturating_add(mr))) });
+            let monthly = policy.monthly_limit_micro_usd.map(|l| { let (ms, mr) = self.totals_this_month(effective_now); (l, l.saturating_sub(ms.saturating_add(mr))) });
             if let Some(rej) = check_budget_caps(quote.max_micro_usd, Some(policy.per_call_limit_micro_usd), Some(daily), monthly) {
                 return SpendDecision::Rejected(rej);
             }
         }
         if let Some(app_id) = quote.app_id {
-            let s = self.totals_for_app(app_id, now);
+            let s = self.totals_for_app(app_id, effective_now);
             if let Some(rej) = check_budget_caps(
                 quote.max_micro_usd,
                 app_per_call_limit_micro_usd,
@@ -503,16 +556,20 @@ impl SpendLedger {
             }
         }
         let id = Uuid::new_v4();
+        let prev_hwm = self.high_water_timestamp;
+        if self.high_water_timestamp.is_none_or(|h| effective_now > h) { self.high_water_timestamp = Some(effective_now); }
+        let is_credit = quote.funding_kind == SpendFundingKind::AccountCredit;
         self.receipts.insert(0, SpendReceipt {
-            id, idempotency_key: quote.idempotency_key.clone(), app_id: quote.app_id, timestamp: now,
+            id, idempotency_key: quote.idempotency_key.clone(), app_id: quote.app_id, timestamp: effective_now,
             service: quote.service.clone(), provider: quote.provider.clone(), recipient: quote.recipient.clone(),
-            network: quote.network, chain_id: quote.expected_chain_id, asset: quote.asset.clone(),
+            network: if is_credit { None } else { quote.network }, chain_id: if is_credit { None } else { quote.expected_chain_id }, asset: quote.asset.clone(),
             authorized_max_micro_usd: quote.max_micro_usd, actual_charge_micro_usd: None, network_fee_micro_usd: None,
             tx_hash: None, status: SpendReceiptStatus::Reserved, leaves_this_device: quote.leaves_this_device.clone(),
             funding_kind: Some(quote.funding_kind), cost_source: None, diem_credits_micro_usd: None, usd_credits_micro_usd: None,
         });
         if let Err(reason) = self.trim_and_persist() {
             if let Some(pos) = self.receipts.iter().position(|r| r.id == id) { self.receipts.remove(pos); }
+            self.high_water_timestamp = prev_hwm;
             self.last_persistence_error = Some(reason.clone());
             return SpendDecision::Rejected(SpendRejection::PersistenceFailed { reason });
         }
@@ -556,6 +613,29 @@ impl SpendLedger {
         r.cost_source = Some(cost_source);
         let (ceiling, ts, app_id) = (r.authorized_max_micro_usd, r.timestamp, r.app_id);
         self.record_committed_spend(ceiling, ts, app_id);
+        self.last_persistence_error = self.trim_and_persist().err();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_direct_usage(
+        &mut self, idempotency_key: String, service: String, provider: String, funding_kind: SpendFundingKind,
+        network: Option<PaymentNetworkId>, asset: String, compute_micro_usd: Option<u64>, cost_source: SpendCostSource,
+        diem_credits_micro_usd: Option<u64>, usd_credits_micro_usd: Option<u64>, unresolved: bool,
+        leaves_this_device: String, now: DateTime<Utc>,
+    ) {
+        if self.corrupt_state.is_some() || self.receipts.iter().any(|r| r.idempotency_key == idempotency_key) { return; }
+        let effective_now = self.high_water_timestamp.filter(|&h| now < h).unwrap_or(now);
+        let is_credit = funding_kind == SpendFundingKind::AccountCredit;
+        let chain_id = if is_credit { None } else { network.map(PaymentNetworkId::chain_id) };
+        if self.high_water_timestamp.is_none_or(|h| effective_now > h) { self.high_water_timestamp = Some(effective_now); }
+        self.receipts.insert(0, SpendReceipt {
+            id: Uuid::new_v4(), idempotency_key, app_id: None, timestamp: effective_now, service, provider, recipient: None,
+            network: if is_credit { None } else { network }, chain_id, asset, authorized_max_micro_usd: compute_micro_usd.unwrap_or(0),
+            actual_charge_micro_usd: compute_micro_usd, network_fee_micro_usd: None, tx_hash: None,
+            status: if unresolved || cost_source == SpendCostSource::Unknown { SpendReceiptStatus::Ambiguous } else { SpendReceiptStatus::Settled },
+            leaves_this_device, funding_kind: Some(funding_kind), cost_source: Some(cost_source), diem_credits_micro_usd, usd_credits_micro_usd,
+        });
+        if let Some(c) = compute_micro_usd.filter(|&c| c > 0) { self.record_committed_spend(c, effective_now, None); }
         self.last_persistence_error = self.trim_and_persist().err();
     }
 
@@ -626,13 +706,16 @@ impl SpendLedger {
     pub fn all_receipts(&self) -> Vec<SpendReceipt> { self.receipts.clone() }
 
     pub fn acknowledge_and_reset_corrupt_ledger(&mut self, carry_forward_spent_today_micro_usd: u64, now: DateTime<Utc>) -> Option<PathBuf> {
-        self.corrupt_state.take()?;
+        if self.corrupt_state.is_none() { return None; }
         let backup = self.quarantined_path.take();
+        self.corrupt_state = None;
+        self.last_persistence_error = None;
         self.receipts.clear();
         self.daily_committed_micro_usd.clear();
         self.daily_committed_by_app_micro_usd.clear();
         self.monthly_committed_micro_usd.clear();
         self.monthly_committed_by_app_micro_usd.clear();
+        self.high_water_timestamp = Some(now);
         if carry_forward_spent_today_micro_usd > 0 { self.record_committed_spend(carry_forward_spent_today_micro_usd, now, None); }
         self.last_persistence_error = self.persist().err();
         backup
@@ -714,6 +797,7 @@ impl SpendLedger {
             daily_committed_by_app_micro_usd: Some(self.daily_committed_by_app_micro_usd.clone()),
             monthly_committed_micro_usd: Some(self.monthly_committed_micro_usd.clone()),
             monthly_committed_by_app_micro_usd: Some(self.monthly_committed_by_app_micro_usd.clone()),
+            high_water_timestamp: self.high_water_timestamp,
         };
         let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| format!("serialize spend ledger: {e}"))?;
         storage::write_owner_only_atomically(path, &bytes).map_err(|e| format!("write spend ledger {}: {e}", path.display()))
@@ -729,6 +813,10 @@ fn committed_amount_for_receipt(r: &SpendReceipt) -> u64 {
 }
 
 fn day_key(dt: DateTime<Utc>) -> String { let l = dt.with_timezone(&Local); format!("{:04}-{:02}-{:02}", l.year(), l.month(), l.day()) }
+fn date_from_day_key(key: &str) -> Option<DateTime<Utc>> {
+    let naive = NaiveDate::parse_from_str(key, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0)?;
+    Local.from_local_datetime(&naive).earliest().map(|d| d.with_timezone(&Utc))
+}
 fn month_key(dt: DateTime<Utc>) -> String { let l = dt.with_timezone(&Local); format!("{:04}-{:02}", l.year(), l.month()) }
 fn app_day_key(dt: DateTime<Utc>, app_id: Uuid) -> String { format!("{}|{app_id}", day_key(dt)) }
 fn app_month_key(dt: DateTime<Utc>, app_id: Uuid) -> String { format!("{}|{app_id}", month_key(dt)) }

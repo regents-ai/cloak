@@ -1,4 +1,5 @@
 import CloakControl
+import CloakFFI
 import Foundation
 
 /// Deterministic local spending policy enforced in Swift outside the LLM.
@@ -23,7 +24,7 @@ public struct SpendPolicy: Codable, Equatable, Sendable {
 public enum SpendFundingKind: String, Codable, Equatable, Sendable { case walletPayment = "wallet_payment", accountCredit = "account_credit" }
 public enum SpendCostSource: String, Codable, Equatable, Sendable { case reported, estimated, unknown }
 
-public struct SpendQuote: Equatable, Sendable {
+public struct SpendQuote: Encodable, Equatable, Sendable {
     public let idempotencyKey: String, appID: UUID?, service: String, provider: String, recipient: String?
     public let network: PaymentNetwork.ID?, expectedChainID: UInt64?, asset: String, maxMicroUSD: UInt64
     public let leavesThisMac: String, fundingKind: SpendFundingKind
@@ -83,6 +84,53 @@ public struct SpendReceipt: Codable, Equatable, Identifiable, Sendable {
     public var fundingKind: SpendFundingKind?, costSource: SpendCostSource?
     public var diemCreditsMicroUSD: UInt64?, usdCreditsMicroUSD: UInt64?
 
+    private enum CodingKeys: String, CodingKey {
+        case id, idempotencyKey, appID, timestamp, service, provider, recipient, network, chainID, asset
+        case authorizedMaxMicroUSD, actualChargeMicroUSD, networkFeeMicroUSD, txHash, status
+        case leavesThisMac, leavesThisDevice, fundingKind, costSource, diemCreditsMicroUSD, usdCreditsMicroUSD
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id); idempotencyKey = try c.decode(String.self, forKey: .idempotencyKey)
+        appID = try c.decodeIfPresent(UUID.self, forKey: .appID); timestamp = try c.decode(Date.self, forKey: .timestamp)
+        service = try c.decode(String.self, forKey: .service); provider = try c.decode(String.self, forKey: .provider)
+        recipient = try c.decodeIfPresent(String.self, forKey: .recipient); network = try c.decodeIfPresent(PaymentNetwork.ID.self, forKey: .network)
+        chainID = try c.decodeIfPresent(UInt64.self, forKey: .chainID); asset = try c.decode(String.self, forKey: .asset)
+        authorizedMaxMicroUSD = try c.decode(UInt64.self, forKey: .authorizedMaxMicroUSD)
+        actualChargeMicroUSD = try c.decodeIfPresent(UInt64.self, forKey: .actualChargeMicroUSD)
+        networkFeeMicroUSD = try c.decodeIfPresent(UInt64.self, forKey: .networkFeeMicroUSD)
+        txHash = try c.decodeIfPresent(String.self, forKey: .txHash); status = try c.decode(Status.self, forKey: .status)
+        leavesThisMac = try c.decodeIfPresent(String.self, forKey: .leavesThisMac) ?? (try c.decode(String.self, forKey: .leavesThisDevice))
+        fundingKind = try c.decodeIfPresent(SpendFundingKind.self, forKey: .fundingKind); costSource = try c.decodeIfPresent(SpendCostSource.self, forKey: .costSource)
+        diemCreditsMicroUSD = try c.decodeIfPresent(UInt64.self, forKey: .diemCreditsMicroUSD); usdCreditsMicroUSD = try c.decodeIfPresent(UInt64.self, forKey: .usdCreditsMicroUSD)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(idempotencyKey, forKey: .idempotencyKey); try c.encodeIfPresent(appID, forKey: .appID)
+        try c.encode(timestamp, forKey: .timestamp); try c.encode(service, forKey: .service); try c.encode(provider, forKey: .provider)
+        try c.encodeIfPresent(recipient, forKey: .recipient); try c.encodeIfPresent(network, forKey: .network); try c.encodeIfPresent(chainID, forKey: .chainID)
+        try c.encode(asset, forKey: .asset); try c.encode(authorizedMaxMicroUSD, forKey: .authorizedMaxMicroUSD)
+        try c.encodeIfPresent(actualChargeMicroUSD, forKey: .actualChargeMicroUSD); try c.encodeIfPresent(networkFeeMicroUSD, forKey: .networkFeeMicroUSD)
+        try c.encodeIfPresent(txHash, forKey: .txHash); try c.encode(status, forKey: .status); try c.encode(leavesThisMac, forKey: .leavesThisMac)
+        try c.encodeIfPresent(fundingKind, forKey: .fundingKind); try c.encodeIfPresent(costSource, forKey: .costSource)
+        try c.encodeIfPresent(diemCreditsMicroUSD, forKey: .diemCreditsMicroUSD); try c.encodeIfPresent(usdCreditsMicroUSD, forKey: .usdCreditsMicroUSD)
+    }
+
+    public init(
+        id: UUID, idempotencyKey: String, appID: UUID?, timestamp: Date, service: String, provider: String, recipient: String?,
+        network: PaymentNetwork.ID?, chainID: UInt64?, asset: String, authorizedMaxMicroUSD: UInt64, actualChargeMicroUSD: UInt64?,
+        networkFeeMicroUSD: UInt64?, txHash: String?, status: Status, leavesThisMac: String, fundingKind: SpendFundingKind? = nil,
+        costSource: SpendCostSource? = nil, diemCreditsMicroUSD: UInt64? = nil, usdCreditsMicroUSD: UInt64? = nil
+    ) {
+        self.id = id; self.idempotencyKey = idempotencyKey; self.appID = appID; self.timestamp = timestamp; self.service = service
+        self.provider = provider; self.recipient = recipient; self.network = network; self.chainID = chainID; self.asset = asset
+        self.authorizedMaxMicroUSD = authorizedMaxMicroUSD; self.actualChargeMicroUSD = actualChargeMicroUSD
+        self.networkFeeMicroUSD = networkFeeMicroUSD; self.txHash = txHash; self.status = status; self.leavesThisMac = leavesThisMac
+        self.fundingKind = fundingKind; self.costSource = costSource; self.diemCreditsMicroUSD = diemCreditsMicroUSD; self.usdCreditsMicroUSD = usdCreditsMicroUSD
+    }
+
     public var effectiveFundingKind: SpendFundingKind { fundingKind ?? (network == nil ? .accountCredit : .walletPayment) }
     public var isAccountCredit: Bool { effectiveFundingKind == .accountCredit }
     public var railLabel: String {
@@ -109,7 +157,7 @@ public enum SpendDecision: Equatable, Sendable {
     case approved(reservationID: UUID), idempotentReplay(receipt: SpendReceipt), rejected(SpendRejection)
 }
 
-public struct AppSpendSummary: Equatable, Sendable {
+public struct AppSpendSummary: Codable, Equatable, Sendable {
     public let spentTodayMicroUSD: UInt64, reservedMicroUSD: UInt64, spentThisMonthMicroUSD: UInt64, reservedThisMonthMicroUSD: UInt64
     public static let empty = AppSpendSummary(spentTodayMicroUSD: 0, reservedMicroUSD: 0)
 
@@ -148,136 +196,82 @@ public struct SpendSnapshot: Equatable, Sendable {
     }
 }
 
-/// Thread-safe actor enforcing deterministic budgets, atomic concurrent reservations,
-/// chain-ID verification, idempotency, clock-rollback protection, and fail-closed quarantine.
+/// Thread-safe actor delegating deterministic spend budgets, idempotency, clock-rollback, and fail-closed quarantine to `cloak-core::spend_guard` via `CloakFFI`.
 public actor SpendLedger {
-    private struct PersistedLedger: Codable {
-        var receipts: [SpendReceipt], dailyCommittedMicroUSD: [String: UInt64]
-        var dailyCommittedByAppMicroUSD: [String: UInt64]?, monthlyCommittedMicroUSD: [String: UInt64]?
-        var monthlyCommittedByAppMicroUSD: [String: UInt64]?, highWaterTimestamp: Date?
+    private struct OpenCfg: Encodable { let inMemory: Bool; let path: String?; let maxStoredReceipts: Int }
+    private struct AuthReq: Encodable {
+        let quote: SpendQuote; let policy: SpendPolicy
+        let appDailyLimitMicroUsd, appMonthlyLimitMicroUsd, appPerCallLimitMicroUsd: UInt64?; let now: String
     }
+    private struct AuthRes: Decodable {
+        let kind: String; let reservationId: UUID?; let receipt: SpendReceipt?; let code, reason, detail, provider, recipient, idempotencyKey, quarantinedPath: String?
+        let expected, actual, requested, remaining, limit: UInt64?; let network: PaymentNetwork.ID?; let observed, highWaterMark: Date?
+    }
+    private struct SettleReq: Encodable { let reservationId: UUID; let actualMicroUsd: UInt64; let networkFeeMicroUsd: UInt64?; let txHash: String?; let costSource: SpendCostSource?; let diemCreditsMicroUsd, usdCreditsMicroUsd: UInt64? }
+    private struct DirectReq: Encodable {
+        let idempotencyKey, service, provider: String; let fundingKind: SpendFundingKind; let network: PaymentNetwork.ID?
+        let asset: String; let computeMicroUsd: UInt64?; let costSource: SpendCostSource; let diemCreditsMicroUsd, usdCreditsMicroUsd: UInt64?
+        let unresolved: Bool; let leavesThisDevice, now: String
+    }
+    private struct SnapRes: Decodable {
+        struct WireCorrupt: Decodable { let quarantinedFile: String?; let detectedAt: Date; let reason: String }
+        let spentTodayMicroUSD, reservedMicroUSD, spentThisMonthMicroUSD, reservedThisMonthMicroUSD: UInt64
+        let recentReceipts: [SpendReceipt]; let appTotals: [String: AppSpendSummary]; let corruption: WireCorrupt?; let quarantinedFullPath: String?
+    }
+    private struct AckRes: Decodable { let quarantinedBackup: String? }
+    private struct ErrRes: Decodable { let error: String? }
+    private struct OkRes: Decodable {}
 
-    private var receipts: [SpendReceipt] = [], dailyCommittedMicroUSD: [String: UInt64] = [:], dailyCommittedByAppMicroUSD: [String: UInt64] = [:]
-    private var monthlyCommittedMicroUSD: [String: UInt64] = [:], monthlyCommittedByAppMicroUSD: [String: UInt64] = [:]
-    private var corruptState: CorruptLedgerState?, highWaterTimestamp: Date?, lastPersistenceError: String?
-    public func persistenceError() -> String? { lastPersistenceError }
-    private let file: URL?, maxStoredReceipts: Int
-    private static let maxTrackedDays = 14, maxTrackedMonths = 12, allowedClockSkewSeconds: TimeInterval = 300
+    private let handle: CloakFFIHandle
+    private static func iso(_ d: Date) -> String { Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(d) }
 
     public init(file: URL? = nil, maxStoredReceipts: Int = 200) {
-        self.file = file; self.maxStoredReceipts = maxStoredReceipts
-        guard let file, FileManager.default.fileExists(atPath: file.path) else { return }
-        let data: Data
-        do { data = try Data(contentsOf: file) } catch {
-            corruptState = CorruptLedgerState(quarantinedFile: nil, detectedAt: .now, reason: "unreadable file: \(error.localizedDescription)"); return
-        }
-        let decoded: PersistedLedger, isLegacy: Bool
-        if let ledger = try? JSONDecoder().decode(PersistedLedger.self, from: data) { decoded = ledger; isLegacy = false }
-        else if let legacy = try? JSONDecoder().decode([SpendReceipt].self, from: data) { decoded = PersistedLedger(receipts: legacy, dailyCommittedMicroUSD: [:]); isLegacy = true }
-        else {
-            corruptState = CorruptLedgerState(quarantinedFile: CorruptFileQuarantine.save(data, beside: file, deduplicate: false),
-                                              detectedAt: .now, reason: "corrupt JSON ledger (\(data.count) bytes)")
-            return
-        }
-        var promoted: [SpendReceipt] = []
-        let loadedReceipts: [SpendReceipt] = decoded.receipts.map { item in
-            var copy = item; if copy.status == .reserved { copy.status = .ambiguous; promoted.append(copy) }; return copy
-        }
-        self.receipts = loadedReceipts
-        let daily = isLegacy ? Self.rebuildCommitted(from: loadedReceipts) { Self.dayKey(for: $0.timestamp) }
-            : Self.addPromoted(promoted, to: decoded.dailyCommittedMicroUSD) { Self.dayKey(for: $0.timestamp) }
-        let dailyByApp = decoded.dailyCommittedByAppMicroUSD.map { Self.addPromoted(promoted, to: $0) { r in r.appID.map { Self.appDayKey(for: r.timestamp, appID: $0) } } }
-            ?? Self.rebuildCommitted(from: loadedReceipts) { r in r.appID.map { Self.appDayKey(for: r.timestamp, appID: $0) } }
-        dailyCommittedMicroUSD = daily
-        dailyCommittedByAppMicroUSD = dailyByApp
-        monthlyCommittedMicroUSD = decoded.monthlyCommittedMicroUSD.map { Self.addPromoted(promoted, to: $0) { Self.monthKey(for: $0.timestamp) } }
-            ?? Self.aggregateToMonth(daily, hasAppSuffix: false)
-        monthlyCommittedByAppMicroUSD = decoded.monthlyCommittedByAppMicroUSD.map { Self.addPromoted(promoted, to: $0) { r in r.appID.map { Self.appMonthKey(for: r.timestamp, appID: $0) } } }
-            ?? Self.aggregateToMonth(dailyByApp, hasAppSuffix: true)
-        var hwm = decoded.highWaterTimestamp
-        for r in self.receipts where hwm == nil || r.timestamp > hwm! { hwm = r.timestamp }
-        if let latestDay = dailyCommittedMicroUSD.keys.max(), let dayStart = Self.dateFromDayKey(latestDay), hwm == nil || dayStart > hwm! { hwm = dayStart }
-        highWaterTimestamp = hwm
+        handle = try! CloakFFIHandle(kind: "spend_ledger", config: OpenCfg(inMemory: file == nil, path: file?.path, maxStoredReceipts: maxStoredReceipts))
     }
+
+    public func persistenceError() -> String? { (try? handle.call("persistence_error") as ErrRes)?.error }
 
     public func authorize(
         _ quote: SpendQuote, policy: SpendPolicy, appDailyLimitMicroUSD: UInt64? = nil,
         appMonthlyLimitMicroUSD: UInt64? = nil, appPerCallLimitMicroUSD: UInt64? = nil, now: Date = .now
     ) -> SpendDecision {
-        if quote.fundingKind == .walletPayment {
-            guard let network = quote.network else { return .rejected(.networkNotAllowed(.base)) }
-            let spec = PaymentNetwork.network(for: network)
-            guard let actualChainID = quote.expectedChainID, actualChainID == spec.chainID else {
-                return .rejected(.wrongChain(expected: spec.chainID, actual: quote.expectedChainID ?? 0, network: network))
+        guard let res: AuthRes = try? handle.call("authorize", params: AuthReq(
+            quote: quote, policy: policy, appDailyLimitMicroUsd: appDailyLimitMicroUSD,
+            appMonthlyLimitMicroUsd: appMonthlyLimitMicroUSD, appPerCallLimitMicroUsd: appPerCallLimitMicroUSD, now: Self.iso(now)))
+        else { return .rejected(.persistenceFailed(reason: "FFI bridge failed")) }
+        switch res.kind {
+        case "approved": return res.reservationId.map { .approved(reservationID: $0) } ?? .rejected(.persistenceFailed(reason: "missing reservationId"))
+        case "idempotentReplay": return res.receipt.map { .idempotentReplay(receipt: $0) } ?? .rejected(.persistenceFailed(reason: "missing receipt"))
+        default:
+            let rej: SpendRejection = switch res.code {
+            case "wrongChain": .wrongChain(expected: res.expected ?? 0, actual: res.actual ?? 0, network: res.network ?? .base)
+            case "networkNotAllowed": .networkNotAllowed(res.network ?? .base)
+            case "providerNotAllowed": .providerNotAllowed(res.provider ?? "")
+            case "recipientNotAllowed": .recipientNotAllowed(res.recipient ?? "(missing)")
+            case "exceedsPerCallLimit": .exceedsPerCallLimit(requested: res.requested ?? 0, limit: res.limit ?? 0)
+            case "exceedsDailyLimit": .exceedsDailyLimit(requested: res.requested ?? 0, remaining: res.remaining ?? 0, limit: res.limit ?? 0)
+            case "exceedsMonthlyLimit": .exceedsMonthlyLimit(requested: res.requested ?? 0, remaining: res.remaining ?? 0, limit: res.limit ?? 0)
+            case "duplicateInFlight": .duplicateInFlight(idempotencyKey: res.idempotencyKey ?? quote.idempotencyKey)
+            case "ledgerCorrupted": .ledgerCorrupted(quarantinedPath: res.quarantinedPath, reason: res.detail ?? res.reason ?? "corrupt ledger")
+            case "clockRollback": .clockRollback(observed: res.observed ?? now, highWaterMark: res.highWaterMark ?? now)
+            default: .persistenceFailed(reason: res.detail ?? res.reason ?? "unknown spend error")
             }
+            return .rejected(rej)
         }
-        if let existing = receipts.first(where: { $0.idempotencyKey == quote.idempotencyKey }) {
-            switch existing.status {
-            case .settled: return .idempotentReplay(receipt: existing)
-            case .reserved, .ambiguous: return .rejected(.duplicateInFlight(idempotencyKey: quote.idempotencyKey))
-            case .released, .failed: break
-            }
-        }
-        if let err = lastPersistenceError { return .rejected(.persistenceFailed(reason: err)) }
-        let hasPerAppCap = quote.appID != nil && (appDailyLimitMicroUSD != nil || appMonthlyLimitMicroUSD != nil || appPerCallLimitMicroUSD != nil)
-        if policy.enabled || hasPerAppCap {
-            if let c = corruptState { return .rejected(.ledgerCorrupted(quarantinedPath: c.quarantinedFile?.lastPathComponent, reason: c.reason)) }
-            if let hwm = highWaterTimestamp, hwm.timeIntervalSince(now) > Self.allowedClockSkewSeconds
-                || Self.dayKey(for: now) < Self.dayKey(for: hwm) || Self.monthKey(for: now) < Self.monthKey(for: hwm) {
-                return .rejected(.clockRollback(observed: now, highWaterMark: hwm))
-            }
-        }
-        let effectiveNow = if let hwm = highWaterTimestamp, now < hwm { hwm } else { now }
-        if policy.enabled {
-            if quote.fundingKind == .walletPayment, !(quote.network.map(policy.allowedNetworks.contains) ?? false) { return .rejected(.networkNotAllowed(quote.network ?? .base)) }
-            if !policy.allowedProviders.isEmpty, !policy.allowedProviders.contains(quote.provider.lowercased()) { return .rejected(.providerNotAllowed(quote.provider)) }
-            if !policy.allowedRecipients.isEmpty {
-                let target = quote.recipient?.lowercased() ?? ""
-                guard !target.isEmpty, policy.allowedRecipients.contains(target) else { return .rejected(.recipientNotAllowed(quote.recipient ?? "(missing)")) }
-            }
-            guard quote.maxMicroUSD <= policy.perCallLimitMicroUSD else { return .rejected(.exceedsPerCallLimit(requested: quote.maxMicroUSD, limit: policy.perCallLimitMicroUSD)) }
-            let (spent, reserved) = totalsToday(at: effectiveNow), rem = policy.dailyLimitMicroUSD.saturatingSub(spent.saturatingAdd(reserved))
-            guard quote.maxMicroUSD <= rem else { return .rejected(.exceedsDailyLimit(requested: quote.maxMicroUSD, remaining: rem, limit: policy.dailyLimitMicroUSD)) }
-            if let monthlyLimit = policy.monthlyLimitMicroUSD {
-                let (mSpent, mReserved) = totalsThisMonth(at: effectiveNow), mRem = monthlyLimit.saturatingSub(mSpent.saturatingAdd(mReserved))
-                guard quote.maxMicroUSD <= mRem else { return .rejected(.exceedsMonthlyLimit(requested: quote.maxMicroUSD, remaining: mRem, limit: monthlyLimit)) }
-            }
-        }
-        if let appID = quote.appID {
-            if let appPerCall = appPerCallLimitMicroUSD, quote.maxMicroUSD > appPerCall { return .rejected(.exceedsPerCallLimit(requested: quote.maxMicroUSD, limit: appPerCall)) }
-            let summary = totals(for: appID, at: effectiveNow)
-            if let appDaily = appDailyLimitMicroUSD { let rem = summary.remainingTodayMicroUSD(limit: appDaily); guard quote.maxMicroUSD <= rem else { return .rejected(.exceedsDailyLimit(requested: quote.maxMicroUSD, remaining: rem, limit: appDaily)) } }
-            if let appMonthly = appMonthlyLimitMicroUSD { let rem = summary.remainingThisMonthMicroUSD(limit: appMonthly); guard quote.maxMicroUSD <= rem else { return .rejected(.exceedsMonthlyLimit(requested: quote.maxMicroUSD, remaining: rem, limit: appMonthly)) } }
-        }
-        let receipt = SpendReceipt(
-            id: UUID(), idempotencyKey: quote.idempotencyKey, appID: quote.appID, timestamp: effectiveNow, service: quote.service, provider: quote.provider,
-            recipient: quote.recipient, network: quote.fundingKind == .accountCredit ? nil : quote.network, chainID: quote.fundingKind == .accountCredit ? nil : quote.expectedChainID,
-            asset: quote.asset, authorizedMaxMicroUSD: quote.maxMicroUSD, actualChargeMicroUSD: nil, networkFeeMicroUSD: nil, txHash: nil, status: .reserved,
-            leavesThisMac: quote.leavesThisMac, fundingKind: quote.fundingKind, costSource: nil, diemCreditsMicroUSD: nil, usdCreditsMicroUSD: nil)
-        let prevReceipts = receipts, prevHWM = highWaterTimestamp
-        if highWaterTimestamp == nil || effectiveNow > highWaterTimestamp! { highWaterTimestamp = effectiveNow }
-        receipts.insert(receipt, at: 0)
-        do { try trimAndPersist() } catch {
-            receipts = prevReceipts; highWaterTimestamp = prevHWM
-            return .rejected(.persistenceFailed(reason: error.localizedDescription))
-        }
-        return .approved(reservationID: receipt.id)
     }
 
     public func settle(
         reservationID: UUID, actualMicroUSD: UInt64, networkFeeMicroUSD: UInt64? = nil, txHash: String? = nil,
         costSource: SpendCostSource? = nil, diemCreditsMicroUSD: UInt64? = nil, usdCreditsMicroUSD: UInt64? = nil
     ) {
-        guard let i = receipts.firstIndex(where: { $0.id == reservationID }), receipts[i].status == .reserved else { return }
-        receipts[i].actualChargeMicroUSD = actualMicroUSD; receipts[i].networkFeeMicroUSD = networkFeeMicroUSD; receipts[i].txHash = txHash
-        receipts[i].costSource = costSource; receipts[i].diemCreditsMicroUSD = diemCreditsMicroUSD; receipts[i].usdCreditsMicroUSD = usdCreditsMicroUSD; receipts[i].status = .settled
-        recordDailySpend(actualMicroUSD.saturatingAdd(networkFeeMicroUSD ?? 0), on: receipts[i].timestamp, appID: receipts[i].appID); persistMutation { try trimAndPersist() }
+        let _: OkRes? = try? handle.call("settle", params: SettleReq(
+            reservationId: reservationID, actualMicroUsd: actualMicroUSD, networkFeeMicroUsd: networkFeeMicroUSD,
+            txHash: txHash, costSource: costSource, diemCreditsMicroUsd: diemCreditsMicroUSD, usdCreditsMicroUsd: usdCreditsMicroUSD))
     }
 
     public func markAmbiguous(reservationID: UUID) {
-        guard let i = receipts.firstIndex(where: { $0.id == reservationID }), receipts[i].status == .reserved else { return }
-        receipts[i].status = .ambiguous; receipts[i].costSource = .unknown
-        recordDailySpend(receipts[i].authorizedMaxMicroUSD, on: receipts[i].timestamp, appID: receipts[i].appID); persistMutation { try trimAndPersist() }
+        struct P: Encodable { let reservationId: UUID }
+        let _: OkRes? = try? handle.call("mark_ambiguous", params: P(reservationId: reservationID))
     }
 
     public func recordDirectUsage(
@@ -285,156 +279,36 @@ public actor SpendLedger {
         network: PaymentNetwork.ID? = nil, asset: String, computeMicroUSD: UInt64?, costSource: SpendCostSource,
         diemCreditsMicroUSD: UInt64? = nil, usdCreditsMicroUSD: UInt64? = nil, unresolved: Bool = false, leavesThisMac: String, now: Date = .now
     ) {
-        guard corruptState == nil, !receipts.contains(where: { $0.idempotencyKey == idempotencyKey }) else { return }
-        let effectiveNow = if let hwm = highWaterTimestamp, now < hwm { hwm } else { now }
-        let chainID = fundingKind == .walletPayment ? network.map { PaymentNetwork.network(for: $0).chainID } : nil
-        let receipt = SpendReceipt(
-            id: UUID(), idempotencyKey: idempotencyKey, appID: nil, timestamp: effectiveNow, service: service, provider: provider, recipient: nil,
-            network: fundingKind == .accountCredit ? nil : network, chainID: chainID, asset: asset, authorizedMaxMicroUSD: computeMicroUSD ?? 0,
-            actualChargeMicroUSD: computeMicroUSD, networkFeeMicroUSD: nil, txHash: nil, status: (unresolved || costSource == .unknown) ? .ambiguous : .settled,
-            leavesThisMac: leavesThisMac, fundingKind: fundingKind, costSource: costSource, diemCreditsMicroUSD: diemCreditsMicroUSD, usdCreditsMicroUSD: usdCreditsMicroUSD)
-        if highWaterTimestamp == nil || effectiveNow > highWaterTimestamp! { highWaterTimestamp = effectiveNow }
-        receipts.insert(receipt, at: 0)
-        if let computeMicroUSD, computeMicroUSD > 0 { recordDailySpend(computeMicroUSD, on: effectiveNow, appID: nil) }
-        persistMutation { try trimAndPersist() }
+        let _: OkRes? = try? handle.call("record_direct_usage", params: DirectReq(
+            idempotencyKey: idempotencyKey, service: service, provider: provider, fundingKind: fundingKind, network: network,
+            asset: asset, computeMicroUsd: computeMicroUSD, costSource: costSource, diemCreditsMicroUsd: diemCreditsMicroUSD,
+            usdCreditsMicroUsd: usdCreditsMicroUSD, unresolved: unresolved, leavesThisDevice: leavesThisMac, now: Self.iso(now)))
     }
 
     public func release(reservationID: UUID, failed: Bool = false) {
-        guard let i = receipts.firstIndex(where: { $0.id == reservationID }), receipts[i].status == .reserved else { return }
-        receipts[i].status = failed ? .failed : .released; persistMutation { try trimAndPersist() }
+        struct P: Encodable { let reservationId: UUID; let failed: Bool }
+        let _: OkRes? = try? handle.call("release", params: P(reservationId: reservationID, failed: failed))
     }
 
     public func snapshot(now: Date = .now) -> SpendSnapshot {
-        let (spent, reserved) = totalsToday(at: now), (mSpent, mReserved) = totalsThisMonth(at: now)
-        return SpendSnapshot(spentTodayMicroUSD: spent, reservedMicroUSD: reserved, spentThisMonthMicroUSD: mSpent, reservedThisMonthMicroUSD: mReserved,
-                             recentReceipts: Array(receipts.prefix(30)), appTotals: appTotals(at: now), corruption: corruptState)
+        struct P: Encodable { let now: String }
+        guard let r: SnapRes = try? handle.call("snapshot", params: P(now: Self.iso(now))) else { return .empty }
+        let byApp = Dictionary(uniqueKeysWithValues: r.appTotals.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
+        let corr = r.corruption.map { CorruptLedgerState(quarantinedFile: r.quarantinedFullPath.map(URL.init(fileURLWithPath:)), detectedAt: $0.detectedAt, reason: $0.reason) }
+        return SpendSnapshot(spentTodayMicroUSD: r.spentTodayMicroUSD, reservedMicroUSD: r.reservedMicroUSD,
+                             spentThisMonthMicroUSD: r.spentThisMonthMicroUSD, reservedThisMonthMicroUSD: r.reservedThisMonthMicroUSD,
+                             recentReceipts: r.recentReceipts, appTotals: byApp, corruption: corr)
     }
 
-    public func allReceipts() -> [SpendReceipt] { receipts }
+    public func allReceipts() -> [SpendReceipt] { (try? handle.call("all_receipts")) ?? [] }
 
     @discardableResult
     public func acknowledgeAndResetCorruptLedger(carryForwardSpentTodayMicroUSD: UInt64 = 0, now: Date = .now) -> URL? {
-        let backup = corruptState?.quarantinedFile
-        corruptState = nil; lastPersistenceError = nil; receipts = []; dailyCommittedMicroUSD = [:]; dailyCommittedByAppMicroUSD = [:]
-        monthlyCommittedMicroUSD = [:]; monthlyCommittedByAppMicroUSD = [:]; highWaterTimestamp = now
-        if carryForwardSpentTodayMicroUSD > 0 { recordDailySpend(carryForwardSpentTodayMicroUSD, on: now, appID: nil) }
-        persistMutation { try persist() }; return backup
+        struct P: Encodable { let carryForwardSpentTodayMicroUsd: UInt64; let now: String }
+        return (try? handle.call("acknowledge_and_reset", params: P(carryForwardSpentTodayMicroUsd: carryForwardSpentTodayMicroUSD, now: Self.iso(now))) as AckRes)?.quarantinedBackup.map(URL.init(fileURLWithPath:))
     }
 
-    public func clearHistory() { guard corruptState == nil else { return }; receipts.removeAll { $0.status != .reserved }; persistMutation { try persist() } }
-
-    private func totalsToday(at now: Date) -> (UInt64, UInt64) {
-        let start = Calendar.current.startOfDay(for: now)
-        return (dailyCommittedMicroUSD[Self.dayKey(for: now)] ?? 0, receipts.reduce(0) { $1.status == .reserved && $1.timestamp >= start ? $0.saturatingAdd($1.authorizedMaxMicroUSD) : $0 })
-    }
-
-    private func totalsThisMonth(at now: Date) -> (UInt64, UInt64) {
-        let key = Self.monthKey(for: now)
-        return (monthlyCommittedMicroUSD[key] ?? 0, receipts.reduce(0) { $1.status == .reserved && Self.monthKey(for: $1.timestamp) == key ? $0.saturatingAdd($1.authorizedMaxMicroUSD) : $0 })
-    }
-
-    private func totals(for appID: UUID, at now: Date) -> AppSpendSummary {
-        let monthKey = Self.monthKey(for: now), start = Calendar.current.startOfDay(for: now); var dRes: UInt64 = 0, mRes: UInt64 = 0
-        for r in receipts where r.appID == appID && r.status == .reserved {
-            if r.timestamp >= start { dRes = dRes.saturatingAdd(r.authorizedMaxMicroUSD) }
-            if Self.monthKey(for: r.timestamp) == monthKey { mRes = mRes.saturatingAdd(r.authorizedMaxMicroUSD) }
-        }
-        return AppSpendSummary(spentTodayMicroUSD: dailyCommittedByAppMicroUSD[Self.appDayKey(for: now, appID: appID)] ?? 0, reservedMicroUSD: dRes,
-                               spentThisMonthMicroUSD: monthlyCommittedByAppMicroUSD[Self.appMonthKey(for: now, appID: appID)] ?? 0, reservedThisMonthMicroUSD: mRes)
-    }
-
-    private func appTotals(at now: Date) -> [UUID: AppSpendSummary] {
-        let daySpent = Self.extractByApp(from: dailyCommittedByAppMicroUSD, prefix: Self.dayKey(for: now) + "|"), monthKey = Self.monthKey(for: now)
-        let monthSpent = Self.extractByApp(from: monthlyCommittedByAppMicroUSD, prefix: monthKey + "|"), start = Calendar.current.startOfDay(for: now)
-        var dayRes: [UUID: UInt64] = [:], monthRes: [UUID: UInt64] = [:]
-        for r in receipts where r.status == .reserved {
-            guard let appID = r.appID else { continue }
-            if r.timestamp >= start { dayRes[appID] = (dayRes[appID] ?? 0).saturatingAdd(r.authorizedMaxMicroUSD) }
-            if Self.monthKey(for: r.timestamp) == monthKey { monthRes[appID] = (monthRes[appID] ?? 0).saturatingAdd(r.authorizedMaxMicroUSD) }
-        }
-        let ids = Set(daySpent.keys).union(dayRes.keys).union(monthSpent.keys).union(monthRes.keys)
-        return Dictionary(uniqueKeysWithValues: ids.map { ($0, AppSpendSummary(spentTodayMicroUSD: daySpent[$0] ?? 0, reservedMicroUSD: dayRes[$0] ?? 0, spentThisMonthMicroUSD: monthSpent[$0] ?? 0, reservedThisMonthMicroUSD: monthRes[$0] ?? 0)) })
-    }
-
-    private func recordDailySpend(_ microUSD: UInt64, on date: Date, appID: UUID?) {
-        let dKey = Self.dayKey(for: date), mKey = Self.monthKey(for: date)
-        dailyCommittedMicroUSD[dKey] = (dailyCommittedMicroUSD[dKey] ?? 0).saturatingAdd(microUSD)
-        monthlyCommittedMicroUSD[mKey] = (monthlyCommittedMicroUSD[mKey] ?? 0).saturatingAdd(microUSD)
-        if let appID {
-            let ad = Self.appDayKey(for: date, appID: appID), am = Self.appMonthKey(for: date, appID: appID)
-            dailyCommittedByAppMicroUSD[ad] = (dailyCommittedByAppMicroUSD[ad] ?? 0).saturatingAdd(microUSD)
-            monthlyCommittedByAppMicroUSD[am] = (monthlyCommittedByAppMicroUSD[am] ?? 0).saturatingAdd(microUSD)
-        }
-        Self.pruneBuckets(&dailyCommittedMicroUSD, appBuckets: &dailyCommittedByAppMicroUSD, maxCount: Self.maxTrackedDays)
-        Self.pruneBuckets(&monthlyCommittedMicroUSD, appBuckets: &monthlyCommittedByAppMicroUSD, maxCount: Self.maxTrackedMonths)
-    }
-
-    private func persistMutation(_ body: () throws -> Void) {
-        do { try body(); lastPersistenceError = nil } catch { lastPersistenceError = error.localizedDescription }
-    }
-
-    private func trimAndPersist() throws {
-        while receipts.count > maxStoredReceipts, let i = receipts.lastIndex(where: { $0.status != .reserved }) { receipts.remove(at: i) }
-        try persist()
-    }
-
-    private func persist() throws {
-        guard corruptState == nil, let file else { return }
-        try Places.makeOwnerOnly(file.deletingLastPathComponent())
-        let payload = PersistedLedger(receipts: receipts, dailyCommittedMicroUSD: dailyCommittedMicroUSD, dailyCommittedByAppMicroUSD: dailyCommittedByAppMicroUSD,
-                                      monthlyCommittedMicroUSD: monthlyCommittedMicroUSD, monthlyCommittedByAppMicroUSD: monthlyCommittedByAppMicroUSD, highWaterTimestamp: highWaterTimestamp)
-        let data = try JSONEncoder().encode(payload)
-        try Places.writeOwnerOnlyAtomically(data, to: file)
-    }
-
-    private static func addPromoted(_ list: [SpendReceipt], to dict: [String: UInt64], key: (SpendReceipt) -> String?) -> [String: UInt64] {
-        var out = dict; for r in list { if let k = key(r) { out[k] = (out[k] ?? 0).saturatingAdd(r.authorizedMaxMicroUSD) } }; return out
-    }
-
-    private static func rebuildCommitted(from list: [SpendReceipt], key: (SpendReceipt) -> String?) -> [String: UInt64] {
-        var out: [String: UInt64] = [:]
-        for r in list {
-            guard let k = key(r) else { continue }
-            switch r.status {
-            case .settled: out[k] = (out[k] ?? 0).saturatingAdd((r.actualChargeMicroUSD ?? r.authorizedMaxMicroUSD).saturatingAdd(r.networkFeeMicroUSD ?? 0))
-            case .ambiguous: out[k] = (out[k] ?? 0).saturatingAdd(r.authorizedMaxMicroUSD)
-            case .reserved, .released, .failed: break
-            }
-        }
-        return out
-    }
-
-    private static func aggregateToMonth(_ daily: [String: UInt64], hasAppSuffix: Bool) -> [String: UInt64] {
-        var out: [String: UInt64] = [:]
-        for (k, amount) in daily {
-            if hasAppSuffix {
-                let p = k.split(separator: "|", maxSplits: 1); if p.count == 2, p[0].count >= 7 { let mk = "\(p[0].prefix(7))|\(p[1])"; out[mk] = (out[mk] ?? 0).saturatingAdd(amount) }
-            } else if k.count >= 7 { let mk = String(k.prefix(7)); out[mk] = (out[mk] ?? 0).saturatingAdd(amount) }
-        }
-        return out
-    }
-
-    private static func extractByApp(from dict: [String: UInt64], prefix: String) -> [UUID: UInt64] {
-        var out: [UUID: UInt64] = [:]
-        for (k, amount) in dict where k.hasPrefix(prefix) { if let id = UUID(uuidString: String(k.dropFirst(prefix.count))) { out[id] = amount } }
-        return out
-    }
-
-    private static func pruneBuckets(_ buckets: inout [String: UInt64], appBuckets: inout [String: UInt64], maxCount: Int) {
-        guard buckets.count > maxCount else { return }
-        let keep = Set(buckets.keys.sorted().suffix(maxCount))
-        buckets = buckets.filter { keep.contains($0.key) }
-        appBuckets = appBuckets.filter { $0.key.split(separator: "|").first.map { keep.contains(String($0)) } ?? false }
-    }
-
-    private static func dayKey(for date: Date) -> String { let c = Calendar.current.dateComponents([.year, .month, .day], from: date); return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0) }
-    private static func dateFromDayKey(_ key: String) -> Date? {
-        let p = key.split(separator: "-"); guard p.count == 3, let y = Int(p[0]), let m = Int(p[1]), let d = Int(p[2]) else { return nil }
-        return Calendar.current.date(from: DateComponents(year: y, month: m, day: d))
-    }
-    private static func monthKey(for date: Date) -> String { let c = Calendar.current.dateComponents([.year, .month], from: date); return String(format: "%04d-%02d", c.year ?? 0, c.month ?? 0) }
-    private static func appDayKey(for date: Date, appID: UUID) -> String { "\(dayKey(for: date))|\(appID.uuidString)" }
-    private static func appMonthKey(for date: Date, appID: UUID) -> String { "\(monthKey(for: date))|\(appID.uuidString)" }
+    public func clearHistory() { let _: OkRes? = try? handle.call("clear_history") }
 }
 
 extension UInt64 {

@@ -4,6 +4,22 @@
 //! Strictly production-clean: exports only the 6 generic C-ABI symbols declared in
 //! `include/cloak_ffi.h` and zero dev-only wallet / proof symbols.
 
+#[macro_export]
+macro_rules! ffi_params {
+    ($params:expr; $( $(#[$m:meta])* $f:ident : $t:ty ),+ $(,)?) => {{
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct P { $( $(#[$m])* $f: $t ),+ }
+        $crate::parse_params::<P>($params)?
+    }};
+    (default $params:expr; $( $(#[$m:meta])* $f:ident : $t:ty ),+ $(,)?) => {{
+        #[derive(serde::Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct P { $( $(#[$m])* $f: $t ),+ }
+        $crate::parse_params::<P>($params)?
+    }};
+}
+
 mod dispatch;
 mod handles;
 

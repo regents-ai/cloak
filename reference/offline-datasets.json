@@ -1,0 +1,103 @@
+[
+  {
+    "id": "tinfoilkit",
+    "name": "Tinfoil Kit",
+    "subtitleMac": "Open-source offline library with Wikipedia, medical and repair guides, offline maps, and local AI in one portable folder (v1.0.0 launcher & setup kit).",
+    "subtitlePc": "Open-source offline library with Wikipedia, medical and repair guides, offline maps, and local AI in one portable folder (v1.0.0 launcher & setup kit).",
+    "websiteUrl": "https://github.com/tudor-city-ventures/tinfoil-kit",
+    "sourceUrl": "https://github.com/tudor-city-ventures/tinfoil-kit",
+    "sourceLabel": "GitHub",
+    "searchable": false,
+    "tiers": [
+      { "level": 1, "label": "Kit v1.0.0", "summary": "TinfoilKit.tar.gz unpacked with SETUP & Open launchers" }
+    ],
+    "files": [
+      { "id": "tinfoilkit-v1", "filename": "TinfoilKit.tar.gz", "installedName": "TinfoilKit", "url": "https://github.com/tudor-city-ventures/tinfoil-kit/releases/download/v1.0.0/TinfoilKit.tar.gz", "bytes": 12213157, "minLevel": 1, "extractTarGz": true }
+    ]
+  },
+  {
+    "id": "kiwix",
+    "name": "Kiwix Library",
+    "subtitleMac": "Modular offline ZIM archives (WikiMed, Stack Exchange, iFixit, Wikipedia) readable with the open-source Kiwix Mac app.",
+    "subtitlePc": "Modular offline ZIM archives (WikiMed, Stack Exchange, iFixit, Wikipedia) readable with the open-source Kiwix app.",
+    "websiteUrl": "https://library.kiwix.org",
+    "sourceUrl": "https://github.com/kiwix/kiwix-apple",
+    "sourceLabel": "Kiwix",
+    "searchable": false,
+    "tiers": [
+      { "level": 1, "label": "Minimal", "summary": "WikiMed medical reference" },
+      { "level": 2, "label": "Compact", "summary": "+ InfoSec Stack Exchange" },
+      { "level": 3, "label": "Standard", "summary": "+ Top English Wikipedia & iFixit repair guides" },
+      { "level": 4, "label": "Maximum", "summary": "+ Unix/Linux Stack Exchange & Full English Wikipedia" }
+    ],
+    "files": [
+      { "id": "kiwix-wikimed", "filename": "wikipedia_en_medicine_mini_2026-10.zim", "installedName": "wikipedia_en_medicine_mini_2026-10.zim", "url": "https://download.kiwix.org/zim/wikipedia/wikipedia_en_medicine_mini_2026-10.zim", "bytes": 174400000, "minLevel": 1, "extractTarGz": false },
+      { "id": "kiwix-security-se", "filename": "security.stackexchange.com_en_all_2026-10.zim", "installedName": "security.stackexchange.com_en_all_2026-10.zim", "url": "https://download.kiwix.org/zim/stack_exchange/security.stackexchange.com_en_all_2026-10.zim", "bytes": 439800000, "minLevel": 2, "extractTarGz": false },
+      { "id": "kiwix-wiki-top", "filename": "wikipedia_en_top_nopic_2026-09.zim", "installedName": "wikipedia_en_top_nopic_2026-09.zim", "url": "https://download.kiwix.org/zim/wikipedia/wikipedia_en_top_nopic_2026-09.zim", "bytes": 2745900000, "minLevel": 3, "extractTarGz": false },
+      { "id": "kiwix-ifixit", "filename": "ifixit_en_all_2025-12.zim", "installedName": "ifixit_en_all_2025-12.zim", "url": "https://download.kiwix.org/zim/ifixit/ifixit_en_all_2025-12.zim", "bytes": 3570700000, "minLevel": 3, "extractTarGz": false },
+      { "id": "kiwix-unix-se", "filename": "unix.stackexchange.com_en_all_2026-10.zim", "installedName": "unix.stackexchange.com_en_all_2026-10.zim", "url": "https://download.kiwix.org/zim/stack_exchange/unix.stackexchange.com_en_all_2026-10.zim", "bytes": 1316300000, "minLevel": 4, "extractTarGz": false },
+      { "id": "kiwix-wiki-all", "filename": "wikipedia_en_all_nopic_2026-06.zim", "installedName": "wikipedia_en_all_nopic_2026-06.zim", "url": "https://download.kiwix.org/zim/wikipedia/wikipedia_en_all_nopic_2026-06.zim", "bytes": 52690700000, "minLevel": 4, "extractTarGz": false }
+    ]
+  },
+  {
+    "id": "devdocs",
+    "name": "DevDocs",
+    "subtitleMac": "Offline developer & API documentation JSON bundles (CLI, Web, Python, SQL, Systems). Searchable on this Mac in Local chats.",
+    "subtitlePc": "Offline developer & API documentation JSON bundles (CLI, Web, Python, SQL, Systems). Searchable on this PC in Library.",
+    "websiteUrl": "https://devdocs.io",
+    "sourceUrl": "https://github.com/freeCodeCamp/devdocs",
+    "sourceLabel": "GitHub",
+    "searchable": true,
+    "tiers": [
+      { "level": 1, "label": "Minimal", "summary": "Git, Bash, HTTP, Markdown, jq" },
+      { "level": 2, "label": "Compact", "summary": "+ JavaScript, TypeScript, HTML, CSS, Python 3.13, Node, React" },
+      { "level": 3, "label": "Standard", "summary": "+ Go, C, PostgreSQL 17, SQLite, Docker, Kubernetes" },
+      { "level": 4, "label": "Maximum", "summary": "+ Rust & C++ full reference" }
+    ],
+    "files": [
+      { "id": "devdocs-git", "filename": "git.json", "installedName": "git.json", "url": "https://documents.devdocs.io/git/db.json", "bytes": 6334850, "minLevel": 1, "extractTarGz": false },
+      { "id": "devdocs-bash", "filename": "bash.json", "installedName": "bash.json", "url": "https://documents.devdocs.io/bash/db.json", "bytes": 958336, "minLevel": 1, "extractTarGz": false },
+      { "id": "devdocs-http", "filename": "http.json", "installedName": "http.json", "url": "https://documents.devdocs.io/http/db.json", "bytes": 7047986, "minLevel": 1, "extractTarGz": false },
+      { "id": "devdocs-markdown", "filename": "markdown.json", "installedName": "markdown.json", "url": "https://documents.devdocs.io/markdown/db.json", "bytes": 33555, "minLevel": 1, "extractTarGz": false },
+      { "id": "devdocs-jq", "filename": "jq.json", "installedName": "jq.json", "url": "https://documents.devdocs.io/jq/db.json", "bytes": 311991, "minLevel": 1, "extractTarGz": false },
+      { "id": "devdocs-javascript", "filename": "javascript.json", "installedName": "javascript.json", "url": "https://documents.devdocs.io/javascript/db.json", "bytes": 12370828, "minLevel": 2, "extractTarGz": false },
+      { "id": "devdocs-typescript", "filename": "typescript.json", "installedName": "typescript.json", "url": "https://documents.devdocs.io/typescript/db.json", "bytes": 1947534, "minLevel": 2, "extractTarGz": false },
+      { "id": "devdocs-html", "filename": "html.json", "installedName": "html.json", "url": "https://documents.devdocs.io/html/db.json", "bytes": 5529381, "minLevel": 2, "extractTarGz": false },
+      { "id": "devdocs-css", "filename": "css.json", "installedName": "css.json", "url": "https://documents.devdocs.io/css/db.json", "bytes": 15878611, "minLevel": 2, "extractTarGz": false },
+      { "id": "devdocs-python~3.13", "filename": "python-3.13.json", "installedName": "python-3.13.json", "url": "https://documents.devdocs.io/python~3.13/db.json", "bytes": 19127630, "minLevel": 2, "extractTarGz": false },
+      { "id": "devdocs-node", "filename": "node.json", "installedName": "node.json", "url": "https://documents.devdocs.io/node/db.json", "bytes": 6856259, "minLevel": 2, "extractTarGz": false },
+      { "id": "devdocs-react", "filename": "react.json", "installedName": "react.json", "url": "https://documents.devdocs.io/react/db.json", "bytes": 8981282, "minLevel": 2, "extractTarGz": false },
+      { "id": "devdocs-go", "filename": "go.json", "installedName": "go.json", "url": "https://documents.devdocs.io/go/db.json", "bytes": 4973652, "minLevel": 3, "extractTarGz": false },
+      { "id": "devdocs-c", "filename": "c.json", "installedName": "c.json", "url": "https://documents.devdocs.io/c/db.json", "bytes": 5128537, "minLevel": 3, "extractTarGz": false },
+      { "id": "devdocs-postgresql~17", "filename": "postgresql-17.json", "installedName": "postgresql-17.json", "url": "https://documents.devdocs.io/postgresql~17/db.json", "bytes": 8336477, "minLevel": 3, "extractTarGz": false },
+      { "id": "devdocs-sqlite", "filename": "sqlite.json", "installedName": "sqlite.json", "url": "https://documents.devdocs.io/sqlite/db.json", "bytes": 16104928, "minLevel": 3, "extractTarGz": false },
+      { "id": "devdocs-docker", "filename": "docker.json", "installedName": "docker.json", "url": "https://documents.devdocs.io/docker/db.json", "bytes": 4328150, "minLevel": 3, "extractTarGz": false },
+      { "id": "devdocs-kubernetes", "filename": "kubernetes.json", "installedName": "kubernetes.json", "url": "https://documents.devdocs.io/kubernetes/db.json", "bytes": 1302728, "minLevel": 3, "extractTarGz": false },
+      { "id": "devdocs-rust", "filename": "rust.json", "installedName": "rust.json", "url": "https://documents.devdocs.io/rust/db.json", "bytes": 70119547, "minLevel": 4, "extractTarGz": false },
+      { "id": "devdocs-cpp", "filename": "cpp.json", "installedName": "cpp.json", "url": "https://documents.devdocs.io/cpp/db.json", "bytes": 44891108, "minLevel": 4, "extractTarGz": false }
+    ]
+  },
+  {
+    "id": "courtlistener",
+    "name": "CourtListener Bulk Data",
+    "subtitleMac": "Free Law Project public-domain U.S. courts, judges, citation graphs, and case law opinions (compressed CSV).",
+    "subtitlePc": "Free Law Project public-domain U.S. courts, judges, citation graphs, and case law opinions (compressed CSV).",
+    "websiteUrl": "https://www.courtlistener.com/help/api/bulk/",
+    "sourceUrl": "https://github.com/freelawproject/courtlistener",
+    "sourceLabel": "Docs",
+    "searchable": false,
+    "tiers": [
+      { "level": 1, "label": "Minimal", "summary": "U.S. Courts & Judges directory" },
+      { "level": 2, "label": "Compact", "summary": "+ Full Case Citation Graph" },
+      { "level": 3, "label": "Standard", "summary": "+ Opinion Clusters & Case Metadata" },
+      { "level": 4, "label": "Maximum", "summary": "+ Full U.S. Court Opinions text archive" }
+    ],
+    "files": [
+      { "id": "cl-courts", "filename": "courts-2026-09-30.csv.bz2", "installedName": "courts-2026-09-30.csv.bz2", "url": "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/courts-2026-09-30.csv.bz2", "bytes": 80000, "minLevel": 1, "extractTarGz": false },
+      { "id": "cl-people", "filename": "people-db-people-2026-09-30.csv.bz2", "installedName": "people-db-people-2026-09-30.csv.bz2", "url": "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/people-db-people-2026-09-30.csv.bz2", "bytes": 460000, "minLevel": 1, "extractTarGz": false },
+      { "id": "cl-citations", "filename": "citation-map-2026-09-30.csv.bz2", "installedName": "citation-map-2026-09-30.csv.bz2", "url": "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/citation-map-2026-09-30.csv.bz2", "bytes": 533110000, "minLevel": 2, "extractTarGz": false },
+      { "id": "cl-clusters", "filename": "opinion-clusters-2026-09-30.csv.bz2", "installedName": "opinion-clusters-2026-09-30.csv.bz2", "url": "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/opinion-clusters-2026-09-30.csv.bz2", "bytes": 2467610000, "minLevel": 3, "extractTarGz": false },
+      { "id": "cl-opinions", "filename": "opinions-2026-09-30.csv.bz2", "installedName": "opinions-2026-09-30.csv.bz2", "url": "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/opinions-2026-09-30.csv.bz2", "bytes": 55252640000, "minLevel": 4, "extractTarGz": false }
+    ]
+  }
+]

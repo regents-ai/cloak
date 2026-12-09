@@ -18,6 +18,8 @@ use crate::storage::{
 
 const EMBEDDED_MODELS_JSON: &str = include_str!("../../../../reference/models.json");
 const WINDOWS_MODELS_JSON: &str = include_str!("../../../../reference/windows-models.json");
+pub const TESTED_LOCAL_MODELS_JSON: &str = include_str!("../../../../reference/tested-local-models.json");
+pub const OFFLINE_DATASETS_JSON: &str = include_str!("../../../../reference/offline-datasets.json");
 pub const DEFAULT_HUGGINGFACE_BASE_URL: &str = "https://huggingface.co";
 pub const PARALLEL_DOWNLOAD_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 pub const PARALLEL_DOWNLOAD_STREAMS: usize = 8;
