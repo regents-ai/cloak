@@ -25,7 +25,11 @@ sandbox/mode isolation, and fail-closed proof before sending):
   21. WalletSessionCoordinator — post-auth sessionGeneration guard, no stale-network read overwrite, delete vault before .state2, Tor posture reset
   22. PrivacyPoolsWorkerAndReconcile — unlock before prove after evict/respawn, restart tree-sync guard, deposit revert note/secret purge, safe Ragequit restore
   23. WalletEnginePersistenceAndRetry — recovery gate on all spends, initial CSW2 snapshot metadata persistence, EIP-7702 shared-nullifier retry, persist before refresh
-  24. OpenShell Z3 Policies   — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
+  24. TaskmarketOpPaymentIntent — strict OpPhase transitions, 409/503 SpendLedger hold preservation, HTTP 202 recording_pending indexing, GET /api/intents reconciliation liveness
+  25. TaskmarketArtifactUpload  — approved SHA-256 freshness, non-empty submit body on artifact reuse, honest binary leak scan, 24h R2 expiry re-upload
+  26. TaskmarketEventCursor     — (baseUrl, chainId, wallet) cursor scoping, atomic persist-before-advance, bounded event & notification queues
+  27. TaskmarketSupervisionGate — fail-closed SecurityProfile & Tor across resume/MCP, paused blocks new commitments only, server-verified withdrawal pin, non-destructive wallet create
+  28. OpenShell Z3 Policies     — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
@@ -154,6 +158,25 @@ MODEL_CHECKS = [
     ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafeDroppedMetadata", 12, "invariant", "NoDroppedPreBroadcastMetadata"),
     ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafe7702DisjointRetry", 12, "invariant", "No7702DoubleSpendOnRetry"),
     ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafeLostTransitionOnRefresh", 12, "invariant", "NoLostTransitionOnRefreshFailure"),
+    ("TaskmarketOpPaymentIntent", "TaskmarketOpPaymentIntent", 0, "ok", None),
+    ("TaskmarketOpPaymentIntent", "TaskmarketOpUnsafeReentry", 12, "invariant", "NoTerminalReentry"),
+    ("TaskmarketOpPaymentIntent", "TaskmarketOpUnsafe409Release", 12, "invariant", "NoPrematureSpendRelease"),
+    ("TaskmarketOpPaymentIntent", "TaskmarketOpUnsafe202Indexed", 12, "invariant", "NoFalseIndexedOn202"),
+    ("TaskmarketOpPaymentIntent", "TaskmarketOpUnsafeReconcileTrap", 13, "liveness", "EveryPendingOpReconciles"),
+    ("TaskmarketArtifactUpload", "TaskmarketArtifactUpload", 0, "ok", None),
+    ("TaskmarketArtifactUpload", "TaskmarketArtifactUnsafeEmptyBody", 12, "invariant", "NonEmptySubmitBodyAcrossOps"),
+    ("TaskmarketArtifactUpload", "TaskmarketArtifactUnsafeBinaryClean", 12, "invariant", "NoSilentBinaryClean"),
+    ("TaskmarketArtifactUpload", "TaskmarketArtifactUnsafeExpiredR2", 12, "invariant", "NoExpiredR2Submit"),
+    ("TaskmarketArtifactUpload", "TaskmarketArtifactUnsafeHashDrift", 12, "invariant", "ApprovedBytesMatchSubmitted"),
+    ("TaskmarketEventCursor", "TaskmarketEventCursor", 0, "ok", None),
+    ("TaskmarketEventCursor", "TaskmarketEventUnsafeCrossChain", 12, "invariant", "ChainWalletScopedCursor"),
+    ("TaskmarketEventCursor", "TaskmarketEventUnsafeEarlyAdvance", 12, "invariant", "NoLostEventsOnCrash"),
+    ("TaskmarketEventCursor", "TaskmarketEventUnsafeUnbounded", 12, "invariant", "BoundedEventAndNotificationState"),
+    ("TaskmarketSupervisionGate", "TaskmarketSupervisionGate", 0, "ok", None),
+    ("TaskmarketSupervisionGate", "TaskmarketGateUnsafeResumeBypass", 12, "invariant", "ProfileFailClosedAcrossAllOps"),
+    ("TaskmarketSupervisionGate", "TaskmarketGateUnsafePausedBypass", 12, "invariant", "PausedBlocksNewCommitmentsOnly"),
+    ("TaskmarketSupervisionGate", "TaskmarketGateUnsafeSelfVerifyPin", 12, "invariant", "WithdrawalPinServerVerifiedBeforeSign"),
+    ("TaskmarketSupervisionGate", "TaskmarketGateUnsafeWalletOverwrite", 12, "invariant", "NoOverwriteExistingSealedWallet"),
 ]
 
 CONFORM_CHECKS = [
@@ -414,6 +437,24 @@ CONFORM_CHECKS = [
     ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafeDroppedMetadata", "wallet-engine-dropped-metadata-bug.jsonl", 12, "NoDroppedPreBroadcastMetadata"),
     ("WalletEnginePersistenceAndRetry", "WalletEnginePersistenceAndRetry", "wallet-engine-7702-retry-bug.jsonl", 20, None),
     ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafe7702DisjointRetry", "wallet-engine-7702-retry-bug.jsonl", 12, "No7702DoubleSpendOnRetry"),
+    ("TaskmarketOpPaymentIntent", "TaskmarketOpPaymentIntent", "taskmarket-op-valid.jsonl", 0, None),
+    ("TaskmarketOpPaymentIntent", "TaskmarketOpPaymentIntent", "taskmarket-op-409-release-bug.jsonl", 20, None),
+    ("TaskmarketOpPaymentIntent", "TaskmarketOpUnsafe409Release", "taskmarket-op-409-release-bug.jsonl", 12, "NoPrematureSpendRelease"),
+    ("TaskmarketOpPaymentIntent", "TaskmarketOpPaymentIntent", "taskmarket-op-reentry-bug.jsonl", 20, None),
+    ("TaskmarketOpPaymentIntent", "TaskmarketOpUnsafeReentry", "taskmarket-op-reentry-bug.jsonl", 12, "NoTerminalReentry"),
+    ("TaskmarketArtifactUpload", "TaskmarketArtifactUpload", "taskmarket-artifact-valid.jsonl", 0, None),
+    ("TaskmarketArtifactUpload", "TaskmarketArtifactUpload", "taskmarket-artifact-empty-body-bug.jsonl", 20, None),
+    ("TaskmarketArtifactUpload", "TaskmarketArtifactUnsafeEmptyBody", "taskmarket-artifact-empty-body-bug.jsonl", 12, "NonEmptySubmitBodyAcrossOps"),
+    ("TaskmarketArtifactUpload", "TaskmarketArtifactUpload", "taskmarket-artifact-binary-clean-bug.jsonl", 20, None),
+    ("TaskmarketArtifactUpload", "TaskmarketArtifactUnsafeBinaryClean", "taskmarket-artifact-binary-clean-bug.jsonl", 12, "NoSilentBinaryClean"),
+    ("TaskmarketEventCursor", "TaskmarketEventCursor", "taskmarket-event-valid.jsonl", 0, None),
+    ("TaskmarketEventCursor", "TaskmarketEventCursor", "taskmarket-event-cross-chain-bug.jsonl", 20, None),
+    ("TaskmarketEventCursor", "TaskmarketEventUnsafeCrossChain", "taskmarket-event-cross-chain-bug.jsonl", 12, "ChainWalletScopedCursor"),
+    ("TaskmarketSupervisionGate", "TaskmarketSupervisionGate", "taskmarket-gate-valid.jsonl", 0, None),
+    ("TaskmarketSupervisionGate", "TaskmarketSupervisionGate", "taskmarket-gate-self-verify-bug.jsonl", 20, None),
+    ("TaskmarketSupervisionGate", "TaskmarketGateUnsafeSelfVerifyPin", "taskmarket-gate-self-verify-bug.jsonl", 12, "WithdrawalPinServerVerifiedBeforeSign"),
+    ("TaskmarketSupervisionGate", "TaskmarketSupervisionGate", "taskmarket-gate-wallet-overwrite-bug.jsonl", 20, None),
+    ("TaskmarketSupervisionGate", "TaskmarketGateUnsafeWalletOverwrite", "taskmarket-gate-wallet-overwrite-bug.jsonl", 12, "NoOverwriteExistingSealedWallet"),
 ]
 
 POLICY_BOUNDARY = "cloak-guest-boundary.yaml"

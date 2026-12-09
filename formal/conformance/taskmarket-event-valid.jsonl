@@ -1,0 +1,7 @@
+{"state":{"activeScope":"base","cursorScope":"base","cursorAnchored":false,"persistedEvents":0,"queuedNotifications":0,"crossChainViolation":false,"lostEventsViolation":false}}
+{"action":"AnchorCursor","state":{"cursorAnchored":true,"cursorScope":"base"}}
+{"action":"PollPagePersistAtomic","state":{"persistedEvents":1,"queuedNotifications":1,"crossChainViolation":false}}
+{"action":"SwitchScope","state":{"activeScope":"tempo","cursorScope":"tempo","cursorAnchored":false}}
+{"action":"AnchorCursor","state":{"cursorAnchored":true,"cursorScope":"tempo"}}
+{"action":"PollPagePersistAtomic","state":{"persistedEvents":2,"queuedNotifications":2,"crossChainViolation":false}}
+{"action":"AckNotifications","state":{"queuedNotifications":0}}

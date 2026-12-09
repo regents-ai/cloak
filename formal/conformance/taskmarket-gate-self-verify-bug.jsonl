@@ -1,0 +1,5 @@
+{"state":{"profile":"localOnly","requireTor":false,"torReady":false,"paused":false,"walletSealed":false,"localPinSet":false,"serverPinVerified":false,"profileLeakBug":false,"pausedCommitBug":false,"unverifiedWithdrawBug":false,"walletOverwriteBug":false}}
+{"action":"CreateWallet","state":{"walletSealed":true,"walletOverwriteBug":false}}
+{"action":"SetProfile","state":{"profile":"privateCloud","serverPinVerified":false}}
+{"action":"PinLocalWithdrawal","state":{"localPinSet":true,"serverPinVerified":false}}
+{"action":"ExecuteWithdraw","state":{"unverifiedWithdrawBug":true}}

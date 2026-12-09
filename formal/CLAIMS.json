@@ -1,12 +1,12 @@
 {
   "schema": "cloak-formal/claims-manifest/v1",
   "inspiredBy": "Plonky3/Plonky3-lean",
-  "checkedDateUtc": "2026-12-07",
+  "checkedDateUtc": "2026-12-09",
   "checker": "everystate@0.4.4",
-  "pinnedBaselineCommit": "f4d43cb6",
+  "pinnedBaselineCommit": "50123b1d",
   "suiteSummary": {
-    "tlaModelCount": 19,
-    "tlaConfigCount": 89,
+    "tlaModelCount": 27,
+    "tlaConfigCount": 128,
     "z3PolicyCheckCount": 6,
     "z3UnsupportedCount": 0
   },
@@ -166,6 +166,63 @@
       ],
       "bounds": "Single stateful key reservation flag and boolean recovery completeness",
       "notClaimed": "Does not prevent OS-level VM snapshot rollback outside wallet control"
+    },
+    {
+      "id": "CLOAK-TM-01",
+      "model": "formal/models/TaskmarketOpPaymentIntent.tla",
+      "layer": "bounded_tla_taskmarket_lifecycle",
+      "property": "NoPrematureSpendRelease",
+      "plantedBugConfig": "TaskmarketOpUnsafe409Release.cfg",
+      "conformanceBugTrace": "formal/conformance/taskmarket-op-409-release-bug.jsonl",
+      "codeMapped": [
+        "core/crates/cloak-core/src/taskmarket.rs",
+        "core/crates/cloak-core/src/spend_guard.rs"
+      ],
+      "bounds": "Single paid write across local OpPhase, SpendLedger status, and remote intent lifecycle",
+      "notClaimed": "Does not prove remote facilitator or on-chain Diamond execution correctness"
+    },
+    {
+      "id": "CLOAK-TM-02",
+      "model": "formal/models/TaskmarketArtifactUpload.tla",
+      "layer": "bounded_tla_taskmarket_lifecycle",
+      "property": "NonEmptySubmitBodyAcrossOps",
+      "plantedBugConfig": "TaskmarketArtifactUnsafeEmptyBody.cfg",
+      "conformanceBugTrace": "formal/conformance/taskmarket-artifact-empty-body-bug.jsonl",
+      "codeMapped": [
+        "core/crates/cloak-core/src/taskmarket.rs"
+      ],
+      "bounds": "Single staged artifact across 2 sequential SubmitWork operations and 24h R2 expiry",
+      "notClaimed": "Does not prove R2 object durability or cryptographic hash collision resistance"
+    },
+    {
+      "id": "CLOAK-TM-03",
+      "model": "formal/models/TaskmarketEventCursor.tla",
+      "layer": "bounded_tla_taskmarket_lifecycle",
+      "property": "ChainWalletScopedCursor",
+      "plantedBugConfig": "TaskmarketEventUnsafeCrossChain.cfg",
+      "conformanceBugTrace": "formal/conformance/taskmarket-event-cross-chain-bug.jsonl",
+      "codeMapped": [
+        "core/crates/cloak-core/src/taskmarket.rs"
+      ],
+      "bounds": "2 scopes (base, tempo) and bounded queue cap MaxQueue=2",
+      "notClaimed": "Does not guarantee upstream event delivery ordering outside documented pagination rules"
+    },
+    {
+      "id": "CLOAK-TM-04",
+      "model": "formal/models/TaskmarketSupervisionGate.tla",
+      "layer": "bounded_tla_taskmarket_lifecycle",
+      "property": "WithdrawalPinServerVerifiedBeforeSign",
+      "plantedBugConfig": "TaskmarketGateUnsafeSelfVerifyPin.cfg",
+      "conformanceBugTrace": "formal/conformance/taskmarket-gate-self-verify-bug.jsonl",
+      "codeMapped": [
+        "core/crates/cloak-core/src/taskmarket.rs",
+        "core/crates/cloak-ffi/src/dispatch.rs",
+        "windows/src-tauri/src/lib.rs",
+        "app/Sources/RegentsCloak/LocalWork/LocalWorkWorkspaceView.swift",
+        "windows/src/views/LocalWorkView.tsx"
+      ],
+      "bounds": "3 security profiles, boolean Tor/paused/wallet/pin states",
+      "notClaimed": "Does not prevent host compromise or OS keychain tampering outside Cloak's process boundary"
     }
   ]
 }

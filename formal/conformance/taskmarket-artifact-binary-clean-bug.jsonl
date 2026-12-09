@@ -1,0 +1,2 @@
+{"state":{"isBinary":false,"scanState":"none","bytesMutated":false,"approved":false,"r2State":"none","opNumber":0,"bodyHasKey":false,"submitted":false,"hashDriftViolation":false,"emptyBodyViolation":false,"silentBinaryCleanBug":false,"expiredR2Violation":false}}
+{"action":"StageBinary","state":{"isBinary":true,"scanState":"clean","silentBinaryCleanBug":true}}
