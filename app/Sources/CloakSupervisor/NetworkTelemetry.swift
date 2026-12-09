@@ -54,7 +54,9 @@ public final class NetworkTrafficMonitor {
     @ObservationIgnored private var running = false
     @ObservationIgnored private var policyProvider: (@MainActor () -> PolicyInput)?
     @ObservationIgnored private var nettopProcess: Process?
+    @ObservationIgnored private var stdinPipe: Pipe?
     @ObservationIgnored private var masterFD: Int32 = -1
+    @ObservationIgnored private var nextRespawnAt: Date = .distantPast
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private let latestFrame = OSAllocatedUnfairLock<[pid_t: NettopRow]>(initialState: [:])
     @ObservationIgnored private let frameReceived = OSAllocatedUnfairLock<Bool>(initialState: false)
@@ -85,6 +87,7 @@ public final class NetworkTrafficMonitor {
 
     private func teardownNettop() {
         if let p = nettopProcess { nettopProcess = nil; if p.isRunning { p.terminate() } }
+        if let pipe = stdinPipe { stdinPipe = nil; try? pipe.fileHandleForWriting.close() }
         if masterFD >= 0 { Darwin.close(masterFD); masterFD = -1 }
     }
 
@@ -94,12 +97,16 @@ public final class NetworkTrafficMonitor {
         var master: Int32 = -1, slave: Int32 = -1
         guard openpty(&master, &slave, nil, nil, nil) == 0 else { return }
         _ = fcntl(master, F_SETFD, FD_CLOEXEC)
-        let slaveHandle = FileHandle(fileDescriptor: slave, closeOnDealloc: true), p = Process()
+        // Hold an open stdin pipe (never /dev/null): macOS nettop registers a DISPATCH_SOURCE_TYPE_READ on
+        // STDIN_FILENO and spins at ~145% CPU on immediate /dev/null EOF in GUI sessions.
+        let inPipe = Pipe(), slaveHandle = FileHandle(fileDescriptor: slave, closeOnDealloc: true), p = Process()
         p.executableURL = URL(filePath: "/usr/bin/nettop")
         p.arguments = ["-P", "-x", "-t", "external", "-L", "0", "-s", "1", "-J", "bytes_in,bytes_out"]
-        p.standardInput = FileHandle.nullDevice; p.standardOutput = slaveHandle; p.standardError = FileHandle.nullDevice
-        do { try p.run(); try? slaveHandle.close() } catch { try? slaveHandle.close(); Darwin.close(master); return }
-        nettopProcess = p; masterFD = master
+        p.standardInput = inPipe; p.standardOutput = slaveHandle; p.standardError = FileHandle.nullDevice
+        do { try p.run(); try? slaveHandle.close(); try? inPipe.fileHandleForReading.close() } catch {
+            try? slaveHandle.close(); try? inPipe.fileHandleForReading.close(); try? inPipe.fileHandleForWriting.close(); Darwin.close(master); return
+        }
+        nettopProcess = p; stdinPipe = inPipe; masterFD = master; nextRespawnAt = Date.now.addingTimeInterval(5)
         let frameStore = latestFrame, receivedFlag = frameReceived, readFD = master
         Thread {
             var buf = Data(), pending: [pid_t: NettopRow] = [:], chunk = [UInt8](repeating: 0, count: 16_384)
@@ -118,7 +125,7 @@ public final class NetworkTrafficMonitor {
     }
 
     private func sampleOnce() async {
-        if nettopProcess?.isRunning != true { spawnNettopWatcher() }
+        if nettopProcess?.isRunning != true, Date.now >= nextRespawnAt { spawnNettopWatcher() }
         let policy = policyProvider?() ?? PolicyInput(profileRaw: "privateCloud", cloudTorRunning: false, cloudTorStarting: false, walletTorRunning: false, walletTorStarting: false, knownTorPIDs: [])
         let frame = latestFrame.withLock { $0 }, gotFrame = frameReceived.withLock { $0 }, rootPID = getpid()
         let (tree, sockets) = await Task.detached(priority: .utility) {
