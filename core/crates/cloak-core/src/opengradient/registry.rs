@@ -45,13 +45,10 @@ impl ResolvedTee {
     }
 }
 
+#[derive(Default)]
 pub struct TeeCache {
     cached: Vec<ResolvedTee>,
     expires_at: Option<Instant>,
-}
-
-impl Default for TeeCache {
-    fn default() -> Self { Self { cached: Vec::new(), expires_at: None } }
 }
 
 impl TeeCache {
@@ -150,7 +147,7 @@ fn read_usize(buf: &[u8], offset: usize) -> Result<usize, OpenGradientError> {
     usize::try_from(u64::from_be_bytes(arr)).map_err(|_| OpenGradientError::Registry("ABI usize overflow".into()))
 }
 
-fn read_bytes<'a>(buf: &'a [u8], base: usize, rel_offset_slot: usize) -> Result<&'a [u8], OpenGradientError> {
+fn read_bytes(buf: &[u8], base: usize, rel_offset_slot: usize) -> Result<&[u8], OpenGradientError> {
     let rel = read_usize(buf, rel_offset_slot)?;
     let start = base.checked_add(rel).ok_or_else(|| OpenGradientError::Registry("ABI bytes offset overflow".into()))?;
     let len = read_usize(buf, start)?;

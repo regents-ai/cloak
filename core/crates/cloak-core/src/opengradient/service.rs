@@ -1,6 +1,7 @@
 //! Unified cross-platform [`OpenGradientService`] coordinating both:
 //! - Track 1 (`opengradient_private`): Confidential OHTTP (API key or CLI-auth session)
 //! - Track 2 (`opengradient_verified`): Direct `$OPG` x402 with pinned TEE TLS + isolated wallet
+//!
 //! Plus pre-dispatch `OperationJournal`, `OpenGradientPaymentGuard`, and serialized refresh authority.
 
 use std::{
@@ -602,7 +603,7 @@ impl OpenGradientService {
                     self.tee_cache.lock().unwrap_or_else(|e| e.into_inner()).invalidate(Some(&tee.tee_id));
                     continue; // Relay did not forward or bill; reseal to fresh registry TEE
                 }
-                if let Some(rid) = reservation_id { let _ = spend_ledger.release(rid, true); }
+                if let Some(rid) = reservation_id { spend_ledger.release(rid, true); }
                 let _ = self.journal.lock().unwrap_or_else(|e| e.into_inner())
                     .transition(op_rec.operation_id, OperationState::NotSent, Some(CostStatus::Settled), Utc::now());
                 return Err(OpenGradientError::Upstream {
@@ -748,7 +749,7 @@ impl OpenGradientService {
             .send()
             .await
             .map_err(|e| {
-                if let Some(rid) = reservation_id { let _ = spend_ledger.release(rid, true); }
+                if let Some(rid) = reservation_id { spend_ledger.release(rid, true); }
                 OpenGradientError::Upstream { status: 503, code: "tee_tls_or_connect".into(), message: e.to_string(), retryable: false }
             })?;
 
@@ -762,7 +763,7 @@ impl OpenGradientService {
             let challenge = match parse_opg_x402_challenge(pr_header, &tee.payment_address, &max_opg_wei) {
                 Ok(c) => c,
                 Err(e) => {
-                    if let Some(rid) = reservation_id { let _ = spend_ledger.release(rid, true); }
+                    if let Some(rid) = reservation_id { spend_ledger.release(rid, true); }
                     return Err(e);
                 }
             };
@@ -824,7 +825,7 @@ impl OpenGradientService {
             if signed_nonce.is_some() {
                 mark_ambiguous(self, spend_ledger, reservation_id, op_rec.operation_id);
             } else if let Some(rid) = reservation_id {
-                let _ = spend_ledger.release(rid, true);
+                spend_ledger.release(rid, true);
             }
             return Err(OpenGradientError::Upstream {
                 status,
@@ -946,7 +947,7 @@ fn mark_ambiguous(
     reservation_id: Option<Uuid>,
     operation_id: Uuid,
 ) {
-    if let Some(rid) = reservation_id { let _ = ledger.mark_ambiguous(rid); }
+    if let Some(rid) = reservation_id { ledger.mark_ambiguous(rid); }
     let _ = svc.journal.lock().unwrap_or_else(|e| e.into_inner())
         .transition(operation_id, OperationState::OutcomeUnknown, Some(CostStatus::CostPending), Utc::now());
 }

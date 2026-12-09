@@ -14,8 +14,10 @@ use serde_json::json;
 
 use crate::error::DoorFailure;
 
+type OpenGradientServiceCache = HashMap<(PathBuf, Option<String>), Arc<OpenGradientService>>;
+
 pub fn shared_opengradient_service(data_dir: PathBuf, tor_socks: Option<String>) -> Arc<OpenGradientService> {
-    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, Option<String>), Arc<OpenGradientService>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<OpenGradientServiceCache>> = OnceLock::new();
     let key = (data_dir.clone(), tor_socks.clone());
     let mut g = CACHE
         .get_or_init(|| Mutex::new(HashMap::new()))

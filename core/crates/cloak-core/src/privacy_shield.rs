@@ -490,7 +490,7 @@ fn find_labeled_seed_phrase_spans(text: &str, stop_at_first: bool) -> Vec<(usize
         }
         if count >= 12 && !all_same && bip39_hits * 4 >= count * 3 {
             let mut span_end = last_end;
-            if bytes.get(span_end).is_some_and(|&b| b == b'"' || b == b'\'') && anchor.as_str().ends_with(|c| c == '"' || c == '\'') {
+            if bytes.get(span_end).is_some_and(|&b| b == b'"' || b == b'\'') && anchor.as_str().ends_with(['"', '\'']) {
                 span_end += 1;
             }
             spans.push((anchor.start(), span_end));

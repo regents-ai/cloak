@@ -1026,7 +1026,7 @@ impl TaskmarketController {
             let mut config: TaskmarketConfig = load_json_or_default(&dir.join("config.json"))?;
             // Bug 1: Automatically fix legacy `(api.taskmarket.dev, 84532)` configs on load!
             if config.align_canonical_base_url() && dir.join("config.json").exists() { let _ = write_json(&dir.join("config.json"), &config); }
-            let journal = TaskmarketJournal::open(dir.join("journal.json"))?; let spend_ledger = SpendLedger::open_live(Some(spend_ledger_path), 500); let event_feed = EventFeedState::open(&dir.join("events.json"))?; let artifacts: BTreeMap<String, StagedArtifact> = load_json_or_default(&dir.join("artifacts.json"))?; let playbook: Vec<TaskPlaybookEntry> = load_json_or_default(&dir.join("playbook.json"))?;
+            let journal = TaskmarketJournal::open(dir.join("journal.json"))?; let spend_ledger = SpendLedger::open(Some(spend_ledger_path), 500); let event_feed = EventFeedState::open(&dir.join("events.json"))?; let artifacts: BTreeMap<String, StagedArtifact> = load_json_or_default(&dir.join("artifacts.json"))?; let playbook: Vec<TaskPlaybookEntry> = load_json_or_default(&dir.join("playbook.json"))?;
             let persisted_spend_error: PersistedSpendError = load_json_or_default(&dir.join(PERSIST_ERROR_FILE)).unwrap_or_default();
             Ok(Self { dir, config, journal, spend_ledger, event_feed, artifacts, playbook, persisted_spend_error: persisted_spend_error.error, })
         })
@@ -1143,15 +1143,17 @@ impl TaskmarketController {
         let store = storage::SecretStore::new(&self.dir);
         let pt = Zeroizing::new(store.unprotect(&ct, WALLET_SEAL_AAD).map_err(|e| { TaskmarketError::JournalPersistenceFailed(format!("unseal wallet: {e}")) })?,);
         // CMN-11: Opportunistically migrate legacy LocalKeyFile wallet/legal seals to OS-managed Keychain/SecretService.
-        if storage::SecretStore::envelope_backing(&ct) == Some(storage::SecretBacking::LocalKeyFile) && store.backing().is_os_managed() {
-            if let Ok(re_sealed) = store.protect(&pt, WALLET_SEAL_AAD) && storage::write_owner_only_atomically(&p, &re_sealed).is_ok() {
-                let lp = self.legal_seal_path();
-                let legal_ok = !lp.exists() || std::fs::read(&lp).ok()
-                    .and_then(|b| store.unprotect(&b, LEGAL_RECEIPTS_AAD).ok())
-                    .and_then(|lpt| store.protect(&lpt, LEGAL_RECEIPTS_AAD).ok())
-                    .is_some_and(|lct| storage::write_owner_only_atomically(&lp, &lct).is_ok());
-                if legal_ok { let _ = std::fs::remove_file(store.legacy_local_key_path()); }
-            }
+        if storage::SecretStore::envelope_backing(&ct) == Some(storage::SecretBacking::LocalKeyFile)
+            && store.backing().is_os_managed()
+            && let Ok(re_sealed) = store.protect(&pt, WALLET_SEAL_AAD)
+            && storage::write_owner_only_atomically(&p, &re_sealed).is_ok()
+        {
+            let lp = self.legal_seal_path();
+            let legal_ok = !lp.exists() || std::fs::read(&lp).ok()
+                .and_then(|b| store.unprotect(&b, LEGAL_RECEIPTS_AAD).ok())
+                .and_then(|lpt| store.protect(&lpt, LEGAL_RECEIPTS_AAD).ok())
+                .is_some_and(|lct| storage::write_owner_only_atomically(&lp, &lct).is_ok());
+            if legal_ok { let _ = std::fs::remove_file(store.legacy_local_key_path()); }
         }
         let key_hex = Zeroizing::new(String::from_utf8(pt.to_vec()).map_err(|e| TaskmarketError::InvalidState(format!("invalid wallet key utf8: {e}")))?,);
         EvmSecp256k1Signer::from_private_key_hex(key_hex.to_string()).map(Some)

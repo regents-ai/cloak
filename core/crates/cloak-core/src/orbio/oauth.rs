@@ -60,9 +60,10 @@ fn shared_refresh_lock_for(session_path: &Path) -> Arc<Mutex<()>> {
     Arc::clone(g.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
+type PendingOAuthMap = HashMap<PathBuf, Arc<Mutex<Option<OrbioPendingOAuth>>>>;
+
 fn shared_pending_for(session_path: &Path) -> Arc<Mutex<Option<OrbioPendingOAuth>>> {
-    static PENDING: OnceLock<StdMutex<HashMap<PathBuf, Arc<Mutex<Option<OrbioPendingOAuth>>>>>> =
-        OnceLock::new();
+    static PENDING: OnceLock<StdMutex<PendingOAuthMap>> = OnceLock::new();
     let key = session_path
         .parent()
         .map(canonical_data_dir_key)

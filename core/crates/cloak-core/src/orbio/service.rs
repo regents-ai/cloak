@@ -61,6 +61,7 @@ pub struct OrbioService {
     receipts: Mutex<Vec<OrbioVerificationReceipt>>,
     cancelled_ops: Arc<Mutex<BTreeSet<Uuid>>>,
     active_ops: Arc<Mutex<HashMap<Uuid, ActiveOpCancel>>>,
+    #[allow(clippy::type_complexity)]
     private_model_rates: Arc<Mutex<HashMap<(OrbioServingProvider, String), (Option<f64>, Option<f64>)>>>,
     infra_mutates_cache: Arc<Mutex<HashMap<String, bool>>>,
 }
