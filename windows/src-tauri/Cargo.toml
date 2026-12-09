@@ -51,6 +51,7 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cloak-core = { path = "../../core/crates/cloak-core", features = ["linux-keyring"] }
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 [target.'cfg(windows)'.dependencies]
 arboard = "3.7"

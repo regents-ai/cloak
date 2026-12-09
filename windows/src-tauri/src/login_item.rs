@@ -26,20 +26,26 @@ mod entry {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn resolve_linux_autostart_exe(appimage: Option<&std::ffi::OsStr>, current: std::path::PathBuf) -> std::path::PathBuf {
+    appimage.filter(|p| !p.is_empty()).map(std::path::PathBuf::from).unwrap_or(current)
+}
+#[cfg(any(target_os = "linux", test))]
+fn linux_autostart_entry_valid(content: &str) -> bool {
+    content.lines().find_map(|l| l.strip_prefix("Exec=")).is_some_and(|exec| {
+        let target = exec.trim().strip_prefix('"').and_then(|s| s.split('"').next()).unwrap_or_else(|| exec.split_whitespace().next().unwrap_or(""));
+        !target.is_empty() && !target.starts_with("/tmp/.mount_") && (!target.starts_with('/') || std::path::Path::new(target).exists())
+    })
+}
 #[cfg(target_os = "linux")]
 mod entry {
     use std::path::PathBuf;
-    fn paths() -> (Option<PathBuf>, PathBuf) {
-        (std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from), cloak_core::storage::user_home_dir().unwrap_or_else(|| PathBuf::from(".")))
-    }
-    pub fn is_on() -> bool {
-        let (xdg, home) = paths();
-        crate::linux_autostart_desktop_path(xdg.as_deref(), &home).is_file()
-    }
+    fn paths() -> (Option<PathBuf>, PathBuf) { (std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from), cloak_core::storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."))) }
+    pub fn is_on() -> bool { let (x, h) = paths(); std::fs::read_to_string(crate::linux_autostart_desktop_path(x.as_deref(), &h)).is_ok_and(|c| super::linux_autostart_entry_valid(&c)) }
     pub fn set(on: bool) {
-        let (xdg, home) = paths();
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("regents-cloak"));
-        let _ = crate::set_linux_autostart_in(xdg.as_deref(), &home, &exe, on);
+        let (x, h) = paths();
+        let exe = super::resolve_linux_autostart_exe(std::env::var_os("APPIMAGE").as_deref(), std::env::current_exe().unwrap_or_else(|_| PathBuf::from("regents-cloak")));
+        let _ = crate::set_linux_autostart_in(x.as_deref(), &h, &exe, on);
     }
 }
 
@@ -58,3 +64,9 @@ pub fn turn(on: bool) -> Result<bool, AppError> {
 
 tauri_async_cmd!(pub get_launch_at_login() -> Result<bool, AppError> => Ok(entry::is_on()));
 tauri_async_cmd!(pub set_launch_at_login(on: bool) -> Result<bool, AppError> => turn(on));
+#[cfg(test)]
+#[test]
+fn linux_autostart_prefers_appimage_and_rejects_stale_mount() {
+    assert_eq!(resolve_linux_autostart_exe(Some(std::ffi::OsStr::new("/home/u/Cloak.AppImage")), "/tmp/.mount_x/cloak".into()), std::path::PathBuf::from("/home/u/Cloak.AppImage"));
+    assert!(!linux_autostart_entry_valid("Exec=\"/tmp/.mount_abc/usr/bin/regents-cloak\" --background\n") && linux_autostart_entry_valid("Exec=\"regents-cloak\" --background\n"));
+}

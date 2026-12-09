@@ -8,6 +8,8 @@ import { SegmentedControl, StatusPill } from "./Controls";
 import { SectionCard, ShowMoreFooter } from "./primitives";
 
 type FilterValue = "all" | PrivateInboxStatus;
+const INBOX_TEXT_EXTS = ["txt", "md", "markdown", "json", "yaml", "yml", "toml", "csv", "log", "xml", "html", "htm", "rst", "rs", "ts", "tsx", "js", "jsx", "py", "go", "swift", "c", "cpp", "h", "sh", "sql"];
+const BINARY_FILE_RE = /\.(docx?|xlsx?|pptx?|png|jpe?g|gif|webp|bmp|ico|zip|tar|gz|7z|exe|dll|so|bin|mp3|mp4|wav|mov)$/i;
 const PROMOTE_TARGETS = [
   { id: "ai_profile" as const, btn: "Stage in Profile", Icon: UserCheck, done: "staged in AI Profile review queue" },
   { id: "memory" as const, btn: "Add to Memory", Icon: Brain, done: "appended to Local Memory (MEMORY.md)" },
@@ -26,10 +28,10 @@ export function PrivateInboxPanel({ folders, onPromoted, onAnnounce }: { folders
   return (
     <div className="space-y-4">
       <SectionCard headingId="private-inbox-capture-heading" title="Capture locally to Private Inbox" className="p-5 space-y-3"
-        subtitle={<>Stays strictly on this PC (<code className="font-mono-cloak">0600</code>). Automatically refuses <code className="font-mono-cloak">.env</code>, private key, and <code className="font-mono-cloak">.cloakvault</code> files.</>}
+        subtitle={<>Plain-text files only (<code className="font-mono-cloak">.txt</code>, <code className="font-mono-cloak">.md</code>, <code className="font-mono-cloak">.json</code>, <code className="font-mono-cloak">.csv</code>, code). Stays on this PC (<code className="font-mono-cloak">0600</code>) and refuses <code className="font-mono-cloak">.env</code>, private keys, and <code className="font-mono-cloak">.cloakvault</code>.</>}
         actions={<>
           <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={act.busy} onClick={() => void act.run(async () => { const text = await navigator.clipboard.readText(); if (!text.trim()) throw new Error("Clipboard has no text to capture."); await cloakIpc.addPrivateInboxItem(null, text, "clipboard", "Clipboard"); await load(); return "Captured clipboard snippet into Private Inbox."; })}><ClipboardPaste aria-hidden="true" className="h-3.5 w-3.5" />Paste clipboard</button>
-          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={act.busy} onClick={() => void act.run(async () => { const chosen = isTauriRuntime() ? await pickLocalFile("Capture file into Private Inbox") : "meeting-notes.md"; if (!chosen) return; await cloakIpc.addPrivateInboxFile(chosen); await load(); return `Captured ${chosen.split(/[\\/]/).pop()} locally.`; })}><FilePlus2 aria-hidden="true" className="h-3.5 w-3.5" />Add file…</button>
+          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={act.busy} onClick={() => void act.run(async () => { const chosen = isTauriRuntime() ? await pickLocalFile("Capture plain-text file into Private Inbox", INBOX_TEXT_EXTS) : "meeting-notes.md"; if (!chosen) return; if (BINARY_FILE_RE.test(chosen)) throw new Error("Private Inbox supports plain-text files only. Copy or extract text from Office documents, images, or binaries instead."); await cloakIpc.addPrivateInboxFile(chosen); await load(); return `Captured ${chosen.split(/[\\/]/).pop()} locally.`; })}><FilePlus2 aria-hidden="true" className="h-3.5 w-3.5" />Add text file…</button>
         </>}>
         <div className="space-y-2">
           <input type="text" maxLength={200} value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)} placeholder="Optional title" aria-label="Private Inbox note title" className="cloak-input w-full" />
@@ -57,6 +59,7 @@ export function PrivateInboxPanel({ folders, onPromoted, onAnnounce }: { folders
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span dir="auto" className="text-[13px] font-semibold [overflow-wrap:anywhere]">{item.title}</span>
                         <StatusPill tone={item.status === "inbox" ? "blue" : item.status === "triaged" ? "green" : "neutral"}>{item.status}</StatusPill>
+                        {(item.content.match(/\uFFFD/g)?.length ?? 0) > 2 && <StatusPill tone="amber">Unreadable text</StatusPill>}
                         {item.promotedTo.map((t) => <StatusPill key={t} tone="green">→ {t.replaceAll("_", " ")}</StatusPill>)}
                       </div>
                       <p dir="auto" className={`mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] text-sec ${expanded ? "" : "line-clamp-3"}`}>{displayContent}</p>

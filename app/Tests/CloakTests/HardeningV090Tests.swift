@@ -160,7 +160,9 @@ struct HardeningV090Tests {
         try fm.createDirectory(at: dir, withIntermediateDirectories: true); try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
         let logFile = dir.appending(path: "custom.jsonl")
         MCPAuditLogger(logURL: logFile).append(MCPAuditEntry(timestamp: "2026-12-09T00:00:00Z", serverName: "srv", direction: "request", method: "tools/call", toolName: "read", verdict: "allowed", secretKinds: [], redactionCount: 0, payloadSHA256Prefix: "abc", durationMicros: 1))
-        #expect((try fm.attributesOfItem(atPath: dir.path)[.posixPermissions] as? NSNumber)?.intValue == 0o755 && (try fm.attributesOfItem(atPath: logFile.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        let dirPerm = (try fm.attributesOfItem(atPath: dir.path)[.posixPermissions] as? NSNumber)?.intValue
+        let filePerm = (try fm.attributesOfItem(atPath: logFile.path)[.posixPermissions] as? NSNumber)?.intValue
+        #expect(dirPerm == 0o755 && filePerm == 0o600)
     }
 
     @Test("WL10: PermissionCenter reloads external CLI revocations before checking or saving")

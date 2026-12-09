@@ -60,7 +60,7 @@ struct Compose: View {
             if !llama, let cloudNotice = chat.cloudComposerNotice {
                 InlineNoticeBanner(cloudNotice, tone: .attention, symbol: "exclamationmark.shield.fill") { chat.cloudComposerNotice = nil }
             }
-            inputBubble(label: label, llama: llama, agent: agent, sends: sends, running: running, answering: answering, conversation: conversation)
+            inputBubble(mode: mode, label: label, llama: llama, agent: agent, sends: sends, running: running, answering: answering, conversation: conversation)
             bottomControls(mode: mode, agent: agent, near: near, llama: llama, neverReword: neverReword, conversation: conversation)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
@@ -153,7 +153,7 @@ struct Compose: View {
         }
     }
 
-    private func inputBubble(label: String, llama: Bool, agent: Bool, sends: Bool, running: Bool, answering: Bool, conversation: Conversation?) -> some View {
+    private func inputBubble(mode: Chat.Kind, label: String, llama: Bool, agent: Bool, sends: Bool, running: Bool, answering: Bool, conversation: Conversation?) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
             TextBox(text: $chat.draft, label: label, maxHeight: 160, autofocus: true, focusTrigger: FocusKey(selection: conversation?.id ?? chat.selection, tick: chat.composerFocus), submit: { ensureTargetSelected(); chat.submit() }) { urls in
                 if llama { ensureTargetSelected(); chat.attachLocalFiles(urls) } else { chat.cloudComposerNotice = Self.attachmentsStayHere }

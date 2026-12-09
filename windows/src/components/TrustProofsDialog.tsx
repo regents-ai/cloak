@@ -46,12 +46,17 @@ const NoteLine = ({ note }: { note: Note | null }) => { const Icon = note?.tone 
 const ActionBtn = ({ busy, disabled = false, primary = false, icon, label, busyLabel, onClick }: { busy: boolean; disabled?: boolean; primary?: boolean; icon?: ReactNode; label: string; busyLabel: string; onClick: () => void }) => <button type="button" className={`${primary ? "cloak-btn-primary" : "cloak-btn-secondary"} inline-flex items-center gap-1.5`} disabled={busy || disabled} onClick={onClick}>{busy ? <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : icon}{busy ? busyLabel : label}</button>;
 const ReminderList = ({ items, prefix = "" }: { items: ExpiryCareDto["reminders"]; prefix?: string }) => !items.length ? null : <ul className="space-y-1 pt-0.5">{items.map((r) => <li key={`${prefix}${r.tag}`} className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] bg-subtle border border-hairline px-2.5 py-1.5 text-[11.5px]"><span className="font-medium">{REMINDER_LABEL[r.tag]} · {r.title}</span><span className="tabular-nums text-sec">{fmtAt(r.fireAt)}</span></li>)}</ul>;
 const expiryState = (e: ExpiryTrust, title: string): [string, Tone, string] => e.state === "off" ? ["Off", "neutral", `${title} doesn't use zkAPI.`] : e.state === "notRunning" ? ["VM stopped", "neutral", "Start the Sealed VM to read your deposit."] : e.state === "noDeposit" ? ["No deposit", "neutral", "You have no zkAPI deposit right now."] : e.state === "deposit" ? ["Active", "neutral", `Your deposit expires ${fmtAt(e.expiresAt)}.`] : ["Unreadable", "amber", e.reason];
-const verifyNote = (r: VerifyReceiptBundleResultDto): Note =>
-  r.outcome === "intact" ? { tone: "green", text: `${r.fileName} hasn't changed: ${plural(r.entryCount, "receipt", "receipts")} from Cloak ${r.release}, fingerprint ${r.bundleSha256.slice(0, 12)}…${r.usageSummary ? ` · Usage: ${r.usageSummary}` : ""}` }
-  : r.outcome === "altered" ? { tone: "red", text: `${r.fileName} changed after it was saved.` }
-  : r.outcome === "unsupported" ? { tone: "amber", text: `${r.fileName} comes from a newer version of Cloak.` }
-  : r.outcome === "tooLarge" ? { tone: "red", text: `${r.fileName} is too large to be a Cloak receipt.` }
-  : { tone: "red", text: `${r.fileName} isn't a Cloak receipt, or Cloak couldn't open it.` };
+const verifyNote = (r: VerifyReceiptBundleResultDto): Note => {
+  if (r.outcome === "intact") {
+    const signed = r.isCryptographicallySigned === true, honesty = r.honestySummary ?? "Unkeyed SHA-256 integrity checksum matches (detects accidental edits; not cryptographically signed).";
+    return { tone: signed ? "green" : "amber", text: `${r.fileName}: ${honesty} ${plural(r.entryCount, "receipt", "receipts")} from Cloak ${r.release}, SHA-256 ${r.bundleSha256.slice(0, 12)}…${r.usageSummary ? ` · Usage: ${r.usageSummary}` : ""}` };
+  }
+  if (r.honestySummary) return { tone: r.outcome === "unsupported" ? "amber" : "red", text: `${r.fileName}: ${r.honestySummary}` };
+  return r.outcome === "altered" ? { tone: "red", text: `${r.fileName} changed after it was saved.` }
+    : r.outcome === "unsupported" ? { tone: "amber", text: `${r.fileName} comes from a newer version of Cloak.` }
+    : r.outcome === "tooLarge" ? { tone: "red", text: `${r.fileName} is too large to be a Cloak receipt.` }
+    : { tone: "red", text: `${r.fileName} isn't a Cloak receipt, or Cloak couldn't open it.` };
+};
 const receiptUsage = (u: CloudReceipt["usage"]) => !u ? null : u.diemCreditsMicroUSD && u.diemCreditsMicroUSD > 0 ? `${(u.diemCreditsMicroUSD / 1_000_000).toFixed(4)} DIEM` : u.usdCreditsMicroUSD && u.usdCreditsMicroUSD > 0 ? `$${(u.usdCreditsMicroUSD / 1_000_000).toFixed(4)} credits` : u.computeValueMicroUSD && u.computeValueMicroUSD > 0 ? `$${(u.computeValueMicroUSD / 1_000_000).toFixed(4)}` : null;
 
 export default function TrustProofsDialog({ platform, onClose, onAnnounce }: { platform?: string; onClose: () => void; onAnnounce?: (msg: string) => void }) {
@@ -136,10 +141,10 @@ export default function TrustProofsDialog({ platform, onClose, onAnnounce }: { p
 
             <SectionCard title="Receipts" icon={<FileCheck2 aria-hidden="true" className="h-3.5 w-3.5 text-sec" />} className="space-y-2.5"
               actions={<>
-                <ActionBtn busy={act.busyKey === "verify"} icon={<FileSearch aria-hidden="true" className="h-3.5 w-3.5" />} label="Verify…" busyLabel="Checking…" onClick={() => runSlot("verify", "rcpt", async () => { const res = await cloakIpc.verifyTrustReceiptFile(); if (res) setNotes((p) => ({ ...p, rcpt: verifyNote(res) })); })} />
-                <ActionBtn busy={act.busyKey === "export"} primary icon={<FileDown aria-hidden="true" className="h-3.5 w-3.5" />} label="Export…" busyLabel="Saving…" onClick={() => runSlot("export", "rcpt", async () => { const saved = await cloakIpc.exportTrustReceiptBundle(); if (saved) { setNotes((p) => ({ ...p, rcpt: { tone: "green", text: `Saved ${saved.fileName} with ${plural(saved.entryCount, "receipt", "receipts")}, fingerprint ${saved.bundleSha256.slice(0, 12)}…` } })); onAnnounce?.(`Saved ${saved.fileName}`); } })} />
+                <ActionBtn busy={act.busyKey === "verify"} icon={<FileSearch aria-hidden="true" className="h-3.5 w-3.5" />} label="Check integrity…" busyLabel="Checking…" onClick={() => runSlot("verify", "rcpt", async () => { const res = await cloakIpc.verifyTrustReceiptFile(); if (res) setNotes((p) => ({ ...p, rcpt: verifyNote(res) })); })} />
+                <ActionBtn busy={act.busyKey === "export"} primary icon={<FileDown aria-hidden="true" className="h-3.5 w-3.5" />} label="Export…" busyLabel="Saving…" onClick={() => runSlot("export", "rcpt", async () => { const saved = await cloakIpc.exportTrustReceiptBundle(); if (saved) { setNotes((p) => ({ ...p, rcpt: { tone: "green", text: `Saved ${saved.fileName} with ${plural(saved.entryCount, "receipt", "receipts")}, SHA-256 ${saved.bundleSha256.slice(0, 12)}…` } })); onAnnounce?.(`Saved ${saved.fileName}`); } })} />
               </>}>
-              <div><p className="text-[13px] font-medium">{plural(snapshot.receipts.length, "cloud receipt", "cloud receipts")} since Cloak started</p><p className="text-[12px] text-sec">Each receipt says where a message went and how, with a fingerprint of what was sent. Never the message, secrets or masked details. Receipts are kept until Cloak quits.</p></div>
+              <div><p className="text-[13px] font-medium">{plural(snapshot.receipts.length, "cloud receipt", "cloud receipts")} since Cloak started</p><p className="text-[12px] text-sec">Each receipt says where a message went and how, with an unkeyed SHA-256 integrity digest (not cryptographically signed). Never the message, secrets or masked details. Receipts are kept until Cloak quits.</p></div>
               {snapshot.receipts.length > 0 && (
                 <ul className="space-y-1.5 pt-1">
                   {snapshot.receipts.slice(0, RECEIPTS_SHOWN).map((r) => { const sig = r.nearSignature?.kind ? RECEIPT_SIG[r.nearSignature.kind] : null; return (

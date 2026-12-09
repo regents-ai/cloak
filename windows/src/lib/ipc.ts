@@ -49,7 +49,7 @@ export const cloakIpc = {
   ...bind0({
     getAppState: r0<T.AppStateSnapshot>(), getNeuralPiiStatus: r0<T.NeuralPiiStatusSnapshot>(), downloadNeuralPiiModel: r0<T.NeuralPiiStatusSnapshot>(), removeNeuralPiiModel: r0<T.NeuralPiiStatusSnapshot>(),
     getOfflineVoiceStatus: r0<T.OfflineVoiceStatusDto>(), downloadOfflineVoice: r0<T.OfflineVoiceStatusDto>(), pauseOfflineVoiceDownload: r0<T.OfflineVoiceStatusDto>(), cancelOfflineVoiceDownload: r0<T.OfflineVoiceStatusDto>(), removeOfflineVoice: r0<T.OfflineVoiceStatusDto>(),
-    openDoorAgain: r0<void>(), clearSpendReceipts: r0<T.AppStateSnapshot>(), revealLedgerBackup: r0<void>(), resetSpendLedger: r0<T.AppStateSnapshot>(), restoreDefaults: r0<T.AppStateSnapshot>(),
+    openDoorAgain: r0<void>(), clearSpendReceipts: r0<T.AppStateSnapshot>(), revealLedgerBackup: r0<void>(), resetSpendLedger: r0<T.AppStateSnapshot>(), restoreDefaults: r0<T.AppStateSnapshot>(), acknowledgeCorruptConfig: r0<T.AppStateSnapshot>(),
     smartPrivateSuggestions: r0<T.SmartPrivateSuggestionDto[]>(), detectCodingTools: r0<T.DetectedCodingTool[]>(), testDoorConnection: r0<T.DoorConnectionCheck>(),
     listConnectedApps: r0<T.ConnectedAppDto[]>(), getPinnedApps: r0<T.PinnedAppDto[]>(), listRecentActivity: r0<T.ActivityEntryDto[]>(),
     ranAgentChats: r0<string[]>(), readChats: r0<SavedChats>(), prepareForUpdate: r0<void>(), toggleQuickBar: r0<void>(), toggleCommandWheel: r0<void>(), previewTripwireHud: r0<void>(),

@@ -11,7 +11,7 @@ enum UnifiedBalanceBuilder {
     ) -> UnifiedBalanceSummary {
         let boundlessDeposit = (wallet.look?.deposit).flatMap { $0.gone == true ? nil : $0.left.units } ?? 0
         let keyAccount = veniceMode.keyAccount
-        let arcTotal = arcMode.status.map { $0.erc20Units.units &+ $0.gatewayArcUnits.units &+ $0.gatewayBaseUnits.units &+ $0.gatewayEthUnits.units } ?? 0
+        let arcTotal = arcMode.status.map { $0.erc20Units.units &+ ($0.gatewayArcUnits?.units ?? 0) &+ ($0.gatewayBaseUnits?.units ?? 0) &+ ($0.gatewayEthUnits?.units ?? 0) } ?? 0
         return UnifiedBalanceSummary(inputs: .init(
             profile: settings.securityProfile,
             boundlessDepositMicroUSD: boundlessDeposit,

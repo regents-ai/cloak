@@ -136,6 +136,15 @@ public enum WalletRecoveryVault {
             throw .invalidEnvelope(error.localizedDescription)
         }
     }
+    public static func exportTaskmarketEntry(dataDir: String) -> Entry? {
+        struct Req: Encodable { let data_dir: String }
+        return (try? CloakFFI.invoke("taskmarket.export_wallet_entry", params: Req(data_dir: dataDir)) as Entry?) ?? nil
+    }
+    public static func importTaskmarketWallet(privateKeyHex: String, dataDir: String) throws {
+        struct Req: Encodable { let data_dir: String; let private_key_hex: String }
+        struct Ignored: Decodable {}
+        _ = try CloakFFI.invoke("taskmarket.import_wallet", params: Req(data_dir: dataDir, private_key_hex: privateKeyHex)) as Ignored
+    }
     public static func write(_ data: Data, to url: URL) throws {
         try Places.writeOwnerOnlyAtomically(data, to: url)
     }

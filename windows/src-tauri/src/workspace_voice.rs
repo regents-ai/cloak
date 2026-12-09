@@ -24,7 +24,7 @@ fn database(root: &Path) -> Result<Connection> {
     crate::platform_io::open_sqlite(&root.join("voice-inbox.sqlite3"), "CREATE TABLE IF NOT EXISTS voice_notes (id TEXT PRIMARY KEY, sealed BLOB NOT NULL)").map_err(noted("voice", NOTES_UNREADABLE))
 }
 fn read_note(store: &SecretStore, id: Uuid, sealed: &[u8]) -> Result<VoiceNote> {
-    let bytes = store.unprotect(sealed, format!("regents-cloak/voice/v1/{id}").as_bytes()).map_err(|_| "Windows could not unlock this voice note.")?;
+    let bytes = store.unprotect(sealed, format!("regents-cloak/voice/v1/{id}").as_bytes()).map_err(|_| "Cloak could not unlock this voice note.")?;
     serde_json::from_slice(&bytes).map_err(|_| "The saved voice note is unreadable.".into())
 }
 fn read_saved(db: &Connection, root: &Path, id: Uuid) -> Result<VoiceNote> {
@@ -33,7 +33,7 @@ fn read_saved(db: &Connection, root: &Path, id: Uuid) -> Result<VoiceNote> {
 }
 fn seal_note(root: &Path, note: &VoiceNote) -> Result<Vec<u8>> {
     let plain = serde_json::to_vec(note).map_err(noted("voice", UNSAVED))?;
-    SecretStore::new(root).protect(&plain, format!("regents-cloak/voice/v1/{}", note.id).as_bytes()).map_err(|_| "Windows could not protect this voice note.".into())
+    SecretStore::new(root).protect(&plain, format!("regents-cloak/voice/v1/{}", note.id).as_bytes()).map_err(|_| "Cloak could not protect this voice note.".into())
 }
 fn with_tx<T>(root: &Path, err_msg: &'static str, f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>) -> Result<T> {
     let mut db = database(root)?;
@@ -156,7 +156,7 @@ pub async fn transcribe_voice_wav(request: tauri::ipc::Request<'_>) -> Result<St
         };
         tokio::time::timeout(std::time::Duration::from_secs(240), run).await.map_err(|_| "Offline transcription timed out. Try a shorter recording.")?
     }
-    #[cfg(not(windows))] Err("Windows Speech is available on Windows.".into())
+    #[cfg(not(windows))] Err("Offline voice transcription is currently available on Windows only.".into())
 }
 
 #[cfg(test)]

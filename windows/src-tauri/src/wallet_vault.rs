@@ -57,7 +57,10 @@ pub trait VaultProtector: Send + Sync {
 pub struct OsDpapiProtector { store: SecretStore }
 impl OsDpapiProtector { pub fn new(key_dir: impl Into<PathBuf>) -> Self { Self { store: SecretStore::new(key_dir) } } }
 impl VaultProtector for OsDpapiProtector {
-    fn cipher_id(&self) -> &'static str { #[cfg(windows)] { "dpapi-current-user" } #[cfg(not(windows))] { "unix-chacha20poly1305" } }
+    fn cipher_id(&self) -> &'static str {
+        use cloak_core::SecretBacking as B;
+        match self.store.backing() { B::WindowsDpapi => "dpapi-current-user", B::SecretService => "unix-secret-service-chacha20poly1305", B::MacosKeychain => "unix-macos-keychain-chacha20poly1305", B::PassphraseDerived => "unix-passphrase-chacha20poly1305", B::LocalKeyFile => "unix-local-keyfile-chacha20poly1305" }
+    }
     fn protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> { self.store.protect(plaintext, entropy).map_err(|e| e.to_string()) }
     fn unprotect(&self, ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> { self.store.unprotect(ciphertext, entropy).map_err(|e| e.to_string()) }
 }
@@ -71,6 +74,10 @@ impl ShieldedWalletVault {
     pub fn with_protector(data_dir: impl Into<PathBuf>, protector: Box<dyn VaultProtector>) -> Self { Self { data_dir: data_dir.into(), protector } }
     pub fn folder(&self) -> PathBuf { self.data_dir.join(VAULT_FOLDER_NAME) }
     pub fn vault_path(&self) -> PathBuf { self.folder().join(VAULT_FILE_NAME) }
+    pub fn secret_backing_status(&self) -> cloak_core::SecretBackingStatus {
+        let b = fs::read(self.vault_path()).ok().and_then(|b| serde_json::from_slice::<SealedWalletEnvelope>(&b).ok()).and_then(|e| BASE64.decode(e.payload_base64.as_bytes()).ok()).and_then(|ct| SecretStore::envelope_backing(&ct));
+        cloak_core::SecretBackingStatus::from_backing(b.unwrap_or_else(|| SecretStore::new(&self.data_dir).backing()))
+    }
     pub fn prepare_folder(&self) -> Result<PathBuf, WalletVaultError> {
         let folder = self.folder();
         if fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_symlink()) { return Err(WalletVaultError::FolderUnavailable); }

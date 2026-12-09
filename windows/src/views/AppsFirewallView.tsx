@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Activity, AlertTriangle, CheckCircle2, CircleDashed, PauseCircle, Pin, PlayCircle, Plus, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Terminal, Trash2 } from "lucide-react";
 import {
-  DOOR_ROUTE_META, FIREWALL_PRESET_META, firstStop, formatMicroUsd, formatMicroUsdInput, formatRelativeTime, parseUsdToMicro, routeAllowedInProfile,
+  DOOR_ROUTE_META, FIREWALL_PRESET_META, firstStop, formatMicroUsd, formatMicroUsdInput, formatRelativeTime, parseUsdToMicro, resolveAppRouteStatus, routeAllowedInProfile,
   type ActivityEntryDto, type AppRulesDto, type AppStateSnapshot, type ConnectedAppDto, type CreatedAppResponse, type DetectedCodingTool,
   type DoorConnectionCheck, type DoorRefusal, type DoorRoute, type DoorState, type FirewallPreset, type FirewallRewriteMode, type FirewallRulePatch,
   type HermesCloudAuditReportDto, type HermesCloudBundleExportDto, type HermesInstallationStatusDto, type HermesRemoteMcpCreateOutcomeDto, type HermesRemoteMcpStatusDto, type NeuralPiiStatusSnapshot, type Phase3RuntimeStatusDto, type SpendPolicyPatch, type WireOutcome,
@@ -22,7 +22,9 @@ const doorTitle = (d: DoorState) => (d.state === "open" ? "Connected apps ready"
 const doorRefusalWords = (r: DoorRefusal) => (r.kind === "portTaken" ? `Another app is using port ${r.port}. Choose another, or quit that app.` : "The address couldn't be opened.");
 const billsWallet = (r: DoorRoute) => r === "venice" || r === "surplus" || r === "tempo" || r === "zkapi";
 const spendLine = (period: "Today" | "This month", spent: number, limit: number | null, pending: number) => `${period}: ${formatMicroUsd(spent)}${limit !== null ? ` of ${formatMicroUsd(limit)}` : ""}${pending > 0 ? ` · ${formatMicroUsd(pending)} pending` : ""}`;
-const destLabel = (app: ConnectedAppDto) => app.localOnly ? "On this PC only" : `${DOOR_ROUTE_META[app.effectiveRoute].shortLabel}${app.modelOverride ? ` · ${app.modelOverride.split("/").filter(Boolean).pop() ?? app.modelOverride}` : ""}${app.route === null ? " (default)" : ""}`;
+const destLabel = (app: ConnectedAppDto, rs: ReturnType<typeof resolveAppRouteStatus>) => rs.blocked || app.localOnly ? rs.label : `${rs.label}${app.modelOverride ? ` · ${app.modelOverride.split("/").filter(Boolean).pop() ?? app.modelOverride}` : ""}${app.route === null ? " (default)" : ""}`;
+const activityCostKnown = (e: ActivityEntryDto) => e.costKnown === false ? false : e.costKnown === true || e.costMicroUsd > 0 || e.route === "local" || e.status === "blocked";
+const activityCostLabel = (e: ActivityEntryDto, verbose = false) => activityCostKnown(e) ? formatMicroUsd(e.costMicroUsd) : (verbose ? "Unpriced (see Receipts)" : "—");
 const PAYMENT_NETWORKS = [["ethereum", "Ethereum", "Chain 1 · zkAPI"], ["base", "Base", "Chain 8453 · Venice USDC"], ["tempo", "Tempo", "Chain 4217 · Boundless USDC.e"], ["arc", "Arc", "Chain 5042 · Public USDC bridge"]] as const;
 const ALL_ROUTES: DoorRoute[] = ["local", "near", "venice", "surplus", "tempo", "zkapi"];
 const SPEND_META = {
@@ -129,7 +131,7 @@ export function AppsFirewallView({
     const parsed = parseUsdToMicro(t); if (parsed === null) return setSpendErr(SPEND_META[kind].err);
     try { await onUpdateSpend(SPEND_META[kind].patch(parsed)); onAnnounce(SPEND_META[kind].msg(parsed)); } catch (e) { setSpendErr(errText(e)); }
   };
-  const appSpend = (app: ConnectedAppDto) => app.localOnly || (app.effectiveRoute === "local" && !app.allowedAlternatives.length) ? "Free ($0)" : app.effectiveRoute === "near" && !app.spentTodayMicroUsd && !app.reservedTodayMicroUsd ? "NEAR API key · E2EE v4" : spendLine("Today", app.spentTodayMicroUsd, app.dailyLimitMicroUsd ?? (billsWallet(app.effectiveRoute) && state.spendPolicy.enabled ? state.spendPolicy.dailyLimitMicroUsd : null), app.reservedTodayMicroUsd);
+  const appSpend = (app: ConnectedAppDto, rs: ReturnType<typeof resolveAppRouteStatus>) => rs.blocked ? "Blocked by security profile" : app.localOnly || (rs.route === "local" && !app.allowedAlternatives.some((r) => r !== "local" && routeAllowedInProfile(r, state.securityProfile))) ? "Free ($0)" : rs.route === "near" && !app.spentTodayMicroUsd && !app.reservedTodayMicroUsd ? "NEAR API key · E2EE v4" : spendLine("Today", app.spentTodayMicroUsd, app.dailyLimitMicroUsd ?? (rs.route && billsWallet(rs.route) && state.spendPolicy.enabled ? state.spendPolicy.dailyLimitMicroUsd : null), app.reservedTodayMicroUsd);
   const filterChips = ([["all", `All (${formatInt(tools.length)})`], ["wired", `Wired (${formatInt(tools.filter((t) => t.wired).length)})`], ...(supportsWsl2(state.platform) ? [["wsl", `WSL2 (${formatInt(tools.filter((t) => t.wsl).length)})`]] : [])] as Array<["all" | "wired" | "wsl", string]>);
   const commitModel = () => { const m = drafts.model.trim(); if (m !== state.doorModel) void cloakIpc.updateSettings({ doorModel: m }).then(() => { onAnnounce(`Default model: ${m || "Auto"}`); return onRefreshAll(); }); };
   const commitWords = () => { if (drafts.words !== state.privateWords) { void onUpdateRule({ privateWords: drafts.words }); onAnnounce("Updated Private words"); } };
@@ -199,11 +201,11 @@ export function AppsFirewallView({
               <h3 className="text-[13px] font-semibold">App keys ({formatInt(apps.length)})</h3>
               {!apps.length ? <p className="text-[12.5px] text-sec">No custom apps connected yet. Use Connect 1-Click above, or add a key for any OpenAI or Anthropic script.</p> : (
                 <>
-                  <div className="cloak-subtle divide-y divide-hairline">{apps.slice(0, appLimit).map((app) => (
+                  <div className="cloak-subtle divide-y divide-hairline">{apps.slice(0, appLimit).map((app) => { const rs = resolveAppRouteStatus(app, state.securityProfile, state.defaultRoute, state.smartAutoFailover); return (
                     <div key={app.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium">{app.name}</span><code className="font-mono-cloak text-[11.5px] text-muted">{app.keyPrefix}</code>{app.paused ? <StatusPill tone="amber">Paused</StatusPill> : <StatusPill tone={app.effectiveRoute === "local" ? "green" : "neutral"}>{destLabel(app)}</StatusPill>}{app.projectId && <StatusPill tone="neutral">{state.projectProfiles.find((p) => p.id === app.projectId)?.name ?? "Project"}</StatusPill>}</div>
-                        <p className="tabular-nums text-[11.5px] text-sec">{appSpend(app)}{!app.localOnly && app.allowedAlternatives.length > 0 ? ` · +${plural(app.allowedAlternatives.length, "alternative", "alternatives")}` : ""}</p>
+                        <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium">{app.name}</span><code className="font-mono-cloak text-[11.5px] text-muted">{app.keyPrefix}</code>{app.paused ? <StatusPill tone="amber">Paused</StatusPill> : <StatusPill tone={rs.tone}>{destLabel(app, rs)}</StatusPill>}{app.projectId && <StatusPill tone="neutral">{state.projectProfiles.find((p) => p.id === app.projectId)?.name ?? "Project"}</StatusPill>}</div>
+                        <p className="tabular-nums text-[11.5px] text-sec">{appSpend(app, rs)}{!app.localOnly && app.allowedAlternatives.length > 0 ? ` · +${plural(app.allowedAlternatives.length, "alternative", "alternatives")}` : ""}</p>
                       </div>
                       <div className="flex flex-wrap shrink-0 items-center gap-2">
                         {([
@@ -214,7 +216,7 @@ export function AppsFirewallView({
                         ] as const).map(([lbl, aria, title, icon, fn]) => <button key={lbl} type="button" aria-label={aria} title={title} onClick={fn} className="cloak-btn-secondary inline-flex items-center gap-1">{icon}{lbl}</button>)}
                       </div>
                     </div>
-                  ))}</div>
+                  ); })}</div>
                   <ShowMoreFooter shown={appLimit} total={apps.length} onMore={() => setAppLimit((n) => n + 50)} />
                 </>
               )}
@@ -429,13 +431,13 @@ export function AppsFirewallView({
             <SecretFirewallDemoCard onAnnounce={onAnnounce} />
           </SectionCard>
 
-          <SectionCard headingId="card-activity-heading" title="Activity" className="p-5 space-y-3.5" actions={<p className="tabular-nums text-[12px] text-sec">24h: {plural(activity.length, "request", "requests")} · {formatInt(activity.reduce((a, e) => a + e.secretsBlocked, 0))} blocked · {formatInt(activity.reduce((a, e) => a + e.entitiesMasked, 0))} masked · {formatMicroUsd(activity.reduce((a, e) => a + e.costMicroUsd, 0))}</p>}>
+          <SectionCard headingId="card-activity-heading" title="Activity" className="p-5 space-y-3.5" actions={(() => { const tracked = activity.reduce((a, e) => a + (activityCostKnown(e) ? e.costMicroUsd : 0), 0), hasUnpriced = activity.some((e) => !activityCostKnown(e)); return <p className="tabular-nums text-[12px] text-sec">24h: {plural(activity.length, "request", "requests")} · {formatInt(activity.reduce((a, e) => a + e.secretsBlocked, 0))} blocked · {formatInt(activity.reduce((a, e) => a + e.entitiesMasked, 0))} masked · {hasUnpriced ? (tracked > 0 ? `${formatMicroUsd(tracked)}+ · app spend in Receipts` : "App spend in Receipts") : formatMicroUsd(tracked)}</p>; })()}>
             {!activity.length ? <p className="text-[13px] text-sec">Nothing sent yet. Requests from apps and Chat show here, kept in memory only.</p> : (
               <>
                 <div className="cloak-subtle divide-y divide-hairline">{activity.slice(0, activityLimit).map((e) => (
                   <button key={e.id} type="button" onClick={() => setInspecting(e)} className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left cursor-pointer transition-colors hover:bg-hover">
                     <div className="min-w-0 flex-1 space-y-0.5"><div className="flex flex-wrap items-center gap-2"><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium">{e.appName}</span><StatusPill tone={e.status === "blocked" ? "red" : e.status === "scrubbed" ? "amber" : "green"} icon={e.status === "blocked" ? <ShieldAlert aria-hidden="true" className="h-3 w-3" /> : <Activity aria-hidden="true" className="h-3 w-3" />}>{e.status === "blocked" ? "Blocked" : e.status === "scrubbed" ? "Scrubbed" : "Allowed"}</StatusPill><span className="min-w-0 [overflow-wrap:anywhere] text-[11.5px] text-muted">{DOOR_ROUTE_META[e.route].shortLabel} · {e.model}</span>{(e.cachedPromptTokens ?? 0) > 0 && <StatusPill tone="green">{e.promptTokens ? `Cache ${Math.min(100, Math.round(((e.cachedPromptTokens ?? 0) * 100) / Math.max(e.promptTokens, e.cachedPromptTokens ?? 1)))}%` : `${e.cachedPromptTokens} cached`}</StatusPill>}</div><p className="truncate text-[12px] text-sec" title={e.summary}>{e.summary}</p></div>
-                    <div className="shrink-0 text-right tabular-nums"><p className="text-[12.5px] font-semibold">{formatMicroUsd(e.costMicroUsd)}</p><p className="text-[11px] text-muted">{formatRelativeTime(e.timestamp)}</p></div>
+                    <div className="shrink-0 text-right tabular-nums" title={!activityCostKnown(e) ? "Connected-app cost is tracked under Receipts" : undefined}><p className="text-[12.5px] font-semibold">{activityCostLabel(e)}</p><p className="text-[11px] text-muted">{formatRelativeTime(e.timestamp)}</p></div>
                   </button>
                 ))}</div>
                 <ShowMoreFooter shown={activityLimit} total={activity.length} onMore={() => setActivityLimit((n) => n + 50)} />
@@ -468,7 +470,7 @@ export function AppsFirewallView({
       <Modal open={Boolean(inspecting)} title="What Cloak sent" subtitle="Kept in memory only. Secrets are never included." onClose={() => setInspecting(null)}>
         {inspecting && (
           <div className="space-y-3.5 text-[13px]">
-            <MetricStrip cols="grid-cols-2" items={[{ label: "Source app", value: inspecting.appName }, { label: "Route & model", value: `${DOOR_ROUTE_META[inspecting.route].label} · ${inspecting.model}` }, { label: "Destination", value: inspecting.destinationHost }, { label: "Cost", value: formatMicroUsd(inspecting.costMicroUsd) }, { label: "Privacy", value: inspecting.privacyMode }, { label: "Signature", value: inspecting.signatureStatus ?? "Not applicable" }, ...((inspecting.promptTokens !== undefined || inspecting.cachedPromptTokens !== undefined) ? [{ label: "Prompt cache", value: `${(inspecting.cachedPromptTokens ?? 0).toLocaleString()} cached / ${(inspecting.promptTokens ?? 0).toLocaleString()} in` }] : [])]} />
+            <MetricStrip cols="grid-cols-2" items={[{ label: "Source app", value: inspecting.appName }, { label: "Route & model", value: `${DOOR_ROUTE_META[inspecting.route].label} · ${inspecting.model}` }, { label: "Destination", value: inspecting.destinationHost }, { label: "Cost", value: activityCostLabel(inspecting, true) }, { label: "Privacy", value: inspecting.privacyMode }, { label: "Signature", value: inspecting.signatureStatus ?? "Not applicable" }, ...((inspecting.promptTokens !== undefined || inspecting.cachedPromptTokens !== undefined) ? [{ label: "Prompt cache", value: `${(inspecting.cachedPromptTokens ?? 0).toLocaleString()} cached / ${(inspecting.promptTokens ?? 0).toLocaleString()} in` }] : [])]} />
             {inspecting.secretKinds.length > 0 && <div className="space-y-1"><span className="text-[12px] font-semibold">Secrets found</span><div className="flex flex-wrap gap-1.5">{inspecting.secretKinds.map((k) => <StatusPill key={k} tone="red">{k}</StatusPill>)}</div></div>}
             <div className="space-y-1"><span className="text-[12px] font-semibold">Redacted preview</span><pre className="font-mono-cloak max-h-64 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[8px] border border-hairline bg-input p-3 text-[12px]">{inspecting.redactedWirePreview}</pre></div>
             <div className="flex justify-end"><button type="button" onClick={() => setInspecting(null)} className="cloak-btn-primary">Close</button></div>

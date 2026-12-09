@@ -55,8 +55,10 @@ fn build_web_command(helper: &Path, args: &[String], headed_browse: bool) -> Com
     if !headed_browse {
         let caps = cloak_core::probe_linux_sandbox_capabilities();
         if caps.bwrap_path.is_some() && caps.unprivileged_userns_allowed != Some(false) {
-            let mut policy = cloak_core::LinuxSandboxPolicy::local_inference_worker(helper.parent().unwrap_or_else(|| Path::new("/")).to_path_buf(), std::path::PathBuf::from("/etc"), None);
+            let helper_dir = helper.parent().unwrap_or_else(|| Path::new("/")).to_path_buf();
+            let mut policy = cloak_core::LinuxSandboxPolicy::local_inference_worker(helper_dir.clone(), helper_dir, None);
             policy.read_only_paths.clear();
+            if Path::new("/run/systemd/resolve").is_dir() { policy.read_only_paths.push(std::path::PathBuf::from("/run/systemd/resolve")); }
             if let Ok(std_cmd) = cloak_core::wrap_command_with_bwrap(&policy, helper, args) { session_log::note("sandbox", "wrapping cloak-web with bubblewrap"); return Command::from(std_cmd); }
         }
         session_log::note("sandbox", format!("cloak-web running without bubblewrap: {}", caps.summary));

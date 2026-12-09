@@ -131,7 +131,7 @@ fn snapshot_from_disk(data_dir: &Path, cfg: &CloakConfig) -> LocalMemorySnapshot
 }
 fn couldnt_save() -> AppError { AppError::InvalidInput("Couldn't save".into()) }
 fn write_memory_files(dir: &Path, user_md: &str, memory_md: &str) -> Result<(), AppError> {
-    make_owner_only_dir(dir).map_err(|_| couldnt_save())?;
+    fs::create_dir_all(dir).map_err(|_| couldnt_save())?;
     write_owner_only_atomically(&dir.join("USER.md"), user_md.as_bytes()).map_err(|_| couldnt_save())?;
     write_owner_only_atomically(&dir.join("MEMORY.md"), memory_md.as_bytes()).map_err(|_| couldnt_save())
 }
@@ -149,7 +149,7 @@ fn merge_into_hermes_file(dir: &Path, name: &str, cloak_text: &str) -> Result<()
     if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) { return Ok(()); }
     let trimmed = cloak_text.trim();
     if trimmed.is_empty() { return Ok(()); }
-    make_owner_only_dir(dir).map_err(|_| couldnt_save())?;
+    fs::create_dir_all(dir).map_err(|_| couldnt_save())?;
     let existing = fs::read_to_string(&target).unwrap_or_default();
     let merged = if existing.trim().is_empty() {
         cloak_text.to_string()
@@ -160,7 +160,7 @@ fn merge_into_hermes_file(dir: &Path, name: &str, cloak_text: &str) -> Result<()
         else { format!("{base}\n\n{HERMES_BLOCK_START}\n{cloak_text}\n{HERMES_BLOCK_END}\n") }
     };
     if merged == existing { return Ok(()); }
-    write_owner_only_atomically(&target, merged.as_bytes()).map_err(|_| couldnt_save())
+    crate::platform_io::write_export_atomically(&target, merged.as_bytes()).map_err(|_| couldnt_save())
 }
 pub fn read_memory_pair(data_dir: &Path, cfg: &CloakConfig) -> (String, String) { let s = snapshot_from_disk(data_dir, cfg); (s.user_md, s.memory_md) }
 pub fn write_memory_pair(data_dir: &Path, cfg: &CloakConfig, user_md: &str, memory_md: &str) -> Result<(), AppError> {

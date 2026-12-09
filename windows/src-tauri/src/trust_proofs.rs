@@ -154,16 +154,20 @@ fn receipt_bundle(entries: Vec<ReceiptEntry>, build: BuildPosture, att: Option<A
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)] #[serde(tag = "outcome", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ReceiptCheck { Intact { entry_count: usize, release: String, bundle_sha256: String }, Altered, Unsupported, Unreadable, TooLarge }
-fn map_bundle_check(check: ReceiptBundleCheck) -> (ReceiptCheck, Option<String>) {
-    match check {
+fn map_bundle_check(check: ReceiptBundleCheck) -> (ReceiptCheck, Option<String>, bool, String) {
+    let (signed, honesty) = (check.is_cryptographically_signed(), check.honesty_summary().to_string());
+    let (mapped, usage) = match check {
         ReceiptBundleCheck::Intact { entry_count, release, bundle_sha256, usage_totals, .. } => (ReceiptCheck::Intact { entry_count, release, bundle_sha256 }, format_usage_totals(&usage_totals)),
         ReceiptBundleCheck::Altered => (ReceiptCheck::Altered, None), ReceiptBundleCheck::Unsupported { .. } => (ReceiptCheck::Unsupported, None),
         ReceiptBundleCheck::Unreadable => (ReceiptCheck::Unreadable, None), ReceiptBundleCheck::TooLarge => (ReceiptCheck::TooLarge, None),
-    }
+    };
+    (mapped, usage, signed, honesty)
 }
-fn check_receipt_file_with_usage(path: &Path) -> (ReceiptCheck, Option<String>) {
+fn check_receipt_file_with_usage(path: &Path) -> (ReceiptCheck, Option<String>, bool, String) {
     match std::fs::File::open(path).and_then(|file| read_capped(file, MAX_RECEIPT_FILE_BYTES)) {
-        Ok(Some(bytes)) => map_bundle_check(verify_receipt_bundle_bytes(&bytes)), Ok(None) => (ReceiptCheck::TooLarge, None), Err(_) => (ReceiptCheck::Unreadable, None),
+        Ok(Some(bytes)) => map_bundle_check(verify_receipt_bundle_bytes(&bytes)),
+        Ok(None) => map_bundle_check(ReceiptBundleCheck::TooLarge),
+        Err(_) => map_bundle_check(ReceiptBundleCheck::Unreadable),
     }
 }
 fn chat_receipt(state: &TrustState, request: &SentRequestDto, signature: Option<&NearSignatureDto>, restored_count: Option<u32>) -> Result<ReceiptEntry, AppError> {
@@ -201,6 +205,7 @@ camel_struct!(@ser pub struct TrustProofsSnapshotDto {
 camel_struct!(@ser pub struct ExportTrustBundleResultDto { file_name: String, bundle_sha256: String, entry_count: usize });
 camel_struct!(@ser pub struct VerifyReceiptBundleResultDto {
     file_name: String, #[serde(flatten)] check: ReceiptCheck, #[serde(skip_serializing_if = "Option::is_none")] usage_summary: Option<String>,
+    is_cryptographically_signed: bool, honesty_summary: String,
 });
 camel_struct!(@ser_eq pub struct ExpiryTestAlertResultDto { ok: bool, message: String });
 
@@ -292,9 +297,10 @@ async fn code_signature(exe: &Path) -> CodeSignatureDto {
             if let Ok(verify) = run_pkg(bin, &["-V", &pkg]).await {
                 let ok = verify.status.success() && String::from_utf8_lossy(&verify.stdout).trim().is_empty();
                 return CodeSignatureDto {
-                    status: if ok { SignatureStatus::Signed } else { SignatureStatus::Altered },
-                    detail: format!("{bin} {} for {pkg}.", if ok { "verified installed files" } else { "reported modified files" }),
-                    signer: Some(format!("{label} package ({pkg})")), thumbprint: None,
+                    status: if ok { SignatureStatus::Unverified } else { SignatureStatus::Altered },
+                    detail: if ok { format!("{bin} checked local {label} package files for {pkg} with no local changes, but Linux packages are not cryptographically signed. Verify the SHA-256 fingerprint above against GitHub Releases.") }
+                        else { format!("{bin} reported modified files for {pkg}.") },
+                    signer: None, thumbprint: None,
                 };
             }
         }
@@ -395,8 +401,8 @@ pub async fn export_chat_receipt(
 pub async fn verify_trust_receipt_file(app: AppHandle) -> Result<Option<VerifyReceiptBundleResultDto>, AppError> {
     let Some(path) = platform_io::pick_file_dialog(app, "Verify Receipt", "Receipt", "json").await? else { return Ok(None); };
     tokio::task::spawn_blocking(move || {
-        let (check, usage_summary) = check_receipt_file_with_usage(&path);
-        Ok(Some(VerifyReceiptBundleResultDto { file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), check, usage_summary }))
+        let (check, usage_summary, is_cryptographically_signed, honesty_summary) = check_receipt_file_with_usage(&path);
+        Ok(Some(VerifyReceiptBundleResultDto { file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), check, usage_summary, is_cryptographically_signed, honesty_summary }))
     }).await.map_err(|_| AppError::Storage("Checking stopped before it finished.".into()))?
 }
 tauri_rt_cmd!(pub send_expiry_test_alert() -> ExpiryTestAlertResultDto, |rt| {

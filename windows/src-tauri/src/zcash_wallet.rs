@@ -72,10 +72,9 @@ impl ChildZcashTransport {
     pub fn spawn(binary: &Path, tunnel: Option<ShieldedWalletTunnel>, data_dir: &Path) -> Result<Self, AppError> {
         let mut cmd = Command::new(binary);
         cmd.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).env("CLOAK_ZCASH_DATA_DIR", data_dir);
-        cloak_core::configure_child_death_signal(&mut cmd);
         if let Some(t) = tunnel.as_ref() { cmd.env("HTTPS_PROXY", format!("http://127.0.0.1:{}", t.port())); } else { cmd.env("HTTPS_PROXY", "http://127.0.0.1:9").env("HTTP_PROXY", "http://127.0.0.1:9"); }
         #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); if let Ok(s) = std::env::var("SYSTEMROOT") { cmd.env("SYSTEMROOT", s); } }
-        let mut child = cmd.spawn().map_err(|_| AppError::Runtime("cloak-zcash-wallet worker couldn’t start.".into()))?;
+        let mut child = cloak_core::spawn_managed_child(cmd).map_err(|_| AppError::Runtime("cloak-zcash-wallet worker couldn’t start.".into()))?;
         let job = ProcessJobObject::attach_pid(child.id()).map_err(|_| { let _ = child.kill(); let _ = child.wait(); AppError::Runtime("Could not isolate cloak-zcash-wallet process.".into()) })?;
         let stdin = child.stdin.take().ok_or_else(|| { let _ = child.kill(); AppError::Runtime("Missing worker stdin.".into()) })?;
         let stdout = child.stdout.take().ok_or_else(|| { let _ = child.kill(); AppError::Runtime("Missing worker stdout.".into()) })?;

@@ -28,9 +28,18 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecurit
     if (running.current) return;
     running.current = true; setBusy(true);
     const update = candidate.current;
+    let helpersStopped = false;
     try {
-      if (update) { setStatus("Stopping local helpers and installing the update…"); await cloakIpc.prepareForUpdate().catch(() => {}); await update.downloadAndInstall(); }
-      else {
+      if (update) {
+        setStatus("Downloading update…");
+        await update.download();
+        setStatus("Stopping local helpers and installing the update…");
+        helpersStopped = true;
+        await cloakIpc.prepareForUpdate();
+        await update.install();
+        candidate.current = null; setAvailable("");
+        setStatus(platform === "linux" ? "Update installed. Local helpers were stopped — quit and reopen Cloak to run the new version." : "Update installed. Restarting Cloak…");
+      } else {
         setStatus(updatesCheckingLabel(platform));
         const next = await check({ timeout: 15000 });
         if (!mounted.current) { await next?.close(); return; }
@@ -40,7 +49,7 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecurit
     } catch {
       if (!mounted.current) return;
       if (update) { await update.close().catch(() => {}); candidate.current = null; setAvailable(""); }
-      setStatus(update ? "Cloak couldn’t verify or install the update. You can check again." : "Cloak couldn’t check for updates. Check your connection and try again.");
+      setStatus(update ? (helpersStopped ? "Cloak couldn’t verify or install the update. Local helpers (Tor, VM, local models) were stopped — restart them or reopen Cloak." : "Cloak couldn’t download the update. Running services weren’t stopped; you can check again.") : "Cloak couldn’t check for updates. Check your connection and try again.");
     } finally { running.current = false; if (mounted.current) setBusy(false); }
   }
 
@@ -64,10 +73,10 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecurit
         </SubtlePanel>
       )}
       <ToggleRow title="Check automatically" checked={checksAutomatically && clearnetAllowed} disabled={!clearnetAllowed && !checksAutomatically}
-        description={`Once a day, straight from this ${deviceNoun(platform)}. Never shares chat data, and installs only when you choose.${platform === "linux" ? " AppImage installs signed updates in place; .deb and .rpm packages update via your package manager or Releases." : ""}`}
+        description={`Once a day, straight from this ${deviceNoun(platform)}. Never shares chat data, and installs only when you choose.${platform === "linux" ? " AppImage installs signed updates in place (quit and reopen to apply); .deb and .rpm packages update via your package manager or Releases." : ""}`}
         onChange={(on) => { if (on && !clearnetAllowed) return setStatus(blockedMessage); void cloakIpc.updateSettings({ checkUpdatesAutomatically: on }).then(() => setStatus(""), (err) => setStatus(String(err))); }} />
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="cloak-btn-secondary" disabled={busy || !clearnetAllowed || !isTauriRuntime()} onClick={checkOrInstall}>{available ? "Install and restart" : "Check for updates"}</button>
+        <button type="button" className="cloak-btn-secondary" disabled={busy || !clearnetAllowed || !isTauriRuntime()} onClick={checkOrInstall}>{available ? (platform === "linux" ? "Install update" : "Install and restart") : "Check for updates"}</button>
         <OutsideLink href="https://github.com/regents-ai/cloak/releases" label="Changelog" />
       </div>
       <p role="status" aria-live="polite" className="min-h-[1lh] text-[13px]">{status}</p>

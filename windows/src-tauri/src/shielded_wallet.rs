@@ -332,7 +332,7 @@ camel_struct!(pub struct ShieldedWalletStatusDto {
     pub dev_enabled: bool, pub has_wallet: bool, #[serde(with = "network_name_serde")] pub network: ShieldedWalletNetwork,
     pub transport_mode: TransportModeDto, pub tor_socks_addr: Option<String>, pub is_open: bool, pub opened: Option<ShieldedOpenedDto>,
     pub snapshot: Option<Value>, pub saved_at: Option<String>, pub sidecar_present: bool, pub sidecar_verified: bool, pub sidecar_message: Option<String>,
-    pub locked: bool, pub lock_reason: Option<String>,
+    pub locked: bool, pub lock_reason: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub secret_backing: Option<crate::contract::SecretBackingDto>,
 });
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -459,7 +459,6 @@ impl ChildWalletTransport {
         let artifact_port = std::net::TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|_| AppError::Runtime("Cloak couldn’t reserve a loopback artifact port for the wallet.".into()))?;
         let mut cmd = Command::new(&verified.path);
         cmd.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).env("CLOAK_APP_SUPPORT_DIR", data_dir);
-        cloak_core::configure_child_death_signal(&mut cmd);
         #[cfg(unix)] if let Ok(path) = std::env::var("PATH") { cmd.env("PATH", path); }
         #[cfg(windows)] {
             use std::os::windows::process::CommandExt;
@@ -467,7 +466,7 @@ impl ChildWalletTransport {
             if let Ok(sysroot) = std::env::var("SYSTEMROOT") { cmd.env("SYSTEMROOT", sysroot); }
         }
         for (k, v) in build_sidecar_proxy_env(tunnel.as_ref().map(|t| t.port()), test_chain_port, artifact_port) { cmd.env(k, v); }
-        let mut child = cmd.spawn().map_err(|_| AppError::Runtime("The wallet engine couldn’t start.".into()))?;
+        let mut child = cloak_core::spawn_managed_child(cmd).map_err(|_| AppError::Runtime("The wallet engine couldn’t start.".into()))?;
         let job = ProcessJobObject::attach_pid(child.id()).map_err(|_| { let _ = child.kill(); let _ = child.wait(); AppError::Runtime("Cloak couldn’t isolate the wallet engine process.".into()) })?;
         let stdin = child.stdin.take().ok_or_else(|| { let _ = child.kill(); AppError::Runtime("The wallet engine couldn’t open stdin.".into()) })?;
         let stdout = child.stdout.take().ok_or_else(|| { let _ = child.kill(); AppError::Runtime("The wallet engine couldn’t open stdout.".into()) })?;
@@ -548,7 +547,7 @@ impl ShieldedEngineClient {
         for &op in ops {
             match self.call_op(op, &params, None) {
                 Ok(val) => return Ok(Some(Self::decode_reply(inner.and_then(|k| val.get(k).cloned()).unwrap_or(val), err_msg)?)),
-                Err(EngineCallError::Failure(f)) if f.code == "invalid-request" || f.code == "unknown-op" => continue,
+                Err(EngineCallError::Failure(f)) if f.code == "unknown-op" || (f.code == "invalid-request" && f.message.to_ascii_lowercase().contains("unknown")) => continue,
                 Err(other) => return Err(other.into()),
             }
         }
@@ -718,7 +717,7 @@ impl ShieldedWalletManager {
             None => (false, None, None, None),
         };
         let lock_reason = self.lock_reason();
-        Ok(ShieldedWalletStatusDto { dev_enabled, has_wallet: self.vault.exists().unwrap_or(false), network: self.current_network(), transport_mode, tor_socks_addr: tor.map(|a| a.to_string()), is_open, opened, snapshot, saved_at, sidecar_present, sidecar_verified, sidecar_message, locked: lock_reason.is_some(), lock_reason })
+        Ok(ShieldedWalletStatusDto { dev_enabled, has_wallet: self.vault.exists().unwrap_or(false), network: self.current_network(), transport_mode, tor_socks_addr: tor.map(|a| a.to_string()), is_open, opened, snapshot, saved_at, sidecar_present, sidecar_verified, sidecar_message, locked: lock_reason.is_some(), lock_reason, secret_backing: Some(self.vault.secret_backing_status().into()) })
     }
     pub async fn stop_session(&self) {
         self.session_generation.fetch_add(1, Ordering::SeqCst);
@@ -843,11 +842,13 @@ fn collect_known_public_eoas(rt: &CloakRuntime, shielded_pub: Option<&str>) -> H
     known
 }
 fn enforce_device_policy(mut d: HardwareDeviceDto) -> HardwareDeviceDto {
-    let err = HardwareVendor::from_str_strict(&d.vendor).map_or_else(
+    let vendor = HardwareVendor::from_str_strict(&d.vendor);
+    d.version_verified = vendor.is_some_and(|v| has_reported_versions(v, d.firmware_version.as_deref(), d.app_version.as_deref()));
+    let err = vendor.map_or_else(
         || Some(format!("Unsupported hardware vendor '{}'. Only Ledger and Trezor over USB are supported.", d.vendor)),
         |v| policy_block_reason(v, &d.model, HardwareTransport::parse_loose(&d.transport), d.firmware_version.as_deref(), d.app_version.as_deref()),
     );
-    if let Some(r) = err { d.version_allowed = false; d.block_reason.get_or_insert(r); }
+    if !d.version_verified || err.is_some() { d.version_allowed = false; if let Some(r) = err { d.block_reason.get_or_insert(r); } }
     d
 }
 fn parse_payload<T: DeserializeOwned>(payload: Option<Value>) -> Result<T, AppError> { serde_json::from_value(payload.unwrap_or(Value::Null)).map_err(|e| AppError::InvalidInput(format!("Invalid Shielded Wallet request: {e}"))) }
@@ -865,9 +866,9 @@ async fn handle_phase3_quote(w: &ShieldedWalletManager, rt: &CloakRuntime, is_ai
         if !profile.allows_any_cloud() { return Err(AppError::SecurityProfileBlocked("Private swaps are blocked under 'Local PC only'. Switch Allowed connections in General.".into())); }
         if let Err(e) = w.ensure_open_session(rt, true).await { return Ok(unavail_phase3(e.to_string())); }
         let rc = req.clone();
-        let Some(quote): Option<PrivateSwapQuoteDto> = w.with_live_session("Private swap quote", move |l| l.client.call_method(&["privateSwapQuote", "private_swap_quote"], &rc, Some("quote"), "The wallet returned an unreadable private swap quote.")).await?
-        else { return Ok(unavail_phase3("This cloak-wallet build does not expose private_swap_quote yet. Verified CoW/Across quotes will activate once the Phase 3 engine RPC lands.")); };
-        let v = verify_private_swap_quote(&quote, &req, profile, tor, &w.phase3_ledger.consumed_quote_hashes(), now, SwapVerificationPolicy::default());
+        let (tor_active, quote_opt) = w.with_live_session("Private swap quote", move |l| Ok((l.transport_mode == TransportModeDto::Tor, l.client.call_method::<_, PrivateSwapQuoteDto>(&["privateSwapQuote", "private_swap_quote"], &rc, Some("quote"), "The wallet returned an unreadable private swap quote.")?))).await?;
+        let Some(quote) = quote_opt else { return Ok(unavail_phase3("This cloak-wallet build does not expose private_swap_quote yet. Verified CoW/Across quotes will activate once the Phase 3 engine RPC lands.")); };
+        let v = verify_private_swap_quote(&quote, &req, profile, tor, tor_active, &w.phase3_ledger.consumed_quote_hashes(), now, SwapVerificationPolicy::default());
         if v.approved { w.phase3_ledger.cache_pending(quote.quote_id.clone(), PendingPhase3Quote::Swap(req, quote.clone())); }
         return to_val(PrivateSwapQuoteResponseDto { status: Phase2DataStatus::Available, reason: None, quote: Some(quote), verification: Some(v) });
     }
@@ -875,9 +876,9 @@ async fn handle_phase3_quote(w: &ShieldedWalletManager, rt: &CloakRuntime, is_ai
     if !req.target.is_allowed(profile) { return Err(AppError::SecurityProfileBlocked("This Private AI funding rail is blocked by your current Allowed connections profile.".into())); }
     if let Err(e) = w.ensure_open_session(rt, true).await { return Ok(unavail_phase3(e.to_string())); }
     let rc = req.clone();
-    let (pub_addr, Some(quote)) = w.with_live_session("Private AI fund quote", move |l| Ok((l.opened.public_address.clone(), l.client.private_ai_fund_quote(&rc)?))).await?
+    let (pub_addr, tor_active, Some(quote)) = w.with_live_session("Private AI fund quote", move |l| Ok((l.opened.public_address.clone(), l.transport_mode == TransportModeDto::Tor, l.client.private_ai_fund_quote(&rc)?))).await?
     else { return Ok(unavail_phase3("This cloak-wallet build does not expose private_ai_fund_quote yet. 1-click Private AI funding will activate once the Phase 3 engine RPC lands.")); };
-    let v = verify_private_ai_fund_quote(&quote, &req, profile, tor, &w.phase3_ledger.used_ephemeral_addresses(), &collect_known_public_eoas(rt, pub_addr.as_deref()), &w.phase3_ledger.consumed_quote_hashes(), now, AiFundVerificationPolicy::default());
+    let v = verify_private_ai_fund_quote(&quote, &req, profile, tor, tor_active, &w.phase3_ledger.used_ephemeral_addresses(), &collect_known_public_eoas(rt, pub_addr.as_deref()), &w.phase3_ledger.consumed_quote_hashes(), now, AiFundVerificationPolicy::default());
     if v.approved { w.phase3_ledger.cache_pending(quote.quote_id.clone(), PendingPhase3Quote::AiFund(req, quote.clone())); }
     to_val(PrivateAiFundQuoteResponseDto { status: Phase2DataStatus::Available, reason: None, quote: Some(quote), verification: Some(v) })
 }
@@ -889,13 +890,13 @@ async fn handle_phase3_execute(w: &ShieldedWalletManager, rt: &CloakRuntime, app
         else { let r: PrivateSwapExecuteRequestDto = parse_payload(Some(p))?; (r.quote_id, r.exact_quote_sha256, None) };
     require_owner(app, prompt, cancel).await?;
     w.ensure_open_session(rt, true).await?;
-    let pub_addr = w.session.lock().await.as_ref().and_then(|l| l.opened.public_address.clone());
+    let (pub_addr, tor_active) = { let g = w.session.lock().await; (g.as_ref().and_then(|l| l.opened.public_address.clone()), g.as_ref().is_some_and(|l| l.transport_mode == TransportModeDto::Tor)) };
     let (cfg, now) = (rt.door_state.config(), chrono::Utc::now().timestamp());
     let (profile, tor) = (cfg.security_profile(), cfg.firewall_snapshot.token_tor);
     let (quote_id, hash, ephemeral, ops, err, unavail, body): (_, _, _, &'static [&'static str], &'static str, &'static str, Value) = match (is_ai, w.phase3_ledger.get_pending(&qid_in)) {
         (false, Some(PendingPhase3Quote::Swap(creq, cq))) => {
             if !cq.exact_quote_sha256.eq_ignore_ascii_case(hash_in.trim()) { return Err(AppError::InvalidInput("Submitted swap quote hash does not match the verified quote.".into())); }
-            let v = verify_private_swap_quote(&cq, &creq, profile, tor, &w.phase3_ledger.consumed_quote_hashes(), now, SwapVerificationPolicy::default());
+            let v = verify_private_swap_quote(&cq, &creq, profile, tor, tor_active, &w.phase3_ledger.consumed_quote_hashes(), now, SwapVerificationPolicy::default());
             check_phase3_ok(v.approved, "Fail-closed swap verifier refused execution", &v.reasons)?;
             let hash = v.verified_quote_sha256.ok_or_else(|| AppError::SecurityProfileBlocked("Verified swap digest missing.".into()))?;
             let body = to_val(PrivateSwapExecuteRequestDto { quote_id: cq.quote_id.clone(), exact_quote_sha256: hash.clone(), isolated_tor_circuit_id: cq.isolated_tor_circuit_id.clone() })?;
@@ -904,7 +905,7 @@ async fn handle_phase3_execute(w: &ShieldedWalletManager, rt: &CloakRuntime, app
         (true, Some(PendingPhase3Quote::AiFund(creq, cq))) => {
             if !cq.exact_quote_sha256.eq_ignore_ascii_case(hash_in.trim()) { return Err(AppError::InvalidInput("Submitted AI funding quote hash does not match the verified quote.".into())); }
             if !cq.fresh_ephemeral_address.eq_ignore_ascii_case(eph_in.as_deref().unwrap_or("").trim()) { return Err(AppError::InvalidInput("Submitted ephemeral deposit address does not match the verified quote.".into())); }
-            let v = verify_private_ai_fund_quote(&cq, &creq, profile, tor, &w.phase3_ledger.used_ephemeral_addresses(), &collect_known_public_eoas(rt, pub_addr.as_deref()), &w.phase3_ledger.consumed_quote_hashes(), now, AiFundVerificationPolicy::default());
+            let v = verify_private_ai_fund_quote(&cq, &creq, profile, tor, tor_active, &w.phase3_ledger.used_ephemeral_addresses(), &collect_known_public_eoas(rt, pub_addr.as_deref()), &w.phase3_ledger.consumed_quote_hashes(), now, AiFundVerificationPolicy::default());
             check_phase3_ok(v.approved, "Fail-closed Private AI funding verifier refused execution", &v.reasons)?;
             let hash = v.verified_quote_sha256.ok_or_else(|| AppError::SecurityProfileBlocked("Verified funding digest missing.".into()))?;
             let eph = v.normalized_ephemeral_address.ok_or_else(|| AppError::SecurityProfileBlocked("Verified ephemeral address missing.".into()))?;
@@ -1022,7 +1023,7 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
             let target = PathBuf::from(req.path.trim());
             if target.as_os_str().is_empty() { return Err(AppError::InvalidInput("Choose a destination file first.".into())); }
             let body = match req.format.as_str() { "csv" => format_activity_csv(&req.entries, req.include_unredacted), "json" => format_activity_receipt_json(&req.entries, req.include_unredacted)?, _ => return Err(AppError::InvalidInput("Export format must be 'csv' or 'json'.".into())) };
-            write_owner_only_atomically(&target, body.as_bytes()).map_err(|e| AppError::Storage(format!("Could not save export: {e}")))?;
+            crate::platform_io::write_export_atomically(&target, body.as_bytes()).map_err(|e| AppError::Storage(format!("Could not save export: {e}")))?;
             to_val(target.to_string_lossy().to_string())
         }
         "privateSwapQuote" | "fundAiQuote" => handle_phase3_quote(w, rt, op == "fundAiQuote", p).await,
