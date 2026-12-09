@@ -17,13 +17,20 @@ final class Updates: NSObject {
     nonisolated static func pausedTitle(for profile: SecurityProfile) -> String { profile.updatesPausedTitle }
 
     private let statusPresenter = UpdateStatusPresenter()
-    private lazy var userDriver = CloakUpdateUserDriver(hostBundle: .main, delegate: self, statusPresenter: statusPresenter)
+    private lazy var pqGate = SparklePQSessionGate(publicKeyBase64: Self.pinnedPQPublicKey(), logger: logger)
+    private lazy var userDriver = CloakUpdateUserDriver(hostBundle: .main, delegate: self, statusPresenter: statusPresenter, pqGate: pqGate)
     private lazy var updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: userDriver, delegate: self)
     private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "updates")
     private let updatesEnabled = !Places.isDev && Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil
     private static let savedAutoCheckKey = "cloak.updates.userChecksAutomatically"
     private var updaterStarted = false
     private var profileObserver: NSObjectProtocol?
+
+    private nonisolated static func pinnedPQPublicKey() -> String? {
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: "RegentsPQReleasePublicKey") as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
 
     private var profileAllowsClearnetUpdates: Bool { AppSettings.securityProfile(in: .standard) == .privateCloud }
 
@@ -109,7 +116,16 @@ extension Updates: @preconcurrency SPUUpdaterDelegate {
     func updaterMayCheck(forUpdates updater: SPUUpdater) -> Bool {
         updatesEnabled && profileAllowsClearnetUpdates
     }
+
+    func updater(_ updater: SPUUpdater, shouldProceedWithUpdate updateItem: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
+        try pqGate.validateEndpoint(for: updateItem)
+    }
+
+    func updater(_ updater: SPUUpdater, didDownloadUpdate item: SUAppcastItem) {
+        pqGate.verifyDownloadedArchive(for: item)
+    }
     func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        pqGate.reset()
         let error = error as NSError
         guard !(error.domain == SUSparkleErrorDomain && error.code == Int(SUError.noUpdateError.rawValue)) else { return }
         logger.error("update stopped: \(error.domain, privacy: .public) \(error.code, privacy: .public)")
@@ -126,12 +142,70 @@ extension Updates: @preconcurrency SPUStandardUserDriverDelegate {
     func standardUserDriverWillFinishUpdateSession() { AppWindow.leaveDock() }
 }
 
-private final class CloakUpdateUserDriver: SPUStandardUserDriver {
-    private let statusPresenter: UpdateStatusPresenter
+@MainActor
+private final class SparklePQSessionGate {
+    let publicKeyBase64: String?
+    private let logger: Logger, cacheRoot = SparklePQVerifier.sparkleCacheRoot()
+    private var manifest: SparklePQVerifier.VerifiedManifest?, archiveVerified = false, archiveFailure: Error?
+    init(publicKeyBase64: String?, logger: Logger) { self.publicKeyBase64 = publicKeyBase64; self.logger = logger }
+    var isEnforced: Bool { publicKeyBase64 != nil }
+    func reset() { manifest = nil; archiveVerified = false; archiveFailure = nil }
+    func validateEndpoint(for item: SUAppcastItem) throws {
+        guard isEnforced else { return }
+        do { _ = try SparklePQVerifier.parseReleaseEndpoint(from: item.fileURL) } catch {
+            logger.error("blocked untrusted Sparkle enclosure URL")
+            throw NSError(domain: "sh.regents.cloak.pq-update", code: 1, userInfo: [NSLocalizedDescriptionKey: error.localizedDescription])
+        }
+    }
+    func verifyBeforeDownload(item: SUAppcastItem) async -> Error? {
+        reset(); guard let key = publicKeyBase64 else { return nil }
+        let delta = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap { item.deltaUpdates?[$0]?.fileURL?.lastPathComponent }
+        do { manifest = try await SparklePQVerifier.verifyManifest(fileURL: item.fileURL, displayVersion: item.displayVersionString, build: item.versionString, deltaFilename: delta, publicKeyBase64: key); return nil }
+        catch { logger.error("ML-DSA-65 Stage 1 verification failed"); return error }
+    }
+    func verifyDownloadedArchive(for item: SUAppcastItem) {
+        guard isEnforced else { return }
+        guard let manifest, let name = item.fileURL?.lastPathComponent else { archiveVerified = false; archiveFailure = SparklePQVerifier.VerificationError.artifactNotFound("downloaded archive"); return }
+        do { _ = try SparklePQVerifier.verifyDownloadedArchive(filename: name, manifest: manifest, sparkleCacheRoot: cacheRoot); archiveVerified = true; archiveFailure = nil }
+        catch { archiveVerified = false; archiveFailure = error; logger.error("ML-DSA-65 Stage 2 archive verification failed") }
+    }
+    func verifyBeforeInstall() async -> Error? {
+        guard isEnforced else { return nil }
+        guard let manifest else { return SparklePQVerifier.VerificationError.signatureInvalid("missing verified release manifest") }
+        if let archiveFailure { return archiveFailure }
+        do { _ = try await SparklePQVerifier.verifyStagedAppBundle(manifest: manifest, sparkleCacheRoot: cacheRoot); return nil }
+        catch SparklePQVerifier.VerificationError.artifactNotFound where archiveVerified { return nil }
+        catch { logger.error("ML-DSA-65 Stage 3 pre-install verification failed"); return error }
+    }
+}
 
-    init(hostBundle: Bundle, delegate: (any SPUStandardUserDriverDelegate)?, statusPresenter: UpdateStatusPresenter) {
-        self.statusPresenter = statusPresenter
-        super.init(hostBundle: hostBundle, delegate: delegate)
+private final class CloakUpdateUserDriver: SPUStandardUserDriver {
+    private let statusPresenter: UpdateStatusPresenter, pqGate: SparklePQSessionGate
+    init(hostBundle: Bundle, delegate: (any SPUStandardUserDriverDelegate)?, statusPresenter: UpdateStatusPresenter, pqGate: SparklePQSessionGate) {
+        self.statusPresenter = statusPresenter; self.pqGate = pqGate; super.init(hostBundle: hostBundle, delegate: delegate)
+    }
+    private func superDismiss() { super.dismissUpdateInstallation() }
+    private func superShowFound(_ item: SUAppcastItem, _ state: SPUUserUpdateState, _ reply: @escaping @Sendable (SPUUserUpdateChoice) -> Void) { super.showUpdateFound(with: item, state: state, reply: reply) }
+    private func superShowReady(_ reply: @escaping @Sendable (SPUUserUpdateChoice) -> Void) { super.showReady(toInstallAndRelaunch: reply) }
+    override func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping @Sendable (SPUUserUpdateChoice) -> Void) {
+        let gate = pqGate, presenter = statusPresenter; nonisolated(unsafe) let driver = self, item = appcastItem, st = state
+        Task { @MainActor in
+            if let err = await gate.verifyBeforeDownload(item: item) {
+                driver.superDismiss()
+                presenter.show(title: "Update Blocked (ML-DSA-65 Check Failed)", message: "\(err.localizedDescription)\n\nCloak refused to download this update because its post-quantum signature failed verification.", notes: nil, changelogURL: Updates.changelogURL, onDismiss: { reply(.dismiss) }); return
+            }
+            driver.superShowFound(item, st, reply)
+        }
+    }
+    override func showReady(toInstallAndRelaunch reply: @escaping @Sendable (SPUUserUpdateChoice) -> Void) {
+        let gate = pqGate, presenter = statusPresenter; nonisolated(unsafe) let driver = self
+        Task { @MainActor in
+            if let err = await gate.verifyBeforeInstall() {
+                driver.superDismiss()
+                presenter.show(title: "Install Blocked (ML-DSA-65 Check Failed)", message: "\(err.localizedDescription)\n\nCloak blocked installation because the downloaded update failed post-quantum byte verification.", notes: nil, changelogURL: Updates.changelogURL, onDismiss: { reply(.dismiss) }); return
+            }
+            driver.superShowReady(reply)
+        }
     }
 
     override func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {

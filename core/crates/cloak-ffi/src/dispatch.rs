@@ -45,7 +45,7 @@ use cloak_core::surplus::{SurplusChatPolicy, SurplusEip3009Transfer, SurplusPaym
 use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, dispatch_taskmarket_mcp_tool, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, recommend_model_for_task_with_pins, taskmarket_agent_config_snippet, taskmarket_mcp_tool_definitions};
 use cloak_core::trust_bundle::{AttestationSummary, BuildPosture, ReceiptBundle, ReceiptEntry, formal_verification_catalog, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file};
 use cloak_core::vault::{VaultEntry, WalletRecoveryVault, derive_evm_address_from_key, is_valid_evm_address};
-use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, TargetShell};
+use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, PrimeModelProfile, TargetShell};
 use cloak_door::anthropic::AnthropicBridge;
 use cloak_door::decisions::{DecisionEngine, DecisionRequest};
 use cloak_door::failover::{ProviderHealth, classify_routing_outcome, select_auto_routes};
@@ -495,17 +495,21 @@ fn dispatch_agents_and_bridges(op: &str, params: Value) -> FfiResult {
         }
         "agents.wired_api_key" => { let p = ffi_params!(params; tool_id: String, home: PathBuf); Ok(json!({ "apiKey": AgentAutoWirer::wired_api_key(&p.tool_id, &p.home) })) }
         "agents.wire" => {
-            let p = ffi_params!(params; tool: DetectedCodingTool, api_key: String, base_url: String, openai_base_url: String, home: PathBuf, backup_dir: Option<PathBuf>, shell: Option<TargetShell>, data_dir: Option<PathBuf>, model_spec: Option<ConnectedAppModelSpec>);
+            let p = ffi_params!(params; tool: DetectedCodingTool, api_key: String, base_url: String, openai_base_url: String, home: PathBuf, backup_dir: Option<PathBuf>, shell: Option<TargetShell>, data_dir: Option<PathBuf>, model_spec: Option<ConnectedAppModelSpec>, prime_model: Option<PrimeModelProfile>);
             let resolved_spec = p.model_spec.or_else(|| {
                 let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
                 store.data.active_artifact_id.as_deref().and_then(|id| store.export_connected_app_spec(id))
             });
-            let res = AgentAutoWirer::wire_with_model_spec(
+            let res = AgentAutoWirer::wire_with_all_options(
                 &p.tool, &p.base_url, &p.openai_base_url, &p.api_key, &p.home,
                 p.backup_dir.as_deref(), p.shell.unwrap_or_else(TargetShell::current),
-                resolved_spec.as_ref(),
+                resolved_spec.as_ref(), p.prime_model.as_ref(),
             );
             val(res.map_err(|e| FfiError::failed("agent_error", e))?)
+        }
+        "agents.sync_prime_profile" => {
+            let p = ffi_params!(params; openai_base_url: String, prime_model: PrimeModelProfile, home: PathBuf, backup_dir: Option<PathBuf>);
+            Ok(json!({ "changed": AgentAutoWirer::sync_prime_agent_profile(&p.openai_base_url, &p.prime_model, &p.home, p.backup_dir.as_deref()).map_err(|e| FfiError::failed("agent_error", e))? }))
         }
         "agents.unwire" => {
             let p = ffi_params!(params; tool_id: String, home: PathBuf, backup_dir: Option<PathBuf>);

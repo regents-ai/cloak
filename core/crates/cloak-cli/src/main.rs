@@ -13,18 +13,19 @@ use cloak_core::{
     DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel,
     LocalFolderRagIndex, LocalToolDetector, MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision,
     MCPFirewallEngine, MCPFirewallPolicy, OpKind, PINNED_TAURI_UPDATER_PUBKEY, PermissionCenter,
-    PermissionDuration, PlatformKind, PrepareOpRequest, PrivacyShieldPolicy, PrivateInboxSource,
-    PrivateInboxStore, ReceiptBundleCheck, RegentsAccountManager, ScrubEngine, ScrubSecretHit,
-    SecretStore, SecurityProfile, SpendLedger, SpendPolicy, TaskCheckSpec, TaskFilter,
-    TaskmarketController, autofit_context_tokens, check_hyperv_preflight, check_model_updates,
-    constant_time_eq, control, default_models_dir, default_user_overrides_path,
-    delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib,
-    download_model_files_from_base, find_curated_model, formal_verification_catalog,
-    generate_app_api_key, is_valid_evm_address, load_curated_catalog, load_user_model_overrides,
-    local_weight_search_roots, locate_tor_binary, moe_offload_override_arg, parse_gguf_header_path,
-    parse_rich_task_detail, parse_rich_task_list, parse_usd_to_micro, recommend_model_for_task,
-    regents_account_trust_line, run_secret_firewall_demo, scan_installed_models, sha256_file_hex,
-    storage, verify_minisign_signature, verify_receipt_bundle_file, worker_sandbox_posture_summary,
+    PermissionDuration, PlatformKind, PrepareOpRequest, PrimeModelProfile, PrivacyShieldPolicy,
+    PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck, RegentsAccountManager, ScrubEngine,
+    ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy, TaskCheckSpec,
+    TaskFilter, TaskmarketController, autofit_context_tokens, check_hyperv_preflight,
+    check_model_updates, constant_time_eq, control, default_models_dir,
+    default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend,
+    detect_system_memory_gib, download_model_files_from_base, find_curated_model,
+    formal_verification_catalog, generate_app_api_key, is_valid_evm_address, load_curated_catalog,
+    load_user_model_overrides, local_weight_search_roots, locate_tor_binary,
+    moe_offload_override_arg, parse_gguf_header_path, parse_rich_task_detail, parse_rich_task_list,
+    parse_usd_to_micro, recommend_model_for_task, regents_account_trust_line,
+    run_secret_firewall_demo, scan_installed_models, sha256_file_hex, storage,
+    verify_minisign_signature, verify_receipt_bundle_file, worker_sandbox_posture_summary,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
@@ -749,7 +750,15 @@ fn run_agents(action: AgentsAction) -> CliRes {
             };
             let key = api_key.unwrap_or_else(generate_app_api_key);
             register_wired_app_key(&storage::default_data_dir(), &tool.name, &key).ctx("cloak agents wire")?;
-            let out = AgentAutoWirer::wire(&tool, &base, &format!("{base}/v1"), &key, &home, None).ctx("cloak agents wire")?;
+            let prime_profile = (tool.id == "prime-agent").then(|| {
+                let path = storage::default_config_dir().join("config.json");
+                if path.exists() { PrimeModelProfile::from_config(&CloakConfig::load_or_default(&path), None, false) }
+                else { PrimeModelProfile::conservative_fallback() }
+            });
+            let out = AgentAutoWirer::wire_with_options(
+                &tool, &base, &format!("{base}/v1"), &key,
+                &home, None, cloak_core::TargetShell::current(), prime_profile.as_ref(),
+            ).ctx("cloak agents wire")?;
             Ok(emit_json_or(json, &out, |o| {
                 println!("Wired {} ({})\n{}", o.tool_name, o.config_path, o.summary);
                 if let Some(hint) = &o.launch_hint { println!("Next: {hint}"); }

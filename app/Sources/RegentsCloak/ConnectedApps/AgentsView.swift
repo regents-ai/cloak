@@ -348,7 +348,8 @@ struct AgentsView: View {
             guard let pass = await door.add(tool.name) else { wireError = door.problem ?? "Couldn't issue a Cloak API key for \(tool.name)."; return }
             let createdID = door.apps.first { $0.matches(apiKey: pass) }?.id
             do {
-                lastWireOutcome = try AgentAutoWirer.wire(tool: tool, baseURL: door.baseURL, openAIBaseURL: door.address, apiKey: pass)
+                let primeModel = tool.id == "prime-agent" ? AppDelegate.current?.currentPrimeModelProfile() : nil
+                lastWireOutcome = try AgentAutoWirer.wire(tool: tool, baseURL: door.baseURL, openAIBaseURL: door.address, apiKey: pass, primeModel: primeModel)
                 wiredTools[tool.id] = WiredTool(registeredID: createdID)
             } catch {
                 // Roll back the freshly created AgentApp so a failed wire never leaves an orphan API key behind.

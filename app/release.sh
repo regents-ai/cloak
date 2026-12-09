@@ -288,10 +288,18 @@ EOF
 
 pq_key=$(plutil -extract pq_release_public_key raw app/release.json 2>/dev/null || true)
 if [ -n "$pq_key" ]; then
+	keychain_pq=$(swift app/pq-release-sign.swift public-key | tr -d '[:space:]')
+	if [ "$keychain_pq" != "$pq_key" ]; then
+		echo "Keychain ML-DSA-65 public key does not match pq_release_public_key in app/release.json." >&2
+		exit 1
+	fi
 	swift app/pq-release-sign.swift sign "$out/checksums.json" "$out/checksums.json.mldsa65.sig"
 	swift app/pq-release-sign.swift verify "$out/checksums.json" "$out/checksums.json.mldsa65.sig" "$pq_key"
 	swift app/pq-release-sign.swift sign "$out/SHA256SUMS.txt" "$out/SHA256SUMS.txt.mldsa65.sig"
 	swift app/pq-release-sign.swift verify "$out/SHA256SUMS.txt" "$out/SHA256SUMS.txt.mldsa65.sig" "$pq_key"
+elif [ "${CLOAK_ALLOW_UNSIGNED_PQ:-0}" != "1" ]; then
+	echo "pq_release_public_key is not set in app/release.json. Run app/scripts/setup-pq-release-key.sh (or set CLOAK_ALLOW_UNSIGNED_PQ=1 for dry-runs)." >&2
+	exit 1
 fi
 
 rm -rf "$work"

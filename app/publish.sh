@@ -58,6 +58,9 @@ codesign -dvv --strict "/Applications/Cloak.app"
 
 # 4. Verify Apple Notarization & Gatekeeper
 spctl --assess --type execute -vv "/Applications/Cloak.app"
+
+# 5. Verify FIPS 204 ML-DSA-65 release signature (once pq_release_public_key is pinned)
+"/Applications/Cloak.app/Contents/MacOS/cloak" verify-release --checksums ~/Downloads/checksums.json --signature ~/Downloads/checksums.json.mldsa65.sig --dmg ~/Downloads/Regents-Cloak-$tag.dmg
 \`\`\`
 EOF
 } > "$notes_out"
@@ -68,8 +71,14 @@ set -- \
 	"$out/appcast.xml" \
 	"$out/SHA256SUMS.txt" \
 	"$out/checksums.json"
+pq_key=$(plutil -extract pq_release_public_key raw app/release.json 2>/dev/null || true)
 for pq_sig in "$out/checksums.json.mldsa65.sig" "$out/SHA256SUMS.txt.mldsa65.sig"; do
-	[ -f "$pq_sig" ] && set -- "$@" "$pq_sig"
+	if [ -f "$pq_sig" ]; then
+		set -- "$@" "$pq_sig"
+	elif [ -n "$pq_key" ]; then
+		echo "Missing required ML-DSA-65 sidecar: $pq_sig (pq_release_public_key is set in app/release.json)." >&2
+		exit 1
+	fi
 done
 for delta in "$out"/*.delta; do
 	[ -f "$delta" ] && set -- "$@" "$delta"

@@ -201,6 +201,13 @@ extension AppDelegate {
                  AppSettings.standard.doorPort, Places.isWalletPreview && AppSettings.standard.doorPaused, self.door.apps)
             }) { turnDoor() }
         }
+        Task { [unowned self] in
+            for await _ in Observations({
+                (AppSettings.standard.doorPayment, AppSettings.standard.securityProfile, AppSettings.standard.answerModel,
+                 AppSettings.standard.nearModel, AppSettings.standard.veniceModel, AppSettings.standard.surplusModel,
+                 AppSettings.standard.doorModel, AppSettings.standard.doorPort, AppSettings.standard.externalLocalSelection, self.door.apps)
+            }) { syncPrimeAgentProfileIfWired() }
+        }
         Task { [supervisor] in
             for await _ in Observations({ (supervisor.phase == .running, AppSettings.standard.cover) }) { supervisor.syncCover() }
         }

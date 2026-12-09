@@ -74,10 +74,10 @@ use cloak_core::{
     ChainBalanceInputs, ChainBalanceSummary, CloakConfig, CloudSpendSummary, ConnectedAppPolicy, ConnectedAppRecord, CoverTrafficPolicy,
     CrossRailBridgePolicy, CrossRailBridgeViolation, DEFAULT_DOOR_PORT, DEFAULT_HUGGINGFACE_BASE_URL, DEFAULT_KV_CACHE_MAX_BYTES,
     EncryptedCredentialStore, EncryptedKvCache, EncryptedKvCacheStatus, HyperVGuestConfig, HyperVGuestSupervisor, KvCacheKeyMode,
-    LocalFolderRagIndex, LocalToolDetector, ModelError, ModelFileSpec, ModelUpdateInfo, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy,
-    RagWatcher, RedactionMap, RelayBridgeQuote, ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber,
-    TorManager, UserModelOverride, UserModelOverridesReport, WalletKind, autofit_context_tokens, check_model_updates, default_models_dir,
-    delete_model_files, delete_model_preserving_shared_sidecars, detect_system_memory_gib, export_spend_receipts_csv,
+    LocalFolderRagIndex, LocalToolDetector, ModelError, ModelFileSpec, ModelUpdateInfo, PrimeModelProfile, PrivacyShield, PrivacyShieldError,
+    PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote, ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch,
+    StreamingUnscrubber, TargetShell, TorManager, UserModelOverride, UserModelOverridesReport, WalletKind, autofit_context_tokens, check_model_updates,
+    default_models_dir, delete_model_files, delete_model_preserving_shared_sidecars, detect_system_memory_gib, export_spend_receipts_csv,
     export_spend_receipts_json, find_curated_model, format_diem, format_micro_usd, generate_app_api_key, inspect_adapter_on_disk,
     inspect_model_on_disk, is_safe_model_id, is_valid_evm_address, is_valid_relay_request_id, load_curated_catalog, load_user_model_overrides,
     moe_offload_override_arg, parse_gguf_header_path, recommended_for_hardware, scan_installed_models, sha256_hex, storage,
@@ -538,12 +538,36 @@ impl CloakRuntime {
         self.workspace_runs.invalidate();
         self.composite_upstream.sync_from_config(cfg);
         self.door_nudge.notify_one();
+        self.sync_prime_agent_if_wired(cfg);
         cfg.save(&self.config_path()).map_err(|_| AppError::Storage("Couldn't save your settings. Check free space, then try again.".into()))
     }
     fn update_and_save_cfg(&self, f: impl FnOnce(&mut CloakConfig)) -> Result<AppStateSnapshot, AppError> {
         let updated = self.door_state.update_config(f);
         self.save_config_and_sync(&updated)?;
         Ok(self.snapshot())
+    }
+    fn current_prime_model_profile(&self, cfg: &CloakConfig) -> PrimeModelProfile {
+        let prime_policy = self.door_state.list_apps().into_iter().find(|a| a.name == "Prime Agent").map(|a| a.policy);
+        let mut prof = PrimeModelProfile::from_config(
+            cfg,
+            prime_policy.as_ref().and_then(|p| p.route),
+            prime_policy.as_ref().is_some_and(|p| p.local_only),
+        );
+        if let Some(ov) = prime_policy.as_ref().and_then(|p| p.model_override.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+            let r = if prime_policy.as_ref().is_some_and(|p| p.local_only) || cfg.security_profile() == SecurityProfile::LocalOnly {
+                DoorRoute::Local
+            } else {
+                prime_policy.as_ref().and_then(|p| p.route).unwrap_or(cfg.default_route)
+            };
+            prof = PrimeModelProfile::from_route_and_model(r, Some(ov), Some(&cloak_core::SignedCatalog::bundled()));
+        }
+        prof
+    }
+    fn sync_prime_agent_if_wired(&self, cfg: &CloakConfig) {
+        let openai_url = format!("http://127.0.0.1:{}/v1", self.door_port());
+        let profile = self.current_prime_model_profile(cfg);
+        let backups = self.backups_dir();
+        let _ = AgentAutoWirer::sync_prime_agent_profile(&openai_url, &profile, &self.home_dir, Some(&backups));
     }
     fn save_apps_snapshot(&self, apps: &[ConnectedAppRecord]) -> Result<(), AppError> {
         platform_io::write_json(&self.apps_path(), &apps).map_err(|_| AppError::Storage("Couldn't save your connected apps. Check free space, then try again.".into()))
@@ -849,6 +873,7 @@ impl CloakRuntime {
         *g = records;
         self.door_state.set_app_policy(app_id, policy);
         self.door_nudge.notify_one();
+        self.sync_prime_agent_if_wired(&self.door_state.config());
         self.emit_apps_changed();
         Ok(())
     }
@@ -895,7 +920,8 @@ impl CloakRuntime {
         let record = ConnectedAppRecord::new(spec.name, &one_time_api_key);
         let pin_store = cloak_core::PinnedArtifactStore::open(&self.data_dir);
         let active_spec = pin_store.data.active_artifact_id.as_deref().and_then(|id| pin_store.export_connected_app_spec(id));
-        let outcome = AgentAutoWirer::wire_with_model_spec(&detected, &base_url, &openai_base_url, &one_time_api_key, &self.home_dir, Some(&self.backups_dir()), cloak_core::TargetShell::current(), active_spec.as_ref()).map_err(logged("apps", AppError::AgentWire))?;
+        let prime_profile = (spec.id == "prime-agent").then(|| self.current_prime_model_profile(&self.door_state.config()));
+        let outcome = AgentAutoWirer::wire_with_all_options(&detected, &base_url, &openai_base_url, &one_time_api_key, &self.home_dir, Some(&self.backups_dir()), cloak_core::TargetShell::current(), active_spec.as_ref(), prime_profile.as_ref()).map_err(logged("apps", AppError::AgentWire))?;
         let wsl_label = format!("{} (WSL2)", spec.name);
         let linked = self.tool_app_links.lock().ok().and_then(|m| m.get(spec.id).copied());
         let old_ids: Vec<Uuid> = {

@@ -81,8 +81,8 @@ pub use agent_task::{
     TaskLines, run_task,
 };
 pub use agents::{
-    AgentAutoWirer, AgentError, DetectedCodingTool, LocalToolDetector, TargetShell, ToolSpec,
-    WireOutcome, WiringMode,
+    AgentAutoWirer, AgentError, DetectedCodingTool, LocalToolDetector, PrimeModelCompat,
+    PrimeModelProfile, TargetShell, ToolSpec, WireOutcome, WiringMode,
 };
 pub use hermes::{
     HERMES_REMOTE_MCP_SAFE_TOOLS, HERMES_REMOTE_MCP_TOKEN_PREFIX, HERMES_SESSION_AFFINITY_HEADER,

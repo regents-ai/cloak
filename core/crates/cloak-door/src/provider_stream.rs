@@ -20,27 +20,14 @@ pub enum StreamEvent {
 
 /// Drives incremental OpenAI-compatible SSE bytes into [`StreamEvent`]s (text & reasoning alias restoration, never tool_calls).
 pub struct IncrementalSseTranslator {
-    parser: ChatStream,
-    unscrubber: Option<StreamingUnscrubber>,
-    reasoning_unscrubber: Option<StreamingUnscrubber>,
-    served_host: String,
-    started: bool,
-    finished: bool,
-    emitted_tool_state: Vec<(bool, usize)>,
+    parser: ChatStream, unscrubber: Option<StreamingUnscrubber>, reasoning_unscrubber: Option<StreamingUnscrubber>,
+    served_host: String, started: bool, finished: bool, emitted_tool_state: Vec<(bool, usize, usize)>,
 }
 
 impl IncrementalSseTranslator {
     pub fn new(served_host: impl Into<String>, model: Option<String>, redaction_map: Option<RedactionMap>) -> Self {
         let reasoning_unscrubber = redaction_map.clone().map(StreamingUnscrubber::new);
-        Self {
-            parser: ChatStream::new(model),
-            unscrubber: redaction_map.map(StreamingUnscrubber::new),
-            reasoning_unscrubber,
-            served_host: served_host.into(),
-            started: false,
-            finished: false,
-            emitted_tool_state: Vec::new(),
-        }
+        Self { parser: ChatStream::new(model), unscrubber: redaction_map.map(StreamingUnscrubber::new), reasoning_unscrubber, served_host: served_host.into(), started: false, finished: false, emitted_tool_state: Vec::new() }
     }
 
     pub fn is_finished(&self) -> bool { self.finished }
@@ -87,14 +74,14 @@ impl IncrementalSseTranslator {
                 }
                 for tc in self.parser.tool_calls() {
                     if tc.index > MAX_STREAM_TOOL_CALL_INDEX { continue; }
-                    if self.emitted_tool_state.len() <= tc.index {
-                        self.emitted_tool_state.resize(tc.index + 1, (false, 0));
-                    }
-                    let (header_emitted, prev_len) = self.emitted_tool_state[tc.index];
-                    if tc.arguments.len() > prev_len || (!header_emitted && (tc.id.is_some() || !tc.name.is_empty())) {
-                        let arguments_delta = tc.arguments[prev_len..].to_string();
-                        self.emitted_tool_state[tc.index] = (true, tc.arguments.len());
-                        out.push(StreamEvent::ToolCallDelta { index: tc.index, id: tc.id.clone(), name: (!tc.name.is_empty()).then(|| tc.name.clone()), arguments_delta });
+                    if self.emitted_tool_state.len() <= tc.index { self.emitted_tool_state.resize(tc.index + 1, (false, 0, 0)); }
+                    let (emitted_id, emitted_name_len, emitted_args_len) = self.emitted_tool_state[tc.index];
+                    let id_delta = (!emitted_id).then(|| tc.id.clone()).flatten();
+                    let name_delta = (tc.name.len() > emitted_name_len).then(|| tc.name[emitted_name_len..].to_string());
+                    let arguments_delta = if tc.arguments.len() > emitted_args_len { tc.arguments[emitted_args_len..].to_string() } else { String::new() };
+                    if id_delta.is_some() || name_delta.is_some() || !arguments_delta.is_empty() {
+                        self.emitted_tool_state[tc.index] = (emitted_id || id_delta.is_some(), tc.name.len(), tc.arguments.len());
+                        out.push(StreamEvent::ToolCallDelta { index: tc.index, id: id_delta, name: name_delta, arguments_delta });
                     }
                 }
                 if self.parser.normalized_usage() != prev_u.as_ref() && let Some(usage) = self.parser.normalized_usage().cloned() {
@@ -124,7 +111,17 @@ pub fn stream_error_event(err: &ChatStreamError) -> StreamEvent {
 pub fn encode_openai_sse_chunk(model: &str, ev: &StreamEvent) -> Option<String> {
     let payload: Value = match ev {
         StreamEvent::TextDelta { text } => json!({"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{"content":text},"finish_reason":null}]}),
-        StreamEvent::ToolCallDelta { index, id, name, arguments_delta } => json!({"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{"tool_calls":[{"index":index,"id":id,"type":"function","function":{"name":name,"arguments":arguments_delta}}]},"finish_reason":null}]}),
+        StreamEvent::ReasoningDelta { text } => json!({"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{"reasoning_content":text},"finish_reason":null}]}),
+        StreamEvent::ToolCallDelta { index, id, name, arguments_delta } => {
+            let mut fn_obj = serde_json::Map::new();
+            if let Some(n) = name { fn_obj.insert("name".into(), json!(n)); }
+            if !arguments_delta.is_empty() || (id.is_none() && name.is_none()) { fn_obj.insert("arguments".into(), json!(arguments_delta)); }
+            let mut tc_obj = serde_json::Map::new();
+            tc_obj.insert("index".into(), json!(index));
+            if let Some(i) = id { tc_obj.insert("id".into(), json!(i)); tc_obj.insert("type".into(), json!("function")); }
+            tc_obj.insert("function".into(), Value::Object(fn_obj));
+            json!({"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{"tool_calls":[Value::Object(tc_obj)]},"finish_reason":null}]})
+        }
         StreamEvent::Completed { finish_reason, usage, .. } => {
             let mut v = json!({"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish_reason}]});
             if let Some(u) = usage { v["usage"] = json!({"prompt_tokens":u.prompt_tokens,"completion_tokens":u.completion_tokens,"total_tokens":u.total_tokens}); }
