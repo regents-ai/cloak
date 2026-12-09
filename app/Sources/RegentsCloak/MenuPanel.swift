@@ -15,6 +15,7 @@ struct CloudCreditGlance: Equatable, Sendable {
 final class MenuPanelController: NSObject {
     struct Actions {
         let showChat: () -> Void
+        let showLocalWork: () -> Void
         let showConnectedApps: () -> Void
         let showLocalWorkspace: () -> Void
         let showShieldedWallet: () -> Void
@@ -365,6 +366,7 @@ private struct MenuPanelView: View {
                     dismiss(); actions.showFunds()
                 }
             }
+            MenuActionRow(title: "Work", symbol: "briefcase") { dismiss(); actions.showLocalWork() }
             MenuActionRow(title: "Connected Apps", symbol: "cable.connector") { dismiss(); actions.showConnectedApps() }
             if ShieldedWalletView.isAvailable {
                 MenuActionRow(title: "Private Funds", symbol: "lock.shield") { dismiss(); actions.showShieldedWallet() }
@@ -489,7 +491,6 @@ private struct MenuPanelView: View {
 
     private var footerRow: some View {
         HStack(spacing: 10) {
-            SkillPilotLink().font(.caption.weight(.medium))
             FooterLinkButton(title: "Welcome") { dismiss(); actions.showTour() }
             FooterLinkButton(title: "Updates") { dismiss(); actions.checkForUpdates() }
             FooterLinkButton(title: "Quit") { dismiss(); NSApp.terminate(nil) }

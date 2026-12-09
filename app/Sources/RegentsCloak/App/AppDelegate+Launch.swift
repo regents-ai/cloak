@@ -33,7 +33,7 @@ extension AppDelegate {
         door.setPaused(AppSettings.standard.doorPaused)
         menu = StatusMenu(
             supervisor: supervisor, download: download, settings: .standard, door: door, indicator: menuBarIndicator,
-            showChat: showChat, showConnectedApps: showAgents, showLocalWorkspace: showLocalWorkspace,
+            showChat: showChat, showLocalWork: { [unowned self] in self.showLocalWork() }, showConnectedApps: showAgents, showLocalWorkspace: showLocalWorkspace,
             showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showCloudAndFunds,
             showTour: showTour, showDetails: showDetails, showSettings: showSettings,
             showCommandWheel: { [unowned self] in self.presentCommandWheel() },

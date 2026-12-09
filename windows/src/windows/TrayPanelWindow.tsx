@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useState, type FormEvent, type ReactNode } f
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  Cable, ChevronRight, CircleArrowUp, Cloud, Compass, CreditCard, Laptop, LoaderCircle,
+  Briefcase, Cable, ChevronRight, CircleArrowUp, Cloud, Compass, CreditCard, Laptop, LoaderCircle,
   Lock, MemoryStick, MessageSquare, Pause, Play, Settings, ShieldAlert, TriangleAlert,
 } from "lucide-react";
 import {
@@ -73,7 +73,7 @@ export function TrayPanelWindow() {
   const cloudAllowed = state !== null && state.securityProfile !== "localOnly", spent = state ? spendLine(state) : null, blockedEntry = activity.find((e) => e.status === "blocked");
   const tiles: Array<{ Icon: typeof MessageSquare; title: string; screen: TrayScreen; wide?: boolean; show?: boolean }> = [
     { Icon: MessageSquare, title: "Open Chat", screen: "chat" }, { Icon: Laptop, title: "Local", screen: "local" }, { Icon: CreditCard, title: "Cloud AI", screen: "cloud", show: cloudAllowed },
-    { Icon: Cable, title: "Connected Apps", screen: "apps" }, { Icon: Lock, title: "Private Funds", screen: "privateFunds" }, { Icon: Settings, title: "Settings", screen: "settings", wide: !cloudAllowed },
+    { Icon: Briefcase, title: "Work", screen: "local-work" }, { Icon: Cable, title: "Connected Apps", screen: "apps" }, { Icon: Lock, title: "Private Funds", screen: "privateFunds" }, { Icon: Settings, title: "Settings", screen: "settings", wide: cloudAllowed },
   ];
 
   return (
@@ -127,7 +127,7 @@ export function TrayPanelWindow() {
         {draft.trim() ? <button type="submit" aria-label="Open Draft in Chat" className="cloak-icon-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-ink cursor-pointer"><CircleArrowUp aria-hidden="true" className="h-[18px] w-[18px]" /></button> : <span aria-hidden="true" className="w-[22px] shrink-0 text-center text-[12px] text-muted">↵</span>}
       </form>
       <footer className="flex h-10 shrink-0 items-center gap-2 border-t border-hairline px-3 text-[12px]">
-        <button type="button" onClick={() => openMain("tour")} className="rounded-[6px] px-2 py-1 font-medium text-sec cursor-pointer hover:bg-hover hover:text-ink">Tour</button>
+        <button type="button" onClick={() => openMain("tour")} className="rounded-[6px] px-2 py-1 font-medium text-sec cursor-pointer hover:bg-hover hover:text-ink">Welcome</button>
         <button type="button" onClick={() => openMain("updates")} className="rounded-[6px] px-2 py-1 font-medium text-sec cursor-pointer hover:bg-hover hover:text-ink">Updates</button>
         {problem ? <p role="alert" title={problem} className="min-w-0 flex-1 truncate text-right text-[11.5px] text-err">{problem}</p> : <span className="flex-1 text-right text-[11px] tabular-nums text-muted">{version}</span>}
       </footer>
