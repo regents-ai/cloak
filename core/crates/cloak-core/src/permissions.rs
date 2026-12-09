@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::ai_profile::AiProfileCategory;
 use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
+use crate::task_grant::{GrantDecision, GrantEvaluationRequest, TaskGrant};
 
 const MAX_PERMISSION_AUDIT_ENTRIES: usize = 300;
 
@@ -149,8 +150,10 @@ fn persist_json<T: Serialize>(path: &Path, val: &T) {
 
 pub struct PermissionCenter {
     grants_path: PathBuf,
+    task_grants_path: PathBuf,
     audit_path: PathBuf,
     grants: Vec<PermissionGrant>,
+    task_grants: Vec<TaskGrant>,
     audit: Vec<PermissionAuditEntry>,
     active_budget_holds: HashMap<Uuid, (Uuid, u64)>,
 }
@@ -158,10 +161,36 @@ pub struct PermissionCenter {
 impl PermissionCenter {
     pub fn open(data_dir: &Path) -> Self {
         let dir = data_dir.join("permissions");
-        let (grants_path, audit_path) = (dir.join("grants.json"), dir.join("audit.json"));
+        let (grants_path, task_grants_path, audit_path) = (dir.join("grants.json"), dir.join("task-grants.json"), dir.join("audit.json"));
         let grants = load_json_or_default(&grants_path);
+        let task_grants = load_json_or_default(&task_grants_path);
         let audit = load_json_or_default(&audit_path);
-        Self { grants_path, audit_path, grants, audit, active_budget_holds: HashMap::new() }
+        Self { grants_path, task_grants_path, audit_path, grants, task_grants, audit, active_budget_holds: HashMap::new() }
+    }
+
+    pub fn register_task_grant(&mut self, grant: TaskGrant) -> TaskGrant {
+        self.task_grants.retain(|g| g.grant_id != grant.grant_id);
+        self.task_grants.insert(0, grant.clone());
+        persist_json(&self.task_grants_path, &self.task_grants);
+        grant
+    }
+
+    pub fn list_task_grants(&self, now: DateTime<Utc>) -> Vec<TaskGrant> {
+        self.task_grants.iter().filter(|g| g.is_active(now)).cloned().collect()
+    }
+
+    pub fn revoke_task_grant(&mut self, grant_id: Uuid, now: DateTime<Utc>) -> bool {
+        let Some(g) = self.task_grants.iter_mut().find(|g| g.grant_id == grant_id) else { return false };
+        g.revoked_at = Some(now);
+        persist_json(&self.task_grants_path, &self.task_grants);
+        true
+    }
+
+    pub fn evaluate_task_grant(&self, grant_id: Uuid, req: &GrantEvaluationRequest, now: DateTime<Utc>) -> GrantDecision {
+        match self.task_grants.iter().find(|g| g.grant_id == grant_id) {
+            Some(g) => g.evaluate(req, now),
+            None => GrantDecision::Denied { code: "grant_not_found".into(), reason: "No matching task grant found.".into() },
+        }
     }
 
     pub fn list_active_grants(&mut self, now: DateTime<Utc>) -> Vec<PermissionGrant> {

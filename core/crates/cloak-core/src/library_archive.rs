@@ -118,24 +118,25 @@ fn map_source_to_mac_kind(source: &str) -> &'static str {
 
 fn map_route_to_mac(route: ProjectRoutePreference) -> &'static str {
     match route {
-        ProjectRoutePreference::KeepCurrent => "keepCurrent",
-        ProjectRoutePreference::Local => "local",
-        ProjectRoutePreference::Near => "near",
-        ProjectRoutePreference::Venice => "venice",
-        ProjectRoutePreference::Tempo => "boundless",
-        ProjectRoutePreference::Surplus => "surplus",
-        ProjectRoutePreference::Zkapi => "zkapi",
+        ProjectRoutePreference::KeepCurrent => "keepCurrent", ProjectRoutePreference::Local => "local",
+        ProjectRoutePreference::Near => "near", ProjectRoutePreference::Venice => "venice",
+        ProjectRoutePreference::Tempo => "boundless", ProjectRoutePreference::Surplus => "surplus",
+        ProjectRoutePreference::Zkapi => "zkapi", ProjectRoutePreference::PrimeInference => "primeInference",
+        ProjectRoutePreference::OpenRouter => "openRouter", ProjectRoutePreference::Engy => "engy",
+        ProjectRoutePreference::DeepInfra => "deepInfra", ProjectRoutePreference::AkashMl => "akashMl",
+        ProjectRoutePreference::Chutes => "chutes",
     }
 }
 
 fn parse_route_flexible(raw: Option<&str>) -> ProjectRoutePreference {
     match raw.unwrap_or("keepCurrent").trim() {
-        "local" => ProjectRoutePreference::Local,
-        "near" => ProjectRoutePreference::Near,
-        "venice" => ProjectRoutePreference::Venice,
-        "tempo" | "boundless" => ProjectRoutePreference::Tempo,
-        "surplus" => ProjectRoutePreference::Surplus,
-        "zkapi" => ProjectRoutePreference::Zkapi,
+        "local" => ProjectRoutePreference::Local, "near" => ProjectRoutePreference::Near,
+        "venice" => ProjectRoutePreference::Venice, "tempo" | "boundless" => ProjectRoutePreference::Tempo,
+        "surplus" => ProjectRoutePreference::Surplus, "zkapi" => ProjectRoutePreference::Zkapi,
+        "primeInference" | "prime_inference" | "prime" => ProjectRoutePreference::PrimeInference,
+        "openRouter" | "openrouter" => ProjectRoutePreference::OpenRouter,
+        "engy" => ProjectRoutePreference::Engy, "deepInfra" | "deepinfra" => ProjectRoutePreference::DeepInfra,
+        "akashMl" | "akashml" => ProjectRoutePreference::AkashMl, "chutes" => ProjectRoutePreference::Chutes,
         _ => ProjectRoutePreference::KeepCurrent,
     }
 }
@@ -275,6 +276,9 @@ fn decode_flexible_v2_payload(plaintext: &[u8]) -> Result<(Vec<StoredFile>, Inte
                         route: parse_route_flexible(str_field(p, "route")),
                         door_model_override: str_field(p, "doorModelOverride").unwrap_or("").into(),
                         local_notes: str_field(p, "localNotes").unwrap_or("").into(),
+                        escalation_policy: Default::default(), allowed_providers: Vec::new(),
+                        allowed_hosts: Vec::new(), retention_requirement: Default::default(),
+                        max_task_cost_micro_usd: None, pinned_model_ids: Default::default(),
                         created_at: parse_flexible_datetime(p.get("createdAt")),
                         updated_at: parse_flexible_datetime(p.get("updatedAt")),
                     })

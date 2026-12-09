@@ -1,0 +1,166 @@
+//! Bounded `TaskGrant` authority, crash-safe pre-dispatch `OperationJournal`,
+//! and local `ExecutionReceipt` model shared across Chat and CloakDoor.
+
+use std::{fs, path::PathBuf};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use crate::{cloud_usage::NormalizedTokenUsage, provider_registry::{PrivacyFactMatrix, ProviderId, RetentionPolicyKind, VerificationStatus}, storage::{make_owner_only_dir, write_owner_only_atomically}};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum EscalationPolicy { LocalOnly, #[default] AskBeforeCloud, AllowForProject, RequireVerifiedConfidential }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum TaskOperation { Chat, Tools, Compaction, Retrieval }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum RetentionRequirement { #[default] Any, ZeroRetentionContractOrBetter, ZeroRetentionVerifiedOnly }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum EvidenceRequirement { #[default] None, SignatureOrProof, HardwareAttestedVerified }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum GrantNetworkPolicy { #[default] AllowDirect, RequireTor }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)] #[serde(tag = "kind", content = "id", rename_all = "camelCase")]
+pub enum GrantCaller { NativeChat, App(Uuid) }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct TaskGrant {
+    pub grant_id: Uuid, pub authenticated_caller: GrantCaller, #[serde(default)] pub project_id: Option<Uuid>,
+    #[serde(default)] pub permitted_operations: Vec<TaskOperation>, #[serde(default)] pub allowed_providers: Vec<ProviderId>,
+    #[serde(default)] pub allowed_models: Vec<String>, #[serde(default)] pub allowed_hosts: Vec<String>,
+    #[serde(default)] pub allowed_gateways: Vec<String>, #[serde(default)] pub allowed_regions: Vec<String>,
+    #[serde(default)] pub retention_requirement: RetentionRequirement, #[serde(default)] pub evidence_requirement: EvidenceRequirement,
+    #[serde(default)] pub network_policy: GrantNetworkPolicy, pub max_cost_micro_usd: u64, #[serde(default)] pub spent_micro_usd: u64,
+    pub max_steps: u32, #[serde(default)] pub used_steps: u32, pub max_concurrency: u32,
+    pub expires_at: Option<DateTime<Utc>>, pub revoked_at: Option<DateTime<Utc>>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct GrantEvaluationRequest {
+    pub caller: GrantCaller, pub project_id: Option<Uuid>, pub operation: TaskOperation, pub provider: ProviderId,
+    pub model: String, pub host: Option<String>, pub gateway: Option<String>, pub region: Option<String>,
+    pub via_tor: bool, pub estimated_cost_micro_usd: u64, pub active_concurrency: u32, pub privacy_matrix: PrivacyFactMatrix,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(tag = "decision", rename_all = "camelCase")]
+pub enum GrantDecision { Allowed, Denied { code: String, reason: String } }
+
+impl TaskGrant {
+    pub fn is_active(&self, now: DateTime<Utc>) -> bool { self.revoked_at.is_none() && self.expires_at.is_none_or(|e| now < e) }
+    pub fn evaluate(&self, req: &GrantEvaluationRequest, now: DateTime<Utc>) -> GrantDecision {
+        let deny = |c: &str, r: &str| GrantDecision::Denied { code: c.into(), reason: r.into() };
+        let opt_match = |allow: &[String], got: Option<&str>| allow.is_empty() || got.is_some_and(|v| allow.iter().any(|a| a.eq_ignore_ascii_case(v)));
+        if self.revoked_at.is_some() { return deny("grant_revoked", "Task grant was revoked."); }
+        if self.expires_at.is_some_and(|e| now >= e) { return deny("grant_expired", "Task grant expired."); }
+        if self.authenticated_caller != req.caller { return deny("caller_mismatch", "Grant is bound to a different authenticated caller UUID."); }
+        if let Some(pid) = self.project_id && req.project_id != Some(pid) { return deny("project_mismatch", "Grant is restricted to a different project."); }
+        if !self.permitted_operations.is_empty() && !self.permitted_operations.contains(&req.operation) { return deny("operation_not_permitted", "Operation is outside this task grant."); }
+        if !self.allowed_providers.is_empty() && !self.allowed_providers.contains(&req.provider) { return deny("provider_not_allowed", "Provider is not in the grant's allowlist."); }
+        if !opt_match(&self.allowed_models, Some(&req.model)) { return deny("model_not_allowed", "Model is not in the grant's allowlist."); }
+        if !opt_match(&self.allowed_hosts, req.host.as_deref()) { return deny("host_not_allowed", "Serving host is outside approved host allowlist."); }
+        if !opt_match(&self.allowed_gateways, req.gateway.as_deref()) { return deny("gateway_not_allowed", "Gateway is outside approved gateway allowlist."); }
+        if !opt_match(&self.allowed_regions, req.region.as_deref()) { return deny("region_not_allowed", "Region is outside approved regions."); }
+        if self.network_policy == GrantNetworkPolicy::RequireTor && !req.via_tor { return deny("tor_required", "Task grant requires Tor transport."); }
+        let ret_min = match self.retention_requirement { RetentionRequirement::Any => 0, RetentionRequirement::ZeroRetentionContractOrBetter => RetentionPolicyKind::ZeroRetentionContract.strength_rank(), RetentionRequirement::ZeroRetentionVerifiedOnly => RetentionPolicyKind::ZeroRetentionVerified.strength_rank() };
+        if req.privacy_matrix.retention_policy.kind.strength_rank() < ret_min { return deny("retention_insufficient", "Provider retention policy does not satisfy this grant."); }
+        let ev_min = match self.evidence_requirement { EvidenceRequirement::None => 0, EvidenceRequirement::SignatureOrProof => VerificationStatus::ProofReceivedUnverified.assurance_rank(), EvidenceRequirement::HardwareAttestedVerified => VerificationStatus::HardwareAttestedVerified.assurance_rank() };
+        if req.privacy_matrix.verification_status.assurance_rank() < ev_min { return deny("evidence_insufficient", "Provider verification status does not satisfy this grant."); }
+        if self.used_steps >= self.max_steps { return deny("max_steps_exceeded", "Task grant step limit reached."); }
+        if req.active_concurrency >= self.max_concurrency { return deny("max_concurrency_exceeded", "Task grant concurrency limit reached."); }
+        if self.spent_micro_usd.saturating_add(req.estimated_cost_micro_usd) > self.max_cost_micro_usd { return deny("max_cost_exceeded", "Task grant cost ceiling would be exceeded."); }
+        GrantDecision::Allowed
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum OperationState { NotSent, Accepted, Streaming, Completed, CancellationRequested, Cancelled, OutcomeUnknown }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum CostStatus { Settled, Estimated, CostPending, OutcomeUnknown }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct OperationRecord {
+    pub operation_id: Uuid, pub grant_id: Option<Uuid>, pub provider: ProviderId, pub state: OperationState,
+    pub cost_status: CostStatus, pub reservation_id: Option<Uuid>, pub prompt_sha256: String,
+    pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc>,
+}
+
+/// Persisted pre-dispatch journal: crash/restart promotes in-flight rows to `OutcomeUnknown` + `CostPending`.
+pub struct OperationJournal { path: Option<PathBuf>, records: Vec<OperationRecord> }
+impl OperationJournal {
+    pub fn in_memory() -> Self { Self { path: None, records: Vec::new() } }
+    pub fn open(path: PathBuf) -> Self {
+        let mut records: Vec<OperationRecord> = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let (now, mut changed) = (Utc::now(), false);
+        for rec in &mut records {
+            if matches!(rec.state, OperationState::Accepted | OperationState::Streaming | OperationState::CancellationRequested) {
+                rec.state = OperationState::OutcomeUnknown; rec.cost_status = CostStatus::CostPending; rec.updated_at = now; changed = true;
+            }
+        }
+        let j = Self { path: Some(path), records };
+        if changed { let _ = j.persist(); }
+        j
+    }
+    pub fn active_count_for_grant(&self, grant_id: Uuid) -> u32 {
+        self.records.iter().filter(|r| r.grant_id == Some(grant_id) && matches!(r.state, OperationState::NotSent | OperationState::Accepted | OperationState::Streaming | OperationState::CancellationRequested)).count() as u32
+    }
+    pub fn begin(&mut self, grant_id: Option<Uuid>, provider: ProviderId, reservation_id: Option<Uuid>, prompt_sha256: String, now: DateTime<Utc>) -> Result<OperationRecord, String> {
+        let rec = OperationRecord { operation_id: Uuid::new_v4(), grant_id, provider, state: OperationState::NotSent, cost_status: CostStatus::CostPending, reservation_id, prompt_sha256, created_at: now, updated_at: now };
+        self.records.insert(0, rec.clone()); self.records.truncate(500); self.persist()?; Ok(rec)
+    }
+    pub fn transition(&mut self, operation_id: Uuid, state: OperationState, cost_status: Option<CostStatus>, now: DateTime<Utc>) -> Result<bool, String> {
+        let Some(rec) = self.records.iter_mut().find(|r| r.operation_id == operation_id) else { return Ok(false); };
+        rec.state = state; if let Some(cs) = cost_status { rec.cost_status = cs; } rec.updated_at = now; self.persist()?; Ok(true)
+    }
+    pub fn records(&self) -> &[OperationRecord] { &self.records }
+    fn persist(&self) -> Result<(), String> {
+        let Some(ref path) = self.path else { return Ok(()); };
+        if let Some(p) = path.parent() { let _ = make_owner_only_dir(p); }
+        write_owner_only_atomically(path, &serde_json::to_vec_pretty(&self.records).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(tag = "status", rename_all = "camelCase")]
+pub enum EvidenceStatus { Verified { kind: String, detail: String }, ProofReceivedUnverified { kind: String, note: String }, None }
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct DataReleaseSummary { pub masked_entity_count: usize, pub masked_kinds: Vec<String>, pub rewritten_locally: bool, pub included_attachments: bool, pub included_tools: bool }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct ExecutionReceipt {
+    pub operation_id: Uuid, pub grant_id: Option<Uuid>, pub caller: GrantCaller, pub project_id: Option<Uuid>,
+    pub provider: ProviderId, pub requested_model: String, pub served_model_version: Option<String>,
+    pub gateway_id: Option<String>, pub serving_host: String, pub policy_decision: String,
+    pub privacy_facts: PrivacyFactMatrix, pub data_release_summary: DataReleaseSummary, pub evidence_status: EvidenceStatus,
+    pub usage: NormalizedTokenUsage, pub cost_micro_usd: Option<u64>, pub cost_status: CostStatus,
+    pub upstream_request_id: Option<String>, pub completion_status: OperationState, pub recorded_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider_registry::ProviderRegistry;
+    #[test]
+    fn task_grant_enforces_caller_uuid_hosts_retention_concurrency_and_cost() {
+        let (now, app_id) = (Utc::now(), Uuid::new_v4());
+        let or_matrix = ProviderRegistry::bundled().get("openrouter").unwrap().privacy_matrix.clone();
+        let grant = TaskGrant {
+            grant_id: Uuid::new_v4(), authenticated_caller: GrantCaller::App(app_id), project_id: None,
+            permitted_operations: vec![TaskOperation::Chat], allowed_providers: vec![ProviderId::OpenRouter],
+            allowed_models: vec!["anthropic/claude-sonnet-4.5".into()], allowed_hosts: vec!["anthropic".into()],
+            allowed_gateways: vec!["openrouter".into()], allowed_regions: vec![], retention_requirement: RetentionRequirement::Any,
+            evidence_requirement: EvidenceRequirement::None, network_policy: GrantNetworkPolicy::AllowDirect,
+            max_cost_micro_usd: 500_000, spent_micro_usd: 100_000, max_steps: 5, used_steps: 0, max_concurrency: 2, expires_at: None, revoked_at: None,
+        };
+        let req = GrantEvaluationRequest {
+            caller: GrantCaller::App(app_id), project_id: None, operation: TaskOperation::Chat, provider: ProviderId::OpenRouter,
+            model: "anthropic/claude-sonnet-4.5".into(), host: Some("anthropic".into()), gateway: Some("openrouter".into()), region: None,
+            via_tor: false, estimated_cost_micro_usd: 100_000, active_concurrency: 1, privacy_matrix: or_matrix,
+        };
+        assert_eq!(grant.evaluate(&req, now), GrantDecision::Allowed);
+        let mut wrong = req.clone(); wrong.caller = GrantCaller::App(Uuid::new_v4());
+        assert!(matches!(grant.evaluate(&wrong, now), GrantDecision::Denied { code, .. } if code == "caller_mismatch"));
+        let mut par = req.clone(); par.active_concurrency = 2;
+        assert!(matches!(grant.evaluate(&par, now), GrantDecision::Denied { code, .. } if code == "max_concurrency_exceeded"));
+        let mut strict = grant.clone(); strict.retention_requirement = RetentionRequirement::ZeroRetentionVerifiedOnly;
+        assert!(matches!(strict.evaluate(&req, now), GrantDecision::Denied { code, .. } if code == "retention_insufficient"));
+    }
+    #[test]
+    fn operation_journal_recovers_in_flight_rows_to_outcome_unknown_without_replay() {
+        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("ops.json"); let now = Utc::now();
+        { let mut j = OperationJournal::open(path.clone()); let r = j.begin(None, ProviderId::PrimeInference, None, "abc".into(), now).unwrap(); j.transition(r.operation_id, OperationState::Streaming, None, now).unwrap(); }
+        let rec = OperationJournal::open(path);
+        assert_eq!((rec.records()[0].state, rec.records()[0].cost_status), (OperationState::OutcomeUnknown, CostStatus::CostPending));
+    }
+}

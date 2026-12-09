@@ -37,6 +37,7 @@ use crate::error::DoorFailure;
 use crate::failover::ProviderHealth;
 use crate::hold::{self, Pricing};
 use crate::local_server::{LocalLoopbackClient, LocalServerError, is_loopback_url};
+use crate::provider_stream::StreamEvent;
 use crate::responses::ResponsesBridge;
 use crate::rewrite::RewriteStop;
 
@@ -51,6 +52,29 @@ pub type Reworder = Arc<dyn Fn(Vec<String>) -> BoxFuture<'static, Result<Vec<Str
 pub trait UpstreamAdapter: Send + Sync {
     fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
     fn complete<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
+    /// Optional true incremental streaming path; defaults to converting `complete()` into events.
+    fn complete_stream<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str, redaction_map: Option<RedactionMap>) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
+        Box::pin(async move {
+            let raw = self.complete(route, openai_body, identity).await?;
+            let (final_bytes, _) = match redaction_map {
+                Some(ref m) => PrivacyShield::restore_completion_json(&raw, m),
+                None => (raw, 0),
+            };
+            let parsed: Value = serde_json::from_slice(&final_bytes).map_err(|_| DoorFailure::invalid_upstream())?;
+            let text = parsed.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").to_string();
+            let finish = parsed.pointer("/choices/0/finish_reason").and_then(Value::as_str).unwrap_or("stop").to_string();
+            let usage = parsed.get("usage").and_then(cloak_core::NormalizedTokenUsage::from_usage_value);
+            let (tx, rx) = mpsc::channel(8);
+            let _ = tx.send(StreamEvent::Started {
+                upstream_request_id: parsed.get("id").and_then(Value::as_str).map(str::to_string),
+                served_host: route.destination_host().into(),
+                model_version: parsed.get("model").and_then(Value::as_str).map(str::to_string),
+            }).await;
+            if !text.is_empty() { let _ = tx.send(StreamEvent::TextDelta { text }).await; }
+            let _ = tx.send(StreamEvent::Completed { finish_reason: finish, usage, cost: None, tool_calls: Vec::new() }).await;
+            Ok(rx)
+        })
+    }
     fn embeddings<'a>(&'a self, route: DoorRoute, _openai_body: Vec<u8>) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
             Err(DoorFailure::new(
@@ -233,6 +257,11 @@ impl DoorState {
 
     fn app_local_only(&self, app_id: Uuid) -> bool { self.app_policy(app_id).is_some_and(|p| p.local_only) }
 
+    pub fn invalidate_models_cache(&self, route: Option<DoorRoute>) {
+        let mut g = self.inner.lock().unwrap();
+        match route { Some(r) => { g.models_cache.remove(&r); } None => g.models_cache.clear() }
+    }
+
     async fn models(&self, route: DoorRoute) -> Result<Vec<u8>, DoorFailure> {
         if let Some(list) = self.inner.lock().unwrap().models_cache.get(&route).filter(|(at, _)| at.elapsed() < MODELS_CACHE_TTL).map(|(_, l)| l.clone()) {
             return Ok(list);
@@ -315,6 +344,9 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
         DoorRoute::Local => "local_unavailable", DoorRoute::Near => "near_unavailable",
         DoorRoute::Venice => "venice_unavailable", DoorRoute::Tempo => "tempo_unavailable",
         DoorRoute::Surplus => "surplus_unavailable", DoorRoute::Zkapi => "zkapi_unavailable",
+        DoorRoute::PrimeInference => "prime_unavailable", DoorRoute::OpenRouter => "openrouter_unavailable",
+        DoorRoute::Engy => "engy_unavailable", DoorRoute::DeepInfra => "deepinfra_unavailable",
+        DoorRoute::AkashMl => "akashml_unavailable", DoorRoute::Chutes => "chutes_unavailable",
     }
 }
 
@@ -349,6 +381,10 @@ fn effective_model(route: DoorRoute, ordered: &[String], forced: Option<&str>, a
         DoorRoute::Near => pick.ok_or_else(|| miss("near_unavailable", "NEAR AI Gateway lists no models right now.")),
         DoorRoute::Venice => pick.ok_or_else(|| miss("venice_unavailable", "Venice lists no private models right now.")),
         DoorRoute::Surplus => pick.ok_or_else(|| miss("surplus_unavailable", "Surplus Intelligence lists no models right now.")),
+        DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
+        | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => {
+            pick.ok_or_else(|| miss(unavailable_code(route), &format!("{} lists no models right now.", route.provider_name())))
+        }
         DoorRoute::Tempo | DoorRoute::Zkapi if anthropic => pick.ok_or_else(|| DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", "The provider lists no models right now.")),
         DoorRoute::Tempo | DoorRoute::Zkapi => Err(DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", format!("The provider has no model {asked}."))),
     }
@@ -971,7 +1007,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     let pricing = Pricing::in_list(&list, &model);
 
     let mut reservation_id = None;
-    let _open_hold;
+    let mut open_hold: Option<OpenHold> = None;
     let mut perm_hold: Option<OpenPermissionHold> = None;
     if route.uses_spend_ledger() {
         let perm_rem = admitted.app_id().and_then(|id| state.context_backend.get().and_then(|b| b.active_inference_budget_remaining_micro_usd(id)));
@@ -988,6 +1024,12 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 (DoorRoute::Venice, VenicePays::Wallet) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "venice", "USDC"),
                 (DoorRoute::Surplus, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "surplus", "USDC"),
                 (DoorRoute::Near, _) => (SpendFundingKind::AccountCredit, None, "near", "NEAR credits"),
+                (DoorRoute::PrimeInference, _) => (SpendFundingKind::AccountCredit, None, "prime_inference", "Prime credits"),
+                (DoorRoute::OpenRouter, _) => (SpendFundingKind::AccountCredit, None, "openrouter", "OpenRouter credits"),
+                (DoorRoute::Engy, _) => (SpendFundingKind::AccountCredit, None, "engy", "Engy credits"),
+                (DoorRoute::DeepInfra, _) => (SpendFundingKind::AccountCredit, None, "deepinfra", "DeepInfra credits"),
+                (DoorRoute::AkashMl, _) => (SpendFundingKind::AccountCredit, None, "akashml", "AkashML credits"),
+                (DoorRoute::Chutes, _) => (SpendFundingKind::AccountCredit, None, "chutes", "Chutes credits"),
                 (DoorRoute::Tempo | DoorRoute::Local, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Tempo), "boundless", "USDC.e"),
             };
             let policy = g.config.spend_policy.clone();
@@ -1029,7 +1071,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                     }
                 }
                 reservation_id = Some(id);
-                _open_hold = OpenHold { state: state.clone(), id };
+                open_hold = Some(OpenHold { state: state.clone(), id });
             }
             SpendDecision::IdempotentReplay { .. } => return DoorFailure::new(StatusCode::CONFLICT, "duplicate_request", "This payment authorization was already settled.").into_http_response(anthropic),
             SpendDecision::Rejected(rej) => {
@@ -1055,6 +1097,76 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         if let Some(ref mut ph) = perm_hold { ph.release(); }
         log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
         return err.into_http_response(anthropic);
+    }
+
+    let is_streaming_compat = streaming && matches!(wire, WireFormat::ChatCompletions) && matches!(route, DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes);
+    if is_streaming_compat {
+        let map = shield_policy.mask_entities.then(|| state.inner.lock().unwrap().redaction_maps.get(&admitted.id).cloned()).flatten();
+        let mut rx = match state.upstream.complete_stream(route, outbound_bytes, &identity, map).await {
+            Ok(rx) => rx,
+            Err(err) => {
+                let uncharged = hold::nothing_charged(&err);
+                if let Some(res_id) = reservation_id { let mut g = state.inner.lock().unwrap(); if uncharged { g.spend_ledger.release(res_id, true); } else { g.spend_ledger.mark_ambiguous(res_id); } }
+                if let Some(ref mut ph) = perm_hold { if uncharged { ph.release(); } else { ph.charge_ambiguous(); } }
+                state.record_outcome(route, Some(err.code));
+                log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), format!("Upstream error ({}).", err.code), started);
+                return err.into_http_response(anthropic);
+            }
+        };
+        let (tx, body_rx) = mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(32);
+        let (st, m_id, m_lbl, ep) = (state.clone(), model.clone(), model_label.clone(), endpoint.to_string());
+        tokio::spawn(async move {
+            let _hold = open_hold;
+            let mut ph = perm_hold;
+            let mut settled = false;
+            while let Some(ev) = rx.recv().await {
+                if let StreamEvent::Completed { ref usage, .. } = ev {
+                    if let Some(res_id) = reservation_id {
+                        let synth = serde_json::to_vec(&json!({"usage": usage.as_ref().map(|u| json!({"prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens}))})).unwrap_or_default();
+                        let mut g = st.inner.lock().unwrap();
+                        match hold::charge_detailed(&synth, pricing, route) {
+                            hold::ChargeOutcome::Reported { compute_micro_usd, diem_micro_usd, usd_micro_usd } => {
+                                g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Reported), diem_micro_usd, usd_micro_usd);
+                                if let Some(ref mut h) = ph { h.settle(compute_micro_usd); }
+                            }
+                            hold::ChargeOutcome::Estimated { compute_micro_usd } => {
+                                g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Estimated), None, None);
+                                if let Some(ref mut h) = ph { h.settle(compute_micro_usd); }
+                            }
+                            hold::ChargeOutcome::Unknown => {
+                                g.spend_ledger.mark_ambiguous_with_source(res_id, SpendCostSource::Unknown);
+                                if let Some(ref mut h) = ph { h.charge_ambiguous(); }
+                            }
+                        }
+                    }
+                    st.record_outcome(route, None);
+                    st.record_activity(ActivityEntryDto {
+                        id: Uuid::new_v4(), timestamp: Utc::now(), app_id: admitted.app_id(), app_name: admitted.name.clone(),
+                        route, model: Some(m_lbl.clone()), endpoint: ep.clone(), stage: "answered".into(), status_code: 200,
+                        shielded_count: masked_count, restored_count: 0, blocked_secret_kinds: Vec::new(), error_code: None,
+                        summary: format!("Streamed via {} ({masked_count} masked).", route.provider_name()), duration_ms: started.elapsed().as_millis() as u64,
+                    });
+                    settled = true;
+                }
+                if let Some(frame) = crate::provider_stream::encode_openai_sse_chunk(&m_id, &ev) && tx.send(Ok(bytes::Bytes::from(frame))).await.is_err() { break; }
+            }
+            if !settled {
+                if let Some(res_id) = reservation_id { st.inner.lock().unwrap().spend_ledger.mark_ambiguous_with_source(res_id, SpendCostSource::Unknown); }
+                if let Some(ref mut h) = ph { h.charge_ambiguous(); }
+            }
+        });
+        struct RxStream(mpsc::Receiver<Result<bytes::Bytes, std::io::Error>>);
+        impl futures_core::Stream for RxStream {
+            type Item = Result<bytes::Bytes, std::io::Error>;
+            fn poll_next(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> { self.0.poll_recv(cx) }
+        }
+        let mut resp = Response::new(Body::from_stream(RxStream(body_rx)));
+        let h = resp.headers_mut();
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        if degraded_reason.is_some() { h.insert(axum::http::header::HeaderName::from_static("x-cloak-privacy-mode"), HeaderValue::from_static("degraded-regex-only")); }
+        return resp;
     }
 
     let raw_completion = match state.upstream.complete(route, outbound_bytes, &identity).await {
@@ -1543,5 +1655,42 @@ mod tests {
         assert_eq!(post_json("/v1/embeddings", r#"{"model":"nomic-embed","input":"AKIAIOSFODNN7EXAMPLE"}"#).await.unwrap().status(), 400);
         srv.shutdown().await;
         lh.abort();
+    }
+
+    #[tokio::test]
+    async fn new_routes_blocked_under_local_and_anon_profiles_and_stream_incrementally() {
+        let up = Arc::new(MockUpstream::listing(&["m-1"], &[]));
+        let state = DoorState::new(CloakConfig::default(), SpendLedger::in_memory(), up.clone());
+        let created = state.create_app("Agent");
+        let (key, app_id) = (created.one_time_api_key, created.app.id);
+        let srv = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let new_routes = [DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes];
+        for profile in [SecurityProfile::LocalOnly, SecurityProfile::AnonCloud] {
+            state.update_config(|c| c.set_security_profile(profile));
+            for route in new_routes {
+                let mut p = state.list_apps()[0].policy.clone(); p.local_only = false; p.route = Some(route);
+                state.set_app_policy(app_id, p);
+                let (st, body) = ask_door(&srv, &key, "m-1").await;
+                assert_eq!(st, StatusCode::FORBIDDEN, "profile={profile:?} route={route:?}");
+                assert!(body.contains("security_profile_blocked"));
+            }
+        }
+        assert_eq!(up.calls.load(Ordering::SeqCst), 0);
+        // Under PrivateCloud, streaming chat completion on a new compat route streams live SSE with alias restoration.
+        state.set_reworder(Arc::new(|t| Box::pin(async move { Ok(t) })));
+        state.update_config(|c| c.set_security_profile(SecurityProfile::PrivateCloud));
+        let mut p = state.list_apps()[0].policy.clone(); p.local_only = false; p.route = Some(DoorRoute::PrimeInference);
+        state.set_app_policy(app_id, p);
+        state.invalidate_models_cache(Some(DoorRoute::PrimeInference));
+        let resp = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
+            .body(r#"{"model":"m-1","stream":true,"messages":[{"role":"user","content":"Email bob@example.com"}]}"#)
+            .send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert!(resp.headers().get("content-type").unwrap().to_str().unwrap().starts_with("text/event-stream"));
+        let sse = resp.text().await.unwrap();
+        assert!(sse.contains("bob@example.com") && sse.contains("data: [DONE]"));
+        srv.shutdown().await;
     }
 }

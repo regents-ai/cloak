@@ -67,6 +67,47 @@ const SURPLUS_HEADERS: [&str; 9] = [
     "authorization", "content-type", "accept", "payment-signature",
     "x-si-require", "x-si-route-objective", "x-si-route-tolerance-pct", "x-si-support-hint", "x-min-discount",
 ];
+
+struct ProviderProxySpec {
+    id: &'static str,
+    origin: &'static str,
+    label: &'static str,
+    headers: &'static [&'static str],
+    paths: &'static [&'static str],
+}
+
+const PROVIDER_PROXY_SPECS: &[ProviderProxySpec] = &[
+    ProviderProxySpec {
+        id: "prime_inference", origin: "https://api.pinference.ai", label: "Prime Inference's",
+        headers: &["authorization", "content-type", "accept", "x-prime-team-id"],
+        paths: &["/api/v1/models", "/api/v1/chat/completions"],
+    },
+    ProviderProxySpec {
+        id: "openrouter", origin: "https://openrouter.ai", label: "OpenRouter's",
+        headers: &["authorization", "content-type", "accept", "http-referer", "x-title"],
+        paths: &["/api/v1/models", "/api/v1/providers", "/api/v1/chat/completions", "/api/v1/key", "/api/v1/auth/keys", "/api/v1/generation"],
+    },
+    ProviderProxySpec {
+        id: "engy", origin: "https://api.engy.ai", label: "Engy's",
+        headers: &["authorization", "content-type", "accept", "x-engy-region", "x-engy-zdr", "x-engy-proof"],
+        paths: &["/v1/models", "/v1/chat/completions"],
+    },
+    ProviderProxySpec {
+        id: "deepinfra", origin: "https://api.deepinfra.com", label: "DeepInfra's",
+        headers: &["authorization", "content-type", "accept"],
+        paths: &["/v1/openai/models", "/v1/openai/chat/completions"],
+    },
+    ProviderProxySpec {
+        id: "akashml", origin: "https://api.akashml.com", label: "AkashML's",
+        headers: &["authorization", "content-type", "accept"],
+        paths: &["/v1/models", "/v1/chat/completions"],
+    },
+    ProviderProxySpec {
+        id: "chutes", origin: "https://llm.chutes.ai", label: "Chutes'",
+        headers: &["authorization", "content-type", "accept", "x-chutes-instance-id", "x-chutes-nonce"],
+        paths: &["/v1/models", "/v1/chat/completions", "/v1/e2ee/"],
+    },
+];
 const VENICE_SIGN_IN: &str = "api.venice.ai wants you to sign in with your Ethereum account:\n";
 const BASE_USDC: Address = address!("833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
 const BASE_VVV: Address = address!("acfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf");
@@ -211,6 +252,11 @@ pub enum Request {
     VeniceFunds { address: Address },
     VeniceTokens { address: Address },
     Surplus(Surplus),
+    ProviderProxy {
+        provider: String,
+        #[serde(flatten)]
+        proxy: HttpProxy,
+    },
     SurplusPermit2Status { address: Address },
     SurplusPaymentNonceStatus { address: Address, scheme: String, nonce: String },
     SurplusPermit2Approve { key: B256, amount: Amount },
@@ -298,6 +344,7 @@ impl Request {
             Self::VeniceFunds { .. } => "venice_funds",
             Self::VeniceTokens { .. } => "venice_tokens",
             Self::Surplus(_) => "surplus",
+            Self::ProviderProxy { .. } => "provider_proxy",
             Self::SurplusPermit2Status { .. } => "surplus_permit2_status",
             Self::SurplusPaymentNonceStatus { .. } => "surplus_payment_nonce_status",
             Self::SurplusPermit2Approve { .. } => "surplus_permit2_approve",
@@ -640,6 +687,15 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
         Request::Withdraw { key, deposit } => withdraw(network, key, deposit).await,
         Request::Venice(req) => req.run_proxy(network, frames, &network.venice, "Venice's", &VENICE_HEADERS, |_, p| p.starts_with("/api/v1/")).await,
         Request::Surplus(req) => req.run_proxy(network, frames, &network.surplus, "Surplus Intelligence's", &SURPLUS_HEADERS, is_allowed_surplus_path).await,
+        Request::ProviderProxy { provider, proxy } => {
+            let spec = PROVIDER_PROXY_SPECS.iter().find(|s| s.id == provider)
+                .ok_or_else(|| Stop::failed("unknown provider proxy target"))?;
+            proxy.run_proxy(network, frames, spec.origin, spec.label, spec.headers, |raw, path| {
+                let lower = raw.to_ascii_lowercase();
+                !lower.contains("..") && !lower.contains("%2e") && !lower.contains("%2f") && !lower.contains('\\')
+                    && spec.paths.iter().any(|p| path == *p || path.starts_with(p))
+            }).await
+        }
         Request::SurplusPermit2Status { address } => surplus_permit2_status(network, address).await,
         Request::SurplusPaymentNonceStatus { address, scheme, nonce } => surplus_payment_nonce_status(network, address, &scheme, &nonce).await,
         Request::SurplusPermit2Approve { key, amount } => surplus_permit2_approve(network, key, amount).await,
@@ -1535,5 +1591,25 @@ mod tests {
         assert!(is_root_key_retired_error("server returned custom error 0x5eb7b9770000000000000000000000001111111111111111111111111111111111111111"));
         assert!(is_root_key_retired_error("Tempo rejected transaction: root key retired"));
         assert!(!is_root_key_retired_error("execution reverted: insufficient balance"));
+    }
+
+    #[tokio::test]
+    async fn provider_proxy_spec_enforces_origin_path_and_header_allowlists() {
+        let (sender, _other) = test_stream_pair();
+        let frames = Arc::new(Mutex::new(Frames::new(sender)));
+        let net = Network::direct();
+        let id = "a".repeat(64);
+        let req = Request::ProviderProxy { provider: "evil".into(), proxy: HttpProxy { method: VeniceMethod::Get, url: "https://evil.com/v1/models".into(), headers: BTreeMap::new(), body: None, identity: id.clone() } };
+        assert!(run(&net, req, Arc::clone(&frames)).await.is_err());
+        for (url, hdrs) in [
+            ("https://evil.example/api/v1/models", BTreeMap::new()),
+            ("https://api.pinference.ai/api/v1/../admin", BTreeMap::new()),
+            ("https://api.pinference.ai/api/v1/models%2f..%2fsecret", BTreeMap::new()),
+            ("https://api.pinference.ai/api/v1/models", BTreeMap::from([("cookie".into(), "a=b".into())])),
+        ] {
+            let req = Request::ProviderProxy { provider: "prime_inference".into(), proxy: HttpProxy { method: VeniceMethod::Get, url: url.into(), headers: hdrs, body: None, identity: id.clone() } };
+            assert!(run(&net, req, Arc::clone(&frames)).await.is_err(), "should reject {url}");
+        }
+        assert_eq!(PROVIDER_PROXY_SPECS.len(), 6);
     }
 }

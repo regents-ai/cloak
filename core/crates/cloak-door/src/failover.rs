@@ -21,9 +21,11 @@ fn rest_after(route: DoorRoute, code: &str) -> Option<Duration> {
     match (route, code) {
         (DoorRoute::Near | DoorRoute::Venice, _) => Some(OUTAGE),
         (DoorRoute::Surplus, "insufficient_funds" | "surplus_wallet_required" | "surplus_cap_exceeded")
-        | (DoorRoute::Tempo, "insufficient_funds")
+        | (DoorRoute::Tempo | DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes, "insufficient_funds")
         | (DoorRoute::Zkapi, "funding_required") => Some(NO_FUNDS),
         (DoorRoute::Surplus, "surplus_unreachable" | "surplus_failed" | "tor_down")
+        | (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes,
+            "provider_unreachable" | "provider_upstream_error" | "provider_unavailable" | "tor_down" | "tor_exit_blocked" | "rate_limited")
         | (DoorRoute::Tempo, "tor_down" | "tor_exit_blocked" | "sender_failed" | "deposit_persist_failed" | "invalid_upstream_response")
         | (DoorRoute::Zkapi, "model_budget_unavailable" | "tor_down" | "provider_failed" | "zkapi_failed" | "zkapi_task_failed"
             | "pay_frame_too_large" | "pay_stream_closed" | "pay_frame_error" | "pay_invalid_held" | "pay_invalid_answer" | "pay_unknown_frame") => Some(OUTAGE),

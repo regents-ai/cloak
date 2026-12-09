@@ -80,6 +80,114 @@ fn funding_for(paid_with_key: bool) -> CloudFundingKind {
     if paid_with_key { CloudFundingKind::AccountCredit } else { CloudFundingKind::WalletPayment }
 }
 
+/// Normalized per-turn token counts preserving cached prompt & reasoning tokens without double counting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedTokenUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub completion_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub cached_prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub total_tokens: Option<u64>,
+    #[serde(default = "default_true")] pub cached_included_in_prompt: bool,
+    #[serde(default = "default_true")] pub reasoning_included_in_completion: bool,
+}
+
+fn default_true() -> bool { true }
+
+impl NormalizedTokenUsage {
+    pub fn from_usage_value(u: &Value) -> Option<Self> {
+        let prompt_tokens = u.get("prompt_tokens").or_else(|| u.get("input_tokens")).and_then(Value::as_u64);
+        let completion_tokens = u.get("completion_tokens").or_else(|| u.get("output_tokens")).and_then(Value::as_u64);
+        let cached_prompt_tokens = u.pointer("/prompt_tokens_details/cached_tokens")
+            .or_else(|| u.get("cache_read_input_tokens")).and_then(Value::as_u64);
+        let reasoning_tokens = u.pointer("/completion_tokens_details/reasoning_tokens")
+            .or_else(|| u.get("reasoning_tokens")).and_then(Value::as_u64);
+        let total_tokens = u.get("total_tokens").and_then(Value::as_u64).or_else(|| sum_opt_u64(prompt_tokens, completion_tokens));
+        (prompt_tokens.is_some() || completion_tokens.is_some() || total_tokens.is_some()).then_some(Self {
+            prompt_tokens, completion_tokens, cached_prompt_tokens, reasoning_tokens, total_tokens,
+            cached_included_in_prompt: u.get("cache_read_input_tokens").is_none(),
+            reasoning_included_in_completion: true,
+        })
+    }
+
+    pub fn uncached_prompt_tokens(&self) -> u64 {
+        let p = self.prompt_tokens.unwrap_or(0);
+        if self.cached_included_in_prompt { p.saturating_sub(self.cached_prompt_tokens.unwrap_or(0)) } else { p }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPricingSpec {
+    pub input_usd_per_mtok: Option<f64>,
+    pub output_usd_per_mtok: Option<f64>,
+    pub cached_input_usd_per_mtok: Option<f64>,
+}
+
+pub trait UsageAccountant: Send + Sync {
+    fn normalize_usage(
+        &self, response_json: Option<&Value>, stream_usage: Option<&NormalizedTokenUsage>,
+        pricing: Option<&ModelPricingSpec>, interrupted: bool,
+    ) -> CloudUsageReceipt;
+}
+
+pub struct StandardUsageAccountant {
+    pub funding_kind: CloudFundingKind,
+    pub rail_label: String,
+    pub metering_delay_warning: bool,
+}
+
+impl UsageAccountant for StandardUsageAccountant {
+    fn normalize_usage(
+        &self, response_json: Option<&Value>, stream_usage: Option<&NormalizedTokenUsage>,
+        pricing: Option<&ModelPricingSpec>, interrupted: bool,
+    ) -> CloudUsageReceipt {
+        let usage = stream_usage.cloned()
+            .or_else(|| response_json.and_then(|v| v.get("usage")).and_then(NormalizedTokenUsage::from_usage_value))
+            .unwrap_or_default();
+        let req_id = response_json.and_then(|v| v.get("id")).and_then(Value::as_str).map(str::to_string);
+        let reported_usd = response_json
+            .and_then(|v| v.pointer("/usage/cost").or_else(|| v.pointer("/cost/usd")).or_else(|| v.get("cost")))
+            .and_then(|v| json_f64(Some(v))).filter(|&n| n >= 0.0)
+            .map(|n| (n * 1_000_000.0).round() as u64);
+        if interrupted {
+            let mut r = CloudUsageReceipt::unresolved(self.funding_kind, self.rail_label.clone(),
+                "Stopped or interrupted before completion — provider cost pending/unresolved.", usage.prompt_tokens, usage.completion_tokens);
+            r.cached_input_tokens = usage.cached_prompt_tokens;
+            r.reasoning_tokens = usage.reasoning_tokens;
+            r.upstream_request_id = req_id;
+            r.cancellation_confirmed = Some(false);
+            r.metering_delay_warning = self.metering_delay_warning;
+            return r;
+        }
+        let (cost_source, status, compute) = if let Some(micro) = reported_usd {
+            (CloudCostSource::Reported, CloudUsageStatus::Settled, Some(micro))
+        } else if let Some(p) = pricing
+            && let (Some(in_r), Some(out_r)) = (p.input_usd_per_mtok, p.output_usd_per_mtok)
+            && (usage.prompt_tokens.unwrap_or(0) > 0 || usage.completion_tokens.unwrap_or(0) > 0)
+        {
+            let cached_rate = p.cached_input_usd_per_mtok.unwrap_or(in_r);
+            let micro = (usage.uncached_prompt_tokens() as f64 * in_r
+                + usage.cached_prompt_tokens.unwrap_or(0) as f64 * cached_rate
+                + usage.completion_tokens.unwrap_or(0) as f64 * out_r).ceil().max(1.0) as u64;
+            (CloudCostSource::Estimated, CloudUsageStatus::Estimated, Some(micro))
+        } else {
+            (CloudCostSource::Unknown, CloudUsageStatus::Unresolved, None)
+        };
+        CloudUsageReceipt {
+            funding_kind: self.funding_kind, cost_source, status,
+            prompt_tokens: usage.prompt_tokens, completion_tokens: usage.completion_tokens, total_tokens: usage.total_tokens,
+            cached_input_tokens: usage.cached_prompt_tokens, reasoning_tokens: usage.reasoning_tokens,
+            compute_value_micro_usd: compute, diem_credits_micro_usd: None,
+            usd_credits_micro_usd: (self.funding_kind == CloudFundingKind::AccountCredit).then_some(compute).flatten(),
+            eth_spent_gwei: None, rail_label: Some(self.rail_label.clone()),
+            note: (status == CloudUsageStatus::Unresolved).then(|| "Provider omitted cost/pricing for this turn.".into()),
+            upstream_request_id: req_id, cancellation_confirmed: None, metering_delay_warning: self.metering_delay_warning,
+        }
+    }
+}
+
 /// Normalized per-turn cloud usage & cost receipt shared across Native Chat,
 /// Connected Apps, Funds Activity analytics, and tamper-evident receipt bundles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +202,10 @@ pub struct CloudUsageReceipt {
     pub completion_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "computeValueMicroUSD", alias = "computeValueMicroUsd")]
     pub compute_value_micro_usd: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "diemCreditsMicroUSD", alias = "diemCreditsMicroUsd")]
@@ -106,6 +218,12 @@ pub struct CloudUsageReceipt {
     pub rail_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancellation_confirmed: Option<bool>,
+    #[serde(default)]
+    pub metering_delay_warning: bool,
 }
 
 impl CloudUsageReceipt {
@@ -134,6 +252,8 @@ impl CloudUsageReceipt {
             prompt_tokens,
             completion_tokens,
             total_tokens: sum_opt_u64(prompt_tokens, completion_tokens),
+            cached_input_tokens: None,
+            reasoning_tokens: None,
             compute_value_micro_usd: has_reported.then(|| sum_opt_u64(usd_micro, diem_micro)).flatten(),
             diem_credits_micro_usd: has_reported.then_some(diem_micro).flatten(),
             usd_credits_micro_usd: (has_reported && paid_with_key).then_some(usd_micro).flatten(),
@@ -146,6 +266,9 @@ impl CloudUsageReceipt {
             } else {
                 None
             },
+            upstream_request_id: None,
+            cancellation_confirmed: interrupted.then_some(false),
+            metering_delay_warning: false,
         }
     }
 
@@ -170,12 +293,17 @@ impl CloudUsageReceipt {
             prompt_tokens,
             completion_tokens,
             total_tokens: sum_opt_u64(prompt_tokens, completion_tokens),
+            cached_input_tokens: None,
+            reasoning_tokens: None,
             compute_value_micro_usd: cost,
             diem_credits_micro_usd: None,
             usd_credits_micro_usd: paid_with_key.then_some(cost).flatten(),
             eth_spent_gwei: None,
             rail_label: Some(rail.into()),
             note: receipt.savings_usd.as_ref().map(|s| format!("Saved {s} vs list price")),
+            upstream_request_id: None,
+            cancellation_confirmed: None,
+            metering_delay_warning: false,
         }
     }
 
@@ -194,12 +322,17 @@ impl CloudUsageReceipt {
             prompt_tokens,
             completion_tokens,
             total_tokens: sum_opt_u64(prompt_tokens, completion_tokens),
+            cached_input_tokens: None,
+            reasoning_tokens: None,
             compute_value_micro_usd: None,
             diem_credits_micro_usd: None,
             usd_credits_micro_usd: None,
             eth_spent_gwei: None,
             rail_label: Some(rail_label.into()),
             note: Some(note.into()),
+            upstream_request_id: None,
+            cancellation_confirmed: None,
+            metering_delay_warning: false,
         }
     }
 

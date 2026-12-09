@@ -12,6 +12,8 @@ pub mod failover;
 mod hold;
 pub mod llama_runtime;
 pub mod local_server;
+pub mod openai_compat;
+pub mod provider_stream;
 pub mod responses;
 pub mod rewrite;
 pub mod sender;
@@ -19,7 +21,9 @@ pub mod server;
 pub mod zkapi;
 
 pub use anthropic::{AnthropicBridge, TranslatedAnthropic};
-pub use chat_stream::{ChatStreamError, StreamedReply, Tokens, VeniceCost};
+pub use chat_stream::{ChatStreamError, StreamToolCall, StreamedReply, Tokens, VeniceCost};
+pub use openai_compat::{CompatTransport, DispatchOutcome, OpenAiCompatAdapter, OpenAiCompatHooks, build_pinned_direct_client, default_http_error};
+pub use provider_stream::{IncrementalSseTranslator, StreamEvent, encode_openai_sse_chunk, failure_to_stream_event, stream_error_event};
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, NEAR_KEY_WORDS, NearAskStop,
     NearAttestationProof, NearCompletionResult, NearResponseSignature, NearRoute,

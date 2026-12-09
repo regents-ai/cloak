@@ -13,6 +13,7 @@ base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 cloak-core = { path = "../cloak-core" }
+futures-core = "0.3"
 hex.workspace = true
 http.workspace = true
 rand.workspace = true

@@ -1,10 +1,14 @@
 //! Saved project profiles (`CloakChat/ProjectProfile.swift`, plan row 25).
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::provider_registry::ProviderId;
 use crate::security_profile::DoorRoute;
+use crate::task_grant::{EscalationPolicy, RetentionRequirement};
 
 /// Maximum character length kept for a project's local-only notes.
 pub const PROJECT_LOCAL_NOTES_LIMIT: usize = 1_500;
@@ -14,25 +18,20 @@ pub const PROJECT_LOCAL_NOTES_LIMIT: usize = 1_500;
 pub enum ProjectRoutePreference {
     #[default]
     KeepCurrent,
-    Local,
-    Near,
-    Venice,
-    Tempo,
-    Surplus,
-    Zkapi,
+    Local, Near, Venice, Tempo, Surplus, Zkapi,
+    PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Chutes,
 }
 
 impl ProjectRoutePreference {
     pub fn door_route(self) -> Option<DoorRoute> {
-        match self {
-            Self::KeepCurrent => None,
-            Self::Local => Some(DoorRoute::Local),
-            Self::Near => Some(DoorRoute::Near),
-            Self::Venice => Some(DoorRoute::Venice),
-            Self::Tempo => Some(DoorRoute::Tempo),
-            Self::Surplus => Some(DoorRoute::Surplus),
-            Self::Zkapi => Some(DoorRoute::Zkapi),
-        }
+        Some(match self {
+            Self::KeepCurrent => return None,
+            Self::Local => DoorRoute::Local, Self::Near => DoorRoute::Near, Self::Venice => DoorRoute::Venice,
+            Self::Tempo => DoorRoute::Tempo, Self::Surplus => DoorRoute::Surplus, Self::Zkapi => DoorRoute::Zkapi,
+            Self::PrimeInference => DoorRoute::PrimeInference, Self::OpenRouter => DoorRoute::OpenRouter,
+            Self::Engy => DoorRoute::Engy, Self::DeepInfra => DoorRoute::DeepInfra,
+            Self::AkashMl => DoorRoute::AkashMl, Self::Chutes => DoorRoute::Chutes,
+        })
     }
 }
 
@@ -51,6 +50,18 @@ pub struct ProjectProfile {
     pub door_model_override: String,
     #[serde(default)]
     pub local_notes: String,
+    #[serde(default)]
+    pub escalation_policy: EscalationPolicy,
+    #[serde(default)]
+    pub allowed_providers: Vec<ProviderId>,
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+    #[serde(default)]
+    pub retention_requirement: RetentionRequirement,
+    #[serde(default)]
+    pub max_task_cost_micro_usd: Option<u64>,
+    #[serde(default)]
+    pub pinned_model_ids: BTreeMap<String, String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -105,6 +116,8 @@ mod tests {
             approved_folders: vec!["/docs".into(), "/docs".into(), " ".into()],
             private_terms: "ProjectX, AcmeCorp".into(), route: ProjectRoutePreference::Near,
             door_model_override: " qwen3 ".into(), local_notes: "a".repeat(PROJECT_LOCAL_NOTES_LIMIT + 100),
+            escalation_policy: EscalationPolicy::AskBeforeCloud, allowed_providers: vec![], allowed_hosts: vec![],
+            retention_requirement: RetentionRequirement::Any, max_task_cost_micro_usd: None, pinned_model_ids: BTreeMap::new(),
             created_at: now, updated_at: now,
         }.normalized();
         assert_eq!((profile.name.as_str(), profile.door_model_override.as_str(), profile.local_notes.chars().count()), ("Apollo", "qwen3", PROJECT_LOCAL_NOTES_LIMIT));

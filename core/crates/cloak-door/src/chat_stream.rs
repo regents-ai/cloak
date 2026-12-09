@@ -1,5 +1,8 @@
-//! Streaming SSE parser for OpenAI-compatible chat completions (including Venice dual-currency `cost`).
+//! Hardened streaming SSE parser for OpenAI-compatible chat completions:
+//! supports `tool_calls` delta accumulation, `reasoning_content`, trailing usage chunks,
+//! inline HTTP `200` error frames, duplicate `[DONE]` dedup, and empty-reply detection.
 
+use cloak_core::NormalizedTokenUsage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -12,7 +15,9 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn from_usage(usage: &Value) -> Option<Self> {
-        Some(Self { input: usage.get("prompt_tokens")?.as_u64()?, output: usage.get("completion_tokens")?.as_u64()? })
+        let input = usage.get("prompt_tokens").or_else(|| usage.get("input_tokens"))?.as_u64()?;
+        let output = usage.get("completion_tokens").or_else(|| usage.get("output_tokens"))?.as_u64()?;
+        Some(Self { input, output })
     }
 }
 
@@ -51,11 +56,26 @@ impl VeniceCost {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamToolCall {
+    pub index: usize,
+    pub id: Option<String>,
+    pub kind: String,
+    pub name: String,
+    pub arguments: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamedReply {
     pub text: String,
+    pub reasoning_text: String,
+    pub tool_calls: Vec<StreamToolCall>,
+    pub finish_reason: Option<String>,
     pub tokens: Option<Tokens>,
+    pub normalized_usage: Option<NormalizedTokenUsage>,
     pub cost: Option<VeniceCost>,
+    pub upstream_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -64,6 +84,10 @@ pub enum ChatStreamError {
     Unreadable,
     #[error("the provider ended the reply: {0}")]
     Failed(String),
+    #[error("the provider blocked the reply with content_filter")]
+    ContentFiltered,
+    #[error("the provider returned an empty reply")]
+    EmptyReply,
     #[error("the reply broke off before it finished")]
     Unfinished,
     #[error("the reply came from a different model")]
@@ -85,31 +109,59 @@ pub(crate) async fn read_chat_stream(
     model: Option<&str>,
     mut on_text: impl FnMut(&str),
 ) -> Result<StreamedReply, ChatStreamError> {
-    let mut stream = ChatStream { model: model.map(str::to_string), ..ChatStream::default() };
+    let mut stream = ChatStream::new(model.map(str::to_string));
     while let Some(bytes) = body.next_piece().await? {
         let piece = stream.push(&bytes)?;
         if !piece.is_empty() { on_text(&piece); }
         if stream.done { break; }
     }
-    stream.done
-        .then_some(StreamedReply { text: stream.text, tokens: stream.tokens, cost: stream.cost })
-        .ok_or(ChatStreamError::Unfinished)
+    if !stream.done { return Err(ChatStreamError::Unfinished); }
+    if stream.text.trim().is_empty() && stream.tool_calls.is_empty() && stream.reasoning_text.trim().is_empty() {
+        return Err(ChatStreamError::EmptyReply);
+    }
+    Ok(StreamedReply {
+        text: stream.text,
+        reasoning_text: stream.reasoning_text,
+        tool_calls: stream.tool_calls,
+        finish_reason: stream.finish,
+        tokens: stream.tokens,
+        normalized_usage: stream.normalized_usage,
+        cost: stream.cost,
+        upstream_id: stream.upstream_id,
+    })
 }
 
 #[derive(Debug, Default)]
-struct ChatStream {
+pub(crate) struct ChatStream {
     model: Option<String>,
+    observed_model: Option<String>,
+    upstream_id: Option<String>,
+    seen_chunk: bool,
     line: Vec<u8>,
     data: Vec<String>,
     text: String,
+    reasoning_text: String,
+    tool_calls: Vec<StreamToolCall>,
     finish: Option<String>,
     tokens: Option<Tokens>,
+    normalized_usage: Option<NormalizedTokenUsage>,
     cost: Option<VeniceCost>,
     done: bool,
 }
 
 impl ChatStream {
-    fn push(&mut self, bytes: &[u8]) -> Result<String, ChatStreamError> {
+    pub fn new(model: Option<String>) -> Self { Self { model, ..Self::default() } }
+    pub fn is_done(&self) -> bool { self.done }
+    pub fn seen_any_chunk(&self) -> bool { self.seen_chunk }
+    pub fn upstream_id(&self) -> Option<&str> { self.upstream_id.as_deref() }
+    pub fn observed_model(&self) -> Option<&str> { self.observed_model.as_deref() }
+    pub fn finish_reason(&self) -> Option<&str> { self.finish.as_deref() }
+    pub fn reasoning_text(&self) -> &str { &self.reasoning_text }
+    pub fn tool_calls(&self) -> &[StreamToolCall] { &self.tool_calls }
+    pub fn normalized_usage(&self) -> Option<&NormalizedTokenUsage> { self.normalized_usage.as_ref() }
+    pub fn cost(&self) -> Option<VeniceCost> { self.cost }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Result<String, ChatStreamError> {
         let mut piece = String::new();
         for &byte in bytes {
             if self.done { break; }
@@ -132,15 +184,24 @@ impl ChatStream {
 
     fn event(&mut self, event: &str) -> Result<String, ChatStreamError> {
         if event == "[DONE]" {
+            if self.done { return Ok(String::new()); }
             return match self.finish.as_deref() {
-                Some("stop" | "length") => { self.done = true; Ok(String::new()) }
+                Some("stop" | "length" | "tool_calls") => { self.done = true; Ok(String::new()) }
+                Some("content_filter") => Err(ChatStreamError::ContentFiltered),
                 other => Err(ChatStreamError::Failed(format!("finish reason {}", other.unwrap_or("missing")))),
             };
         }
         let chunk: Value = serde_json::from_str(event).map_err(|_| ChatStreamError::Unreadable)?;
+        self.seen_chunk = true;
         if let Some(err) = chunk.get("error") {
             let said = err.get("message").or_else(|| err.get("code")).and_then(Value::as_str).unwrap_or("the provider sent an error");
             return Err(ChatStreamError::Failed(said.to_string()));
+        }
+        if self.upstream_id.is_none() && let Some(id) = chunk.get("id").and_then(Value::as_str) {
+            self.upstream_id = Some(id.to_string());
+        }
+        if let Some(named) = chunk.get("model").and_then(Value::as_str) {
+            self.observed_model = Some(named.to_string());
         }
         if let Some(asked) = &self.model {
             match chunk.get("model") {
@@ -153,9 +214,28 @@ impl ChatStream {
         let mut piece = String::new();
         for choice in chunk.get("choices").and_then(Value::as_array).into_iter().flatten() {
             if let Some(c) = choice.pointer("/delta/content").and_then(Value::as_str) { piece.push_str(c); }
+            if let Some(r) = choice.pointer("/delta/reasoning_content").or_else(|| choice.pointer("/delta/reasoning")).and_then(Value::as_str) {
+                self.reasoning_text.push_str(r);
+            }
+            if let Some(tcs) = choice.pointer("/delta/tool_calls").and_then(Value::as_array) {
+                for tc in tcs {
+                    let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(self.tool_calls.len() as u64) as usize;
+                    while self.tool_calls.len() <= idx {
+                        self.tool_calls.push(StreamToolCall { index: self.tool_calls.len(), id: None, kind: "function".into(), name: String::new(), arguments: String::new() });
+                    }
+                    let slot = &mut self.tool_calls[idx];
+                    if let Some(id) = tc.get("id").and_then(Value::as_str) { slot.id = Some(id.to_string()); }
+                    if let Some(t) = tc.get("type").and_then(Value::as_str) { slot.kind = t.to_string(); }
+                    if let Some(n) = tc.pointer("/function/name").and_then(Value::as_str) { slot.name.push_str(n); }
+                    if let Some(a) = tc.pointer("/function/arguments").and_then(Value::as_str) { slot.arguments.push_str(a); }
+                }
+            }
             if let Some(r) = choice.get("finish_reason").and_then(Value::as_str) { self.finish = Some(r.to_string()); }
         }
-        if let Some(tokens) = chunk.get("usage").and_then(Tokens::from_usage) { self.tokens = Some(tokens); }
+        if let Some(u) = chunk.get("usage") {
+            if let Some(tokens) = Tokens::from_usage(u) { self.tokens = Some(tokens); }
+            if let Some(norm) = NormalizedTokenUsage::from_usage_value(u) { self.normalized_usage = Some(norm); }
+        }
         if let Some(cost) = chunk.get("cost").and_then(VeniceCost::from_value) { self.cost = Some(cost); }
         self.text.push_str(&piece);
         Ok(piece)
@@ -200,15 +280,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reply_that_breaks_off_or_fails_is_not_an_answer() {
-        assert_eq!(read_chat_stream(response("data: {\"choices\":[{\"delta\":{\"content\":\"Grüß\"}}]}\n\n"), None, |_| {}).await, Err(ChatStreamError::Unfinished));
-        for body in [
-            "data: {\"choices\":[{\"delta\":{\"content\":\"Grüß\"},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
+    async fn handles_tool_calls_trailing_usage_reasoning_content_filter_and_empty_reply() {
+        let tc = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"NYC\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":12},\"completion_tokens_details\":{\"reasoning_tokens\":3}}}\n\n",
             "data: [DONE]\n\n",
-            "data: {\"error\":{\"message\":\"rate limited\"}}\n\n",
-        ] {
-            assert!(matches!(read_chat_stream(response(body), None, |_| {}).await, Err(ChatStreamError::Failed(_))));
-        }
+        );
+        let r = read_chat_stream(response(tc), None, |_| {}).await.unwrap();
+        assert_eq!((r.reasoning_text.as_str(), r.tool_calls.len(), r.tool_calls[0].name.as_str(), r.tool_calls[0].arguments.as_str()), ("think", 1, "get_weather", "{\"city\":\"NYC\"}"));
+        assert_eq!(r.normalized_usage.as_ref().unwrap().cached_prompt_tokens, Some(12));
+        assert_eq!(r.normalized_usage.as_ref().unwrap().reasoning_tokens, Some(3));
+
+        assert_eq!(read_chat_stream(response("data: {\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"), None, |_| {}).await, Err(ChatStreamError::EmptyReply));
+        assert_eq!(read_chat_stream(response("data: {\"choices\":[{\"delta\":{\"content\":\"Grüß\"},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n"), None, |_| {}).await, Err(ChatStreamError::ContentFiltered));
+        assert_eq!(read_chat_stream(response("data: {\"choices\":[{\"delta\":{\"content\":\"Grüß\"}}]}\n\n"), None, |_| {}).await, Err(ChatStreamError::Unfinished));
+        assert!(matches!(read_chat_stream(response("data: [DONE]\n\n"), None, |_| {}).await, Err(ChatStreamError::Failed(_))));
+        assert!(matches!(read_chat_stream(response("data: {\"error\":{\"message\":\"rate limited\"}}\n\n"), None, |_| {}).await, Err(ChatStreamError::Failed(_))));
         assert_eq!(read_chat_stream(response("data: {\"choices\":\n\n"), None, |_| {}).await, Err(ChatStreamError::Unreadable));
         let named = "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
         assert!(read_chat_stream(response(named), Some("m"), |_| {}).await.is_ok());

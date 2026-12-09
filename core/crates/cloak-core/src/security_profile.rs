@@ -38,10 +38,19 @@ pub enum DoorRoute {
     Tempo,
     Surplus,
     Zkapi,
+    PrimeInference,
+    OpenRouter,
+    Engy,
+    DeepInfra,
+    AkashMl,
+    Chutes,
 }
 
 impl DoorRoute {
-    pub const ALL: [Self; 6] = [Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus, Self::Zkapi];
+    pub const ALL: [Self; 12] = [
+        Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus, Self::Zkapi,
+        Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Chutes,
+    ];
 
     pub const fn is_cloud(self) -> bool { !matches!(self, Self::Local) }
 
@@ -57,6 +66,12 @@ impl DoorRoute {
             Self::Tempo => "Boundless",
             Self::Surplus => "Surplus",
             Self::Zkapi => "zkAPI",
+            Self::PrimeInference => "Prime Inference",
+            Self::OpenRouter => "OpenRouter",
+            Self::Engy => "Engy",
+            Self::DeepInfra => "DeepInfra",
+            Self::AkashMl => "AkashML",
+            Self::Chutes => "Chutes",
         }
     }
 
@@ -68,6 +83,12 @@ impl DoorRoute {
             Self::Tempo => "Boundless",
             Self::Surplus => "Surplus",
             Self::Zkapi => "zkAPI",
+            Self::PrimeInference => "Prime",
+            Self::OpenRouter => "OpenRouter",
+            Self::Engy => "Engy (SN53)",
+            Self::DeepInfra => "DeepInfra",
+            Self::AkashMl => "AkashML",
+            Self::Chutes => "Chutes (SN64)",
         }
     }
 
@@ -83,47 +104,49 @@ impl DoorRoute {
             Self::Tempo => "Boundless · Tempo USDC.e",
             Self::Surplus => "Surplus · x402 Base USDC",
             Self::Zkapi => "zkAPI · Unlinkable ETH",
+            Self::PrimeInference => "Prime Inference · API Key",
+            Self::OpenRouter => "OpenRouter · API Key / PKCE",
+            Self::Engy => "Engy SN53 · Direct ZDR / TOPLOC",
+            Self::DeepInfra => "DeepInfra · Direct Open-Model Key",
+            Self::AkashMl => "AkashML · Managed Direct Key",
+            Self::Chutes => "Chutes SN64 · Attested ML-KEM-768 E2EE",
         }
     }
 
     pub const fn rewords(self) -> bool {
-        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi)
+        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl)
     }
 
-    pub const fn uses_spend_ledger(self) -> bool {
-        matches!(self, Self::Zkapi | Self::Tempo | Self::Venice | Self::Surplus | Self::Near)
-    }
+    pub const fn uses_spend_ledger(self) -> bool { !matches!(self, Self::Local) }
 
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Local => "local",
-            Self::Near => "near",
-            Self::Venice => "venice",
-            Self::Tempo => "tempo",
-            Self::Surplus => "surplus",
-            Self::Zkapi => "zkapi",
+            Self::Local => "local", Self::Near => "near", Self::Venice => "venice",
+            Self::Tempo => "tempo", Self::Surplus => "surplus", Self::Zkapi => "zkapi",
+            Self::PrimeInference => "prime_inference", Self::OpenRouter => "openrouter",
+            Self::Engy => "engy", Self::DeepInfra => "deepinfra",
+            Self::AkashMl => "akashml", Self::Chutes => "chutes",
         }
     }
 
     pub const fn display_name(self) -> &'static str {
         match self {
-            Self::Local => "Local AI",
-            Self::Near => "NEAR TEE",
-            Self::Venice => "Direct Venice",
-            Self::Tempo => "Boundless Tempo",
-            Self::Surplus => "Surplus",
-            Self::Zkapi => "zkAPI",
+            Self::Local => "Local AI", Self::Near => "NEAR TEE", Self::Venice => "Direct Venice",
+            Self::Tempo => "Boundless Tempo", Self::Surplus => "Surplus", Self::Zkapi => "zkAPI",
+            Self::PrimeInference => "Prime Inference", Self::OpenRouter => "OpenRouter",
+            Self::Engy => "Engy (SN53)", Self::DeepInfra => "DeepInfra",
+            Self::AkashMl => "AkashML", Self::Chutes => "Chutes (SN64)",
         }
     }
 
     pub const fn destination_host(self) -> &'static str {
         match self {
-            Self::Local => "This PC",
-            Self::Near => "cloud-api.near.ai",
-            Self::Venice => "api.venice.ai",
-            Self::Tempo => "api.boundless.computer",
-            Self::Surplus => "api.surplusintelligence.ai",
-            Self::Zkapi => "zkapi.regents.sh",
+            Self::Local => "This PC", Self::Near => "cloud-api.near.ai", Self::Venice => "api.venice.ai",
+            Self::Tempo => "api.boundless.computer", Self::Surplus => "api.surplusintelligence.ai",
+            Self::Zkapi => "zkapi.regents.sh", Self::PrimeInference => "api.pinference.ai",
+            Self::OpenRouter => "openrouter.ai", Self::Engy => "api.engy.ai",
+            Self::DeepInfra => "api.deepinfra.com", Self::AkashMl => "api.akashml.com",
+            Self::Chutes => "llm.chutes.ai",
         }
     }
 
@@ -138,6 +161,12 @@ impl DoorRoute {
             Self::Tempo => ("Tempo wallet", "Paid per message in USDC.e from your Tempo wallet."),
             Self::Surplus => ("Surplus Base USDC", "Paid per message in USDC on Base from your isolated Surplus wallet (or Surplus API key)."),
             Self::Zkapi => ("zkAPI deposit", "Each message uses a fresh one-time key from your zkAPI deposit."),
+            Self::PrimeInference => ("Prime API key", "Billed to your Prime Intellect account. Cloak-side local spending cap only."),
+            Self::OpenRouter => ("OpenRouter key", "Billed to your OpenRouter account (Cloak-side cap + key cap inspection)."),
+            Self::Engy => ("Engy API key", "Billed to your Engy account credits (no TAO wallet required)."),
+            Self::DeepInfra => ("DeepInfra API key", "Billed directly to your DeepInfra account."),
+            Self::AkashMl => ("AkashML API key", "Billed to your managed AkashML credits (no AKT wallet required)."),
+            Self::Chutes => ("Chutes API key", "Billed to your Chutes account (gateway sees billing & routing metadata)."),
         }
     }
 }
@@ -244,9 +273,13 @@ impl SecurityProfile {
     pub const fn allows_route(self, route: DoorRoute) -> bool {
         match route {
             DoorRoute::Local => true,
-            DoorRoute::Near => self.allows_near(),
-            DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus => self.allows_token_inference(),
             DoorRoute::Zkapi => self.allows_zkapi(),
+            DoorRoute::Near => self.allows_near(),
+            DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus
+            | DoorRoute::PrimeInference | DoorRoute::OpenRouter
+            | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => {
+                self.allows_token_inference()
+            }
         }
     }
 
@@ -296,7 +329,14 @@ mod tests {
             && anon.enforces_tor_and_cover() && anon.enforces_prompt_rewriting()
             && !anon.allows_cloud_integrations() && !anon.allows_boundless_attribution());
         assert!(anon.allows_route(DoorRoute::Local) && anon.allows_route(DoorRoute::Zkapi));
-        assert!(!anon.allows_route(DoorRoute::Near) && !anon.allows_route(DoorRoute::Venice) && !anon.allows_route(DoorRoute::Tempo));
+        for blocked in [
+            DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Surplus,
+            DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
+            DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
+        ] {
+            assert!(!local.allows_route(blocked) && local.route_refusal(blocked).is_some(), "LocalOnly must block {blocked:?}");
+            assert!(!anon.allows_route(blocked) && anon.route_refusal(blocked).is_some(), "AnonCloud must block {blocked:?}");
+        }
 
         let cloud = SecurityProfile::PrivateCloud;
         assert!(cloud.allows_near() && cloud.allows_token_inference() && cloud.allows_zkapi()

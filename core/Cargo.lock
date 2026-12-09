@@ -525,6 +525,7 @@ dependencies = [
  "bytes",
  "chrono",
  "cloak-core",
+ "futures-core",
  "hex",
  "http",
  "rand 0.8.8",

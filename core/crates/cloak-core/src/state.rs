@@ -219,6 +219,7 @@ pub struct FirewallRulePatch {
     pub cover: Option<bool>,
     pub clipboard_secret_guard: Option<bool>,
     pub boundless_attribution: Option<bool>,
+    pub prime_tor: Option<bool>,
     pub private_words: Option<String>,
 }
 
@@ -369,6 +370,26 @@ pub struct CloakConfig {
     pub venice_uncertain_top_up: Option<VeniceTopUpGuard>,
     #[serde(default)]
     pub local_use_ai_profile: bool,
+    #[serde(default)]
+    pub prime_tor: bool,
+    #[serde(default)]
+    pub prime_team_id: Option<String>,
+    #[serde(default = "default_true_flag")]
+    pub prime_show_gateway_models: bool,
+    #[serde(default)]
+    pub openrouter_require_zdr: bool,
+    #[serde(default)]
+    pub openrouter_allowed_hosts: Vec<String>,
+    #[serde(default)]
+    pub openrouter_attribution: bool,
+    #[serde(default = "default_true_flag")]
+    pub engy_require_zdr: bool,
+    #[serde(default)]
+    pub engy_allowed_regions: Vec<String>,
+    #[serde(default)]
+    pub engy_request_toploc: bool,
+    #[serde(default)]
+    pub chutes_e2ee_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -497,6 +518,16 @@ impl Default for CloakConfig {
             surplus_uncertain_payment: None,
             venice_uncertain_top_up: None,
             local_use_ai_profile: false,
+            prime_tor: false,
+            prime_team_id: None,
+            prime_show_gateway_models: true,
+            openrouter_require_zdr: false,
+            openrouter_allowed_hosts: Vec::new(),
+            openrouter_attribution: false,
+            engy_require_zdr: true,
+            engy_allowed_regions: Vec::new(),
+            engy_request_toploc: false,
+            chutes_e2ee_enabled: false,
         }
     }
 }
@@ -552,6 +583,7 @@ impl CloakConfig {
             f.near_require_signature => patch.near_require_signature,
             f.cover => patch.cover,
             f.clipboard_secret_guard => patch.clipboard_secret_guard,
+            self.prime_tor => patch.prime_tor,
             self.private_words => patch.private_words,
         );
         if let Some(v) = patch.spend_guard_enabled {

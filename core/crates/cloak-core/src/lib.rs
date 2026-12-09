@@ -48,6 +48,8 @@ pub mod permissions;
 pub mod privacy_shield;
 pub mod private_inbox;
 pub mod projects;
+pub mod provider_catalog;
+pub mod provider_registry;
 pub mod rag;
 pub mod regents_account;
 pub mod library_archive;
@@ -57,6 +59,7 @@ pub mod spend_guard;
 pub mod state;
 pub mod storage;
 pub mod surplus;
+pub mod task_grant;
 pub mod taskmarket;
 pub mod tor;
 pub mod tor_relay;
@@ -83,7 +86,7 @@ pub use bridge::{
     RelayDepositReceipt, RelayIntentStatus, RelayPermitReceipt, is_valid_relay_request_id,
 };
 pub use credentials::{
-    CredentialError, EncryptedCredentialStore, StoredWallet, VaultExportSummary,
+    CredentialError, EncryptedCredentialStore, ProviderKeyMetadata, StoredWallet, VaultExportSummary,
     VaultImportSummary, VaultInspectSummary, VaultWalletSummary, WalletSigningKey,
     derive_eip55_address, generate_secp256k1_evm_keypair, keccak256, to_eip55_checksum,
 };
@@ -198,10 +201,29 @@ pub use ai_profile::{
 pub use cloud_usage::{
     ActivityRangeFilter, CloudActivityEvent, CloudCostEstimate, CloudCostSource,
     CloudCreditGlance, CloudFundingKind, CloudSpendAnalytics, CloudUsageReceipt, CloudUsageStatus,
-    ProviderSpendBreakdown, VeniceAccountStatus, VeniceModelRateLimit,
+    ModelPricingSpec, NormalizedTokenUsage, ProviderSpendBreakdown, StandardUsageAccountant,
+    UsageAccountant, VeniceAccountStatus, VeniceModelRateLimit,
     build_cloud_spend_analytics, compute_tray_credit_glance, csv_formula_safe,
     estimate_approx_tokens, estimate_cloud_cost, format_cloud_activity_csv,
     format_cloud_activity_json,
+};
+pub use provider_catalog::{
+    CATALOG_SIGNING_PUBKEYS_ED25519, CATALOG_SIGN_DOMAIN, CatalogError, CatalogModelEntry,
+    CatalogPricing, CatalogStore, MAX_CATALOG_BYTES, SignedCatalog, catalog_signing_message,
+    verify_catalog_bytes, verify_catalog_signature,
+};
+pub use provider_registry::{
+    AccountLinkage, BUNDLED_PROVIDER_CATALOG_JSON, COMPILED_ALLOWED_ORIGINS, CancellationSemantics,
+    DiscoveryMode, EndpointCapabilities, ExecutionLocation, PaymentVisibility, PlaintextAccess,
+    PlatformSupport, PrivacyFactMatrix, ProtocolFamily, ProviderAuthType, ProviderDefinition,
+    ProviderId, ProviderOverlayEntry, ProviderRegistry, RegistryError, RetentionPolicyKind,
+    RetentionPolicyRecord, SignedCatalogOverlay, TorSupportPolicy, VerificationStatus,
+};
+pub use task_grant::{
+    CostStatus, DataReleaseSummary, EscalationPolicy, EvidenceRequirement, EvidenceStatus,
+    ExecutionReceipt, GrantCaller, GrantDecision, GrantEvaluationRequest, GrantNetworkPolicy,
+    OperationJournal, OperationRecord, OperationState, RetentionRequirement, TaskGrant,
+    TaskOperation,
 };
 pub use firewall_demo::{SecretFirewallDemoResult, run_secret_firewall_demo};
 pub use knowledge_history::{

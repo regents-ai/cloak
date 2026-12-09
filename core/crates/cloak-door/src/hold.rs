@@ -123,7 +123,10 @@ pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
     matches!(failure.status.as_u16(), 400 | 401 | 402 | 403 | 404 | 429)
         || matches!(failure.code,
             "venice_unavailable" | "cloak_stopped" | "sender_sidecar_unavailable" | "sender_unreachable"
-            | "sender_no_turn" | "zkapi_requires_sealed_vm" | "zkapi_unreachable" | "pay_frame_too_large")
+            | "sender_no_turn" | "zkapi_requires_sealed_vm" | "zkapi_unreachable" | "pay_frame_too_large"
+            | "prime_unavailable" | "provider_unavailable" | "provider_unreachable"
+            | "engy_no_eligible_worker" | "chutes_attestation_failed" | "disallowed_provider_origin"
+            | "redirect_refused")
 }
 
 #[cfg(test)]

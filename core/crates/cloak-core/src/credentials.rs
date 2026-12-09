@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -106,6 +106,18 @@ pub struct VaultImportSummary {
     pub wallets: Vec<VaultWalletSummary>,
 }
 
+/// Non-secret provider key metadata inspected from provider APIs (e.g. OpenRouter `GET /api/v1/key`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderKeyMetadata {
+    #[serde(default)] pub label: Option<String>,
+    #[serde(default)] pub credit_limit_micro_usd: Option<u64>,
+    #[serde(default)] pub usage_micro_usd: Option<u64>,
+    #[serde(default)] pub expires_at: Option<String>,
+    #[serde(default)] pub is_free_tier: Option<bool>,
+    #[serde(default)] pub checked_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedCredentials {
@@ -113,6 +125,10 @@ struct PersistedCredentials {
     venice_api_key: Option<String>,
     #[serde(default)]
     surplus_api_key: Option<String>,
+    #[serde(default)]
+    provider_keys: BTreeMap<String, String>,
+    #[serde(default)]
+    provider_key_meta: BTreeMap<String, ProviderKeyMetadata>,
     #[serde(default)]
     wallets: Vec<StoredWallet>,
 }
@@ -122,6 +138,7 @@ impl Drop for PersistedCredentials {
         for k in [&mut self.near_api_key, &mut self.venice_api_key, &mut self.surplus_api_key].into_iter().flatten() {
             k.zeroize();
         }
+        for v in self.provider_keys.values_mut() { v.zeroize(); }
     }
 }
 
@@ -150,6 +167,7 @@ impl fmt::Debug for EncryptedCredentialStore {
             .field("has_near_key", &self.has_near_key())
             .field("has_venice_key", &self.has_venice_key())
             .field("has_surplus_key", &self.has_surplus_key())
+            .field("provider_key_count", &self.payload.provider_keys.len())
             .field("wallet_count", &self.payload.wallets.len())
             .finish()
     }
@@ -199,6 +217,58 @@ impl EncryptedCredentialStore {
     pub fn set_surplus_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
         replace_key(&mut self.payload.surplus_api_key, key);
         self.persist()
+    }
+
+    pub fn provider_api_key(&self, provider_id: &str) -> Option<&str> {
+        let id = crate::provider_registry::ProviderId::parse(provider_id);
+        match id.as_str() {
+            "near" => self.near_api_key(),
+            "venice" => self.venice_api_key(),
+            "surplus" => self.surplus_api_key(),
+            key => self.payload.provider_keys.get(key).map(String::as_str).map(str::trim).filter(|s| !s.is_empty()),
+        }
+    }
+
+    pub fn has_provider_key(&self, provider_id: &str) -> bool { self.provider_api_key(provider_id).is_some() }
+
+    pub fn set_provider_api_key(&mut self, provider_id: &str, key: Option<String>) -> Result<(), CredentialError> {
+        let id = crate::provider_registry::ProviderId::parse(provider_id);
+        match id.as_str() {
+            "near" => return self.set_near_api_key(key),
+            "venice" => return self.set_venice_api_key(key),
+            "surplus" => return self.set_surplus_api_key(key),
+            norm => {
+                if let Some(mut old) = self.payload.provider_keys.remove(norm) { old.zeroize(); }
+                if let Some(clean) = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
+                    self.payload.provider_keys.insert(norm.to_string(), clean);
+                } else {
+                    self.payload.provider_key_meta.remove(norm);
+                }
+            }
+        }
+        self.persist()
+    }
+
+    pub fn provider_key_meta(&self, provider_id: &str) -> Option<&ProviderKeyMetadata> {
+        self.payload.provider_key_meta.get(crate::provider_registry::ProviderId::parse(provider_id).as_str())
+    }
+
+    pub fn set_provider_key_meta(&mut self, provider_id: &str, meta: Option<ProviderKeyMetadata>) -> Result<(), CredentialError> {
+        let norm = crate::provider_registry::ProviderId::parse(provider_id).as_str().to_string();
+        match meta {
+            Some(m) => { self.payload.provider_key_meta.insert(norm, m); }
+            None => { self.payload.provider_key_meta.remove(&norm); }
+        }
+        self.persist()
+    }
+
+    pub fn configured_provider_ids(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.payload.provider_keys.keys().cloned().collect();
+        for (id, has) in [("near", self.has_near_key()), ("venice", self.has_venice_key()), ("surplus", self.has_surplus_key())] {
+            if has && !out.iter().any(|k| k == id) { out.push(id.into()); }
+        }
+        out.sort();
+        out
     }
 
     pub fn create_wallet(&mut self, kind: WalletKind, label: impl Into<String>) -> Result<VaultWalletSummary, CredentialError> {

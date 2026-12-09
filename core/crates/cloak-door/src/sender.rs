@@ -1053,14 +1053,16 @@ impl SenderSidecarClient {
 
     #[allow(clippy::too_many_arguments)]
     async fn stream_proxy_op(
-        &self, op: &'static str, label: &'static str, identity: &str,
+        &self, op: &'static str, provider: Option<&str>, label: &str, identity: &str,
         method: &'static str, url: &str, headers: Value, body: Option<&[u8]>,
     ) -> Result<VeniceAnswer, VeniceStop> {
-        let request = serde_json::to_vec(&json!({
+        let mut req = json!({
             "op": op, "identity": identity, "method": method, "url": url,
             "headers": headers, "body": body.map(String::from_utf8_lossy),
-        }))
-        .map_err(|_| VeniceStop::new(VeniceStopKind::Unreachable, false, format!("the {label} request did not encode")))?;
+        });
+        if let Some(p) = provider { req["provider"] = Value::String(p.to_string()); }
+        let request = serde_json::to_vec(&req)
+            .map_err(|_| VeniceStop::new(VeniceStopKind::Unreachable, false, format!("the {label} request did not encode")))?;
         let opener = Arc::clone(&self.opener);
         let line = VeniceLine(Arc::new(Mutex::new(PayLine::default())));
         let thread_line = Arc::clone(&line.0);
@@ -1085,11 +1087,20 @@ impl SenderSidecarClient {
     }
 
     pub(crate) async fn venice_stream(&self, id: &str, method: &'static str, url: &str, headers: BTreeMap<&'static str, String>, body: Option<&[u8]>) -> Result<VeniceAnswer, VeniceStop> {
-        self.stream_proxy_op("venice", "Venice", id, method, url, json!(headers), body).await
+        self.stream_proxy_op("venice", None, "Venice", id, method, url, json!(headers), body).await
     }
 
     pub(crate) async fn surplus_stream(&self, id: &str, method: &'static str, url: &str, headers: BTreeMap<String, String>, body: Option<&[u8]>) -> Result<VeniceAnswer, VeniceStop> {
-        self.stream_proxy_op("surplus", "Surplus", id, method, url, json!(headers), body).await
+        self.stream_proxy_op("surplus", None, "Surplus", id, method, url, json!(headers), body).await
+    }
+
+    pub(crate) async fn provider_stream(&self, provider: &str, id: &str, method: &'static str, url: &str, headers: BTreeMap<String, String>, body: Option<&[u8]>) -> Result<VeniceAnswer, VeniceStop> {
+        self.stream_proxy_op("provider_proxy", Some(provider), provider, id, method, url, json!(headers), body).await
+    }
+
+    pub(crate) async fn provider_whole(&self, provider: &str, id: &str, method: &'static str, url: &str, headers: BTreeMap<String, String>, body: Option<&[u8]>) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), VeniceStop> {
+        let a = self.provider_stream(provider, id, method, url, headers, body).await?;
+        Ok((a.status, a.headers.clone(), a.whole().await?))
     }
 
     pub(crate) async fn surplus_whole(&self, id: &str, method: &'static str, url: &str, headers: BTreeMap<String, String>, body: Option<&[u8]>) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), VeniceStop> {
