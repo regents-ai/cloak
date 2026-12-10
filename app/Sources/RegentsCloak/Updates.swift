@@ -166,6 +166,7 @@ final class Updates: NSObject {
 
 extension Updates: @preconcurrency SPUUpdaterDelegate {
     func updaterMayCheck(forUpdates updater: SPUUpdater) -> Bool { updatesEnabled && profileAllowsClearnetUpdates }
+    func allowedChannels(for updater: SPUUpdater) -> Set<String> { AppSettings.standard.updateChannel == .beta ? ["beta"] : [] }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         recordCheckedNow()

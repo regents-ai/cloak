@@ -97,10 +97,10 @@ extension AppDelegate {
             Clipboard.copy(cleaned)
             let msg = "Scrubbed \(count) secret\(count == 1 ? "" : "s") from clipboard."
             CommandActionHUD.shared.show(symbol: "checkmark.shield.fill", tint: .green, title: "Clipboard Scrubbed", detail: msg)
-            Notifier.shared.post(id: "sh.regents.cloak.clipboard.scrubbed", title: msg, chat: nil)
+            Notifier.shared.post(id: "sh.regents.cloak.clipboard.scrubbed", title: msg, chat: nil, category: .security)
         } else {
             CommandActionHUD.shared.show(symbol: "checkmark.circle.fill", tint: .green, title: "Clipboard Clean", detail: "No API keys, tokens, or recovery phrases detected.")
-            Notifier.shared.post(id: "sh.regents.cloak.clipboard.clean", title: "Clipboard clean — no secrets detected.", chat: nil)
+            Notifier.shared.post(id: "sh.regents.cloak.clipboard.clean", title: "Clipboard clean — no secrets detected.", chat: nil, category: .security)
         }
     }
 }

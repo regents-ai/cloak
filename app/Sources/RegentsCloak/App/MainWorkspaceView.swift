@@ -65,6 +65,7 @@ struct MainWorkspaceView: View {
     let darkbloom: @MainActor () -> DarkbloomMode
     #endif
     @Bindable var selection: MainWindowSelection; @Bindable var localSelection: LocalWorkspaceView.Selection; @Bindable var settingsSelection: SettingsView.Selection
+    @State private var railPeekOpen = false
 
     #if DARKBLOOM
     static func window(settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, near: NearMode, chat: Chat, download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload], indicator: MenuBarIndicator, openDoor: @escaping () -> Void, showSettings: @escaping () -> Void, showDetails: @escaping () -> Void, showAdvancedSettings: @escaping () -> Void, showTour: @escaping () -> Void, darkbloom: @escaping @MainActor () -> DarkbloomMode, selection: MainWindowSelection, localSelection: LocalWorkspaceView.Selection, settingsSelection: SettingsView.Selection) -> NSWindow {
@@ -111,19 +112,37 @@ struct MainWorkspaceView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            CompactAppRail(selection: selection, settings: settings, door: door, indicator: indicator, showSettings: showSettings).layoutPriority(1)
-            Divider()
-            VStack(spacing: 0) {
-                if let link = selection.returnLink { ReturnBreadcrumbBar(label: link.label, onReturn: followReturn, onDismiss: { selection.returnLink = nil }); Divider() }
-                AppKitPaneDeck(selection: selection.sphere, onVisibilityChange: { sphere, visible in
-                    if sphere == .privateFunds { ShieldedWallet.shared.setPaneVisible(visible && settings.anonFundsTermsAccepted) }
-                    #if DARKBLOOM
-                    if sphere == .localWork { if visible && selection.localWorkTab == .darkbloom { darkbloom().open() } else { AppDelegate.current?.madeDarkbloomMode?.close() } }
-                    #endif
-                }) { AnyView(sphereContent(for: $0)) }.frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-            }.frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity).clipped()
+        GeometryReader { geo in
+            let narrowCollapse = settings.sidebarBehavior == .autoCollapse && geo.size.width < 940
+            let showRail = !narrowCollapse || railPeekOpen
+            HStack(spacing: 0) {
+                if showRail {
+                    CompactAppRail(selection: selection, settings: settings, door: door, indicator: indicator, showSettings: showSettings, onPickSphere: { if narrowCollapse { railPeekOpen = false } }).layoutPriority(1)
+                    Divider()
+                }
+                VStack(spacing: 0) {
+                    if let link = selection.returnLink { ReturnBreadcrumbBar(label: link.label, onReturn: followReturn, onDismiss: { selection.returnLink = nil }); Divider() }
+                    AppKitPaneDeck(selection: selection.sphere, onVisibilityChange: { sphere, visible in
+                        if sphere == .privateFunds { ShieldedWallet.shared.setPaneVisible(visible && settings.anonFundsTermsAccepted) }
+                        #if DARKBLOOM
+                        if sphere == .localWork { if visible && selection.localWorkTab == .darkbloom { darkbloom().open() } else { AppDelegate.current?.madeDarkbloomMode?.close() } }
+                        #endif
+                    }) { AnyView(sphereContent(for: $0)) }.frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                }
+                .overlay(alignment: .topLeading) {
+                    if narrowCollapse {
+                        Button { withAnimation(Motion.quick) { railPeekOpen.toggle() } } label: {
+                            Image(systemName: "sidebar.left").font(.caption.weight(.semibold)).padding(6)
+                                .background(.regularMaterial, in: Circle())
+                        }.buttonStyle(.plain).padding(.leading, 8).padding(.top, 8).help(railPeekOpen ? "Hide sidebar" : "Show sidebar")
+                    }
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity).clipped()
+            }
+            .onChange(of: narrowCollapse) { _, isNarrow in if !isNarrow { railPeekOpen = false } }
         }
+        .cloakThemeSurface(settings)
+        .onChange(of: settings.hiddenSpheres) { _, _ in if !settings.isSphereVisible(selection.sphere) { selection.navigate(to: .chat) } }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading).buttonStyle(.cloakPush)
         .sheet(item: $selection.activeSheet) { sheet in
             switch sheet {
@@ -167,29 +186,33 @@ struct MainWorkspaceView: View {
 
 private struct CompactAppRail: View {
     @Bindable var selection: MainWindowSelection; @Bindable var settings: AppSettings; let door: Door; let indicator: MenuBarIndicator; let showSettings: () -> Void
+    var onPickSphere: () -> Void = {}
     @Namespace private var railNS; @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let railWidth: CGFloat = 72
+    private var compact: Bool { settings.paneDensity == .compact }
     private var profileShortLabel: String { switch settings.securityProfile { case .localOnly: "Local"; case .anonCloud: "Anon"; case .privateCloud: "All" } }
     private var profileDotColor: Color { switch settings.securityProfile { case .localOnly: .green; case .anonCloud: .purple; case .privateCloud: .accentColor } }
 
     var body: some View {
-        VStack(spacing: 6) {
+        let visibleSpheres = CloakSphere.allCases.filter { settings.isSphereVisible($0) }
+        VStack(spacing: compact ? 3 : 6) {
             Spacer().frame(height: 36)
-            ForEach(CloakSphere.allCases) { sphere in
+            ForEach(visibleSpheres) { sphere in
                 RailButton(title: sphere.railLabel, fullTitle: sphere.fullTitle, symbol: sphere.symbol, shortcutHint: "⌘⌥\(sphere.shortcutDigit)", selected: selection.sphere == sphere, badgeCount: sphere == .connectedApps ? (settings.doorPaused ? 0 : door.liveActiveGrants.count) : 0, badgeColor: sphere == .connectedApps ? .green : .accentColor, hasUnreadDot: sphere == .chat && indicator.hasUnreadAnswer, isPoppedOut: sphere == .chat && selection.poppedOutConversationID != nil, selectionNS: railNS) {
                     withAnimation(reduceMotion ? nil : Motion.quick) { selection.navigate(to: sphere) }
                     if sphere == .chat { indicator.hasUnreadAnswer = false }
+                    onPickSphere()
                 }
             }
             Spacer(minLength: 12)
-            VStack(spacing: 8) {
+            VStack(spacing: compact ? 5 : 8) {
                 Button(action: showSettings) {
                     HStack(spacing: 4) { Circle().fill(profileDotColor).frame(width: 6, height: 6); Text(profileShortLabel).font(.system(size: 9.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1) }
                         .padding(.horizontal, 7).padding(.vertical, 3).background(Color.primary.opacity(0.06), in: Capsule())
                 }.buttonStyle(.tactile(Capsule(), pressScale: 0.95, hoverOpacity: 0.08)).tip("Security Profile: \(settings.securityProfile.title) — click to change in Settings").accessibilityLabel("Security Profile: \(settings.securityProfile.title)")
                 RailButton(title: "Settings", fullTitle: "Settings", symbol: "gearshape", shortcutHint: "⌘,", selected: false, badgeCount: 0, badgeColor: .secondary, hasUnreadDot: false, isPoppedOut: false, selectionNS: nil, action: showSettings)
             }.padding(.bottom, 12)
-        }.padding(.horizontal, 6).frame(width: Self.railWidth).frame(maxHeight: .infinity).background(.ultraThinMaterial)
+        }.padding(.horizontal, compact ? 4 : 6).frame(width: compact ? 64 : 72).frame(maxHeight: .infinity)
+            .background { if settings.interfaceStyle == .glass { Rectangle().fill(.ultraThinMaterial) } else { Color(nsColor: .windowBackgroundColor) } }
     }
 }
 

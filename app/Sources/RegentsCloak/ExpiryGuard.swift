@@ -40,7 +40,8 @@ enum ExpiryNotificationPermission: Equatable, Sendable {
         let error = await Notifier.shared.deliver(
             id: "sh.regents.cloak.expiry.test",
             title: "Cloak expiry alerts are on",
-            body: "You'll be told 10, 5, 2 and 1 day before a deposit reaches its 30-day limit.")
+            body: "You'll be told 10, 5, 2 and 1 day before a deposit reaches its 30-day limit.",
+            category: .security, bypassCategoryFilter: true)
         return (error == nil, error)
     }
 
@@ -67,14 +68,14 @@ private enum ExpiryReminders {
         guard !Task.isCancelled else { return }
         for item in reminders {
             guard !Task.isCancelled else { return }
-            await Notifier.shared.deliver(id: item.id, title: item.title, body: item.body, at: item.fireAt)
+            await Notifier.shared.deliver(id: item.id, title: item.title, body: item.body, at: item.fireAt, category: .security)
         }
     }
 
     static func attention(_ body: String) {
         Task {
             await askForDeposit()
-            Notifier.shared.post(id: ExpiryGuard.autoWithdrawFailureID, title: "Action needed in Funds", body: body)
+            Notifier.shared.post(id: ExpiryGuard.autoWithdrawFailureID, title: "Action needed in Funds", body: body, category: .security)
         }
     }
 
@@ -142,7 +143,7 @@ enum VeniceKeyExpiryReminders {
             guard !Task.isCancelled, Notifier.shared.permission == .allowed else { return }
             for item in reminders {
                 guard !Task.isCancelled else { return }
-                await Notifier.shared.deliver(id: item.id, title: item.title, body: item.body, at: item.fireAt)
+                await Notifier.shared.deliver(id: item.id, title: item.title, body: item.body, at: item.fireAt, category: .security)
             }
         }
     }

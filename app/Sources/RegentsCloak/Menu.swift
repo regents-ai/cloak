@@ -134,6 +134,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             }
         } else { item.menu = menu }
 
+        item.isVisible = settings.appIconVisibility != .dockOnly
+        Task {
+            for await vis in Observations({ settings.appIconVisibility }) {
+                self.item.isVisible = vis != .dockOnly
+            }
+        }
         Task {
             for await watched in Observations({
                 Watched(phase: supervisor.phase, startStep: supervisor.startStep, resting: supervisor.resting,

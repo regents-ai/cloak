@@ -25,6 +25,7 @@ extension AppDelegate {
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 1000])
         NSWindow.allowsAutomaticWindowTabbing = false
         Self.current = self
+        AppWindow.applyPresentationPreferences(settings: .standard)
         let chatFolder = Launch.layout.conversations
         if FileManager.default.fileExists(atPath: chatFolder.appending(path: "phone-handoff.sealed").path) {
             Task {
@@ -293,8 +294,8 @@ extension AppDelegate {
             var wasUnderWay: Set<String> = []
             for await underWay in Observations({ Set(self.downloads.filter(\.isUnderWay).map(\.model.name)) }) {
                 for download in downloads where wasUnderWay.contains(download.model.name) && download.state == .installed {
-                    guard AppSettings.standard.notifyWhenReady, !isChatWindowVisibleAndKey else { continue }
-                    Notifier.shared.post(id: "sh.regents.cloak.ready.\(download.model.name)", title: "\(download.model.label) is ready.")
+                    guard AppSettings.standard.shouldNotify(.download), !isChatWindowVisibleAndKey else { continue }
+                    Notifier.shared.post(id: "sh.regents.cloak.ready.\(download.model.name)", title: "\(download.model.label) is ready.", category: .download)
                 }
                 wasUnderWay = underWay
             }
