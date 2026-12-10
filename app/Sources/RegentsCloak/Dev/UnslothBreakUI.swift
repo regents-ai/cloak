@@ -230,6 +230,22 @@ enum BreakUISnapshotRunner {
         let t0 = Date(); snap("06_powertools_routines_1000", out, w: 560, h: 520, mkPower(.routines)); let dtR = Int(Date().timeIntervalSince(t0) * 1000)
         let t1 = Date(); snap("04_studio_pinned_1000", out, w: 560, h: 980, mkStudio()); let dtS = Int(Date().timeIntervalSince(t1) * 1000)
         try? "routines_1000_ms=\(dtR)\nstudio_1000_ms=\(dtS)\n".write(to: out.appending(path: "timings.txt"), atomically: true, encoding: .utf8)
+        s.mode = .off
+        chat.openWithoutKeychain()
+        let cloudConv = Conversation(turns: [Turn(original: "Testing out my macos app", reworded: nil, answer: "OK.")])
+        chat.conversations.insert(cloudConv, at: 0); chat.selection = cloudConv.id; chat.kind = .token
+        let prevProjs = set.projectProfiles, prevProjID = set.activeProjectProfileID
+        let demoProj = ProjectProfile(name: "regents/")
+        set.projectProfiles = [demoProj] + prevProjs; set.activeProjectProfileID = demoProj.id
+        defer { set.projectProfiles = prevProjs; set.activeProjectProfileID = prevProjID }
+        let sel = MainWindowSelection(); sel.chatDrawerOpen = false; sel.poppedOutConversationID = nil
+        let mkChat = { ChatView(chat: chat, selection: sel, showDetails: {}, showAgents: {}, showNearSettings: {}, showLlamaSettings: {}, showLocalAccessSettings: {}) }
+        let mkPop = { PopoutConversationView(chat: chat, selection: sel, showDetails: {}, showAgents: {}, showNearSettings: {}, showLlamaSettings: {}, showLocalAccessSettings: {}) }
+        snap("08_chat_header_900", out, w: 900, h: 120, mkChat()); snap("08_chat_header_620", out, w: 620, h: 120, mkChat()); snap("08_chat_header_480", out, w: 480, h: 480, mkChat())
+        sel.poppedOutConversationID = cloudConv.id
+        snap("08_chat_popout_640", out, w: 640, h: 480, mkPop()); snap("08_chat_popout_480", out, w: 480, h: 480, mkPop())
+        snap("08_orbio_pane_560", out, w: 560, h: 420, Form { OrbioPane(orbio: app.orbioMode, settings: set, supervisor: Launch.supervisor) }.formStyle(.grouped))
+        snap("08_paste_key_560", out, w: 560, h: 420, Form { PrivateCloudPane(selectedProvider: .constant(.primeInference), settings: set, wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, payer: chat.payer, nearMode: chat.nearMode, supervisor: Launch.supervisor, download: app.download, showFunds: {}, showGeneral: {}, showStatus: {}) }.formStyle(.grouped))
     }
 }
 #endif

@@ -1891,4 +1891,42 @@ mod tests {
             assert_eq!(pong["packageVersion"], json!("0.1.0-alpha.9"));
         }
     }
+
+    #[tokio::test]
+    async fn complete_oauth_tor_preflight_failure_preserves_pending_pkce_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let broker = OrbioNetworkBroker::new(None);
+        let oauth = OrbioOAuthManager::with_broker(dir.path().to_path_buf(), broker);
+        let now = Utc::now();
+        let pending = oauth
+            .start_oauth(SecurityProfile::PrivateCloud, "cloak://oauth/orbio/callback", &[], now)
+            .await
+            .expect("start_oauth should succeed");
+        let err = oauth
+            .complete_oauth(
+                SecurityProfile::PrivateCloud,
+                &pending.state,
+                "test-code",
+                Some("https://www.orbio.so"),
+                true,
+                now,
+            )
+            .await
+            .expect_err("via_tor=true with no Tor proxy must fail closed");
+        assert!(matches!(err, OrbioError::TorNotQualified(_)));
+        // Pending PKCE state must still be intact (not burned by local Tor preflight failure):
+        // passing a mismatched state proves the challenge is still active rather than "No active sign-in session".
+        let err2 = oauth
+            .complete_oauth(
+                SecurityProfile::PrivateCloud,
+                "wrong-state",
+                "test-code",
+                Some("https://www.orbio.so"),
+                false,
+                now,
+            )
+            .await
+            .expect_err("wrong state should reject with CSRF mismatch");
+        assert!(err2.to_string().contains("state mismatch"), "unexpected error: {err2}");
+    }
 }

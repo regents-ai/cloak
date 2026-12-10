@@ -284,11 +284,27 @@ private struct CompatKeyRow: View {
     let keychain: ProviderKeychain; let providerLabel: String
     @State private var hasKey = false; @State private var draft = ""; @State private var busy = false
     @State private var errorMessage: String?
+    @FocusState private var keyFocused: Bool
+
+    private func saveKey() {
+        let k = draft.trimmingCharacters(in: .whitespacesAndNewlines); guard !k.isEmpty, !busy else { return }
+        busy = true; errorMessage = nil
+        Task {
+            defer { busy = false }
+            do { try await keychain.store(k); draft = ""; hasKey = true }
+            catch { errorMessage = "Couldn't save key to Keychain." }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 8) {
-                Text("\(providerLabel) API Key")
-                Spacer()
+                HStack(spacing: 0) {
+                    Text("\(providerLabel) API Key")
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { if !(hasKey && draft.isEmpty) && !busy { keyFocused = true } }
                 if hasKey && draft.isEmpty {
                     StatusPill("Saved", .ready)
                     Button("Remove", role: .destructive) {
@@ -300,16 +316,15 @@ private struct CompatKeyRow: View {
                         }
                     }.controlSize(.small).disabled(busy)
                 } else {
-                    SecureField("Paste key", text: $draft).frame(width: 200).disabled(busy)
-                    Button("Save") {
-                        let k = draft.trimmingCharacters(in: .whitespacesAndNewlines); guard !k.isEmpty else { return }
-                        busy = true; errorMessage = nil
-                        Task {
-                            defer { busy = false }
-                            do { try await keychain.store(k); draft = ""; hasKey = true }
-                            catch { errorMessage = "Couldn't save key to Keychain." }
-                        }
-                    }.controlSize(.small).disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    SecureField("Paste key", text: $draft, prompt: Text("Paste key"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 200)
+                        .focused($keyFocused)
+                        .onSubmit(saveKey)
+                        .disabled(busy)
+                    Button("Save", action: saveKey)
+                        .controlSize(.small).disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }

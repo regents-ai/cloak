@@ -5,7 +5,8 @@ import SwiftUI
 
 struct SurplusFundsSections: View {
     let surplus: SurplusMode; @Bindable var settings: AppSettings; let running: Bool
-    @State private var keyInput = ""; @State private var editingKey = false; @State private var savingKey = false
+    @State private var keyInput = ""
+    @FocusState private var keyFocused: Bool; @State private var editingKey = false; @State private var savingKey = false
     @State private var keyError: String?; @State private var copiedAddress = false; @State private var copiedMismatch = false
     @State private var permit2CapMicroUSD: UInt64 = 25_000_000
     @State private var confirmingRemoveKey = false; @State private var balanceUpdatedAt: Date?
@@ -175,7 +176,14 @@ struct SurplusFundsSections: View {
             } message: { Text("Surplus API key billing stops until you save a key again or switch to Base USDC wallet.") }
         } else {
             HStack(spacing: 8) {
-                SecureField("inf_…", text: $keyInput).textFieldStyle(.roundedBorder)
+                HStack(spacing: 0) {
+                    Text("Surplus API Key")
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { keyFocused = true }
+                SecureField("Surplus API Key", text: $keyInput, prompt: Text("Paste key (inf_…)"))
+                    .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 200).focused($keyFocused)
                 Button(savingKey ? "Saving…" : "Save") {
                     savingKey = true; keyError = nil; let raw = keyInput
                     Task {

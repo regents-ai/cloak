@@ -19,7 +19,7 @@ final class AppSettings {
     static let standard = AppSettings(.standard)
     enum Key: String, CaseIterable {
         case freeMemory, shortcut, doorPort, neverReword, cover, review, savedChats
-        case nearTor, nearModel, nearRequireSignature, tokenTor, boundlessAttribution
+        case nearTor, nearModel, nearRequireSignature, tokenTor, orbioTor, boundlessAttribution
         case nearShareTraces, proofFreshness, answerModel, unfilteredLocal, vModel
         case depositExpires, autoWithdrawBeforeExpiry, payProvider, veniceModel
         case veniceAllTiers, venicePays, veniceStakingWatchAddress, surplusModel
@@ -159,6 +159,7 @@ final class AppSettings {
     var nearRequireSignature: Bool { get { read(\.nearRequireSignature, Self.nearRequireSignature(in:)) } set { write(\.nearRequireSignature, .nearRequireSignature, newValue) } }
     nonisolated static func nearRequireSignature(in defaults: UserDefaults) -> Bool { defaults.bool(forKey: Key.nearRequireSignature.rawValue) }
     var tokenTor: Bool { get { bool(\.tokenTor, .tokenTor, default: Self.defaultTokenTor) } set { write(\.tokenTor, .tokenTor, newValue) } }
+    var orbioTor: Bool { get { bool(\.orbioTor, .orbioTor) } set { write(\.orbioTor, .orbioTor, newValue) } }
     var boundlessAttribution: Bool {
         get { read(\.boundlessAttribution, Self.boundlessAttribution(in:)) }
         set { write(\.boundlessAttribution, .boundlessAttribution, securityProfile.allowsBoundlessAttribution ? newValue : false) }
@@ -514,7 +515,7 @@ final class AppSettings {
             switch key {
             case .freeMemory: reset(key, \.freeMemory); case .shortcut: reset(key, \.shortcut); case .doorPort: reset(key, \.doorPort); case .neverReword: reset(key, \.neverReword)
             case .cover: reset(key, \.cover); case .review: reset(key, \.review); case .savedChats: reset(key, \.savedChats); case .nearTor: reset(key, \.nearTor)
-            case .nearModel: reset(key, \.nearModel); case .nearRequireSignature: reset(key, \.nearRequireSignature); case .tokenTor: reset(key, \.tokenTor); case .boundlessAttribution: reset(key, \.boundlessAttribution)
+            case .nearModel: reset(key, \.nearModel); case .nearRequireSignature: reset(key, \.nearRequireSignature); case .tokenTor: reset(key, \.tokenTor); case .orbioTor: reset(key, \.orbioTor); case .boundlessAttribution: reset(key, \.boundlessAttribution)
             case .nearShareTraces: reset(key, \.nearShareTraces); case .proofFreshness: reset(key, \.proofFreshness); case .answerModel: reset(key, \.answerModel); case .unfilteredLocal: reset(key, \.unfilteredLocal)
             case .autoWithdrawBeforeExpiry: reset(key, \.autoWithdrawBeforeExpiry); case .veniceAllTiers: reset(key, \.veniceAllTiers); case .veniceStakingWatchAddress: reset(key, \.veniceStakingWatchAddress)
             case .surplusPrivacyLevel: reset(key, \.surplusPrivacyLevel); case .surplusRequireZDR: reset(key, \.surplusRequireZDR); case .surplusTrustedOnly: reset(key, \.surplusTrustedOnly)

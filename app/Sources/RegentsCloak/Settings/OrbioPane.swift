@@ -156,6 +156,29 @@ struct OrbioPane: View {
                 }
             }
 
+            Toggle(isOn: $settings.orbioTor) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Route Orbio through Tor")
+                    Text(settings.orbioTor
+                         ? "Routes Orbio OAuth token and API calls through Cloak's Tor proxy (requires Tor running). Browser sign-in still opens in your default browser."
+                         : "Direct HTTPS (default). Turn on to route Orbio OAuth token and API calls through Cloak's Tor proxy.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if settings.orbioTor && supervisor.torSocket == nil {
+                HStack(spacing: 8) {
+                    Image(systemName: "network.slash").foregroundStyle(.orange).accessibilityHidden(true)
+                    Text(supervisor.phase.state == .preparing ? "Starting Cloak's Tor proxy…" : "Tor proxy is not running yet. Start Tor or switch to Direct HTTPS above.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    if supervisor.phase.state == .preparing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Start Tor") { _ = supervisor.send(.start) }.controlSize(.small).fixedSize()
+                    }
+                }
+            }
+
             if let busy = orbio.busyMessage {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text(busy).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }

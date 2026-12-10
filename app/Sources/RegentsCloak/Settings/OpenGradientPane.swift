@@ -8,6 +8,7 @@ struct OpenGradientPane: View {
 
     @State private var tab = 0
     @State private var apiKeyDraft = ""
+    @FocusState private var apiKeyFocused: Bool
     @State private var pcrPinDraft = ""
     @State private var opgCapDraft = "2.0"
     @State private var selectedModel = "anthropic/claude-haiku-4-5"
@@ -136,8 +137,22 @@ struct OpenGradientPane: View {
                 copyableMonoRow("Account", value: email)
             }
             copyableMonoRow("OHTTP Relay", value: og.status?.relayUrl ?? "https://chat-api.memchat.io/api/v1/developer/ohttp")
-            HStack {
-                SecureField("Developer API Key (df_sk_…)", text: $apiKeyDraft)
+            HStack(spacing: 8) {
+                HStack(spacing: 0) {
+                    Text("Developer API Key")
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { apiKeyFocused = true }
+                SecureField("Developer API Key", text: $apiKeyDraft, prompt: Text("Paste key (df_sk_…)"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 220)
+                    .focused($apiKeyFocused)
+                    .onSubmit {
+                        guard og.busyMessage == nil, !apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                        og.saveApiKey(apiKeyDraft); apiKeyDraft = ""
+                    }
                 Button("Save Key") { og.saveApiKey(apiKeyDraft); apiKeyDraft = "" }
                     .buttonStyle(.cloakProminent).controlSize(.small)
                     .disabled(og.busyMessage != nil || apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)

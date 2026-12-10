@@ -26,9 +26,9 @@ struct TitlebarModePill: View {
                 }
                 Text(primaryPlaceLabel).fontWeight(.medium).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
-                Text(modelLabel).foregroundStyle(contrast == .increased ? Color.primary : Color.secondary).lineLimit(1).truncationMode(.tail)
+                Text(modelLabel).foregroundStyle(contrast == .increased ? Color.primary : Color.secondary).lineLimit(1).truncationMode(.tail).frame(minWidth: 0)
                 Image(systemName: "chevron.down").font(.system(size: chevronSize, weight: .semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
-            }.padding(.horizontal, 8).padding(.vertical, 4)
+            }.fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8).padding(.vertical, 4)
         }
         .buttonStyle(.tactile(cornerRadius: 8, pressScale: 0.97, hoverOpacity: 0.08))
         .arrivalPulse(kind == .llama ? .localChatComposer : .cloudChatComposer, cornerRadius: 8)

@@ -297,6 +297,15 @@ impl OrbioOAuthManager {
             )));
         }
 
+        let code = code.trim();
+        if code.is_empty() {
+            return Err(OrbioError::OAuthFailed("Missing OAuth authorization code.".into()));
+        }
+
+        // Validate transport (including fail-closed Tor proxy check) BEFORE consuming the single-use
+        // PKCE challenge so a local preflight failure never destroys an active sign-in session.
+        let client = self.http_client(via_tor)?;
+
         let pending = {
             let mut guard = self.pending.lock().await;
             let Some(p) = guard.as_ref() else {
@@ -309,16 +318,9 @@ impl OrbioOAuthManager {
             if !constant_time_eq(p.state.as_bytes(), returned_state.as_bytes()) {
                 return Err(OrbioError::OAuthFailed("Orbio OAuth state mismatch (CSRF check failed).".into()));
             }
-            // Consume single-use challenge immediately.
+            // Consume single-use challenge immediately before transmitting the code.
             guard.take().unwrap()
         };
-
-        let code = code.trim();
-        if code.is_empty() {
-            return Err(OrbioError::OAuthFailed("Missing OAuth authorization code.".into()));
-        }
-
-        let client = self.http_client(via_tor)?;
         let token_url = format!("{}/api/oauth/token", self.issuer_base);
         let resp = client
             .post(&token_url)

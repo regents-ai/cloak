@@ -578,7 +578,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private nonisolated static func compatDoorHTTP(route: Door.MacRoute, suffix: String, method: String, body: Data?) async throws -> Data {
         if route == .orbioIncognito {
             let (dataDir, profile, viaTor, torProxy): (String, String, Bool, String?) = await MainActor.run {
-                let wantTor = AppSettings.standard.tokenTor
+                let wantTor = AppSettings.standard.orbioTor
                 let proxy = wantTor ? Launch.supervisor.torSocket.map { ($0.hasPrefix("/") || $0.hasPrefix("socks") || $0.hasPrefix("unix://")) ? $0 : "socks5h://\($0)" } : nil
                 return (Launch.layout.support.path, AppSettings.standard.securityProfile.rawValue, wantTor, proxy)
             }
@@ -625,7 +625,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if route == .orbioGateway {
             let (dataDir, profile, viaTor, torProxy): (String, String, Bool, String?) = await MainActor.run {
-                let wantTor = AppSettings.standard.tokenTor
+                let wantTor = AppSettings.standard.orbioTor
                 let proxy = wantTor ? Launch.supervisor.torSocket.map { ($0.hasPrefix("/") || $0.hasPrefix("socks") || $0.hasPrefix("unix://")) ? $0 : "socks5h://\($0)" } : nil
                 return (Launch.layout.support.path, AppSettings.standard.securityProfile.rawValue, wantTor, proxy)
             }
