@@ -257,6 +257,51 @@ enum BreakUISnapshotRunner {
         snap("09_tor_popover_off_360", out, w: 360, h: 310, NetworkTrafficInspectorPopover(snapshot: baseNet, onOpenSecuritySettings: {}, overrideTorRunning: false, overrideLocalOnly: false))
         snap("09_tor_popover_on_360", out, w: 360, h: 310, NetworkTrafficInspectorPopover(snapshot: baseNet, onOpenSecuritySettings: {}, overrideTorRunning: true, overrideLocalOnly: false))
         snap("09_tor_popover_localonly_360", out, w: 360, h: 310, NetworkTrafficInspectorPopover(snapshot: baseNet, onOpenSecuritySettings: {}, overrideTorRunning: false, overrideLocalOnly: true))
+        let prevDoorPaused = set.doorPaused; defer { set.doorPaused = prevDoorPaused }
+        #if DARKBLOOM
+        let menuActions = MenuPanelController.Actions(
+            showChat: {}, showLocalWork: {}, showConnectedApps: {}, showLocalWorkspace: {}, showShieldedWallet: {},
+            inspectDoorRequest: { _ in }, showFunds: {}, showTour: {}, showDetails: {}, showSettings: {}, showCommandWheel: {},
+            checkForUpdates: {}, refreshUpdateAvailability: {}, submitPrompt: { _ in }, selectMode: { _ in }, activeMode: { .llama },
+            lastChat: { nil }, continueLastChat: {}, fundsBadge: { nil }, cloudCreditGlance: { nil },
+            menuStatusSnapshot: { CloakMenuStatus.Snapshot() }, showDarkbloom: {}
+        )
+        #else
+        let menuActions = MenuPanelController.Actions(
+            showChat: {}, showLocalWork: {}, showConnectedApps: {}, showLocalWorkspace: {}, showShieldedWallet: {},
+            inspectDoorRequest: { _ in }, showFunds: {}, showTour: {}, showDetails: {}, showSettings: {}, showCommandWheel: {},
+            checkForUpdates: {}, refreshUpdateAvailability: {}, submitPrompt: { _ in }, selectMode: { _ in }, activeMode: { .llama },
+            lastChat: { nil }, continueLastChat: {}, fundsBadge: { nil }, cloudCreditGlance: { nil },
+            menuStatusSnapshot: { CloakMenuStatus.Snapshot() }
+        )
+        #endif
+        let mkMenu = { (expanded: Bool, paused: Bool) -> MenuPanelView in
+            set.doorPaused = paused
+            let st = MenuPanelController.PanelState(); st.showEndpoints = expanded; st.selectedMode = .llama
+            return MenuPanelView(supervisor: Launch.supervisor, download: app.download, settings: set, door: app.door, indicator: app.menuBarIndicator, updateAvailability: UpdateAvailability(), state: st, actions: menuActions, dismiss: {})
+        }
+        snap("10_menupanel_collapsed_320", out, w: 320, h: 520, mkMenu(false, false))
+        snap("10_menupanel_expanded_320", out, w: 320, h: 660, mkMenu(true, false))
+        snap("10_menupanel_paused_320", out, w: 320, h: 520, mkMenu(false, true))
+        set.doorPaused = prevDoorPaused
+        let pausedT3: AgentApp? = try? JSONDecoder().decode(AgentApp.self, from: Data(#"{"id":"00000000-0000-0000-0000-000000000099","name":"T3","added":0,"fingerprint":"AQIDBA==","requests":0,"policy":{"route":"local","allowedAlternatives":[],"isPaused":true,"pinnedToMenuBar":false,"localOnly":true}}"#.utf8))
+        let grokApp: AgentApp? = try? JSONDecoder().decode(AgentApp.self, from: Data(#"{"id":"00000000-0000-0000-0000-000000000097","name":"Grok Build","added":0,"fingerprint":"AQIDBA==","requests":12,"policy":{"route":"local","allowedAlternatives":[],"isPaused":false,"pinnedToMenuBar":false,"localOnly":false}}"#.utf8))
+        let claudeApp: AgentApp? = try? JSONDecoder().decode(AgentApp.self, from: Data(#"{"id":"00000000-0000-0000-0000-000000000098","name":"Claude Code","added":0,"fingerprint":"AQIDBA==","requests":42,"policy":{"route":"local","allowedAlternatives":[],"isPaused":false,"pinnedToMenuBar":true,"localOnly":false}}"#.utf8))
+        if let grokApp, let claudeApp, let pausedT3 {
+            let grokTool = DetectedCodingTool(id: "grok-build", name: "Grok Build", path: "/Applications/Grok Build.app")
+            let claudeTool = DetectedCodingTool(id: "claude-code", name: "Claude Code", path: "/opt/homebrew/bin/claude")
+            let okCheck = Door.ConnectionCheck(ok: true, summary: "Connected", modelCount: 1, latencyMs: 26)
+            let unifiedView = Form {
+                Section {
+                    VStack(spacing: 8) {
+                        AppRow(app: grokApp, state: ("Connected", .ready), effectiveRoute: .local, usesDefaultRoute: true, spendSummary: .empty, effectiveDailyLimit: nil, projectName: nil, detectedTool: grokTool, healthCheck: okCheck, firewallEnabled: true, isMCPWired: true, activeGrantCount: 1, onConfigure: {}, onTogglePin: {}, onTogglePause: {}, onRemove: {}, onToggleMCP: {}, onRetest: {}, onDisconnect: {}, onOpenPermissions: {})
+                        AppRow(app: claudeApp, state: ("Connected", .ready), effectiveRoute: .local, usesDefaultRoute: true, spendSummary: .empty, effectiveDailyLimit: nil, projectName: "Cloak", detectedTool: claudeTool, healthCheck: okCheck, firewallEnabled: true, isMCPWired: false, onConfigure: {}, onTogglePin: {}, onTogglePause: {}, onRemove: {}, onToggleMCP: {}, onRetest: {}, onDisconnect: {}, onOpenPermissions: {})
+                        AppRow(app: pausedT3, state: ("Paused", .attention), effectiveRoute: .local, usesDefaultRoute: true, spendSummary: .empty, effectiveDailyLimit: nil, projectName: nil, firewallEnabled: true, pausedGrantCount: 2, onConfigure: {}, onTogglePin: {}, onTogglePause: {}, onRemove: {}, onOpenPermissions: {})
+                    }.padding(.vertical, 2)
+                } header: { HStack(spacing: 8) { Text("Apps"); StatusPill("Ready", .ready) } }
+            }.formStyle(.grouped)
+            snap("10_connected_apps_unified_720", out, w: 720, h: 480, unifiedView)
+        }
     }
 }
 #endif

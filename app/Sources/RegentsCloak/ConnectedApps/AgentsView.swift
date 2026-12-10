@@ -51,6 +51,8 @@ struct AgentsView: View {
     @State private var wiringMCPToolIDs: Set<String> = []
     @State private var lastMCPOutcome: AgentAutoWirer.ContextMCPWireOutcome?
     @State private var wiringToolIDs: Set<String> = []
+    @State private var checkingAppIDs: Set<UUID> = []
+    @State private var appHealthChecks: [UUID: Door.ConnectionCheck] = [:]
     @State private var testingToolIDs: Set<String> = []
     @State private var toolTestResults: [String: Door.ConnectionCheck] = [:]
     @State private var lastWireOutcome: AgentAutoWirer.WireOutcome?
@@ -121,8 +123,18 @@ struct AgentsView: View {
         }
         .task {
             await door.load(); await door.refreshSpendSnapshot(); await refreshDetectedTools(); await refreshHermesState(); await refreshYukonState()
+            await probeConnectedApps()
             openPendingRequestIfNeeded()
             if case .refused = line { showAdvancedDetails = true }
+        }
+        .onChange(of: settings.doorPaused) { _, paused in
+            if !paused { Task { await probeConnectedApps() } }
+        }
+        .onChange(of: door.state) { _, next in
+            if next == .open { Task { await probeConnectedApps() } }
+        }
+        .onChange(of: door.apps.map { "\($0.id.uuidString):\($0.policy.isPaused)" }) { _, _ in
+            Task { await refreshDetectedTools(); await probeConnectedApps() }
         }
         .onChange(of: pendingInspectRequestID) { openPendingRequestIfNeeded() }
         .textSelection(.enabled)
@@ -173,6 +185,12 @@ struct AgentsView: View {
         } message: { _ in Text("Its API key stops working at once.") }
     }
 
+    private func matchedTool(for app: AgentApp) -> DetectedCodingTool? {
+        if let exact = detectedTools.first(where: { wiredTools[$0.id]?.registeredID == app.id }) { return exact }
+        if let wiredByName = detectedTools.first(where: { wiredTools[$0.id] != nil && $0.name.caseInsensitiveCompare(app.name) == .orderedSame }) { return wiredByName }
+        return detectedTools.first { $0.name.caseInsensitiveCompare(app.name) == .orderedSame }
+    }
+
     @ViewBuilder private func appsSection(line: DoorLine, snapshot: SpendSnapshot, dailyLimit: UInt64?) -> some View {
         let effApps: [AgentApp] = {
             #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
@@ -180,24 +198,58 @@ struct AgentsView: View {
             #endif
             return door.apps
         }()
+        let firewallOn = settings.doorMaskEntities || settings.doorBlockSecrets
+        let matchedToolIDs = Set(effApps.compactMap { matchedTool(for: $0)?.id })
+        let orphanWiredTools = detectedTools.filter { wiredTools[$0.id] != nil && !matchedToolIDs.contains($0.id) }
+        let unconnectedTools = detectedTools.filter { wiredTools[$0.id] == nil && !matchedToolIDs.contains($0.id) }
         Section {
-            if effApps.isEmpty {
+            if effApps.isEmpty && orphanWiredTools.isEmpty {
                 Text("No apps yet. Connect any OpenAI or Anthropic app or script.").font(.callout).foregroundStyle(.secondary).padding(.vertical, 2)
             } else {
-                ForEach(effApps) { app in
-                    let route = door.effectiveRoute(for: app)
-                    let projectName = app.policy.projectID.flatMap { pid in settings.projectProfiles.first { $0.id == pid }?.name }
-                    AppRow(
-                        app: app, state: appState(app, line: line), effectiveRoute: route, usesDefaultRoute: app.policy.route == nil,
-                        spendSummary: snapshot.spendSummary(for: app.id),
-                        effectiveDailyLimit: app.policy.dailyLimitMicroUSD ?? (route.usesSpendLedger ? dailyLimit : nil),
-                        projectName: projectName, onConfigure: { activeSheet = .configureApp(app.id) },
-                        onTogglePin: { door.updateAppPolicy(app.id) { $0.pinnedToMenuBar.toggle() } },
-                        onTogglePause: { door.setAppPaused(app.id, paused: !app.policy.isPaused) },
-                        onRemove: { removing = app })
+                VStack(spacing: 8) {
+                    ForEach(effApps) { app in
+                        let route = door.effectiveRoute(for: app)
+                        let projectName = app.policy.projectID.flatMap { pid in settings.projectProfiles.first { $0.id == pid }?.name }
+                        let tool = matchedTool(for: app)
+                        let toolWired = tool.map { wiredTools[$0.id] != nil } ?? false
+                        let grants = door.permissionCenter.activeGrants(for: app.id)
+                        let appEffectivelyPaused = settings.doorPaused || app.policy.isPaused
+                        let health = appHealthChecks[app.id] ?? tool.flatMap { toolTestResults[$0.id] }
+                        let isChecking = checkingAppIDs.contains(app.id) || (tool.map { testingToolIDs.contains($0.id) } ?? false)
+                        AppRow(
+                            app: app,
+                            state: appState(app, line: line, isWiredTool: toolWired, health: health),
+                            effectiveRoute: route,
+                            usesDefaultRoute: app.policy.route == nil,
+                            spendSummary: snapshot.spendSummary(for: app.id),
+                            effectiveDailyLimit: app.policy.dailyLimitMicroUSD ?? (route.usesSpendLedger ? dailyLimit : nil),
+                            projectName: projectName,
+                            detectedTool: tool,
+                            healthCheck: health,
+                            isCheckingHealth: isChecking,
+                            firewallEnabled: firewallOn,
+                            isGloballyPaused: settings.doorPaused,
+                            isMCPWired: tool.map { wiredContextMCP.contains($0.id) } ?? false,
+                            isMCPBusy: tool.map { wiringMCPToolIDs.contains($0.id) } ?? false,
+                            isDisconnecting: tool.map { wiringToolIDs.contains($0.id) } ?? false,
+                            activeGrantCount: appEffectivelyPaused ? 0 : grants.count,
+                            pausedGrantCount: appEffectivelyPaused ? grants.count : 0,
+                            onConfigure: { activeSheet = .configureApp(app.id) },
+                            onTogglePin: { door.updateAppPolicy(app.id) { $0.pinnedToMenuBar.toggle() } },
+                            onTogglePause: { door.setAppPaused(app.id, paused: !app.policy.isPaused) },
+                            onRemove: { removing = app },
+                            onToggleMCP: (toolWired ? tool : nil).map { t in { toggleContextMCP(for: t, currentlyWired: wiredContextMCP.contains(t.id)) } },
+                            onRetest: { probeSingleApp(app, tool: toolWired ? tool : nil) },
+                            onDisconnect: (toolWired ? tool : nil).map { t in { disconnectTool(t, linkedAppID: app.id) } },
+                            onOpenPermissions: { AppDelegate.current?.showPermissions() }
+                        )
+                    }
+                    ForEach(orphanWiredTools) { tool in orphanWiredToolCard(tool, firewallOn: firewallOn) }
                 }
+                .padding(.vertical, 2)
             }
-            if !detectedTools.isEmpty { detectedToolsRows }
+            if !unconnectedTools.isEmpty { availableDetectedToolsRows(unconnectedTools) }
+            toolOutcomeNotices
             if let problem = door.problem {
                 HStack(spacing: 8) {
                     Label(problem, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
@@ -256,57 +308,66 @@ struct AgentsView: View {
         return switch line { case .open: ("Ready", .ready); case .opening: ("Opening", .working); case .stopped: ("Needs Tor", .attention); case .refused: ("Can't open", .blocked) }
     }
 
-    private func appState(_ app: AgentApp, line: DoorLine) -> (text: String, tone: Tone) {
-        (settings.doorPaused || app.policy.isPaused) ? ("Paused", .attention) : (line == .open ? ("Ready", .ready) : ("Waiting", .off))
+    private func appState(_ app: AgentApp, line: DoorLine, isWiredTool: Bool, health: Door.ConnectionCheck?) -> (text: String, tone: Tone) {
+        if settings.doorPaused || app.policy.isPaused { return ("Paused", .attention) }
+        if let health, !health.ok { return ("Check failed", .attention) }
+        if line == .open { return (isWiredTool ? "Connected" : "Ready", .ready) }
+        return ("Waiting", .off)
     }
 
-    private func toolState(wired: Bool, busy: Bool) -> (text: String, tone: Tone) {
-        switch (busy, wired) {
-        case (true, false): ("Connecting", .working)
-        case (true, true): ("Disconnecting", .working)
-        case (false, true): ("Connected", .ready)
-        case (false, false): ("Not connected", .off)
+    @ViewBuilder private func orphanWiredToolCard(_ tool: DetectedCodingTool, firewallOn: Bool) -> some View {
+        let isBusy = wiringToolIDs.contains(tool.id), isTesting = testingToolIDs.contains(tool.id)
+        let testResult = toolTestResults[tool.id], isMCPWired = wiredContextMCP.contains(tool.id), isMCPBusy = wiringMCPToolIDs.contains(tool.id)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "terminal").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+                    .frame(width: 28, height: 28).background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous)).accessibilityHidden(true)
+                HStack(spacing: 6) {
+                    Text(tool.name).font(.callout.weight(.semibold)); InfoButton("About \(tool.name)", note: tool.path)
+                    StatusPill(isBusy ? "Disconnecting" : "Connected", isBusy ? .working : .ready)
+                }
+                Spacer(minLength: 8)
+                Button(isMCPBusy ? "Updating…" : (isMCPWired ? "Remove MCP" : "Wire Context MCP")) {
+                    toggleContextMCP(for: tool, currentlyWired: isMCPWired)
+                }.controlSize(.small).disabled(isBusy || isTesting || isMCPBusy)
+                Button("Disconnect") { disconnectTool(tool, linkedAppID: nil) }.controlSize(.small).disabled(isBusy || isTesting)
+            }
+            if let testResult {
+                HStack(spacing: 6) {
+                    Image(systemName: testResult.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(testResult.ok ? .green : .orange).accessibilityHidden(true)
+                    Text(toolTestLine(testResult, firewallOn: firewallOn)).font(.caption.monospacedDigit()).foregroundStyle(testResult.ok ? Color.secondary : .orange)
+                }.padding(.leading, 36)
+            }
         }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.75))
     }
 
-    @ViewBuilder private var detectedToolsRows: some View {
-        ForEach(detectedTools) { tool in
-            let wiring = wiredTools[tool.id], isWired = wiring != nil, isBusy = wiringToolIDs.contains(tool.id)
-            let isTesting = testingToolIDs.contains(tool.id), testResult = toolTestResults[tool.id]
-            let state = toolState(wired: isWired, busy: isBusy), isMCPWired = wiredContextMCP.contains(tool.id), isMCPBusy = wiringMCPToolIDs.contains(tool.id)
-            VStack(alignment: .leading, spacing: 4) {
+    @ViewBuilder private func availableDetectedToolsRows(_ tools: [DetectedCodingTool]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Detected on This Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(tools) { tool in
+                let isBusy = wiringToolIDs.contains(tool.id)
                 HStack(alignment: .center, spacing: 10) {
                     Image(systemName: "terminal").font(.callout).foregroundStyle(.secondary).frame(width: toolSymbolWidth).accessibilityHidden(true)
                     HStack(spacing: 6) {
-                        HStack(spacing: 2) { Text(tool.name).font(.callout.weight(.medium)); InfoButton("About \(tool.name)", note: tool.path) }
-                        StatusPill(state.text, state.tone)
-                        if isWired && isMCPWired { StatusPill("Context MCP", .ready) }
+                        Text(tool.name).font(.callout.weight(.medium))
+                        InfoButton("About \(tool.name)", note: tool.path)
+                        StatusPill(isBusy ? "Connecting" : "Not connected", isBusy ? .working : .off)
                     }
                     Spacer(minLength: 8)
-                    if isWired {
-                        if let id = wiring?.registeredID, let app = door.apps.first(where: { $0.id == id }) {
-                            PinAppButton(app: app) { door.updateAppPolicy(id) { $0.pinnedToMenuBar.toggle() } }
-                        }
-                        Button(isMCPBusy ? "Updating…" : (isMCPWired ? "Remove MCP" : "Wire Context MCP")) {
-                            toggleContextMCP(for: tool, currentlyWired: isMCPWired)
-                        }.controlSize(.small).disabled(isBusy || isTesting || isMCPBusy)
-                            .tip(isMCPWired ? "Removes Cloak’s Context API MCP entry and restores the prior config." : "Wires Cloak’s localhost Context API MCP server into \(tool.name) with a reversible backup.")
-                        Button(isTesting ? "Testing…" : "Test") { testWiredTool(tool) }.controlSize(.small).disabled(isBusy || isTesting)
-                            .tip("Checks the connection and the Firewall without spending anything.")
-                        Button("Disconnect") { disconnectTool(tool) }.controlSize(.small).disabled(isBusy || isTesting)
-                    } else {
-                        Button("Connect") { connectTool(tool) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(isBusy)
-                    }
+                    Button(isBusy ? "Connecting…" : "Connect") { connectTool(tool) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(isBusy)
                 }
-                if let testResult {
-                    HStack(spacing: 5) {
-                        Image(systemName: testResult.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .font(.caption2).foregroundStyle(testResult.ok ? .green : .orange).accessibilityHidden(true)
-                        Text(toolTestLine(testResult)).font(.caption2.monospacedDigit()).foregroundStyle(testResult.ok ? Color.secondary : .orange)
-                    }.padding(.leading, 28)
-                }
-            }.padding(.vertical, 2)
-        }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75))
+            }
+        }.padding(.vertical, 2)
+    }
+
+    @ViewBuilder private var toolOutcomeNotices: some View {
         if let outcome = lastWireOutcome {
             HStack(spacing: 8) {
                 HStack(spacing: 2) {
@@ -343,6 +404,51 @@ struct AgentsView: View {
         detectedTools = tools; wiredTools = wired; wiredContextMCP = mcpWired
     }
 
+    private func probeConnectedApps() async {
+        guard door.state == .open, !settings.doorPaused else { return }
+        let activeApps = door.apps.filter { !$0.policy.isPaused }
+        let matchedMap: [(AgentApp, DetectedCodingTool?)] = activeApps.map { app in
+            let t = matchedTool(for: app)
+            return (app, (t.map { wiredTools[$0.id] != nil } ?? false) ? t : nil)
+        }
+        let allMatchedIDs = Set(door.apps.compactMap { matchedTool(for: $0)?.id })
+        let orphanTools = detectedTools.filter { wiredTools[$0.id] != nil && !allMatchedIDs.contains($0.id) }
+        var manualAppIDs: [UUID] = []
+        var keyedTargets: [(UUID?, DetectedCodingTool)] = []
+        for (app, wiredTool) in matchedMap {
+            if let wiredTool { keyedTargets.append((app.id, wiredTool)); checkingAppIDs.insert(app.id); testingToolIDs.insert(wiredTool.id) }
+            else { manualAppIDs.append(app.id); checkingAppIDs.insert(app.id) }
+        }
+        for tool in orphanTools { keyedTargets.append((nil, tool)); testingToolIDs.insert(tool.id) }
+        defer {
+            for (appID, tool) in keyedTargets { if let appID { checkingAppIDs.remove(appID) }; testingToolIDs.remove(tool.id) }
+            for appID in manualAppIDs { checkingAppIDs.remove(appID) }
+        }
+        if !manualAppIDs.isEmpty {
+            let sharedCheck = await door.verifyConnection(using: nil)
+            for appID in manualAppIDs { appHealthChecks[appID] = sharedCheck }
+        }
+        for (appID, tool) in keyedTargets {
+            let wiredKey = await Task.detached(priority: .utility) { AgentAutoWirer.wiredAPIKey(toolID: tool.id) }.value
+            let check = await door.verifyConnection(using: wiredKey)
+            toolTestResults[tool.id] = check
+            if let appID { appHealthChecks[appID] = check }
+        }
+    }
+
+    private func probeSingleApp(_ app: AgentApp, tool: DetectedCodingTool?) {
+        guard !checkingAppIDs.contains(app.id) else { return }
+        checkingAppIDs.insert(app.id)
+        if let tool { testingToolIDs.insert(tool.id) }
+        Task { @MainActor in
+            defer { checkingAppIDs.remove(app.id); if let tool { testingToolIDs.remove(tool.id) } }
+            let wiredKey: String? = if let tool { await Task.detached(priority: .userInitiated) { AgentAutoWirer.wiredAPIKey(toolID: tool.id) }.value } else { nil }
+            let check = await door.verifyConnection(using: wiredKey)
+            appHealthChecks[app.id] = check
+            if let tool { toolTestResults[tool.id] = check }
+        }
+    }
+
     private func connectTool(_ tool: DetectedCodingTool) {
         guard !wiringToolIDs.contains(tool.id) else { return }
         wiringToolIDs.insert(tool.id); wireError = nil
@@ -355,22 +461,23 @@ struct AgentsView: View {
                 let primeModel = tool.id == "prime-agent" ? AppDelegate.current?.currentPrimeModelProfile() : nil
                 lastWireOutcome = try AgentAutoWirer.wire(tool: tool, baseURL: door.baseURL, openAIBaseURL: door.address, apiKey: pass, primeModel: primeModel)
                 wiredTools[tool.id] = WiredTool(registeredID: createdID)
+                if let createdID, let app = door.apps.first(where: { $0.id == createdID }) { probeSingleApp(app, tool: tool) }
             } catch {
-                // Roll back the freshly created AgentApp so a failed wire never leaves an orphan API key behind.
                 if let createdID { door.remove(createdID) }
                 wireError = "Couldn't configure \(tool.name): \(error.localizedDescription)"
             }
         }
     }
 
-    private func disconnectTool(_ tool: DetectedCodingTool) {
+    private func disconnectTool(_ tool: DetectedCodingTool, linkedAppID: UUID?) {
         guard !wiringToolIDs.contains(tool.id) else { return }
         wiringToolIDs.insert(tool.id); wireError = nil
         Task { @MainActor in
             defer { wiringToolIDs.remove(tool.id) }
             do {
                 _ = try AgentAutoWirer.unwire(toolID: tool.id)
-                if let existing = door.apps.first(where: { $0.name == tool.name }) { door.remove(existing.id) }
+                if let linkedAppID { door.remove(linkedAppID); appHealthChecks.removeValue(forKey: linkedAppID) }
+                else if let existing = door.apps.first(where: { $0.name == tool.name }) { door.remove(existing.id); appHealthChecks.removeValue(forKey: existing.id) }
                 wiredTools[tool.id] = nil; wiredContextMCP.remove(tool.id); toolTestResults.removeValue(forKey: tool.id)
                 if lastWireOutcome?.toolID == tool.id { lastWireOutcome = nil }
                 if lastMCPOutcome?.toolID == tool.id { lastMCPOutcome = nil }
@@ -399,22 +506,12 @@ struct AgentsView: View {
         }
     }
 
-    private func testWiredTool(_ tool: DetectedCodingTool) {
-        guard !testingToolIDs.contains(tool.id) else { return }
-        testingToolIDs.insert(tool.id); wireError = nil
-        Task { @MainActor in
-            defer { testingToolIDs.remove(tool.id) }
-            let wiredKey = await Task.detached(priority: .userInitiated) { AgentAutoWirer.wiredAPIKey(toolID: tool.id) }.value
-            toolTestResults[tool.id] = await door.verifyConnection(using: wiredKey)
-        }
-    }
-
-    private func toolTestLine(_ check: Door.ConnectionCheck) -> String {
+    private func toolTestLine(_ check: Door.ConnectionCheck, firewallOn: Bool) -> String {
         guard check.ok else { return check.summary }
         var parts = ["Working"]
         if let ms = check.latencyMs { parts.append("\(ms)ms") }
         if check.modelCount > 0 { parts.append("\(check.modelCount) \(check.modelCount == 1 ? "model" : "models")") }
-        parts.append(settings.doorMaskEntities || settings.doorBlockSecrets ? "Firewall on" : "Firewall off")
+        parts.append(firewallOn ? "Firewall on" : "Firewall off")
         return parts.joined(separator: " · ")
     }
 

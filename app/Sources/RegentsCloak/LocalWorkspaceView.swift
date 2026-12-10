@@ -287,7 +287,7 @@ struct LocalWorkspaceView: View {
                 LabeledContent("Version snapshots", value: snapshotCount.formatted())
                 LabeledContent("Private Inbox") { StatusPill(inboxPendingCount == 0 ? "Clear" : "\(inboxPendingCount) to triage", inboxPendingCount == 0 ? .ready : .attention) }
                 LabeledContent("Agent permissions") {
-                    let count = door.permissionCenter.activeGrants.count
+                    let count = chat.settings.doorPaused ? 0 : door.liveActiveGrants.count
                     StatusPill(count == 0 ? "None active" : "\(count) active", count == 0 ? .off : .ready)
                 }
                 HStack(spacing: 8) {

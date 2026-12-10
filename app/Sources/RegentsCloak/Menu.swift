@@ -70,7 +70,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         showShieldedWallet: @escaping () -> Void, inspectDoorRequest: @escaping (UUID) -> Void, showFunds: @escaping () -> Void,
         showTour: @escaping () -> Void, showDetails: @escaping () -> Void, showSettings: @escaping () -> Void,
         showCommandWheel: @escaping () -> Void = {},
-        checkForUpdates: @escaping () -> Void, refreshUpdateAvailability: @escaping () -> Void = {}, submitPrompt: @escaping (String) -> Void, tryCloudModel: @escaping () -> Void,
+        checkForUpdates: @escaping () -> Void, refreshUpdateAvailability: @escaping () -> Void = {}, submitPrompt: @escaping (String) -> Void,
         selectMode: @escaping (Chat.Kind) -> Void, activeMode: @escaping () -> Chat.Kind,
         fundsBadge: @escaping () -> String?, cloudCreditGlance: @escaping () -> CloudCreditGlance? = { nil },
         menuStatusSnapshot: @escaping () -> CloakMenuStatus.Snapshot
@@ -104,7 +104,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 showChat: showChat, showLocalWork: showLocalWork, showConnectedApps: showConnectedApps, showLocalWorkspace: showLocalWorkspace,
                 showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds,
                 showTour: showTour, showDetails: showDetails, showSettings: showSettings, showCommandWheel: showCommandWheel, checkForUpdates: checkForUpdates, refreshUpdateAvailability: refreshUpdateAvailability,
-                submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
+                submitPrompt: submitPrompt, selectMode: selectMode, activeMode: activeMode,
                 lastChat: { AppDelegate.current.lastChat?.at }, continueLastChat: { AppDelegate.current.continueLastChat() },
                 fundsBadge: fundsBadge, cloudCreditGlance: cloudCreditGlance, menuStatusSnapshot: menuStatusSnapshot,
                 showDarkbloom: { AppDelegate.current.showDarkbloom() }
@@ -114,7 +114,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 showChat: showChat, showLocalWork: showLocalWork, showConnectedApps: showConnectedApps, showLocalWorkspace: showLocalWorkspace,
                 showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds,
                 showTour: showTour, showDetails: showDetails, showSettings: showSettings, showCommandWheel: showCommandWheel, checkForUpdates: checkForUpdates, refreshUpdateAvailability: refreshUpdateAvailability,
-                submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
+                submitPrompt: submitPrompt, selectMode: selectMode, activeMode: activeMode,
                 lastChat: { AppDelegate.current.lastChat?.at }, continueLastChat: { AppDelegate.current.continueLastChat() },
                 fundsBadge: fundsBadge, cloudCreditGlance: cloudCreditGlance, menuStatusSnapshot: menuStatusSnapshot
             )
@@ -240,11 +240,25 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let phase = supervisor.phase
         let shown = MenuHeader(phase: phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download)
         let status = CloakMenuStatus.resolve(menuStatusSnapshot())
-        let statusItem = NSMenuItem(title: "Cloak · \(status.title)", action: nil, keyEquivalent: "")
-        statusItem.isEnabled = false
+        let doorStatus = settings.doorPaused ? "Apps Paused" : (door.state == .open ? "Running" : status.title)
+        let doorItem = NSMenuItem(title: "Cloak Door · \(doorStatus)", action: nil, keyEquivalent: "")
+        let endpointsMenu = NSMenu()
+        endpointsMenu.addItem(Action(door.address, symbol: "doc.on.doc") { [door] in Clipboard.copy(door.address) })
+        endpointsMenu.addItem(Action(door.baseURL, symbol: "doc.on.doc") { [door] in Clipboard.copy(door.baseURL) })
+        endpointsMenu.addItem(Action(door.contextMCPURL, symbol: "doc.on.doc") { [door] in Clipboard.copy(door.contextMCPURL) })
+        endpointsMenu.addItem(.separator())
+        endpointsMenu.addItem(Action(settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps", symbol: settings.doorPaused ? "play.circle" : "pause.circle") { [settings] in
+            settings.doorPaused.toggle()
+        })
+        doorItem.submenu = endpointsMenu
         menu.removeAllItems()
-        menu.addItem(statusItem)
+        menu.addItem(doorItem)
         if phase.state == .needsAttention { headerView.show(shown); menu.addItem(header) }
+        menu.addItem(.separator())
+        let verLine = Action("Cloak \(supervisor.manifest.release) · Port \(door.port)", symbol: "doc.on.doc") { [supervisor, door] in
+            Clipboard.copy("Cloak \(supervisor.manifest.release)\nOpenAI: \(door.address)\nAnthropic: \(door.baseURL)\nContext MCP: \(door.contextMCPURL)")
+        }
+        menu.addItem(verLine)
         menu.addItem(.separator())
         addPinnedApps()
         if AppDelegate.current.lastChat != nil { menu.addItem(Action("Continue Chat", symbol: "arrow.uturn.forward") { AppDelegate.current.continueLastChat() }) }
@@ -257,13 +271,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(Action("Work", symbol: "briefcase", run: showLocalWork))
         menu.addItem(Action("Connected Apps", symbol: "cable.connector", run: showConnectedApps))
         if ShieldedWalletView.isAvailable { menu.addItem(Action("Private Funds", symbol: "lock.shield", run: showShieldedWallet)) }
-        menu.addItem(Action(settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps", symbol: settings.doorPaused ? "play.circle" : "pause.circle") { [settings] in
-            settings.doorPaused.toggle()
-        })
         #if DARKBLOOM
         if indicator.isDarkbloomServing { menu.addItem(Action("Darkbloom Earn…", symbol: "server.rack") { AppDelegate.current.showDarkbloom() }) }
         #endif
-        menu.addItem(Action("Settings…", symbol: "gearshape", key: ",", run: showSettings))
         if settings.securityProfile.allowsAnyCloud {
             menu.addItem(.separator())
             switch phase {
@@ -277,20 +287,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
-        menu.addItem(Action("Welcome…", symbol: "sparkles", run: showTour))
         let availableUpdate = settings.securityProfile == .privateCloud ? updateAvailability.availableVersion : nil
         menu.addItem(Action(availableUpdate.map { "Update Available (\($0))…" } ?? "Check for Updates…", symbol: "arrow.down.circle", run: checkForUpdates))
-        menu.addItem(Action("Quit", symbol: "power", key: "q") { NSApp.terminate(nil) })
-        menu.addItem(footer)
+        menu.addItem(Action("Settings…", symbol: "gearshape", key: ",", run: showSettings))
+        menu.addItem(Action("Quit Cloak", symbol: "power", key: "q") { NSApp.terminate(nil) })
     }
-
-    private lazy var footer: NSMenuItem = {
-        let text = "\(supervisor.manifest.release) · \(supervisor.manifest.build)"
-        let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-        item.attributedTitle = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
-        item.isEnabled = false
-        return item
-    }()
 }
 
 @available(macOS 27.0, *)

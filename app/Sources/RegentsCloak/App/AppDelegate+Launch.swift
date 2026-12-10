@@ -46,12 +46,6 @@ extension AppDelegate {
             checkForUpdates: updates.check,
             refreshUpdateAvailability: { [unowned self] in self.updates.refreshAvailabilityIfAllowed() },
             submitPrompt: { [unowned self] text in conversations.compose(text); showChat() },
-            tryCloudModel: { [unowned self] in
-                guard AppSettings.standard.securityProfile.allowsAnyCloud else { showSettings(on: .general); return }
-                let target: Chat.Kind = AppSettings.standard.securityProfile == .anonCloud ? .v : .near
-                if conversations.isOpen { conversations.selectMode(target) } else { conversations.kind = target }
-                showChat(); publishWidgetSnapshot()
-            },
             selectMode: { [unowned self] mode in
                 if conversations.isOpen { conversations.selectMode(mode) }
                 else if conversations.isModeAllowed(mode) { conversations.kind = mode }

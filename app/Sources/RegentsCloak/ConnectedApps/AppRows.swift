@@ -25,11 +25,28 @@ struct AppRow: View {
     let spendSummary: AppSpendSummary
     let effectiveDailyLimit: UInt64?
     let projectName: String?
+    var detectedTool: DetectedCodingTool? = nil
+    var healthCheck: Door.ConnectionCheck? = nil
+    var isCheckingHealth: Bool = false
+    var firewallEnabled: Bool = true
+    var isGloballyPaused: Bool = false
+    var isMCPWired: Bool = false
+    var isMCPBusy: Bool = false
+    var isDisconnecting: Bool = false
+    var activeGrantCount: Int = 0
+    var pausedGrantCount: Int = 0
     let onConfigure: () -> Void
     let onTogglePin: () -> Void
     let onTogglePause: () -> Void
     let onRemove: () -> Void
+    var onToggleMCP: (() -> Void)? = nil
+    var onRetest: (() -> Void)? = nil
+    var onDisconnect: (() -> Void)? = nil
+    var onOpenPermissions: (() -> Void)? = nil
     @ScaledMetric(relativeTo: .body) private var removeSide: CGFloat = 24
+    @ScaledMetric(relativeTo: .body) private var iconBoxSide: CGFloat = 28
+
+    private var isEffectivelyPaused: Bool { isGloballyPaused || app.policy.isPaused }
 
     private var destinationLabel: String {
         if app.policy.localOnly { return "Local only" }
@@ -45,39 +62,146 @@ struct AppRow: View {
             spentMicroUSD: spendSummary.spentTodayMicroUSD, limitMicroUSD: effectiveDailyLimit, pendingMicroUSD: spendSummary.reservedMicroUSD)
     }
 
-    @ViewBuilder private var appMeta: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 6) {
-                Text(app.name).fontWeight(.semibold).lineLimit(2).tip(app.name).layoutPriority(1)
-                StatusPill(state.text, state.tone).fixedSize()
-            }
-            Text(projectName.map { "\(destinationLabel) · \($0)" } ?? destinationLabel).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+    private func healthLine(_ check: Door.ConnectionCheck) -> String {
+        guard check.ok else { return check.summary }
+        var parts = ["Working"]
+        if let ms = check.latencyMs { parts.append("\(ms)ms") }
+        if check.modelCount > 0 { parts.append("\(check.modelCount) \(check.modelCount == 1 ? "model" : "models")") }
+        parts.append(firewallEnabled ? "Firewall on" : "Firewall off")
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder private var headerTitle: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: detectedTool != nil ? "terminal" : "cable.connector")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isEffectivelyPaused ? .secondary : .primary)
+                .frame(width: iconBoxSide, height: iconBoxSide)
+                .background(Color.primary.opacity(isEffectivelyPaused ? 0.04 : 0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
             HStack(spacing: 6) {
-                Text(spendLine).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                if !app.policy.localOnly && !app.policy.allowedAlternatives.isEmpty {
-                    let count = app.policy.allowedAlternatives.count
-                    Text("·").foregroundStyle(.tertiary)
-                    Text("+\(count) backup \(count == 1 ? "route" : "routes")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+                Text(app.name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail).tip(app.name).layoutPriority(1)
+                if let tool = detectedTool { InfoButton("About \(tool.name)", note: tool.path) }
+                StatusPill(isDisconnecting ? "Disconnecting" : state.text, isDisconnecting ? .working : state.tone).fixedSize()
             }
-            TimelineView(.everyMinute) { _ in Text(useSummary).font(.caption2).foregroundStyle(.tertiary).lineLimit(1) }
         }
     }
 
     @ViewBuilder private var appActions: some View {
         PinAppButton(app: app, action: onTogglePin).fixedSize()
-        Button(app.policy.isPaused ? "Resume" : "Pause", action: onTogglePause).controlSize(.small).fixedSize()
-        Button("Rules…", action: onConfigure).controlSize(.small).fixedSize()
-        Button(action: onRemove) {
-            Label("Remove", systemImage: "trash").labelStyle(.iconOnly).frame(width: removeSide, height: removeSide).contentShape(.rect)
-        }.buttonStyle(.borderless).hover(Circle()).tip("Remove").fixedSize()
+        Button(app.policy.isPaused ? "Resume" : "Pause", action: onTogglePause).controlSize(.small).disabled(isDisconnecting).fixedSize()
+        Button("Rules…", action: onConfigure).controlSize(.small).disabled(isDisconnecting).fixedSize()
+        if let onDisconnect {
+            Button(isDisconnecting ? "Disconnecting…" : "Disconnect", action: onDisconnect)
+                .controlSize(.small).disabled(isDisconnecting || isMCPBusy).fixedSize()
+                .tip("Disconnects \(app.name) and restores its backed-up config.")
+        } else {
+            Button(action: onRemove) {
+                Label("Remove", systemImage: "trash").labelStyle(.iconOnly).frame(width: removeSide, height: removeSide).contentShape(.rect)
+            }.buttonStyle(.borderless).hover(Circle()).tip("Remove").fixedSize()
+        }
+    }
+
+    @ViewBuilder private var healthStatusRow: some View {
+        HStack(spacing: 6) {
+            if isEffectivelyPaused {
+                Image(systemName: "pause.circle.fill").font(.caption).foregroundStyle(.orange).accessibilityHidden(true)
+                Text(isGloballyPaused && !app.policy.isPaused ? "All Connected Apps paused · requests blocked" : "Paused · requests blocked")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            } else if let check = healthCheck {
+                Image(systemName: check.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(check.ok ? .green : .orange).accessibilityHidden(true)
+                Text(healthLine(check)).font(.caption.monospacedDigit()).foregroundStyle(check.ok ? Color.secondary : .orange).lineLimit(2)
+            } else if isCheckingHealth {
+                ProgressView().controlSize(.mini)
+                Text("Checking connection…").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "circle.dotted").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+                Text("Waiting for Cloak Door").font(.caption).foregroundStyle(.secondary)
+            }
+            if !isEffectivelyPaused, let onRetest {
+                if isCheckingHealth && healthCheck != nil {
+                    ProgressView().controlSize(.mini).padding(.leading, 2)
+                } else if !isCheckingHealth {
+                    Button(action: onRetest) {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Re-test \(app.name)")
+                    .tip("Re-check \(app.name) connection and Firewall without spending anything.")
+                }
+            }
+        }
+    }
+
+    private var summaryLine: String {
+        var parts = [projectName.map { "\(destinationLabel) · \($0)" } ?? destinationLabel, spendLine]
+        if !app.policy.localOnly && !app.policy.allowedAlternatives.isEmpty {
+            let count = app.policy.allowedAlternatives.count
+            parts.append("+\(count) backup \(count == 1 ? "route" : "routes")")
+        }
+        parts.append(useSummary)
+        return parts.joined(separator: " · ")
+    }
+
+    private var showsCapabilityBar: Bool { onToggleMCP != nil || activeGrantCount > 0 || pausedGrantCount > 0 }
+
+    @ViewBuilder private var capabilityFooter: some View {
+        Divider().opacity(0.35)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { capabilityBadges; Spacer(minLength: 8); mcpToggleButton }
+            VStack(alignment: .leading, spacing: 6) { capabilityBadges; mcpToggleButton }
+        }
+    }
+
+    @ViewBuilder private var capabilityBadges: some View {
+        HStack(spacing: 8) {
+            if onToggleMCP != nil {
+                HStack(spacing: 5) {
+                    Circle().fill(isMCPWired ? Color.green : Color.secondary.opacity(0.4)).frame(width: 6, height: 6).accessibilityHidden(true)
+                    Text(isMCPWired ? "Context MCP on" : "Context MCP off")
+                        .font(.caption.weight(isMCPWired ? .medium : .regular))
+                        .foregroundStyle(isMCPWired ? .primary : .secondary)
+                }
+            }
+            if activeGrantCount > 0 {
+                Button { onOpenPermissions?() } label: {
+                    StatusPill("\(activeGrantCount) \(activeGrantCount == 1 ? "grant" : "grants")", .ready)
+                }.buttonStyle(.plain).tip("Active Context API grants for \(app.name). Click to manage in Permissions.")
+            } else if pausedGrantCount > 0 {
+                Button { onOpenPermissions?() } label: {
+                    StatusPill("\(pausedGrantCount) \(pausedGrantCount == 1 ? "grant" : "grants") (paused)", .attention)
+                }.buttonStyle(.plain).tip("Grants are inactive while this app or Connected Apps are paused.")
+            }
+        }
+    }
+
+    @ViewBuilder private var mcpToggleButton: some View {
+        if let onToggleMCP {
+            Button(isMCPBusy ? "Updating…" : (isMCPWired ? "Remove MCP" : "Wire Context MCP"), action: onToggleMCP)
+                .controlSize(.small).disabled(isDisconnecting || isMCPBusy).fixedSize()
+                .tip(isMCPWired ? "Removes Cloak’s Context API MCP entry and restores the prior config." : "Wires Cloak’s localhost Context API MCP server into \(app.name) with a reversible backup.")
+        }
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 10) { appMeta; Spacer(minLength: 8); HStack(spacing: 4) { appActions } }
-            VStack(alignment: .leading, spacing: 8) { appMeta; TMFlowLayout(spacing: 6) { appActions } }
-        }.padding(.vertical, 2)
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 10) { headerTitle; Spacer(minLength: 8); HStack(spacing: 5) { appActions } }
+                VStack(alignment: .leading, spacing: 8) { headerTitle; TMFlowLayout(spacing: 5) { appActions } }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                healthStatusRow
+                TimelineView(.everyMinute) { _ in
+                    Text(summaryLine).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            .padding(.leading, iconBoxSide + 8)
+            if showsCapabilityBar { capabilityFooter }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(isEffectivelyPaused ? 0.02 : 0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(isEffectivelyPaused ? 0.06 : 0.11), lineWidth: 0.75))
     }
 
     private var useSummary: String {

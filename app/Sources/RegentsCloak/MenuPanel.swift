@@ -28,7 +28,6 @@ final class MenuPanelController: NSObject {
         let checkForUpdates: () -> Void
         let refreshUpdateAvailability: () -> Void
         let submitPrompt: (String) -> Void
-        let tryCloudModel: () -> Void
         let selectMode: (Chat.Kind) -> Void
         let activeMode: () -> Chat.Kind
         let lastChat: () -> Date?
@@ -42,10 +41,11 @@ final class MenuPanelController: NSObject {
     }
 
     @MainActor @Observable
-    fileprivate final class PanelState {
+    final class PanelState {
         var selectedMode: Chat.Kind = .llama
         var choosingCloudFor: UUID?
         var lastChat: Date?
+        var showEndpoints = false
     }
 
     private let supervisor: Supervisor; private let download: ModelDownload; private let settings: AppSettings
@@ -94,7 +94,7 @@ final class MenuPanelController: NSObject {
         }
         Speed.untilDrawn("menu panel")
         hideGeneration &+= 1
-        state.choosingCloudFor = nil; state.selectedMode = actions.activeMode(); state.lastChat = actions.lastChat()
+        state.choosingCloudFor = nil; state.showEndpoints = false; state.selectedMode = actions.activeMode(); state.lastChat = actions.lastChat()
         anchorButtonWindow = statusItem.button?.window; self.cancelSession = cancelSession; isShowing = true
         NSAnimationContext.runAnimationGroup { ctx in ctx.duration = 0; panel.animator().alphaValue = 1 }
         panel.alphaValue = 1
@@ -121,7 +121,7 @@ final class MenuPanelController: NSObject {
     }
 
     private func measuredSize() -> NSSize {
-        let width: CGFloat = 336
+        let width: CGFloat = 320
         let screen = anchorButtonWindow?.screen ?? panel.screen ?? NSScreen.main
         let maximum = min(620, (screen?.visibleFrame.height ?? 640) - 16)
         let fitting = hosting.sizeThatFits(in: CGSize(width: width, height: maximum))
@@ -134,7 +134,7 @@ final class MenuPanelController: NSObject {
             for await _ in Observations({
                 (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.runtimePacks.activeDownload?.state,
                  download.state, door.isPaused, door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count,
-                 indicator.isDarkbloomServing, state.choosingCloudFor)
+                 indicator.isDarkbloomServing, state.choosingCloudFor, state.showEndpoints)
             }) {
                 guard let self, self.isShowing else { break }
                 await Task.yield()
@@ -201,7 +201,7 @@ private final class MenuBarPanel: NSPanel {
     var onResignKey: (() -> Void)?; var onEscape: (() -> Void)?
 
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 336, height: 420), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 320, height: 420), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         isFloatingPanel = true; level = .popUpMenu
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         hidesOnDeactivate = false; isReleasedWhenClosed = false; isOpaque = false; backgroundColor = .clear; hasShadow = false
@@ -229,21 +229,23 @@ private final class MenuBarPanel: NSPanel {
     }
 }
 
-private struct MenuPanelView: View {
+struct MenuPanelView: View {
     let supervisor: Supervisor; let download: ModelDownload; @Bindable var settings: AppSettings
     let door: Door; let indicator: MenuBarIndicator; let updateAvailability: UpdateAvailability; let state: MenuPanelController.PanelState
     let actions: MenuPanelController.Actions; let dismiss: () -> Void
 
     @State private var draft = ""
     @State private var cloudSaveError: String?
+    @State private var hoveringHero = false
+    @State private var copiedTarget: String?
     @ScaledMetric(relativeTo: .caption) private var chipWidth: CGFloat = 14
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var fieldFill: Color { reduceTransparency ? Color(nsColor: .controlBackgroundColor) : Color.primary.opacity(0.06) }
     private var fieldStroke: Color { contrast == .increased ? Color(nsColor: .labelColor).opacity(0.35) : Color.primary.opacity(0.10) }
     private var fieldShape: ConcentricRectangle { ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true) }
-    private var showConnectedAppsBar: Bool { !door.apps.isEmpty || door.hasSpendOrActivityToday || settings.doorPaused }
     private var showFundsShortcut: Bool { settings.securityProfile.allowsAnyCloud && (state.selectedMode != .llama || door.hasSpendOrActivityToday) }
 
     private var connectedAppsSpendLine: String? {
@@ -256,23 +258,48 @@ private struct MenuPanelView: View {
     }
     private static func usd(_ microUSD: UInt64) -> String { String(format: "$%.2f", Double(microUSD) / 1_000_000.0) }
 
+    private var gatewayStatus: (label: String, color: Color) {
+        if settings.doorPaused { return ("Apps Paused", .orange) }
+        if case .needsAttention = supervisor.phase { return ("Needs Attention", .orange) }
+        if supervisor.phase.state == .preparing { return (supervisor.startStep?.menuTitle ?? "Starting Tor…", .blue) }
+        if door.state == .open { return (supervisor.torSocket != nil ? "Running · Tor" : "Running", .green) }
+        if case .refused = door.state { return ("Port Conflict", .orange) }
+        return ("Ready", .secondary)
+    }
+
+    private var doorVersionStatus: String {
+        let mode = settings.doorPaused ? "Paused" : (supervisor.torSocket != nil ? "Tor" : "Local")
+        return "127.0.0.1:\(door.port) · \(mode)"
+    }
+
+    private func copyWithFlash(_ key: String, text: String) {
+        Clipboard.copy(text)
+        copiedTarget = key
+        Task { try? await Task.sleep(for: .seconds(1.5)); if copiedTarget == key { copiedTarget = nil } }
+    }
+
     var body: some View {
         ViewThatFits(in: .vertical) {
             contents.fixedSize(horizontal: false, vertical: true)
             ScrollView { contents }
         }
-        .frame(width: 336)
+        .frame(width: 320)
         .background(reduceTransparency ? Color(nsColor: .windowBackgroundColor) : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var contents: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            headerSection
+        VStack(alignment: .leading, spacing: 8) {
+            gatewayHeroSection
+            if state.showEndpoints { endpointsDrawer }
+
+            Divider().opacity(0.45)
+            versionInfoSection
+            Divider().opacity(0.45)
 
             if door.apps.contains(where: \.policy.pinnedToMenuBar) {
-                Divider().opacity(0.45)
                 pinnedCloudApps
+                Divider().opacity(0.45)
             }
 
             if supervisor.phase.state == .preparing {
@@ -294,7 +321,17 @@ private struct MenuPanelView: View {
                 .accessibilityHint("Opens download details in Status")
             }
 
-            QuickDraftField(draft: $draft, fill: fieldFill, stroke: fieldStroke, shape: fieldShape, submit: submitDraft)
+            HStack(spacing: 6) {
+                QuickDraftField(draft: $draft, fill: fieldFill, stroke: fieldStroke, shape: fieldShape, submit: submitDraft)
+                Button { dismiss(); actions.showCommandWheel() } label: {
+                    Image(systemName: "circle.grid.cross").font(.caption.weight(.medium)).frame(width: 28, height: 28)
+                }
+                .buttonStyle(.tactile(RoundedRectangle(cornerRadius: 8, style: .continuous), pressScale: 0.94, hoverOpacity: 0.10))
+                .background(fieldFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(fieldStroke, lineWidth: 1))
+                .accessibilityLabel("Command Wheel")
+                .tip("Open Cloak Command Wheel (⌥⇧Space or right-click menu bar icon).")
+            }
 
             primaryActionsSection
 
@@ -313,7 +350,7 @@ private struct MenuPanelView: View {
             }
 
             if let spendLine = connectedAppsSpendLine {
-                Text(spendLine).font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.horizontal, 6)
+                Text(spendLine).font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.horizontal, 8)
             }
 
             #if DARKBLOOM
@@ -326,35 +363,126 @@ private struct MenuPanelView: View {
             #endif
 
             Divider().opacity(0.45)
-            footerRow
+            utilityFooterSection
         }
-        .padding(14)
+        .padding(12)
         .buttonStyle(.cloakPush)
         .textSelection(.enabled)
     }
 
-    private var headerSection: some View {
-        HStack(spacing: 10) {
-            Text("Cloak").font(.headline).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-            Spacer(minLength: 8)
-            Button { dismiss(); actions.showCommandWheel() } label: {
-                Image(systemName: "circle.grid.cross").font(.caption.weight(.medium))
+    private var gatewayHeroSection: some View {
+        let status = gatewayStatus
+        return Button {
+            withAnimation(reduceMotion ? nil : Motion.quick) { state.showEndpoints.toggle() }
+        } label: {
+            HStack(spacing: 10) {
+                Group {
+                    if let icon = NSApp?.applicationIconImage {
+                        Image(nsImage: icon).resizable().interpolation(.high)
+                    } else {
+                        Image(systemName: "shield.lefthalf.filled").font(.title3).foregroundStyle(.tint)
+                    }
+                }
+                .frame(width: 30, height: 30)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cloak Door").font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                    HStack(spacing: 5) {
+                        Circle().fill(status.color).frame(width: 7, height: 7).accessibilityHidden(true)
+                        Text(status.label).font(.caption).foregroundStyle(settings.doorPaused ? .orange : .secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 6)
+                Image(systemName: state.showEndpoints ? "chevron.down" : "chevron.right")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
             }
-            .buttonStyle(.glass).controlSize(.small).accessibilityLabel("Command Wheel")
-            .tip("Open Cloak Command Wheel (⌥⇧Space or right-click menu bar icon).")
-            if settings.doorPaused {
-                Button { settings.doorPaused = false } label: { Label("Resume apps", systemImage: "play.fill").font(.caption.weight(.medium)).fixedSize() }
-                    .buttonStyle(.glassProminent).controlSize(.small).tip("Resume Connected Apps requests through Cloak.")
-            } else if showConnectedAppsBar {
-                Button { settings.doorPaused = true } label: { Label("Pause apps", systemImage: "pause.fill").font(.caption.weight(.medium)).fixedSize() }
-                    .buttonStyle(.glass).controlSize(.small)
-                    .tip("Stops new Connected Apps requests through Cloak and cancels queued requests.")
-            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(
+                (state.showEndpoints ? Color.accentColor.opacity(hoveringHero ? 0.18 : 0.12) : Color.primary.opacity(hoveringHero ? 0.10 : 0.06)),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(state.showEndpoints ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
         }
+        .buttonStyle(.plain)
+        .onHover { hoveringHero = $0 }
+        .tip("Click to copy local Cloak Door endpoints or pause/resume Connected Apps.")
+    }
+
+    private var endpointsDrawer: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            endpointCopyRow(id: "openai", label: "OpenAI", value: door.address)
+            endpointCopyRow(id: "anthropic", label: "Anthropic", value: door.baseURL)
+            endpointCopyRow(id: "mcp", label: "Context MCP", value: door.contextMCPURL)
+            Divider().opacity(0.35).padding(.vertical, 2)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Connected Apps Proxy").font(.caption.weight(.medium))
+                    Text(settings.doorPaused ? "All app requests blocked" : "\(door.apps.count) connected · local chat unaffected")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Button(settings.doorPaused ? "Resume" : "Pause") { settings.doorPaused.toggle() }
+                    .controlSize(.mini)
+                    .tip(settings.doorPaused ? "Allows Connected Apps to send requests through Cloak Door again." : "Blocks Connected Apps requests through Cloak Door and cancels queued ones.")
+            }
+            .padding(.horizontal, 6).padding(.vertical, 2)
+        }
+        .padding(8)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+    }
+
+    private func endpointCopyRow(id: String, label: String, value: String) -> some View {
+        let copied = copiedTarget == id
+        return Button { copyWithFlash(id, text: value) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.caption2.weight(.medium)).foregroundStyle(copied ? .green : .secondary).frame(width: 14)
+                Text(label).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
+                Text(value).font(.caption2.monospaced()).foregroundStyle(.primary).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.99, hoverOpacity: 0.08))
+        .tip("Copy \(value)")
+    }
+
+    private var versionInfoSection: some View {
+        let copied = copiedTarget == "versions"
+        let copyText = "Cloak \(supervisor.manifest.release)\nOpenAI: \(door.address)\nAnthropic: \(door.baseURL)\nContext MCP: \(door.contextMCPURL)"
+        return HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 0) {
+                    Text("Cloak").font(.caption).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)
+                    Text(supervisor.manifest.release).font(.caption.monospacedDigit()).foregroundStyle(.primary)
+                }
+                HStack(spacing: 0) {
+                    Text("Cloak Door").font(.caption).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)
+                    Text(doorVersionStatus).font(.caption.monospacedDigit()).foregroundStyle(settings.doorPaused ? .orange : .primary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Button { copyWithFlash("versions", text: copyText) } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.caption).foregroundStyle(copied ? .green : .secondary).frame(width: 24, height: 24)
+            }
+            .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.94, hoverOpacity: 0.08))
+            .accessibilityLabel("Copy Cloak version and Door endpoints")
+            .tip("Copy version and Cloak Door endpoints.")
+        }
+        .padding(.horizontal, 8).padding(.vertical, 2)
     }
 
     private var primaryActionsSection: some View {
-        VStack(spacing: 2) {
+        let liveGrants = settings.doorPaused ? 0 : door.liveActiveGrants.count
+        return VStack(spacing: 2) {
             if let last = state.lastChat {
                 MenuActionRow(title: "Continue Chat", symbol: "arrow.uturn.forward", trailingText: last.formatted(.relative(presentation: .named))) {
                     dismiss(); actions.continueLastChat()
@@ -369,13 +497,31 @@ private struct MenuPanelView: View {
                 }
             }
             MenuActionRow(title: "Work", symbol: "briefcase") { dismiss(); actions.showLocalWork() }
-            MenuActionRow(title: "Connected Apps", symbol: "cable.connector") { dismiss(); actions.showConnectedApps() }
+            MenuActionRow(
+                title: "Connected Apps",
+                symbol: "cable.connector",
+                pill: settings.doorPaused ? ("Paused", .attention) : (liveGrants > 0 ? ("\(liveGrants) \(liveGrants == 1 ? "grant" : "grants")", .ready) : nil)
+            ) { dismiss(); actions.showConnectedApps() }
             if ShieldedWalletView.isAvailable {
                 MenuActionRow(title: "Private Funds", symbol: "lock.shield") { dismiss(); actions.showShieldedWallet() }
             }
-            MenuActionRow(title: "Settings", symbol: "gearshape") { dismiss(); actions.showSettings() }
-            if settings.securityProfile.allowsAnyCloud && state.selectedMode == .llama {
-                MenuActionRow(title: "Cloud Model…", symbol: "cloud", subtle: true) { dismiss(); actions.tryCloudModel() }
+        }
+    }
+
+    private var utilityFooterSection: some View {
+        let availableUpdate = settings.securityProfile == .privateCloud ? updateAvailability.availableVersion : nil
+        return VStack(spacing: 2) {
+            MenuActionRow(
+                title: availableUpdate.map { "Update Available (\($0))…" } ?? "Check for Updates…",
+                symbol: "arrow.down.circle",
+                symbolTint: availableUpdate != nil ? .blue : .secondary,
+                dotColor: availableUpdate != nil ? .blue : nil
+            ) { dismiss(); actions.checkForUpdates() }
+            MenuActionRow(title: "Settings…", symbol: "gearshape", trailingText: "⌘,", trailingTint: .secondary) {
+                dismiss(); actions.showSettings()
+            }
+            MenuActionRow(title: "Quit Cloak", symbol: "power", trailingText: "⌘Q", trailingTint: .secondary) {
+                dismiss(); NSApp.terminate(nil)
             }
         }
     }
@@ -490,21 +636,6 @@ private struct MenuPanelView: View {
         guard !trimmed.isEmpty else { return }
         draft = ""; dismiss(); actions.submitPrompt(trimmed)
     }
-
-    private var footerRow: some View {
-        let availableUpdate = settings.securityProfile == .privateCloud ? updateAvailability.availableVersion : nil
-        return HStack(spacing: 10) {
-            FooterLinkButton(title: "Welcome") { dismiss(); actions.showTour() }
-            FooterLinkButton(
-                title: "Updates",
-                dotColor: availableUpdate != nil ? .blue : nil,
-                tip: availableUpdate.map { "Cloak \($0) is available — click to update." }
-            ) { dismiss(); actions.checkForUpdates() }
-            FooterLinkButton(title: "Quit") { dismiss(); NSApp.terminate(nil) }
-            Spacer()
-            Text("\(supervisor.manifest.release)").font(.caption2).foregroundStyle(.tertiary)
-        }.padding(.horizontal, 2)
-    }
 }
 
 private struct MenuActionRow: View {
@@ -515,7 +646,7 @@ private struct MenuActionRow: View {
     var trailingText: String? = nil
     var trailingTint: Color = .secondary
     var pill: (String, Tone)? = nil
-    var subtle: Bool = false
+    var dotColor: Color? = nil
     let action: () -> Void
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -525,30 +656,31 @@ private struct MenuActionRow: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: symbol)
-                    .font(subtle ? .caption : .callout)
+                    .font(.callout)
                     .foregroundStyle(hovering && symbolTint == .secondary ? .primary : symbolTint)
                     .frame(width: symbolWidth)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
-                        .font(subtle ? .caption.weight(.medium) : .callout.weight(.medium))
-                        .foregroundStyle(subtle ? (hovering ? .primary : .secondary) : .primary)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.primary)
                         .lineLimit(1).minimumScaleFactor(0.85)
                     if let subtitle { Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                 }
                 Spacer(minLength: 4)
+                if let dotColor { Circle().fill(dotColor).frame(width: 6, height: 6).accessibilityHidden(true) }
                 if let pill { StatusPill(pill.0, pill.1) }
                 if let trailingText {
                     Text(trailingText).font(.caption.monospacedDigit()).foregroundStyle(trailingTint)
                 }
-                if subtle || subtitle != nil || pill != nil {
+                if subtitle != nil || pill != nil {
                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
                         .offset(x: hovering && !reduceMotion ? 2 : 0)
                         .animation(reduceMotion ? nil : .hover, value: hovering)
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, 8).padding(.vertical, 6)
+            .padding(.horizontal, 8).padding(.vertical, 5)
         }
         .buttonStyle(.tactile(cornerRadius: 8, pressScale: 0.985, hoverOpacity: 0.08))
         .onHover { hovering = $0 }
@@ -605,25 +737,5 @@ struct CompactPrivacyToggleButton: View {
             .animation(reduceMotion ? nil : Motion.quick, value: isOn)
         }
         .buttonStyle(.tactile(Circle(), pressScale: 0.93, hoverOpacity: 0)).onHover { hovering = $0 }.tip(tip).accessibilityLabel("\(label): \(isOn ? "on" : "off")")
-    }
-}
-
-private struct FooterLinkButton: View {
-    let title: String; var dotColor: Color? = nil; var tip: String? = nil; let action: () -> Void
-    @State private var hovering = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Text(title).font(.caption).foregroundStyle(hovering ? .primary : .secondary)
-                if let dotColor { Circle().fill(dotColor).frame(width: 6, height: 6).accessibilityHidden(true) }
-            }
-            .padding(.horizontal, 6).padding(.vertical, 4)
-            .animation(reduceMotion ? nil : .hover, value: hovering)
-        }
-        .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.96, hoverOpacity: 0.08))
-        .onHover { hovering = $0 }
-        .accessibilityLabel(dotColor != nil ? "\(title), update available" : title)
-        .help(tip ?? "")
     }
 }

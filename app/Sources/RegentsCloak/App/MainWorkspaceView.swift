@@ -456,7 +456,7 @@ private struct CompactAppRail: View {
 
     private func badgeCount(for sphere: CloakSphere) -> Int {
         switch sphere {
-        case .connectedApps: door.permissionCenter.activeGrants.count
+        case .connectedApps: settings.doorPaused ? 0 : door.liveActiveGrants.count
         default: 0
         }
     }

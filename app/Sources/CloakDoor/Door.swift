@@ -270,6 +270,12 @@ public final class Door {
     public var activeLocalRequestCount: Int { requests.count { ($0.stage == .rewording || $0.stage == .sending) && ($0.route ?? parts.macRoute()) == .local } }
     public var activeCloudRequestCount: Int { requests.count { ($0.stage == .rewording || $0.stage == .sending) && ($0.route ?? parts.macRoute()) != .local } }
     public var hasSpendOrActivityToday: Bool { !requests.isEmpty || spendSnapshot.spentTodayMicroUSD > 0 || spendSnapshot.reservedMicroUSD > 0 }
+    /// Active Context API grants that can actually be exercised right now (Door unpaused and owning app unpaused).
+    public var liveActiveGrants: [PermissionGrant] {
+        guard !isPaused else { return [] }
+        let activeAppIDs = Set(apps.filter { !$0.policy.isPaused }.map(\.id))
+        return permissionCenter.activeGrants.filter { activeAppIDs.contains($0.appID) }
+    }
 
     public func setPaused(_ paused: Bool) {
         guard isPaused != paused else { return }; isPaused = paused
@@ -482,7 +488,7 @@ public final class Door {
         guard let url = URL(string: "http://127.0.0.1:\(currentPort)/v1/models"), url.user == nil, url.password == nil, url.host()?.lowercased() == "127.0.0.1" else {
             return ConnectionCheck(ok: false, summary: "Invalid local door address.")
         }
-        var req = URLRequest(url: url); req.httpMethod = "GET"; req.timeoutInterval = 15; req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
+        var req = URLRequest(url: url); req.httpMethod = "GET"; req.timeoutInterval = 15; req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization"); req.setValue("1", forHTTPHeaderField: "X-Cloak-Health-Check")
         let cfg = URLSessionConfiguration.ephemeral; cfg.connectionProxyDictionary = [:]; cfg.httpCookieStorage = nil; cfg.httpShouldSetCookies = false; cfg.urlCache = nil
         let session = URLSession(configuration: cfg, delegate: NoRedirectDelegate(), delegateQueue: nil); defer { session.invalidateAndCancel() }
         let started = ContinuousClock.now
@@ -633,7 +639,8 @@ public final class Door {
         var found: Int?; for (i, a) in apps.enumerated() where Pass.same(a.fingerprint, presented) { found = i }
         guard let found, case .read(let key?) = access else { throw .pass }
         if apps[found].policy.isPaused { throw Failure(503, "app_paused", "Connected app ‘\(apps[found].name)’ is paused in Cloak. Resume it in Connected Apps to allow new requests.") }
-        apps[found].requests += 1; apps[found].lastUsed = .now; scheduleKeep(key: key)
+        let isHealthCheck = request.method == "GET" && request.path == "/v1/models" && request.headers["x-cloak-health-check"] == "1"
+        if !isHealthCheck { apps[found].requests += 1; apps[found].lastUsed = .now; scheduleKeep(key: key) }
         return (apps[found].id, effectiveRoute(for: apps[found]))
     }
 

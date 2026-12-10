@@ -145,6 +145,15 @@ struct ContextAPIPermissionsAndFMTests {
         #expect(mcpCallOKText.contains("lease.md")); #expect(mcpCallOKText.contains("$2,800"))
         let mcpCallDenied = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "cloak_get_memory", "arguments": ["purpose": "Read memory"]]]))
         #expect(((try JSONSerialization.jsonObject(with: mcpCallDenied.data) as? [String: Any])?["error"] as? [String: Any])?["code"] as? Int == -32003)
+        // 10. liveActiveGrants excludes paused apps and globally paused Door; health checks don't inflate request counts.
+        #expect(door.liveActiveGrants.count == 1)
+        door.setAppPaused(app.id, paused: true); #expect(door.liveActiveGrants.isEmpty); #expect(permCenter.activeGrants.count == 1)
+        door.setAppPaused(app.id, paused: false); #expect(door.liveActiveGrants.count == 1)
+        door.setPaused(true); #expect(door.liveActiveGrants.isEmpty)
+        door.setPaused(false); #expect(door.liveActiveGrants.count == 1)
+        let reqsBeforeHealth = door.apps.first { $0.id == app.id }?.requests ?? -1
+        _ = await door.verifyConnection(using: apiKey)
+        #expect(door.apps.first { $0.id == app.id }?.requests == reqsBeforeHealth)
         door.remove(app.id); #expect(permCenter.activeGrants(for: app.id).isEmpty)
     }
     // MARK: - Apple FoundationModels Integration
