@@ -60,27 +60,30 @@ def open_cloud_provider(window, name, ready_pattern):
     from pywinauto import keyboard
     picker = control(window, "ComboBox", "Cloud AI provider", timeout=60)
     picker.set_focus()
-    for step in ("select", "down", "expand"):
-        try:
-            if step == "select":
-                picker.select(name)
-            elif step == "down":
-                picker.set_focus()
-                keyboard.send_keys("{DOWN}")
-            else:
-                picker.set_focus()
-                keyboard.send_keys("%{DOWN}")
-                try:
-                    control(window, "ListItem", name, timeout=5).invoke()
-                except Exception:
-                    keyboard.send_keys("{DOWN}{ENTER}")
-        except Exception:
-            pass
-        try:
-            status_text(window, ready_pattern, 4)
+    try:
+        picker.select(name)
+        status_text(window, ready_pattern, 20)
+        return
+    except Exception:
+        pass
+    try:
+        if picker.selected_text() == name:
             return
-        except Exception:
-            continue
+    except Exception:
+        pass
+    picker.set_focus()
+    keyboard.send_keys("{DOWN}")
+    try:
+        status_text(window, ready_pattern, 15)
+        return
+    except Exception:
+        pass
+    picker.set_focus()
+    keyboard.send_keys("%{DOWN}")
+    try:
+        control(window, "ListItem", name, timeout=5).invoke()
+    except Exception:
+        keyboard.send_keys("{DOWN}{ENTER}")
 
 
 def status_text(window, pattern, timeout):

@@ -97,9 +97,17 @@ def verify(executable, output):
             win32clipboard.SetClipboardText(target_url, win32con.CF_UNICODETEXT)
         finally:
             win32clipboard.CloseClipboard()
-        field.set_focus()
-        keyboard.send_keys("^a^v")
-        wait_until(8, 0.2, lambda: field.iface_value.CurrentValue == target_url)
+        for attempt in range(2):
+            field.set_focus()
+            if attempt:
+                field.click_input()
+            keyboard.send_keys("^a^v")
+            try:
+                wait_until(8, 0.2, lambda: field.iface_value.CurrentValue == target_url)
+                return
+            except Exception:
+                if attempt == 1:
+                    raise
 
     def method(name):
         control(window, "RadioButton", name).set_focus()
