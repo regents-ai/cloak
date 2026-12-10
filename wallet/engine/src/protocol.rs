@@ -775,6 +775,8 @@ pub struct AllocateEphemeralRecipientRequest {
     pub purpose: Option<String>,
     #[serde(default, alias = "destination_label")]
     pub destination_label: Option<String>,
+    #[serde(default, alias = "chain_id")]
+    pub chain_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -793,6 +795,8 @@ pub struct SweepEphemeralResponse {
     pub swept_token_symbol: String,
     pub swept_amount_decimal: String,
     pub destination_private_address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_protocol: Option<String>,
     pub tx_hash: String,
     pub status: String,
 }

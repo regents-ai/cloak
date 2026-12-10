@@ -340,7 +340,7 @@ export function ShieldedWalletView({
               {subTab === "overview" && <>
                 {status.opened?.canSend && status.snapshot?.public.length ? <SectionCard title="Public funding balances"><div className="flex flex-wrap gap-3">{status.snapshot.public.map((p) => <div key={p.token ?? "ETH"} className="rounded-[7px] bg-subtle border border-hairline px-3 py-2 text-[13px] font-medium tabular-nums">{formatShieldedUnits(p.amount, p.decimals, p.symbol)}</div>)}</div></SectionCard> : null}
                 {status.opened?.canSend && fundedWallets.length > 0 && (
-                  <SectionCard title="Deposit from Work & Cloud Wallets" subtitle="Non-zero Work & Cloud Base wallets ready to transfer over Tor into your Private Funds deposit address." actions={<button type="button" className="cloak-btn-secondary text-[12px]" onClick={loadFundedWallets}>Refresh</button>}>
+                  <SectionCard title="Deposit from Work & Cloud Wallets" subtitle="2-step deposit over Tor: Step 1 transfers publicly to your staging 0x address; Step 2 shields into Privacy Pools v2 or RAILGUN (required for privacy)." actions={<button type="button" className="cloak-btn-secondary text-[12px]" onClick={loadFundedWallets}>Refresh</button>}>
                     <div className="space-y-2">{fundedWallets.map((w) => (
                       <div key={w.kind} className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] bg-subtle border border-hairline px-3 py-2 text-[12.5px]">
                         <div className="min-w-0"><div className="flex items-center gap-1.5"><span className="font-medium">{w.label}</span><StatusPill tone={w.group === "work" ? "green" : "blue"}>{w.group === "work" ? "Work" : "Cloud"}</StatusPill></div><code className="font-mono-cloak text-[11.5px] text-sec">{shortShieldedAddress(w.address)}</code></div>
@@ -388,7 +388,7 @@ export function ShieldedWalletView({
               )}
               {subTab === "swaps" && <ShieldedPrivateSwapPanel chains={chains} activeChainId={activeChainId} transportMode={status.transportMode} onlineAllowed={onlineAllowed} sidecarVerified={status.sidecarVerified} canSend={Boolean(status.opened?.canSend)} onCompleted={() => void refreshStatus()} onAnnounce={onAnnounce} />}
               {subTab === "fundAi" && <ShieldedFundAiPanel chains={chains} activeChainId={activeChainId} transportMode={status.transportMode} onlineAllowed={onlineAllowed} sidecarVerified={status.sidecarVerified} canSend={Boolean(status.opened?.canSend)} onCopyAddress={(a, l) => copySecret(a, l, false)} onCompleted={() => void refreshStatus()} onAnnounce={onAnnounce} />}
-              {subTab === "vaultsAudit" && <ShieldedVaultAuditPanel ownPrivateAddress={status.opened?.privateAddress ?? null} onlineAllowed={onlineAllowed} canSend={Boolean(status.opened?.canSend)} onCopyAddress={(a, l) => copySecret(a, l, false)} onCompleted={() => void refreshStatus()} onAnnounce={onAnnounce} />}
+              {subTab === "vaultsAudit" && <ShieldedVaultAuditPanel ownPrivateAddress={status.opened?.privateAddress ?? null} activeChainId={activeChainId} onlineAllowed={onlineAllowed} canSend={Boolean(status.opened?.canSend)} onCopyAddress={(a, l) => copySecret(a, l, false)} onCompleted={() => void refreshStatus()} onAnnounce={onAnnounce} />}
             </div>
           </>
         )}

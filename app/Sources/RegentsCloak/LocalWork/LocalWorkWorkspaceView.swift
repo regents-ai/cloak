@@ -402,7 +402,7 @@ struct TaskmarketView: View {
                 }
                 if let err = store.walletBalance?.rpcError { Text(err).font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                 TMFlowLayout(spacing: 8) {
-                    Button { store.openSendToPrivate() } label: { Label("Send to Private Wallet", systemImage: "lock.shield") }.buttonStyle(.cloakProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.sendToPrivate")
+                    Button { store.openSendToPrivate() } label: { Label("Deposit into Private Funds", systemImage: "lock.shield") }.buttonStyle(.cloakProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.sendToPrivate")
                     Button("Fund Wallet") { AppDelegate.current?.showShieldedWallet() }.buttonStyle(.cloakPush).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.fundWallet")
                     Button("Withdraw…") { store.activeSheet = .withdraw }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.activePin == nil).accessibilityIdentifier("cloak.taskmarket.withdrawButton")
                 }

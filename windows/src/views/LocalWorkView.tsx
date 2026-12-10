@@ -163,7 +163,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const [reviewOp, setReviewOp] = useState<TaskmarketOperationDto | null>(null), [ownerVerified, setOwnerVerified] = useState(false), [overlapAck, setOverlapAck] = useState(false);
   const [legalModalOpen, setLegalModalOpen] = useState(false), [legalStatus, setLegalStatus] = useState<TaskmarketLegalStatusDto | null>(null), [legalDoc, setLegalDoc] = useState<TaskmarketCombinedLegalDocDto | null>(null), [legalSec, setLegalSec] = useState("__all__"), [legalHumanChecked, setLegalHumanChecked] = useState(false);
   const [cloakWallets, setCloakWallets] = useState<CloakBaseWalletDto[]>([]), [tourOpen, setTourOpen] = useState(false), [tourStep, setTourStep] = useState(0);
-  const [sendPrivOpen, setSendPrivOpen] = useState(false), [wiringAgent, setWiringAgent] = useState<string | null>(null), [wiredAgents, setWiredAgents] = useState<Record<string, string>>({});
+  const [sendPrivSource, setSendPrivSource] = useState<"taskmarket" | "darkbloom" | null>(null), [wiringAgent, setWiringAgent] = useState<string | null>(null), [wiredAgents, setWiredAgents] = useState<Record<string, string>>({});
   const [detectedTools, setDetectedTools] = useState<DetectedCodingTool[]>([]);
   const autoBrowseKeyRef = useRef<string | null>(null);
   const [recoveryCodeModal, setRecoveryCodeModal] = useState<{ chainId: number; code: string; address: string } | null>(null), [recoverySavedAck, setRecoverySavedAck] = useState(false);
@@ -409,7 +409,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
       {tab === "darkbloom" && (
         <SectionCard title="Darkbloom Idle Earn" subtitle="Apple Silicon MLX idle compute — macOS only" badge={<StatusPill tone="amber">Apple Silicon Mac required</StatusPill>}>
           <AlertBanner tone="info" title={`Running on ${platformLabel(state.platform)}`}><p dir="auto">Darkbloom Idle Earn uses Apple Silicon unified memory and MLX compute, so it runs exclusively inside Regents Cloak for macOS. Switch to <strong>Taskmarket</strong> for supervised local tasks on this computer.</p></AlertBanner>
-          <div className="flex flex-wrap items-center gap-3 text-[12.5px]"><a href="https://darkbloom.dev" target="_blank" rel="noreferrer" className="cloak-btn-secondary inline-flex items-center gap-1.5">Learn about Darkbloom <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /></a><Btn primary onClick={() => setTab("taskmarket")}>Open Taskmarket</Btn></div>
+          <div className="flex flex-wrap items-center gap-3 text-[12.5px]"><a href="https://darkbloom.dev" target="_blank" rel="noreferrer" className="cloak-btn-secondary inline-flex items-center gap-1.5">Learn about Darkbloom <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /></a><Btn onClick={() => setSendPrivSource("darkbloom")}>Deposit into Private Funds…</Btn><Btn primary onClick={() => setTab("taskmarket")}>Open Taskmarket</Btn></div>
         </SectionCard>
       )}
 
@@ -717,7 +717,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                   <SubtlePanel className="space-y-2">
                     <Row cls="text-[12.5px]">
                       <div className="flex flex-wrap items-center gap-2 min-w-0"><bdi dir="ltr" className="font-mono-cloak text-[12px] break-all">{walletAddr}</bdi><Btn id="cloak-tm-copy-wallet" sm cls="inline-flex items-center gap-1" onClick={() => { if (walletAddr) void copy(walletAddr, "wallet address"); }}><Copy className="h-3 w-3" />Copy</Btn></div>
-                      <div className="flex flex-wrap items-center gap-1.5"><Btn id="cloak-tm-refresh-balance" ariaLabel="Refresh wallet balance" sm disabled={balLoading || !walletAddr} onClick={() => void refreshBalance(walletAddr, cfg.chainId)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${balLoading ? "animate-spin" : ""}`} /></Btn><Btn id="cloak-tm-send-private" primary sm onClick={() => setSendPrivOpen(true)}>Send to Private Wallet</Btn><Btn id="cloak-tm-fund-wallet" sm onClick={onOpenFunds}>Fund Wallet</Btn><Btn sm onClick={() => setShowImport((v) => !v)}>Switch / Import Key…</Btn></div>
+                      <div className="flex flex-wrap items-center gap-1.5"><Btn id="cloak-tm-refresh-balance" ariaLabel="Refresh wallet balance" sm disabled={balLoading || !walletAddr} onClick={() => void refreshBalance(walletAddr, cfg.chainId)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${balLoading ? "animate-spin" : ""}`} /></Btn><Btn id="cloak-tm-send-private" primary sm onClick={() => setSendPrivSource("taskmarket")}>Deposit into Private Funds</Btn><Btn id="cloak-tm-fund-wallet" sm onClick={onOpenFunds}>Fund Wallet</Btn><Btn sm onClick={() => setShowImport((v) => !v)}>Switch / Import Key…</Btn></div>
                     </Row>
                     {showImport && <div className="space-y-1.5 border-t border-hairline pt-2">{cloakWallets.filter((w) => w.group === "cloud").length > 0 && <div className="flex flex-wrap gap-1.5">{cloakWallets.filter((w) => w.group === "cloud").map((w) => <Btn key={w.kind} sm disabled={busy} onClick={() => void act("reuse_cloak_wallet", { kind: w.kind }, `Sealed ${w.label} for Taskmarket`)}>Use {w.label}</Btn>)}</div>}<div className="flex flex-wrap gap-2">{inp("importKey", "0x… Base private key", "cloak-tm-import-key", "min-w-0 flex-1 font-mono-cloak text-[12px]", "password", "Private key hex")}<Btn id="cloak-tm-import-submit" primary sm disabled={busy || !form.importKey.trim()} onClick={() => void handleImportWallet()}>Import &amp; Seal</Btn></div></div>}
                     <div className="flex flex-wrap items-center gap-3 text-[12.5px] tabular-nums">
@@ -900,7 +900,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
         <div className="space-y-3 text-[12.5px]">
           {tourStep === 0 && (
             <div className="space-y-2.5">
-              <p className="text-sec">Earn Base USDC locally — reuse an existing Cloak Cloud wallet so earnings fund Venice/Surplus AI with zero transfers, or route earnings straight into Private Funds (PPv2 / RAILGUN) over Tor.</p>
+              <p className="text-sec">Earn Base USDC locally — reuse an existing Cloak Cloud wallet so earnings fund Venice/Surplus AI with zero transfers, or deposit earnings into Private Funds over Tor (Step 1: public staging transfer → Step 2: shield into PPv2 / RAILGUN).</p>
               <div className="flex flex-wrap gap-2"><Btn primary disabled={busy || hasVaultKey} onClick={() => void act("create_wallet", {}, "Base wallet created & sealed")}>{hasVaultKey ? "Wallet Sealed ✓" : "Create Dedicated Base Wallet"}</Btn><Btn onClick={() => setShowImport((v) => !v)}>Import External Key…</Btn></div>
               {cloakWallets.filter((w) => w.group === "cloud").length > 0 && <div className="space-y-1"><p className="text-[11.5px] font-medium text-sec">Or designate an existing Cloak Cloud Base wallet (links Taskmarket payouts &amp; Cloud top-ups on-chain):</p><div className="flex flex-wrap gap-1.5">{cloakWallets.filter((w) => w.group === "cloud").map((w) => <Btn key={w.kind} sm disabled={busy} onClick={() => void act("reuse_cloak_wallet", { kind: w.kind }, `Sealed ${w.label}`)}>Use {w.label} ({shortMiddle(w.address, 6, 4)})</Btn>)}</div></div>}
               {showImport && <div className="flex flex-wrap gap-2">{inp("importKey", "0x… Base private key", "cloak-tm-tour-import", "min-w-0 flex-1 font-mono-cloak text-[12px]", "password", "Private key")}<Btn primary sm disabled={busy || !form.importKey.trim()} onClick={() => void handleImportWallet()}>Seal</Btn></div>}
@@ -922,7 +922,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
         </div>
       </Modal>
 
-      <SendToPrivateModal open={sendPrivOpen} initialSourceKind="taskmarket" torRunning={torRunning} securityProfile={state.securityProfile} onClose={() => setSendPrivOpen(false)} onStartTor={onStartTor} onOpenGeneral={onOpenGeneral} onAnnounce={onAnnounce} />
+      <SendToPrivateModal open={sendPrivSource !== null} initialSourceKind={sendPrivSource ?? "taskmarket"} torRunning={torRunning} securityProfile={state.securityProfile} onClose={() => setSendPrivSource(null)} onStartTor={onStartTor} onOpenGeneral={onOpenGeneral} onCompleted={() => onOpenFunds()} onAnnounce={onAnnounce} />
 
       <Modal open={Boolean(recoveryCodeModal)} title="Save One-Time Account Recovery Code" subtitle="Taskmarket displays this recovery code ONLY ONCE. Save it offline before closing." onClose={() => { if (recoverySavedAck) setRecoveryCodeModal(null); }}>
         {recoveryCodeModal && (

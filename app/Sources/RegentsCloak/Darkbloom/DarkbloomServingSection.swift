@@ -144,13 +144,13 @@ struct DarkbloomServingSection: View {
                     if mode.snapshot?.linked == true, mode.snapshot?.account?.signedIn == false, mode.linking == nil {
                         Button("Sign In") { mode.signInAccount() }.controlSize(.small).tip("Sign into your Darkbloom dashboard account to keep email and earnings synced.")
                     }
-                    Button { showSendToPrivate = true } label: { Label("Send to Private Wallet", systemImage: "lock.shield") }.buttonStyle(.cloakProminent).controlSize(.small)
+                    Button { showSendToPrivate = true } label: { Label("Deposit into Private Funds", systemImage: "lock.shield") }.buttonStyle(.cloakProminent).controlSize(.small)
                     Button { NSWorkspace.shared.open(Self.dashboard) } label: { Label("Dashboard & Payouts", systemImage: "arrow.up.right.square") }.controlSize(.small)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Earnings & Payouts")
-                    Text("Accrue to your linked console.darkbloom.dev account — route payouts to Cloak Private Funds Wallet (PPv2 or RAILGUN) over Tor.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("Accrue to your linked console.darkbloom.dev account — 2-step deposit into Cloak Private Funds (Step 1: withdraw to fresh 0x staging address → Step 2: shield into PPv2 or RAILGUN over Tor).").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

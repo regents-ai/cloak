@@ -89,7 +89,7 @@ export interface HardwareDeriveResultDto { walletId: string; privateAddress: str
 export interface EphemeralVaultStatusDto { addressIndex: number; ephemeralAddress: string; target: string; destinationChainId: number; tokenSymbol: string; fundedAmountDecimal: string; liveUsdcDecimal: string; liveEthDecimal: string; destinationDepositAddress: string | null; activationTxHash: string | null; status: "funded" | "activated" | "swept" | string; sweepTxHash: string | null; }
 export type EphemeralVaultsResponseDto = StatusRes<{ vaults: EphemeralVaultStatusDto[] }>;
 export interface SweepEphemeralRequestDto { addressIndex: number; destinationPrivateAddress?: string | null; }
-export interface SweepEphemeralResponseDto { addressIndex: number; ephemeralAddress: string; sweptTokenSymbol: string; sweptAmountDecimal: string; destinationPrivateAddress: string; txHash: string; status: string; }
+export interface SweepEphemeralResponseDto { addressIndex: number; ephemeralAddress: string; sweptTokenSymbol: string; sweptAmountDecimal: string; destinationPrivateAddress: string; destinationProtocol?: string | null; txHash: string; status: string; }
 export interface PrivacyAuditReportDto {
   chainId: number; auditedAtUnix: number; stateFileEncryptedV2: boolean; statePermissionsOctal: string; opaqueStateFilename: boolean;
   artifactsVerifiedCount: number; artifactsTotalPinned: number; tamperedArtifactPaths: string[]; rpcQuorumCount: number;

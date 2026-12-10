@@ -614,8 +614,8 @@ final class ShieldedWallet {
             if showing, sessionGeneration == gen { privacyPoolsState = pp }
         } catch { if showing, sessionGeneration == gen { show(error, at: .privacyPools) } }
     }
-    func allocateEphemeralRecipient(purpose: String = "withdraw", destinationLabel: String? = nil) async throws -> AllocatedEphemeralRecipient {
-        try await engine().allocateEphemeralRecipient(purpose: purpose, destinationLabel: destinationLabel)
+    func allocateEphemeralRecipient(purpose: String = "withdraw", destinationLabel: String? = nil, chainId: UInt64? = nil) async throws -> AllocatedEphemeralRecipient {
+        try await engine().allocateEphemeralRecipient(purpose: purpose, destinationLabel: destinationLabel, chainId: chainId)
     }
     func buildPrivacyPoolsPhase2Plan(_ req: PrivacyPoolsPhase2PlanRequest) async throws -> PrivacyPoolsPhase2PlanReply {
         try await engine().privacyPoolsPhase2Plan(req)

@@ -353,13 +353,22 @@ public struct EphemeralVaultStatus: Codable, Hashable, Sendable, Identifiable {
     public let createdAtUnix: Int64; public let status: String; public let sweepTxHash: String?
     public var id: UInt32 { addressIndex }
     public var isActivated: Bool { status.lowercased() == "activated" || activationStatus?.lowercased() == "activated" }
-    public var hasRecoverableBalance: Bool { (ShieldedDecimalParser.parsePOSIX(liveUsdcDecimal) ?? 0) > 0 || (ShieldedDecimalParser.parsePOSIX(liveEthDecimal) ?? 0) > Decimal(string: "0.003")! }
+    public var hasRecoverableBalance: Bool {
+        let minEth = destinationChainId == 8453 ? Decimal(string: "0.0002")! : Decimal(string: "0.003")!
+        return (ShieldedDecimalParser.parsePOSIX(liveUsdcDecimal) ?? 0) > 0 || (ShieldedDecimalParser.parsePOSIX(liveEthDecimal) ?? 0) > minEth
+    }
     public var isSwept: Bool { status.lowercased() == "swept" }
 }
 
 public struct EphemeralVaultsResponse: ShieldedRPCModel, Hashable, Sendable { public let vaults: [EphemeralVaultStatus]; public init(vaults: [EphemeralVaultStatus]) { self.vaults = vaults } }
 public struct SweepEphemeralRequest: ShieldedRPCModel, Hashable, Sendable { public let addressIndex: UInt32; public init(addressIndex: UInt32) { self.addressIndex = addressIndex } }
-public struct SweepEphemeralResponse: ShieldedRPCModel, Hashable, Sendable { public let addressIndex: UInt32; public let ephemeralAddress, sweptTokenSymbol, sweptAmountDecimal, destinationPrivateAddress, txHash, status: String }
+public struct SweepEphemeralResponse: ShieldedRPCModel, Hashable, Sendable {
+    public let addressIndex: UInt32; public let ephemeralAddress, sweptTokenSymbol, sweptAmountDecimal, destinationPrivateAddress: String; public let destinationProtocol: String?; public let txHash, status: String
+    public var isPrivacyPoolsV2: Bool { destinationProtocol == "privacy_pools_v2" }
+    public init(addressIndex: UInt32, ephemeralAddress: String, sweptTokenSymbol: String, sweptAmountDecimal: String, destinationPrivateAddress: String, destinationProtocol: String? = nil, txHash: String, status: String) {
+        self.addressIndex = addressIndex; self.ephemeralAddress = ephemeralAddress; self.sweptTokenSymbol = sweptTokenSymbol; self.sweptAmountDecimal = sweptAmountDecimal; self.destinationPrivateAddress = destinationPrivateAddress; self.destinationProtocol = destinationProtocol; self.txHash = txHash; self.status = status
+    }
+}
 public struct ShieldedCryptoPosture: Codable, Hashable, Sendable { public let accountAuthorization, applicationProofAndWrapper, privacyRailSpendAuth, noteEncryption, recoveryAndUpgradeAuthority: String }
 public struct NetworkPrivacyInventory: Codable, Hashable, Sendable { public let tlsResumptionDisabled, zeroWitnessEgressGuard: Bool; public let isolatedTorRequestClasses: [String] }
 

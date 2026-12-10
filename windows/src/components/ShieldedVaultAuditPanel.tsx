@@ -9,8 +9,8 @@ import { errText, formatBytes, formatDateTime, formatInt } from "../lib/format";
 import { plural } from "../lib/ipc";
 import { useAsyncAction, useKeyedAsync } from "../lib/hooks";
 
-export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canSend, onCopyAddress, onCompleted, onAnnounce }: {
-  ownPrivateAddress: string | null; onlineAllowed: boolean; canSend: boolean;
+export function ShieldedVaultAuditPanel({ ownPrivateAddress, activeChainId, onlineAllowed, canSend, onCopyAddress, onCompleted, onAnnounce }: {
+  ownPrivateAddress: string | null; activeChainId?: number; onlineAllowed: boolean; canSend: boolean;
   onCopyAddress: (address: string, label: string) => void; onCompleted?: () => void; onAnnounce: (msg: string) => void;
 }) {
   const [vaultsData, setVaultsData] = useState<EphemeralVaultsResponseDto | null>(null), [auditData, setAuditData] = useState<PrivacyAuditResponseDto | null>(null);
@@ -34,7 +34,8 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
     if (!guard.allowed) return sweepAct.setError(guard.reason ?? "Refused sweep destination.");
     void sweepAct.run(String(v.addressIndex), async () => {
       const r = await shieldedWalletIpc.sweepEphemeral({ addressIndex: v.addressIndex, destinationPrivateAddress: ownPrivateAddress });
-      setLastSweep(r); onAnnounce(`Swept ${r.sweptAmountDecimal} ${r.sweptTokenSymbol} from ephemeral vault #${r.addressIndex} back into your 0zk pool`);
+      const dst = r.destinationProtocol === "privacy_pools_v2" ? "Privacy Pools v2" : "your 0zk pool";
+      setLastSweep(r); onAnnounce(`Shielded ${r.sweptAmountDecimal} ${r.sweptTokenSymbol} from ephemeral vault #${r.addressIndex} directly into ${dst}`);
       onCompleted?.(); await loadAct.run();
     });
   };
@@ -44,9 +45,9 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
     <div className="space-y-4">
       {err && <AlertBanner tone="err" role="alert"><span>{err}</span></AlertBanner>}
       <SectionCard headingId={`${id}-vaults`} title="Ephemeral AI Funding Vaults" icon={<Vault aria-hidden="true" className="h-4 w-4 shrink-0" />} className="p-5 space-y-4"
-        subtitle={<>Re-shield leftover balances from one-time AI funding vaults directly back into your own <code className="font-mono-cloak">0zk</code> shielded pool. Sweeping to any public <code className="font-mono-cloak">0x</code> EOA is refused fail-closed to prevent linking your identity.</>}
+        subtitle={<>Re-shield leftover balances or Darkbloom payouts from one-time ephemeral vaults directly into your Private Funds pool (Privacy Pools v2 on Base, <code className="font-mono-cloak">0zk</code> elsewhere). Sweeping to any public <code className="font-mono-cloak">0x</code> EOA is refused fail-closed.</>}
         actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={loadAct.busy} onClick={() => void loadAct.run()}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loadAct.busy ? "animate-spin" : ""}`} /><span>{loadAct.busy ? "Refreshing…" : "Refresh"}</span></button>}>
-        {lastSweep && <AlertBanner tone="ok" role="status" actions={<code className="font-mono-cloak text-[11.5px]">{shortShieldedAddress(lastSweep.txHash)}</code>}><span className="font-medium text-ok">Swept {lastSweep.sweptAmountDecimal} {lastSweep.sweptTokenSymbol} from vault #{lastSweep.addressIndex} to {shortShieldedAddress(lastSweep.destinationPrivateAddress)}</span></AlertBanner>}
+        {lastSweep && <AlertBanner tone="ok" role="status" actions={<code className="font-mono-cloak text-[11.5px]">{shortShieldedAddress(lastSweep.txHash)}</code>}><span className="font-medium text-ok">Shielded {lastSweep.sweptAmountDecimal} {lastSweep.sweptTokenSymbol} from vault #{lastSweep.addressIndex} into {lastSweep.destinationProtocol === "privacy_pools_v2" ? "Privacy Pools v2" : shortShieldedAddress(lastSweep.destinationPrivateAddress)}</span></AlertBanner>}
         {vaultsData?.status === "unavailable" ? <SubtlePanel className="flex items-start gap-2 p-3.5 text-[12.5px] text-sec"><Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" /><span>{vaultsData.reason}</span></SubtlePanel>
           : !vaultsData?.vaults.length ? <p className="text-[12.5px] py-2 text-sec">No ephemeral funding vaults recorded yet. Vaults created by 1-Click Fund Private AI will appear here with their live sweepable balances.</p> : (
             <>
@@ -62,7 +63,7 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
                         </div>
                         {!isSwept && canSend && ownPrivateAddress && (
                           <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5 shrink-0" disabled={!onlineAllowed || sweepAct.busy} onClick={() => handleSweep(v)}>
-                            {isSweeping ? <><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /><span>Sweeping to 0zk…</span></> : <><ArrowDownToLine aria-hidden="true" className="h-3.5 w-3.5" /><span>Sweep to my 0zk pool</span></>}
+                            {isSweeping ? <><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /><span>{activeChainId === 8453 ? "Shielding into PPv2…" : "Sweeping to 0zk…"}</span></> : <><ArrowDownToLine aria-hidden="true" className="h-3.5 w-3.5" /><span>{activeChainId === 8453 ? "Shield into Privacy Pools v2" : "Sweep to my 0zk pool"}</span></>}
                           </button>
                         )}
                       </div>

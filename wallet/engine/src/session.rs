@@ -68,6 +68,8 @@ const FAUCET_ETH: u128 = 10_000_000_000_000_000_000;
 const FAUCET_USDC: u128 = 1_000_000_000;
 const EPHEMERAL_MIN_GAS_WEI: u128 = 5_000_000_000_000_000;
 const ETH_DUST_RESERVE: u128 = 3_000_000_000_000_000;
+const L2_EPHEMERAL_MIN_GAS_WEI: u128 = 150_000_000_000_000;
+const L2_ETH_DUST_RESERVE: u128 = 200_000_000_000_000;
 const LEAN_PCS_MODE_ERR: &str =
     "Use lean_pcs_build_envelope for experimental EIP-8141/8288 frame transactions.";
 const REFRESH_AFTER_SEND_ERR: &str =
@@ -1737,7 +1739,8 @@ impl Wallet {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         self.meta.used_ephemeral_addresses.push(format!("{addr:#x}"));
         self.meta.next_ephemeral_index = self.meta.next_ephemeral_index.max(idx.saturating_add(1));
-        let vault_idx = self.push_ephemeral_vault(idx, checksummed.clone(), label, self.network.chain_id(), String::new(), "0".into(), String::new(), String::new(), None, now);
+        let target_chain = req.chain_id.unwrap_or_else(|| self.network.chain_id());
+        let vault_idx = self.push_ephemeral_vault(idx, checksummed.clone(), label, target_chain, String::new(), "0".into(), String::new(), String::new(), None, now);
         if let Some(v) = self.meta.ephemeral_vaults.get_mut(vault_idx) { v.status = "allocated_unfunded".to_owned(); v.activation_status = None; }
         self.persist_metadata_if_saved()?;
         Ok(crate::protocol::AllocatedEphemeralResponse { address_index: idx, address: checksummed, purpose })
@@ -2454,12 +2457,23 @@ impl Wallet {
 
     // MARK: - Stranded-Funds-Proof Ephemeral Vault Recovery & Live Privacy Audit
 
+    fn ephemeral_gas_thresholds(&self) -> (u128, u128) {
+        if matches!(self.network, Network::Base | Network::Arbitrum | Network::Polygon) {
+            (L2_EPHEMERAL_MIN_GAS_WEI, L2_ETH_DUST_RESERVE)
+        } else {
+            (EPHEMERAL_MIN_GAS_WEI, ETH_DUST_RESERVE)
+        }
+    }
+
     async fn ephemeral_vaults(&self) -> Result<EphemeralVaultsResponse, Failure> {
         let at = BlockId::latest();
         let mut vaults = Vec::with_capacity(self.meta.ephemeral_vaults.len());
         for r in &self.meta.ephemeral_vaults {
             let should_poll = r.status != "swept"
-                && (self.network.is_test() || r.destination_chain_id == self.network.chain_id());
+                && (self.network.is_test()
+                    || r.destination_chain_id == self.network.chain_id()
+                    || r.status == "allocated_unfunded"
+                    || r.target.eq_ignore_ascii_case("darkbloom_payout"));
             let (live_usdc_decimal, live_eth_decimal, has_live_balance) =
                 if should_poll && let Ok(addr) = r.ephemeral_address.parse::<Address>() {
                     let (usdc, weth, eth) = self.read_ephemeral_balances_lenient(addr, at).await;
@@ -2520,78 +2534,41 @@ impl Wallet {
         let weth_units = self.erc20_u128_opt(weth, ephemeral_addr, at).await;
         let eth_units: u128 = self.rpc.eth_balance(ephemeral_addr, at).await?.try_into().unwrap_or(0);
 
-        let mut sponsored_sweep_gas = false;
-        let (swept_token_symbol, swept_amount_decimal, txs) = if usdc_units > 0 {
-            sponsored_sweep_gas = self
-                .sponsor_ephemeral_gas_if_needed(
-                    ephemeral_addr,
-                    eth_units,
-                    "That ephemeral address needs gas to re-shield ERC-20 tokens back into the pool.",
-                    "sweep gas",
-                )
-                .await?;
-            let txs = self.deposit_transactions(Some(usdc), usdc_units, ephemeral_addr).await?;
-            ("USDC".to_owned(), format_units_decimal(usdc_units, 6), txs)
-        } else if weth_units > 0 {
-            sponsored_sweep_gas = self
-                .sponsor_ephemeral_gas_if_needed(
-                    ephemeral_addr,
-                    eth_units,
-                    "That ephemeral address needs gas to re-shield WETH back into the pool.",
-                    "sweep gas",
-                )
-                .await?;
-            let txs = self.deposit_transactions(Some(weth), weth_units, ephemeral_addr).await?;
-            ("WETH".to_owned(), format_units_decimal(weth_units, 18), txs)
-        } else if eth_units > ETH_DUST_RESERVE {
-            let sweepable = eth_units.saturating_sub(ETH_DUST_RESERVE);
-            let txs = self.deposit_transactions(None, sweepable, ephemeral_addr).await?;
-            ("ETH".to_owned(), format_units_decimal(sweepable, 18), txs)
+        let (min_gas_wei, dust_reserve_wei) = self.ephemeral_gas_thresholds();
+        let (swept_token_symbol, swept_amount_decimal, tx_hash, destination_protocol, sponsored_sweep_gas) = if !self.network.has_railgun_pool() {
+            let main_signer = self.sender()?.clone();
+            let (sym, amount_units) = if usdc_units > 0 {
+                if eth_units < min_gas_wei { return Err(Failure::new(Code::InsufficientFunds, "This Base ephemeral address holds USDC but needs ~0.00015 Base ETH for L2 gas to approve and shield into Privacy Pools v2. Cloak refuses to pay gas from your main wallet (that would link them). Withdraw a tiny amount of Base ETH to this same address from Darkbloom or an unrelated source, then retry.", "sweep ppv2 gas")); }
+                ("USDC", usdc_units)
+            } else if eth_units > dust_reserve_wei { ("ETH", eth_units.saturating_sub(dust_reserve_wei)) }
+            else { return Err(Failure::new(Code::InsufficientFunds, "No recoverable balance remains on that ephemeral address.", "sweep empty")); };
+            let pp = self.pp_live.as_mut().ok_or_else(|| Failure::rejected("Privacy Pools v2 session is unavailable on this network.", "sweep ppv2 unavailable"))?;
+            let (tx_hash, display_amt, _) = pp.deposit_from_funding_signer(sym, amount_units, &main_signer, &ephemeral_signer, report).await?;
+            (sym.to_owned(), display_amt, tx_hash, "privacy_pools_v2".to_owned(), false)
         } else {
-            return Err(Failure::new(
-                Code::InsufficientFunds,
-                "No recoverable balance remains on that ephemeral address.",
-                "sweep empty",
-            ));
+            let (mut sponsored, gas_msg) = (false, "That ephemeral address holds ERC-20 tokens but needs ETH for gas to re-shield into 0zk. Cloak refuses to fund gas from your main wallet (that would link them).");
+            let (sym, amt, txs) = if usdc_units > 0 {
+                sponsored = self.sponsor_ephemeral_gas_if_needed(ephemeral_addr, eth_units, gas_msg, "sweep gas").await?;
+                ("USDC".to_owned(), format_units_decimal(usdc_units, 6), self.deposit_transactions(Some(usdc), usdc_units, ephemeral_addr).await?)
+            } else if weth_units > 0 {
+                sponsored = self.sponsor_ephemeral_gas_if_needed(ephemeral_addr, eth_units, gas_msg, "sweep gas").await?;
+                ("WETH".to_owned(), format_units_decimal(weth_units, 18), self.deposit_transactions(Some(weth), weth_units, ephemeral_addr).await?)
+            } else if eth_units > dust_reserve_wei {
+                let sweepable = eth_units.saturating_sub(dust_reserve_wei);
+                ("ETH".to_owned(), format_units_decimal(sweepable, 18), self.deposit_transactions(None, sweepable, ephemeral_addr).await?)
+            } else { return Err(Failure::new(Code::InsufficientFunds, "No recoverable balance remains on that ephemeral address.", "sweep empty")); };
+            let hashes = self.simulate_price_and_submit(&ephemeral_signer, txs, 21_000, report).await?;
+            (sym, amt, hashes.last().map(ToString::to_string).unwrap_or_default(), "railgun".to_owned(), sponsored)
         };
-
-        let hashes = self.simulate_price_and_submit(&ephemeral_signer, txs, 21_000, report).await?;
-        let tx_hash = hashes.last().map(ToString::to_string).unwrap_or_default();
-        let now_unix = unix_now() as i64;
-
-        let (rem_usdc, rem_weth, rem_eth) = self.read_ephemeral_balances_lenient(ephemeral_addr, at).await;
-        let eth_cleared =
-            rem_eth <= ETH_DUST_RESERVE || (sponsored_sweep_gas && eth_units <= ETH_DUST_RESERVE);
+        let (now_unix, (rem_usdc, rem_weth, rem_eth)) = (unix_now() as i64, self.read_ephemeral_balances_lenient(ephemeral_addr, at).await);
+        let eth_cleared = rem_eth <= dust_reserve_wei || (sponsored_sweep_gas && eth_units <= dust_reserve_wei);
         let new_status = if rem_usdc == 0 && rem_weth == 0 && eth_cleared { "swept" } else { "funded" };
-
-        if let Some(rec) = self.meta.ephemeral_vaults.iter_mut().find(|v| v.address_index == address_index) {
-            rec.status = new_status.to_owned();
-            rec.sweep_tx_hash = Some(tx_hash.clone());
-        }
-        let ephem_checksum = ephemeral_addr.to_checksum(None);
-        self.push_activity(
-            "sweep",
-            "shield",
-            swept_token_symbol.clone(),
-            swept_amount_decimal.clone(),
-            "0".to_owned(),
-            now_unix,
-            tx_hash.clone(),
-            format!("Sweep ephemeral #{address_index} ({ephem_checksum}) -> shielded pool"),
-            BroadcastMode::SelfEoa,
-        );
+        if let Some(rec) = self.meta.ephemeral_vaults.iter_mut().find(|v| v.address_index == address_index) { rec.status = new_status.to_owned(); rec.sweep_tx_hash = Some(tx_hash.clone()); }
+        let (ephem_checksum, pool_label) = (ephemeral_addr.to_checksum(None), if destination_protocol == "privacy_pools_v2" { "Privacy Pools v2" } else { "shielded 0zk pool" });
+        self.push_activity("sweep", "shield", swept_token_symbol.clone(), swept_amount_decimal.clone(), "0".to_owned(), now_unix, tx_hash.clone(), format!("Sweep ephemeral #{address_index} ({ephem_checksum}) -> {pool_label}"), BroadcastMode::SelfEoa);
         self.persist_metadata_if_saved()?;
         let _ = self.refresh(&quiet()).await;
-
-        Ok(SweepEphemeralResponse {
-            address_index,
-            ephemeral_address: ephem_checksum,
-            swept_token_symbol,
-            swept_amount_decimal,
-            destination_private_address: self.keys.railgun.address().to_string(),
-            tx_hash,
-            status: new_status.to_owned(),
-        })
+        Ok(SweepEphemeralResponse { address_index, ephemeral_address: ephem_checksum, swept_token_symbol, swept_amount_decimal, destination_private_address: self.keys.railgun.address().to_string(), destination_protocol: Some(destination_protocol), tx_hash, status: new_status.to_owned() })
     }
 
     async fn privacy_audit(&self) -> Result<PrivacyAuditReport, Failure> {

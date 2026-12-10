@@ -362,9 +362,9 @@ private struct DarkbloomNetworksSection: View {
                         StatusPill(network.status.rawValue, network.status == .active ? .ready : .off)
                         Spacer(minLength: 0)
                         Text(network.settlement).font(.caption).foregroundStyle(.secondary)
-                        Button { showSendToPrivate = true } label: { Label("Send to Private Wallet", systemImage: "lock.shield") }
+                        Button { showSendToPrivate = true } label: { Label("Deposit into Private Funds", systemImage: "lock.shield") }
                             .controlSize(.mini).disabled(network.status != .active)
-                            .tip(network.status == .active ? "Route \(network.name) earnings into Cloak Private Funds Wallet (PPv2 or RAILGUN) over Tor." : "Available once \(network.name) launches.")
+                            .tip(network.status == .active ? "2-step deposit of \(network.name) earnings into Cloak Private Funds (Step 1: public staging transfer → Step 2: shield into pool over Tor)." : "Available once \(network.name) launches.")
                     }
                     Text(network.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(.vertical, 2)
