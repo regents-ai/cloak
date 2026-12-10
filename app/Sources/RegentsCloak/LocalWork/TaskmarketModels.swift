@@ -77,8 +77,22 @@ struct TMSpendCorruptState: Codable, Sendable { let quarantinedFile: String?; le
 struct TMSpendSnapshot: Codable, Sendable { let spentTodayMicroUSD: UInt64?; let reservedMicroUSD: UInt64?; let corruption: TMSpendCorruptState? }
 struct TMTaskMarginBudget: Codable, Sendable { let taskId: String; let rewardMicroUsd, maxCloudSpendMicroUsd, spentCloudMicroUsd: UInt64; let harnessId: String? }
 struct TMSnapshot: Codable, Sendable {
-    let config: TMConfig; let networkGate: TMGate; let capabilities: TMCaps; let walletStatus: TMWalletStatus?; let operations: [TMOp]; let artifacts: [TMArtifact]; let events: [TMEvent]; let queuedNotificationIds: [String]?; let spendSnapshot: TMSpendSnapshot?; let lastSpendPersistenceError: String?; let modelLeaderboard: [TMModelTrack]; let playbookCount: Int; let hasLegalReceipt: Bool?; let taskBudgets: [String: TMTaskMarginBudget]?; let cleanRooms: [TMCleanRoomSummary]?; let holdoutSuites: [TMHoldoutSuiteSummary]?
+    let config: TMConfig; let networkGate: TMGate; let capabilities: TMCaps; let walletStatus: TMWalletStatus?; let operations: [TMOp]; let artifacts: [TMArtifact]; let events: [TMEvent]; let queuedNotificationIds: [String]?; let spendSnapshot: TMSpendSnapshot?; let lastSpendPersistenceError: String?; let modelLeaderboard: [TMModelTrack]; let playbookCount: Int; let hasLegalReceipt: Bool?; let taskBudgets: [String: TMTaskMarginBudget]?; let cleanRooms: [TMCleanRoomSummary]?; let holdoutSuites: [TMHoldoutSuiteSummary]?; let loraCandidates: [TMLoraCandidate]?; let promotedAdapters: [TMPromotedAdapter]?; let deadEnds: [TMDeadEnd]?; let scoutAlerts: [TMScoutAlert]?
 }
+// MARK: - Wave 3: LoRA Flywheel, Anti-Basin Dead-Ends & Cloud Scout DTOs
+struct TMPromotedAdapter: Codable, Identifiable, Sendable { let category, baseModelId, adapterId, promotedAt: String; let adapterPath, datasetSha256: String?; let basePassPct, adapterPassPct, baseTps, adapterTps, qualityDeltaPct, speedRatio: Double; var id: String { "\(category)-\(adapterId)" } }
+struct TMLoraCandidate: Codable, Identifiable, Sendable { let category, topBaseModel, headline: String; let acceptedCount, threshold: Int; let avgRating: Double; let avgNetProfitMicroUsd: Int64; let readyToTrain: Bool; let promotedAdapter: TMPromotedAdapter?; var id: String { category } }
+struct TMLoraFlywheelPrep: Codable, Sendable {
+    struct Dataset: Codable, Sendable { let rowCount: Int; let datasetSha256, mlxLoraCommand: String; let outputPath: String? }
+    struct RamPlan: Codable, Sendable { let fits, evictResidentChatFirst: Bool; let recommendedRank, recommendedMaxSeqLen: Int; let summary, mlxCommand: String }
+    let category, baseModelId, honestNote: String; let appleSiliconHost: Bool; let dataset: Dataset; let ramPlan: RamPlan
+}
+struct TMPromoteAdapterRes: Codable, Sendable {
+    struct Decision: Codable, Sendable { let promoteRecommended: Bool; let qualityDeltaPct, speedRatio: Double; let summary: String }
+    let decision: Decision; let promotedAdapter: TMPromotedAdapter?
+}
+struct TMDeadEnd: Codable, Identifiable, Sendable { let id, scope, title, attemptedApproach, failureSymptom, avoidanceRule, createdAt: String; let tags: [String]; let harnessId, modelId: String? }
+struct TMScoutAlert: Codable, Identifiable, Sendable { let alertId, taskId, title, safetyRiskLevel, scoutLabel, scoutReason, createdAt: String; let category, estimatedFit: String?; let netRewardMicroUsd: UInt64; let eligible, verifiedLocally, dismissed: Bool; var id: String { alertId } }
 // MARK: - Wave 2: Clean-Room Abstraction & Private Local Holdout DTOs
 struct TMCleanRoomAliasEntry: Codable, Identifiable, Sendable { let original, alias, category: String; var id: String { "\(original)->\(alias)" } }
 struct TMCleanRoomFileSlice: Codable, Sendable { let fileName, content: String }

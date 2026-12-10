@@ -153,6 +153,45 @@ struct CloakDoorFixBoundaryTests {
         #expect(after.spentCloudMicroUsd > 0)
         await door.close()
     }
+    @Test(.timeLimit(.minutes(1)))
+    func t6EconomyAutoRoutesRoutineLocalAndEscalatesComplexToCloud() async throws {
+        let mockUpstream = try await LoopbackMockUpstreamServer.start { _ in
+            Data(#"{"id":"chatcmpl-cloud-esc","object":"chat.completion","model":"qwen/qwen3-coder","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Cloud escalated ok."}}],"usage":{"prompt_tokens":100,"completion_tokens":50}}"#.utf8)
+        }
+        defer { mockUpstream.stop() }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "cloak-economy-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try CloakFFI.registerTaskMarginBudget(dataDir: folder.path, taskID: "tm-eco-cap", rewardMicroUSD: 1_000_000, marginCapBps: 1_000, harnessID: "codex")
+        try CloakFFI.recordTaskCloudSpend(dataDir: folder.path, taskID: "tm-eco-cap", spentMicroUSD: 100_000, harnessID: "codex")
+        let key = SymmetricKey(size: .bits256), standIn = PayTests.StandIn(answers: ["GET /v1/models": Self.modelsPayload])
+        let door = Door(file: folder.appending(path: "apps"), wallet: folder.appending(path: "wallet"), parts: Door.Parts(
+            reword: { texts throws(RewriteStop) in texts }, queue: PayQueue(line: standIn.line), exchange: { _, _ in throw POSIXError(.EIO) },
+            wallet: { nil }, key: { Data() }, sealing: { key }, macRoute: { .near },
+            localModels: { Data(Self.modelsPayload.utf8) },
+            localComplete: { _ in Data(#"{"id":"local-eco","object":"chat.completion","model":"qwen/qwen3-coder","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Local economy ok."}}]}"#.utf8) },
+            nearModels: { Data(Self.modelsPayload.utf8) },
+            nearComplete: { try await Self.forwardToMockUpstream(port: mockUpstream.port, body: $0) },
+            taskmarketDataDir: { folder.path }), port: { 0 })
+        await door.open(); try #require(door.state == .open)
+        let pass = try #require(await door.add("EconomyMacAgent"))
+        // 1. Routine turn with cloak-auto-economy stays $0 Local!
+        let routine = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: #"{"model":"cloak-auto-economy","messages":[{"role":"user","content":"Format this JSON and fix typo"}]}"#)
+        #expect(routine.status == 200); #expect(routine.body.contains("Local economy ok."))
+        #expect(routine.headers["x-cloak-economy-decision"] == "local")
+        #expect(mockUpstream.snapshot().requestCount == 0)
+        // 2. Complex + retry turn escalates to Private Cloud!
+        let escalated = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", extraHeaders: ["X-Cloak-Local-Retry": "1"], body: #"{"model":"cloak-auto-economy","messages":[{"role":"user","content":"Architect multi-file distributed consensus formal proof and security audit for race condition"}]}"#)
+        #expect(escalated.status == 200); #expect(escalated.body.contains("Cloud escalated ok."))
+        #expect(escalated.headers["x-cloak-economy-decision"] == "escalated")
+        #expect(mockUpstream.snapshot().requestCount == 1)
+        // 3. Exhausted Margin Guard falls back to $0 Local (0 new cloud hits)!
+        let capped = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", extraHeaders: ["X-Cloak-Task-Id": "tm-eco-cap", "X-Cloak-Local-Retry": "2"], body: #"{"model":"cloak-auto-economy","messages":[{"role":"user","content":"Architect multi-file security audit"}]}"#)
+        #expect(capped.status == 200); #expect(capped.body.contains("Local economy ok."))
+        #expect(capped.headers["x-cloak-economy-decision"] == "local-fallback")
+        #expect(mockUpstream.snapshot().requestCount == 1)
+        await door.close()
+    }
     private final class PolicyBox: Sendable {
         private let state: OSAllocatedUnfairLock<PrivacyShieldPolicy>
         init(_ policy: PrivacyShieldPolicy) { self.state = OSAllocatedUnfairLock(initialState: policy) }

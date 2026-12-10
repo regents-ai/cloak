@@ -3091,6 +3091,13 @@ enum TaskmarketCmd {
     DraftTaskRequest(cloak_core::DraftTaskRequestInput),
     PrepareCreateTaskFromDraft { draft_id: String, fee_ceiling_micro_usd: Option<u64> },
     InspectSubmissionQuarantined { task_id: String, submission_id: String, #[serde(default)] checks: Vec<cloak_core::TaskCheckSpec>, caller_auth: Option<cloak_core::CallerAuth> },
+    PrepareLoraFlywheel { category: String, base_model_id: Option<String>, model_weight_bytes: Option<u64>, resident_chat_bytes: Option<u64> },
+    PromoteSpecialistAdapter(cloak_core::PromoteAdapterRequest),
+    RollbackSpecialistAdapter { category: String },
+    RecordDeadEnd(cloak_core::RecordDeadEndInput),
+    SearchPlaybooks { scope: Option<String>, query: Option<String>, #[serde(default)] tags: Vec<String>, limit: Option<usize> },
+    DismissScoutAlert { alert_id: String },
+    EvaluateComputeArbitration(cloak_core::ComputeArbiterInput),
     PollEvents { #[serde(default)] tracked_task_ids: Vec<String>, caller_auth: Option<cloak_core::CallerAuth> },
 }
 
@@ -3152,7 +3159,7 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
             let detail = match (task, raw_task) { (Some(t), _) => t, (None, Some(r)) => cloak_core::parse_rich_task_detail(&r, Utc::now()), _ => return Err(AppError::InvalidInput("provide task or rawTask".into())) };
             let inst = installed_models.unwrap_or_else(|| scan_installed_models(&default_models_dir(&rt.data_dir), None).unwrap_or_default().into_iter().filter(|m| m.installed).map(|m| m.spec.id).collect());
             let pin_store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
-            tm_val(cloak_core::recommend_model_for_task_with_pins(&detail, host_ram_gib.or_else(detect_system_memory_gib).unwrap_or(16), &inst, &pin_store))
+            tm_val(cloak_core::recommend_model_for_task_with_flywheel(&detail, host_ram_gib.or_else(detect_system_memory_gib).unwrap_or(16), &inst, &pin_store, &rt.data_dir.join("taskmarket")))
         }
         TaskmarketCmd::RecordOutcome(req) => Ok(json!({ "entry": c.record_task_outcome(req)?, "leaderboard": c.model_leaderboard(), "playbookCount": c.playbook.len() })),
         TaskmarketCmd::MatchPlaybook { category, tags, limit } => Ok(json!({ "matches": c.match_playbook_examples(&category, &tags, limit.unwrap_or(5)), "leaderboard": c.model_leaderboard() })),
@@ -3331,6 +3338,23 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
         TaskmarketCmd::InspectSubmissionQuarantined { task_id, submission_id, checks, caller_auth } => {
             tm_val(c.inspect_submission_quarantined(&task_id, &submission_id, &checks, None, caller_auth.as_ref()).await?)
         }
+        TaskmarketCmd::PrepareLoraFlywheel { category, base_model_id, model_weight_bytes, resident_chat_bytes } => {
+            let ram = detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824);
+            tm_val(c.prepare_lora_flywheel(&rt.data_dir, &category, base_model_id.as_deref(), model_weight_bytes.unwrap_or(4 * 1_073_741_824), ram, resident_chat_bytes.unwrap_or(0))?)
+        }
+        TaskmarketCmd::PromoteSpecialistAdapter(req) => {
+            let (decision, adapter) = c.promote_specialist_adapter(req)?;
+            Ok(json!({ "decision": decision, "promotedAdapter": adapter }))
+        }
+        TaskmarketCmd::RollbackSpecialistAdapter { category } => {
+            Ok(json!({ "rolledBack": c.rollback_specialist_adapter(&category)? }))
+        }
+        TaskmarketCmd::RecordDeadEnd(input) => tm_val(c.record_dead_end(input, Some("desktop-owner"))?),
+        TaskmarketCmd::SearchPlaybooks { scope, query, tags, limit } => {
+            tm_val(c.search_playbooks_and_dead_ends(scope.as_deref(), query.as_deref(), &tags, limit.unwrap_or(8)))
+        }
+        TaskmarketCmd::DismissScoutAlert { alert_id } => Ok(json!({ "dismissed": c.dismiss_scout_alert(&alert_id)? })),
+        TaskmarketCmd::EvaluateComputeArbitration(input) => tm_val(cloak_core::evaluate_compute_arbitration(&input)),
         TaskmarketCmd::PollEvents { tracked_task_ids, caller_auth } => {
             let adp = c.build_adapter(0)?;
             Ok(json!({ "added": c.poll_events(adp.as_ref(), &tracked_task_ids, caller_auth.as_ref()).await?, "snapshot": taskmarket_snapshot_json(&c)? }))

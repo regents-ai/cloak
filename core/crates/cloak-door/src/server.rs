@@ -1226,7 +1226,14 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         }
     };
     let cfg = state.config();
-    if let Some(refusal) = every_route_refused(&cfg, &admitted.candidates) {
+    let may_reroute_local = {
+        let hdr_local_or_eco = headers.get("x-cloak-route").and_then(|v| v.to_str().ok()).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "local" | "economy" | "auto-economy"));
+        let model_local_or_eco = serde_json::from_slice::<Value>(&raw_bytes).ok()
+            .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string))
+            .is_some_and(|m| requests_local_only(&headers, &m) || cloak_core::is_economy_auto_model(&m));
+        (hdr_local_or_eco || model_local_or_eco) && cfg.security_profile().route_refusal(DoorRoute::Local).is_none()
+    };
+    if !may_reroute_local && let Some(refusal) = every_route_refused(&cfg, &admitted.candidates) {
         let err = DoorFailure::security_profile_blocked(refusal);
         log_door_failure(&state, &admitted, admitted.primary, None, endpoint, "blocked", &err, 0, Vec::new(), format!("Blocked by SecurityProfile ({}).", cfg.security_profile().as_str()), started);
         return err.into_http_response(anthropic);
@@ -1253,12 +1260,52 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     }
     let session_key: SessionKey = (admitted.id, extract_session_id(&headers));
     let mut admitted = admitted;
-    if requests_local_only(&headers, &requested_model) {
+    let force_local_req = requests_local_only(&headers, &requested_model);
+    if force_local_req {
         if admitted.primary.is_cloud() {
             admitted.model_override = None;
         }
         admitted.primary = DoorRoute::Local;
         admitted.candidates = vec![DoorRoute::Local];
+    }
+    let requests_economy = !force_local_req && (cloak_core::is_economy_auto_model(&requested_model)
+        || headers.get("x-cloak-route").and_then(|v| v.to_str().ok()).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "economy" | "auto-economy")));
+    let mut economy_decision: Option<cloak_core::EconomyRouteDecision> = None;
+    if requests_economy {
+        let hdr_tid = headers.get("x-cloak-task-id").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let tm_dir_opt = state.context_backend.get().map(|b| b.taskmarket_data_dir());
+        let margin_ok = match (hdr_tid.as_deref(), tm_dir_opt.as_deref()) {
+            (Some(tid), Some(dir)) => cloak_core::check_task_margin_budget(dir, tid, 1).is_none_or(|c| c.allowed),
+            _ => true,
+        };
+        let prior_failures = headers.get("x-cloak-retry-count").or_else(|| headers.get("x-cloak-local-retry"))
+            .and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0);
+        let has_cloud = admitted.candidates.iter().any(|r| r.is_cloud());
+        let local_list = state.models(DoorRoute::Local).await.ok();
+        let local_ok = local_list.as_deref().and_then(ordered_ids).is_some_and(|o| !o.is_empty());
+        let econ_in = cloak_core::extract_economy_route_input(
+            &openai_bytes, cfg.security_profile(), cfg.offline_session_enforced,
+            state.app_local_only(admitted.id), local_ok, has_cloud,
+            None, true, true, prior_failures, margin_ok,
+        );
+        let dec = cloak_core::classify_economy_turn(&econ_in);
+        if dec.prefer_local_first {
+            if admitted.primary.is_cloud() { admitted.model_override = None; }
+            let mut reordered = vec![DoorRoute::Local];
+            if dec.decision == cloak_core::EconomyDecisionKind::LocalZeroCost && margin_ok {
+                for r in &admitted.candidates { if *r != DoorRoute::Local { reordered.push(*r); } }
+            }
+            admitted.primary = DoorRoute::Local;
+            admitted.candidates = reordered;
+        } else {
+            let mut reordered: Vec<DoorRoute> = admitted.candidates.iter().copied().filter(|r| r.is_cloud()).collect();
+            if !reordered.is_empty() {
+                reordered.push(DoorRoute::Local);
+                admitted.primary = reordered[0];
+                admitted.candidates = reordered;
+            }
+        }
+        economy_decision = Some(dec);
     }
     let exec_req = serde_json::from_slice::<Value>(&openai_bytes)
         .map(|v| extract_execution_requirements(&v, endpoint, false))
@@ -1563,6 +1610,10 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        if let Some(ref dec) = economy_decision {
+            h.insert(axum::http::header::HeaderName::from_static("x-cloak-economy-decision"), HeaderValue::from_static(dec.decision.header_value()));
+            if let Ok(hv) = HeaderValue::from_str(&dec.reason) { h.insert(axum::http::header::HeaderName::from_static("x-cloak-economy-reason"), hv); }
+        }
         if degraded_reason.is_some() { h.insert(axum::http::header::HeaderName::from_static("x-cloak-privacy-mode"), HeaderValue::from_static("degraded-regex-only")); }
         return resp;
     }
@@ -1667,6 +1718,10 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 && let Ok(hv) = HeaderValue::from_str(&pct.to_string())
             {
                 resp.headers_mut().insert(axum::http::header::HeaderName::from_static("x-cloak-prompt-cache-hit-pct"), hv);
+            }
+            if let Some(ref dec) = economy_decision {
+                resp.headers_mut().insert(axum::http::header::HeaderName::from_static("x-cloak-economy-decision"), HeaderValue::from_static(dec.decision.header_value()));
+                if let Ok(hv) = HeaderValue::from_str(&dec.reason) { resp.headers_mut().insert(axum::http::header::HeaderName::from_static("x-cloak-economy-reason"), hv); }
             }
             if degraded_reason.is_some() {
                 resp.headers_mut().insert(axum::http::header::HeaderName::from_static("x-cloak-privacy-mode"), HeaderValue::from_static("degraded-regex-only"));
@@ -2419,6 +2474,79 @@ mod tests {
         state.set_app_policy(created.app.id, paused_policy);
         let paused = verify_door_connection(srv.port(), Some(&created.one_time_api_key)).await;
         assert!(!paused.ok && paused.status_code == 503);
+        srv.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn wave3_cloak_auto_economy_routes_routine_local_and_escalates_complex_with_margin_guard() {
+        struct DirOnlyBackend { dir: PathBuf }
+        impl ContextBackend for DirOnlyBackend {
+            fn check_permission(&self, _: Uuid, _: &str, _: ContextPermissionScope) -> cloak_core::PermissionCheckOutcome { cloak_core::PermissionCheckOutcome::NeedsPrompt }
+            fn prompt_user<'a>(&'a self, _: Uuid, _: &'a str, _: ContextPermissionScope, _: &'a str) -> BoxFuture<'a, context_api::ContextPermissionDecision> {
+                Box::pin(async { context_api::ContextPermissionDecision { allowed: false, duration: None, allowed_profile_categories: vec![] } })
+            }
+            fn record_grant_and_consume(&self, _: Uuid, _: &str, _: ContextPermissionScope, _: &context_api::ContextPermissionDecision) -> Result<Vec<cloak_core::AiProfileCategory>, String> { Ok(vec![]) }
+            fn record_denial(&self, _: Uuid, _: &str, _: ContextPermissionScope, _: &str) {}
+            fn read_profile(&self, _: Option<&[cloak_core::AiProfileCategory]>) -> Vec<cloak_core::AiProfileEntry> { vec![] }
+            fn read_memory(&self) -> context_api::ContextMemorySnapshot { context_api::ContextMemorySnapshot { user_md: String::new(), memory_md: String::new() } }
+            fn read_projects(&self) -> Vec<cloak_core::ProjectProfile> { vec![] }
+            fn search_library(&self, _: &str, _: usize) -> Vec<context_api::ContextSearchHit> { vec![] }
+            fn taskmarket_data_dir(&self) -> PathBuf { self.dir.clone() }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Near;
+        cfg.smart_auto_failover = true;
+        let mock = Arc::new(MockUpstream::listing(&["qwen3-coder"], &[]));
+        let state = DoorState::new(cfg.clone(), SpendLedger::in_memory(), mock.clone());
+        state.set_context_backend(Arc::new(DirOnlyBackend { dir: tmp.path().to_path_buf() }));
+        let key = state.create_app("EconomyHarness").one_time_api_key;
+        let srv = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Routine turn with model="cloak-auto-economy" -> MUST run on $0 Local AI!
+        let r_local = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&json!({"model": "cloak-auto-economy", "messages": [{"role": "user", "content": "Format this JSON and fix typo"}]})).unwrap())
+            .send().await.unwrap();
+        assert_eq!(r_local.status(), 200);
+        assert_eq!(r_local.headers().get("x-cloak-economy-decision").and_then(|v| v.to_str().ok()), Some("local"));
+        assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Local));
+
+        // 2. Complex architectural / retry turn -> escalates to Private Cloud (Near)!
+        let r_esc = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
+            .header("X-Cloak-Local-Retry", "1")
+            .body(serde_json::to_vec(&json!({"model": "cloak-auto-economy", "messages": [{"role": "user", "content": "Architect multi-file distributed consensus formal proof and security audit for race condition"}]})).unwrap())
+            .send().await.unwrap();
+        assert_eq!(r_esc.status(), 200);
+        assert_eq!(r_esc.headers().get("x-cloak-economy-decision").and_then(|v| v.to_str().ok()), Some("escalated"));
+        assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Near));
+
+        // 3. Exhausted Taskmarket Margin Guard -> stays on $0 Local AI with local-fallback (no cloud overspend)!
+        cloak_core::register_task_margin_budget(tmp.path(), "tm-eco-cap", 1_000, 1_000, Some("EconomyHarness")).unwrap();
+        cloak_core::record_task_cloud_spend(tmp.path(), "tm-eco-cap", 100, Some("EconomyHarness"));
+        let r_cap = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
+            .header("X-Cloak-Task-Id", "tm-eco-cap")
+            .header("X-Cloak-Local-Retry", "2")
+            .body(serde_json::to_vec(&json!({"model": "cloak-auto-economy", "messages": [{"role": "user", "content": "Architect multi-file security audit"}]})).unwrap())
+            .send().await.unwrap();
+        assert_eq!(r_cap.status(), 200);
+        assert_eq!(r_cap.headers().get("x-cloak-economy-decision").and_then(|v| v.to_str().ok()), Some("local-fallback"));
+        assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Local));
+
+        // 4. LocalOnly profile -> NEVER escalates even on retry #2!
+        state.update_config(|c| c.set_security_profile(SecurityProfile::LocalOnly));
+        let r_lo = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
+            .header("X-Cloak-Local-Retry", "2")
+            .body(serde_json::to_vec(&json!({"model": "cloak-auto-economy", "messages": [{"role": "user", "content": "Architect multi-file security audit"}]})).unwrap())
+            .send().await.unwrap();
+        assert_eq!(r_lo.status(), 200);
+        assert_eq!(r_lo.headers().get("x-cloak-economy-decision").and_then(|v| v.to_str().ok()), Some("local"));
+        assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Local));
         srv.shutdown().await;
     }
 }

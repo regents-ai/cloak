@@ -332,7 +332,7 @@ enum LocalContextAPI {
     private static func taskmarketToolData(name: String, args: [String: Any], isRemote: Bool, purpose: String?, endpoint: String, app: AgentApp, pc: PermissionCenter, snapshot: LocalContextSnapshot) async -> Result<[String: Any], APIError> {
         let scope: AgentPermissionScope = switch name {
         case "cloak_tm_stage_and_check": (isRemote && args["inlineContent"] != nil) ? .writeDrafts : .readLibraryFiles
-        case "cloak_tm_abstract_task", "cloak_tm_draft_task_request", "cloak_tm_register_holdout_suite", "cloak_tm_deabstract_submission", "cloak_tm_propose_action": .writeDrafts
+        case "cloak_tm_abstract_task", "cloak_tm_draft_task_request", "cloak_tm_register_holdout_suite", "cloak_tm_deabstract_submission", "cloak_tm_propose_action", "cloak_tm_record_dead_end": .writeDrafts
         case "cloak_tm_get_task" where (args["createWorkspace"] as? Bool) == true: .writeDrafts
         default: .readProjects
         }
@@ -374,6 +374,8 @@ enum LocalContextAPI {
                 pc.appendOutcomeAudit(appID: app.id, appName: app.name, endpoint: endpoint, scope: scope, purpose: purpose, detail: "Invoked \(name).")
                 if name == "cloak_tm_propose_action", let op = obj["operation"] as? [String: Any] {
                     snapshot.onTaskmarketProposal?(op)
+                } else if name == "cloak_tm_notify_match", (obj["notified"] as? Bool) == true, let alert = obj["alert"] as? [String: Any] {
+                    snapshot.onTaskmarketProposal?(alert)
                 }
                 return .success(obj)
             case .failure(let err):

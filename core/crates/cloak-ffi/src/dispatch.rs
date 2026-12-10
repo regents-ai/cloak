@@ -43,7 +43,7 @@ use cloak_core::spend_guard::{CloudSpendSummary, SpendPolicy, SpendReceipt, expo
 use cloak_core::state::{DEFAULT_DOOR_PORT, SmartPrivatePreset};
 use cloak_core::storage::default_data_dir;
 use cloak_core::surplus::{SurplusChatPolicy, SurplusEip3009Transfer, SurplusPaymentResponse, SurplusPaymentScheme, SurplusPermit2Transfer, SurplusProviderCatalog, SurplusRouteObjective, SurplusTurnReceipt, SurplusX402Terms, build_surplus_chat_headers, build_surplus_model_id, eip3009_signing_digest, encode_exact_payment_signature_header, encode_permit2_payment_signature_header, filter_surplus_request_headers, is_allowed_surplus_url, permit2_signing_digest, recover_eth_signer, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path, validate_permit2_approval_cap};
-use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, recommend_model_for_task_with_pins, taskmarket_agent_config_snippet, taskmarket_mcp_tool_definitions};
+use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, taskmarket_agent_config_snippet, taskmarket_mcp_tool_definitions};
 use cloak_core::trust_bundle::{AttestationSummary, BuildPosture, ReceiptBundle, ReceiptEntry, formal_verification_catalog, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file};
 use cloak_core::vault::{VaultEntry, WalletRecoveryVault, derive_evm_address_from_key, is_valid_evm_address};
 use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, PrimeModelProfile, TargetShell};
@@ -1157,7 +1157,7 @@ fn dispatch_taskmarket_state_and_browse(op: &str, params: Value) -> FfiResult {
             let data_dir = p.data_dir.unwrap_or_else(default_data_dir);
             let inst = p.installed_models.unwrap_or_else(|| scan_installed_models(&default_models_dir(&data_dir), None).unwrap_or_default().into_iter().filter(|m| m.installed).map(|m| m.spec.id).collect());
             let pin_store = PinnedArtifactStore::open(&data_dir);
-            val(recommend_model_for_task_with_pins(&detail, p.host_ram_gib.or_else(detect_system_memory_gib).unwrap_or(16), &inst, &pin_store))
+            val(cloak_core::recommend_model_for_task_with_flywheel(&detail, p.host_ram_gib.or_else(detect_system_memory_gib).unwrap_or(16), &inst, &pin_store, &data_dir.join("taskmarket")))
         }
         "taskmarket.record_outcome" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] req: RecordOutcomeRequest);
@@ -1309,6 +1309,47 @@ fn dispatch_taskmarket_ops_and_companion(op: &str, params: Value) -> FfiResult {
         "taskmarket.inspect_submission_quarantined" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, task_id: String, submission_id: String, #[serde(default)] checks: Vec<TaskCheckSpec>, caller_auth: Option<CallerAuth>);
             val(ffi_runtime().block_on(open(p.data_dir)?.inspect_submission_quarantined(&p.task_id, &p.submission_id, &p.checks, None, p.caller_auth.as_ref())).map_err(tm_err)?)
+        }
+        "taskmarket.prepare_lora_flywheel" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, category: String, base_model_id: Option<String>, model_weight_bytes: Option<u64>, host_ram_bytes: Option<u64>, resident_chat_bytes: Option<u64>);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let ram = p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824));
+            val(open(Some(dir.clone()))?.prepare_lora_flywheel(&dir, &p.category, p.base_model_id.as_deref(), p.model_weight_bytes.unwrap_or(4 * 1_073_741_824), ram, p.resident_chat_bytes.unwrap_or(0)).map_err(tm_err)?)
+        }
+        "taskmarket.promote_specialist_adapter" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] req: cloak_core::PromoteAdapterRequest);
+            let (decision, adapter) = open(p.data_dir)?.promote_specialist_adapter(p.req).map_err(tm_err)?;
+            Ok(json!({ "decision": decision, "promotedAdapter": adapter }))
+        }
+        "taskmarket.rollback_specialist_adapter" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, category: String);
+            let rolled_back = open(p.data_dir)?.rollback_specialist_adapter(&p.category).map_err(tm_err)?;
+            Ok(json!({ "rolledBack": rolled_back }))
+        }
+        "taskmarket.record_dead_end" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, caller_label: Option<String>, #[serde(flatten)] input: cloak_core::RecordDeadEndInput);
+            val(open(p.data_dir)?.record_dead_end(p.input, p.caller_label.as_deref()).map_err(tm_err)?)
+        }
+        "taskmarket.search_playbooks" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>, scope: Option<String>, query: Option<String>, #[serde(default)] tags: Vec<String>, limit: Option<usize>);
+            val(open(p.data_dir)?.search_playbooks_and_dead_ends(p.scope.as_deref(), p.query.as_deref(), &p.tags, p.limit.unwrap_or(8)))
+        }
+        "taskmarket.dismiss_scout_alert" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, alert_id: String);
+            Ok(json!({ "dismissed": open(p.data_dir)?.dismiss_scout_alert(&p.alert_id).map_err(tm_err)? }))
+        }
+        "taskmarket.evaluate_compute_arbitration" => {
+            let input: cloak_core::ComputeArbiterInput = parse_params(params)?;
+            val(cloak_core::evaluate_compute_arbitration(&input))
+        }
+        "taskmarket.classify_economy_route" => {
+            let p = ffi_params!(params; request_json: String, security_profile: SecurityProfile, #[serde(default)] offline_enforced: bool, #[serde(default)] app_local_only: bool, #[serde(default)] local_available: bool, #[serde(default)] cloud_available: bool, local_serving_context: Option<u32>, #[serde(default = "default_true")] local_supports_vision: bool, #[serde(default = "default_true")] local_supports_tools: bool, #[serde(default)] prior_local_failures: u32, #[serde(default = "default_true")] task_margin_allows_cloud: bool);
+            let econ_in = cloak_core::extract_economy_route_input(
+                p.request_json.as_bytes(), p.security_profile, p.offline_enforced, p.app_local_only,
+                p.local_available, p.cloud_available, p.local_serving_context, p.local_supports_vision,
+                p.local_supports_tools, p.prior_local_failures, p.task_margin_allows_cloud,
+            );
+            val(cloak_core::classify_economy_turn(&econ_in))
         }
         "taskmarket.prepare_companion_approval" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid);

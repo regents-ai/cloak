@@ -187,7 +187,7 @@ pub fn capabilities_json() -> Value {
         },
         "grantableScopes": ["read_library_files", "read_ai_profile", "read_memory", "read_projects", "write_drafts"],
         "hardBlockedScopes": ["read_financial_info", "external_publication"],
-        "mcpTools": ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft", "cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_inspect_submission", "cloak_tm_draft_task_request", "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op", "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op"]
+        "mcpTools": ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft", "cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_abstract_task", "cloak_tm_draft_task_request", "cloak_tm_register_holdout_suite", "cloak_tm_inspect_submission", "cloak_tm_deabstract_submission", "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op", "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op", "cloak_tm_search_playbooks", "cloak_tm_record_dead_end", "cloak_tm_notify_match"]
     })
 }
 
@@ -284,7 +284,7 @@ pub async fn handle_mcp_jsonrpc_scoped(
                     let is_remote = allowed_tools.is_some();
                     let required_scope = match n {
                         "cloak_tm_stage_and_check" => if is_remote && args.get("inlineContent").is_some() { ContextPermissionScope::WriteDrafts } else { ContextPermissionScope::ReadLibraryFiles },
-                        "cloak_tm_abstract_task" | "cloak_tm_draft_task_request" | "cloak_tm_register_holdout_suite" | "cloak_tm_deabstract_submission" | "cloak_tm_propose_action" => ContextPermissionScope::WriteDrafts,
+                        "cloak_tm_abstract_task" | "cloak_tm_draft_task_request" | "cloak_tm_register_holdout_suite" | "cloak_tm_deabstract_submission" | "cloak_tm_propose_action" | "cloak_tm_record_dead_end" => ContextPermissionScope::WriteDrafts,
                         "cloak_tm_get_task" if args.get("createWorkspace").and_then(Value::as_bool).unwrap_or(false) => ContextPermissionScope::WriteDrafts,
                         _ => ContextPermissionScope::ReadProjects,
                     };
@@ -316,6 +316,12 @@ pub async fn handle_mcp_jsonrpc_scoped(
                                 && let Some(op) = val.get("operation")
                             {
                                 backend.on_taskmarket_proposal(op);
+                            } else if n == "cloak_tm_notify_match"
+                                && let Ok(ref val) = res
+                                && val.get("notified").and_then(Value::as_bool) == Some(true)
+                                && let Some(alert) = val.get("alert")
+                            {
+                                backend.on_taskmarket_proposal(alert);
                             }
                             res
                         }
@@ -574,5 +580,29 @@ mod tests {
             "cleanRoomOrTaskId":cr_id, "files":[{"fileName":"out.txt","content":"MatrixEngineX done"}], "projectRoot":tmp.path()
         }}})).await;
         assert_eq!(remote_deabs_blocked["error"]["data"]["code"], json!("remote_host_path_forbidden"));
+
+        // 7. Wave 3 MCP tools: all 19 cloak_tm_* tools, cross-harness dead-end bus round-trip,
+        // and read-only Cloud Scout lease isolation (can call search_playbooks & notify_match, FORBIDDEN from record_dead_end & propose_action).
+        for name in ["cloak_tm_search_playbooks", "cloak_tm_record_dead_end", "cloak_tm_notify_match"] {
+            assert!(tools_list.iter().any(|t| t["name"] == json!(name)), "missing Wave 3 MCP tool {name}");
+        }
+        let rec_de = &call_mcp(&b, json!({"jsonrpc":"2.0","id":210,"method":"tools/call","params":{"name":"cloak_tm_record_dead_end","arguments":{
+            "scope":"csv-normalization","title":"Avoid naive comma split","attemptedApproach":"line.split(',')",
+            "failureSymptom":"Corrupts quoted addresses","avoidanceRule":"Use RFC 4180 CSV parser.","tags":["csv"]
+        }}})).await["result"]["structuredContent"];
+        assert!(rec_de["deadEnd"]["id"].as_str().unwrap().starts_with("de-"));
+        let searched = &call_mcp(&b, json!({"jsonrpc":"2.0","id":211,"method":"tools/call","params":{"name":"cloak_tm_search_playbooks","arguments":{"scope":"csv-normalization","query":"RFC 4180"}}})).await["result"]["structuredContent"];
+        assert_eq!(searched["knownDeadEnds"].as_array().unwrap().len(), 1);
+
+        let scout_only: Vec<String> = cloak_core::REMOTE_MCP_TASKMARKET_READ_TOOLS.iter().map(|s| (*s).to_string()).collect();
+        assert!(scout_only.contains(&"cloak_tm_search_playbooks".into()) && scout_only.contains(&"cloak_tm_notify_match".into()));
+        assert!(!scout_only.contains(&"cloak_tm_record_dead_end".into()) && !scout_only.contains(&"cloak_tm_propose_action".into()));
+        let (scout_de_resp, _) = handle_mcp_jsonrpc_scoped(
+            &b, Uuid::new_v4(), "[Remote Agent: ReadOnly Scout]",
+            json!({"jsonrpc":"2.0","id":212,"method":"tools/call","params":{"name":"cloak_tm_record_dead_end","arguments":{"scope":"x","title":"y","avoidanceRule":"z"}}}).to_string().as_bytes(),
+            Some(&scout_only), true,
+        ).await;
+        let scout_de_val: Value = serde_json::from_slice(&to_bytes(scout_de_resp.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        assert_eq!(scout_de_val["error"]["data"]["code"], json!("remote_mcp_tool_forbidden"));
     }
 }

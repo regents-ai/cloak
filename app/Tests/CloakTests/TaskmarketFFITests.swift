@@ -152,4 +152,56 @@ struct TaskmarketFFITests {
         #expect(applied.appliedPaths == ["solver.py"])
         #expect(try String(contentsOf: targetFile, encoding: .utf8).contains("ProjectOrion() * 2"))
     }
+    @Test("Wave 3 FFI: LoRA Flywheel, 4-Tier Compute Arbiter, Economy Auto-Escalation, and Anti-Basin Dead-Ends")
+    func wave3LoRAFlywheelComputeArbiterEconomyAndDeadEndsFFI() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        struct EnablePatch: Encodable { let dataDir: String; let enabled: Bool }
+        let _: SnapshotDTO = try CloakFFI.invoke("taskmarket.update_config", params: EnablePatch(dataDir: dir.path, enabled: true))
+
+        // 1. Record 5 wins -> prepare LoRA dataset + RAM plan -> promote & rollback
+        struct RecOutReq: Encodable { let dataDir, taskId, category, modelId, winningNotes: String; let tags: [String]; let accepted: Bool; let rating: Int; let netRewardMicroUsd, bonusMicroUsd, cloudSpendMicroUsd, feesMicroUsd, computeSecs: UInt64 }
+        struct RecOutRes: Decodable { let playbookCount: Int }
+        for i in 1...5 {
+            let _: RecOutRes = try CloakFFI.invoke("taskmarket.record_outcome", params: RecOutReq(dataDir: dir.path, taskId: "tm-w3-\(i)", category: "solidity-audit", modelId: "qwen3-14b-q4", winningNotes: "Check reentrancy guard #\(i)", tags: ["solidity"], accepted: true, rating: 95, netRewardMicroUsd: 10_000_000, bonusMicroUsd: 0, cloudSpendMicroUsd: 0, feesMicroUsd: 20_000, computeSecs: 180))
+        }
+        struct PrepLoraReq: Encodable { let dataDir, category: String; let hostRamBytes: UInt64 }
+        struct PrepLoraRes: Decodable { struct DS: Decodable { let rowCount: Int; let datasetSha256: String }; let category: String; let dataset: DS }
+        let prep: PrepLoraRes = try CloakFFI.invoke("taskmarket.prepare_lora_flywheel", params: PrepLoraReq(dataDir: dir.path, category: "solidity-audit", hostRamBytes: 48 * 1_073_741_824))
+        #expect(prep.dataset.rowCount == 5 && !prep.dataset.datasetSha256.isEmpty)
+
+        struct ProReq: Encodable { let dataDir, category, baseModelId, adapterId: String; let basePassPct, adapterPassPct, baseTps, adapterTps: Double }
+        struct ProRes: Decodable { struct Dec: Decodable { let promoteRecommended: Bool }; let decision: Dec }
+        let regressed: ProRes = try CloakFFI.invoke("taskmarket.promote_specialist_adapter", params: ProReq(dataDir: dir.path, category: "solidity-audit", baseModelId: "qwen3-14b-q4", adapterId: "sol-bad", basePassPct: 80, adapterPassPct: 70, baseTps: 25, adapterTps: 25))
+        #expect(!regressed.decision.promoteRecommended)
+        let promoted: ProRes = try CloakFFI.invoke("taskmarket.promote_specialist_adapter", params: ProReq(dataDir: dir.path, category: "solidity-audit", baseModelId: "qwen3-14b-q4", adapterId: "sol-v1", basePassPct: 70, adapterPassPct: 88, baseTps: 25, adapterTps: 24))
+        #expect(promoted.decision.promoteRecommended)
+
+        struct RollReq: Encodable { let dataDir, category: String }
+        struct RollRes: Decodable { let rolledBack: Bool }
+        let rolled: RollRes = try CloakFFI.invoke("taskmarket.rollback_specialist_adapter", params: RollReq(dataDir: dir.path, category: "solidity-audit"))
+        #expect(rolled.rolledBack)
+
+        // 2. 4-Tier Compute Arbiter + Economy classifier
+        struct ArbReq: Encodable { let hostRamBytes, freeRamBytes, userIdleSecs: UInt64; let memoryPressure: String; let foregroundHumanActive, onAcPower, thermalNominal: Bool }
+        struct ArbRes: Decodable { let winningTier: String; let pauseDarkbloom, pauseYukon: Bool }
+        let gib: UInt64 = 1_073_741_824
+        let fg: ArbRes = try CloakFFI.invoke("taskmarket.evaluate_compute_arbitration", params: ArbReq(hostRamBytes: 48 * gib, freeRamBytes: 24 * gib, userIdleSecs: 0, memoryPressure: "normal", foregroundHumanActive: true, onAcPower: true, thermalNominal: true))
+        #expect(fg.winningTier == "tier0ForegroundHuman" && fg.pauseDarkbloom && fg.pauseYukon)
+
+        let routine = try CloakFFI.classifyEconomyRoute(requestJSON: #"{"model":"cloak-auto-economy","messages":[{"role":"user","content":"Format CSV"}]}"#, securityProfile: "privateCloud", offlineEnforced: false, appLocalOnly: false, localAvailable: true, cloudAvailable: true, priorLocalFailures: 0, taskMarginAllowsCloud: true)
+        #expect(routine.decision == "localZeroCost" && routine.preferLocalFirst)
+        let complex = try CloakFFI.classifyEconomyRoute(requestJSON: #"{"model":"cloak-auto-economy","messages":[{"role":"user","content":"Architect multi-file security audit for race condition"}]}"#, securityProfile: "privateCloud", offlineEnforced: false, appLocalOnly: false, localAvailable: true, cloudAvailable: true, priorLocalFailures: 1, taskMarginAllowsCloud: true)
+        #expect(complex.decision == "escalatePrivateCloud" && !complex.preferLocalFirst)
+
+        // 3. Cross-harness Dead-End record & search
+        struct DEReq: Encodable { let dataDir, scope, title, attemptedApproach, failureSymptom, avoidanceRule: String; let tags: [String] }
+        struct DERes: Decodable { let id, scope: String }
+        let de: DERes = try CloakFFI.invoke("taskmarket.record_dead_end", params: DEReq(dataDir: dir.path, scope: "solidity-audit", title: "Avoid raw delegatecall", attemptedApproach: "Used raw delegatecall", failureSymptom: "Storage collision", avoidanceRule: "Use explicit storage slots.", tags: ["evm"]))
+        #expect(de.id.hasPrefix("de-"))
+        struct SearchReq: Encodable { let dataDir, scope, query: String }
+        struct SearchRes: Decodable { let knownDeadEnds: [DERes] }
+        let found: SearchRes = try CloakFFI.invoke("taskmarket.search_playbooks", params: SearchReq(dataDir: dir.path, scope: "solidity-audit", query: "storage slots"))
+        #expect(found.knownDeadEnds.count == 1)
+    }
 }

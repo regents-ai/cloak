@@ -16,6 +16,7 @@ import {
   type TaskmarketSubmissionListDto, type TaskmarketSubmissionManifestDto, type TaskmarketWalletBalanceDto,
   type TaskmarketCleanRoomAbstractResultDto, type TaskmarketCleanRoomDeabstractResultDto, type TaskmarketStagedApplyOutcomeDto,
   type TaskmarketQuarantinedReportDto, type TaskmarketDraftTaskResultDto,
+  type TaskmarketLoraFlywheelPrepDto,
 } from "../types/cloak";
 import { HoldToConfirmButton, Modal, StatusPill } from "../components/Controls";
 import { SendToPrivateModal } from "../components/SendToPrivateModal";
@@ -163,6 +164,9 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const [brief, setBrief] = useState<{ task: TaskmarketRichTaskDetailDto; rec: TaskmarketModelRecommendationDto | null; matches: TaskmarketPlaybookEntryDto[] } | null>(null);
   const [subs, setSubs] = useState<{ taskId: string; escrowMicro: number | null; list: TaskmarketSubmissionListDto | null; manifest: TaskmarketSubmissionManifestDto | null; quarantined?: TaskmarketQuarantinedReportDto | null; deabstract?: TaskmarketCleanRoomDeabstractResultDto | null; reintegration?: TaskmarketStagedApplyOutcomeDto | null; projectRoot?: string; note: string } | null>(null);
   const [showCleanRoom, setShowCleanRoom] = useState(false), [crAliasText, setCrAliasText] = useState(""), [crStripComments, setCrStripComments] = useState(true), [crOriginalBackup, setCrOriginalBackup] = useState<string | null>(null), [crResult, setCrResult] = useState<TaskmarketCleanRoomAbstractResultDto | null>(null);
+  const [loraPrep, setLoraPrep] = useState<TaskmarketLoraFlywheelPrepDto | null>(null), [showPromoteLora, setShowPromoteLora] = useState(false), [showAddDeadEnd, setShowAddDeadEnd] = useState(false);
+  const [proCat, setProCat] = useState(""), [proBase, setProBase] = useState(""), [proAdp, setProAdp] = useState(""), [proBasePass, setProBasePass] = useState("70"), [proAdpPass, setProAdpPass] = useState("88"), [proBaseTps, setProBaseTps] = useState("25"), [proAdpTps, setProAdpTps] = useState("24"), [proNote, setProNote] = useState<string | null>(null);
+  const [deScope, setDeScope] = useState(""), [deTitle, setDeTitle] = useState(""), [deApproach, setDeApproach] = useState(""), [deSymptom, setDeSymptom] = useState(""), [deRule, setDeRule] = useState(""), [deTags, setDeTags] = useState("");
   const [showHoldouts, setShowHoldouts] = useState(false), [holdoutThreshold, setHoldoutThreshold] = useState("100");
   const [holdoutKind, setHoldoutKind] = useState<"jsonPointerEquals" | "jsonNumericRange" | "csvCellEquals" | "regexMatch" | "containsText" | "exactSha256">("jsonPointerEquals");
   const [holdoutLabel, setHoldoutLabel] = useState(""), [holdoutTarget, setHoldoutTarget] = useState("/metrics/score"), [holdoutExpected, setHoldoutExpected] = useState(""), [holdoutMax, setHoldoutMax] = useState(""), [holdoutGlob, setHoldoutGlob] = useState("");
@@ -264,7 +268,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     if (browseSeqRef.current !== seq) return;
     setTaskRecs(Object.fromEntries(recs.filter((x): x is readonly [string, TaskmarketModelRecommendationDto] => Boolean(x))));
   };
-  const handleInspectBrief = (summary: TaskmarketRichTaskSummaryDto) => run(async () => {
+  const handleInspectBrief = (summary: Pick<TaskmarketRichTaskSummaryDto, "id">) => run(async () => {
     let task: TaskmarketRichTaskDetailDto;
     try { task = await cloakIpc.taskmarketAction<TaskmarketRichTaskDetailDto>("get_task", { taskId: summary.id }); }
     catch (e) { throw new Error(`Failed to load task brief for ${summary.id}: ${errText(e)}`); }
@@ -415,6 +419,29 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     const res = await act("record_outcome", { taskId: form.pbTask.trim(), category: form.pbCat.trim() || "coding", tags: [], modelId: form.pbModel.trim(), adapterId: form.pbAdapter.trim() || null, accepted: pbAccepted, rating: Math.min(100, Math.max(0, Number(form.pbRating) || 0)), netRewardMicroUsd: parseUsdToMicro(form.pbReward) ?? 0, bonusMicroUsd: parseUsdToMicro(form.pbBonus) ?? 0, cloudSpendMicroUsd: parseUsdToMicro(form.pbCloud) ?? 0, feesMicroUsd: parseUsdToMicro(form.pbFees) ?? 0, computeSecs: Math.max(0, Number(form.pbSecs) || 0), winningNotes: form.pbNotes.trim() }, "Outcome recorded to local playbook");
     if (res) setF({ pbTask: "", pbNotes: "" });
   };
+  const handlePrepareLoraFlywheel = async (category: string, baseModelId?: string) => {
+    const res = await act<TaskmarketLoraFlywheelPrepDto>("prepare_lora_flywheel", { category, baseModelId: baseModelId || null }, `Prepared scrubbed LoRA dataset & RAM plan for ${category}`);
+    if (res) { setLoraPrep(res); setProCat(res.category); setProBase(res.baseModelId); if (!proAdp) setProAdp(`${res.category}-lora-v1`); }
+  };
+  const handlePromoteAdapter = async () => {
+    if (!proCat.trim() || !proBase.trim() || !proAdp.trim()) return setError("Category, base model ID, and LoRA adapter ID are required.");
+    const res = await act<{ decision: { promoteRecommended: boolean; qualityDeltaPct: number; summary: string } }>("promote_specialist_adapter", {
+      category: proCat.trim(), baseModelId: proBase.trim(), adapterId: proAdp.trim(),
+      datasetSha256: loraPrep?.category === proCat.trim() ? loraPrep.dataset.datasetSha256 : null,
+      basePassPct: Number(proBasePass) || 70, adapterPassPct: Number(proAdpPass) || 85,
+      baseTps: Number(proBaseTps) || 25, adapterTps: Number(proAdpTps) || 24,
+    });
+    if (res) {
+      setProNote(res.decision.summary);
+      onAnnounce(res.decision.promoteRecommended ? `Promoted specialist LoRA ${proAdp.trim()} (+${res.decision.qualityDeltaPct.toFixed(1)}%)` : `Promotion blocked: ${res.decision.summary}`);
+    }
+  };
+  const handleRecordDeadEnd = async () => {
+    if (!deScope.trim() || !deTitle.trim() || !deRule.trim()) return setError("Scope, title, and avoidance rule are required to record a dead-end.");
+    const tags = deTags.split(",").map((s) => s.trim()).filter(Boolean);
+    const res = await act("record_dead_end", { scope: deScope.trim(), title: deTitle.trim(), attemptedApproach: deApproach.trim(), failureSymptom: deSymptom.trim(), avoidanceRule: deRule.trim(), tags }, "Recorded cross-harness dead-end (secrets scrubbed)");
+    if (res) { setDeTitle(""); setDeApproach(""); setDeSymptom(""); setDeRule(""); setDeTags(""); }
+  };
   const handleSaveGrant = () => {
     const feeMicro = parseUsdToMicro(form.feeCapUsd);
     if (feeMicro === null) return setError("Enter a valid rolling 24h fee cap in USD (e.g. 0.50).");
@@ -557,6 +584,26 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
           {/* SUB-TAB 1: EARN */}
           {subTab === "earn" && (
             <div className="space-y-4">
+              {(snap?.scoutAlerts ?? []).filter((a) => !a.dismissed).length > 0 && (
+                <SectionCard title="Cloud Scout Matches — Locally Verified" subtitle="Alerts from read-only Cloud Scouts (cloak_tm_notify_match) re-fetched and verified locally by Cloak before display.">
+                  <div className="space-y-2">{(snap?.scoutAlerts ?? []).filter((a) => !a.dismissed).slice(0, 6).map((a) => (
+                    <SubtlePanel key={a.alertId} className="space-y-1.5 text-[12px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold">{a.title}</span>
+                        <StatusPill tone="green">Verified {formatMicroUsd(a.netRewardMicroUsd)}</StatusPill>
+                        <StatusPill tone={a.eligible ? "green" : "amber"}>{a.eligible ? "Eligible" : "Ineligible"}</StatusPill>
+                        <StatusPill tone={a.safetyRiskLevel === "low" ? "green" : a.safetyRiskLevel === "high" ? "red" : "amber"}>Safety: {a.safetyRiskLevel.toUpperCase()}</StatusPill>
+                        <StatusPill tone="blue">Scout: {a.scoutLabel}</StatusPill>
+                      </div>
+                      <p className="text-[11.5px] text-sec"><span className="font-mono-cloak">{a.taskId}</span>{a.category ? ` · ${a.category}` : ""} · {a.scoutReason}</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Btn primary sm disabled={busy} onClick={() => void handleInspectBrief({ id: a.taskId })}>Inspect Brief</Btn>
+                        <Btn sm disabled={busy} onClick={() => void act("dismiss_scout_alert", { alertId: a.alertId }, "Dismissed scout alert")}>Dismiss</Btn>
+                      </div>
+                    </SubtlePanel>
+                  ))}</div>
+                </SectionCard>
+              )}
               {activeCommitments.length > 0 && (
                 <SectionCard title="My Active Commitments" subtitle="Pre-fills Task ID and opens the file picker for one-click deliverable staging.">
                   <div className="space-y-1.5">{activeCommitments.slice(0, 5).map((op) => {
@@ -746,7 +793,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
           {subTab === "agents" && (
             <div className="space-y-4">
               <SectionCard title="Connect Local &amp; Cloud Agent Harnesses" subtitle="Connect any local harness (Claude Code, Codex, OpenCode, Cursor, Goose, Zed, Cline, Continue, Pi, Prime Agent, Hermes, or cloak mcp-bridge for stdio tools) or any Cloud Agent via Remote MCP Bridge — zero wallet keys ever leave Cloak."
-                badge={<div className="flex flex-wrap gap-1.5"><StatusPill tone="green" icon={<Cpu className="h-3 w-3" />}>16 cloak_tm_* MCP tools</StatusPill><StatusPill tone="green">Clean-Room &amp; Private Holdouts</StatusPill><StatusPill tone="blue">Propose-only · {osAuthLabel} gated</StatusPill></div>}>
+                badge={<div className="flex flex-wrap gap-1.5"><StatusPill tone="green" icon={<Cpu className="h-3 w-3" />}>19 cloak_tm_* MCP tools</StatusPill><StatusPill tone="green">cloak-auto-economy ($0 Local-First)</StatusPill><StatusPill tone="green">Clean-Room &amp; Private Holdouts</StatusPill><StatusPill tone="blue">Propose-only · {osAuthLabel} gated</StatusPill></div>}>
                 <SubtlePanel className="space-y-2">
                   <Row cls="text-[12px]">
                     <span dir="auto" className="min-w-0 max-w-full break-all"><span className="text-sec">Streamable HTTP MCP:</span> <bdi dir="ltr" className="font-mono-cloak font-semibold">{mcpUrl}</bdi></span>
@@ -754,13 +801,14 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                   </Row>
                   <div className="flex flex-wrap gap-2">
                     <Btn id="cloak-tm-copy-mcp-config" primary sm cls="inline-flex items-center gap-1" onClick={() => void copy(mcpSnippet, "Taskmarket MCP config JSON")}><Copy className="h-3 w-3" />Copy MCP Config JSON</Btn>
+                    <Btn sm cls="inline-flex items-center gap-1" onClick={() => void copy("cloak-auto-economy", "cloak-auto-economy model ID ($0 Local-First auto-escalation)")}><Copy className="h-3 w-3" />Copy cloak-auto-economy</Btn>
                     <Btn id="cloak-tm-copy-cli-quickstart" sm cls="inline-flex items-center gap-1" onClick={() => void copy(cliQuickstart, "cloak taskmarket CLI quickstart")}><Copy className="h-3 w-3" />Copy CLI Quickstart</Btn>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2 text-[11.5px]">
                     <span className="font-medium text-sec">1-Click Connect (mints real CloakDoor key):</span>
                     {MCP_AGENTS.map(([id, lbl]) => <Btn key={id} id={`cloak-tm-wire-${id}`} sm disabled={wiringAgent !== null} onClick={() => void handleWireAgentMcp(id, lbl)}>{wiringAgent === id ? "Connecting…" : wiredAgents[id] ? `${lbl} ✓` : `Connect ${lbl}`}</Btn>)}
                   </div>
-                  <p dir="auto" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">Tools: <bdi dir="ltr" className="font-mono-cloak">cloak_tm_status, list_tasks, get_task, list_submissions, abstract_task, draft_task_request, register_holdout_suite, inspect_submission, deabstract_submission, stage_and_check, propose_action, list_ops, get_op, action_queue, poll_events, reconcile_op</bdi>. Stdio harnesses can use <bdi dir="ltr" className="font-mono-cloak">cloak mcp-bridge</bdi>.</p>
+                  <p dir="auto" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">Tools: <bdi dir="ltr" className="font-mono-cloak">cloak_tm_status, list_tasks, get_task, list_submissions, abstract_task, draft_task_request, register_holdout_suite, inspect_submission, deabstract_submission, stage_and_check, propose_action, list_ops, get_op, action_queue, poll_events, reconcile_op, search_playbooks, record_dead_end, notify_match</bdi>. Set model <bdi dir="ltr" className="font-mono-cloak">cloak-auto-economy</bdi> (or <bdi dir="ltr" className="font-mono-cloak">X-Cloak-Route: economy</bdi>) for $0 Local-First auto-escalation within your Margin Guard cap.</p>
                 </SubtlePanel>
               </SectionCard>
 
@@ -816,6 +864,76 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     <div className="flex flex-wrap items-end gap-2">{PB_ROW.map(([k, lbl, ph, id, cls]) => <LabeledInput key={k} label={lbl} placeholder={ph} testId={id} cls={cls} value={form[k]} onChange={(v) => setF({ [k]: v })} />)}<label className="inline-flex h-[32px] items-center gap-1.5 text-[12px] cursor-pointer"><input type="checkbox" checked={pbAccepted} onChange={(e) => setPbAccepted(e.target.checked)} />Accepted</label><Btn id="cloak-tm-record-outcome" primary disabled={busy} onClick={() => void handleRecordOutcome()}>Record Outcome</Btn></div>
                   </SubtlePanel>
                 )}
+                {(snap?.loraCandidates?.length ?? 0) > 0 && (
+                  <div className="space-y-2 border-t border-hairline pt-3">
+                    <Row><span className="text-[12px] font-semibold">Specialist LoRA Flywheel (Category Readiness &amp; Fail-Closed Promotion)</span><Btn sm onClick={() => setShowPromoteLora((v) => !v)}>{showPromoteLora ? "Hide Promotion" : "Evaluate & Promote LoRA…"}</Btn></Row>
+                    {snap!.loraCandidates!.slice(0, 8).map((c) => (
+                      <SubtlePanel key={c.category} className="space-y-1.5 text-[12px]">
+                        <Row>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold">{c.category}</span>
+                            <StatusPill tone={c.readyToTrain ? "green" : "neutral"}>{c.acceptedCount}/{c.threshold} wins</StatusPill>
+                            <StatusPill tone="blue">★{Math.round(c.avgRating)} · {fmtSignedUsd(c.avgNetProfitMicroUsd)}</StatusPill>
+                            {c.promotedAdapter && <StatusPill tone="green">Promoted: {c.promotedAdapter.adapterId} (+{c.promotedAdapter.qualityDeltaPct.toFixed(1)}%)</StatusPill>}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {c.readyToTrain && <Btn primary sm disabled={busy} onClick={() => void handlePrepareLoraFlywheel(c.category, c.topBaseModel)}>Build Dataset &amp; RAM Plan</Btn>}
+                            {c.promotedAdapter && <Btn sm disabled={busy} onClick={() => void act("rollback_specialist_adapter", { category: c.category }, `Rolled back ${c.category} to base model`)}>Rollback to Base</Btn>}
+                          </div>
+                        </Row>
+                        <p className="text-[11px] text-sec">{c.headline}</p>
+                      </SubtlePanel>
+                    ))}
+                    {loraPrep && (
+                      <AlertBanner tone="info" title={`Prepared ${loraPrep.category} LoRA dataset (${loraPrep.dataset.rowCount} scrubbed rows · rank ${loraPrep.ramPlan.recommendedRank})`}>
+                        <p className="text-[11.5px]">{loraPrep.honestNote}</p>
+                        {loraPrep.dataset.outputPath && <p className="font-mono-cloak text-[11px] text-sec break-all">{loraPrep.dataset.outputPath}</p>}
+                      </AlertBanner>
+                    )}
+                    {showPromoteLora && (
+                      <SubtlePanel className="space-y-2">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                          <LabeledInput label="Category" placeholder="solidity-audit" value={proCat} onChange={setProCat} />
+                          <LabeledInput label="Base Model ID" placeholder="qwen3-14b" value={proBase} onChange={setProBase} />
+                          <LabeledInput label="Adapter ID" placeholder="solidity-lora-v1" value={proAdp} onChange={setProAdp} />
+                          <LabeledInput label="Base Pass %" placeholder="70" value={proBasePass} onChange={setProBasePass} />
+                          <LabeledInput label="LoRA Pass %" placeholder="88" value={proAdpPass} onChange={setProAdpPass} />
+                          <LabeledInput label="Base tok/s" placeholder="25" value={proBaseTps} onChange={setProBaseTps} />
+                          <LabeledInput label="LoRA tok/s" placeholder="24" value={proAdpTps} onChange={setProAdpTps} />
+                        </div>
+                        <Row><span className="text-[11px] text-sec">{proNote ?? "Fail-closed: blocks promotion if quality regresses or speed drops >25%."}</span><Btn primary sm disabled={busy} onClick={() => void handlePromoteAdapter()}>Evaluate &amp; Promote</Btn></Row>
+                      </SubtlePanel>
+                    )}
+                  </div>
+                )}
+                <div className="space-y-2 border-t border-hairline pt-3">
+                  <Row><span className="text-[12px] font-semibold">Cross-Harness Anti-Basin Dead-End Memory ({formatCount(snap?.deadEnds?.length ?? 0)})</span><Btn sm onClick={() => setShowAddDeadEnd((v) => !v)}>{showAddDeadEnd ? "Hide Form" : "Log Dead-End…"}</Btn></Row>
+                  <EmptyOr empty={!snap?.deadEnds?.length} text="No dead-ends recorded yet. When any agent logs a failure via cloak_tm_record_dead_end, Cloak scrubs secrets and auto-injects the rule into PLAYBOOK_HINTS.md for all harnesses.">
+                    <div className="space-y-1.5">{snap?.deadEnds?.slice(0, 6).map((de) => (
+                      <SubtlePanel key={de.id} className="space-y-0.5 text-[11.5px]">
+                        <div className="flex flex-wrap items-center gap-1.5"><span className="font-semibold">{de.title}</span><StatusPill tone="blue">{de.scope}</StatusPill>{de.harnessId && <StatusPill tone="neutral">{de.harnessId}</StatusPill>}</div>
+                        <p className="text-sec">Avoid: {de.avoidanceRule}</p>
+                      </SubtlePanel>
+                    ))}</div>
+                  </EmptyOr>
+                  {showAddDeadEnd && (
+                    <SubtlePanel className="space-y-2">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <LabeledInput label="Scope / Category" placeholder="solidity-audit" value={deScope} onChange={setDeScope} />
+                        <LabeledInput label="Title" placeholder="Avoid unchecked abi.decode" value={deTitle} onChange={setDeTitle} />
+                        <LabeledInput label="Tags" placeholder="evm, calldata" value={deTags} onChange={setDeTags} />
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <LabeledInput label="Attempted approach" placeholder="Optional" value={deApproach} onChange={setDeApproach} />
+                        <LabeledInput label="Failure symptom" placeholder="Optional" value={deSymptom} onChange={setDeSymptom} />
+                      </div>
+                      <div className="flex flex-wrap items-end gap-2">
+                        <LabeledInput label="Avoidance rule (required; secrets scrubbed)" placeholder="Validate calldata length before decoding" cls="min-w-[200px] flex-1" value={deRule} onChange={setDeRule} />
+                        <Btn primary sm disabled={busy} onClick={() => void handleRecordDeadEnd()}>Record Dead-End</Btn>
+                      </div>
+                    </SubtlePanel>
+                  )}
+                </div>
               </SectionCard>
             </div>
           )}

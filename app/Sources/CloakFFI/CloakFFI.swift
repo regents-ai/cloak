@@ -370,6 +370,22 @@ public extension CloakFFI {
     struct AdvisoryDisclosureReviewDTO: Decodable, Sendable {
         public let flagged: Bool; public let concerns: [String]; public let summary, modelId, advisoryDisclaimer: String
     }
+    struct EconomyRouteDecisionDTO: Decodable, Sendable {
+        public let decision: String; public let preferLocalFirst: Bool; public let complexityScore: Int; public let reason: String
+        public var headerValue: String {
+            switch decision {
+            case "escalatePrivateCloud": "escalated"
+            case "localFallbackCloudBlocked": "local-fallback"
+            default: "local"
+            }
+        }
+    }
+    static func classifyEconomyRoute(requestJSON: String, securityProfile: String, offlineEnforced: Bool, appLocalOnly: Bool, localAvailable: Bool, cloudAvailable: Bool, priorLocalFailures: UInt32 = 0, taskMarginAllowsCloud: Bool = true) throws -> EconomyRouteDecisionDTO {
+        struct R: Encodable {
+            let requestJson, securityProfile: String; let offlineEnforced, appLocalOnly, localAvailable, cloudAvailable, taskMarginAllowsCloud: Bool; let priorLocalFailures: UInt32
+        }
+        return try invoke("taskmarket.classify_economy_route", params: R(requestJson: requestJSON, securityProfile: securityProfile, offlineEnforced: offlineEnforced, appLocalOnly: appLocalOnly, localAvailable: localAvailable, cloudAvailable: cloudAvailable, taskMarginAllowsCloud: taskMarginAllowsCloud, priorLocalFailures: priorLocalFailures))
+    }
     static func registerTaskMarginBudget(dataDir: String, taskID: String, rewardMicroUSD: UInt64, marginCapBps: UInt16, harnessID: String? = nil) throws {
         struct R: Encodable { let dataDir, taskId: String; let rewardMicroUsd: UInt64; let marginCapBps: UInt16; let harnessId: String? }
         let _: EmptyObj = try invoke("taskmarket.register_margin_budget", params: R(dataDir: dataDir, taskId: taskID, rewardMicroUsd: rewardMicroUSD, marginCapBps: marginCapBps, harnessId: harnessID))

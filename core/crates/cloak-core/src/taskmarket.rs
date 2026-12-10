@@ -1491,7 +1491,7 @@ fn default_draft_duration() -> u64 { 86_400 }
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketCapabilities { pub browse: ActionPolicy, pub prepare: ActionPolicy, pub claim: ActionPolicy, pub submit: ActionPolicy, pub fund: ActionPolicy, pub accept: ActionPolicy, pub reject: ActionPolicy, pub release: ActionPolicy, pub stake: ActionPolicy, pub paid_bid: ActionPolicy, pub withdraw: ActionPolicy, pub xmtp_enabled: bool, }
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketSnapshot { pub config: TaskmarketConfig, pub network_gate: NetworkGateStatus, pub capabilities: TaskmarketCapabilities, #[serde(default)] pub wallet_status: TaskmarketWalletStatus, pub operations: Vec<TaskmarketOperation>, pub artifacts: Vec<StagedArtifact>,
     pub events: Vec<MarketEvent>, pub queued_notification_ids: Vec<String>, pub spend_snapshot: SpendSnapshot, pub last_spend_persistence_error: Option<String>, pub model_leaderboard: Vec<ModelTrackRecord>, pub playbook_count: usize,
-    #[serde(default)] pub has_legal_receipt: bool, #[serde(default)] pub task_budgets: BTreeMap<String, TaskMarginBudget>, #[serde(default)] pub clean_rooms: Vec<CleanRoomSummary>, #[serde(default)] pub holdout_suites: Vec<HoldoutSuiteSummary>, } #[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct PersistedSpendError { error: Option<String> } pub struct TaskmarketController { dir: PathBuf, pub config: TaskmarketConfig, pub journal: TaskmarketJournal, pub spend_ledger: SpendLedger, pub event_feed: EventFeedState, pub artifacts: BTreeMap<String, StagedArtifact>, pub playbook: Vec<TaskPlaybookEntry>, persisted_spend_error: Option<String>, }
+    #[serde(default)] pub has_legal_receipt: bool, #[serde(default)] pub task_budgets: BTreeMap<String, TaskMarginBudget>, #[serde(default)] pub clean_rooms: Vec<CleanRoomSummary>, #[serde(default)] pub holdout_suites: Vec<HoldoutSuiteSummary>, #[serde(default)] pub lora_candidates: Vec<LoraFlywheelCandidate>, #[serde(default)] pub promoted_adapters: Vec<PromotedCategoryAdapter>, #[serde(default)] pub dead_ends: Vec<DeadEndRecord>, #[serde(default)] pub scout_alerts: Vec<ScoutMatchAlert>, } #[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct PersistedSpendError { error: Option<String> } pub struct TaskmarketController { dir: PathBuf, pub config: TaskmarketConfig, pub journal: TaskmarketJournal, pub spend_ledger: SpendLedger, pub event_feed: EventFeedState, pub artifacts: BTreeMap<String, StagedArtifact>, pub playbook: Vec<TaskPlaybookEntry>, persisted_spend_error: Option<String>, }
 /// Strictly verifies a payment challenge's asset contract matches the configured chain's expected stablecoin (CMN-9).
 fn validate_challenge_asset_for_chain(chain_id: u64, asset: Option<&str>) -> Result<&'static str, TaskmarketError> {
     let spec = network_spec_for_chain(chain_id).ok_or_else(|| TaskmarketError::SpendGuardRejected(format!("unsupported Taskmarket payment chain {chain_id}")))?;
@@ -2181,11 +2181,22 @@ impl TaskmarketController {
     }
     pub fn create_isolated_workspace(&self, task: &RichTaskDetail,) -> Result<IsolatedWorkspace, TaskmarketError> {
         let mut ws = create_isolated_workspace_in(&self.dir, task)?;
-        let hints = self.match_playbook_examples(task.summary.category.as_deref().unwrap_or(""), &task.summary.tags, 3);
-        if !hints.is_empty() {
-            let mut md = String::from("# Local Playbook Hints (Prior Accepted Wins)\n\n");
-            for h in &hints {
-                md.push_str(&format!("- **{} / {}** (rating {}, net profit {} micro-USD): {}\n", h.harness_id.as_deref().unwrap_or("cloak"), h.model_id, h.rating, h.true_net_profit_micro_usd, h.winning_notes));
+        let cat = task.summary.category.as_deref().unwrap_or("");
+        let mem = search_playbooks_and_dead_ends(&self.dir, &self.playbook, Some(cat), Some(&task.summary.title), &task.summary.tags, 4);
+        if !mem.winning_hints.is_empty() || !mem.known_dead_ends.is_empty() {
+            let mut md = String::from("# Cross-Harness Local Playbook & Anti-Basin Dead-Ends\n\n");
+            if !mem.winning_hints.is_empty() {
+                md.push_str("## Prior Accepted Wins\n\n");
+                for h in &mem.winning_hints {
+                    md.push_str(&format!("- **{} / {}** (rating {}, net profit {} micro-USD): {}\n", h.harness_id.as_deref().unwrap_or("cloak"), h.model_id, h.rating, h.true_net_profit_micro_usd, h.winning_notes));
+                }
+                md.push('\n');
+            }
+            if !mem.known_dead_ends.is_empty() {
+                md.push_str("## Known Dead-Ends to Avoid (Recorded Across Your Harnesses)\n\n");
+                for d in &mem.known_dead_ends {
+                    md.push_str(&format!("- **[{}] {}** (via {}): Avoid `{}` — symptom: {}. Rule: {}\n", d.scope, d.title, d.harness_id.as_deref().unwrap_or("local"), d.attempted_approach, d.failure_symptom, d.avoidance_rule));
+                }
             }
             let p = ws.workspace_path.join("PLAYBOOK_HINTS.md");
             if storage::write_owner_only_atomically(&p, md.as_bytes()).is_ok() { ws.playbook_hints_path = Some(p); }
@@ -2194,6 +2205,26 @@ impl TaskmarketController {
             let _ = register_task_margin_budget(parent, &task.summary.id, task.summary.net_reward_micro_usd, self.config.worker_margin_cap_bps, None);
         }
         Ok(ws)
+    }
+    pub fn prepare_lora_flywheel(
+        &self, data_dir: &Path, category: &str, base_model_id: Option<&str>, model_weight_bytes: u64, host_ram_bytes: u64, resident_chat_bytes: u64,
+    ) -> Result<LoraFlywheelPrepReport, TaskmarketError> {
+        prepare_category_lora_flywheel(data_dir, &self.dir, &self.playbook, category, base_model_id, model_weight_bytes, host_ram_bytes, resident_chat_bytes, &self.config.private_terms)
+    }
+    pub fn promote_specialist_adapter(&self, req: PromoteAdapterRequest) -> Result<(crate::local_ai_wave2::LoraPromotionDecision, Option<PromotedCategoryAdapter>), TaskmarketError> {
+        promote_category_specialist_adapter(&self.dir, req)
+    }
+    pub fn rollback_specialist_adapter(&self, category: &str) -> Result<bool, TaskmarketError> {
+        rollback_category_specialist_adapter(&self.dir, category)
+    }
+    pub fn record_dead_end(&self, input: RecordDeadEndInput, caller_label: Option<&str>) -> Result<DeadEndRecord, TaskmarketError> {
+        record_dead_end(&self.dir, input, caller_label)
+    }
+    pub fn search_playbooks_and_dead_ends(&self, scope_or_category: Option<&str>, query: Option<&str>, tags: &[String], limit: usize) -> PlaybookMemorySearchResult {
+        search_playbooks_and_dead_ends(&self.dir, &self.playbook, scope_or_category, query, tags, limit)
+    }
+    pub fn dismiss_scout_alert(&self, alert_id: &str) -> Result<bool, TaskmarketError> {
+        dismiss_scout_alert(&self.dir, alert_id)
     }
     pub fn record_task_outcome(
         &mut self, req: RecordOutcomeRequest,
@@ -2652,6 +2683,13 @@ impl TaskmarketController {
             task_budgets: load_json_or_default(&self.dir.join("task_budgets.json")).unwrap_or_default(),
             clean_rooms: list_clean_room_summaries(&self.dir),
             holdout_suites: list_holdout_suite_summaries(&self.dir),
+            lora_candidates: {
+                let pa = load_promoted_adapters(&self.dir);
+                detect_lora_flywheel_candidates(&self.playbook, &pa, DEFAULT_LORA_FLYWHEEL_THRESHOLD)
+            },
+            promoted_adapters: load_promoted_adapters(&self.dir).into_values().collect(),
+            dead_ends: load_dead_ends(&self.dir),
+            scout_alerts: load_scout_alerts(&self.dir),
         }
     }
 }
@@ -2698,6 +2736,9 @@ pub fn taskmarket_mcp_tool_definitions() -> Vec<Value> {
         t("cloak_tm_action_queue", "Read-only: fetch paginated pending Taskmarket actions parsed through the safe PendingActionKind allowlist (never shell execution).", json!({"limit":{"type":"integer"},"cursor":{"type":"string"}}), &[]),
         t("cloak_tm_poll_events", "Read-only + durable cursor: poll Taskmarket HTTP market events (zero XMTP) and return newly observed events.", json!({"trackedTaskIds":{"type":"array","items":{"type":"string"}}}), &[]),
         t("cloak_tm_reconcile_op", "Safe recovery only: reconcile an already-dispatched or reconciling operation via GET /api/intents without signing new payments.", json!({"opId":{"type":"string"}}), &["opId"]),
+        t("cloak_tm_search_playbooks", "Read-only cross-harness memory: search winning Taskmarket playbook hints and Anti-Basin dead-end avoidance rules recorded across all local harnesses and projects.", json!({"scope":{"type":"string"},"query":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer"}}), &[]),
+        t("cloak_tm_record_dead_end", "Cross-harness Anti-Basin memory: record a failed approach, symptom, and avoidance rule for a Project or Taskmarket category (secrets automatically scrubbed) so no other harness repeats the dead-end.", json!({"scope":{"type":"string"},"title":{"type":"string"},"attemptedApproach":{"type":"string"},"failureSymptom":{"type":"string"},"avoidanceRule":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"harnessId":{"type":"string"},"modelId":{"type":"string"}}), &["scope", "title", "avoidanceRule"]),
+        t("cloak_tm_notify_match", "Read-only 24/7 Cloud Scout alert: notify the desktop owner about a matching taskId with a brief reason. Cloak independently re-fetches and verifies the task locally (reward, eligibility, prompt-injection safety); zero spend or wallet authority.", json!({"taskId":{"type":"string"},"reason":{"type":"string"},"estimatedFit":{"type":"string"}}), &["taskId", "reason"]),
     ]
 }
 pub fn taskmarket_agent_config_snippet(door_port: u16) -> Value {
@@ -2787,9 +2828,10 @@ pub async fn dispatch_taskmarket_mcp_tool_with_context(
             c.event_feed.task_snapshots.insert(tid.to_string(), raw.clone());
             let detail = parse_rich_task_detail(&raw, Utc::now());
             let workspace = if create_ws { Some(c.create_isolated_workspace(&detail).map_err(err)?) } else { None };
-            let rec = recommend_model_for_task(&detail, crate::detect_system_memory_gib().unwrap_or(16), &[]);
-            let examples = c.match_playbook_examples(detail.summary.category.as_deref().unwrap_or(""), &detail.summary.tags, 3);
-            Ok(json!({ "task": detail, "termsDigest": digest, "workspace": workspace, "recommendation": rec, "playbookExamples": examples }))
+            let pin_store = crate::local_models_studio::PinnedArtifactStore::open(data_dir);
+            let rec = recommend_model_for_task_with_flywheel(&detail, crate::detect_system_memory_gib().unwrap_or(16), &[], &pin_store, &c.dir);
+            let mem = c.search_playbooks_and_dead_ends(detail.summary.category.as_deref(), Some(&detail.summary.title), &detail.summary.tags, 4);
+            Ok(json!({ "task": detail, "termsDigest": digest, "workspace": workspace, "recommendation": rec, "playbookExamples": mem.winning_hints, "knownDeadEnds": mem.known_dead_ends }))
         }
         "cloak_tm_list_submissions" => {
             let tid = req_str("taskId")?;
@@ -2922,6 +2964,30 @@ pub async fn dispatch_taskmarket_mcp_tool_with_context(
             let adp = c.build_adapter(existing.approved_max_micro_usd).map_err(err)?;
             let op = c.resume_operation(id, adp.as_ref(), None).await.map_err(err)?;
             Ok(json!({ "operation": op }))
+        }
+        "cloak_tm_search_playbooks" => {
+            let scope = args.get("scope").and_then(Value::as_str);
+            let query = args.get("query").and_then(Value::as_str);
+            let tags: Vec<String> = args.get("tags").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(6).clamp(1, 20) as usize;
+            let mem = c.search_playbooks_and_dead_ends(scope, query, &tags, limit);
+            Ok(json!({ "winningHints": mem.winning_hints, "knownDeadEnds": mem.known_dead_ends }))
+        }
+        "cloak_tm_record_dead_end" => {
+            let input: RecordDeadEndInput = serde_json::from_value(args.clone()).map_err(|e| (400u16, "invalid_request", format!("invalid dead-end args: {e}")))?;
+            let rec = c.record_dead_end(input, ctx.caller_label.as_deref()).map_err(err)?;
+            Ok(json!({ "deadEnd": rec, "note": "Recorded in cross-harness Anti-Basin memory (secrets scrubbed)." }))
+        }
+        "cloak_tm_notify_match" => {
+            let tid = req_str("taskId")?;
+            let reason = req_str("reason")?;
+            let fit = args.get("estimatedFit").and_then(Value::as_str);
+            let auth = c.resolve_read_auth(None);
+            let raw = c.build_adapter(0).map_err(err)?.get_task(tid, auth.as_ref()).await.map_err(err)?;
+            let detail = parse_rich_task_detail(&raw, Utc::now());
+            let scout_lbl = ctx.caller_label.as_deref().unwrap_or("Cloud Scout");
+            let (alert, fresh) = record_verified_scout_alert(&c.dir, &detail, scout_lbl, reason, fit).map_err(err)?;
+            Ok(json!({ "alert": alert, "notified": fresh, "verifiedLocally": true }))
         }
         _ => Err((400, "unknown_tool", format!("Unknown Taskmarket MCP tool '{name}'"))),
     }
@@ -3137,4 +3203,6 @@ impl TaskmarketController {
 pub use disclosure::*;
 #[path = "taskmarket_moats.rs"] mod moats;
 pub use moats::*;
+#[path = "taskmarket_flywheel.rs"] mod flywheel;
+pub use flywheel::*;
 #[cfg(test)] #[path = "taskmarket_tests.rs"] mod tests;

@@ -240,6 +240,7 @@ public final class Door {
         let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreMap: RedactionMap?, degradedPrivacyReason: String?, way: Way
         let declaredTools: [String], scanSecretsOnHeal: Bool
         let taskID, appName: String?
+        let economyDecision, economyReason: String?
     }
     private enum RequestWire: Sendable { case chatCompletions, anthropic, responses }
     private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
@@ -445,6 +446,12 @@ public final class Door {
         let hdr = headers["x-cloak-route"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "local"
         let lower = model.lowercased()
         return hdr || lower == "cloak-local-only" || lower == "cloak/cloak-local-only"
+    }
+
+    private static func requestsEconomyAuto(headers: [String: String], model: String) -> Bool {
+        let hdr = headers["x-cloak-route"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return hdr == "economy" || hdr == "auto-economy" || lower == "cloak-auto-economy" || lower == "cloak/cloak-auto-economy" || lower == "auto-economy"
     }
 
     private func touchRedactionSession(_ key: SessionKey) {
@@ -667,8 +674,12 @@ public final class Door {
         return list
     }
 
-    private func resolveRouteAndModels(primary: MacRoute, for app: UUID, from side: Side, forceLocalOnly: Bool = false) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
-        let candidates = forceLocalOnly ? [.local] : candidateRoutes(primary: primary, for: app, from: side); var firstRefusal: String?, firstFailure: Failure?
+    private func resolveRouteAndModels(primary: MacRoute, for app: UUID, from side: Side, forceLocalOnly: Bool = false, preferLocalFirst: Bool = false) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
+        var candidates = forceLocalOnly ? [.local] : candidateRoutes(primary: primary, for: app, from: side)
+        if !forceLocalOnly && preferLocalFirst {
+            candidates = [.local] + candidates.filter { $0 != .local }
+        }
+        var firstRefusal: String?, firstFailure: Failure?
         for c in candidates {
             if c.isCloud, side == .mac, apps.first(where: { $0.id == app })?.policy.localOnly == true { continue }
             if let r = parts.routeAllowed(c) { firstRefusal = firstRefusal ?? r; continue }
@@ -694,7 +705,12 @@ public final class Door {
         let isAnthropic = path.hasPrefix("/v1/messages")
         do throws(Failure) {
             if candidateRoutes(primary: route, for: app, from: side).allSatisfy({ parts.routeAllowed($0) != nil }) {
-                throw Failure(403, "security_profile_blocked", parts.routeAllowed(route) ?? "Route is blocked by Allowed connections.")
+                let isCompletion = request.method == "POST" && (path == "/v1/chat/completions" || path == "/v1/messages" || path == "/v1/responses")
+                let peekModel = isCompletion ? ((try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any])?["model"] as? String ?? "") : ""
+                let allowLocalOrEconomy = isCompletion && parts.routeAllowed(.local) == nil && (Self.requestsLocalOnly(headers: request.headers, model: peekModel) || Self.requestsEconomyAuto(headers: request.headers, model: peekModel))
+                if !allowLocalOrEconomy {
+                    throw Failure(403, "security_profile_blocked", parts.routeAllowed(route) ?? "Route is blocked by Allowed connections.")
+                }
             }
             switch (request.method, path) {
             case ("GET", "/v1/models"):
@@ -790,9 +806,33 @@ public final class Door {
 
         var effectivePrimary = primaryRoute, scrubbedCount = 0, reroutedLocal = false
         let forceLocalAux = Self.requestsLocalOnly(headers: request.headers, model: clientModel)
+        let wantsEconomy = !forceLocalAux && Self.requestsEconomyAuto(headers: request.headers, model: clientModel)
         let sessionKey = SessionKey(app: app, session: Self.sanitizedSessionID(from: request.headers))
         let taskID = Self.sanitizedTaskID(from: request.headers)
         if forceLocalAux { effectivePrimary = .local }
+        var economyDecisionHeader: String? = nil, economyReasonHeader: String? = nil, economyPreferLocal = false, economyLockLocal = false
+        if wantsEconomy, let reqJSON = String(data: Data(openAIBytes), encoding: .utf8) {
+            let localOk = !((try? await parts.localModels()).flatMap { Self.orderedIDs($0) } ?? []).isEmpty
+            let allCands = candidateRoutes(primary: primaryRoute, for: app, from: side)
+            let cloudOk = allCands.contains(where: { $0.isCloud && parts.routeAllowed($0) == nil })
+            let appLocalOnly = side == .mac && (appRecord?.policy.localOnly == true)
+            let profileStr = parts.routeAllowed(.near) == nil ? "privateCloud" : (parts.routeAllowed(.zkapi) == nil ? "anonCloud" : "localOnly")
+            let retryRaw = request.headers["x-cloak-retry-count"] ?? request.headers["x-cloak-local-retry"]
+            let retryCnt = UInt32(retryRaw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
+            var marginOk = true
+            let tmDir = parts.taskmarketDataDir() ?? parts.contextProvider(appRecord?.policy.projectID).taskmarketDataDir
+            if let tid = taskID, let tmDir, !tmDir.isEmpty,
+               let chk = try? CloakFFI.checkTaskMarginBudget(dataDir: tmDir, taskID: tid, estimatedMicroUSD: 1), !chk.allowed {
+                marginOk = false
+            }
+            if let dec = try? CloakFFI.classifyEconomyRoute(requestJSON: reqJSON, securityProfile: profileStr, offlineEnforced: false, appLocalOnly: appLocalOnly, localAvailable: localOk, cloudAvailable: cloudOk, priorLocalFailures: retryCnt, taskMarginAllowsCloud: marginOk) {
+                economyDecisionHeader = dec.headerValue
+                economyReasonHeader = dec.reason
+                economyPreferLocal = dec.preferLocalFirst
+                economyLockLocal = (dec.decision == "localFallbackCloudBlocked" || !marginOk)
+                if dec.preferLocalFirst { effectivePrimary = .local }
+            }
+        }
         if policy.blockSecrets {
             var findings = PrivacyShield.scanRequestJSONForSecrets(Data(openAIBytes))
             if wire != .chatCompletions { let seen = Set(findings.map(\.kind)); findings += PrivacyShield.scanRequestJSONForSecrets(Data(body)).filter { !seen.contains($0.kind) } }
@@ -815,13 +855,13 @@ public final class Door {
             }
         }
 
-        let resolved = try await resolveRouteAndModels(primary: effectivePrimary, for: app, from: side, forceLocalOnly: forceLocalAux || reroutedLocal), route = resolved.route; note(listed) { $0.route = route }
+        let resolved = try await resolveRouteAndModels(primary: effectivePrimary, for: app, from: side, forceLocalOnly: forceLocalAux || reroutedLocal || economyLockLocal, preferLocalFirst: economyPreferLocal), route = resolved.route; note(listed) { $0.route = route }
         if route == .orbioIncognito && asked.streaming {
             throw Failure(422, "capability_unsupported", "Orbio Incognito does not support streaming (`stream: true`). Select Orbio Gateway explicitly for streaming.")
         }
         let appForced = appRecord?.policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines), globalForced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawForced = (appForced?.isEmpty == false ? appForced : nil) ?? (globalForced?.isEmpty == false ? globalForced : nil)
-        let forced = (forceLocalAux && primaryRoute.isCloud) ? nil : rawForced
+        let forced = ((forceLocalAux || economyPreferLocal) && primaryRoute.isCloud && route == .local) ? nil : rawForced
         let effectiveModel = try resolveModel(route: route, askedModel: asked.model, ordered: resolved.ordered, forced: forced, side: side, anthropic: wire == .anthropic)
         let destination = "\(route.providerName) · \(effectiveModel.split(separator: "/").last.map(String.init) ?? effectiveModel)"
         note(listed) { $0.destination = destination; if effectiveModel != clientModel { $0.model = "\(clientModel) → \(effectiveModel)" } }
@@ -902,7 +942,8 @@ public final class Door {
         let readyWire: Ready.WireFormat = switch wire { case .chatCompletions: .chatCompletions; case .anthropic: .anthropic(model: clientModel); case .responses: .responses(model: clientModel) }
         return Ready(app: app, sessionKey: sessionKey, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
                      estimatedMaxMicroUSD: estMax, pricing: pricing, restoreMap: restoreMap, degradedPrivacyReason: degradedReason, way: way,
-                     declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets, taskID: taskID, appName: appRecord?.name)
+                     declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets, taskID: taskID, appName: appRecord?.name,
+                     economyDecision: economyDecisionHeader, economyReason: economyReasonHeader)
     }
 
     private func authorizeSpendIfCloud(route: MacRoute, way: Ready.Way, outboundBody: inout Data, pricing: ModelPricing?, app: UUID, side: Side, appRecord: AgentApp?, listed: AgentRequest.ID, effectivePolicy: PrivacyShieldPolicy, taskID: String? = nil) async throws(Failure) -> (UInt64, UUID?, UUID?, String, String) {
@@ -1074,6 +1115,8 @@ public final class Door {
             case .chatCompletions: try Asked.answer(completionData, streaming: ready.streaming)
             }
             if let pct = parsedUsage?.hitPct { response.headers.append(("X-Cloak-Prompt-Cache-Hit-Pct", String(pct))) }
+            if let ed = ready.economyDecision { response.headers.append(("X-Cloak-Economy-Decision", ed)) }
+            if let er = ready.economyReason { response.headers.append(("X-Cloak-Economy-Reason", er)) }
             if ready.degradedPrivacyReason != nil { response.headers.append(("X-Cloak-Privacy-Mode", "degraded-regex-only")) }
             if let resID = ready.reservationID { await settleReservation(ready: ready, reservationID: resID, completion: completion, tempoVoucherDeltaMicroUSD: tempoDelta) }
             let targetModel = (try? JSONSerialization.jsonObject(with: ready.body) as? [String: Any])?["model"] as? String

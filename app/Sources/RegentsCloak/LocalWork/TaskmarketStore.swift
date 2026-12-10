@@ -32,8 +32,10 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     var reviewTaskID = ""; var reviewSubmissions: [TMSubmissionSummary] = []; var selectedSubmission: TMSubmissionSummary?; var reviewedManifest: TMSubmissionManifest?; var quarantinedReport: TMQuarantinedReport?; var deabstractProjectRoot = ""; var deabstractResult: TMCleanRoomDeabstractResult?; var reintegrationOutcome: TMStagedApplyOutcome?; var reviewEscrowUSD = "1.00"; var reviewFeeUSD = "0.05"; var reviewFeedback = ""
     // Manual operation & artifact staging draft
     var manualAction: TaskmarketManualAction = .claimTask; var actionTaskID = ""; var actionWorker = ""; var actionNote = ""; var actionArtifactID = ""; var actionEscrowUSD = "0.00"; var actionFeeUSD = "0.05"; var stageTaskID = ""; var stageCheckKind = "nonEmptyText"; var stageRole: TaskmarketArtifactRole = .final; var stageScrubMetadata = true
-    // Playbook outcome draft
+    // Playbook outcome draft + Wave 3 LoRA Flywheel & Anti-Basin Dead-End state
     var outcomeTaskID = ""; var outcomeCategory = "json-extraction"; var outcomeTags = ""; var outcomeModelID = "inkling-mini-ora-2.6bpw"; var outcomeAdapterID = ""; var outcomeAccepted = true; var outcomeRating = "90"; var outcomeNetUSD = "1.00"; var outcomeBonusUSD = "0.00"; var outcomeCloudUSD = "0.00"; var outcomeFeesUSD = "0.02"; var outcomeSecs = "60"; var outcomeNotes = ""
+    var loraPrepReport: TMLoraFlywheelPrep?; var promoteCategory = ""; var promoteBaseModel = ""; var promoteAdapterID = ""; var promoteBasePass = "70"; var promoteAdapterPass = "88"; var promoteBaseTps = "25"; var promoteAdapterTps = "24"; var lastPromotionSummary: String?
+    var deadEndScope = ""; var deadEndTitle = ""; var deadEndApproach = ""; var deadEndSymptom = ""; var deadEndRule = ""; var deadEndTags = ""
     init(settings: AppSettings, supervisor: Supervisor) { self.settings = settings; self.supervisor = supervisor; if let cur = settings.answerModel, !cur.isEmpty { self.outcomeModelID = cur } }
     // Derived state
     var dataDir: String { Launch.layout.support.path }; var hostRamGiB: UInt64 { max(1, UInt64(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024))) }; var installedModelIDs: [String] { (AppDelegate.current?.downloads ?? []).filter { $0.state == .installed }.map(\.model.name) }; var interruptedOps: [TMOp] { (snap?.operations ?? []).filter { TaskmarketHelpers.isRecoverable($0.phase) } }; var pendingApprovals: [TMOp] { (snap?.operations ?? []).filter { $0.phase == "prepared" } }
@@ -663,6 +665,81 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             struct P: Encodable { let dataDir, outputPath: String }
             return try CloakFFI.invoke("taskmarket.export_lora_jsonl", params: P(dataDir: dir, outputPath: outPath)) as TMExportLoraRes
         } onSuccess: { notice = "Exported \(TaskmarketHelpers.formatCount($0.exportedCount)) LoRA training \($0.exportedCount == 1 ? "row" : "rows") to \($0.outputPath)." }
+    }
+    func prepareLoraFlywheel(category: String, baseModel: String?) async {
+        let dir = dataDir, cat = category.trimmingCharacters(in: .whitespacesAndNewlines), base = baseModel?.trimmingCharacters(in: .whitespacesAndNewlines), ramBytes = ProcessInfo.processInfo.physicalMemory
+        guard !cat.isEmpty else { return }
+        await runFFI { () -> (TMLoraFlywheelPrep, TMSnapshot) in
+            struct P: Encodable { let dataDir, category: String; let baseModelId: String?; let hostRamBytes: UInt64 }
+            let rep: TMLoraFlywheelPrep = try CloakFFI.invoke("taskmarket.prepare_lora_flywheel", params: P(dataDir: dir, category: cat, baseModelId: base?.isEmpty == true ? nil : base, hostRamBytes: ramBytes))
+            let s: TMSnapshot = try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir))
+            return (rep, s)
+        } onSuccess: { rep, s in
+            loraPrepReport = rep
+            promoteCategory = rep.category; promoteBaseModel = rep.baseModelId
+            if promoteAdapterID.isEmpty { promoteAdapterID = "\(rep.category)-lora-v1" }
+            applySnapshot(s)
+            notice = "Prepared scrubbed LoRA dataset (\(rep.dataset.rowCount) rows) & Apple Silicon RAM plan for \(rep.category)."
+        }
+    }
+    func promoteSpecialistAdapter() async {
+        let dir = dataDir, cat = promoteCategory.trimmingCharacters(in: .whitespacesAndNewlines), base = promoteBaseModel.trimmingCharacters(in: .whitespacesAndNewlines), adp = promoteAdapterID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cat.isEmpty, !base.isEmpty, !adp.isEmpty else { errorText = "Category, base model ID, and LoRA adapter ID are required."; return }
+        let bp = Double(promoteBasePass.trimmingCharacters(in: .whitespaces)) ?? 70, ap = Double(promoteAdapterPass.trimmingCharacters(in: .whitespaces)) ?? 85
+        let bt = Double(promoteBaseTps.trimmingCharacters(in: .whitespaces)) ?? 25, at = Double(promoteAdapterTps.trimmingCharacters(in: .whitespaces)) ?? 24
+        let dsSha = loraPrepReport?.category == cat ? loraPrepReport?.dataset.datasetSha256 : nil
+        await runFFI { () -> (TMPromoteAdapterRes, TMSnapshot) in
+            struct P: Encodable { let dataDir, category, baseModelId, adapterId: String; let datasetSha256: String?; let basePassPct, adapterPassPct, baseTps, adapterTps: Double }
+            let res: TMPromoteAdapterRes = try CloakFFI.invoke("taskmarket.promote_specialist_adapter", params: P(dataDir: dir, category: cat, baseModelId: base, adapterId: adp, datasetSha256: dsSha, basePassPct: bp, adapterPassPct: ap, baseTps: bt, adapterTps: at))
+            let s: TMSnapshot = try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir))
+            return (res, s)
+        } onSuccess: { res, s in
+            applySnapshot(s)
+            lastPromotionSummary = res.decision.summary
+            notice = res.decision.promoteRecommended ? "Promoted specialist LoRA \(adp) for \(cat) (+\(String(format: "%.1f", res.decision.qualityDeltaPct))%)." : "Promotion blocked (fail-closed): \(res.decision.summary)"
+        }
+    }
+    func rollbackSpecialistAdapter(category: String) async {
+        let dir = dataDir
+        await runFFI { () -> TMSnapshot in
+            struct P: Encodable { let dataDir, category: String }
+            struct R: Decodable { let rolledBack: Bool }
+            let _: R = try CloakFFI.invoke("taskmarket.rollback_specialist_adapter", params: P(dataDir: dir, category: category))
+            return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir))
+        } onSuccess: {
+            applySnapshot($0)
+            notice = "Rolled back \(category) to pinned base model."
+        }
+    }
+    func recordDeadEnd() async {
+        let dir = dataDir, sc = deadEndScope.trimmingCharacters(in: .whitespacesAndNewlines), ti = deadEndTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ap = deadEndApproach.trimmingCharacters(in: .whitespacesAndNewlines), sy = deadEndSymptom.trimmingCharacters(in: .whitespacesAndNewlines), ru = deadEndRule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sc.isEmpty, !ti.isEmpty, !ru.isEmpty else { errorText = "Scope, title, and avoidance rule are required to record a dead-end."; return }
+        let tags = deadEndTags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        await runFFI { () -> TMSnapshot in
+            struct P: Encodable { let dataDir, scope, title, attemptedApproach, failureSymptom, avoidanceRule, callerLabel: String; let tags: [String] }
+            let _: TMDeadEnd = try CloakFFI.invoke("taskmarket.record_dead_end", params: P(dataDir: dir, scope: sc, title: ti, attemptedApproach: ap, failureSymptom: sy, avoidanceRule: ru, callerLabel: "desktop-owner", tags: tags))
+            return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir))
+        } onSuccess: {
+            applySnapshot($0)
+            deadEndTitle = ""; deadEndApproach = ""; deadEndSymptom = ""; deadEndRule = ""; deadEndTags = ""
+            notice = "Recorded cross-harness dead-end (secrets scrubbed; auto-injected into future workspaces)."
+        }
+    }
+    func dismissScoutAlert(_ alertID: String) async {
+        let dir = dataDir
+        await runFFI { () -> TMSnapshot in
+            struct P: Encodable { let dataDir, alertId: String }
+            struct R: Decodable { let dismissed: Bool }
+            let _: R = try CloakFFI.invoke("taskmarket.dismiss_scout_alert", params: P(dataDir: dir, alertId: alertID))
+            return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir))
+        } onSuccess: {
+            applySnapshot($0)
+            notice = "Dismissed scout alert."
+        }
+    }
+    func copyEconomyAutoModelID() {
+        copyToPasteboard("cloak-auto-economy", label: "Copied `cloak-auto-economy` — set as model in any local harness for $0 Local-First auto-escalation.")
     }
     func copyToPasteboard(_ text: String, label: String) {
         NSPasteboard.general.clearContents()

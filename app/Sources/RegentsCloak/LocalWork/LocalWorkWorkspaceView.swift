@@ -220,6 +220,28 @@ struct TaskmarketView: View {
     @ViewBuilder
     private var earnTabSections: some View {
         @Bindable var store = store
+        let activeAlerts = (store.snap?.scoutAlerts ?? []).filter { !$0.dismissed }
+        if !activeAlerts.isEmpty {
+            Section("Cloud Scout Matches — Locally Verified") {
+                ForEach(activeAlerts.prefix(6)) { alert in
+                    VStack(alignment: .leading, spacing: 5) {
+                        TMFlowLayout(spacing: 6) {
+                            Text(alert.title).font(.callout.weight(.semibold))
+                            StatusPill("Verified \(TaskmarketHelpers.formatMicro(alert.netRewardMicroUsd))", .ready, symbol: "checkmark.seal")
+                            StatusPill(alert.eligible ? "Eligible" : "Ineligible", alert.eligible ? .ready : .blocked)
+                            StatusPill("Safety: \(alert.safetyRiskLevel.uppercased())", alert.safetyRiskLevel == "low" ? .ready : (alert.safetyRiskLevel == "high" ? .blocked : .attention))
+                            StatusPill("Scout: \(alert.scoutLabel)", .working, symbol: "antenna.radiowaves.left.and.right")
+                        }
+                        Text("\(alert.taskId)\(alert.category.map { " · \($0)" } ?? "") · \(alert.scoutReason)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        TMFlowLayout(spacing: 6) {
+                            Button("Inspect Brief") { Task { await store.inspectTask(alert.taskId) } }.buttonStyle(.cloakProminent).controlSize(.small)
+                            Button("Work in \(store.preferredHarnessTool?.name ?? "Isolated Chat")") { Task { await store.workInPreferredHarness(taskID: alert.taskId, rawJSON: nil) } }.buttonStyle(.cloakPush).controlSize(.small)
+                            Button("Dismiss") { Task { await store.dismissScoutAlert(alert.alertId) } }.buttonStyle(.cloakPush).controlSize(.small)
+                        }
+                    }.padding(.vertical, 3)
+                }
+            }
+        }
         if !store.activeCommitments.isEmpty {
             Section("My Active Commitments") {
                 ForEach(store.activeCommitments.prefix(5)) { op in
@@ -404,7 +426,8 @@ struct TaskmarketView: View {
         @Bindable var store = store
         Section("Connect Local & Cloud Agent Harnesses") {
             TMFlowLayout(spacing: 6) {
-                StatusPill("16 cloak_tm_* MCP Tools", .ready, symbol: "cpu")
+                StatusPill("19 cloak_tm_* MCP Tools", .ready, symbol: "cpu")
+                StatusPill("cloak-auto-economy ($0 Local-First)", .ready, symbol: "bolt.shield")
                 StatusPill("Clean-Room & Private Holdouts", .ready, symbol: "checkmark.shield")
                 StatusPill("Propose-Only · Zero Key Exposure", .working, symbol: "lock.shield")
                 StatusPill("Touch ID Approval Gate", .ready, symbol: "touchid")
@@ -417,6 +440,7 @@ struct TaskmarketView: View {
             }
             TMFlowLayout(spacing: 8) {
                 Button("Copy Live MCP JSON (Real Key)") { Task { await store.copyLiveMcpConfigWithRealKey() } }.buttonStyle(.cloakProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.copyMcpConfig")
+                Button("Copy `cloak-auto-economy` Model ID") { store.copyEconomyAutoModelID() }.buttonStyle(.cloakPush).controlSize(.small)
                 Button("Copy CLI Quickstart") { store.copyToPasteboard(store.agentCliQuickstart, label: "Copied `cloak taskmarket` CLI quickstart commands.") }.buttonStyle(.cloakPush).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.copyCliQuickstart")
                 Button("Remote Cloud Agent Bridge…") { AppDelegate.current?.showSettings(on: .connectedApps) }.buttonStyle(.cloakPush).controlSize(.small)
             }
@@ -433,7 +457,7 @@ struct TaskmarketView: View {
                     }
                 }
             }
-            Text("Works with any local harness (Claude Code, Codex, OpenCode, Cursor, Goose, Zed, Cline, Continue, Pi, Prime Agent, Hermes, or `cloak mcp-bridge` for stdio tools) and any Cloud Agent via Remote MCP Bridge. Agents can scout, compile clean-room briefs (`cloak_tm_abstract_task`), draft tasks with private holdouts (`cloak_tm_draft_task_request`, `cloak_tm_register_holdout_suite`), inspect quarantined deliverables (`cloak_tm_inspect_submission`), de-abstract outputs (`cloak_tm_deabstract_submission`), stage outputs, and propose actions — wallet keys, vault seals, and approvals stay strictly inside Cloak.").font(.caption).foregroundStyle(.secondary)
+            Text("Works with any local harness (Claude Code, Codex, OpenCode, Cursor, Goose, Zed, Cline, Continue, Pi, Prime Agent, Hermes, or `cloak mcp-bridge` for stdio tools) and any Cloud Agent via Remote MCP Bridge. Set model `cloak-auto-economy` (or header `X-Cloak-Route: economy`) to run routine coding/formatting turns on $0 Local AI and escalate only complex/vision/retry turns to Private Cloud within your Taskmarket Margin Guard cap. Agents also share a cross-harness anti-basin dead-end bus (`cloak_tm_search_playbooks`, `cloak_tm_record_dead_end`) and read-only Cloud Scouts can alert via `cloak_tm_notify_match` (re-verified locally).").font(.caption).foregroundStyle(.secondary)
         }
         journalSection
         eventsSection
@@ -712,6 +736,96 @@ struct TaskmarketView: View {
                     TMFlowLayout(spacing: 8) { labeledInput("Task ID", text: $store.outcomeTaskID, width: 130); labeledInput("Category", text: $store.outcomeCategory, width: 120); labeledInput("Model ID", text: $store.outcomeModelID, width: 170); labeledInput("LoRA Adapter", text: $store.outcomeAdapterID, width: 130); labeledInput("Net USD", text: $store.outcomeNetUSD, width: 74); labeledInput("Fees USD", text: $store.outcomeFeesUSD, width: 72); labeledInput("Rating", text: $store.outcomeRating, width: 64); labeledInput("Secs", text: $store.outcomeSecs, width: 64); Toggle("Accepted", isOn: $store.outcomeAccepted).toggleStyle(.checkbox) }
                     HStack(spacing: 8) { TextField("", text: $store.outcomeNotes, prompt: Text("Winning / post-mortem notes (secrets scrubbed automatically)")).labelsHidden().textFieldStyle(.roundedBorder); Button("Record Outcome") { Task { await store.recordOutcome() } }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(store.outcomeTaskID.trimmingCharacters(in: .whitespaces).isEmpty || store.outcomeModelID.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityIdentifier("cloak.taskmarket.playbook.recordButton") }
                 }.padding(.vertical, 4)
+            }
+            if let candidates = store.snap?.loraCandidates, !candidates.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Specialist LoRA Flywheel (Category Readiness & Fail-Closed Promotion)").font(.caption.weight(.semibold))
+                    ForEach(candidates.prefix(8)) { cand in
+                        VStack(alignment: .leading, spacing: 4) {
+                            TMFlowLayout(spacing: 6) {
+                                Text(cand.category).font(.callout.weight(.semibold))
+                                StatusPill("\(cand.acceptedCount)/\(cand.threshold) wins", cand.readyToTrain ? .ready : .off)
+                                StatusPill("Avg ★\(Int(cand.avgRating.rounded())) · \(TaskmarketHelpers.formatSignedMicro(cand.avgNetProfitMicroUsd))", .working)
+                                if let pro = cand.promotedAdapter {
+                                    StatusPill("Promoted: \(pro.adapterId) (+\(String(format: "%.1f", pro.qualityDeltaPct))%)", .ready, symbol: "sparkles")
+                                }
+                            }
+                            Text(cand.headline).font(.caption2).foregroundStyle(.secondary)
+                            TMFlowLayout(spacing: 6) {
+                                if cand.readyToTrain {
+                                    Button("Build LoRA Dataset & RAM Plan") { Task { await store.prepareLoraFlywheel(category: cand.category, baseModel: cand.topBaseModel) } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(store.isBusy)
+                                }
+                                if cand.promotedAdapter != nil {
+                                    Button("Rollback to Base") { Task { await store.rollbackSpecialistAdapter(category: cand.category) } }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy)
+                                }
+                            }
+                        }.padding(6).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    if let prep = store.loraPrepReport {
+                        VStack(alignment: .leading, spacing: 4) {
+                            TMFlowLayout(spacing: 6) {
+                                StatusPill("Dataset: \(prep.dataset.rowCount) scrubbed rows", .ready)
+                                StatusPill(prep.ramPlan.fits ? "Fits RAM (rank \(prep.ramPlan.recommendedRank))" : "Tight RAM", prep.ramPlan.fits ? .ready : .attention)
+                                Text("sha256 \(prep.dataset.datasetSha256.prefix(12))…").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            }
+                            Text(prep.honestNote).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            if let path = prep.dataset.outputPath { Text("JSONL: \(path)").font(.caption2.monospaced()).foregroundStyle(.secondary) }
+                        }.padding(6).background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    DisclosureGroup("Evaluate & Promote Specialist LoRA (Blocks Regressions)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            TMFlowLayout(spacing: 8) {
+                                labeledInput("Category", text: $store.promoteCategory, placeholder: "solidity-audit", width: 120)
+                                labeledInput("Base Model", text: $store.promoteBaseModel, placeholder: "qwen3-14b", width: 140)
+                                labeledInput("Adapter ID", text: $store.promoteAdapterID, placeholder: "solidity-lora-v1", width: 130)
+                                labeledInput("Base Pass %", text: $store.promoteBasePass, width: 76)
+                                labeledInput("LoRA Pass %", text: $store.promoteAdapterPass, width: 76)
+                                labeledInput("Base tok/s", text: $store.promoteBaseTps, width: 72)
+                                labeledInput("LoRA tok/s", text: $store.promoteAdapterTps, width: 72)
+                                Button("Evaluate & Promote") { Task { await store.promoteSpecialistAdapter() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(store.isBusy)
+                            }
+                            if let sum = store.lastPromotionSummary { Text(sum).font(.caption2).foregroundStyle(.secondary) }
+                        }.padding(.top, 4)
+                    }
+                }
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Cross-Harness Anti-Basin Dead-End Memory").font(.caption.weight(.semibold))
+                    Spacer()
+                    StatusPill("\(store.snap?.deadEnds?.count ?? 0) logged", .off)
+                }
+                if let des = store.snap?.deadEnds, !des.isEmpty {
+                    ForEach(des.prefix(6)) { de in
+                        VStack(alignment: .leading, spacing: 2) {
+                            TMFlowLayout(spacing: 6) {
+                                Text(de.title).font(.caption.weight(.semibold))
+                                StatusPill(de.scope, .working)
+                                if let h = de.harnessId { StatusPill(h, .off) }
+                            }
+                            Text("Avoid: \(de.avoidanceRule)").font(.caption2).foregroundStyle(.secondary)
+                        }.padding(.vertical, 2)
+                    }
+                } else {
+                    Text("No dead-ends recorded yet. When any agent hits a blind alley (`cloak_tm_record_dead_end`), Cloak scrubs secrets and auto-injects the rule into `PLAYBOOK_HINTS.md` for all other harnesses.").font(.caption2).foregroundStyle(.secondary)
+                }
+                DisclosureGroup("Log Cross-Harness Dead-End") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TMFlowLayout(spacing: 8) {
+                            labeledInput("Scope / Category", text: $store.deadEndScope, placeholder: "solidity-audit", width: 130)
+                            labeledInput("Title", text: $store.deadEndTitle, placeholder: "Avoid unchecked abi.decode", width: 180)
+                            labeledInput("Tags", text: $store.deadEndTags, placeholder: "evm, calldata", width: 130)
+                        }
+                        TextField("", text: $store.deadEndApproach, prompt: Text("Attempted approach (optional)")).labelsHidden().textFieldStyle(.roundedBorder)
+                        TextField("", text: $store.deadEndSymptom, prompt: Text("Failure symptom (optional)")).labelsHidden().textFieldStyle(.roundedBorder)
+                        HStack(spacing: 8) {
+                            TextField("", text: $store.deadEndRule, prompt: Text("Avoidance rule (required; secrets scrubbed)")).labelsHidden().textFieldStyle(.roundedBorder)
+                            Button("Record Dead-End") { Task { await store.recordDeadEnd() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(store.isBusy)
+                        }
+                    }.padding(.top, 4)
+                }
             }
         }
     }
