@@ -309,6 +309,7 @@ export interface HermesRemoteMcpStatusDto { allowedByProfile: boolean; blockedRe
 export interface HermesRemoteMcpCreateOutcomeDto { lease: HermesRemoteMcpLeaseSummaryDto; oneTimeToken: string; sshTunnelCommand: string; tailscaleServeCommand: string; remoteMcpJsonSnippet?: string; remoteHermesYamlSnippet: string; }
 export interface HarnessLaunchPlanDto { toolId: string; toolName: string; mode: string; command: string; args: string[]; cwd: string; env: Record<string, string>; clipboardPrompt?: string | null; shellCommand: string; }
 export interface TaskmarketCorpusOverlapHitDto { sourceLabel: string; matchedWords: number; snippet: string; }
+export interface TaskmarketMarginBudgetDto { taskId: string; rewardMicroUsd: number; maxCloudSpendMicroUsd: number; spentCloudMicroUsd: number; harnessId?: string | null; }
 export interface TaskmarketSnapshotDto {
   config: { enabled: boolean; paused: boolean; workerPaused?: boolean; agentRequesterEnabled?: boolean; maxAgentProposedEscrowMicroUsd?: number; workerMarginCapBps?: number; defaultAgentHarness?: string | null; adapter: "directApi" | "bundledCli"; baseUrl: string; chainId: number; securityProfile: SecurityProfile; requireTor: boolean; torSocksPort: number | null; torSocksUnixPath?: string | null; requireBiometricOnFinancialOps: boolean; computePolicy: "localOnly" | "privateCloudAllowed"; wallet: { walletAddress: string | null; singleAuthoritativeComputer: boolean; dedicatedTaskmarketWallet: boolean }; grant: { allowedCategories?: string[]; rollingFeeAllowanceMicroUsd: number; feeSpentMicroUsd?: number; expiresAt: string | null; maxActiveCommitments: number; autoPublishArtifacts?: boolean }; withdrawalPins: Record<string, { chainId: number; pinnedAddress: string }>; bundledCliPath: string | null; bundledCliWalletDir: string | null };
   networkGate: { allowed: boolean; securityProfile: SecurityProfile; requireTor: boolean; torSocksPort: number | null; torSocksUnixPath?: string | null; computePolicy: "localOnly" | "privateCloudAllowed"; reason: string | null };
@@ -319,7 +320,7 @@ export interface TaskmarketSnapshotDto {
   events: Array<{ id: string; kind: string; taskId: string | null; address: string | null; chainId: number | null; createdAt: string | null; payload: unknown }>;
   queuedNotificationIds: string[]; spendSnapshot: SpendSnapshot; lastSpendPersistenceError: string | null;
   modelLeaderboard: Array<{ harnessId?: string | null; modelId: string; adapterId: string | null; category: string; attempts: number; accepted: number; acceptRatePct: number; avgRating?: number; totalNetProfitMicroUsd: number; netUsdPerHour: number }>;
-  playbookCount: number; hasLegalReceipt?: boolean; platformIsolation?: { platform: string; available: string[]; note: string; sandboxSummary?: string | null; fullWorkerSandbox?: boolean; ownerAuthMode?: "windowsHello" | "linuxPolkit" | "holdToConfirm" | string };
+  playbookCount: number; hasLegalReceipt?: boolean; taskBudgets?: Record<string, TaskmarketMarginBudgetDto>; platformIsolation?: { platform: string; available: string[]; note: string; sandboxSummary?: string | null; fullWorkerSandbox?: boolean; ownerAuthMode?: "windowsHello" | "linuxPolkit" | "holdToConfirm" | string };
 }
 
 // Metadata tables & domain helpers

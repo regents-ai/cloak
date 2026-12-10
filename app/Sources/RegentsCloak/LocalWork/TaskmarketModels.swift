@@ -74,8 +74,9 @@ enum TaskmarketManualAction: String, CaseIterable, Identifiable, Sendable {
 // MARK: - Taskmarket FFI DTOs
 struct TMSpendCorruptState: Codable, Sendable { let quarantinedFile: String?; let reason: String }
 struct TMSpendSnapshot: Codable, Sendable { let spentTodayMicroUSD: UInt64?; let reservedMicroUSD: UInt64?; let corruption: TMSpendCorruptState? }
+struct TMTaskMarginBudget: Codable, Sendable { let taskId: String; let rewardMicroUsd, maxCloudSpendMicroUsd, spentCloudMicroUsd: UInt64; let harnessId: String? }
 struct TMSnapshot: Codable, Sendable {
-    let config: TMConfig; let networkGate: TMGate; let capabilities: TMCaps; let walletStatus: TMWalletStatus?; let operations: [TMOp]; let artifacts: [TMArtifact]; let events: [TMEvent]; let queuedNotificationIds: [String]?; let spendSnapshot: TMSpendSnapshot?; let lastSpendPersistenceError: String?; let modelLeaderboard: [TMModelTrack]; let playbookCount: Int; let hasLegalReceipt: Bool?
+    let config: TMConfig; let networkGate: TMGate; let capabilities: TMCaps; let walletStatus: TMWalletStatus?; let operations: [TMOp]; let artifacts: [TMArtifact]; let events: [TMEvent]; let queuedNotificationIds: [String]?; let spendSnapshot: TMSpendSnapshot?; let lastSpendPersistenceError: String?; let modelLeaderboard: [TMModelTrack]; let playbookCount: Int; let hasLegalReceipt: Bool?; let taskBudgets: [String: TMTaskMarginBudget]?
 }
 struct TMWalletStatus: Codable, Sendable {
     let configured, keyStoredInVault, dedicatedTaskmarketWallet: Bool

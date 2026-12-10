@@ -1479,7 +1479,7 @@ fn default_draft_duration() -> u64 { 86_400 }
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketCapabilities { pub browse: ActionPolicy, pub prepare: ActionPolicy, pub claim: ActionPolicy, pub submit: ActionPolicy, pub fund: ActionPolicy, pub accept: ActionPolicy, pub reject: ActionPolicy, pub release: ActionPolicy, pub stake: ActionPolicy, pub paid_bid: ActionPolicy, pub withdraw: ActionPolicy, pub xmtp_enabled: bool, }
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketSnapshot { pub config: TaskmarketConfig, pub network_gate: NetworkGateStatus, pub capabilities: TaskmarketCapabilities, #[serde(default)] pub wallet_status: TaskmarketWalletStatus, pub operations: Vec<TaskmarketOperation>, pub artifacts: Vec<StagedArtifact>,
     pub events: Vec<MarketEvent>, pub queued_notification_ids: Vec<String>, pub spend_snapshot: SpendSnapshot, pub last_spend_persistence_error: Option<String>, pub model_leaderboard: Vec<ModelTrackRecord>, pub playbook_count: usize,
-    #[serde(default)] pub has_legal_receipt: bool, } #[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct PersistedSpendError { error: Option<String> } pub struct TaskmarketController { dir: PathBuf, pub config: TaskmarketConfig, pub journal: TaskmarketJournal, pub spend_ledger: SpendLedger, pub event_feed: EventFeedState, pub artifacts: BTreeMap<String, StagedArtifact>, pub playbook: Vec<TaskPlaybookEntry>, persisted_spend_error: Option<String>, }
+    #[serde(default)] pub has_legal_receipt: bool, #[serde(default)] pub task_budgets: BTreeMap<String, TaskMarginBudget>, } #[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct PersistedSpendError { error: Option<String> } pub struct TaskmarketController { dir: PathBuf, pub config: TaskmarketConfig, pub journal: TaskmarketJournal, pub spend_ledger: SpendLedger, pub event_feed: EventFeedState, pub artifacts: BTreeMap<String, StagedArtifact>, pub playbook: Vec<TaskPlaybookEntry>, persisted_spend_error: Option<String>, }
 /// Strictly verifies a payment challenge's asset contract matches the configured chain's expected stablecoin (CMN-9).
 fn validate_challenge_asset_for_chain(chain_id: u64, asset: Option<&str>) -> Result<&'static str, TaskmarketError> {
     let spec = network_spec_for_chain(chain_id).ok_or_else(|| TaskmarketError::SpendGuardRejected(format!("unsupported Taskmarket payment chain {chain_id}")))?;
@@ -2567,6 +2567,7 @@ impl TaskmarketController {
                 stake: g.policy_for(ActionKind::Stake), paid_bid: g.policy_for(ActionKind::PaidBid), withdraw: g.policy_for(ActionKind::Withdraw), xmtp_enabled: false,
             },
             wallet_status: self.wallet_status(), operations: self.journal.operations().to_vec(), artifacts, events: self.event_feed.events.clone(), queued_notification_ids: self.event_feed.queued_notification_ids.clone(), spend_snapshot: self.spend_ledger.snapshot(Utc::now()), last_spend_persistence_error: self.effective_spend_persistence_error(), model_leaderboard: self.model_leaderboard(), playbook_count: self.playbook.len(), has_legal_receipt,
+            task_budgets: load_json_or_default(&self.dir.join("task_budgets.json")).unwrap_or_default(),
         }
     }
 }

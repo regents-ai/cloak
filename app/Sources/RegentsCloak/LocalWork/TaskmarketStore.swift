@@ -293,6 +293,14 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             let matched: TMMatchPlaybookRes? = try? CloakFFI.invoke("taskmarket.match_playbook", params: MatchP(dataDir: dir, category: detail.summary.category ?? "general", tags: detail.summary.tags, limit: 3)); return TMInspectState(detail: detail, rawJSON: pretty, recommendation: rec, playbookMatches: matched?.matches ?? [])
         } onSuccess: { activeSheet = .inspector($0) }
     }
+    var preferredHarnessTool: DetectedCodingTool? {
+        guard let want = snap?.config.defaultAgentHarness?.trimmingCharacters(in: .whitespacesAndNewlines), !want.isEmpty else { return nil }
+        return allDetectedTools.first(where: { $0.id == want })
+    }
+    func workInPreferredHarness(taskID: String, rawJSON: String?) async {
+        if let tool = preferredHarnessTool { await launchTaskInAgent(tool, taskID: taskID, rawJSON: rawJSON) }
+        else { await workInIsolatedChat(taskID: taskID, rawJSON: rawJSON) }
+    }
     func workInIsolatedChat(taskID: String, rawJSON: String?) async {
         let dir = dataDir
         await runFFI {

@@ -60,7 +60,7 @@ struct TaskmarketView: View {
     @Bindable var settings: AppSettings
     let supervisor: Supervisor
     @State private var store: TaskmarketStore
-    @State private var showAllInterrupted = false; @State private var showAdvanced = false; @State private var recoveryCopied = false
+    @State private var showAllInterrupted = false; @State private var showAdvanced = false; @State private var recoveryCopied = false; @State private var overlapConfirmedOpID: String?
     @State private var browseLimit = 50; @State private var artifactLimit = 50; @State private var leaderboardLimit = 50; @State private var opsLimit = 50; @State private var actionQueueLimit = 50; @State private var eventsLimit = 50; @State private var submissionsLimit = 50
     init(settings: AppSettings, supervisor: Supervisor) { self.settings = settings; self.supervisor = supervisor; self._store = State(initialValue: TaskmarketStore(settings: settings, supervisor: supervisor)) }
     var body: some View {
@@ -403,6 +403,12 @@ struct TaskmarketView: View {
             Toggle(isOn: Binding(get: { store.snap?.config.paused ?? false }, set: { v in Task { await store.patchConfig(paused: v) } })) { VStack(alignment: .leading, spacing: 2) { Text("Pause All New Commitments"); Text("Stops both worker claims and task postings while keeping active commitments intact.").font(.caption).foregroundStyle(.secondary) } }.toggleStyle(.switch).accessibilityIdentifier("cloak.taskmarket.togglePaused")
             Toggle(isOn: Binding(get: { store.snap?.config.workerPaused ?? false }, set: { v in Task { await store.patchConfig(workerPaused: v) } })) { VStack(alignment: .leading, spacing: 2) { Text("Pause Worker Earning Only"); Text("Pauses new worker claims while still letting you and your agents post tasks as a requester.").font(.caption).foregroundStyle(.secondary) } }.toggleStyle(.switch)
             Toggle(isOn: Binding(get: { store.snap?.config.agentRequesterEnabled ?? true }, set: { v in Task { await store.patchConfig(agentRequesterEnabled: v) } })) { VStack(alignment: .leading, spacing: 2) { Text("Allow Agent Task Requests (MCP)"); Text("Lets connected local or cloud agents draft & propose public Taskmarket tasks up to your approval gate.").font(.caption).foregroundStyle(.secondary) } }.toggleStyle(.switch)
+            LabeledContent("Default Agent Harness") {
+                Picker("Default Agent Harness", selection: Binding(get: { store.snap?.config.defaultAgentHarness ?? "" }, set: { v in Task { await store.patchConfig(defaultAgentHarness: .some(v.isEmpty ? nil : v)) } })) {
+                    Text("Cloak Isolated Chat (Built-in)").tag("")
+                    ForEach(store.allDetectedTools) { tool in Text(tool.name).tag(tool.id) }
+                }.pickerStyle(.menu).labelsHidden().fixedSize()
+            }
             LabeledContent("Worker Cloud Margin Cap") {
                 Picker("Worker Cloud Margin Cap", selection: Binding(get: { Int(store.snap?.config.workerMarginCapBps ?? 5000) }, set: { v in Task { await store.patchConfig(workerMarginCapBps: UInt16(v)) } })) {
                     Text("25% of task reward").tag(2500); Text("50% (Default)").tag(5000); Text("75% of task reward").tag(7500); Text("Off (global cap only)").tag(0)
@@ -530,7 +536,7 @@ struct TaskmarketView: View {
                 }
             }
             TMFlowLayout(spacing: 6) {
-                Button("Work in Isolated Chat") { Task { await store.workInIsolatedChat(taskID: t.id, rawJSON: store.browseRawById[t.id]) } }.buttonStyle(.cloakProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).workChat")
+                Button("Work in \(store.preferredHarnessTool?.name ?? "Isolated Chat")") { Task { await store.workInPreferredHarness(taskID: t.id, rawJSON: store.browseRawById[t.id]) } }.buttonStyle(.cloakProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).workChat")
                 workInAgentMenu(taskID: t.id, rawJSON: store.browseRawById[t.id])
                 Button("Inspect Brief") { Task { await store.inspectTask(t.id) } }.buttonStyle(.cloakPush).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).inspect")
                 Button("Prepare Claim") { store.manualAction = .claimTask; store.actionTaskID = t.id; Task { await store.prepareOp(kind: "claimTask", taskID: t.id, worker: store.walletAddr, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.actionFeeUSD)) } }.buttonStyle(.cloakPush).controlSize(.small).disabled(!t.eligibility.eligible).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).claim")
@@ -644,7 +650,7 @@ struct TaskmarketView: View {
             }
             Divider()
             TMFlowLayout(spacing: 8) {
-                Button("Work in Isolated Cloak Chat") { Task { await store.workInIsolatedChat(taskID: s.id, rawJSON: state.rawJSON) } }.buttonStyle(.cloakProminent).accessibilityIdentifier("cloak.taskmarket.inspector.workChat")
+                Button("Work in \(store.preferredHarnessTool?.name ?? "Isolated Cloak Chat")") { Task { await store.workInPreferredHarness(taskID: s.id, rawJSON: state.rawJSON) } }.buttonStyle(.cloakProminent).accessibilityIdentifier("cloak.taskmarket.inspector.workChat")
                 workInAgentMenu(taskID: s.id, rawJSON: state.rawJSON)
                 Button("Prepare Claim") { Task { await store.prepareOp(kind: "claimTask", taskID: s.id, worker: store.walletAddr, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.actionFeeUSD)) } }.buttonStyle(.cloakPush).disabled(!s.eligibility.eligible).accessibilityIdentifier("cloak.taskmarket.inspector.claim")
                 Button("Review Submissions") { submissionsLimit = 50; store.openReviewSubmissions(taskID: s.id, rewardMicro: s.rewardMicroUsd) }.buttonStyle(.cloakPush)
@@ -743,6 +749,8 @@ struct TaskmarketView: View {
     }
     private func approvalSheet(_ op: TMOp) -> some View {
         let linkedArt = op.artifactId.flatMap { aid in store.snap?.artifacts.first(where: { $0.artifactId == aid }) }, blockedByLeak = (linkedArt?.leakScan.secretCount ?? 0) > 0, blockedByChecks = linkedArt.map { !$0.checkReport.passed } ?? false, needsBio = (store.snap?.config.requireBiometricOnFinancialOps ?? true) && TaskmarketHelpers.isFinancial(op.kind)
+        let hasOverlap = !(linkedArt?.leakScan.corpusOverlapHits ?? []).isEmpty, needsOverlapAck = hasOverlap && overlapConfirmedOpID != op.opId
+        let budget = op.taskId.flatMap { store.snap?.taskBudgets?[$0] }
         return VStack(alignment: .leading, spacing: 12) {
             Text("Approve Taskmarket Action").font(.title3.weight(.semibold)); Text(op.exactEffect).font(.headline).fixedSize(horizontal: false, vertical: true); Divider()
             ScrollView {
@@ -760,6 +768,10 @@ struct TaskmarketView: View {
                     if let scope = op.acceptanceScope { LabeledContent("Acceptance Scope", value: scope == "workerTask" ? "Worker + task payment (submission ID recorded as evidence)" : scope) }
                     if let tid = op.taskId { LabeledContent("Task ID", value: tid) }; if let w = op.workerAddress { LabeledContent("Worker", value: w).font(.caption.monospaced()) }; if let sid = op.submissionId { LabeledContent("Reviewed Submission ID", value: sid).font(.caption.monospaced()) }
                     LabeledContent("Escrow / Fee / Max", value: "\(TaskmarketHelpers.formatMicro(op.escrowMicroUsd)) · \(TaskmarketHelpers.formatMicro(op.feeCeilingMicroUsd)) · \(TaskmarketHelpers.formatMicro(op.approvedMaxMicroUsd))")
+                    if op.kind == "submitWork", let b = budget, (b.rewardMicroUsd > 0 || b.spentCloudMicroUsd > 0) {
+                        let projNet = Int64(b.rewardMicroUsd) - Int64(b.spentCloudMicroUsd) - Int64(op.feeCeilingMicroUsd)
+                        LabeledContent("Margin Summary", value: "Reward \(TaskmarketHelpers.formatMicro(b.rewardMicroUsd)) − Cloud \(TaskmarketHelpers.formatMicro(b.spentCloudMicroUsd)) − Fee \(TaskmarketHelpers.formatMicro(op.feeCeilingMicroUsd)) = \(TaskmarketHelpers.formatSignedMicro(projNet))").font(.caption.monospacedDigit())
+                    }
                     if let exp = op.approvalExpiresAt { LabeledContent("Approval Expires", value: TaskmarketHelpers.formatIsoShort(exp)).font(.caption) }
                     if op.errorClass != nil || (op.financialCertainty != nil && op.financialCertainty != "noneSent") { TMFlowLayout(spacing: 6) { if let cert = op.financialCertainty, cert != "noneSent" { StatusPill("Certainty: \(cert)", cert == "confirmed" || cert == "refunded" ? .ready : .attention) }; if let ec = op.errorClass { StatusPill(ec, .blocked) } } }
                     if !store.vaultWalletSealed { Label("Create a dedicated vault wallet before executing.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
@@ -770,15 +782,18 @@ struct TaskmarketView: View {
                         if blockedByLeak { Label("Blocked by Private Data Mask: \(art.leakScan.findings.joined(separator: ", "))", systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(.red) }
                         else if art.leakScan.isBinaryUnscanned { Label("Binary artifact was NOT text-scanned — inspect manually before approving.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
                         if let terms = art.leakScan.privateTermHits, !terms.isEmpty { Label("Private words matched: \(terms.joined(separator: ", "))", systemImage: "eye.trianglebadge.exclamationmark").font(.caption).foregroundStyle(.orange) }
-                        if let hits = art.leakScan.corpusOverlapHits, !hits.isEmpty { Label("Verbatim overlap with private docs: \(hits.map { "\($0.sourceLabel) (\($0.matchedWords)w)" }.joined(separator: ", "))", systemImage: "doc.text.magnifyingglass").font(.caption).foregroundStyle(.orange) }
+                        if let hits = art.leakScan.corpusOverlapHits, !hits.isEmpty {
+                            Label("Verbatim overlap with private docs: \(hits.map { "\($0.sourceLabel) (\($0.matchedWords)w)" }.joined(separator: ", "))", systemImage: "doc.text.magnifyingglass").font(.caption).foregroundStyle(.orange)
+                            Toggle("I reviewed the private-doc overlap above and confirm this deliverable is safe to publish.", isOn: Binding(get: { overlapConfirmedOpID == op.opId }, set: { overlapConfirmedOpID = $0 ? op.opId : nil })).toggleStyle(.checkbox).font(.caption)
+                        }
                         if let disc = art.leakScan.advisoryDisclaimer, !disc.isEmpty { Text(disc).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     }
                 }
             }; Divider()
             HStack {
                 Button("Cancel") { store.activeSheet = nil }.buttonStyle(.cloakPush); Spacer()
-                Button("Approve Only") { Task { _ = await store.approveOp(op, executeAfter: false) } }.buttonStyle(.cloakPush).disabled(blockedByLeak || blockedByChecks || op.phase != "prepared").accessibilityIdentifier("cloak.taskmarket.approval.approveOnly")
-                Button("Approve & Execute") { Task { _ = await store.approveOp(op, executeAfter: true) } }.buttonStyle(.cloakProminent).disabled(blockedByLeak || blockedByChecks || !store.vaultWalletSealed || op.phase != "prepared").accessibilityIdentifier("cloak.taskmarket.approval.approveExecute")
+                Button("Approve Only") { Task { _ = await store.approveOp(op, executeAfter: false) } }.buttonStyle(.cloakPush).disabled(blockedByLeak || blockedByChecks || needsOverlapAck || op.phase != "prepared").accessibilityIdentifier("cloak.taskmarket.approval.approveOnly")
+                Button("Approve & Execute") { Task { _ = await store.approveOp(op, executeAfter: true) } }.buttonStyle(.cloakProminent).disabled(blockedByLeak || blockedByChecks || needsOverlapAck || !store.vaultWalletSealed || op.phase != "prepared").accessibilityIdentifier("cloak.taskmarket.approval.approveExecute")
             }
         }.padding(20).frame(minWidth: 540, idealWidth: 600, minHeight: 380, idealHeight: 460)
     }

@@ -156,7 +156,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const [tasks, setTasks] = useState<TaskmarketRichTaskSummaryDto[]>([]), [taskRecs, setTaskRecs] = useState<Record<string, TaskmarketModelRecommendationDto>>({});
   const [brief, setBrief] = useState<{ task: TaskmarketRichTaskDetailDto; rec: TaskmarketModelRecommendationDto | null; matches: TaskmarketPlaybookEntryDto[] } | null>(null);
   const [subs, setSubs] = useState<{ taskId: string; escrowMicro: number | null; list: TaskmarketSubmissionListDto | null; manifest: TaskmarketSubmissionManifestDto | null; note: string } | null>(null);
-  const [reviewOp, setReviewOp] = useState<TaskmarketOperationDto | null>(null), [ownerVerified, setOwnerVerified] = useState(false);
+  const [reviewOp, setReviewOp] = useState<TaskmarketOperationDto | null>(null), [ownerVerified, setOwnerVerified] = useState(false), [overlapAck, setOverlapAck] = useState(false);
   const [legalModalOpen, setLegalModalOpen] = useState(false), [legalStatus, setLegalStatus] = useState<TaskmarketLegalStatusDto | null>(null), [legalDoc, setLegalDoc] = useState<TaskmarketCombinedLegalDocDto | null>(null), [legalSec, setLegalSec] = useState("__all__"), [legalHumanChecked, setLegalHumanChecked] = useState(false);
   const [cloakWallets, setCloakWallets] = useState<CloakBaseWalletDto[]>([]), [tourOpen, setTourOpen] = useState(false), [tourStep, setTourStep] = useState(0);
   const [sendPrivOpen, setSendPrivOpen] = useState(false), [wiringAgent, setWiringAgent] = useState<string | null>(null), [wiredAgents, setWiredAgents] = useState<Record<string, string>>({});
@@ -221,7 +221,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     if (autoBrowseKeyRef.current !== key) { autoBrowseKeyRef.current = key; void handleBrowse(); }
   }, [tab, snap?.config.enabled, snap?.config.chainId, snap?.networkGate.allowed, state.securityProfile]);
   useEffect(() => { const addr = snap?.walletStatus?.walletAddress ?? snap?.config.wallet.walletAddress; if (tab === "taskmarket" && snap?.networkGate.allowed && addr) void refreshBalance(addr, snap.config.chainId); }, [tab, snap?.networkGate.allowed, snap?.walletStatus?.walletAddress, snap?.config.wallet.walletAddress, snap?.config.chainId, refreshBalance]);
-  useEffect(() => { setOwnerVerified(false); setForm((p) => ({ ...p, confirmText: "" })); }, [reviewOp?.opId]);
+  useEffect(() => { setOwnerVerified(false); setOverlapAck(false); setForm((p) => ({ ...p, confirmText: "" })); }, [reviewOp?.opId]);
   useEffect(() => {
     const onPresetReset = () => {
       autoBrowseKeyRef.current = null; browseSeqRef.current += 1; subsSeqRef.current += 1; dirtyRef.current.clear();
@@ -342,6 +342,12 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const legalUpdateNotice = (legalStatus?.enforcementActivated || legalDoc?.enforcementActivatedSinceCache) ? `Taskmarket activated legal signing for ${legalStatus?.currentBundleVersion ?? legalDoc?.bundleVersion ?? "latest"}.` : (legalStatus?.versionChanged || legalDoc?.versionChangedSinceCache) ? `Taskmarket updated its legal terms to ${legalStatus?.currentBundleVersion ?? legalDoc?.bundleVersion ?? "a new version"}.` : null;
   const activePin = cfg ? cfg.withdrawalPins[String(cfg.chainId)] : undefined, torRunning = phase3Status?.torState === "running" || Boolean(gate?.torSocksPort || gate?.torSocksUnixPath);
   const liveReviewOp = reviewOp ? (snap?.operations.find((o) => o.opId === reviewOp.opId) ?? reviewOp) : null, balErr = Boolean(balance?.rpcError);
+  const preferredHarness = cfg?.defaultAgentHarness ? (detectedTools.find((d) => d.id === cfg.defaultAgentHarness) ?? null) : null;
+  const handleWorkInPreferred = (task: TaskmarketRichTaskSummaryDto | TaskmarketRichTaskDetailDto) => (preferredHarness ? handleLaunchInAgent(preferredHarness, task) : handleWorkInChat(task));
+  const reviewArt = liveReviewOp?.artifactId ? (snap?.artifacts.find((a) => a.artifactId === liveReviewOp.artifactId) ?? null) : null;
+  const reviewHasOverlap = Boolean(reviewArt?.leakScan?.corpusOverlapHits && reviewArt.leakScan.corpusOverlapHits.length > 0);
+  const reviewNeedsOverlapAck = reviewHasOverlap && !overlapAck;
+  const reviewBudget = liveReviewOp?.taskId ? (snap?.taskBudgets?.[liveReviewOp.taskId] ?? null) : null;
   const reviewOpExecutable = Boolean(liveReviewOp && (liveReviewOp.phase === "prepared" || liveReviewOp.phase === "approved"));
   const osAuthLabel = state.platform === "linux" ? "Linux Polkit" : "Windows Hello";
   const hasNativeOsAuth = snap?.platformIsolation?.ownerAuthMode === "windowsHello" || snap?.platformIsolation?.ownerAuthMode === "linuxPolkit" || state.platform === "windows" || state.platform === "linux";
@@ -502,7 +508,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                           {!t.eligibility.eligible && t.eligibility.reasons.length > 0 && <p dir="auto" className="text-[11px] text-warn break-words">{t.eligibility.reasons.join(" · ")}</p>}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
-                          <Btn id={`cloak-tm-work-chat-${t.id}`} primary sm cls="inline-flex items-center gap-1" disabled={busy} onClick={() => void handleWorkInChat(t)}><MessageSquare className="h-3 w-3" />Work in Isolated Chat</Btn>
+                          <Btn id={`cloak-tm-work-chat-${t.id}`} primary sm cls="inline-flex items-center gap-1" disabled={busy} onClick={() => void handleWorkInPreferred(t)}><MessageSquare className="h-3 w-3" />Work in {preferredHarness ? preferredHarness.name : "Isolated Chat"}</Btn>
                           {detectedTools.length > 0 && <select aria-label="Work in local agent harness" defaultValue="" disabled={busy} className="cloak-input py-1 text-[11.5px]" onChange={(e) => { const found = detectedTools.find((d) => d.id === e.target.value); e.currentTarget.value = ""; if (found) void handleLaunchInAgent(found, t); }}><option value="" disabled>Work in Agent…</option>{detectedTools.map((d) => <option key={`${d.id}-${d.wsl ? "wsl" : "host"}`} value={d.id}>{d.name}{d.wsl ? " (WSL)" : ""}</option>)}</select>}
                           <Btn id={`cloak-tm-inspect-${t.id}`} sm disabled={busy} onClick={() => void handleInspectBrief(t)}>Inspect Brief</Btn>
                           <Btn id={`cloak-tm-claim-${t.id}`} sm disabled={busy || !t.eligibility.eligible} onClick={() => void prepareAndReview({ kind: "claimTask", taskId: t.id, workerAddress: walletAddr, body: {}, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 1000 })}>Claim</Btn>
@@ -704,6 +710,13 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                 <ToggleRow bordered testId="cloak-tm-toggle-worker-paused" title="Pause Worker Earning Only" description="Pauses new worker claims while still letting you and your connected agents post tasks as a requester." checked={Boolean(cfg.workerPaused)} disabled={busy} onChange={(v) => void act("update_config", { workerPaused: v }, v ? "Worker earning paused" : "Worker earning resumed")} />
                 <ToggleRow bordered testId="cloak-tm-toggle-agent-requester" title="Allow Agent Task Requests (MCP)" description="Lets connected local or cloud agents draft and propose public Taskmarket tasks up to your approval gate." checked={cfg.agentRequesterEnabled !== false} disabled={busy} onChange={(v) => void act("update_config", { agentRequesterEnabled: v }, v ? "Agent task requests enabled" : "Agent task requests paused")} />
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3 text-[12px]">
+                  <span className="font-medium">Default agent harness</span>
+                  <select className="cloak-input text-[12px]" value={cfg.defaultAgentHarness ?? ""} disabled={busy} onChange={(e) => void act("update_config", { defaultAgentHarness: e.target.value || null }, "Default Taskmarket harness updated")}>
+                    <option value="">Cloak Isolated Chat (Built-in)</option>
+                    {detectedTools.map((d) => <option key={`${d.id}-${d.wsl ? "wsl" : "host"}`} value={d.id}>{d.name}{d.wsl ? " (WSL)" : ""}</option>)}
+                  </select>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3 text-[12px]">
                   <span className="font-medium">Worker cloud spend margin cap</span>
                   <select className="cloak-input text-[12px]" value={cfg.workerMarginCapBps ?? 5000} disabled={busy} onChange={(e) => void act("update_config", { workerMarginCapBps: Number(e.target.value) }, "Worker margin cap updated")}>
                     <option value={2500}>25% of task reward</option><option value={5000}>50% (Default)</option><option value={7500}>75% of task reward</option><option value={0}>Off (global cap only)</option>
@@ -785,7 +798,8 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             <div className="flex flex-wrap justify-end gap-2 pt-2">
               {safeHttpsUrl(brief.task.settlement.webUrl) && <a href={safeHttpsUrl(brief.task.settlement.webUrl)!} target="_blank" rel="noreferrer" className="cloak-btn-secondary inline-flex items-center gap-1">Open on taskmarket.dev <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /></a>}
               {([["settleTask", "Settle Lapsed Review"], ["refundExpired", "Refund Expired"], ["cancelTask", "Cancel Task"]] as const).map(([kind, label]) => <Btn key={kind} disabled={busy} onClick={() => { const id = brief.task.id; setBrief(null); void prepareAndReview({ kind, taskId: id, body: {}, feeCeilingMicroUsd: 5000 }); }}>{label}</Btn>)}
-              <Btn id="cloak-tm-drawer-work-chat" primary cls="inline-flex items-center gap-1.5" disabled={busy} onClick={() => void handleWorkInChat(brief.task)}><MessageSquare className="h-3.5 w-3.5" />Work in Isolated Local Chat</Btn>
+              <Btn id="cloak-tm-drawer-work-chat" primary cls="inline-flex items-center gap-1.5" disabled={busy} onClick={() => void handleWorkInPreferred(brief.task)}><MessageSquare className="h-3.5 w-3.5" />Work in {preferredHarness ? preferredHarness.name : "Isolated Local Chat"}</Btn>
+              {detectedTools.length > 0 && <select aria-label="Work in local agent harness" defaultValue="" disabled={busy} className="cloak-input py-1 text-[12px]" onChange={(e) => { const found = detectedTools.find((d) => d.id === e.target.value); e.currentTarget.value = ""; if (found) void handleLaunchInAgent(found, brief.task); }}><option value="" disabled>Work in Agent…</option>{detectedTools.map((d) => <option key={`${d.id}-${d.wsl ? "wsl" : "host"}`} value={d.id}>{d.name}{d.wsl ? " (WSL)" : ""}</option>)}</select>}
               <Btn disabled={busy || !brief.task.eligibility.eligible} onClick={() => { const id = brief.task.id; setBrief(null); void prepareAndReview({ kind: "claimTask", taskId: id, workerAddress: walletAddr, body: {}, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 1000 }); }}>Claim Task</Btn>
             </div>
           </div>
@@ -880,8 +894,8 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
         footer={liveReviewOp ? (
           <div className="flex flex-wrap justify-end gap-2">
             <Btn disabled={busy} onClick={() => setReviewOp(null)}>Close</Btn>
-            {liveReviewOp.phase === "prepared" && <Btn id="cloak-tm-approve-only" disabled={busy || !ownerGateSatisfied} onClick={() => void handleApproveExec(false)}><ShieldCheck aria-hidden="true" className="mr-1 inline h-3.5 w-3.5" />Approve Only</Btn>}
-            {reviewOpExecutable && <Btn id="cloak-tm-approve-exec" primary disabled={busy || !ownerGateSatisfied || !hasVaultKey} onClick={() => void handleApproveExec(true)}>{liveReviewOp.phase === "approved" ? "Execute Now" : "Approve & Execute"}</Btn>}
+            {liveReviewOp.phase === "prepared" && <Btn id="cloak-tm-approve-only" disabled={busy || !ownerGateSatisfied || reviewNeedsOverlapAck} onClick={() => void handleApproveExec(false)}><ShieldCheck aria-hidden="true" className="mr-1 inline h-3.5 w-3.5" />Approve Only</Btn>}
+            {reviewOpExecutable && <Btn id="cloak-tm-approve-exec" primary disabled={busy || !ownerGateSatisfied || reviewNeedsOverlapAck || !hasVaultKey} onClick={() => void handleApproveExec(true)}>{liveReviewOp.phase === "approved" ? "Execute Now" : "Approve & Execute"}</Btn>}
             {RECOVERABLE_PHASES.has(liveReviewOp.phase) && <Btn primary disabled={busy} onClick={async () => { const r = await act<TaskmarketOperationDto>("retry_op", { opId: liveReviewOp.opId }, "Reconciled operation"); if (r) setReviewOp(r); }}>Resume / Reconcile</Btn>}
           </div>
         ) : undefined}>
@@ -902,11 +916,19 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
               { label: "Acceptance scope", value: liveReviewOp.acceptanceScope === "workerTask" ? "Worker + task payment (submission ID saved as evidence)" : liveReviewOp.acceptanceScope, show: Boolean(liveReviewOp.acceptanceScope) },
               { label: "Worker", value: liveReviewOp.workerAddress ?? "—", mono: true },
               { label: "Escrow / Fee / Max", value: <bdi dir="ltr">{(liveReviewOp.kind === "acceptSubmission" || liveReviewOp.kind === "acceptSubmissions") && liveReviewOp.escrowMicroUsd === 0 ? "Task escrow (amount unavailable)" : formatMicroUsd(liveReviewOp.escrowMicroUsd)} · {formatMicroUsd(liveReviewOp.feeCeilingMicroUsd)} · {formatMicroUsd(liveReviewOp.approvedMaxMicroUsd)}</bdi> },
+              { label: "Margin summary", value: reviewBudget ? <bdi dir="ltr">Reward {formatMicroUsd(reviewBudget.rewardMicroUsd)} − Cloud {formatMicroUsd(reviewBudget.spentCloudMicroUsd)} − Fee {formatMicroUsd(liveReviewOp.feeCeilingMicroUsd)} = {fmtSignedUsd(reviewBudget.rewardMicroUsd - reviewBudget.spentCloudMicroUsd - liveReviewOp.feeCeilingMicroUsd)}</bdi> : undefined, show: Boolean(liveReviewOp.kind === "submitWork" && reviewBudget && (reviewBudget.rewardMicroUsd > 0 || reviewBudget.spentCloudMicroUsd > 0)) },
               { label: "Approval expires", value: fmtIsoShort(liveReviewOp.approvalExpiresAt), show: Boolean(liveReviewOp.approvalExpiresAt) },
               { label: "Frozen SHA-256", value: liveReviewOp.approvedArtifactSha256 ?? (liveReviewOp.artifactId ? "Frozen on approval" : "N/A"), mono: true },
               { label: "Idempotency key", value: liveReviewOp.idempotencyKey, mono: true },
               { label: "Tx hash", value: liveReviewOp.paymentTxHash, mono: true, show: Boolean(liveReviewOp.paymentTxHash) },
             ]} /></SubtlePanel>
+            {reviewHasOverlap && reviewArt?.leakScan?.corpusOverlapHits && (
+              <AlertBanner tone="warn" title="Private-doc overlap detected in deliverable">
+                <p dir="auto">{reviewArt.leakScan.corpusOverlapHits.map((h) => `${h.sourceLabel} (${h.matchedWords}w)`).join(", ")}</p>
+                {reviewArt.leakScan.advisoryDisclaimer && <p dir="auto" className="mt-1 text-[11px] text-sec">{reviewArt.leakScan.advisoryDisclaimer}</p>}
+                <label className="mt-1.5 flex items-center gap-2 text-[12px] cursor-pointer"><input type="checkbox" checked={overlapAck} onChange={(e) => setOverlapAck(e.target.checked)} /><span>I reviewed this overlap and confirm the deliverable is safe to publish.</span></label>
+              </AlertBanner>
+            )}
             {needsOwnerGate && (
               <SubtlePanel className="space-y-2">
                 <Row><span dir="auto" className="text-[12px] font-semibold">{hasNativeOsAuth ? `${osAuthLabel} Owner Verification` : "Financial Owner Confirmation Gate"}</span><StatusPill tone={fallbackConfirmed ? "green" : hasNativeOsAuth ? "blue" : "amber"}>{fallbackConfirmed ? "Fallback Ready" : hasNativeOsAuth ? `Prompts ${osAuthLabel}` : "Required"}</StatusPill></Row>
