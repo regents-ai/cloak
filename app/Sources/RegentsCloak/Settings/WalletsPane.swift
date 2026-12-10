@@ -176,6 +176,31 @@ struct WalletsPane: View {
                         } header: { Text("Other Cloud Providers") } footer: { Text("Hover a provider to configure it, or click ↗ to open its website in your default browser.").foregroundStyle(.secondary) }
                     }
                     Section {
+                        let sb = SecretsBrokerService.shared
+                        HStack(spacing: 10) {
+                            Image(systemName: "key.viewfinder").font(.callout.weight(.medium)).foregroundStyle(.tint)
+                                .frame(width: 28, height: 28).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text("Secrets & SSH Broker").fontWeight(.medium)
+                                    StatusPill(sb.tunnelState.isActive ? sb.tunnelState.badgeTitle : (sb.isRunning ? "Local Ready" : "Stopped"), sb.tunnelState.isActive ? sb.tunnelState.badgeTone : (sb.isRunning ? .ready : .off))
+                                }
+                                Text("Touch ID approval for 1Password secrets & hostbound SSH keys on remote Linux cloud VMs or local agents (credited to nearai/op-broker, MIT).")
+                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 8)
+                            if sb.tunnelState.isActive {
+                                Button("Stop Tunnel") { sb.stopTunnel() }.controlSize(.small)
+                            } else if !sb.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Button("Start Tunnel") { sb.startTunnel() }.controlSize(.small)
+                            }
+                            Button("Manage…") {
+                                AppDelegate.current?.showLocalWorkspace(page: .secretsBroker, returnTo: CloakReturnLink(sphere: .cloudAndCredits, label: "Cloud AI"))
+                            }.controlSize(.small)
+                        }
+                        .padding(.vertical, 2)
+                    } header: { Text("Remote Cloud Host Credentials") }
+                    Section {
                         DisclosureGroup(isExpanded: Binding(
                             get: { showInspectBridgeAndBackup },
                             set: { next in withAnimation(reduceMotion ? nil : Motion.settle) { showInspectBridgeAndBackup = next } }

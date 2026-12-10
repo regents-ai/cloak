@@ -330,6 +330,7 @@ enum BreakUISnapshotRunner {
         snap("11_ppv2_funder_560", out, w: 560, h: 680, funder); snap("11_ppv2_funder_320", out, w: 320, h: 740, funder); snap("11_ppv2_funder_rtl", out, w: 560, h: 680, dir: .rightToLeft, funder); snap("11_ppv2_funder_xxl", out, w: 560, h: 760, ts: .accessibility3, funder)
         snap("12_send_private_600", out, w: 600, h: 710, SendToPrivateWalletSheet(initialSourceKind: .darkbloom)); snap("12_send_private_320", out, w: 320, h: 710, SendToPrivateWalletSheet(initialSourceKind: .taskmarket))
         s.mode = .off
+        snap("13_secrets_broker_720", out, w: 720, h: 980, SecretsBrokerPane(settings: set, service: .shared).formStyle(.grouped))
     }
 }
 #endif

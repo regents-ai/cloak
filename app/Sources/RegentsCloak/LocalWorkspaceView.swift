@@ -12,26 +12,26 @@ struct LocalWorkspaceView: View {
     let door: Door; let showChat: @MainActor () -> Void; @Bindable var selection: Selection
 
     enum Pillar: String, CaseIterable, Identifiable {
-        case models = "Models", files = "Files", voiceMedia = "Voice & Media", inboxProfile = "Inbox & Profile", offlinePacks = "Offline Packs"
+        case models = "Models", files = "Files", voiceMedia = "Voice & Media", inboxProfile = "Inbox & Profile", secretsBroker = "Secrets & SSH", offlinePacks = "Offline Packs"
         var id: Self { self }
-        var symbol: String { switch self { case .models: "cpu"; case .files: "books.vertical"; case .voiceMedia: "waveform"; case .inboxProfile: "tray.and.arrow.down"; case .offlinePacks: "externaldrive" } }
-        var defaultPage: Page { switch self { case .models: .models; case .files: .library; case .voiceMedia: .voiceNotes; case .inboxProfile: .inbox; case .offlinePacks: .datasets } }
+        var symbol: String { switch self { case .models: "cpu"; case .files: "books.vertical"; case .voiceMedia: "waveform"; case .inboxProfile: "tray.and.arrow.down"; case .secretsBroker: "key.viewfinder"; case .offlinePacks: "externaldrive" } }
+        var defaultPage: Page { switch self { case .models: .models; case .files: .library; case .voiceMedia: .voiceNotes; case .inboxProfile: .inbox; case .secretsBroker: .secretsBroker; case .offlinePacks: .datasets } }
         var subPages: [Page] {
             switch self {
             case .models: [.models]; case .files: [.library, .recipes]; case .voiceMedia: Places.isDev ? [.voiceNotes, .media] : [.voiceNotes]
-            case .inboxProfile: [.inbox, .aiProfile, .memoryProjects]; case .offlinePacks: [.datasets, .archive, .localAccess, .overview]
+            case .inboxProfile: [.inbox, .aiProfile, .memoryProjects]; case .secretsBroker: [.secretsBroker]; case .offlinePacks: [.datasets, .archive, .localAccess, .overview]
             }
         }
     }
     enum Page: String, CaseIterable, Identifiable {
         case models = "Models", overview = "Summary", library = "Files & Search", inbox = "Private Inbox", aiProfile = "AI Profile"
         case memoryProjects = "Memory & Projects", recipes = "Recipes", voiceNotes = "Voice Notes", media = "Media"
-        case localAccess = "Local Access", datasets = "Offline Packs", archive = "Backup & Restore"
+        case secretsBroker = "Secrets & SSH", localAccess = "Local Access", datasets = "Offline Packs", archive = "Backup & Restore"
         var id: Self { self }
         var pillar: Pillar {
             switch self {
             case .models: .models; case .library, .recipes: .files; case .voiceNotes, .media: .voiceMedia
-            case .inbox, .aiProfile, .memoryProjects: .inboxProfile; case .datasets, .archive, .localAccess, .overview: .offlinePacks
+            case .inbox, .aiProfile, .memoryProjects: .inboxProfile; case .secretsBroker: .secretsBroker; case .datasets, .archive, .localAccess, .overview: .offlinePacks
             }
         }
     }
@@ -88,6 +88,7 @@ struct LocalWorkspaceView: View {
                 compareWithAgent: { folder, question, existingHits, onStage, onPartial in try await runApprovedRecipeComparison(folder: folder, question: question, existingHits: existingHits, onStage: onStage, onPartial: onPartial) })
         case .voiceNotes: VoiceNotesView(supervisor: supervisor, downloads: downloads, openInChat: { AppDelegate.current?.openLocalChatWithDraft($0) }, openModels: { openModelsFromCurrentPage() }).formStyle(.grouped)
         case .media: MediaLibraryView()
+        case .secretsBroker: SecretsBrokerPane(settings: chat.settings, service: .shared).formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent).textSelection(.enabled)
         case .localAccess: LocalAccessPane(settings: chat.settings).formStyle(.grouped)
         case .datasets: OfflineDataPane(settings: chat.settings, manager: .shared).formStyle(.grouped)
         case .archive: LibraryArchiveView(settings: chat.settings)
