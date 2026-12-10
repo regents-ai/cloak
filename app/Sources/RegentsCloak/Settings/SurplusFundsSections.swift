@@ -29,7 +29,7 @@ struct SurplusFundsSections: View {
         Section {
             HStack(spacing: 6) {
                 LabeledContent("Model") { Text(surplus.effectiveChoice?.name ?? Surplus.defaultModelID).foregroundStyle(.secondary) }
-                if let count = surplus.models?.count, count > 0 { StatusPill("\(count) live", .ready) }
+                if let count = surplus.models?.count, count > 0 { StatusPill("\(count.formatted()) live", .ready).fixedSize() }
                 if running {
                     if surplus.reading > 0 { ProgressView().controlSize(.mini) }
                     Button { Task { await surplus.refreshModels(force: true) } } label: { Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
@@ -75,11 +75,10 @@ struct SurplusFundsSections: View {
             if let stop = surplus.probeStop { Label(stop.message, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
             if let r = surplus.probeResult {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
+                    TMFlowLayout(spacing: 6) {
                         StatusPill(r.modelMatched ? "Model ID Matched" : "Model ID Mismatch", r.modelMatched ? .ready : .attention)
                         if let fam = r.receipt.providerFamily { StatusPill(fam, .ready) }
-                        if let ms = r.receipt.routingDecisionMs { Text("\(ms) ms").font(.caption).foregroundStyle(.secondary) }
-                        Spacer()
+                        if let ms = r.receipt.routingDecisionMs { Text("\(ms.formatted()) ms").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
                         Button(copiedMismatch ? "Copied" : "Copy Report") {
                             Clipboard.copy(r.receipt.mismatchReportText()); copiedMismatch = true
                             Task { try? await Task.sleep(for: .seconds(2)); copiedMismatch = false }
@@ -115,7 +114,7 @@ struct SurplusFundsSections: View {
             HStack(spacing: 8) { ExportPrivateKeyButton(title: "Surplus Wallet", address: address, loadKey: { try SurplusWalletKeychain.key() }); Spacer(minLength: 0) }
             LabeledContent("Base USDC Balance") {
                 HStack(spacing: 8) {
-                    if let f = surplus.funds { Text(f.text).monospacedDigit() }
+                    if let f = surplus.funds { Text(f.usdcText).monospacedDigit() }
                     else if surplus.fundsFailed { StatusPill("Read failed", .attention) }
                     else { Text("—").foregroundStyle(.secondary) }
                     if running {
@@ -146,8 +145,8 @@ struct SurplusFundsSections: View {
             }
             if hasAllowance { Toggle("Prefer exact-usage settlement (`upto`)", isOn: $settings.surplusPreferExactUsage).font(.caption) }
             else { Text("Optional one-time bounded Base USDC approval to Permit2 (`0x0000…8BA3`) so turns settle actual token cost instead of the quoted max. Requires ~$0.01 Base ETH for approval gas.").font(.caption).foregroundStyle(.secondary) }
-            HStack(spacing: 8) {
-                Picker("Permit2 cap", selection: $permit2CapMicroUSD) { ForEach(Self.permit2CapPresets, id: \.microUSD) { Text($0.label).tag($0.microUSD) } }.labelsHidden().controlSize(.small)
+            TMFlowLayout(spacing: 8) {
+                Picker("Permit2 cap", selection: $permit2CapMicroUSD) { ForEach(Self.permit2CapPresets, id: \.microUSD) { Text($0.label).tag($0.microUSD) } }.labelsHidden().controlSize(.small).fixedSize()
                 let permit2DisabledTip: String? = !running ? "Start Tor (or turn off Tor) first." : (surplus.paymentUncertain ? "Waiting for an earlier signed payment to settle." : (!surplus.hasPermit2Gas ? "Add ~$0.01 of ETH on Base to this address for one-time Permit2 approval gas." : nil))
                 Button(surplus.approvingPermit2 ? "Approving…" : (hasAllowance ? "Update Cap" : "Enable Exact-Usage")) { Task { await surplus.approvePermit2(capMicroUSD: permit2CapMicroUSD) } }
                     .controlSize(.small).disabled(!running || surplus.approvingPermit2 || surplus.paymentUncertain || !surplus.hasPermit2Gas)
@@ -178,23 +177,24 @@ struct SurplusFundsSections: View {
                 Button("Cancel", role: .cancel) {}
             } message: { Text("Surplus API key billing stops until you save a key again or switch to Base USDC wallet.") }
         } else {
-            HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    Text("Surplus API Key")
-                    Spacer(minLength: 8)
+            let keyField = SecureField("Surplus API Key", text: $keyInput, prompt: Text("Paste key (inf_…)")).labelsHidden().textFieldStyle(.roundedBorder).focused($keyFocused)
+            let saveBtn = Button(savingKey ? "Saving…" : "Save") {
+                savingKey = true; keyError = nil; let raw = keyInput
+                Task {
+                    let ok = await surplus.saveKey(raw); savingKey = false
+                    if ok { keyInput = ""; editingKey = false } else { keyError = "Could not save API key to macOS Keychain." }
                 }
-                .contentShape(Rectangle())
-                .onTapGesture { keyFocused = true }
-                SecureField("Surplus API Key", text: $keyInput, prompt: Text("Paste key (inf_…)"))
-                    .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 200).focused($keyFocused)
-                Button(savingKey ? "Saving…" : "Save") {
-                    savingKey = true; keyError = nil; let raw = keyInput
-                    Task {
-                        let ok = await surplus.saveKey(raw); savingKey = false
-                        if ok { keyInput = ""; editingKey = false } else { keyError = "Could not save API key to macOS Keychain." }
-                    }
-                }.buttonStyle(.cloakProminent).controlSize(.small).disabled(savingKey || keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if editingKey { Button("Cancel") { editingKey = false; keyInput = "" }.controlSize(.small) }
+            }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(savingKey || keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 0) { Text("Surplus API Key").fixedSize(); Spacer(minLength: 8) }.contentShape(Rectangle()).onTapGesture { keyFocused = true }
+                    keyField.frame(minWidth: 120, maxWidth: 200); saveBtn
+                    if editingKey { Button("Cancel") { editingKey = false; keyInput = "" }.controlSize(.small).fixedSize() }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Surplus API Key").onTapGesture { keyFocused = true }
+                    HStack(spacing: 8) { keyField; saveBtn; if editingKey { Button("Cancel") { editingKey = false; keyInput = "" }.controlSize(.small).fixedSize() } }
+                }
             }
         }
         if let keyError { Label(keyError, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }

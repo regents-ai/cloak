@@ -53,8 +53,13 @@ struct PrivateCloudPane: View {
                         switch activeProvider {
                         case .wallets: EmptyView()
                         case .boundless: tokenRail(.boundless, ready: tokenReady) { WalletSections(wallet: wallet, running: tokenReady) }
+                        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+                        case .surplus: tokenRail(.surplus, ready: tokenReady) { SurplusFundsSections(surplus: BreakUIStore.shared.cloudSurplusMode(supervisor: supervisor, settings: settings) ?? surplusMode, settings: settings, running: tokenReady) }
+                        case .venice: tokenRail(.venice, ready: tokenReady) { VeniceFundsSections(venice: BreakUIStore.shared.cloudVeniceMode(supervisor: supervisor, settings: settings) ?? veniceMode, settings: settings, running: tokenReady) }
+                        #else
                         case .surplus: tokenRail(.surplus, ready: tokenReady) { SurplusFundsSections(surplus: surplusMode, settings: settings, running: tokenReady) }
                         case .venice: tokenRail(.venice, ready: tokenReady) { VeniceFundsSections(venice: veniceMode, settings: settings, running: tokenReady) }
+                        #endif
                         case .near: nearSections
                         case .primeInference: compatSections(providerID: "prime_inference", keychain: .prime, note: "Prime Hosted vs Prime Gateway provenance is kept separate. Tor is opt-in experimental.")
                         case .openRouter: compatSections(providerID: "openrouter", keychain: .openrouter, note: "Hard provider allowlist (allow_fallbacks: false), plugins disabled by default, zero attribution headers by default, honest ZDR/Safety Retention disclosure.")
@@ -62,8 +67,13 @@ struct PrivateCloudPane: View {
                         case .deepInfra: compatSections(providerID: "deepinfra", keychain: .deepinfra, note: "Direct OpenAI-compatible serving host with no gateway intermediary.")
                         case .akashMl: compatSections(providerID: "akashml", keychain: .akashml, note: "Direct AkashML host. Transient inputs with up to 30-day error-log exception; verification status: none.")
                         case .chutes: compatSections(providerID: "chutes", keychain: .chutes, note: "Standard HTTPS — selecting a TEE model here does NOT enable client-side encryption. Attested ML-KEM-768 E2EE fails closed with zero fallback to HTTPS.")
-                        case .orbio: OrbioPane(orbio: AppDelegate.current.orbioMode, settings: settings, supervisor: supervisor)
-                        case .openGradient: OpenGradientPane(og: AppDelegate.current.openGradientMode, settings: settings)
+                        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+                        case .orbio: if let orb = BreakUIStore.shared.cloudOrbioMode ?? AppDelegate.current?.orbioMode { OrbioPane(orbio: orb, settings: settings, supervisor: supervisor) }
+                        case .openGradient: if let og = BreakUIStore.shared.cloudOpenGradientMode ?? AppDelegate.current?.openGradientMode { OpenGradientPane(og: og, settings: settings) }
+                        #else
+                        case .orbio: if let orb = AppDelegate.current?.orbioMode { OrbioPane(orbio: orb, settings: settings, supervisor: supervisor) }
+                        case .openGradient: if let og = AppDelegate.current?.openGradientMode { OpenGradientPane(og: og, settings: settings) }
+                        #endif
                         case .zkapi:
                             PrivateCloudBrandHeader(spec: .zkapi, showFunds: showFunds)
                             if !settings.walletTermsAccepted { Section { walletTermsPrompt } }
@@ -187,8 +197,8 @@ struct PrivateCloudPane: View {
         case .surplus: if settings.walletTermsAccepted && tokenReady { Task { await surplusMode.refresh() } }
         case .venice: if settings.walletTermsAccepted && tokenReady { Task { await veniceMode.refresh() } }
         case .zkapi: if settings.walletTermsAccepted && running { payer.follow() }
-        case .orbio: AppDelegate.current.orbioMode.refreshStatus()
-        case .openGradient: AppDelegate.current.openGradientMode.refreshAll()
+        case .orbio: AppDelegate.current?.orbioMode.refreshStatus()
+        case .openGradient: AppDelegate.current?.openGradientMode.refreshAll()
         }
     }
 
@@ -199,7 +209,7 @@ struct PrivateCloudPane: View {
                 VStack(alignment: .leading, spacing: 2) { Text(activeProvider.title).font(.headline); if let host = activeProvider.websiteURL?.host() { Text(host).font(.caption).foregroundStyle(.secondary) } }
                 Spacer()
                 if let url = activeProvider.websiteURL {
-                    Button { pendingExternalURL = url } label: { HStack(spacing: 4) { Text(url.host() ?? "Website").font(.caption); Image(systemName: "arrow.up.right").font(.caption2.weight(.semibold)) } }
+                    Button { pendingExternalURL = url } label: { HStack(spacing: 4) { Text(url.host() ?? "Website").font(.caption); Image(systemName: "arrow.up.right").flipsForRightToLeftLayoutDirection(true).font(.caption2.weight(.semibold)) } }
                         .buttonStyle(.bordered).controlSize(.small).accessibilityLabel("Open \(activeProvider.title) website")
                 }
             }
@@ -224,17 +234,27 @@ private struct CompatKeyRow: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            HStack(spacing: 8) {
-                HStack(spacing: 0) { Text("\(providerLabel) API Key"); Spacer(minLength: 8) }.contentShape(Rectangle()).onTapGesture { if !(hasKey && draft.isEmpty) && !busy { keyFocused = true } }
-                if hasKey && draft.isEmpty {
-                    StatusPill("Saved", .ready)
+            if hasKey && draft.isEmpty {
+                HStack(spacing: 8) {
+                    Text("\(providerLabel) API Key").lineLimit(1); Spacer(minLength: 8)
+                    StatusPill("Saved", .ready).fixedSize()
                     Button("Remove", role: .destructive) {
                         busy = true; errorMessage = nil
                         Task { defer { busy = false }; do { try await keychain.remove(); hasKey = false } catch { errorMessage = "Couldn't remove key from Keychain." } }
-                    }.controlSize(.small).disabled(busy)
-                } else {
-                    SecureField("Paste key", text: $draft, prompt: Text("Paste key")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 200).focused($keyFocused).onSubmit(saveKey).disabled(busy)
-                    Button("Save", action: saveKey).controlSize(.small).disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }.controlSize(.small).fixedSize().disabled(busy)
+                }
+            } else {
+                let field = SecureField("Paste key", text: $draft, prompt: Text("Paste key")).labelsHidden().textFieldStyle(.roundedBorder).focused($keyFocused).onSubmit(saveKey).disabled(busy)
+                let saveBtn = Button("Save", action: saveKey).controlSize(.small).fixedSize().disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 0) { Text("\(providerLabel) API Key").fixedSize(); Spacer(minLength: 8) }.contentShape(Rectangle()).onTapGesture { if !busy { keyFocused = true } }
+                        field.frame(minWidth: 120, maxWidth: 200); saveBtn
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(providerLabel) API Key").onTapGesture { if !busy { keyFocused = true } }
+                        HStack(spacing: 8) { field; saveBtn }
+                    }
                 }
             }
             if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
@@ -273,9 +293,9 @@ private struct KeyRow: View {
 
     private var field: some View {
         HStack(spacing: 6) {
-            SecureField("NEAR key", text: $key, prompt: Text("NEAR key")).labelsHidden().accessibilityLabel("NEAR API key").frame(width: 220).onSubmit(save).disabled(stage == .saving)
+            SecureField("NEAR key", text: $key, prompt: Text("NEAR key")).labelsHidden().textFieldStyle(.roundedBorder).accessibilityLabel("NEAR API key").frame(minWidth: 110, maxWidth: 220).onSubmit(save).disabled(stage == .saving)
             if stage == .saving { ProgressView().controlSize(.small).accessibilityLabel("Saving") }
-            else { if mode.hasKey == true { Button("Cancel") { key = ""; stage = .shown } }; Button("Save", action: save).disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+            else { if mode.hasKey == true { Button("Cancel") { key = ""; stage = .shown }.fixedSize() }; Button("Save", action: save).fixedSize().disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
         }
     }
 

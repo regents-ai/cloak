@@ -19,7 +19,7 @@ struct WalletRecoverySheet: View {
     @State private var selectedBackupURL: URL?; @State private var restorePassphrase = ""; @State private var unlockedPayload: WalletRecoveryVault.Payload?
     @State private var taskmarketWalletAddress: String?
     private var exportableWallets: [(kind: WalletRecoveryVault.WalletKind, address: String)] {
-        [(.venice, veniceMode.presence.address), (.surplus, surplusMode?.presence.address), (.tempo, wallet.presence.address), (.arc, arcMode.presence.address), (.opengradient, AppDelegate.current.openGradientMode.presence.address), (.taskmarket, taskmarketWalletAddress)]
+        [(.venice, veniceMode.presence.address), (.surplus, surplusMode?.presence.address), (.tempo, wallet.presence.address), (.arc, arcMode.presence.address), (.opengradient, AppDelegate.current?.openGradientMode.presence.address), (.taskmarket, taskmarketWalletAddress)]
             .compactMap { k, a in a.map { (k, $0) } }
     }
     var body: some View {
@@ -38,7 +38,7 @@ struct WalletRecoverySheet: View {
             Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
         }
         .task {
-            await wallet.find(); await veniceMode.findWallet(); await surplusMode?.findWallet(); await arcMode.findWallet(); await AppDelegate.current.openGradientMode.findWallet()
+            await wallet.find(); await veniceMode.findWallet(); await surplusMode?.findWallet(); await arcMode.findWallet(); await AppDelegate.current?.openGradientMode.findWallet()
             taskmarketWalletAddress = Self.loadTaskmarketWalletAddress(dataDir: Launch.layout.support.path)
         }
         .onChange(of: mode) { errorMessage = nil; successMessage = nil }
@@ -107,7 +107,7 @@ struct WalletRecoverySheet: View {
     }
     private func existingStatus(for entry: WalletRecoveryVault.Entry) -> (label: String, tone: Tone, canImport: Bool) {
         let tmPresence: WalletPresence = taskmarketWalletAddress.map { .held(address: $0) } ?? .absent
-        let p: WalletPresence? = switch entry.kind { case .venice: veniceMode.presence; case .surplus: surplusMode?.presence; case .tempo: wallet.presence; case .arc: arcMode.presence; case .opengradient: AppDelegate.current.openGradientMode.presence; case .taskmarket: tmPresence }
+        let p: WalletPresence? = switch entry.kind { case .venice: veniceMode.presence; case .surplus: surplusMode?.presence; case .tempo: wallet.presence; case .arc: arcMode.presence; case .opengradient: AppDelegate.current?.openGradientMode.presence; case .taskmarket: tmPresence }
         guard let p else { return ("Unavailable", .off, false) }
         switch p {
         case .absent: return ("Ready", .ready, true)
@@ -193,7 +193,7 @@ struct WalletRecoverySheet: View {
                     restored += 1
                 } catch { failure = "Failed restoring \(entry.kind.title): \(error.localizedDescription)"; break }
             }
-            await wallet.find(); await veniceMode.findWallet(); await surplusMode?.findWallet(); await arcMode.findWallet(); await AppDelegate.current.openGradientMode.findWallet(); AppDelegate.current.openGradientMode.refreshStatus()
+            await wallet.find(); await veniceMode.findWallet(); await surplusMode?.findWallet(); await arcMode.findWallet(); await AppDelegate.current?.openGradientMode.findWallet(); AppDelegate.current?.openGradientMode.refreshStatus()
             taskmarketWalletAddress = Self.loadTaskmarketWalletAddress(dataDir: Launch.layout.support.path)
             if let failure { errorMessage = failure }
             else { successMessage = "Restored \(restored) \(restored == 1 ? "wallet" : "wallets") into macOS Keychain\(skipped > 0 ? " (\(skipped) skipped)" : "")." }

@@ -416,4 +416,10 @@ final class VeniceMode {
             if stop.kind == .gone || stop.kind == .tierChanged { retired.insert(conversation) }
         }
     }
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    func applyBreakUIFixture(presence: WalletPresence, hasKey: Bool?, keyAccount: VeniceAccount?, keyAccountStop: VeniceStop?, credit: VeniceAccount?, funds: Amount?, onChainHoldings: VeniceOnChainHoldings?) {
+        self.presence = presence; self.hasKey = hasKey; self.keyAccount = keyAccount; self.keyAccountStop = keyAccountStop
+        self.credit = credit; self.funds = funds; self.onChainHoldings = onChainHoldings
+    }
+    #endif
 }

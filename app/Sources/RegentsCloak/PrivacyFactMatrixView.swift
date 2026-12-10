@@ -71,9 +71,13 @@ struct PrivacyFactMatrixView: View {
     }
 
     private func formatCamel(_ raw: String) -> String {
-        raw.unicodeScalars.reduce(into: "") { acc, s in
-            if CharacterSet.uppercaseLetters.contains(s) && !acc.isEmpty { acc.append(" ") }
-            acc.append(String(s))
-        }.capitalized
+        let acronyms: [String: String] = ["api": "API", "e2ee": "E2EE", "tee": "TEE", "zdr": "ZDR", "ohttp": "OHTTP", "zk": "ZK", "https": "HTTPS", "ip": "IP", "tls": "TLS"]
+        var spaced = ""
+        for (i, ch) in raw.enumerated() {
+            let prev = i > 0 ? raw[raw.index(raw.startIndex, offsetBy: i - 1)] : nil
+            if ch.isUppercase, let prev, prev.isLowercase { spaced.append(" ") }
+            spaced.append(ch)
+        }
+        return spaced.split(separator: " ").map { acronyms[$0.lowercased()] ?? $0.capitalized }.joined(separator: " ")
     }
 }

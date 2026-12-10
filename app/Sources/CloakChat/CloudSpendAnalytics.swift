@@ -21,7 +21,7 @@ public enum CloudSpendAnalytics {
 
     public enum Source: String, Codable, Equatable, Sendable {
         case chat = "chat", connectedApp = "connected_app"
-        public var label: String { self == .chat ? "Chat" : "Connected App" }
+        public var label: String { self == .chat ? "Chat" : "External App" }
     }
 
     public struct Event: Codable, Equatable, Identifiable, Sendable {

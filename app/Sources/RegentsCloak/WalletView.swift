@@ -177,7 +177,7 @@ struct WalletView: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(overviewActivityHeadline(activity30d)).font(.callout.weight(.medium)).monospacedDigit()
-                            Text("\(activity30d.totalRequests) \(activity30d.totalRequests == 1 ? "request" : "requests") across Chat and Connected Apps").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            Text("\(activity30d.totalRequests.formatted()) \(activity30d.totalRequests == 1 ? "request" : "requests") across Chat and External Apps").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         }
                         Spacer(minLength: 8)
                         if activity30d.unresolvedCount > 0 { StatusPill("\(activity30d.unresolvedCount) unknown", .attention) }
@@ -598,10 +598,11 @@ struct VeniceFundsSections: View {
 
     var body: some View {
         Section {
-            Picker("Pay with", selection: $settings.venicePays) {
-                Text("Base USDC Wallet").tag(VeniceChat.Pays.wallet)
-                Text("Venice account — DIEM / credits").tag(VeniceChat.Pays.key)
-            }.pickerStyle(.segmented)
+            let payChoices = Group { Text("Base USDC").tag(VeniceChat.Pays.wallet); Text("Venice Account").tag(VeniceChat.Pays.key) }
+            ViewThatFits(in: .horizontal) {
+                Picker("Pay with", selection: $settings.venicePays) { payChoices }.pickerStyle(.segmented)
+                Picker("Pay with", selection: $settings.venicePays) { payChoices }.pickerStyle(.menu)
+            }
         } footer: {
             Text(settings.venicePays == .key ? "Uses daily DIEM credits or account credits on your Venice Inference API key. No Base USDC wallet needed." : "Separate wallet-funded x402 prepaid credit from Base USDC on this Mac (does not use Venice account DIEM credits).").foregroundStyle(.secondary)
         }
@@ -667,8 +668,8 @@ struct VeniceFundsSections: View {
                             Button("$\(p)") { topUpText = p; topUpError = nil }.controlSize(.small).buttonStyle(.cloakPush).tint(topUpText == p ? .accentColor : nil)
                         }
                         Text("$").foregroundStyle(.secondary)
-                        TextField("Amount", text: $topUpText, prompt: Text("5")).labelsHidden().font(.body.monospacedDigit())
-                            .accessibilityLabel("Top-up amount in US dollars").frame(minWidth: 78, maxWidth: 110).onChange(of: topUpText) { topUpError = nil }
+                        TextField("Amount", text: $topUpText, prompt: Text("5")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospacedDigit())
+                            .accessibilityLabel("Top-up amount in US dollars").frame(minWidth: 68, maxWidth: 100).onChange(of: topUpText) { topUpError = nil }
                         Button(venice.adding ? "Topping Up…" : "Top Up") { prepareTopUp() }
                             .disabled(venice.adding || venice.topUpUncertain)
                             .confirmationDialog(pendingTopUp.map { "Top Up \($0.dollars.formatted(.currency(code: "USD"))) to Venice Credit?" } ?? "Top Up Venice Credit?",
@@ -745,7 +746,7 @@ struct VeniceFundsSections: View {
                     }.font(.caption)
                 }.padding(.vertical, 2)
                 HStack(spacing: 8) {
-                    SecureField("Venice Inference API key", text: $apiKeyInput, prompt: Text("Paste Venice Inference key")).labelsHidden().accessibilityLabel("Venice Inference API key")
+                    SecureField("Venice Inference API key", text: $apiKeyInput, prompt: Text("Paste Venice Inference key")).labelsHidden().textFieldStyle(.roundedBorder).accessibilityLabel("Venice Inference API key")
                     Button("Save") {
                         let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return }
                         keyBusy = true; keyError = nil
@@ -1137,4 +1138,5 @@ extension RemoteStop {
 
 extension Amount {
     var text: String { "\(dollars.formatted(.number.precision(.fractionLength(2...6)))) USDC.e" }
+    var usdcText: String { "\(dollars.formatted(.currency(code: "USD"))) USDC" }
 }

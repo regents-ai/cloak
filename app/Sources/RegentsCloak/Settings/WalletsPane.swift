@@ -53,7 +53,7 @@ struct WalletsPane: View {
             if let usd = surplusMode.keyAccount?.usd { return .amount("API key · \(usd.formatted(.currency(code: "USD")))") }
             return surplusMode.hasKey == true ? .state("Key saved", .ready) : .state("Key missing", .attention)
         }
-        return surplusMode.funds.map { .amount("\($0.text) Base") } ?? Self.walletState(surplusMode.presence)
+        return surplusMode.funds.map { .amount("\($0.usdcText) Base") } ?? Self.walletState(surplusMode.presence)
     }
 
     private var veniceStatus: OverviewStatus {
@@ -77,7 +77,7 @@ struct WalletsPane: View {
             }
         }
         if let usd = veniceMode.credit?.usd, usd > 0 { return .amount("\(usd.formatted(.currency(code: "USD"))) credit") }
-        return veniceMode.funds.map { .amount("\($0.text) Base") } ?? Self.walletState(veniceMode.presence)
+        return veniceMode.funds.map { .amount("\($0.usdcText) Base") } ?? Self.walletState(veniceMode.presence)
     }
 
     private var zkAPIStatus: OverviewStatus {
@@ -141,10 +141,10 @@ struct WalletsPane: View {
                         }.padding(.vertical, 4)
                     }
                 }
-            } else if !settings.walletTermsAccepted && !previewBypassTerms {
+            } else if !settings.walletTermsAccepted && !previewBypassTerms && !breakUIBypassTerms {
                 WalletTermsGateView(settings: settings, embeddedInForm: true)
             } else {
-                let unified = UnifiedBalanceBuilder.snapshot(settings: settings, wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode, payer: payer, nearMode: nearMode)
+                let unified = breakUIUnified ?? UnifiedBalanceBuilder.snapshot(settings: settings, wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode, payer: payer, nearMode: nearMode)
                 let activeFilter = previewSelectedTypes ?? selectedTypes
                 let allowedProviders = SettingsView.CloudProviderTab.allProviders.filter { $0.isAllowed(in: settings.securityProfile) }
                 let visibleProviders = activeFilter.isEmpty ? allowedProviders : allowedProviders.filter { !$0.inferenceTypes.filter(activeFilter.contains).isEmpty }
@@ -158,7 +158,9 @@ struct WalletsPane: View {
                             arrivalTarget: .cloudAndFundsOverview,
                             primaryAction: (running || tokenReady) ? { Task { await refreshAll() } } : nil,
                             embeddedInForm: false)
-                        if settings.securityProfile.allowsTokenInference && settings.venicePays == .key && veniceMode.hasKey == true {
+                        if let breakVenice = breakUIVeniceMode {
+                            VeniceAccountCreditSection(venice: breakVenice, running: tokenReady, compact: true, onManage: { openCloudProvider(.venice) }, embeddedInForm: false)
+                        } else if settings.securityProfile.allowsTokenInference && settings.venicePays == .key && veniceMode.hasKey == true {
                             VeniceAccountCreditSection(venice: veniceMode, running: tokenReady, compact: true, onManage: { openCloudProvider(.venice) }, embeddedInForm: false)
                         }
                         if !running {
@@ -210,7 +212,7 @@ struct WalletsPane: View {
         if running || tokenReady { await refreshAll() }
     }
 
-    private static let galleryColumns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4)
+    private static let galleryColumns = [GridItem(.adaptive(minimum: 190, maximum: 260), spacing: 10, alignment: .top)]
 
     @ViewBuilder
     private func providersGallerySection(
@@ -275,25 +277,30 @@ struct WalletsPane: View {
 
     private var secretsBrokerCard: some View {
         let sb = SecretsBrokerService.shared
+        let actions = HStack(spacing: 8) {
+            if sb.tunnelState.isActive { Button("Stop Tunnel") { sb.stopTunnel() }.controlSize(.small).fixedSize() }
+            else if !sb.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Button("Start Tunnel") { sb.startTunnel() }.controlSize(.small).fixedSize() }
+            Button("Manage…") {
+                AppDelegate.current?.showLocalWorkspace(page: .secretsBroker, returnTo: CloakReturnLink(sphere: .cloudAndCredits, label: "Cloud AI"))
+            }.controlSize(.small).fixedSize()
+        }
+        let header = HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "key.viewfinder").font(.callout.weight(.medium)).foregroundStyle(.tint)
+                .frame(width: 28, height: 28).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("Secrets & SSH Broker").fontWeight(.medium)
+                    StatusPill(sb.tunnelState.isActive ? sb.tunnelState.badgeTitle : (sb.isRunning ? "Local Ready" : "Stopped"), sb.tunnelState.isActive ? sb.tunnelState.badgeTone : (sb.isRunning ? .ready : .off)).fixedSize()
+                }
+                Text("Touch ID approval for 1Password secrets & hostbound SSH keys on remote Linux cloud VMs or local agents (credited to nearai/op-broker, MIT).")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
         return VStack(alignment: .leading, spacing: 8) {
             Text("Remote Cloud Host Credentials").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            HStack(spacing: 10) {
-                Image(systemName: "key.viewfinder").font(.callout.weight(.medium)).foregroundStyle(.tint)
-                    .frame(width: 28, height: 28).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("Secrets & SSH Broker").fontWeight(.medium)
-                        StatusPill(sb.tunnelState.isActive ? sb.tunnelState.badgeTitle : (sb.isRunning ? "Local Ready" : "Stopped"), sb.tunnelState.isActive ? sb.tunnelState.badgeTone : (sb.isRunning ? .ready : .off))
-                    }
-                    Text("Touch ID approval for 1Password secrets & hostbound SSH keys on remote Linux cloud VMs or local agents (credited to nearai/op-broker, MIT).")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                if sb.tunnelState.isActive { Button("Stop Tunnel") { sb.stopTunnel() }.controlSize(.small) }
-                else if !sb.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Button("Start Tunnel") { sb.startTunnel() }.controlSize(.small) }
-                Button("Manage…") {
-                    AppDelegate.current?.showLocalWorkspace(page: .secretsBroker, returnTo: CloakReturnLink(sphere: .cloudAndCredits, label: "Cloud AI"))
-                }.controlSize(.small)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { header; Spacer(minLength: 8); actions }
+                VStack(alignment: .leading, spacing: 8) { header; HStack { Spacer(minLength: 0); actions } }
             }
         }
         .cloudOverviewSurface()
@@ -383,13 +390,41 @@ struct WalletsPane: View {
         }
     }
 
+    private var breakUIBypassTerms: Bool {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        BreakUIStore.shared.isActive
+        #else
+        false
+        #endif
+    }
+    private var breakUIUnified: UnifiedBalanceSummary? {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        BreakUIStore.shared.cloudUnifiedSummary
+        #else
+        nil
+        #endif
+    }
+    private var breakUIVeniceMode: VeniceMode? {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        BreakUIStore.shared.cloudVeniceMode(supervisor: supervisor, settings: settings)
+        #else
+        nil
+        #endif
+    }
+
     private func providerCard(for provider: SettingsView.CloudProviderTab, activeFilter: Set<SettingsView.CloudInferenceType>) -> some View {
         let status = providerStatus(for: provider)
+        var rail = providerRail(for: provider)
+        var amount: String? = { if case .amount(let a) = status { return a }; return nil }()
+        var pill: (String, Tone)? = { if case .state(let w, let t) = status { return (w, t) }; return nil }()
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        if let ov = BreakUIStore.shared.cloudCardOverride(for: provider) { rail = ov.rail; amount = ov.amount; pill = ov.pill }
+        #endif
         return CloudProviderGalleryCard(
             provider: provider,
-            rail: providerRail(for: provider),
-            statusAmount: { if case .amount(let a) = status { return a }; return nil }(),
-            statusPill: { if case .state(let w, let t) = status { return (w, t) }; return nil }(),
+            rail: rail,
+            statusAmount: amount,
+            statusPill: pill,
             activeFilter: activeFilter,
             isHovered: (previewHoveredProvider ?? hoveredProvider) == provider,
             onHoverChange: { inside in
@@ -431,8 +466,10 @@ private struct CloudProviderGalleryCard: View {
     let onConfigure: () -> Void
     let onOpenWebsite: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var isFocused: Bool
 
     var body: some View {
+        let active = isHovered || isFocused
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 6) {
                 CloudProviderLogo(provider: provider, size: 19)
@@ -461,8 +498,8 @@ private struct CloudProviderGalleryCard: View {
                     Text(rail)
                         .font(.caption).foregroundStyle(.secondary)
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                        .opacity(isHovered ? 0 : 1)
-                    if isHovered {
+                        .opacity(active ? 0 : 1)
+                    if active {
                         Button("Configure…", action: onConfigure)
                             .buttonStyle(.cloakProminent)
                             .controlSize(.small)
@@ -475,22 +512,24 @@ private struct CloudProviderGalleryCard: View {
 
             Spacer(minLength: 2)
 
-            HStack(spacing: 5) {
+            HStack(alignment: .bottom, spacing: 5) {
                 Spacer(minLength: 0)
                 if let statusAmount {
                     Text(statusAmount)
                         .font(.caption.weight(.medium)).monospacedDigit()
-                        .foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                        .foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if let statusPill {
-                    StatusPill(statusPill.0, statusPill.1)
+                    StatusPill(statusPill.0, statusPill.1).fixedSize(horizontal: true, vertical: false)
                 }
                 if provider.websiteURL != nil {
                     Button(action: onOpenWebsite) {
                         Image(systemName: "arrow.up.right")
+                            .flipsForRightToLeftLayoutDirection(true)
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(isHovered ? Color.primary : Color.secondary)
+                            .foregroundStyle(active ? Color.primary : Color.secondary)
                             .frame(width: 22, height: 22)
-                            .background(Color.primary.opacity(isHovered ? 0.11 : 0.055), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .background(Color.primary.opacity(active ? 0.11 : 0.055), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .tip("Open \(provider.websiteURL?.host() ?? provider.title) in default browser…")
@@ -500,13 +539,16 @@ private struct CloudProviderGalleryCard: View {
             }
         }
         .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 146, maxHeight: 146, alignment: .topLeading)
-        .background(Color.primary.opacity(isHovered ? 0.075 : 0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(isHovered ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.085), lineWidth: isHovered ? 1 : 0.75))
+        .frame(maxWidth: .infinity, minHeight: 146, alignment: .topLeading)
+        .background(Color.primary.opacity(active ? 0.075 : 0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(active ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.085), lineWidth: active ? 1 : 0.75))
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .focusable().focused($isFocused).onKeyPress(.return) { onConfigure(); return .handled }
         .onTapGesture { onConfigure() }
         .onHover(perform: onHoverChange)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Configure") { onConfigure() }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active)
     }
 }
 

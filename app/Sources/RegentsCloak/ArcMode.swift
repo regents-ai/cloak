@@ -320,4 +320,9 @@ final class ArcMode {
     }
 
     private static func shortHash(_ h: String) -> String { h.count > 14 ? "\(h.prefix(10))…\(h.suffix(4))" : h }
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    func applyBreakUIFixture(presence: WalletPresence, status: ArcStatus?, queuedCCTPBurns: [ArcBridgeJournal.PendingCCTPBurn], recentGatewayTransfers: [ArcBridgeJournal.GatewayTransferRecord], lastNotice: String?, stop: RemoteStop?) {
+        self.presence = presence; self.status = status; self.queuedCCTPBurns = queuedCCTPBurns; self.recentGatewayTransfers = recentGatewayTransfers; self.lastNotice = lastNotice; self.stop = stop
+    }
+    #endif
 }

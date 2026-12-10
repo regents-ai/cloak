@@ -65,7 +65,7 @@ struct WalletTermsGateView: View {
                         HStack(spacing: 10) {
                             Label("Signed on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary); Spacer()
                             if let onCancel { Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction) }
-                            Button("Sign & Continue") { settings.acceptWalletTerms() }.buttonStyle(.glassProminent).disabled(!canSign).keyboardShortcut(.defaultAction)
+                            Button("Sign & Continue") { settings.acceptWalletTerms() }.buttonStyle(.cloakProminent).disabled(!canSign).keyboardShortcut(.defaultAction)
                         }.padding(.top, 4)
                     }.padding(.horizontal, 22).padding(.vertical, 14)
                 }

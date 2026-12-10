@@ -6,6 +6,7 @@ import SwiftUI
 struct OpenGradientPane: View {
     @Bindable var og: OpenGradientMode
     let settings: AppSettings
+    var previewTab: Int? = nil
 
     @State private var tab = 0
     @State private var apiKeyDraft = ""
@@ -42,7 +43,13 @@ struct OpenGradientPane: View {
                 }
                 Spacer(); Button("Doctor") { og.runDoctor() }.controlSize(.small).disabled(og.busyMessage != nil)
             }
-            Picker("Track", selection: $tab) { Text("Private (OHTTP)").tag(0); Text("Verified ($OPG x402)").tag(1); Text("Receipts & Enclaves").tag(2) }.pickerStyle(.segmented)
+            let shownTab = previewTab ?? tab
+            let trackBinding = Binding(get: { shownTab }, set: { tab = $0 })
+            let trackItems = Group { Text("OHTTP").tag(0); Text("$OPG x402").tag(1); Text("Receipts").tag(2) }
+            ViewThatFits(in: .horizontal) {
+                Picker("Track", selection: trackBinding) { trackItems }.pickerStyle(.segmented)
+                Picker("Track", selection: trackBinding) { trackItems }.pickerStyle(.menu)
+            }
         }.onChange(of: settings.securityProfile) { _, _ in og.refreshStatus() }
 
         if let notice = og.status?.profileNotice { Section { Label(notice, systemImage: "lock.shield").foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true) } }
@@ -55,7 +62,8 @@ struct OpenGradientPane: View {
                 HStack(spacing: 8) { Button("Copy") { copyToPasteboard(summary) }.controlSize(.small); Button("Dismiss") { og.doctorSummary = nil }.controlSize(.small) }
             }
         }
-        if tab == 0 { privateOhttpSections } else if tab == 1 { verifiedX402Sections } else { receiptsAndEnclavesSections }
+        let shownTab = previewTab ?? tab
+        if shownTab == 0 { privateOhttpSections } else if shownTab == 1 { verifiedX402Sections } else { receiptsAndEnclavesSections }
         if let res = og.lastResult {
             Section("Latest Verified Reply") {
                 ScrollView { Text(res.text).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(maxHeight: 220)
@@ -74,11 +82,18 @@ struct OpenGradientPane: View {
             LabeledContent("Auth Status", value: authStatusLabel(og.status?.authKind))
             if let email = og.status?.accountEmail, !email.isEmpty { copyableMonoRow("Account", value: email) }
             copyableMonoRow("OHTTP Relay", value: og.status?.relayUrl ?? "https://chat-api.memchat.io/api/v1/developer/ohttp")
-            HStack(spacing: 8) {
-                HStack(spacing: 0) { Text("Developer API Key"); Spacer(minLength: 8) }.contentShape(Rectangle()).onTapGesture { apiKeyFocused = true }
-                SecureField("Developer API Key", text: $apiKeyDraft, prompt: Text("Paste key (df_sk_…)")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 220).focused($apiKeyFocused)
-                    .onSubmit { guard og.busyMessage == nil, !apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty else { return }; og.saveApiKey(apiKeyDraft); apiKeyDraft = "" }
-                Button("Save Key") { og.saveApiKey(apiKeyDraft); apiKeyDraft = "" }.buttonStyle(.cloakProminent).controlSize(.small).disabled(og.busyMessage != nil || apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+            let keyField = SecureField("Developer API Key", text: $apiKeyDraft, prompt: Text("Paste key (df_sk_…)")).labelsHidden().textFieldStyle(.roundedBorder).focused($apiKeyFocused)
+                .onSubmit { guard og.busyMessage == nil, !apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty else { return }; og.saveApiKey(apiKeyDraft); apiKeyDraft = "" }
+            let saveBtn = Button("Save Key") { og.saveApiKey(apiKeyDraft); apiKeyDraft = "" }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(og.busyMessage != nil || apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 0) { Text("Developer API Key").fixedSize(); Spacer(minLength: 8) }.contentShape(Rectangle()).onTapGesture { apiKeyFocused = true }
+                    keyField.frame(minWidth: 140, maxWidth: 220); saveBtn
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Developer API Key").onTapGesture { apiKeyFocused = true }
+                    HStack(spacing: 8) { keyField; saveBtn }
+                }
             }
             HStack(spacing: 8) {
                 Button("Sign in via Browser (/cli-auth)…") { og.openBrowserCliAuth() }.controlSize(.small).disabled(og.busyMessage != nil || !(og.status?.allowedInCurrentProfile ?? true))
@@ -128,7 +143,8 @@ struct OpenGradientPane: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text("Bounded $OPG cap:").font(.caption).foregroundStyle(.secondary)
-                            TextField("2.0", text: $opgCapDraft)
+                            TextField("2.0", text: $opgCapDraft, prompt: Text("2.0"))
+                                .labelsHidden()
                                 .textFieldStyle(.roundedBorder)
                                 .frame(minWidth: 90, maxWidth: 130)
                             Spacer(minLength: 0)
@@ -172,12 +188,14 @@ struct OpenGradientPane: View {
             Text("Leave blank to accept any active enclave from `TEERegistry`. Pin a 32-byte AWS Nitro `pcrHash` to refuse any enclave whose code measurement differs.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                TextField("0x… 64-hex PCR hash (optional)", text: $pcrPinDraft)
-                Button("Save Pin") { og.savePcrPin(pcrPinDraft) }.controlSize(.small).disabled(og.busyMessage != nil)
-                if og.status?.expectedPcrHash != nil {
-                    Button("Clear") { pcrPinDraft = ""; og.savePcrPin("") }.controlSize(.small).disabled(og.busyMessage != nil)
-                }
+            let pcrField = TextField("0x… 64-hex PCR hash (optional)", text: $pcrPinDraft, prompt: Text("0x… 64-hex PCR hash (optional)")).labelsHidden().textFieldStyle(.roundedBorder)
+            let pcrBtns = HStack(spacing: 6) {
+                Button("Save Pin") { og.savePcrPin(pcrPinDraft) }.controlSize(.small).fixedSize().disabled(og.busyMessage != nil)
+                if og.status?.expectedPcrHash != nil { Button("Clear") { pcrPinDraft = ""; og.savePcrPin("") }.controlSize(.small).fixedSize().disabled(og.busyMessage != nil) }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { pcrField.frame(minWidth: 180); pcrBtns }
+                VStack(alignment: .leading, spacing: 6) { pcrField; HStack { Spacer(minLength: 0); pcrBtns } }
             }
             if let activePin = og.status?.expectedPcrHash {
                 copyableMonoRow("Active PCR Pin", value: activePin)
@@ -188,7 +206,8 @@ struct OpenGradientPane: View {
             let visible = Array(matching.prefix(shownTees))
             Section("Active On-Chain TEEs (\(og.activeTees.count.formatted()))") {
                 if og.activeTees.count > 5 {
-                    TextField("Filter enclaves by endpoint, ID, or PCR…", text: $teeQuery)
+                    TextField("Filter enclaves by endpoint, ID, or PCR…", text: $teeQuery, prompt: Text("Filter enclaves by endpoint, ID, or PCR…"))
+                        .labelsHidden().textFieldStyle(.roundedBorder)
                         .onChange(of: teeQuery) { _, _ in shownTees = 20 }
                 }
                 if visible.isEmpty {
@@ -266,11 +285,14 @@ struct OpenGradientPane: View {
                 Button("Reload Models") { og.loadModels() }.controlSize(.small)
             }
         } else {
-            Picker("Model", selection: $selectedModel) {
-                ForEach(og.models) { m in Text("\(m.name) (\(m.upstreamProvider))").tag(m.id) }
+            let capped = Array(og.models.prefix(50))
+            let modelBinding = Binding(get: { capped.contains(where: { $0.id == selectedModel }) ? selectedModel : capped[0].id }, set: { selectedModel = $0 })
+            Picker("Model", selection: modelBinding) {
+                ForEach(capped) { m in Text("\(m.name) (\(m.upstreamProvider))").tag(m.id) }
             }
+            if og.models.count > 50 { Text("Showing first 50 of \(og.models.count.formatted()) models.").font(.caption2).foregroundStyle(.secondary) }
         }
-        TextField("Ask OpenGradient…", text: $promptDraft, axis: .vertical).lineLimit(2...5)
+        TextField("Ask OpenGradient…", text: $promptDraft, prompt: Text("Ask OpenGradient…"), axis: .vertical).labelsHidden().textFieldStyle(.roundedBorder).lineLimit(2...5)
         if promptDraft.count > Self.maxPromptChars {
             Text("Prompt exceeds \(Self.maxPromptChars.formatted()) characters (\(promptDraft.count.formatted())).")
                 .font(.caption).foregroundStyle(.red)

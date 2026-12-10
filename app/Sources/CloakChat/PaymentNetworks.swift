@@ -103,10 +103,11 @@ public struct ArcUSDC: Codable, Equatable, Hashable, Comparable, Sendable {
 
     public var formattedUSD: String {
         let dollars = microUnits / 1_000_000, rem = microUnits % 1_000_000
-        if rem % 10_000 == 0 { return String(format: "$%llu.%02llu", dollars, rem / 10_000) }
+        let whole = dollars.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))
+        if rem % 10_000 == 0 { return "$\(whole).\(String(format: "%02llu", rem / 10_000))" }
         var frac = String(format: "%06llu", rem)
         while frac.count > 2 && frac.last == "0" { frac.removeLast() }
-        return "$\(dollars).\(frac)"
+        return "$\(whole).\(frac)"
     }
 
     public static func < (lhs: ArcUSDC, rhs: ArcUSDC) -> Bool { lhs.microUnits < rhs.microUnits }

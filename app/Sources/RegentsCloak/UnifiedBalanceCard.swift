@@ -67,26 +67,40 @@ struct UnifiedBalanceCard: View {
     }
 
     @ViewBuilder private var contentRows: some View {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            let headline = HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(totalHeadline)
                     .font(.system(size: totalSize, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.75)
                 if !isETHOnly, let ethText = summary.zkAPIETHText {
-                    Text("+ \(ethText)").font(.callout.weight(.medium).monospacedDigit()).foregroundStyle(.secondary)
+                    Text("+ \(ethText)").font(.callout.weight(.medium).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
                 }
-                Spacer(minLength: 8)
+            }
+            let trailing = HStack(spacing: 8) {
                 if let lastRefreshedAt, !primaryActionBusy {
                     Text("Updated \(lastRefreshedAt.formatted(date: .omitted, time: .standard))")
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                 }
                 if let primaryActionTitle, let primaryAction {
                     let btn = Button(action: primaryAction) {
                         HStack(spacing: 5) {
                             if primaryActionBusy { ProgressView().controlSize(.mini) }
-                            Text(primaryActionBusy ? "Refreshing…" : primaryActionTitle)
+                            Text(primaryActionBusy ? "Refreshing…" : primaryActionTitle).lineLimit(1)
                         }
-                    }.buttonStyle(.cloakProminent).controlSize(.small).disabled(primaryActionBusy)
+                    }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(primaryActionBusy)
                     if let arrivalTarget { btn.arrivalPulse(arrivalTarget, cornerRadius: 7) } else { btn }
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    headline.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8); trailing.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(totalHeadline).font(.system(size: totalSize, weight: .semibold, design: .rounded).monospacedDigit()).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.75)
+                    HStack(spacing: 8) {
+                        if !isETHOnly, let ethText = summary.zkAPIETHText { Text("+ \(ethText)").font(.callout.weight(.medium).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1) }
+                        Spacer(minLength: 4); trailing
+                    }
                 }
             }
             .padding(.vertical, 4)

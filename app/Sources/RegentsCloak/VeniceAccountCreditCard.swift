@@ -38,45 +38,69 @@ struct VeniceAccountCreditSection: View {
         if !compact { Text("Staked DIEM refreshes daily credit on your Venice account. To restrict spending to DIEM only, set a $0 USD spending limit on your key at venice.ai/settings/api — Cloak cannot determine from balance checks alone which balance Venice will charge next.").foregroundStyle(.secondary) }
     }
 
+    @ViewBuilder private func infoRow<V: View>(_ title: String, @ViewBuilder value: () -> V) -> some View {
+        if embeddedInForm {
+            LabeledContent(title, content: value)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(title).foregroundStyle(.secondary).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8); value().fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.caption).foregroundStyle(.secondary)
+                    value()
+                }
+            }
+        }
+    }
+
     @ViewBuilder private func creditBody(now: Date) -> some View {
         let readiness = venice.accountReadiness(at: now), account = venice.keyAccount
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    statusPill(for: readiness)
-                    if venice.checkingKeyAccount { ProgressView().controlSize(.mini); Text("Checking…").font(.caption).foregroundStyle(.secondary) }
-                    else if let checkedAt = account?.checkedAt { Text(Self.freshnessText(checkedAt: checkedAt, now: now)).font(.caption).foregroundStyle(.secondary) }
-                    else if case .uncheckedSaved = readiness { Text(running ? "Not checked yet" : "Start Tor or turn Tor off to check").font(.caption).foregroundStyle(.secondary) }
-                    Spacer(minLength: 8)
+                let statusSide = HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    statusPill(for: readiness).fixedSize()
+                    if venice.checkingKeyAccount { ProgressView().controlSize(.mini); Text("Checking…").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    else if let checkedAt = account?.checkedAt { Text(Self.freshnessText(checkedAt: checkedAt, now: now)).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    else if case .uncheckedSaved = readiness { Text(running ? "Not checked yet" : "Start Tor or turn Tor off to check").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                }
+                let actionSide = HStack(spacing: 6) {
                     if !running { TorControlButton() }
-                    if let onManage { Button("Manage…", action: onManage).controlSize(.small) }
-                    if running { Button { Task { await venice.refreshKeyAccount() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }.controlSize(.small).disabled(venice.checkingKeyAccount) }
+                    if let onManage { Button("Manage…", action: onManage).controlSize(.small).fixedSize() }
+                    if running { Button { Task { await venice.refreshKeyAccount() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }.controlSize(.small).fixedSize().disabled(venice.checkingKeyAccount) }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) { statusSide.fixedSize(horizontal: true, vertical: false); Spacer(minLength: 8); actionSide.fixedSize(horizontal: true, vertical: false) }
+                    VStack(alignment: .leading, spacing: 6) { statusSide; HStack { Spacer(minLength: 0); actionSide } }
                 }.padding(.vertical, 1)
 
-                LabeledContent("DIEM credits available") {
+                infoRow("DIEM credits available") {
                     if let diem = account?.diem {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("\(Self.formatDIEM(diem)) DIEM").font(.title3.weight(.semibold)).monospacedDigit()
-                            if diem > 0 { Text("(\(diem.formatted(.currency(code: "USD"))) daily credit)").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                        let main = Text("\(Self.formatDIEM(diem)) DIEM").font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                        let sub = diem > 0 ? Text("(\(diem.formatted(.currency(code: "USD"))) daily credit)").font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1) : nil
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) { main.fixedSize(horizontal: true, vertical: false); if let sub { sub.fixedSize(horizontal: true, vertical: false) } }
+                            VStack(alignment: .trailing, spacing: 2) { main; if let sub { sub } }
                         }
                     } else { Text("—").foregroundStyle(.secondary) }
                 }
                 if let epoch = account?.nextEpochBegins, let txt = account?.nextRefreshText(now: now) {
-                    LabeledContent("Next refresh") { Text(txt).monospacedDigit().foregroundStyle(.secondary).help("Next daily credit epoch: \(epoch.formatted(date: .abbreviated, time: .shortened))") }
+                    infoRow("Next refresh") { Text(txt).monospacedDigit().foregroundStyle(.secondary).help("Next daily credit epoch: \(epoch.formatted(date: .abbreviated, time: .shortened))") }
                 }
-                LabeledContent("USD credits") {
-                    if let usd = account?.usd { Text(usd.formatted(.currency(code: "USD"))).monospacedDigit() } else { Text("—").foregroundStyle(.secondary) }
+                infoRow("USD credits") {
+                    if let usd = account?.usd { Text(usd.formatted(.currency(code: "USD"))).monospacedDigit().lineLimit(1) } else { Text("—").foregroundStyle(.secondary) }
                 }
-                if let b = account?.bundledCredits { LabeledContent("Bundled credits") { Text(b.formatted(.currency(code: "USD"))).monospacedDigit() } }
+                if let b = account?.bundledCredits { infoRow("Bundled credits") { Text(b.formatted(.currency(code: "USD"))).monospacedDigit().lineLimit(1) } }
                 if let exp = account?.keyExpiration {
                     let expired = exp <= now, soon = !expired && exp.timeIntervalSince(now) <= 7 * 86_400
-                    LabeledContent("Key expiry") {
+                    infoRow("Key expiry") {
                         HStack(spacing: 6) {
-                            Text(exp.formatted(date: .abbreviated, time: .shortened)).monospacedDigit().foregroundStyle(expired ? .red : (soon ? .orange : .secondary))
-                            if expired { StatusPill("Expired", .blocked) } else if soon { StatusPill("Soon", .attention) }
+                            Text(exp.formatted(date: .abbreviated, time: .shortened)).monospacedDigit().foregroundStyle(expired ? .red : (soon ? .orange : .secondary)).lineLimit(1)
+                            if expired { StatusPill("Expired", .blocked).fixedSize() } else if soon { StatusPill("Soon", .attention).fixedSize() }
                         }
                     }
                 }
                 if let activeID = activeModelID, let m = account?.rateLimits.first(where: { $0.model == activeID }), let s = Self.formatRateLimit(m) {
-                    LabeledContent("Model rate limit") { Text(s).font(.callout).monospacedDigit().foregroundStyle(.secondary) }
+                    infoRow("Model rate limit") { Text(s).font(.callout).monospacedDigit().foregroundStyle(.secondary) }
                 }
                 if !compact, let limits = account?.rateLimits, !limits.isEmpty {
                     DisclosureGroup("Model rate limits (\(limits.count))", isExpanded: $showAllRateLimits) {
@@ -97,11 +121,10 @@ struct VeniceAccountCreditSection: View {
                         .symbolRenderingMode(.multicolor).font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 if !compact { onChainHoldingsDisclosure(now: now) }
-                HStack(spacing: 14) {
+                TMFlowLayout(spacing: 12) {
                     Link("Manage staking", destination: VeniceAccountLinks.staking)
                     Link("Manage API key", destination: VeniceAccountLinks.apiKeys)
                     Link("DIEM calculator", destination: VeniceAccountLinks.diemCalculator)
-                    Spacer(minLength: 0)
                 }.font(.caption)
     }
 

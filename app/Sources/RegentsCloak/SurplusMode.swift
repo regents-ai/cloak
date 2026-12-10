@@ -386,4 +386,11 @@ final class SurplusMode {
         spendPolicy.enabled ? min(surplusMaxTurnMicroUSD, spendPolicy.perCallLimitMicroUSD) : surplusMaxTurnMicroUSD
     }
     func effectiveTurnCapMicroUSD() -> UInt64 { Self.effectiveTurnCapMicroUSD(surplusMaxTurnMicroUSD: settings.surplusMaxTurnMicroUSD, spendPolicy: AppSettings.spendPolicy(in: .standard)) }
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    func applyBreakUIFixture(presence: WalletPresence, hasKey: Bool?, models: [SurplusModel]?, providerCatalog: SurplusProviderCatalog?, keyAccount: SurplusAccount?, funds: Amount?, permit2Allowance: Amount?, hasPermit2Gas: Bool, probeResult: SurplusProbeResult?, uncertain: SurplusPaymentGuard?, walletStop: RemoteStop?) {
+        self.presence = presence; self.hasKey = hasKey; self.models = models; self.providerCatalog = providerCatalog; self.keyAccount = keyAccount
+        self.funds = funds; self.permit2Allowance = permit2Allowance; self.hasPermit2Gas = hasPermit2Gas; self.probeResult = probeResult
+        self.uncertainPayment = uncertain; self.walletStop = walletStop
+    }
+    #endif
 }

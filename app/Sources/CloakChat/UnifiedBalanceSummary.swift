@@ -146,11 +146,14 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
     public var zkAPIETHText: String? { totalZkAPIGwei > 0 ? Self.formatETH(gwei: totalZkAPIGwei) : nil }
     public static func formatUSD(_ microUSD: UInt64) -> String {
         if microUSD > 0 && microUSD < 5_000 { return "<$0.01" }
-        let c = (microUSD / 10_000) + (microUSD % 10_000 >= 5_000 ? 1 : 0); return String(format: "$%llu.%02llu", c / 100, c % 100)
+        let q = microUSD / 10_000, (c, ov) = q.addingReportingOverflow(microUSD % 10_000 >= 5_000 ? 1 : 0)
+        let whole = (ov ? UInt64.max / 100 : c / 100).formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))
+        return "$\(whole).\(String(format: "%02llu", ov ? 99 : c % 100))"
     }
     public static func formatETH(gwei: UInt64) -> String {
         if gwei > 0 && gwei < 50_000 { return "<0.0001 ETH" }
-        let eth = Double(gwei) / 1_000_000_000.0; return String(format: eth >= 0.1 ? "%.3f ETH" : "%.4f ETH", eth)
+        let eth = Double(gwei) / 1_000_000_000.0
+        return "\(eth.formatted(.number.grouping(.automatic).precision(.fractionLength(eth >= 0.1 ? 3 : 4)).locale(Locale(identifier: "en_US")))) ETH"
     }
     public static func gwei(fromWeiString weiString: String?) -> UInt64 {
         guard let raw = weiString?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty, raw.utf8.allSatisfy({ (48...57).contains($0) }), let wei = UInt128(raw) else { return 0 }

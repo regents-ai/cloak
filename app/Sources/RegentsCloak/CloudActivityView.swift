@@ -10,21 +10,30 @@ struct CloudActivityView: View {
     @State private var loadedReceipts: [SpendReceipt]?; @State private var exportStatus: String?; @State private var exportFailed = false
 
     private var summary: CloudSpendAnalytics.Summary {
-        CloudSpendAnalytics.summarize(conversations: conversations, spendReceipts: loadedReceipts ?? initialSpendReceipts, timeframe: timeframe, provider: provider)
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        let receipts = BreakUIStore.shared.cloudSpendReceipts ?? (loadedReceipts ?? initialSpendReceipts)
+        #else
+        let receipts = loadedReceipts ?? initialSpendReceipts
+        #endif
+        return CloudSpendAnalytics.summarize(conversations: conversations, spendReceipts: receipts, timeframe: timeframe, provider: provider)
     }
 
     var body: some View {
         let current = summary
         Section {
-            HStack(spacing: 10) {
-                Picker("Timeframe", selection: $timeframe) { ForEach(CloudSpendAnalytics.Timeframe.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                Picker("Provider", selection: $provider) { ForEach(CloudSpendAnalytics.ProviderFilter.allCases) { Text($0.title).tag($0) } }.labelsHidden().frame(maxWidth: 150)
-                Spacer(minLength: 8)
-                Menu {
-                    Button { exportReport(current, csv: true) } label: { Label("Export CSV…", systemImage: "tablecells") }
-                    Button { exportReport(current, csv: false) } label: { Label("Export JSON…", systemImage: "curlybraces") }
-                } label: { Label("Export", systemImage: "square.and.arrow.up") }
-                    .controlSize(.small).disabled(current.events.isEmpty).help("Export metadata-only accounting log (0600 permissions, zero prompts or keys)")
+            let timeframePicker = Picker("Timeframe", selection: $timeframe) { ForEach(CloudSpendAnalytics.Timeframe.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+            let providerPicker = Picker("Provider", selection: $provider) { ForEach(CloudSpendAnalytics.ProviderFilter.allCases) { Text($0.title).tag($0) } }.labelsHidden().frame(maxWidth: 150)
+            let exportMenu = Menu {
+                Button { exportReport(current, csv: true) } label: { Label("Export CSV…", systemImage: "tablecells") }
+                Button { exportReport(current, csv: false) } label: { Label("Export JSON…", systemImage: "curlybraces") }
+            } label: { Label("Export", systemImage: "square.and.arrow.up") }
+                .controlSize(.small).disabled(current.events.isEmpty).help("Export metadata-only accounting log (0600 permissions, zero prompts or keys)")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { timeframePicker.fixedSize(); providerPicker; Spacer(minLength: 8); exportMenu.fixedSize() }
+                VStack(alignment: .leading, spacing: 8) {
+                    timeframePicker
+                    HStack(spacing: 8) { providerPicker; Spacer(minLength: 8); exportMenu.fixedSize() }
+                }
             }
             if let exportStatus { InlineNoticeBanner(exportStatus, tone: exportFailed ? .attention : .ready, onDismiss: { self.exportStatus = nil }) }
             MetricHairlineStrip(items: [
@@ -33,11 +42,15 @@ struct CloudActivityView: View {
                 MetricStripItem("Wallet Stablecoins", value: ArcUSDC(microUnits: current.walletStablecoinMicroUSD).formattedUSD, detail: "Tempo & Base USDC"),
                 MetricStripItem("zkAPI ETH", value: current.ethSpentGwei > 0 ? UnifiedBalanceSummary.formatETH(gwei: current.ethSpentGwei) : "0 ETH", detail: "Anon Inference"),
             ])
-            HStack(spacing: 10) {
-                Text(summaryFootnote(for: current)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                Spacer(minLength: 6)
-                if current.unresolvedCount > 0 {
-                    StatusPill("\(current.unresolvedCount) unresolved", .attention).help("Interrupted or unpriced replies where exact provider cost could not be established.")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    Text(summaryFootnote(for: current)).font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 6)
+                    if current.unresolvedCount > 0 { StatusPill("\(current.unresolvedCount.formatted()) unresolved", .attention).help("Interrupted or unpriced replies where exact provider cost could not be established.") }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(summaryFootnote(for: current)).font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    if current.unresolvedCount > 0 { StatusPill("\(current.unresolvedCount.formatted()) unresolved", .attention).help("Interrupted or unpriced replies where exact provider cost could not be established.") }
                 }
             }
         } header: {
@@ -53,10 +66,10 @@ struct CloudActivityView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             providerIcon(for: row.id, size: 14)
-                            Text(row.providerName).font(.callout.weight(.medium))
-                            Text("\(row.requestCount) \(row.requestCount == 1 ? "request" : "requests")").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                            Spacer(minLength: 8)
-                            Text(row.primaryUsageText).font(.callout.weight(.medium)).monospacedDigit()
+                            Text(row.providerName).font(.callout.weight(.medium)).lineLimit(1)
+                            Text("\(row.requestCount.formatted()) \(row.requestCount == 1 ? "request" : "requests")").font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                            Spacer(minLength: 6)
+                            Text(row.primaryUsageText).font(.callout.weight(.medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
                         }
                         GeometryReader { geo in
                             let f = max(row.shareOfCompute, row.requestCount > 0 ? 0.04 : 0)
@@ -66,8 +79,8 @@ struct CloudActivityView: View {
                             }
                         }.frame(height: 5).accessibilityHidden(true)
                         HStack(spacing: 8) {
-                            Text(accountingDetail(for: row)).font(.caption2).foregroundStyle(.secondary); Spacer(minLength: 8)
-                            if row.totalComputeMicroUSD > 0 { Text("Compute value \(ArcUSDC(microUnits: row.totalComputeMicroUSD).formattedUSD)").font(.caption2).foregroundStyle(.secondary).monospacedDigit() }
+                            Text(accountingDetail(for: row)).font(.caption2).foregroundStyle(.secondary).lineLimit(1); Spacer(minLength: 6)
+                            if row.totalComputeMicroUSD > 0 { Text("Compute value \(ArcUSDC(microUnits: row.totalComputeMicroUSD).formattedUSD)").font(.caption2).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8) }
                         }
                     }.padding(.vertical, 3)
                 }
@@ -78,29 +91,28 @@ struct CloudActivityView: View {
             if current.events.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("No cloud activity in \(timeframe.title.lowercased())", systemImage: "tray").font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                    Text("Completed cloud chats (Venice, Boundless, NEAR AI, Anon Inference) and Connected Apps requests appear here with exact funding rails and accounting status.")
+                    Text("Completed cloud chats (Venice, Boundless, NEAR AI, Anon Inference) and External Apps requests appear here with exact funding rails and accounting status.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(.vertical, 6)
             } else {
                 ForEach(current.events.prefix(60)) { ev in
-                    HStack(alignment: .top, spacing: 10) {
+                    HStack(alignment: .top, spacing: 8) {
                         providerIcon(for: ev.providerID, size: 16).padding(.top, 2)
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
-                                Text(ev.providerName).font(.callout.weight(.medium))
-                                Text(ev.source.label).font(.caption2.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 1).background(Color.primary.opacity(0.06), in: Capsule())
-                                if ev.source == .connectedApp && !ev.serviceLabel.isEmpty { Text(ev.serviceLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                                Text(ev.providerName).font(.callout.weight(.medium)).lineLimit(1)
+                                Text(ev.source.label).font(.caption2.weight(.medium)).foregroundStyle(.secondary).fixedSize(horizontal: true, vertical: false).padding(.horizontal, 6).padding(.vertical, 1).background(Color.primary.opacity(0.06), in: Capsule())
+                                if ev.source == .connectedApp && !ev.serviceLabel.isEmpty { Text(ev.serviceLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
                             }
                             Text(ev.railLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             let ts = ev.timestamp.formatted(date: .abbreviated, time: .shortened)
                             Text(ev.promptTokens.flatMap { i in ev.answerTokens.map { "\(i.formatted(.number)) in / \($0.formatted(.number)) out tokens · \(ts)" } } ?? ts)
-                                .font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
-                        }
-                        Spacer(minLength: 8)
+                                .font(.caption2).foregroundStyle(.tertiary).monospacedDigit().lineLimit(1)
+                        }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                         VStack(alignment: .trailing, spacing: 4) {
-                            Text(ev.formattedAmount).font(.callout.weight(.semibold)).monospacedDigit().foregroundStyle(ev.isUnresolved ? .orange : .primary)
-                            StatusPill(ev.statusDisplay, tone(for: ev))
-                        }
+                            Text(ev.formattedAmount).font(.callout.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(ev.isUnresolved ? .orange : .primary)
+                            StatusPill(ev.statusDisplay, tone(for: ev)).fixedSize(horizontal: true, vertical: false)
+                        }.fixedSize(horizontal: true, vertical: false)
                     }.padding(.vertical, 2).help(ev.note ?? ev.railLabel)
                 }
                 if current.events.count > 60 { Text("Showing latest 60 of \(current.events.count) events. Export CSV or JSON for the complete list.").font(.caption).foregroundStyle(.secondary) }
@@ -130,8 +142,8 @@ struct CloudActivityView: View {
     }
 
     private func summaryFootnote(for s: CloudSpendAnalytics.Summary) -> String {
-        var bits = ["\(s.totalRequests) \(s.totalRequests == 1 ? "request" : "requests")"]
-        if s.chatRequestCount > 0 || s.connectedAppRequestCount > 0 { bits.append("\(s.chatRequestCount) chat · \(s.connectedAppRequestCount) connected apps") }
+        var bits = ["\(s.totalRequests.formatted()) \(s.totalRequests == 1 ? "request" : "requests")"]
+        if s.chatRequestCount > 0 || s.connectedAppRequestCount > 0 { bits.append("\(s.chatRequestCount.formatted()) chat · \(s.connectedAppRequestCount.formatted()) \(s.connectedAppRequestCount == 1 ? "external app" : "external apps")") }
         if s.totalComputeMicroUSD > 0 { bits.append("Total compute \(ArcUSDC(microUnits: s.totalComputeMicroUSD).formattedUSD)") }
         if s.totalInputTokens > 0 || s.totalOutputTokens > 0 { bits.append("\((s.totalInputTokens + s.totalOutputTokens).formatted(.number)) tokens") }
         return bits.joined(separator: " · ")

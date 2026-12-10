@@ -220,19 +220,28 @@ struct MetricStripItem: Identifiable {
 
 struct MetricHairlineStrip: View {
     let items: [MetricStripItem]
+    private func cell(_ item: MetricStripItem, leadingPad: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(item.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(item.value).font(.title3.weight(.semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
+            Text(item.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10).padding(.leading, leadingPad).padding(.trailing, 8)
+    }
     var body: some View {
         VStack(spacing: 0) {
             Divider()
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                    if idx > 0 { Divider().padding(.vertical, 8) }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.label).font(.caption).foregroundStyle(.secondary)
-                        Text(item.value).font(.title3.weight(.semibold).monospacedDigit())
-                        Text(item.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10).padding(.horizontal, idx == 0 ? 0 : 12)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        if idx > 0 { Divider().padding(.vertical, 8) }
+                        cell(item, leadingPad: idx == 0 ? 0 : 12).fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-            }; Divider()
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10, alignment: .top), GridItem(.flexible(), spacing: 10, alignment: .top)], alignment: .leading, spacing: 6) {
+                    ForEach(items) { item in cell(item, leadingPad: 0) }
+                }
+            }
+            Divider()
         }
     }
 }

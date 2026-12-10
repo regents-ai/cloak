@@ -323,31 +323,45 @@ struct CloudProviderTopBar: View {
 
     var body: some View {
         let onOverview = selection == .wallets
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection = .wallets } } label: {
-                    Label("Overview", systemImage: "square.grid.2x2").font(.callout.weight(onOverview ? .semibold : .medium))
-                        .padding(.horizontal, 12).padding(.vertical, 5).background(onOverview ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule()).foregroundStyle(onOverview ? Color.white : Color.primary)
-                }.buttonStyle(.tactile(Capsule(), pressScale: 0.97, hoverOpacity: 0.08, suppressHover: onOverview)).fixedSize(horizontal: true, vertical: false).accessibilityIdentifier("cloak.cloud.overviewTab")
-
-                Menu {
-                    ForEach(visibleGroups, id: \.group.id) { entry in
-                        Section(entry.group.rawValue) {
-                            ForEach(entry.providers) { provider in
-                                Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection = provider } } label: {
-                                    Label(provider.title, systemImage: selection == provider ? "checkmark" : provider.symbol)
-                                }
-                            }
+        let providerMenu = Menu {
+            ForEach(visibleGroups, id: \.group.id) { entry in
+                Section(entry.group.rawValue) {
+                    ForEach(entry.providers) { provider in
+                        Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection = provider } } label: {
+                            Label(provider.title, systemImage: selection == provider ? "checkmark" : provider.symbol)
                         }
                     }
-                } label: {
-                    HStack(spacing: 5) { Image(systemName: onOverview ? "cloud" : selection.symbol); Text(onOverview ? "Providers" : selection.title); Image(systemName: "chevron.down").font(.caption2.weight(.semibold)) }
-                        .font(.callout.weight(onOverview ? .medium : .semibold)).padding(.horizontal, 12).padding(.vertical, 5)
-                        .background(onOverview ? Color.primary.opacity(0.08) : Color.accentColor, in: Capsule()).foregroundStyle(onOverview ? Color.primary : Color.white)
-                }.menuStyle(.button).buttonStyle(.tactile(Capsule(), pressScale: 0.97, hoverOpacity: 0.08, suppressHover: !onOverview)).menuIndicator(.hidden)
-                    .fixedSize(horizontal: true, vertical: false).accessibilityLabel(onOverview ? "Providers" : "Provider: \(selection.title)").accessibilityIdentifier("cloak.cloud.providerMenu")
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: onOverview ? "cloud" : selection.symbol)
+                Text(onOverview ? "Providers" : selection.title).lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }
+            .font(.callout.weight(onOverview ? .medium : .semibold)).padding(.horizontal, 12).padding(.vertical, 5)
+            .background(onOverview ? Color.primary.opacity(0.08) : Color.accentColor, in: Capsule()).foregroundStyle(onOverview ? Color.primary : Color.white)
+        }.menuStyle(.button).buttonStyle(.tactile(Capsule(), pressScale: 0.97, hoverOpacity: 0.08, suppressHover: !onOverview)).menuIndicator(.hidden)
+            .accessibilityLabel(onOverview ? "Providers" : "Provider: \(selection.title)").accessibilityIdentifier("cloak.cloud.providerMenu")
 
-                Spacer(minLength: 12); NetworkTrafficSigil()
+        VStack(spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection = .wallets } } label: {
+                        Label("Overview", systemImage: "square.grid.2x2").font(.callout.weight(onOverview ? .semibold : .medium))
+                            .padding(.horizontal, 12).padding(.vertical, 5).background(onOverview ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule()).foregroundStyle(onOverview ? Color.white : Color.primary)
+                    }.buttonStyle(.tactile(Capsule(), pressScale: 0.97, hoverOpacity: 0.08, suppressHover: onOverview)).fixedSize(horizontal: true, vertical: false).accessibilityIdentifier("cloak.cloud.overviewTab")
+                    providerMenu.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 12); NetworkTrafficSigil()
+                }
+                HStack(spacing: 6) {
+                    Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection = .wallets } } label: {
+                        Image(systemName: "square.grid.2x2").font(.callout.weight(onOverview ? .semibold : .medium))
+                            .padding(.horizontal, 9).padding(.vertical, 5).background(onOverview ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule()).foregroundStyle(onOverview ? Color.white : Color.primary)
+                    }.buttonStyle(.tactile(Capsule(), pressScale: 0.97, hoverOpacity: 0.08, suppressHover: onOverview)).fixedSize().accessibilityLabel("Overview").accessibilityIdentifier("cloak.cloud.overviewTab")
+                    providerMenu.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    NetworkTrafficSigil()
+                }
             }.padding(.horizontal, 16).padding(.vertical, 8).frame(minWidth: 0, maxWidth: .infinity).background(.bar)
             Divider()
         }
