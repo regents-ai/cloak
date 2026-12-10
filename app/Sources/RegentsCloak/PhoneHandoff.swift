@@ -275,6 +275,15 @@ final class PhoneHandoff {
         struct P: Encodable { let dataDir: String; let limit: Int; let cursor: String? }
         return (try? CloakFFI.invoke("taskmarket.companion_tasks", params: P(dataDir: Launch.layout.support.path, limit: request.limit, cursor: request.cursor))).map(Result.success) ?? .failure(.init(code: 500, error: "taskmarket_error", message: "Could not load Taskmarket tasks."))
     }
+    func pushTaskmarketApproval(opID: String) async {
+        guard let host, state.name != nil else { return }
+        let dir = Launch.layout.support.path
+        let draftData = await Task.detached(priority: .utility) {
+            try? CloakFFI.prepareTaskmarketCompanionApprovalData(dataDir: dir, opID: opID)
+        }.value
+        guard let draftData, let draft = try? JSONDecoder().decode(CloakRemoteApprovalCreateInput.self, from: draftData) else { return }
+        _ = try? await host.createApproval(draft)
+    }
     private func reconcileDecidedTaskmarketApprovals(_ approvals: [CloakRemoteApprovalRequest]) {
         for req in approvals where req.kind == .taskmarketAction && req.status != .pending && resolvedTaskmarketApprovals.insert(req.id).inserted {
             let (dir, aid, dec, bio, pol) = (Launch.layout.support.path, req.id.uuidString.lowercased(), req.status.rawValue, req.biometricVerified == true, TMFFISpendPolicy(from: AppSettings.spendPolicy(in: .standard)))

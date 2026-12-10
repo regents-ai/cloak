@@ -155,6 +155,7 @@ public final class Door {
         let neuralDetector: NeuralSpanDetector?, autoFailoverRoutes: @Sendable (MacRoute) -> [MacRoute]
         let onRailOutcome: @Sendable (MacRoute, String?, Bool, String?, Bool) -> Void, contextProvider: @Sendable (UUID?) -> LocalContextSnapshot
         let remoteMCPPolicy: @Sendable () -> (dataDir: String, securityProfile: String, offlineEnforced: Bool)
+        let taskmarketDataDir: @Sendable () -> String?
 
         public init(
             reword: @escaping @Sendable ([String]) async throws(RewriteStop) -> [String], queue: PayQueue,
@@ -180,7 +181,8 @@ public final class Door {
             neuralDetector: NeuralSpanDetector? = nil, autoFailoverRoutes: @escaping @Sendable (MacRoute) -> [MacRoute] = { _ in [] },
             onRailOutcome: @escaping @Sendable (MacRoute, String?, Bool, String?, Bool) -> Void = { _, _, _, _, _ in },
             contextProvider: @escaping @Sendable (UUID?) -> LocalContextSnapshot = { _ in .empty },
-            remoteMCPPolicy: (@Sendable () -> (dataDir: String, securityProfile: String, offlineEnforced: Bool))? = nil
+            remoteMCPPolicy: (@Sendable () -> (dataDir: String, securityProfile: String, offlineEnforced: Bool))? = nil,
+            taskmarketDataDir: @escaping @Sendable () -> String? = { nil }
         ) {
             self.reword = reword; self.queue = queue; self.exchange = exchange; self.wallet = wallet; self.key = key; self.sealing = sealing
             self.macRoute = macRoute ?? { switch macPayment() { case .zkapi: .zkapi; case .tempo: .tempo; case .venice: .venice } }
@@ -209,6 +211,7 @@ public final class Door {
             self.boundlessAttribution = boundlessAttribution; self.neuralDetector = neuralDetector
             self.autoFailoverRoutes = autoFailoverRoutes; self.onRailOutcome = onRailOutcome; self.contextProvider = contextProvider
             self.remoteMCPPolicy = remoteMCPPolicy ?? { ("", "privateCloud", false) }
+            self.taskmarketDataDir = taskmarketDataDir
         }
     }
 
@@ -236,6 +239,7 @@ public final class Door {
         let app: UUID, sessionKey: SessionKey, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
         let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreMap: RedactionMap?, degradedPrivacyReason: String?, way: Way
         let declaredTools: [String], scanSecretsOnHeal: Bool
+        let taskID, appName: String?
     }
     private enum RequestWire: Sendable { case chatCompletions, anthropic, responses }
     private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
@@ -428,6 +432,12 @@ public final class Door {
     private static func sanitizedSessionID(from headers: [String: String]) -> String? {
         guard let raw = headers["x-cloak-session-id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         let clean = String(raw.unicodeScalars.filter { $0.isASCII && $0.value >= 0x21 && $0.value <= 0x7E }.prefix(128))
+        return clean.isEmpty ? nil : clean
+    }
+
+    private static func sanitizedTaskID(from headers: [String: String]) -> String? {
+        guard let raw = headers["x-cloak-task-id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let clean = String(raw.unicodeScalars.filter { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") }.prefix(96))
         return clean.isEmpty ? nil : clean
     }
 
@@ -781,6 +791,7 @@ public final class Door {
         var effectivePrimary = primaryRoute, scrubbedCount = 0, reroutedLocal = false
         let forceLocalAux = Self.requestsLocalOnly(headers: request.headers, model: clientModel)
         let sessionKey = SessionKey(app: app, session: Self.sanitizedSessionID(from: request.headers))
+        let taskID = Self.sanitizedTaskID(from: request.headers)
         if forceLocalAux { effectivePrimary = .local }
         if policy.blockSecrets {
             var findings = PrivacyShield.scanRequestJSONForSecrets(Data(openAIBytes))
@@ -875,7 +886,7 @@ public final class Door {
             pricing = ModelPricing(protocolCapMicroUSD: nil, inputPerMillionUSD: i, outputPerMillionUSD: o)
         }
         let (estMax, resID, holdID, spendMethod, spendDetail) = try await authorizeSpendIfCloud(
-            route: route, way: way, outboundBody: &outboundBody, pricing: pricing, app: app, side: side, appRecord: appRecord, listed: listed, effectivePolicy: effectivePolicy)
+            route: route, way: way, outboundBody: &outboundBody, pricing: pricing, app: app, side: side, appRecord: appRecord, listed: listed, effectivePolicy: effectivePolicy, taskID: taskID)
         if route.isCloud {
             let wireMsgs = Self.extractWireMessages(from: outboundBody)
             let outText = wireMsgs.last(where: { $0.role == "user" })?.content ?? wireMsgs.last?.content ?? pairs.last?.sent ?? ""
@@ -891,10 +902,10 @@ public final class Door {
         let readyWire: Ready.WireFormat = switch wire { case .chatCompletions: .chatCompletions; case .anthropic: .anthropic(model: clientModel); case .responses: .responses(model: clientModel) }
         return Ready(app: app, sessionKey: sessionKey, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
                      estimatedMaxMicroUSD: estMax, pricing: pricing, restoreMap: restoreMap, degradedPrivacyReason: degradedReason, way: way,
-                     declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets)
+                     declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets, taskID: taskID, appName: appRecord?.name)
     }
 
-    private func authorizeSpendIfCloud(route: MacRoute, way: Ready.Way, outboundBody: inout Data, pricing: ModelPricing?, app: UUID, side: Side, appRecord: AgentApp?, listed: AgentRequest.ID, effectivePolicy: PrivacyShieldPolicy) async throws(Failure) -> (UInt64, UUID?, UUID?, String, String) {
+    private func authorizeSpendIfCloud(route: MacRoute, way: Ready.Way, outboundBody: inout Data, pricing: ModelPricing?, app: UUID, side: Side, appRecord: AgentApp?, listed: AgentRequest.ID, effectivePolicy: PrivacyShieldPolicy, taskID: String? = nil) async throws(Failure) -> (UInt64, UUID?, UUID?, String, String) {
         guard route.isCloud else { return (0, nil, nil, "Free", "Runs on this Mac ($0).") }
         let sp = parts.spendPolicy(), snap = await parts.spendLedger.snapshot()
         let appD = appRecord?.policy.dailyLimitMicroUSD, appM = appRecord?.policy.monthlyLimitMicroUSD, appP = appRecord?.policy.perRequestLimitMicroUSD
@@ -909,6 +920,10 @@ public final class Door {
 
         let plan = Self.planSpendAndCapOutput(body: outboundBody, pricing: pricing, fallbackMinMicroUSD: route == .near ? 1_000 : parts.requestMaxMicroUSD(route == .zkapi ? .zkapi : .tempo), policyEnabled: !caps.isEmpty, effectiveCapMicroUSD: caps.min() ?? .max)
         outboundBody = plan.body; let est = plan.estimatedMaxMicroUSD, estStr = ArcUSDC(microUnits: est).formattedUSD
+        if let tid = taskID, let tmDir = parts.taskmarketDataDir(), !tmDir.isEmpty,
+           let check = try? CloakFFI.checkTaskMarginBudget(dataDir: tmDir, taskID: tid, estimatedMicroUSD: est), !check.allowed {
+            throw Failure(402, "task_margin_budget_exhausted", check.reason ?? "Task '\(tid)' cloud inference margin cap reached; switch to Local AI ($0).")
+        }
         let venicePays: VeniceChat.Pays? = if case .venice(let p) = way { p } else { nil }
         let funding: SpendFundingKind = (route == .near || route == .openGradientPrivate || (route.isCompatCloud && route != .openGradientVerified) || venicePays == .key) ? .accountCredit : .walletPayment
         let netID: PaymentNetwork.ID? = switch route { case .zkapi: .ethereum; case .venice: venicePays == .key ? nil : .base; case .surplus, .openGradientVerified: .base; case .near, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate: nil; case .tempo, .local: .tempo }
@@ -1128,6 +1143,10 @@ public final class Door {
             if entry?.spendStatus == .ambiguous { permissionCenter.chargeAmbiguousInferenceBudgetHold(holdID) }
             else { permissionCenter.settleInferenceBudgetHold(holdID, actualMicroUSD: entry?.chargedMicroUSD ?? 0) }
         } else if let charged = entry?.chargedMicroUSD, charged > 0 { permissionCenter.recordInferenceSpend(for: ready.app, microUSD: charged) }
+        if let tid = ready.taskID, let tmDir = parts.taskmarketDataDir(), !tmDir.isEmpty,
+           let charged = entry?.chargedMicroUSD, charged > 0 {
+            try? CloakFFI.recordTaskCloudSpend(dataDir: tmDir, taskID: tid, spentMicroUSD: charged, harnessID: ready.appName)
+        }
     }
 
     private func settleFailedReservation(ready: Ready, reservationID: UUID, providerResponded: Bool, dispatchedPaidRequest: Bool, definitePreChargeStop: Bool, error: Failure) async {
@@ -1137,6 +1156,9 @@ public final class Door {
         if let holdID = ready.permissionHoldID {
             if isAmbiguous { permissionCenter.chargeAmbiguousInferenceBudgetHold(holdID) } else { permissionCenter.releaseInferenceBudgetHold(holdID) }
         } else if isAmbiguous && ready.estimatedMaxMicroUSD > 0 { permissionCenter.recordInferenceSpend(for: ready.app, microUSD: ready.estimatedMaxMicroUSD) }
+        if isAmbiguous, let tid = ready.taskID, let tmDir = parts.taskmarketDataDir(), !tmDir.isEmpty, ready.estimatedMaxMicroUSD > 0 {
+            try? CloakFFI.recordTaskCloudSpend(dataDir: tmDir, taskID: tid, spentMicroUSD: ready.estimatedMaxMicroUSD, harnessID: ready.appName)
+        }
         note(ready.listed) { e in
             e.spendStatus = finalStatus
             if isAmbiguous {

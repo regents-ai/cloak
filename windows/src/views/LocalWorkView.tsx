@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Briefcase, CheckCircle2, ChevronDown, ChevronRight, Copy, Cpu, Download, ExternalLink, FileCheck2, MessageSquare, RefreshCw, Scale, ShieldAlert, ShieldCheck, Sparkles, Wallet, XCircle } from "lucide-react";
 import { cloakIpc, pickLocalFile, plural } from "../lib/ipc";
+import { onSignal } from "../lib/rpc";
 import { errText, formatBytes, formatCountdown, formatDateTime, shortMiddle } from "../lib/format";
 import { useAsyncAction, useCopyText } from "../lib/hooks";
 import { platformLabel } from "../lib/platform";
@@ -8,7 +9,7 @@ import type { LocalWorkTab } from "../lib/navigation";
 import {
   formatCompactCount, formatCount, formatMicroUsd, formatSignedUsd, parseUsdToMicro,
   type AppStateSnapshot, type CloakBaseWalletDto, type DetectedCodingTool, type HarnessLaunchPlanDto, type Phase3RuntimeStatusDto, type TaskmarketActionPolicy,
-  type TaskmarketActionQueueDto, type TaskmarketCombinedLegalDocDto, type TaskmarketIsolatedWorkspaceDto, type TaskmarketLegalStatusDto,
+  type TaskmarketActionQueueDto, type TaskmarketAdvisoryReviewDto, type TaskmarketCombinedLegalDocDto, type TaskmarketIsolatedWorkspaceDto, type TaskmarketLegalStatusDto,
   type TaskmarketModelRecommendationDto, type TaskmarketOpKind, type TaskmarketOpPhase,
   type TaskmarketOperationDto, type TaskmarketPlaybookEntryDto,
   type TaskmarketRichTaskDetailDto, type TaskmarketRichTaskSummaryDto, type TaskmarketSnapshotDto,
@@ -38,7 +39,7 @@ const RECONCILE_MSG = "The payment may have completed. Cloak is checking this ac
 const INIT_FORM = {
   cliPath: "", cliWalletDir: "", torPort: "", feeCapUsd: "0.50", grantHours: "24", grantCategories: "data-cleaning, json-extraction, csv-normalization, text-summary", pinAddr: "", withdrawUsd: "1.00", importKey: "", browseQuery: "",
   postDesc: "", escrowUsd: "0.25", feeCeilUsd: "0.05", postHours: "24", postTags: "data-cleaning, csv-normalization", reviewTask: "",
-  artTaskId: "", artPath: "", artMime: "text/csv", confirmText: "",
+  artTaskId: "", artPath: "", artMime: "text/csv", confirmText: "", disclosureRule: "",
   pbTask: "", pbCat: "coding", pbModel: "inkling-mini-ora-2.6bpw", pbAdapter: "", pbReward: "2.00", pbBonus: "0.00", pbCloud: "0.00", pbFees: "0.05", pbRating: "90", pbSecs: "300", pbNotes: "",
 };
 type FormKey = keyof typeof INIT_FORM;
@@ -152,6 +153,9 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const [artRole, setArtRole] = useState<(typeof ARTIFACT_ROLES)[number]>("final");
   const [showImport, setShowImport] = useState(false), [pinStatus, setPinStatus] = useState<string | null>(null), [pbAccepted, setPbAccepted] = useState(true);
   const [artChecks, setArtChecks] = useState<Record<string, boolean>>({ nonEmptyText: true, csvNormalized: true, jsonValid: false, fileSizeBounds: true });
+  const [scrubMetadata, setScrubMetadata] = useState(true);
+  const [advisoryReview, setAdvisoryReview] = useState<TaskmarketAdvisoryReviewDto | null>(null);
+  const [advisoryBusy, setAdvisoryBusy] = useState(false);
   const [balance, setBalance] = useState<TaskmarketWalletBalanceDto | null>(null), [balLoading, setBalLoading] = useState(false);
   const [tasks, setTasks] = useState<TaskmarketRichTaskSummaryDto[]>([]), [taskRecs, setTaskRecs] = useState<Record<string, TaskmarketModelRecommendationDto>>({});
   const [brief, setBrief] = useState<{ task: TaskmarketRichTaskDetailDto; rec: TaskmarketModelRecommendationDto | null; matches: TaskmarketPlaybookEntryDto[] } | null>(null);
@@ -190,6 +194,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
       grantHours: inferred.hours,
       grantCategories: (s.config.grant.allowedCategories ?? ["data-cleaning", "json-extraction", "csv-normalization", "text-summary"]).join(", "),
       pinAddr: pin ? pin.pinnedAddress : "",
+      disclosureRule: s.config.disclosureReviewRule ?? "",
     };
     setForm((p) => {
       const next = { ...p }; let changed = false;
@@ -221,7 +226,12 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     if (autoBrowseKeyRef.current !== key) { autoBrowseKeyRef.current = key; void handleBrowse(); }
   }, [tab, snap?.config.enabled, snap?.config.chainId, snap?.networkGate.allowed, state.securityProfile]);
   useEffect(() => { const addr = snap?.walletStatus?.walletAddress ?? snap?.config.wallet.walletAddress; if (tab === "taskmarket" && snap?.networkGate.allowed && addr) void refreshBalance(addr, snap.config.chainId); }, [tab, snap?.networkGate.allowed, snap?.walletStatus?.walletAddress, snap?.config.wallet.walletAddress, snap?.config.chainId, refreshBalance]);
-  useEffect(() => { setOwnerVerified(false); setOverlapAck(false); setForm((p) => ({ ...p, confirmText: "" })); }, [reviewOp?.opId]);
+  useEffect(() => { setOwnerVerified(false); setOverlapAck(false); setAdvisoryReview(null); setForm((p) => ({ ...p, confirmText: "" })); }, [reviewOp?.opId]);
+  useEffect(() => {
+    let active = true; let unlisten: (() => void) | null = null;
+    void onSignal("taskmarket-proposal", () => { if (!active) return; void refresh(); onAnnounce("Agent proposed a Taskmarket action awaiting your approval"); }).then((u) => { if (active) unlisten = u; else u(); });
+    return () => { active = false; unlisten?.(); };
+  }, [refresh, onAnnounce]);
   useEffect(() => {
     const onPresetReset = () => {
       autoBrowseKeyRef.current = null; browseSeqRef.current += 1; subsSeqRef.current += 1; dirtyRef.current.clear();
@@ -254,13 +264,17 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     const [rec, mp] = await Promise.all([cloakIpc.taskmarketAction<TaskmarketModelRecommendationDto>("recommend_model", { task }).catch(() => null), cloakIpc.taskmarketAction<{ matches: TaskmarketPlaybookEntryDto[] }>("match_playbook", { category: task.category ?? "docs-writing", tags: task.tags, limit: 3 }).catch(() => ({ matches: [] }))]);
     setBrief({ task, rec, matches: mp.matches ?? [] });
   });
+  const registerBudgetIfReward = (task: TaskmarketRichTaskSummaryDto | TaskmarketRichTaskDetailDto, harnessId: string) => {
+    if (task.netRewardMicroUsd > 0) void cloakIpc.taskmarketAction("register_margin_budget", { taskId: task.id, rewardMicroUsd: task.netRewardMicroUsd, harnessId }).catch(() => {});
+  };
   const handleWorkInChat = async (task: TaskmarketRichTaskSummaryDto | TaskmarketRichTaskDetailDto) => {
     const ws = await act<TaskmarketIsolatedWorkspaceDto>("create_isolated_workspace", "description" in task ? { task } : { rawTask: { ...task, description: task.descriptionPreview } });
-    if (ws) { setBrief(null); onAnnounce(`Isolated workspace ready: ${ws.workspacePath}`); onOpenInChat(ws.promptSeed); }
+    if (ws) { registerBudgetIfReward(task, "cloak-chat"); setBrief(null); onAnnounce(`Isolated workspace ready: ${ws.workspacePath}`); onOpenInChat(ws.promptSeed); }
   };
   const handleLaunchInAgent = async (tool: DetectedCodingTool, task: TaskmarketRichTaskSummaryDto | TaskmarketRichTaskDetailDto) => {
     const ws = await act<TaskmarketIsolatedWorkspaceDto>("create_isolated_workspace", "description" in task ? { task } : { rawTask: { ...task, description: task.descriptionPreview } });
     if (!ws) return;
+    registerBudgetIfReward(task, tool.id);
     const plan = await run(() => cloakIpc.taskmarketAction<HarnessLaunchPlanDto>("build_harness_launch_plan", { toolId: tool.id, toolName: tool.name, toolPath: tool.path, workspacePath: ws.workspacePath, promptSeed: ws.promptSeed, taskId: ws.taskId }));
     if (plan) { setBrief(null); await copy(plan.shellCommand, `${tool.name} launch command (isolated workspace + CLOAK_TASK_ID)`); }
   };
@@ -268,7 +282,18 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     if (!form.artTaskId.trim()) return setError("Enter a Task ID before staging an artifact.");
     if (!form.artPath.trim()) return setError("Pick or enter a local file path first.");
     const checks: unknown[] = [...(artChecks.nonEmptyText ? [{ kind: "nonEmptyText" }] : []), ...(artChecks.csvNormalized ? [{ kind: "csvNormalized", expectedHeaders: [], minRows: 1, maxRows: null }] : []), ...(artChecks.jsonValid ? [{ kind: "jsonValid" }] : []), ...(artChecks.fileSizeBounds ? [{ kind: "fileSizeBounds", minBytes: 1, maxBytes: 10_485_760 }] : [])];
-    return act("stage_and_check_artifact", { taskId: form.artTaskId.trim(), sourcePath: form.artPath.trim(), fileName: form.artPath.split(/[\\/]/).pop() || "artifact.txt", mimeType: form.artMime, role: artRole, checks }, "Artifact staged and checked locally");
+    return act("stage_and_check_artifact", { taskId: form.artTaskId.trim(), sourcePath: form.artPath.trim(), fileName: form.artPath.split(/[\\/]/).pop() || "artifact.txt", mimeType: form.artMime, role: artRole, checks, scrubMetadata }, "Artifact staged and checked locally");
+  };
+  const handleRunAdvisoryReview = async (op: TaskmarketOperationDto) => {
+    let draftText = op.exactEffect;
+    if (op.kind === "createTask" && op.requestBodyJson) {
+      try { const j = JSON.parse(op.requestBodyJson) as { description?: string }; if (typeof j.description === "string" && j.description.trim()) draftText = j.description; } catch { /* ignore */ }
+    }
+    setAdvisoryBusy(true); setError(null);
+    try {
+      const res = await cloakIpc.taskmarketAction<TaskmarketAdvisoryReviewDto>("run_local_disclosure_review", { draftText, userRule: form.disclosureRule.trim() || undefined });
+      setAdvisoryReview(res);
+    } catch (e) { setError(errText(e)); } finally { setAdvisoryBusy(false); }
   };
   const handleImportWallet = async () => { const raw = form.importKey.trim(); if (!raw) return setError("Enter a private key hex string to import into the vault."); setF({ importKey: "" }); setShowImport(false); await act("import_wallet", { privateKeyHex: raw }, "Dedicated wallet imported & sealed in vault"); };
   const openLegalReview = async () => { setError(null); setLegalStatus(null); setLegalDoc(null); setLegalSec("__all__"); setLegalHumanChecked(false); setLegalModalOpen(true); const [st, doc] = await Promise.all([act<TaskmarketLegalStatusDto>("legal_status", {}), cloakIpc.taskmarketAction<TaskmarketCombinedLegalDocDto>("legal_documents", {}).catch(() => null)]); if (st) setLegalStatus(st); if (doc) setLegalDoc(doc); };
@@ -469,12 +494,28 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             <div className="space-y-4">
               {activeCommitments.length > 0 && (
                 <SectionCard title="My Active Commitments" subtitle="Pre-fills Task ID and opens the file picker for one-click deliverable staging.">
-                  <div className="space-y-1.5">{activeCommitments.slice(0, 5).map((op) => (
+                  <div className="space-y-1.5">{activeCommitments.slice(0, 5).map((op) => {
+                    const b = op.taskId ? snap?.taskBudgets?.[op.taskId] : undefined;
+                    const art = op.taskId ? [...(snap?.artifacts ?? [])].reverse().find((a) => a.taskId === op.taskId) : undefined;
+                    const harness = b?.harnessId ?? op.proposedBy;
+                    const hot = Boolean(b && b.maxCloudSpendMicroUsd > 0 && b.spentCloudMicroUsd * 5 >= b.maxCloudSpendMicroUsd * 4);
+                    const okN = art ? art.checkReport.results.filter((r) => r.status === "passed").length : 0;
+                    return (
                     <Row key={op.opId} cls="rounded-[7px] border border-hairline bg-subtle px-2.5 py-2 text-[12px]">
-                      <div className="min-w-0 flex-1"><p className="font-semibold truncate">{op.approvalSummary}</p><p className="font-mono-cloak text-[11px] text-sec">Task {op.taskId} · {op.phase}</p></div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="font-semibold truncate">{op.approvalSummary}</p>
+                        <p className="font-mono-cloak text-[11px] text-sec">Task {op.taskId} · {op.phase}</p>
+                        <div className="flex flex-wrap gap-1">
+                          {harness && <StatusPill tone="blue" icon={<Cpu className="h-3 w-3" />}>{harness}</StatusPill>}
+                          {b && (b.maxCloudSpendMicroUsd > 0 || b.spentCloudMicroUsd > 0) && <StatusPill tone={hot ? "amber" : "green"}><bdi dir="ltr">Cloud {formatMicroUsd(b.spentCloudMicroUsd)} / {b.maxCloudSpendMicroUsd > 0 ? formatMicroUsd(b.maxCloudSpendMicroUsd) : "uncapped"}</bdi></StatusPill>}
+                          {art && <StatusPill tone={art.checkReport.passed ? "green" : "red"}>Checks {okN}/{art.checkReport.results.length}</StatusPill>}
+                          {art?.metadataScrubbed?.scrubbed && <StatusPill tone="green">Metadata scrubbed</StatusPill>}
+                        </div>
+                      </div>
                       <Btn primary sm onClick={async () => { setF({ artTaskId: op.taskId! }); const p = await pickLocalFile(`Select deliverable for ${op.taskId}`); if (p) setF({ artPath: p }); }}>Stage Deliverable…</Btn>
                     </Row>
-                  ))}</div>
+                    );
+                  })}</div>
                 </SectionCard>
               )}
               <SectionCard title="Browse Live Tasks" subtitle="Inspect untrusted briefs, eligibility, settlement terms, and $0 local model fit before claiming."
@@ -530,7 +571,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                   <LabeledInput label="Local file path" placeholder="Pick file or enter path" testId="cloak-tm-art-path" value={form.artPath} onChange={(v) => setF({ artPath: v })} />
                   <LabeledInput label="MIME type" placeholder="text/csv" value={form.artMime} onChange={(v) => setF({ artMime: v })} />
                 </div>
-                <Row><div className="flex flex-wrap gap-2 text-[11.5px]">{CHECK_LABELS.map(([k, lbl]) => <label key={k} className="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={Boolean(artChecks[k])} onChange={(e) => setArtChecks((p) => ({ ...p, [k]: e.target.checked }))} />{lbl}</label>)}</div><Btn id="cloak-tm-stage-btn" primary disabled={busy || !form.artTaskId.trim() || !form.artPath.trim()} onClick={() => void handleStage()}><FileCheck2 aria-hidden="true" className="mr-1 inline h-3.5 w-3.5" />Stage &amp; Check</Btn></Row>
+                <Row><div className="flex flex-wrap gap-2 text-[11.5px]">{CHECK_LABELS.map(([k, lbl]) => <label key={k} className="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={Boolean(artChecks[k])} onChange={(e) => setArtChecks((p) => ({ ...p, [k]: e.target.checked }))} />{lbl}</label>)}<label className="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={scrubMetadata} onChange={(e) => setScrubMetadata(e.target.checked)} />Strip EXIF/PDF/DOCX metadata</label></div><Btn id="cloak-tm-stage-btn" primary disabled={busy || !form.artTaskId.trim() || !form.artPath.trim()} onClick={() => void handleStage()}><FileCheck2 aria-hidden="true" className="mr-1 inline h-3.5 w-3.5" />Stage &amp; Check</Btn></Row>
                 {snap && snap.artifacts.length > 0 && (
                   <div className="space-y-1.5 border-t border-hairline pt-3">
                     <p className="text-[11.5px] text-sec tabular-nums">Showing {formatCount(Math.min(artLimit, snap.artifacts.length))} of {formatCount(snap.artifacts.length)} staged {snap.artifacts.length === 1 ? "artifact" : "artifacts"}</p>
@@ -538,7 +579,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                       <div key={a.artifactId} data-testid={`cloak-tm-artifact-${a.artifactId}`} className="space-y-1.5 rounded border border-hairline bg-card px-2.5 py-2 text-[12px]">
                         <Row>
                           <div className="min-w-[min(100%,170px)] max-w-full flex-1 [overflow-wrap:anywhere]"><span dir="auto" className="font-medium break-all">{a.fileName}</span> <span className="text-[11px] text-sec break-all">(<bdi dir="ltr">{a.taskId}</bdi> · {a.role})</span> <bdi dir="ltr" className="font-mono-cloak text-[11px] text-sec">sha256:{a.frozenSha256.slice(0, 12)}…</bdi>
-                            <div className="mt-0.5 flex flex-wrap gap-1"><StatusPill tone={a.checkReport.passed ? "green" : a.checkReport.hasUnsupported ? "amber" : "red"}>{a.checkReport.passed ? "Checks passed" : a.checkReport.hasUnsupported ? "Unsupported check" : "Checks failed"}</StatusPill><StatusPill tone={blocked ? "red" : binUnscanned || (leak && !leak.passed) ? "amber" : "green"}>{blocked ? `Leak blocked (${plural(leak!.secretCount, "secret", "secrets")})` : binUnscanned ? "Binary (Unscanned)" : leak && !leak.passed ? `PII warning (${formatCount(leak.piiCount)})` : "Leak scan clean"}</StatusPill><StatusPill tone="blue">{a.verificationLevel}</StatusPill></div>
+                            <div className="mt-0.5 flex flex-wrap gap-1"><StatusPill tone={a.checkReport.passed ? "green" : a.checkReport.hasUnsupported ? "amber" : "red"}>{a.checkReport.passed ? "Checks passed" : a.checkReport.hasUnsupported ? "Unsupported check" : "Checks failed"}</StatusPill><StatusPill tone={blocked ? "red" : binUnscanned || (leak && !leak.passed) ? "amber" : "green"}>{blocked ? `Leak blocked (${plural(leak!.secretCount, "secret", "secrets")})` : binUnscanned ? "Binary (Unscanned)" : leak && !leak.passed ? `PII warning (${formatCount(leak.piiCount)})` : "Leak scan clean"}</StatusPill>{a.metadataScrubbed?.scrubbed && <StatusPill tone="green">Metadata scrubbed ({a.metadataScrubbed.removedFields.length})</StatusPill>}{a.metadataScrubbed?.warning && <StatusPill tone="amber" title={a.metadataScrubbed.warning}>Metadata warning</StatusPill>}<StatusPill tone="blue">{a.verificationLevel}</StatusPill></div>
                           </div>
                           <Btn id={`cloak-tm-submit-${a.artifactId}`} sm disabled={busy || !a.checkReport.passed || blocked} onClick={() => void prepareAndReview({ kind: "submitWork", taskId: a.taskId, workerAddress: walletAddr, artifactId: a.artifactId, body: {}, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 1000 })}>Prepare Submit</Btn>
                         </Row>
@@ -721,6 +762,10 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                   <select className="cloak-input text-[12px]" value={cfg.workerMarginCapBps ?? 5000} disabled={busy} onChange={(e) => void act("update_config", { workerMarginCapBps: Number(e.target.value) }, "Worker margin cap updated")}>
                     <option value={2500}>25% of task reward</option><option value={5000}>50% (Default)</option><option value={7500}>75% of task reward</option><option value={0}>Off (global cap only)</option>
                   </select>
+                </div>
+                <div className="flex flex-wrap items-end gap-2 border-t border-hairline pt-3">
+                  <LabeledInput label="Local Disclosure Review Rule ($0 · advisory only)" placeholder="e.g. Flag anything revealing internal pricing weights or unpublished proofs" testId="cloak-tm-disclosure-rule" cls="min-w-[min(100%,220px)] flex-1" value={form.disclosureRule} onChange={(v) => setF({ disclosureRule: v })} />
+                  <Btn sm disabled={busy} onClick={() => { clearDirty("disclosureRule"); void act("update_config", { disclosureReviewRule: form.disclosureRule.trim() || null }, "Disclosure review rule saved"); }}>Save Rule</Btn>
                 </div>
                 <ToggleRow bordered testId="cloak-tm-toggle-testnet" title="Base Sepolia Testnet (84532)" description="Default is Base Mainnet (8453 · api.taskmarket.dev). Enable only for testnet testing." checked={cfg.chainId === 84532 || cfg.chainId === 42431} disabled={busy} onChange={(v) => void act("update_config", { chainId: v ? 84532 : 8453 }, v ? "Switched to Base Sepolia testnet" : "Switched to Base Mainnet")} />
                 <div className="space-y-3 border-t border-hairline pt-3">
@@ -922,12 +967,29 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
               { label: "Idempotency key", value: liveReviewOp.idempotencyKey, mono: true },
               { label: "Tx hash", value: liveReviewOp.paymentTxHash, mono: true, show: Boolean(liveReviewOp.paymentTxHash) },
             ]} /></SubtlePanel>
+            {reviewArt?.metadataScrubbed?.scrubbed && <StatusPill tone="green">Metadata scrubbed: {reviewArt.metadataScrubbed.removedFields.join(", ")}</StatusPill>}
+            {reviewArt?.metadataScrubbed?.warning && <AlertBanner tone="warn" title="Metadata scrubber notice"><p dir="auto">{reviewArt.metadataScrubbed.warning}</p></AlertBanner>}
             {reviewHasOverlap && reviewArt?.leakScan?.corpusOverlapHits && (
               <AlertBanner tone="warn" title="Private-doc overlap detected in deliverable">
                 <p dir="auto">{reviewArt.leakScan.corpusOverlapHits.map((h) => `${h.sourceLabel} (${h.matchedWords}w)`).join(", ")}</p>
                 {reviewArt.leakScan.advisoryDisclaimer && <p dir="auto" className="mt-1 text-[11px] text-sec">{reviewArt.leakScan.advisoryDisclaimer}</p>}
                 <label className="mt-1.5 flex items-center gap-2 text-[12px] cursor-pointer"><input type="checkbox" checked={overlapAck} onChange={(e) => setOverlapAck(e.target.checked)} /><span>I reviewed this overlap and confirm the deliverable is safe to publish.</span></label>
               </AlertBanner>
+            )}
+            {(liveReviewOp.kind === "createTask" || Boolean(reviewArt)) && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Btn sm disabled={advisoryBusy} onClick={() => void handleRunAdvisoryReview(liveReviewOp)}>{advisoryBusy ? "Running Local Review…" : "Run Local Disclosure Review ($0)"}</Btn>
+                  <span className="text-[11px] text-sec">Loopback local model only · never cloud</span>
+                </div>
+                {advisoryReview && (
+                  <AlertBanner tone={advisoryReview.flagged ? "warn" : "ok"} title={advisoryReview.flagged ? `Advisory Local Reviewer Flagged Concerns (${advisoryReview.modelId})` : `Advisory Local Reviewer Spotted No Violations (${advisoryReview.modelId})`}>
+                    <p dir="auto">{advisoryReview.summary}</p>
+                    {advisoryReview.concerns.length > 0 && <ul className="mt-1 list-disc pl-4 text-[11.5px]">{advisoryReview.concerns.map((c, i) => <li key={i}>{c}</li>)}</ul>}
+                    <p dir="auto" className="mt-1 text-[10.5px] text-sec">{advisoryReview.advisoryDisclaimer}</p>
+                  </AlertBanner>
+                )}
+              </div>
             )}
             {needsOwnerGate && (
               <SubtlePanel className="space-y-2">

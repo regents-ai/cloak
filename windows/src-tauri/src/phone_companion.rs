@@ -191,7 +191,7 @@ impl PhoneCompanionRuntime {
             loop { companion.wake.notified().await; companion.drain_pending_callbacks(&runtime).await; if let Some(emit) = companion.emit_callback.get() { emit(); } }
         });
     }
-    async fn run_if_running(self: &Arc<Self>, payload: Value) -> Option<Value> {
+    pub(crate) async fn run_if_running(self: &Arc<Self>, payload: Value) -> Option<Value> {
         if !self.is_helper_running() { return None; }
         let c = Arc::clone(self);
         tokio::task::spawn_blocking(move || c.exchange_with_helper(&payload, false)).await.ok()?.ok()

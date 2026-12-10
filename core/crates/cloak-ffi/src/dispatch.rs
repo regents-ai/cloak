@@ -1206,8 +1206,9 @@ fn dispatch_taskmarket_ops_and_companion(op: &str, params: Value) -> FfiResult {
         "taskmarket.terms_bounds" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, chain_id: Option<u64>); let c = open(p.data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?; ffi_runtime().block_on(adp.terms_bounds(p.chain_id.or(Some(c.config.chain_id)))).map_err(tm_err) }
         "taskmarket.reset_corrupt_spend_ledger" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>, #[serde(default)] carry_forward_spent_today_micro_usd: u64); let mut c = open_with_ledger(p.data_dir, p.spend_ledger_path)?; c.acknowledge_and_reset_corrupt_spend_ledger(p.carry_forward_spent_today_micro_usd).map_err(tm_err)?; val(c.snapshot()) }
         "taskmarket.stage_and_check_artifact" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: Option<String>, #[serde(default)] checks: Vec<TaskCheckSpec>);
-            val(open(p.data_dir)?.stage_artifact(&p.task_id, &p.source_path, &p.file_name, &p.mime_type, p.role.as_deref().unwrap_or("final"), &p.checks).map_err(tm_err)?)
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: Option<String>, #[serde(default)] checks: Vec<TaskCheckSpec>, scrub_metadata: Option<bool>, #[serde(default)] private_corpus: Vec<[String; 2]>);
+            let corpus: Vec<(String, String)> = p.private_corpus.into_iter().map(|[l, d]| (l, d)).collect();
+            val(open(p.data_dir)?.stage_artifact_with_options(&p.task_id, &p.source_path, &p.file_name, &p.mime_type, p.role.as_deref().unwrap_or("final"), &p.checks, p.scrub_metadata.unwrap_or(true), &corpus).map_err(tm_err)?)
         }
         "taskmarket.poll_events" => {
             let p = ffi_params!(default params; data_dir: Option<PathBuf>, #[serde(default)] tracked_task_ids: Vec<String>, caller_auth: Option<CallerAuth>);
@@ -1222,16 +1223,37 @@ fn dispatch_taskmarket_ops_and_companion(op: &str, params: Value) -> FfiResult {
             Ok(taskmarket_agent_config_snippet(port))
         }
         "taskmarket.mcp_call" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, name: String, #[serde(default)] arguments: Value, caller_label: Option<String>, #[serde(default)] is_remote: bool, security_profile: Option<SecurityProfile>, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<String>);
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, name: String, #[serde(default)] arguments: Value, caller_label: Option<String>, #[serde(default)] is_remote: bool, security_profile: Option<SecurityProfile>, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<String>, #[serde(default)] private_corpus: Vec<[String; 2]>);
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
             let ctx = cloak_core::TaskmarketMcpContext {
                 caller_label: p.caller_label,
                 is_remote: p.is_remote,
                 runtime_sync: p.security_profile.map(|sp| (sp, p.tor_socks_port, p.tor_socks_unix_path)),
-                private_corpus: Vec::new(),
+                private_corpus: p.private_corpus.into_iter().map(|[l, d]| (l, d)).collect(),
             };
             ffi_runtime().block_on(cloak_core::dispatch_taskmarket_mcp_tool_with_context(&dir, &p.name, &p.arguments, &ctx))
                 .map_err(|(_st, code, msg)| FfiError::new(code, msg))
+        }
+        "taskmarket.register_margin_budget" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, task_id: String, reward_micro_usd: u64, margin_cap_bps: u16, harness_id: Option<String>);
+            val(cloak_core::register_task_margin_budget(&p.data_dir.unwrap_or_else(default_data_dir), &p.task_id, p.reward_micro_usd, p.margin_cap_bps, p.harness_id.as_deref()).map_err(tm_err)?)
+        }
+        "taskmarket.check_margin_budget" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, task_id: String, estimated_micro_usd: u64);
+            Ok(json!({ "check": cloak_core::check_task_margin_budget(&p.data_dir.unwrap_or_else(default_data_dir), &p.task_id, p.estimated_micro_usd) }))
+        }
+        "taskmarket.record_cloud_spend" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, task_id: String, spent_micro_usd: u64, harness_id: Option<String>);
+            cloak_core::record_task_cloud_spend(&p.data_dir.unwrap_or_else(default_data_dir), &p.task_id, p.spent_micro_usd, p.harness_id.as_deref());
+            Ok(json!({ "ok": true }))
+        }
+        "taskmarket.run_local_disclosure_review" => {
+            let p = ffi_params!(params; base_url: String, model_id: String, draft_text: String, user_rule: String);
+            val(ffi_runtime().block_on(cloak_core::run_local_disclosure_review(&p.base_url, &p.model_id, &p.draft_text, &p.user_rule)).map_err(tm_err)?)
+        }
+        "taskmarket.prepare_companion_approval" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid);
+            Ok(json!({ "approval": open(p.data_dir)?.enqueue_companion_approval_for_op(p.op_id).map_err(tm_err)? }))
         }
         "taskmarket.companion_status" => {
             let p = ffi_params!(default params; data_dir: Option<PathBuf>, security_profile: Option<SecurityProfile>, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<String>, active_model: Option<String>, #[serde(default)] paused_by_qos: bool);

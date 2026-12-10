@@ -15,9 +15,11 @@ final class Notifier {
     private(set) var permission = Permission.undecided
     private(set) var lastError: String?
     @ObservationIgnored var onOpen: ((UUID?) -> Void)?
+    @ObservationIgnored var onOpenTaskmarket: ((String?) -> Void)?
     @ObservationIgnored private let delegate = Delegate()
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "notices")
     nonisolated private static let chatKey = "chat"
+    nonisolated private static let taskmarketOpKey = "taskmarketOp"
 
     private var center: UNUserNotificationCenter? { Bundle.main.bundleIdentifier == nil ? nil : .current() }
     private init() {}
@@ -52,14 +54,18 @@ final class Notifier {
     }
 
     @discardableResult
-    func deliver(id: String, title: String, body: String = "", chat: UUID? = nil, at date: Date? = nil, category: Category = .general, bypassCategoryFilter: Bool = false) async -> String? {
-        guard bypassCategoryFilter || AppSettings.standard.shouldNotify(category) else { return nil }
+    func deliver(id: String, title: String, body: String = "", chat: UUID? = nil, taskmarketOpID: String? = nil, at date: Date? = nil, category: Category = .general, bypassCategoryFilter: Bool = false) async -> String? {
+        let effectiveCategory: Category = (category == .general && taskmarketOpID != nil) ? .work : category
+        guard bypassCategoryFilter || AppSettings.standard.shouldNotify(effectiveCategory) else { return nil }
         guard let center else { return "Notifications require an app bundle identifier." }
         await refresh()
         guard permission == .allowed else { return lastError ?? "Notifications aren't enabled in System Settings." }
         let content = UNMutableNotificationContent()
         content.title = title; content.body = body; content.sound = AppSettings.standard.notifySound ? .default : nil
-        if let chat { content.userInfo = [Self.chatKey: chat.uuidString] }
+        var info: [AnyHashable: Any] = [:]
+        if let chat { info[Self.chatKey] = chat.uuidString }
+        if let taskmarketOpID { info[Self.taskmarketOpKey] = taskmarketOpID }
+        if !info.isEmpty { content.userInfo = info }
         let trigger = date.map {
             UNCalendarNotificationTrigger(dateMatching: Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: $0), repeats: false)
         }
@@ -73,8 +79,8 @@ final class Notifier {
         }
     }
 
-    func post(id: String, title: String, body: String = "", chat: UUID? = nil, at date: Date? = nil, category: Category = .general) {
-        Task { _ = await deliver(id: id, title: title, body: body, chat: chat, at: date, category: category) }
+    func post(id: String, title: String, body: String = "", chat: UUID? = nil, taskmarketOpID: String? = nil, at date: Date? = nil, category: Category = .general) {
+        Task { _ = await deliver(id: id, title: title, body: body, chat: chat, taskmarketOpID: taskmarketOpID, at: date, category: category) }
     }
 
     func removePending(_ ids: [String]) { center?.removePendingNotificationRequests(withIdentifiers: ids) }
@@ -90,7 +96,12 @@ final class Notifier {
         }
 
         func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-            let chat = (response.notification.request.content.userInfo[Notifier.chatKey] as? String).flatMap(UUID.init(uuidString:))
+            let info = response.notification.request.content.userInfo
+            if let opID = info[Notifier.taskmarketOpKey] as? String {
+                await MainActor.run { Notifier.shared.onOpenTaskmarket?(opID) }
+                return
+            }
+            let chat = (info[Notifier.chatKey] as? String).flatMap(UUID.init(uuidString:))
             await MainActor.run { Notifier.shared.onOpen?(chat) }
         }
     }

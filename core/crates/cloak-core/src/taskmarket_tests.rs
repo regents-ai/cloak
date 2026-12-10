@@ -554,3 +554,56 @@ async fn quarantined_submission_inspection_and_worker_margin_guard_attribution()
     assert_eq!(lb[0].harness_id.as_deref(), Some("claude-code"));
     assert_eq!(lb[0].total_net_profit_micro_usd, 7_995_000);
 }
+
+#[tokio::test]
+async fn wave1_metadata_scrubbing_rag_corpus_overlap_local_review_and_companion_push() {
+    let png_chunk = |tag: &[u8; 4], data: &[u8]| -> Vec<u8> { let mut c = (data.len() as u32).to_be_bytes().to_vec(); c.extend_from_slice(tag); c.extend_from_slice(data); c.extend_from_slice(&[0; 4]); c };
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (t, d) in [(b"IHDR", [0u8; 13].as_slice()), (b"tEXt", b"Author\0Alice"), (b"eXIf", b"GPS-42.0"), (b"IEND", b"")] { png.extend_from_slice(&png_chunk(t, d)); }
+    let (clean_png, rep_png) = scrub_deliverable_metadata(&png, "image/png", "chart.png");
+    assert!(rep_png.scrubbed && rep_png.format == "png" && rep_png.removed_fields.contains(&"eXIf".into()) && rep_png.removed_fields.contains(&"tEXt".into()));
+    assert!(!clean_png.windows(5).any(|w| w == b"Alice") && clean_png.windows(4).any(|w| w == b"IHDR") && clean_png.windows(4).any(|w| w == b"IEND"));
+    let jpg = [0xFFu8, 0xD8, 0xFF, 0xE1, 0x00, 0x08, b'E', b'x', b'i', b'f', 0, 0, 0xFF, 0xFE, 0x00, 0x07, b's', b'e', b'c', b'r', b't', 0xFF, 0xDA, 0x01, 0x02, 0xFF, 0xD9];
+    let (clean_jpg, rep_jpg) = scrub_deliverable_metadata(&jpg, "image/jpeg", "photo.jpg");
+    assert!(rep_jpg.scrubbed && rep_jpg.format == "jpeg" && rep_jpg.removed_fields.len() == 2 && !clean_jpg.windows(4).any(|w| w == b"Exif") && clean_jpg.ends_with(&[0xFF, 0xDA, 0x01, 0x02, 0xFF, 0xD9]));
+    let pdf = b"%PDF-1.7\n1 0 obj << /Author (Dr. Jane Secret) /Creator (InternalTool) >> endobj\n<x:xmpmeta>SecretXMP</x:xmpmeta>\n%%EOF";
+    let (clean_pdf, rep_pdf) = scrub_deliverable_metadata(pdf, "application/pdf", "paper.pdf");
+    assert!(clean_pdf.len() == pdf.len() && rep_pdf.scrubbed && !clean_pdf.windows(4).any(|w| w == b"Jane") && !clean_pdf.windows(9).any(|w| w == b"SecretXMP"));
+    let enc_pdf = b"%PDF-1.7\n1 0 obj << /Encrypt 2 0 R /Author (Hidden) >> endobj\n%%EOF";
+    let (unchanged_enc, rep_enc) = scrub_deliverable_metadata(enc_pdf, "application/pdf", "locked.pdf");
+    assert!(!rep_enc.scrubbed && rep_enc.warning.is_some() && unchanged_enc == enc_pdf);
+    let make_zip = |entries: &[(&str, &[u8])]| -> Vec<u8> {
+        let (mut buf, mut cd) = (Vec::new(), Vec::new());
+        for (name, data) in entries {
+            let (off, sz, nb) = (buf.len() as u32, data.len() as u32, name.as_bytes());
+            buf.extend_from_slice(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"); buf.extend_from_slice(&sz.to_le_bytes()); buf.extend_from_slice(&sz.to_le_bytes()); buf.extend_from_slice(&(nb.len() as u16).to_le_bytes()); buf.extend_from_slice(&0u16.to_le_bytes()); buf.extend_from_slice(nb); buf.extend_from_slice(data);
+            cd.extend_from_slice(b"PK\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"); cd.extend_from_slice(&sz.to_le_bytes()); cd.extend_from_slice(&sz.to_le_bytes()); cd.extend_from_slice(&(nb.len() as u16).to_le_bytes()); cd.extend_from_slice(&[0; 12]); cd.extend_from_slice(&off.to_le_bytes()); cd.extend_from_slice(nb);
+        }
+        let (cd_off, cd_sz) = (buf.len() as u32, cd.len() as u32); buf.extend_from_slice(&cd);
+        buf.extend_from_slice(b"PK\x05\x06\x00\x00\x00\x00"); buf.extend_from_slice(&(entries.len() as u16).to_le_bytes()); buf.extend_from_slice(&(entries.len() as u16).to_le_bytes()); buf.extend_from_slice(&cd_sz.to_le_bytes()); buf.extend_from_slice(&cd_off.to_le_bytes()); buf.extend_from_slice(&0u16.to_le_bytes()); buf
+    };
+    let docx = make_zip(&[("word/document.xml", b"<w:document>KeepBody</w:document>"), ("docProps/core.xml", b"<dc:creator>TopSecretAuthor</dc:creator>")]);
+    let (clean_docx, rep_docx) = scrub_deliverable_metadata(&docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "report.docx");
+    assert!(rep_docx.scrubbed && rep_docx.removed_fields.contains(&"docProps/core.xml".into()) && clean_docx.windows(8).any(|w| w == b"KeepBody") && !clean_docx.windows(15).any(|w| w == b"TopSecretAuthor"));
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("patent_vault"); std::fs::create_dir_all(&vault).unwrap();
+    std::fs::write(vault.join("claims.md"), "Our proprietary superconducting quantum annealing calibration coefficient achieves ninety nine percent fidelity under cryogenic load.\n").unwrap();
+    { let mut rag = crate::rag::LocalFolderRagIndex::open(&tmp.path().join("local-rag.sqlite3")).unwrap(); rag.add_and_index_folder(&vault).unwrap(); }
+    std::fs::create_dir_all(tmp.path().join("memory")).unwrap();
+    std::fs::write(tmp.path().join("memory/USER.md"), "Internal codename meridian titanium cobalt sapphire obsidian quartz emerald velocity.\n").unwrap();
+    let mut ctrl = TaskmarketController::open(tmp.path().to_path_buf()).unwrap();
+    ctrl.update_config(TaskmarketConfigPatch { enabled: Some(true), disclosure_review_rule: Some(Some("Never disclose superconducting patent claims.".into())), ..Default::default() }).unwrap();
+    let staged = ctrl.stage_artifact_bytes("t-rag-1", b"Summary: proprietary superconducting quantum annealing calibration coefficient achieves ninety nine percent fidelity.", "summary.txt", "text/plain", "final", &[], &[]).unwrap();
+    assert!(staged.leak_scan.corpus_overlap_hits.iter().any(|h| h.source_label.contains("claims.md")));
+    let draft = ctrl.draft_task_request(DraftTaskRequestInput { title: "Analyze dataset".into(), description: "Background uses internal codename meridian titanium cobalt sapphire obsidian quartz emerald velocity metrics.".into(), reward_micro_usd: 2_000_000, duration_secs: 3600, tags: vec!["data".into()], chain_id: None, mode: None, terms_preset: None, checks: vec![], attachments: vec![] }, Some("codex"), false, tmp.path(), &[]).unwrap();
+    assert!(draft.disclosure_scan.corpus_overlap_hits.iter().any(|h| h.source_label == "USER.md"));
+    assert!(matches!(run_local_disclosure_review("https://api.openai.com/v1", "gpt-4o", "hello", "no secrets").await, Err(TaskmarketError::AuthorizationDenied(_))));
+    let app = axum::Router::new().route("/v1/chat/completions", axum::routing::post(|| async { axum::Json(json!({ "choices": [{ "message": { "content": "{\"flagged\": true, \"summary\": \"Mentions unpublished calibration ratio.\", \"concerns\": [\"superconducting quantum annealing\"]}" } }] })) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+    let review = run_local_disclosure_review(&format!("http://{addr}"), "qwen3-8b", "superconducting quantum annealing", "Never disclose patent claims").await.unwrap(); srv.abort();
+    assert!(review.flagged && review.concerns.len() == 1 && review.advisory_disclaimer.contains("Advisory local second-opinion only"));
+    let op = ctrl.prepare_op_from_agent(PrepareOpRequest { kind: OpKind::SubmitWork, task_id: Some("t-rag-1".into()), worker_address: Some("0x1111111111111111111111111111111111111111".into()), submission_id: None, artifact_id: Some(staged.artifact_id), artifact_ids: vec![], body: json!({}), escrow_micro_usd: 0, fee_ceiling_micro_usd: 5_000 }, "claude-code").unwrap();
+    let first = ctrl.enqueue_companion_approval_for_op(op.op_id).unwrap().expect("companion draft");
+    assert!(first["kind"] == json!("taskmarket_action") && first["summary"].as_str().unwrap_or("").contains("claude-code") && ctrl.enqueue_companion_approval_for_op(op.op_id).unwrap().is_none());
+}

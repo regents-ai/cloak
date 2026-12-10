@@ -96,6 +96,7 @@ struct TaskmarketView: View {
         .task { await store.syncProfileAndLoad() }
         .onChange(of: settings.securityProfile) { _, _ in Task { await store.syncProfileAndLoad() } }
         .onChange(of: supervisor.torSocket) { _, _ in Task { await store.syncProfileAndLoad() } }
+        .onReceive(NotificationCenter.default.publisher(for: .cloakTaskmarketProposalQueued)) { _ in Task { await store.syncProfileAndLoad() } }
         .sheet(item: $store.activeSheet) { sheet in
             switch sheet {
             case .approval(let op): approvalSheet(op); case .inspector(let state): taskInspectorSheet(state); case .postTask: postTaskSheet; case .reviewSubmissions: reviewSubmissionsSheet
@@ -223,10 +224,24 @@ struct TaskmarketView: View {
             Section("My Active Commitments") {
                 ForEach(store.activeCommitments.prefix(5)) { op in
                     if let tid = op.taskId {
+                        let budget = store.snap?.taskBudgets?[tid]
+                        let latestArt = store.snap?.artifacts.last(where: { $0.taskId == tid })
                         HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text(op.approvalSummary).font(.callout.weight(.medium)).lineLimit(1)
                                 Text("Task \(tid) · \(op.phase)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                TMFlowLayout(spacing: 6) {
+                                    if let h = budget?.harnessId ?? op.proposedBy { StatusPill(h, .working, symbol: "cpu") }
+                                    if let b = budget, (b.maxCloudSpendMicroUsd > 0 || b.spentCloudMicroUsd > 0) {
+                                        let hot = b.maxCloudSpendMicroUsd > 0 && b.spentCloudMicroUsd * 5 >= b.maxCloudSpendMicroUsd * 4
+                                        StatusPill("Cloud \(TaskmarketHelpers.formatMicro(b.spentCloudMicroUsd)) / \(b.maxCloudSpendMicroUsd > 0 ? TaskmarketHelpers.formatMicro(b.maxCloudSpendMicroUsd) : "uncapped")", hot ? .attention : .ready)
+                                    }
+                                    if let art = latestArt {
+                                        let okN = art.checkReport.results.filter { $0.status == "passed" }.count
+                                        StatusPill("Checks \(okN)/\(art.checkReport.results.count)", art.checkReport.passed ? .ready : .blocked)
+                                        if art.metadataScrubbed?.scrubbed == true { StatusPill("Metadata Scrubbed", .ready) }
+                                    }
+                                }
                             }
                             Spacer()
                             Button("Stage Deliverable…") { Task { await store.stageForCommittedTask(tid) } }.buttonStyle(.cloakProminent).controlSize(.small)
@@ -257,6 +272,7 @@ struct TaskmarketView: View {
                 Spacer(minLength: 8)
                 Button("Pick File & Check…") { Task { await store.pickAndStageArtifact() } }.buttonStyle(.cloakPush).controlSize(.small).fixedSize().disabled(store.stageTaskID.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            Toggle("Strip file metadata (EXIF, PDF author, DOCX docProps) from staged copy before hashing", isOn: $store.stageScrubMetadata).toggleStyle(.checkbox).font(.caption)
             let allArts = store.snap?.artifacts ?? []
             if allArts.isEmpty { Text("No deliverables staged yet. Pick a local output file to freeze its SHA-256 + keccak256 digest and run PrivacyShield leak checks before proposing submission.").font(.caption).foregroundStyle(.secondary) }
             else {
@@ -266,7 +282,10 @@ struct TaskmarketView: View {
                         TMFlowLayout(spacing: 6) {
                             Text(art.fileName).font(.callout.weight(.medium)); StatusPill(art.role, .off)
                             StatusPill(art.checkReport.passed ? "Checks Passed" : (art.checkReport.hasUnsupported ? "Unsupported" : "Checks Failed"), art.checkReport.passed ? .ready : .blocked)
-                            leakBadge(art.leakScan); StatusPill(art.verificationLevel, .working)
+                            leakBadge(art.leakScan)
+                            if let ms = art.metadataScrubbed, ms.scrubbed { StatusPill("Metadata Scrubbed (\(ms.removedFields.count))", .ready) }
+                            else if let w = art.metadataScrubbed?.warning, !w.isEmpty { StatusPill("Metadata Warning", .attention) }
+                            StatusPill(art.verificationLevel, .working)
                             Button("Prepare Submit") { Task { await store.prepareOp(kind: "submitWork", taskID: art.taskId, worker: store.walletAddr, artifactID: art.artifactId, bodyJSON: "{}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.actionFeeUSD)) } }.buttonStyle(.cloakPush).controlSize(.small).disabled(!art.checkReport.passed || art.leakScan.secretCount > 0)
                         }
                         Text("Task \(art.taskId) · \(TaskmarketHelpers.formatCount(art.sizeBytes)) B · sha256 \(art.frozenSha256.prefix(16))…").font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -420,6 +439,13 @@ struct TaskmarketView: View {
                 Picker("Worker Cloud Margin Cap", selection: Binding(get: { Int(store.snap?.config.workerMarginCapBps ?? 5000) }, set: { v in Task { await store.patchConfig(workerMarginCapBps: UInt16(v)) } })) {
                     Text("25% of task reward").tag(2500); Text("50% (Default)").tag(5000); Text("75% of task reward").tag(7500); Text("Off (global cap only)").tag(0)
                 }.pickerStyle(.menu).labelsHidden().fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Local Disclosure Review Rule ($0 · advisory only)").font(.caption2).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    TextField("", text: $store.disclosureRuleText, prompt: Text("e.g. Flag anything revealing internal pricing weights or unpublished proofs")).labelsHidden().textFieldStyle(.roundedBorder)
+                    Button("Save Rule") { Task { await store.patchConfig(disclosureReviewRule: .some(TaskmarketHelpers.nonEmpty(store.disclosureRuleText))) } }.buttonStyle(.cloakPush).controlSize(.small).fixedSize()
+                }
             }
             Toggle(isOn: Binding(get: { store.isBaseSepoliaTesting }, set: { v in Task { await store.setBaseSepoliaTesting(v) } })) { VStack(alignment: .leading, spacing: 2) { Text("Base Sepolia Testnet"); Text("Default is Base Mainnet (8453 · api.taskmarket.dev). Enable to switch to Base Sepolia (84532) for testing.").font(.caption).foregroundStyle(.secondary) } }.toggleStyle(.switch).accessibilityIdentifier("cloak.taskmarket.toggleTestnet")
             LabeledContent("Legal Terms") {
@@ -786,7 +812,12 @@ struct TaskmarketView: View {
                     if needsBio { Label("Touch ID or macOS password authentication will be requested before approving.", systemImage: "touchid").font(.caption).foregroundStyle(.blue) }
                     if let art = linkedArt {
                         Text("Frozen SHA-256: \(art.frozenSha256)").font(.caption2.monospaced()).textSelection(.enabled)
-                        TMFlowLayout(spacing: 6) { StatusPill(art.checkReport.passed ? "Checks Passed" : "Checks Failed", art.checkReport.passed ? .ready : .blocked); leakBadge(art.leakScan) }
+                        TMFlowLayout(spacing: 6) {
+                            StatusPill(art.checkReport.passed ? "Checks Passed" : "Checks Failed", art.checkReport.passed ? .ready : .blocked)
+                            leakBadge(art.leakScan)
+                            if let ms = art.metadataScrubbed, ms.scrubbed { StatusPill("Metadata Scrubbed: \(ms.removedFields.joined(separator: ", "))", .ready) }
+                            else if let w = art.metadataScrubbed?.warning, !w.isEmpty { StatusPill(w, .attention) }
+                        }
                         if blockedByLeak { Label("Blocked by Private Data Mask: \(art.leakScan.findings.joined(separator: ", "))", systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(.red) }
                         else if art.leakScan.isBinaryUnscanned { Label("Binary artifact was NOT text-scanned — inspect manually before approving.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
                         if let terms = art.leakScan.privateTermHits, !terms.isEmpty { Label("Private words matched: \(terms.joined(separator: ", "))", systemImage: "eye.trianglebadge.exclamationmark").font(.caption).foregroundStyle(.orange) }
@@ -795,6 +826,22 @@ struct TaskmarketView: View {
                             Toggle("I reviewed the private-doc overlap above and confirm this deliverable is safe to publish.", isOn: Binding(get: { overlapConfirmedOpID == op.opId }, set: { overlapConfirmedOpID = $0 ? op.opId : nil })).toggleStyle(.checkbox).font(.caption)
                         }
                         if let disc = art.leakScan.advisoryDisclaimer, !disc.isEmpty { Text(disc).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    }
+                    if op.kind == "createTask" || linkedArt != nil {
+                        HStack(spacing: 8) {
+                            Button(store.advisoryReviewLoading ? "Running Local Review…" : "Run Local Disclosure Review ($0)") {
+                                Task { await store.runAdvisoryDisclosureReview(for: op, linkedArtifact: linkedArt) }
+                            }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.advisoryReviewLoading)
+                            Text("Loopback local model only · never cloud").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if store.advisoryReviewOpID == op.opId, let rev = store.advisoryReview {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(rev.flagged ? "Advisory Local Reviewer Flagged Concerns (\(rev.modelId))" : "Advisory Local Reviewer Spotted No Rule Violations (\(rev.modelId))", systemImage: rev.flagged ? "exclamationmark.bubble.fill" : "checkmark.bubble.fill").font(.caption.weight(.semibold)).foregroundStyle(rev.flagged ? .orange : .green)
+                                Text(rev.summary).font(.caption).fixedSize(horizontal: false, vertical: true)
+                                ForEach(rev.concerns, id: \.self) { c in Text("• \(c)").font(.caption2).foregroundStyle(.orange) }
+                                Text(rev.advisoryDisclaimer).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background((rev.flagged ? Color.orange : Color.green).opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                        }
                     }
                 }
             }; Divider()

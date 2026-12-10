@@ -363,4 +363,35 @@ public extension CloakFFI {
         if let argsObj = try? JSONSerialization.jsonObject(with: argumentsJSON) { obj["arguments"] = argsObj }
         return try invokeRawJSONData("local_ai.mcp_dispatch", rawParamsJSON: String(data: try JSONSerialization.data(withJSONObject: obj), encoding: .utf8) ?? "{}")
     }
+    struct TaskMarginCheckDTO: Decodable, Sendable {
+        public let taskId: String; public let allowed: Bool
+        public let remainingMicroUsd, maxCloudSpendMicroUsd, spentCloudMicroUsd: UInt64; public let reason: String?
+    }
+    struct AdvisoryDisclosureReviewDTO: Decodable, Sendable {
+        public let flagged: Bool; public let concerns: [String]; public let summary, modelId, advisoryDisclaimer: String
+    }
+    static func registerTaskMarginBudget(dataDir: String, taskID: String, rewardMicroUSD: UInt64, marginCapBps: UInt16, harnessID: String? = nil) throws {
+        struct R: Encodable { let dataDir, taskId: String; let rewardMicroUsd: UInt64; let marginCapBps: UInt16; let harnessId: String? }
+        let _: EmptyObj = try invoke("taskmarket.register_margin_budget", params: R(dataDir: dataDir, taskId: taskID, rewardMicroUsd: rewardMicroUSD, marginCapBps: marginCapBps, harnessId: harnessID))
+    }
+    static func checkTaskMarginBudget(dataDir: String, taskID: String, estimatedMicroUSD: UInt64) throws -> TaskMarginCheckDTO? {
+        struct R: Encodable { let dataDir, taskId: String; let estimatedMicroUsd: UInt64 }
+        struct O: Decodable { let check: TaskMarginCheckDTO? }
+        return try (invoke("taskmarket.check_margin_budget", params: R(dataDir: dataDir, taskId: taskID, estimatedMicroUsd: estimatedMicroUSD)) as O).check
+    }
+    static func recordTaskCloudSpend(dataDir: String, taskID: String, spentMicroUSD: UInt64, harnessID: String? = nil) throws {
+        struct R: Encodable { let dataDir, taskId: String; let spentMicroUsd: UInt64; let harnessId: String? }
+        let _: EmptyObj = try invoke("taskmarket.record_cloud_spend", params: R(dataDir: dataDir, taskId: taskID, spentMicroUsd: spentMicroUSD, harnessId: harnessID))
+    }
+    static func runLocalDisclosureReview(baseURL: String, modelID: String, draftText: String, userRule: String) throws -> AdvisoryDisclosureReviewDTO {
+        struct R: Encodable { let baseUrl, modelId, draftText, userRule: String }
+        return try invoke("taskmarket.run_local_disclosure_review", params: R(baseUrl: baseURL, modelId: modelID, draftText: draftText, userRule: userRule))
+    }
+    static func prepareTaskmarketCompanionApprovalData(dataDir: String, opID: String) throws -> Data? {
+        let req = try JSONSerialization.data(withJSONObject: ["dataDir": dataDir, "opId": opID])
+        let raw = try invokeRawJSONData("taskmarket.prepare_companion_approval", rawParamsJSON: String(decoding: req, as: UTF8.self))
+        guard let obj = try JSONSerialization.jsonObject(with: raw) as? [String: Any], let appObj = obj["approval"], !(appObj is NSNull) else { return nil }
+        return try JSONSerialization.data(withJSONObject: appObj)
+    }
+    private struct EmptyObj: Decodable {}
 }

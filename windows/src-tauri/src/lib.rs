@@ -271,11 +271,11 @@ pub struct CloakRuntime {
     pub(crate) neural_pii: Arc<cloak_core::NeuralPiiManager>, pub(crate) supertonic_voice: Arc<supertonic::SupertonicVoiceManager>,
     pub(crate) memory_governor: Arc<cloak_core::MemoryGovernor>, kv_cache: Mutex<Arc<EncryptedKvCache>>,
     pub(crate) mesh_peers: cloak_door::MeshPeerRegistry, user_overrides_path: PathBuf,
-    expiry_schedule: expiry_care::ExpiryScheduleTracker, pub(crate) regents_account: regents_account::RegentsAccountRuntime,
+    expiry_schedule: expiry_care::ExpiryScheduleTracker, pub(crate) regents_account: Arc<regents_account::RegentsAccountRuntime>,
     pub(crate) phone_companion: Arc<phone_companion::PhoneCompanionRuntime>,
     pub(crate) tempo_gate: Arc<tokio::sync::Mutex<()>>, pub(crate) surplus_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) venice_top_up_gate: Arc<tokio::sync::Mutex<()>>, pub(crate) cctp_mint_gate: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) taskmarket_gate: Arc<tokio::sync::Mutex<()>>, app_handle: std::sync::OnceLock<AppHandle>, vm_memory_reclaimed: AtomicBool,
+    pub(crate) taskmarket_gate: Arc<tokio::sync::Mutex<()>>, app_handle: Arc<std::sync::OnceLock<AppHandle>>, vm_memory_reclaimed: AtomicBool,
 }
 
 struct AutoReloadNeuralPii(Arc<cloak_core::NeuralPiiManager>);
@@ -428,7 +428,34 @@ impl CloakRuntime {
             let loader = Arc::clone(&neural_pii);
             let _ = std::thread::Builder::new().name("cloak-neural-pii-load".into()).spawn(move || { std::thread::sleep(Duration::from_secs(3)); let _ = loader.refresh_install_state(true); });
         }
-        door_state.set_context_backend(Arc::new(parity_070::TauriContextBackend::new(Arc::clone(&parity), door_state.clone(), Arc::clone(&rag_index)).with_taskmarket_runtime(Arc::clone(&tor_manager), Arc::clone(&taskmarket_gate))));
+        let regents_account = Arc::new(regents_account::RegentsAccountRuntime::open(&data_dir));
+        let phone_companion = Arc::new(phone_companion::PhoneCompanionRuntime::open(&data_dir));
+        let app_handle: Arc<std::sync::OnceLock<AppHandle>> = Arc::new(std::sync::OnceLock::new());
+        let (ph_app, ph_pc, ph_ra, ph_door, ph_gate, ph_dir) = (Arc::clone(&app_handle), Arc::clone(&phone_companion), Arc::clone(&regents_account), door_state.clone(), Arc::clone(&taskmarket_gate), data_dir.clone());
+        let proposal_hook: Arc<dyn Fn(&Value) + Send + Sync> = Arc::new(move |op: &Value| {
+            if let Some(app) = ph_app.get() { let _ = app.emit("taskmarket-proposal", op); }
+            let Some(op_id_str) = op.get("opId").and_then(Value::as_str).map(str::to_string) else { return; };
+            let Ok(op_uuid) = Uuid::parse_str(&op_id_str) else { return; };
+            let title = op.get("approvalSummary").and_then(Value::as_str).unwrap_or("Taskmarket Action").to_string();
+            let summary = op.get("exactEffect").and_then(Value::as_str).unwrap_or("Approve supervised Taskmarket action").to_string();
+            let (pc, ra, ds, gate, dir) = (Arc::clone(&ph_pc), Arc::clone(&ph_ra), ph_door.clone(), Arc::clone(&ph_gate), ph_dir.clone());
+            tauri::async_runtime::spawn(async move {
+                let draft = {
+                    let _g = gate.lock().await;
+                    cloak_core::TaskmarketController::open(dir).ok().and_then(|mut c| c.enqueue_companion_approval_for_op(op_uuid).ok().flatten())
+                };
+                if let Some(d) = draft { let _ = pc.run_if_running(json!({ "command": "approval-create", "approval": d })).await; }
+                let profile = ds.config().security_profile();
+                if profile == SecurityProfile::PrivateCloud {
+                    let _ = ra.post_inbox_approval(profile, &cloak_core::regents_account::RegentsInboxApprovalRequest {
+                        kind: "cloak_approval".into(), approval_kind: Some("taskmarket_action".into()),
+                        external_id: Some(op_id_str), machine_id: None, machine_name: None,
+                        title, summary, metadata: None, expires_at: None,
+                    }).await;
+                }
+            });
+        });
+        door_state.set_context_backend(Arc::new(parity_070::TauriContextBackend::new(Arc::clone(&parity), door_state.clone(), Arc::clone(&rag_index)).with_taskmarket_runtime(Arc::clone(&tor_manager), Arc::clone(&taskmarket_gate)).with_taskmarket_proposal_hook(proposal_hook)));
         let memory_governor = Arc::new(cloak_core::MemoryGovernor::default());
         memory_governor.set_heavy_idle_timeout(door_state.config().free_memory.after());
         if let Some(gib) = detect_system_memory_gib() { memory_governor.set_memory_budget(gib.saturating_mul(1_073_741_824), if gib >= 24 { 2u64 << 30 } else { 1u64 << 30 }, 0, 2u64 << 30); }
@@ -437,7 +464,7 @@ impl CloakRuntime {
             hyperv_supervisor: Arc::new(HyperVGuestSupervisor::new(&data_dir)), kv_cache: Mutex::new(Arc::new(open_kv_cache_for_dir(&data_dir))),
             mesh_peers: cloak_door::MeshPeerRegistry::open(data_dir.join("mesh-peers.json")), user_overrides_path: home_dir.join(".config").join("regents-cloak").join("models.user.toml"),
             rewording: rewording::Rewording::with_governor(Arc::clone(&memory_governor)), supertonic_voice: Arc::new(supertonic::SupertonicVoiceManager::new(data_dir.join("models").join("supertonic-3"))),
-            regents_account: regents_account::RegentsAccountRuntime::open(&data_dir), phone_companion: Arc::new(phone_companion::PhoneCompanionRuntime::open(&data_dir)),
+            regents_account, phone_companion,
             data_dir, home_dir, door_state, local_upstream, composite_upstream, credentials, rag_index, rag_watcher: Mutex::new(rag_watcher),
             cached_bridge_quotes: Default::default(), bridge_fee_cache: Default::default(), cctp_attestations: Default::default(),
             managed_llama: Arc::new(ManagedLlamaRuntime::new()), tor_manager, helper, zkapi_client: Default::default(), door: Mutex::new(DoorStateDto::Closed),
@@ -446,7 +473,7 @@ impl CloakRuntime {
             guest_tor: Default::default(), chat_turns: Default::default(), chat_identities: Default::default(), downloads: Default::default(),
             model_stop: Default::default(), quick_bar_refusal: Default::default(), update_found: Default::default(), trust_state: Default::default(),
             expiry_nudge: Default::default(), parity, neural_pii, memory_governor, expiry_schedule: Default::default(), tempo_gate, surplus_gate,
-            venice_top_up_gate, cctp_mint_gate: Arc::new(tokio::sync::Mutex::new(())), taskmarket_gate, app_handle: std::sync::OnceLock::new(), vm_memory_reclaimed: AtomicBool::new(false),
+            venice_top_up_gate, cctp_mint_gate: Arc::new(tokio::sync::Mutex::new(())), taskmarket_gate, app_handle, vm_memory_reclaimed: AtomicBool::new(false),
         }
     }
 
@@ -3040,7 +3067,9 @@ enum TaskmarketCmd {
     AckNotifications { #[serde(default)] ids: Vec<String> },
     TermsBounds { chain_id: Option<u64> },
     ResetCorruptSpendLedger { #[serde(default)] carry_forward_spent_today_micro_usd: u64 },
-    StageAndCheckArtifact { task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: Option<String>, #[serde(default)] checks: Vec<cloak_core::TaskCheckSpec> },
+    StageAndCheckArtifact { task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: Option<String>, #[serde(default)] checks: Vec<cloak_core::TaskCheckSpec>, scrub_metadata: Option<bool> },
+    RegisterMarginBudget { task_id: String, reward_micro_usd: u64, margin_cap_bps: Option<u16>, harness_id: Option<String> },
+    RunLocalDisclosureReview { base_url: Option<String>, model_id: Option<String>, draft_text: String, user_rule: Option<String> },
     PollEvents { #[serde(default)] tracked_task_ids: Vec<String>, caller_auth: Option<cloak_core::CallerAuth> },
 }
 
@@ -3225,7 +3254,27 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
         TaskmarketCmd::AckNotifications { ids } => Ok(json!({ "cleared": c.acknowledge_notifications(&ids)?, "snapshot": taskmarket_snapshot_json(&c)? })),
         TaskmarketCmd::TermsBounds { chain_id } => Ok(c.build_adapter(0)?.terms_bounds(chain_id.or(Some(c.config.chain_id))).await?),
         TaskmarketCmd::ResetCorruptSpendLedger { carry_forward_spent_today_micro_usd } => { c.acknowledge_and_reset_corrupt_spend_ledger(carry_forward_spent_today_micro_usd)?; taskmarket_snapshot_json(&c) }
-        TaskmarketCmd::StageAndCheckArtifact { task_id, source_path, file_name, mime_type, role, checks } => tm_val(c.stage_artifact(&task_id, &source_path, &file_name, &mime_type, role.as_deref().unwrap_or("final"), &checks)?),
+        TaskmarketCmd::StageAndCheckArtifact { task_id, source_path, file_name, mime_type, role, checks, scrub_metadata } => {
+            let mut corpus: Vec<(String, String)> = cfg.project_profiles.iter()
+                .filter_map(|p| { let b = p.local_notes.trim(); (!b.is_empty()).then(|| (format!("Project: {}", p.name), b.to_string())) })
+                .collect();
+            if cfg.local_use_memory {
+                let (u, m) = local_memory::read_memory_pair(&rt.data_dir, &cfg);
+                if !u.trim().is_empty() { corpus.push(("USER.md".into(), u)); }
+                if !m.trim().is_empty() { corpus.push(("MEMORY.md".into(), m)); }
+            }
+            tm_val(c.stage_artifact_with_options(&task_id, &source_path, &file_name, &mime_type, role.as_deref().unwrap_or("final"), &checks, scrub_metadata.unwrap_or(true), &corpus)?)
+        }
+        TaskmarketCmd::RegisterMarginBudget { task_id, reward_micro_usd, margin_cap_bps, harness_id } => {
+            tm_val(cloak_core::register_task_margin_budget(&rt.data_dir, &task_id, reward_micro_usd, margin_cap_bps.unwrap_or(c.config.worker_margin_cap_bps), harness_id.as_deref())?)
+        }
+        TaskmarketCmd::RunLocalDisclosureReview { base_url, model_id, draft_text, user_rule } => {
+            let llama = rt.managed_llama.status();
+            let eff_url = base_url.filter(|s| !s.trim().is_empty()).or(llama.base_url).or_else(|| cfg.local_server_url.clone()).ok_or_else(|| AppError::Runtime("No local model server is running on 127.0.0.1. Start a local model first to run $0 local disclosure review.".into()))?;
+            let eff_model = model_id.filter(|s| !s.trim().is_empty()).or(llama.model_id).or_else(|| (!cfg.default_model.trim().is_empty()).then(|| cfg.default_model.clone())).unwrap_or_else(|| "local-model".into());
+            let eff_rule = user_rule.filter(|s| !s.trim().is_empty()).or_else(|| c.config.disclosure_review_rule.clone()).ok_or_else(|| AppError::InvalidInput("Set a plain-English Disclosure Review Rule in Wallet & Settings first.".into()))?;
+            tm_val(cloak_core::run_local_disclosure_review(&eff_url, &eff_model, &draft_text, &eff_rule).await?)
+        }
         TaskmarketCmd::PollEvents { tracked_task_ids, caller_auth } => {
             let adp = c.build_adapter(0)?;
             Ok(json!({ "added": c.poll_events(adp.as_ref(), &tracked_task_ids, caller_auth.as_ref()).await?, "snapshot": taskmarket_snapshot_json(&c)? }))

@@ -14,9 +14,10 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     var snap: TMSnapshot?; var walletBalance: TMWalletBalance?; var legalStatus: TMLegalStatus?; var combinedLegalDoc: TMCombinedLegalDocument?; var loadingLegalDoc = false; var actionQueue: [TMActionQueueItem] = []; var notice: String?; var errorText: String?; var activeSheet: TaskmarketSheet?; var selectedSubTab: TaskmarketSubTab = .earn
     private static let tourCompletedKey = "sh.regents.cloak.taskmarket.tourCompleted.v1"
     var hasCompletedTour: Bool { get { UserDefaults.standard.bool(forKey: Self.tourCompletedKey) } set { UserDefaults.standard.set(newValue, forKey: Self.tourCompletedKey) } }
-    private var inFlightCount = 0; private var lastSyncedGrantCategories: String?; private var lastSyncedFeeCapUSD: String?
+    private var inFlightCount = 0; private var lastSyncedGrantCategories: String?; private var lastSyncedFeeCapUSD: String?; private var lastSyncedDisclosureRule: String?
     var isBusy: Bool { inFlightCount > 0 }
-    var torPortText = ""; var showImportWallet = false; var showSwitchWallet = false; var importKeyHex = ""; var cliPathText = ""; var cliWalletDirText = ""; var existingCloakBaseWallets: [ExistingCloakBaseWallet] = []
+    var torPortText = ""; var showImportWallet = false; var showSwitchWallet = false; var importKeyHex = ""; var cliPathText = ""; var cliWalletDirText = ""; var disclosureRuleText = ""; var existingCloakBaseWallets: [ExistingCloakBaseWallet] = []
+    var advisoryReview: CloakFFI.AdvisoryDisclosureReviewDTO?; var advisoryReviewOpID: String?; var advisoryReviewLoading = false
     var allDetectedTools: [DetectedCodingTool] = []; var mcpTools: [DetectedCodingTool] = []; var wiredMcpToolIDs: Set<String> = []; var wiringMcpToolID: String?
     private var autoBrowsedKey: String?
     // Grants & withdrawal pin inputs
@@ -28,7 +29,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     // Review submissions draft
     var reviewTaskID = ""; var reviewSubmissions: [TMSubmissionSummary] = []; var selectedSubmission: TMSubmissionSummary?; var reviewedManifest: TMSubmissionManifest?; var reviewEscrowUSD = "1.00"; var reviewFeeUSD = "0.05"; var reviewFeedback = ""
     // Manual operation & artifact staging draft
-    var manualAction: TaskmarketManualAction = .claimTask; var actionTaskID = ""; var actionWorker = ""; var actionNote = ""; var actionArtifactID = ""; var actionEscrowUSD = "0.00"; var actionFeeUSD = "0.05"; var stageTaskID = ""; var stageCheckKind = "nonEmptyText"; var stageRole: TaskmarketArtifactRole = .final
+    var manualAction: TaskmarketManualAction = .claimTask; var actionTaskID = ""; var actionWorker = ""; var actionNote = ""; var actionArtifactID = ""; var actionEscrowUSD = "0.00"; var actionFeeUSD = "0.05"; var stageTaskID = ""; var stageCheckKind = "nonEmptyText"; var stageRole: TaskmarketArtifactRole = .final; var stageScrubMetadata = true
     // Playbook outcome draft
     var outcomeTaskID = ""; var outcomeCategory = "json-extraction"; var outcomeTags = ""; var outcomeModelID = "inkling-mini-ora-2.6bpw"; var outcomeAdapterID = ""; var outcomeAccepted = true; var outcomeRating = "90"; var outcomeNetUSD = "1.00"; var outcomeBonusUSD = "0.00"; var outcomeCloudUSD = "0.00"; var outcomeFeesUSD = "0.02"; var outcomeSecs = "60"; var outcomeNotes = ""
     init(settings: AppSettings, supervisor: Supervisor) { self.settings = settings; self.supervisor = supervisor; if let cur = settings.answerModel, !cur.isEmpty { self.outcomeModelID = cur } }
@@ -139,11 +140,11 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             if s.networkGate.allowed { await refreshWalletBalance() }
         }
     }
-    @discardableResult func patchConfig(enabled: Bool? = nil, paused: Bool? = nil, workerPaused: Bool? = nil, agentRequesterEnabled: Bool? = nil, maxAgentProposedEscrowMicroUsd: UInt64? = nil, workerMarginCapBps: UInt16? = nil, defaultAgentHarness: String?? = nil, adapter: String? = nil, chainId: UInt64? = nil, requireTor: Bool? = nil, torSocksPort: UInt16?? = nil, torSocksUnixPath: String?? = nil, requireBiometricOnFinancialOps: Bool? = nil, walletAddress: String? = nil, bundledCliPath: String? = nil, bundledCliWalletDir: String? = nil) async -> Bool {
+    @discardableResult func patchConfig(enabled: Bool? = nil, paused: Bool? = nil, workerPaused: Bool? = nil, agentRequesterEnabled: Bool? = nil, maxAgentProposedEscrowMicroUsd: UInt64? = nil, workerMarginCapBps: UInt16? = nil, disclosureReviewRule: String?? = nil, defaultAgentHarness: String?? = nil, adapter: String? = nil, chainId: UInt64? = nil, requireTor: Bool? = nil, torSocksPort: UInt16?? = nil, torSocksUnixPath: String?? = nil, requireBiometricOnFinancialOps: Bool? = nil, walletAddress: String? = nil, bundledCliPath: String? = nil, bundledCliWalletDir: String? = nil) async -> Bool {
         let dir = dataDir; var ok = false
         await runFFI {
-            struct P: Encodable { let dataDir: String; let enabled, paused, workerPaused, agentRequesterEnabled, requireTor, requireBiometricOnFinancialOps: Bool?; let maxAgentProposedEscrowMicroUsd: UInt64?; let workerMarginCapBps: UInt16?; let defaultAgentHarness: String??; let adapter, walletAddress, bundledCliPath, bundledCliWalletDir: String?; let chainId: UInt64?; let torSocksPort: UInt16??; let torSocksUnixPath: String?? }
-            return try CloakFFI.invoke("taskmarket.update_config", params: P(dataDir: dir, enabled: enabled, paused: paused, workerPaused: workerPaused, agentRequesterEnabled: agentRequesterEnabled, requireTor: requireTor, requireBiometricOnFinancialOps: requireBiometricOnFinancialOps, maxAgentProposedEscrowMicroUsd: maxAgentProposedEscrowMicroUsd, workerMarginCapBps: workerMarginCapBps, defaultAgentHarness: defaultAgentHarness, adapter: adapter, walletAddress: walletAddress, bundledCliPath: bundledCliPath, bundledCliWalletDir: bundledCliWalletDir, chainId: chainId, torSocksPort: torSocksPort, torSocksUnixPath: torSocksUnixPath)) as TMSnapshot
+            struct P: Encodable { let dataDir: String; let enabled, paused, workerPaused, agentRequesterEnabled, requireTor, requireBiometricOnFinancialOps: Bool?; let maxAgentProposedEscrowMicroUsd: UInt64?; let workerMarginCapBps: UInt16?; let disclosureReviewRule, defaultAgentHarness: String??; let adapter, walletAddress, bundledCliPath, bundledCliWalletDir: String?; let chainId: UInt64?; let torSocksPort: UInt16??; let torSocksUnixPath: String?? }
+            return try CloakFFI.invoke("taskmarket.update_config", params: P(dataDir: dir, enabled: enabled, paused: paused, workerPaused: workerPaused, agentRequesterEnabled: agentRequesterEnabled, requireTor: requireTor, requireBiometricOnFinancialOps: requireBiometricOnFinancialOps, maxAgentProposedEscrowMicroUsd: maxAgentProposedEscrowMicroUsd, workerMarginCapBps: workerMarginCapBps, disclosureReviewRule: disclosureReviewRule, defaultAgentHarness: defaultAgentHarness, adapter: adapter, walletAddress: walletAddress, bundledCliPath: bundledCliPath, bundledCliWalletDir: bundledCliWalletDir, chainId: chainId, torSocksPort: torSocksPort, torSocksUnixPath: torSocksUnixPath)) as TMSnapshot
         } onSuccess: { applySnapshot($0); notice = "Saved Taskmarket configuration."; ok = true }
         return ok
     }
@@ -151,6 +152,9 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         let prevChain = snap?.config.chainId, prevProfile = snap?.config.securityProfile; snap = s
         if let p = s.config.torSocksPort { torPortText = String(p) }
         cliPathText = s.config.bundledCliPath ?? ""; cliWalletDirText = s.config.bundledCliWalletDir ?? ""
+        let incomingRule = s.config.disclosureReviewRule ?? ""
+        if lastSyncedDisclosureRule == nil || disclosureRuleText == lastSyncedDisclosureRule { disclosureRuleText = incomingRule }
+        lastSyncedDisclosureRule = incomingRule
         let incomingFee = String(format: "%.2f", Double(s.config.grant.rollingFeeAllowanceMicroUsd) / 1_000_000)
         if lastSyncedFeeCapUSD == nil || feeCapUSD == lastSyncedFeeCapUSD { feeCapUSD = incomingFee }
         lastSyncedFeeCapUSD = incomingFee
@@ -301,6 +305,11 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         if let tool = preferredHarnessTool { await launchTaskInAgent(tool, taskID: taskID, rawJSON: rawJSON) }
         else { await workInIsolatedChat(taskID: taskID, rawJSON: rawJSON) }
     }
+    private func registerMarginBudgetIfKnown(taskID: String, harnessID: String?) {
+        guard let reward = browseTasks.first(where: { $0.id == taskID })?.netRewardMicroUsd, reward > 0 else { return }
+        let dir = dataDir, capBps = snap?.config.workerMarginCapBps ?? 5000
+        Task.detached(priority: .utility) { try? CloakFFI.registerTaskMarginBudget(dataDir: dir, taskID: taskID, rewardMicroUSD: reward, marginCapBps: capBps, harnessID: harnessID) }
+    }
     func workInIsolatedChat(taskID: String, rawJSON: String?) async {
         let dir = dataDir
         await runFFI {
@@ -312,6 +321,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
                 return try CloakFFI.invoke("taskmarket.create_isolated_workspace", params: P(dataDir: dir, taskId: taskID)) as TMIsolatedWorkspace
             }
         } onSuccess: { ws in
+            registerMarginBudgetIfKnown(taskID: ws.taskId, harnessID: "cloak-chat")
             activeSheet = nil; notice = "Prepared isolated workspace at \(ws.workspacePath)."; AppDelegate.current?.openLocalChatWithDraft(ws.promptSeed)
         }
     }
@@ -329,6 +339,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             let plan = try CloakFFI.buildHarnessLaunchPlan(toolID: tool.id, toolName: tool.name, toolPath: tool.path, workspacePath: ws.workspacePath, promptSeed: ws.promptSeed, taskID: ws.taskId, doorPort: port)
             return (ws, plan)
         } onSuccess: { ws, plan in
+            registerMarginBudgetIfKnown(taskID: ws.taskId, harnessID: tool.id)
             activeSheet = nil
             if plan.mode == "guiFolder" {
                 let wsURL = URL(fileURLWithPath: ws.workspacePath, isDirectory: true)
@@ -385,13 +396,67 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         if let initialDirectory { panel.directoryURL = initialDirectory }
         let response: NSApplication.ModalResponse = if let win = NSApp.keyWindow { await panel.beginSheetModal(for: win) } else { await panel.begin() }
         guard response == .OK, let url = panel.url else { return }
-        let checkJSON = TaskmarketHelpers.checkSpecJSON(for: stageCheckKind); let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"; let dir = dataDir, tid = stageTaskID.trimmingCharacters(in: .whitespaces); let src = url.path, name = url.lastPathComponent, role = stageRole.rawValue
+        let checkJSON = TaskmarketHelpers.checkSpecJSON(for: stageCheckKind); let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"; let dir = dataDir, tid = stageTaskID.trimmingCharacters(in: .whitespaces); let src = url.path, name = url.lastPathComponent, role = stageRole.rawValue, scrubMeta = stageScrubMetadata
+        let corpus = await buildLocalPrivateCorpus(forFileURL: url)
         await runFFI {
-            struct P: Encodable { let dataDir, taskId, sourcePath, fileName, mimeType, role: String; let checks: CloakFFIRawValue }
-            let _: TMArtifact = try CloakFFI.invoke("taskmarket.stage_and_check_artifact", params: P(dataDir: dir, taskId: tid, sourcePath: src, fileName: name, mimeType: mime, role: role, checks: CloakFFIRawValue(checkJSON))); return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot
+            struct P: Encodable { let dataDir, taskId, sourcePath, fileName, mimeType, role: String; let checks: CloakFFIRawValue; let scrubMetadata: Bool; let privateCorpus: [[String]] }
+            let _: TMArtifact = try CloakFFI.invoke("taskmarket.stage_and_check_artifact", params: P(dataDir: dir, taskId: tid, sourcePath: src, fileName: name, mimeType: mime, role: role, checks: CloakFFIRawValue(checkJSON), scrubMetadata: scrubMeta, privateCorpus: corpus)); return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot
         } onSuccess: {
             applySnapshot($0)
-            notice = "Staged, checked, and leak-scanned \(name) (role: \(role))."
+            notice = "Staged, checked\(scrubMeta ? ", metadata-scrubbed" : ""), and leak-scanned \(name) (role: \(role))."
+        }
+    }
+    private func buildLocalPrivateCorpus(forFileURL url: URL) async -> [[String]] {
+        let d = UserDefaults.standard
+        let mem = AppSettings.localUseMemory(in: d) ? LocalMemoryStore().load(syncHermes: AppSettings.localSyncHermesMemory(in: d)) : .init()
+        let activeProj = AppSettings.activeProjectProfile(in: d)
+        let folders = ProjectProfileResolver.effectiveApprovedFolders(active: activeProj, globalFolders: AppSettings.localApprovedFolders(in: d))
+        let probe = (try? Data(contentsOf: url, options: [.mappedIfSafe])).flatMap { String(data: $0.prefix(8_000), encoding: .utf8) } ?? ""
+        return await Task.detached(priority: .utility) {
+            var docs: [[String]] = []
+            if !mem.user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { docs.append(["USER.md", mem.user]) }
+            if !mem.memory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { docs.append(["MEMORY.md", mem.memory]) }
+            if let p = activeProj, !p.localNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { docs.append(["Project: \(p.name)", p.localNotes]) }
+            let words = probe.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map { $0.lowercased() }.filter { $0.count >= 5 }
+            let q = Array(NSOrderedSet(array: words).compactMap { $0 as? String }.prefix(14)).joined(separator: " ")
+            if !folders.isEmpty && !q.isEmpty {
+                for h in LocalFolderRAGIndex.shared.search(query: q, folders: folders, limit: 12, refreshIndex: false, includeWikilinkNeighbors: false) {
+                    docs.append(["Library: \(h.relativePath)", h.passage])
+                }
+            }
+            return docs
+        }.value
+    }
+    func runAdvisoryDisclosureReview(for op: TMOp, linkedArtifact: TMArtifact?) async {
+        let rule = (snap?.config.disclosureReviewRule ?? disclosureRuleText).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rule.isEmpty else { errorText = "Set a plain-English Disclosure Review Rule in Wallet & Settings first."; return }
+        var draft = op.createTaskDescriptionPreview ?? ""
+        if draft.isEmpty, let art = linkedArtifact {
+            let safeName = String(art.fileName.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") ? $0 : "_" })
+            let stagedURL = URL(fileURLWithPath: dataDir).appending(path: "taskmarket/staging/\(art.artifactId)-\(safeName)")
+            draft = (try? String(contentsOf: stagedURL, encoding: .utf8)) ?? ""
+        }
+        if draft.isEmpty { draft = op.exactEffect }
+        advisoryReviewLoading = true; errorText = nil; defer { advisoryReviewLoading = false }
+        let target: (baseURL: String, modelID: String)? = await {
+            if let ext = AppSettings.externalLocalSelection(in: .standard) { return (ext.baseURL.absoluteString, ext.modelID) }
+            #if DARKBLOOM
+            if let dm = AppDelegate.current?.madeDarkbloomMode, dm.isOn, let ep = dm.localEndpointURL, let mid = dm.activeServingModelIDs.first { return (ep.absoluteString, mid) }
+            #endif
+            if let s = await LocalServerDiscovery.discover(includeAuxiliary: true).first { return (s.baseURL.absoluteString, s.modelID) }
+            return nil
+        }()
+        guard let target else {
+            errorText = "No local OpenAI-compatible model endpoint found on 127.0.0.1. Start a local model server (Ollama / LM Studio / llama-server / Darkbloom) to run $0 local disclosure review."
+            return
+        }
+        let dText = draft
+        let res = await Task.detached(priority: .userInitiated) {
+            Result { try CloakFFI.runLocalDisclosureReview(baseURL: target.baseURL, modelID: target.modelID, draftText: dText, userRule: rule) }
+        }.value
+        switch res {
+        case .success(let review): advisoryReview = review; advisoryReviewOpID = op.opId
+        case .failure(let err): errorText = err.localizedDescription
         }
     }
     // MARK: - Operations (Prepare, Approve, Execute with real SpendPolicy, Cancel, Reconcile)

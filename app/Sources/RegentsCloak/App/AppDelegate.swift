@@ -525,7 +525,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         scopedProject: scoped, ragIndex: .shared,
                         taskmarketDataDir: tmDataDir,
                         taskmarketSecurityProfile: AppSettings.securityProfile(in: d).rawValue,
-                        taskmarketTorSocketProvider: { [weak self] in self?.supervisor.torSocket })
+                        taskmarketTorSocketProvider: { [weak self] in self?.supervisor.torSocket },
+                        onTaskmarketProposal: { [weak self] op in
+                            guard let opID = op["opId"] as? String else { return }
+                            let title = (op["approvalSummary"] as? String) ?? "Taskmarket Approval Needed"
+                            let by = (op["proposedBy"] as? String).map { "\($0): " } ?? ""
+                            let effect = (op["exactEffect"] as? String) ?? "Review and approve with Touch ID in Cloak."
+                            Notifier.shared.post(id: "tm-approval-\(opID)", title: "Taskmarket: \(title)", body: "\(by)\(effect)", taskmarketOpID: opID)
+                            NotificationCenter.default.post(name: .cloakTaskmarketProposalQueued, object: opID)
+                            Task { @MainActor [weak self] in await self?.madeChat?.phone.pushTaskmarketApproval(opID: opID) }
+                        })
                 },
                 remoteMCPPolicy: {
                     let d = UserDefaults.standard
@@ -534,7 +543,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         securityProfile: AppSettings.securityProfile(in: d).rawValue,
                         offlineEnforced: d.bool(forKey: AppSettings.Key.offlineSessionEnforced.rawValue)
                     )
-                }),
+                },
+                taskmarketDataDir: { supportPath }),
             port: { AppSettings.standard.doorPort })
         instance.onSecretTripwire = { prompt in
             guard AppSettings.standard.doorTripwireHUD else { return .block }

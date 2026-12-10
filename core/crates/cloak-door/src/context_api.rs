@@ -104,6 +104,7 @@ pub trait ContextBackend: Send + Sync {
     fn taskmarket_data_dir(&self) -> PathBuf { storage::default_data_dir() }
     fn taskmarket_runtime_context(&self) -> Option<(SecurityProfile, Option<u16>, Option<String>)> { None }
     fn taskmarket_gate(&self) -> Option<Arc<tokio::sync::Mutex<()>>> { None }
+    fn on_taskmarket_proposal(&self, _operation: &Value) {}
 }
 
 pub async fn authorize_scope_grant(
@@ -298,6 +299,7 @@ pub async fn handle_mcp_jsonrpc_scoped(
                                     if !body.is_empty() { private_corpus.push((format!("Project: {}", p.name), body)); }
                                 }
                                 let mem = backend.read_memory();
+                                if !mem.user_md.trim().is_empty() { private_corpus.push(("USER.md".into(), mem.user_md)); }
                                 if !mem.memory_md.trim().is_empty() { private_corpus.push(("MEMORY.md".into(), mem.memory_md)); }
                             }
                             let ctx = cloak_core::TaskmarketMcpContext {
@@ -306,9 +308,16 @@ pub async fn handle_mcp_jsonrpc_scoped(
                                 runtime_sync: backend.taskmarket_runtime_context(),
                                 private_corpus,
                             };
-                            cloak_core::dispatch_taskmarket_mcp_tool_with_context(&backend.taskmarket_data_dir(), n, &args, &ctx)
+                            let res = cloak_core::dispatch_taskmarket_mcp_tool_with_context(&backend.taskmarket_data_dir(), n, &args, &ctx)
                                 .await
-                                .map_err(|(st, code, msg)| DoorFailure::new(StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST), code, msg))
+                                .map_err(|(st, code, msg)| DoorFailure::new(StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST), code, msg));
+                            if n == "cloak_tm_propose_action"
+                                && let Ok(ref val) = res
+                                && let Some(op) = val.get("operation")
+                            {
+                                backend.on_taskmarket_proposal(op);
+                            }
+                            res
                         }
                         Err(e) => Err(e),
                     }
@@ -451,7 +460,7 @@ mod tests {
             }).unwrap();
             c.create_dedicated_wallet().unwrap();
         }
-        struct CorpusBackend { dir: PathBuf }
+        struct CorpusBackend { dir: PathBuf, proposals: std::sync::Mutex<Vec<String>> }
         impl ContextBackend for CorpusBackend {
             fn check_permission(&self, _: Uuid, _: &str, _: ContextPermissionScope) -> PermissionCheckOutcome { PermissionCheckOutcome::NeedsPrompt }
             fn prompt_user<'a>(&'a self, _: Uuid, _: &'a str, _: ContextPermissionScope, _: &'a str) -> BoxFuture<'a, ContextPermissionDecision> {
@@ -473,8 +482,12 @@ mod tests {
             }
             fn search_library(&self, _: &str, _: usize) -> Vec<ContextSearchHit> { vec![] }
             fn taskmarket_data_dir(&self) -> PathBuf { self.dir.clone() }
+            fn on_taskmarket_proposal(&self, op: &Value) {
+                if let Some(id) = op.get("opId").and_then(Value::as_str) { self.proposals.lock().unwrap().push(id.to_string()); }
+            }
         }
-        let b: Arc<dyn ContextBackend> = Arc::new(CorpusBackend { dir: tmp.path().to_path_buf() });
+        let cb = Arc::new(CorpusBackend { dir: tmp.path().to_path_buf(), proposals: std::sync::Mutex::new(Vec::new()) });
+        let b: Arc<dyn ContextBackend> = cb.clone();
 
         // 1. Raw unscanned createTask via MCP MUST fail with draft_required!
         let raw_create = call_mcp(&b, json!({"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"createTask","body":{"description":"raw"},"escrowMicroUsd":1_000_000}}})).await;
@@ -508,6 +521,7 @@ mod tests {
         let proposed = &call_mcp(&b, json!({"jsonrpc":"2.0","id":106,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"createTask","draftId":clean_id,"feeCeilingMicroUsd":5_000}}})).await["result"]["structuredContent"];
         assert_eq!(proposed["operation"]["phase"], json!("prepared"));
         assert!(proposed["operation"]["exactEffect"].as_str().unwrap().contains("PUBLIC TASK"));
+        assert_eq!(cb.proposals.lock().unwrap().len(), 1, "expected on_taskmarket_proposal hook to fire");
 
         // 5. Cloud / Remote agent lease isolation: MUST reject host sourcePath & createWorkspace, MUST allow bounded inlineContent!
         let allow: Vec<String> = cloak_core::REMOTE_MCP_TASKMARKET_READ_TOOLS.iter().chain(cloak_core::REMOTE_MCP_TASKMARKET_PROPOSE_TOOLS.iter()).map(|s| (*s).to_string()).collect();

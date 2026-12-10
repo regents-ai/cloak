@@ -14,6 +14,7 @@ public struct LocalContextSnapshot: Sendable {
     public let taskmarketDataDir: String?
     public let taskmarketSecurityProfile: String?
     public let taskmarketTorSocketProvider: (@MainActor @Sendable () -> String?)?
+    public let onTaskmarketProposal: (@MainActor @Sendable ([String: Any]) -> Void)?
 
     public init(
         approvedFolders: [String] = [], profile: PortableAIProfile = .empty,
@@ -22,14 +23,15 @@ public struct LocalContextSnapshot: Sendable {
         scopedProject: ProjectProfile? = nil, ragIndex: LocalFolderRAGIndex = .shared,
         inboxStore: PrivateInboxStore = .shared,
         taskmarketDataDir: String? = nil, taskmarketSecurityProfile: String? = nil,
-        taskmarketTorSocketProvider: (@MainActor @Sendable () -> String?)? = nil
+        taskmarketTorSocketProvider: (@MainActor @Sendable () -> String?)? = nil,
+        onTaskmarketProposal: (@MainActor @Sendable ([String: Any]) -> Void)? = nil
     ) {
         self.approvedFolders = approvedFolders.map(LocalFolderRAGIndex.canonicalPath).filter { !$0.isEmpty }
         self.profile = profile; self.sharedProfileCategories = sharedProfileCategories
         self.memoryEnabled = memoryEnabled; self.memory = memory; self.scopedProject = scopedProject
         self.ragIndex = ragIndex; self.inboxStore = inboxStore
         self.taskmarketDataDir = taskmarketDataDir; self.taskmarketSecurityProfile = taskmarketSecurityProfile
-        self.taskmarketTorSocketProvider = taskmarketTorSocketProvider
+        self.taskmarketTorSocketProvider = taskmarketTorSocketProvider; self.onTaskmarketProposal = onTaskmarketProposal
     }
 
     public static let empty = LocalContextSnapshot()
@@ -341,6 +343,20 @@ enum LocalContextAPI {
             if let dir = snapshot.taskmarketDataDir, !dir.isEmpty { payload["dataDir"] = dir }
             if let prof = snapshot.taskmarketSecurityProfile, !prof.isEmpty { payload["securityProfile"] = prof }
             if let sock = snapshot.taskmarketTorSocketProvider?(), !sock.isEmpty { payload["torSocksUnixPath"] = sock }
+            if name == "cloak_tm_draft_task_request" || name == "cloak_tm_stage_and_check" {
+                let probeText: String = {
+                    if name == "cloak_tm_draft_task_request" {
+                        return "\((args["title"] as? String) ?? "") \((args["description"] as? String) ?? "")"
+                    }
+                    if let inline = args["inlineContent"] as? String { return String(inline.prefix(8_000)) }
+                    if !isRemote, let p = args["sourcePath"] as? String,
+                       let data = try? Data(contentsOf: URL(fileURLWithPath: p), options: [.mappedIfSafe]),
+                       let txt = String(data: data.prefix(8_000), encoding: .utf8) { return txt }
+                    return ""
+                }()
+                let corpus = await buildPrivateCorpus(probeText: probeText, snapshot: snapshot)
+                if !corpus.isEmpty { payload["privateCorpus"] = corpus }
+            }
             guard let reqData = try? JSONSerialization.data(withJSONObject: payload), let reqJSON = String(data: reqData, encoding: .utf8) else {
                 return .failure(APIError(status: 400, code: "invalid_request", message: "Could not encode Taskmarket MCP arguments."))
             }
@@ -353,12 +369,38 @@ enum LocalContextAPI {
             case .success(let data):
                 let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? ["ok": true]
                 pc.appendOutcomeAudit(appID: app.id, appName: app.name, endpoint: endpoint, scope: scope, purpose: purpose, detail: "Invoked \(name).")
+                if name == "cloak_tm_propose_action", let op = obj["operation"] as? [String: Any] {
+                    snapshot.onTaskmarketProposal?(op)
+                }
                 return .success(obj)
             case .failure(let err):
                 let status = (err.code == "permission_forbidden" || err.code == "taskmarket_disabled") ? 403 : 400
                 return .failure(APIError(status: status, code: err.code, message: err.message))
             }
         }
+    }
+
+    private static func buildPrivateCorpus(probeText: String, snapshot: LocalContextSnapshot) async -> [[String]] {
+        var docs: [[String]] = []
+        let userMd = snapshot.memory.user.trimmingCharacters(in: .whitespacesAndNewlines)
+        let memMd = snapshot.memory.memory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !userMd.isEmpty { docs.append(["USER.md", userMd]) }
+        if !memMd.isEmpty { docs.append(["MEMORY.md", memMd]) }
+        if let proj = snapshot.scopedProject {
+            let notes = proj.localNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !notes.isEmpty { docs.append(["Project: \(proj.name)", notes]) }
+        }
+        let folders = snapshot.approvedFolders
+        let words = probeText.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map { $0.lowercased() }.filter { $0.count >= 5 }
+        let query = Array(NSOrderedSet(array: words).compactMap { $0 as? String }.prefix(14)).joined(separator: " ")
+        if !folders.isEmpty && !query.isEmpty {
+            let rag = snapshot.ragIndex
+            let hits = await Task.detached(priority: .utility) {
+                rag.search(query: query, folders: folders, limit: 12, refreshIndex: false, includeWikilinkNeighbors: false)
+            }.value
+            for h in hits { docs.append(["Library: \(h.relativePath)", h.passage]) }
+        }
+        return docs
     }
 
     private static func allMcpToolDefinitions() -> [[String: Any]] {

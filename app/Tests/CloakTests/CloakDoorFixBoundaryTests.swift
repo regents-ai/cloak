@@ -1,5 +1,6 @@
 import CloakChat
 @testable import CloakDoor
+import CloakFFI
 import CloakSupervisor
 import CryptoKit
 import Foundation
@@ -115,6 +116,43 @@ struct CloakDoorFixBoundaryTests {
         }
         await door.close()
     }
+    @Test(.timeLimit(.minutes(1)))
+    func t5TaskmarketMarginGuardEnforces402OnCloudWhileAllowingLocalZeroCost() async throws {
+        let mockUpstream = try await LoopbackMockUpstreamServer.start { _ in
+            Data(#"{"id":"chatcmpl-margin-ok","object":"chat.completion","model":"qwen/qwen3-coder","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":100,"completion_tokens":50}}"#.utf8)
+        }
+        defer { mockUpstream.stop() }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "cloak-margin-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try CloakFFI.registerTaskMarginBudget(dataDir: folder.path, taskID: "tm-mac-cap", rewardMicroUSD: 1_000_000, marginCapBps: 1_000, harnessID: "claude-code")
+        try CloakFFI.recordTaskCloudSpend(dataDir: folder.path, taskID: "tm-mac-cap", spentMicroUSD: 99_500, harnessID: "claude-code")
+        let key = SymmetricKey(size: .bits256), standIn = PayTests.StandIn(answers: ["GET /v1/models": Self.modelsPayload])
+        let door = Door(file: folder.appending(path: "apps"), wallet: folder.appending(path: "wallet"), parts: Door.Parts(
+            reword: { texts throws(RewriteStop) in texts }, queue: PayQueue(line: standIn.line), exchange: { _, _ in throw POSIXError(.EIO) },
+            wallet: { nil }, key: { Data() }, sealing: { key }, macRoute: { .near },
+            localModels: { Data(Self.modelsPayload.utf8) },
+            localComplete: { _ in Data(#"{"id":"local-ok","object":"chat.completion","model":"qwen/qwen3-coder","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Local zero-cost ok."}}]}"#.utf8) },
+            nearModels: { Data(Self.modelsPayload.utf8) },
+            nearComplete: { try await Self.forwardToMockUpstream(port: mockUpstream.port, body: $0) },
+            taskmarketDataDir: { folder.path }), port: { 0 })
+        await door.open(); try #require(door.state == .open)
+        let pass = try #require(await door.add("MarginGuardAgent"))
+        // 1. Over-cap paid cloud route with X-Cloak-Task-Id MUST return HTTP 402 task_margin_budget_exhausted and send 0 bytes upstream!
+        let blocked = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", extraHeaders: ["X-Cloak-Task-Id": "tm-mac-cap"], body: #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"Hello"}]}"#)
+        #expect(blocked.status == 402); #expect(blocked.body.contains("task_margin_budget_exhausted"))
+        #expect(mockUpstream.snapshot().requestCount == 0)
+        // 2. Same task ID forced to Local AI ($0) MUST succeed with HTTP 200!
+        let localOk = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", extraHeaders: ["X-Cloak-Task-Id": "tm-mac-cap", "X-Cloak-Route": "local"], body: #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"Hello"}]}"#)
+        #expect(localOk.status == 200); #expect(localOk.body.contains("Local zero-cost ok."))
+        // 3. Under-cap paid cloud task succeeds AND records settled cloud spend automatically!
+        try CloakFFI.registerTaskMarginBudget(dataDir: folder.path, taskID: "tm-mac-ok", rewardMicroUSD: 10_000_000, marginCapBps: 5_000, harnessID: "codex")
+        let cloudOk = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", extraHeaders: ["X-Cloak-Task-Id": "tm-mac-ok"], body: #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"Hello"}]}"#)
+        #expect(cloudOk.status == 200)
+        let after = try #require(try CloakFFI.checkTaskMarginBudget(dataDir: folder.path, taskID: "tm-mac-ok", estimatedMicroUSD: 1))
+        #expect(after.spentCloudMicroUsd > 0)
+        await door.close()
+    }
     private final class PolicyBox: Sendable {
         private let state: OSAllocatedUnfairLock<PrivacyShieldPolicy>
         init(_ policy: PrivacyShieldPolicy) { self.state = OSAllocatedUnfairLock(initialState: policy) }
@@ -139,11 +177,13 @@ struct CloakDoorFixBoundaryTests {
         let session = URLSession(configuration: cfg); defer { session.invalidateAndCancel() }
         return try await session.data(for: req).0
     }
-    private static func httpPost(port: UInt16, path: String, apiKeyHeader: String, body: String) async throws -> (status: Int, headers: [String: String], body: String) {
+    private static func httpPost(port: UInt16, path: String, apiKeyHeader: String, extraHeaders: [String: String] = [:], body: String) async throws -> (status: Int, headers: [String: String], body: String) {
         var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
         req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let parts = apiKeyHeader.split(separator: ":", maxSplits: 1)
-        req.setValue(String(parts[1]).trimmingCharacters(in: .whitespaces), forHTTPHeaderField: String(parts[0])); req.httpBody = Data(body.utf8)
+        req.setValue(String(parts[1]).trimmingCharacters(in: .whitespaces), forHTTPHeaderField: String(parts[0]))
+        for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        req.httpBody = Data(body.utf8)
         let cfg = URLSessionConfiguration.ephemeral; cfg.connectionProxyDictionary = [:]
         let session = URLSession(configuration: cfg); defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: req)

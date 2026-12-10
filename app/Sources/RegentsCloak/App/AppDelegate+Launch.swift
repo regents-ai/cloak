@@ -71,6 +71,9 @@ extension AppDelegate {
             if let conversation { conversations.show(conversation) }
             showChat()
         }
+        Notifier.shared.onOpenTaskmarket = { [unowned self] _ in
+            self.showLocalWork(tab: .taskmarket)
+        }
         Notifier.shared.start()
         noticeFinishedDownloads()
         supervisor.allowStart = { AppSettings.standard.securityProfile.allowsAnyCloud }
