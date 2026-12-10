@@ -2955,8 +2955,13 @@ enum TaskmarketCmd {
     ApproveOp { op_id: Uuid, artifact_id: Option<String>, #[serde(default)] biometric_verified: bool },
     ExecuteOp { op_id: Uuid, private_key_hex: Option<String>, caller_auth: Option<cloak_core::CallerAuth> },
     RetryOp { op_id: Uuid, caller_auth: Option<cloak_core::CallerAuth> },
-    CancelOp { op_id: Uuid }, LegalStatus(serde::de::IgnoredAny), LegalChallenge(serde::de::IgnoredAny),
+    CancelOp { op_id: Uuid }, LegalStatus(serde::de::IgnoredAny), LegalDocuments(serde::de::IgnoredAny), LegalChallenge(serde::de::IgnoredAny),
     LegalAccept { #[serde(default)] confirmed_by_human: bool },
+    CloakBaseWallets(serde::de::IgnoredAny),
+    ReuseCloakWallet { kind: String },
+    BaseTransferTor { source_kind: Option<String>, gas_sponsor_kind: Option<String>, chain_id: Option<u64>, to: String, asset: String, amount_atomic: String },
+    RelayBasePermitTor { source_kind: Option<String>, to: String, destination_asset: Option<String>, amount_micro_usd: u64 },
+    WireAgentMcp { tool_id: String },
     ActionQueue { limit: Option<u32>, cursor: Option<String>, caller_auth: Option<cloak_core::CallerAuth> },
     AckNotifications { #[serde(default)] ids: Vec<String> },
     TermsBounds { chain_id: Option<u64> },
@@ -3066,8 +3071,75 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
         }
         TaskmarketCmd::CancelOp { op_id } => tm_val(c.cancel_op(op_id)?),
         TaskmarketCmd::LegalStatus(_) => { let adp = c.build_adapter(0)?; tm_val(c.get_legal_status(adp.as_ref()).await?) }
+        TaskmarketCmd::LegalDocuments(_) => tm_val(c.get_combined_legal_document_or_cache().await?),
         TaskmarketCmd::LegalChallenge(_) => { let adp = c.build_adapter(0)?; tm_val(c.request_legal_challenge(adp.as_ref()).await?) }
         TaskmarketCmd::LegalAccept { confirmed_by_human } => { let adp = c.build_adapter(0)?; tm_val(c.accept_legal_bundle(adp.as_ref(), confirmed_by_human).await?) }
+        TaskmarketCmd::CloakBaseWallets(_) => {
+            let mut items = Vec::new();
+            let tor_ready = profile != SecurityProfile::LocalOnly && (effective_port.is_some() || tor_unix.as_deref().is_some_and(|s| !s.is_empty()));
+            let mut candidates: Vec<(&str, &str, &str, String)> = Vec::new();
+            if let Some(addr) = c.wallet_status().wallet_address { candidates.push(("taskmarket", "work", "Taskmarket Base Wallet", addr)); }
+            {
+                let g = lock_state(&rt.credentials)?;
+                for (id, label, kind) in [("venice", "Venice Base Wallet", WalletKind::Venice), ("surplus", "Surplus Base Wallet", WalletKind::Surplus), ("opengradient", "OpenGradient Base Wallet", WalletKind::OpenGradient)] {
+                    if let Some(addr) = g.wallet_address_for_kind(kind) { candidates.push((id, "cloud", label, addr.to_string())); }
+                }
+            }
+            for (id, group, label, addr) in candidates {
+                let bal = if tor_ready { cloak_core::fetch_wallet_balance_with_unix(cloak_core::TASKMARKET_BASE_CHAIN_ID, &addr, profile, effective_port, tor_unix.as_deref(), true, None).await.ok() } else { None };
+                items.push(json!({ "kind": id, "group": group, "label": label, "address": addr, "stableMicroUsd": bal.as_ref().map(|b| b.stable_micro_usd).unwrap_or(0), "nativeWei": bal.as_ref().map(|b| b.native_wei.clone()).unwrap_or_else(|| "0".into()), "balanceChecked": bal.is_some() && bal.as_ref().and_then(|b| b.rpc_error.as_ref()).is_none() }));
+            }
+            Ok(json!({ "wallets": items, "torReady": tor_ready }))
+        }
+        TaskmarketCmd::ReuseCloakWallet { kind } => {
+            let wk = match kind.trim().to_ascii_lowercase().as_str() {
+                "venice" => WalletKind::Venice, "surplus" => WalletKind::Surplus, "opengradient" => WalletKind::OpenGradient,
+                other => return Err(AppError::InvalidInput(format!("unsupported Cloak wallet kind '{other}'"))),
+            };
+            let pk = Zeroizing::new(lock_state(&rt.credentials)?.wallet_private_key_for_kind(wk).map(str::to_string).ok_or_else(|| AppError::NotFound(format!("No {} found in vault.", wk.title())))?);
+            tm_val(c.import_dedicated_wallet(pk.to_string())?)
+        }
+        TaskmarketCmd::BaseTransferTor { source_kind, gas_sponsor_kind, chain_id, to, asset, amount_atomic } => {
+            if let Some(app_ref) = app && !crate::funds::confirm_owner_for(app_ref, &format!("Send Base {asset} over Tor to Private Wallet ({to})")).await? { return Err(AppError::Vault("Owner authentication cancelled.".into())); }
+            let load_signer = |kind: &str| -> Result<cloak_core::EvmSecp256k1Signer, AppError> {
+                match kind.trim().to_ascii_lowercase().as_str() {
+                    "taskmarket" | "" => Ok(c.load_vault_signer()?.ok_or_else(|| AppError::NotFound("No Taskmarket wallet sealed in vault.".into()))?),
+                    k => { let wk = match k { "venice" => WalletKind::Venice, "surplus" => WalletKind::Surplus, "opengradient" => WalletKind::OpenGradient, _ => return Err(AppError::InvalidInput(format!("unsupported sourceKind '{k}'"))) }; let pk = Zeroizing::new(lock_state(&rt.credentials)?.wallet_private_key_for_kind(wk).map(str::to_string).ok_or_else(|| AppError::NotFound(format!("No {} found in vault.", wk.title())))?); Ok(cloak_core::EvmSecp256k1Signer::from_private_key_hex(pk.to_string())?) }
+                }
+            };
+            let signer = load_signer(source_kind.as_deref().unwrap_or("taskmarket"))?;
+            let sponsor = gas_sponsor_kind.as_deref().filter(|s| !s.trim().is_empty()).and_then(|s| load_signer(s).ok());
+            tm_val(cloak_core::send_base_transfer_over_tor_sponsored(&signer, sponsor.as_ref(), chain_id.unwrap_or(cloak_core::TASKMARKET_BASE_CHAIN_ID), &to, &asset, &amount_atomic, profile, effective_port, tor_unix.as_deref(), None).await?)
+        }
+        TaskmarketCmd::RelayBasePermitTor { source_kind, to, destination_asset, amount_micro_usd } => {
+            if let Some(app_ref) = app && !crate::funds::confirm_owner_for(app_ref, &format!("Bridge Base USDC gaslessly over Tor to Private Wallet ({to})")).await? { return Err(AppError::Vault("Owner authentication cancelled.".into())); }
+            let src = source_kind.as_deref().unwrap_or("taskmarket").trim().to_ascii_lowercase();
+            let signer = if src == "taskmarket" || src.is_empty() { c.load_vault_signer()?.ok_or_else(|| AppError::NotFound("No Taskmarket wallet sealed in vault.".into()))? } else {
+                let wk = match src.as_str() { "venice" => WalletKind::Venice, "surplus" => WalletKind::Surplus, "opengradient" => WalletKind::OpenGradient, _ => return Err(AppError::InvalidInput(format!("unsupported sourceKind '{src}'"))) };
+                let pk = Zeroizing::new(lock_state(&rt.credentials)?.wallet_private_key_for_kind(wk).map(str::to_string).ok_or_else(|| AppError::NotFound(format!("No {} found in vault.", wk.title())))?);
+                cloak_core::EvmSecp256k1Signer::from_private_key_hex(pk.to_string())?
+            };
+            tm_val(cloak_core::relay_base_usdc_permit_over_tor(&signer, &to, destination_asset.as_deref().unwrap_or("ETH"), amount_micro_usd, profile, effective_port, tor_unix.as_deref(), None).await?)
+        }
+        TaskmarketCmd::WireAgentMcp { tool_id } => {
+            let tid = tool_id.trim(); let mcp_url = format!("http://127.0.0.1:{}/v1/context/mcp", rt.door_port());
+            let spec_name = LocalToolDetector::spec_by_id(tid).map(|s| s.name).unwrap_or(tid);
+            let existing_key = if tid == "hermes" { cloak_core::wired_hermes_api_key(&rt.home_dir) } else { AgentAutoWirer::wired_api_key(tid, &rt.home_dir) };
+            let api_key = match existing_key.filter(|k| !k.is_empty()) {
+                Some(k) => k,
+                None => {
+                    let key = generate_app_api_key(); let rec = ConnectedAppRecord::new(format!("{spec_name} · Taskmarket MCP"), &key);
+                    let mut g = lock_state(&rt.persisted_apps)?; let mut next = g.clone(); next.push(rec.clone()); rt.save_apps_snapshot(&next)?; *g = next; drop(g);
+                    rt.door_state.insert_app_record(rec); rt.door_nudge.notify_one(); rt.emit_apps_changed(); key
+                }
+            };
+            let out = if tid == "hermes" {
+                cloak_core::wire_hermes_context_mcp(None, &mcp_url, &api_key, &rt.home_dir, Some(rt.backups_dir().as_path())).map_err(logged("apps", AppError::AgentWire))?
+            } else {
+                AgentAutoWirer::wire_context_mcp(tid, spec_name, &mcp_url, &api_key, &rt.home_dir, Some(&rt.backups_dir())).map_err(logged("apps", AppError::AgentWire))?
+            };
+            Ok(json!({ "toolId": out.tool_id, "toolName": out.tool_name, "configPath": out.config_path, "summary": out.summary, "mcpUrl": mcp_url }))
+        }
         TaskmarketCmd::ActionQueue { limit, cursor, caller_auth } => { let adp = c.build_adapter(0)?; Ok(c.get_action_queue(adp.as_ref(), limit.unwrap_or(20), cursor.as_deref(), caller_auth.as_ref()).await?) }
         TaskmarketCmd::AckNotifications { ids } => Ok(json!({ "cleared": c.acknowledge_notifications(&ids)?, "snapshot": taskmarket_snapshot_json(&c)? })),
         TaskmarketCmd::TermsBounds { chain_id } => Ok(c.build_adapter(0)?.terms_bounds(chain_id.or(Some(c.config.chain_id))).await?),

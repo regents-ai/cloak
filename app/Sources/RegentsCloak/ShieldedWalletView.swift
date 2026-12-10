@@ -18,7 +18,8 @@ struct ShieldedWalletView: View {
                     HStack(spacing: 12) {
                         Picker("Private Funds Rail", selection: $rail) { ForEach(PrivateFundsRail.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
                         Spacer()
-                    }.padding(.horizontal, 20).padding(.vertical, 8).background(.bar)
+                        NetworkTrafficSigil()
+                    }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
                     Divider()
                     if rail == .zcash { ZcashWalletView() } else { WalletScreens(wallet: .shared, termsAcceptedAt: anonFundsTermsAcceptedAt).id(ShieldedWallet.shared.visit) }
                 }
@@ -34,75 +35,56 @@ private struct WalletScreens: View {
     var body: some View {
         switch wallet.phase {
         case .closed, .opening:
-            VStack(spacing: 0) {
-                NetworkTrafficTopStrip(title: "Private Funds")
-                VStack(spacing: 12) { ProgressView(); if wallet.torPosture == .bootstrapping { Text("Starting isolated Tor circuit…").font(.callout).foregroundStyle(.secondary) } }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            VStack(spacing: 12) { ProgressView(); if wallet.torPosture == .bootstrapping { Text("Starting isolated Tor circuit…").font(.callout).foregroundStyle(.secondary) } }.frame(maxWidth: .infinity, maxHeight: .infinity)
         case .noWallet where creating:
-            VStack(spacing: 0) { NetworkTrafficTopStrip(title: "Private Funds"); CreateWallet(wallet: wallet) { creating = false } }
+            CreateWallet(wallet: wallet) { creating = false }
         case .noWallet:
-            VStack(spacing: 0) {
-                NetworkTrafficTopStrip(title: "Private Funds")
-                Form {
-                    ShieldedNetworkSection(wallet: wallet)
-                    Section {
-                        VStack(spacing: 16) {
-                            Image(systemName: "lock.shield").font(.system(size: 34)).foregroundStyle(.tint)
-                            Text("Hold and send USDC and ETH privately on Ethereum.").multilineTextAlignment(.center)
-                            HStack(spacing: 10) { Button("Create wallet") { creating = true }.buttonStyle(.cloakProminent); Button("Add existing") { noWalletSheet = .add }; Button("USB Hardware…") { noWalletSheet = .hardware } }.controlSize(.large)
-                        }.frame(maxWidth: .infinity).padding(.vertical, 28)
-                    }
-                }.formStyle(.grouped)
-            }.sheet(item: $noWalletSheet) { sheet in
-                switch sheet {
-                case .add: AddWallet(wallet: wallet)
-                case .hardware: ShieldedWalletHardwareSheet(wallet: wallet)
+            Form {
+                ShieldedNetworkSection(wallet: wallet)
+                Section {
+                    VStack(spacing: 16) {
+                        Image(systemName: "lock.shield").font(.system(size: 34)).foregroundStyle(.tint)
+                        Text("Hold and send USDC and ETH privately over Tor.").multilineTextAlignment(.center)
+                        HStack(spacing: 10) { Button("Create wallet") { creating = true }.buttonStyle(.cloakProminent); Button("Add existing") { noWalletSheet = .add }.buttonStyle(.cloakPush); Button("USB Hardware…") { noWalletSheet = .hardware }.buttonStyle(.cloakPush) }.controlSize(.large)
+                    }.frame(maxWidth: .infinity).padding(.vertical, 28)
                 }
-            }
+            }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
+            .sheet(item: $noWalletSheet) { switch $0 { case .add: AddWallet(wallet: wallet); case .hardware: ShieldedWalletHardwareSheet(wallet: wallet) } }
         case .needsTestChain:
-            VStack(spacing: 0) {
-                NetworkTrafficTopStrip(title: "Private Funds")
-                Form {
-                    ShieldedNetworkSection(wallet: wallet)
-                    Section {
-                        HStack {
-                            Text("Run a chain on this Mac with test funds."); Spacer()
-                            if wallet.startingTestChain { ProgressView().controlSize(.small); Text("Starting…").foregroundStyle(.secondary) } else { Button("Start") { wallet.startTestChain() }.disabled(!wallet.online) }
-                        }
-                        ProblemText(wallet: wallet, place: .testChain)
-                    } footer: { ShieldedWalletOfflineNote(wallet: wallet) }
-                }.formStyle(.grouped)
-            }
-        case .locked(let reason):
-            VStack(spacing: 0) {
-                NetworkTrafficTopStrip(title: "Private Funds")
-                Form {
-                    Section {
-                        VStack(spacing: 14) {
-                            Image(systemName: "lock.fill").font(.system(size: 32)).foregroundStyle(.tint)
-                            Text("Private Funds Locked").font(.headline)
-                            Text(reason).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            Text("Your keys stay sealed in Keychain — no seed phrase or viewing key needed.").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            if let err = wallet.lockError { Text(err).font(.caption).foregroundStyle(.red) }
-                            Button(wallet.unlocking ? "Unlocking…" : "Unlock with Touch ID / Password") { wallet.unlock() }
-                                .buttonStyle(.cloakProminent).controlSize(.large).disabled(wallet.unlocking)
-                        }.frame(maxWidth: .infinity).padding(.vertical, 28)
+            Form {
+                ShieldedNetworkSection(wallet: wallet)
+                Section {
+                    HStack {
+                        Text("Run a chain on this Mac with test funds."); Spacer()
+                        if wallet.startingTestChain { ProgressView().controlSize(.small); Text("Starting…").foregroundStyle(.secondary) } else { Button("Start") { wallet.startTestChain() }.buttonStyle(.cloakProminent).disabled(!wallet.online) }
                     }
-                }.formStyle(.grouped)
-            }
+                    ProblemText(wallet: wallet, place: .testChain)
+                } footer: { ShieldedWalletOfflineNote(wallet: wallet) }
+            }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
+        case .locked(let reason):
+            Form {
+                Section {
+                    VStack(spacing: 14) {
+                        Image(systemName: "lock.fill").font(.system(size: 32)).foregroundStyle(.tint)
+                        Text("Private Funds Locked").font(.headline)
+                        Text(reason).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Text("Your keys stay sealed in Keychain — no seed phrase or viewing key needed.").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        if let err = wallet.lockError { Text(err).font(.caption).foregroundStyle(.red) }
+                        Button(wallet.unlocking ? "Unlocking…" : "Unlock with Touch ID / Password") { wallet.unlock() }
+                            .buttonStyle(.cloakProminent).controlSize(.large).disabled(wallet.unlocking)
+                    }.frame(maxWidth: .infinity).padding(.vertical, 28)
+                }
+            }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
         case .ready(let opened): WalletForm(wallet: wallet, opened: opened, termsAcceptedAt: termsAcceptedAt, selectedTab: $selectedTab)
         case .failed(let message):
-            VStack(spacing: 0) {
-                NetworkTrafficTopStrip(title: "Private Funds")
-                Form {
-                    ShieldedNetworkSection(wallet: wallet)
-                    Section {
-                        ShieldedWalletProblemText(message: message)
-                        HStack { Button("Try again") { wallet.reopen() }.tip("Re-attempt opening your local encrypted vault and Tor circuit."); Spacer(); ForgetButton(wallet: wallet) }
-                        ProblemText(wallet: wallet, place: .forget)
-                    }
-                }.formStyle(.grouped)
-            }
+            Form {
+                ShieldedNetworkSection(wallet: wallet)
+                Section {
+                    ShieldedWalletProblemText(message: message)
+                    HStack { Button("Try again") { wallet.reopen() }.buttonStyle(.cloakProminent).tip("Re-attempt opening your local encrypted vault and Tor circuit."); Spacer(); ForgetButton(wallet: wallet) }
+                    ProblemText(wallet: wallet, place: .forget)
+                }
+            }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
         }
     }
 }
@@ -110,11 +92,11 @@ struct ShieldedNetworkSection: View {
     @Bindable var wallet: ShieldedWallet
     var body: some View {
         Section {
-            Picker(selection: $wallet.network) { ForEach(ShieldedWalletNetwork.userVisibleCases) { Text($0.title).tag($0) } } label: {
+            LabeledContent("Network") {
                 HStack(spacing: 8) {
-                    Text("Network"); if wallet.network == .testChain { ShieldedWalletPill.testFunds }
-                    if case .noWallet = wallet.phase { if !wallet.online { TorPosturePill(posture: .offline) } else if wallet.allowDirectWithoutTor { TorPosturePill(posture: .directClearnet) } }
-                    else { TorPosturePill(posture: wallet.torPosture) }
+                    if wallet.network == .testChain { ShieldedWalletPill.testFunds }
+                    if case .noWallet = wallet.phase { if !wallet.online { TorPosturePill(posture: .offline) } else if wallet.allowDirectWithoutTor { TorPosturePill(posture: .directClearnet) } } else { TorPosturePill(posture: wallet.torPosture) }
+                    Picker("Network", selection: $wallet.network) { ForEach(ShieldedWalletNetwork.userVisibleCases) { Text($0.title).tag($0) } }.pickerStyle(.menu).labelsHidden().fixedSize()
                 }
             }
         }
@@ -151,7 +133,7 @@ private struct WalletForm: View {
                 Form {
                     ShieldedNetworkSection(wallet: wallet)
                     Section { ShieldedWalletPhase2Panel(dataSource: wallet.liveDataSource, chainId: wallet.network.chainId, onSelectBucketAmount: opened.canSend ? (wallet.network.hasRailgunPool ? { activeSheet = .action(kind: .deposit, tokenSymbol: $0, amount: $1) } : { _, _ in selectedTab = .privacyPools }) : nil) }
-                }.formStyle(.grouped)
+                }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
             case .swap:
                 if !wallet.network.hasRailgunPool { baseRailgunUnavailableForm(feature: "Private swaps") }
                 else if opened.canSend {
@@ -175,28 +157,23 @@ private struct WalletForm: View {
                 } else { viewOnlyUnavailableForm(feature: "Private AI funding") }
             }
         }
+        .onChange(of: wallet.pendingShieldDeposit, initial: true) { _, req in
+            guard let req else { return }
+            wallet.network = req.network
+            if req.rail == .privacyPoolsV2 { selectedTab = .privacyPools }
+            else { wallet.pendingShieldDeposit = nil; selectedTab = .overview; activeSheet = .action(kind: .deposit, tokenSymbol: req.symbol, amount: req.amount) }
+        }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
-            case .action(_, let kind, let tokenSymbol, let amount):
-                ShieldedWalletActionSheet(wallet: wallet, opened: opened, kind: kind, initialTokenSymbol: tokenSymbol, initialAmount: amount)
-            case .nodes:
-                PrivacyNodesSheet(wallet: wallet)
-            case .audit:
-                ShieldedPrivacyAuditSheet(wallet: wallet)
-            case .terms:
-                ShieldedAnonFundsTermsGateView(readOnly: true, acceptedAt: termsAcceptedAt, onClose: { activeSheet = nil }).frame(width: 600, height: 520)
-            case .ephemeralVaults:
-                ActionSheetChrome(title: "Ephemeral vaults", width: 580, height: 480) { ScrollView { ShieldedEphemeralVaultsRecoveryView(wallet: wallet).padding(20) } } footer: { Spacer(); Button("Done") { activeSheet = nil }.keyboardShortcut(.defaultAction) }
+            case .action(_, let kind, let tokenSymbol, let amount): ShieldedWalletActionSheet(wallet: wallet, opened: opened, kind: kind, initialTokenSymbol: tokenSymbol, initialAmount: amount)
+            case .nodes: PrivacyNodesSheet(wallet: wallet)
+            case .audit: ShieldedPrivacyAuditSheet(wallet: wallet)
+            case .terms: ShieldedAnonFundsTermsGateView(readOnly: true, acceptedAt: termsAcceptedAt, onClose: { activeSheet = nil }).frame(width: 600, height: 520)
+            case .ephemeralVaults: ActionSheetChrome(title: "Ephemeral vaults", width: 580, height: 480) { ScrollView { ShieldedEphemeralVaultsRecoveryView(wallet: wallet).padding(20) } } footer: { Spacer(); Button("Done") { activeSheet = nil }.keyboardShortcut(.defaultAction) }
             case .recoveryPhrase(let phrase):
                 ActionSheetChrome(title: "Recovery phrase", width: 480) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        PhraseGrid(words: phrase.split(whereSeparator: \.isWhitespace).map(String.init))
-                        Text("Copied secrets clear automatically after 30 seconds, or immediately when you close this window or sleep your Mac.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }.padding(20)
-                } footer: {
-                    ShieldedCopyButton(text: phrase, sensitive: true, label: "Copy phrase"); Spacer()
-                    Button("Done") { ShieldedWalletClipboard.shared.clearNowIfOwned(); activeSheet = nil }.keyboardShortcut(.defaultAction)
-                }
+                    VStack(alignment: .leading, spacing: 12) { PhraseGrid(words: phrase.split(whereSeparator: \.isWhitespace).map(String.init)); Text("Copied secrets clear automatically after 30 seconds, or immediately when you close this window or sleep your Mac.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }.padding(20)
+                } footer: { ShieldedCopyButton(text: phrase, sensitive: true, label: "Copy phrase"); Spacer(); Button("Done") { ShieldedWalletClipboard.shared.clearNowIfOwned(); activeSheet = nil }.keyboardShortcut(.defaultAction) }
             }
         }
     }
@@ -213,8 +190,14 @@ private struct WalletForm: View {
             } footer: { ShieldedWalletOfflineNote(wallet: wallet) }
             Section { ShieldedBn254AdvisoryRow(advisory: wallet.bn254Advisory, isExpanded: $advisoryExpanded) }
             if opened.canSend, let snap = wallet.snapshot, !snap.publicTokens.isEmpty {
-                Section("Public") { ForEach(snap.publicTokens, id: \.token) { t in let a = ShieldedAmount(units: t.amount, decimals: t.decimals, symbol: t.symbol); Text(a.formatted).monospacedDigit().tip(a.isSubMicroDust ? "\(a.entry) \(a.symbol)" : "") } }
+                Section("Public Balances") {
+                    ForEach(snap.publicTokens, id: \.token) { t in
+                        let a = ShieldedAmount(units: t.amount, decimals: t.decimals, symbol: t.symbol)
+                        LabeledContent(t.symbol) { Text(a.formatted).monospacedDigit().tip(a.isSubMicroDust ? "\(a.entry) \(a.symbol)" : "") }
+                    }
+                }
             }
+            if opened.canSend { FundedWorkCloudWalletsSection() }
             PrivacyAndNodesSection(wallet: wallet, opened: opened, onConfigureNodes: { activeSheet = .nodes })
             Section("Addresses") {
                 LabeledContent("Private address") { ShieldedWalletAddress(address: opened.privateAddress, copyLabel: "Copy private address") }
@@ -239,13 +222,13 @@ private struct WalletForm: View {
                 }
             }
             Section { ForgetButton(wallet: wallet); ProblemText(wallet: wallet, place: .forget) }
-        }.formStyle(.grouped).task(id: opened.walletID) { await wallet.loadHardeningMetadataQuietly() }
+        }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent).task(id: opened.walletID) { await wallet.loadHardeningMetadataQuietly() }
     }
     private func viewOnlyUnavailableForm(feature: String) -> some View {
         Form {
             ShieldedNetworkSection(wallet: wallet)
             Section { VStack(alignment: .leading, spacing: 8) { Label("View-only wallet", systemImage: "eye").font(.headline); Text("\(feature) require spending keys. Add a wallet with a recovery phrase to sign transactions.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }.padding(.vertical, 6) }
-        }.formStyle(.grouped)
+        }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
     }
     private func baseRailgunUnavailableForm(feature: String) -> some View {
         Form {
@@ -257,7 +240,7 @@ private struct WalletForm: View {
                     HStack(spacing: 10) { Button("Open Privacy Pools v2") { selectedTab = .privacyPools }.buttonStyle(.cloakProminent); Button("Switch to Ethereum") { wallet.network = .ethereum } }
                 }.padding(.vertical, 6)
             }
-        }.formStyle(.grouped)
+        }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
     }
 }
 private struct ShieldedBn254AdvisoryRow: View {
@@ -425,10 +408,10 @@ private struct CreateWallet: View {
             Section {
                 HStack {
                     Spacer(); Button("Cancel") { ShieldedWalletClipboard.shared.clearNowIfOwned(); finish() }.keyboardShortcut(.cancelAction)
-                    Button("Continue") { guard let phrase else { return }; do { try wallet.create(phrase: phrase); ShieldedWalletClipboard.shared.clearNowIfOwned(); finish() } catch { problem = ShieldedWallet.message(for: error) } }.keyboardShortcut(.defaultAction).disabled(phrase == nil || !revealed || !saved)
+                    Button("Continue") { guard let phrase else { return }; do { try wallet.create(phrase: phrase); ShieldedWalletClipboard.shared.clearNowIfOwned(); finish() } catch { problem = ShieldedWallet.message(for: error) } }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(phrase == nil || !revealed || !saved)
                 }
             }
-        }.formStyle(.grouped).task(id: attempt) { problem = nil; do { phrase = try await wallet.newPhrase() } catch { problem = ShieldedWallet.message(for: error) } }
+        }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent).task(id: attempt) { problem = nil; do { phrase = try await wallet.newPhrase() } catch { problem = ShieldedWallet.message(for: error) } }
     }
 }
 private struct AddWallet: View {
@@ -437,9 +420,12 @@ private struct AddWallet: View {
     private enum Kind { case phrase, viewingKey }
     var body: some View {
         ActionSheetChrome(title: "Add wallet", width: 440) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 Picker("Kind", selection: $kind) { Text("Phrase").tag(Kind.phrase); Text("Viewing key").tag(Kind.viewingKey) }.pickerStyle(.segmented).labelsHidden()
-                SecureField(kind == .phrase ? "Recovery phrase" : "Viewing key", text: $secret).textFieldStyle(.roundedBorder).privacySensitive()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(kind == .phrase ? "12-word recovery phrase" : "Viewing key (read-only)").font(.caption).foregroundStyle(.secondary)
+                    SecureField("", text: $secret, prompt: Text(kind == .phrase ? "word1 word2 …" : "0zk…")).labelsHidden().textFieldStyle(.roundedBorder).privacySensitive()
+                }
                 if let problem { ShieldedWalletProblemText(message: problem) }
             }.padding(20)
         } footer: {

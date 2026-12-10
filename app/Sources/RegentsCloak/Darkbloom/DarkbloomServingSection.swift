@@ -9,6 +9,7 @@ struct DarkbloomServingSection: View {
     let mode: DarkbloomMode
     @Bindable var settings: AppSettings = .standard
     let onSelectMode: (DarkbloomMode.ServingMode) -> Void
+    @State private var showSendToPrivate = false
 
     private static let dashboard = URL(string: "https://console.darkbloom.dev/")!
     private static let networkBullets = [
@@ -143,15 +144,17 @@ struct DarkbloomServingSection: View {
                     if mode.snapshot?.linked == true, mode.snapshot?.account?.signedIn == false, mode.linking == nil {
                         Button("Sign In") { mode.signInAccount() }.controlSize(.small).tip("Sign into your Darkbloom dashboard account to keep email and earnings synced.")
                     }
+                    Button { showSendToPrivate = true } label: { Label("Send to Private Wallet", systemImage: "lock.shield") }.buttonStyle(.cloakProminent).controlSize(.small)
                     Button { NSWorkspace.shared.open(Self.dashboard) } label: { Label("Dashboard & Payouts", systemImage: "arrow.up.right.square") }.controlSize(.small)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Earnings & Payouts")
-                    Text("Accrue to your linked console.darkbloom.dev account — safe even if Cloak is uninstalled or reinstalled.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("Accrue to your linked console.darkbloom.dev account — route payouts to Cloak Private Funds (PPv2 or RAILGUN) over Tor.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
+        .sheet(isPresented: $showSendToPrivate) { SendToPrivateWalletSheet(initialSourceKind: .darkbloom) }
     }
 
     @ViewBuilder private var status: some View {

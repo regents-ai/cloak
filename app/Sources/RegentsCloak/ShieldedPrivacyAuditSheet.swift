@@ -66,8 +66,9 @@ struct ShieldedPrivacyAuditSheet: View {
                     Section("WHIR Lab (Non-ZK Prototype)") {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) { ShieldedWalletPill(words: "Non-ZK prototype · synthetic data only", color: .orange); Spacer() }
-                            HStack(spacing: 8) {
-                                Picker("Variables (n)", selection: $whirNumVariables) { ForEach([UInt8(15), 16, 17, 18], id: \.self) { Text("n=\($0) (2^\($0))").tag($0) } }.labelsHidden().frame(width: 124)
+                            HStack(spacing: 10) {
+                                Text("Variables").font(.callout).foregroundStyle(.secondary)
+                                Picker("Variables (n)", selection: $whirNumVariables) { ForEach([UInt8(15), 16, 17, 18], id: \.self) { Text("n=\($0) (2^\($0))").tag($0) } }.pickerStyle(.menu).labelsHidden().fixedSize()
                                 Spacer()
                                 Button(whirRunning ? "Proving…" : "Run WHIR Proof") { Task { await runWhir() } }.controlSize(.small).buttonStyle(.cloakProminent).disabled(whirRunning)
                             }
@@ -90,7 +91,7 @@ struct ShieldedPrivacyAuditSheet: View {
                         }.padding(.vertical, 8)
                     }
                 }
-            }.formStyle(.grouped)
+            }.formStyle(.grouped).scrollContentBackground(.hidden)
         } footer: {
             if let r = report { ShieldedCopyButton(text: r.redactedProofSummary(torStatus: torStatusLabel, securityProfileTitle: wallet.securityProfile.title), sensitive: false, label: "Copy redacted proof") }
             Spacer()

@@ -61,7 +61,7 @@ struct ZcashWalletView: View {
                     }
                 }
             } else { balanceSection; receiveSection; historySection; privacySection; recoverySection }
-        }.formStyle(.grouped)
+        }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .create: ZcashCreateSheet(wallet: wallet)
@@ -195,9 +195,9 @@ private struct ZcashRestoreSheet: View {
     var body: some View {
         ActionSheetChrome(title: "Restore 24-Word Zcash Wallet", subtitle: "12-word EVM Private Funds phrases are never valid for Zcash.", width: 500) {
             VStack(alignment: .leading, spacing: 10) {
-                SecureField("24-word Zcash BIP-39 phrase", text: $phrase).textFieldStyle(.roundedBorder).privacySensitive()
-                TextField("Birthday height (optional; dual-candidate ZIP-326 scan if unknown)", text: $birthday).textFieldStyle(.roundedBorder)
-                SecureField("BIP-39 passphrase (unsupported in v1 — leave blank)", text: $passphrase).textFieldStyle(.roundedBorder)
+                VStack(alignment: .leading, spacing: 4) { Text("24-word Zcash BIP-39 phrase").font(.caption).foregroundStyle(.secondary); SecureField("", text: $phrase, prompt: Text("word1 word2 … word24")).labelsHidden().textFieldStyle(.roundedBorder).privacySensitive() }
+                VStack(alignment: .leading, spacing: 4) { Text("Birthday height (optional · dual-candidate scan if blank)").font(.caption).foregroundStyle(.secondary); TextField("", text: $birthday, prompt: Text("e.g. 2800000")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder) }
+                VStack(alignment: .leading, spacing: 4) { Text("BIP-39 passphrase (unsupported in v1 — leave blank)").font(.caption).foregroundStyle(.secondary); SecureField("", text: $passphrase, prompt: Text("Leave blank")).labelsHidden().textFieldStyle(.roundedBorder) }
                 if let error { ShieldedWalletProblemText(message: error) }
             }.padding(20)
         } footer: {
@@ -226,9 +226,9 @@ private struct ZcashSendSheet: View {
                     if let m = r.memo, !m.isEmpty { LabeledContent("Memo") { Text(verbatim: m).font(.caption.monospaced()) } }
                     if wallet.proving { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Generating local zero-knowledge proof…").font(.caption).foregroundStyle(.secondary) } }
                 } else {
-                    TextField("Shielded Unified Address or ZIP-321 URI", text: $recipient).textFieldStyle(.roundedBorder)
-                    TextField("Amount (ZEC, integer zatoshis up to 8 decimals)", text: $amount).textFieldStyle(.roundedBorder)
-                    TextField("Encrypted shielded memo (optional)", text: $memo).textFieldStyle(.roundedBorder)
+                    VStack(alignment: .leading, spacing: 4) { Text("Shielded Unified Address or ZIP-321 URI").font(.caption).foregroundStyle(.secondary); TextField("", text: $recipient, prompt: Text("utest1… or zcash:…")).labelsHidden().font(.callout.monospaced()).textFieldStyle(.roundedBorder) }
+                    VStack(alignment: .leading, spacing: 4) { Text("Amount (ZEC · up to 8 decimals)").font(.caption).foregroundStyle(.secondary); TextField("", text: $amount, prompt: Text("0.01")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder) }
+                    VStack(alignment: .leading, spacing: 4) { Text("Encrypted shielded memo (optional)").font(.caption).foregroundStyle(.secondary); TextField("", text: $memo, prompt: Text("Optional memo")).labelsHidden().textFieldStyle(.roundedBorder) }
                 }
                 if let error { ShieldedWalletProblemText(message: error) }
             }.padding(20)
@@ -251,8 +251,9 @@ private struct ZcashEndpointSheet: View {
     let wallet: ZcashWallet; @Environment(\.dismiss) private var dismiss; @State private var text = ""; @State private var error: String?
     var body: some View {
         ActionSheetChrome(title: "Zcash Server Endpoint", subtitle: "Custom server isolates traffic strictly to your chosen host:port (:443, :9067, or custom TLS port ≥1024).", width: 480) {
-            VStack(alignment: .leading, spacing: 10) {
-                TextField("host:port (blank = \(wallet.network.defaultEndpoint.host):\(wallet.network.defaultEndpoint.port))", text: $text).textFieldStyle(.roundedBorder)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Endpoint (blank = \(wallet.network.defaultEndpoint.host):\(wallet.network.defaultEndpoint.port))").font(.caption).foregroundStyle(.secondary)
+                TextField("", text: $text, prompt: Text("host:port")).labelsHidden().font(.callout.monospaced()).textFieldStyle(.roundedBorder)
                 if let error { ShieldedWalletProblemText(message: error) }
             }.padding(20)
         } footer: {

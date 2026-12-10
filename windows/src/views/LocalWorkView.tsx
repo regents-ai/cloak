@@ -7,21 +7,24 @@ import { platformLabel } from "../lib/platform";
 import type { LocalWorkTab } from "../lib/navigation";
 import {
   formatCompactCount, formatCount, formatMicroUsd, formatSignedUsd, parseUsdToMicro,
-  type AppStateSnapshot, type Phase3RuntimeStatusDto, type TaskmarketActionPolicy,
-  type TaskmarketActionQueueDto, type TaskmarketIsolatedWorkspaceDto, type TaskmarketLegalStatusDto,
+  type AppStateSnapshot, type CloakBaseWalletDto, type Phase3RuntimeStatusDto, type TaskmarketActionPolicy,
+  type TaskmarketActionQueueDto, type TaskmarketCombinedLegalDocDto, type TaskmarketIsolatedWorkspaceDto, type TaskmarketLegalStatusDto,
   type TaskmarketModelRecommendationDto, type TaskmarketOpKind, type TaskmarketOpPhase,
   type TaskmarketOperationDto, type TaskmarketPlaybookEntryDto,
   type TaskmarketRichTaskDetailDto, type TaskmarketRichTaskSummaryDto, type TaskmarketSnapshotDto,
   type TaskmarketSubmissionListDto, type TaskmarketSubmissionManifestDto, type TaskmarketWalletBalanceDto,
 } from "../types/cloak";
 import { HoldToConfirmButton, Modal, StatusPill } from "../components/Controls";
+import { SendToPrivateModal } from "../components/SendToPrivateModal";
 import { AlertBanner, CollapsiblePills, KvList, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
 
 type Tone = "green" | "amber" | "red" | "blue" | "neutral";
 type GrantExpiryPreset = "24h" | "7d" | "30d" | "never" | "custom";
 type TmSubTab = "earn" | "request" | "agents" | "settings";
-const CHAINS = [[84532, "Base Sepolia (84532 · Test default)"], [8453, "Base (8453)"], [4217, "Tempo (4217 · OUSD MPP)"], [42431, "Tempo Moderato (42431 · Test MPP)"]] as const;
-const CHAIN_NAME: Record<number, string> = { 84532: "Base Sepolia", 8453: "Base", 4217: "Tempo", 42431: "Tempo Moderato" };
+const CHAINS = [[8453, "Base Mainnet (8453 · Default)"], [4217, "Tempo Mainnet (4217 · OUSD MPP)"], [84532, "Base Sepolia (84532 · Testnet)"], [42431, "Tempo Moderato (42431 · Test MPP)"]] as const;
+const CHAIN_NAME: Record<number, string> = { 8453: "Base Mainnet", 84532: "Base Sepolia", 4217: "Tempo", 42431: "Tempo Moderato" };
+const TOUR_KEY = "cloak.taskmarket.tourCompleted.v1";
+const MCP_AGENTS: ReadonlyArray<readonly [string, string]> = [["claude-code", "Claude Code"], ["codex", "Codex"], ["opencode", "OpenCode"], ["antigravity", "Antigravity"], ["hermes", "Hermes"]];
 const ARTIFACT_ROLES = ["final", "attachment", "preview", "source"] as const;
 const TERMS_PRESETS = ["standard", "fast", "flexible"] as const;
 const GRANT_PRESETS: ReadonlyArray<readonly [GrantExpiryPreset, string]> = [["24h", "24h"], ["7d", "7d"], ["30d", "30d"], ["never", "Never"], ["custom", "Custom hrs"]];
@@ -154,7 +157,10 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const [brief, setBrief] = useState<{ task: TaskmarketRichTaskDetailDto; rec: TaskmarketModelRecommendationDto | null; matches: TaskmarketPlaybookEntryDto[] } | null>(null);
   const [subs, setSubs] = useState<{ taskId: string; escrowMicro: number | null; list: TaskmarketSubmissionListDto | null; manifest: TaskmarketSubmissionManifestDto | null; note: string } | null>(null);
   const [reviewOp, setReviewOp] = useState<TaskmarketOperationDto | null>(null), [ownerVerified, setOwnerVerified] = useState(false);
-  const [legalModalOpen, setLegalModalOpen] = useState(false), [legalStatus, setLegalStatus] = useState<TaskmarketLegalStatusDto | null>(null), [legalHumanChecked, setLegalHumanChecked] = useState(false);
+  const [legalModalOpen, setLegalModalOpen] = useState(false), [legalStatus, setLegalStatus] = useState<TaskmarketLegalStatusDto | null>(null), [legalDoc, setLegalDoc] = useState<TaskmarketCombinedLegalDocDto | null>(null), [legalSec, setLegalSec] = useState("__all__"), [legalHumanChecked, setLegalHumanChecked] = useState(false);
+  const [cloakWallets, setCloakWallets] = useState<CloakBaseWalletDto[]>([]), [tourOpen, setTourOpen] = useState(false), [tourStep, setTourStep] = useState(0);
+  const [sendPrivOpen, setSendPrivOpen] = useState(false), [wiringAgent, setWiringAgent] = useState<string | null>(null), [wiredAgents, setWiredAgents] = useState<Record<string, string>>({});
+  const autoBrowseKeyRef = useRef<string | null>(null);
   const [recoveryCodeModal, setRecoveryCodeModal] = useState<{ chainId: number; code: string; address: string } | null>(null), [recoverySavedAck, setRecoverySavedAck] = useState(false);
   const [actionQueue, setActionQueue] = useState<TaskmarketActionQueueDto | null>(null), [lastExport, setLastExport] = useState<{ outputPath: string; exportedCount: number } | null>(null);
   const [showAllInterrupted, setShowAllInterrupted] = useState(false);
@@ -198,17 +204,26 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     if (!addr) { setBalLoading(false); return setBalance(null); }
     setBalLoading(true);
     try { const next = await cloakIpc.taskmarketAction<TaskmarketWalletBalanceDto>("wallet_balance", { chainId, walletAddress: addr }); if (balSeqRef.current === seq) setBalance(next); }
-    catch (e) { if (balSeqRef.current === seq) setBalance({ chainId: chainId ?? 84532, walletAddress: addr, nativeSymbol: "ETH", nativeWei: "0", stableSymbol: isTempoChain(chainId) ? "OUSD" : "USDC", stableMicroUsd: 0, rpcError: errText(e) }); }
+    catch (e) { if (balSeqRef.current === seq) setBalance({ chainId: chainId ?? 8453, walletAddress: addr, nativeSymbol: "ETH", nativeWei: "0", stableSymbol: isTempoChain(chainId) ? "OUSD" : "USDC", stableMicroUsd: 0, rpcError: errText(e) }); }
     finally { if (balSeqRef.current === seq) setBalLoading(false); }
   }, []);
 
-  useEffect(() => { if (tab === "taskmarket") void refresh(); }, [tab, state.securityProfile, phase3Status?.torState, refresh]);
+  useEffect(() => { if (tab === "taskmarket") { void refresh(); void cloakIpc.taskmarketAction<{ wallets: CloakBaseWalletDto[] }>("cloak_base_wallets", {}).then((r) => setCloakWallets(r.wallets ?? []), () => {}); } }, [tab, state.securityProfile, phase3Status?.torState, refresh]);
+  useEffect(() => {
+    if (tab !== "taskmarket" || !snap || snap.walletStatus?.keyStoredInVault) return;
+    if (typeof localStorage !== "undefined" && localStorage.getItem(TOUR_KEY) !== "1") { setTourOpen(true); void cloakIpc.taskmarketAction<TaskmarketCombinedLegalDocDto>("legal_documents", {}).then(setLegalDoc, () => {}); }
+  }, [tab, snap]);
+  useEffect(() => { autoBrowseKeyRef.current = null; browseSeqRef.current += 1; setTasks([]); setTaskRecs({}); setActionQueue(null); setPinStatus(null); }, [snap?.config.chainId, state.securityProfile, snap?.walletStatus?.walletAddress, snap?.config.wallet.walletAddress]);
+  useEffect(() => {
+    if (tab !== "taskmarket" || !snap?.config.enabled || !snap.networkGate.allowed) return;
+    const key = `${snap.config.chainId}-${state.securityProfile}`;
+    if (autoBrowseKeyRef.current !== key) { autoBrowseKeyRef.current = key; void handleBrowse(); }
+  }, [tab, snap?.config.enabled, snap?.config.chainId, snap?.networkGate.allowed, state.securityProfile]);
   useEffect(() => { const addr = snap?.walletStatus?.walletAddress ?? snap?.config.wallet.walletAddress; if (tab === "taskmarket" && snap?.networkGate.allowed && addr) void refreshBalance(addr, snap.config.chainId); }, [tab, snap?.networkGate.allowed, snap?.walletStatus?.walletAddress, snap?.config.wallet.walletAddress, snap?.config.chainId, refreshBalance]);
   useEffect(() => { setOwnerVerified(false); setForm((p) => ({ ...p, confirmText: "" })); }, [reviewOp?.opId]);
-  useEffect(() => { browseSeqRef.current += 1; setTasks([]); setTaskRecs({}); setActionQueue(null); setPinStatus(null); }, [snap?.config.chainId, state.securityProfile, snap?.walletStatus?.walletAddress, snap?.config.wallet.walletAddress]);
   useEffect(() => {
     const onPresetReset = () => {
-      browseSeqRef.current += 1; subsSeqRef.current += 1; dirtyRef.current.clear();
+      autoBrowseKeyRef.current = null; browseSeqRef.current += 1; subsSeqRef.current += 1; dirtyRef.current.clear();
       setTasks([]); setTaskRecs({}); setActionQueue(null); setPinStatus(null); setBrief(null); setSubs(null); setReviewOp(null); setLastExport(null); setShowAllInterrupted(false);
       setTaskLimit(50); setArtLimit(50); setLbLimit(50); setOpLimit(50); setAqLimit(50); setEvLimit(50); setSubLimit(50);
     };
@@ -249,8 +264,16 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     return act("stage_and_check_artifact", { taskId: form.artTaskId.trim(), sourcePath: form.artPath.trim(), fileName: form.artPath.split(/[\\/]/).pop() || "artifact.txt", mimeType: form.artMime, role: artRole, checks }, "Artifact staged and checked locally");
   };
   const handleImportWallet = async () => { const raw = form.importKey.trim(); if (!raw) return setError("Enter a private key hex string to import into the vault."); setF({ importKey: "" }); setShowImport(false); await act("import_wallet", { privateKeyHex: raw }, "Dedicated wallet imported & sealed in vault"); };
-  const openLegalReview = async () => { setError(null); setLegalStatus(null); setLegalHumanChecked(false); setLegalModalOpen(true); const st = await act<TaskmarketLegalStatusDto>("legal_status", {}); if (st) setLegalStatus(st); };
-  const handleAcceptLegal = async () => { if (!legalHumanChecked) return; const res = await act<TaskmarketLegalStatusDto>("legal_accept", { confirmedByHuman: true }, "Accepted Taskmarket legal terms & sealed receipt"); if (res) { setLegalStatus(res); setLegalModalOpen(false); } };
+  const openLegalReview = async () => { setError(null); setLegalStatus(null); setLegalDoc(null); setLegalSec("__all__"); setLegalHumanChecked(false); setLegalModalOpen(true); const [st, doc] = await Promise.all([act<TaskmarketLegalStatusDto>("legal_status", {}), cloakIpc.taskmarketAction<TaskmarketCombinedLegalDocDto>("legal_documents", {}).catch(() => null)]); if (st) setLegalStatus(st); if (doc) setLegalDoc(doc); };
+  const handleAcceptLegal = async () => { if (legalStatus?.acceptanceAvailable === false && legalStatus?.enforcementEnabled === false) { setLegalModalOpen(false); return; } if (!legalHumanChecked) return; const res = await act<TaskmarketLegalStatusDto>("legal_accept", { confirmedByHuman: true }, "Accepted Taskmarket legal terms & sealed receipt"); if (res) { setLegalStatus(res); setLegalModalOpen(false); } };
+  const finishTour = () => { if (typeof localStorage !== "undefined") localStorage.setItem(TOUR_KEY, "1"); setTourOpen(false); };
+  const handleWireAgentMcp = async (toolId: string, label: string) => {
+    setWiringAgent(toolId); setError(null);
+    try {
+      const r = await cloakIpc.taskmarketAction<{ configPath: string }>("wire_agent_mcp", { toolId });
+      setWiredAgents((p) => ({ ...p, [toolId]: r.configPath })); onAnnounce(`Connected ${label} to Taskmarket MCP (${r.configPath})`);
+    } catch (e) { setError(errText(e)); } finally { setWiringAgent(null); }
+  };
   const openSubmissions = (taskId: string, escrowMicro?: number) => {
     const tid = taskId.trim(); if (!tid) return setError("Enter a task ID to review submissions.");
     const seq = ++subsSeqRef.current, known = escrowMicro ?? tasks.find((t) => t.id === tid)?.rewardMicroUsd ?? null;
@@ -269,7 +292,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const handlePostTask = () => {
     if (postValidationError || !parsedPostReward) return setError(postValidationError ?? "Invalid task fields.");
     const duration = Math.max(60, Math.round(parsedPostHours * 3600)), tags = form.postTags.split(",").map((s) => s.trim()).filter(Boolean);
-    return prepareAndReview({ kind: "createTask", body: { description: form.postDesc.trim(), reward: String(parsedPostReward), duration, tags: tags.length ? tags : ["general"], chainId: snap?.config.chainId ?? 84532, mode: postMode, termsPreset: postTermsPreset }, escrowMicroUsd: parsedPostReward, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 0 }, "Prepared task");
+    return prepareAndReview({ kind: "createTask", body: { description: form.postDesc.trim(), reward: String(parsedPostReward), duration, tags: tags.length ? tags : ["general"], chainId: snap?.config.chainId ?? 8453, mode: postMode, termsPreset: postTermsPreset }, escrowMicroUsd: parsedPostReward, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 0 }, "Prepared task");
   };
   const handleCopyRecoveryCode = async (code: string) => { try { await cloakIpc.copyPrivateKey(code); onAnnounce("Copied one-time recovery code (auto-clears in 60s)"); } catch { onAnnounce("Couldn't copy recovery code — select and copy manually."); } };
   const handleApproveExec = async (exec: boolean) => {
@@ -308,6 +331,8 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const hasVaultKey = Boolean(ws?.keyStoredInVault), osManagedVault = isOsManagedBacking(ws), walletAddr = ws?.walletAddress ?? cfg?.wallet.walletAddress ?? null;
   const interruptedOps = (snap?.operations ?? []).filter((o) => RECOVERABLE_PHASES.has(o.phase)), visibleInterrupted = showAllInterrupted ? interruptedOps : interruptedOps.slice(0, 3);
   const pendingApprovals = (snap?.operations ?? []).filter((o) => o.phase === "prepared");
+  const activeCommitments = Array.from(new Map((snap?.operations ?? []).filter((o) => o.taskId && (o.kind === "claimTask" || o.kind === "submitWork") && o.phase !== "cancelled" && o.phase !== "failed").map((o) => [o.taskId!, o])).values());
+  const legalUpdateNotice = (legalStatus?.enforcementActivated || legalDoc?.enforcementActivatedSinceCache) ? `Taskmarket activated legal signing for ${legalStatus?.currentBundleVersion ?? legalDoc?.bundleVersion ?? "latest"}.` : (legalStatus?.versionChanged || legalDoc?.versionChangedSinceCache) ? `Taskmarket updated its legal terms to ${legalStatus?.currentBundleVersion ?? legalDoc?.bundleVersion ?? "a new version"}.` : null;
   const activePin = cfg ? cfg.withdrawalPins[String(cfg.chainId)] : undefined, torRunning = phase3Status?.torState === "running" || Boolean(gate?.torSocksPort || gate?.torSocksUnixPath);
   const liveReviewOp = reviewOp ? (snap?.operations.find((o) => o.opId === reviewOp.opId) ?? reviewOp) : null, balErr = Boolean(balance?.rpcError);
   const reviewOpExecutable = Boolean(liveReviewOp && (liveReviewOp.phase === "prepared" || liveReviewOp.phase === "approved"));
@@ -357,16 +382,16 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             <Row cls="gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <StatusPill tone={gate?.allowed ? "green" : "amber"}>{gate?.allowed ? (cfg?.paused ? "Paused" : cfg?.enabled ? "Ready" : "Disabled") : "Gate closed"}</StatusPill>
-                <StatusPill tone="blue">{CHAIN_NAME[cfg?.chainId ?? 84532] ?? `Chain ${cfg?.chainId}`}</StatusPill>
-                <StatusPill tone={snap?.hasLegalReceipt ? "green" : "amber"}>{snap?.hasLegalReceipt ? "Legal OK" : "Legal needed"}</StatusPill>
+                <StatusPill tone={(cfg?.chainId ?? 8453) === 84532 || cfg?.chainId === 42431 ? "amber" : "blue"}>{CHAIN_NAME[cfg?.chainId ?? 8453] ?? `Chain ${cfg?.chainId}`}</StatusPill>
+                {snap?.hasLegalReceipt ? <StatusPill tone="green">Legal OK</StatusPill> : legalStatus?.acceptanceAvailable === false && legalStatus?.enforcementEnabled === false ? <StatusPill tone="neutral">Legal: Draft</StatusPill> : <StatusPill tone="amber">Legal needed</StatusPill>}
                 {hasVaultKey && <StatusPill tone={osManagedVault ? "green" : "amber"} title={ws?.secretBacking}>{osManagedVault ? ws?.secretBacking : "Local key file (0600)"}</StatusPill>}
                 {hasVaultKey && <span data-testid="cloak-tm-balance-strip" className={`inline-flex items-center gap-1.5 rounded-[6px] bg-subtle px-2 py-0.5 text-[11.5px] font-mono-cloak font-semibold tabular-nums ${balErr ? "text-warn" : ""}`}><Wallet aria-hidden="true" className="h-3.5 w-3.5 text-sec" /><bdi dir="ltr">{!balance ? (isTempoChain(cfg?.chainId) ? "— OUSD" : "— USDC") : balErr ? `Unknown ${balance.stableSymbol}` : `${formatMicroUsd(balance.stableMicroUsd)} ${balance.stableSymbol}`}</bdi></span>}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                {!hasVaultKey ? <Btn id="cloak-tm-create-wallet" primary sm disabled={busy} onClick={() => void act("create_wallet", {}, "Dedicated wallet created & sealed in vault")}>Create Wallet</Btn>
+                {!hasVaultKey ? <Btn id="cloak-tm-create-wallet" primary sm disabled={busy} onClick={() => { setTourStep(0); setTourOpen(true); }}>Set Up Wallet…</Btn>
                   : state.securityProfile !== "privateCloud" ? <Btn id="cloak-tm-switch-cloud" primary sm onClick={onOpenGeneral}>Switch to Cloud allowed</Btn>
                   : !cfg?.enabled ? <Btn primary sm disabled={busy} onClick={() => void act("update_config", { enabled: true }, "Taskmarket enabled")}>Enable Taskmarket</Btn>
-                  : !snap?.hasLegalReceipt ? <Btn id="cloak-tm-legal-btn" primary sm disabled={busy || !gate?.allowed} onClick={() => void openLegalReview()}><Scale className="mr-1 inline h-3 w-3" /><span dir="auto">Accept Legal…</span></Btn>
+                  : !snap?.hasLegalReceipt && !(legalStatus?.acceptanceAvailable === false && legalStatus?.enforcementEnabled === false) ? <Btn id="cloak-tm-legal-btn" primary sm disabled={busy || !gate?.allowed} onClick={() => void openLegalReview()}><Scale className="mr-1 inline h-3 w-3" /><span dir="auto">Read Legal ToS…</span></Btn>
                   : <Btn sm disabled={busy} onClick={() => void act("update_config", { paused: !cfg.paused }, cfg.paused ? "Earning resumed" : "Earning paused")}>{cfg.paused ? "Resume Earning" : "Pause Earning"}</Btn>}
                 {!torRunning && cfg?.requireTor && <Btn id="cloak-tm-start-tor" sm onClick={onStartTor}>Start Tor</Btn>}
                 <Btn id="cloak-tm-refresh" ariaLabel="Refresh Taskmarket" sm disabled={busy} onClick={() => void act("snapshot")}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /></Btn>
@@ -383,6 +408,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
           </div>
 
           {error && <AlertBanner tone="err" title="Taskmarket notice" actions={legalErrorShown ? <Btn id="cloak-tm-open-legal-err" primary sm onClick={() => void openLegalReview()}>Review &amp; Accept Legal Terms…</Btn> : undefined}><p dir="auto">{error}</p></AlertBanner>}
+          {legalUpdateNotice && <AlertBanner tone="warn" title="Updated Taskmarket Legal Terms" actions={<Btn primary sm onClick={() => void openLegalReview()}>Review Terms…</Btn>}><p dir="auto">{legalUpdateNotice}</p></AlertBanner>}
           {spendCorrupt && <AlertBanner tone="err" title="Spend ledger halted fail-closed" actions={<Btn id="cloak-tm-reset-spend-ledger" primary sm disabled={busy} onClick={() => void act("reset_corrupt_spend_ledger", {}, "Spend ledger reset & fail-closed quarantine cleared")}>Acknowledge &amp; Reset Ledger</Btn>}><p dir="auto">{snap?.lastSpendPersistenceError || snap?.spendSnapshot?.corruption?.reason || snap?.spendSnapshot?.corruptLedgerReason || "Corrupt spend ledger quarantined."}</p></AlertBanner>}
 
           {interruptedOps.length > 0 && (
@@ -428,6 +454,16 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
           {/* SUB-TAB 1: EARN */}
           {subTab === "earn" && (
             <div className="space-y-4">
+              {activeCommitments.length > 0 && (
+                <SectionCard title="My Active Commitments" subtitle="Pre-fills Task ID and opens the file picker for one-click deliverable staging.">
+                  <div className="space-y-1.5">{activeCommitments.slice(0, 5).map((op) => (
+                    <Row key={op.opId} cls="rounded-[7px] border border-hairline bg-subtle px-2.5 py-2 text-[12px]">
+                      <div className="min-w-0 flex-1"><p className="font-semibold truncate">{op.approvalSummary}</p><p className="font-mono-cloak text-[11px] text-sec">Task {op.taskId} · {op.phase}</p></div>
+                      <Btn primary sm onClick={async () => { setF({ artTaskId: op.taskId! }); const p = await pickLocalFile(`Select deliverable for ${op.taskId}`); if (p) setF({ artPath: p }); }}>Stage Deliverable…</Btn>
+                    </Row>
+                  ))}</div>
+                </SectionCard>
+              )}
               <SectionCard title="Browse Live Tasks" subtitle="Inspect untrusted briefs, eligibility, settlement terms, and $0 local model fit before claiming."
                 actions={<Btn id="cloak-tm-action-queue" sm disabled={busy || !hasVaultKey} onClick={async () => { setAqLimit(50); const r = await act<TaskmarketActionQueueDto>("action_queue", { limit: 20 }, "Loaded action queue"); if (r) setActionQueue(r); }}>Action Queue</Btn>}>
                 <div className="flex flex-wrap gap-2">{inp("browseQuery", "Search tasks (e.g. solidity, csv, extraction)…", "cloak-tm-browse-query", "min-w-0 flex-1 basis-[180px]", "search", "Search live tasks")}<Btn id="cloak-tm-browse-btn" primary disabled={busy} onClick={() => void handleBrowse()}>Browse Tasks</Btn></div>
@@ -544,6 +580,10 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     <Btn id="cloak-tm-copy-mcp-config" primary sm cls="inline-flex items-center gap-1" onClick={() => void copy(mcpSnippet, "Taskmarket MCP config JSON")}><Copy className="h-3 w-3" />Copy MCP Config JSON</Btn>
                     <Btn id="cloak-tm-copy-cli-quickstart" sm cls="inline-flex items-center gap-1" onClick={() => void copy(cliQuickstart, "cloak taskmarket CLI quickstart")}><Copy className="h-3 w-3" />Copy CLI Quickstart</Btn>
                   </div>
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2 text-[11.5px]">
+                    <span className="font-medium text-sec">1-Click Connect (mints real CloakDoor key):</span>
+                    {MCP_AGENTS.map(([id, lbl]) => <Btn key={id} id={`cloak-tm-wire-${id}`} sm disabled={wiringAgent !== null} onClick={() => void handleWireAgentMcp(id, lbl)}>{wiringAgent === id ? "Connecting…" : wiredAgents[id] ? `${lbl} ✓` : `Connect ${lbl}`}</Btn>)}
+                  </div>
                   <p dir="auto" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">Tools: <bdi dir="ltr" className="font-mono-cloak">cloak_tm_status, list_tasks, get_task, list_submissions, stage_and_check, propose_action, list_ops, get_op, action_queue, poll_events, reconcile_op</bdi>.</p>
                 </SubtlePanel>
               </SectionCard>
@@ -609,18 +649,20 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             <div className="space-y-4">
               <SectionCard title="Dedicated Taskmarket Vault Wallet & Legal" subtitle="Single-computer dedicated signer sealed in your OS vault — zero raw keys required on execute."
                 badge={<div className="flex flex-wrap gap-1.5">{hasVaultKey ? (osManagedVault ? <StatusPill tone="green" title={`OS-managed vault: ${ws?.secretBacking}`}>Vault-Sealed · {ws?.secretBacking}</StatusPill> : <StatusPill tone="amber" title={`No OS keyring active: ${ws?.secretBacking ?? "Local key file (0600)"}`}>Local Key File (0600) — No OS Keyring</StatusPill>) : <StatusPill tone="amber">Wallet not configured</StatusPill>}<StatusPill tone={snap?.hasLegalReceipt ? "green" : "amber"}>{snap?.hasLegalReceipt ? "Legal Accepted" : "Legal Unaccepted"}</StatusPill></div>}
-                actions={<Btn id="cloak-tm-legal-btn" sm cls="inline-flex items-center gap-1" disabled={busy || !gate?.allowed} onClick={() => void openLegalReview()}><Scale className="h-3.5 w-3.5" />Legal Terms</Btn>}>
+                actions={<div className="flex flex-wrap gap-1.5"><Btn sm onClick={() => { setTourStep(0); setTourOpen(true); }}>Setup Tour…</Btn><Btn id="cloak-tm-legal-btn" sm cls="inline-flex items-center gap-1" disabled={busy || !gate?.allowed} onClick={() => void openLegalReview()}><Scale className="h-3.5 w-3.5" />Combined Legal ToS</Btn></div>}>
                 {!hasVaultKey ? (
                   <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2"><Btn primary disabled={busy} onClick={() => void act("create_wallet", {}, "Dedicated wallet created & sealed in vault")}>Create Dedicated Wallet</Btn><Btn id="cloak-tm-toggle-import" disabled={busy} onClick={() => setShowImport((v) => !v)}>Import Key into Vault…</Btn></div>
+                    <div className="flex flex-wrap items-center gap-2"><Btn primary disabled={busy} onClick={() => void act("create_wallet", {}, "Dedicated wallet created & sealed in vault")}>Create Dedicated Base Wallet</Btn><Btn id="cloak-tm-toggle-import" disabled={busy} onClick={() => setShowImport((v) => !v)}>Import Existing Base Key…</Btn></div>
+                    {cloakWallets.filter((w) => w.group === "cloud").length > 0 && <div className="space-y-1 text-[11.5px]"><div className="flex flex-wrap items-center gap-1.5"><span className="text-sec">Or reuse Cloak Cloud wallet:</span>{cloakWallets.filter((w) => w.group === "cloud").map((w) => <Btn key={w.kind} sm disabled={busy} onClick={() => void act("reuse_cloak_wallet", { kind: w.kind }, `Sealed ${w.label} for Taskmarket`)}>Use {w.label} ({shortMiddle(w.address, 6, 4)})</Btn>)}</div><p className="text-[11px] text-sec">Privacy note: reusing a Cloud wallet links Taskmarket payouts and Cloud top-ups on-chain. Use a dedicated wallet to keep them separate.</p></div>}
                     {showImport && <div className="flex flex-wrap gap-2 pt-1">{inp("importKey", "0x… private key (sealed immediately, never logged)", "cloak-tm-import-key", "min-w-0 flex-1 font-mono-cloak text-[12px]", "password", "Private key hex")}<Btn id="cloak-tm-import-submit" primary disabled={busy || !form.importKey.trim()} onClick={() => void handleImportWallet()}>Seal in Vault</Btn></div>}
                   </div>
                 ) : (
                   <SubtlePanel className="space-y-2">
                     <Row cls="text-[12.5px]">
                       <div className="flex flex-wrap items-center gap-2 min-w-0"><bdi dir="ltr" className="font-mono-cloak text-[12px] break-all">{walletAddr}</bdi><Btn id="cloak-tm-copy-wallet" sm cls="inline-flex items-center gap-1" onClick={() => { if (walletAddr) void copy(walletAddr, "wallet address"); }}><Copy className="h-3 w-3" />Copy</Btn></div>
-                      <div className="flex items-center gap-2"><Btn id="cloak-tm-refresh-balance" ariaLabel="Refresh wallet balance" sm disabled={balLoading || !walletAddr} onClick={() => void refreshBalance(walletAddr, cfg.chainId)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${balLoading ? "animate-spin" : ""}`} /></Btn><Btn id="cloak-tm-fund-wallet" primary sm onClick={onOpenFunds}>Fund Wallet</Btn></div>
+                      <div className="flex flex-wrap items-center gap-1.5"><Btn id="cloak-tm-refresh-balance" ariaLabel="Refresh wallet balance" sm disabled={balLoading || !walletAddr} onClick={() => void refreshBalance(walletAddr, cfg.chainId)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${balLoading ? "animate-spin" : ""}`} /></Btn><Btn id="cloak-tm-send-private" primary sm onClick={() => setSendPrivOpen(true)}>Send to Private Wallet</Btn><Btn id="cloak-tm-fund-wallet" sm onClick={onOpenFunds}>Fund Wallet</Btn><Btn sm onClick={() => setShowImport((v) => !v)}>Switch / Import Key…</Btn></div>
                     </Row>
+                    {showImport && <div className="space-y-1.5 border-t border-hairline pt-2">{cloakWallets.filter((w) => w.group === "cloud").length > 0 && <div className="flex flex-wrap gap-1.5">{cloakWallets.filter((w) => w.group === "cloud").map((w) => <Btn key={w.kind} sm disabled={busy} onClick={() => void act("reuse_cloak_wallet", { kind: w.kind }, `Sealed ${w.label} for Taskmarket`)}>Use {w.label}</Btn>)}</div>}<div className="flex flex-wrap gap-2">{inp("importKey", "0x… Base private key", "cloak-tm-import-key", "min-w-0 flex-1 font-mono-cloak text-[12px]", "password", "Private key hex")}<Btn id="cloak-tm-import-submit" primary sm disabled={busy || !form.importKey.trim()} onClick={() => void handleImportWallet()}>Import &amp; Seal</Btn></div></div>}
                     <div className="flex flex-wrap items-center gap-3 text-[12.5px] tabular-nums">
                       <span className="inline-flex items-center gap-1.5 font-semibold"><Wallet aria-hidden="true" className="h-4 w-4 text-sec" />{CHAIN_NAME[cfg.chainId] ?? `Chain ${cfg.chainId}`}</span>
                       <bdi dir="ltr" className={`font-mono-cloak font-semibold ${balErr ? "text-warn" : ""}`}>{!balance ? "— ETH" : balErr ? `Unknown ${balance.nativeSymbol}` : `${fmtEth(balance.nativeWei)} ${balance.nativeSymbol}`}</bdi>
@@ -649,6 +691,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
 
               <SectionCard title="Earning Guardrails & Device Grant" subtitle="This computer may view work and prepare results up to your rolling 24h fee cap. Cloak always asks before publishing results, funding tasks, or deciding payment.">
                 {toggles.map(([key, testId, title, description, onMsg, offMsg], i) => <ToggleRow key={key} bordered={i > 0} testId={testId} title={title} description={description} checked={cfg[key]} disabled={busy} onChange={(v) => void act("update_config", { [key]: v }, v ? onMsg : offMsg)} />)}
+                <ToggleRow bordered testId="cloak-tm-toggle-testnet" title="Base Sepolia Testnet (84532)" description="Default is Base Mainnet (8453 · api.taskmarket.dev). Enable only for testnet testing." checked={cfg.chainId === 84532 || cfg.chainId === 42431} disabled={busy} onChange={(v) => void act("update_config", { chainId: v ? 84532 : 8453 }, v ? "Switched to Base Sepolia testnet" : "Switched to Base Mainnet")} />
                 <div className="space-y-3 border-t border-hairline pt-3">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <StatusPill tone="neutral"><bdi dir="ltr">24h spent: {formatMicroUsd(cfg.grant.feeSpentMicroUsd ?? 0)}</bdi></StatusPill>
@@ -756,17 +799,53 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
         )}
       </Modal>
 
-      <Modal open={legalModalOpen} title="Taskmarket Legal Consent" subtitle="Explicit human review required — Cloak never auto-accepts legal policies." onClose={() => !busy && setLegalModalOpen(false)}>
+      <Modal maxWidth="max-w-2xl" open={legalModalOpen} title="Taskmarket Combined Legal Terms" subtitle="Terms of Service · Privacy Policy · Risk Disclosure · Acceptable Use Policy (SHA-256 verified in-app)." onClose={() => !busy && setLegalModalOpen(false)}>
         <div data-testid="cloak-tm-legal-modal" className="space-y-3 text-[12.5px]">
-          {error && <AlertBanner tone="err" title="Legal consent error">{error}</AlertBanner>}
-          {legalStatus ? <>
-            <SubtlePanel><KvList rows={[{ label: "Status", value: legalStatus.accepted ? "Accepted (matching receipt sealed)" : "Acceptance required" }, { label: "Bundle version", value: legalStatus.currentBundleVersion, mono: true, show: Boolean(legalStatus.currentBundleVersion) }, { label: "Digest", value: legalStatus.currentBundleDigest, mono: true, show: Boolean(legalStatus.currentBundleDigest) }]} /></SubtlePanel>
-            {legalStatus.policies.length > 0 && <div className="space-y-1"><p className="font-semibold">Policies to review:</p>{legalStatus.policies.map((p) => { const href = safeHttpsUrl(p.url); return href ? <a key={p.key} href={href} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-2 rounded border border-hairline bg-subtle px-2.5 py-1.5 text-[12px] hover:bg-hover"><span className="min-w-0 [overflow-wrap:anywhere]">{p.key}{p.version ? ` (${p.version})` : ""}</span><ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sec" /></a> : <div key={p.key} className="flex items-center justify-between gap-2 rounded border border-hairline bg-subtle px-2.5 py-1.5 text-[12px] text-sec"><span>{p.key} (invalid URL blocked)</span></div>; })}</div>}
-            {!legalStatus.accepted && <label className="flex items-start gap-2 rounded border border-hairline bg-subtle p-2.5 text-[12px] cursor-pointer"><input type="checkbox" data-testid="cloak-tm-legal-confirm-check" checked={legalHumanChecked} onChange={(e) => setLegalHumanChecked(e.target.checked)} /><span>I have reviewed the Taskmarket Terms, Acceptable Use Policy, Risk Disclosure, and Privacy Notice and authorize signing acceptance with my Taskmarket vault wallet.</span></label>}
-            <div className="flex flex-wrap justify-end gap-2"><Btn disabled={busy} onClick={() => setLegalModalOpen(false)}>Close</Btn>{!legalStatus.accepted && <Btn id="cloak-tm-legal-accept-submit" primary disabled={busy || !legalHumanChecked || !hasVaultKey} onClick={() => void handleAcceptLegal()}>Sign &amp; Accept Legal Bundle</Btn>}</div>
-          </> : error ? <div className="flex flex-wrap justify-end gap-2"><Btn disabled={busy} onClick={() => setLegalModalOpen(false)}>Close</Btn><Btn primary disabled={busy} onClick={() => void openLegalReview()}>Retry</Btn></div> : <p className="text-sec">Loading current legal bundle…</p>}
+          {error && <AlertBanner tone="err" title="Legal notice">{error}</AlertBanner>}
+          {legalStatus || legalDoc ? (() => {
+            const isDraft = (legalDoc?.acceptanceAvailable === false && legalDoc?.enforcementEnabled === false) || (legalStatus?.acceptanceAvailable === false && legalStatus?.enforcementEnabled === false);
+            const activeMd = legalDoc ? (legalSec === "__all__" ? legalDoc.combinedMarkdown : (legalDoc.sections.find((s) => s.key === legalSec)?.markdown ?? legalDoc.combinedMarkdown)) : "";
+            return <>
+              <Row><div className="flex flex-wrap gap-1.5"><StatusPill tone="neutral">Version {legalDoc?.bundleVersion ?? legalStatus?.currentBundleVersion ?? "draft"}</StatusPill>{isDraft ? <StatusPill tone="neutral">Draft · Not required yet</StatusPill> : legalStatus?.accepted ? <StatusPill tone="green">Accepted</StatusPill> : <StatusPill tone="amber">Acceptance required</StatusPill>}{legalDoc && legalDoc.sections.every((s) => s.sha256Verified) && <StatusPill tone="green">SHA-256 Verified</StatusPill>}{legalDoc?.fromCache && <StatusPill tone="neutral">Offline Cache</StatusPill>}</div></Row>
+              {isDraft && <AlertBanner tone="info" title="Preview Draft"><p>Taskmarket is awaiting counsel approval for this draft bundle. You can read the full combined Terms below; wallet signing activates automatically once enforced.</p></AlertBanner>}
+              {legalDoc && legalDoc.sections.length > 0 && (
+                <div className="flex flex-wrap gap-1">{([["__all__", `All (${legalDoc.sections.length})`], ...legalDoc.sections.map((s) => [s.key, s.title] as const)]).map(([k, lbl]) => <button key={k} type="button" onClick={() => setLegalSec(k)} className={`rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium cursor-pointer ${legalSec === k ? "bg-cta text-cta-text" : "bg-subtle text-sec hover:bg-hover"}`}>{lbl}</button>)}</div>
+              )}
+              {activeMd ? <pre dir="auto" className="max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-[8px] border border-hairline bg-subtle p-3 font-sans text-[12px] leading-relaxed">{activeMd}</pre> : <p className="text-sec">Fetching combined legal documents…</p>}
+              {!legalStatus?.accepted && !isDraft && <label className="flex items-start gap-2 rounded border border-hairline bg-subtle p-2.5 text-[12px] cursor-pointer"><input type="checkbox" data-testid="cloak-tm-legal-confirm-check" checked={legalHumanChecked} onChange={(e) => setLegalHumanChecked(e.target.checked)} /><span>{legalDoc?.acceptanceStatement ?? legalStatus?.acceptanceStatement ?? "I have reviewed and agree to the combined Taskmarket Terms, Privacy Policy, Risk Disclosure, and Acceptable Use Policy."}</span></label>}
+              <div className="flex flex-wrap justify-end gap-2"><Btn disabled={busy} onClick={() => setLegalModalOpen(false)}>Close</Btn>{!legalStatus?.accepted && !isDraft && <Btn id="cloak-tm-legal-accept-submit" primary disabled={busy || !legalHumanChecked || !hasVaultKey} onClick={() => void handleAcceptLegal()}>Sign &amp; Accept Terms</Btn>}</div>
+            </>;
+          })() : error ? <div className="flex flex-wrap justify-end gap-2"><Btn disabled={busy} onClick={() => setLegalModalOpen(false)}>Close</Btn><Btn primary disabled={busy} onClick={() => void openLegalReview()}>Retry</Btn></div> : <p className="text-sec">Loading combined legal terms…</p>}
         </div>
       </Modal>
+
+      <Modal maxWidth="max-w-xl" open={tourOpen} title="Set Up Taskmarket" subtitle={`Step ${tourStep + 1} of 3 · Base Wallet, Network & Combined Legal Terms`} onClose={finishTour}>
+        <div className="space-y-3 text-[12.5px]">
+          {tourStep === 0 && (
+            <div className="space-y-2.5">
+              <p className="text-sec">Earn Base USDC locally — reuse an existing Cloak Cloud wallet so earnings fund Venice/Surplus AI with zero transfers, or route earnings straight into Private Funds (PPv2 / RAILGUN) over Tor.</p>
+              <div className="flex flex-wrap gap-2"><Btn primary disabled={busy || hasVaultKey} onClick={() => void act("create_wallet", {}, "Base wallet created & sealed")}>{hasVaultKey ? "Wallet Sealed ✓" : "Create Dedicated Base Wallet"}</Btn><Btn onClick={() => setShowImport((v) => !v)}>Import External Key…</Btn></div>
+              {cloakWallets.filter((w) => w.group === "cloud").length > 0 && <div className="space-y-1"><p className="text-[11.5px] font-medium text-sec">Or designate an existing Cloak Cloud Base wallet (links Taskmarket payouts &amp; Cloud top-ups on-chain):</p><div className="flex flex-wrap gap-1.5">{cloakWallets.filter((w) => w.group === "cloud").map((w) => <Btn key={w.kind} sm disabled={busy} onClick={() => void act("reuse_cloak_wallet", { kind: w.kind }, `Sealed ${w.label}`)}>Use {w.label} ({shortMiddle(w.address, 6, 4)})</Btn>)}</div></div>}
+              {showImport && <div className="flex flex-wrap gap-2">{inp("importKey", "0x… Base private key", "cloak-tm-tour-import", "min-w-0 flex-1 font-mono-cloak text-[12px]", "password", "Private key")}<Btn primary sm disabled={busy || !form.importKey.trim()} onClick={() => void handleImportWallet()}>Seal</Btn></div>}
+            </div>
+          )}
+          {tourStep === 1 && cfg && (
+            <div className="space-y-2">
+              <ToggleRow title="Enable Taskmarket" description="Allows live browsing, supervised claims, and local agent MCP proposals." checked={cfg.enabled} disabled={busy} onChange={(v) => void act("update_config", { enabled: v })} />
+              <ToggleRow bordered title="Base Sepolia Testnet (84532)" description="Off uses Base Mainnet (8453). Turn on only for testnet experiments." checked={cfg.chainId === 84532} disabled={busy} onChange={(v) => void act("update_config", { chainId: v ? 84532 : 8453 })} />
+            </div>
+          )}
+          {tourStep === 2 && (
+            <div className="space-y-2">
+              <p className="text-[12px] text-sec">Combined Taskmarket Legal Terms (Terms of Service · Privacy Policy · Risk Disclosure · Acceptable Use Policy):</p>
+              <pre dir="auto" className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words rounded-[8px] border border-hairline bg-subtle p-3 font-sans text-[11.5px]">{legalDoc?.combinedMarkdown ?? "Draft bundle (2026-10-draft-5) — open Combined Legal ToS once online to read full SHA-256 verified terms."}</pre>
+            </div>
+          )}
+          <div className="flex justify-between pt-2"><Btn sm onClick={finishTour}>Skip</Btn><div className="flex gap-2">{tourStep > 0 && <Btn onClick={() => setTourStep((s) => s - 1)}>Back</Btn>}{tourStep < 2 ? <Btn primary onClick={() => setTourStep((s) => s + 1)}>Continue</Btn> : <Btn primary onClick={finishTour}>Finish Setup</Btn>}</div></div>
+        </div>
+      </Modal>
+
+      <SendToPrivateModal open={sendPrivOpen} initialSourceKind="taskmarket" torRunning={torRunning} securityProfile={state.securityProfile} onClose={() => setSendPrivOpen(false)} onStartTor={onStartTor} onOpenGeneral={onOpenGeneral} onAnnounce={onAnnounce} />
 
       <Modal open={Boolean(recoveryCodeModal)} title="Save One-Time Account Recovery Code" subtitle="Taskmarket displays this recovery code ONLY ONCE. Save it offline before closing." onClose={() => { if (recoverySavedAck) setRecoveryCodeModal(null); }}>
         {recoveryCodeModal && (

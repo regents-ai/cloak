@@ -3,73 +3,33 @@ import CloakControl
 import Foundation
 // MARK: - Typed Taskmarket Domain Enums (write-swift value types)
 enum TaskmarketNetwork: UInt64, CaseIterable, Identifiable, Sendable {
-    case baseSepolia = 84532
-    case base = 8453
-    case tempo = 4217
-    case tempoModerato = 42431
-    var id: UInt64 { rawValue }
-    var displayLabel: String {
-        switch self {
-        case .baseSepolia: "Base Sepolia (84532 · Test Default)"; case .base: "Base (8453)"; case .tempo: "Tempo (4217 · OUSD MPP)"; case .tempoModerato: "Tempo Moderato (42431 · Test MPP)"
-        }
-    }
-    var badgeLabel: String {
-        switch self {
-        case .baseSepolia: "Base Sepolia (84532)"; case .base: "Base (8453)"; case .tempo: "Tempo (4217)"; case .tempoModerato: "Tempo Moderato (42431)"
-        }
-    }
-    var stableSymbol: String {
-        switch self {
-        case .tempo, .tempoModerato: "OUSD"; case .base, .baseSepolia: "USDC"
-        }
-    }
+    case base = 8453, tempo = 4217, baseSepolia = 84532, tempoModerato = 42431
+    var id: UInt64 { rawValue }; var isTestnet: Bool { self == .baseSepolia || self == .tempoModerato }
+    var displayLabel: String { switch self { case .base: "Base Mainnet (8453 · Default)"; case .tempo: "Tempo Mainnet (4217 · OUSD MPP)"; case .baseSepolia: "Base Sepolia (84532 · Testnet)"; case .tempoModerato: "Tempo Moderato (42431 · Test MPP)" } }
+    var badgeLabel: String { switch self { case .base: "Base Mainnet"; case .tempo: "Tempo"; case .baseSepolia: "Base Sepolia · Testnet"; case .tempoModerato: "Tempo Moderato · Testnet" } }
+    var stableSymbol: String { switch self { case .tempo, .tempoModerato: "OUSD"; case .base, .baseSepolia: "USDC" } }
     static func badge(for chainID: UInt64) -> String { TaskmarketNetwork(rawValue: chainID)?.badgeLabel ?? "Chain \(chainID)" }
 }
-/// Live OpenAPI `POST /tasks` terms presets (`standard | fast | flexible`; never `"strict"`).
-enum TaskmarketTermsPreset: String, CaseIterable, Identifiable, Sendable {
-    case standard, fast, flexible
-    var id: String { rawValue }
-}
-/// Live OpenAPI artifact role enum (`final | attachment | preview | source`).
-enum TaskmarketArtifactRole: String, CaseIterable, Identifiable, Sendable {
-    case final, attachment
-    case preview, source
-    var id: String { rawValue }
-}
-/// Unified duration presets for device grant expiry across all 3 desktop clients.
-enum TaskmarketGrantExpiryPreset: String, CaseIterable, Identifiable, Sendable {
-    case h24 = "24h"
-    case d7 = "7d"
-    case d30 = "30d"
-    case never = "Never"
-    case custom = "Custom"
-    var id: String { rawValue }
-}
-/// Task-oriented Taskmarket workspace sub-tabs (consistent across macOS, Windows, and Linux).
+struct ExistingCloakBaseWallet: Identifiable, Sendable, Equatable { enum Kind: String, Sendable { case venice, surplus, openGradient }; let id, label, address: String; let kind: Kind }
+enum TaskmarketTermsPreset: String, CaseIterable, Identifiable, Sendable { case standard, fast, flexible; var id: String { rawValue } }
+enum TaskmarketArtifactRole: String, CaseIterable, Identifiable, Sendable { case final, attachment, preview, source; var id: String { rawValue } }
+enum TaskmarketGrantExpiryPreset: String, CaseIterable, Identifiable, Sendable { case h24 = "24h", d7 = "7d", d30 = "30d", never = "Never", custom = "Custom"; var id: String { rawValue } }
 enum TaskmarketSubTab: String, CaseIterable, Identifiable, Sendable {
-    case earn = "Earn"
-    case request = "Request"
-    case agents = "Agents & Activity"
-    case settings = "Wallet & Settings"
+    case earn = "Earn", request = "Request", agents = "Agents & Activity", settings = "Wallet & Settings"
     var id: String { rawValue }
-    var symbol: String {
-        switch self {
-        case .earn: "sparkles"; case .request: "paperplane"; case .agents: "cpu"; case .settings: "wallet.bifold"
-        }
-    }
+    var symbol: String { switch self { case .earn: "sparkles"; case .request: "paperplane"; case .agents: "cpu"; case .settings: "wallet.bifold" } }
 }
-/// Mutually exclusive modal sheet state — eliminates overlapping `.sheet` modifiers & 60ms sleep hacks.
+enum PrivateDepositRailChoice: String, CaseIterable, Identifiable, Sendable {
+    case privacyPoolsV2 = "ppv2", railgun = "railgun"; var id: Self { self }
+    var title: String { self == .privacyPoolsV2 ? "Privacy Pools v2 (Base)" : "RAILGUN 0zk (Ethereum)" }
+    var shortTitle: String { self == .privacyPoolsV2 ? "Privacy Pools v2" : "RAILGUN" }
+    var subtitle: String { self == .privacyPoolsV2 ? "Native on Base (USDC / ETH) · per-tx Tor circuit · bulk ASP verification" : "Bridges Base USDC gaslessly to Ethereum over Tor via Relay.link · 0zk pool" }
+    private static let prefKey = "sh.regents.cloak.privateDepositRail.v1"
+    static var saved: Self { get { UserDefaults.standard.string(forKey: prefKey).flatMap(Self.init(rawValue:)) ?? .privacyPoolsV2 } set { UserDefaults.standard.set(newValue.rawValue, forKey: prefKey) } }
+}
 enum TaskmarketSheet: Identifiable {
-    case approval(TMOp)
-    case inspector(TMInspectState)
-    case postTask, reviewSubmissions, legalConsent
-    case recoveryCode(TMRecoveryCodeInfo)
-    case withdraw
-    var id: String {
-        switch self {
-        case .approval(let op): "approval-\(op.opId)"; case .inspector(let st): "inspector-\(st.id)"; case .postTask: "postTask"; case .reviewSubmissions: "reviewSubmissions"; case .legalConsent: "legalConsent"; case .recoveryCode(let info): "recoveryCode-\(info.chainID)-\(info.address)"; case .withdraw: "withdraw"
-        }
-    }
+    case approval(TMOp), inspector(TMInspectState), postTask, reviewSubmissions, legalConsent, tour, sendToPrivate, recoveryCode(TMRecoveryCodeInfo), withdraw
+    var id: String { switch self { case .approval(let op): "approval-\(op.opId)"; case .inspector(let st): "inspector-\(st.id)"; case .postTask: "postTask"; case .reviewSubmissions: "reviewSubmissions"; case .legalConsent: "legalConsent"; case .tour: "tour"; case .sendToPrivate: "sendToPrivate"; case .recoveryCode(let info): "recoveryCode-\(info.chainID)-\(info.address)"; case .withdraw: "withdraw" } }
 }
 struct TMRecoveryCodeInfo: Sendable, Equatable { let chainID: UInt64; let address: String; let code: String }
 /// Encodes Cloak's real user `SpendPolicy` into Rust `cloak_core::spend_guard::SpendPolicy`.
@@ -98,27 +58,16 @@ enum TaskmarketManualAction: String, CaseIterable, Identifiable, Sendable {
     }
     /// Bug 29.4: Builds the exact live OpenAPI JSON request body for each manual action kind.
     func requestBodyJSON(worker: String, note: String) -> String {
-        let trimmedWorker = worker.trimmingCharacters(in: .whitespacesAndNewlines); let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines); var obj: [String: Any] = [:]
+        let w = worker.trimmingCharacters(in: .whitespacesAndNewlines), n = note.trimmingCharacters(in: .whitespacesAndNewlines); var obj: [String: Any] = [:]
         switch self {
-        case .acceptSubmission:
-            if !trimmedWorker.isEmpty { obj["worker"] = trimmedWorker }
-        case .rejectSubmission:
-            if !trimmedWorker.isEmpty { obj["worker"] = trimmedWorker }
-            if !trimmedNote.isEmpty { obj["reason"] = trimmedNote }
-        case .rejectDelivery:
-            if !trimmedNote.isEmpty { obj["reason"] = trimmedNote }
-        case .requestRevision:
-            if !trimmedNote.isEmpty { obj["feedback"] = trimmedNote }
-        case .rateTask:
-            obj["rating"] = Int(trimmedNote) ?? 5
-        case .claimTask, .submitWork, .settleTask, .refundExpired, .requesterTimeout,
-             .forfeitClaim, .releaseTask, .cancelTask, .declineHire, .startReview:
-            break
+        case .acceptSubmission: if !w.isEmpty { obj["worker"] = w }
+        case .rejectSubmission: if !w.isEmpty { obj["worker"] = w }; if !n.isEmpty { obj["reason"] = n }
+        case .rejectDelivery: if !n.isEmpty { obj["reason"] = n }
+        case .requestRevision: if !n.isEmpty { obj["feedback"] = n }
+        case .rateTask: obj["rating"] = Int(n) ?? 5
+        default: break
         }
-        guard !obj.isEmpty,
-              let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
-              let json = String(data: data, encoding: .utf8)
-        else { return "{}" }
+        guard !obj.isEmpty, let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]), let json = String(data: data, encoding: .utf8) else { return "{}" }
         return json
     }
 }
@@ -162,7 +111,14 @@ struct TMVerifyRes: Codable, Sendable { let verified: Bool; let pinnedAddress, r
 struct TMPollRes: Codable, Sendable { let added: [TMEvent]; let snapshot: TMSnapshot }
 struct TMAckNotifsRes: Codable, Sendable { let cleared: Int; let snapshot: TMSnapshot }
 struct TMLegalPolicyLink: Codable, Identifiable, Sendable { let key, url: String; let version, sha256: String?; var id: String { key } }
-struct TMLegalStatus: Codable, Sendable { let accepted, hasLocalReceipt: Bool; let walletAddress, currentBundleVersion, currentBundleDigest, localBundleDigest: String?; let policies: [TMLegalPolicyLink] }
+struct TMLegalDocumentSection: Codable, Identifiable, Sendable { let key, title, url, markdown: String; let version, sha256: String?; let sha256Verified: Bool; var id: String { key } }
+struct TMCombinedLegalDocument: Codable, Sendable { let bundleVersion, bundleDigest, combinedMarkdown: String; let bundleStatus, effectiveAt, publishedAt, acceptanceStatement: String?; let acceptanceAvailable, enforcementEnabled: Bool; let sections: [TMLegalDocumentSection]; let fromCache, versionChangedSinceCache, enforcementActivatedSinceCache: Bool?; var isDraftNotRequired: Bool { !acceptanceAvailable && !enforcementEnabled } }
+struct TMBaseTorTransferReceipt: Codable, Sendable { let txHash, from, to, asset, amountAtomic: String; let chainId: UInt64; let viaTor: Bool; let gasSponsoredBy: String? }
+struct TMRelayBasePermitReceipt: Codable, Sendable { let requestId, status, from, to, destinationAsset, amountOutFormatted: String; let destinationChainId, amountInMicroUsd: UInt64; let viaTor: Bool }
+struct TMLegalStatus: Codable, Sendable {
+    let accepted, hasLocalReceipt: Bool; let walletAddress, currentBundleVersion, currentBundleDigest, localBundleDigest, bundleStatus, acceptanceStatement, cachedBundleVersion: String?; let policies: [TMLegalPolicyLink]; let acceptanceAvailable, enforcementEnabled, versionChanged, enforcementActivated: Bool?
+    var isAcceptanceAvailable: Bool { acceptanceAvailable ?? true }; var isEnforcementEnabled: Bool { enforcementEnabled ?? true }; var isDraftNotRequired: Bool { !accepted && !isAcceptanceAvailable && !isEnforcementEnabled }
+}
 struct TMActionQueueItem: Codable, Identifiable, Sendable { let taskId, command, action, priority, reason: String?; var id: String { "\(taskId ?? "item")-\(command ?? action ?? "")-\(reason ?? "")" } }
 struct TMActionQueueRes: Codable, Sendable { let address: String?; let items: [TMActionQueueItem]? }
 struct TMDirReq: Encodable, Sendable { let dataDir: String }

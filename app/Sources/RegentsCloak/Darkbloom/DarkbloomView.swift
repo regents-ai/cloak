@@ -352,20 +352,25 @@ private struct DarkbloomQoSSection: View {
 }
 
 private struct DarkbloomNetworksSection: View {
+    @State private var showSendToPrivate = false
     var body: some View {
         Section("Networks") {
             ForEach(ServingNetworkDescriptor.catalog) { network in
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(network.name).fontWeight(.medium)
                         StatusPill(network.status.rawValue, network.status == .active ? .ready : .off)
                         Spacer(minLength: 0)
                         Text(network.settlement).font(.caption).foregroundStyle(.secondary)
+                        Button { showSendToPrivate = true } label: { Label("Send to Private Wallet", systemImage: "lock.shield") }
+                            .controlSize(.mini).disabled(network.status != .active)
+                            .tip(network.status == .active ? "Route \(network.name) earnings into Cloak Private Funds (PPv2 or RAILGUN) over Tor." : "Available once \(network.name) launches.")
                     }
                     Text(network.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(.vertical, 2)
             }
         }
+        .sheet(isPresented: $showSendToPrivate) { SendToPrivateWalletSheet(initialSourceKind: .darkbloom) }
     }
 }
 #endif

@@ -18,16 +18,19 @@ struct TaskmarketFFITests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
-    @Test("Default testnet URL alignment, Tempo Moderato (42431), and Unix Tor socket sync")
+    @Test("Default Base mainnet URL alignment, Base Sepolia toggle (84532), Tempo Moderato (42431), and Unix Tor socket sync")
     func networkAlignmentAndUnixTorSocket() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let initial: SnapshotDTO = try CloakFFI.invoke("taskmarket.snapshot", params: DirReq(dataDir: dir.path))
-        #expect(initial.config.chainId == 84532)
-        #expect(initial.config.baseUrl.contains("testnet-api-market.daydreams.systems"))
+        #expect(initial.config.chainId == 8453)
+        #expect(initial.config.baseUrl == "https://api.taskmarket.dev/api")
         #expect(initial.hasLegalReceipt == false)
-        // Switching to Base mainnet aligns to api.taskmarket.dev; switching to Tempo Moderato aligns to testnet
+        // Enabling Base Sepolia testing aligns to testnet API; switching back to Base mainnet aligns to api.taskmarket.dev
         struct Patch: Encodable { let dataDir: String; let securityProfile: String?; let chainId: UInt64?; let requireTor: Bool?; let torSocksUnixPath: String? }
+        let sepolia: SnapshotDTO = try CloakFFI.invoke("taskmarket.update_config", params: Patch(dataDir: dir.path, securityProfile: nil, chainId: 84532, requireTor: nil, torSocksUnixPath: nil))
+        #expect(sepolia.config.chainId == 84532)
+        #expect(sepolia.config.baseUrl.contains("testnet-api-market.daydreams.systems"))
         // Missing Unix socket path fails closed (allowed == false); existing Unix socket opens gate!
         let missingGate: SnapshotDTO = try CloakFFI.invoke("taskmarket.update_config", params: Patch(dataDir: dir.path, securityProfile: "privateCloud", chainId: 8453, requireTor: true, torSocksUnixPath: dir.appendingPathComponent("missing.sock").path))
         #expect(missingGate.config.baseUrl == "https://api.taskmarket.dev/api")

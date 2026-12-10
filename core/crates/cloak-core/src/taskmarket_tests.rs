@@ -16,7 +16,7 @@ fn recover_eip191_address(message: &str, sig_hex: &str) -> Result<String, String
 }
 fn test_policy_permissive() -> SpendPolicy { SpendPolicy { enabled: true, daily_limit_micro_usd: 50_000_000, monthly_limit_micro_usd: Some(200_000_000), per_call_limit_micro_usd: 25_000_000, allowed_networks: BTreeSet::from([PaymentNetworkId::Base, PaymentNetworkId::Tempo]), allowed_providers: BTreeSet::new(), allowed_recipients: BTreeSet::new() } }
 fn open_enabled_controller(dir: &Path, base_url: &str, chain_id: u64) -> TaskmarketController { let mut c = TaskmarketController::open(dir.to_path_buf()).unwrap(); c.update_config(TaskmarketConfigPatch { security_profile: Some(SecurityProfile::PrivateCloud), enabled: Some(true), require_tor: Some(false), base_url: Some(base_url.to_string()), chain_id: Some(chain_id),..Default::default() }).unwrap(); c.import_dedicated_wallet(TEST_KEY_HEX.into()).unwrap(); c }
-#[derive(Default)] struct StrictMockState { require_legal: bool, accepted_receipt: Option<String>, chain_id: u64, use_mpp_tempo: bool, force_409_in_flight: bool, force_503_facilitator: bool, force_202_recording_pending: bool, intents: HashMap<String, Value>, uploaded_bytes: HashMap<String, Vec<u8>>, withdrawal_addresses: HashMap<(String, u64), String>,
+#[derive(Default)] struct StrictMockState { require_legal: bool, draft_legal_bundle: bool, accepted_receipt: Option<String>, chain_id: u64, use_mpp_tempo: bool, force_409_in_flight: bool, force_503_facilitator: bool, force_202_recording_pending: bool, intents: HashMap<String, Value>, uploaded_bytes: HashMap<String, Vec<u8>>, withdrawal_addresses: HashMap<(String, u64), String>,
     paid_calls: Vec<(String, String, Option<String>)>, // (path, idem, auth/payment hdr)
     ecosystem_queries: Vec<String>, read_auth_verified_count: usize, last_submit_body: Option<Value>, last_upload_req: Option<Value>, last_withdraw_body: Option<Value>, last_set_withdrawal_body: Option<Value>, last_claim_body: Option<Value>,
 }
@@ -24,12 +24,21 @@ async fn spawn_strict_mock(
     state: Arc<Mutex<StrictMockState>>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new().route("/api/health", get(|| async { Json(json!({"ok": true})) })).route(
-            "/api/legal/current", get(|| async { Json(json!({ "bundleVersion": "2026-04-01", "bundleDigest": "sha256:bundle-digest-v1", "policies": [{"id": "terms", "title": "Terms of Service", "url": "https://taskmarket.dev/terms"}, {"id": "aup", "title": "Acceptable Use", "url": "https://taskmarket.dev/aup"}] })) }),
+            "/api/legal/current", get(|State(st): State<Arc<Mutex<StrictMockState>>>| async move {
+                if st.lock().unwrap().draft_legal_bundle {
+                    Json(json!({ "version": "2026-10-draft-5", "status": "draft", "acceptanceAvailable": false, "enforcementEnabled": false, "bundleDigest": "sha256:draft-digest", "acceptanceStatement": "Draft statement", "documents": [{"slug": "terms", "title": "Terms of Service", "version": "2026-10-draft-5", "contentHash": "sha256:abc", "url": "https://api.taskmarket.dev/legal-documents/2026-10-draft-5/terms"}] }))
+                } else {
+                    Json(json!({ "bundleVersion": "2026-04-01", "bundleDigest": "sha256:bundle-digest-v1", "acceptanceAvailable": true, "enforcementEnabled": true, "status": "approved", "policies": [{"id": "terms", "title": "Terms of Service", "url": "https://taskmarket.dev/terms"}, {"id": "aup", "title": "Acceptable Use", "url": "https://taskmarket.dev/aup"}] }))
+                }
+            }),
         ).route(
             "/api/legal/challenge",
-            post(|Json(body): Json<Value>| async move {
+            post(|State(st): State<Arc<Mutex<StrictMockState>>>, Json(body): Json<Value>| async move {
+                if st.lock().unwrap().draft_legal_bundle {
+                    return (StatusCode::PRECONDITION_FAILED, Json(json!({ "code": "PRECONDITION_FAILED", "message": "The current legal bundle is awaiting counsel approval" }))).into_response();
+                }
                 let wallet = body["walletAddress"].as_str().unwrap_or(""); let nonce = "legal-nonce-42"; let msg = format!("Taskmarket Legal Acceptance\nWallet: {wallet}\nBundle: 2026-04-01\nDigest: sha256:bundle-digest-v1\nNonce: {nonce}");
-                Json(json!({ "nonce": nonce, "bundleVersion": "2026-04-01", "bundleDigest": "sha256:bundle-digest-v1", "message": msg, "expiresAt": (Utc::now() + chrono::Duration::minutes(10)).to_rfc3339(), "policies": [{"id": "terms", "title": "Terms of Service", "url": "https://taskmarket.dev/terms"}] }))
+                Json(json!({ "nonce": nonce, "bundleVersion": "2026-04-01", "bundleDigest": "sha256:bundle-digest-v1", "message": msg, "expiresAt": (Utc::now() + chrono::Duration::minutes(10)).to_rfc3339(), "policies": [{"id": "terms", "title": "Terms of Service", "url": "https://taskmarket.dev/terms"}] })).into_response()
             }),
         ).route(
             "/api/legal/accept/wallet",
@@ -235,10 +244,13 @@ fn handle_paid_write_mock(
 // =========================================================================
 // Bug 1: Canonical 4-network defaults & auto-alignment
 // =========================================================================
-#[test] fn bug01_default_config_targets_testnet_and_aligns_on_chain_switch() { let cfg = TaskmarketConfig::default(); assert_eq!(cfg.chain_id, TASKMARKET_TEST_CHAIN_ID); assert_eq!(cfg.base_url, TASKMARKET_TESTNET_BASE_URL); assert_eq!(canonical_base_url_for_chain(8453), TASKMARKET_PROD_BASE_URL);
+#[test] fn bug01_default_config_targets_base_mainnet_and_aligns_on_chain_switch() { let cfg = TaskmarketConfig::default(); assert_eq!(cfg.chain_id, TASKMARKET_BASE_CHAIN_ID); assert_eq!(cfg.base_url, TASKMARKET_PROD_BASE_URL); assert_eq!(canonical_base_url_for_chain(8453), TASKMARKET_PROD_BASE_URL);
     assert_eq!(canonical_base_url_for_chain(4217), TASKMARKET_PROD_BASE_URL); assert_eq!(canonical_base_url_for_chain(84532), TASKMARKET_TESTNET_BASE_URL); assert_eq!(canonical_base_url_for_chain(42431), TASKMARKET_TESTNET_BASE_URL); let tmp = tempfile::tempdir().unwrap(); let mut c = TaskmarketController::open(tmp.path().to_path_buf()).unwrap();
+    // Enabling Base Sepolia testing auto-aligns to testnet API
+    c.update_config(TaskmarketConfigPatch { chain_id: Some(TASKMARKET_TEST_CHAIN_ID),..Default::default() }).unwrap(); assert_eq!(c.config.base_url, TASKMARKET_TESTNET_BASE_URL);
+    // Switching back to Base Mainnet (8453) auto-aligns to production API
     c.update_config(TaskmarketConfigPatch { chain_id: Some(TASKMARKET_BASE_CHAIN_ID),..Default::default() }).unwrap(); assert_eq!(c.config.base_url, TASKMARKET_PROD_BASE_URL);
-    // Switching back to Tempo Moderato (42431) auto-aligns to testnet API
+    // Switching to Tempo Moderato (42431) auto-aligns to testnet API
     c.update_config(TaskmarketConfigPatch { chain_id: Some(TASKMARKET_TEMPO_TEST_CHAIN_ID),..Default::default() }).unwrap(); assert_eq!(c.config.base_url, TASKMARKET_TESTNET_BASE_URL);
     // Custom localhost base URL is preserved on chain switch
     c.update_config(TaskmarketConfigPatch { base_url: Some("http://127.0.0.1:9999/api".into()), chain_id: Some(TASKMARKET_BASE_CHAIN_ID),..Default::default() }).unwrap(); assert_eq!(c.config.base_url, "http://127.0.0.1:9999/api");
@@ -257,7 +269,22 @@ fn handle_paid_write_mock(
     // Op stays Approved (retryable once user accepts legal terms), NOT Failed!
     assert_eq!(c.journal.get(op.op_id).unwrap().phase, OpPhase::Approved);
     // Human reviews & accepts legal bundle -> receipt sealed -> claim succeeds with canonical sig!
-    let status = c.get_legal_status(adp.as_ref()).await.unwrap(); assert!(!status.accepted); let accepted = c.accept_legal_bundle(adp.as_ref(), true).await.unwrap(); assert!(accepted.accepted); assert!(c.snapshot().has_legal_receipt); let done = c.execute_op(op.op_id, adp2.as_ref(), &signer, None, &test_policy_permissive()).await.unwrap(); assert_eq!(done.phase, OpPhase::Completed); assert!(st.lock().unwrap().last_claim_body.is_some()); srv.abort();
+    let status = c.get_legal_status(adp.as_ref()).await.unwrap(); assert!(!status.accepted); assert!(status.acceptance_available); assert!(status.enforcement_enabled); let accepted = c.accept_legal_bundle(adp.as_ref(), true).await.unwrap(); assert!(accepted.accepted); assert!(c.snapshot().has_legal_receipt); let done = c.execute_op(op.op_id, adp2.as_ref(), &signer, None, &test_policy_permissive()).await.unwrap(); assert_eq!(done.phase, OpPhase::Completed); assert!(st.lock().unwrap().last_claim_body.is_some()); srv.abort();
+}
+#[tokio::test] async fn draft_legal_bundle_does_not_fail_with_http_412() {
+    let st = Arc::new(Mutex::new(StrictMockState { draft_legal_bundle: true, chain_id: TASKMARKET_BASE_CHAIN_ID, ..Default::default() }));
+    let (base_url, srv) = spawn_strict_mock(Arc::clone(&st)).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let c = open_enabled_controller(tmp.path(), &base_url, TASKMARKET_BASE_CHAIN_ID);
+    let adp = c.build_adapter(0).unwrap();
+    let status = c.get_legal_status(adp.as_ref()).await.unwrap();
+    assert!(!status.accepted && !status.acceptance_available && !status.enforcement_enabled);
+    assert_eq!(status.bundle_status.as_deref(), Some("draft"));
+    assert_eq!(status.policies.first().map(|p| p.key.as_str()), Some("Terms of Service"));
+    // Calling accept_legal_bundle on a non-enforced draft returns clean status instead of crashing HTTP 412
+    let res = c.accept_legal_bundle(adp.as_ref(), true).await.unwrap();
+    assert!(!res.accepted && !res.acceptance_available && !res.enforcement_enabled);
+    srv.abort();
 }
 // =========================================================================
 // Bug 4: Tempo OUSD + MPP Authorization: Payment (0x78) + 0x76 withdrawal
@@ -421,4 +448,62 @@ fn handle_paid_write_mock(
     let cancelled = companion_taskmarket_task_action(tmp.path(), SecurityProfile::LocalOnly, None, None, &acc.op_id.to_string(), "decline", None, false).unwrap();
     assert_eq!(cancelled.status_code, 200);
     assert_eq!(companion_taskmarket_task_action(tmp.path(), SecurityProfile::LocalOnly, None, None, &acc.op_id.to_string(), "cancel", None, false).unwrap().status_code, 409);
+}
+
+#[tokio::test]
+async fn combined_legal_document_verifies_sha256_and_base_tor_transfer_enforces_tor() {
+    struct DocMock { doc_md: String, expected_hash: String }
+    impl TaskmarketAdapter for DocMock {
+        fn health(&self) -> BoxFuture<'_, Result<Value, TaskmarketError>> { Box::pin(async { Ok(json!({"ok":true})) }) }
+        fn terms_bounds(&self, _: Option<u64>) -> BoxFuture<'_, Result<Value, TaskmarketError>> { Box::pin(async { Ok(json!({})) }) }
+        fn list_tasks<'a>(&'a self, _: &'a TaskFilter, _: Option<&'a CallerAuth>) -> BoxFuture<'a, Result<Value, TaskmarketError>> { Box::pin(async { Ok(json!([])) }) }
+        fn get_task<'a>(&'a self, _: &'a str, _: Option<&'a CallerAuth>) -> BoxFuture<'a, Result<Value, TaskmarketError>> { Box::pin(async { Ok(json!({})) }) }
+        fn post_paid_write<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: Option<&'a SignedPaymentCredential>, _: Option<&'a CallerAuth>, _: Option<&'a str>, _: Option<u64>) -> BoxFuture<'a, Result<WriteOutcome, TaskmarketError>> { Box::pin(async { Ok(WriteOutcome::Completed { status: 200, body: json!({}), payment_receipt: None }) }) }
+        fn request_upload_url<'a>(&'a self, _: &'a str, _: &'a str, _: &'a UploadUrlRequest, _: Option<&'a str>) -> BoxFuture<'a, Result<UploadUrlResponse, TaskmarketError>> { Box::pin(async { Err(TaskmarketError::Http("unused".into())) }) }
+        fn upload_presigned<'a>(&'a self, _: &'a str, _: &'a str, _: &'a BTreeMap<String, String>, _: Vec<u8>) -> BoxFuture<'a, Result<(), TaskmarketError>> { Box::pin(async { Ok(()) }) }
+        fn list_submissions<'a>(&'a self, _: &'a str, _: Option<&'a str>, _: Option<u32>, _: Option<&'a CallerAuth>) -> BoxFuture<'a, Result<Value, TaskmarketError>> { Box::pin(async { Ok(json!([])) }) }
+        fn get_submission_manifest<'a>(&'a self, _: &'a str, _: &'a str, _: Option<&'a CallerAuth>) -> BoxFuture<'a, Result<ManifestResponse, TaskmarketError>> { Box::pin(async { Err(TaskmarketError::Http("unused".into())) }) }
+        fn poll_ecosystem_events<'a>(&'a self, _: Option<&'a str>, _: Option<&'a str>, _: u32, _: Option<u64>, _: Option<&'a str>, _: Option<&'a str>, _: Option<&'a CallerAuth>) -> BoxFuture<'a, Result<EventsPage, TaskmarketError>> { Box::pin(async { Ok(EventsPage::default()) }) }
+        fn poll_market_events<'a>(&'a self, _: Option<&'a str>, _: Option<&'a str>, _: u32, _: &'a CallerAuth) -> BoxFuture<'a, Result<EventsPage, TaskmarketError>> { Box::pin(async { Ok(EventsPage::default()) }) }
+        fn get_action_queue<'a>(&'a self, _: &'a str, _: u32, _: Option<&'a str>, _: Option<&'a CallerAuth>) -> BoxFuture<'a, Result<Value, TaskmarketError>> { Box::pin(async { Ok(json!({})) }) }
+        fn get_task_market_events<'a>(&'a self, _: &'a str, _: Option<&'a CallerAuth>) -> BoxFuture<'a, Result<Value, TaskmarketError>> { Box::pin(async { Ok(json!({})) }) }
+        fn get_withdrawal_address<'a>(&'a self, _: &'a str, _: u64, _: Option<&'a CallerAuth>) -> BoxFuture<'a, Result<Option<String>, TaskmarketError>> { Box::pin(async { Ok(None) }) }
+        fn get_intent<'a>(&'a self, _: Option<&'a str>, _: Option<&'a str>, _: Option<&'a CallerAuth>) -> BoxFuture<'a, Result<Option<IntentStatusRecord>, TaskmarketError>> { Box::pin(async { Ok(None) }) }
+        fn get_legal_current(&self) -> BoxFuture<'_, Result<LegalBundleInfo, TaskmarketError>> {
+            let h = self.expected_hash.clone();
+            Box::pin(async move { Ok(LegalBundleInfo { bundle_version: "2026-10-draft-5".into(), bundle_digest: "sha256:bundle".into(), policies: vec![LegalPolicyLink { key: "Terms of Service".into(), version: Some("2026-10-draft-5".into()), url: "https://api.taskmarket.dev/legal-documents/terms".into(), sha256: Some(format!("sha256:{h}")) }], acceptance_available: false, enforcement_enabled: false, bundle_status: Some("draft".into()), acceptance_statement: Some("I agree.".into()), raw: json!({"publishedAt":"2026-10-28T00:00:00Z"}) }) })
+        }
+        fn post_legal_challenge<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<LegalChallenge, TaskmarketError>> { Box::pin(async { Err(TaskmarketError::Http("412".into())) }) }
+        fn post_legal_accept<'a>(&'a self, _: &'a Value) -> BoxFuture<'a, Result<Value, TaskmarketError>> { Box::pin(async { Ok(json!({})) }) }
+        fn fetch_text_document<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<String, TaskmarketError>> { let md = self.doc_md.clone(); Box::pin(async move { Ok(md) }) }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut ctrl = TaskmarketController::open(tmp.path().to_path_buf()).unwrap();
+    ctrl.config.security_profile = SecurityProfile::PrivateCloud;
+    ctrl.config.tor_socks_port = Some(9050);
+    let md = "# Taskmarket Terms of Service\nBody text.".to_string();
+    let good = DocMock { expected_hash: sha256_hex_bytes(md.as_bytes()), doc_md: md.clone() };
+    let combined = ctrl.get_combined_legal_document(&good).await.unwrap();
+    assert_eq!(combined.sections.len(), 1);
+    assert!(combined.sections[0].sha256_verified && !combined.from_cache);
+    assert!(combined.combined_markdown.contains("Taskmarket Terms of Service"));
+    // Offline/LocalOnly must serve the verified local cache fail-closed; tampering cache must reject.
+    ctrl.config.security_profile = SecurityProfile::LocalOnly;
+    let cached = ctrl.get_combined_legal_document_or_cache().await.unwrap();
+    assert!(cached.from_cache && cached.bundle_version == "2026-10-draft-5");
+    ctrl.config.security_profile = SecurityProfile::PrivateCloud;
+    let tampered = DocMock { expected_hash: "0".repeat(64), doc_md: md };
+    assert!(ctrl.get_combined_legal_document(&tampered).await.is_err(), "tampered legal doc must fail closed");
+
+    let signer = EvmSecp256k1Signer::from_private_key_hex("11".repeat(32)).unwrap();
+    let signed_tx = encode_signed_eip1559_tx(&signer, TASKMARKET_BASE_CHAIN_ID, 0, 1_000_000, 2_000_000, 85_000, TASKMARKET_BASE_USDC, 0, &crate::taskmarket_tempo::encode_tip20_transfer("0x2222222222222222222222222222222222222222", 1_000_000).unwrap()).unwrap();
+    assert_eq!(signed_tx[0], 0x02);
+    let auth_call = encode_eip3009_transfer_with_auth(signer.payer_address(), "0x2222222222222222222222222222222222222222", 1_000_000, 0, 9999, [7u8; 32], &[27u8; 65]).unwrap();
+    assert_eq!(auth_call.len(), 4 + 9 * 32);
+    // Strict Tor gate: LocalOnly and missing Tor MUST fail closed for both direct transfer and Relay permit!
+    assert!(send_base_transfer_over_tor(&signer, TASKMARKET_BASE_CHAIN_ID, "0x2222222222222222222222222222222222222222", "USDC", "1000000", SecurityProfile::LocalOnly, Some(9050), None, None).await.is_err());
+    assert!(send_base_transfer_over_tor(&signer, TASKMARKET_BASE_CHAIN_ID, "0x2222222222222222222222222222222222222222", "USDC", "1000000", SecurityProfile::PrivateCloud, None, None, None).await.is_err());
+    assert!(relay_base_usdc_permit_over_tor(&signer, "0x2222222222222222222222222222222222222222", "ETH", 10_000_000, SecurityProfile::LocalOnly, Some(9050), None, None).await.is_err());
+    assert!(relay_base_usdc_permit_over_tor(&signer, "0x2222222222222222222222222222222222222222", "ETH", 10_000_000, SecurityProfile::PrivateCloud, None, None, None).await.is_err());
+    assert!(relay_base_usdc_permit_over_tor(&signer, "0x2222222222222222222222222222222222222222", "DAI", 10_000_000, SecurityProfile::PrivateCloud, Some(9050), None, None).await.is_err());
 }

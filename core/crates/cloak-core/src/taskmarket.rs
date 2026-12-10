@@ -23,10 +23,10 @@ use crate::privacy_shield::PrivacyShield;
 use crate::security_profile::SecurityProfile;
 use crate::spend_guard::{ PaymentNetworkId, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote, SpendReceiptStatus, SpendSnapshot };
 use crate::storage;
-use crate::taskmarket_tempo::{ MppChallenge, TEMPO_DEFAULT_SPONSORED_GAS_LIMIT, TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS, TEMPO_MAX_VALID_BEFORE_AHEAD_SECS, encode_mpp_attribution_memo, encode_tip20_transfer, encode_tip20_transfer_with_memo, format_mpp_tempo_authorization, parse_csv_row, parse_hex_32, parse_mpp_www_authenticate, sign_tempo_sponsored_call, validate_presigned_upload_url, with_taskmarket_lock };
+use crate::taskmarket_tempo::{ MppChallenge, TEMPO_DEFAULT_SPONSORED_GAS_LIMIT, TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS, TEMPO_MAX_VALID_BEFORE_AHEAD_SECS, encode_mpp_attribution_memo, encode_tip20_transfer, encode_tip20_transfer_with_memo, format_mpp_tempo_authorization, parse_csv_row, parse_hex_32, parse_mpp_www_authenticate, rlp_encode_bytes, rlp_encode_list, rlp_encode_u64, rlp_encode_u128, sign_tempo_sponsored_call, validate_presigned_upload_url, with_taskmarket_lock };
 #[cfg(unix)] use crate::taskmarket_tempo::UnixTorBridge; use crate::vault::{VaultEntry, WalletKind, is_valid_evm_address}; pub const TASKMARKET_PROD_BASE_URL: &str = "https://api.taskmarket.dev/api"; pub const TASKMARKET_TESTNET_BASE_URL: &str = "https://testnet-api-market.daydreams.systems/api";
-/// Out-of-the-box default base URL matches default chain `84532` (Base Sepolia -> testnet API).
-pub const TASKMARKET_DEFAULT_BASE_URL: &str = TASKMARKET_TESTNET_BASE_URL;
+/// Out-of-the-box default base URL matches default chain `8453` (Base Mainnet -> production API).
+pub const TASKMARKET_DEFAULT_BASE_URL: &str = TASKMARKET_PROD_BASE_URL;
 pub const TASKMARKET_TEST_CHAIN_ID: u64 = 84532;
 pub const TASKMARKET_BASE_CHAIN_ID: u64 = 8453;
 pub const TASKMARKET_TEMPO_CHAIN_ID: u64 = 4217;
@@ -70,7 +70,7 @@ pub const TASKMARKET_NETWORKS: &[TaskmarketNetworkSpec] = &[
     TaskmarketNetworkSpec { chain_id: TASKMARKET_TEMPO_TEST_CHAIN_ID, cli_network: "tempo-testnet", display_name: "Tempo Moderato", api_base_url: TASKMARKET_TESTNET_BASE_URL, web_origin: "https://testnet-market.daydreams.systems", rpc_url: "https://rpc.moderato.tempo.xyz", token_contract: TASKMARKET_TEMPO_OUSD, token_symbol: "OUSD", eip712_name: "OUSD", eip712_version: "1", native_symbol: "Sponsored", gas_sponsored: true, rail: PaymentRail::MppTempo, is_testnet: true },
 ];
 pub fn network_spec_for_chain(chain_id: u64) -> Option<&'static TaskmarketNetworkSpec> { TASKMARKET_NETWORKS.iter().find(|n| n.chain_id == chain_id) }
-pub fn canonical_base_url_for_chain(chain_id: u64) -> &'static str { network_spec_for_chain(chain_id) .map(|s| s.api_base_url) .unwrap_or(TASKMARKET_TESTNET_BASE_URL) }
+pub fn canonical_base_url_for_chain(chain_id: u64) -> &'static str { network_spec_for_chain(chain_id) .map(|s| s.api_base_url) .unwrap_or(TASKMARKET_PROD_BASE_URL) }
 pub fn is_canonical_taskmarket_url(url: &str) -> bool { let t = url.trim().trim_end_matches('/').to_ascii_lowercase(); t == TASKMARKET_PROD_BASE_URL.to_ascii_lowercase() || t == TASKMARKET_TESTNET_BASE_URL.to_ascii_lowercase() || t == "https://api.taskmarket.dev" || t == "https://testnet-api-market.daydreams.systems" }
 pub fn canonical_read_auth_message(address: &str) -> String { format!("taskmarket:read:{}", address.trim().to_ascii_lowercase()) }
 pub fn canonical_upload_sign_message(task_id: &str, expires_at: u64) -> String { format!("taskmarket:market:submit:{task_id}:upload:{expires_at}") }
@@ -164,10 +164,12 @@ impl TaskmarketError {
     pub fn retry_after_secs(&self) -> Option<u64> { match self { Self::ApiError(e) => e.retry_after_secs, _ => None } }
 }
 // ---- Legal Acceptance DTOs (Bug 3) ----
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalPolicyLink { pub key: String, pub version: Option<String>, pub url: String, pub sha256: Option<String> } #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalBundleInfo { pub bundle_version: String, pub bundle_digest: String, pub policies: Vec<LegalPolicyLink>, pub raw: Value }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalPolicyLink { pub key: String, pub version: Option<String>, pub url: String, pub sha256: Option<String> } #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalBundleInfo { pub bundle_version: String, pub bundle_digest: String, pub policies: Vec<LegalPolicyLink>, #[serde(default = "default_true")] pub acceptance_available: bool, #[serde(default = "default_true")] pub enforcement_enabled: bool, #[serde(default)] pub bundle_status: Option<String>, #[serde(default)] pub acceptance_statement: Option<String>, pub raw: Value }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalDocumentSection { pub key: String, pub title: String, pub version: Option<String>, pub url: String, pub sha256: Option<String>, pub sha256_verified: bool, pub markdown: String }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct CombinedLegalDocument { pub bundle_version: String, pub bundle_digest: String, pub bundle_status: Option<String>, pub effective_at: Option<String>, pub published_at: Option<String>, pub acceptance_available: bool, pub enforcement_enabled: bool, pub acceptance_statement: Option<String>, pub sections: Vec<LegalDocumentSection>, pub combined_markdown: String, #[serde(default)] pub from_cache: bool, #[serde(default)] pub version_changed_since_cache: bool, #[serde(default)] pub enforcement_activated_since_cache: bool }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalChallenge { pub wallet_address: String, pub nonce: String, pub bundle_version: String, pub bundle_digest: String, pub message: String, pub policies: Vec<LegalPolicyLink>, pub raw: Value, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct SealedLegalReceipt { base_url: String, wallet_address: String, bundle_version: String, bundle_digest: String, receipt: String, accepted_at: DateTime<Utc> }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalStatusSummary { pub accepted: bool, pub has_local_receipt: bool, pub wallet_address: Option<String>, pub current_bundle_version: Option<String>, pub current_bundle_digest: Option<String>, pub local_bundle_digest: Option<String>, pub policies: Vec<LegalPolicyLink>, pub raw_current: Option<Value>, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LegalStatusSummary { pub accepted: bool, pub has_local_receipt: bool, pub wallet_address: Option<String>, pub current_bundle_version: Option<String>, pub current_bundle_digest: Option<String>, pub local_bundle_digest: Option<String>, pub policies: Vec<LegalPolicyLink>, #[serde(default = "default_true")] pub acceptance_available: bool, #[serde(default = "default_true")] pub enforcement_enabled: bool, #[serde(default)] pub bundle_status: Option<String>, #[serde(default)] pub acceptance_statement: Option<String>, #[serde(default)] pub cached_bundle_version: Option<String>, #[serde(default)] pub version_changed: bool, #[serde(default)] pub enforcement_activated: bool, pub raw_current: Option<Value>, }
 // ---- SecurityProfile, Tor Isolation & Compute Policy ----
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum ComputePolicy { #[default] LocalOnly, PrivateCloudAllowed, } #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct NetworkGateStatus { pub allowed: bool, pub security_profile: SecurityProfile, pub require_tor: bool, pub tor_socks_port: Option<u16>,
     #[serde(default)] pub tor_socks_unix_path: Option<String>, pub compute_policy: ComputePolicy, pub reason: Option<String>, }
@@ -286,7 +288,7 @@ fn default_true() -> bool { true }
     #[serde(default)] pub tor_socks_unix_path: Option<String>, #[serde(default = "default_true")] pub require_biometric_on_financial_ops: bool, pub compute_policy: ComputePolicy, pub wallet: WalletIdentity, pub grant: TaskmarketGrant, pub escrow_authority: EscrowDecisionAuthority, pub project_authority: ProjectAuthority, pub withdrawal_pins: BTreeMap<u64, WithdrawalPin>, pub bundled_cli_path: Option<PathBuf>, pub bundled_cli_wallet_dir: Option<PathBuf>, } impl Default for TaskmarketConfig {
     fn default() -> Self {
         Self {
-            enabled: false, paused: false, adapter: AdapterKind::DirectApi, base_url: TASKMARKET_DEFAULT_BASE_URL.into(), chain_id: TASKMARKET_TEST_CHAIN_ID, security_profile: SecurityProfile::LocalOnly, require_tor: false, tor_socks_port: None, tor_socks_unix_path: None, require_biometric_on_financial_ops: true, compute_policy: ComputePolicy::LocalOnly, wallet: WalletIdentity::default(),
+            enabled: false, paused: false, adapter: AdapterKind::DirectApi, base_url: TASKMARKET_DEFAULT_BASE_URL.into(), chain_id: TASKMARKET_BASE_CHAIN_ID, security_profile: SecurityProfile::LocalOnly, require_tor: false, tor_socks_port: None, tor_socks_unix_path: None, require_biometric_on_financial_ops: true, compute_policy: ComputePolicy::LocalOnly, wallet: WalletIdentity::default(),
             grant: TaskmarketGrant::default(), escrow_authority: EscrowDecisionAuthority::default(), project_authority: ProjectAuthority::default(), withdrawal_pins: BTreeMap::new(), bundled_cli_path: None, bundled_cli_wallet_dir: None,
         }
     }
@@ -479,11 +481,21 @@ fn parse_network_chain_id(net: &str) -> Option<u64> { let n = net.trim().to_asci
 fn addr_word(addr: &str) -> Result<[u8; 32], TaskmarketError> { let raw = hex::decode(addr.trim().trim_start_matches("0x").trim_start_matches("0X")).map_err(|e| TaskmarketError::InvalidState(format!("invalid EVM address '{addr}': {e}")))?; if raw.len() != 20 { return Err(TaskmarketError::InvalidState(format!( "invalid EVM address length for '{addr}'" ))); } let mut w = [0u8; 32]; w[12..32].copy_from_slice(&raw); Ok(w) }
 fn u64_word(v: u64) -> [u8; 32] { let mut w = [0u8; 32]; w[24..32].copy_from_slice(&v.to_be_bytes()); w }
 fn keccak_words(words: &[[u8; 32]]) -> [u8; 32] { let mut b = Vec::with_capacity(words.len() * 32); for w in words { b.extend_from_slice(w); } keccak256(&b) }
-/// Computes EIP-712 `TransferWithAuthorization` (EIP-3009) signing digest for x402 v2 / Base withdrawal.
+/// Computes EIP-712 `TransferWithAuthorization` or `ReceiveWithAuthorization` (EIP-3009) signing digest.
+#[allow(clippy::too_many_arguments)] fn eip3009_digest_for_type( type_sig: &[u8], token_name: &str, token_version: &str, chain_id: u64, verifying_contract: &str, from: &str, to: &str, value: u64, valid_after: u64, valid_before: u64, nonce: [u8; 32], ) -> Result<[u8; 32], TaskmarketError> {
+    let domain_sep = keccak_words(&[keccak256(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"), keccak256(token_name.as_bytes()), keccak256(token_version.as_bytes()), u64_word(chain_id), addr_word(verifying_contract)?]);
+    let struct_hash = keccak_words(&[keccak256(type_sig), addr_word(from)?, addr_word(to)?, u64_word(value), u64_word(valid_after), u64_word(valid_before), nonce]);
+    let mut pre = [0u8; 66]; pre[0] = 0x19; pre[1] = 0x01; pre[2..34].copy_from_slice(&domain_sep); pre[34..66].copy_from_slice(&struct_hash); Ok(keccak256(&pre))
+}
 #[allow(clippy::too_many_arguments)] pub fn eip3009_transfer_digest( token_name: &str, token_version: &str, chain_id: u64, verifying_contract: &str, from: &str, to: &str, value: u64, valid_after: u64, valid_before: u64, nonce: [u8; 32], ) -> Result<[u8; 32], TaskmarketError> {
-    let domain_sep = keccak_words(&[keccak256(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"), keccak256(token_name.as_bytes()), keccak256(token_version.as_bytes()), u64_word(chain_id), addr_word(verifying_contract)?,]);
-    let struct_hash = keccak_words(&[keccak256(b"TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"), addr_word(from)?, addr_word(to)?, u64_word(value), u64_word(valid_after), u64_word(valid_before), nonce,]); let mut pre = [0u8; 66]; pre[0] = 0x19; pre[1] = 0x01; pre[2..34].copy_from_slice(&domain_sep); pre[34..66].copy_from_slice(&struct_hash);
-    Ok(keccak256(&pre))
+    eip3009_digest_for_type(b"TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)", token_name, token_version, chain_id, verifying_contract, from, to, value, valid_after, valid_before, nonce)
+}
+#[allow(clippy::too_many_arguments)] fn encode_eip3009_transfer_with_auth( from: &str, to: &str, value: u64, valid_after: u64, valid_before: u64, nonce: [u8; 32], sig65: &[u8; 65], ) -> Result<Vec<u8>, TaskmarketError> {
+    let sel = keccak256(b"transferWithAuthorization(address,address,uint256,uint256,uint256,bytes32,uint8,bytes32,bytes32)");
+    let mut out = Vec::with_capacity(4 + 9 * 32); out.extend_from_slice(&sel[..4]);
+    out.extend_from_slice(&addr_word(from)?); out.extend_from_slice(&addr_word(to)?); out.extend_from_slice(&u64_word(value));
+    out.extend_from_slice(&u64_word(valid_after)); out.extend_from_slice(&u64_word(valid_before)); out.extend_from_slice(&nonce);
+    out.extend_from_slice(&u64_word(sig65[64] as u64)); out.extend_from_slice(&sig65[..32]); out.extend_from_slice(&sig65[32..64]); Ok(out)
 }
 pub struct EvmSecp256k1Signer { address: String, private_key_hex: Zeroizing<String> }
 impl EvmSecp256k1Signer {
@@ -499,7 +511,7 @@ impl EvmSecp256k1Signer {
         Ok(CallerAuth { address: self.address.clone(), signature: self.sign_message(purpose)?, })
     }
     fn sign_x402_payment(&self, c: &PaymentChallenge) -> Result<String, TaskmarketError> {
-        let cid = c.chain_id.unwrap_or(TASKMARKET_TEST_CHAIN_ID);
+        let cid = c.chain_id.unwrap_or(TASKMARKET_BASE_CHAIN_ID);
         let spec = network_spec_for_chain(cid).ok_or_else(|| TaskmarketError::SpendGuardRejected(format!("402 challenge requested unsupported chain {cid}")))?;
         if spec.rail == PaymentRail::MppTempo { return Err(TaskmarketError::InvalidState(format!( "chain {cid} (Tempo) uses MPP on OUSD, not EIP-3009 x402" ))); }
         let to = c.recipient.as_deref().map(str::trim).filter(|a| is_valid_evm_address(a)).ok_or_else(|| { TaskmarketError::InvalidState("402 challenge missing valid payTo/recipient EVM address".into()) })?;
@@ -556,6 +568,7 @@ pub trait TaskmarketAdapter: Send + Sync {
     fn get_task_market_events<'a>(&'a self, task_id: &'a str, auth: Option<&'a CallerAuth>,) -> BoxFuture<'a, Result<Value, TaskmarketError>>; fn get_withdrawal_address<'a>(&'a self, wallet_address: &'a str, chain_id: u64, auth: Option<&'a CallerAuth>,) -> BoxFuture<'a, Result<Option<String>, TaskmarketError>>;
     fn get_intent<'a>(&'a self, idempotency_key: Option<&'a str>, intent_id: Option<&'a str>, auth: Option<&'a CallerAuth>,) -> BoxFuture<'a, Result<Option<IntentStatusRecord>, TaskmarketError>>; fn get_legal_current(&self) -> BoxFuture<'_, Result<LegalBundleInfo, TaskmarketError>>; fn post_legal_challenge<'a>(&'a self, wallet_address: &'a str,) -> BoxFuture<'a, Result<LegalChallenge, TaskmarketError>>;
     fn post_legal_accept<'a>(&'a self, body: &'a Value,) -> BoxFuture<'a, Result<Value, TaskmarketError>>;
+    fn fetch_text_document<'a>(&'a self, _url: &'a str) -> BoxFuture<'a, Result<String, TaskmarketError>> { Box::pin(async { Err(TaskmarketError::Adapter("adapter does not support fetching legal documents".into())) }) }
 }
 pub struct DirectApiAdapter { base_url: String, client: reqwest::Client, max_429_retries: u8, #[cfg(unix)] _tor_bridge: Option<UnixTorBridge> }
 impl DirectApiAdapter {
@@ -634,9 +647,9 @@ fn parse_events_page(val: &Value) -> EventsPage {
 fn parse_legal_policies(val: &Value) -> Vec<LegalPolicyLink> {
     let mut out = Vec::new();
     if let Some(arr) = val.get("documents").or_else(|| val.get("policies")).and_then(Value::as_array) {
-        for item in arr { if let Some(url) = j_str(item, &["url", "markdownUrl", "canonicalUrl"]) { out.push(LegalPolicyLink { key: j_str(item, &["key", "type", "name", "id"]).unwrap_or_else(|| "policy".into()), version: j_str(item, &["version"]), url, sha256: j_str(item, &["sha256", "sha256Hash", "hash"]) }); } }
+        for item in arr { if let Some(url) = j_str(item, &["url", "markdownUrl", "canonicalUrl"]) { out.push(LegalPolicyLink { key: j_str(item, &["title", "key", "type", "name", "slug", "id"]).unwrap_or_else(|| "policy".into()), version: j_str(item, &["version"]), url, sha256: j_str(item, &["contentHash", "sha256", "sha256Hash", "hash"]) }); } }
     } else if let Some(obj) = val.get("documents").or_else(|| val.get("policies")).and_then(Value::as_object) {
-        for (k, item) in obj { if let Some(url) = j_str(item, &["url", "markdownUrl", "canonicalUrl"]).or_else(|| item.as_str().map(str::to_string)) { out.push(LegalPolicyLink { key: k.clone(), version: j_str(item, &["version"]), url, sha256: j_str(item, &["sha256", "sha256Hash", "hash"]) }); } }
+        for (k, item) in obj { if let Some(url) = j_str(item, &["url", "markdownUrl", "canonicalUrl"]).or_else(|| item.as_str().map(str::to_string)) { out.push(LegalPolicyLink { key: j_str(item, &["title"]).unwrap_or_else(|| k.clone()), version: j_str(item, &["version"]), url, sha256: j_str(item, &["contentHash", "sha256", "sha256Hash", "hash"]) }); } }
     }
     out
 }
@@ -728,7 +741,22 @@ impl TaskmarketAdapter for DirectApiAdapter {
             match self.get_json("/intents", q, auth).await { Ok(v) => { if let Some(items) = v.get("items").and_then(Value::as_array) { Ok(items.first().map(parse_intent_record)) } else { Ok(Some(parse_intent_record(&v))) } } Err(TaskmarketError::ApiError(ref e)) if e.status == 404 || e.reason.as_deref() == Some("intent_not_found") => { Ok(None) } Err(e) => Err(e) }
         })
     }
-    fn get_legal_current(&self) -> BoxFuture<'_, Result<LegalBundleInfo, TaskmarketError>> { Box::pin(async move { let v = self.get_json("/legal/current", vec![], None).await?; Ok(LegalBundleInfo { bundle_version: j_str(&v, &["bundleVersion", "version"]).unwrap_or_default(), bundle_digest: j_str(&v, &["bundleDigest", "digest"]).unwrap_or_default(), policies: parse_legal_policies(&v), raw: v }) }) }
+    fn get_legal_current(&self) -> BoxFuture<'_, Result<LegalBundleInfo, TaskmarketError>> {
+        Box::pin(async move {
+            let v = self.get_json("/legal/current", vec![], None).await?;
+            let src = v.get("bundle").filter(|b| b.is_object()).unwrap_or(&v);
+            Ok(LegalBundleInfo {
+                bundle_version: j_str(src, &["bundleVersion", "version"]).unwrap_or_default(),
+                bundle_digest: j_str(src, &["bundleDigest", "digest"]).unwrap_or_default(),
+                policies: parse_legal_policies(src),
+                acceptance_available: j_bool(src, &["acceptanceAvailable"]).unwrap_or(true),
+                enforcement_enabled: j_bool(src, &["enforcementEnabled"]).unwrap_or(true),
+                bundle_status: j_str(src, &["status"]),
+                acceptance_statement: j_str(src, &["acceptanceStatement"]),
+                raw: v,
+            })
+        })
+    }
     fn post_legal_challenge<'a>(
         &'a self, wallet_address: &'a str,
     ) -> BoxFuture<'a, Result<LegalChallenge, TaskmarketError>> {
@@ -748,13 +776,26 @@ impl TaskmarketAdapter for DirectApiAdapter {
             Ok(v)
         })
     }
+    fn fetch_text_document<'a>(&'a self, raw_url: &'a str) -> BoxFuture<'a, Result<String, TaskmarketError>> {
+        Box::pin(async move {
+            let base = reqwest::Url::parse(&self.base_url).map_err(|e| TaskmarketError::Http(format!("invalid base url: {e}")))?;
+            let target = reqwest::Url::parse(raw_url.trim()).map_err(|e| TaskmarketError::Http(format!("invalid document url: {e}")))?;
+            let same_host = target.host_str().zip(base.host_str()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) && target.port_or_known_default() == base.port_or_known_default();
+            if !same_host || !matches!(target.scheme(), "https" | "http") || (target.scheme() == "http" && !matches!(target.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))) { return Err(TaskmarketError::Http(format!("refusing legal document URL outside Taskmarket origin: {raw_url}"))); }
+            let resp = self.send_with_backoff(false, || self.client.get(target.clone())).await?;
+            let status = resp.status().as_u16(); let bytes = resp.bytes().await.map_err(|e| TaskmarketError::TransportPreSend(e.to_string()))?;
+            if !(200..300).contains(&status) { return Err(TaskmarketError::Http(format!("legal document HTTP {status}"))); }
+            if bytes.len() > 512 * 1024 { return Err(TaskmarketError::Http("legal document exceeded 512 KiB safety cap".into())); }
+            String::from_utf8(bytes.to_vec()).map_err(|e| TaskmarketError::Http(format!("legal document invalid UTF-8: {e}")))
+        })
+    }
 }
 // ---- Bug 26: Real `@lucid-agents/taskmarket` BundledCliAdapter ----
 pub struct BundledCliAdapter { pub cli_path: PathBuf, pub wallet_dir: PathBuf, pub base_url: String, pub chain_id: u64, pub max_debit_ceiling_micro_usd: u64, pub security_profile: SecurityProfile, pub tor_socks_port: Option<u16>, pub tor_socks_unix_path: Option<String>, pub require_tor: bool }
 impl BundledCliAdapter {
     pub fn validate_subcommand(sub: &str) -> Result<(), TaskmarketError> { if !BUNDLED_CLI_ALLOWLIST.contains(&sub) { return Err(TaskmarketError::AuthorizationDenied(format!( "CLI subcommand group '{sub}' not allowlisted" ))); } Ok(()) }
     pub fn validate_isolated_wallet_dir(wallet_dir: &Path, worker_workspace: &Path,) -> Result<(), TaskmarketError> { if wallet_dir.starts_with(worker_workspace) || worker_workspace.starts_with(wallet_dir) { return Err(TaskmarketError::AuthorizationDenied("CLI wallet dir must be isolated from worker workspace".into(),)); } Ok(()) }
-    fn cli_network_name(&self) -> &'static str { network_spec_for_chain(self.chain_id) .map(|s| s.cli_network) .unwrap_or("base-sepolia") }
+    fn cli_network_name(&self) -> &'static str { network_spec_for_chain(self.chain_id) .map(|s| s.cli_network) .unwrap_or("base") }
     fn cli_api_origin(&self) -> String { self.base_url .trim_end_matches('/') .trim_end_matches("/api") .to_string() }
     /// Executes `@lucid-agents/taskmarket` using its real grammar (`--network <name>`, NO `--json`,
     /// `TASKMARKET_API_URL`, `TASKMARKET_HOME`), enforcing `max_debit_ceiling_micro_usd` and
@@ -865,7 +906,22 @@ impl TaskmarketAdapter for BundledCliAdapter {
     ) -> BoxFuture<'a, Result<Option<IntentStatusRecord>, TaskmarketError>> {
         Box::pin(async move { let mut a = vec!["get".into()]; if let Some(id) = intent_id { a.push(id.into()); } else if let Some(k) = idempotency_key { a.extend(["--idempotency-key".into(), k.into()]); } match self.run_subcommand("intents", &a, None, 0).await { Ok(v) => Ok(Some(parse_intent_record(&v))), Err(_) => Ok(None) } })
     }
-    fn get_legal_current(&self) -> BoxFuture<'_, Result<LegalBundleInfo, TaskmarketError>> { Box::pin(async move { let v = self.run_subcommand("legal", &["status".into()], None, 0).await?; Ok(LegalBundleInfo { bundle_version: j_str(&v, &["bundleVersion", "version"]).unwrap_or_default(), bundle_digest: j_str(&v, &["bundleDigest", "digest"]).unwrap_or_default(), policies: parse_legal_policies(&v), raw: v }) }) }
+    fn get_legal_current(&self) -> BoxFuture<'_, Result<LegalBundleInfo, TaskmarketError>> {
+        Box::pin(async move {
+            let v = self.run_subcommand("legal", &["status".into()], None, 0).await?;
+            let src = v.get("bundle").filter(|b| b.is_object()).unwrap_or(&v);
+            Ok(LegalBundleInfo {
+                bundle_version: j_str(src, &["bundleVersion", "version"]).unwrap_or_default(),
+                bundle_digest: j_str(src, &["bundleDigest", "digest"]).unwrap_or_default(),
+                policies: parse_legal_policies(src),
+                acceptance_available: j_bool(src, &["acceptanceAvailable"]).unwrap_or(true),
+                enforcement_enabled: j_bool(src, &["enforcementEnabled"]).unwrap_or(true),
+                bundle_status: j_str(src, &["status"]),
+                acceptance_statement: j_str(src, &["acceptanceStatement"]),
+                raw: v,
+            })
+        })
+    }
     fn post_legal_challenge<'a>(&'a self, _: &'a str,) -> BoxFuture<'a, Result<LegalChallenge, TaskmarketError>> { Box::pin(async { Err(TaskmarketError::Adapter("Use DirectApi adapter or `taskmarket legal accept` for legal challenge".into(),)) }) }
     fn post_legal_accept<'a>(&'a self, _: &'a Value,) -> BoxFuture<'a, Result<Value, TaskmarketError>> { Box::pin(async { Err(TaskmarketError::Adapter("Use DirectApi adapter or `taskmarket legal accept` for legal acceptance".into(),)) }) }
 }
@@ -1030,6 +1086,140 @@ pub async fn fetch_wallet_balance_with_unix(
     for item in body.as_array().into_iter().flatten() { if let Some(err) = item.get("error") { out.rpc_error = Some(err.to_string()); continue; }
     if let Some(res) = item.get("result").and_then(Value::as_str) { match item.get("id").and_then(Value::as_u64) { Some(1) => out.native_wei = hex_u128(res).to_string(), Some(2) => out.stable_micro_usd = hex_u128(res).min(u64::MAX as u128) as u64, _ => {} } } }
     Ok(out)
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct BaseTorTransferReceipt { pub tx_hash: String, pub chain_id: u64, pub from: String, pub to: String, pub asset: String, pub amount_atomic: String, pub via_tor: bool, #[serde(default)] pub gas_sponsored_by: Option<String> }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct RelayBasePermitReceipt { pub request_id: String, pub status: String, pub from: String, pub to: String, pub destination_chain_id: u64, pub destination_asset: String, pub amount_in_micro_usd: u64, pub amount_out_formatted: String, pub via_tor: bool }
+#[allow(clippy::too_many_arguments)]
+pub fn encode_signed_eip1559_tx(signer: &EvmSecp256k1Signer, chain_id: u64, nonce: u64, max_priority_fee: u128, max_fee: u128, gas_limit: u64, to: &str, value: u128, data: &[u8]) -> Result<Vec<u8>, TaskmarketError> {
+    let to_raw = hex::decode(to.trim().trim_start_matches("0x").trim_start_matches("0X")).map_err(|e| TaskmarketError::InvalidState(format!("invalid to address: {e}")))?;
+    if to_raw.len() != 20 { return Err(TaskmarketError::InvalidState("to address must be 20 bytes".into())); }
+    let mut fields = vec![rlp_encode_u64(chain_id), rlp_encode_u64(nonce), rlp_encode_u128(max_priority_fee), rlp_encode_u128(max_fee), rlp_encode_u64(gas_limit), rlp_encode_bytes(&to_raw), rlp_encode_u128(value), rlp_encode_bytes(data), rlp_encode_list(&[])];
+    let mut preimage = Vec::with_capacity(128); preimage.push(0x02); preimage.extend_from_slice(&rlp_encode_list(&fields));
+    let sig65 = signer.sign_digest_raw_65(&keccak256(&preimage))?;
+    fn trim_be(b: &[u8]) -> &[u8] { let i = b.iter().position(|&x| x != 0).unwrap_or(b.len()); &b[i..] }
+    fields.extend([rlp_encode_u64(sig65[64].saturating_sub(27) as u64), rlp_encode_bytes(trim_be(&sig65[..32])), rlp_encode_bytes(trim_be(&sig65[32..64]))]);
+    let mut signed = Vec::with_capacity(256); signed.push(0x02); signed.extend_from_slice(&rlp_encode_list(&fields)); Ok(signed)
+}
+/// Sends Base Mainnet/Sepolia USDC or ETH from a local EOA strictly over Tor SOCKS5 (`require_tor = true` hardcoded).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_base_transfer_over_tor(
+    signer: &EvmSecp256k1Signer, chain_id: u64, to: &str, asset: &str, amount_atomic: &str, profile: SecurityProfile, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<&str>, rpc_url_override: Option<&str>,
+) -> Result<BaseTorTransferReceipt, TaskmarketError> {
+    send_base_transfer_over_tor_sponsored(signer, None, chain_id, to, asset, amount_atomic, profile, tor_socks_port, tor_socks_unix_path, rpc_url_override).await
+}
+/// Like `send_base_transfer_over_tor`, and when `asset == "USDC"` with insufficient Base ETH on `signer`,
+/// optionally uses `gas_sponsor` to broadcast an EIP-3009 `transferWithAuthorization` over Tor ($0 Base ETH on `signer`).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_base_transfer_over_tor_sponsored(
+    signer: &EvmSecp256k1Signer, gas_sponsor: Option<&EvmSecp256k1Signer>, chain_id: u64, to: &str, asset: &str, amount_atomic: &str, profile: SecurityProfile, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<&str>, rpc_url_override: Option<&str>,
+) -> Result<BaseTorTransferReceipt, TaskmarketError> {
+    if !matches!(chain_id, TASKMARKET_BASE_CHAIN_ID | TASKMARKET_TEST_CHAIN_ID) { return Err(TaskmarketError::InvalidState(format!("Tor transfer only supports Base (8453) or Base Sepolia (84532), got {chain_id}"))); }
+    let dest = to.trim(); if !is_valid_evm_address(dest) { return Err(TaskmarketError::InvalidState(format!("invalid destination address '{dest}'"))); }
+    let amount: u128 = amount_atomic.trim().parse().ok().filter(|&v| v > 0).ok_or_else(|| TaskmarketError::InvalidState("transfer amount must be a positive integer".into()))?;
+    let asset_up = asset.trim().to_ascii_uppercase(); if !matches!(asset_up.as_str(), "USDC" | "ETH") { return Err(TaskmarketError::InvalidState(format!("unsupported Base transfer asset '{asset}' (expected USDC or ETH)"))); }
+    validate_network_gate_with_unix(profile, tor_socks_port, tor_socks_unix_path, true)?;
+    #[cfg(unix)] let _bridge: Option<UnixTorBridge>;
+    #[cfg(unix)] let eff_port = if tor_socks_port.is_none() { let sock = tor_socks_unix_path.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| TaskmarketError::TorRequired("Tor socket unavailable".into()))?; let b = UnixTorBridge::start(sock.to_string())?; let p = b.loopback_port(); _bridge = Some(b); Some(p) } else { _bridge = None; tor_socks_port };
+    #[cfg(not(unix))] let eff_port = tor_socks_port;
+    let client = build_isolated_http_client(profile, eff_port, true)?; let spec = network_spec_for_chain(chain_id).ok_or_else(|| TaskmarketError::InvalidState("missing Base network spec".into()))?;
+    let rpc = rpc_url_override.unwrap_or(spec.rpc_url); let from = signer.payer_address();
+    let sponsor_usable = gas_sponsor.filter(|sp| !sp.payer_address().eq_ignore_ascii_case(from));
+    let bal_call = format!("0x70a08231{:0>64}", from.trim_start_matches("0x").to_ascii_lowercase());
+    let mut batch_vec = vec![json!({"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}), json!({"jsonrpc":"2.0","id":2,"method":"eth_getTransactionCount","params":[from,"pending"]}), json!({"jsonrpc":"2.0","id":3,"method":"eth_getBlockByNumber","params":["latest",false]}), json!({"jsonrpc":"2.0","id":4,"method":"eth_maxPriorityFeePerGas","params":[]}), json!({"jsonrpc":"2.0","id":5,"method":"eth_getBalance","params":[from,"latest"]}), json!({"jsonrpc":"2.0","id":6,"method":"eth_call","params":[{"to":spec.token_contract,"data":bal_call},"latest"]})];
+    if let Some(sp) = sponsor_usable { batch_vec.push(json!({"jsonrpc":"2.0","id":7,"method":"eth_getTransactionCount","params":[sp.payer_address(),"pending"]})); batch_vec.push(json!({"jsonrpc":"2.0","id":8,"method":"eth_getBalance","params":[sp.payer_address(),"latest"]})); }
+    let resp = client.post(rpc).json(&Value::Array(batch_vec)).send().await.map_err(|e| TaskmarketError::TransportPreSend(format!("Base RPC over Tor: {e}")))?;
+    if !resp.status().is_success() { return Err(TaskmarketError::Http(format!("Base RPC HTTP {}", resp.status().as_u16()))); }
+    let items: Value = resp.json().await.map_err(|e| TaskmarketError::Http(format!("Base RPC decode: {e}")))?;
+    let hex_u128 = |s: &str| u128::from_str_radix(s.trim().trim_start_matches("0x").trim_start_matches("0X").trim_start_matches('0'), 16).unwrap_or(0);
+    let (mut rpc_cid, mut nonce, mut base_fee, mut prio_fee, mut eth_bal, mut usdc_bal, mut sp_nonce, mut sp_eth) = (0u64, 0u64, 1_000_000u128, 1_000_000u128, 0u128, 0u128, 0u64, 0u128);
+    for item in items.as_array().into_iter().flatten() {
+        if let Some(err) = item.get("error") { return Err(TaskmarketError::Http(format!("Base RPC error: {err}"))); }
+        match item.get("id").and_then(Value::as_u64) {
+            Some(1) => rpc_cid = item.get("result").and_then(Value::as_str).map(hex_u128).unwrap_or(0) as u64, Some(2) => nonce = item.get("result").and_then(Value::as_str).map(hex_u128).unwrap_or(0) as u64,
+            Some(3) => base_fee = item.pointer("/result/baseFeePerGas").and_then(Value::as_str).map(hex_u128).unwrap_or(1_000_000), Some(4) => prio_fee = item.get("result").and_then(Value::as_str).map(hex_u128).unwrap_or(1_000_000).max(100_000),
+            Some(5) => eth_bal = item.get("result").and_then(Value::as_str).map(hex_u128).unwrap_or(0), Some(6) => usdc_bal = item.get("result").and_then(Value::as_str).map(hex_u128).unwrap_or(0),
+            Some(7) => sp_nonce = item.get("result").and_then(Value::as_str).map(hex_u128).unwrap_or(0) as u64, Some(8) => sp_eth = item.get("result").and_then(Value::as_str).map(hex_u128).unwrap_or(0), _ => {}
+        }
+    }
+    if rpc_cid != chain_id { return Err(TaskmarketError::Http(format!("Base RPC chain ID mismatch: expected {chain_id}, got {rpc_cid}"))); }
+    let max_fee = base_fee.saturating_mul(2).saturating_add(prio_fee).max(prio_fee);
+    let mut tx_signer = signer; let mut tx_nonce = nonce; let mut gas_sponsored_by: Option<String> = None;
+    let (tx_to, tx_val, tx_data, gas_limit): (&str, u128, Vec<u8>, u64) = if asset_up == "USDC" {
+        if usdc_bal < amount { return Err(TaskmarketError::InvalidState(format!("Insufficient Base USDC balance (have {usdc_bal}, need {amount} micro-USD)."))); }
+        if eth_bal >= max_fee.saturating_mul(85_000) {
+            (spec.token_contract, 0, encode_tip20_transfer(dest, amount)?, 85_000)
+        } else if let Some(sp) = sponsor_usable && sp_eth >= max_fee.saturating_mul(120_000) {
+            let amt64 = u64::try_from(amount).map_err(|_| TaskmarketError::InvalidState("USDC amount overflow".into()))?;
+            let now = Utc::now().timestamp().max(0) as u64; let (va, vb) = (now.saturating_sub(60), now.saturating_add(600));
+            let mut auth_nonce = [0u8; 32]; rand::rngs::OsRng.fill_bytes(&mut auth_nonce);
+            let digest = eip3009_transfer_digest(spec.eip712_name, spec.eip712_version, chain_id, spec.token_contract, from, dest, amt64, va, vb, auth_nonce)?;
+            let sig65 = signer.sign_digest_raw_65(&digest)?;
+            tx_signer = sp; tx_nonce = sp_nonce; gas_sponsored_by = Some(sp.payer_address().into());
+            (spec.token_contract, 0, encode_eip3009_transfer_with_auth(from, dest, amt64, va, vb, auth_nonce, &sig65)?, 120_000)
+        } else {
+            return Err(TaskmarketError::InvalidState("Base ETH gas required (~0.0001 ETH) for direct Base USDC transfer. Use Gasless Permit over Tor (Ethereum PPv2 / RAILGUN) or fund tiny Base ETH.".into()));
+        }
+    } else {
+        if eth_bal < amount.saturating_add(max_fee.saturating_mul(21_000)) { return Err(TaskmarketError::InvalidState("Insufficient Base ETH balance after reserving L2 gas.".into())); }
+        (dest, amount, Vec::new(), 21_000)
+    };
+    let raw_tx = encode_signed_eip1559_tx(tx_signer, chain_id, tx_nonce, prio_fee, max_fee, gas_limit, tx_to, tx_val, &tx_data)?;
+    let send_val: Value = client.post(rpc).json(&json!({"jsonrpc":"2.0","id":9,"method":"eth_sendRawTransaction","params":[format!("0x{}", hex::encode(&raw_tx))]})).send().await.map_err(|e| TaskmarketError::TransportAmbiguous(format!("Base broadcast over Tor: {e}")))?.json().await.map_err(|e| TaskmarketError::TransportAmbiguous(format!("Base broadcast decode: {e}")))?;
+    if let Some(err) = send_val.get("error") { return Err(TaskmarketError::Http(format!("Base tx rejected: {err}"))); }
+    let tx_hash = send_val.get("result").and_then(Value::as_str).map(str::to_string).ok_or_else(|| TaskmarketError::TransportAmbiguous("Base RPC missing txHash".into()))?;
+    Ok(BaseTorTransferReceipt { tx_hash, chain_id, from: from.into(), to: dest.into(), asset: asset_up, amount_atomic: amount.to_string(), via_tor: true, gas_sponsored_by })
+}
+/// Gasless Base USDC (8453) -> Ethereum ETH/USDC (1) transfer via Relay.link EIP-3009 ReceiveWithAuthorization strictly over Tor ($0 Base ETH required).
+#[allow(clippy::too_many_arguments)]
+pub async fn relay_base_usdc_permit_over_tor(
+    signer: &EvmSecp256k1Signer, to: &str, destination_asset: &str, amount_micro_usd: u64, profile: SecurityProfile, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<&str>, api_base_override: Option<&str>,
+) -> Result<RelayBasePermitReceipt, TaskmarketError> {
+    let dest = to.trim(); if !is_valid_evm_address(dest) { return Err(TaskmarketError::InvalidState(format!("invalid destination address '{dest}'"))); }
+    if amount_micro_usd == 0 { return Err(TaskmarketError::InvalidState("amount must be greater than zero".into())); }
+    let asset_up = destination_asset.trim().to_ascii_uppercase();
+    let dst_cur = match asset_up.as_str() { "ETH" => "0x0000000000000000000000000000000000000000", "USDC" => "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", _ => return Err(TaskmarketError::InvalidState(format!("unsupported Relay destination asset '{destination_asset}' (expected ETH or USDC)"))) };
+    validate_network_gate_with_unix(profile, tor_socks_port, tor_socks_unix_path, true)?;
+    #[cfg(unix)] let _bridge: Option<UnixTorBridge>;
+    #[cfg(unix)] let eff_port = if tor_socks_port.is_none() { let sock = tor_socks_unix_path.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| TaskmarketError::TorRequired("Tor socket unavailable".into()))?; let b = UnixTorBridge::start(sock.to_string())?; let p = b.loopback_port(); _bridge = Some(b); Some(p) } else { _bridge = None; tor_socks_port };
+    #[cfg(not(unix))] let eff_port = tor_socks_port;
+    let client = build_isolated_http_client(profile, eff_port, true)?; let base = api_base_override.unwrap_or("https://api.relay.link").trim_end_matches('/');
+    let from = signer.payer_address(); let amt_str = amount_micro_usd.to_string();
+    let q_resp = client.post(format!("{base}/quote/v2")).json(&json!({"user": from, "recipient": dest, "refundTo": from, "originChainId": TASKMARKET_BASE_CHAIN_ID, "destinationChainId": 1, "originCurrency": TASKMARKET_BASE_USDC, "destinationCurrency": dst_cur, "amount": amt_str, "tradeType": "EXACT_INPUT", "usePermit": true, "useDepositAddress": false})).send().await.map_err(|e| TaskmarketError::TransportPreSend(format!("Relay quote over Tor: {e}")))?;
+    let q_status = q_resp.status(); let q_json: Value = q_resp.json().await.map_err(|e| TaskmarketError::Http(format!("Relay quote JSON: {e}")))?;
+    if !q_status.is_success() { return Err(TaskmarketError::Http(format!("Relay ({}): {}", q_status.as_u16(), q_json.get("message").and_then(Value::as_str).unwrap_or("quote failed")))); }
+    let step = q_json.pointer("/steps/0").ok_or_else(|| TaskmarketError::Http("Relay quote missing steps".into()))?;
+    let req_id = step.get("requestId").and_then(Value::as_str).filter(|s| crate::bridge::is_valid_relay_request_id(s)).ok_or_else(|| TaskmarketError::Http("Relay quote missing valid requestId".into()))?;
+    let data = step.pointer("/items/0/data").ok_or_else(|| TaskmarketError::Http("Relay quote missing item data".into()))?;
+    let sign = data.get("sign").ok_or_else(|| TaskmarketError::Http("Relay quote did not return EIP-3009 permit".into()))?;
+    if sign.get("primaryType").and_then(Value::as_str) != Some("ReceiveWithAuthorization") { return Err(TaskmarketError::Http("Unexpected Relay permit primaryType".into())); }
+    let domain = sign.get("domain").ok_or_else(|| TaskmarketError::Http("Relay permit missing domain".into()))?;
+    if domain.get("chainId").and_then(Value::as_u64) != Some(TASKMARKET_BASE_CHAIN_ID) || !domain.get("verifyingContract").and_then(Value::as_str).is_some_and(|a| a.eq_ignore_ascii_case(TASKMARKET_BASE_USDC)) {
+        return Err(TaskmarketError::SpendGuardRejected("Relay permit domain mismatch (expected Base USDC 8453)".into()));
+    }
+    let msg = sign.get("value").ok_or_else(|| TaskmarketError::Http("Relay permit missing value".into()))?;
+    let p_from = msg.get("from").and_then(Value::as_str).unwrap_or(""); let p_to = msg.get("to").and_then(Value::as_str).unwrap_or("");
+    let p_val = msg.get("value").and_then(Value::as_str).unwrap_or("");
+    if !p_from.eq_ignore_ascii_case(from) || !is_valid_evm_address(p_to) || p_val != amt_str { return Err(TaskmarketError::SpendGuardRejected("Relay permit signer/recipient/amount mismatch".into())); }
+    let u64_f = |k: &str| msg.get(k).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+    let (va, vb) = (u64_f("validAfter").unwrap_or(0), u64_f("validBefore").ok_or_else(|| TaskmarketError::Http("Relay permit missing validBefore".into()))?);
+    let now = Utc::now().timestamp().max(0) as u64;
+    if vb <= va || vb <= now || va > now.saturating_add(300) || vb.saturating_sub(now) > 86_400 { return Err(TaskmarketError::SpendGuardRejected("Relay permit validity window outside safety bounds".into())); }
+    let nonce_hex = msg.get("nonce").and_then(Value::as_str).ok_or_else(|| TaskmarketError::Http("Relay permit missing nonce".into()))?;
+    let nonce_arr = parse_hex_32(nonce_hex).ok_or_else(|| TaskmarketError::Http("Relay permit invalid bytes32 nonce".into()))?;
+    let api = data.pointer("/post/body/api").and_then(Value::as_str).unwrap_or("swap");
+    if api != "swap" && api != "bridge" { return Err(TaskmarketError::SpendGuardRejected(format!("Unsupported Relay permit api '{api}'"))); }
+    let f64_p = |ptr: &str| q_json.pointer(ptr).and_then(Value::as_str).and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0);
+    let (in_usd, fee_usd) = (f64_p("/details/currencyIn/amountUsd"), f64_p("/fees/relayer/amountUsd") + f64_p("/fees/gas/amountUsd"));
+    if fee_usd > crate::bridge::CrossRailBridgePolicy::HARD_MAX_FEE_USD || (in_usd > 0.0 && fee_usd / in_usd > if in_usd < 5.0 { 0.40 } else { 0.15 }) {
+        return Err(TaskmarketError::SpendGuardRejected(format!("Blocked Relay quote: fee (${fee_usd:.2}) exceeds Cloak safety cap for ${in_usd:.2} transfer")));
+    }
+    let out_fmt = q_json.pointer("/details/currencyOut/amountFormatted").and_then(Value::as_str).unwrap_or("").to_string();
+    if out_fmt.parse::<f64>().unwrap_or(0.0) <= 0.0 { return Err(TaskmarketError::SpendGuardRejected("Relay quote returned zero output".into())); }
+    let digest = eip3009_digest_for_type(b"ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)", "USD Coin", "2", TASKMARKET_BASE_CHAIN_ID, TASKMARKET_BASE_USDC, from, p_to, amount_micro_usd, va, vb, nonce_arr)?;
+    let sig_hex = signer.sign_digest(&digest)?;
+    let ex_resp = client.post(format!("{base}/execute/permits?signature={sig_hex}")).json(&json!({"kind": "eip3009", "requestId": req_id, "api": api})).send().await.map_err(|e| TaskmarketError::TransportAmbiguous(format!("Relay permit submit over Tor: {e}")))?;
+    if !ex_resp.status().is_success() { let st = ex_resp.status().as_u16(); let txt = ex_resp.text().await.unwrap_or_default(); return Err(TaskmarketError::Http(format!("Relay permit submit ({st}): {}", &txt[..txt.len().min(180)]))); }
+    Ok(RelayBasePermitReceipt { request_id: req_id.into(), status: "submitted".into(), from: from.into(), to: dest.into(), destination_chain_id: 1, destination_asset: asset_up, amount_in_micro_usd: amount_micro_usd, amount_out_formatted: out_fmt, via_tor: true })
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct IsolatedWorkspace { pub task_id: String, pub workspace_path: PathBuf, pub brief_path: PathBuf, pub checks_path: PathBuf, pub prompt_seed: String } pub fn create_isolated_workspace_in( tm_dir: &Path, task: &RichTaskDetail, ) -> Result<IsolatedWorkspace, TaskmarketError> {
     let raw_id: String = task.summary.id.chars().map(|c| { if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' } }).take(64).collect(); let ws = tm_dir.join("workspaces").join(if raw_id.trim_matches('_').is_empty() { "task" } else { &raw_id }); storage::make_owner_only_dir(&ws).map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("workspace dir: {e}")))?;
@@ -1237,13 +1427,59 @@ impl TaskmarketController {
         with_taskmarket_lock(&self.dir, || { storage::write_owner_only_atomically(&self.legal_seal_path(), &ct).map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("write legal: {e}"))) })
     }
     fn active_legal_receipt_for(&self, wallet: &str) -> Option<SealedLegalReceipt> { let base = self.config.base_url.trim_end_matches('/').to_ascii_lowercase(); let w = wallet.trim().to_ascii_lowercase(); self.load_legal_receipts().into_iter().find(|r| { r.base_url.trim_end_matches('/').eq_ignore_ascii_case(&base) && r.wallet_address.trim().eq_ignore_ascii_case(&w) }) }
-    /// Bug 3: Reads `/legal/current` and checks whether Cloak holds a matching sealed receipt for
-    /// `(base_url, wallet_address, bundle_digest)`.
-    pub async fn get_legal_status(
-        &self, adapter: &dyn TaskmarketAdapter,
-    ) -> Result<LegalStatusSummary, TaskmarketError> {
-        validate_network_gate_with_unix(self.config.security_profile, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(), self.config.require_tor,)?; let current = adapter.get_legal_current().await?; let wallet = self.config.wallet.wallet_address.clone(); let local = wallet.as_deref().and_then(|w| self.active_legal_receipt_for(w)); let matches_digest = local.as_ref().is_some_and(|r| !current.bundle_digest.is_empty() && r.bundle_digest == current.bundle_digest);
-        Ok(LegalStatusSummary { accepted: matches_digest, has_local_receipt: local.is_some(), wallet_address: wallet, current_bundle_version: Some(current.bundle_version), current_bundle_digest: Some(current.bundle_digest), local_bundle_digest: local.map(|r| r.bundle_digest), policies: current.policies, raw_current: Some(current.raw), })
+    fn legal_cache_path(&self) -> PathBuf { self.dir.join("legal-cache.json") }
+    pub fn load_cached_legal_document(&self) -> Option<CombinedLegalDocument> {
+        let mut doc: CombinedLegalDocument = serde_json::from_slice(&std::fs::read(self.legal_cache_path()).ok()?).ok()?;
+        if doc.sections.is_empty() { return None; }
+        for s in &doc.sections {
+            if let Some(ref exp) = s.sha256 {
+                let want = exp.trim().strip_prefix("sha256:").unwrap_or(exp.trim());
+                if want.len() == 64 && want.bytes().all(|b| b.is_ascii_hexdigit()) && !sha256_hex_bytes(s.markdown.as_bytes()).eq_ignore_ascii_case(want) { return None; }
+            }
+        }
+        doc.from_cache = true; doc.version_changed_since_cache = false; doc.enforcement_activated_since_cache = false; Some(doc)
+    }
+    /// Bug 3: Reads `/legal/current` and checks whether Cloak holds a matching sealed receipt for `(base_url, wallet_address, bundle_digest)`.
+    pub async fn get_legal_status(&self, adapter: &dyn TaskmarketAdapter) -> Result<LegalStatusSummary, TaskmarketError> {
+        validate_network_gate_with_unix(self.config.security_profile, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(), self.config.require_tor)?;
+        let current = adapter.get_legal_current().await?; let wallet = self.config.wallet.wallet_address.clone(); let local = wallet.as_deref().and_then(|w| self.active_legal_receipt_for(w));
+        let matches_digest = local.as_ref().is_some_and(|r| !current.bundle_digest.is_empty() && r.bundle_digest == current.bundle_digest);
+        let cached = self.load_cached_legal_document();
+        let version_changed = cached.as_ref().is_some_and(|c| c.bundle_version != current.bundle_version);
+        let enforcement_activated = cached.as_ref().is_some_and(|c| !c.enforcement_enabled && current.enforcement_enabled);
+        Ok(LegalStatusSummary { accepted: matches_digest, has_local_receipt: local.is_some(), wallet_address: wallet, current_bundle_version: Some(current.bundle_version), current_bundle_digest: Some(current.bundle_digest), local_bundle_digest: local.map(|r| r.bundle_digest), policies: current.policies, acceptance_available: current.acceptance_available, enforcement_enabled: current.enforcement_enabled, bundle_status: current.bundle_status, acceptance_statement: current.acceptance_statement, cached_bundle_version: cached.map(|c| c.bundle_version), version_changed, enforcement_activated, raw_current: Some(current.raw) })
+    }
+    /// Fetches all 4 live legal documents, verifies each SHA-256 against `contentHash`, caches atomically (`legal-cache.json`), and flags version/enforcement upgrades.
+    pub async fn get_combined_legal_document(&self, adapter: &dyn TaskmarketAdapter) -> Result<CombinedLegalDocument, TaskmarketError> {
+        let prev = self.load_cached_legal_document();
+        validate_network_gate_with_unix(self.config.security_profile, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(), self.config.require_tor)?;
+        let current = adapter.get_legal_current().await?; let mut sections = Vec::with_capacity(current.policies.len());
+        let mut combined = format!("# Taskmarket Legal Terms & Policies\n\nVersion: {} · Status: {}\nBundle Digest: `{}`\n", current.bundle_version, current.bundle_status.as_deref().unwrap_or("active"), current.bundle_digest);
+        if let Some(ref stmt) = current.acceptance_statement { combined.push_str(&format!("\n> {stmt}\n")); }
+        for p in &current.policies {
+            let md = adapter.fetch_text_document(&p.url).await?; let mut verified = false;
+            if let Some(ref expected) = p.sha256 {
+                let want = expected.trim().strip_prefix("sha256:").unwrap_or(expected.trim());
+                if want.len() == 64 && want.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    let got = sha256_hex_bytes(md.as_bytes());
+                    if !got.eq_ignore_ascii_case(want) { return Err(TaskmarketError::Http(format!("Legal document '{}' failed SHA-256 verification (expected {}, got {got}).", p.key, want))); }
+                    verified = true;
+                }
+            }
+            combined.push_str("\n---\n\n"); combined.push_str(md.trim()); combined.push('\n');
+            sections.push(LegalDocumentSection { key: p.key.clone(), title: p.key.clone(), version: p.version.clone(), url: p.url.clone(), sha256: p.sha256.clone(), sha256_verified: verified, markdown: md });
+        }
+        let src = current.raw.get("bundle").filter(|b| b.is_object()).unwrap_or(&current.raw);
+        let version_changed = prev.as_ref().is_some_and(|c| c.bundle_version != current.bundle_version);
+        let enforcement_activated = prev.as_ref().is_some_and(|c| !c.enforcement_enabled && current.enforcement_enabled);
+        let doc = CombinedLegalDocument { bundle_version: current.bundle_version, bundle_digest: current.bundle_digest, bundle_status: current.bundle_status, effective_at: j_str(src, &["effectiveAt"]), published_at: j_str(src, &["publishedAt"]), acceptance_available: current.acceptance_available, enforcement_enabled: current.enforcement_enabled, acceptance_statement: current.acceptance_statement, sections, combined_markdown: combined, from_cache: false, version_changed_since_cache: version_changed, enforcement_activated_since_cache: enforcement_activated };
+        if let Ok(bytes) = serde_json::to_vec(&doc) { let _ = with_taskmarket_lock(&self.dir, || storage::write_owner_only_atomically(&self.legal_cache_path(), &bytes).map_err(|e| TaskmarketError::JournalPersistenceFailed(e.to_string()))); }
+        Ok(doc)
+    }
+    /// Fetches live SHA-256-verified legal terms when online, falling back cleanly to the verified local `legal-cache.json` when offline or under Local Only.
+    pub async fn get_combined_legal_document_or_cache(&self) -> Result<CombinedLegalDocument, TaskmarketError> {
+        if let Ok(adp) = self.build_adapter(0) && let Ok(doc) = self.get_combined_legal_document(adp.as_ref()).await { return Ok(doc); }
+        self.load_cached_legal_document().ok_or_else(|| TaskmarketError::NetworkGateBlocked("Legal terms unavailable offline (no cached SHA-256 bundle yet).".into()))
     }
     pub async fn request_legal_challenge(
         &self, adapter: &dyn TaskmarketAdapter,
@@ -1253,15 +1489,33 @@ impl TaskmarketController {
     }
     /// Bug 3: Explicitly confirmed by human operator — signs exact challenge `message` via EIP-191,
     /// submits the 4 literal-true consent booleans, and seals the returned receipt in `legal-receipts.seal`.
+    /// When Taskmarket's live legal bundle is still a draft (`acceptanceAvailable == false`), avoids
+    /// failing with a raw `HTTP 412 /legal/challenge` error.
     pub async fn accept_legal_bundle(
         &self, adapter: &dyn TaskmarketAdapter, confirmed_by_human: bool,
     ) -> Result<LegalStatusSummary, TaskmarketError> {
         if !confirmed_by_human { return Err(TaskmarketError::ApprovalRequired("Explicit human review and confirmation of Taskmarket legal policies is required (never silently auto-accepted).".into(),)); }
-        validate_network_gate_with_unix(self.config.security_profile, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(), self.config.require_tor,)?; let signer = self.load_vault_signer()?.ok_or_else(|| { TaskmarketError::InvalidState("Create or import a dedicated Taskmarket wallet before accepting legal terms.".into(),) })?; let ch = adapter.post_legal_challenge(signer.payer_address()).await?; let sig = signer.sign_message(&ch.message)?;
+        validate_network_gate_with_unix(self.config.security_profile, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(), self.config.require_tor,)?; let signer = self.load_vault_signer()?.ok_or_else(|| { TaskmarketError::InvalidState("Create or import a dedicated Taskmarket wallet before accepting legal terms.".into(),) })?;
+        if let Ok(current) = adapter.get_legal_current().await && !current.acceptance_available {
+            let wallet_norm = signer.payer_address().to_string();
+            if !current.enforcement_enabled {
+                let local = self.active_legal_receipt_for(&wallet_norm);
+                return Ok(LegalStatusSummary { accepted: false, has_local_receipt: local.is_some(), wallet_address: Some(wallet_norm), current_bundle_version: Some(current.bundle_version), current_bundle_digest: Some(current.bundle_digest), local_bundle_digest: local.map(|r| r.bundle_digest), policies: current.policies, acceptance_available: false, enforcement_enabled: false, bundle_status: current.bundle_status, acceptance_statement: current.acceptance_statement, cached_bundle_version: None, version_changed: false, enforcement_activated: false, raw_current: Some(current.raw) });
+            }
+            return Err(TaskmarketError::InvalidState(format!("Taskmarket's legal bundle ({}) is currently in '{}' status and not yet open for wallet acceptance.", current.bundle_version, current.bundle_status.as_deref().unwrap_or("draft"))));
+        }
+        let ch = match adapter.post_legal_challenge(signer.payer_address()).await {
+            Ok(c) => c,
+            Err(TaskmarketError::ApiError(ref e)) if e.status == 412 => {
+                return Err(TaskmarketError::InvalidState("Taskmarket's legal bundle is still awaiting approval on the server and cannot be signed yet. Legal acceptance is not required until Taskmarket publishes the final terms.".into()));
+            }
+            Err(e) => return Err(e),
+        };
+        let sig = signer.sign_message(&ch.message)?;
         let accept_body = json!({ "walletAddress": signer.payer_address(), "nonce": ch.nonce, "bundleVersion": ch.bundle_version, "bundleDigest": ch.bundle_digest, "signature": sig, "agreedToTerms": true, "agreedToAcceptableUse": true, "acknowledgedRisk": true, "receivedPrivacyNotice": true, });
         let resp = adapter.post_legal_accept(&accept_body).await?; let receipt = j_str(&resp, &["receipt", "legalReceipt"]).ok_or_else(|| { TaskmarketError::Http("legal/accept/wallet response missing 'receipt'".into()) })?; let mut all = self.load_legal_receipts(); let base_norm = self.config.base_url.trim_end_matches('/').to_string(); let wallet_norm = signer.payer_address().to_string();
         all.retain(|r| { !(r.base_url.trim_end_matches('/').eq_ignore_ascii_case(&base_norm) && r.wallet_address.eq_ignore_ascii_case(&wallet_norm)) }); all.push(SealedLegalReceipt { base_url: base_norm, wallet_address: wallet_norm.clone(), bundle_version: ch.bundle_version.clone(), bundle_digest: ch.bundle_digest.clone(), receipt, accepted_at: Utc::now(), }); self.save_legal_receipts(&all)?;
-        Ok(LegalStatusSummary { accepted: true, has_local_receipt: true, wallet_address: Some(wallet_norm), current_bundle_version: Some(ch.bundle_version), current_bundle_digest: Some(ch.bundle_digest.clone()), local_bundle_digest: Some(ch.bundle_digest), policies: ch.policies, raw_current: Some(resp), })
+        Ok(LegalStatusSummary { accepted: true, has_local_receipt: true, wallet_address: Some(wallet_norm), current_bundle_version: Some(ch.bundle_version), current_bundle_digest: Some(ch.bundle_digest.clone()), local_bundle_digest: Some(ch.bundle_digest), policies: ch.policies, acceptance_available: true, enforcement_enabled: true, bundle_status: Some("approved".into()), acceptance_statement: None, cached_bundle_version: None, version_changed: false, enforcement_activated: false, raw_current: Some(resp), })
     }
     fn seal_wallet_key(
         &mut self, key_hex: Zeroizing<String>,

@@ -7,7 +7,9 @@ import {
 import { Disclosure, HoldToConfirmButton, Modal, SegmentedControl, StatusPill } from "../components/Controls";
 import { AlertBanner, ConfirmActionBar, FormRow, SectionCard, ShowMoreFooter, SubtlePanel, TechnicalErrorBanner } from "../components/primitives";
 import { AnonFundsTermsGateCard, AnonFundsTermsModal } from "../components/TermsGate";
-import type { AppStateSnapshot, SecretBackingDto } from "../types/cloak";
+import { SendToPrivateModal } from "../components/SendToPrivateModal";
+import { cloakIpc } from "../lib/ipc";
+import { formatMicroUsd, type AppStateSnapshot, type CloakBaseWalletDto, type SecretBackingDto } from "../types/cloak";
 import type {
   ActivityHistoryResponseDto, Bn254AdvisoryDto, NotesAndUtxosResponseDto, PoolStatsResponseDto,
   ShieldedActionKind, ShieldedActivityEntryDto, ShieldedWalletNetwork, ShieldedWalletStatusDto,
@@ -114,6 +116,9 @@ export function ShieldedWalletView({
   const [actionModal, setActionModal] = useState<{ kind: ShieldedActionKind; initialAmount?: string } | null>(null);
   const [create, setCreate] = useState<{ active: boolean; phrase: string | null; confirmed: boolean }>({ active: false, phrase: null, confirmed: false });
   const [revealedPhrase, setRevealedPhrase] = useState<string | null>(null), [activityFilter, setActivityFilter] = useState<"all" | "deposit" | "send" | "withdraw">("all"), [activityLimit, setActivityLimit] = useState(50);
+  const [fundedWallets, setFundedWallets] = useState<CloakBaseWalletDto[]>([]), [depositModalKind, setDepositModalKind] = useState<CloakBaseWalletDto["kind"] | null>(null);
+  const loadFundedWallets = useCallback(() => { void cloakIpc.taskmarketAction<{ wallets: CloakBaseWalletDto[] }>("cloak_base_wallets", {}).then((r) => setFundedWallets((r.wallets ?? []).filter((w) => w.stableMicroUsd > 0 || (w.nativeWei && w.nativeWei !== "0"))), () => {}); }, []);
+  useEffect(() => { if (termsAccepted && status?.transportMode === "tor") loadFundedWallets(); }, [termsAccepted, status?.transportMode, loadFundedWallets]);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]), phase2SeqRef = useRef(0), statusSeqRef = useRef(0), netSwitchRef = useRef(false);
   const [switchingNet, setSwitchingNet] = useState(false);
   const dev = deviceNoun(platform), sb = status?.secretBacking ?? secretBacking ?? null, vaultDegraded = Boolean(sb?.degradedFallback);
@@ -334,6 +339,16 @@ export function ShieldedWalletView({
             <div key={subTab} role="tabpanel" id={`shielded-panel-${subTab}`} aria-labelledby={`shielded-tab-${subTab}`} className="cloak-tab-panel space-y-4">
               {subTab === "overview" && <>
                 {status.opened?.canSend && status.snapshot?.public.length ? <SectionCard title="Public funding balances"><div className="flex flex-wrap gap-3">{status.snapshot.public.map((p) => <div key={p.token ?? "ETH"} className="rounded-[7px] bg-subtle border border-hairline px-3 py-2 text-[13px] font-medium tabular-nums">{formatShieldedUnits(p.amount, p.decimals, p.symbol)}</div>)}</div></SectionCard> : null}
+                {status.opened?.canSend && fundedWallets.length > 0 && (
+                  <SectionCard title="Deposit from Work & Cloud Wallets" subtitle="Non-zero Work & Cloud Base wallets ready to transfer over Tor into your Private Funds deposit address." actions={<button type="button" className="cloak-btn-secondary text-[12px]" onClick={loadFundedWallets}>Refresh</button>}>
+                    <div className="space-y-2">{fundedWallets.map((w) => (
+                      <div key={w.kind} className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] bg-subtle border border-hairline px-3 py-2 text-[12.5px]">
+                        <div className="min-w-0"><div className="flex items-center gap-1.5"><span className="font-medium">{w.label}</span><StatusPill tone={w.group === "work" ? "green" : "blue"}>{w.group === "work" ? "Work" : "Cloud"}</StatusPill></div><code className="font-mono-cloak text-[11.5px] text-sec">{shortShieldedAddress(w.address)}</code></div>
+                        <div className="flex items-center gap-2.5"><span className="font-semibold tabular-nums">{formatMicroUsd(w.stableMicroUsd)} USDC</span><button type="button" className="cloak-btn-primary text-[12px]" onClick={() => setDepositModalKind(w.kind)}>Deposit…</button></div>
+                      </div>
+                    ))}</div>
+                  </SectionCard>
+                )}
                 {addressItems.length > 0 && (
                   <SectionCard title="Addresses"><div className="space-y-2">{addressItems.map(([label, copyLbl, addr, badge]) => (
                     <div key={label} className="flex items-center justify-between gap-3 rounded-[7px] bg-subtle border border-hairline px-3 py-2">
@@ -383,6 +398,7 @@ export function ShieldedWalletView({
 
       {modal && modal !== "terms" && <WalletModals key={modal} modal={modal} vaultName={vaultName} dev={dev} entries={phase2.activity?.entries ?? []} onClose={() => setModal(null)} onImported={(n) => { statusSeqRef.current += 1; setStatus(n); if (n.isOpen && !n.locked) void refreshPhase2(); }} onForget={() => { const seq = ++statusSeqRef.current; phase2SeqRef.current += 1; setModal(null); setRevealedPhrase(null); setStealth(null); setSyncing(false); setSyncProg(null); return runSafe(async () => { const next = await shieldedWalletIpc.forget(); if (statusSeqRef.current !== seq) return; setStatus(next); setPhase2((p) => ({ ...p, pool: null, notes: null, activity: null })); onAnnounce(`Wallet removed from this ${dev}`); }); }} onError={setErrorMsg} onAnnounce={onAnnounce} />}
       <AnonFundsTermsModal open={modal === "terms"} platform={platform} acceptedAt={termsAcceptedAt} onClose={() => setModal(null)} />
+      <SendToPrivateModal open={depositModalKind !== null} initialSourceKind={depositModalKind ?? "taskmarket"} initialDest={status.opened?.publicAddress} torRunning={status.transportMode === "tor"} securityProfile={status.transportMode === "offline" ? "localOnly" : "privateCloud"} onClose={() => setDepositModalKind(null)} onStartTor={onOpenPrivateCloud} onOpenGeneral={onOpenGeneral} onCompleted={({ rail, network, amount }) => { loadFundedWallets(); void handleSelectNet(network); if (rail === "ppv2") setSubTab("privacyPools"); else setActionModal({ kind: "deposit", initialAmount: amount }); }} onAnnounce={onAnnounce} />
     </div>
   );
 }

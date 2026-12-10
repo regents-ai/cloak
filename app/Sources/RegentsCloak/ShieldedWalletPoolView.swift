@@ -55,7 +55,7 @@ struct ShieldedWalletPoolView: View {
                 let tokenStats = snapshot.tokenStats(forSymbol: activeSymbol)
                 let myDeposits = ownDepositAmounts[activeSymbol.uppercased()] ?? ownDepositAmounts[activeSymbol == "ETH" ? "WETH" : activeSymbol] ?? []
 
-                HStack(spacing: 8) {
+                HStack(spacing: 12) {
                     if symbols.count > 1 {
                         let binding = Binding(get: { resolveSelectedSymbol(from: symbols) }, set: { selectedToken = $0; selectedTree = nil; inspectedExactId = nil })
                         if symbols.count <= 3 {
@@ -71,7 +71,7 @@ struct ShieldedWalletPoolView: View {
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 146).accessibilityLabel("Deposits or exits")
                     Menu("At least \(minExactCount)") {
                         ForEach([2, 5, 10, 30], id: \.self) { n in Button("At least \(n)") { minExactCount = n } }
-                    }.controlSize(.small)
+                    }.controlSize(.small).fixedSize()
                     Spacer()
                     if !myDeposits.isEmpty {
                         Toggle("Include my notes", isOn: $includeMyNotes).toggleStyle(.switch).controlSize(.mini).font(.caption)

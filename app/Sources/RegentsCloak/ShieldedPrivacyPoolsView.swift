@@ -43,7 +43,7 @@ struct ShieldedAnonFundsTermsGateView: View {
                         }
                     }
                 }
-            }.formStyle(.grouped)
+            }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
         } else {
             VStack(spacing: 0) {
                 headerRow.padding(.horizontal, 22).padding(.vertical, 16)
@@ -143,6 +143,7 @@ struct ShieldedPrivacyPoolsTabView: View {
             } else if let pp = wallet.privacyPoolsState {
                 statusAndActionsSection(pp)
                 balancesSection(pp)
+                if opened.canSend { FundedWorkCloudWalletsSection() }
                 poolExplorerSection(pp)
                 notesSection(pp)
                 if !pp.inFlightOps.isEmpty { recoverySection(pp) }
@@ -157,7 +158,7 @@ struct ShieldedPrivacyPoolsTabView: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
         .task(id: wallet.network) {
             poolStatsError = nil
             Launch.supervisor.runtimePacks.refreshAsync()
@@ -169,11 +170,20 @@ struct ShieldedPrivacyPoolsTabView: View {
         .onChange(of: Launch.supervisor.runtimePacks.state(for: .privacyPoolsV2)) { old, next in
             if !old.isReady && next.isReady { Task { await wallet.refreshPrivacyPoolsState() } }
         }
+        .onChange(of: wallet.pendingShieldDeposit, initial: true) { _, _ in consumePendingDepositIfReady() }
+        .onChange(of: wallet.privacyPoolsState?.supportedOnChain) { _, _ in consumePendingDepositIfReady() }
         .sheet(item: $opSheet) { launch in
             if let pp = wallet.privacyPoolsState {
                 PrivacyPoolsOperationSheet(wallet: wallet, opened: opened, state: pp, kind: launch.kind, presetNote: launch.note, presetSymbol: launch.presetSymbol, presetAmount: launch.presetAmount)
             }
         }
+    }
+
+    private func consumePendingDepositIfReady() {
+        guard let req = wallet.pendingShieldDeposit, req.rail == .privacyPoolsV2,
+              opened.canSend, wallet.privacyPoolsState?.supportedOnChain == true else { return }
+        wallet.pendingShieldDeposit = nil
+        opSheet = OpLaunch(kind: .deposit, note: nil, presetSymbol: req.symbol, presetAmount: req.amount)
     }
 
     private func statusAndActionsSection(_ pp: PrivacyPoolsLiveState) -> some View {
@@ -529,12 +539,17 @@ private struct PrivacyPoolsOperationSheet: View {
                 } else {
                     if kind != .ragequitPublicExit {
                         let sym = selectedRoute?.displaySymbol ?? "ETH"
-                        Picker("Asset route", selection: $selectedRouteId) { ForEach(state.routes) { Text($0.routeTitle).tag($0.id) } }
-                            .disabled(presetNote != nil)
-                        HStack(spacing: 8) {
-                            TextField("Amount (\(sym))", text: $amountText).textFieldStyle(.roundedBorder)
-                            if kind != .deposit, let noteAmt = presetNote?.amountDecimal ?? state.spendableByAsset[sym] {
-                                Button("Note") { amountText = noteAmt }.controlSize(.small).tip("Fill available balance (relayer fee is deducted from the note).")
+                        LabeledContent("Asset route") {
+                            Picker("Asset route", selection: $selectedRouteId) { ForEach(state.routes) { Text($0.routeTitle).tag($0.id) } }
+                                .pickerStyle(.menu).labelsHidden().fixedSize().disabled(presetNote != nil)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Amount (\(sym))").font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                TextField("", text: $amountText, prompt: Text(sym == "ETH" ? "0.01" : "5.00")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder)
+                                if kind != .deposit, let noteAmt = presetNote?.amountDecimal ?? state.spendableByAsset[sym] {
+                                    Button("Note") { amountText = noteAmt }.controlSize(.small).tip("Fill available balance (relayer fee is deducted from the note).")
+                                }
                             }
                         }
                         if kind == .deposit {
@@ -560,10 +575,13 @@ private struct PrivacyPoolsOperationSheet: View {
                         Text(PrivacyPoolsDisclosure.ragequitPrivacyWarning).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     }
                     if kind == .relayedWithdraw || kind == .privateTransfer {
-                        HStack(spacing: 8) {
-                            TextField("Destination 0x address or .eth", text: $recipient, prompt: Text("0x… or name.eth")).textFieldStyle(.roundedBorder)
-                            if kind == .relayedWithdraw, let mine = opened.publicAddress {
-                                Button("My address") { recipient = mine; resolvedEnsNote = nil }.controlSize(.small)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Destination address").font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                TextField("", text: $recipient, prompt: Text("0x… or name.eth")).labelsHidden().font(.callout.monospaced()).textFieldStyle(.roundedBorder)
+                                if kind == .relayedWithdraw, let mine = opened.publicAddress {
+                                    Button("My address") { recipient = mine; resolvedEnsNote = nil }.controlSize(.small)
+                                }
                             }
                         }
                         let sym = selectedRoute?.displaySymbol ?? "ETH"

@@ -113,13 +113,14 @@ struct ShieldedPrivateSwapView: View {
             Section {
                 Picker("Destination", selection: $destinationChainId) { ForEach(availableDestinationChains) { Text($0.displayName).tag($0) } }.disabled(isSubmitting)
                 Picker("Sell", selection: $sellTokenSymbol) { Text("USDC").tag("USDC"); Text("ETH").tag("ETH") }.disabled(isSubmitting)
-                TextField("Amount", text: $sellAmount, prompt: Text("100")).monospacedDigit().textFieldStyle(.roundedBorder).disabled(isSubmitting)
+                LabeledContent("Amount") { TextField("", text: $sellAmount, prompt: Text("100")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder).frame(width: 140).disabled(isSubmitting) }
                 Picker("Receive", selection: $buyTokenSymbol) { Text("ETH").tag("ETH"); Text("USDC").tag("USDC") }.disabled(isSubmitting)
                 Picker("Venue rail", selection: $preferredRail) { ForEach(ShieldedBridgeRail.allCases) { Text($0.title).tag($0) } }.disabled(isSubmitting)
                 Picker("Max slippage", selection: $maxSlippageBps) { ForEach(Self.slippagePresets, id: \.bps) { Text($0.label).tag($0.bps) } }.pickerStyle(.segmented).disabled(isSubmitting)
                 HStack {
                     Spacer(); if isLoadingQuote { ProgressView().controlSize(.small) }
                     Button(activeQuote == nil ? "Get quote" : "Refresh quote", action: fetchQuote)
+                        .buttonStyle(.cloakProminent)
                         .disabled(!securityProfile.allowsAnyCloud || isLoadingQuote || isSubmitting || ShieldedDecimalParser.parsePositiveAmount(sellAmount) == nil)
                 }
             } header: { Text("Private swap") } footer: { if !securityProfile.allowsAnyCloud { Text(securityProfile.refusalMessage(for: "Private swaps")) } }
@@ -139,7 +140,7 @@ struct ShieldedPrivateSwapView: View {
                     LabeledContent("Transaction") { ShieldedWalletAddress(address: submitted.txHash) }
                 }
             }
-        }.formStyle(.grouped)
+        }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
             .onChange(of: "\(sourceChainId)-\(destinationChainId)-\(sellTokenSymbol)-\(buyTokenSymbol)-\(sellAmount)-\(maxSlippageBps)-\(preferredRail)") { invalidateQuote() }
     }
 
@@ -301,7 +302,7 @@ struct ShieldedFundPrivateAIView: View {
                     }
                     Spacer()
                 }.disabled(isSubmitting)
-                TextField("Amount", text: $amountText, prompt: Text(selectedTarget.presetSourceAmounts.first ?? "25")).monospacedDigit().textFieldStyle(.roundedBorder).disabled(isSubmitting).onChange(of: amountText) { invalidateQuote() }
+                LabeledContent("Amount") { TextField("", text: $amountText, prompt: Text(selectedTarget.presetSourceAmounts.first ?? "25")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder).frame(width: 140).disabled(isSubmitting).onChange(of: amountText) { invalidateQuote() } }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Provider deposit address (optional · 2-hop auto-activate)").font(.caption).foregroundStyle(.secondary)
                     TextField("Provider deposit address", text: $destinationDepositAddress, prompt: Text("0x… EIP-55 (leave empty for ephemeral-only)"))
@@ -310,6 +311,7 @@ struct ShieldedFundPrivateAIView: View {
                 HStack {
                     Spacer(); if isLoadingQuote { ProgressView().controlSize(.small) }
                     Button(activeQuote == nil ? "Get quote" : "Refresh quote", action: fetchFundingQuote)
+                        .buttonStyle(.cloakProminent)
                         .disabled(!selectedTarget.isAllowed(under: securityProfile) || isLoadingQuote || isSubmitting || ShieldedDecimalParser.parsePositiveAmount(amountText) == nil)
                 }
             } header: { Text("Amount (\(sourceSymbol))") } footer: { if !selectedTarget.isAllowed(under: securityProfile) { Text(securityProfile.refusalMessage(for: selectedTarget.title)) } }
@@ -333,7 +335,7 @@ struct ShieldedFundPrivateAIView: View {
                     if let h = f.activationTxHash, !h.isEmpty { LabeledContent("Hop 2 (ephemeral → AI rail)") { ShieldedWalletAddress(address: h) } }
                 }
             }
-        }.formStyle(.grouped)
+        }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
     }
 
     private func fundingReviewSection(quote: PrivateAIFundingQuote, request: PrivateAIFundingQuoteRequest, verification: PrivateAIFundingVerificationResult, nowUnix: Int64) -> some View {

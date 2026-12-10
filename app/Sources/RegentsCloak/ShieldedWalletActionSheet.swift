@@ -76,11 +76,13 @@ struct ShieldedWalletActionSheet: View {
                             else { Button("Sync now") { wallet.sync() }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!wallet.online) }
                         }
                     } else { Picker("Token", selection: $tokenID) { ForEach(tokens) { Text(name(of: $0, among: tokens)).tag(Optional($0.id)) } } }
-                    HStack {
-                        TextField("Amount", text: $amount, prompt: Text("0"))
-                        Button("Max") { if let s = selected { amount = ShieldedAmount(units: s.balance, decimals: s.decimals, symbol: s.symbol).entry } }
-                            .disabled(selected == nil)
-                            .tip(selected == nil ? "Sync wallet first to load token balance." : "Fill your full available balance.")
+                    LabeledContent("Amount") {
+                        HStack(spacing: 8) {
+                            TextField("", text: $amount, prompt: Text("0")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder)
+                            Button("Max") { if let s = selected { amount = ShieldedAmount(units: s.balance, decimals: s.decimals, symbol: s.symbol).entry } }
+                                .controlSize(.small).disabled(selected == nil)
+                                .tip(selected == nil ? "Sync wallet first to load token balance." : "Fill your full available balance.")
+                        }
                     }
                     if kind != .deposit, let selected, !selected.pending.isZero {
                         Label("Locked / POI pending: \(selected.amount(selected.pending)) (not spendable until innocence check clears).", systemImage: "clock")
@@ -88,9 +90,11 @@ struct ShieldedWalletActionSheet: View {
                     }
                     problemText(.amount)
                     if kind != .deposit {
-                        HStack {
-                            TextField("To", text: $recipient, prompt: Text(kind == .send ? "0zk…" : "0x…"))
-                            if kind == .withdraw, let addr = opened.publicAddress { Button("My address") { recipient = addr } }
+                        LabeledContent("To") {
+                            HStack(spacing: 8) {
+                                TextField("", text: $recipient, prompt: Text(kind == .send ? "0zk…" : "0x…")).labelsHidden().font(.callout.monospaced()).textFieldStyle(.roundedBorder)
+                                if kind == .withdraw, let addr = opened.publicAddress { Button("My address") { recipient = addr }.controlSize(.small) }
+                            }
                         }
                         problemText(.to)
                     }
@@ -112,14 +116,14 @@ struct ShieldedWalletActionSheet: View {
                 }
                 if kind != .deposit { broadcastSection(selected: selected) }
                 if let problem, problem.field == .action { Section { ShieldedWalletProblemText(message: problem.message) } }
-            }.formStyle(.grouped)
+            }.formStyle(.grouped).scrollContentBackground(.hidden)
             VStack(alignment: .leading, spacing: 10) {
                 ShieldedWalletOfflineNote(wallet: wallet).font(.callout).foregroundStyle(.secondary)
                 HStack {
                     if quotes > 0 { ProgressView().controlSize(.small) }
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(quotes > 0)
-                    Button("Review") { requestQuote(for: selected) }.keyboardShortcut(.defaultAction).disabled(!wallet.online || quotes > 0 || selected == nil)
+                    Button("Review") { requestQuote(for: selected) }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(!wallet.online || quotes > 0 || selected == nil)
                 }
             }.padding(20)
         }
@@ -138,8 +142,12 @@ struct ShieldedWalletActionSheet: View {
                     if wallet.configuredBroadcasterURL.isEmpty { Text("Not configured").foregroundStyle(.orange) }
                     else { Text(wallet.configuredBroadcasterURL).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle) }
                 }
-                TextField("Broadcaster fee (\(selected?.symbol ?? "token"))", text: $broadcasterFee, prompt: Text("0.5"))
-                TextField("Max fee cap (\(selected?.symbol ?? "token"))", text: $broadcasterMaxCap, prompt: Text("1"))
+                LabeledContent("Broadcaster fee (\(selected?.symbol ?? "token"))") {
+                    TextField("", text: $broadcasterFee, prompt: Text("0.5")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder).frame(width: 120)
+                }
+                LabeledContent("Max fee cap (\(selected?.symbol ?? "token"))") {
+                    TextField("", text: $broadcasterMaxCap, prompt: Text("1")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder).frame(width: 120)
+                }
                 let pending = opened.pendingRecoveryKeys ?? []
                 if !pending.isEmpty {
                     Picker("Retry pending broadcast", selection: $selectedRetryRecoveryKey) {
@@ -152,7 +160,9 @@ struct ShieldedWalletActionSheet: View {
                     if wallet.configured7702Contract.isEmpty { Text("Not configured").foregroundStyle(.orange) }
                     else { ShieldedWalletAddress(address: wallet.configured7702Contract) }
                 }
-                TextField("Max coinbase tip (ETH)", text: $tipCapEth, prompt: Text("0.005"))
+                LabeledContent("Max coinbase tip (ETH)") {
+                    TextField("", text: $tipCapEth, prompt: Text("0.005")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder).frame(width: 120)
+                }
             case .selfEoa:
                 Label("Self-broadcast pays gas from your public EOA and links it to this transaction on-chain.", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -191,13 +201,13 @@ struct ShieldedWalletActionSheet: View {
                     LabeledContent("Arrives") { Text(arrVal.formatted).monospacedDigit().tip(arrVal.isSubMicroDust ? "\(arrVal.entry) \(arrVal.symbol)" : "") }
                 } footer: { Text(kind.visibility(for: mode)) }
                 if let problem { Section { ShieldedWalletProblemText(message: problem.message) } }
-            }.formStyle(.grouped)
+            }.formStyle(.grouped).scrollContentBackground(.hidden)
             VStack(alignment: .leading, spacing: 10) {
                 ShieldedWalletOfflineNote(wallet: wallet).font(.callout).foregroundStyle(.secondary)
                 HStack {
                     progress; Spacer()
                     Button("Back") { self.review = nil; problem = nil }.keyboardShortcut(.cancelAction).disabled(sends > 0)
-                    Button(kind == .deposit ? "Deposit" : "Confirm & \(kind.title)") { confirm(review) }.keyboardShortcut(.defaultAction).disabled(!wallet.online || sends > 0)
+                    Button(kind == .deposit ? "Deposit" : "Confirm & \(kind.title)") { confirm(review) }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(!wallet.online || sends > 0)
                 }
             }.padding(20)
         }
@@ -205,10 +215,10 @@ struct ShieldedWalletActionSheet: View {
 
     private var done: some View {
         VStack(spacing: 0) {
-            Form { Section("Confirmed") { ForEach(Array(transactions.enumerated()), id: \.offset) { _, h in ShieldedWalletAddress(address: h) } } }.formStyle(.grouped)
+            Form { Section("Confirmed") { ForEach(Array(transactions.enumerated()), id: \.offset) { _, h in ShieldedWalletAddress(address: h) } } }.formStyle(.grouped).scrollContentBackground(.hidden)
             VStack(alignment: .leading, spacing: 10) {
                 if let problem { ShieldedWalletProblemText(message: problem.message) }
-                HStack { progress; Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
+                HStack { progress; Spacer(); Button("Done") { dismiss() }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction) }
             }.padding(20)
         }
     }

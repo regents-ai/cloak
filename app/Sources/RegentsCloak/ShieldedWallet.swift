@@ -146,6 +146,8 @@ final class ShieldedWallet {
     private(set) var unlocking = false
     private(set) var lockError: String?
     private(set) var visit = 0
+    struct PendingShieldDeposit: Equatable, Sendable { let rail: PrivateDepositRailChoice; let network: ShieldedWalletNetwork; let symbol: String; let amount: String }
+    var pendingShieldDeposit: PendingShieldDeposit?
 
     private static let idleLockSeconds: TimeInterval = 3_600
     @ObservationIgnored private var lastActivityAt: Date = .now

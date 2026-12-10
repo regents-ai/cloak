@@ -8,36 +8,23 @@ import LocalAuthentication
 import Observation
 import UniformTypeIdentifiers
 /// Dedicated cooperative actor running synchronous Rust FFI off the `@MainActor` while inheriting caller cancellation.
-private actor TaskmarketFFIExecutor {
-    func run<T: Sendable>(_ work: @Sendable () throws -> T) throws -> T {
-        try Task.checkCancellation()
-        return try work()
-    }
-}
-
-/// `@MainActor @Observable` state owner for native macOS Taskmarket.
-/// Replaces 38 loose `@State` properties, enforces single-sheet exclusivity, passes Cloak's real
-/// `SpendPolicy` + live `supervisor.torSocket` into Rust, and eliminates all `Task.sleep` sheet races.
-@MainActor
-@Observable
-final class TaskmarketStore {
-    let settings: AppSettings; let supervisor: Supervisor
-    private let ffi = TaskmarketFFIExecutor()
-    // Core snapshot & status
-    var snap: TMSnapshot?; var walletBalance: TMWalletBalance?; var legalStatus: TMLegalStatus?; var actionQueue: [TMActionQueueItem] = []; var notice: String?; var errorText: String?; var activeSheet: TaskmarketSheet?; var selectedSubTab: TaskmarketSubTab = .earn
-    // Counter-based busy flag avoids concurrent async tasks stomping a single Bool
-    private var inFlightCount = 0
-    private var lastSyncedGrantCategories: String?
-    private var lastSyncedFeeCapUSD: String?
+private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable () throws -> T) throws -> T { try Task.checkCancellation(); return try work() } }
+@MainActor @Observable final class TaskmarketStore {
+    let settings: AppSettings; let supervisor: Supervisor; private let ffi = TaskmarketFFIExecutor()
+    var snap: TMSnapshot?; var walletBalance: TMWalletBalance?; var legalStatus: TMLegalStatus?; var combinedLegalDoc: TMCombinedLegalDocument?; var loadingLegalDoc = false; var actionQueue: [TMActionQueueItem] = []; var notice: String?; var errorText: String?; var activeSheet: TaskmarketSheet?; var selectedSubTab: TaskmarketSubTab = .earn
+    private static let tourCompletedKey = "sh.regents.cloak.taskmarket.tourCompleted.v1"
+    var hasCompletedTour: Bool { get { UserDefaults.standard.bool(forKey: Self.tourCompletedKey) } set { UserDefaults.standard.set(newValue, forKey: Self.tourCompletedKey) } }
+    private var inFlightCount = 0; private var lastSyncedGrantCategories: String?; private var lastSyncedFeeCapUSD: String?
     var isBusy: Bool { inFlightCount > 0 }
-    // Wallet & connection form inputs
-    var torPortText = ""; var showImportWallet = false; var importKeyHex = ""; var cliPathText = ""; var cliWalletDirText = ""
+    var torPortText = ""; var showImportWallet = false; var showSwitchWallet = false; var importKeyHex = ""; var cliPathText = ""; var cliWalletDirText = ""; var existingCloakBaseWallets: [ExistingCloakBaseWallet] = []
+    var mcpTools: [DetectedCodingTool] = []; var wiredMcpToolIDs: Set<String> = []; var wiringMcpToolID: String?
+    private var autoBrowsedKey: String?
     // Grants & withdrawal pin inputs
     var feeCapUSD = "0.50"; var grantCategoriesText = "data-cleaning, json-extraction, csv-normalization, text-summary"; var grantExpiryPreset: TaskmarketGrantExpiryPreset = .h24; var grantExpiryHours = "24"; var pinAddressText = ""; var pinVerifyNote: String?; var withdrawAmountUSD = "1.00"; var legalHumanConfirmed = false; var recoverySavedAcknowledged = false
     // Browse & recommendations
     var browseModeFilter = "claim"; var browseSearchQuery = ""; var browseTasks: [TMRichTaskSummary] = []; var browseRawById: [String: String] = [:]; var recommendations: [String: TMModelRec] = [:]
     // Post task draft
-    var postDescription = ""; var postRewardUSD = "1.00"; var postFeeUSD = "0.05"; var postDurationHours = "24"; var postTags = "data-cleaning, json-extraction"; var postChain: TaskmarketNetwork = .baseSepolia; var postMode = "claim"; var postTermsPreset: TaskmarketTermsPreset = .standard
+    var postDescription = ""; var postRewardUSD = "1.00"; var postFeeUSD = "0.05"; var postDurationHours = "24"; var postTags = "data-cleaning, json-extraction"; var postChain: TaskmarketNetwork = .base; var postMode = "claim"; var postTermsPreset: TaskmarketTermsPreset = .standard
     // Review submissions draft
     var reviewTaskID = ""; var reviewSubmissions: [TMSubmissionSummary] = []; var selectedSubmission: TMSubmissionSummary?; var reviewedManifest: TMSubmissionManifest?; var reviewEscrowUSD = "1.00"; var reviewFeeUSD = "0.05"; var reviewFeedback = ""
     // Manual operation & artifact staging draft
@@ -47,67 +34,116 @@ final class TaskmarketStore {
     init(settings: AppSettings, supervisor: Supervisor) { self.settings = settings; self.supervisor = supervisor; if let cur = settings.answerModel, !cur.isEmpty { self.outcomeModelID = cur } }
     // Derived state
     var dataDir: String { Launch.layout.support.path }; var hostRamGiB: UInt64 { max(1, UInt64(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024))) }; var installedModelIDs: [String] { (AppDelegate.current?.downloads ?? []).filter { $0.state == .installed }.map(\.model.name) }; var interruptedOps: [TMOp] { (snap?.operations ?? []).filter { TaskmarketHelpers.isRecoverable($0.phase) } }; var pendingApprovals: [TMOp] { (snap?.operations ?? []).filter { $0.phase == "prepared" } }
-    var vaultWalletSealed: Bool { snap?.walletStatus?.keyStoredInVault == true }; var walletAddr: String? { snap?.walletStatus?.walletAddress ?? snap?.config.wallet.walletAddress }; var activeChainID: UInt64 { snap?.config.chainId ?? TaskmarketNetwork.baseSepolia.rawValue }; var activePin: TMPin? { snap?.config.withdrawalPins[String(activeChainID)] }
-    var isLegalAcceptanceError: Bool {
-        if (snap?.operations ?? []).first?.errorClass == "legalAcceptanceRequired" { return true }
-        guard let err = errorText else { return false }
-        return err.localizedCaseInsensitiveContains("LEGAL_ACCEPTANCE_REQUIRED") || err.localizedCaseInsensitiveContains("legal_acceptance_required")
+    var vaultWalletSealed: Bool { snap?.walletStatus?.keyStoredInVault == true }; var walletAddr: String? { snap?.walletStatus?.walletAddress ?? snap?.config.wallet.walletAddress }; var activeChainID: UInt64 { snap?.config.chainId ?? TaskmarketNetwork.base.rawValue }; var activePin: TMPin? { snap?.config.withdrawalPins[String(activeChainID)] }
+    var isBaseSepoliaTesting: Bool { activeChainID == TaskmarketNetwork.baseSepolia.rawValue || activeChainID == TaskmarketNetwork.tempoModerato.rawValue }
+    var legalAccepted: Bool { (legalStatus?.accepted == true) || (snap?.hasLegalReceipt == true) }
+    var legalIsDraftNotRequired: Bool { legalStatus?.isDraftNotRequired == true }
+    var legalNeedsAction: Bool { isLegalAcceptanceError || (legalStatus.map { !$0.accepted && $0.isEnforcementEnabled && $0.isAcceptanceAvailable } ?? false) }
+    var isLegalAcceptanceError: Bool { (snap?.operations ?? []).first?.errorClass == "legalAcceptanceRequired" || (errorText?.localizedCaseInsensitiveContains("legal_acceptance_required") ?? false) }
+    var legalUpdateNotice: String? {
+        if legalStatus?.enforcementActivated == true || combinedLegalDoc?.enforcementActivatedSinceCache == true { return "Taskmarket activated legal signing for \(legalStatus?.currentBundleVersion ?? combinedLegalDoc?.bundleVersion ?? "latest"). Review & sign terms." }
+        if legalStatus?.versionChanged == true || combinedLegalDoc?.versionChangedSinceCache == true { return "Taskmarket published updated legal terms (\(legalStatus?.currentBundleVersion ?? combinedLegalDoc?.bundleVersion ?? "new"))." }
+        return nil
+    }
+    var activeCommitments: [TMOp] {
+        var seen = Set<String>()
+        return (snap?.operations ?? []).filter { op in
+            guard let tid = op.taskId, !tid.isEmpty, ["claimTask", "submitWork"].contains(op.kind), op.phase != "cancelled", op.phase != "failed" else { return false }
+            return seen.insert(tid).inserted
+        }
     }
     var hasCorruptSpendLedger: Bool { snap?.lastSpendPersistenceError != nil || snap?.spendSnapshot?.corruption != nil }
     var agentMcpEndpoint: String { "http://127.0.0.1:\(settings.doorPort)/v1/context/mcp" }
-    var agentMcpConfigJSON: String {
-        """
-        {
-          "mcpServers": {
-            "cloak-taskmarket": {
-              "type": "http",
-              "url": "\(agentMcpEndpoint)",
-              "headers": { "Authorization": "Bearer <YOUR_CLOAK_APP_KEY>" }
-            }
-          }
-        }
-        """
-    }
-    var agentCliQuickstart: String {
-        "cloak taskmarket status\ncloak taskmarket browse\ncloak taskmarket workspace --task-id <TASK_ID>\ncloak taskmarket stage --task-id <TASK_ID> --file ./out.csv\ncloak taskmarket propose --kind submitWork --task-id <TASK_ID> --artifact-id <ARTIFACT_ID>"
-    }
-    // MARK: - Sync & Config
-    /// Bug 29.2: Syncs BOTH `settings.securityProfile` AND live `supervisor.torSocket` (`torSocksUnixPath`)!
+    var agentMcpConfigJSON: String { "{\n  \"mcpServers\": {\n    \"cloak-taskmarket\": {\n      \"type\": \"http\",\n      \"url\": \"\(agentMcpEndpoint)\",\n      \"headers\": { \"Authorization\": \"Bearer <YOUR_CLOAK_APP_KEY>\" }\n    }\n  }\n}" }
+    var agentCliQuickstart: String { "cloak taskmarket status\ncloak taskmarket browse\ncloak taskmarket workspace --task-id <TASK_ID>\ncloak taskmarket stage --task-id <TASK_ID> --file ./out.csv\ncloak taskmarket propose --kind submitWork --task-id <TASK_ID> --artifact-id <ARTIFACT_ID>" }
     func syncProfileAndLoad() async {
-        let dir = dataDir; let profile = settings.securityProfile.rawValue; let port = UInt16(torPortText.trimmingCharacters(in: .whitespaces)); let torUnix = supervisor.torSocket
-        await runFFI {
-            struct P: Encodable { let dataDir, securityProfile: String; let torSocksPort: UInt16?; let torSocksUnixPath: String? }
-            return try CloakFFI.invoke("taskmarket.update_config", params: P(dataDir: dir, securityProfile: profile, torSocksPort: port, torSocksUnixPath: torUnix)) as TMSnapshot
-        } onSuccess: { s in
-            applySnapshot(s)
-            if s.networkGate.allowed, walletAddr != nil { await refreshWalletBalance() }
+        let dir = dataDir, profile = settings.securityProfile.rawValue, port = UInt16(torPortText.trimmingCharacters(in: .whitespaces)), torUnix = supervisor.torSocket
+        await runFFI { struct P: Encodable { let dataDir, securityProfile: String; let torSocksPort: UInt16?; let torSocksUnixPath: String? }; return try CloakFFI.invoke("taskmarket.update_config", params: P(dataDir: dir, securityProfile: profile, torSocksPort: port, torSocksUnixPath: torUnix)) as TMSnapshot } onSuccess: { s in
+            applySnapshot(s); await discoverExistingCloakBaseWallets(); await refreshMcpHarnesses()
+            if s.networkGate.allowed {
+                if walletAddr != nil { await refreshWalletBalance() }
+                await loadLegalStatusQuietly()
+                let key = "\(s.config.chainId)-\(s.config.securityProfile)"
+                if s.config.enabled && browseTasks.isEmpty && autoBrowsedKey != key { autoBrowsedKey = key; await browsePublicTasks() }
+            }
+            maybePresentFirstTimeTour()
         }
     }
-    @discardableResult
-    func patchConfig(
-        enabled: Bool? = nil,
-        paused: Bool? = nil,
-        adapter: String? = nil,
-        chainId: UInt64? = nil,
-        requireTor: Bool? = nil,
-        torSocksPort: UInt16?? = nil,
-        torSocksUnixPath: String?? = nil,
-        requireBiometricOnFinancialOps: Bool? = nil,
-        walletAddress: String? = nil,
-        bundledCliPath: String? = nil,
-        bundledCliWalletDir: String? = nil
-    ) async -> Bool {
+    func refreshMcpHarnesses() async {
+        let mcpURL = agentMcpEndpoint
+        let (tools, wired) = await Task.detached(priority: .utility) {
+            let found = LocalToolDetector.detectInstalled().filter { AgentAutoWirer.supportsNativeContextMCP(toolID: $0.id) }
+            let set = Set(found.filter { AgentAutoWirer.isContextMCPWired(toolID: $0.id, contextMCPURL: mcpURL) }.map(\.id))
+            return (found, set)
+        }.value
+        mcpTools = tools; wiredMcpToolIDs = wired
+    }
+    func connectAgentHarnessMCP(_ tool: DetectedCodingTool) async {
+        guard wiringMcpToolID == nil else { return }
+        wiringMcpToolID = tool.id; errorText = nil; defer { wiringMcpToolID = nil }
+        let mcpURL = agentMcpEndpoint
+        var apiKey = await Task.detached(priority: .userInitiated) { AgentAutoWirer.wiredAPIKey(toolID: tool.id) }.value
+        if apiKey == nil || apiKey?.isEmpty == true {
+            guard let door = AppDelegate.current?.door, let minted = await door.add("\(tool.name) · Taskmarket MCP") else { errorText = "Could not issue a CloakDoor app key for \(tool.name)."; return }
+            apiKey = minted
+        }
+        guard let key = apiKey else { return }
+        do {
+            let out = try await Task.detached(priority: .userInitiated) { try AgentAutoWirer.wireContextMCP(toolID: tool.id, toolName: tool.name, contextMCPURL: mcpURL, apiKey: key) }.value
+            wiredMcpToolIDs.insert(tool.id); notice = "Connected \(tool.name) to Taskmarket MCP (\(out.configPath))."
+        } catch { errorText = "Couldn't wire \(tool.name): \(error.localizedDescription)" }
+    }
+    func copyLiveMcpConfigWithRealKey() async {
+        guard let door = AppDelegate.current?.door else { copyToPasteboard(agentMcpConfigJSON, label: "Copied MCP config template."); return }
+        guard let minted = await door.add("Taskmarket MCP") else { errorText = door.problem ?? "Could not mint CloakDoor MCP key."; return }
+        let liveJSON = "{\n  \"mcpServers\": {\n    \"cloak-taskmarket\": {\n      \"type\": \"http\",\n      \"url\": \"\(agentMcpEndpoint)\",\n      \"headers\": { \"Authorization\": \"Bearer \(minted)\" }\n    }\n  }\n}"
+        ConcealedClipboard.copy(liveJSON, clearAfter: 60)
+        notice = "Minted real CloakDoor key & copied ready-to-paste MCP JSON (auto-clears in 60s)."
+    }
+    func stageForCommittedTask(_ taskID: String) async {
+        stageTaskID = taskID
+        let safeID = String(taskID.map { ($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")) ? $0 : "_" }.prefix(64))
+        let wsURL = URL(fileURLWithPath: dataDir).appendingPathComponent("taskmarket/workspaces/\(safeID)", isDirectory: true)
+        if let checksData = try? Data(contentsOf: wsURL.appendingPathComponent("CHECKS.json")),
+           let root = try? JSONSerialization.jsonObject(with: checksData) as? [String: Any],
+           let list = root["checks"] as? [[String: Any]], let firstKind = list.first?["kind"] as? String,
+           ["nonEmptyText", "jsonValid", "csvNormalized", "fileSizeBounds"].contains(firstKind) { stageCheckKind = firstKind }
+        await pickAndStageArtifact(initialDirectory: FileManager.default.fileExists(atPath: wsURL.path) ? wsURL : nil)
+    }
+    func setBaseSepoliaTesting(_ enabled: Bool) async {
+        if await patchConfig(chainId: (enabled ? TaskmarketNetwork.baseSepolia : TaskmarketNetwork.base).rawValue) {
+            postChain = enabled ? .baseSepolia : .base
+            if snap?.networkGate.allowed == true { if walletAddr != nil { await refreshWalletBalance() }; await loadLegalStatusQuietly() }
+        }
+    }
+    func discoverExistingCloakBaseWallets() async {
+        var found: [ExistingCloakBaseWallet] = []; var seen = Set<String>()
+        let sources: [(String, ExistingCloakBaseWallet.Kind, @Sendable () async -> String?)] = [
+            ("Venice Base Wallet", .venice, { try? await VeniceWalletKeychain.address() }),
+            ("Surplus Base Wallet", .surplus, { try? await SurplusWalletKeychain.address() }),
+            ("OpenGradient Base Wallet", .openGradient, { try? await OpenGradientWalletKeychain.address() }),
+        ]
+        for (label, kind, fetch) in sources { if let addr = await fetch(), !addr.isEmpty, seen.insert(addr.lowercased()).inserted { found.append(ExistingCloakBaseWallet(id: "\(kind.rawValue)-\(addr.lowercased())", label: label, address: addr, kind: kind)) } }
+        existingCloakBaseWallets = found
+    }
+    func reuseExistingCloakBaseWallet(_ candidate: ExistingCloakBaseWallet) async {
+        let dir = dataDir
+        await runFFI {
+            let keyData: Data = switch candidate.kind { case .venice: try VeniceWalletKeychain.key(); case .surplus: try SurplusWalletKeychain.key(); case .openGradient: try OpenGradientWalletKeychain.key() }
+            struct P: Encodable { let dataDir, privateKeyHex: String }
+            let st: TMWalletStatus = try CloakFFI.invoke("taskmarket.import_wallet", params: P(dataDir: dir, privateKeyHex: "0x" + keyData.map { String(format: "%02x", $0) }.joined()))
+            return (st, try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot)
+        } onSuccess: { st, s in
+            applySnapshot(s); showImportWallet = false; showSwitchWallet = false; notice = "Sealed \(candidate.label) (\(st.walletAddress ?? candidate.address)) for Taskmarket."
+            if s.networkGate.allowed { await refreshWalletBalance() }
+        }
+    }
+    @discardableResult func patchConfig(enabled: Bool? = nil, paused: Bool? = nil, adapter: String? = nil, chainId: UInt64? = nil, requireTor: Bool? = nil, torSocksPort: UInt16?? = nil, torSocksUnixPath: String?? = nil, requireBiometricOnFinancialOps: Bool? = nil, walletAddress: String? = nil, bundledCliPath: String? = nil, bundledCliWalletDir: String? = nil) async -> Bool {
         let dir = dataDir; var ok = false
         await runFFI {
             struct P: Encodable { let dataDir: String; let enabled, paused, requireTor, requireBiometricOnFinancialOps: Bool?; let adapter, walletAddress, bundledCliPath, bundledCliWalletDir: String?; let chainId: UInt64?; let torSocksPort: UInt16??; let torSocksUnixPath: String?? }
-            return try CloakFFI.invoke(
-                "taskmarket.update_config",
-                params: P(dataDir: dir, enabled: enabled, paused: paused, requireTor: requireTor, requireBiometricOnFinancialOps: requireBiometricOnFinancialOps, adapter: adapter, walletAddress: walletAddress, bundledCliPath: bundledCliPath, bundledCliWalletDir: bundledCliWalletDir, chainId: chainId, torSocksPort: torSocksPort, torSocksUnixPath: torSocksUnixPath)
-            ) as TMSnapshot
-        } onSuccess: { s in
-            applySnapshot(s)
-            notice = "Saved Taskmarket configuration."; ok = true
-        }
+            return try CloakFFI.invoke("taskmarket.update_config", params: P(dataDir: dir, enabled: enabled, paused: paused, requireTor: requireTor, requireBiometricOnFinancialOps: requireBiometricOnFinancialOps, adapter: adapter, walletAddress: walletAddress, bundledCliPath: bundledCliPath, bundledCliWalletDir: bundledCliWalletDir, chainId: chainId, torSocksPort: torSocksPort, torSocksUnixPath: torSocksUnixPath)) as TMSnapshot
+        } onSuccess: { applySnapshot($0); notice = "Saved Taskmarket configuration."; ok = true }
         return ok
     }
     private func applySnapshot(_ s: TMSnapshot) {
@@ -163,45 +199,38 @@ final class TaskmarketStore {
             let st: TMWalletStatus = try CloakFFI.invoke("taskmarket.import_wallet", params: P(dataDir: dir, privateKeyHex: key)); let s: TMSnapshot = try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)); return (st, s)
         } onSuccess: { st, s in
             applySnapshot(s)
-            showImportWallet = false; notice = "Sealed imported wallet \(st.walletAddress ?? "") in vault (\(st.secretBacking))."
+            showImportWallet = false; showSwitchWallet = false; notice = "Sealed imported Base wallet \(st.walletAddress ?? "") in vault (\(st.secretBacking))."
             if s.networkGate.allowed { await refreshWalletBalance() }
         }
     }
-    func openLegalConsent() { legalHumanConfirmed = false; activeSheet = .legalConsent; Task { await loadLegalStatus() } }
+    func openTour() { activeSheet = .tour; Task { await loadCombinedLegalDocument() } }
+    func openSendToPrivate() { activeSheet = .sendToPrivate }
+    func markTourCompleted() { hasCompletedTour = true }
+    func maybePresentFirstTimeTour() { guard !hasCompletedTour, !vaultWalletSealed, activeSheet == nil else { return }; activeSheet = .tour; Task { await loadCombinedLegalDocument() } }
+    func openLegalConsent() { legalHumanConfirmed = false; activeSheet = .legalConsent; Task { await loadLegalStatus(); await loadCombinedLegalDocument() } }
     func loadLegalStatus() async { let dir = dataDir; await runFFI { try CloakFFI.invoke("taskmarket.legal_status", params: TMDirReq(dataDir: dir)) as TMLegalStatus } onSuccess: { legalStatus = $0 } }
+    func loadLegalStatusQuietly() async { let dir = dataDir; if let st: TMLegalStatus = try? await ffi.run({ try CloakFFI.invoke("taskmarket.legal_status", params: TMDirReq(dataDir: dir)) }) { legalStatus = st } }
+    func loadCombinedLegalDocument() async {
+        guard !loadingLegalDoc else { return }; loadingLegalDoc = true; defer { loadingLegalDoc = false }
+        let dir = dataDir; if let doc: TMCombinedLegalDocument = try? await ffi.run({ try CloakFFI.invoke("taskmarket.legal_documents", params: TMDirReq(dataDir: dir)) }) { combinedLegalDoc = doc }
+    }
     func acceptLegalBundle() async {
+        if legalStatus?.isAcceptanceAvailable == false && legalStatus?.isEnforcementEnabled == false { activeSheet = nil; notice = "Taskmarket's legal bundle is still in draft and not yet required."; return }
         guard legalHumanConfirmed else { return }
         let dir = dataDir
-        await runFFI {
-            struct P: Encodable { let dataDir: String; let confirmedByHuman: Bool }
-            let st: TMLegalStatus = try CloakFFI.invoke("taskmarket.legal_accept", params: P(dataDir: dir, confirmedByHuman: true)); let s: TMSnapshot = try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)); return (st, s)
-        } onSuccess: { st, s in
-            legalStatus = st; applySnapshot(s)
-            activeSheet = nil; notice = "Accepted Taskmarket legal terms & sealed receipt."
+        await runFFI { struct P: Encodable { let dataDir: String; let confirmedByHuman: Bool }; return (try CloakFFI.invoke("taskmarket.legal_accept", params: P(dataDir: dir, confirmedByHuman: true)) as TMLegalStatus, try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot) } onSuccess: { st, s in
+            legalStatus = st; applySnapshot(s); activeSheet = nil; notice = st.accepted ? "Accepted Taskmarket legal terms & sealed receipt." : "Taskmarket's legal bundle is currently in draft and does not require signing yet."
         }
     }
     func pinWithdrawal(chainID: UInt64) async {
         let dir = dataDir, addr = pinAddressText.trimmingCharacters(in: .whitespaces)
-        await runFFI {
-            struct P: Encodable { let dataDir, address: String; let chainId: UInt64 }
-            let _: TMPin = try CloakFFI.invoke("taskmarket.pin_withdrawal", params: P(dataDir: dir, address: addr, chainId: chainID)); return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot
-        } onSuccess: {
-            applySnapshot($0)
-            notice = "Pinned withdrawal address locally for chain \(chainID)."
-        }
+        await runFFI { struct P: Encodable { let dataDir, address: String; let chainId: UInt64 }; let _: TMPin = try CloakFFI.invoke("taskmarket.pin_withdrawal", params: P(dataDir: dir, address: addr, chainId: chainID)); return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot } onSuccess: { applySnapshot($0); notice = "Pinned withdrawal address locally for chain \(chainID)." }
     }
-    /// Bug 21: ALWAYS passes `serverReported: nil` so Rust queries the live Taskmarket server!
     func verifyWithdrawalAgainstServer(chainID: UInt64) async {
         let dir = dataDir
-        await runFFI {
-            struct P: Encodable { let dataDir: String; let chainId: UInt64 }
-            return try CloakFFI.invoke("taskmarket.verify_withdrawal", params: P(dataDir: dir, chainId: chainID)) as TMVerifyRes
-        } onSuccess: {
-            pinVerifyNote = $0.verified ? "Verified against live server & local pin: \($0.pinnedAddress ?? "")" : "Server pin mismatch: \($0.reason ?? "unverified")"
-        }
+        await runFFI { struct P: Encodable { let dataDir: String; let chainId: UInt64 }; return try CloakFFI.invoke("taskmarket.verify_withdrawal", params: P(dataDir: dir, chainId: chainID)) as TMVerifyRes } onSuccess: { pinVerifyNote = $0.verified ? "Verified against live server & local pin: \($0.pinnedAddress ?? "")" : "Server pin mismatch: \($0.reason ?? "unverified")" }
     }
     func resetCorruptSpendLedger() async { let dir = dataDir; await runFFI { try CloakFFI.invoke("taskmarket.reset_corrupt_spend_ledger", params: TMDirReq(dataDir: dir)) as TMSnapshot } onSuccess: { applySnapshot($0); notice = "Reset corrupt spend ledger quarantine." } }
-    // MARK: - Grants
     func saveGrant() async {
         let expiresISO: String?
         switch grantExpiryPreset {
@@ -209,27 +238,15 @@ final class TaskmarketStore {
         case .h24: expiresISO = ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(24 * 3600))
         case .d7: expiresISO = ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(168 * 3600))
         case .d30: expiresISO = ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(720 * 3600))
-        case .custom:
-            guard let secs = TaskmarketHelpers.parseDurationSeconds(grantExpiryHours) else {
-                errorText = "Enter valid custom grant expiry hours (e.g. 24)."
-                return
-            }
-            expiresISO = ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(Double(secs)))
+        case .custom: guard let secs = TaskmarketHelpers.parseDurationSeconds(grantExpiryHours) else { errorText = "Enter valid custom grant expiry hours (e.g. 24)."; return }; expiresISO = ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(Double(secs)))
         }
         let cats = grantCategoriesText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         lastSyncedGrantCategories = nil; lastSyncedFeeCapUSD = nil
         await updateGrant(allowedCategories: cats.isEmpty ? nil : cats, feeMicro: TaskmarketHelpers.parseMicro(feeCapUSD), expiresAt: expiresISO, clearExpiry: grantExpiryPreset == .never)
     }
     func updateGrant(allowedCategories: [String]? = nil, feeMicro: UInt64? = nil, expiresAt: String? = nil, clearExpiry: Bool = false, maxCommitments: Int? = nil) async {
-        let dir = dataDir
-        let expiryParam: String?? = clearExpiry ? .some(nil) : (expiresAt != nil ? .some(expiresAt) : nil)
-        await runFFI {
-            struct P: Encodable { let dataDir: String; let allowedCategories: [String]?; let rollingFeeAllowanceMicroUsd: UInt64?; let expiresAt: String??; let maxActiveCommitments: Int? }
-            return try CloakFFI.invoke("taskmarket.update_grant", params: P(dataDir: dir, allowedCategories: allowedCategories, rollingFeeAllowanceMicroUsd: feeMicro, expiresAt: expiryParam, maxActiveCommitments: maxCommitments)) as TMSnapshot
-        } onSuccess: {
-            applySnapshot($0)
-            notice = "Updated Taskmarket device grant."
-        }
+        let dir = dataDir, expiryParam: String?? = clearExpiry ? .some(nil) : (expiresAt != nil ? .some(expiresAt) : nil)
+        await runFFI { struct P: Encodable { let dataDir: String; let allowedCategories: [String]?; let rollingFeeAllowanceMicroUsd: UInt64?; let expiresAt: String??; let maxActiveCommitments: Int? }; return try CloakFFI.invoke("taskmarket.update_grant", params: P(dataDir: dir, allowedCategories: allowedCategories, rollingFeeAllowanceMicroUsd: feeMicro, expiresAt: expiryParam, maxActiveCommitments: maxCommitments)) as TMSnapshot } onSuccess: { applySnapshot($0); notice = "Updated Taskmarket device grant." }
     }
     // MARK: - Browse, Inspect, Submissions, Post & Stage
     func browsePublicTasks() async {
@@ -289,7 +306,7 @@ final class TaskmarketStore {
             activeSheet = nil; notice = "Prepared isolated workspace at \(ws.workspacePath)."; AppDelegate.current?.openLocalChatWithDraft(ws.promptSeed)
         }
     }
-    func openPostTaskSheet() { postChain = TaskmarketNetwork(rawValue: activeChainID) ?? .baseSepolia; activeSheet = .postTask }
+    func openPostTaskSheet() { postChain = TaskmarketNetwork(rawValue: activeChainID) ?? .base; activeSheet = .postTask }
     /// Bug 29.1 & 29.3: Validates preset (`standard | fast | flexible`), safe duration & reward, awaits chain switch error-checked.
     func submitPostTaskDraft() async {
         let rewardMicro = TaskmarketHelpers.parseMicro(postRewardUSD); let feeMicro = TaskmarketHelpers.parseMicro(postFeeUSD)
@@ -326,10 +343,11 @@ final class TaskmarketStore {
             return try CloakFFI.invoke("taskmarket.get_submission_manifest", params: P(dataDir: dir, taskId: tid, submissionId: submissionID)) as TMSubmissionManifest
         } onSuccess: { reviewedManifest = $0 }
     }
-    func pickAndStageArtifact() async {
+    func pickAndStageArtifact(initialDirectory: URL? = nil) async {
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.canChooseFiles = true; panel.allowsMultipleSelection = false
+        if let initialDirectory { panel.directoryURL = initialDirectory }
         let response: NSApplication.ModalResponse = if let win = NSApp.keyWindow { await panel.beginSheetModal(for: win) } else { await panel.begin() }
         guard response == .OK, let url = panel.url else { return }
         let checkJSON = TaskmarketHelpers.checkSpecJSON(for: stageCheckKind); let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"; let dir = dataDir, tid = stageTaskID.trimmingCharacters(in: .whitespaces); let src = url.path, name = url.lastPathComponent, role = stageRole.rawValue
@@ -342,25 +360,12 @@ final class TaskmarketStore {
         }
     }
     // MARK: - Operations (Prepare, Approve, Execute with real SpendPolicy, Cancel, Reconcile)
-    func prepareOp(
-        kind: String,
-        taskID: String?,
-        worker: String?,
-        submissionID: String? = nil,
-        artifactID: String?,
-        bodyJSON: String,
-        escrowMicro: UInt64,
-        feeMicro: UInt64
-    ) async {
+    func prepareOp(kind: String, taskID: String?, worker: String?, submissionID: String? = nil, artifactID: String?, bodyJSON: String, escrowMicro: UInt64, feeMicro: UInt64) async {
         let dir = dataDir
         await runFFI {
             struct P: Encodable { let dataDir, kind: String; let taskId, workerAddress, submissionId, artifactId: String?; let body: CloakFFIRawValue; let escrowMicroUsd, feeCeilingMicroUsd: UInt64 }
-            let op: TMOp = try CloakFFI.invoke("taskmarket.prepare_op", params: P(dataDir: dir, kind: kind, taskId: taskID, workerAddress: worker, submissionId: submissionID, artifactId: artifactID, body: CloakFFIRawValue(bodyJSON), escrowMicroUsd: escrowMicro, feeCeilingMicroUsd: feeMicro))
-            let s: TMSnapshot = try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)); return (op, s)
-        } onSuccess: { op, s in
-            applySnapshot(s)
-            activeSheet = .approval(op)
-        }
+            return (try CloakFFI.invoke("taskmarket.prepare_op", params: P(dataDir: dir, kind: kind, taskId: taskID, workerAddress: worker, submissionId: submissionID, artifactId: artifactID, body: CloakFFIRawValue(bodyJSON), escrowMicroUsd: escrowMicro, feeCeilingMicroUsd: feeMicro)) as TMOp, try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot)
+        } onSuccess: { applySnapshot($1); activeSheet = .approval($0) }
     }
     func approveOp(_ op: TMOp, executeAfter: Bool) async -> Bool {
         guard op.phase == "prepared" else { errorText = "Operation \(op.opId.prefix(8)) is already \(op.phase)."; return false }
@@ -406,56 +411,11 @@ final class TaskmarketStore {
                let rec = TaskmarketHelpers.extractRecoveryCode(fromExecuteOpData: opData) { recoverySavedAcknowledged = false; activeSheet = .recoveryCode(TMRecoveryCodeInfo(chainID: op.chainId, address: rec.address ?? fallbackPin, code: rec.code)) } else { activeSheet = nil }
         }
     }
-    func retryOp(_ opID: String) async {
-        let dir = dataDir
-        await runFFI {
-            struct P: Encodable { let dataDir, opId: String }
-            let _: TMOp = try CloakFFI.invoke("taskmarket.retry_op", params: P(dataDir: dir, opId: opID)); return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot
-        } onSuccess: {
-            applySnapshot($0)
-            notice = "Reconciled action \(opID.prefix(8)) via GET /api/intents & frozen idempotency key."
-        }
-    }
-    func cancelOp(_ opID: String) async {
-        let dir = dataDir
-        await runFFI {
-            struct P: Encodable { let dataDir, opId: String }
-            let _: TMOp = try CloakFFI.invoke("taskmarket.cancel_op", params: P(dataDir: dir, opId: opID)); return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot
-        } onSuccess: {
-            applySnapshot($0)
-            notice = "Cancelled operation \(opID.prefix(8))."
-        }
-    }
-    // MARK: - Events, Action Queue & Playbook
-    func pollEvents() async {
-        let dir = dataDir; let tids = Array(Set((snap?.operations ?? []).compactMap(\.taskId)))
-        await runFFI {
-            struct P: Encodable { let dataDir: String; let trackedTaskIds: [String] }
-            return try CloakFFI.invoke("taskmarket.poll_events", params: P(dataDir: dir, trackedTaskIds: tids)) as TMPollRes
-        } onSuccess: {
-            applySnapshot($0.snapshot)
-            notice = "Polled HTTP event feed: \($0.added.count) new event(s)."
-        }
-    }
-    func ackNotifications() async {
-        let dir = dataDir
-        await runFFI {
-            struct P: Encodable { let dataDir: String; let ids: [String] }
-            return try CloakFFI.invoke("taskmarket.ack_notifications", params: P(dataDir: dir, ids: [])) as TMAckNotifsRes
-        } onSuccess: {
-            applySnapshot($0.snapshot)
-            notice = "Cleared \($0.cleared) queued notification(s)."
-        }
-    }
-    func loadActionQueue() async {
-        let dir = dataDir
-        await runFFI {
-            struct P: Encodable { let dataDir: String; let limit: UInt32 }
-            return try CloakFFI.invoke("taskmarket.action_queue", params: P(dataDir: dir, limit: 20)) as TMActionQueueRes
-        } onSuccess: {
-            actionQueue = $0.items ?? []; notice = "Loaded \(actionQueue.count) action-queue item(s)."
-        }
-    }
+    func retryOp(_ opID: String) async { let dir = dataDir; await runFFI { struct P: Encodable { let dataDir, opId: String }; let _: TMOp = try CloakFFI.invoke("taskmarket.retry_op", params: P(dataDir: dir, opId: opID)); return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot } onSuccess: { applySnapshot($0); notice = "Reconciled action \(opID.prefix(8)) via GET /api/intents & frozen idempotency key." } }
+    func cancelOp(_ opID: String) async { let dir = dataDir; await runFFI { struct P: Encodable { let dataDir, opId: String }; let _: TMOp = try CloakFFI.invoke("taskmarket.cancel_op", params: P(dataDir: dir, opId: opID)); return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot } onSuccess: { applySnapshot($0); notice = "Cancelled operation \(opID.prefix(8))." } }
+    func pollEvents() async { let dir = dataDir, tids = Array(Set((snap?.operations ?? []).compactMap(\.taskId))); await runFFI { struct P: Encodable { let dataDir: String; let trackedTaskIds: [String] }; return try CloakFFI.invoke("taskmarket.poll_events", params: P(dataDir: dir, trackedTaskIds: tids)) as TMPollRes } onSuccess: { applySnapshot($0.snapshot); notice = "Polled HTTP event feed: \($0.added.count) new event(s)." } }
+    func ackNotifications() async { let dir = dataDir; await runFFI { struct P: Encodable { let dataDir: String; let ids: [String] }; return try CloakFFI.invoke("taskmarket.ack_notifications", params: P(dataDir: dir, ids: [])) as TMAckNotifsRes } onSuccess: { applySnapshot($0.snapshot); notice = "Cleared \($0.cleared) queued notification(s)." } }
+    func loadActionQueue() async { let dir = dataDir; await runFFI { struct P: Encodable { let dataDir: String; let limit: UInt32 }; return try CloakFFI.invoke("taskmarket.action_queue", params: P(dataDir: dir, limit: 20)) as TMActionQueueRes } onSuccess: { actionQueue = $0.items ?? []; notice = "Loaded \(actionQueue.count) action-queue item(s)." } }
     func recordOutcome() async {
         let dir = dataDir; let tags = outcomeTags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let tid = outcomeTaskID.trimmingCharacters(in: .whitespaces), cat = outcomeCategory.trimmingCharacters(in: .whitespaces); let mid = outcomeModelID.trimmingCharacters(in: .whitespaces), adp = TaskmarketHelpers.nonEmpty(outcomeAdapterID)
