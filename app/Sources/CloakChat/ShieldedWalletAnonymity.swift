@@ -328,7 +328,10 @@ public struct OwnDepositSignal: Hashable, Sendable {
 public struct OwnExitSignal: Hashable, Sendable { public let amount: Decimal; public let timestampUnix: Int64; public init(amount: Decimal, timestampUnix: Int64) { self.amount = amount; self.timestampUnix = timestampUnix } }
 public struct CleanBucketSnap: Hashable, Sendable { public let suggestedAmount: String; public let remainderText: String?; public let crowdCount: Int }
 public struct OfflineScheduleLeg: Identifiable, Hashable, Sendable { public let id: Int; public let amount: String; public let waitHours: Int; public let note: String }
-public struct OfflinePrivacySchedule: Hashable, Sendable { public let tokenSymbol: String; public let legs: [OfflineScheduleLeg]; public let remainderText: String?; public let totalWaitHours: Int }
+public struct OfflinePrivacySchedule: Hashable, Sendable {
+    public let tokenSymbol: String; public let legs: [OfflineScheduleLeg]; public let remainderText: String?; public let totalWaitHours: Int
+    public let totalLegsNeeded: Int; public let truncatedCyclesNote: String?
+}
 
 public struct PrivacyFactorRow: Identifiable, Hashable, Sendable {
     public let id: String; public let level: PrivacyFactorLevel; public let text: String; public let detailKind: PrivacyFactorDetailKind
@@ -372,17 +375,29 @@ public enum ShieldedPoolAdvisor {
         let sym = PoolAnonymitySnapshot.normalizeSymbol(tokenSymbol), isEth = sym == "ETH" || sym == "WETH", dp = isEth ? 4 : 2
         var denoms: [Decimal] = (snapshot?.buckets(forTokenSymbol: sym) ?? []).compactMap(\.parsedAmount).filter { $0 > 0 }
         if denoms.isEmpty { denoms = isEth ? fallbackEthBuckets : fallbackUsdBuckets }
-        var rem = total, legs: [OfflineScheduleLeg] = [], totalWait = 0, st = UInt64(bitPattern: seedUnix) &* 6364136223846793005 &+ 1442695040888963407
-        for d in Array(Set(denoms)).sorted(by: >) {
+        var rem = total, legs: [OfflineScheduleLeg] = [], totalWait = 0, scheduled = Decimal(0), st = UInt64(bitPattern: seedUnix) &* 6364136223846793005 &+ 1442695040888963407
+        let sortedDenoms = Array(Set(denoms)).sorted(by: >)
+        for d in sortedDenoms {
             while rem >= d && legs.count < 8 {
-                st = st &* 6364136223846793005 &+ 1; let wait = legs.isEmpty ? 0 : Int(6 + ((st >> 32) % 25)); totalWait += wait
+                st = st &* 6364136223846793005 &+ 1; let wait = legs.isEmpty ? 0 : Int(6 + ((st >> 32) % 25)); totalWait += wait; scheduled += d
                 let amtStr = ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: d).stringValue, maxFractionDigits: dp).replacingOccurrences(of: ",", with: "")
                 legs.append(OfflineScheduleLeg(id: legs.count + 1, amount: amtStr, waitHours: wait, note: legs.isEmpty ? "Initial popular-bucket leg (fresh address)" : "Wait ~\(wait)h with jitter before next leg"))
                 rem -= d
             }
         }
         let eps = isEth ? Decimal(string: "0.0001")! : Decimal(string: "0.005")!
-        return OfflinePrivacySchedule(tokenSymbol: sym, legs: legs, remainderText: rem > eps ? "\(ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: rem).stringValue, maxFractionDigits: dp)) \(sym)" : nil, totalWaitHours: totalWait)
+        var extraLegs = 0, tailRem = rem
+        for d in sortedDenoms where tailRem >= d {
+            var q = Decimal(0), num = tailRem, den = d; NSDecimalDivide(&q, &num, &den, .down)
+            var fl = Decimal(0); NSDecimalRound(&fl, &q, 0, .down)
+            let k = NSDecimalNumber(decimal: fl).intValue
+            if k > 0 { extraLegs = min(1_000_000, extraLegs + k); tailRem -= Decimal(k) * d }
+        }
+        let totalNeeded = legs.count + extraLegs
+        let schedStr = ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: scheduled).stringValue, maxFractionDigits: dp)
+        let remStr = ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: rem).stringValue, maxFractionDigits: dp)
+        let truncNote = extraLegs > 0 ? "Showing first \(legs.count) legs (\(schedStr) \(sym)) of \(totalNeeded.formatted()) total legs (~\((totalNeeded + 7) / 8) cycles). Repeat across spaced cycles instead of leaving \(remStr) \(sym) unshielded." : nil
+        return OfflinePrivacySchedule(tokenSymbol: sym, legs: legs, remainderText: tailRem > eps ? "\(ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: tailRem).stringValue, maxFractionDigits: dp)) \(sym)" : nil, totalWaitHours: totalWait, totalLegsNeeded: totalNeeded, truncatedCyclesNote: truncNote)
     }
 
     public static func evaluate(
@@ -390,7 +405,7 @@ public enum ShieldedPoolAdvisor {
         tokenSymbol: String, amountDecimal: String, availableBalanceDecimal: String? = nil, poolSnapshot: PoolAnonymitySnapshot?,
         ownDepositAmounts: [Decimal] = [], ownDepositSignals: [OwnDepositSignal] = [], recentExitSignals: [OwnExitSignal] = [],
         recipientAddress: String? = nil, ownDepositAddress: String? = nil, knownPersonas: [KnownPersonaAddress] = [],
-        viaTor: Bool, aspLeafCount: UInt64? = nil, nowUnix: Int64 = Int64(Date().timeIntervalSince1970)
+        viaTor: Bool, isOffline: Bool = false, aspLeafCount: UInt64? = nil, nowUnix: Int64 = Int64(Date().timeIntervalSince1970)
     ) -> PoolAdviceReport {
         let entered = ShieldedDecimalParser.parsePositiveAmount(amountDecimal)
         let balance = availableBalanceDecimal.flatMap { ShieldedDecimalParser.parsePOSIX($0) }
@@ -411,7 +426,7 @@ public enum ShieldedPoolAdvisor {
             } else if !common.isEmpty {
                 rows.append(.init(id: "amount-crowd", level: .good, text: "Choose a common \(tokenSymbol) amount to blend into pool deposits.", detailKind: .commonAmounts))
             }
-            rows.append(torRow(viaTor: viaTor))
+            rows.append(torRow(viaTor: viaTor, isOffline: isOffline))
             if isPrivacyPoolsV2 {
                 if let leaves = effectiveAspLeaves, leaves > 0 {
                     rows.append(.init(id: "asp-set", level: leaves >= 50 ? .good : .caution, text: "Your deposit joins the verified ASP association set (\(leaves.formatted()) approved deposits).", detailKind: .privacyPoolsAsp))
@@ -434,7 +449,7 @@ public enum ShieldedPoolAdvisor {
             } else {
                 rows.append(.init(id: "sender", level: .bad, text: "Self-broadcast pays gas from your public wallet and links it to this transaction on-chain. Pin a broadcaster or use a relayer."))
             }
-            rows.append(torRow(viaTor: viaTor))
+            rows.append(torRow(viaTor: viaTor, isOffline: isOffline))
             var requiresAck = isRagequit || (!isPrivateTransfer && !usesRelayerOrBroadcaster)
             var waitHours: Int? = nil
             if isExit, !isRagequit, let rcpt = recipientAddress?.trimmingCharacters(in: .whitespacesAndNewlines), !rcpt.isEmpty {
@@ -443,7 +458,7 @@ public enum ShieldedPoolAdvisor {
                     rows.append(.init(id: "self-address-collision", level: .bad, text: "Destination is your own deposit address — withdrawing back to it directly links deposit and exit on-chain. Use a fresh address instead."))
                 } else if let persona = knownPersonas.first(where: { $0.address.caseInsensitiveCompare(rcpt) == .orderedSame }) {
                     requiresAck = true
-                    rows.append(.init(id: "persona-collision", level: .bad, text: "Destination is your \(persona.label) wallet — withdrawing straight into it links this shielded exit to that Cloak persona. Use a fresh ephemeral address."))
+                    rows.append(.init(id: "persona-collision", level: .bad, text: "Destination is your \(clipPersonaLabel(persona.label)) wallet — withdrawing straight into it links this shielded exit to that Cloak persona. Use a fresh ephemeral address."))
                 }
             }
             let snap = entered != nil ? snapToCleanBucket(amountDecimal: amountDecimal, tokenSymbol: tokenSymbol, snapshot: poolSnapshot, isExit: isExit) : nil
@@ -453,8 +468,8 @@ public enum ShieldedPoolAdvisor {
                     let fundCount = fundingDepositsAtLeast(amount: amt, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol)
                     if fundCount > 0 || tokenStats != nil {
                         let lvl: PrivacyFactorLevel = fundCount >= 50 ? .good : (fundCount >= 10 ? .caution : .bad)
-                        let scope = isPrivacyPoolsV2 ? "observed pool deposits" : (tokenStats?.currentTree.map { "deposits in tree #\($0.treeNumber)" } ?? "pool deposits")
-                        rows.append(.init(id: "funding-crowd", level: lvl, text: "At least \(fundCount.formatted()) \(scope) are large enough to have funded this exit.", detailKind: isPrivacyPoolsV2 ? .privacyPoolsAsp : .railgunTrees))
+                        let scope = isPrivacyPoolsV2 ? (fundCount == 1 ? "observed pool deposit is" : "observed pool deposits are") : (tokenStats?.currentTree.map { fundCount == 1 ? "deposit in tree #\($0.treeNumber) is" : "deposits in tree #\($0.treeNumber) are" } ?? (fundCount == 1 ? "pool deposit is" : "pool deposits are"))
+                        rows.append(.init(id: "funding-crowd", level: lvl, text: "At least \(fundCount.formatted()) \(scope) large enough to have funded this exit.", detailKind: isPrivacyPoolsV2 ? .privacyPoolsAsp : .railgunTrees))
                     }
                     let exits30 = exactMatchCount(amount: amt, isExit: true, use30d: true, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol)
                     let exitLvl: PrivacyFactorLevel = exits30 >= 10 ? .good : (exits30 >= 2 ? .caution : .bad)
@@ -474,7 +489,8 @@ public enum ShieldedPoolAdvisor {
                     let corrLvl: PrivacyFactorLevel = (fresh && others >= 30) ? .good : ((fresh && others >= 5) ? .caution : .bad)
                     if !fresh || others < 20 { requiresAck = true }
                     let ownStr = ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: matchOwn).stringValue)
-                    rows.append(.init(id: "own-deposit-5pct", level: corrLvl, text: "\(subsetMatch ? "This exit matches the sum of your recent deposits (\(ownStr) \(tokenSymbol))" : "This exit is within 5% of your \(ownStr) \(tokenSymbol) deposit"), \((fresh && others >= 30) ? "but" : "with only") at least \(others.formatted()) deposits by others in that range."))
+                    let crowdPhrase = others == 0 ? "with no observed deposits by others in that range." : ((fresh && others >= 30) ? "but at least \(others.formatted()) deposits by others in that range." : "with only \(others.formatted()) \(others == 1 ? "deposit" : "deposits") by others in that range.")
+                    rows.append(.init(id: "own-deposit-5pct", level: corrLvl, text: "\(subsetMatch ? "This exit matches the sum of your recent deposits (\(ownStr) \(tokenSymbol))" : "This exit is within 5% of your \(ownStr) \(tokenSymbol) deposit"), \(crowdPhrase)"))
                 }
                 if recentExitSignals.contains(where: { ex in let dt = nowUnix - ex.timestampUnix; return dt >= 0 && dt <= 86_400 && mergedDeposits.contains(where: { d in d > 0 && absDec((amt + ex.amount) - d) * 20 <= d }) }) {
                     requiresAck = true; rows.append(.init(id: "split-exit-round-trip", level: .bad, text: "Combining this exit with another withdrawal within 24h reconstructs one of your prior deposits. Space exits further apart or change the amount."))
@@ -484,7 +500,8 @@ public enum ShieldedPoolAdvisor {
                     let inter = (curL != nil && newest.poolLeavesAtDeposit != nil && curL! >= newest.poolLeavesAtDeposit!) ? (curL! - newest.poolLeavesAtDeposit!) : nil
                     if age < 6 * 3600 || (inter != nil && inter! < 15) {
                         requiresAck = true; waitHours = age < 6 * 3600 ? 12 : 24
-                        rows.append(.init(id: "cooldown-too-soon", level: .bad, text: "Deposit was only \(max(1, age / 60))m ago\(inter.map { " and only \($0) newer deposits entered since yours" } ?? ""). Wait 12–36h or until 15+ newer deposits enter the pool."))
+                        let ageText = age < 3600 ? "\(max(1, age / 60))m" : (age % 3600 >= 60 ? "\(age / 3600)h \((age % 3600) / 60)m" : "\(age / 3600)h")
+                        rows.append(.init(id: "cooldown-too-soon", level: .bad, text: "Deposit was only \(ageText) ago\(inter.map { " and only \($0) newer \($0 == 1 ? "deposit" : "deposits") entered since yours" } ?? ""). Wait 12–36h or until 15+ newer deposits enter the pool."))
                     } else if age < 24 * 3600 { waitHours = max(1, Int(24 - age / 3600)); rows.append(.init(id: "cooldown-window", level: .caution, text: "Deposit is under 24h old (\(age / 3600)h). Waiting 24h+ with random jitter reduces timing correlation.")) }
                 }
                 let depositorSet = Set(ownDepositSignals.compactMap { $0.depositorAddress?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
@@ -500,8 +517,14 @@ public enum ShieldedPoolAdvisor {
         return PoolAdviceReport(factors: rows, commonAmounts: common, isExitMode: isExit, tokenSymbol: tokenSymbol, activeTreeNumber: tokenStats?.currentTree?.treeNumber, aspLeafCount: effectiveAspLeaves, linkabilityRisk: depRisk, requiresExplicitAck: false, suggestedSafeAmount: depSnap?.suggestedAmount, recommendedWaitHours: nil)
     }
 
-    private static func torRow(viaTor: Bool) -> PrivacyFactorRow {
-        viaTor ? .init(id: "transport", level: .good, text: "RPC traffic routes through an isolated Tor circuit per operation.")
+    private static func clipPersonaLabel(_ raw: String, maxChars: Int = 40) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.count <= maxChars ? t : String(t.prefix(max(1, maxChars - 1))) + "…"
+    }
+
+    private static func torRow(viaTor: Bool, isOffline: Bool = false) -> PrivacyFactorRow {
+        if isOffline { return .init(id: "transport", level: .caution, text: "Wallet is offline or Tor is not connected yet — connect Tor before preparing or broadcasting.") }
+        return viaTor ? .init(id: "transport", level: .good, text: "RPC traffic routes through an isolated Tor circuit per operation.")
             : .init(id: "transport", level: .caution, text: "Direct HTTPS mode is on — the RPC node can observe your IP address.")
     }
 

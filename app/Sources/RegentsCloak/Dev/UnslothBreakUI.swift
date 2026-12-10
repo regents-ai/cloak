@@ -165,6 +165,22 @@ final class BreakUIStore {
             return (0..<count).map { i in AgentRequest.breakUIFixture(senderName: isW ? "Aleksandra Wiśniewska-Kowalczyk · 👩🏽‍💻 Priya — Hermes Desktop" : "Hermes Desktop", destination: isW ? "Local · bartholomew/Qwen3.8-235B-A22B-UD-Q4_K_XL-FINAL-v12" : "Local · Qwen3.5 4B", model: "qwen3.5-4b", leanTokensSaved: mode == .one ? 1 : (isW ? 128_400 : 2_840), healedToolCalls: mode == .one ? 1 : (isW ? 42 : 2), loopTrimmedTokens: mode == .one ? 1 : (isW ? 99_999 : 340), cachedPromptTokens: isW ? 128_400 : 4_200, cacheHitPercent: isW ? 100 : 88, shielded: isW ? 17 : 0, restored: isW ? 9 : 0, reworded: mode == .one ? 1 : (isW ? 12 : 0), projectName: isW ? "Q3 Board Deck — FINAL (revised) v12 [approved by legal] · نور الهدى عبد الرحمن" : (i == 0 ? "Cloak" : nil)) }
         }
     }
+    var privateGuardrailReport: PoolAdviceReport? {
+        switch mode {
+        case .off: return nil
+        case .empty: return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: true, usesRelayerOrBroadcaster: true, tokenSymbol: "USDC", amountDecimal: "", poolSnapshot: nil, viaTor: true, aspLeafCount: 0)
+        case .one:
+            let now = Int64(Date().timeIntervalSince1970)
+            let snap1 = PoolAnonymitySnapshot(chainId: 8453, asOfUnix: now, staleAfterSeconds: 3600, buckets: [.init(tokenSymbol: "USDC", bucketAmountDecimal: "1", depositCount: 1, exitCount: 1, windowDays: 30)], protocolName: "privacy_pools_v2", aspApprovedLeafCount: 1)
+            return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: false, usesRelayerOrBroadcaster: true, tokenSymbol: "USDC", amountDecimal: "1", availableBalanceDecimal: "1", poolSnapshot: snap1, ownDepositSignals: [OwnDepositSignal(amount: 1, timestampUnix: now - 120)], viaTor: true, aspLeafCount: 1, nowUnix: now)
+        case .demo: return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: false, usesRelayerOrBroadcaster: true, tokenSymbol: "USDC", amountDecimal: "100", availableBalanceDecimal: "250", poolSnapshot: nil, viaTor: true, aspLeafCount: 420)
+        case .worst, .huge:
+            let now = Int64(Date().timeIntervalSince1970)
+            let personas = [KnownPersonaAddress(label: "Aleksandra Wiśniewska-Kowalczyk · Benachrichtigungseinstellungen · Đặng Thị Ngọc Hân · نور الهدى عبد الرحمن (<script>alert(1)</script>)", address: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")]
+            let deps = (0..<(mode == .huge ? 12 : 2)).map { i in OwnDepositSignal(amount: Decimal(string: i == 0 ? "6172839.45" : "6172839.45")!, timestampUnix: now - 300, depositorAddress: "0x\(i)aaa", poolLeavesAtDeposit: 418) }
+            return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: false, usesRelayerOrBroadcaster: false, tokenSymbol: "USDC", amountDecimal: "12345678.90", availableBalanceDecimal: "12345678.90", poolSnapshot: nil, ownDepositSignals: deps, recipientAddress: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", ownDepositAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", knownPersonas: personas, viaTor: false, aspLeafCount: 420, nowUnix: now)
+        }
+    }
 }
 
 struct BreakUIToggleChrome: ViewModifier {
@@ -302,6 +318,18 @@ enum BreakUISnapshotRunner {
             }.formStyle(.grouped)
             snap("10_connected_apps_unified_720", out, w: 720, h: 480, unifiedView)
         }
+        s.mode = .worst; if let rep = s.privateGuardrailReport {
+            let card = Form { Section("Privacy checks") { ShieldedPrivacyChecksCard(report: rep) { _ in } } }.formStyle(.grouped)
+            snap("10_guardrails_worst_560", out, w: 560, h: 360, card); snap("10_guardrails_worst_320", out, w: 320, h: 460, card)
+            snap("10_guardrails_worst_rtl", out, w: 560, h: 360, dir: .rightToLeft, card); snap("10_guardrails_worst_xxl", out, w: 560, h: 520, ts: .accessibility3, card)
+        }
+        s.mode = .one; if let rep1 = s.privateGuardrailReport { snap("10_guardrails_one_560", out, w: 560, h: 200, Form { Section("Privacy checks") { ShieldedPrivacyChecksCard(report: rep1) { _ in } } }.formStyle(.grouped)) }
+        s.mode = .demo; if let repD = s.privateGuardrailReport { snap("10_guardrails_demo_560", out, w: 560, h: 220, Form { Section("Privacy checks") { ShieldedPrivacyChecksCard(report: repD) { _ in } } }.formStyle(.grouped)) }
+        let opened = ShieldedWalletOpened(walletID: "w1", privateAddress: "0zk1qyq9x2k3m4n5p6q7r8s9t0u2v3w4x5y6z7a8c9d0e2f3g4h5j6k7m8n9p0q2r3s4", publicAddress: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", canSend: true, snapshot: nil, artifacts: .init(ready: true, cachedCircuits: ["deposit"], missingCircuits: [], pinnedCommit: "0000000"), poiPosture: "verified", rpcQuorumCount: 3, syncedBlock: 21_480_999, pendingRecoveryKeys: nil)
+        let funder = ShieldedPPv2CloudWorkFunderView(wallet: .shared, opened: opened)
+        snap("11_ppv2_funder_560", out, w: 560, h: 680, funder); snap("11_ppv2_funder_320", out, w: 320, h: 740, funder); snap("11_ppv2_funder_rtl", out, w: 560, h: 680, dir: .rightToLeft, funder); snap("11_ppv2_funder_xxl", out, w: 560, h: 760, ts: .accessibility3, funder)
+        snap("12_send_private_600", out, w: 600, h: 710, SendToPrivateWalletSheet(initialSourceKind: .darkbloom)); snap("12_send_private_320", out, w: 320, h: 710, SendToPrivateWalletSheet(initialSourceKind: .taskmarket))
+        s.mode = .off
     }
 }
 #endif

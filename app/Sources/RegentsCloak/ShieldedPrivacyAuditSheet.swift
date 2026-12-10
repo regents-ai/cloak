@@ -194,6 +194,7 @@ private struct EphemeralVaultRow: View {
                 Text("#\(vault.addressIndex)").font(.caption.monospaced()).foregroundStyle(.secondary)
                 Text(title).font(.callout.weight(.medium)).lineLimit(1)
                 if vault.status == "order_submitted" || vault.activationStatus == "order_submitted" { ShieldedWalletPill(words: "Order submitted", color: .orange) }
+                else if vault.status == "allocated_unfunded" { ShieldedWalletPill(words: "Reserved (unfunded)", color: .gray) }
                 else { Text(vault.isSwept ? "Swept to 0zk" : (vault.isActivated ? "Activated" : "Funded")).font(.caption).foregroundStyle(.secondary) }
                 Spacer(); ShieldedWalletAddress(address: vault.ephemeralAddress)
             }

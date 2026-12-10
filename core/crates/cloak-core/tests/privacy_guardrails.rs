@@ -64,7 +64,22 @@ fn shielded_grant_ledger_and_private_data_mask_enforce_boundaries() {
     assert_eq!(reopened.scopes()[0].remaining_budget_atomic, 75_000_000);
 
     let mut bad = base_input(); bad.recipient_address = bad.own_deposit_address.clone();
-    assert!(matches!(reopened.propose_or_reserve(gid, "Claude", &req, digest, Some(&bad), false, now), Err(GrantDecision::Denied { code, .. }) if code == "privacy_guardrail_blocked"));
+    assert!(matches!(reopened.propose_or_reserve(gid, "Claude", &req, digest.clone(), Some(&bad), false, now), Err(GrantDecision::Denied { code, .. }) if code == "privacy_guardrail_blocked"));
+    // SM-1: crash recovery (Reserved -> OutcomeUnknown preserves hold), non-eviction under pending flood, corrupt quarantine fail-closed, and cycle-aware large planner.
+    let p2 = reopened.propose_or_reserve(gid, "Hermes", &req, digest.clone(), None, false, now).unwrap();
+    reopened.approve_pending(p2.reservation_id, &digest, now).unwrap();
+    assert_eq!(reopened.recover_stale_reserved(now, now).unwrap(), 1);
+    assert_eq!(reopened.reservations().iter().find(|r| r.reservation_id == p2.reservation_id).unwrap().status, ShieldedReservationStatus::OutcomeUnknown);
+    assert_eq!(reopened.scopes()[0].remaining_budget_atomic, 35_000_000);
+    for i in 0..64 { let r_small = ShieldedSpendRequest { amount_atomic: 1_000_000, ..req.clone() }; reopened.propose_or_reserve(gid, "Flood", &r_small, format!("{digest}{i:02}"), None, false, now).unwrap(); }
+    assert!(matches!(reopened.propose_or_reserve(gid, "Flood", &ShieldedSpendRequest { amount_atomic: 1_000_000, ..req.clone() }, format!("{digest}ff"), None, false, now), Err(GrantDecision::Denied { code, .. }) if code == "pending_queue_full"));
+    assert!(reopened.reservations().iter().any(|r| r.reservation_id == p2.reservation_id));
+    assert_eq!(reopened.settle_reservation(p2.reservation_id, "0xtx".into(), now).unwrap().status, ShieldedReservationStatus::Settled);
+    let corrupt_path = dir.path().join("corrupt-grants.json"); std::fs::write(&corrupt_path, b"{not json").unwrap();
+    let mut bad_l = ShieldedGrantLedger::open(corrupt_path); assert!(bad_l.is_corrupt());
+    assert!(matches!(bad_l.propose_or_reserve(gid, "Hermes", &req, digest, None, false, now), Err(GrantDecision::Denied { code, .. }) if code == "ledger_corrupt"));
+    let big = plan_offline_privacy_schedule(12_345_678.90, "USDC", &[], 1_700_000_000);
+    assert!(big.truncated_cycles_note.as_deref().unwrap_or("").contains("cycles") && big.unshielded_remainder.as_deref() == Some("3.9 USDC"));
 
     assert!(PrivacyShield::detect_secrets("nullifyingKey=0x1111111111111111111111111111111111111111111111111111111111111111").iter().any(|f| f.kind == "Shielded Wallet Secret"));
     let mut map = RedactionMap::new();

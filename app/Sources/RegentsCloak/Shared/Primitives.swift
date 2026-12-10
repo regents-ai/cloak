@@ -23,7 +23,7 @@ enum ConcealedClipboard {
 /// Standard sheet container with header, hairline dividers, content, and footer.
 struct ActionSheetChrome<HeaderTrailing: View, Content: View, Footer: View>: View {
     let title: String; var subtitle: String? = nil; var symbol: String? = nil; var symbolTint: Color = .accentColor
-    var width: CGFloat = 560; var height: CGFloat? = nil; var maxHeight: CGFloat? = nil
+    var width: CGFloat = 560; var minWidth: CGFloat? = nil; var height: CGFloat? = nil; var maxHeight: CGFloat? = nil
     @ViewBuilder var headerTrailing: () -> HeaderTrailing
     @ViewBuilder var content: () -> Content
     @ViewBuilder var footer: () -> Footer
@@ -40,13 +40,13 @@ struct ActionSheetChrome<HeaderTrailing: View, Content: View, Footer: View>: Vie
             }.padding(.horizontal, 18).padding(.vertical, 14)
             Divider(); content(); Divider()
             HStack(spacing: 10) { footer() }.padding(.horizontal, 18).padding(.vertical, 12)
-        }.frame(width: width, height: height).frame(maxHeight: maxHeight).buttonStyle(.cloakPush)
+        }.frame(minWidth: minWidth ?? width, idealWidth: width, maxWidth: width, minHeight: height, idealHeight: height).frame(maxHeight: maxHeight).buttonStyle(.cloakPush)
     }
 }
 
 extension ActionSheetChrome where HeaderTrailing == EmptyView {
-    init(title: String, subtitle: String? = nil, symbol: String? = nil, symbolTint: Color = .accentColor, width: CGFloat = 560, height: CGFloat? = nil, maxHeight: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content, @ViewBuilder footer: @escaping () -> Footer) {
-        self.init(title: title, subtitle: subtitle, symbol: symbol, symbolTint: symbolTint, width: width, height: height, maxHeight: maxHeight, headerTrailing: { EmptyView() }, content: content, footer: footer)
+    init(title: String, subtitle: String? = nil, symbol: String? = nil, symbolTint: Color = .accentColor, width: CGFloat = 560, minWidth: CGFloat? = nil, height: CGFloat? = nil, maxHeight: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content, @ViewBuilder footer: @escaping () -> Footer) {
+        self.init(title: title, subtitle: subtitle, symbol: symbol, symbolTint: symbolTint, width: width, minWidth: minWidth, height: height, maxHeight: maxHeight, headerTrailing: { EmptyView() }, content: content, footer: footer)
     }
 }
 

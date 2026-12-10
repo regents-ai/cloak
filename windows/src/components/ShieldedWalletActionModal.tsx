@@ -7,6 +7,7 @@ import type {
   ShieldedOpenedDto, ShieldedQuoteHandleDto, ShieldedSnapshotDto, ShieldedWalletNetwork, TransportMode,
 } from "../types/shieldedWallet";
 import { chainDisplayName, evaluatePrivacyHints, formatShieldedCeiling, formatShieldedEntry, formatShieldedUnits, networkKeyToChainId, parseShieldedAmount, shortShieldedAddress } from "../lib/shieldedWallet";
+import { cloakIpc } from "../lib/ipc";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import { errText } from "../lib/format";
 import { useAsyncAction, useTauriEvent } from "../lib/hooks";
@@ -91,11 +92,14 @@ export function ShieldedWalletActionModal({
   }, [open, kind, initialAmount, network]);
   const [riskAck, setRiskAck] = useState(false);
   const [allocFresh, setAllocFresh] = useState(false);
+  const [knownPersonas, setKnownPersonas] = useState<Array<{ label: string; address: string }>>([]);
+  useEffect(() => { if (!open) return; void cloakIpc.taskmarketAction<{ wallets: Array<{ label: string; address: string }> }>("cloak_base_wallets", {}).then((r) => setKnownPersonas((r.wallets ?? []).filter((w) => w.address).map((w) => ({ label: w.label, address: w.address })))).catch(() => {}); }, [open]);
+  useEffect(() => { setRiskAck(false); }, [amount, recipient, tokenId, broadcastMode]);
   useEffect(() => { if (open && !tokenId && tokens[0]) setTokenId(tokens[0].id); }, [open, tokenId, tokens]);
   useTauriEvent(shieldedWalletIpc.onProgress, (evt) => { if (open && evt.kind === "step") setSendStep(evt.step); });
 
   const selectedToken = tokens.find((t) => t.id === tokenId) ?? tokens[0] ?? null, parsedAmount = selectedToken ? parseShieldedAmount(amount, selectedToken.decimals) : null;
-  const hints = useMemo(() => !selectedToken ? [] : evaluatePrivacyHints({ kind, symbol: selectedToken.symbol, decimals: selectedToken.decimals, amountUnits: parsedAmount?.ok ? parsedAmount.units ?? null : null, transportMode, buckets, recentActivity, notes, recipientAddress: kind === "withdraw" ? recipient : null, ownDepositAddress: opened.publicAddress, availableBalanceUnits: kind === "withdraw" ? selectedToken.balanceUnits : null, usesRelayer: broadcastMode !== "self_eoa" }), [selectedToken, kind, parsedAmount, transportMode, buckets, recentActivity, notes, recipient, opened.publicAddress, broadcastMode]);
+  const hints = useMemo(() => !selectedToken ? [] : evaluatePrivacyHints({ kind, symbol: selectedToken.symbol, decimals: selectedToken.decimals, amountUnits: parsedAmount?.ok ? parsedAmount.units ?? null : null, transportMode, buckets, recentActivity, notes, recipientAddress: kind === "withdraw" ? recipient : null, ownDepositAddress: opened.publicAddress, knownPersonas, availableBalanceUnits: kind === "withdraw" ? selectedToken.balanceUnits : null, usesRelayer: broadcastMode !== "self_eoa" }), [selectedToken, kind, parsedAmount, transportMode, buckets, recentActivity, notes, recipient, opened.publicAddress, knownPersonas, broadcastMode]);
   const needsRiskAck = hints.some((h) => h.requiresAck);
   const onlineAllowed = transportMode === "tor" || transportMode === "directDegraded", copy = ACTION_COPY[kind], ActionIcon = copy.Icon;
 
@@ -110,7 +114,7 @@ export function ShieldedWalletActionModal({
 
   const handleRequestQuote = (e: React.FormEvent) => {
     e.preventDefault();
-    if (quoteAct.busy || sendAct.busy || review || hashes.length) return;
+    if (quoteAct.busy || sendAct.busy || allocFresh || review || hashes.length) return;
     setFieldError(null);
     if (!onlineAllowed) return setFieldError({ field: "general", message: transportMode === "torRequiredUnavailable" ? "Start Tor in Cloud AI before quoting or broadcasting." : "Allowed connections is set to Local only. Switch to zkAPI only (with Tor) or Cloud allowed to continue." });
     if (!selectedToken) return setFieldError({ field: "general", message: "Sync the wallet first to load available token balances." });
@@ -178,7 +182,7 @@ export function ShieldedWalletActionModal({
               {fieldError?.field === "to" && <p id={`${id}-to-err`} className="text-[12px] text-err">{fieldError.message}</p>}
             </FormRow>
           )}
-          <PrivacyHintsList hints={hints} title="Privacy Guardrails" onSelectAmount={(a) => setAmount(a)} />
+          <PrivacyHintsList hints={hints} title="Privacy Guardrails" symbol={selectedToken?.symbol} onSelectAmount={(a) => setAmount(a)} />
           {needsRiskAck && <label className="flex items-start gap-2 text-[12px] text-err cursor-pointer"><input type="checkbox" className="mt-0.5" checked={riskAck} onChange={(e) => setRiskAck(e.target.checked)} /><span>I understand this exit has high on-chain linkability risk and still want to proceed.</span></label>}
           {kind !== "deposit" && network !== "testChain" && (
             <>
@@ -208,7 +212,6 @@ export function ShieldedWalletActionModal({
               )}
             </>
           )}
-          <PrivacyHintsList hints={hints} title="Privacy hints (non-blocking)" />
         </>,
       }}
     />

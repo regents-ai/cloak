@@ -82,6 +82,7 @@ export function snapToCleanBucket(amountNum: number, symbol: string, liveBuckets
   if (!Number.isFinite(amountNum) || amountNum <= 0) return null;
   const sym = symbol.toUpperCase(), isEth = /^W?ETH$/.test(sym), places = isEth ? 4 : 2;
   const fmt = (v: number) => { const s = v.toFixed(places); return isEth ? s.replace(/\.?0+$/, "") : s; };
+  const fmtGrouped = (v: number) => new Intl.NumberFormat("en-US", { minimumFractionDigits: isEth ? 0 : 2, maximumFractionDigits: places }).format(v);
   const live = liveBuckets.filter((b) => b.symbol.toUpperCase() === sym && b.depositCount + b.withdrawCount >= 5)
     .map((b) => Number(formatShieldedEntry(b.amountUnits, b.decimals))).filter((n) => Number.isFinite(n) && n > 0);
   const denoms = (live.length > 0 ? live : (isEth ? DEFAULT_ETH_BUCKETS : DEFAULT_USD_BUCKETS)).sort((a, b) => a - b);
@@ -89,12 +90,15 @@ export function snapToCleanBucket(amountNum: number, symbol: string, liveBuckets
   const best = [...denoms].reverse().find((d) => d <= amountNum);
   if (!best) return null;
   const rem = amountNum - best, eps = isEth ? 0.0001 : 0.005;
-  return { suggested: fmt(best), rem: rem > eps ? `${fmt(rem)} ${sym}` : null };
+  return { suggested: fmt(best), rem: rem > eps ? `${fmtGrouped(rem)} ${sym}` : null };
 }
+
+const clipPersona = (s: string, max = 40) => { const t = s.trim(); return t.length <= max ? t : `${t.slice(0, max - 1)}…`; };
 
 export function evaluatePrivacyHints(input: PrivacyHintInput): PrivacyHint[] {
   const hints: PrivacyHint[] = [], nowMs = input.nowMs ?? Date.now();
   if (input.transportMode === "directDegraded") hints.push(mkHint("transport-direct-degraded", "caution", "transport", "Direct connection (Tor is off)", "RPC, Subsquid, and Proof-of-Innocence endpoints can observe your IP address. Start Tor in Private Cloud for stronger metadata isolation."));
+  else if (input.transportMode !== "tor") hints.push(mkHint("transport-offline", "caution", "transport", "Offline or Tor not connected", "Start Tor before preparing or broadcasting shielded transactions."));
   if (input.isRagequit) hints.push(mkHint("ragequit-public", "caution", "address", "Ragequit publicly exits to depositor", "Ragequit exits straight to your original deposit address and permanently links this note publicly.", { requiresAck: true }));
   else if (input.kind === "withdraw" && input.usesRelayer === false) hints.push(mkHint("self-eoa-broadcast", "caution", "address", "Self-broadcast exposes your public EOA", "Paying exit gas from your public wallet links it on-chain. Use a relayer or pinned broadcaster instead.", { requiresAck: true }));
   const rcpt = input.recipientAddress?.trim().toLowerCase() ?? "";
@@ -103,7 +107,7 @@ export function evaluatePrivacyHints(input: PrivacyHintInput): PrivacyHint[] {
       hints.push(mkHint("self-address-collision", "caution", "address", "Withdrawing back to your deposit address", "Exiting to the exact public EOA that deposited links deposit and withdrawal on-chain. Use a fresh ephemeral address instead.", { requiresAck: true }));
     } else {
       const p = input.knownPersonas?.find((k) => k.address.trim().toLowerCase() === rcpt);
-      if (p) hints.push(mkHint("persona-collision", "caution", "address", `Destination is your ${p.label} wallet`, `Withdrawing straight into ${p.label} links this shielded exit directly to that Cloak persona. Use a fresh one-time address instead.`, { requiresAck: true }));
+      if (p) { const lbl = clipPersona(p.label); hints.push(mkHint("persona-collision", "caution", "address", `Destination is your ${lbl} wallet`, `Withdrawing straight into ${lbl} links this shielded exit directly to that Cloak persona. Use a fresh one-time address instead.`, { requiresAck: true })); }
     }
   }
   if (!input.amountUnits || !DIGITS.test(input.amountUnits)) return hints;
@@ -127,7 +131,7 @@ export function evaluatePrivacyHints(input: PrivacyHintInput): PrivacyHint[] {
       const avail = BigInt(input.availableBalanceUnits);
       if (avail > 0n && amount * 100n >= avail * 98n && snap) hints.push(mkHint("jagged-full-exit", "caution", "amount", "Withdrawing full jagged balance", `Exiting 100% of an odd balance skips change notes. Snap to ${snap.suggested} ${sym} and leave change shielded.`, { suggestedAmount: snap.suggested }));
     }
-    const deps = input.recentActivity.filter((e) => (e.kind === "deposit" || e.kind === "shield") && e.symbol.toUpperCase() === sym).map((e) => ({ ts: Date.parse(e.timestamp), amt: toBigInt(e.amountUnits) })).filter((d) => d.amt > 0n);
+    const deps = input.recentActivity.filter((e) => (e.kind === "deposit" || e.kind === "shield") && e.symbol.toUpperCase() === sym).map((e) => ({ ts: e.timestamp ? Date.parse(e.timestamp) : NaN, amt: toBigInt(e.amountUnits) })).filter((d) => d.amt > 0n);
     const within5 = (a: bigint, b: bigint) => { const d = a > b ? a - b : b - a; return b > 0n && d * 20n <= b; };
     const matchedSingle = deps.find((d) => within5(amount, d.amt));
     let matchedSubset = false;

@@ -7,142 +7,50 @@ import { IDLE_NETWORK_TELEMETRY } from "./networkTelemetry";
 export type BreakDataset = "demo" | "worst" | "empty" | "one" | "huge";
 export type PreviewOs = "windows" | "linux";
 export type PreviewDir = "ltr" | "rtl";
-
-export interface PreviewConfig {
-  dataset: BreakDataset;
-  os: PreviewOs;
-  dir: PreviewDir;
-}
-
-const VALID_DATASETS = new Set<BreakDataset>(["demo", "worst", "empty", "one", "huge"]);
-const VALID_OS = new Set<PreviewOs>(["windows", "linux"]);
-const VALID_DIR = new Set<PreviewDir>(["ltr", "rtl"]);
-
+export interface PreviewConfig { dataset: BreakDataset; os: PreviewOs; dir: PreviewDir; }
+const VALID_DATASETS = new Set<BreakDataset>(["demo", "worst", "empty", "one", "huge"]), VALID_OS = new Set<PreviewOs>(["windows", "linux"]), VALID_DIR = new Set<PreviewDir>(["ltr", "rtl"]);
 export function readPreviewConfig(): PreviewConfig {
   if (typeof window === "undefined") return { dataset: "demo", os: "windows", dir: "ltr" };
-  const p = new URLSearchParams(window.location.search);
-  const d = p.get("data") as BreakDataset | null;
-  const o = p.get("os") as PreviewOs | null;
-  const r = p.get("dir") as PreviewDir | null;
-  return {
-    dataset: d && VALID_DATASETS.has(d) ? d : "demo",
-    os: o && VALID_OS.has(o) ? o : "windows",
-    dir: r && VALID_DIR.has(r) ? r : "ltr",
-  };
+  const p = new URLSearchParams(window.location.search), d = p.get("data") as BreakDataset | null, o = p.get("os") as PreviewOs | null, r = p.get("dir") as PreviewDir | null;
+  return { dataset: d && VALID_DATASETS.has(d) ? d : "demo", os: o && VALID_OS.has(o) ? o : "windows", dir: r && VALID_DIR.has(r) ? r : "ltr" };
 }
-
 let activeConfig: PreviewConfig = readPreviewConfig();
 const listeners = new Map<string, Set<(payload: unknown) => void>>();
-
 export function setPreviewConfig(next: Partial<PreviewConfig>): PreviewConfig {
   activeConfig = { ...activeConfig, ...next };
   if (typeof window !== "undefined") {
-    const url = new URL(window.location.href);
-    url.searchParams.set("data", activeConfig.dataset);
-    url.searchParams.set("os", activeConfig.os);
-    if (activeConfig.dir === "rtl") url.searchParams.set("dir", "rtl");
-    else url.searchParams.delete("dir");
-    window.history.replaceState(null, "", url.toString());
-    document.documentElement.dir = activeConfig.dir;
+    const url = new URL(window.location.href); url.searchParams.set("data", activeConfig.dataset); url.searchParams.set("os", activeConfig.os);
+    if (activeConfig.dir === "rtl") url.searchParams.set("dir", "rtl"); else url.searchParams.delete("dir");
+    window.history.replaceState(null, "", url.toString()); document.documentElement.dir = activeConfig.dir;
   }
-  resetMutableState();
-  window.setTimeout(emitDevEvents, 20);
-  return activeConfig;
+  resetMutableState(); window.setTimeout(emitDevEvents, 20); return activeConfig;
 }
-
-export function getPreviewConfig(): PreviewConfig {
-  return activeConfig;
-}
-
+export const getPreviewConfig = (): PreviewConfig => activeConfig;
 export function subscribePreviewEvent<TPayload>(eventName: string, handler: (payload: TPayload) => void): () => void {
-  let set = listeners.get(eventName);
-  if (!set) { set = new Set(); listeners.set(eventName, set); }
-  const wrapped = handler as (payload: unknown) => void;
-  set.add(wrapped);
-  window.setTimeout(() => {
-    const payload = buildDevEventPayload(eventName, activeConfig);
-    if (payload !== undefined && set?.has(wrapped)) wrapped(payload);
-  }, 15);
+  let set = listeners.get(eventName); if (!set) { set = new Set(); listeners.set(eventName, set); }
+  const wrapped = handler as (payload: unknown) => void; set.add(wrapped);
+  window.setTimeout(() => { const payload = buildDevEventPayload(eventName, activeConfig); if (payload !== undefined && set?.has(wrapped)) wrapped(payload); }, 15);
   return () => { set?.delete(wrapped); };
 }
-
-function emitDevEvents() {
-  for (const [eventName, set] of listeners.entries()) {
-    const payload = buildDevEventPayload(eventName, activeConfig);
-    if (payload !== undefined) set.forEach((fn) => fn(payload));
-  }
-}
-
-// Realistic CATALOG.md constants (never random nonsense, always plausible or schema-backed)
-const NOW_ISO = new Date().toISOString();
-const AGO_2H = new Date(Date.now() - 2 * 3600_000).toISOString();
-const AGO_12D = new Date(Date.now() - 12 * 86400_000).toISOString();
-const AGO_3Y = new Date(Date.now() - 3 * 365 * 86400_000).toISOString();
-const FUTURE_3D = new Date(Date.now() + 3 * 86400_000).toISOString();
-const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
-const TZ_EDGE_ISO = "2025-12-31T23:30:00-08:00";
-const BAD_ISO = "not-a-valid-timestamp";
-
-const LONG_EMAIL = "bartholomew.fitzgerald@northwind-industries-holdings.example.com";
-const LONG_URL = "https://example.com/workspaces/acme/projects/q3-launch/docs/9f8e7d6c5b4a?tab=comments&filter=unresolved";
-const LONG_FILE_PDF = "Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf";
-const LONG_FILE_IMG = "IMG_20250914_183022_HDR_portrait_edited_edited.HEIC";
-const LONG_MODEL_ID = "org-enterprise-inference/deepseek-r1-distill-qwen-32b-instruct-q4_k_m-fp8-experimental-20261209";
-const LONG_PROJECT_NAME = "Paramètres de confidentialité et de sécurité — Benachrichtigungseinstellungen Q4";
-const LONG_TAG = "customer-feedback-from-enterprise-onboarding";
-const XSS_LITERAL = `<script>alert(1)</script> &amp; **bold** — Seán O'Brien-Ó Súilleabháin`;
-const LONG_DESC = "Quarterly privacy infrastructure review for Aleksandra Wiśniewska-Kowalczyk and Christopher Alexander Montgomery III covering zero-retention routing, enclave attestation, and local SQLCipher vaults. ".repeat(14);
+function emitDevEvents() { for (const [eventName, set] of listeners.entries()) { const payload = buildDevEventPayload(eventName, activeConfig); if (payload !== undefined) set.forEach((fn) => fn(payload)); } }
+const NOW_ISO = new Date().toISOString(), AGO_2H = new Date(Date.now() - 2 * 3600_000).toISOString(), AGO_12D = new Date(Date.now() - 12 * 86400_000).toISOString(), AGO_3Y = new Date(Date.now() - 3 * 365 * 86400_000).toISOString(), FUTURE_3D = new Date(Date.now() + 3 * 86400_000).toISOString(), EPOCH_ISO = "1970-01-01T00:00:00.000Z", TZ_EDGE_ISO = "2025-12-31T23:30:00-08:00", BAD_ISO = "not-a-valid-timestamp";
+const LONG_EMAIL = "bartholomew.fitzgerald@northwind-industries-holdings.example.com", LONG_URL = "https://example.com/workspaces/acme/projects/q3-launch/docs/9f8e7d6c5b4a?tab=comments&filter=unresolved", LONG_FILE_PDF = "Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf", LONG_FILE_IMG = "IMG_20250914_183022_HDR_portrait_edited_edited.HEIC", LONG_MODEL_ID = "org-enterprise-inference/deepseek-r1-distill-qwen-32b-instruct-q4_k_m-fp8-experimental-20261209", LONG_PROJECT_NAME = "Paramètres de confidentialité et de sécurité — Benachrichtigungseinstellungen Q4", LONG_TAG = "customer-feedback-from-enterprise-onboarding", XSS_LITERAL = `<script>alert(1)</script> &amp; **bold** — Seán O'Brien-Ó Súilleabháin`, LONG_DESC = "Quarterly privacy infrastructure review for Aleksandra Wiśniewska-Kowalczyk and Christopher Alexander Montgomery III covering zero-retention routing, enclave attestation, and local SQLCipher vaults. ".repeat(14);
 const osPath = (os: PreviewOs, rel: string) => (os === "windows" ? `C:\\Users\\aleksandra.wisniewska\\Documents\\Northwind-Holdings\\${rel.replace(/\//g, "\\")}` : `/home/aleksandra/Documents/Northwind-Holdings/${rel}`);
 
 function buildDevEventPayload(eventName: string, cfg: PreviewConfig): unknown {
   if (eventName === "cloak://network-telemetry") return buildNetworkTelemetry(cfg);
-  if (eventName === "cloak://model-download-progress") {
-    if (cfg.dataset === "worst") return { modelId: "qwen3-32b-enterprise-q4km", fileName: "qwen3-32b-instruct-q4_k_m-2026-12-09-shard-00001-of-00008.gguf", downloadedBytes: 12_840_000_000, totalBytes: 24_900_000_000, percent: 142, phase: "downloading", message: "Downloading shard 1 of 8…" } satisfies T.ModelDownloadProgressEvent;
-    if (cfg.dataset === "one") return { modelId: "inkling-mini", fileName: "inkling-mini.gguf", downloadedBytes: 512_000_000, totalBytes: 1_024_000_000, percent: 50, phase: "downloading", message: "Downloading…" } satisfies T.ModelDownloadProgressEvent;
-    if (cfg.dataset === "demo") return { modelId: "inkling-mini", fileName: "inkling-mini.gguf", downloadedBytes: 820_000_000, totalBytes: 1_500_000_000, percent: 55, phase: "downloading", message: "Downloading…" } satisfies T.ModelDownloadProgressEvent;
-    return undefined;
-  }
-  if (eventName === "cloak://tripwire-prompt") {
-    if (cfg.dataset === "worst") return { id: "tripwire-worst-1", appName: "Aleksandra Wiśniewska-Kowalczyk · Northwind Enterprise Coding Agent (WSL2)", destination: `https://api.northwind-industries-holdings.example.com/v1/chat/completions?org=${LONG_EMAIL}`, secretKinds: ["Stripe Production Restricted Key (rk_live_*)", "AWS IAM Session Token & Secret Key", "Anthropic Enterprise Workspace Key", "PostgreSQL Connection URI", "SSH Ed25519 Private Key", "Benachrichtigungseinstellungen Secret"], canRerouteLocal: true, timeoutSeconds: 420 } satisfies T.TripwirePromptEvent;
-    if (cfg.dataset === "one") return { id: "tripwire-one-1", appName: "Jo", destination: "a@b.test", secretKinds: ["API Key"], canRerouteLocal: true, timeoutSeconds: 1 } satisfies T.TripwirePromptEvent;
-    if (cfg.dataset === "demo") return { id: "tripwire-demo-1", appName: "Claude Code", destination: "Direct Venice", secretKinds: ["OpenAI API Key", "Env Secret"], canRerouteLocal: true, timeoutSeconds: 12 } satisfies T.TripwirePromptEvent;
-    return undefined;
-  }
-  if (eventName === "cloak://permission-prompt") {
-    if (cfg.dataset === "worst") return { promptId: "perm-worst-1", appId: "app-worst-1", appName: "Christopher Alexander Montgomery III — Benachrichtigungseinstellungen MCP Agent", scope: "read_ai_profile", scopeTitle: "Paramètres de confidentialité et de sécurité — Read Portable AI Profile & Local Notes", detail: `Requesting full access to ${LONG_URL} and ${osPath(cfg.os, LONG_FILE_PDF)} on behalf of ${LONG_EMAIL}. ${LONG_DESC.slice(0, 620)}`, timeoutSeconds: 1284 } satisfies T.ContextPermissionPrompt;
-    if (cfg.dataset === "one") return { promptId: "perm-one-1", appId: "app-one-1", appName: "J", scope: "read_library_files", scopeTitle: "Read 1 folder", detail: "Read 1 file", timeoutSeconds: 5 } satisfies T.ContextPermissionPrompt;
-    if (cfg.dataset === "demo") return { promptId: "perm-demo-1", appId: "app-demo-1", appName: "Claude Code", scope: "read_ai_profile", scopeTitle: "Read Portable AI Profile", detail: "Requesting approved Portable AI Profile categories via local MCP door.", timeoutSeconds: 25 } satisfies T.ContextPermissionPrompt;
-    return undefined;
-  }
+  if (eventName === "cloak://model-download-progress") return cfg.dataset === "worst" ? { modelId: "qwen3-32b-enterprise-q4km", fileName: "qwen3-32b-instruct-q4_k_m-2026-12-09-shard-00001-of-00008.gguf", downloadedBytes: 12_840_000_000, totalBytes: 24_900_000_000, percent: 142, phase: "downloading", message: "Downloading shard 1 of 8…" } satisfies T.ModelDownloadProgressEvent : cfg.dataset === "one" ? { modelId: "inkling-mini", fileName: "inkling-mini.gguf", downloadedBytes: 512_000_000, totalBytes: 1_024_000_000, percent: 50, phase: "downloading", message: "Downloading…" } satisfies T.ModelDownloadProgressEvent : cfg.dataset === "demo" ? { modelId: "inkling-mini", fileName: "inkling-mini.gguf", downloadedBytes: 820_000_000, totalBytes: 1_500_000_000, percent: 55, phase: "downloading", message: "Downloading…" } satisfies T.ModelDownloadProgressEvent : undefined;
+  if (eventName === "cloak://tripwire-prompt") return cfg.dataset === "worst" ? { id: "tripwire-worst-1", appName: "Aleksandra Wiśniewska-Kowalczyk · Northwind Enterprise Coding Agent (WSL2)", destination: `https://api.northwind-industries-holdings.example.com/v1/chat/completions?org=${LONG_EMAIL}`, secretKinds: ["Stripe Production Restricted Key (rk_live_*)", "AWS IAM Session Token & Secret Key", "Anthropic Enterprise Workspace Key", "PostgreSQL Connection URI", "SSH Ed25519 Private Key", "Benachrichtigungseinstellungen Secret"], canRerouteLocal: true, timeoutSeconds: 420 } satisfies T.TripwirePromptEvent : cfg.dataset === "one" ? { id: "tripwire-one-1", appName: "Jo", destination: "a@b.test", secretKinds: ["API Key"], canRerouteLocal: true, timeoutSeconds: 1 } satisfies T.TripwirePromptEvent : cfg.dataset === "demo" ? { id: "tripwire-demo-1", appName: "Claude Code", destination: "Direct Venice", secretKinds: ["OpenAI API Key", "Env Secret"], canRerouteLocal: true, timeoutSeconds: 12 } satisfies T.TripwirePromptEvent : undefined;
+  if (eventName === "cloak://permission-prompt") return cfg.dataset === "worst" ? { promptId: "perm-worst-1", appId: "app-worst-1", appName: "Christopher Alexander Montgomery III — Benachrichtigungseinstellungen MCP Agent", scope: "read_ai_profile", scopeTitle: "Paramètres de confidentialité et de sécurité — Read Portable AI Profile & Local Notes", detail: `Requesting full access to ${LONG_URL} and ${osPath(cfg.os, LONG_FILE_PDF)} on behalf of ${LONG_EMAIL}. ${LONG_DESC.slice(0, 620)}`, timeoutSeconds: 1284 } satisfies T.ContextPermissionPrompt : cfg.dataset === "one" ? { promptId: "perm-one-1", appId: "app-one-1", appName: "J", scope: "read_library_files", scopeTitle: "Read 1 folder", detail: "Read 1 file", timeoutSeconds: 5 } satisfies T.ContextPermissionPrompt : cfg.dataset === "demo" ? { promptId: "perm-demo-1", appId: "app-demo-1", appName: "Claude Code", scope: "read_ai_profile", scopeTitle: "Read Portable AI Profile", detail: "Requesting approved Portable AI Profile categories via local MCP door.", timeoutSeconds: 25 } satisfies T.ContextPermissionPrompt : undefined;
   return undefined;
 }
 
 function buildNetworkTelemetry(cfg: PreviewConfig): T.NetworkTelemetrySnapshotDto {
-  if (cfg.dataset === "empty") return { ...IDLE_NETWORK_TELEMETRY, watcherActive: true, backend: cfg.os === "windows" ? "Windows IP Helper" : "Linux /proc/net", policyProfile: "localOnly" };
-  if (cfg.dataset === "worst") return {
-    uploadBps: 12_845_678_901, downloadBps: 98_765_432_100, torUploadBps: 8_400_000_000, torDownloadBps: 45_200_000_000, directUploadBps: 4_445_678_901, directDownloadBps: 53_565_432_100,
-    totalUploadBytes: 12_845_000_000_000, totalDownloadBytes: 98_765_000_000_000, torTotalUploadBytes: 8_000_000_000_000, torTotalDownloadBytes: 40_000_000_000_000, directTotalUploadBytes: 4_845_000_000_000, directTotalDownloadBytes: 58_765_000_000_000,
-    txHistory: [12, 48, 95, 1284, 512, 999, 1024, 2048, 4096, 12840, 8192, 65536], rxHistory: [90, 210, 440, 12840, 6400, 9900, 14000, 22000, 18000, 45000, 32000, 98765],
-    torState: "on", cloudTorRunning: true, walletTorRunning: true, policyProfile: "anonCloud", verdict: "torOnlyDirectLeak",
-    anomalyMessage: `Direct clearnet socket detected from bartholomew-enterprise-agent-daemon.exe to ${LONG_URL} while Tor-only policy is active.`,
-    watcherActive: true, backend: cfg.os === "windows" ? "Windows GetExtendedTcpTable (ETW)" : "Linux /proc/net/tcp + Landlock",
-    processes: Array.from({ length: 12 }, (_, i) => ({ pid: 4000 + i, name: i === 0 ? "regents-cloak-tor-enterprise-daemon-worker-v0.9.4" : i === 1 ? "Đặng-Thị-Ngọc-Hân-llama-server" : `worker-${i}-benachrichtigungseinstellungen`, isTor: i % 2 === 0, uploadBps: 1_284_000 * (i + 1), downloadBps: 9_876_543 * (i + 1), totalUpload: 128_400_000 * (i + 1), totalDownload: 987_654_321 * (i + 1) })),
-    externalSockets: Array.from({ length: 12 }, (_, i) => ({ pid: 4000 + i, processName: i === 0 ? "bartholomew-agent-service-northwind" : `proc-${i}`, remoteAddress: i === 0 ? "2001:0db8:85a3:0000:0000:8a2e:0370:7334" : `198.51.100.${i + 10}`, remotePort: 443 + i, isTor: i % 3 === 0 })),
-  };
-  if (cfg.dataset === "one") return {
-    ...IDLE_NETWORK_TELEMETRY, uploadBps: 1, downloadBps: 1, torUploadBps: 1, torDownloadBps: 1, totalUploadBytes: 1, totalDownloadBytes: 1, torTotalUploadBytes: 1, torTotalDownloadBytes: 1,
-    txHistory: [1], rxHistory: [1], torState: "on", cloudTorRunning: true, policyProfile: "privateCloud", verdict: "torActive", watcherActive: true,
-    backend: cfg.os === "windows" ? "Windows IP Helper" : "Linux /proc/net",
-    processes: [{ pid: 101, name: "tor", isTor: true, uploadBps: 1, downloadBps: 1, totalUpload: 1, totalDownload: 1 }],
-    externalSockets: [{ pid: 101, processName: "tor", remoteAddress: "198.51.100.1", remotePort: 9001, isTor: true }],
-  };
-  return {
-    ...IDLE_NETWORK_TELEMETRY, uploadBps: 18_400, downloadBps: 142_800, torUploadBps: 18_400, torDownloadBps: 142_800, totalUploadBytes: 4_200_000, totalDownloadBytes: 38_500_000, torTotalUploadBytes: 4_200_000, torTotalDownloadBytes: 38_500_000,
-    txHistory: [4, 12, 9, 18, 22, 14, 18], rxHistory: [40, 88, 120, 95, 160, 142, 138], torState: "on", cloudTorRunning: true, policyProfile: "privateCloud", verdict: "torActive", watcherActive: true,
-    backend: cfg.os === "windows" ? "Windows IP Helper" : "Linux /proc/net",
-    processes: [{ pid: 4120, name: "tor", isTor: true, uploadBps: 18_400, downloadBps: 142_800, totalUpload: 4_200_000, totalDownload: 38_500_000 }, { pid: 4218, name: "llama-server", isTor: false, uploadBps: 0, downloadBps: 0, totalUpload: 0, totalDownload: 0 }],
-    externalSockets: [{ pid: 4120, processName: "tor", remoteAddress: "198.51.100.42", remotePort: 443, isTor: true }],
-  };
+  const bk = cfg.os === "windows" ? "Windows IP Helper" : "Linux /proc/net";
+  if (cfg.dataset === "empty") return { ...IDLE_NETWORK_TELEMETRY, watcherActive: true, backend: bk, policyProfile: "localOnly" };
+  if (cfg.dataset === "worst") return { uploadBps: 12_845_678_901, downloadBps: 98_765_432_100, torUploadBps: 8_400_000_000, torDownloadBps: 45_200_000_000, directUploadBps: 4_445_678_901, directDownloadBps: 53_565_432_100, totalUploadBytes: 12_845_000_000_000, totalDownloadBytes: 98_765_000_000_000, torTotalUploadBytes: 8_000_000_000_000, torTotalDownloadBytes: 40_000_000_000_000, directTotalUploadBytes: 4_845_000_000_000, directTotalDownloadBytes: 58_765_000_000_000, txHistory: [12, 48, 95, 1284, 512, 999, 1024, 2048, 4096, 12840, 8192, 65536], rxHistory: [90, 210, 440, 12840, 6400, 9900, 14000, 22000, 18000, 45000, 32000, 98765], torState: "on", cloudTorRunning: true, walletTorRunning: true, policyProfile: "anonCloud", verdict: "torOnlyDirectLeak", anomalyMessage: `Direct clearnet socket detected from bartholomew-enterprise-agent-daemon.exe to ${LONG_URL} while Tor-only policy is active.`, watcherActive: true, backend: cfg.os === "windows" ? "Windows GetExtendedTcpTable (ETW)" : "Linux /proc/net/tcp + Landlock", processes: Array.from({ length: 12 }, (_, i) => ({ pid: 4000 + i, name: i === 0 ? "regents-cloak-tor-enterprise-daemon-worker-v0.9.4" : i === 1 ? "Đặng-Thị-Ngọc-Hân-llama-server" : `worker-${i}-benachrichtigungseinstellungen`, isTor: i % 2 === 0, uploadBps: 1_284_000 * (i + 1), downloadBps: 9_876_543 * (i + 1), totalUpload: 128_400_000 * (i + 1), totalDownload: 987_654_321 * (i + 1) })), externalSockets: Array.from({ length: 12 }, (_, i) => ({ pid: 4000 + i, processName: i === 0 ? "bartholomew-agent-service-northwind" : `proc-${i}`, remoteAddress: i === 0 ? "2001:0db8:85a3:0000:0000:8a2e:0370:7334" : `198.51.100.${i + 10}`, remotePort: 443 + i, isTor: i % 3 === 0 })) };
+  if (cfg.dataset === "one") return { ...IDLE_NETWORK_TELEMETRY, uploadBps: 1, downloadBps: 1, torUploadBps: 1, torDownloadBps: 1, totalUploadBytes: 1, totalDownloadBytes: 1, torTotalUploadBytes: 1, torTotalDownloadBytes: 1, txHistory: [1], rxHistory: [1], torState: "on", cloudTorRunning: true, policyProfile: "privateCloud", verdict: "torActive", watcherActive: true, backend: bk, processes: [{ pid: 101, name: "tor", isTor: true, uploadBps: 1, downloadBps: 1, totalUpload: 1, totalDownload: 1 }], externalSockets: [{ pid: 101, processName: "tor", remoteAddress: "198.51.100.1", remotePort: 9001, isTor: true }] };
+  return { ...IDLE_NETWORK_TELEMETRY, uploadBps: 18_400, downloadBps: 142_800, torUploadBps: 18_400, torDownloadBps: 142_800, totalUploadBytes: 4_200_000, totalDownloadBytes: 38_500_000, torTotalUploadBytes: 4_200_000, torTotalDownloadBytes: 38_500_000, txHistory: [4, 12, 9, 18, 22, 14, 18], rxHistory: [40, 88, 120, 95, 160, 142, 138], torState: "on", cloudTorRunning: true, policyProfile: "privateCloud", verdict: "torActive", watcherActive: true, backend: bk, processes: [{ pid: 4120, name: "tor", isTor: true, uploadBps: 18_400, downloadBps: 142_800, totalUpload: 4_200_000, totalDownload: 38_500_000 }, { pid: 4218, name: "llama-server", isTor: false, uploadBps: 0, downloadBps: 0, totalUpload: 0, totalDownload: 0 }], externalSockets: [{ pid: 4120, processName: "tor", remoteAddress: "198.51.100.42", remotePort: 443, isTor: true }] };
 }
 
 function buildSpendReceipts(cfg: PreviewConfig): T.SpendReceiptDto[] {
@@ -529,8 +437,12 @@ function handleShieldedCall(op: string, cfg: PreviewConfig): unknown {
   }
   if (op === "privacyPoolsState") {
     if (cfg.dataset === "empty") return { supportedOnChain: true, chainId: 1, chainName: "Ethereum", workerAvailable: true, artifactsReady: true, notes: [], inFlightOps: [], spendableByAsset: {}, pendingByAsset: {}, aspLeafCount: 0 };
-    return { supportedOnChain: true, chainId: 1, chainName: "Ethereum", workerAvailable: true, artifactsReady: true, syncedBlock: 21_480_999, verifierCodehashVerified: true, relayerProcessorVerified: true, perTxTorIsolated: true, aspLeafCount: cfg.dataset === "one" ? 1 : 1284, spendableByAsset: { USDC: cfg.dataset === "worst" ? "12345678.901234" : "250.00" }, pendingByAsset: { USDC: "12.50" }, notes: [{ commitmentPrefix: "0x9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c", commitment: "0x9f8e7d6c5b4a4c3d", label: cfg.dataset === "worst" ? LONG_PROJECT_NAME : "Deposit #1", assetSymbol: "USDC", amountDecimal: cfg.dataset === "worst" ? "12345678.90" : "250.00", status: "asp_approved_spendable", spendable: true, ragequitEligible: true }], inFlightOps: cfg.dataset === "worst" ? [{ opId: "op_9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f_northwind_relayed_withdraw", kind: "relayed_withdraw", status: "broadcasting" }] : [] };
+    const nowSec = Math.floor(Date.now() / 1000), nCount = cfg.dataset === "huge" ? 1000 : 1;
+    const notes = Array.from({ length: nCount }, (_, i) => ({ commitmentPrefix: `0x9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d${String(i).padStart(2, "0")}`, commitment: `0x9f8e7d6c5b4a4c3d${i}`, label: cfg.dataset === "worst" ? LONG_PROJECT_NAME : `Deposit #${i + 1}`, assetSymbol: "USDC", amountDecimal: cfg.dataset === "worst" ? "12345678.90" : cfg.dataset === "one" ? "1" : "250.00", status: "asp_approved_spendable", spendable: true, ragequitEligible: true, createdAtUnix: cfg.dataset === "worst" ? nowSec - 300 : nowSec - 172_800 }));
+    return { supportedOnChain: true, chainId: 1, chainName: "Ethereum", workerAvailable: true, artifactsReady: true, syncedBlock: 21_480_999, verifierCodehashVerified: true, relayerProcessorVerified: true, perTxTorIsolated: true, aspLeafCount: cfg.dataset === "one" ? 1 : 1284, spendableByAsset: { USDC: cfg.dataset === "worst" ? "12345678.901234" : cfg.dataset === "one" ? "1" : "250.00" }, pendingByAsset: cfg.dataset === "one" ? {} : { USDC: "12.50" }, notes, inFlightOps: cfg.dataset === "worst" ? [{ opId: "op_9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f_northwind_relayed_withdraw", kind: "relayed_withdraw", status: "broadcasting" }] : [] };
   }
+  if (op === "allocateEphemeralRecipient") return { addressIndex: cfg.dataset === "worst" ? 1284 : 1, address: "0x3f5CE5FBFe3E9af3971dD833D26bA9b5C936f0bE", purpose: "withdraw" };
+  if (op === "privacyPoolsPhase2Plan") return { opId: "p2-preview", chainId: 8453, target: "venice_base_usdc", scheme: "exact_eip3009", freshEphemeralAddress: "0x3f5CE5FBFe3E9af3971dD833D26bA9b5C936f0bE", ephemeralIndex: 1, requiresEphemeralEth: false, planSha256: "0x9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", honestScopeNote: "Preview Phase 2 plan." };
   if (op === "hardwareDevices") return { status: "available", reason: null, engineSupported: true, usbOnly: true, bluetoothBlocked: true, custodyModel: "USB Hardware Signer", challengeMessage: "Sign Cloak derivation", derivationPath: "m/44'/60'/0'/0/0", minimumVersions: { ledgerEthereumApp: "1.11.0", ledgerNanoSPlus: "1.1.0", ledgerNanoX: "2.2.3", ledgerStax: "1.4.0", ledgerFlex: "1.1.0", trezorOne: "1.12.1", trezorModelT: "2.6.4", trezorSafe3: "2.6.4", trezorSafe5: "2.8.0" }, devices: cfg.dataset === "worst" ? [{ deviceId: "hw-1", vendor: "Ledger", model: "Nano X — Aleksandra Wiśniewska-Kowalczyk", transport: "usb", firmwareVersion: "2.1.0", appVersion: "1.9.0", versionAllowed: false, blockReason: `Firmware 2.1.0 below minimum 2.2.3 — see ${LONG_URL}` }] : [], disclosureSummary: "Keys stay on USB device.", activeCustody: null };
   return status;
 }
@@ -706,10 +618,15 @@ function handleTaskmarket(action: string, p: Record<string, unknown>, cfg: Previ
   if (action === "recommend_model") return { category: "docs", modelId: cfg.dataset === "worst" ? LONG_MODEL_ID : "inkling-mini", adapterId: cfg.dataset === "worst" ? "adapter-benachrichtigungseinstellungen-v12" : null, rationale: "Local synthesis", fitsHardware: true, installed: true, missingCapability: null } satisfies T.TaskmarketModelRecommendationDto;
   if (action === "legal_status") return { accepted: cfg.dataset !== "empty", hasLocalReceipt: cfg.dataset !== "empty", walletAddress: tmSnap.config.wallet.walletAddress, currentBundleVersion: "2026-10-draft-5", currentBundleDigest: "9f8e7d6c5b4a", localBundleDigest: "9f8e7d6c5b4a", acceptanceAvailable: cfg.dataset === "empty", enforcementEnabled: cfg.dataset === "empty", bundleStatus: cfg.dataset === "empty" ? "approved" : "draft", policies: [{ key: "Terms of Service — Paramètres de confidentialité", url: LONG_URL, version: "2026-10-draft-5", sha256: "9f8e7d6c" }] } satisfies T.TaskmarketLegalStatusDto;
   if (action === "legal_documents") return { bundleVersion: "2026-10-draft-5", bundleDigest: "9f8e7d6c5b4a", bundleStatus: "draft", effectiveAt: null, publishedAt: NOW_ISO, acceptanceAvailable: false, enforcementEnabled: false, acceptanceStatement: "I agree to the combined Taskmarket Terms.", sections: [{ key: "Terms of Service", title: "Terms of Service", version: "2026-10-draft-5", url: LONG_URL, sha256: "sha256:9f8e7d6c", sha256Verified: true, markdown: "# Taskmarket Terms of Service\n\nPreview draft terms." }, { key: "Privacy Policy", title: "Privacy Policy", version: "2026-10-draft-5", url: LONG_URL, sha256: "sha256:9f8e7d6c", sha256Verified: true, markdown: "# Privacy Policy\n\nMinimal data policy." }], combinedMarkdown: "# Taskmarket Legal Terms & Policies\n\nVersion: 2026-10-draft-5\n\n---\n\n# Taskmarket Terms of Service\n\nPreview draft terms.", fromCache: false, versionChangedSinceCache: false, enforcementActivatedSinceCache: false } satisfies T.TaskmarketCombinedLegalDocDto;
-  if (action === "cloak_base_wallets") return { wallets: [{ kind: "taskmarket", group: "work", label: "Taskmarket Base Wallet", address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", stableMicroUsd: 14_370_000, nativeWei: "0", balanceChecked: true }, { kind: "venice", group: "cloud", label: "Venice Base Wallet", address: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", stableMicroUsd: 12_500_000, nativeWei: "2500000000000000", balanceChecked: true }], torReady: true };
+  if (action === "cloak_base_wallets") {
+    if (cfg.dataset === "empty") return { wallets: [], torReady: true };
+    if (cfg.dataset === "one") return { wallets: [{ kind: "taskmarket", group: "work", label: "J", address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", stableMicroUsd: 1_000_000, nativeWei: "0", balanceChecked: true }], torReady: true };
+    if (cfg.dataset === "worst") return { wallets: [{ kind: "taskmarket", group: "work", label: `Aleksandra Wiśniewska-Kowalczyk · Benachrichtigungseinstellungen · Đặng Thị Ngọc Hân (${XSS_LITERAL})`, address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", stableMicroUsd: 12_345_678_900_000, nativeWei: "0", balanceChecked: true }, { kind: "venice", group: "cloud", label: "نور الهدى عبد الرحمن · 👩🏽‍💻 Priya — Venice Base", address: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", stableMicroUsd: 37_814_200, nativeWei: "2500000000000000", balanceChecked: true }], torReady: true };
+    return { wallets: [{ kind: "taskmarket", group: "work", label: "Taskmarket Base Wallet", address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", stableMicroUsd: 14_370_000, nativeWei: "0", balanceChecked: true }, { kind: "venice", group: "cloud", label: "Venice Base Wallet", address: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", stableMicroUsd: 12_500_000, nativeWei: "2500000000000000", balanceChecked: true }], torReady: true };
+  }
   if (action === "wire_agent_mcp") return { toolId: String(p.toolId ?? "claude-code"), toolName: "Claude Code", configPath: "~/.claude.json", summary: "Wired cloak-context MCP", mcpUrl: "http://127.0.0.1:8742/v1/context/mcp" };
-  if (action === "base_transfer_tor") return { txHash: "0xabc123def4567890abc123def4567890abc123def4567890abc123def4567890", chainId: 8453, from: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", to: String(p.to ?? ""), asset: "USDC", amountAtomic: String(p.amountAtomic ?? "10000000"), viaTor: true, gasSponsoredBy: p.gasSponsorKind ? "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1" : null };
-  if (action === "relay_base_permit_tor") return { requestId: "0x17960969676800bf1123ebdffe17aae2f58c99cb6e2ddd6eaaa38e4112761581", status: "submitted", from: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", to: String(p.to ?? ""), destinationChainId: 1, destinationAsset: "ETH", amountInMicroUsd: Number(p.amountMicroUsd ?? 10000000), amountOutFormatted: "0.0067", viaTor: true };
+  if (action === "base_transfer_tor") { if (p.gasSponsorKind) throw new Error("Cross-wallet gas sponsorship is disabled."); return { txHash: "0xabc123def4567890abc123def4567890abc123def4567890abc123def4567890", chainId: 8453, from: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", to: String(p.to ?? ""), asset: "USDC", amountAtomic: String(p.amountAtomic ?? "10000000"), viaTor: true, gasSponsoredBy: null }; }
+  if (action === "relay_base_permit_tor") return { requestId: "0x17960969676800bf1123ebdffe17aae2f58c99cb6e2ddd6eaaa38e4112761581", status: "submitted", from: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", to: String(p.to ?? ""), destinationChainId: 1, destinationAsset: "ETH", amountInMicroUsd: Number(p.amountMicroUsd ?? 10000000), amountOutFormatted: cfg.dataset === "worst" ? "0.037814219876" : "0.0067", viaTor: true };
   if (action === "action_queue") return { address: tmSnap.config.wallet.walletAddress ?? undefined, items: cfg.dataset === "worst" ? [{ taskId: "task-w1", action: "review_submission", priority: "high", reason: `Pending review for ${LONG_EMAIL}` }] : [] };
   if (action === "list_submissions") return { taskId: String(p.taskId ?? "task-w1"), count: 1, submissions: [{ submissionId: "sub-1", workerAddress: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", status: "submitted", artifactCount: 1, artifacts: [] }] };
   if (action === "get_submission_manifest") return { taskId: String(p.taskId ?? "task-w1"), submissionId: "sub-1", artifacts: [{ key: "deliverables/result.pdf", fileName: LONG_FILE_PDF, mimeType: "application/pdf", sizeBytes: 10_485_760, role: "deliverable", sha256: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", hasSha256: true }], allArtifactsHaveSha256: true };
@@ -717,55 +634,29 @@ function handleTaskmarket(action: string, p: Record<string, unknown>, cfg: Previ
 }
 
 function handleOrbio(action: string, p: Record<string, unknown>, cfg: PreviewConfig): unknown {
-  const ds = cfg.dataset;
-  const worstChecks = [
-    `id-1 (9.1): pass — Intel TDX DCAP quote verified against ${LONG_URL}`,
-    `id-2 (9.1): pass — keyset digest 9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f`,
-    `id-3 (9.1): pass — Benachrichtigungseinstellungen · Đặng Thị Ngọc Hân · ${XSS_LITERAL}`,
-  ];
+  const ds = cfg.dataset, cid = "orbio_app_5lT7ZcfV-CrUUIpb8hw2-w", exp = Math.floor(Date.now() / 1000) + 3600;
+  const worstChecks = [`id-1 (9.1): pass — Intel TDX DCAP quote verified against ${LONG_URL}`, `id-2 (9.1): pass — keyset digest 9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f`, `id-3 (9.1): pass — Benachrichtigungseinstellungen · Đặng Thị Ngọc Hân · ${XSS_LITERAL}`];
   const makeReceipt = (i: number, provider: "phala" | "near" | "orbio-private", outcome: string): T.OrbioVerificationReceiptDto => ({
-    operationId: `9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e${String(i).padStart(2, "0")}`,
-    receiptId: `rcpt_${i}_9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f`,
-    servingProvider: provider,
+    operationId: `9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e${String(i).padStart(2, "0")}`, receiptId: `rcpt_${i}_9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f`, servingProvider: provider,
     model: i === 0 && ds === "worst" ? LONG_MODEL_ID : i === 1 ? "phala/deepseek-v4.1-flash-1017-uncensored" : "orbio/deepseek-v4.1-flash-uncensored",
-    protocol: provider === "phala" ? "Phala E2EE v2 (Gateway Attested)" : provider === "near" ? "NEAR E2EE v3 (TDX + NVIDIA GPU)" : "Orbio-Private E2EE v3 (Compose-Pinned)",
-    outcome,
-    scope: {
-      provider,
-      softwareTrust: provider === "orbio-private" ? "orbio" : provider,
-      keySource: provider === "phala" ? "https://inference.phala.com" : provider === "near" ? "https://cloud-api.near.ai" : "orbio-gateway-relay",
-      upstreamEvidence: provider === "phala" ? "attested-gateway-assertion" : "model-enclave-signature",
-      composePinned: provider === "orbio-private",
-      keyCustodyAppraised: false,
-      honestyNote: ds === "worst" ? `${LONG_DESC.slice(0, 420)} (${XSS_LITERAL})` : "Verified locally; key custody is not appraised.",
-    },
-    attestationChecks: ds === "worst" ? worstChecks : ["id-1: pass — hardware quote verified"],
-    receiptChecks: ds === "worst" ? [`receipt-1: pass — ${LONG_EMAIL}`] : ["receipt-1: pass — signature verified"],
-    promptTokens: ds === "worst" ? 1_048_576 : 420,
-    completionTokens: ds === "worst" ? 262_144 : 185,
-    costStatus: outcome === "evidenceVerified" ? "settled" : "costPending",
-    chargeNotice: outcome === "evidenceVerified" ? null : "Answer unavailable. Charge status pending.",
-    recordedAt: ds === "worst" ? (i === 0 ? FUTURE_3D : i === 1 ? EPOCH_ISO : BAD_ISO) : NOW_ISO,
+    protocol: provider === "phala" ? "Phala E2EE v2 (Gateway Attested)" : provider === "near" ? "NEAR E2EE v3 (TDX + NVIDIA GPU)" : "Orbio-Private E2EE v3 (Compose-Pinned)", outcome,
+    scope: { provider, softwareTrust: provider === "orbio-private" ? "orbio" : provider, keySource: provider === "phala" ? "https://inference.phala.com" : provider === "near" ? "https://cloud-api.near.ai" : "orbio-gateway-relay", upstreamEvidence: provider === "phala" ? "attested-gateway-assertion" : "model-enclave-signature", composePinned: provider === "orbio-private", keyCustodyAppraised: false, honestyNote: ds === "worst" ? `${LONG_DESC.slice(0, 420)} (${XSS_LITERAL})` : "Verified locally; key custody is not appraised." },
+    attestationChecks: ds === "worst" ? worstChecks : ["id-1: pass — hardware quote verified"], receiptChecks: ds === "worst" ? [`receipt-1: pass — ${LONG_EMAIL}`] : ["receipt-1: pass — signature verified"],
+    promptTokens: ds === "worst" ? 1_048_576 : 420, completionTokens: ds === "worst" ? 262_144 : 185, costStatus: outcome === "evidenceVerified" ? "settled" : "costPending",
+    chargeNotice: outcome === "evidenceVerified" ? null : "Answer unavailable. Charge status pending.", recordedAt: ds === "worst" ? (i === 0 ? FUTURE_3D : i === 1 ? EPOCH_ISO : BAD_ISO) : NOW_ISO,
   });
-
   if (action === "status") {
-    const conn = (state: T.OrbioSuiteStatusDto["connection"]["state"], grantedScopes: string[], expiresAtUnix: number | null, keyInfo: T.OrbioSuiteStatusDto["connection"]["keyInfo"], uncertainReason: string | null = null): T.OrbioSuiteStatusDto["connection"] => ({ state, allowedInCurrentProfile: true, profileNotice: null, clientId: "orbio_app_5lT7ZcfV-CrUUIpb8hw2-w", grantedScopes, expiresAtUnix, keyInfo, uncertainReason });
-    const exp = Math.floor(Date.now() / 1000) + 3600;
-    if (ds === "empty") return { connection: conn("disconnected", [], null, null), incognitoWorkerReady: false, incognitoWorkerDetail: "Install Orbio Incognito runtime pack.", torQualified: false, recentReceipts: [], unresolvedOperations: 0 } satisfies T.OrbioSuiteStatusDto;
-    if (ds === "one") return { connection: conn("connected", ["balance"], exp, { balanceUsd: 1, usageUsd: 0, limitUsd: 10, appFeeBps: 1, label: "J", scopes: ["balance"], checkedAt: NOW_ISO }), incognitoWorkerReady: true, incognitoWorkerDetail: "Pinned Node + worker", torQualified: true, recentReceipts: [makeReceipt(1, "phala", "evidenceVerified")], unresolvedOperations: 1 } satisfies T.OrbioSuiteStatusDto;
-    if (ds === "worst") return { connection: conn("refreshUncertain", ["balance", "inference", "tools", "social", "infra", "customer-feedback-from-enterprise-onboarding", "benachrichtigungseinstellungen", "org:read", "org:write", "audit:export", "billing:admin", "webhooks:manage"], 0, { balanceUsd: 12_345_678.900000002, usageUsd: -42.5, limitUsd: Number.NaN, appFeeBps: 1284, label: `Aleksandra Wiśniewska-Kowalczyk · ${LONG_EMAIL}`, scopes: [], checkedAt: BAD_ISO }, `Refresh failed against ${LONG_URL} for ${LONG_EMAIL} (${XSS_LITERAL}) — Paramètres de confidentialité et de sécurité.`), incognitoWorkerReady: true, incognitoWorkerDetail: osPath(cfg.os, "runtime-packs/orbio_incognito/worker/src/worker.mjs"), torQualified: true, recentReceipts: [makeReceipt(0, "phala", "evidenceVerified"), makeReceipt(1, "near", "unverifiedOutcomeUnknown"), makeReceipt(2, "orbio-private", "evidenceVerified")], unresolvedOperations: 1284, lastOauthError: `OAuth callback failed: ${LONG_URL} (${XSS_LITERAL})` };
-    if (ds === "huge") return { connection: conn("connected", ["balance", "inference", "tools", "social", "infra"], exp, { balanceUsd: 1_284.5, usageUsd: 42.1, limitUsd: 5000, appFeeBps: 50, label: "Northwind", scopes: ["balance", "inference", "tools", "social", "infra"], checkedAt: NOW_ISO }), incognitoWorkerReady: true, incognitoWorkerDetail: "Ready", torQualified: true, recentReceipts: Array.from({ length: 1000 }, (_, i) => makeReceipt(i, i % 3 === 0 ? "phala" : i % 3 === 1 ? "near" : "orbio-private", i % 10 === 0 ? "unverifiedOutcomeUnknown" : "evidenceVerified")), unresolvedOperations: 100 } satisfies T.OrbioSuiteStatusDto;
-    return { connection: conn("connected", ["balance", "inference"], exp, { balanceUsd: 14.5, usageUsd: 1.25, limitUsd: 100, appFeeBps: 50, label: "Cloak", scopes: ["balance", "inference"], checkedAt: NOW_ISO }), incognitoWorkerReady: true, incognitoWorkerDetail: "Ready", torQualified: true, recentReceipts: [makeReceipt(1, "phala", "evidenceVerified")], unresolvedOperations: 0 } satisfies T.OrbioSuiteStatusDto;
+    if (ds === "empty") return { connection: { state: "disconnected", allowedInCurrentProfile: true, profileNotice: null, clientId: cid, grantedScopes: [], expiresAtUnix: null, keyInfo: null, uncertainReason: null }, incognitoWorkerReady: false, incognitoWorkerDetail: "Install Orbio Incognito runtime pack.", torQualified: false, recentReceipts: [], unresolvedOperations: 0 } satisfies T.OrbioSuiteStatusDto;
+    if (ds === "one") return { connection: { state: "connected", allowedInCurrentProfile: true, profileNotice: null, clientId: cid, grantedScopes: ["balance"], expiresAtUnix: exp, keyInfo: { balanceUsd: 1, usageUsd: 0, limitUsd: 10, appFeeBps: 1, label: "J", scopes: ["balance"], checkedAt: NOW_ISO }, uncertainReason: null }, incognitoWorkerReady: true, incognitoWorkerDetail: "Pinned Node + worker", torQualified: true, recentReceipts: [makeReceipt(1, "phala", "evidenceVerified")], unresolvedOperations: 1 } satisfies T.OrbioSuiteStatusDto;
+    if (ds === "worst") return { connection: { state: "refreshUncertain", allowedInCurrentProfile: true, profileNotice: null, clientId: cid, grantedScopes: ["balance", "inference", "tools", "social", "infra", "customer-feedback-from-enterprise-onboarding", "benachrichtigungseinstellungen", "org:read", "org:write", "audit:export", "billing:admin", "webhooks:manage"], expiresAtUnix: 0, keyInfo: { balanceUsd: 12_345_678.900000002, usageUsd: -42.5, limitUsd: Number.NaN, appFeeBps: 1284, label: `Aleksandra Wiśniewska-Kowalczyk · ${LONG_EMAIL}`, scopes: [], checkedAt: BAD_ISO }, uncertainReason: `Refresh failed against ${LONG_URL} for ${LONG_EMAIL} (${XSS_LITERAL}) — Paramètres de confidentialité et de sécurité.` }, incognitoWorkerReady: true, incognitoWorkerDetail: osPath(cfg.os, "runtime-packs/orbio_incognito/worker/src/worker.mjs"), torQualified: true, recentReceipts: [makeReceipt(0, "phala", "evidenceVerified"), makeReceipt(1, "near", "unverifiedOutcomeUnknown"), makeReceipt(2, "orbio-private", "evidenceVerified")], unresolvedOperations: 1284, lastOauthError: `OAuth callback failed: ${LONG_URL} (${XSS_LITERAL})` };
+    if (ds === "huge") return { connection: { state: "connected", allowedInCurrentProfile: true, profileNotice: null, clientId: cid, grantedScopes: ["balance", "inference", "tools", "social", "infra"], expiresAtUnix: exp, keyInfo: { balanceUsd: 1_284.5, usageUsd: 42.1, limitUsd: 5000, appFeeBps: 50, label: "Northwind", scopes: ["balance", "inference", "tools", "social", "infra"], checkedAt: NOW_ISO }, uncertainReason: null }, incognitoWorkerReady: true, incognitoWorkerDetail: "Ready", torQualified: true, recentReceipts: Array.from({ length: 1000 }, (_, i) => makeReceipt(i, i % 3 === 0 ? "phala" : i % 3 === 1 ? "near" : "orbio-private", i % 10 === 0 ? "unverifiedOutcomeUnknown" : "evidenceVerified")), unresolvedOperations: 100 } satisfies T.OrbioSuiteStatusDto;
+    return { connection: { state: "connected", allowedInCurrentProfile: true, profileNotice: null, clientId: cid, grantedScopes: ["balance", "inference"], expiresAtUnix: exp, keyInfo: { balanceUsd: 14.5, usageUsd: 1.25, limitUsd: 100, appFeeBps: 50, label: "Cloak", scopes: ["balance", "inference"], checkedAt: NOW_ISO }, uncertainReason: null }, incognitoWorkerReady: true, incognitoWorkerDetail: "Ready", torQualified: true, recentReceipts: [makeReceipt(1, "phala", "evidenceVerified")], unresolvedOperations: 0 } satisfies T.OrbioSuiteStatusDto;
   }
-  if (action === "list_private_models") {
-    if (ds === "empty") return [];
-    if (ds === "one") return [{ provider: "phala", id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", contextLength: 163840, maxOutputTokens: 64000, inputUsdPerMtok: 1.0, outputUsdPerMtok: 1.0 }];
-    return Array.from({ length: ds === "huge" ? 1000 : ds === "worst" ? 12 : 4 }, (_, i) => ({ provider: i % 3 === 0 ? "phala" : i % 3 === 1 ? "near" : "orbio-private", id: i === 0 && ds === "worst" ? LONG_MODEL_ID : i % 3 === 0 ? `phala/model-${i}` : i % 3 === 1 ? `deepseek-ai/DeepSeek-V4.1-${i}` : "orbio/deepseek-v4.1-flash-uncensored", name: i === 0 && ds === "worst" ? `Đặng Thị Ngọc Hân — Benachrichtigungseinstellungen (${XSS_LITERAL})` : `Private Model #${i + 1}`, contextLength: 1_048_576, maxOutputTokens: 262_144, inputUsdPerMtok: 0.3, outputUsdPerMtok: 1.2 }));
-  }
+  if (action === "list_private_models") return ds === "empty" ? [] : ds === "one" ? [{ provider: "phala", id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", contextLength: 163840, maxOutputTokens: 64000, inputUsdPerMtok: 1.0, outputUsdPerMtok: 1.0 }] : Array.from({ length: ds === "huge" ? 1000 : ds === "worst" ? 12 : 4 }, (_, i) => ({ provider: i % 3 === 0 ? "phala" : i % 3 === 1 ? "near" : "orbio-private", id: i === 0 && ds === "worst" ? LONG_MODEL_ID : i % 3 === 0 ? `phala/model-${i}` : i % 3 === 1 ? `deepseek-ai/DeepSeek-V4.1-${i}` : "orbio/deepseek-v4.1-flash-uncensored", name: i === 0 && ds === "worst" ? `Đặng Thị Ngọc Hân — Benachrichtigungseinstellungen (${XSS_LITERAL})` : `Private Model #${i + 1}`, contextLength: 1_048_576, maxOutputTokens: 262_144, inputUsdPerMtok: 0.3, outputUsdPerMtok: 1.2 }));
   if (action === "list_gateway_models") return ds === "empty" ? [] : Array.from({ length: ds === "huge" ? 1000 : ds === "one" ? 1 : ds === "worst" ? 25 : 6 }, (_, i) => ({ id: i === 0 && ds === "worst" ? LONG_MODEL_ID : i === 1 && ds === "worst" ? `نور-الهدى-عبد-الرحمن/${LONG_TAG}` : `provider-${i}/model-${i}`, name: `Gateway Model ${i + 1}`, contextLength: 131072, supportsTools: i % 2 === 0, supportsVision: i % 3 === 0, inputUsdPerMtok: 0.13, outputUsdPerMtok: 0.5 }));
   if (action === "list_tools") return ds === "empty" ? [] : Array.from({ length: ds === "huge" ? 1000 : ds === "one" ? 1 : 6 }, (_, i) => ({ name: i === 0 && ds === "worst" ? "social.post.enterprise.benachrichtigungseinstellungen.publish" : i === 0 ? "web.search" : `tool.item.${i}`, description: i === 0 && ds === "worst" ? LONG_DESC.slice(0, 320) : "Hosted Orbio tool outside enclave.", category: "general", requiresSocialScope: i === 0, requiresPublishConsent: i === 0, estimatedCostMicroUsd: i === 0 ? 18_700 : 5_500 }));
   if (action === "list_infra_tools") return ds === "empty" ? [] : Array.from({ length: ds === "huge" ? 1000 : ds === "one" ? 1 : 6 }, (_, i) => ({ name: i === 0 && ds === "worst" ? "workspace.enterprise.benachrichtigungseinstellungen.create" : i === 0 ? "infra.status" : `workspace.op.${i}`, description: i === 0 && ds === "worst" ? LONG_DESC.slice(0, 300) : "Managed infrastructure action.", mutatesRemoteState: i > 0, requiresExpiryConsent: i > 0 }));
-  if (action === "run_private_text") { const prov = (String(p.provider ?? "phala") as "phala" | "near" | "orbio-private"); return { operationId: "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f", provider: prov, model: String(p.model ?? LONG_MODEL_ID), text: ds === "worst" ? `${XSS_LITERAL}\n\n${LONG_URL}\n\n${LONG_DESC}` : "Attested private text response verified locally.", reasoning: null, receipt: makeReceipt(0, prov, "evidenceVerified") } satisfies T.OrbioPrivateTextResultDto; }
+  if (action === "run_private_text") { const prov = String(p.provider ?? "phala") as "phala" | "near" | "orbio-private"; return { operationId: "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f", provider: prov, model: String(p.model ?? LONG_MODEL_ID), text: ds === "worst" ? `${XSS_LITERAL}\n\n${LONG_URL}\n\n${LONG_DESC}` : "Attested private text response verified locally.", reasoning: null, receipt: makeReceipt(0, prov, "evidenceVerified") } satisfies T.OrbioPrivateTextResultDto; }
   if (action === "call_tool") return { result: ds === "worst" ? { url: LONG_URL, email: LONG_EMAIL, html: XSS_LITERAL, raw: LONG_DESC } : { ok: true, hits: 3 } };
   if (action === "call_infra") return { result: ds === "worst" ? { id: "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f", endpoint: LONG_URL } : { status: "ok" }, chargeNotice: ds === "worst" ? `Funded workspace active — ${LONG_URL}` : null };
   return { ok: true };

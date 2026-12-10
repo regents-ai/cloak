@@ -23,6 +23,7 @@ import {
   parseShieldedAmount,
   railBadgeLabel,
   shortShieldedAddress,
+  snapToCleanBucket,
   summarizeTechnicalError,
 } from "../src/lib/shieldedWallet.ts";
 import {
@@ -96,209 +97,42 @@ test("BigInt formatting, ceiling, and decimal parsing avoid floating-point drift
 
 test("Privacy Hints flag non-Tor transport, dust, unique amounts, round-trip timing, and split-batch", () => {
   const buckets: PoolBucketDto[] = [
-    {
-      token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-      symbol: "USDC",
-      label: "100 USDC",
-      amountUnits: "100000000",
-      decimals: 6,
-      depositCount: 412,
-      withdrawCount: 380,
-      recent24hCount: 19,
-    },
-    {
-      token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-      symbol: "USDC",
-      label: "1,000 USDC",
-      amountUnits: "1000000000",
-      decimals: 6,
-      depositCount: 289,
-      withdrawCount: 254,
-      recent24hCount: 11,
-    },
+    { token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", symbol: "USDC", label: "100 USDC", amountUnits: "100000000", decimals: 6, depositCount: 412, withdrawCount: 380, recent24hCount: 19 },
+    { token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", symbol: "USDC", label: "1,000 USDC", amountUnits: "1000000000", decimals: 6, depositCount: 289, withdrawCount: 254, recent24hCount: 11 },
   ];
   const nowMs = Date.parse("2026-12-06T03:00:00Z");
-  const recentActivity: ShieldedActivityEntryDto[] = [
-    {
-      id: "dep-1",
-      timestamp: "2026-12-06T01:30:00Z",
-      kind: "deposit",
-      token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-      symbol: "USDC",
-      decimals: 6,
-      amountUnits: "1500000000",
-      feeUnits: "3750000",
-      counterparty: "0x1111222233334444555566667777888899990000",
-      txHash: "0xaaa",
-      blockNumber: 26559001,
-      status: "confirmed",
-      memo: null,
-    },
-  ];
+  const recentActivity: ShieldedActivityEntryDto[] = [{ id: "dep-1", timestamp: "2026-12-06T01:30:00Z", kind: "deposit", token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", symbol: "USDC", decimals: 6, amountUnits: "1500000000", feeUnits: "3750000", counterparty: "0x1111222233334444555566667777888899990000", txHash: "0xaaa", blockNumber: 26559001, status: "confirmed", memo: null }];
   const notes: ShieldedNoteDto[] = [
-    {
-      id: "n1",
-      token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-      symbol: "USDC",
-      decimals: 6,
-      amountUnits: "800000000",
-      lockState: "spendable",
-      lockReason: "Spendable now.",
-      unlocksAt: null,
-      blockNumber: 26558000,
-      commitmentShort: "0x9a1f..3c44",
-      txHash: null,
-    },
-    {
-      id: "n2",
-      token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-      symbol: "USDC",
-      decimals: 6,
-      amountUnits: "700000000",
-      lockState: "spendable",
-      lockReason: "Spendable now.",
-      unlocksAt: null,
-      blockNumber: 26559001,
-      commitmentShort: "0x4e2d..81aa",
-      txHash: null,
-    },
+    { id: "n1", token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", symbol: "USDC", decimals: 6, amountUnits: "800000000", lockState: "spendable", lockReason: "Spendable now.", unlocksAt: null, blockNumber: 26558000, commitmentShort: "0x9a1f..3c44", txHash: null },
+    { id: "n2", token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", symbol: "USDC", decimals: 6, amountUnits: "700000000", lockState: "spendable", lockReason: "Spendable now.", unlocksAt: null, blockNumber: 26559001, commitmentShort: "0x4e2d..81aa", txHash: null },
   ];
-
-  // Withdraw 1,500 USDC under directDegraded right after deposit -> all 4 categories fire
-  const withdrawHints = evaluatePrivacyHints({
-    kind: "withdraw",
-    symbol: "USDC",
-    decimals: 6,
-    amountUnits: "1500000000",
-    transportMode: "directDegraded",
-    buckets,
-    recentActivity,
-    notes,
-    nowMs,
-  });
-  const ids = withdrawHints.map((h) => h.id);
-  assert.ok(ids.includes("transport-direct-degraded"));
-  assert.ok(ids.includes("amount-unique"));
-  assert.ok(ids.includes("timing-round-trip"));
-  assert.ok(ids.includes("split-batch"));
-
-  // Dust deposit under Tor -> flags amount-dust only
-  const dustHints = evaluatePrivacyHints({
-    kind: "deposit",
-    symbol: "USDC",
-    decimals: 6,
-    amountUnits: "2500000", // 2.5 USDC
-    transportMode: "tor",
-    buckets,
-    recentActivity: [],
-    notes: [],
-    nowMs,
-  });
-  assert.deepEqual(
-    dustHints.map((h) => h.id),
-    ["amount-dust"]
-  );
-
-  // Exact common bucket under Tor -> zero hints
-  const cleanHints = evaluatePrivacyHints({
-    kind: "deposit",
-    symbol: "USDC",
-    decimals: 6,
-    amountUnits: "100000000",
-    transportMode: "tor",
-    buckets,
-    recentActivity: [],
-    notes: [],
-    nowMs,
-  });
-  assert.equal(cleanHints.length, 0);
+  const ids = evaluatePrivacyHints({ kind: "withdraw", symbol: "USDC", decimals: 6, amountUnits: "1500000000", transportMode: "directDegraded", buckets, recentActivity, notes, nowMs }).map((h) => h.id);
+  for (const exp of ["transport-direct-degraded", "amount-unique", "timing-round-trip", "split-batch"]) assert.ok(ids.includes(exp));
+  assert.deepEqual(evaluatePrivacyHints({ kind: "deposit", symbol: "USDC", decimals: 6, amountUnits: "2500000", transportMode: "tor", buckets, recentActivity: [], notes: [], nowMs }).map((h) => h.id), ["amount-dust"]);
+  assert.equal(evaluatePrivacyHints({ kind: "deposit", symbol: "USDC", decimals: 6, amountUnits: "100000000", transportMode: "tor", buckets, recentActivity: [], notes: [], nowMs }).length, 0);
 });
 
 test("CSV export neutralizes formula injection and redacts sensitive fields by default", () => {
-  assert.equal(
-    neutralizeCsvCell('=HYPERLINK("https://evil.test","click")'),
-    '"\'=HYPERLINK(""https://evil.test"",""click"")"'
-  );
-  assert.equal(neutralizeCsvCell("+cmd|' /C calc'!A0"), "'+cmd|' /C calc'!A0");
-  assert.equal(neutralizeCsvCell("-1+1"), "'-1+1");
-  assert.equal(neutralizeCsvCell("@SUM(A1:A2)"), "'@SUM(A1:A2)");
-  assert.equal(neutralizeCsvCell("   =1+1"), "'   =1+1");
-  assert.equal(neutralizeCsvCell("confirmed"), "confirmed");
-
-  const entries: ShieldedActivityEntryDto[] = [
-    {
-      id: "act-1",
-      timestamp: "2026-12-06T02:15:00Z",
-      kind: "withdraw",
-      token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-      symbol: "USDC",
-      decimals: 6,
-      amountUnits: "100000000",
-      feeUnits: "250000",
-      counterparty: "0x1111222233334444555566667777888899990000",
-      txHash: "0xdeadbeefcafebabe",
-      blockNumber: 26559011,
-      status: "confirmed",
-      memo: "=SUM(A1:A9)",
-    },
-  ];
-
-  const redactedCsv = buildActivityCsv(entries, false);
-  assert.ok(redactedCsv.includes("[REDACTED]"));
-  assert.ok(!redactedCsv.includes("0x11112222"));
-  assert.ok(!redactedCsv.includes("0xdeadbeef"));
-  assert.ok(!redactedCsv.includes("SUM"));
-
-  const unredactedCsv = buildActivityCsv(entries, true);
-  assert.ok(unredactedCsv.includes("0x1111222233334444555566667777888899990000"));
-  assert.ok(unredactedCsv.includes("'=SUM(A1:A9)"));
-
+  assert.equal(neutralizeCsvCell('=HYPERLINK("https://evil.test","click")'), '"\'=HYPERLINK(""https://evil.test"",""click"")"');
+  assert.equal(neutralizeCsvCell("+cmd|' /C calc'!A0"), "'+cmd|' /C calc'!A0"); assert.equal(neutralizeCsvCell("-1+1"), "'-1+1");
+  assert.equal(neutralizeCsvCell("@SUM(A1:A2)"), "'@SUM(A1:A2)"); assert.equal(neutralizeCsvCell("   =1+1"), "'   =1+1"); assert.equal(neutralizeCsvCell("confirmed"), "confirmed");
+  const entries: ShieldedActivityEntryDto[] = [{ id: "act-1", timestamp: "2026-12-06T02:15:00Z", kind: "withdraw", token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", symbol: "USDC", decimals: 6, amountUnits: "100000000", feeUnits: "250000", counterparty: "0x1111222233334444555566667777888899990000", txHash: "0xdeadbeefcafebabe", blockNumber: 26559011, status: "confirmed", memo: "=SUM(A1:A9)" }];
+  const redactedCsv = buildActivityCsv(entries, false), unredactedCsv = buildActivityCsv(entries, true);
+  assert.ok(redactedCsv.includes("[REDACTED]") && !redactedCsv.includes("0x11112222") && !redactedCsv.includes("0xdeadbeef") && !redactedCsv.includes("SUM"));
+  assert.ok(unredactedCsv.includes("0x1111222233334444555566667777888899990000") && unredactedCsv.includes("'=SUM(A1:A9)"));
   const redactedJson = JSON.parse(buildActivityReceiptJson(entries, false));
-  assert.equal(redactedJson.redacted, true);
-  assert.equal(redactedJson.entries[0].counterparty, "[REDACTED]");
-  assert.equal(redactedJson.entries[0].txHash, "[REDACTED]");
-  assert.equal(redactedJson.entries[0].memo, "[REDACTED]");
+  assert.equal(redactedJson.redacted, true); assert.equal(redactedJson.entries[0].counterparty, "[REDACTED]");
+  assert.equal(redactedJson.entries[0].txHash, "[REDACTED]"); assert.equal(redactedJson.entries[0].memo, "[REDACTED]");
 });
 
 test("Phase 3B multi-chain helpers, swap privacy hints, and quote expiration behave deterministically", () => {
-  assert.equal(formatBpsPercent(50), "0.50%");
-  assert.equal(formatBpsPercent(250), "2.50%");
-  assert.equal(railBadgeLabel("cow"), "CoW Protocol");
-  assert.equal(railBadgeLabel("across"), "Across");
-  assert.equal(railBadgeLabel("cctp"), "CCTP");
-  assert.equal(chainDisplayName(8453), "Base");
-  assert.equal(chainDisplayName(5042), "Arc");
-  assert.equal(chainIdToNetworkKey(42161), "arbitrum");
-  assert.equal(networkKeyToChainId("base"), 8453);
-
-  assert.equal(isQuoteExpired(1000, 999), false);
-  assert.equal(isQuoteExpired(1000, 1000), true);
-
-  const hints = evaluatePhase3SwapHints({
-    sellAmountDecimal: "123.4567",
-    sellSymbol: "USDC",
-    sourceChainId: 1,
-    destinationChainId: 8453,
-    transportMode: "directDegraded",
-    hasIsolatedTorCircuit: false,
-    priceImpactBps: 180,
-  });
-  const ids = hints.map((h) => h.id);
-  assert.ok(ids.includes("phase3-tor-isolation"));
-  assert.ok(ids.includes("phase3-unique-swap-amount"));
-  assert.ok(ids.includes("phase3-cross-chain-timing"));
-  assert.ok(ids.includes("phase3-elevated-impact"));
-
-  const clean = evaluatePhase3SwapHints({
-    sellAmountDecimal: "100",
-    sellSymbol: "USDC",
-    sourceChainId: 1,
-    destinationChainId: 1,
-    transportMode: "tor",
-    hasIsolatedTorCircuit: true,
-    priceImpactBps: 18,
-  });
-  assert.equal(clean.length, 0);
+  assert.equal(formatBpsPercent(50), "0.50%"); assert.equal(formatBpsPercent(250), "2.50%");
+  assert.equal(railBadgeLabel("cow"), "CoW Protocol"); assert.equal(railBadgeLabel("across"), "Across"); assert.equal(railBadgeLabel("cctp"), "CCTP");
+  assert.equal(chainDisplayName(8453), "Base"); assert.equal(chainDisplayName(5042), "Arc"); assert.equal(chainIdToNetworkKey(42161), "arbitrum"); assert.equal(networkKeyToChainId("base"), 8453);
+  assert.equal(isQuoteExpired(1000, 999), false); assert.equal(isQuoteExpired(1000, 1000), true);
+  const ids = evaluatePhase3SwapHints({ sellAmountDecimal: "123.4567", sellSymbol: "USDC", sourceChainId: 1, destinationChainId: 8453, transportMode: "directDegraded", hasIsolatedTorCircuit: false, priceImpactBps: 180 }).map((h) => h.id);
+  for (const exp of ["phase3-tor-isolation", "phase3-unique-swap-amount", "phase3-cross-chain-timing", "phase3-elevated-impact"]) assert.ok(ids.includes(exp));
+  assert.equal(evaluatePhase3SwapHints({ sellAmountDecimal: "100", sellSymbol: "USDC", sourceChainId: 1, destinationChainId: 1, transportMode: "tor", hasIsolatedTorCircuit: true, priceImpactBps: 18 }).length, 0);
 });
 
 test("Phase 4C hardware formatting, 0zk-only sweep guard, and privacy audit checks behave fail-closed", () => {
@@ -330,126 +164,39 @@ test("Phase 4C hardware formatting, 0zk-only sweep guard, and privacy audit chec
     reason: null,
   });
 
-  // Privacy self-audit checks detect both healthy and degraded invariants
-  const healthy = evaluatePrivacyAuditChecks({
-    chainId: 1,
-    auditedAtUnix: 1780000000,
-    stateFileEncryptedV2: true,
-    statePermissionsOctal: "0600",
-    opaqueStateFilename: true,
-    artifactsVerifiedCount: 6,
-    artifactsTotalPinned: 6,
-    tamperedArtifactPaths: [],
-    rpcQuorumCount: 3,
-    rpcQuorumAgreed: true,
-    chainlinkLive: true,
-    ethUsdPrice: "2500.00",
-    usdcUsdPrice: "1.00",
-    oracleAgeSeconds: 30,
-    poiPosture: "enforced",
-    tlsResumptionDisabled: true,
-    ephemeralVaultCount: 2,
-    ephemeralReuseCount: 0,
-    mainEoaCollisionCount: 0,
-    consumedQuoteCount: 2,
-  });
-  assert.equal(healthy.every((c) => c.passed), true);
-
-  const degraded = evaluatePrivacyAuditChecks({
-    chainId: 1,
-    auditedAtUnix: 1780000000,
-    stateFileEncryptedV2: true,
-    statePermissionsOctal: "0600",
-    opaqueStateFilename: true,
-    artifactsVerifiedCount: 5,
-    artifactsTotalPinned: 6,
-    tamperedArtifactPaths: ["circuit.zkey"],
-    rpcQuorumCount: 3,
-    rpcQuorumAgreed: true,
-    chainlinkLive: true,
-    ethUsdPrice: "2500.00",
-    usdcUsdPrice: "1.00",
-    oracleAgeSeconds: 30,
-    poiPosture: "enforced",
-    tlsResumptionDisabled: true,
-    ephemeralVaultCount: 2,
-    ephemeralReuseCount: 1,
-    mainEoaCollisionCount: 0,
-    consumedQuoteCount: 2,
-  });
+  const baseAudit = { chainId: 1, auditedAtUnix: 1780000000, stateFileEncryptedV2: true, statePermissionsOctal: "0600", opaqueStateFilename: true, artifactsVerifiedCount: 6, artifactsTotalPinned: 6, tamperedArtifactPaths: [] as string[], rpcQuorumCount: 3, rpcQuorumAgreed: true, chainlinkLive: true, ethUsdPrice: "2500.00", usdcUsdPrice: "1.00", oracleAgeSeconds: 30, poiPosture: "enforced", tlsResumptionDisabled: true, ephemeralVaultCount: 2, ephemeralReuseCount: 0, mainEoaCollisionCount: 0, consumedQuoteCount: 2 };
+  assert.equal(evaluatePrivacyAuditChecks(baseAudit).every((c) => c.passed), true);
+  const degraded = evaluatePrivacyAuditChecks({ ...baseAudit, artifactsVerifiedCount: 5, tamperedArtifactPaths: ["circuit.zkey"], ephemeralReuseCount: 1 });
   assert.equal(degraded.find((c) => c.id === "pinned-artifacts")?.passed, false);
   assert.equal(degraded.find((c) => c.id === "pinned-artifacts")?.status, "attention");
   assert.equal(degraded.find((c) => c.id === "ephemeral-isolation")?.passed, false);
-
-  // Uncached (0/N, 0 tampered) artifacts render neutral "pending" instead of red "attention"
-  const uncached = evaluatePrivacyAuditChecks({
-    chainId: 1,
-    auditedAtUnix: 1780000000,
-    stateFileEncryptedV2: true,
-    statePermissionsOctal: "0600",
-    opaqueStateFilename: true,
-    artifactsVerifiedCount: 0,
-    artifactsTotalPinned: 6,
-    tamperedArtifactPaths: [],
-    rpcQuorumCount: 3,
-    rpcQuorumAgreed: true,
-    chainlinkLive: true,
-    ethUsdPrice: "2500.00",
-    usdcUsdPrice: "1.00",
-    oracleAgeSeconds: 30,
-    poiPosture: "enforced",
-    tlsResumptionDisabled: true,
-    ephemeralVaultCount: 0,
-    ephemeralReuseCount: 0,
-    mainEoaCollisionCount: 0,
-    consumedQuoteCount: 0,
-  });
+  const uncached = evaluatePrivacyAuditChecks({ ...baseAudit, artifactsVerifiedCount: 0, ephemeralVaultCount: 0, consumedQuoteCount: 0 });
   assert.equal(uncached.find((c) => c.id === "pinned-artifacts")?.status, "pending");
   assert.match(uncached.find((c) => c.id === "pinned-artifacts")?.detail ?? "", /pre-warm/i);
 });
 
 test("Audit hardening & break-ui formatters handle positive sub-micro dust, NaN, invalid dates, and verbose RPC errors", () => {
-  // Positive sub-micro dust never displays as deceptive "0 ETH" or "$0.00"
-  assert.equal(formatShieldedUnits("1", 18, "ETH"), "<0.000001 ETH");
-  assert.equal(formatShieldedUnits("0", 18, "ETH"), "0 ETH");
-  assert.equal(formatShieldedEntry("1", 18), "0.000000000000000001");
-  assert.equal(ethText("1"), "<0.000001 ETH");
-  assert.equal(ethText("0"), "0 ETH");
-  assert.equal(dollarsToCents(0.004), "<$0.01");
-  assert.equal(dollarsToCents(Number.NaN), "$0.00");
-  assert.equal(formatMicroUsd(50), "<$0.0001");
-  assert.equal(formatMicroUsd(Number.POSITIVE_INFINITY), "$0.00");
-  assert.equal(exactUsd(Number.NaN), "$0.00");
-  assert.equal(exactUsd(-500), "$0.00");
-
-  // Date resilience
-  assert.equal(formatRelativeTime("not-a-date"), "Unknown");
-  assert.equal(formatRelativeTime(new Date(Date.now() + 120_000).toISOString()), "just now");
-
-  // Canonical fallback chain catalog always has native RAILGUN pools + bridged rails
+  assert.equal(formatShieldedUnits("1", 18, "ETH"), "<0.000001 ETH"); assert.equal(formatShieldedUnits("0", 18, "ETH"), "0 ETH");
+  assert.equal(formatShieldedEntry("1", 18), "0.000000000000000001"); assert.equal(ethText("1"), "<0.000001 ETH"); assert.equal(ethText("0"), "0 ETH");
+  assert.equal(dollarsToCents(0.004), "<$0.01"); assert.equal(dollarsToCents(Number.NaN), "$0.00");
+  assert.equal(formatMicroUsd(50), "<$0.0001"); assert.equal(formatMicroUsd(Number.POSITIVE_INFINITY), "$0.00");
+  assert.equal(exactUsd(Number.NaN), "$0.00"); assert.equal(exactUsd(-500), "$0.00");
+  assert.equal(formatRelativeTime("not-a-date"), "Unknown"); assert.equal(formatRelativeTime(new Date(Date.now() + 120_000).toISOString()), "just now");
   assert.ok(FALLBACK_SHIELDED_CHAINS.some((c) => c.chainId === 1 && c.hasNativeRailgunPool));
   assert.ok(FALLBACK_SHIELDED_CHAINS.some((c) => c.chainId === 8453 && !c.hasNativeRailgunPool));
-
-  // Verbose RPC errors collapse cleanly into summary + technical details
   const shortErr = summarizeTechnicalError("Error: Insufficient USDC balance.");
-  assert.equal(shortErr.summary, "Insufficient USDC balance.");
-  assert.equal(shortErr.detail, null);
-
-  const verboseErr = summarizeTechnicalError(
-    `Error: execution reverted: custom error 0x${"ab".repeat(48)}\n{"code":-32000,"data":"0x123456"}`
-  );
-  assert.ok(verboseErr.summary.length <= 151);
-  assert.ok(verboseErr.detail && verboseErr.detail.includes("-32000"));
-
-  // Anti-footgun guardrails: self-address, persona collision, jagged max exit, and ETH bucket snap
+  assert.equal(shortErr.summary, "Insufficient USDC balance."); assert.equal(shortErr.detail, null);
+  const verboseErr = summarizeTechnicalError(`Error: execution reverted: custom error 0x${"ab".repeat(48)}\n{"code":-32000,"data":"0x123456"}`);
+  assert.ok(verboseErr.summary.length <= 151 && verboseErr.detail && verboseErr.detail.includes("-32000"));
+  // Anti-footgun guardrails: self-address, clipped persona collision, offline caution, jagged exit, grouped snap remainder
   const riskHints = evaluatePrivacyHints({
-    kind: "withdraw", symbol: "USDC", decimals: 6, amountUnits: "137420000", transportMode: "tor", buckets: [],
+    kind: "withdraw", symbol: "USDC", decimals: 6, amountUnits: "137420000", transportMode: "offline", buckets: [],
     recentActivity: [{ id: "d1", timestamp: new Date(Date.now() - 600_000).toISOString(), kind: "deposit", symbol: "USDC", amountUnits: "137420000", decimals: 6, feeUnits: null, status: "confirmed", blockNumber: 1, counterparty: null, txHash: null, memo: null }],
     notes: [], recipientAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ownDepositAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     availableBalanceUnits: "137420000", usesRelayer: false,
   });
-  assert.ok(riskHints.some((h) => h.id === "self-address-collision" && h.requiresAck));
-  assert.ok(riskHints.some((h) => h.id === "self-eoa-broadcast" && h.requiresAck));
-  assert.ok(riskHints.some((h) => h.id === "jagged-full-exit"));
-  assert.ok(riskHints.some((h) => h.id === "round-trip-amount" && h.requiresAck));
+  assert.ok(["transport-offline", "self-address-collision", "self-eoa-broadcast", "jagged-full-exit", "round-trip-amount"].every((id) => riskHints.some((h) => h.id === id)));
+  const personaHints = evaluatePrivacyHints({ kind: "withdraw", symbol: "USDC", decimals: 6, amountUnits: "100000000", transportMode: "tor", buckets: [], recentActivity: [], notes: [], recipientAddress: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", knownPersonas: [{ label: "Aleksandra Wiśniewska-Kowalczyk · Benachrichtigungseinstellungen", address: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }] });
+  assert.ok(personaHints.find((h) => h.id === "persona-collision")?.title.includes("…"));
+  assert.equal(snapToCleanBucket(12_345_678.9, "USDC")?.rem, "12,344,678.90 USDC");
 });

@@ -148,12 +148,10 @@ private struct WalletForm: View {
                     }
                 } else { viewOnlyUnavailableForm(feature: "Private swaps") }
             case .fundAI:
-                if wallet.network == .base && opened.canSend {
-                    ShieldedPPv2CloudWorkFunderView(wallet: wallet, opened: opened).id(wallet.network)
-                } else if !wallet.network.hasRailgunPool { baseRailgunUnavailableForm(feature: "Private AI funding") }
+                if !wallet.network.hasRailgunPool && wallet.network != .base { baseRailgunUnavailableForm(feature: "Private AI funding") }
                 else if opened.canSend {
                     VStack(spacing: 0) {
-                        if wallet.network == .ethereum {
+                        if wallet.network == .base || wallet.network == .ethereum {
                             ShieldedPPv2CloudWorkFunderView(wallet: wallet, opened: opened).id(wallet.network)
                         } else {
                             if wallet.network != .testChain && wallet.network != .sepolia {
@@ -177,11 +175,12 @@ private struct WalletForm: View {
         }
         .onChange(of: wallet.pendingPrivateFund, initial: true) { _, req in
             guard let req else { return }
-            wallet.network = req.network; selectedTab = .fundAI
+            if Date().timeIntervalSince(req.createdAt) > 120 { wallet.pendingPrivateFund = nil; return }
+            wallet.pendingShieldDeposit = nil; wallet.network = req.network; selectedTab = .fundAI
         }
         .onChange(of: wallet.pendingShieldDeposit, initial: true) { _, req in
             guard let req else { return }
-            wallet.network = req.network
+            wallet.pendingPrivateFund = nil; wallet.network = req.network
             if req.rail == .privacyPoolsV2 { selectedTab = .privacyPools }
             else { wallet.pendingShieldDeposit = nil; selectedTab = .overview; activeSheet = .action(kind: .deposit, tokenSymbol: req.symbol, amount: req.amount) }
         }
@@ -244,7 +243,7 @@ private struct WalletForm: View {
                 }
             }
             Section { ForgetButton(wallet: wallet); ProblemText(wallet: wallet, place: .forget) }
-        }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent).task(id: opened.walletID) { await wallet.loadHardeningMetadataQuietly() }
+        }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent).task(id: opened.walletID) { await CloakFundedWalletsStore.shared.ensureLocalPersonaAddressesLoaded(); await wallet.loadHardeningMetadataQuietly() }
     }
     private func viewOnlyUnavailableForm(feature: String) -> some View {
         Form {

@@ -295,15 +295,15 @@ struct TaskmarketView: View {
                 VStack(alignment: .leading, spacing: 4) { Text("Terms").font(.caption2).foregroundStyle(.secondary); Picker("Terms", selection: $store.postTermsPreset) { ForEach(TaskmarketTermsPreset.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.menu).labelsHidden().fixedSize() }
                 Spacer(minLength: 0)
             }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Tags (comma-separated)").font(.caption2).foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    TextField("", text: $store.postTags, prompt: Text("data-cleaning, json-extraction")).labelsHidden().textFieldStyle(.roundedBorder)
+                TextField("", text: $store.postTags, prompt: Text("data-cleaning, json-extraction")).labelsHidden().textFieldStyle(.roundedBorder)
+                TMFlowLayout(spacing: 8) {
                     Button {
                         ShieldedWallet.shared.pendingPrivateFund = .init(network: .base, target: "taskmarket_requester")
                         AppDelegate.current?.showShieldedWallet()
-                    } label: { Label("Fund Privately…", systemImage: "lock.shield") }.controlSize(.small).fixedSize().tip("Fund a fresh zero-ETH Base requester address directly from Privacy Pools v2 over Tor so bounties stay unlinkable to your personal EOA.")
-                    Button("Post a Task…") { store.postChain = net; Task { await store.submitPostTaskDraft() } }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(store.postDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || rewardMicro == 0 || durSecs == nil || store.isBusy).accessibilityIdentifier("cloak.taskmarket.postTaskButton")
+                    } label: { Label("Fund Privately…", systemImage: "lock.shield") }.controlSize(.small).tip("Fund a fresh zero-ETH Base requester address directly from Privacy Pools v2 over Tor so bounties stay unlinkable to your personal EOA.")
+                    Button("Post a Task…") { store.postChain = net; Task { await store.submitPostTaskDraft() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(store.postDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || rewardMicro == 0 || durSecs == nil || store.isBusy).accessibilityIdentifier("cloak.taskmarket.postTaskButton")
                 }
             }
             Text("Creates a public unstaked task on \(net.displayLabel) using your Cloak Spend Guardrails. Nothing signs until you approve.").font(.caption).foregroundStyle(.secondary)

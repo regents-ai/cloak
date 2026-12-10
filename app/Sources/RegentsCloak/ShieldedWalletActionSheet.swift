@@ -32,15 +32,17 @@ struct ShieldedWalletActionSheet: View {
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 480, idealHeight: kind == .deposit ? 520 : 640)
         .interactiveDismissDisabled(sends > 0 || quotes > 0)
-        .onChange(of: wallet.network) { review = nil; problem = nil; if sends == 0 { dismiss() } }
+        .onChange(of: wallet.network) { review = nil; problem = nil; privacyRiskAck = false; if sends == 0 { dismiss() } }
         .onChange(of: tokenID) {
-            problem = nil
+            problem = nil; privacyRiskAck = false
             if let s = tokens.first(where: { $0.id == tokenID }) {
                 let isEth = s.symbol.uppercased() == "ETH" || s.symbol.uppercased() == "WETH"
                 broadcasterFee = isEth ? "0.0005" : "0.20"; broadcasterMaxCap = isEth ? "0.001" : "0.25"
             }
         }
-        .onChange(of: broadcastMode) { problem = nil }
+        .onChange(of: broadcastMode) { problem = nil; privacyRiskAck = false }
+        .onChange(of: amount) { privacyRiskAck = false }
+        .onChange(of: recipient) { privacyRiskAck = false }
         .onChange(of: tokens.map(\.id)) {
             if tokenID == nil || !tokens.contains(where: { $0.id == tokenID }) {
                 tokenID = initialTokenSymbol.flatMap { sym in tokens.first { $0.symbol.caseInsensitiveCompare(sym) == .orderedSame }?.id } ?? tokens.first?.id
@@ -54,7 +56,7 @@ struct ShieldedWalletActionSheet: View {
             }
             broadcastMode = (kind != .deposit && wallet.network != .testChain) ? .publicBroadcaster : .selfEoa
         }
-        .task { if wallet.poolSnapshot == nil { await wallet.refreshPhase2ReadModelsQuietly() } }
+        .task { await CloakFundedWalletsStore.shared.ensureLocalPersonaAddressesLoaded(); if wallet.poolSnapshot == nil { await wallet.refreshPhase2ReadModelsQuietly() } }
     }
 
     private var tokens: [Token] {
@@ -119,7 +121,7 @@ struct ShieldedWalletActionSheet: View {
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(quotes > 0)
                     let needsAck = selected.map { adviceReport(for: $0).requiresExplicitAck } ?? false
-                    Button("Review") { requestQuote(for: selected) }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(!wallet.online || quotes > 0 || selected == nil || (needsAck && !privacyRiskAck))
+                    Button("Review") { requestQuote(for: selected) }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(!wallet.online || quotes > 0 || allocatingFresh || selected == nil || (needsAck && !privacyRiskAck))
                 }
             }.padding(20)
         }
@@ -130,7 +132,7 @@ struct ShieldedWalletActionSheet: View {
         let ownDeps = (wallet.notesSnapshot?.notes ?? []).filter { $0.lockReason != .spent && mSym($0.tokenSymbol) }.compactMap { ShieldedDecimalParser.parsePositiveAmount($0.amountDecimal) }
         let ownSigs = act.filter { $0.kind == .shield && $0.status != .failed && mSym($0.tokenSymbol) }.compactMap { e in ShieldedDecimalParser.parsePositiveAmount(e.amountDecimal).map { OwnDepositSignal(amount: $0, timestampUnix: e.timestampUnix) } }
         let recentEx = act.filter { $0.kind == .unshield && $0.status != .failed && mSym($0.tokenSymbol) }.compactMap { e in ShieldedDecimalParser.parsePositiveAmount(e.amountDecimal).map { OwnExitSignal(amount: $0, timestampUnix: e.timestampUnix) } }
-        return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: false, isDeposit: kind == .deposit, isPrivateTransfer: kind == .send, usesRelayerOrBroadcaster: broadcastMode != .selfEoa, isRagequit: false, tokenSymbol: selected.symbol, amountDecimal: amount, availableBalanceDecimal: selected.shieldedAmount(selected.balance).posixEntry, poolSnapshot: wallet.poolSnapshot, ownDepositAmounts: ownDeps, ownDepositSignals: ownSigs, recentExitSignals: recentEx, recipientAddress: kind == .withdraw ? recipient : nil, ownDepositAddress: opened.publicAddress, knownPersonas: wallet.knownPersonaAddresses(), viaTor: wallet.phase2TransportPosture.viaTor)
+        return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: false, isDeposit: kind == .deposit, isPrivateTransfer: kind == .send, usesRelayerOrBroadcaster: broadcastMode != .selfEoa, isRagequit: false, tokenSymbol: selected.symbol, amountDecimal: amount, availableBalanceDecimal: selected.shieldedAmount(selected.balance).posixEntry, poolSnapshot: wallet.poolSnapshot, ownDepositAmounts: ownDeps, ownDepositSignals: ownSigs, recentExitSignals: recentEx, recipientAddress: kind == .withdraw ? recipient : nil, ownDepositAddress: opened.publicAddress, knownPersonas: wallet.knownPersonaAddresses(), viaTor: wallet.phase2TransportPosture.viaTor, isOffline: wallet.isTransportOffline)
     }
 
     private func broadcastSection(selected: Token?) -> some View {

@@ -1157,16 +1157,27 @@ async fn handle_private_pay_propose(State(state): State<DoorState>, headers: Hea
     let app = match admit_request(&state, &headers, Side::Host) { Ok(a) => a, Err(e) => return e.into_http_response(false) };
     let Ok(bytes) = to_bytes(body, 64 * 1024).await else { return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", "Body too large.").into_http_response(false); };
     #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")]
-    struct ProposeBody { grant_id: Uuid, merchant_id: String, asset_symbol: String, amount_atomic: u128, plan_sha256: String, #[serde(default)] requests_note_secret_or_witness: bool, #[serde(default)] requested_receipt_visibility: cloak_core::ReceiptVisibilityPolicy, #[serde(default)] guardrail_input: Option<cloak_core::GuardrailInput> }
+    struct ProposeBody { grant_id: Uuid, merchant_id: String, asset_symbol: String, amount_atomic: u128, plan_sha256: String, #[serde(default)] recipient_address: Option<String>, #[serde(default)] requests_note_secret_or_witness: bool, #[serde(default)] requested_receipt_visibility: cloak_core::ReceiptVisibilityPolicy }
     let Ok(p) = serde_json::from_slice::<ProposeBody>(&bytes) else { return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", "Invalid private-pay proposal JSON.").into_http_response(false); };
     let data_dir = state.context_backend.get().map(|b| b.taskmarket_data_dir()).unwrap_or_else(cloak_core::storage::default_data_dir);
-    let mut ledger = cloak_core::ShieldedGrantLedger::open(data_dir.join("wallet").join("shielded-grants.json"));
-    // Connected Apps NEVER self-approve: host_owner_approved is unconditionally false here.
+    let mut known_personas = Vec::new();
+    if let Ok(raw) = std::fs::read(data_dir.join("taskmarket").join("config.json"))
+        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw)
+        && let Some(addr) = v.pointer("/wallet/walletAddress").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+        known_personas.push(cloak_core::PersonaAddress { label: "Taskmarket · Base".into(), address: addr.into() });
+    }
+    let cfg = state.config();
+    let sym = p.asset_symbol.trim().to_ascii_uppercase();
+    let decimals = if matches!(sym.as_str(), "USDC" | "USDT" | "DAI") { 1e6 } else { 1e18 };
+    // Host-owned guardrail input (never trusted from caller) + file-locked atomic ledger update.
+    let guard_input = cloak_core::GuardrailInput { action: cloak_core::GuardrailAction::FundAi, token_symbol: sym, amount: (p.amount_atomic as f64) / decimals, available_balance: None, recipient_address: p.recipient_address, own_deposit_address: None, known_personas, own_deposits: vec![], recent_exits: vec![], pool_buckets: vec![], current_pool_leaves: None, uses_relayer: true, via_tor: cfg.firewall_snapshot.token_tor || cfg.security_profile().enforces_tor_and_cover(), cross_wallet_gas_sponsor: None, now_unix: Utc::now().timestamp() };
     let req = cloak_core::ShieldedSpendRequest { merchant_id: p.merchant_id, asset_symbol: p.asset_symbol, amount_atomic: p.amount_atomic, host_owner_approved: false, requests_note_secret_or_witness: p.requests_note_secret_or_witness, requested_receipt_visibility: p.requested_receipt_visibility };
-    match ledger.propose_or_reserve(p.grant_id, &app.name, &req, p.plan_sha256, p.guardrail_input.as_ref(), false, Utc::now()) {
-        Ok(receipt) => context_api::json_ok(json!({ "ok": true, "receipt": receipt })),
-        Err(cloak_core::GrantDecision::Denied { code, reason }) => DoorFailure::new(StatusCode::FORBIDDEN, "private_pay_denied", format!("{code}: {reason}")).into_http_response(false),
-        Err(cloak_core::GrantDecision::Allowed) => DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Unexpected grant state.").into_http_response(false),
+    let ledger_path = data_dir.join("wallet").join("shielded-grants.json");
+    match cloak_core::ShieldedGrantLedger::with_locked(ledger_path, |l| l.propose_or_reserve(p.grant_id, &app.name, &req, p.plan_sha256, Some(&guard_input), false, Utc::now())) {
+        Ok(Ok(receipt)) => context_api::json_ok(json!({ "ok": true, "receipt": receipt })),
+        Ok(Err(cloak_core::GrantDecision::Denied { code, reason })) => DoorFailure::new(StatusCode::FORBIDDEN, "private_pay_denied", format!("{code}: {reason}")).into_http_response(false),
+        Ok(Err(cloak_core::GrantDecision::Allowed)) => DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Unexpected grant state.").into_http_response(false),
+        Err(e) => DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "ledger_lock_failed", e).into_http_response(false),
     }
 }
 

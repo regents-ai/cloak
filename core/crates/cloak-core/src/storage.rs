@@ -35,7 +35,7 @@ pub fn default_runtime_dir() -> PathBuf {
 /// Relative paths inside `default_data_dir()` holding user wallets, ledgers, or custody journals
 /// that uninstallers and cleanups MUST preserve (WIN-3).
 pub const FINANCIAL_STATE_REL_PATHS: &[&str] = &["credentials.enc", "spend-ledger.json", "bridge-journal.json", "arc-bridge-journal.json",
-    "taskmarket/wallet.seal", "taskmarket/journal.json", "taskmarket/config.json", "taskmarket/legal-receipts.seal", "wallet/spend-receipts.json",];
+    "taskmarket/wallet.seal", "taskmarket/journal.json", "taskmarket/config.json", "taskmarket/legal-receipts.seal", "wallet/spend-receipts.json", "wallet/shielded-grants.json",];
 /// Relative paths inside `default_data_dir()` holding non-financial settings/caches safe to reset.
 pub const NON_FINANCIAL_DATA_REL_PATHS: &[&str] = &["config.json", "connected-apps.json", "ai-profile.json", "private-inbox.json",
     "permissions", "knowledge-history", "rag.sqlite", "models", "tor-data", "run",];

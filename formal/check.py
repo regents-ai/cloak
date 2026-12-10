@@ -253,6 +253,15 @@ MODEL_CHECKS = [
     ("ChatTurnAndDraftLifecycle", "ChatLifecycleUnsafeResurrect", 12, "invariant", "DeletedChatNeverResurrects"),
     ("ChatTurnAndDraftLifecycle", "ChatLifecycleUnsafeCrossReview", 12, "invariant", "SwitchNeverCrossesChatReview"),
     ("ChatTurnAndDraftLifecycle", "ChatLifecycleUnsafeDoubleSubmit", 12, "invariant", "NoDoubleSubmitWhileCheckingCloud"),
+    ("ShieldedGrantLedger", "ShieldedGrantLedger", 0, "ok", None),
+    ("ShieldedGrantLedger", "ShieldedGrantUnsafeRaceOverspend", 12, "invariant", "NoBudgetOverspend"),
+    ("ShieldedGrantLedger", "ShieldedGrantUnsafeEvictActive", 12, "invariant", "NoActiveReservationEvicted"),
+    ("ShieldedGrantLedger", "ShieldedGrantUnsafeCrashDrop", 12, "invariant", "CrashPreservesHoldAsOutcomeUnknown"),
+    ("ShieldedGrantLedger", "ShieldedGrantUnsafeGuardBypass", 12, "invariant", "HostGuardrailEnforcedBeforeReserve"),
+    ("EphemeralAllocationAndAck", "EphemeralAllocationAndAck", 0, "ok", None),
+    ("EphemeralAllocationAndAck", "EphemeralUnsafePhantomFunded", 12, "invariant", "NoPhantomFundedVault"),
+    ("EphemeralAllocationAndAck", "EphemeralUnsafeStaleRiskAck", 12, "invariant", "NoSubmitWithStaleRiskAck"),
+    ("EphemeralAllocationAndAck", "EphemeralUnsafeFailOpenCeremony", 12, "invariant", "CeremonyFailClosedAndGenMatch"),
 ]
 
 CONFORM_CHECKS = [

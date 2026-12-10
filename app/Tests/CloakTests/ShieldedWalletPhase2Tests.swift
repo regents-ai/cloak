@@ -209,6 +209,10 @@ struct ShieldedWalletPhase2Tests {
         let ethSnap = try #require(ShieldedPoolAdvisor.snapToCleanBucket(amountDecimal: "0.0378142", tokenSymbol: "ETH", snapshot: nil))
         #expect(ethSnap.suggestedAmount == "0.01" && ethSnap.remainderText == "0.0278 ETH")
         let sched = try #require(ShieldedPoolAdvisor.planOfflineSchedule(totalDecimal: "362.45", tokenSymbol: "USDC", snapshot: nil, seedUnix: Self.nowUnix))
-        #expect(sched.legs.map(\.amount) == ["250", "100", "10"] && sched.remainderText == "2.45 USDC")
+        #expect(sched.legs.map(\.amount) == ["250", "100", "10"] && sched.remainderText == "2.45 USDC" && sched.truncatedCyclesNote == nil)
+        let bigSched = try #require(ShieldedPoolAdvisor.planOfflineSchedule(totalDecimal: "12345678.90", tokenSymbol: "USDC", snapshot: nil, seedUnix: Self.nowUnix))
+        #expect(bigSched.legs.count == 8 && bigSched.truncatedCyclesNote?.contains("cycles") == true && bigSched.remainderText == "3.9 USDC")
+        let offline = ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: false, usesRelayerOrBroadcaster: true, tokenSymbol: "USDC", amountDecimal: "100", poolSnapshot: nil, viaTor: false, isOffline: true, nowUnix: Self.nowUnix)
+        #expect(offline.factors.first(where: { $0.id == "transport" })?.level == .caution)
     }
 }

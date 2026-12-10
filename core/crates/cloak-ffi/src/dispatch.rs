@@ -262,29 +262,32 @@ fn dispatch_security(op: &str, params: Value) -> FfiResult {
         }
         "task_grant.shielded_upsert_scope" => {
             let p = ffi_params!(params; #[serde(default)] data_dir: Option<PathBuf>, scope: ShieldedAuthorityScope);
-            let mut l = ShieldedGrantLedger::open(p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json"));
-            l.upsert_scope(p.scope).map_err(|e| FfiError::invalid(e))?;
-            val(l.scopes())
+            let path = p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json");
+            let scopes = ShieldedGrantLedger::with_locked(path, |l| l.upsert_scope(p.scope).map(|_| l.scopes().to_vec())).map_err(FfiError::invalid)?.map_err(FfiError::invalid)?;
+            val(scopes)
         }
         "task_grant.shielded_list" => {
             let p = ffi_params!(default params; data_dir: Option<PathBuf>);
-            let l = ShieldedGrantLedger::open(p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json"));
-            Ok(json!({ "scopes": l.scopes(), "reservations": l.reservations() }))
+            let path = p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json");
+            ShieldedGrantLedger::with_locked(path, |l| json!({ "scopes": l.scopes(), "reservations": l.reservations(), "corrupt": l.is_corrupt() })).map_err(FfiError::invalid)
         }
         "task_grant.shielded_approve" => {
             let p = ffi_params!(params; #[serde(default)] data_dir: Option<PathBuf>, reservation_id: Uuid, expected_plan_sha256: String);
-            let mut l = ShieldedGrantLedger::open(p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json"));
-            l.approve_pending(p.reservation_id, &p.expected_plan_sha256, Utc::now()).map_err(|d| FfiError::invalid(format!("{d:?}"))).and_then(val)
+            let path = p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json");
+            let r = ShieldedGrantLedger::with_locked(path, |l| l.approve_pending(p.reservation_id, &p.expected_plan_sha256, Utc::now())).map_err(FfiError::invalid)?.map_err(|d| FfiError::invalid(format!("{d:?}")))?;
+            val(r)
         }
         "task_grant.shielded_settle" => {
             let p = ffi_params!(params; #[serde(default)] data_dir: Option<PathBuf>, reservation_id: Uuid, receipt_ref: String);
-            let mut l = ShieldedGrantLedger::open(p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json"));
-            l.settle_reservation(p.reservation_id, p.receipt_ref, Utc::now()).map_err(FfiError::invalid).and_then(val)
+            let path = p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json");
+            let r = ShieldedGrantLedger::with_locked(path, |l| l.settle_reservation(p.reservation_id, p.receipt_ref, Utc::now())).map_err(FfiError::invalid)?.map_err(FfiError::invalid)?;
+            val(r)
         }
         "task_grant.shielded_release" => {
             let p = ffi_params!(params; #[serde(default)] data_dir: Option<PathBuf>, reservation_id: Uuid);
-            let mut l = ShieldedGrantLedger::open(p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json"));
-            l.release_reservation(p.reservation_id, Utc::now()).map_err(FfiError::invalid).and_then(val)
+            let path = p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json");
+            let r = ShieldedGrantLedger::with_locked(path, |l| l.release_reservation(p.reservation_id, Utc::now())).map_err(FfiError::invalid)?.map_err(FfiError::invalid)?;
+            val(r)
         }
 
         // ---- Firewall & Security Profile ----

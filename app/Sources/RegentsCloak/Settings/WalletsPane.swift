@@ -183,7 +183,7 @@ struct WalletsPane: View {
                             BetaWalletNotice(includeZkAPILimit: true)
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("All Cloak wallets stay on this Mac only (never synced to iCloud).").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                HStack(spacing: 8) {
+                                TMFlowLayout(spacing: 8) {
                                     if settings.securityProfile == .privateCloud {
                                         Button { activeSheet = .crossRailBridge } label: { Label("Bridge…", systemImage: "arrow.left.arrow.right") }
                                             .buttonStyle(.cloakProminent).controlSize(.small)
@@ -198,7 +198,6 @@ struct WalletsPane: View {
                                     Button { activeSheet = .recovery } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
                                         .controlSize(.small).tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
                                     Button("Terms & Privacy") { activeSheet = .terms }.controlSize(.small)
-                                    Spacer(minLength: 0)
                                 }
                             }
                             if settings.securityProfile == .privateCloud {

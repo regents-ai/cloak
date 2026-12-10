@@ -1737,7 +1737,8 @@ impl Wallet {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         self.meta.used_ephemeral_addresses.push(format!("{addr:#x}"));
         self.meta.next_ephemeral_index = self.meta.next_ephemeral_index.max(idx.saturating_add(1));
-        self.push_ephemeral_vault(idx, checksummed.clone(), label, self.network.chain_id(), String::new(), "0".into(), String::new(), String::new(), None, now);
+        let vault_idx = self.push_ephemeral_vault(idx, checksummed.clone(), label, self.network.chain_id(), String::new(), "0".into(), String::new(), String::new(), None, now);
+        if let Some(v) = self.meta.ephemeral_vaults.get_mut(vault_idx) { v.status = "allocated_unfunded".to_owned(); v.activation_status = None; }
         self.persist_metadata_if_saved()?;
         Ok(crate::protocol::AllocatedEphemeralResponse { address_index: idx, address: checksummed, purpose })
     }
@@ -2459,13 +2460,14 @@ impl Wallet {
         for r in &self.meta.ephemeral_vaults {
             let should_poll = r.status != "swept"
                 && (self.network.is_test() || r.destination_chain_id == self.network.chain_id());
-            let (live_usdc_decimal, live_eth_decimal) =
+            let (live_usdc_decimal, live_eth_decimal, has_live_balance) =
                 if should_poll && let Ok(addr) = r.ephemeral_address.parse::<Address>() {
                     let (usdc, weth, eth) = self.read_ephemeral_balances_lenient(addr, at).await;
-                    (format_units_decimal(usdc, 6), format_units_decimal(eth.saturating_add(weth), 18))
+                    (format_units_decimal(usdc, 6), format_units_decimal(eth.saturating_add(weth), 18), usdc > 0 || weth > 0 || eth > 0)
                 } else {
-                    ("0".to_owned(), "0".to_owned())
+                    ("0".to_owned(), "0".to_owned(), false)
                 };
+            let effective_status = if r.status == "allocated_unfunded" && has_live_balance { "funded".to_owned() } else { r.status.clone() };
             vaults.push(EphemeralVaultStatus {
                 address_index: r.address_index,
                 ephemeral_address: r.ephemeral_address.clone(),
@@ -2480,7 +2482,7 @@ impl Wallet {
                 activation_tx_hash: r.activation_tx_hash.clone(),
                 activation_status: r.activation_status.clone(),
                 created_at_unix: r.created_at_unix,
-                status: r.status.clone(),
+                status: effective_status,
                 sweep_tx_hash: r.sweep_tx_hash.clone(),
             });
         }
@@ -3393,7 +3395,19 @@ impl Wallet {
         let pp = self.pp_live.as_mut().ok_or_else(|| {
             Failure::rejected("Switch to Base, Ethereum, or Sepolia for Privacy Pools v2.", "pp unsupported_chain")
         })?;
-        pp.execute(req, &signer, &rpc, report).await
+        let wd_info = pp.prepared_withdraw_info(&req.op_id);
+        let reply = pp.execute(req, &signer, &rpc, report).await?;
+        if let Some((rcpt, sym, amt)) = wd_info
+            && let Some(v) = self.meta.ephemeral_vaults.iter_mut().find(|v| v.status == "allocated_unfunded" && v.ephemeral_address.eq_ignore_ascii_case(&rcpt))
+        {
+            v.status = "funded".to_owned();
+            v.activation_status = Some("funded_ephemeral_only".to_owned());
+            v.token_symbol = sym;
+            v.funded_amount_decimal = amt;
+            v.funding_tx_hash = reply.tx_hash.clone();
+            let _ = self.persist_metadata_if_saved();
+        }
+        Ok(reply)
     }
 
     async fn privacy_pools_reconcile(

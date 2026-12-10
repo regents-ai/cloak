@@ -240,7 +240,7 @@ pub struct EphemeralVaultRecord {
     #[serde(default)]
     pub activation_status: Option<String>,
     pub created_at_unix: i64,
-    /// `"funded"`, `"activated"`, or `"swept"`.
+    /// `"allocated_unfunded"`, `"funded"`, `"activated"`, or `"swept"`.
     pub status: String,
     #[serde(default)]
     pub sweep_tx_hash: Option<String>,

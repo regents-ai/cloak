@@ -40,10 +40,14 @@ pub struct GuardrailReport {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct OfflineScheduleLeg { pub leg_index: usize, pub amount: String, pub wait_hours_from_prev: u32, pub note: String }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub struct OfflinePrivacySchedule { pub token_symbol: String, pub legs: Vec<OfflineScheduleLeg>, pub unshielded_remainder: Option<String>, pub total_wait_hours: u32 }
+pub struct OfflinePrivacySchedule {
+    pub token_symbol: String, pub legs: Vec<OfflineScheduleLeg>, pub unshielded_remainder: Option<String>, pub total_wait_hours: u32,
+    #[serde(default)] pub total_legs_needed: usize, #[serde(default)] pub truncated_cycles_note: Option<String>,
+}
 
 const DEFAULT_USD_BUCKETS: &[f64] = &[5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0];
 const DEFAULT_ETH_BUCKETS: &[f64] = &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 5.0];
+fn clip_label(raw: &str, max_chars: usize) -> String { let t = raw.trim(); if t.chars().count() <= max_chars { t.to_owned() } else { format!("{}…", t.chars().take(max_chars.saturating_sub(1)).collect::<String>()) } }
 
 pub fn format_asset_amount(val: f64, symbol: &str) -> String {
     let places = if matches!(symbol.trim().to_ascii_uppercase().as_str(), "ETH" | "WETH" | "ZEC" | "POL") { 4 } else { 2 };
@@ -80,7 +84,7 @@ pub fn evaluate_privacy_guardrails(input: &GuardrailInput) -> GuardrailReport {
     else if is_exit && !input.uses_relayer { bump(GuardrailSeverity::HighRisk, "self_eoa_gas_broadcast", "Self-broadcast exposes your public EOA".into(), "Paying exit gas from your public wallet links it on-chain. Use a relayer or pinned broadcaster.".into(), true); }
     if is_exit && input.action != GuardrailAction::Ragequit && let Some(rcpt) = input.recipient_address.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if input.own_deposit_address.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(rcpt)) { bump(GuardrailSeverity::HighRisk, "self_address_collision", "Withdrawing back to your deposit address".into(), "Exiting to your deposit EOA directly links deposit and withdrawal. Generate a fresh address.".into(), true); }
-        else if let Some(p) = input.known_personas.iter().find(|p| p.address.eq_ignore_ascii_case(rcpt)) { bump(GuardrailSeverity::HighRisk, "cross_persona_collision", format!("Destination is your {} wallet", p.label), format!("Withdrawing straight into {} links this exit to that Cloak persona. Use a fresh address.", p.label), true); }
+        else if let Some(p) = input.known_personas.iter().find(|p| p.address.eq_ignore_ascii_case(rcpt)) { let lbl = clip_label(&p.label, 40); bump(GuardrailSeverity::HighRisk, "cross_persona_collision", format!("Destination is your {lbl} wallet"), format!("Withdrawing straight into {lbl} links this exit to that Cloak persona. Use a fresh address."), true); }
     }
     let sug = matches!(input.action, GuardrailAction::Deposit | GuardrailAction::Withdraw | GuardrailAction::BridgeIn | GuardrailAction::FundAi).then(|| suggest_clean_bucket(input.amount, &sym, &input.pool_buckets, is_exit)).flatten();
     let crowd: u64 = input.pool_buckets.iter().filter(|b| (b.amount - input.amount).abs() <= (input.amount * 0.005).max(1e-9)).map(|b| if is_exit { b.exit_count.max(b.deposit_count) } else { b.deposit_count }).sum();
@@ -110,7 +114,8 @@ pub fn evaluate_privacy_guardrails(input: &GuardrailInput) -> GuardrailReport {
             min_int = inter;
             if age < 6 * 3600 || inter.is_some_and(|n| n < 15) {
                 wait_hours = Some(if age < 6 * 3600 { 12 } else { 24 });
-                bump(GuardrailSeverity::HighRisk, "cooldown_too_soon", format!("Withdrawing only {}h after depositing", age / 3600), format!("Recent deposit timing{} makes correlation easy. Wait 12–36h or 15+ newer deposits.", inter.map(|n| format!(" and only {n} newer deposits")).unwrap_or_default()), true);
+                let age_lbl = if age < 3600 { format!("{}m", (age / 60).max(1)) } else if age % 3600 >= 60 { format!("{}h {}m", age / 3600, (age % 3600) / 60) } else { format!("{}h", age / 3600) };
+                bump(GuardrailSeverity::HighRisk, "cooldown_too_soon", format!("Withdrawing only {age_lbl} after depositing"), format!("Recent deposit timing{} makes correlation easy. Wait 12–36h or 15+ newer deposits.", inter.map(|n| format!(" and only {n} newer deposits")).unwrap_or_default()), true);
             } else if age < 24 * 3600 { wait_hours = Some(24 - (age / 3600) as u32); bump(GuardrailSeverity::Caution, "cooldown_window", "Deposit is under 24 hours old".into(), "Waiting 24h+ with random jitter improves timing anonymity.".into(), false); }
         }
         let deps: BTreeSet<String> = input.own_deposits.iter().filter_map(|d| d.depositor_address.as_deref()).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect();
@@ -125,17 +130,21 @@ pub fn plan_offline_privacy_schedule(total: f64, symbol: &str, live: &[PoolBucke
     let pool = if live.is_empty() { default_buckets(&sym) } else { live.to_vec() };
     let mut denoms: Vec<f64> = pool.iter().filter(|b| b.amount > 0.0).map(|b| b.amount).collect();
     denoms.sort_by(|a, b| b.total_cmp(a)); denoms.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
-    let (mut rem, mut legs, mut total_wait) = (total.max(0.0), Vec::new(), 0u32);
+    let (mut rem, mut legs, mut total_wait, mut scheduled) = (total.max(0.0), Vec::new(), 0u32, 0.0_f64);
     let mut st = (seed_unix as u64).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     for &d in &denoms {
         while rem + 1e-9 >= d && legs.len() < 8 {
             st = st.wrapping_mul(6364136223846793005).wrapping_add(1);
             let wait = if legs.is_empty() { 0 } else { 6 + ((st >> 32) % 25) as u32 };
-            total_wait = total_wait.saturating_add(wait);
+            total_wait = total_wait.saturating_add(wait); scheduled += d;
             legs.push(OfflineScheduleLeg { leg_index: legs.len() + 1, amount: format_asset_amount(d, &sym), wait_hours_from_prev: wait, note: if legs.is_empty() { "Initial popular-bucket leg (fresh address)".into() } else { format!("Wait ~{wait}h with jitter before next leg") } });
             rem -= d;
         }
     }
     let eps = if matches!(sym.as_str(), "ETH" | "WETH") { 1e-4 } else { 0.005 };
-    OfflinePrivacySchedule { token_symbol: sym.clone(), legs, unshielded_remainder: (rem > eps).then(|| format!("{} {sym}", format_asset_amount(rem, &sym))), total_wait_hours: total_wait }
+    let (mut extra_legs, mut tail_rem) = (0usize, rem);
+    for &d in &denoms { if tail_rem + 1e-9 >= d { let k = ((tail_rem + 1e-9) / d).floor() as usize; extra_legs = extra_legs.saturating_add(k); tail_rem -= (k as f64) * d; } }
+    let total_legs_needed = legs.len().saturating_add(extra_legs);
+    let truncated_cycles_note = (extra_legs > 0).then(|| format!("Showing first {} legs ({} {sym}) of {} total legs (~{} cycles). Repeat across spaced cycles rather than leaving {} {sym} unshielded.", legs.len(), format_asset_amount(scheduled, &sym), total_legs_needed, total_legs_needed.div_ceil(8), format_asset_amount(rem, &sym)));
+    OfflinePrivacySchedule { token_symbol: sym.clone(), legs, unshielded_remainder: (tail_rem > eps).then(|| format!("{} {sym}", format_asset_amount(tail_rem, &sym))), total_wait_hours: total_wait, total_legs_needed, truncated_cycles_note }
 }

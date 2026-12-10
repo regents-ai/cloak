@@ -353,17 +353,29 @@ struct ShieldedPrivacyChecksCard: View {
     var body: some View {
         if !report.factors.isEmpty {
             VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
-                    let (label, tint): (String, Color) = switch report.linkabilityRisk {
-                        case .low: ("Low linkability risk", .green)
-                        case .medium: ("Medium linkability risk", .orange)
-                        case .high: ("High linkability risk", .red)
+                let (label, tint): (String, Color) = switch report.linkabilityRisk {
+                    case .low: ("Low linkability risk", .green)
+                    case .medium: ("Medium linkability risk", .orange)
+                    case .high: ("High linkability risk", .red)
+                }
+                let waitLabel = report.recommendedWaitHours.map { $0 >= 48 ? "Wait ~\($0 / 24)d+" : "Wait ~\($0)h+" }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        ShieldedWalletPill(words: label, color: tint).fixedSize()
+                        if let waitLabel { ShieldedWalletPill(words: waitLabel, color: .orange).fixedSize() }
+                        Spacer(minLength: 6)
+                        if let safe = report.suggestedSafeAmount, let onSelectAmount {
+                            Button("Snap to \(safe) \(report.tokenSymbol)") { onSelectAmount(safe) }.buttonStyle(.cloakPush).controlSize(.mini).fixedSize()
+                        }
                     }
-                    ShieldedWalletPill(words: label, color: tint)
-                    if let wait = report.recommendedWaitHours { ShieldedWalletPill(words: "Wait ~\(wait)h+", color: .orange) }
-                    Spacer(minLength: 4)
-                    if let safe = report.suggestedSafeAmount, let onSelectAmount {
-                        Button("Snap to \(safe) \(report.tokenSymbol)") { onSelectAmount(safe) }.buttonStyle(.cloakPush).controlSize(.mini)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            ShieldedWalletPill(words: label, color: tint).fixedSize()
+                            if let waitLabel { ShieldedWalletPill(words: waitLabel, color: .orange).fixedSize() }
+                        }
+                        if let safe = report.suggestedSafeAmount, let onSelectAmount {
+                            Button("Snap to \(safe) \(report.tokenSymbol)") { onSelectAmount(safe) }.buttonStyle(.cloakPush).controlSize(.mini).fixedSize()
+                        }
                     }
                 }
                 ForEach(report.factors) { row in

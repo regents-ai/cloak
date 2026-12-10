@@ -898,6 +898,11 @@ impl PrivacyPoolsLiveSession {
         Ok(plan)
     }
 
+    pub fn prepared_withdraw_info(&self, op_id: &str) -> Option<(String, String, String)> {
+        let p = &self.prepared.get(op_id)?.plan;
+        (p.kind == PrivacyPoolsOpKind::RelayedWithdraw).then(|| Some((p.recipient.clone()?, p.asset_symbol.clone(), p.amount_decimal.clone()))).flatten()
+    }
+
     pub async fn execute(
         &mut self,
         req: &PrivacyPoolsExecuteRequest,

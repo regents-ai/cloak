@@ -148,7 +148,7 @@ final class ShieldedWallet {
     private(set) var visit = 0
     struct PendingShieldDeposit: Equatable, Sendable { let rail: PrivateDepositRailChoice; let network: ShieldedWalletNetwork; let symbol: String; let amount: String }
     var pendingShieldDeposit: PendingShieldDeposit?
-    struct PendingPrivateFund: Equatable, Sendable { let network: ShieldedWalletNetwork; let target: String }
+    struct PendingPrivateFund: Equatable, Sendable { let network: ShieldedWalletNetwork; let target: String; let createdAt: Date = .now }
     var pendingPrivateFund: PendingPrivateFund?
 
     private static let idleLockSeconds: TimeInterval = 3_600
@@ -253,8 +253,13 @@ final class ShieldedWallet {
     var online: Bool { transportDecision != .offline }
     var isTorLocked: Bool { securityProfile == .anonCloud }
     var torPID: pid_t? { tor?.isRunning == true ? tor?.pid : nil }
+    var isTransportOffline: Bool { !online || (transportDecision == .torRequired && torPosture != .connected) }
     var phase2TransportPosture: ShieldedTransportPosture {
-        switch transportDecision { case .torRequired: .tor; case .directClearnetOptIn: .directClearnet; case .offline: .init(viaTor: true, label: "Offline (Local only)") }
+        switch transportDecision {
+        case .torRequired: torPosture == .connected ? .tor : .init(viaTor: false, label: torPosture == .bootstrapping ? "Tor connecting…" : "Tor offline")
+        case .directClearnetOptIn: .directClearnet
+        case .offline: .init(viaTor: false, label: "Offline (Local only)")
+        }
     }
     var liveDataSource: ShieldedWalletLiveDataSource { ShieldedWalletLiveDataSource(wallet: self) }
 
@@ -616,7 +621,7 @@ final class ShieldedWallet {
         try await engine().privacyPoolsPhase2Plan(req)
     }
     func knownPersonaAddresses() -> [KnownPersonaAddress] {
-        CloakFundedWalletsStore.shared.allSources.compactMap { s in s.address.map { KnownPersonaAddress(label: s.label, address: $0) } }
+        CloakFundedWalletsStore.shared.knownPersonaAddresses()
     }
     func resolveEnsOverTor(name: String) async throws -> ShieldedResolvedEnsRecord {
         guard online else { throw ShieldedWalletProblem.offline }

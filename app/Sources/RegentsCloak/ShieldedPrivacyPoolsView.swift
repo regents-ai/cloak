@@ -505,7 +505,7 @@ private struct PrivacyPoolsOperationSheet: View {
     private var currentPrivacyReport: PoolAdviceReport {
         let sym = activeSymbolForReport, activeNotes = state.notes.filter { $0.assetSymbol.caseInsensitiveCompare(sym) == .orderedSame && $0.status != .spent && $0.status != .ragequitExited }
         let ownDeps = activeNotes.compactMap { ShieldedDecimalParser.parsePositiveAmount($0.amountDecimal) }, ownSigs = activeNotes.compactMap { n in ShieldedDecimalParser.parsePositiveAmount(n.amountDecimal).map { OwnDepositSignal(amount: $0, timestampUnix: n.createdAtUnix) } }
-        return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: kind == .deposit, isPrivateTransfer: kind == .privateTransfer, usesRelayerOrBroadcaster: kind != .ragequitPublicExit && kind != .deposit, isRagequit: kind == .ragequitPublicExit, tokenSymbol: sym, amountDecimal: kind == .ragequitPublicExit ? (activeRagequitNote?.amountDecimal ?? amountText) : amountText, availableBalanceDecimal: kind == .deposit ? nil : state.spendableByAsset[sym], poolSnapshot: wallet.privacyPoolsPoolSnapshot ?? state.poolStats, ownDepositAmounts: ownDeps, ownDepositSignals: ownSigs, recipientAddress: kind == .relayedWithdraw ? recipient : nil, ownDepositAddress: opened.publicAddress, knownPersonas: wallet.knownPersonaAddresses(), viaTor: wallet.phase2TransportPosture.viaTor, aspLeafCount: state.aspLeafCount)
+        return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: kind == .deposit, isPrivateTransfer: kind == .privateTransfer, usesRelayerOrBroadcaster: kind != .ragequitPublicExit && kind != .deposit, isRagequit: kind == .ragequitPublicExit, tokenSymbol: sym, amountDecimal: kind == .ragequitPublicExit ? (activeRagequitNote?.amountDecimal ?? amountText) : amountText, availableBalanceDecimal: kind == .deposit ? nil : state.spendableByAsset[sym], poolSnapshot: wallet.privacyPoolsPoolSnapshot ?? state.poolStats, ownDepositAmounts: ownDeps, ownDepositSignals: ownSigs, recipientAddress: kind == .relayedWithdraw ? recipient : nil, ownDepositAddress: opened.publicAddress, knownPersonas: wallet.knownPersonaAddresses(), viaTor: wallet.phase2TransportPosture.viaTor, isOffline: wallet.isTransportOffline, aspLeafCount: state.aspLeafCount)
     }
 
     var body: some View {
@@ -640,15 +640,18 @@ private struct PrivacyPoolsOperationSheet: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(preparing)
                 Button(preparing ? "Quoting…" : "Review quote") { Task { await runPrepare() } }
                     .buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
-                    .disabled(!wallet.online || preparing
+                    .disabled(!wallet.online || preparing || allocatingFresh
                         || (kind != .ragequitPublicExit && amountText.trimmingCharacters(in: .whitespaces).isEmpty)
                         || ((kind == .relayedWithdraw || kind == .privateTransfer) && recipient.trimmingCharacters(in: .whitespaces).isEmpty)
                         || (kind != .ragequitPublicExit && currentPrivacyReport.requiresExplicitAck && !privacyRiskAck))
             }
         }
         .interactiveDismissDisabled(executing || preparing)
-        .onChange(of: wallet.network) { plan = nil; ragequitAck = false; if !executing { dismiss() } }
-        .onChange(of: selectedRouteId) { errorMessage = nil }
+        .onChange(of: wallet.network) { plan = nil; ragequitAck = false; privacyRiskAck = false; if !executing { dismiss() } }
+        .onChange(of: selectedRouteId) { errorMessage = nil; privacyRiskAck = false }
+        .onChange(of: amountText) { privacyRiskAck = false }
+        .onChange(of: recipient) { privacyRiskAck = false; if !allocatingFresh { resolvedEnsNote = nil } }
+        .task { await CloakFundedWalletsStore.shared.ensureLocalPersonaAddressesLoaded() }
         .task(id: plan?.opId) {
             guard plan != nil else { return }
             while !Task.isCancelled {
@@ -726,11 +729,12 @@ struct ShieldedPPv2CloudWorkFunderView: View {
     }
     @State private var target: Target = .venice; @State private var amount = "25"; @State private var ephemeral: AllocatedEphemeralRecipient?
     @State private var phase2Plan: PrivacyPoolsPhase2PlanReply?; @State private var prepared: PrivacyPoolsPreparedPlan?; @State private var executed: PrivacyPoolsExecutedReply?
-    @State private var riskAck = false; @State private var busy = false; @State private var errorMsg: String?; @State private var plannerAmt = ""; @State private var schedule: OfflinePrivacySchedule?
+    @State private var riskAck = false; @State private var busy = false; @State private var errorMsg: String?; @State private var plannerAmt = ""; @State private var plannerError: String?
+    @State private var schedule: OfflinePrivacySchedule?; @State private var prepareGen = 0; @State private var nowUnix = Int64(Date().timeIntervalSince1970)
     private var targetsForNetwork: [Target] { wallet.network == .base ? [.venice, .surplus, .openGradient, .taskmarketRequester] : [.zkapi] }
     private var liveReport: PoolAdviceReport {
         let pp = wallet.privacyPoolsState, sigs = (pp?.notes ?? []).filter { $0.assetSymbol.caseInsensitiveCompare(target.asset) == .orderedSame && $0.status != .spent && $0.status != .ragequitExited }.compactMap { n in ShieldedDecimalParser.parsePositiveAmount(n.amountDecimal).map { OwnDepositSignal(amount: $0, timestampUnix: n.createdAtUnix) } }
-        return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: false, isPrivateTransfer: false, usesRelayerOrBroadcaster: true, isRagequit: false, tokenSymbol: target.asset, amountDecimal: amount, availableBalanceDecimal: pp?.spendableByAsset[target.asset], poolSnapshot: wallet.privacyPoolsPoolSnapshot ?? pp?.poolStats, ownDepositSignals: sigs, recipientAddress: ephemeral?.address, ownDepositAddress: opened.publicAddress, knownPersonas: wallet.knownPersonaAddresses(), viaTor: wallet.phase2TransportPosture.viaTor, aspLeafCount: pp?.aspLeafCount)
+        return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: false, isPrivateTransfer: false, usesRelayerOrBroadcaster: true, isRagequit: false, tokenSymbol: target.asset, amountDecimal: amount, availableBalanceDecimal: pp?.spendableByAsset[target.asset], poolSnapshot: wallet.privacyPoolsPoolSnapshot ?? pp?.poolStats, ownDepositSignals: sigs, recipientAddress: ephemeral?.address, ownDepositAddress: opened.publicAddress, knownPersonas: wallet.knownPersonaAddresses(), viaTor: wallet.phase2TransportPosture.viaTor, isOffline: wallet.isTransportOffline, aspLeafCount: pp?.aspLeafCount)
     }
     var body: some View {
         Form {
@@ -738,55 +742,102 @@ struct ShieldedPPv2CloudWorkFunderView: View {
             Section("Live Privacy Pools v2 → Cloud & Work Funding") {
                 Picker("Destination", selection: $target) { ForEach(targetsForNetwork) { Text($0.title).tag($0) } }.pickerStyle(.menu)
                 Text(target.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) { ForEach(target.presets, id: \.self) { p in Button("\(p) \(target.asset)") { amount = p; clearQuote() }.controlSize(.small).buttonStyle(amount == p ? .cloakProminent : .cloakPush) }; Spacer() }
-                LabeledContent("Amount (\(target.asset))") { TextField("", text: $amount, prompt: Text(target.presets[0])).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 120).onChange(of: amount) { clearQuote() } }
+                TMFlowLayout(spacing: 6) { ForEach(target.presets, id: \.self) { p in Button("\(p) \(target.asset)") { amount = p; clearQuote() }.controlSize(.small).buttonStyle(amount == p ? .cloakProminent : .cloakPush) } }
+                LabeledContent("Amount (\(target.asset))") { TextField("", text: $amount, prompt: Text(target.presets[0])).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit().frame(minWidth: 110, maxWidth: 180).onChange(of: amount) { clearQuote() } }
                 if let eph = ephemeral { LabeledContent("Fresh one-time EOA (#\(eph.addressIndex))") { ShieldedWalletAddress(address: eph.address, sensitive: false) } }
-                if let p2 = phase2Plan { Label("Phase 2 x402 verified (\(ShieldedWalletAddress.short(p2.planSha256))) · Zero ETH on ephemeral EOA", systemImage: "checkmark.shield").font(.caption).foregroundStyle(.green).tip(p2.honestScopeNote) }
+                if let p2 = phase2Plan { Label("Phase 2 x402 verified (\(ShieldedWalletAddress.short(p2.planSha256))) · Zero ETH on ephemeral EOA", systemImage: "checkmark.shield").font(.caption).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true).tip(p2.honestScopeNote) }
+                if let plan = prepared {
+                    let rem = max(0, plan.expiresAtUnix - nowUnix)
+                    LabeledContent("Quote expires") { Text(rem == 0 ? "Expired — click Back to refresh" : (rem >= 60 ? "In \(rem / 60)m \(rem % 60)s" : "In \(rem)s")).monospacedDigit().foregroundStyle(rem == 0 ? .red : .secondary) }
+                }
                 ShieldedPrivacyChecksCard(report: liveReport) { amount = $0; clearQuote() }
                 if liveReport.requiresExplicitAck { Toggle("I understand this exit has high linkability risk and still want to proceed.", isOn: $riskAck).font(.caption).foregroundStyle(.orange).toggleStyle(.checkbox) }
                 if let errorMsg { ShieldedWalletProblemText(message: errorMsg) }
-                if let ex = executed { Label("Funded over isolated Tor circuit · tx \(ShieldedWalletAddress.short(ex.txHash))", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green) }
-                HStack {
-                    if busy { ProgressView().controlSize(.small) }; Spacer()
-                    if let plan = prepared { Button("Back") { prepared = nil; phase2Plan = nil }.disabled(busy); Button("Confirm & Fund with Touch ID") { Task { await runExecute(plan) } }.buttonStyle(.cloakProminent).disabled(!wallet.online || busy) }
-                    else { Button("Prepare Private Funding") { Task { await runPrepare() } }.buttonStyle(.cloakProminent).disabled(!wallet.online || busy || (liveReport.requiresExplicitAck && !riskAck)) }
+                if let ex = executed { Label("Funded over isolated Tor circuit · tx \(ShieldedWalletAddress.short(ex.txHash))", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { funderActions }
+                    VStack(alignment: .trailing, spacing: 6) { funderActions }.frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             Section("Offline Split & Delay Planner (Zero-Network)") {
                 HStack(spacing: 8) {
-                    TextField("", text: $plannerAmt, prompt: Text(target.isBase ? "e.g. 362.45 USDC" : "e.g. 0.378 ETH")).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
-                    Button("Plan Clean Legs") { schedule = ShieldedPoolAdvisor.planOfflineSchedule(totalDecimal: plannerAmt, tokenSymbol: target.asset, snapshot: wallet.privacyPoolsPoolSnapshot ?? wallet.privacyPoolsState?.poolStats) }.controlSize(.small).buttonStyle(.cloakPush)
+                    TextField("", text: $plannerAmt, prompt: Text(target.isBase ? "e.g. 362.45 USDC" : "e.g. 0.378 ETH")).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit().onChange(of: plannerAmt) { plannerError = nil }
+                    Button("Plan Clean Legs") { runOfflinePlanner() }.controlSize(.small).buttonStyle(.cloakPush).fixedSize()
                 }
+                if let plannerError { Text(plannerError).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                 if let s = schedule {
-                    ForEach(s.legs) { leg in HStack { Text("Leg \(leg.id): \(leg.amount) \(s.tokenSymbol)").font(.caption.monospacedDigit().weight(.medium)); Spacer(); Text(leg.note).font(.caption2).foregroundStyle(.secondary) } }
-                    if let rem = s.remainderText { Text("Leave \(rem) unshielded or as shielded change to avoid unique-amount fingerprinting.").font(.caption).foregroundStyle(.orange) }
+                    ForEach(s.legs) { leg in
+                        ViewThatFits(in: .horizontal) {
+                            HStack { Text("Leg \(leg.id): \(leg.amount) \(s.tokenSymbol)").font(.caption.monospacedDigit().weight(.medium)).fixedSize(); Spacer(minLength: 8); Text(leg.note).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                            VStack(alignment: .leading, spacing: 2) { Text("Leg \(leg.id): \(leg.amount) \(s.tokenSymbol)").font(.caption.monospacedDigit().weight(.medium)); Text(leg.note).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                        }
+                    }
+                    if let cyc = s.truncatedCyclesNote { Text(cyc).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    if let rem = s.remainderText { Text("Leave \(rem) unshielded or as shielded change to avoid unique-amount fingerprinting.").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                 }
             }
         }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
-        .onAppear { applyInitialTarget() }.onChange(of: wallet.network) { applyInitialTarget(); clearQuote() }.onChange(of: target) { amount = target.presets[min(1, target.presets.count - 1)]; clearQuote() }
+        .onAppear { applyInitialTarget() }.task { await CloakFundedWalletsStore.shared.ensureLocalPersonaAddressesLoaded() }
+        .onChange(of: wallet.pendingPrivateFund) { _, _ in applyInitialTarget() }
+        .onChange(of: wallet.network) { ephemeral = nil; applyInitialTarget(); clearQuote() }
+        .onChange(of: target) { ephemeral = nil; amount = target.presets[min(1, target.presets.count - 1)]; clearQuote() }
+        .task(id: prepared?.opId) { guard prepared != nil else { return }; while !Task.isCancelled { nowUnix = Int64(Date().timeIntervalSince1970); try? await Task.sleep(for: .seconds(1)) } }
+    }
+    @ViewBuilder private var funderActions: some View {
+        if busy { ProgressView().controlSize(.small) }
+        Spacer(minLength: 0)
+        if let plan = prepared {
+            let expired = nowUnix >= plan.expiresAtUnix
+            Button("Back") { prepared = nil; phase2Plan = nil; errorMsg = nil }.disabled(busy)
+            Button("Confirm & Fund with Touch ID") { Task { await runExecute(plan) } }.buttonStyle(.cloakProminent).disabled(!wallet.online || wallet.isTransportOffline || busy || expired)
+        } else {
+            Button("Prepare Private Funding") { Task { await runPrepare() } }.buttonStyle(.cloakProminent).disabled(!wallet.online || wallet.isTransportOffline || busy || (liveReport.requiresExplicitAck && !riskAck))
+        }
     }
     private func applyInitialTarget() {
-        if let req = wallet.pendingPrivateFund { wallet.pendingPrivateFund = nil; target = ["surplus": .surplus, "opengradient": .openGradient, "taskmarket_requester": .taskmarketRequester, "zkapi": .zkapi][req.target] ?? .venice }
-        else if !targetsForNetwork.contains(target), let first = targetsForNetwork.first { target = first }
+        if let req = wallet.pendingPrivateFund {
+            wallet.pendingPrivateFund = nil
+            if Date().timeIntervalSince(req.createdAt) <= 120 { target = ["surplus": .surplus, "opengradient": .openGradient, "taskmarket_requester": .taskmarketRequester, "zkapi": .zkapi][req.target] ?? .venice }
+        } else if !targetsForNetwork.contains(target), let first = targetsForNetwork.first { target = first }
     }
-    private func clearQuote() { prepared = nil; phase2Plan = nil; executed = nil; errorMsg = nil }
+    private func clearQuote() { prepareGen += 1; prepared = nil; phase2Plan = nil; executed = nil; errorMsg = nil; riskAck = false }
+    private func runOfflinePlanner() {
+        plannerError = nil; schedule = nil
+        let trimmed = plannerAmt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count <= 32, let parsed = ShieldedDecimalParser.parsePositiveAmount(trimmed) else { plannerError = "Enter a positive \(target.asset) amount to plan clean legs."; return }
+        guard parsed <= Decimal(10_000_000_000) else { plannerError = "Amount exceeds planner limit."; return }
+        let s = ShieldedPoolAdvisor.planOfflineSchedule(totalDecimal: trimmed, tokenSymbol: target.asset, snapshot: wallet.privacyPoolsPoolSnapshot ?? wallet.privacyPoolsState?.poolStats)
+        if let s, !s.legs.isEmpty { schedule = s } else { plannerError = "Amount is below the smallest common \(target.asset) bucket." }
+    }
     private func runPrepare() async {
         guard let mainEoa = opened.publicAddress else { errorMsg = "Unlock Private Funds first."; return }
-        busy = true; errorMsg = nil; defer { busy = false }
+        let trimmedAmt = amount.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedAmt.count <= 32, let dec = ShieldedDecimalParser.parsePositiveAmount(trimmedAmt), dec <= Decimal(10_000_000_000) else { errorMsg = "Enter a valid positive \(target.asset) amount."; return }
+        prepareGen += 1; let gen = prepareGen; let startNet = wallet.network; let startTarget = target
+        busy = true; errorMsg = nil; defer { if prepareGen == gen { busy = false } }
         do {
-            let eph = try await wallet.allocateEphemeralRecipient(purpose: target.rawValue, destinationLabel: target.title); ephemeral = eph
-            if (target == .venice || target == .surplus), let dec = ShieldedDecimalParser.parsePositiveAmount(amount) {
-                let micros = UInt64(truncating: NSDecimalNumber(decimal: dec * 1_000_000))
-                let payTo = (try? await (target == .venice ? VeniceWalletKeychain.address() : SurplusWalletKeychain.address())) ?? "0x0000000000000000000000000000000000000001"
-                if payTo.caseInsensitiveCompare(mainEoa) != .orderedSame && payTo.caseInsensitiveCompare(eph.address) != .orderedSame {
-                    phase2Plan = try? await wallet.buildPrivacyPoolsPhase2Plan(PrivacyPoolsPhase2PlanRequest(opId: "p2-\(UUID().uuidString.prefix(8))", target: target == .venice ? "venice_base_usdc" : "surplus_base_usdc", scheme: target == .venice ? "exact_eip3009" : "upto_permit2", mainEoaAddress: mainEoa, freshEphemeralAddress: eph.address, ephemeralIndex: eph.addressIndex, usedEphemeralAddresses: [], payToAddress: payTo, facilitatorAddress: nil, ppUsdcSharesRaw: micros, liveExchangeRateMicroUsdcPerShare: 1_000_000, maxSlippageBps: 100, x402AmountMicroUsdc: micros, maxTurnCapMicroUsdc: max(micros, 250_000), timeoutSeconds: 300, hasUnsettledX402Guard: false, baseProductionCeremonyVerified: wallet.privacyPoolsState?.verifierCodehashVerified ?? true))
-                }
+            let eph: AllocatedEphemeralRecipient = if let existing = ephemeral { existing } else { try await wallet.allocateEphemeralRecipient(purpose: startTarget.rawValue, destinationLabel: startTarget.title) }
+            guard prepareGen == gen, wallet.network == startNet, target == startTarget else { return }
+            ephemeral = eph
+            if startTarget == .venice || startTarget == .surplus {
+                guard let pp = wallet.privacyPoolsState, pp.verifierCodehashVerified else { errorMsg = "Sync Privacy Pools v2 and verify verifier codehash before preparing a Phase 2 x402 handoff."; return }
+                var scaled = dec * Decimal(1_000_000), rounded = Decimal(0); NSDecimalRound(&rounded, &scaled, 0, .down)
+                let micros = NSDecimalNumber(decimal: rounded).uint64Value
+                guard micros > 0 else { errorMsg = "Amount must be at least 0.000001 USDC."; return }
+                guard let payTo = try? await (startTarget == .venice ? VeniceWalletKeychain.address() : SurplusWalletKeychain.address()), !payTo.isEmpty else { errorMsg = "Configure your \(startTarget == .venice ? "Venice" : "Surplus") wallet first."; return }
+                let used = wallet.ephemeralVaults.map(\.ephemeralAddress).filter { $0.caseInsensitiveCompare(eph.address) != .orderedSame }
+                let p2 = try await wallet.buildPrivacyPoolsPhase2Plan(PrivacyPoolsPhase2PlanRequest(opId: "p2-\(UUID().uuidString.prefix(8))", target: startTarget == .venice ? "venice_base_usdc" : "surplus_base_usdc", scheme: startTarget == .venice ? "exact_eip3009" : "upto_permit2", mainEoaAddress: mainEoa, freshEphemeralAddress: eph.address, ephemeralIndex: eph.addressIndex, usedEphemeralAddresses: used, payToAddress: payTo, facilitatorAddress: nil, ppUsdcSharesRaw: micros, liveExchangeRateMicroUsdcPerShare: 1_000_000, maxSlippageBps: 100, x402AmountMicroUsdc: micros, maxTurnCapMicroUsdc: max(micros, 250_000), timeoutSeconds: 300, hasUnsettledX402Guard: false, baseProductionCeremonyVerified: pp.verifierCodehashVerified))
+                guard prepareGen == gen, wallet.network == startNet, target == startTarget else { return }
+                phase2Plan = p2
             }
-            prepared = try await wallet.preparePrivacyPools(PrivacyPoolsPrepareRequest(kind: .relayedWithdraw, assetSymbol: target.asset, amountDecimal: amount.trimmingCharacters(in: .whitespacesAndNewlines), recipient: eph.address, noteCommitment: nil, preferYieldRoute: target.isBase))
-        } catch { errorMsg = ShieldedWallet.message(for: error) }
+            let prep = try await wallet.preparePrivacyPools(PrivacyPoolsPrepareRequest(kind: .relayedWithdraw, assetSymbol: startTarget.asset, amountDecimal: trimmedAmt, recipient: eph.address, noteCommitment: nil, preferYieldRoute: startTarget.isBase))
+            guard prepareGen == gen, wallet.network == startNet, target == startTarget else { return }
+            nowUnix = Int64(Date().timeIntervalSince1970); prepared = prep
+        } catch { if prepareGen == gen { errorMsg = ShieldedWallet.message(for: error) } }
     }
     private func runExecute(_ plan: PrivacyPoolsPreparedPlan) async {
+        guard nowUnix < plan.expiresAtUnix else { errorMsg = "Quote expired — click Back to refresh."; return }
         busy = true; errorMsg = nil; defer { busy = false }
-        do { executed = try await wallet.executePrivacyPools(plan, explicitRagequitAck: false); prepared = nil } catch { errorMsg = ShieldedWallet.message(for: error) }
+        do { executed = try await wallet.executePrivacyPools(plan, explicitRagequitAck: false); prepared = nil; ephemeral = nil } catch { errorMsg = ShieldedWallet.message(for: error) }
     }
 }

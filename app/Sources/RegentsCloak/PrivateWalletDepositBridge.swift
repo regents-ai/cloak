@@ -23,8 +23,26 @@ struct CloakFundedSourceWallet: Identifiable, Equatable, Sendable {
 
 @MainActor @Observable final class CloakFundedWalletsStore {
     static let shared = CloakFundedWalletsStore()
-    private(set) var allSources: [CloakFundedSourceWallet] = []; private(set) var isScanning = false; private(set) var lastCheckedAt: Date?
+    private(set) var allSources: [CloakFundedSourceWallet] = []; private(set) var localPersonas: [KnownPersonaAddress] = []; private(set) var isScanning = false; private(set) var lastCheckedAt: Date?
     var fundedSources: [CloakFundedSourceWallet] { allSources.filter(\.hasNonZeroBalance) }
+    func knownPersonaAddresses() -> [KnownPersonaAddress] {
+        var seen = Set<String>(), out: [KnownPersonaAddress] = []
+        for p in allSources.compactMap({ s in s.address.map { KnownPersonaAddress(label: s.label, address: $0) } }) + localPersonas {
+            if seen.insert(p.address.lowercased()).inserted { out.append(p) }
+        }
+        return out
+    }
+    func ensureLocalPersonaAddressesLoaded() async {
+        guard localPersonas.isEmpty else { return }
+        let dataDir = Launch.layout.support.path
+        let tmAddr: String? = await Task.detached(priority: .utility) { struct R: Encodable { let dataDir: String }; let s: TMSnapshot? = try? CloakFFI.invoke("taskmarket.snapshot", params: R(dataDir: dataDir)); return s?.walletStatus?.walletAddress ?? s?.config.wallet.walletAddress }.value
+        var found: [KnownPersonaAddress] = []
+        if let tmAddr, !tmAddr.isEmpty { found.append(.init(label: "Taskmarket · Base", address: tmAddr)) }
+        if let v = try? await VeniceWalletKeychain.address(), !v.isEmpty { found.append(.init(label: "Venice · Base", address: v)) }
+        if let s = try? await SurplusWalletKeychain.address(), !s.isEmpty { found.append(.init(label: "Surplus · Base", address: s)) }
+        if let og = try? await OpenGradientWalletKeychain.address(), !og.isEmpty { found.append(.init(label: "OpenGradient · Base", address: og)) }
+        localPersonas = found
+    }
     func refresh(settings: AppSettings = .standard, supervisor: Supervisor = Launch.supervisor) async {
         guard !isScanning else { return }; isScanning = true; defer { isScanning = false }
         let torSocket = supervisor.torSocket, profileRaw = settings.securityProfile.rawValue, dataDir = Launch.layout.support.path
@@ -60,7 +78,14 @@ struct SendToPrivateWalletSheet: View {
     @State private var busy = false; @State private var statusMessage: String?; @State private var errorMessage: String?; @State private var completedTxRef: String?; @State private var completedShield: ShieldedWallet.PendingShieldDeposit?
     @State private var freshDarkbloomDest: String?; @State private var allocatingDarkbloom = false
 
-    private var activeSource: CloakFundedSourceWallet? { fundedStore.allSources.first(where: { $0.id == selectedSourceID }) ?? fundedStore.allSources.first(where: { $0.kind == initialSourceKind }) ?? fundedStore.allSources.first }
+    private var selectableSources: [CloakFundedSourceWallet] {
+        var list = fundedStore.allSources
+        if initialSourceKind == .darkbloom && !list.contains(where: { $0.kind == .darkbloom }) {
+            list.insert(CloakFundedSourceWallet(id: "darkbloom-payout", kind: .darkbloom, category: "Work", label: "Darkbloom · Payout Balance", address: nil, stableMicroUsd: 0, nativeWei: "0"), at: 0)
+        }
+        return list
+    }
+    private var activeSource: CloakFundedSourceWallet? { selectableSources.first(where: { $0.id == selectedSourceID }) ?? selectableSources.first(where: { $0.kind == initialSourceKind }) ?? selectableSources.first }
     private var needsGaslessFallback: Bool { rail == .privacyPoolsV2 && asset == "USDC" && activeSource != nil && activeSource?.kind != .darkbloom && activeSource?.hasBaseEthGas == false }
     private var willUseRelayPermit: Bool { rail == .railgun || (needsGaslessFallback && useGaslessEthPPv2) }
     private var profileAllowed: Bool { settings.securityProfile != .localOnly }
@@ -74,33 +99,43 @@ struct SendToPrivateWalletSheet: View {
     }
 
     var body: some View {
-        ActionSheetChrome(title: "Send to Private Wallet", subtitle: "Move Work or Cloud earnings into Cloak Private Funds strictly over Tor.", symbol: "lock.shield.fill", width: 600, height: 710) {
+        ActionSheetChrome(title: "Send to Private Wallet", subtitle: "Move Work or Cloud earnings into Cloak Private Funds strictly over Tor.", symbol: "lock.shield.fill", width: 600, minWidth: 320, height: 710) {
             Form {
                 Section("Privacy & Tor Gate (Required)") {
-                    guardRow("Security profile", ok: profileAllowed, detail: profileAllowed ? settings.securityProfile.title : "Blocked by Local only") { Button("Open Settings") { AppDelegate.current?.showSettings(on: .general) }.controlSize(.small) }
-                    guardRow("Tor isolation", ok: torReady, detail: torReady ? "Tor active · isolated circuits" : (!settings.tokenTor || shielded.allowDirectWithoutTor ? "Tor must be ON (clearnet blocked)" : "Cloak Tor not running")) { Button("Turn On Tor & Start") { settings.tokenTor = true; shielded.allowDirectWithoutTor = false; _ = supervisor.send(.start) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!profileAllowed) }
-                    guardRow("Private Funds vault", ok: settings.anonFundsTermsAccepted && privateDest != nil, detail: privateDest.map { "Ready (\(ShieldedWalletAddress.short($0)))" } ?? (!settings.anonFundsTermsAccepted ? "Accept Private Funds Beta Terms first" : "Open & unlock Private Funds first")) { Button("Open Private Funds") { closeAndOpenPrivate(prefill: nil) }.controlSize(.small) }
+                    if guardsReady {
+                        Label("All privacy gates verified · \(settings.securityProfile.title) · Isolated Tor · Vault ready", systemImage: "checkmark.shield.fill").font(.caption).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        guardRow("Security profile", ok: profileAllowed, detail: profileAllowed ? settings.securityProfile.title : "Blocked by Local only") { Button("Open Settings") { AppDelegate.current?.showSettings(on: .general) }.controlSize(.small) }
+                        guardRow("Tor isolation", ok: torReady, detail: torReady ? "Tor active · isolated circuits" : (!settings.tokenTor || shielded.allowDirectWithoutTor ? "Tor must be ON (clearnet blocked)" : "Cloak Tor not running")) { Button("Turn On Tor & Start") { settings.tokenTor = true; shielded.allowDirectWithoutTor = false; _ = supervisor.send(.start) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!profileAllowed) }
+                        guardRow("Private Funds vault", ok: settings.anonFundsTermsAccepted && privateDest != nil, detail: privateDest.map { "Ready (\(ShieldedWalletAddress.short($0)))" } ?? (!settings.anonFundsTermsAccepted ? "Accept Private Funds Beta Terms first" : "Open & unlock Private Funds first")) { Button("Open Private Funds") { closeAndOpenPrivate(prefill: nil) }.controlSize(.small) }
+                    }
                 }
                 Section("Private Destination Rail") {
-                    Picker("Private Rail", selection: $rail) { ForEach(PrivateDepositRailChoice.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+                    ViewThatFits(in: .horizontal) {
+                        Picker("Private Rail", selection: $rail) { ForEach(PrivateDepositRailChoice.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                        Picker("Private Rail", selection: $rail) { ForEach(PrivateDepositRailChoice.allCases) { Text($0.shortTitle).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+                    }
                     Text(rail.subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let dest = privateDest { LabeledContent("Private Funds 0x deposit") { ShieldedWalletAddress(address: dest, sensitive: false, copyLabel: "Copy deposit address") } }
                 }
                 Section("Source Wallet & Amount") {
-                    if fundedStore.allSources.isEmpty && initialSourceKind == .darkbloom { darkbloomGuideRow }
-                    else {
-                        if !fundedStore.allSources.isEmpty { LabeledContent("From") { HStack(spacing: 8) { Picker("From", selection: $selectedSourceID) { ForEach(fundedStore.allSources) { w in Text("\(w.label) (\(w.balanceSummary))").tag(w.id) } }.pickerStyle(.menu).labelsHidden(); if fundedStore.isScanning { ProgressView().controlSize(.small) } else { Button { Task { await fundedStore.refresh() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).help("Refresh balances over Tor") } } } }
-                        if activeSource?.kind == .darkbloom { darkbloomGuideRow }
-                        else if let src = activeSource {
-                            if let addr = src.address { LabeledContent("Source address") { ShieldedWalletAddress(address: addr, sensitive: false) } }
-                            LabeledContent("Available") { Text(src.balanceSummary).font(.callout.weight(.semibold)).monospacedDigit() }
-                            if rail == .privacyPoolsV2 { LabeledContent("Asset") { Picker("Asset", selection: $asset) { Text("Base USDC").tag("USDC"); Text("Base ETH").tag("ETH") }.pickerStyle(.segmented).labelsHidden().frame(width: 210) } }
-                            else { LabeledContent("Bridge route") { Text("Base USDC → Ethereum ETH (gasless EIP-3009 over Tor)").font(.caption).foregroundStyle(.secondary) } }
-                            if needsGaslessFallback { Toggle(isOn: $useGaslessEthPPv2) { VStack(alignment: .leading, spacing: 2) { Text("Gasless Tor Permit ($0 Base ETH needed)").font(.callout.weight(.medium)); Text("\(src.label) has 0 Base ETH for L2 gas. Cross-wallet gas sponsoring is disabled to keep Work and Cloud addresses unlinkable — bridge gaslessly via EIP-3009 over Tor instead.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }.toggleStyle(.switch) }
-                            LabeledContent("Amount (\(rail == .railgun ? "USDC" : asset))") { HStack(spacing: 6) { TextField("", text: $amountText, prompt: Text(asset == "ETH" && rail == .privacyPoolsV2 ? "0.05" : "10.00")).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 110); Button("50%") { fillFraction(0.5, from: src) }.controlSize(.small); Button("Max") { fillFraction(1.0, from: src) }.controlSize(.small) } }
-                            if let hint = privacyBucketHint { HStack(spacing: 8) { Label("Unique amount reduces anonymity set.", systemImage: "eye.trianglebadge.exclamationmark").font(.caption).foregroundStyle(.orange); Spacer(); Button("Snap to \(hint.suggestedAmount) \(rail == .privacyPoolsV2 && asset == "ETH" ? "ETH" : "USDC")\(hint.remainderText.map { " (leave \($0))" } ?? "")") { amountText = hint.suggestedAmount }.buttonStyle(.cloakPush).controlSize(.mini) } }
-                        } else { Text("Create or fund a Work or Cloud Base wallet first.").font(.caption).foregroundStyle(.secondary) }
-                    }
+                    if !selectableSources.isEmpty { LabeledContent("From") { HStack(spacing: 8) { Picker("From", selection: $selectedSourceID) { ForEach(selectableSources) { w in Text("\(w.label) (\(w.balanceSummary))").tag(w.id) } }.pickerStyle(.menu).labelsHidden(); if fundedStore.isScanning { ProgressView().controlSize(.small) } else { Button { Task { await fundedStore.refresh() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).help("Refresh balances over Tor") } } } }
+                    if activeSource?.kind == .darkbloom { darkbloomGuideRow }
+                    else if let src = activeSource {
+                        if let addr = src.address { LabeledContent("Source address") { ShieldedWalletAddress(address: addr, sensitive: false) } }
+                        LabeledContent("Available") { Text(src.balanceSummary).font(.callout.weight(.semibold)).monospacedDigit() }
+                        if rail == .privacyPoolsV2 { LabeledContent("Asset") { Picker("Asset", selection: $asset) { Text("Base USDC").tag("USDC"); Text("Base ETH").tag("ETH") }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 210) } }
+                        else { LabeledContent("Bridge route") { Text("Base USDC → Ethereum ETH (gasless EIP-3009 over Tor)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
+                        if needsGaslessFallback { Toggle(isOn: $useGaslessEthPPv2) { VStack(alignment: .leading, spacing: 2) { Text("Gasless Tor Permit ($0 Base ETH needed)").font(.callout.weight(.medium)); Text("\(src.label) has 0 Base ETH for L2 gas. Cross-wallet gas sponsoring is disabled to keep Work and Cloud addresses unlinkable — bridge gaslessly via EIP-3009 over Tor instead.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }.toggleStyle(.switch) }
+                        LabeledContent("Amount (\(rail == .railgun ? "USDC" : asset))") { HStack(spacing: 6) { TextField("", text: $amountText, prompt: Text(asset == "ETH" && rail == .privacyPoolsV2 ? "0.05" : "10.00")).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit().frame(minWidth: 96, maxWidth: 150); Button("50%") { fillFraction(0.5, from: src) }.controlSize(.small); Button("Max") { fillFraction(1.0, from: src) }.controlSize(.small) } }
+                        if let hint = privacyBucketHint {
+                            let sym = rail == .privacyPoolsV2 && asset == "ETH" ? "ETH" : "USDC"
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 8) { Label("Unique amount reduces anonymity set.", systemImage: "eye.trianglebadge.exclamationmark").font(.caption).foregroundStyle(.orange).fixedSize(); Spacer(minLength: 4); Button("Snap to \(hint.suggestedAmount) \(sym)\(hint.remainderText.map { " (leave \($0))" } ?? "")") { amountText = hint.suggestedAmount }.buttonStyle(.cloakPush).controlSize(.mini).fixedSize() }
+                                VStack(alignment: .leading, spacing: 5) { Label("Unique amount reduces anonymity set.", systemImage: "eye.trianglebadge.exclamationmark").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true); Button("Snap to \(hint.suggestedAmount) \(sym)") { amountText = hint.suggestedAmount }.buttonStyle(.cloakPush).controlSize(.mini).fixedSize() }
+                            }
+                        }
+                    } else { Text("Create or fund a Work or Cloud Base wallet first.").font(.caption).foregroundStyle(.secondary) }
                 }
                 if let statusMessage { Section { Label(statusMessage, systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) } }
                 if let errorMessage { Section { Label(errorMessage, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) } }
@@ -113,14 +148,14 @@ struct SendToPrivateWalletSheet: View {
         }
         .onChange(of: rail) { _, next in PrivateDepositRailChoice.saved = next; if next == .railgun { asset = "USDC" }; errorMessage = nil }
         .onChange(of: needsGaslessFallback, initial: true) { _, need in if need { useGaslessEthPPv2 = true } }
-        .task { if settings.anonFundsTermsAccepted { shielded.setPaneVisible(true) }; await fundedStore.refresh(); if selectedSourceID.isEmpty, let match = fundedStore.allSources.first(where: { $0.kind == initialSourceKind }) ?? fundedStore.allSources.first { selectedSourceID = match.id }; if needsGaslessFallback { useGaslessEthPPv2 = true } }
+        .task { if settings.anonFundsTermsAccepted { shielded.setPaneVisible(true) }; await fundedStore.refresh(); if selectedSourceID.isEmpty, let match = selectableSources.first(where: { $0.kind == initialSourceKind }) ?? selectableSources.first { selectedSourceID = match.id }; if needsGaslessFallback { useGaslessEthPPv2 = true } }
     }
 
     private var darkbloomGuideRow: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Darkbloom payouts accrue on console.darkbloom.dev. Derive a fresh one-time deposit address below (so Darkbloom node earnings never cluster with Taskmarket or personal deposits), withdraw a round bucket amount, then shield over Tor.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let addr = freshDarkbloomDest { LabeledContent("Fresh Darkbloom payout 0x") { ShieldedWalletAddress(address: addr, sensitive: false, copyLabel: "Copy fresh Darkbloom address") } }
-            HStack(spacing: 8) {
+            TMFlowLayout(spacing: 8) {
                 Button(allocatingDarkbloom ? "Deriving…" : (freshDarkbloomDest == nil ? "Fresh Payout Address" : "New Address")) {
                     allocatingDarkbloom = true
                     Task {
@@ -134,7 +169,12 @@ struct SendToPrivateWalletSheet: View {
             }
         }
     }
-    private func guardRow<Action: View>(_ title: String, ok: Bool, detail: String, @ViewBuilder action: () -> Action) -> some View { LabeledContent(title) { HStack(spacing: 8) { Label(detail, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption).foregroundStyle(ok ? .green : .orange); if !ok { action() } } } }
+    private func guardRow<Action: View>(_ title: String, ok: Bool, detail: String, @ViewBuilder action: () -> Action) -> some View {
+        ViewThatFits(in: .horizontal) {
+            LabeledContent(title) { HStack(spacing: 8) { Label(detail, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption).foregroundStyle(ok ? .green : .orange).fixedSize(); if !ok { action().fixedSize() } } }
+            VStack(alignment: .leading, spacing: 4) { Text(title).font(.callout); Label(detail, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption).foregroundStyle(ok ? .green : .orange).fixedSize(horizontal: false, vertical: true); if !ok { action() } }
+        }
+    }
     private func fillFraction(_ fraction: Double, from src: CloakFundedSourceWallet) {
         if rail == .privacyPoolsV2 && asset == "ETH" { if let wei = Double(src.nativeWei), wei > 0 { amountText = String(format: "%.6f", (wei / 1e18) * fraction) } }
         else if src.stableMicroUsd > 0 { amountText = String(format: "%.2f", Double(src.stableMicroUsd) * fraction / 1_000_000.0) }
@@ -165,7 +205,7 @@ struct SendToPrivateWalletSheet: View {
                 let snapped = ShieldedPoolAdvisor.snapToCleanBucket(amountDecimal: r.amountOutFormatted, tokenSymbol: "ETH", snapshot: activePoolSnap)
                 let cleanEth = snapped?.suggestedAmount ?? r.amountOutFormatted
                 completedTxRef = r.requestId; completedShield = .init(rail: rail, network: .ethereum, symbol: "ETH", amount: cleanEth)
-                statusMessage = "Bridged \(amountText) Base USDC → ~\(r.amountOutFormatted) ETH gaslessly over Tor ($0 Base ETH). Auto-snapped shield target to clean bucket \(cleanEth) ETH to avoid jagged-amount matching."; await fundedStore.refresh()
+                statusMessage = "Bridged \(amountText) Base USDC → ~\(r.amountOutFormatted) ETH gaslessly over Tor ($0 Base ETH). Cross-chain settlement takes ~5–30s; wait for Ethereum balance to appear, then shield into clean bucket \(cleanEth) ETH."; await fundedStore.refresh()
             } catch { errorMessage = error.localizedDescription }
         }
     }
