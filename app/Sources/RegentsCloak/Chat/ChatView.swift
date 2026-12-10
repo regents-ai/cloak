@@ -73,9 +73,9 @@ struct ChatView: View {
                 Sidebar(chat: chat, poppedOutConversationID: selection.poppedOutConversationID) { id in
                     AppDelegate.current?.popOutConversation(id)
                 }
-                .frame(width: 232)
+                .frame(width: chat.settings.paneDensity == .compact ? 208 : 232)
                 .frame(maxHeight: .infinity)
-                .background(.ultraThinMaterial)
+                .background { if chat.settings.interfaceStyle == .glass { Rectangle().fill(.ultraThinMaterial) } else { Color(nsColor: .windowBackgroundColor) } }
                 .transition(.move(edge: .leading).combined(with: .opacity))
                 Divider()
             }
@@ -137,6 +137,7 @@ struct PopoutConversationView: View {
             showLlamaSettings: showLlamaSettings,
             showLocalAccessSettings: showLocalAccessSettings
         )
+        .cloakThemeSurface(chat.settings)
         .frame(minWidth: CloakWindowMinSize.popoutChatWidth, minHeight: CloakWindowMinSize.popoutChatHeight)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await chat.open() }

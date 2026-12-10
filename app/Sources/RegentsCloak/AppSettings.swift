@@ -45,6 +45,11 @@ final class AppSettings {
         case betterModelOfferClosed, trioOnboardingClosed, notifyWhenReady, quickBarOffered
         case completedCodingAgentQuickstart, pinnedChats, lastChat, releaseNotesSeen
         case pinnedLocalModels, persistEncryptedKVCache, yukonRunnerConfig, offlineSessionEnforced, compatChatModels
+        case updateChannel, deviceLabel, remoteControlEnabled, appIconStyle, appIconVisibility
+        case colorSchemePreference, interfaceStyle, tintWithTheme, lightTheme, darkTheme
+        case paneDensity, sidebarBehavior, hiddenSpheres
+        case notifySecurityAlerts, notifyModelDownloads, notifyChatReplies, notifyWorkUpdates, notifySound
+        case remoteHosts, remoteSSHAgent
     }
     nonisolated static let currentWalletTermsVersion = 1
     nonisolated static let currentAnonFundsTermsVersion = 1
@@ -178,6 +183,49 @@ final class AppSettings {
     var betterModelOfferClosed: Bool { get { bool(\.betterModelOfferClosed, .betterModelOfferClosed) } set { write(\.betterModelOfferClosed, .betterModelOfferClosed, newValue) } }
     var trioOnboardingClosed: Bool { get { bool(\.trioOnboardingClosed, .trioOnboardingClosed) } set { write(\.trioOnboardingClosed, .trioOnboardingClosed, newValue) } }
     var notifyWhenReady: Bool { get { bool(\.notifyWhenReady, .notifyWhenReady, default: true) } set { write(\.notifyWhenReady, .notifyWhenReady, newValue) } }
+    var notifySecurityAlerts: Bool { get { bool(\.notifySecurityAlerts, .notifySecurityAlerts, default: true) } set { write(\.notifySecurityAlerts, .notifySecurityAlerts, newValue) } }
+    var notifyModelDownloads: Bool { get { bool(\.notifyModelDownloads, .notifyModelDownloads, default: true) } set { write(\.notifyModelDownloads, .notifyModelDownloads, newValue) } }
+    var notifyChatReplies: Bool { get { bool(\.notifyChatReplies, .notifyChatReplies, default: true) } set { write(\.notifyChatReplies, .notifyChatReplies, newValue) } }
+    var notifyWorkUpdates: Bool { get { bool(\.notifyWorkUpdates, .notifyWorkUpdates, default: true) } set { write(\.notifyWorkUpdates, .notifyWorkUpdates, newValue) } }
+    var notifySound: Bool { get { bool(\.notifySound, .notifySound, default: true) } set { write(\.notifySound, .notifySound, newValue) } }
+    var updateChannel: UpdateChannel { get { raw(\.updateChannel, .updateChannel, default: .stable) } set { write(\.updateChannel, .updateChannel, newValue.rawValue) } }
+    var deviceLabel: String { get { string(\.deviceLabel, .deviceLabel) } set { write(\.deviceLabel, .deviceLabel, newValue.trimmingCharacters(in: .whitespacesAndNewlines)) } }
+    var effectiveDeviceLabel: String { deviceLabel.isEmpty ? (Host.current().localizedName ?? "Cloak on Mac") : deviceLabel }
+    var remoteControlEnabled: Bool { get { bool(\.remoteControlEnabled, .remoteControlEnabled, default: true) } set { write(\.remoteControlEnabled, .remoteControlEnabled, newValue) } }
+    var effectiveRemoteControlEnabled: Bool { securityProfile != .localOnly && remoteControlEnabled }
+    var appIconStyle: CloakAppIconStyle { get { raw(\.appIconStyle, .appIconStyle, default: .dynamic) } set { write(\.appIconStyle, .appIconStyle, newValue.rawValue); CloakAppIconRenderer.apply(style: newValue) } }
+    var appIconVisibility: AppIconVisibility { get { raw(\.appIconVisibility, .appIconVisibility, default: .dockAndMenuBar) } set { write(\.appIconVisibility, .appIconVisibility, newValue.rawValue); AppWindow.applyPresentationPreferences(settings: self) } }
+    var colorSchemePreference: ColorSchemePreference { get { raw(\.colorSchemePreference, .colorSchemePreference, default: .auto) } set { write(\.colorSchemePreference, .colorSchemePreference, newValue.rawValue); AppWindow.applyPresentationPreferences(settings: self) } }
+    var interfaceStyle: InterfaceStyle { get { raw(\.interfaceStyle, .interfaceStyle, default: .glass) } set { write(\.interfaceStyle, .interfaceStyle, newValue.rawValue) } }
+    var tintWithTheme: Bool { get { bool(\.tintWithTheme, .tintWithTheme, default: true) } set { write(\.tintWithTheme, .tintWithTheme, newValue) } }
+    var lightTheme: CloakSurfaceTheme { get { raw(\.lightTheme, .lightTheme, default: .neutral) } set { write(\.lightTheme, .lightTheme, newValue.rawValue) } }
+    var darkTheme: CloakSurfaceTheme { get { raw(\.darkTheme, .darkTheme, default: .neutral) } set { write(\.darkTheme, .darkTheme, newValue.rawValue) } }
+    var paneDensity: PaneDensity { get { raw(\.paneDensity, .paneDensity, default: .comfortable) } set { write(\.paneDensity, .paneDensity, newValue.rawValue) } }
+    var sidebarBehavior: SidebarBehavior { get { raw(\.sidebarBehavior, .sidebarBehavior, default: .alwaysShow) } set { write(\.sidebarBehavior, .sidebarBehavior, newValue.rawValue) } }
+    var hiddenSpheres: Set<CloakSphere> {
+        get { access(keyPath: \.hiddenSpheres); return Set((defaults.stringArray(forKey: Key.hiddenSpheres.rawValue) ?? []).compactMap(CloakSphere.init(rawValue:)).filter { $0 != .chat }) }
+        set { write(\.hiddenSpheres, .hiddenSpheres, newValue.filter { $0 != .chat }.map(\.rawValue).sorted()) }
+    }
+    func isSphereVisible(_ sphere: CloakSphere) -> Bool { sphere == .chat || !hiddenSpheres.contains(sphere) }
+    func setSphereVisible(_ sphere: CloakSphere, visible: Bool) {
+        guard sphere != .chat else { return }
+        var next = hiddenSpheres; if visible { next.remove(sphere) } else { next.insert(sphere) }; hiddenSpheres = next
+    }
+    var remoteHosts: [RemoteHost] {
+        get { access(keyPath: \.remoteHosts); return defaults.data(forKey: Key.remoteHosts.rawValue).flatMap { try? JSONDecoder().decode([RemoteHost].self, from: $0) } ?? [] }
+        set { withMutation(keyPath: \.remoteHosts) { if !newValue.isEmpty, let d = try? JSONEncoder().encode(newValue) { defaults.set(d, forKey: Key.remoteHosts.rawValue) } else { defaults.removeObject(forKey: Key.remoteHosts.rawValue) } } }
+    }
+    var remoteSSHAgent: RemoteSSHAgent { get { raw(\.remoteSSHAgent, .remoteSSHAgent, default: .system) } set { write(\.remoteSSHAgent, .remoteSSHAgent, newValue.rawValue) } }
+    func shouldNotify(_ category: Notifier.Category) -> Bool {
+        guard notifyWhenReady else { return false }
+        switch category {
+        case .security: return notifySecurityAlerts
+        case .download: return notifyModelDownloads
+        case .chat: return notifyChatReplies
+        case .work: return notifyWorkUpdates
+        case .general: return true
+        }
+    }
     var quickBarOffered: Bool { get { bool(\.quickBarOffered, .quickBarOffered) } set { write(\.quickBarOffered, .quickBarOffered, newValue) } }
     var completedCodingAgentQuickstart: Bool {
         get { read(\.completedCodingAgentQuickstart, Self.completedCodingAgentQuickstart(in:)) }
@@ -544,6 +592,13 @@ final class AppSettings {
             case .servingIdleComputePercent: reset(key, \.servingIdleComputePercent); case .servingIdleMaxRAMGB: reset(key, \.servingIdleMaxRAMGB); case .servingIdleAfterMinutes: reset(key, \.servingIdleAfterMinutes)
             case .darkbloomLocalHandoff: reset(key, \.darkbloomLocalHandoff); case .activeProjectProfileID: reset(key, \.activeProjectProfileID); case .securityProfile: reset(key, \.securityProfile); ShieldedWallet.shared.securityProfileChanged(); ZcashWallet.shared.securityProfileChanged(); NotificationCenter.default.post(name: .cloakSecurityProfileChanged, object: self)
             case .doorPaused: reset(key, \.doorPaused); case .notifyWhenReady: reset(key, \.notifyWhenReady); case .persistEncryptedKVCache: reset(key, \.persistEncryptedKVCache); case .yukonRunnerConfig: reset(key, \.yukonRunnerConfig); case .offlineSessionEnforced: reset(key, \.offlineSessionEnforced)
+            case .updateChannel: reset(key, \.updateChannel); case .deviceLabel: reset(key, \.deviceLabel); case .remoteControlEnabled: reset(key, \.remoteControlEnabled)
+            case .appIconStyle: reset(key, \.appIconStyle); CloakAppIconRenderer.apply(style: .dynamic)
+            case .appIconVisibility: reset(key, \.appIconVisibility); case .colorSchemePreference: reset(key, \.colorSchemePreference); AppWindow.applyPresentationPreferences(settings: self)
+            case .interfaceStyle: reset(key, \.interfaceStyle); case .tintWithTheme: reset(key, \.tintWithTheme); case .lightTheme: reset(key, \.lightTheme); case .darkTheme: reset(key, \.darkTheme)
+            case .paneDensity: reset(key, \.paneDensity); case .sidebarBehavior: reset(key, \.sidebarBehavior); case .hiddenSpheres: reset(key, \.hiddenSpheres)
+            case .notifySecurityAlerts: reset(key, \.notifySecurityAlerts); case .notifyModelDownloads: reset(key, \.notifyModelDownloads); case .notifyChatReplies: reset(key, \.notifyChatReplies); case .notifyWorkUpdates: reset(key, \.notifyWorkUpdates); case .notifySound: reset(key, \.notifySound)
+            case .remoteHosts: reset(key, \.remoteHosts); case .remoteSSHAgent: reset(key, \.remoteSSHAgent)
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .compatChatModels, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed, .trioOnboardingClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
             }
         }
@@ -701,4 +756,90 @@ enum LoginItem {
         return switch (read(), on) { case (.off, true): .refused(adding: true); case (.on, false): .refused(adding: false); case (let now, _): now }
     }
     static func openSettings() { SMAppService.openSystemSettingsLoginItems() }
+}
+
+enum UpdateChannel: String, CaseIterable, Identifiable, Sendable {
+    case stable, beta
+    var id: Self { self }
+    var title: String { self == .stable ? "Stable" : "Beta" }
+    var summary: String { self == .stable ? "Releases for everyone." : "Early previews with new models and features." }
+    var detail: String { self == .stable ? "Verified production releases signed with EdDSA + ML-DSA-65." : "Opt-in preview releases from the Sparkle beta channel. Switch back to Stable anytime." }
+}
+enum CloakAppIconStyle: String, CaseIterable, Identifiable, Sendable {
+    case dynamic, classic, stealth, obsidian
+    var id: Self { self }
+    var title: String { switch self { case .dynamic: "Cloak"; case .classic: "Bright"; case .stealth: "Stealth"; case .obsidian: "Obsidian" } }
+    var subtitle: String? { self == .dynamic ? "Default" : nil }
+}
+enum AppIconVisibility: String, CaseIterable, Identifiable, Sendable {
+    case dockAndMenuBar, menuBarOnly, dockOnly
+    var id: Self { self }
+    var title: String { switch self { case .dockAndMenuBar: "Dock and menu bar"; case .menuBarOnly: "Menu bar only"; case .dockOnly: "Dock only" } }
+}
+enum ColorSchemePreference: String, CaseIterable, Identifiable, Sendable {
+    case auto, light, dark
+    var id: Self { self }
+    var title: String { switch self { case .auto: "Auto"; case .light: "Light"; case .dark: "Dark" } }
+    var nsAppearance: NSAppearance? { switch self { case .auto: nil; case .light: NSAppearance(named: .aqua); case .dark: NSAppearance(named: .darkAqua) } }
+}
+enum InterfaceStyle: String, CaseIterable, Identifiable, Sendable {
+    case classic, glass
+    var id: Self { self }
+    var title: String { self == .classic ? "Classic" : "Glass" }
+}
+enum PaneDensity: String, CaseIterable, Identifiable, Sendable {
+    case comfortable, compact
+    var id: Self { self }
+    var title: String { self == .comfortable ? "Comfortable" : "Compact" }
+    var symbol: String { self == .comfortable ? "square.grid.2x2" : "rectangle.split.2x2" }
+}
+enum SidebarBehavior: String, CaseIterable, Identifiable, Sendable {
+    case alwaysShow, autoCollapse
+    var id: Self { self }
+    var title: String { self == .alwaysShow ? "Always show" : "Collapse when narrow" }
+}
+enum CloakSurfaceTheme: String, CaseIterable, Identifiable, Sendable {
+    case neutral, warmPaper, coastalLinen, highContrast, abyssalSlate, warmCharcoal, oledMidnight
+    var id: Self { self }
+    static let lightOptions: [Self] = [.neutral, .warmPaper, .coastalLinen, .highContrast]
+    static let darkOptions: [Self] = [.neutral, .abyssalSlate, .warmCharcoal, .oledMidnight]
+    var title: String {
+        switch self {
+        case .neutral: "Default"; case .warmPaper: "Warm Paper"; case .coastalLinen: "Coastal Linen"; case .highContrast: "Alpine Crisp"
+        case .abyssalSlate: "Abyssal Slate"; case .warmCharcoal: "Warm Charcoal"; case .oledMidnight: "OLED Midnight"
+        }
+    }
+    var previewCanvas: (r: Double, g: Double, b: Double) {
+        switch self {
+        case .neutral: (0.96, 0.96, 0.97); case .warmPaper: (0.98, 0.95, 0.89); case .coastalLinen: (0.94, 0.96, 0.97); case .highContrast: (1.0, 1.0, 1.0)
+        case .abyssalSlate: (0.07, 0.11, 0.16); case .warmCharcoal: (0.13, 0.11, 0.10); case .oledMidnight: (0.04, 0.04, 0.05)
+        }
+    }
+    var darkDefaultCanvas: (r: Double, g: Double, b: Double) { self == .neutral ? (0.11, 0.12, 0.14) : previewCanvas }
+    var accentRGB: (r: Double, g: Double, b: Double) {
+        switch self {
+        case .neutral: (0.08, 0.49, 0.98); case .warmPaper: (0.82, 0.39, 0.19); case .coastalLinen: (0.08, 0.56, 0.62); case .highContrast: (0.12, 0.42, 0.92)
+        case .abyssalSlate: (0.16, 0.78, 0.62); case .warmCharcoal: (0.92, 0.60, 0.22); case .oledMidnight: (0.36, 0.62, 1.0)
+        }
+    }
+}
+enum RemoteSSHAgent: String, CaseIterable, Identifiable, Sendable {
+    case system, none
+    var id: Self { self }
+    var title: String { self == .system ? "System" : "Disabled" }
+}
+struct RemoteHost: Codable, Equatable, Identifiable, Sendable {
+    enum Kind: String, Codable, CaseIterable, Identifiable, Sendable {
+        case http, https, ssh
+        var id: Self { self }
+        var title: String { rawValue.uppercased() }
+    }
+    var id = UUID(); var name: String; var address: String; var kind: Kind; var enabled = true
+    var lastModelCount: Int?; var lastModelID: String?; var lastCheckedAt: Date?
+    var normalizedURL: URL? {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains("://") { return URL(string: trimmed) }
+        return URL(string: "\(kind == .ssh ? "ssh" : kind.rawValue)://\(trimmed)")
+    }
 }

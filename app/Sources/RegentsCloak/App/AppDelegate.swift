@@ -49,8 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         chat.onAnswerArrived = { [weak self] conversation in
             guard let self, !self.isChatWindowVisibleAndKey else { return }
             self.menuBarIndicator.hasUnreadAnswer = true
-            if AppSettings.standard.notifyWhenReady {
-                Notifier.shared.post(id: "sh.regents.cloak.ready.answer", title: "Your answer is ready.", chat: conversation)
+            if AppSettings.standard.shouldNotify(.chat) {
+                Notifier.shared.post(id: "sh.regents.cloak.ready.answer", title: "Your answer is ready.", chat: conversation, category: .chat)
             }
         }
         madeChat = chat

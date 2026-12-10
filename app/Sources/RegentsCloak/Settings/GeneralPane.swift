@@ -60,9 +60,21 @@ struct GeneralPane: View {
                 }.padding(.vertical, 2)
             }
 
+            Section("Client Info") {
+                LabeledContent("Label") {
+                    TextField("Device label", text: $settings.deviceLabel, prompt: Text(Host.current().localizedName ?? "Cloak on Mac"))
+                        .labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 260)
+                }
+                Row("Remote Control", note: settings.securityProfile == .localOnly ? "Always disabled under Local only." : "Allow paired Companion phones and external links to run actions in Cloak.") {
+                    Switch("Remote Control", isOn: $settings.remoteControlEnabled).disabled(settings.securityProfile == .localOnly)
+                }
+            }
+
+            AppIconSection(settings: settings)
+
             RegentsAccountSection(profile: profile)
 
-            Section {
+            Section("Launch & History") {
                 Row("Launch at login", note: "Opens Cloak ready in the menu bar — local models load on demand, and Tor starts only when you pick a Tor route.") {
                     VStack(alignment: .trailing, spacing: 4) {
                         Switch("Launch at login", isOn: Binding(get: { login.isOn }, set: { login = LoginItem.set($0) }))
@@ -77,22 +89,6 @@ struct GeneralPane: View {
                 Row("Save chat history", note: "Off: new chats stay in memory only and disappear when Cloak quits.") {
                     Switch("Save chat history", isOn: $settings.savedChats)
                 }
-                Row("Notifications", note: "Tell me when a download or an answer is ready.") {
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Switch("Notifications", isOn: Binding(get: { settings.notifyWhenReady }, set: { on in
-                            settings.notifyWhenReady = on
-                            if on, Notifier.shared.permission == .undecided { Task { await Notifier.shared.ask() } }
-                        }))
-                        if settings.notifyWhenReady, Notifier.shared.permission == .refused {
-                            HStack(spacing: 6) {
-                                StatusPill("Off in macOS", .attention)
-                                Button("Open System Settings") { Notifier.shared.openSystemSettings() }.controlSize(.small)
-                            }
-                        }
-                    }
-                }
-                .task { await Notifier.shared.refresh() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await Notifier.shared.refresh() } }
             }
 
             Section("Voice") {
@@ -119,31 +115,75 @@ struct GeneralPane: View {
                     }
                 }
             }
-
-            Section("Shortcuts") {
-                Row("Quick Bar", note: "Summon Cloak over any app for instant offline answers, voice dictation, and opt-in clipboard actions.") {
-                    VStack(alignment: .trailing, spacing: 6) {
-                        HStack(spacing: 6) {
-                            ShortcutRecorder(shortcut: settings.shortcut, refusal: prompt.refusal, choose: prompt.choose)
-                            Button("Open") { prompt.toggle() }.controlSize(.small)
-                        }
-                        if settings.shortcut == nil {
-                            HStack(spacing: 6) {
-                                Button("Use ⌥Space") { prompt.choose(.optionSpace) }.controlSize(.mini)
-                                Button("Use ⌘⇧K") { prompt.choose(.commandShiftK) }.controlSize(.mini)
-                            }
-                        }
-                    }
-                }
-                Row("Services", note: "Right-click selected text in any Mac app → Services for Ask Cloak Privately, Scrub Secrets with Cloak (in-place), or Rewrite Privately. Also exposes Apple Shortcuts actions for Scrub Secrets, Switch Security Profile, Quick Bar, and Unload Models.") {
-                    Button("Keyboard Shortcuts…") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") { NSWorkspace.shared.open(url) }
-                    }.controlSize(.small)
-                }
-            }
         }
         .task { login = await LoginItem.fresh() }
         .onReturn { Task { login = await LoginItem.fresh() } }
+    }
+}
+
+private struct AppIconSection: View {
+    @Bindable var settings: AppSettings
+    private static let alternates: [CloakAppIconStyle] = [.classic, .stealth, .obsidian]
+
+    var body: some View {
+        Section("App Icon") {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Dynamic").font(.caption).foregroundStyle(.secondary)
+                        iconTile(selected: settings.appIconStyle == .dynamic, width: 156) {
+                            HStack(spacing: 8) {
+                                iconThumb(.dynamic, tintOverlay: nil)
+                                iconThumb(.obsidian, tintOverlay: nil)
+                                iconThumb(.stealth, tintOverlay: Color.accentColor.opacity(0.22))
+                            }
+                        } action: { settings.appIconStyle = .dynamic }
+                        HStack(spacing: 4) {
+                            Text("Cloak").font(.caption.weight(settings.appIconStyle == .dynamic ? .semibold : .regular))
+                            Text("— Default").font(.caption).foregroundStyle(.secondary)
+                        }.frame(width: 156)
+                    }
+                    Divider().frame(height: 62).padding(.top, 20)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Alternates").font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            ForEach(Self.alternates) { style in
+                                VStack(spacing: 5) {
+                                    iconTile(selected: settings.appIconStyle == style, width: 72) { iconThumb(style, tintOverlay: nil) } action: { settings.appIconStyle = style }
+                                    Text(style.title).font(.caption.weight(settings.appIconStyle == style ? .semibold : .regular))
+                                        .foregroundStyle(settings.appIconStyle == style ? .primary : .secondary)
+                                }
+                            }
+                        }
+                    }
+                }.padding(.vertical, 4)
+            }
+            LabeledContent("Show app icon") {
+                Picker("Show app icon", selection: $settings.appIconVisibility) {
+                    ForEach(AppIconVisibility.allCases) { Text($0.title).tag($0) }
+                }.labelsHidden().pickerStyle(.menu).fixedSize()
+            }
+        }
+    }
+
+    private func iconTile<Content: View>(selected: Bool, width: CGFloat, @ViewBuilder content: () -> Content, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack {
+                LinearGradient(colors: [Color.accentColor.opacity(0.45), Color.blue.opacity(0.25)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                content()
+            }
+            .frame(width: width, height: 56)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: selected ? 2.5 : 0.75))
+        }.buttonStyle(.plain)
+    }
+
+    private func iconThumb(_ style: CloakAppIconStyle, tintOverlay: Color?) -> some View {
+        Image(nsImage: CloakAppIconRenderer.previewImage(for: style)).resizable().interpolation(.high)
+            .frame(width: 36, height: 36)
+            .overlay(tintOverlay ?? .clear)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
     }
 }
 
@@ -184,6 +224,19 @@ private struct UpdatesSection: View {
                             .tip(disabledReason ?? "Check for signed Cloak updates.")
                     }
                 }.padding(.vertical, 3)
+            }
+            LabeledContent {
+                HStack(spacing: 4) {
+                    Picker("Update Channel", selection: Binding(get: { AppSettings.standard.updateChannel }, set: { AppSettings.standard.updateChannel = $0 })) {
+                        ForEach(UpdateChannel.allCases) { Text($0.title).tag($0) }
+                    }.labelsHidden().pickerStyle(.menu).fixedSize().disabled(disabledReason != nil)
+                    InfoButton("About Update Channels", note: AppSettings.standard.updateChannel.detail)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Update Channel")
+                    Text(AppSettings.standard.updateChannel.summary).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Row("Check automatically", note: disabledReason ?? "Checks for signed updates directly from this Mac — never shares chat data.") {
                 Switch("Check automatically", isOn: Binding(get: { checks }, set: {

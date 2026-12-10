@@ -10,6 +10,7 @@ final class Notifier {
     static let shared = Notifier()
 
     enum Permission: Sendable { case undecided, allowed, refused, unavailable }
+    enum Category: String, Sendable { case security, download, chat, work, general }
 
     private(set) var permission = Permission.undecided
     private(set) var lastError: String?
@@ -51,12 +52,13 @@ final class Notifier {
     }
 
     @discardableResult
-    func deliver(id: String, title: String, body: String = "", chat: UUID? = nil, at date: Date? = nil) async -> String? {
+    func deliver(id: String, title: String, body: String = "", chat: UUID? = nil, at date: Date? = nil, category: Category = .general, bypassCategoryFilter: Bool = false) async -> String? {
+        guard bypassCategoryFilter || AppSettings.standard.shouldNotify(category) else { return nil }
         guard let center else { return "Notifications require an app bundle identifier." }
         await refresh()
         guard permission == .allowed else { return lastError ?? "Notifications aren't enabled in System Settings." }
         let content = UNMutableNotificationContent()
-        content.title = title; content.body = body; content.sound = .default
+        content.title = title; content.body = body; content.sound = AppSettings.standard.notifySound ? .default : nil
         if let chat { content.userInfo = [Self.chatKey: chat.uuidString] }
         let trigger = date.map {
             UNCalendarNotificationTrigger(dateMatching: Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: $0), repeats: false)
@@ -71,8 +73,8 @@ final class Notifier {
         }
     }
 
-    func post(id: String, title: String, body: String = "", chat: UUID? = nil, at date: Date? = nil) {
-        Task { _ = await deliver(id: id, title: title, body: body, chat: chat, at: date) }
+    func post(id: String, title: String, body: String = "", chat: UUID? = nil, at date: Date? = nil, category: Category = .general) {
+        Task { _ = await deliver(id: id, title: title, body: body, chat: chat, at: date, category: category) }
     }
 
     func removePending(_ ids: [String]) { center?.removePendingNotificationRequests(withIdentifiers: ids) }
@@ -83,7 +85,8 @@ final class Notifier {
 
     private final class Delegate: NSObject, UNUserNotificationCenterDelegate {
         func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-            [.banner, .sound]
+            let playSound = await MainActor.run { AppSettings.standard.notifySound }
+            return playSound ? [.banner, .sound] : [.banner]
         }
 
         func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

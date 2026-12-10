@@ -25,10 +25,11 @@ struct Turns: View {
         let hiddenCount = max(0, conversation.turns.count - effectiveTail)
         let displayedTurns = hiddenCount > 0 ? Array(conversation.turns.suffix(effectiveTail)) : conversation.turns
         let isEmpty = conversation.turns.isEmpty && rewording == nil
+        let compact = chat.settings.paneDensity == .compact
 
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: compact ? 8 : 16) {
                     if hiddenCount > 0 {
                         HStack {
                             Spacer()
@@ -102,7 +103,7 @@ struct Turns: View {
                     if let rewording, rewording.turn == nil { PendingCard(chat: chat, rewording: rewording) }
                     Color.clear.frame(height: 0).id("chat-bottom")
                 }
-                .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(compact ? 10 : 16).frame(maxWidth: .infinity, alignment: .leading)
                 .animation(reduceMotion ? nil : Motion.settle, value: chat.waitingQuestion?.conversation)
                 .animation(reduceMotion ? nil : Motion.settle, value: chat.quickBarOffer?.turn)
             }

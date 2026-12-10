@@ -5,6 +5,10 @@ import WidgetKit
 /// Widget commands and snapshots.
 extension AppDelegate {
     func handleExternalURLCommand(_ command: WidgetCommand, id: UUID? = nil, authenticated: Bool) {
+        if !authenticated && !AppSettings.standard.effectiveRemoteControlEnabled {
+            CommandActionHUD.shared.show(symbol: "hand.raised.fill", tint: .orange, title: "Remote Control Disabled", detail: "Enable Remote Control in Settings → General to allow external links.")
+            return
+        }
         guard !authenticated && command.requiresURLConfirmation else { handleWidgetCommand(command, id: id); return }
         let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "Confirm External Cloak Link"
         alert.informativeText = "Another app or web page asked Cloak to \(command.externalActionDescription). Allow this change?"

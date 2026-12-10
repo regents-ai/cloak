@@ -11,20 +11,42 @@ import SwiftUI
 /// live in Cloak's single Main Window.
 struct SettingsView: View {
     enum GeneralSubTab: String, CaseIterable, Identifiable {
-        case preferences, status, advanced, feedback
+        case preferences, remoteHosts, interface, themes, shortcuts, notifications, status, advanced, developer, feedback
         var id: Self { self }
         var title: String {
             switch self {
-            case .preferences: "Preferences"; case .status: "Status & Proofs"
-            case .advanced: "Advanced"; case .feedback: "Feedback"
+            case .preferences: "General"; case .remoteHosts: "Remote Hosts"; case .interface: "Interface"
+            case .themes: "Themes"; case .shortcuts: "Shortcuts"; case .notifications: "Notifications"
+            case .status: "Status & Proofs"; case .advanced: "Advanced"; case .developer: "Developer"; case .feedback: "Feedback"
             }
         }
         var symbol: String {
             switch self {
-            case .preferences: "gearshape"; case .status: "checkmark.shield"
-            case .advanced: "slider.horizontal.3"; case .feedback: "bubble.left.and.exclamationmark.bubble.right"
+            case .preferences: "gearshape.fill"; case .remoteHosts: "globe"; case .interface: "macwindow"
+            case .themes: "paintpalette.fill"; case .shortcuts: "command"; case .notifications: "bell.badge.fill"
+            case .status: "checkmark.shield.fill"; case .advanced: "slider.horizontal.3"; case .developer: "hammer.fill"; case .feedback: "bubble.left.and.exclamationmark.bubble.right.fill"
             }
         }
+        var iconColors: (Color, Color) {
+            switch self {
+            case .preferences: (Color(white: 0.56), Color(white: 0.40))
+            case .remoteHosts: (.purple, .indigo)
+            case .interface: (Color(red: 0.24, green: 0.26, blue: 0.32), Color(red: 0.14, green: 0.15, blue: 0.20))
+            case .themes: (.pink, .blue)
+            case .shortcuts: (Color(white: 0.45), Color(white: 0.30))
+            case .notifications: (.orange, .red)
+            case .status: (.green, .teal)
+            case .advanced: (.blue, .indigo)
+            case .developer: (Color(red: 0.44, green: 0.52, blue: 0.62), Color(red: 0.30, green: 0.36, blue: 0.45))
+            case .feedback: (.teal, .cyan)
+            }
+        }
+        static let sidebarGroups: [[Self]] = [
+            [.preferences, .remoteHosts],
+            [.interface, .themes],
+            [.shortcuts, .notifications],
+            [.status, .advanced, .developer, .feedback],
+        ]
     }
 
     /// Deep-link targets routed to Local workspace tabs.
@@ -115,7 +137,26 @@ struct SettingsView: View {
     @MainActor @Observable
     final class Selection {
         var pane: Pane? = .general
-        var generalTab: GeneralSubTab = .preferences { didSet { if generalTab != oldValue { Speed.untilDrawn("settings tab") } } }
+        var generalTab: GeneralSubTab = .preferences {
+            didSet {
+                guard generalTab != oldValue else { return }
+                Speed.untilDrawn("settings tab")
+                if !navigatingHistory { backStack.append(oldValue); if backStack.count > 24 { backStack.removeFirst() }; forwardStack.removeAll() }
+            }
+        }
+        private var navigatingHistory = false
+        private(set) var backStack: [GeneralSubTab] = []
+        private(set) var forwardStack: [GeneralSubTab] = []
+        var canGoBack: Bool { !backStack.isEmpty }
+        var canGoForward: Bool { !forwardStack.isEmpty }
+        func goBack() {
+            guard let prev = backStack.popLast() else { return }
+            navigatingHistory = true; forwardStack.append(generalTab); generalTab = prev; navigatingHistory = false
+        }
+        func goForward() {
+            guard let next = forwardStack.popLast() else { return }
+            navigatingHistory = true; backStack.append(generalTab); generalTab = next; navigatingHistory = false
+        }
         var localTab: LocalSubTab = .models { didSet { if localTab != oldValue { Speed.untilDrawn("local tab") } } }
         var cloudProvider: CloudProviderTab = .wallets { didSet { if cloudProvider != oldValue { Speed.untilDrawn("cloud tab") } } }
         var pendingInspectRequestID: UUID?
@@ -125,10 +166,18 @@ struct SettingsView: View {
     let near: NearMode; let payer: Payer; let download: ModelDownload
     let showTour: () -> Void; let openFirewall: () -> Void
     @Bindable var selection: Selection
+    @State private var searchQuery = ""
 
-    private static func makeWindow(rootView: SettingsView) -> NSWindow {
+    private static func makeWindow(rootView: SettingsView, selection: Selection) -> NSWindow {
         let window = ClosingWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Settings"
+        window.onKeyEquivalent = { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard flags == .command, let key = event.charactersIgnoringModifiers else { return false }
+            if key == "[", selection.canGoBack { selection.goBack(); return true }
+            if key == "]", selection.canGoForward { selection.goForward(); return true }
+            return false
+        }
         let content = NSHostingController(rootView: rootView)
         content.sceneBridgingOptions = [.toolbars]; content.sizingOptions = []
         window.contentViewController = content
@@ -147,27 +196,90 @@ struct SettingsView: View {
             settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates,
             near: near, payer: payer, download: download, showTour: showTour, openFirewall: openFirewall,
             selection: selection
-        ))
+        ), selection: selection)
+    }
+
+    private var engineStatusSubtitle: String {
+        if settings.securityProfile == .localOnly { return "Local only" }
+        if supervisor.phase == .running { return settings.doorPaused ? "Tor On · Apps paused" : "Running · Tor On" }
+        if supervisor.phase.state == .preparing { return "Starting Tor…" }
+        return door.state == .open ? (settings.doorPaused ? "Apps paused" : "Running · :\(door.port)") : "Ready"
     }
 
     var body: some View {
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         NavigationSplitView(columnVisibility: .constant(.all)) {
-            List(GeneralSubTab.allCases, selection: Binding<GeneralSubTab?>(get: { selection.generalTab }, set: { if let v = $0 { selection.generalTab = v } })) { tab in
-                Label(tab.title, systemImage: tab.symbol)
-                    .sidebarHover(selected: tab == selection.generalTab)
-                    .tag(tab)
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
+                    TextField("Search Settings", text: $searchQuery).textFieldStyle(.plain).font(.callout)
+                    if !searchQuery.isEmpty {
+                        Button { searchQuery = "" } label: { Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.secondary) }.buttonStyle(.plain).accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 9).padding(.vertical, 6)
+                .background(Color.primary.opacity(0.08), in: Capsule())
+                .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 10)
+
+                Button { searchQuery = ""; selection.generalTab = .status } label: {
+                    HStack(spacing: 9) {
+                        Image(nsImage: CloakAppIconRenderer.previewImage(for: settings.appIconStyle)).resizable().interpolation(.high)
+                            .frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Cloak Engine").font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                            Text(engineStatusSubtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(selection.generalTab == .status && trimmedQuery.isEmpty ? Color.primary.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).padding(.horizontal, 10).padding(.bottom, 6)
+
+                List(selection: Binding<GeneralSubTab?>(get: { trimmedQuery.isEmpty ? selection.generalTab : nil }, set: { if let v = $0 { searchQuery = ""; selection.generalTab = v } })) {
+                    ForEach(Array(GeneralSubTab.sidebarGroups.enumerated()), id: \.offset) { idx, group in
+                        Section {
+                            ForEach(group) { tab in
+                                HStack(spacing: 9) {
+                                    RexSquircleIcon(tab.symbol, tab.iconColors.0, tab.iconColors.1)
+                                    Text(tab.title).font(.callout)
+                                }
+                                .sidebarHover(selected: trimmedQuery.isEmpty && tab == selection.generalTab)
+                                .tag(tab)
+                            }
+                        } header: { if idx > 0 { Spacer().frame(height: 2) } }
+                    }
+                }
+                .listStyle(.sidebar)
+                .scrollEdgeEffectStyleSoftIfAvailable()
             }
-            .listStyle(.sidebar)
             .toolbar(removing: .sidebarToggle)
-            .navigationSplitViewColumnWidth(min: 170, ideal: 185, max: 215)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 214, max: 240)
         } detail: {
-            AppKitPaneDeck(selection: selection.generalTab) { tab in
-                AnyView(generalTabContent(tab))
+            Group {
+                if !trimmedQuery.isEmpty {
+                    settingsSearchResults(query: trimmedQuery).settingsPaneStyle()
+                } else {
+                    AppKitPaneDeck(selection: selection.generalTab) { tab in AnyView(generalTabContent(tab)) }
+                }
             }
-            .navigationTitle(selection.generalTab.title)
+            .cloakThemeSurface(settings)
+            .navigationTitle(trimmedQuery.isEmpty ? selection.generalTab.title : "Search Settings")
             .toolbar {
-                ToolbarItem(placement: .automatic) { NetworkTrafficSigil() }
-                    .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .navigation) {
+                    HStack(spacing: 0) {
+                        Button { selection.goBack() } label: { Image(systemName: "chevron.left").frame(width: 22, height: 20) }
+                            .disabled(!selection.canGoBack).help("Back (⌘[)").accessibilityLabel("Back")
+                        Divider().frame(height: 14)
+                        Button { selection.goForward() } label: { Image(systemName: "chevron.right").frame(width: 22, height: 20) }
+                            .disabled(!selection.canGoForward).help("Forward (⌘])").accessibilityLabel("Forward")
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(.horizontal, 4).padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+                }
+                ToolbarItem(placement: .automatic) { NetworkTrafficSigil() }.sharedBackgroundVisibility(.hidden)
             }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
@@ -176,17 +288,48 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
+    private func settingsSearchResults(query: String) -> some View {
+        let hits = SettingsSearchIndex.search(query)
+        Form {
+            if hits.isEmpty {
+                Section {
+                    RexEmptyStateCard(symbol: "magnifyingglass", title: "No Matching Settings", message: "No settings matched “\(query)”. Try searching for Tor, updates, icon, shortcuts, or notifications.")
+                }
+            } else {
+                Section("Matches (\(hits.count))") {
+                    ForEach(hits) { hit in
+                        Button { selection.generalTab = hit.tab; searchQuery = "" } label: {
+                            HStack(spacing: 10) {
+                                RexSquircleIcon(hit.tab.symbol, hit.tab.iconColors.0, hit.tab.iconColors.1, size: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(hit.title).font(.callout.weight(.medium)).foregroundStyle(.primary)
+                                    Text(hit.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer()
+                                Text(hit.tab.title).font(.caption).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func generalTabContent(_ tab: GeneralSubTab) -> some View {
         Group {
             switch tab {
-            case .preferences:
-                GeneralPane(settings: settings, prompt: prompt, updates: updates, openFirewall: openFirewall)
-            case .status:
-                DetailsView(supervisor: supervisor, download: download, near: near, door: door, payer: payer, settings: settings, showTour: showTour)
-            case .advanced:
-                AdvancedPane(settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates)
-            case .feedback:
-                FeedbackPane(supervisor: supervisor, near: near)
+            case .preferences: GeneralPane(settings: settings, prompt: prompt, updates: updates, openFirewall: openFirewall)
+            case .remoteHosts: RemoteHostsPane(settings: settings)
+            case .interface: InterfacePane(settings: settings)
+            case .themes: ThemesPane(settings: settings)
+            case .shortcuts: ShortcutsPane(settings: settings, prompt: prompt)
+            case .notifications: NotificationsPane(settings: settings)
+            case .status: DetailsView(supervisor: supervisor, download: download, near: near, door: door, payer: payer, settings: settings, showTour: showTour)
+            case .advanced: AdvancedPane(settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates)
+            case .developer: DeveloperPane(settings: settings, supervisor: supervisor, door: door, openFeedback: { selection.generalTab = .feedback })
+            case .feedback: FeedbackPane(supervisor: supervisor, near: near)
             }
         }
         .buttonStyle(.cloakPush)
