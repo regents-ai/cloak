@@ -1914,6 +1914,10 @@ mod tests {
             .await
             .expect_err("via_tor=true with no Tor proxy must fail closed");
         assert!(matches!(err, OrbioError::TorNotQualified(_)));
+        // Pending PKCE state must also survive process restart via the sealed disk fallback.
+        let fresh_mgr = OrbioOAuthManager::with_broker(dir.path().to_path_buf(), OrbioNetworkBroker::new(None));
+        let restart_err = fresh_mgr.complete_oauth(SecurityProfile::PrivateCloud, "wrong-state", "test-code", Some("https://www.orbio.so"), false, now).await.expect_err("wrong state should report state mismatch rather than missing session");
+        assert!(restart_err.to_string().contains("state mismatch"), "expected state mismatch after restart, got: {restart_err}");
         // Pending PKCE state must still be intact (not burned by local Tor preflight failure):
         // passing a mismatched state proves the challenge is still active rather than "No active sign-in session".
         let err2 = oauth

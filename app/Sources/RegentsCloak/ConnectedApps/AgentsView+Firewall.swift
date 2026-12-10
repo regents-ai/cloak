@@ -267,7 +267,7 @@ extension AgentsView {
                 .font(.caption).foregroundStyle(.secondary)
         }
         if settings.securityProfile.allowsAnyCloud {
-            ruleToggle("Tor for Boundless & Venice", subtitle: "Hides your IP address from Boundless and Venice. Off is faster.", isOn: $settings.tokenTor)
+            ruleToggle("Route cloud providers through Tor", subtitle: "Hides your IP from the cloud provider, but causes slower requests.", isOn: $settings.tokenTor)
             ruleToggle("Tor for NEAR AI", subtitle: "Hides your IP address from NEAR and Intel's check servers. The hardware check takes about 30 s.", isOn: $settings.nearTor)
             ruleToggle("Cover traffic", subtitle: settings.securityProfile.enforcesTorAndCover ? "Always on under \(settings.securityProfile.title). Visits random public pages over Tor to blur when you send." : "Visits random public pages over Tor while Cloak runs.", isOn: $settings.cover, disabled: settings.securityProfile.enforcesTorAndCover)
         }

@@ -77,17 +77,25 @@ final class Wallet {
     }
 
     func create() async {
-        guard presence.create() else { return }
-        stop = nil
+        guard presence.create() else { return }; stop = nil
         do {
-            let address = try await Remote.create(exchange: exchange) { key, address in
-                try await WalletKeychain.store(key: key, address: address)
-            }
-            presence = .held(address: address)
-            await refresh()
-        } catch {
-            presence = .absent; stop = recorded(error)
-        }
+            let address = try await Remote.createOffline { key, address in try await WalletKeychain.store(key: key, address: address) }
+            presence = .held(address: address); await refresh()
+        } catch { presence = .absent; stop = recorded(error) }
+    }
+    func importWallet(privateKeyHex: String) async throws(RemoteStop) {
+        guard presence.create() else { return }; stop = nil
+        do throws(RemoteStop) {
+            let addr = try await Remote.importOffline(privateKeyHex: privateKeyHex) { k, a in try await WalletKeychain.store(key: k, address: a) }
+            presence = .held(address: addr); await refresh()
+        } catch { presence = .absent; stop = recorded(error); throw error }
+    }
+    func importWallet(keyData: Data) async throws(RemoteStop) {
+        guard presence.create() else { return }; stop = nil
+        do throws(RemoteStop) {
+            let addr = try await Remote.importOffline(keyData: keyData) { k, a in try await WalletKeychain.store(key: k, address: a) }
+            presence = .held(address: addr); await refresh()
+        } catch { presence = .absent; stop = recorded(error); throw error }
     }
 
     func ensureLoaded() async {

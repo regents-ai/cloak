@@ -92,7 +92,7 @@ struct LocalModelStudioSection: View {
                     Label("Offline Session is enabled. Turn it off above to inspect or search Hugging Face; local GGUF import remains available.", systemImage: "airplane.circle")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if settings.securityProfile == .anonCloud {
-                    Label("Direct Hugging Face lookups are paused under zkAPI only. Switch to Local Mac only or Cloud allowed, or import a local GGUF.", systemImage: "hand.raised")
+                    Label("Direct Hugging Face lookups are paused under Anon only. Switch to Local only or All modes, or import a local GGUF.", systemImage: "hand.raised")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("Direct HTTPS lookup to huggingface.co. Chat prompts are never sent.")
@@ -550,7 +550,7 @@ struct LocalModelStudioSection: View {
     private func setActivePin(_ id: String) { let dir = dataDirPath; runStudioTask(clearMessages: false) { try CloakFFI.setActivePinnedArtifact(id: id, dataDir: dir) } onSuccess: { pinnedStore = $0; statusText = "Updated active pinned model for Connected Apps." } }
     private func removePin(_ id: String) { let dir = dataDirPath; runStudioTask(clearMessages: false) { try CloakFFI.removePinnedArtifact(id: id, dataDir: dir) } onSuccess: { pinnedStore = $0 } }
 
-    private func formatBytes(_ bytes: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file) }
+    private func formatBytes(_ bytes: UInt64) -> String { bytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file) }
 
     @ViewBuilder
     private func appleSiliconLoraPlanDisclosure(weightBytes: UInt64, contextLen: UInt32) -> some View {

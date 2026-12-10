@@ -40,16 +40,19 @@ extension Chat {
         let providerName = activeProviderName(for: mode, conversation: conversation) ?? mode.name
         let modelName = activeModelName(for: mode, conversation: conversation)
 
+        let activePay = activePayProvider(for: conversation)
         let transport: String = switch mode {
         case .near:
             (settings.nearTor ? "Tor" : "Direct HTTPS") + " · hardware-attested NEAR enclave · \(Near.encryptionLabel)"
         case .token:
-            if usesVenice(for: conversation) {
+            if activePay == .venice {
                 settings.tokenTor ? "Tor · Venice AI" : "Direct HTTPS · Venice AI"
-            } else if usesSurplus(for: conversation) {
+            } else if activePay == .surplus {
                 (settings.tokenTor ? "Tor · Surplus Intelligence" : "Direct HTTPS · Surplus Intelligence")
                     + (settings.surplusRequireZDR ? " · ZDR required"
                         : (settings.surplusPrivacyLevel == .default ? " · Trusted sellers" : " · \(settings.surplusPrivacyLevel.shortName)"))
+            } else if activePay.isCompat {
+                (tokenUsesTor(for: conversation) ? "Tor · " : "Direct HTTPS · ") + activePay.title
             } else {
                 (settings.tokenTor ? "Tor · Boundless" : "Direct HTTPS · Boundless")
                     + (settings.boundlessAttribution ? " · User-Agent: Cloak" : "")
@@ -62,16 +65,18 @@ extension Chat {
         case .near:
             CloudSpendingSummary(method: "NEAR API key", detail: "Billed to your configured NEAR AI account.")
         case .token:
-            if usesVenice(for: conversation) {
+            if activePay == .venice {
                 switch conversation.venice?.pays ?? settings.venicePays {
                 case .key: CloudSpendingSummary(method: "Venice account — DIEM / credits", detail: "Uses available DIEM daily credits or account credits on your Venice API key.")
                 case .wallet: CloudSpendingSummary(method: "Base USDC wallet (Venice x402)", detail: "Paid per request from your local Base USDC prepaid credit.")
                 }
-            } else if usesSurplus(for: conversation) {
+            } else if activePay == .surplus {
                 switch settings.surplusPays {
                 case .key: CloudSpendingSummary(method: "Surplus API key", detail: "Billed to your configured Surplus buyer account (marketplace-checked routing, not client-attested).")
                 case .wallet: CloudSpendingSummary(method: "Base USDC x402 wallet (Surplus)", detail: "Paid per request via gasless EIP-3009 Base USDC (capped at \(Money.dollars(microUSD: surplusMode.effectiveTurnCapMicroUSD()))/turn).")
                 }
+            } else if activePay.isCompat {
+                CloudSpendingSummary(method: activePay.title, detail: activePay.pickerSubtitle)
             } else {
                 CloudSpendingSummary(method: "Tempo USDC.e wallet (Boundless)", detail: "Paid per request from your local Tempo deposit.")
             }
@@ -184,6 +189,14 @@ extension Chat {
                     inputPerMillionUSD: model?.inputPerMillion, outputPerMillionUSD: model?.outputPerMillion,
                     fundingKind: pays == .key ? .accountCredit : .walletPayment,
                     availableCapacityNote: capacity.0, isCapacityWarning: capacity.1)
+            } else if activePayProvider(for: conversation).isCompat {
+                let p = activePayProvider(for: conversation), mid = settings.compatModel(for: p)
+                let meta = compatModels[p]?.first { $0.id == mid }
+                return CloudCostEstimate.estimate(
+                    wireMessages: wireMessages, inputPerMillionUSD: meta?.inputPerMillion, outputPerMillionUSD: meta?.outputPerMillion,
+                    fundingKind: p == .openGradientVerified ? .walletPayment : .accountCredit,
+                    availableCapacityNote: compatIsReady(p) ? "\(p.shortTitle) ready" : "Configure \(p.shortTitle) in Cloud AI",
+                    isCapacityWarning: !compatIsReady(p))
             } else {
                 let model = wallet.look?.models.first { $0.id == wallet.model }
                 let capacity: (String?, Bool) = if let deposit = wallet.look?.deposit, deposit.gone != true {
@@ -264,7 +277,7 @@ extension Chat {
               kind(of: conversation) != .llama else { return }
         if requiresLocalRewrite(for: kind(of: conversation)), target.reworded.map(Self.isBlank) ?? true {
             if canReword { reword(target, in: id, openReview: true) }
-            else { cloudComposerNotice = "Start Cloak to rewrite your prompt before sending under \(settings.securityProfile.title)." }
+            else { cloudComposerNotice = "Start Tor to rewrite your prompt before sending under \(settings.securityProfile.title)." }
             return
         }
         cloudReviewStaleNotice = nil
@@ -285,7 +298,7 @@ extension Chat {
         guard !trimmed.isEmpty else { return }
         let picked = picks, mode = kind(of: selected)
         if requiresLocalRewrite(for: mode) {
-            guard canReword else { cloudComposerNotice = "Start Cloak with the local rewriter installed to rewrite before sending under \(settings.securityProfile.title)."; return }
+            guard canReword else { cloudComposerNotice = "Start Tor with the local rewriter installed to rewrite before sending under \(settings.securityProfile.title)."; return }
             let id = selected.id, original = picked.message(trimmed)
             draft = ""; keepDraft(in: id); picks = DetailPicks(); cloudComposerNotice = nil
             let restoreDraft: @MainActor () -> Void = { [weak self] in

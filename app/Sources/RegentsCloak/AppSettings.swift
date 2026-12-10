@@ -44,7 +44,7 @@ final class AppSettings {
         case activeProjectProfileID, securityProfile, doorPaused, lastChatMode
         case betterModelOfferClosed, trioOnboardingClosed, notifyWhenReady, quickBarOffered
         case completedCodingAgentQuickstart, pinnedChats, lastChat, releaseNotesSeen
-        case pinnedLocalModels, persistEncryptedKVCache, yukonRunnerConfig, offlineSessionEnforced
+        case pinnedLocalModels, persistEncryptedKVCache, yukonRunnerConfig, offlineSessionEnforced, compatChatModels
     }
     nonisolated static let currentWalletTermsVersion = 1
     nonisolated static let currentAnonFundsTermsVersion = 1
@@ -294,6 +294,14 @@ final class AppSettings {
     }
     var autoWithdrawBeforeExpiry: Bool { get { bool(\.autoWithdrawBeforeExpiry, .autoWithdrawBeforeExpiry) } set { write(\.autoWithdrawBeforeExpiry, .autoWithdrawBeforeExpiry, newValue) } }
     var payProvider: PayProvider { get { raw(\.payProvider, .payProvider, default: .boundless) } set { write(\.payProvider, .payProvider, newValue.rawValue) } }
+    var compatChatModels: [String: String] {
+        get { access(keyPath: \.compatChatModels); return defaults.dictionary(forKey: Key.compatChatModels.rawValue) as? [String: String] ?? [:] }
+        set { write(\.compatChatModels, .compatChatModels, newValue) }
+    }
+    func compatModel(for provider: PayProvider) -> String { compatChatModels[provider.rawValue] ?? provider.defaultModelID }
+    func setCompatModel(_ modelID: String, for provider: PayProvider) {
+        var map = compatChatModels; map[provider.rawValue] = modelID; compatChatModels = map
+    }
     var veniceModel: VeniceChoice? { get { codable(\.veniceModel, key: Key.veniceModel.rawValue) } set { writeCodable(\.veniceModel, key: Key.veniceModel.rawValue, newValue) } }
     var veniceAllTiers: Bool { get { bool(\.veniceAllTiers, .veniceAllTiers) } set { write(\.veniceAllTiers, .veniceAllTiers, newValue) } }
     var venicePays: VeniceChat.Pays { get { raw(\.venicePays, .venicePays, default: .wallet) } set { write(\.venicePays, .venicePays, newValue.rawValue) } }
@@ -536,7 +544,7 @@ final class AppSettings {
             case .servingIdleComputePercent: reset(key, \.servingIdleComputePercent); case .servingIdleMaxRAMGB: reset(key, \.servingIdleMaxRAMGB); case .servingIdleAfterMinutes: reset(key, \.servingIdleAfterMinutes)
             case .darkbloomLocalHandoff: reset(key, \.darkbloomLocalHandoff); case .activeProjectProfileID: reset(key, \.activeProjectProfileID); case .securityProfile: reset(key, \.securityProfile); ShieldedWallet.shared.securityProfileChanged(); ZcashWallet.shared.securityProfileChanged(); NotificationCenter.default.post(name: .cloakSecurityProfileChanged, object: self)
             case .doorPaused: reset(key, \.doorPaused); case .notifyWhenReady: reset(key, \.notifyWhenReady); case .persistEncryptedKVCache: reset(key, \.persistEncryptedKVCache); case .yukonRunnerConfig: reset(key, \.yukonRunnerConfig); case .offlineSessionEnforced: reset(key, \.offlineSessionEnforced)
-            case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed, .trioOnboardingClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
+            case .projectProfiles, .vModel, .depositExpires, .payProvider, .compatChatModels, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed, .trioOnboardingClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
             }
         }
     }
@@ -558,11 +566,81 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
         switch self { case .local: true; case .zkapi: profile.allowsZkAPI; case .near: profile.allowsNear; case .venice, .surplus, .tempo: profile.allowsTokenInference }
     }
 }
-enum PayProvider: String, CaseIterable, Identifiable {
+enum PayProvider: String, CaseIterable, Identifiable, Sendable {
     case venice, surplus, boundless
+    case orbioIncognito, orbioGateway, openGradientPrivate, openGradientVerified
+    case primeInference, openRouter, engy, deepInfra, akashMl, chutes
     var id: Self { self }
-    var title: String { switch self { case .venice: "Venice (Base USDC)"; case .surplus: "Surplus (Base USDC / Key)"; case .boundless: "Boundless (Tempo USDC.e)" } }
-    var shortTitle: String { switch self { case .venice: "Venice"; case .surplus: "Surplus"; case .boundless: "Boundless" } }
+    var isCompat: Bool { ![.venice, .surplus, .boundless].contains(self) }
+    var usesOrbioTor: Bool { self == .orbioIncognito || self == .orbioGateway }
+    var usesTokenTor: Bool { !isCompat || self == .openGradientPrivate || self == .openGradientVerified }
+    var macRoute: Door.MacRoute {
+        switch self {
+        case .venice: .venice; case .surplus: .surplus; case .boundless: .tempo
+        case .orbioIncognito: .orbioIncognito; case .orbioGateway: .orbioGateway
+        case .openGradientPrivate: .openGradientPrivate; case .openGradientVerified: .openGradientVerified
+        case .primeInference: .primeInference; case .openRouter: .openRouter; case .engy: .engy
+        case .deepInfra: .deepInfra; case .akashMl: .akashMl; case .chutes: .chutes
+        }
+    }
+    var cloudTab: SettingsView.CloudProviderTab {
+        switch self {
+        case .venice: .venice; case .surplus: .surplus; case .boundless: .boundless
+        case .orbioIncognito, .orbioGateway: .orbio
+        case .openGradientPrivate, .openGradientVerified: .openGradient
+        case .primeInference: .primeInference; case .openRouter: .openRouter; case .engy: .engy
+        case .deepInfra: .deepInfra; case .akashMl: .akashMl; case .chutes: .chutes
+        }
+    }
+    var providerKeychain: ProviderKeychain? {
+        switch self {
+        case .primeInference: .prime; case .openRouter: .openrouter; case .engy: .engy
+        case .deepInfra: .deepinfra; case .akashMl: .akashml; case .chutes: .chutes
+        default: nil
+        }
+    }
+    var defaultModelID: String {
+        switch self {
+        case .orbioIncognito: "phala/deepseek/deepseek-v3.2"
+        case .orbioGateway: "anthropic/claude-sonnet-4-5"
+        case .openGradientPrivate, .openGradientVerified: "anthropic/claude-haiku-4-5"
+        case .primeInference: "qwen/qwen3-235b-a22b-instruct-2507"
+        case .openRouter: "anthropic/claude-sonnet-4"
+        case .engy: "meta-llama/Llama-3.3-70B-Instruct"
+        case .deepInfra: "deepseek-ai/DeepSeek-V3"
+        case .akashMl: "Meta-Llama-3-3-70B-Instruct"
+        case .chutes: "deepseek-ai/DeepSeek-V3-0324"
+        case .venice, .surplus, .boundless: ""
+        }
+    }
+    var title: String {
+        switch self {
+        case .venice: "Venice (Base USDC)"; case .surplus: "Surplus (Base USDC / Key)"; case .boundless: "Boundless (Tempo USDC.e)"
+        case .orbioIncognito: "Orbio Incognito (TEE)"; case .orbioGateway: "Orbio Gateway"
+        case .openGradientPrivate: "OpenGradient Private (OHTTP)"; case .openGradientVerified: "OpenGradient Verified ($OPG)"
+        case .primeInference: "Prime Intellect"; case .openRouter: "OpenRouter"; case .engy: "Engy"
+        case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"
+        }
+    }
+    var shortTitle: String {
+        switch self {
+        case .venice: "Venice"; case .surplus: "Surplus"; case .boundless: "Boundless"
+        case .orbioIncognito: "Orbio Incognito"; case .orbioGateway: "Orbio Gateway"
+        case .openGradientPrivate: "OpenGradient Private"; case .openGradientVerified: "OpenGradient Verified"
+        case .primeInference: "Prime"; case .openRouter: "OpenRouter"; case .engy: "Engy"
+        case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"
+        }
+    }
+    var pickerSubtitle: String {
+        switch self {
+        case .orbioIncognito: "Attested TEE · Orbio OAuth"; case .orbioGateway: "Model gateway · Orbio OAuth"
+        case .openGradientPrivate: "Confidential OHTTP · Nitro TEE"; case .openGradientVerified: "Pinned TLS · Base $OPG x402"
+        case .primeInference: "Prime Hosted & Gateway · API key"; case .openRouter: "Allowlisted routing · API key"
+        case .engy: "ZDR & TOPLOC toggles · API key"; case .deepInfra: "Direct OpenAI host · API key"
+        case .akashMl: "Direct AkashML host · API key"; case .chutes: "HTTPS serving · API key"
+        case .venice: "Zero-retention"; case .surplus: "Order-book"; case .boundless: "Tempo USDC.e"
+        }
+    }
 }
 struct SurplusChoice: Codable, Equatable, Sendable { let id: String; let name: String }
 struct VeniceChoice: Codable, Equatable, Sendable { let id: String; let name: String; let tier: VeniceTier }

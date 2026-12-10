@@ -139,6 +139,7 @@ final class OrbioMode {
     var errorMessage: String?
     var pendingRedirectURL: URL?
     var activeOperationId: String?
+    @ObservationIgnored private var handledOAuthStates: Set<String> = []
 
     var isConnected: Bool { status?.connection.state == "connected" }
     var isRefreshUncertain: Bool { status?.connection.state == "refreshUncertain" }
@@ -207,6 +208,7 @@ final class OrbioMode {
             errorMessage = "Orbio OAuth callback missing state or code."
             return
         }
+        guard handledOAuthStates.insert(state).inserted else { return }
         let iss = items["iss"]
         let dataDir = dataDirPath, profile = profileRaw(), viaTor = wantsTor()
         busyMessage = viaTor && Launch.supervisor.torSocket == nil ? "Starting Tor to complete Orbio sign-in…" : "Completing Orbio sign-in…"

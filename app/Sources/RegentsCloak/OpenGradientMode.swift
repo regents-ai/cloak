@@ -222,6 +222,16 @@ final class OpenGradientMode {
         }
     }
 
+    func importWallet(privateKeyHex: String) async throws {
+        let addr = try await Remote.importOffline(privateKeyHex: privateKeyHex, store: { key, address in try await OpenGradientWalletKeychain.store(key: key, address: address) })
+        walletAddress = addr; presence = .held(address: addr); errorMessage = nil; refreshStatus(); refreshOpgWalletStatus()
+    }
+
+    func importWallet(keyData: Data) async throws {
+        let addr = try await Remote.importOffline(keyData: keyData, store: { key, address in try await OpenGradientWalletKeychain.store(key: key, address: address) })
+        walletAddress = addr; presence = .held(address: addr); errorMessage = nil; refreshStatus(); refreshOpgWalletStatus()
+    }
+
     func refreshOpgWalletStatus() {
         guard let addr = walletAddress else { return }
         let dir = dataDirPath, prof = profileRaw(), tor = torProxyURL(), viaTor = AppSettings.standard.tokenTor

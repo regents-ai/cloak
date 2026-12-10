@@ -7,9 +7,9 @@ struct SurplusFundsSections: View {
     let surplus: SurplusMode; @Bindable var settings: AppSettings; let running: Bool
     @State private var keyInput = ""
     @FocusState private var keyFocused: Bool; @State private var editingKey = false; @State private var savingKey = false
-    @State private var keyError: String?; @State private var copiedAddress = false; @State private var copiedMismatch = false
+    @State private var keyError: String?; @State private var copiedMismatch = false
     @State private var permit2CapMicroUSD: UInt64 = 25_000_000
-    @State private var confirmingRemoveKey = false; @State private var balanceUpdatedAt: Date?
+    @State private var confirmingRemoveKey = false; @State private var balanceUpdatedAt: Date?; @State private var showExistingWallet = false
 
     private static let turnCapPresets: [(label: String, microUSD: UInt64)] = [("$0.05 / turn", 50_000), ("$0.25 / turn", 250_000), ("$1.00 / turn", 1_000_000), ("$5.00 / turn", 5_000_000)]
     private static let permit2CapPresets: [(label: String, microUSD: UInt64)] = [("$10 allowance", 10_000_000), ("$25 allowance", 25_000_000), ("$100 allowance", 100_000_000)]
@@ -99,17 +99,20 @@ struct SurplusFundsSections: View {
         switch surplus.presence {
         case .looking: LabeledContent("Base USDC Wallet") { StatusPill("Checking", .working) }
         case .unreadable: LabeledContent("Base USDC Wallet") { StatusPill("Keychain unavailable", .attention) }
-        case .absent: LabeledContent("Base USDC Wallet") { Button("Create Wallet") { Task { await surplus.createWallet() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!running) }
-        case .creating: LabeledContent("Base USDC Wallet") { StatusPill("Creating…", .working) }
-        case .held(let address):
-            LabeledContent("Address (Base)") {
-                HStack(spacing: 6) {
-                    Text(shortAddress(address)).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
-                    Button(copiedAddress ? "Copied" : "Copy") {
-                        Clipboard.copy(address); copiedAddress = true; Task { try? await Task.sleep(for: .seconds(2)); copiedAddress = false }
-                    }.controlSize(.small)
+        case .absent:
+            LabeledContent("Base USDC Wallet") {
+                HStack(spacing: 8) {
+                    Button("Use Existing…") { showExistingWallet = true }.controlSize(.small)
+                    Button("Create Wallet") { Task { await surplus.createWallet() } }.buttonStyle(.cloakProminent).controlSize(.small)
                 }
             }
+            .sheet(isPresented: $showExistingWallet) {
+                ExistingWalletSheet(targetName: "Surplus", excludeSlot: "Surplus", onImportHex: { try await surplus.importWallet(privateKeyHex: $0) }, onImportData: { try await surplus.importWallet(keyData: $0) })
+            }
+        case .creating: LabeledContent("Base USDC Wallet") { StatusPill("Creating…", .working) }
+        case .held(let address):
+            WalletAddressRow(address: address, qrWarning: "Send USDC on Base only — other assets can't be recovered.")
+            HStack(spacing: 8) { ExportPrivateKeyButton(title: "Surplus Wallet", address: address, loadKey: { try SurplusWalletKeychain.key() }); Spacer(minLength: 0) }
             LabeledContent("Base USDC Balance") {
                 HStack(spacing: 8) {
                     if let f = surplus.funds { Text(f.text).monospacedDigit() }
@@ -145,7 +148,7 @@ struct SurplusFundsSections: View {
             else { Text("Optional one-time bounded Base USDC approval to Permit2 (`0x0000…8BA3`) so turns settle actual token cost instead of the quoted max. Requires ~$0.01 Base ETH for approval gas.").font(.caption).foregroundStyle(.secondary) }
             HStack(spacing: 8) {
                 Picker("Permit2 cap", selection: $permit2CapMicroUSD) { ForEach(Self.permit2CapPresets, id: \.microUSD) { Text($0.label).tag($0.microUSD) } }.labelsHidden().controlSize(.small)
-                let permit2DisabledTip: String? = !running ? "Start Cloak (or turn off Tor) first." : (surplus.paymentUncertain ? "Waiting for an earlier signed payment to settle." : (!surplus.hasPermit2Gas ? "Add ~$0.01 of ETH on Base to this address for one-time Permit2 approval gas." : nil))
+                let permit2DisabledTip: String? = !running ? "Start Tor (or turn off Tor) first." : (surplus.paymentUncertain ? "Waiting for an earlier signed payment to settle." : (!surplus.hasPermit2Gas ? "Add ~$0.01 of ETH on Base to this address for one-time Permit2 approval gas." : nil))
                 Button(surplus.approvingPermit2 ? "Approving…" : (hasAllowance ? "Update Cap" : "Enable Exact-Usage")) { Task { await surplus.approvePermit2(capMicroUSD: permit2CapMicroUSD) } }
                     .controlSize(.small).disabled(!running || surplus.approvingPermit2 || surplus.paymentUncertain || !surplus.hasPermit2Gas)
                     .tip(permit2DisabledTip ?? "Approve a bounded Base USDC allowance to Permit2 for exact-usage billing.")

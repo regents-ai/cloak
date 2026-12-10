@@ -1,4 +1,5 @@
 import CloakControl
+import CloakFFI
 import CloakHost
 import CryptoKit
 import Foundation
@@ -121,12 +122,13 @@ public struct DepositStore: Sendable {
 
 public typealias Exchange = @Sendable (_ request: @escaping @Sendable () throws -> Data, _ keep: @escaping @Sendable (Data) throws -> Void) async throws -> Data
 
-public struct RemoteStop: Error, Equatable, Sendable {
+public struct RemoteStop: Error, LocalizedError, Equatable, Sendable {
     public enum Code: String, Sendable, Decodable {
         case noFunds = "no_funds", walletRefused = "wallet_refused", rootKeyRetired = "root_key_retired", modelUnavailable = "model_unavailable"
         case torDown = "tor_down", torExitBlocked = "tor_exit_blocked", answerRefused = "answer_refused", failed, unreachable
     }
     public let code: Code, detail: String
+    public var errorDescription: String? { detail }
     public init(code: Code, detail: String) { self.code = code; self.detail = detail }
 }
 
@@ -191,6 +193,32 @@ public enum Remote {
         guard let key = Data(hex: made.key), key.count == 32 else { throw RemoteStop(code: .failed, detail: "the new key is not 32 bytes") }
         do { try await store(key, made.address) } catch { throw RemoteStop(code: .failed, detail: "cannot keep the new wallet: \(error)") }
         return made.address
+    }
+
+    public static func createOffline(store: @Sendable (_ key: Data, _ address: String) async throws -> Void) async throws(RemoteStop) -> String {
+        var key = Data(count: 32)
+        guard key.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }) == errSecSuccess else {
+            throw RemoteStop(code: .failed, detail: "random key generation failed")
+        }
+        return try await importOffline(keyData: key, store: store)
+    }
+
+    public static func importOffline(privateKeyHex: String, store: @Sendable (_ key: Data, _ address: String) async throws -> Void) async throws(RemoteStop) -> String {
+        let cleaned = privateKeyHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = cleaned.hasPrefix("0x") || cleaned.hasPrefix("0X") ? String(cleaned.dropFirst(2)) : cleaned
+        guard let key = Data(hex: stripped), key.count == 32 else { throw RemoteStop(code: .failed, detail: "Enter a 64-character hex private key.") }
+        return try await importOffline(keyData: key, store: store)
+    }
+
+    public static func importOffline(keyData: Data, store: @Sendable (_ key: Data, _ address: String) async throws -> Void) async throws(RemoteStop) -> String {
+        guard keyData.count == 32 else { throw RemoteStop(code: .failed, detail: "Private key must be 32 bytes.") }
+        struct Req: Encodable { let privateKeyHex: String }; struct Res: Decodable { let address: String }
+        let hex = keyData.map { String(format: "%02x", $0) }.joined()
+        let derived: Res
+        do { derived = try CloakFFI.invoke("vault.derive_evm_address", params: Req(privateKeyHex: hex)) }
+        catch { throw RemoteStop(code: .failed, detail: "Invalid private key: \(error.localizedDescription)") }
+        do { try await store(keyData, derived.address) } catch { throw RemoteStop(code: .failed, detail: "cannot keep the wallet: \(error)") }
+        return derived.address
     }
 
     public static func look(address: String, deposits: DepositStore, exchange: Exchange) async throws(RemoteStop) -> Look {

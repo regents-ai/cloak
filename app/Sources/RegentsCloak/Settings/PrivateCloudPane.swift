@@ -180,7 +180,7 @@ struct PrivateCloudPane: View {
                 else {
                     Button { Task { await nearMode.refreshModels(force: true) } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                         .buttonStyle(.borderless).controlSize(.small).accessibilityLabel("Refresh NEAR models").disabled(nearMode.route == nil)
-                        .tip(nearMode.route == nil ? "Start Cloak to refresh models over Tor, or turn off Tor for NEAR below." : "Fetch the latest NEAR AI model catalog.")
+                        .tip(nearMode.route == nil ? "Start Tor to refresh models over Tor, or turn off Tor for NEAR below." : "Fetch the latest NEAR AI model catalog.")
                 }
             }
             if !nearMode.selectedModel.compactSummary.isEmpty {
@@ -195,12 +195,12 @@ struct PrivateCloudPane: View {
                     Spacer(minLength: 8)
                     Button(nearMode.loadingModels ? "Retrying…" : "Try Again") { Task { await nearMode.refreshModels(force: true) } }
                         .controlSize(.small).fixedSize().disabled(nearMode.loadingModels || nearMode.route == nil)
-                        .tip(nearMode.route == nil ? "Start Cloak to connect over Tor, or turn off Tor for NEAR below." : "Retry fetching the live NEAR AI model catalog.")
+                        .tip(nearMode.route == nil ? "Start Tor to connect over Tor, or turn off Tor for NEAR below." : "Retry fetching the live NEAR AI model catalog.")
                 }
             }
             SettingsDisclosureButton(title: "Connection · \(settings.nearTor ? "Tor" : "Direct")", isExpanded: $showProviderAdvanced)
             if showProviderAdvanced {
-                Row("Route through Tor", note: "Hides your IP from NEAR and Intel via Tor (~30s hardware check).") { Switch("Route through Tor", isOn: $settings.nearTor) }
+                Row("Route through Tor", note: "Hides your IP from the cloud provider, but causes slower requests (~30s hardware check).") { Switch("Route through Tor", isOn: $settings.nearTor) }
                 Row("Encryption", note: "Cloak encrypts your whole request on this Mac, including your messages and request settings. Only the protected NEAR model servers holding the verified key can open it. NEAR encrypts the whole reply, and Cloak checks and opens it on this Mac.") {
                     Text(Near.encryptionLabel).foregroundStyle(.secondary)
                 }
@@ -219,7 +219,7 @@ struct PrivateCloudPane: View {
         Toggle(isOn: $settings.tokenTor) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Route through Tor")
-                Text(settings.tokenTor ? "Hides your IP from Boundless, Venice, and Surplus. Slower, and Cloak must be running." : "Faster, but the provider sees your IP.")
+                Text(settings.tokenTor ? "Hides your IP from the cloud provider, but causes slower requests." : "Direct HTTPS: faster, but the cloud provider sees your IP.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

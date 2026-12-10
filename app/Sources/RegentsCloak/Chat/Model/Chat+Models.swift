@@ -105,10 +105,7 @@ extension Chat {
         case .llama, .v: nil
         case .near: "NEAR"
         case .token:
-            if isAgentThread { usesVeniceForAgent(in: conversation) ? "Venice" : "Boundless" }
-            else if usesVenice(for: conversation) { "Venice" }
-            else if usesSurplus(for: conversation) { "Surplus" }
-            else { "Boundless" }
+            isAgentThread ? (usesVeniceForAgent(in: conversation) ? "Venice" : "Boundless") : activePayProvider(for: conversation).shortTitle
         }
     }
 
@@ -122,23 +119,28 @@ extension Chat {
         case .near:
             return NearModel.displayName(for: resolvedNearModelID(for: conversation), in: nearMode.models)
         case .token:
-            if isAgentThread ? usesVeniceForAgent(in: conversation) : usesVenice(for: conversation) {
+            let provider = isAgentThread ? (usesVeniceForAgent(in: conversation) ? PayProvider.venice : .boundless) : activePayProvider(for: conversation)
+            switch provider {
+            case .venice:
                 if let pinnedID = conversation?.venice?.model {
                     return veniceMode.models?.first { $0.id == pinnedID }?.name
                         ?? (settings.veniceModel?.id == pinnedID ? settings.veniceModel?.name : nil)
                         ?? Self.shortModelName(pinnedID)
                 }
                 return veniceMode.effectiveChoice?.name ?? "Auto"
-            }
-            if !isAgentThread && usesSurplus(for: conversation) {
+            case .surplus:
                 if let pinnedID = conversation?.surplus?.model {
                     return surplusMode.models?.first { $0.id == pinnedID }?.name
                         ?? (settings.surplusModel?.id == pinnedID ? settings.surplusModel?.name : nil)
                         ?? Self.shortModelName(pinnedID)
                 }
                 return surplusMode.effectiveChoice?.name ?? "Auto"
+            case .boundless:
+                return Self.shortModelName(wallet.model)
+            default:
+                let mid = settings.compatModel(for: provider)
+                return compatModels[provider]?.first { $0.id == mid }?.name ?? Self.shortModelName(mid)
             }
-            return Self.shortModelName(wallet.model)
         case .v:
             if let live = payer.model { return Self.shortModelName(live) }
             if let chosen = settings.vModel, !chosen.isEmpty { return Self.shortModelName(chosen) }
@@ -155,25 +157,98 @@ extension Chat {
         case .near:
             return resolvedNearModelID(for: conversation)
         case .token:
-            switch activeProviderName(for: mode, conversation: conversation) {
-            case "Venice":
+            let provider = activePayProvider(for: conversation)
+            switch provider {
+            case .venice:
                 if let pinnedID = conversation?.venice?.model {
                     return veniceMode.models?.first { $0.id == pinnedID }.map { "\($0.name) (\($0.id))" } ?? pinnedID
                 }
                 return veniceMode.effectiveChoice.map { "\($0.name) (\($0.id))" }
-                    ?? "Auto (first available private model once Cloak starts)"
-            case "Surplus":
+                    ?? "Auto (first available private model once Tor starts)"
+            case .surplus:
                 if let pinnedID = conversation?.surplus?.model {
                     return surplusMode.models?.first { $0.id == pinnedID }.map { "\($0.name) (\($0.id))" } ?? pinnedID
                 }
                 return surplusMode.effectiveChoice.map { "\($0.name) (\($0.id))" } ?? Surplus.defaultModelID
-            default:
+            case .boundless:
                 return wallet.model
+            default:
+                let mid = settings.compatModel(for: provider)
+                return compatModels[provider]?.first { $0.id == mid }.map { "\($0.name) (\($0.id))" } ?? mid
             }
         case .v:
             if let live = payer.model { return live }
             if let chosen = settings.vModel, !chosen.isEmpty { return chosen }
-            return "Auto (lowest-cost model once Cloak starts)"
+            return "Auto (lowest-cost model once Tor starts)"
+        }
+    }
+
+    func compatIsReady(_ provider: PayProvider) -> Bool {
+        switch provider {
+        case .orbioIncognito, .orbioGateway: AppDelegate.current?.orbioMode.isConnected == true
+        case .openGradientPrivate: AppDelegate.current?.openGradientMode.isPrivateConfigured == true
+        case .openGradientVerified: AppDelegate.current?.openGradientMode.walletAddress != nil
+        default: compatKeyPresent[provider] == true
+        }
+    }
+
+    func refreshCompatKeyStatuses() {
+        Task {
+            for p in PayProvider.allCases {
+                if let kc = p.providerKeychain {
+                    compatKeyPresent[p] = (try? await kc.has()) ?? false
+                }
+            }
+            AppDelegate.current?.orbioMode.refreshStatus()
+            AppDelegate.current?.openGradientMode.refreshStatus()
+        }
+    }
+
+    func loadCompatModels(for provider: PayProvider, force: Bool = false) async {
+        guard provider.isCompat, settings.securityProfile.allowsTokenInference else { return }
+        if !force, let cached = compatModels[provider], !cached.isEmpty { return }
+        guard !compatLoading.contains(provider) else { return }
+        compatLoading.insert(provider); compatErrors[provider] = nil
+        defer { compatLoading.remove(provider) }
+        do {
+            let data = try await AppDelegate.compatDoorHTTP(route: provider.macRoute, suffix: "/models", method: "GET", body: nil)
+            let parsed = Self.parseCompatModels(data)
+            compatModels[provider] = parsed
+            if settings.compatChatModels[provider.rawValue] == nil, let first = parsed.first {
+                settings.setCompatModel(first.id, for: provider)
+            }
+        } catch {
+            compatErrors[provider] = error.localizedDescription
+        }
+    }
+
+    private static func parseCompatModels(_ data: Data) -> [CompatModelInfo] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        let items: [[String: Any]] = (root as? [String: Any])?["data"] as? [[String: Any]] ?? (root as? [[String: Any]]) ?? []
+        func dec(_ v: Any?) -> Decimal? {
+            if let s = v as? String { return Decimal(string: s) }
+            if let n = v as? NSNumber { return n.decimalValue }
+            return nil
+        }
+        return items.compactMap { obj -> CompatModelInfo? in
+            guard let id = obj["id"] as? String, !id.isEmpty else { return nil }
+            let name = (obj["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? Self.shortModelName(id)
+            let ctx = (obj["context_length"] as? NSNumber)?.intValue ?? (obj["max_model_len"] as? NSNumber)?.intValue ?? (obj["context_window"] as? NSNumber)?.intValue
+            var inP: Decimal? = nil, outP: Decimal? = nil
+            if let ppm = obj["pricing_per_million"] as? [String: Any] {
+                inP = dec(ppm["input"]); outP = dec(ppm["output"])
+            } else if let p = obj["pricing"] as? [String: Any] {
+                if let pt = dec(p["prompt"]), let ct = dec(p["completion"]) {
+                    inP = pt < 0.01 ? pt * 1_000_000 : pt; outP = ct < 0.01 ? ct * 1_000_000 : ct
+                } else {
+                    inP = dec(p["input"]); outP = dec(p["output"])
+                }
+            }
+            var tags: [String] = []
+            if let ctx, ctx > 0 { tags.append(ctx >= 1_000_000 ? "\(ctx / 1_000_000)M ctx" : "\(ctx / 1_000)K ctx") }
+            if (obj["supports_tools"] as? Bool) == true { tags.append("Tools") }
+            if let owner = (obj["owned_by"] as? String)?.split(separator: ":").last.map(String.init), !owner.isEmpty, tags.isEmpty { tags.append(owner) }
+            return CompatModelInfo(id: id, name: name, contextLength: ctx, inputPerMillion: inP, outputPerMillion: outP, subtitle: tags.isEmpty ? nil : tags.joined(separator: " · "))
         }
     }
 

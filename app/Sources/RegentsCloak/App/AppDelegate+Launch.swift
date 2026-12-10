@@ -43,7 +43,7 @@ extension AppDelegate {
             showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showCloudAndFunds,
             showTour: showTour, showDetails: showDetails, showSettings: showSettings,
             showCommandWheel: { [unowned self] in self.presentCommandWheel() },
-            checkForUpdates: updates.check,
+            checkForUpdates: { [unowned self] in self.showUpdatesInSettings() },
             refreshUpdateAvailability: { [unowned self] in self.updates.refreshAvailabilityIfAllowed() },
             submitPrompt: { [unowned self] text in conversations.compose(text); showChat() },
             tryCloudModel: { [unowned self] in

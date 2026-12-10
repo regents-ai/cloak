@@ -12,13 +12,14 @@ struct ChatProviderModelPicker: View {
     @State private var surplusSearch = ""
 
     private var activeProvider: String? { chat.activeProviderName(for: kind, conversation: chat.selected) }
-    private var usesVenice: Bool { activeProvider == "Venice" }
-    private var usesSurplus: Bool { activeProvider == "Surplus" }
+    private var activePay: PayProvider { chat.activePayProvider(for: chat.selected) }
+    private var usesVenice: Bool { activePay == .venice }
+    private var usesSurplus: Bool { activePay == .surplus }
 
     private var providerName: String {
         switch kind {
         case .near: "NEAR"
-        case .token: usesVenice ? "Venice" : (usesSurplus ? "Surplus" : "Boundless")
+        case .token: activePay.shortTitle
         case .v: Chat.Kind.v.name
         case .llama: chat.settings.externalLocalSelection?.serverName ?? "This Mac"
         }
@@ -44,8 +45,8 @@ struct ChatProviderModelPicker: View {
                 if kind == .v || (kind == .token && !usesVenice && !usesSurplus) {
                     Text("This also sets the default model for future \(providerName) messages.").font(.caption).foregroundStyle(.secondary)
                 }
-                if kind == .token && usesSurplus {
-                    TextField("Filter 500+ Surplus models…", text: $surplusSearch)
+                if kind == .token && (usesSurplus || (activePay.isCompat && (chat.compatModels[activePay]?.count ?? 0) > 6)) {
+                    TextField("Filter \(providerName) models…", text: $surplusSearch)
                         .textFieldStyle(.roundedBorder)
                         .controlSize(.small)
                 }
@@ -54,7 +55,7 @@ struct ChatProviderModelPicker: View {
                         switch kind {
                         case .near: nearModels
                         case .token:
-                            if usesVenice { veniceModels } else if usesSurplus { surplusModels } else { boundlessModels }
+                            if usesVenice { veniceModels } else if usesSurplus { surplusModels } else if activePay.isCompat { compatModels(activePay) } else { boundlessModels }
                         case .v: zkAPIModels
                         case .llama:
                             if let server = chat.settings.externalLocalSelection { externalModels(server) } else { builtInModels }
@@ -137,13 +138,33 @@ struct ChatProviderModelPicker: View {
     private var zkAPIModels: some View {
         let models = chat.payer.models ?? []
         let recommended = Payer.recommendedModels.compactMap { id in models.first { $0.id == id } }
-        if models.isEmpty { status("Start Cloak to load Anon Inference models.") }
+        if models.isEmpty { status("Start Tor to load Anon Inference models.") }
         ForEach(recommended + models.filter { !Payer.recommendedModels.contains($0.id) }) { model in
             let hold = Money.dollars(microUSD: model.cap)
             let detail = chat.payer.prices?[model.id]?.perMillion.map { "\(price($0.input, $0.output)) · \(hold) temporary hold" } ?? "\(hold) temporary hold"
             row(model.id, detail: detail, selected: model.id == chat.payer.model) {
                 chat.settings.vModel = model.id
             }
+        }
+    }
+
+    @ViewBuilder
+    private func compatModels(_ provider: PayProvider) -> some View {
+        let query = surplusSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let all = chat.compatModels[provider] ?? []
+        let filtered = Array((query.isEmpty ? all : all.filter { $0.id.lowercased().contains(query) || $0.name.lowercased().contains(query) }).prefix(80))
+        let selected = chat.settings.compatModel(for: provider)
+        if chat.compatLoading.contains(provider) && all.isEmpty {
+            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading \(provider.shortTitle) models…").font(.callout).foregroundStyle(.secondary) }.padding(8)
+        } else if all.isEmpty {
+            status(chat.compatErrors[provider] ?? "Configure \(provider.shortTitle) in Cloud AI to load its model list.")
+        } else if filtered.isEmpty {
+            status("No \(provider.shortTitle) models match “\(surplusSearch)”.")
+        }
+        ForEach(filtered) { model in
+            let p = (model.inputPerMillion != nil && model.outputPerMillion != nil) ? price(model.inputPerMillion!, model.outputPerMillion!) : nil
+            let detail = [model.subtitle, p].compactMap { $0 }.joined(separator: " · ")
+            row(model.name, detail: detail, selected: model.id == selected) { chat.settings.setCompatModel(model.id, for: provider) }
         }
     }
 
@@ -201,6 +222,7 @@ struct ChatProviderModelPicker: View {
         case .token:
             if usesVenice { if chat.veniceMode.models == nil { await chat.veniceMode.refreshModels() } }
             else if usesSurplus { if chat.surplusMode.models == nil { await chat.surplusMode.refreshModels() } }
+            else if activePay.isCompat { await chat.loadCompatModels(for: activePay) }
             else if chat.wallet.look == nil { await chat.wallet.refresh() }
         case .v:
             if chat.supervisor.phase == .running {
