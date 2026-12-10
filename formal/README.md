@@ -6,20 +6,20 @@ and filesystem state machines, checked with
 [Everystate](https://github.com/mattzcarey/everystate) (`everystate@0.4.4`, MIT, native Rust, zero JVM),
 paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 
-> **Scope honesty (`spec A19`, verified for `v0.9.3 Beta` — `2026-12-07`):** Bounded TLA+ model checking and Z3 SMT policy checks
+> **Scope honesty (`spec A19`, verified for `v0.10.4 Beta` — `2026-12-10`):** Bounded TLA+ model checking, Lean 4 protocol models, and Z3 SMT policy checks
 > verify the stated safety invariants and temporal liveness properties inside each
 > specification’s stated bounds and check recorded traces against those models. They are
 > verified in `formal/` during development/CI (alongside `scripts/check_budgets.py`,
 > `scripts/bench_memory.py --smoke`, and `scripts/verify_prod_exclusion.py`), not executed
 > inside the desktop apps at runtime, and do **not** prove the entire Swift/Rust/Linux
 > implementation bug-free or replace an independent third-party security audit.
-> Cloak Private Funds (renamed from Anon Funds; Privacy Pools v2 delivered via on-demand
-> Apple-notarized Pack 3 `anon_funds_ppv2`) still awaits live funded Sepolia/Base dry runs,
-> physical USB Ledger/Trezor verification, and external audit; full RAILGUN flows and
+> Cloak Private Funds (Privacy Pools v2 delivered via on-demand Apple-notarized Pack 3
+> `anon_funds_ppv2`) still awaits live funded Sepolia/Base dry runs, physical USB
+> Ledger/Trezor verification, and external audit; full RAILGUN flows and
 > PQ-Frames/LeanPCS prototypes remain dev-gated (`-DCLOAK_SHIELDED_WALLET_DEV`, `0` symbols
 > in production `Cloak.app`).
 
-## State-Machine Models (`Everystate TLA+` — 128 configs across 27 models)
+## State-Machine Models (`Everystate TLA+` — 199 configs across 43 models + 13 Lean 4 theorems)
 
 | Model | Code mapped | Invariants & liveness checked | Planted-bug configs |
 | --- | --- | --- | --- |
@@ -46,7 +46,11 @@ paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 | `TaskmarketArtifactUpload.tla` | `core/crates/cloak-core/src/taskmarket.rs` | `ApprovedBytesMatchSubmitted`, `NonEmptySubmitBodyAcrossOps`, `NoSilentBinaryClean`, `NoExpiredR2Submit` | `TaskmarketArtifactUnsafeEmptyBody`, `TaskmarketArtifactUnsafeBinaryClean`, `TaskmarketArtifactUnsafeExpiredR2`, `TaskmarketArtifactUnsafeHashDrift` |
 | `TaskmarketEventCursor.tla` | `core/crates/cloak-core/src/taskmarket.rs` | `ChainWalletScopedCursor`, `NoLostEventsOnCrash`, `BoundedEventAndNotificationState` | `TaskmarketEventUnsafeCrossChain`, `TaskmarketEventUnsafeEarlyAdvance`, `TaskmarketEventUnsafeUnbounded` |
 | `TaskmarketSupervisionGate.tla` | `core/crates/cloak-core/src/taskmarket.rs`, `cloak-ffi/src/dispatch.rs`, `windows/src-tauri/src/lib.rs`, `LocalWorkWorkspaceView.swift`, `LocalWorkView.tsx` | `ProfileFailClosedAcrossAllOps`, `PausedBlocksNewCommitmentsOnly`, `WithdrawalPinServerVerifiedBeforeSign`, `NoOverwriteExistingSealedWallet` | `TaskmarketGateUnsafeResumeBypass`, `TaskmarketGateUnsafePausedBypass`, `TaskmarketGateUnsafeSelfVerifyPin`, `TaskmarketGateUnsafeWalletOverwrite` |
+| `TaskmarketExecutionAndGuardrails.tla` | `core/crates/cloak-core/src/taskmarket.rs` | Post-dispatch ambiguity lock, paused/pin/fee & Margin Guard invariants, HTTP 402 resume liveness | See `formal/check.py` |
 | `ZcashWalletLifecycle.tla` | `CloakChat/ZcashWalletEngine.swift`, `RegentsCloak/ZcashWallet.swift`, `windows/src-tauri/src/zcash_wallet.rs` | `SingleSqlcipherWorker`, `BroadcastErrorPreservesOutcomeUnknown`, `LockedNeverRevertsToReady` | `ZcashWalletUnsafeDualWorker`, `ZcashWalletUnsafeOutcomeDrop`, `ZcashWalletUnsafeLockRevert`, `EmergencyLockdownUnsafeZcashLeak` |
+| `ShieldedGrantLedger.tla` | `core/crates/cloak-core/src/spend_guard.rs`, `CloakDoor` | `NoBudgetOverspend`, `NoActiveReservationEvicted`, `CrashPreservesHoldAsOutcomeUnknown`, `HostGuardrailEnforcedBeforeReserve` | `ShieldedGrantUnsafeRaceOverspend`, `ShieldedGrantUnsafeEvictActive`, `ShieldedGrantUnsafeCrashDrop`, `ShieldedGrantUnsafeGuardBypass` |
+| `EphemeralAllocationAndAck.tla` | `wallet/engine/src/session.rs`, `PrivateWalletDepositBridge.swift` | `NoPhantomFundedVault`, `NoSubmitWithStaleRiskAck`, `CeremonyFailClosedAndGenMatch` | `EphemeralUnsafePhantomFunded`, `EphemeralUnsafeStaleRiskAck`, `EphemeralUnsafeFailOpenCeremony` |
+| Additional 15 runtime/provider/audit models | `RuntimePackLifecycle`, `WalletSessionCoordinator`, `PrivacyPoolsWorkerAndReconcile`, `WalletEnginePersistenceAndRetry`, `DarkbloomAndSglQoS`, `MemoryGovernorAndKvCache`, `ParallelDownloadLifecycle`, `OrbioOAuthAndPrivateText`, `OpenGradientOhttpAndX402`, `EmergencyLockdownPropagation`, `McpFirewallAndBudgetGrants`, `CircleGatewayAndTempoPersistence`, `MultiWindowHudAndHibernation`, `MacOsModelDownloadAndDirectSender`, `PhoneCompanionBrokerAndLock`, `ChatTurnAndDraftLifecycle` | Full safety invariants, temporal liveness, and planted-bug checks (see `formal/STATUS.md` & `formal/check.py` for the complete 43-model / 199-config inventory) | Checked on every `./formal/check.sh` run |
 
 See [`formal/STATUS.md`](STATUS.md), [`formal/TRUST.md`](TRUST.md), and [`formal/CLAIMS.json`](CLAIMS.json) for the four-layer evidence breakdown, Trusted Computing Base assumptions, and machine-readable claim manifest.
 

@@ -1,12 +1,12 @@
 {
   "schema": "cloak-formal/claims-manifest/v1",
   "inspiredBy": "Plonky3/Plonky3-lean",
-  "checkedDateUtc": "2026-12-09",
+  "checkedDateUtc": "2026-12-10",
   "checker": "everystate@0.4.4",
-  "pinnedBaselineCommit": "50123b1d",
+  "pinnedBaselineCommit": "f94260c5",
   "suiteSummary": {
-    "tlaModelCount": 33,
-    "tlaConfigCount": 158,
+    "tlaModelCount": 43,
+    "tlaConfigCount": 199,
     "z3PolicyCheckCount": 6,
     "z3UnsupportedCount": 0,
     "lean4TheoremCount": 13,

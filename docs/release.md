@@ -1,10 +1,24 @@
 # Release plan & historical release log
 
-> **Current Release Status (`v0.9.3 Beta`, build `553` — `2026-12-07`):**
-> The live macOS release pipeline (`app/release.sh` -> `app/publish.sh`) now ships **signed, Apple-notarized, and stapled slim `.dmg` builds (~73 MB)** on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), EdDSA-signed Sparkle 2 (`2.8.1`) `appcast.xml` with LZMA binary deltas (849 KB from `0.9.2`), automatic `regents-ai/homebrew-tap` cask updates, and **3 SHA-256-pinned on-demand runtime packs** (`vmlx` ~22 MB, `linux_vm` ~134 MB, and Apple-notarized `anon_funds_ppv2` ~91 MB, with `scripts/verify_prod_exclusion.py` enforcing `0` dev/JS/Node/ZK artifacts in `Cloak.app`).
-> - **Quality & safety gates active on `main`:** `scripts/check_budgets.py` (`216,312 / <= 225,097` total LOC = `-42.34%`), `scripts/bench_memory.py --smoke` (`9/9 [OK]`, enforcing `2048 MiB` Sealed VM boot RAM / `512 MiB` idle balloon floor live-verified on Apple Silicon & Windows Hyper-V), `./formal/check.sh --require-prover` (**19 Everystate TLA+ models / 89 configs + 6 OpenShell Z3 checks**), and full 8/8 downloaded-DMG post-release verification.
-> - **Cross-platform track:** Shared Rust core + Tauri v2 desktop shells (`windows/`), Windows Hyper-V `amd64` guest, and Linux `.deb`/`.rpm`/`.AppImage` (`glibc <= 2.39`) are merged and CI-verified on `main`; Windows & Linux prereleases publish as `--prerelease --latest=false` (`windows-<ver>-beta.N`, `linux-<ver>-beta.N`) without displacing macOS `Latest`.
-> - **Still pending:** Independent third-party security audit, live funded Sepolia/Base dry runs & physical USB Ledger/Trezor checks for Cloak Private Funds, running `app/scripts/setup-pq-release-key.sh` on the release Mac to provision `pq_release_public_key` into `app/release.json` (which immediately activates fail-closed `release.sh`/`publish.sh` ML-DSA-65 co-signing, zero-flag `cloak verify-release`, and Sparkle 2.8.1 3-stage pre-download/pre-install enforcement in `Updates.swift`), and a future Rust FIPS 204 `ml-dsa` verifier crate for Windows/Linux releases (not SLH-DSA). See [CHANGELOG.md](../CHANGELOG.md) for `v0.6.x–v0.9.3` release notes; the sections below preserve the original November 2026 Stage 1–3 release skeleton and early preview evidence.
+> **Current Release Status (`v0.10.4 Beta`, build `710` — `2026-12-10`):**
+> The live macOS release pipeline (`app/release.sh` -> `app/publish.sh`) ships **signed, Apple-notarized, and stapled slim `.dmg` builds (~73 MB)** on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), EdDSA-signed Sparkle 2 (`2.8.1`) `appcast.xml` with LZMA binary deltas, automatic `regents-ai/homebrew-tap` cask updates, and **4 required SHA-256-pinned on-demand runtime packs** (`vmlx` ~22 MB, `linux_vm` ~134 MB, Apple-notarized `anon_funds_ppv2` ~91 MB, and Apple-notarized `orbio_incognito`, plus optional `anon_funds_zcash`, with `scripts/verify_prod_exclusion.py` enforcing `0` dev/JS/Node/ZK artifacts in `Cloak.app`).
+> - **Quality & safety gates active on `main`:** `scripts/check_budgets.py` (`<= 254,000` total / `<= 215,000` prod LOC), `scripts/bench_memory.py --smoke` (`9/9 [OK]`, enforcing `2048 MiB` Sealed VM boot RAM / `512 MiB` idle balloon floor live-verified on Apple Silicon & Windows Hyper-V), `./formal/check.sh --require-prover` (**43 Everystate TLA+ models / 199 configs + 6 OpenShell Z3 checks + 13 Lean 4 `CloakPPv2` theorems**), `scripts/check_release_readiness.py` (enforcing `CHANGELOG.md`, `app/release-notes.md`, and repo docs/formal count freshness), and full 8/8 downloaded-DMG post-release verification.
+> - **Cross-platform track:** Shared Rust core + Tauri v2 desktop shells (`windows/`), Windows Hyper-V `amd64` guest (`windows-0.10.4-beta.1`), and Linux `.deb`/`.rpm`/`.AppImage` (`linux-0.10.4-beta.1`, `glibc <= 2.39`) ship in lockstep with macOS; Windows & Linux prereleases publish as `--prerelease --latest=false` (`windows-<ver>-beta.N`, `linux-<ver>-beta.N`) without displacing macOS `Latest`.
+> - **Still pending:** Independent third-party security audit, live funded Sepolia/Base dry runs & physical USB Ledger/Trezor checks for Cloak Private Funds, running `app/scripts/setup-pq-release-key.sh` on the release Mac to provision `pq_release_public_key` into `app/release.json` (which immediately activates fail-closed `release.sh`/`publish.sh` ML-DSA-65 co-signing, zero-flag `cloak verify-release`, and Sparkle 2.8.1 3-stage pre-download/pre-install enforcement in `Updates.swift`), and a future Rust FIPS 204 `ml-dsa` verifier crate for Windows/Linux releases (not SLH-DSA). See [CHANGELOG.md](../CHANGELOG.md) for `v0.6.x–v0.10.4` release notes; the sections below preserve the original November 2026 Stage 1–3 release skeleton and early preview evidence.
+
+## Mandatory Release Gates: Changelog & Changelog-Driven Docs Audit (All Platforms)
+
+Every **macOS**, **Windows**, and **Linux** release MUST complete both steps before tagging/publishing (enforced automatically by `scripts/check_release_readiness.py` inside `app/release.sh`, `.github/workflows/linux-release.yml`, and `.github/workflows/windows-hyperv-boot.yml`):
+
+1. **Update Both Changelogs (Zero Skipped Versions):**
+   - Add a complete `## v<VERSION> (Beta) — YYYY-MM-DD` section to `cloak/CHANGELOG.md` covering every major feature, behavior change, security hardening, and fix shipped since the previous release.
+   - Add a matching entry to `regents` `platform/priv/public/changelog.json` (`/changelog/cloak`) — never skipping intermediate versions and never dumping prior releases into a later release's fixes — and verify with `mix test test/regents_web/cloak_hardening_test.exs`.
+2. **Audit Every Changelog Item Against All Docs & Update for the Valid Version:**
+   - Run `python3 scripts/check_release_readiness.py --audit-checklist --regents-dir <path-to-regents>` to list every bullet in `CHANGELOG.md` for `<VERSION>`.
+   - Check each bullet against BOTH repositories and update existing pages (or add helpful new sections/pages) wherever behavior, defaults, UI labels, runtime packs, formal counts, or safety guidance changed:
+     - **`cloak` repo docs:** `README.md`, `AGENTS.md`, `CLAUDE.md`, `docs/dev-runbook.md`, `docs/release.md`, `docs/tech-stack.md`, `docs/wallet-security.md`, `docs/shielded-wallet-privacy-model.md`, `docs/zcash-wallet.md`, `formal/README.md`, `formal/STATUS.md`, `formal/TRUST.md`, `formal/CLAIMS.json`.
+     - **`regents` `/docs/cloak` docs:** `platform/priv/public/docs/cloak/**/*.md` (all 38+ pages), `platform/lib/regents_web/public_documents.ex` (`@cloak_docs_release`), `platform/lib/regents_web/cloak.ex` (checksums & platform metadata), and `platform/test/regents_web/cloak_docs_v010_test.exs`.
+   - Keep **4-state honesty (`spec A19`)** intact: only mark features as active/released for the exact version and OS where they shipped.
 
 First written 17 November 2026 at Sean's request; revised the same day
 after a review he passed on. The rule the review set, which this plan now
@@ -364,28 +378,9 @@ Maintainer release notes, 19 November (initial signed build):
 
 Then each release, by the chief alone, on this Mac:
 
-1. Raise `release` in `app/release.json`, write that release's notes in
-   `app/release-notes.md` (1–3 concise plain-English bullets, ≤ 120 chars each
-   and ≤ 360 chars total, no links or implementation jargon — enforced by
-   `app/release.sh` because both Sparkle's update sheet and Cloak's in-app
-   What's New / Up-to-Date dialog display the first three bullets verbatim;
-   put full technical notes in `CHANGELOG.md`), and commit.
-2. Run `app/release.sh`, from a clean tree. It builds the app with
-   `app/build.sh` and the Developer ID, every part signed inside out
-   with the hardened runtime and a secure timestamp; has Apple notarize
-   the app and staples the ticket to it; packs it in a disk image, which
-   is signed, notarized and stapled the same way; checks that Gatekeeper
-   accepts both; and adds the release to the feed with Sparkle's
-   `generate_appcast`, which signs the image with the private update key
-   and writes its release, its build number (the commit count
-   `app/build.sh` gives the bundle, which Sparkle compares to find a
-   newer one), its notes, the file's address, its size and its
-   signature, keeping the earlier releases. It uploads nothing, and
-   leaves the image, the feed and the tag in `app/build/release/`.
-3. Run `app/publish.sh`. It creates the release in
-   `regents-ai/cloak-releases` with the image, then puts the feed on that
-   repository's main branch, and waits until the public feed names the
-   new release.
+1. Raise `release` in `app/release.json` (and `windows/src-tauri/tauri.conf.json` for synchronized desktop cuts), update `CHANGELOG.md` with the complete `## v<VERSION> (Beta) — YYYY-MM-DD` section, audit and update all affected `cloak` docs (`README.md`, `AGENTS.md`, `CLAUDE.md`, `docs/*`, `formal/*`), write concise release notes in `app/release-notes.md` (1–3 plain-English bullets, ≤ 120 chars each and ≤ 360 chars total, no links or implementation jargon — enforced by `scripts/check_release_readiness.py` inside `app/release.sh`), verify `python3 scripts/check_release_readiness.py --platform macos --audit-checklist`, and commit.
+2. Run `app/release.sh`, from a clean tree. It runs `scripts/check_release_readiness.py --platform macos`, builds the app with `app/build.sh` and the Developer ID, enforces `verify_prod_exclusion.py` and all 4 required runtime packs, notarizes and staples the app and DMG, verifies Gatekeeper, and builds Sparkle's `appcast.xml` + LZMA binary deltas in `app/build/release/`.
+3. Run `app/publish.sh` (publishes the GitHub Release, verifies `appcast.xml`, and auto-updates `regents-ai/homebrew-tap`), then sync `regents` (`platform/lib/regents_web/cloak.ex`, `platform/priv/public/changelog.json`, `platform/lib/regents_web/public_documents.ex`, and any `/docs/cloak/**/*.md` pages impacted by the changelog) and verify with `python3 scripts/check_release_readiness.py --regents-dir <path-to-regents>`.
 4. Check from a Mac with the previous release that it finds the update,
    takes it, and opens Paused.
 

@@ -1,10 +1,10 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
-This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (`0.9.3 Beta` + cross-platform Windows & Linux Tauri v2).
+This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (`0.10.4 Beta` across macOS, Windows, and Linux Tauri v2).
 
 - Product overview & user guide: [README.md](../README.md)
-- Full `v0.9.3 Beta` architecture map: [docs/tech-stack.md](tech-stack.md)
-- Formal verification (`19` TLA+ models / `89` configs + `6` Z3 checks): [formal/README.md](../formal/README.md)
+- Full `v0.10.4 Beta` architecture map: [docs/tech-stack.md](tech-stack.md)
+- Formal verification (`43` TLA+ models / `199` configs + `6` Z3 checks + `13` Lean 4 theorems): [formal/README.md](../formal/README.md)
 - Windows & Linux parity contract: [docs/windows-plan.md](windows-plan.md)
 - Product specification & gates: [docs/spec-v0.4.md](spec-v0.4.md) · [docs/plan.md](plan.md)
 - Release checklist & history: [docs/release.md](release.md)
@@ -24,18 +24,19 @@ This runbook covers the repository layout, build/test commands, quality/memory/f
 | `llama-worker/` | Native Metal `llama.cpp` worker (`cloak-rewriter-llama`, `mmap` + `q8_0` KV, macOS 15 BF16 guard) |
 | `nano-worker/` | Sandboxed `nanoattention` Zig+Metal speculative decoding worker (`cloak-worker-nano`) |
 | `rewriter-kit/` | Shared binary framed IPC protocol (`Frames`), multi-turn `Conversation`, and `<think>` `Reply` parser |
-| `formal/` | **19 Everystate TLA+ models (89 configs)**, JSONL conformance traces, and **6 OpenShell Z3 containment checks** (`./formal/check.sh`) |
+| `formal/` | **43 Everystate TLA+ models (199 configs)**, JSONL conformance traces, **13 Lean 4 `CloakPPv2` theorems**, and **6 OpenShell Z3 containment checks** (`./formal/check.sh`) |
 | `reference/` | Pinned upstream sources (`sources.json`), model pins (`models.json`), `rewriter-contract.md`, `near-pins.json`, Pi sandbox wrapper, holdout fixtures |
-| `scripts/` | Build, gate, and staging scripts (`check_budgets.py`, `bench_memory.py`, `verify_prod_exclusion.py`, `build_cloak_ffi.sh`, `scripts/linux/*`, Stage 1–4 scripts) |
+| `scripts/` | Build, gate, and staging scripts (`check_budgets.py`, `bench_memory.py`, `check_release_readiness.py`, `verify_prod_exclusion.py`, `build_cloak_ffi.sh`, `scripts/linux/*`, Stage 1–4 scripts) |
 | `tests/` | Functional host/guest isolation checks (`uv run --with pytest`) |
 | `docs/` | Spec (`spec-v0.4.md`), plan (`plan.md`), architecture (`tech-stack.md`), Windows/Linux contract (`windows-plan.md`), wallet guide (`wallet-security.md`), release log (`release.md`) |
 
 ## Mandatory Gates (Run Before Pushing to `main`)
 
 ```bash
-python3 scripts/check_budgets.py          # BUDGET_GATE_OK (<= 225,097 total / <= 194,410 prod LOC; 19 TLA+ / 89 configs)
+python3 scripts/check_budgets.py          # BUDGET_GATE_OK (<= 254,000 total / <= 215,000 prod LOC; 43 TLA+ / 199 configs)
 python3 scripts/bench_memory.py --smoke   # 9/9 [OK] (incl. 2048 MiB VM boot / 512 MiB idle balloon floor)
-./formal/check.sh --require-prover        # EVERYSTATE_CLOAK_FORMAL_PASSED (19 TLA+ models / 89 configs + 6 Z3 checks)
+./formal/check.sh --require-prover        # EVERYSTATE_CLOAK_FORMAL_PASSED (43 TLA+ models / 199 configs + 6 Z3 checks)
+python3 scripts/check_release_readiness.py --ci  # CHANGELOG, release-notes & docs/formal count parity
 ```
 
 ## Stage 1: Fetch & Pin Upstream Sources
@@ -83,7 +84,7 @@ uv run scripts/stage4.py privacy <file> --reference <record> --candidate <record
 
 ## App Build, CLI, AppleScript, Logs & Test Suites
 
-Build slim production `app/build/Cloak.app` (~73 MB `.dmg`) plus all **3 SHA-256-pinned on-demand runtime packs** (`vmlx`, `linux_vm`, and Pack 3 `anon_funds_ppv2` when standalone arm64 `CLOAK_NODE_BIN` + `wallet/privacy-pools-worker/node_modules` are present):
+Build slim production `app/build/Cloak.app` (~73 MB `.dmg`) plus all **4 required SHA-256-pinned on-demand runtime packs** (`vmlx`, `linux_vm`, Pack 3 `anon_funds_ppv2`, and Pack 4 `orbio_incognito` when standalone arm64 `CLOAK_NODE_BIN` + worker `node_modules` are present, plus optional `anon_funds_zcash`):
 
 ```bash
 CLOAK_NODE_BIN="$(command -v node)" app/build.sh
@@ -131,11 +132,14 @@ cargo test --manifest-path wallet/Cargo.toml --offline --locked -p cloak-wallet
 
 ## Release & Publish
 
-- **macOS (`0.9.3 Beta` pipeline):** Requires a clean git tree pushed to `origin/main`, Developer ID identity (`367G3Z7G3J`), Sparkle EdDSA key (`cloak` in login Keychain), Apple notary profile (`cloak-notary`), standalone arm64 `CLOAK_NODE_BIN` + `wallet/privacy-pools-worker/node_modules` for Pack 3, and concise `app/release-notes.md` (1–3 bullets, ≤120 chars each, ≤360 chars total). `app/release.sh` enforces `PROD_EXCLUSION_OK`, Apple-notarizes `Cloak.app`, `cloak-worker-vmlx`, Pack 3 `node`/addons, and the DMG, and builds Sparkle `appcast.xml` + LZMA deltas from `app/build/release-history/`. `app/publish.sh` publishes the GitHub Release, verifies live `appcast.xml`, and auto-updates `regents-ai/homebrew-tap`.
+Every macOS, Windows, and Linux release MUST update both `CHANGELOG.md` and `regents` `platform/priv/public/changelog.json` (`/changelog/cloak`) with zero skipped versions, and run a changelog-driven docs audit across both `cloak` and `regents` `/docs/cloak` docs (`python3 scripts/check_release_readiness.py --audit-checklist --regents-dir <path-to-regents>`).
+
+- **macOS (`0.10.4 Beta` pipeline):** Requires a clean git tree pushed to `origin/main`, Developer ID identity (`367G3Z7G3J`), Sparkle EdDSA key (`cloak` in login Keychain), Apple notary profile (`cloak-notary`), standalone arm64 `CLOAK_NODE_BIN` + `wallet/privacy-pools-worker/node_modules` + `workers/orbio-incognito/node_modules` for Packs 3 & 4, and concise `app/release-notes.md` (1–3 bullets, ≤120 chars each, ≤360 chars total). `app/release.sh` runs `scripts/check_release_readiness.py --platform macos` and `PROD_EXCLUSION_OK`, Apple-notarizes `Cloak.app`, `cloak-worker-vmlx`, Pack 3/4 `node`/addons, and the DMG, and builds Sparkle `appcast.xml` + LZMA deltas from `app/build/release-history/`. `app/publish.sh` publishes the GitHub Release, verifies live `appcast.xml`, and auto-updates `regents-ai/homebrew-tap`.
 
 ```bash
+python3 scripts/check_release_readiness.py --platform macos --audit-checklist --regents-dir ../regents
 CLOAK_NODE_BIN=/path/to/standalone-arm64-node ./app/release.sh
 ./app/publish.sh
 ```
 
-- **Windows & Linux prereleases:** Built via `.github/workflows/windows-hyperv-boot.yml` and `.github/workflows/linux-release.yml` and published as `--prerelease --latest=false` (`windows-<ver>-beta.N`, `linux-<ver>-beta.N`) so GitHub's `Latest` feed remains pinned to macOS.
+- **Windows & Linux prereleases:** Built via `.github/workflows/windows-hyperv-boot.yml` and `.github/workflows/linux-release.yml` (both gated by `scripts/check_release_readiness.py`) and published as `--prerelease --latest=false` (`windows-<ver>-beta.N`, `linux-<ver>-beta.N`) so GitHub's `Latest` feed remains pinned to macOS.

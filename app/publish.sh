@@ -110,3 +110,4 @@ if ! app/update-homebrew-tap.sh --tag "$tag" --sha256 "$dmg_sha256"; then
 fi
 
 echo "Published $tag on $repo (commit ${commit}); $feed and regents-ai/homebrew-tap name it."
+echo "Next: sync regents /changelog/cloak + /docs/cloak and verify: python3 scripts/check_release_readiness.py --audit-checklist --regents-dir <path-to-regents> $release"

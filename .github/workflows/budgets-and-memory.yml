@@ -23,3 +23,6 @@ jobs:
 
       - name: Verify MemoryGovernor and 4-regime memory invariants (smoke)
         run: python3 scripts/bench_memory.py --smoke
+
+      - name: Verify release CHANGELOG, release-notes & docs/formal count parity
+        run: python3 scripts/check_release_readiness.py --ci
