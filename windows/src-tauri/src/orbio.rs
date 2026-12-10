@@ -49,12 +49,12 @@ pub async fn orbio_action(
         .tor_manager
         .socks_addr()
         .map(|addr| format!("socks5h://{addr}"));
-    // Default to Cloak's Tor setting (`firewall_snapshot.token_tor`) so UI actions fail closed
-    // when Tor is enabled rather than silently falling back to clearnet.
+    // Default to Cloak's Orbio Tor setting (`cfg.orbio_tor`, Direct HTTPS by default) so UI actions
+    // honor the per-provider Orbio Tor toggle and fail closed when enabled without Tor running.
     let via_tor = p
         .get("viaTor")
         .and_then(Value::as_bool)
-        .unwrap_or(cfg.firewall_snapshot.token_tor);
+        .unwrap_or(cfg.orbio_tor);
     let svc = shared_orbio(rt.data_dir.clone(), tor_proxy);
 
     match action.as_str() {
@@ -121,7 +121,7 @@ pub async fn orbio_action(
                                     &state,
                                     &code,
                                     iss.as_deref(),
-                                    cfg_now.firewall_snapshot.token_tor,
+                                    cfg_now.orbio_tor,
                                 )
                                 .await
                                 .map(|_| ())

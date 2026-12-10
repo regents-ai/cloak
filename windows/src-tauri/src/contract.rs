@@ -47,7 +47,7 @@ pub fn normalize_bridge_status(raw: &str) -> String {
 }
 pub fn takes_response_effort(model: &str) -> bool {
     let name: String = model.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
-    ["inkling", "qwen3", "deepseek-r1", "daisyrose", "gpt-oss"].iter().any(|f| name.contains(f))
+    ["inkling", "qwen4", "qwen3", "deepseek-r1", "daisyrose", "gpt-oss"].iter().any(|f| name.contains(f))
 }
 
 camel_enum!(tagged_copy "state" pub enum DoorStateDto { Closed, Open { port: u16 }, Refused { refusal: DoorRefusalDto } });
@@ -103,7 +103,7 @@ pub_dtos! {
         prime_tor: bool, prime_team_id: Option<String>, prime_show_gateway_models: bool,
         openrouter_require_zdr: bool, openrouter_allowed_hosts: Vec<String>, openrouter_attribution: bool,
         engy_require_zdr: bool, engy_allowed_regions: Vec<String>, engy_request_toploc: bool,
-        chutes_e2ee_enabled: bool, offline_session_enforced: bool,
+        chutes_e2ee_enabled: bool, offline_session_enforced: bool, orbio_tor: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")] config_load_error: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")] quarantined_config_path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")] secret_backing: Option<SecretBackingDto>,
@@ -113,6 +113,11 @@ pub_dtos! {
         allowed_alternatives: Vec<DoorRoute>, paused: bool, pinned: bool, spent_today_micro_usd: u64, reserved_today_micro_usd: u64,
         spent_this_month_micro_usd: u64, reserved_this_month_micro_usd: u64, daily_limit_micro_usd: Option<u64>, monthly_limit_micro_usd: Option<u64>,
         per_request_limit_micro_usd: Option<u64>, #[serde(default)] project_id: Option<String>, created_at: String,
+        #[serde(default)] requests: u64, #[serde(default, skip_serializing_if = "Option::is_none")] last_used: Option<String>,
+    }
+    struct DetectedCodingToolStatusDto {
+        #[serde(flatten)] tool: DetectedCodingTool, #[serde(default, skip_serializing_if = "Option::is_none")] linked_app_id: Option<String>,
+        #[serde(default)] context_mcp_wired: bool, #[serde(default)] supports_context_mcp: bool,
     }
     struct AppRulesDto {
         local_only: Option<bool>, route: Option<DoorRoute>, model_override: String, allowed_alternatives: Vec<DoorRoute>,
@@ -197,7 +202,7 @@ pub_dtos!(@plain
         openrouter_require_zdr: Option<bool>, openrouter_allowed_hosts: Option<Vec<String>>,
         openrouter_attribution: Option<bool>, engy_require_zdr: Option<bool>,
         engy_allowed_regions: Option<Vec<String>>, engy_request_toploc: Option<bool>,
-        chutes_e2ee_enabled: Option<bool>, offline_session_enforced: Option<bool>,
+        chutes_e2ee_enabled: Option<bool>, offline_session_enforced: Option<bool>, orbio_tor: Option<bool>,
     }
 );
 
@@ -293,6 +298,7 @@ impl ConnectedAppDto {
             reserved_this_month_micro_usd: spend.reserved_this_month_micro_usd, daily_limit_micro_usd: p.daily_limit_micro_usd,
             monthly_limit_micro_usd: p.monthly_limit_micro_usd, per_request_limit_micro_usd: p.per_request_limit_micro_usd,
             project_id: p.project_id.map(|id| id.to_string()), created_at: app.added_at.to_rfc3339(),
+            requests: app.requests, last_used: app.last_used.map(|t| t.to_rfc3339()),
         }
     }
 }
@@ -393,7 +399,7 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
         let primary = spec.files.iter().find(|f| f.is_weights_gguf()).or_else(|| spec.files.first());
         let mut capabilities = Vec::new();
         if spec.has_mmproj { capabilities.push("Photos".into()); }
-        match spec.id.as_str() { "smollm2-360m-instruct" => capabilities.push("Text chat".into()), "qwen3-4b" => capabilities.extend(["Text chat".into(), "Library sources".into()]), "qwen35-4b" | "qwen38-27b" => capabilities.push("Coding tools".into()), _ => {} }
+        match spec.id.as_str() { "smollm2-360m-instruct" => capabilities.push("Text chat".into()), "qwen3-4b" => capabilities.extend(["Text chat".into(), "Library sources".into()]), "qwen35-4b" | "qwen38-27b" => capabilities.push("Coding tools".into()), "qwen4-35b-a3b-ud-q3" => capabilities.extend(["Text chat".into(), "Coding tools".into(), "MoE".into()]), _ => {} }
         if spec.role == ModelRole::MoreModels { capabilities.push("Cybersecurity".into()); }
         if takes_response_effort(&spec.display_name) { capabilities.push("Thinking depth".into()); }
         Self {

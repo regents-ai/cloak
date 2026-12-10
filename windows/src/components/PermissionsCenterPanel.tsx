@@ -22,7 +22,7 @@ const ScopeList = ({ title, icon, items, blocked = false }: { title: string; ico
   </div>
 );
 
-export function PermissionsCenterPanel({ doorPort, apps, onPreviewHud, onAnnounce }: { doorPort: number; apps: ConnectedAppDto[]; onPreviewHud: () => Promise<void>; onAnnounce: (msg: string) => void }) {
+export function PermissionsCenterPanel({ doorPort, apps, doorPaused = false, onPreviewHud, onGrantsChanged, onAnnounce }: { doorPort: number; apps: ConnectedAppDto[]; doorPaused?: boolean; onPreviewHud: () => Promise<void>; onGrantsChanged?: () => void; onAnnounce: (msg: string) => void }) {
   const [grants, setGrants] = useState<PermissionGrant[]>([]), [audit, setAudit] = useState<PermissionAuditEntry[]>([]), [folders, setFolders] = useState<RagFolderDto[]>([]);
   const [grantsLimit, setGrantsLimit] = useState(50), [auditLimit, setAuditLimit] = useState(50);
   const [form, setForm] = useState({ appId: apps[0]?.id ?? "app-claude-code", scope: "read_ai_profile" as ContextPermissionScope, duration: "one_hour" as PermissionDuration, folder: "", budget: "" });
@@ -43,7 +43,7 @@ export function PermissionsCenterPanel({ doorPort, apps, onPreviewHud, onAnnounc
     if (form.budget.trim()) { const parsed = parseUsdToMicro(form.budget.trim()); if (parsed === null || parsed <= 0) throw new Error("Enter a valid positive USD cap (e.g. 0.50) or leave blank."); budgetMicroUsd = parsed; }
     const appName = apps.find((a) => a.id === form.appId)?.name ?? "Connected App";
     await cloakIpc.grantContextPermission(form.appId, form.scope, form.duration, [], appName, form.scope === "write_drafts" && form.folder ? form.folder : null, budgetMicroUsd);
-    setForm((p) => ({ ...p, budget: "" })); await load(); onAnnounce(`Granted ${form.scope.replaceAll("_", " ")} to ${appName}.`);
+    setForm((p) => ({ ...p, budget: "" })); await load(); onGrantsChanged?.(); onAnnounce(`Granted ${form.scope.replaceAll("_", " ")} to ${appName}.`);
   });
 
   return (
@@ -81,12 +81,13 @@ export function PermissionsCenterPanel({ doorPort, apps, onPreviewHud, onAnnounc
                     <span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-semibold" title={g.appName}>{g.appName}</span>
                     <StatusPill tone="green">{g.scope.replaceAll("_", " ")}</StatusPill>
                     <StatusPill tone="neutral">{g.duration.replaceAll("_", " ")}</StatusPill>
+                    {doorPaused ? <StatusPill tone="amber">Door paused</StatusPill> : apps.find((a) => a.id === g.appId)?.paused && <StatusPill tone="amber">App paused</StatusPill>}
                     {typeof g.inferenceBudgetMicroUsd === "number" && <StatusPill tone="amber">Cap {formatMicroUsd(g.inferenceSpentMicroUsd ?? 0)} / {formatMicroUsd(g.inferenceBudgetMicroUsd)}</StatusPill>}
                     {g.allowedOutputFolder && <StatusPill tone="neutral">Output folder pinned</StatusPill>}
                   </div>
                   <p className="text-[11.5px] text-sec">Granted {formatRelativeTime(g.grantedAt)}{g.expiresAt ? ` · Expires ${formatDateTime(g.expiresAt)}` : " · Active until revoked"}</p>
                 </div>
-                <button type="button" disabled={op.isBusy(`revoke:${g.id}`) || op.isBusy("grant")} className="cloak-btn-secondary shrink-0 inline-flex items-center gap-1 text-[11.5px]" onClick={() => void op.run(`revoke:${g.id}`, async () => { await cloakIpc.revokeContextPermission(g.id); await load(); onAnnounce(`Revoked ${g.scope.replaceAll("_", " ")} for ${g.appName}.`); })}><Trash2 aria-hidden="true" className="h-3 w-3" />Revoke</button>
+                <button type="button" disabled={op.isBusy(`revoke:${g.id}`) || op.isBusy("grant")} className="cloak-btn-secondary shrink-0 inline-flex items-center gap-1 text-[11.5px]" onClick={() => void op.run(`revoke:${g.id}`, async () => { await cloakIpc.revokeContextPermission(g.id); await load(); onGrantsChanged?.(); onAnnounce(`Revoked ${g.scope.replaceAll("_", " ")} for ${g.appName}.`); })}><Trash2 aria-hidden="true" className="h-3 w-3" />Revoke</button>
               </li>
             ))}</ul>
             <ShowMoreFooter shown={grantsLimit} total={grants.length} onMore={() => setGrantsLimit((n) => n + 50)} />

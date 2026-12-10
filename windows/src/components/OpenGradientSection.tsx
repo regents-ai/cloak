@@ -127,17 +127,19 @@ export function OpenGradientSection({ canReachCloud, termsAccepted, onOpenOvervi
         {tab === "private" && (
           <div className="space-y-3">
             <SubtlePanel className="p-3.5 space-y-2.5">
-              <p className="text-[12.5px] font-semibold">Developer API Key (Recommended · No Wallet)</p>
-              {status?.authKind === "chatSession" && status.accountEmail && (
-                <p className="text-[11.5px] text-sec [overflow-wrap:anywhere]" title={status.accountEmail}>
-                  Signed in as <span className="font-mono-cloak text-ink">{status.accountEmail}</span>
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <input type="password" value={apiKeyDraft} onChange={(e) => setApiKeyDraft(e.target.value)} placeholder="df_sk_..." className="cloak-input font-mono-cloak min-w-[12rem] flex-1" />
-                <button type="button" disabled={busy || !apiKeyDraft.trim()} className="cloak-btn-primary shrink-0" onClick={() => void run(async () => { await cloakIpc.opengradientAction("set_api_key", { apiKey: apiKeyDraft.trim() }); setApiKeyDraft(""); onAnnounce("Saved OpenGradient API key"); })}>Save Key</button>
-                {status && status.authKind !== "none" && <button type="button" disabled={busy} className="cloak-btn-secondary shrink-0" onClick={() => void run(async () => { await cloakIpc.opengradientAction("disconnect"); onAnnounce("Disconnected OpenGradient Private"); })}>Disconnect</button>}
-              </div>
+              <form className="space-y-2.5" onSubmit={(e) => { e.preventDefault(); if (!busy && apiKeyDraft.trim()) void run(async () => { await cloakIpc.opengradientAction("set_api_key", { apiKey: apiKeyDraft.trim() }); setApiKeyDraft(""); onAnnounce("Saved OpenGradient API key"); }); }}>
+                <label htmlFor="og-api-key-input" className="text-[12.5px] font-semibold block cursor-pointer">Developer API Key (Recommended · No Wallet)</label>
+                {status?.authKind === "chatSession" && status.accountEmail && (
+                  <p className="text-[11.5px] text-sec [overflow-wrap:anywhere]" title={status.accountEmail}>
+                    Signed in as <span className="font-mono-cloak text-ink">{status.accountEmail}</span>
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <input id="og-api-key-input" type="password" value={apiKeyDraft} onChange={(e) => setApiKeyDraft(e.target.value)} placeholder="df_sk_..." className="cloak-input font-mono-cloak min-w-[12rem] flex-1" />
+                  <button type="submit" disabled={busy || !apiKeyDraft.trim()} className="cloak-btn-primary shrink-0">Save Key</button>
+                  {status && status.authKind !== "none" && <button type="button" disabled={busy} className="cloak-btn-secondary shrink-0" onClick={() => void run(async () => { await cloakIpc.opengradientAction("disconnect"); onAnnounce("Disconnected OpenGradient Private"); })}>Disconnect</button>}
+                </div>
+              </form>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button type="button" disabled={busy || !canReachCloud} className="cloak-btn-secondary" onClick={() => void run(async () => { const res = await cloakIpc.opengradientAction<{ authUrl: string; callbackPort: number }>("start_cli_auth"); setNote(`Opened browser sign-in (listening on 127.0.0.1:${res.callbackPort}): ${res.authUrl}`); })}>Sign in via Browser (CLI-Auth)…</button>
                 <button type="button" disabled={busy || !canReachCloud} className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void run(async () => { const d = await cloakIpc.opengradientAction<{ activeTeeCount: number }>("doctor"); setNote(`Doctor passed: ${formatCount(d.activeTeeCount, "active enclave", "active enclaves")} discovered on TEERegistry.`); })}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />Run Doctor</button>

@@ -65,6 +65,8 @@ const fn curated(id: &'static str, manifest_name: &'static str, display_name: &'
         "9.1 GB mixed-sensitivity GGUF + BF16 vision projector for everyday chat & local docs (16 GB+ RAM).", 9.5, 19_456),
     curated("inkling-2-mini-2.4", "inkling-mini-ora-2.4bpw", "Inkling 2 Mini (Ultra-Compact + Vision · Ora 2.4bpw)", ModelRole::Everyday,
         "8.4 GB ultra-compact vision GGUF + BF16 projector keeping maximum RAM headroom on 16 GB PCs.", 8.9, 19_456),
+    curated("qwen4-35b-a3b-ud-q3", "qwen4-35b-a3b-ud-q3", "Qwen4 35B-A3B (Vision · MoE)", ModelRole::Everyday,
+        "35B sparse MoE / 3B active + SSD-streamed Engram table + vision projector (32 GB+ RAM / 24 GB+ VRAM).", 21.5, 32_768),
     curated("smollm2-360m-instruct", "smollm2-360m-instruct", "SmolLM2 360M Instruct", ModelRole::FastSmall,
         "A small model for short offline chats. Choose Qwen3 4B for Library questions.", 1.0, 4_096), curated("qwen3-4b", "qwen3-4b", "Qwen3 4B", ModelRole::FastSmall,
         "Ask questions about your Library or chat offline after downloading the model.", 4.0, 4_096),
@@ -393,7 +395,7 @@ pub async fn check_model_updates(profile: SecurityProfile, installed: &[Installe
             updates.push(ModelUpdateInfo { model_id: st.spec.id.clone(), repo: st.spec.repo.clone(), file_path: "revision".into(),
                 installed_sha256: inst, upstream_sha256: up, update_available: avail, delta_bytes: 0 }); } }
     Ok(updates) }
-fn model_family_key(id: &str) -> String { let low = id.to_ascii_lowercase(); ["inkling-mini-cyber", "inkling-2-mini", "qwen38", "qwen35", "qwen3", "smollm2"]
+fn model_family_key(id: &str) -> String { let low = id.to_ascii_lowercase(); ["inkling-mini-cyber", "inkling-2-mini", "qwen4", "qwen38", "qwen35", "qwen3", "smollm2"]
         .iter().find(|p| low.starts_with(**p)).map(|p| (*p).into()).unwrap_or_else(|| low.split('-').take(2).collect::<Vec<_>>().join("-")) }
 pub fn recommended_for_hardware(catalog: &[CatalogModelSpec], ram_bytes: u64, engine_build: u32) -> Vec<CatalogModelSpec> {
     let budget_gib = (ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0)) * 0.75;
@@ -475,8 +477,8 @@ fn probe_windows_dll(name: &str) -> bool { use std::os::windows::ffi::OsStrExt; 
 mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use tokio::net::TcpListener;
     #[test]
     fn embedded_manifest_exposes_curated_models_with_pinned_digests() { let catalog = load_curated_catalog(None).expect("embedded manifest must parse");
-        assert_eq!(catalog.len(), 8); let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["inkling-2-mini-2.6", "inkling-2-mini-2.4", "smollm2-360m-instruct", "qwen3-4b", "qwen35-4b", "qwen38-27b", "inkling-mini-cyber-iq4", "inkling-mini-cyber-q6k"]);
+        assert_eq!(catalog.len(), 9); let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["inkling-2-mini-2.6", "inkling-2-mini-2.4", "qwen4-35b-a3b-ud-q3", "smollm2-360m-instruct", "qwen3-4b", "qwen35-4b", "qwen38-27b", "inkling-mini-cyber-iq4", "inkling-mini-cyber-q6k"]);
         let inkling26 = &catalog[0]; assert!(inkling26.role == ModelRole::Everyday && inkling26.is_gguf && inkling26.has_mmproj && inkling26.revision.len() == 40);
         let template = inkling26.files.iter().find(|f| f.path == "chat_template.jinja").expect("chat_template.jinja");
         assert_eq!((template.source_repo.as_str(), template.sha256.len()), ("thinkingmachines/Inkling-2-Mini", 64));

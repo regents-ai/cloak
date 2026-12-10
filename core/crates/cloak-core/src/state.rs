@@ -170,6 +170,8 @@ pub struct DoorConnectionCheck {
     pub ok: bool,
     pub status_code: u16,
     pub latency_ms: u64,
+    #[serde(default)]
+    pub model_count: usize,
     pub summary: String,
 }
 
@@ -409,6 +411,8 @@ pub struct CloakConfig {
     #[serde(default)]
     pub chutes_e2ee_enabled: bool,
     #[serde(default)]
+    pub orbio_tor: bool,
+    #[serde(default)]
     pub offline_session_enforced: bool,
     #[serde(skip)]
     pub config_load_error: Option<String>,
@@ -552,6 +556,7 @@ impl Default for CloakConfig {
             engy_allowed_regions: Vec::new(),
             engy_request_toploc: false,
             chutes_e2ee_enabled: false,
+            orbio_tor: false,
             offline_session_enforced: false,
             config_load_error: None,
             quarantined_config_path: None,

@@ -1,10 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Activity, AlertTriangle, CheckCircle2, CircleDashed, PauseCircle, Pin, PlayCircle, Plus, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Terminal, Trash2 } from "lucide-react";
+import { Activity, AlertTriangle, Cable, CheckCircle2, CircleDashed, PauseCircle, Pin, PlayCircle, Plus, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Terminal, Trash2 } from "lucide-react";
 import {
   DOOR_ROUTE_META, FIREWALL_PRESET_META, firstStop, formatMicroUsd, formatMicroUsdInput, formatRelativeTime, parseUsdToMicro, resolveAppRouteStatus, routeAllowedInProfile,
-  type ActivityEntryDto, type AppRulesDto, type AppStateSnapshot, type ConnectedAppDto, type CreatedAppResponse, type DetectedCodingTool,
+  type ActivityEntryDto, type AppRulesDto, type AppStateSnapshot, type ConnectedAppDto, type ContextMcpWireOutcome, type CreatedAppResponse, type DetectedCodingTool,
   type DoorConnectionCheck, type DoorRefusal, type DoorRoute, type DoorState, type FirewallPreset, type FirewallRewriteMode, type FirewallRulePatch,
-  type HermesCloudAuditReportDto, type HermesCloudBundleExportDto, type HermesInstallationStatusDto, type HermesRemoteMcpCreateOutcomeDto, type HermesRemoteMcpStatusDto, type NeuralPiiStatusSnapshot, type Phase3RuntimeStatusDto, type SpendPolicyPatch, type WireOutcome,
+  type HermesCloudAuditReportDto, type HermesCloudBundleExportDto, type HermesInstallationStatusDto, type HermesRemoteMcpCreateOutcomeDto, type HermesRemoteMcpStatusDto, type NeuralPiiStatusSnapshot, type PermissionGrant, type Phase3RuntimeStatusDto, type SpendPolicyPatch, type WireOutcome,
 } from "../types/cloak";
 import { errText, formatInt, shortMiddle } from "../lib/format";
 import { useAsyncAction, useKeyedAsync } from "../lib/hooks";
@@ -40,21 +40,27 @@ const CtrlRow = ({ id, label, desc, extra, bordered = false, children }: { id?: 
   </div>
 );
 
+const matchedToolFor = (app: ConnectedAppDto, tools: DetectedCodingTool[]) =>
+  tools.find((t) => t.linkedAppId === app.id) ?? tools.find((t) => t.wired && t.name.toLowerCase() === app.name.toLowerCase()) ?? tools.find((t) => t.name.toLowerCase() === app.name.toLowerCase()) ?? null;
+const healthLine = (c: DoorConnectionCheck, fwOn: boolean) =>
+  !c.ok ? c.summary : ["Working", `${c.latencyMs}ms`, (c.modelCount ?? 0) > 0 ? plural(c.modelCount!, "model", "models") : null, fwOn ? "Firewall on" : "Firewall off"].filter(Boolean).join(" · ");
+const useSummary = (app: ConnectedAppDto) => !app.requests ? "No requests yet" : `${plural(app.requests, "request", "requests")}${app.lastUsed ? ` · ${formatRelativeTime(app.lastUsed)}` : ""}`;
+
 export function AppsFirewallView({
-  state, tools, apps, activity, requestedTab, onRefreshAll, onApplyPreset, onUpdateRule, onUpdateSpend,
+  state, tools, apps, activity, grants = [], requestedTab, onRefreshAll, onGrantsChanged, onApplyPreset, onUpdateRule, onUpdateSpend,
   onSetPaused, onSetDefaultRoute, onPreviewTripwire, onPreviewPermissionHud, onOpenFunds, phase3Status, onStartCloak, onAnnounce,
 }: {
-  state: AppStateSnapshot; tools: DetectedCodingTool[]; apps: ConnectedAppDto[]; activity: ActivityEntryDto[];
+  state: AppStateSnapshot; tools: DetectedCodingTool[]; apps: ConnectedAppDto[]; activity: ActivityEntryDto[]; grants?: PermissionGrant[];
   requestedTab?: { tab: AppsViewTab; seq: number } | null;
-  onRefreshAll: () => Promise<void>; onApplyPreset: (p: FirewallPreset) => Promise<void>;
+  onRefreshAll: () => Promise<void>; onGrantsChanged?: () => void; onApplyPreset: (p: FirewallPreset) => Promise<void>;
   onUpdateRule: (p: FirewallRulePatch) => Promise<void>; onUpdateSpend: (p: SpendPolicyPatch) => Promise<void>;
   onSetPaused: (paused: boolean) => Promise<void>; onSetDefaultRoute: (r: DoorRoute, failover?: boolean) => Promise<void>;
   onPreviewTripwire: () => Promise<void>; onPreviewPermissionHud?: () => Promise<void>;
   onOpenFunds: () => void; phase3Status: Phase3RuntimeStatusDto | null; onStartCloak: () => Promise<void>; onAnnounce: (msg: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<AppsViewTab>(requestedTab?.tab ?? "apps");
-  const [toolFilter, setToolFilter] = useState<"all" | "wired" | "wsl">("all"), [toolTestMap, setToolTestMap] = useState<Record<string, DoorConnectionCheck>>({});
-  const [lastWire, setLastWire] = useState<WireOutcome | null>(null), [connecting, setConnecting] = useState(false);
+  const [wslOnly, setWslOnly] = useState(false), [healthMap, setHealthMap] = useState<Record<string, DoorConnectionCheck>>({}), [probingMap, setProbingMap] = useState<Record<string, boolean>>({});
+  const [lastWire, setLastWire] = useState<WireOutcome | null>(null), [lastMcp, setLastMcp] = useState<ContextMcpWireOutcome | null>(null), [connecting, setConnecting] = useState(false);
   const [inspecting, setInspecting] = useState<ActivityEntryDto | null>(null), [rulesAppId, setRulesAppId] = useState<string | null>(null);
   const [disc, setDisc] = useState({ route: false, spend: false, rules: false, hermes: false, advanced: state.door.state === "refused" });
   const [hermes, setHermes] = useState<HermesInstallationStatusDto | null>(null);
@@ -108,12 +114,50 @@ export function AppsFirewallView({
   }, [state.privateWords, state.doorModel, state.doorPort, state.spendPolicy.dailyLimitMicroUsd, state.spendPolicy.monthlyLimitMicroUsd, state.spendPolicy.perCallLimitMicroUsd]);
 
   const setDraft = (p: Partial<typeof drafts>) => { (Object.keys(p) as Array<keyof typeof drafts>).forEach((k) => dirtyDraftsRef.current.add(k)); setDrafts((d) => ({ ...d, ...p })); }, toggleDisc = (k: keyof typeof disc) => setDisc((p) => ({ ...p, [k]: !p[k] }));
-  const rulesApp = apps.find((a) => a.id === rulesAppId) ?? null, fw = state.firewallSnapshot, cloudStop = phase3Status ? (firstStop(phase3Status)?.stop ?? null) : null;
+  const rulesApp = apps.find((a) => a.id === rulesAppId) ?? null, fw = state.firewallSnapshot, firewallOn = fw.blockSecrets || fw.maskEntities, cloudStop = phase3Status ? (firstStop(phase3Status)?.stop ?? null) : null;
   const activePreset: FirewallPreset | null = state.firewallLevel === "custom" ? null : state.firewallLevel, activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId);
-  const filteredTools = toolFilter === "wired" ? tools.filter((t) => t.wired) : toolFilter === "wsl" ? tools.filter((t) => t.wsl) : tools;
+  const matchedEntries = apps.map((app) => ({ app, tool: matchedToolFor(app, tools) }));
+  const matchedToolIds = new Set(matchedEntries.map((e) => e.tool?.id).filter((id): id is string => Boolean(id)));
+  const orphanWiredTools = tools.filter((t) => t.wired && !matchedToolIds.has(t.id));
+  const unconnectedTools = tools.filter((t) => !t.wired && !matchedToolIds.has(t.id));
+  const shownUnconnected = wslOnly ? unconnectedTools.filter((t) => t.wsl) : unconnectedTools;
+  const probeTarget = useCallback(async (key: string, appId: string | null, toolId: string | null) => {
+    setProbingMap((p) => ({ ...p, [key]: true }));
+    try {
+      const check = await cloakIpc.probeConnectedApp(appId, toolId);
+      setHealthMap((p) => ({ ...p, [key]: check }));
+    } catch (err) {
+      setHealthMap((p) => ({ ...p, [key]: { ok: false, latencyMs: 0, summary: errText(err) } }));
+    } finally {
+      setProbingMap((p) => ({ ...p, [key]: false }));
+    }
+  }, []);
+  const appsProbeSig = apps.map((a) => `${a.id}:${a.paused}`).join(","), toolsProbeSig = tools.map((t) => `${t.id}:${t.wired}:${t.linkedAppId ?? ""}`).join(",");
+  useEffect(() => {
+    if (activeTab !== "apps" || state.door.state !== "open" || state.doorPaused) return;
+    const targets: Array<[string, string | null, string | null]> = [];
+    for (const app of apps) {
+      if (app.paused) continue;
+      const t = matchedToolFor(app, tools);
+      targets.push([app.id, app.id, t?.wired ? t.id : null]);
+    }
+    const ids = new Set(apps.map((a) => matchedToolFor(a, tools)?.id).filter(Boolean));
+    for (const t of tools) if (t.wired && !ids.has(t.id)) targets.push([`tool:${t.id}`, null, t.id]);
+    if (targets.length) void Promise.all(targets.map(([k, aid, tid]) => probeTarget(k, aid, tid)));
+  }, [activeTab, state.door.state, state.doorPaused, appsProbeSig, toolsProbeSig, probeTarget]);
   const runNeuralModel = (op: () => Promise<NeuralPiiStatusSnapshot>, msg: string) => void neuralAct.run(async () => { try { setNeural(await op()); await onRefreshAll(); onAnnounce(msg); } catch (err) { await refreshNeural(); throw err; } });
   const toggleNeural = (on: boolean) => (on && neural && !neural.isInstalledOnDisk) ? runNeuralModel(cloakIpc.downloadNeuralPiiModel, "Smart masking model downloaded and loaded") : void neuralAct.run(async () => { await onUpdateRule({ neuralPii: on }); await refreshNeural(); onAnnounce(on ? "Smart masking enabled" : "Smart masking turned off"); });
-  const runTool = (tool: DetectedCodingTool, wire: boolean) => void wireOp.run(`wire:${tool.id}`, async () => { if (wire) setLastWire(await cloakIpc.wireCodingTool(tool.id)); else await cloakIpc.unwireCodingTool(tool.id); await onRefreshAll(); await refreshHermes(); onAnnounce(wire ? `Connected ${tool.name} through Cloak` : `Disconnected ${tool.name} and restored its settings`); });
+  const runTool = (tool: DetectedCodingTool, wire: boolean, linkedAppId?: string | null) => void wireOp.run(`wire:${tool.id}`, async () => {
+    if (wire) { setLastWire(await cloakIpc.wireCodingTool(tool.id)); }
+    else { await cloakIpc.unwireCodingTool(tool.id); if (linkedAppId) setHealthMap((p) => { const n = { ...p }; delete n[linkedAppId]; return n; }); if (lastWire?.toolId === tool.id) setLastWire(null); if (lastMcp?.toolId === tool.id) setLastMcp(null); }
+    await onRefreshAll(); await refreshHermes(); onGrantsChanged?.();
+    onAnnounce(wire ? `Connected ${tool.name} through Cloak` : `Disconnected ${tool.name} and restored its settings`);
+  });
+  const toggleContextMcp = (tool: DetectedCodingTool, currentlyWired: boolean) => void wireOp.run(`mcp:${tool.id}`, async () => {
+    if (currentlyWired) { await cloakIpc.unwireToolContextMcp(tool.id); if (lastMcp?.toolId === tool.id) setLastMcp(null); onAnnounce(`Removed Context MCP from ${tool.name}`); }
+    else { const out = await cloakIpc.wireToolContextMcp(tool.id); setLastMcp(out); onAnnounce(`Wired Context MCP into ${tool.name}`); }
+    await onRefreshAll(); await refreshHermes();
+  });
   const activeHermesProf = hermes?.profiles.find((p) => p.name === hermesProfile) ?? hermes?.profiles.find((p) => p.isActive) ?? hermes?.profiles[0] ?? null;
   const hermesProtected = Boolean(activeHermesProf?.providerWired);
   const hermesCachedTok = activity.filter((e) => e.appName.toLowerCase().includes("hermes")).reduce((a, e) => a + (e.cachedPromptTokens ?? 0), 0);
@@ -144,7 +188,6 @@ export function AppsFirewallView({
     try { await onUpdateSpend(SPEND_META[kind].patch(parsed)); onAnnounce(SPEND_META[kind].msg(parsed)); } catch (e) { setSpendErr(errText(e)); }
   };
   const appSpend = (app: ConnectedAppDto, rs: ReturnType<typeof resolveAppRouteStatus>) => rs.blocked ? "Blocked by security profile" : app.localOnly || (rs.route === "local" && !app.allowedAlternatives.some((r) => r !== "local" && routeAllowedInProfile(r, state.securityProfile))) ? "Free ($0)" : rs.route === "near" && !app.spentTodayMicroUsd && !app.reservedTodayMicroUsd ? "NEAR API key · E2EE v4" : spendLine("Today", app.spentTodayMicroUsd, app.dailyLimitMicroUsd ?? (rs.route && billsWallet(rs.route) && state.spendPolicy.enabled ? state.spendPolicy.dailyLimitMicroUsd : null), app.reservedTodayMicroUsd);
-  const filterChips = ([["all", `All (${formatInt(tools.length)})`], ["wired", `Wired (${formatInt(tools.filter((t) => t.wired).length)})`], ...(supportsWsl2(state.platform) ? [["wsl", `WSL2 (${formatInt(tools.filter((t) => t.wsl).length)})`]] : [])] as Array<["all" | "wired" | "wsl", string]>);
   const commitModel = () => { dirtyDraftsRef.current.delete("model"); const m = drafts.model.trim(); if (m !== state.doorModel) void cloakIpc.updateSettings({ doorModel: m }).then(() => { onAnnounce(`Default model: ${m || "Auto"}`); return onRefreshAll(); }); };
   const commitWords = () => { dirtyDraftsRef.current.delete("words"); if (drafts.words !== state.privateWords) { void onUpdateRule({ privateWords: drafts.words }); onAnnounce("Updated Private words"); } };
   const cloudRules = state.securityProfile === "localOnly" ? [] : [
@@ -163,7 +206,7 @@ export function AppsFirewallView({
       </header>
       <Suspense fallback={null}>
         {activeTab === "activity" && <UnifiedActivityPanel />}
-        {activeTab === "permissions" && <PermissionsCenterPanel doorPort={state.doorPort} apps={apps} onPreviewHud={onPreviewPermissionHud ?? (async () => {})} onAnnounce={onAnnounce} />}
+        {activeTab === "permissions" && <PermissionsCenterPanel doorPort={state.doorPort} apps={apps} doorPaused={state.doorPaused} onPreviewHud={onPreviewPermissionHud ?? (async () => {})} onGrantsChanged={onGrantsChanged} onAnnounce={onAnnounce} />}
       </Suspense>
       {activeTab === "apps" && (
         <>
@@ -181,58 +224,114 @@ export function AppsFirewallView({
             {state.door.state === "refused" && (
               <div className="flex items-center justify-between gap-3"><p className="min-w-0 text-[12px] text-sec">{doorRefusalWords(state.door.refusal)}</p><div className="flex shrink-0 items-center gap-1.5">{state.door.refusal.kind === "portTaken" && <button type="button" className="cloak-btn-secondary" onClick={() => { setDisc((p) => ({ ...p, advanced: true })); requestAnimationFrame(() => document.getElementById("door-port-input")?.focus()); }}>Change Port…</button>}<button type="button" onClick={() => void cloakIpc.openDoorAgain()} className="cloak-btn-secondary">Try Again</button></div></div>
             )}
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-[13px] font-semibold">Coding agents ({formatInt(tools.length)})</h3>
-                <div className="inline-flex items-center gap-1" role="group" aria-label="Filter coding agents">{filterChips.map(([id, label]) => <button key={id} type="button" onClick={() => setToolFilter(id)} className={`rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors ${toolFilter === id ? "bg-cta text-cta-text" : "bg-hover text-sec"}`}>{label}</button>)}</div>
-              </div>
-              <div className="divide-y divide-hairline rounded-[8px] border border-hairline bg-card">
-                {!filteredTools.length ? <div className="px-3.5 py-4 text-[12.5px] text-sec">{toolFilter === "all" ? `No coding agents found on this ${deviceNoun(state.platform)} yet. Install Claude Code, Antigravity, ChatGPT, Pi, OpenCode, Goose, Aider, Cline, Continue or Zed, or use Connect app… for any other tool.` : `No ${toolFilter === "wired" ? "wired" : "WSL2"} coding agents detected yet.`}</div> : filteredTools.map((tool) => {
-                  const busy = wireOp.isBusy(`wire:${tool.id}`), testing = miscOp.isBusy(`test:${tool.id}`), testRes = toolTestMap[tool.id];
+            {!matchedEntries.length && !orphanWiredTools.length ? (
+              <p className="text-[12.5px] text-sec">No apps connected yet. Connect a detected coding agent below or create a key for any OpenAI or Anthropic app or script.</p>
+            ) : (
+              <div className="space-y-2">
+                {matchedEntries.slice(0, appLimit).map(({ app, tool }) => {
+                  const rs = resolveAppRouteStatus(app, state.securityProfile, state.defaultRoute, state.smartAutoFailover);
+                  const toolWired = Boolean(tool?.wired), effPaused = state.doorPaused || app.paused, health = healthMap[app.id], probing = Boolean(probingMap[app.id]);
+                  const disconnecting = Boolean(tool && wireOp.isBusy(`wire:${tool.id}`)), mcpBusy = Boolean(tool && wireOp.isBusy(`mcp:${tool.id}`)), appBusy = miscOp.isBusy(`app:${app.id}`);
+                  const appGrants = grants.filter((g) => g.appId === app.id), activeGrants = effPaused ? 0 : appGrants.length, pausedGrants = effPaused ? appGrants.length : 0;
+                  const canMcp = Boolean(tool && toolWired && tool.supportsContextMcp), mcpWired = Boolean(tool?.contextMcpWired);
+                  const [stText, stTone]: [string, "green" | "amber" | "neutral"] = disconnecting ? ["Disconnecting", "amber"] : effPaused ? ["Paused", "amber"] : health && !health.ok ? ["Check failed", "amber"] : state.door.state === "open" ? [toolWired ? "Connected" : "Ready", "green"] : ["Waiting", "neutral"];
+                  const projName = app.projectId ? state.projectProfiles.find((p) => p.id === app.projectId)?.name ?? "Project" : null;
+                  const summary = [projName ? `${destLabel(app, rs)} · ${projName}` : destLabel(app, rs), appSpend(app, rs), !app.localOnly && app.allowedAlternatives.length > 0 ? `+${plural(app.allowedAlternatives.length, "backup route", "backup routes")}` : null, useSummary(app)].filter(Boolean).join(" · ");
                   return (
-                    <div key={tool.id} className="px-3.5 py-2.5 space-y-1.5">
+                    <div key={app.id} className={`rounded-[10px] border p-3 space-y-2 ${effPaused ? "border-hairline bg-subtle/60" : "border-strong/70 bg-subtle"}`}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex min-w-[160px] flex-1 items-center gap-2.5">
-                          {tool.wired ? <ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-ok" /> : <Terminal aria-hidden="true" className="h-4 w-4 shrink-0 text-muted" />}
-                          <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-1.5"><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium">{tool.name}</span>{tool.wsl && <span className="rounded-[4px] border border-strong bg-hover px-1.5 py-0.5 text-[10.5px] font-semibold tracking-wide text-sec">WSL2</span>}{tool.wired && <StatusPill tone="green">Wired</StatusPill>}</div><p className="font-mono-cloak truncate text-[11.5px] text-muted" title={tool.path}>{shortMiddle(tool.path, 20, 18)}</p></div>
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <span aria-hidden="true" className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] ${effPaused ? "bg-hover text-muted" : "bg-active text-ink"}`}>{tool ? <Terminal className="h-3.5 w-3.5" /> : <Cable className="h-3.5 w-3.5" />}</span>
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-semibold" title={tool ? `${app.name} — ${tool.path}` : app.name}>{app.name}</span>
+                            {tool?.wsl && <span className="rounded-[4px] border border-strong bg-hover px-1.5 py-0.5 text-[10px] font-semibold text-sec">WSL2</span>}
+                            <StatusPill tone={stTone}>{stText}</StatusPill>
+                            {!toolWired && <code className="font-mono-cloak text-[11px] text-muted">{app.keyPrefix}</code>}
+                          </div>
                         </div>
                         <div className="flex flex-wrap shrink-0 items-center gap-1.5">
-                          {tool.wired ? (<><button type="button" disabled={busy || testing} className="cloak-btn-secondary" onClick={() => void miscOp.run(`test:${tool.id}`, async () => { const res = await cloakIpc.testDoorConnection(); setToolTestMap((p) => ({ ...p, [tool.id]: res })); onAnnounce(`${tool.name} test: ${res.summary}`); })}>{testing ? "Testing…" : "Test"}</button><button type="button" disabled={busy || testing} onClick={() => runTool(tool, false)} className="cloak-btn-secondary">Disconnect</button></>) : <button type="button" disabled={busy} onClick={() => runTool(tool, true)} className="cloak-btn-primary">{busy ? "Connecting…" : "Connect 1-Click"}</button>}
+                          <button type="button" disabled={appBusy || disconnecting} aria-label={app.pinned ? `Unpin ${app.name} from the Cloak menu` : `Pin ${app.name} to the Cloak menu`} title={app.pinned ? "Remove this shortcut from the Cloak menu." : "Pin to the Cloak menu to switch private cloud on or off."} onClick={() => runAppOp(`app:${app.id}`, () => cloakIpc.setAppPinned(app.id, !app.pinned), `${app.pinned ? "Unpinned" : "Pinned"} ${app.name}`)} className="cloak-btn-secondary inline-flex items-center gap-1"><Pin aria-hidden="true" className="h-3.5 w-3.5" fill={app.pinned ? "currentColor" : "none"} />{app.pinned ? "Pinned" : "Pin"}</button>
+                          <button type="button" disabled={appBusy || disconnecting} aria-label={`${app.paused ? "Resume" : "Pause"} ${app.name}`} onClick={() => runAppOp(`app:${app.id}`, () => cloakIpc.setAppPaused(app.id, !app.paused), `${app.paused ? "Resumed" : "Paused"} ${app.name}`)} className="cloak-btn-secondary inline-flex items-center gap-1">{app.paused ? <PlayCircle aria-hidden="true" className="h-3.5 w-3.5" /> : <PauseCircle aria-hidden="true" className="h-3.5 w-3.5" />}{app.paused ? "Resume" : "Pause"}</button>
+                          <button type="button" disabled={disconnecting} aria-label={`Rules for ${app.name}`} onClick={() => setRulesAppId(app.id)} className="cloak-btn-secondary inline-flex items-center gap-1"><SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />Rules…</button>
+                          {tool && toolWired ? (
+                            <button type="button" disabled={disconnecting || mcpBusy} title={`Disconnects ${app.name} and restores its backed-up config.`} onClick={() => runTool(tool, false, app.id)} className="cloak-btn-secondary">{disconnecting ? "Disconnecting…" : "Disconnect"}</button>
+                          ) : (
+                            <button type="button" disabled={appBusy} aria-label={`Remove ${app.name}`} title="Revoke API key and remove app" onClick={() => runAppOp(`app:${app.id}`, () => cloakIpc.removeConnectedApp(app.id), `Removed ${app.name}`)} className="cloak-icon-btn inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-sec hover:bg-hover hover:text-err cursor-pointer"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" /></button>
+                          )}
                         </div>
                       </div>
-                      {testRes && <div className={`flex items-center gap-1.5 pl-6 text-[11.5px] tabular-nums ${testRes.ok ? "text-sec" : "text-warn"}`}>{testRes.ok ? <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ok" /> : <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-warn" />}<span>{testRes.summary}</span></div>}
+                      <div className="pl-[38px] space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] tabular-nums">
+                          {effPaused ? (<><PauseCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-warn" /><span className="text-sec">{state.doorPaused && !app.paused ? "All Connected Apps paused · requests blocked" : "Paused · requests blocked"}</span></>)
+                            : health ? (<>{health.ok ? <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ok" /> : <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-warn" />}<span className={health.ok ? "text-sec" : "text-warn"}>{healthLine(health, firewallOn)}</span></>)
+                            : probing ? (<><RefreshCw aria-hidden="true" className="h-3 w-3 shrink-0 animate-spin text-sec" /><span className="text-sec">Checking connection…</span></>)
+                            : (<><CircleDashed aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" /><span className="text-sec">Waiting for Cloak Door</span></>)}
+                          {!effPaused && <button type="button" disabled={probing} aria-label={`Re-test ${app.name}`} title="Re-check connection and Firewall without spending anything." onClick={() => void probeTarget(app.id, app.id, toolWired && tool ? tool.id : null)} className="inline-flex h-5 w-5 items-center justify-center rounded text-muted hover:bg-hover hover:text-ink cursor-pointer disabled:opacity-45"><RefreshCw aria-hidden="true" className={`h-3 w-3 ${probing ? "animate-spin" : ""}`} /></button>}
+                        </div>
+                        <p className="text-[11.5px] tabular-nums text-sec [overflow-wrap:anywhere]">{summary}</p>
+                      </div>
+                      {(canMcp || activeGrants > 0 || pausedGrants > 0) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2 text-[11.5px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {canMcp && <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${mcpWired ? "bg-ok" : "bg-muted/60"}`} /><span className={mcpWired ? "font-medium text-ink" : "text-sec"}>{mcpWired ? "Context MCP on" : "Context MCP off"}</span></span>}
+                            {activeGrants > 0 && <button type="button" onClick={() => setActiveTab("permissions")} title={`Active Context API grants for ${app.name}. Click to manage in Permissions.`} className="cursor-pointer"><StatusPill tone="green">{plural(activeGrants, "grant", "grants")}</StatusPill></button>}
+                            {activeGrants === 0 && pausedGrants > 0 && <button type="button" onClick={() => setActiveTab("permissions")} title="Grants are inactive while this app or Connected Apps are paused." className="cursor-pointer"><StatusPill tone="amber">{plural(pausedGrants, "grant", "grants")} (paused)</StatusPill></button>}
+                          </div>
+                          {canMcp && tool && <button type="button" disabled={disconnecting || mcpBusy} onClick={() => toggleContextMcp(tool, mcpWired)} title={mcpWired ? "Removes Cloak’s Context API MCP entry and restores the prior config." : `Wires Cloak’s localhost Context API MCP server into ${tool.name} with a reversible backup.`} className="cloak-btn-secondary py-0.5 px-2 text-[11.5px]">{mcpBusy ? "Updating…" : mcpWired ? "Remove MCP" : "Wire Context MCP"}</button>}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                <ShowMoreFooter shown={appLimit} total={matchedEntries.length} onMore={() => setAppLimit((n) => n + 50)} />
+                {orphanWiredTools.map((tool) => {
+                  const busy = wireOp.isBusy(`wire:${tool.id}`), mcpBusy = wireOp.isBusy(`mcp:${tool.id}`), health = healthMap[`tool:${tool.id}`];
+                  return (
+                    <div key={`orphan-${tool.id}`} className="rounded-[10px] border border-strong/70 bg-subtle p-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5"><span aria-hidden="true" className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-active text-ink"><Terminal className="h-3.5 w-3.5" /></span><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-semibold" title={tool.path}>{tool.name}</span><StatusPill tone={busy ? "amber" : "green"}>{busy ? "Disconnecting" : "Connected"}</StatusPill></div>
+                        <div className="flex flex-wrap shrink-0 items-center gap-1.5">
+                          {tool.supportsContextMcp && <button type="button" disabled={busy || mcpBusy} onClick={() => toggleContextMcp(tool, Boolean(tool.contextMcpWired))} className="cloak-btn-secondary">{mcpBusy ? "Updating…" : tool.contextMcpWired ? "Remove MCP" : "Wire Context MCP"}</button>}
+                          <button type="button" disabled={busy} onClick={() => runTool(tool, false, null)} className="cloak-btn-secondary">Disconnect</button>
+                        </div>
+                      </div>
+                      {health && <div className={`flex items-center gap-1.5 pl-[38px] text-[11.5px] tabular-nums ${health.ok ? "text-sec" : "text-warn"}`}>{health.ok ? <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 text-ok" /> : <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 text-warn" />}<span>{healthLine(health, firewallOn)}</span></div>}
                     </div>
                   );
                 })}
               </div>
-              {lastWire && <AlertBanner tone="ok" title={lastWire.summary}><p className="font-mono-cloak text-[11.5px] text-sec [overflow-wrap:anywhere]">File: {lastWire.configPath}</p>{lastWire.launchHint && <CopySnippet value={lastWire.launchHint} label={`${lastWire.toolName} launch command`} onCopied={onAnnounce} />}</AlertBanner>}
-              {wireOp.error && <p role="alert" className="text-[12.5px] text-err">{wireOp.error}</p>}
-            </div>
+            )}
 
-            <div className="space-y-2">
-              <h3 className="text-[13px] font-semibold">App keys ({formatInt(apps.length)})</h3>
-              {!apps.length ? <p className="text-[12.5px] text-sec">No custom apps connected yet. Use Connect 1-Click above, or add a key for any OpenAI or Anthropic script.</p> : (
-                <>
-                  <div className="cloak-subtle divide-y divide-hairline">{apps.slice(0, appLimit).map((app) => { const rs = resolveAppRouteStatus(app, state.securityProfile, state.defaultRoute, state.smartAutoFailover); return (
-                    <div key={app.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium">{app.name}</span><code className="font-mono-cloak text-[11.5px] text-muted">{app.keyPrefix}</code>{app.paused ? <StatusPill tone="amber">Paused</StatusPill> : <StatusPill tone={rs.tone}>{destLabel(app, rs)}</StatusPill>}{app.projectId && <StatusPill tone="neutral">{state.projectProfiles.find((p) => p.id === app.projectId)?.name ?? "Project"}</StatusPill>}</div>
-                        <p className="tabular-nums text-[11.5px] text-sec">{appSpend(app, rs)}{!app.localOnly && app.allowedAlternatives.length > 0 ? ` · +${plural(app.allowedAlternatives.length, "alternative", "alternatives")}` : ""}</p>
+            {unconnectedTools.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-[12px] font-semibold text-sec">Detected on This {deviceNoun(state.platform)}</h3>
+                  {supportsWsl2(state.platform) && unconnectedTools.some((t) => t.wsl) && (
+                    <button type="button" onClick={() => setWslOnly((v) => !v)} className={`rounded-[5px] px-2 py-0.5 text-[11px] font-medium cursor-pointer ${wslOnly ? "bg-cta text-cta-text" : "bg-hover text-sec"}`}>WSL2 only</button>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  {shownUnconnected.map((tool) => {
+                    const busy = wireOp.isBusy(`wire:${tool.id}`);
+                    return (
+                      <div key={tool.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-hairline bg-card/70 px-3 py-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <Terminal aria-hidden="true" className="h-4 w-4 shrink-0 text-muted" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5"><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium" title={tool.path}>{tool.name}</span>{tool.wsl && <span className="rounded-[4px] border border-strong bg-hover px-1.5 py-0.5 text-[10px] font-semibold text-sec">WSL2</span>}<StatusPill tone={busy ? "amber" : "neutral"}>{busy ? "Connecting" : "Not connected"}</StatusPill></div>
+                            <p className="font-mono-cloak truncate text-[11px] text-muted" title={tool.path}>{shortMiddle(tool.path, 20, 18)}</p>
+                          </div>
+                        </div>
+                        <button type="button" disabled={busy} onClick={() => runTool(tool, true)} className="cloak-btn-primary shrink-0">{busy ? "Connecting…" : "Connect"}</button>
                       </div>
-                      <div className="flex flex-wrap shrink-0 items-center gap-2">
-                        {([
-                          [app.pinned ? "Pinned" : "Pin", app.pinned ? `Unpin ${app.name} from the Cloak menu` : `Pin ${app.name} to the Cloak menu`, app.pinned ? "Remove this shortcut from the Cloak menu." : "Pin to the Cloak menu to switch private cloud on or off.", <Pin aria-hidden="true" className="h-3.5 w-3.5" fill={app.pinned ? "currentColor" : "none"} />, () => runAppOp(`app:${app.id}`, () => cloakIpc.setAppPinned(app.id, !app.pinned), `${app.pinned ? "Unpinned" : "Pinned"} ${app.name}`), true],
-                          [app.paused ? "Resume" : "Pause", `${app.paused ? "Resume" : "Pause"} ${app.name}`, undefined, app.paused ? <PlayCircle aria-hidden="true" className="h-3.5 w-3.5" /> : <PauseCircle aria-hidden="true" className="h-3.5 w-3.5" />, () => runAppOp(`app:${app.id}`, () => cloakIpc.setAppPaused(app.id, !app.paused), `${app.paused ? "Resumed" : "Paused"} ${app.name}`), true],
-                          ["Rules…", `Rules for ${app.name}`, undefined, <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />, () => setRulesAppId(app.id), false],
-                          ["Revoke", `Revoke key for ${app.name}`, undefined, <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />, () => runAppOp(`app:${app.id}`, () => cloakIpc.removeConnectedApp(app.id), `Revoked key for ${app.name}`), true],
-                        ] as const).map(([lbl, aria, title, icon, fn, lock]) => <button key={lbl} type="button" disabled={lock && miscOp.isBusy(`app:${app.id}`)} aria-label={aria} title={title} onClick={fn} className="cloak-btn-secondary inline-flex items-center gap-1">{icon}{lbl}</button>)}
-                      </div>
-                    </div>
-                  ); })}</div>
-                  <ShowMoreFooter shown={appLimit} total={apps.length} onMore={() => setAppLimit((n) => n + 50)} />
-                </>
-              )}
-            </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {lastWire && <AlertBanner tone="ok" title={lastWire.summary}><p className="font-mono-cloak text-[11.5px] text-sec [overflow-wrap:anywhere]">File: {lastWire.configPath}</p>{lastWire.launchHint && <CopySnippet value={lastWire.launchHint} label={`${lastWire.toolName} launch command`} onCopied={onAnnounce} />}</AlertBanner>}
+            {lastMcp && <AlertBanner tone="ok" title={lastMcp.summary}><p className="font-mono-cloak text-[11.5px] text-sec [overflow-wrap:anywhere]">File: {lastMcp.configPath}</p></AlertBanner>}
+            {wireOp.error && <p role="alert" className="text-[12.5px] text-err">{wireOp.error}</p>}
 
             <div className="space-y-3 border-t border-hairline pt-3">
               <CtrlRow id="default-route-select" label="Default route for Connected Apps" desc={`Limited by Allowed connections (${state.securityProfile === "localOnly" ? "Local PC only" : state.securityProfile === "anonCloud" ? "zkAPI only" : "Cloud allowed"}).`}>

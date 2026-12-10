@@ -101,10 +101,10 @@ function WalletModals({ modal, vaultName, dev, entries, onClose, onImported, onF
 }
 
 export function ShieldedWalletView({
-  platform, secretBacking, termsAccepted, termsAcceptedAt, onStateUpdated, onOpenPrivateCloud, onOpenGeneral, onAnnounce,
+  platform, secretBacking, termsAccepted, termsAcceptedAt, onStateUpdated, onOpenPrivateCloud, onStartTor, onOpenGeneral, onAnnounce,
 }: {
   platform: CloakPlatform; secretBacking?: SecretBackingDto | null; termsAccepted: boolean; termsAcceptedAt: string | null;
-  onStateUpdated: (next: AppStateSnapshot) => void; onOpenPrivateCloud: () => void; onOpenGeneral: () => void; onAnnounce: (msg: string) => void;
+  onStateUpdated: (next: AppStateSnapshot) => void; onOpenPrivateCloud: () => void; onStartTor?: () => void; onOpenGeneral: () => void; onAnnounce: (msg: string) => void;
 }) {
   const [status, setStatus] = useState<ShieldedWalletStatusDto | null>(null);
   const [phase2, setPhase2] = useState<{ pool: PoolStatsResponseDto | null; notes: NotesAndUtxosResponseDto | null; activity: ActivityHistoryResponseDto | null; chains: SupportedChainsResponseDto | null }>({ pool: null, notes: null, activity: null, chains: null });
@@ -231,7 +231,7 @@ export function ShieldedWalletView({
   if (fundsRail === "zcash") return (
     <div className="mx-auto max-w-[880px] space-y-5 pb-16">
       <header className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><h1 className="text-[22px] font-semibold tracking-tight">Cloak Private Funds</h1><StatusPill tone="amber">Beta</StatusPill></div>{railSwitcher}</header>
-      <Suspense fallback={null}><ZcashWalletView platform={platform} onOpenPrivateCloud={onOpenPrivateCloud} onOpenGeneral={onOpenGeneral} onAnnounce={onAnnounce} /></Suspense>
+      <Suspense fallback={null}><ZcashWalletView platform={platform} onOpenPrivateCloud={onOpenPrivateCloud} onStartTor={onStartTor} onOpenGeneral={onOpenGeneral} onAnnounce={onAnnounce} /></Suspense>
     </div>
   );
   if (!status) return null;
@@ -269,7 +269,7 @@ export function ShieldedWalletView({
             : <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={!onlineAllowed || !status.sidecarVerified || switchingNet} onClick={() => void handleSync()}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5" /><span>{hasPaused ? "Resume" : "Sync"}</span></button>)}
         </div>
       </header>
-      {tMeta && TransportIcon && <AlertBanner tone={tMeta.bannerTone} role={tMeta.role} icon={<TransportIcon aria-hidden="true" className="h-4 w-4" />} title={tMeta.title} actions={<button type="button" className="cloak-btn-secondary" onClick={tMeta.ctaTarget === "cloud" ? onOpenPrivateCloud : onOpenGeneral}>{tMeta.cta}</button>}><p className="text-sec">{tMeta.body(dev)}</p></AlertBanner>}
+      {tMeta && TransportIcon && <AlertBanner tone={tMeta.bannerTone} role={tMeta.role} icon={<TransportIcon aria-hidden="true" className="h-4 w-4" />} title={tMeta.title} actions={<div className="flex flex-wrap items-center gap-1.5">{tMeta.ctaTarget === "cloud" && onStartTor && <button type="button" className="cloak-btn-primary" onClick={onStartTor}>Start Tor</button>}<button type="button" className="cloak-btn-secondary" onClick={tMeta.ctaTarget === "cloud" ? onOpenPrivateCloud : onOpenGeneral}>{tMeta.cta}</button></div>}><p className="text-sec">{tMeta.body(dev)}</p></AlertBanner>}
       {vaultDegraded && <AlertBanner tone="warn" role="alert" title={vaultName}><p className="text-sec">{sb?.warning || "OS keyring is unavailable; your recovery phrase is sealed with an owner-only local key file rather than your system keyring."}</p></AlertBanner>}
       {!status.sidecarVerified && status.sidecarMessage && <AlertBanner tone="warn" role="alert" title="Engine binary not staged or SHA-256 unverified"><p className="text-sec">{status.sidecarMessage}</p></AlertBanner>}
       <TechnicalErrorBanner error={errorMsg} />

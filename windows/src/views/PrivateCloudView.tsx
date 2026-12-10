@@ -11,6 +11,7 @@ import { CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_TABS, CLOUD_PROVIDER_URLS, allowe
 import { CopySnippet, Disclosure, ExternalBrowserConfirmModal, Modal, SegmentedControl, StatusPill } from "../components/Controls";
 import { AlertBanner, ConfirmActionBar, CopyButton, FormRow, KvList, MetricStrip, ProgressBar, SectionCard, ShowMoreFooter, SubtlePanel, ToggleRow } from "../components/primitives";
 import { CloudSpendActivitySection } from "../components/CloudSpendActivitySection";
+import { InlineTorBanner } from "../components/NetworkTrafficSigil";
 import { OrbioSection } from "../components/OrbioSection";
 import { PrivacyFactMatrix } from "../components/PrivacyFactMatrix";
 import { CloudProviderLogo } from "../components/ProviderLogos";
@@ -196,7 +197,7 @@ export function PrivateCloudView({
   const someBalUnavailable = Boolean(balances && (balances.hasUnavailableChains || balances.chains.some((c) => c.unavailable))), allBalUnavailable = Boolean(balances && balances.chains.length > 0 && balances.chains.every((c) => c.unavailable));
   const totalHeadline = balances ? (allBalUnavailable ? "Total: Unknown" : `${balances.isEthOnly ? `Total: ${balances.totalEthText ?? "Unknown"}` : `Total: ${balances.totalFormattedUsd}`}${someBalUnavailable ? " (partial)" : ""}`) : (balError ? "Total: Unknown" : "Loading balances…");
   const secondaryEth = balances && !balances.isEthOnly && balances.totalEthText ? balances.totalEthText : null;
-  const isLinux = state.platform === "linux", zkapiUnsupported = isLinux || phase3Status?.zkapiSupported === false;
+  const isLinux = state.platform === "linux", zkapiUnsupported = isLinux || phase3Status?.zkapiSupported === false, torRunning = phase3Status?.torState === "running", torBusy = daemonAct.isBusy("tor") || phase3Status?.torState === "bootstrapping";
   const sb = state.secretBacking ?? creds?.secretBacking ?? null;
   const cloudStop = phase3Status ? firstStop(phase3Status) : null, torStop = phase3Status?.torStop ?? null, vmStop = phase3Status?.vmStop ?? null, preflight = phase3Status?.hypervPreflight ?? null;
   const torWords = torStop ? `${torStop.title} ${torStop.remedy}` : (phase3Status?.torSummary ?? "Checking Tor status…");
@@ -324,6 +325,7 @@ export function PrivateCloudView({
                 <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><label htmlFor="near-proof-freshness" className="text-[12.5px] font-medium block">Hardware check</label><p className="text-[11.5px] text-sec">How long a passed check counts before NEAR is checked again.</p></div><select id="near-proof-freshness" value={state.proofFreshness} disabled={profile !== "privateCloud"} onChange={(e) => void onSetProofFreshness(e.target.value as ProofFreshness)} className="cloak-input min-w-[150px]">{PROOF_FRESHNESS_OPTS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select></div>
               </div>}>
               <ProviderApiKeyForm id="near-api-key-input" label="NEAR AI API key" hasKey={Boolean(creds?.hasNearKey)} onSave={(k) => saveKey("near", k)} onClear={() => saveKey("near", null)} />
+              {profile === "privateCloud" && fw.nearTor && <InlineTorBanner message="Tor for NEAR AI is enabled, but Tor is currently stopped." running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} />}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2">
                 <div className="flex flex-wrap items-center gap-2"><label htmlFor="near-attest-model" className="text-[12px] text-sec">Model</label><select id="near-attest-model" value={nearModel} onChange={(e) => setNearModel(e.target.value)} className="cloak-input py-1 text-[12px]">{NEAR_CATALOG.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></div>
                 <div className="flex items-center gap-2"><button type="button" onClick={() => setModal("traces")} className="cloak-btn-secondary">Traces &amp; Usage…</button><button type="button" disabled={nearVerifyAct.busy || profile !== "privateCloud"} className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void nearVerifyAct.run()}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${nearVerifyAct.busy ? "animate-spin" : ""}`} />{nearVerifyAct.busy ? "Verifying…" : "Verify Now"}</button></div>
@@ -338,6 +340,7 @@ export function PrivateCloudView({
               status={creds?.senderSidecarAvailable ? <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>Ready</StatusPill> : <StatusPill tone="neutral">Unavailable</StatusPill>}
               advancedOpen={Boolean(openAdv.boundless)} onToggleAdvanced={() => toggleAdv("boundless")}
               advancedContent={<div className="space-y-3">{tokenTorToggle}<ToggleRow bordered title="Boundless attribution" description="Off by default. Tells Boundless your requests come from Cloak. Never sent to other providers, and always off under Local PC only and zkAPI only." disabled={profile !== "privateCloud"} checked={fw.boundlessAttribution} onChange={(boundlessAttribution) => void onUpdateRule({ boundlessAttribution })} /></div>}>
+              {profile === "privateCloud" && fw.tokenTor && <InlineTorBanner message="Tor routing is enabled for Boundless, but Tor is currently stopped." running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} />}
               {!termsAccepted ? termsPrompt : (
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -359,6 +362,7 @@ export function PrivateCloudView({
               advancedOpen={Boolean(openAdv.venice)} onToggleAdvanced={() => toggleAdv("venice")}
               advancedContent={<div className="space-y-3">{tokenTorToggle}<ToggleRow bordered title="All tiers" description="Adds Anonymous models. The company that runs each one can read your messages and may keep them." disabled={profile !== "privateCloud"} checked={state.veniceAllTiers} onChange={(on) => void onSetVeniceAllTiers(on)} /></div>}>
               <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-[12.5px] font-medium">Pay with</p><div className="w-[320px] max-w-full"><SegmentedControl<VenicePays> ariaLabel="Pay with" value={state.venicePays} onChange={(pays) => void cloakIpc.updateSettings({ venicePays: pays }).then((next) => { onStateUpdated(next); onAnnounce(pays === "wallet" ? "New Venice chats pay from the wallet" : "New Venice chats use your key"); })} options={[{ value: "wallet", label: "Base USDC (x402)" }, { value: "key", label: "Venice Account (DIEM)" }]} /></div></div>
+              {profile === "privateCloud" && fw.tokenTor && <InlineTorBanner message="Tor routing is enabled for Venice, but Tor is currently stopped." running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} />}
               <ProviderApiKeyForm id="venice-api-key-input" label="Venice API key" hasKey={Boolean(creds?.hasVeniceKey)} onSave={(k) => saveKey("venice", k)} onClear={() => saveKey("venice", null)}
                 extra={<button type="button" disabled={veniceTestAct.busy || profile !== "privateCloud"} className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void veniceTestAct.run()}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${veniceTestAct.busy ? "animate-spin" : ""}`} />{veniceTestAct.busy ? "Testing…" : "Test Key"}</button>} />
               <VeniceAccountCreditSection hasVeniceKey={Boolean(creds?.hasVeniceKey)} canReachCloud={profile === "privateCloud"} credit={veniceCredit} refreshing={refreshBalAct.busy} onRefresh={() => void refreshBalances()} />
@@ -370,6 +374,7 @@ export function PrivateCloudView({
 
           {activeTab === "surplus" && (
             <div className="space-y-4">
+              {profile === "privateCloud" && fw.tokenTor && <InlineTorBanner message="Tor routing is enabled for Surplus, but Tor is currently stopped." running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} />}
               <SurplusProviderSection state={state} creds={creds} surplusWallet={wallets.find((w) => w.kind === "surplus") ?? null} canReachCloud={profile === "privateCloud"} onStateUpdated={onStateUpdated} onCredentialsUpdated={(u) => { setCreds(u); onCredentialsUpdated(u); }}
                 onCreateSurplusWallet={() => { setCreateSeed({ kind: "surplus", label: "Surplus Base Wallet" }); setModal("createWallet"); }} onShowWalletQr={(w) => setQrTarget({ title: w.label, address: w.address, assetHint: VAULT_WALLET_KIND_META[w.kind].asset })} onRevealWalletKey={setRevealKeyWallet} onAnnounce={onAnnounce} />
               <Disclosure title={`Connection · ${fw.tokenTor ? "Tor" : "Direct"}`} open={Boolean(openAdv.surplus)} onToggle={() => toggleAdv("surplus")}><ToggleRow title="Route through Tor" description="Hides your IP from the cloud provider, but causes slower requests." disabled={profile !== "privateCloud"} checked={fw.tokenTor} onChange={(tokenTor) => void onUpdateRule({ tokenTor })} /></Disclosure>
@@ -408,6 +413,7 @@ export function PrivateCloudView({
                   </div>
                 }>
                 {def && <PrivacyFactMatrix def={def} disclaimer={disclaimer} />}
+                {profile === "privateCloud" && activeTab === "prime_inference" && state.primeTor && <InlineTorBanner message="Tor routing is enabled for Prime, but Tor is currently stopped." running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} />}
                 <ProviderApiKeyForm key={activeTab} id={`${activeTab}-api-key`} label={`${def?.displayName ?? activeTab} API key`} hasKey={hasKey} onSave={(k) => saveCompatKey(activeTab, k)} onClear={() => saveCompatKey(activeTab, null)} />
                 {compatNote && <p className="text-[12px] text-sec break-all">{compatNote}</p>}
               </ProviderCard>
@@ -415,7 +421,7 @@ export function PrivateCloudView({
           })()}
 
           {activeTab === "orbio" && (
-            <OrbioSection profile={profile} onOpenWebsite={() => setPendingExternalUrl(CLOUD_PROVIDER_URLS.orbio)} onAnnounce={onAnnounce} />
+            <OrbioSection profile={profile} orbioTor={Boolean(state.orbioTor)} torRunning={torRunning} torBusy={torBusy} onToggleOrbioTor={(orbioTor) => void cloakIpc.updateSettings({ orbioTor }).then(onStateUpdated)} onStartTor={() => toggleDaemon("tor")} onOpenWebsite={() => setPendingExternalUrl(CLOUD_PROVIDER_URLS.orbio)} onAnnounce={onAnnounce} />
           )}
 
           {activeTab === "zkapi" && (

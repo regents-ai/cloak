@@ -18,7 +18,7 @@ export function ProviderApiKeyForm({ id, label, hasKey, placeholder, onSave, onC
   const act = useAsyncAction(async (next: string | null) => { if (next === null) await onClear(); else { await onSave(next); setDraft(""); } });
   return (
     <form onSubmit={(e) => { e.preventDefault(); if (draft.trim() && !act.busy) void act.run(draft.trim()); }} className="space-y-2">
-      <label htmlFor={id} className="text-[12.5px] font-medium block">{label}</label>
+      <label htmlFor={id} className="text-[12.5px] font-medium block cursor-pointer">{label}</label>
       <div className="flex flex-wrap gap-2">
         <input id={id} type="password" autoComplete="off" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={hasKey ? "Saved encrypted. Paste a new key to replace it" : (placeholder ?? "Paste key. Saved encrypted and never shown again")} className="cloak-input min-w-0 w-full sm:w-auto sm:flex-1 sm:min-w-[220px]" />
         <button type="submit" disabled={act.busy || !draft.trim()} className="cloak-btn-primary">{act.busy ? "Saving…" : "Save key"}</button>

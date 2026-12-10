@@ -804,24 +804,27 @@ fn router(state: DoorState, side: Side) -> Router {
 
 pub async fn verify_door_connection(port: u16, api_key: Option<&str>) -> DoorConnectionCheck {
     let Ok(client) = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().timeout(Duration::from_secs(5)).build() else {
-        return DoorConnectionCheck { ok: false, status_code: 0, latency_ms: 0, summary: "Could not build loopback HTTP client.".into() };
+        return DoorConnectionCheck { ok: false, status_code: 0, latency_ms: 0, model_count: 0, summary: "Could not build loopback HTTP client.".into() };
     };
-    let req = match api_key {
-        Some(k) if !k.is_empty() => client.get(format!("http://127.0.0.1:{port}/v1/models")).header("Authorization", format!("Bearer {k}")),
-        _ => client.get(format!("http://127.0.0.1:{port}/healthz")),
+    let (with_key, req) = match api_key {
+        Some(k) if !k.is_empty() => (true, client.get(format!("http://127.0.0.1:{port}/v1/models")).header("Authorization", format!("Bearer {k}")).header("X-Cloak-Health-Check", "1")),
+        _ => (false, client.get(format!("http://127.0.0.1:{port}/healthz"))),
     };
     let t0 = Instant::now();
     match req.send().await {
         Ok(r) => {
             let status_code = r.status().as_u16();
             let latency_ms = t0.elapsed().as_millis().max(1) as u64;
+            let body = r.bytes().await.unwrap_or_default();
             let ok = status_code == 200;
+            let model_count = if ok && with_key { serde_json::from_slice::<Value>(&body).ok().and_then(|v| v.get("data")?.as_array().map(Vec::len)).unwrap_or(0) } else { 0 };
+            let err_msg = (!ok).then(|| serde_json::from_slice::<Value>(&body).ok().and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string))).flatten();
             DoorConnectionCheck {
-                ok, status_code, latency_ms,
-                summary: if ok { format!("Connected on 127.0.0.1:{port} ({latency_ms} ms)") } else { format!("CloakDoor answered HTTP {status_code}.") },
+                ok, status_code, latency_ms, model_count,
+                summary: if ok { format!("Connected on 127.0.0.1:{port} ({latency_ms} ms)") } else { err_msg.unwrap_or_else(|| format!("CloakDoor answered HTTP {status_code}.")) },
             }
         }
-        Err(e) => DoorConnectionCheck { ok: false, status_code: 0, latency_ms: t0.elapsed().as_millis() as u64, summary: format!("Could not reach 127.0.0.1:{port}: {e}") },
+        Err(e) => DoorConnectionCheck { ok: false, status_code: 0, latency_ms: t0.elapsed().as_millis() as u64, model_count: 0, summary: format!("Could not reach 127.0.0.1:{port}: {e}") },
     }
 }
 
@@ -866,6 +869,10 @@ impl AdmittedApp {
 }
 
 fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<AdmittedApp, DoorFailure> {
+    admit_request_with_usage(state, headers, side, true)
+}
+
+fn admit_request_with_usage(state: &DoorState, headers: &HeaderMap, side: Side, count_usage: bool) -> Result<AdmittedApp, DoorFailure> {
     check_browser_origin(headers)?;
     let presented = extract_bearer_or_api_key(headers)?;
     if side == Side::Host && presented.starts_with(cloak_core::HERMES_REMOTE_MCP_TOKEN_PREFIX) {
@@ -903,8 +910,10 @@ fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<A
     if g.apps[idx].policy.is_paused { return Err(DoorFailure::app_paused(&g.apps[idx].name)); }
     let default_route = g.config.default_route;
     let app = &mut g.apps[idx];
-    app.requests = app.requests.saturating_add(1);
-    app.last_used = Some(Utc::now());
+    if count_usage {
+        app.requests = app.requests.saturating_add(1);
+        app.last_used = Some(Utc::now());
+    }
     let (id, name, policy) = (app.id, app.name.clone(), app.policy.clone());
     let (primary, candidates) = if policy.local_only {
         (DoorRoute::Local, vec![DoorRoute::Local])
@@ -951,7 +960,8 @@ async fn handle_healthz(State(state): State<DoorState>, headers: HeaderMap) -> R
 }
 
 async fn handle_models(state: DoorState, headers: HeaderMap, side: Side) -> Response {
-    let admitted = match admit_request(&state, &headers, side) { Ok(a) => a, Err(e) => return e.into_http_response(false) };
+    let is_health_check = side == Side::Host && headers.get("x-cloak-health-check").and_then(|v| v.to_str().ok()).is_some_and(|v| v.trim() == "1");
+    let admitted = match admit_request_with_usage(&state, &headers, side, !is_health_check) { Ok(a) => a, Err(e) => return e.into_http_response(false) };
     if let Some(r) = every_route_refused(&state.config(), &admitted.candidates) {
         return DoorFailure::security_profile_blocked(r).into_http_response(false);
     }
@@ -2341,6 +2351,35 @@ mod tests {
             .body(serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "cloak_search_library", "arguments": {"query": "notes"}}})).unwrap())
             .send().await.unwrap().text().await.unwrap();
         assert!(!search_txt.contains(&fake_key) && search_txt.contains("[REDACTED"));
+        srv.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn health_check_models_skips_usage_counters_while_enforcing_auth_and_pause() {
+        struct ModelsUpstream;
+        impl UpstreamAdapter for ModelsUpstream {
+            fn list_models<'a>(&'a self, _: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async { Ok(serde_json::to_vec(&json!({"object": "list", "data": [{"id": "m1"}, {"id": "m2"}]})).unwrap()) })
+            }
+            fn complete<'a>(&'a self, _: DoorRoute, _: Vec<u8>, _: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async { Err(DoorFailure::invalid_upstream()) })
+            }
+        }
+        let state = DoorState::new(CloakConfig::default(), SpendLedger::in_memory(), Arc::new(ModelsUpstream));
+        let created = state.create_app("Claude Code");
+        let srv = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let ok = verify_door_connection(srv.port(), Some(&created.one_time_api_key)).await;
+        assert!(ok.ok && ok.status_code == 200 && ok.model_count == 2);
+        let app_after = state.list_apps().into_iter().find(|a| a.id == created.app.id).unwrap();
+        assert_eq!(app_after.requests, 0);
+        assert!(app_after.last_used.is_none());
+        let bad = verify_door_connection(srv.port(), Some("cloak-invalid-key")).await;
+        assert!(!bad.ok && bad.status_code == 401);
+        let mut paused_policy = app_after.policy.clone();
+        paused_policy.is_paused = true;
+        state.set_app_policy(created.app.id, paused_policy);
+        let paused = verify_door_connection(srv.port(), Some(&created.one_time_api_key)).await;
+        assert!(!paused.ok && paused.status_code == 503);
         srv.shutdown().await;
     }
 }

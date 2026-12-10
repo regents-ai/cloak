@@ -420,7 +420,7 @@ fn map_venice_http_error(status: u16) -> DoorFailure { let (http, code, msg) = m
     pub surplus_privacy_level: SurplusPrivacyLevel, pub surplus_route_objective: SurplusRouteObjective, pub surplus_min_discount_pct: Option<u8>,
     pub surplus_provider_pin: Option<String>, pub surplus_max_turn_micro_usd: u64, pub surplus_prefer_permit2_upto: bool, pub prime_tor: bool, pub prime_team_id: Option<String>,
     pub prime_show_gateway_models: bool, pub openrouter_require_zdr: bool, pub openrouter_allowed_hosts: Vec<String>, pub openrouter_attribution: bool, pub engy_require_zdr: bool,
-    pub engy_allowed_regions: Vec<String>, pub engy_request_toploc: bool, pub chutes_e2ee_enabled: bool, pub spend_policy: SpendPolicy,
+    pub engy_allowed_regions: Vec<String>, pub engy_request_toploc: bool, pub chutes_e2ee_enabled: bool, pub orbio_tor: bool, pub spend_policy: SpendPolicy,
     pub security_profile: cloak_core::SecurityProfile, }
 impl Default for CloudRouteSettings {
     fn default() -> Self { Self { near_tor: false, near_require_signature: false, near_proof_age_secs: 600, near_require_pq: false,
@@ -429,7 +429,7 @@ impl Default for CloudRouteSettings {
             surplus_provider_pin: None, surplus_max_turn_micro_usd: SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, surplus_prefer_permit2_upto: false, prime_tor: false, prime_team_id: None,
             prime_show_gateway_models: true, openrouter_require_zdr: false, openrouter_allowed_hosts: Vec::new(),
             openrouter_attribution: false, engy_require_zdr: true, engy_allowed_regions: Vec::new(),
-            engy_request_toploc: false, chutes_e2ee_enabled: false, spend_policy: SpendPolicy::enabled_defaults(), security_profile: cloak_core::SecurityProfile::LocalOnly, } } }
+            engy_request_toploc: false, chutes_e2ee_enabled: false, orbio_tor: false, spend_policy: SpendPolicy::enabled_defaults(), security_profile: cloak_core::SecurityProfile::LocalOnly, } } }
 impl CloudRouteSettings {
     pub fn from_config(cfg: &CloakConfig) -> Self { Self { near_tor: cfg.firewall_snapshot.near_tor, near_require_signature: cfg.firewall_snapshot.near_require_signature,
             near_proof_age_secs: cfg.proof_freshness.seconds(), near_require_pq: false, token_tor: cfg.firewall_snapshot.token_tor, venice_all_tiers: cfg.venice_all_tiers,
@@ -438,7 +438,7 @@ impl CloudRouteSettings {
             surplus_max_turn_micro_usd: cfg.surplus_max_turn_micro_usd, surplus_prefer_permit2_upto: cfg.surplus_prefer_permit2_upto, prime_tor: cfg.prime_tor,
             prime_team_id: cfg.prime_team_id.clone(), prime_show_gateway_models: cfg.prime_show_gateway_models, openrouter_require_zdr: cfg.openrouter_require_zdr,
             openrouter_allowed_hosts: cfg.openrouter_allowed_hosts.clone(), openrouter_attribution: cfg.openrouter_attribution, engy_require_zdr: cfg.engy_require_zdr,
-            engy_allowed_regions: cfg.engy_allowed_regions.clone(), engy_request_toploc: cfg.engy_request_toploc, chutes_e2ee_enabled: cfg.chutes_e2ee_enabled,
+            engy_allowed_regions: cfg.engy_allowed_regions.clone(), engy_request_toploc: cfg.engy_request_toploc, chutes_e2ee_enabled: cfg.chutes_e2ee_enabled, orbio_tor: cfg.orbio_tor,
             spend_policy: cfg.spend_policy.clone(), security_profile: cfg.security_profile(), } } }
 enum VenicePayer { Key(String), Wallet { address: String, key: WalletSigningKey } }
 pub type NearClientSource = Arc<dyn Fn() -> BoxFuture<'static, Result<NearSidecarClient, DoorFailure>> + Send + Sync>;
@@ -499,7 +499,7 @@ impl CompositeUpstreamAdapter {
         self.credentials.lock().ok().and_then(|c| c.provider_api_key(route.as_str()).map(str::to_string))
             .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "provider_api_key_missing", format!("Add your {} API key in Private Cloud.", route.provider_name()))) }
     async fn compat_transport(&self, route: DoorRoute, s: &CloudRouteSettings, identity: &str) -> Result<crate::openai_compat::CompatTransport, DoorFailure> {
-        let via_tor = if route == DoorRoute::PrimeInference { s.prime_tor } else { s.token_tor }; if via_tor {
+        let via_tor = if route == DoorRoute::PrimeInference { s.prime_tor } else if matches!(route, DoorRoute::OrbioGateway | DoorRoute::OrbioIncognito) { s.orbio_tor } else { s.token_tor }; if via_tor {
             Ok(crate::openai_compat::CompatTransport::via_sender(self.venice_sender(true).await?, identity, true)) } else if let Ok(sender) = self.venice_sender(false).await {
             Ok(crate::openai_compat::CompatTransport::via_sender(sender, identity, false)) } else { crate::openai_compat::CompatTransport::direct() } } }
 impl UpstreamAdapter for CompositeUpstreamAdapter {
@@ -519,14 +519,14 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::OrbioGateway) => { let s = self.current_settings();
                     let key = if route == DoorRoute::OrbioGateway { let tor_proxy = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));
                         let svc = cloak_core::OrbioService::shared(cloak_core::default_data_dir()); svc.set_tor_socks_proxy(tor_proxy);
-                        match svc.oauth().access_token(cloak_core::SecurityProfile::PrivateCloud, s.token_tor, chrono::Utc::now()).await { Ok(tok) => Some(tok.to_string()),
+                        match svc.oauth().access_token(cloak_core::SecurityProfile::PrivateCloud, s.orbio_tor, chrono::Utc::now()).await { Ok(tok) => Some(tok.to_string()),
                             Err(_) => self.credentials.lock().ok().and_then(|c| c.provider_api_key(route.as_str()).map(str::to_string)), } } else {
                         self.credentials.lock().ok().and_then(|c| c.provider_api_key(route.as_str()).map(str::to_string)) };
                     let transport = self.compat_transport(route, &s, &fresh_64_hex_identity()).await?;
                     crate::providers::compat_list_models(route, &s, key.as_deref(), transport).await } DoorRoute::OrbioIncognito => { let s = self.current_settings();
                     let tor_proxy = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));
                     let svc = cloak_core::OrbioService::shared(cloak_core::default_data_dir()); svc.set_tor_socks_proxy(tor_proxy);
-                    let models = svc.list_private_models(cloak_core::SecurityProfile::PrivateCloud, s.token_tor).await
+                    let models = svc.list_private_models(cloak_core::SecurityProfile::PrivateCloud, s.orbio_tor).await
                         .map_err(|e| DoorFailure::new(StatusCode::from_u16(e.http_status()).unwrap_or(StatusCode::BAD_GATEWAY), e.code(), e.to_string()))?;
                     let data: Vec<Value> = models.into_iter().map(|m| json!({ "id": cloak_core::orbio::qualified_incognito_model_id(m.provider, &m.id), "object": "model",
                         "owned_by": format!("orbio-incognito:{}", m.provider.as_str()), })).collect();
@@ -591,14 +591,14 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::OrbioGateway) => { let s = self.current_settings();
                     let key = if route == DoorRoute::OrbioGateway { let tor_proxy = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));
                         let svc = cloak_core::OrbioService::shared(cloak_core::default_data_dir()); svc.set_tor_socks_proxy(tor_proxy);
-                        match svc.oauth().access_token(cloak_core::SecurityProfile::PrivateCloud, s.token_tor, chrono::Utc::now()).await { Ok(tok) => tok.to_string(),
+                        match svc.oauth().access_token(cloak_core::SecurityProfile::PrivateCloud, s.orbio_tor, chrono::Utc::now()).await { Ok(tok) => tok.to_string(),
                             Err(cloak_core::OrbioError::TorNotQualified(msg)) => { return Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "orbio_tor_not_qualified", msg)); }
                             Err(_) => self.require_compat_key(route)?, } } else { self.require_compat_key(route)? };
                     let transport = self.compat_transport(route, &s, identity).await?; crate::providers::compat_complete(route, &s, &key, &openai_body, transport).await }
                 DoorRoute::OrbioIncognito => { let (provider, model, prompt, max_tokens) = crate::providers::parse_incognito_door_request(&openai_body)?;
                     let s = self.current_settings(); let tor_proxy = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));
                     let svc = cloak_core::OrbioService::shared(cloak_core::default_data_dir()); svc.set_tor_socks_proxy(tor_proxy); let req = cloak_core::OrbioPrivateTextRequest {
-                        provider, model: model.clone(), prompt, max_tokens, via_tor: s.token_tor, estimated_cost_micro_usd: None, operation_id: None, grant_id: None,
+                        provider, model: model.clone(), prompt, max_tokens, via_tor: s.orbio_tor, estimated_cost_micro_usd: None, operation_id: None, grant_id: None,
                         caller: cloak_core::GrantCaller::NativeChat, };
                     // DoorState already authorizes and settles the canonical SpendLedger for this HTTP turn.
                     let res = svc.run_private_text_with_sink(cloak_core::SecurityProfile::PrivateCloud, &req, &s.spend_policy, &cloak_core::orbio::NoopOrbioSpendSink, |_| {},

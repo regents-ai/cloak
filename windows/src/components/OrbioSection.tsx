@@ -7,7 +7,8 @@ import type {
 import { cloakIpc, plural } from "../lib/ipc";
 import { errText, formatInt } from "../lib/format";
 import { Modal, SegmentedControl, StatusPill } from "./Controls";
-import { AlertBanner, CollapsiblePills, ShowMoreFooter, SubtlePanel, TechnicalErrorBanner } from "./primitives";
+import { AlertBanner, CollapsiblePills, ShowMoreFooter, SubtlePanel, TechnicalErrorBanner, ToggleRow } from "./primitives";
+import { InlineTorBanner } from "./NetworkTrafficSigil";
 
 type OrbioSubTab = "incognito" | "gateway" | "tools" | "infra";
 
@@ -28,9 +29,10 @@ function formatBalanceUsd(val: number | null | undefined): string {
 }
 
 export function OrbioSection({
-  profile, onOpenWebsite, onAnnounce,
+  profile, orbioTor = false, torRunning = false, torBusy = false, onToggleOrbioTor, onStartTor, onOpenWebsite, onAnnounce,
 }: {
-  profile: SecurityProfile;
+  profile: SecurityProfile; orbioTor?: boolean; torRunning?: boolean; torBusy?: boolean;
+  onToggleOrbioTor?: (next: boolean) => void; onStartTor?: () => void;
   onOpenWebsite: () => void;
   onAnnounce: (msg: string) => void;
 }) {
@@ -193,8 +195,14 @@ export function OrbioSection({
             </div>
           </div>
         )}
+        {onToggleOrbioTor && (
+          <ToggleRow bordered title="Route Orbio through Tor" description="Off by default (Direct HTTPS). Turn on to route Orbio OAuth, Private Text, Gateway, and tools over Tor." disabled={profile !== "privateCloud"} checked={orbioTor} onChange={onToggleOrbioTor} />
+        )}
       </SubtlePanel>
 
+      {onStartTor && profile === "privateCloud" && (orbioTor || (error?.toLowerCase().includes("tor") ?? false)) && (
+        <InlineTorBanner message="Orbio Tor routing is enabled, but Tor is currently stopped." running={torRunning} starting={torBusy} onStart={onStartTor} />
+      )}
       {busy && <p className="text-[12px] text-sec [overflow-wrap:anywhere]">{busy}</p>}
       <TechnicalErrorBanner error={error} />
 

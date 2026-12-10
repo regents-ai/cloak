@@ -25,7 +25,7 @@ use cloak_door::{
 };
 use reqwest::StatusCode;
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -72,6 +72,7 @@ pub struct Parity070State {
     cloud_activity: Mutex<CloudActivityStore>,
     surplus_catalog_cache: Mutex<Vec<SurplusCatalogModel>>,
     hud_callback: Mutex<Option<PermissionHudCallback>>,
+    app_handle: std::sync::OnceLock<AppHandle>,
     prompt_gate: tokio::sync::Mutex<()>,
     active_prompt: Mutex<Option<PendingPermissionPrompt>>,
 }
@@ -82,11 +83,12 @@ impl Parity070State {
             data_dir: data_dir.to_path_buf(), private_inbox: Mutex::new(PrivateInboxStore::open(data_dir)),
             ai_profile: Mutex::new(AiProfileStore::open(data_dir)), knowledge_history: KnowledgeHistoryStore::open(data_dir),
             permissions: Mutex::new(PermissionCenter::open(data_dir)), cloud_activity: Mutex::new(CloudActivityStore::open(data_dir)),
-            surplus_catalog_cache: Mutex::new(Vec::new()), hud_callback: Mutex::new(None),
+            surplus_catalog_cache: Mutex::new(Vec::new()), hud_callback: Mutex::new(None), app_handle: std::sync::OnceLock::new(),
             prompt_gate: tokio::sync::Mutex::new(()), active_prompt: Mutex::new(None),
         }
     }
     pub fn attach_app_handle(&self, handle: AppHandle) {
+        let _ = self.app_handle.set(handle.clone());
         let cb: PermissionHudCallback = Arc::new(move |prompt: Option<&ContextPermissionPrompt>| match prompt {
             Some(prompt) => if let Some((win, _)) = crate::ensure_permission_window(&handle) {
                 crate::position_hud_window(&win, 290.0);
@@ -97,6 +99,7 @@ impl Parity070State {
         });
         if let Ok(mut g) = self.hud_callback.lock() { *g = Some(cb); }
     }
+    fn emit_apps_changed(&self) { if let Some(app) = self.app_handle.get() { let _ = app.emit(crate::EVENT_APPS_CHANGED, ()); } }
     pub fn record_cloud_activity(&self, event: CloudActivityEvent) { if let Ok(mut s) = self.cloud_activity.lock() { s.record(event); } }
     pub fn compute_tray_glance(&self, deposit_expires: Option<u64>) -> Option<CloudCreditGlance> {
         compute_tray_credit_glance(deposit_expires, None, Utc::now().timestamp().max(0) as u64)
@@ -230,6 +233,8 @@ impl ContextBackend for TauriContextBackend {
         let duration = decision.duration.unwrap_or(PermissionDuration::Once);
         let grant = center.grant(app_id, app_name, scope, duration, decision.allowed_profile_categories.clone(), Utc::now())?;
         if duration == PermissionDuration::Once { let _ = center.check_and_consume(app_id, app_name, scope, Utc::now()); }
+        drop(center);
+        self.parity.emit_apps_changed();
         Ok(grant.allowed_profile_categories)
     }
     fn record_denial(&self, app_id: Uuid, app_name: &str, scope: ContextPermissionScope, detail: &str) {
@@ -447,9 +452,9 @@ parity_cmds! {
     list_knowledge_snapshots() -> Vec<KnowledgeSnapshotMeta>, |rt| Ok(rt.parity.knowledge_history.list());
     list_permission_grants() -> Vec<PermissionGrant>, |rt| Ok(rt.parity.lock_perms()?.list_active_grants(Utc::now()));
     list_permission_audit() -> Vec<PermissionAuditEntry>, |rt| Ok(rt.parity.list_permission_audit());
-    revoke_context_permission(grant_id: Uuid) -> bool, |rt| Ok(rt.parity.lock_perms()?.revoke(grant_id));
+    revoke_context_permission(grant_id: Uuid) -> bool, |rt| { let ok = rt.parity.lock_perms()?.revoke(grant_id); if ok { rt.emit_apps_changed(); } Ok(ok) };
     get_active_permission_prompt() -> Option<ContextPermissionPrompt>, |rt| Ok(lock_state(&rt.parity.active_prompt)?.as_ref().map(|p| p.prompt.clone()));
-    respond_permission_prompt(prompt_id: Uuid, decision: ContextPermissionDecision) -> (), |rt| rt.parity.resolve_active_prompt(prompt_id, decision);
+    respond_permission_prompt(prompt_id: Uuid, decision: ContextPermissionDecision) -> (), |rt| { rt.parity.resolve_active_prompt(prompt_id, decision)?; rt.emit_apps_changed(); Ok(()) };
     promote_inbox_item(id: Uuid, target: String, category: Option<AiProfileCategory>, folder_id: Option<String>) -> PrivateInboxItem, |rt| {
         let item = rt.parity.lock_inbox()?.get(id).cloned().ok_or_else(|| AppError::NotFound("Private Inbox item not found.".into()))?;
         let target_norm = target.trim().to_ascii_lowercase();
@@ -528,7 +533,9 @@ parity_cmds! {
     };
     grant_context_permission(app_id: Uuid, scope: ContextPermissionScope, duration: PermissionDuration, allowed_profile_categories: Option<Vec<AiProfileCategory>>, allowed_output_folder: Option<String>, inference_budget_micro_usd: Option<u64>) -> PermissionGrant, |rt| {
         let app_name = rt.door_state.list_apps().into_iter().find(|a| a.id == app_id).map_or_else(|| "Connected App".into(), |a| a.name);
-        rt.parity.lock_perms()?.grant_with_options(app_id, app_name, scope, duration, allowed_profile_categories.unwrap_or_default(), allowed_output_folder, inference_budget_micro_usd, Utc::now()).map_err(AppError::SecurityProfileBlocked)
+        let grant = rt.parity.lock_perms()?.grant_with_options(app_id, app_name, scope, duration, allowed_profile_categories.unwrap_or_default(), allowed_output_folder, inference_budget_micro_usd, Utc::now()).map_err(AppError::SecurityProfileBlocked)?;
+        rt.emit_apps_changed();
+        Ok(grant)
     };
     preview_permission_hud() -> ContextPermissionPrompt, |rt| {
         let Ok(_gate) = rt.parity.prompt_gate.try_lock() else { return Err(AppError::InvalidInput("A permission request is already active.".into())); };

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Globe, Laptop, Shield, ShieldAlert, ShieldOff, Sliders } from "lucide-react";
+import { AlertTriangle, Globe, Laptop, Play, Shield, ShieldAlert, ShieldOff, Sliders, Square } from "lucide-react";
 import type { NetworkTelemetrySnapshotDto } from "../types/cloak";
 import { formatInt } from "../lib/format";
 import { useTauriEvent } from "../lib/hooks";
@@ -12,8 +12,23 @@ const POLICY_LABEL: Record<string, string> = { localOnly: "Local only", anonClou
 const fmtRate = (b: number) => (b > 0 ? `${formatCompactRate(b)}/s` : "0 B/s");
 const normBar = (b: number) => (b <= 0 ? 0 : Math.min(1, Math.max(0.14, Math.log10(1 + b / 128) / 4.8)) * 6.8);
 
-export function NetworkTrafficSigil({ telemetry: propTelemetry, onOpenSecuritySettings, onAnnounce }: {
-  telemetry?: NetworkTelemetrySnapshotDto | null; onOpenSecuritySettings: () => void; onAnnounce?: (msg: string) => void;
+export function InlineTorBanner({ message, running, starting = false, disabled = false, onStart }: {
+  message: string; running: boolean; starting?: boolean; disabled?: boolean; onStart: () => void;
+}) {
+  if (running) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border px-3 py-2 text-[12px] cloak-tone-warn">
+      <span className="min-w-0 flex-1 text-sec">{message}</span>
+      <button type="button" disabled={disabled || starting} onClick={onStart} className="cloak-btn-primary inline-flex shrink-0 items-center gap-1 py-1 px-2.5 text-[11.5px]">
+        <Play aria-hidden="true" className="h-3 w-3" />{starting ? "Starting Tor…" : "Start Tor"}
+      </button>
+    </div>
+  );
+}
+
+export function NetworkTrafficSigil({ telemetry: propTelemetry, torRunning, torStarting = false, canStartTor = false, onToggleTor, onOpenSecuritySettings, onAnnounce }: {
+  telemetry?: NetworkTelemetrySnapshotDto | null; torRunning?: boolean; torStarting?: boolean; canStartTor?: boolean;
+  onToggleTor?: () => void; onOpenSecuritySettings: () => void; onAnnounce?: (msg: string) => void;
 }) {
   const [liveTelemetry, setLiveTelemetry] = useState<NetworkTelemetrySnapshotDto | null>(null), [open, setOpen] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(() => typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
@@ -69,7 +84,7 @@ export function NetworkTrafficSigil({ telemetry: propTelemetry, onOpenSecuritySe
             { label: "Live rate", value: `↑ ${fmtRate(snap.uploadBps)} · ↓ ${fmtRate(snap.downloadBps)}`, mono: true },
             { label: "Via Tor", value: <span className="text-ok">↑ {formatCompactBytes(snap.torTotalUploadBytes)} · ↓ {formatCompactBytes(snap.torTotalDownloadBytes)}</span>, mono: true },
             { label: "Direct (non-Tor)", value: <span className={snap.directTotalUploadBytes + snap.directTotalDownloadBytes > 0 ? "text-warn" : "text-sec"}>↑ {formatCompactBytes(snap.directTotalUploadBytes)} · ↓ {formatCompactBytes(snap.directTotalDownloadBytes)}</span>, mono: true },
-            { label: "Tor circuits", value: `Cloud: ${snap.cloudTorRunning ? "On" : "Off"} · Funds: ${snap.walletTorRunning ? "On" : "Off"}`, mono: true },
+            { label: "Tor circuits", value: <span className="inline-flex items-center gap-2"><span>Cloud: {snap.cloudTorRunning ? "On" : "Off"} · Funds: {snap.walletTorRunning ? "On" : "Off"}</span>{onToggleTor && <button type="button" disabled={torStarting || (!torRunning && !canStartTor)} onClick={onToggleTor} title={!torRunning && !canStartTor ? "Switch Allowed connections to zkAPI only or Cloud allowed to start Tor." : undefined} className="cloak-btn-secondary inline-flex items-center gap-1 py-0 px-1.5 text-[10.5px]">{torRunning ? <><Square aria-hidden="true" className="h-2.5 w-2.5" />{torStarting ? "Stopping…" : "Stop Tor"}</> : <><Play aria-hidden="true" className="h-2.5 w-2.5" />{torStarting ? "Starting…" : "Start Tor"}</>}</button>}</span>, mono: true },
           ]} />
           {snap.externalSockets.length > 0 ? (
             <div className="border-t border-hairline pt-2 space-y-1"><p className="text-[11px] font-semibold text-sec">Active external sockets ({formatInt(snap.externalSockets.length)})</p><div className="space-y-1.5 max-h-[120px] overflow-y-auto">{snap.externalSockets.slice(0, 6).map((s) => <div key={`${s.pid}:${s.remoteAddress}:${s.remotePort}`} className="flex items-start gap-1.5 text-[10.5px]"><span className={`w-10 shrink-0 font-semibold ${s.isTor ? "text-ok" : snap.policyProfile === "privateCloud" ? "text-warn" : "text-err"}`}>{s.isTor ? "Tor" : "Direct"}</span><div className="min-w-0 flex-1 font-mono-cloak leading-tight"><p className="truncate text-ink" title={s.processName}>{s.processName}</p><p className="break-all text-sec" title={`${s.remoteAddress}:${s.remotePort}`}>→ {s.remoteAddress}:{s.remotePort}</p></div></div>)}{snap.externalSockets.length > 6 && <p className="text-[10.5px] tabular-nums text-muted">+{formatInt(snap.externalSockets.length - 6)} more</p>}</div></div>

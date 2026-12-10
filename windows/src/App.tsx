@@ -1,9 +1,9 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import { Briefcase, Bug, Cable, ChevronLeft, Cloud, Laptop, Lock, MessageSquare, Moon, Settings, Sun, X } from "lucide-react";
 import {
-  SECURITY_PROFILE_META, type ActivityEntryDto, type AppSettingsPatch, type AppStateSnapshot, type ConnectedAppDto,
+  SECURITY_PROFILE_META, liveActiveGrants, type ActivityEntryDto, type AppSettingsPatch, type AppStateSnapshot, type ConnectedAppDto,
   type ContextPermissionDecision, type DetectedCodingTool, type DiscoveredLocalServerDto, type DoorRoute,
-  type FirewallPreset, type FirewallRulePatch, type Phase3RuntimeStatusDto, type ProviderCredentialsStatusDto,
+  type FirewallPreset, type FirewallRulePatch, type PermissionGrant, type Phase3RuntimeStatusDto, type ProviderCredentialsStatusDto,
   type RagFolderDto, type SecurityProfile, type SpendPolicyPatch, type StopPart, type TripwireDecision,
 } from "./types/cloak";
 import { cloakIpc, isTauriRuntime } from "./lib/ipc";
@@ -76,8 +76,8 @@ function MainShell() {
     mq.addEventListener?.("change", onChange);
     return () => mq.removeEventListener?.("change", onChange);
   }, []);
-  const [state, setState] = useState<AppStateSnapshot | null>(null), [tools, setTools] = useState<DetectedCodingTool[]>([]), [apps, setApps] = useState<ConnectedAppDto[]>([]), [activity, setActivity] = useState<ActivityEntryDto[]>([]);
-  const [localServers, setLocalServers] = useState<DiscoveredLocalServerDto[]>([]), [ragFolders, setRagFolders] = useState<RagFolderDto[]>([]), [credentialsStatus, setCredentialsStatus] = useState<ProviderCredentialsStatusDto | null>(null), [phase3Status, setPhase3Status] = useState<Phase3RuntimeStatusDto | null>(null);
+  const [state, setState] = useState<AppStateSnapshot | null>(null), [tools, setTools] = useState<DetectedCodingTool[]>([]), [apps, setApps] = useState<ConnectedAppDto[]>([]), [grants, setGrants] = useState<PermissionGrant[]>([]), [activity, setActivity] = useState<ActivityEntryDto[]>([]);
+  const [localServers, setLocalServers] = useState<DiscoveredLocalServerDto[]>([]), [ragFolders, setRagFolders] = useState<RagFolderDto[]>([]), [credentialsStatus, setCredentialsStatus] = useState<ProviderCredentialsStatusDto | null>(null), [phase3Status, setPhase3Status] = useState<Phase3RuntimeStatusDto | null>(null), [torBusy, setTorBusy] = useState(false);
   const history = useChatHistory(), [theme, setTheme] = useState<ThemePref>(readSavedTheme), [statusMessage, setStatusMessage] = useState(""), [loadError, setLoadError] = useState<string | null>(null);
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null), [checkUpdates, setCheckUpdates] = useState(false);
   const preview: BrowserPreviewKind = activeOverlay?.kind === "preview" ? activeOverlay.preview : null;
@@ -109,13 +109,14 @@ function MainShell() {
 
   const refreshLocalServers = useCallback(async () => { const f = await cloakIpc.discoverLocalServers(); setLocalServers(f); return f; }, []);
   const refreshRagFolders = useCallback(async () => { const f = await cloakIpc.listRagFolders(); setRagFolders(f); return f; }, []);
-  const hydrateApps = useCallback(async () => { const [d, c, r] = await Promise.all([cloakIpc.detectCodingTools().catch(() => null), cloakIpc.listConnectedApps().catch(() => null), cloakIpc.listRecentActivity().catch(() => null)]); if (d) setTools(d); if (c) setApps(c); if (r) setActivity(r); }, []);
+  const refreshGrants = useCallback(() => { void cloakIpc.listPermissionGrants().then(setGrants, () => {}); }, []);
+  const hydrateApps = useCallback(async () => { const [d, c, g, r] = await Promise.all([cloakIpc.detectCodingTools().catch(() => null), cloakIpc.listConnectedApps().catch(() => null), cloakIpc.listPermissionGrants().catch(() => null), cloakIpc.listRecentActivity().catch(() => null)]); if (d) setTools(d); if (c) setApps(c); if (g) setGrants(g); if (r) setActivity(r); }, []);
   const hydrateSecondary = useCallback(async (isActive: () => boolean = () => true) => {
-    const [creds, p3, folders, connected] = await Promise.all([cloakIpc.getProviderCredentialsStatus().catch(() => null), cloakIpc.getPhase3RuntimeStatus().catch(() => null), cloakIpc.listRagFolders().catch(() => null), cloakIpc.listConnectedApps().catch(() => null)]);
+    const [creds, p3, folders, connected, permGrants] = await Promise.all([cloakIpc.getProviderCredentialsStatus().catch(() => null), cloakIpc.getPhase3RuntimeStatus().catch(() => null), cloakIpc.listRagFolders().catch(() => null), cloakIpc.listConnectedApps().catch(() => null), cloakIpc.listPermissionGrants().catch(() => null)]);
     if (!isActive()) return;
-    if (creds) setCredentialsStatus(creds); if (p3) setPhase3Status(p3); if (folders) setRagFolders(folders); if (connected) setApps(connected);
+    if (creds) setCredentialsStatus(creds); if (p3) setPhase3Status(p3); if (folders) setRagFolders(folders); if (connected) setApps(connected); if (permGrants) setGrants(permGrants);
   }, []);
-  const refreshAll = useCallback(async () => { try { const [snap] = await Promise.all([cloakIpc.getAppState(), hydrateSecondary()]); setLoadError(null); setState(snap); } catch (err) { setLoadError(errText(err)); } }, [hydrateSecondary]);
+  const refreshAll = useCallback(async () => { try { const [snap] = await Promise.all([cloakIpc.getAppState(), hydrateSecondary(), hydrateApps()]); setLoadError(null); setState(snap); } catch (err) { setLoadError(errText(err)); } }, [hydrateSecondary, hydrateApps]);
 
   useEffect(() => {
     if (!state || state.welcomed || tourOfferedRef.current) return;
@@ -131,7 +132,7 @@ function MainShell() {
 
   const onListenerReady = useWindowReady("main", 7, cloakIpc.windowReady);
   useTauriEvent(cloakIpc.onStateChanged, setState, onListenerReady);
-  useTauriEvent(cloakIpc.onAppsChanged, () => { cloakIpc.listConnectedApps().then(setApps, () => {}); }, onListenerReady);
+  useTauriEvent(cloakIpc.onAppsChanged, () => { cloakIpc.listConnectedApps().then(setApps, () => {}); cloakIpc.listPermissionGrants().then(setGrants, () => {}); cloakIpc.detectCodingTools().then(setTools, () => {}); }, onListenerReady);
   useTauriEvent(cloakIpc.onActivityChanged, () => { cloakIpc.listRecentActivity().then(setActivity, () => {}); }, onListenerReady);
   useEffect(() => { if (sphere === "apps") void hydrateApps(); else if (sphere === "local") void refreshLocalServers().catch(() => {}); }, [sphere, hydrateApps, refreshLocalServers]);
   useEffect(() => { if (tourOpen) { void hydrateApps(); void refreshLocalServers().catch(() => {}); } }, [tourOpen, hydrateApps, refreshLocalServers]);
@@ -185,6 +186,15 @@ function MainShell() {
   const goSettings = (from: CloakSphere, label = sphereFullTitle(from)) => navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere: from, label } });
   const openPhonePairing = useCallback(() => { navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere, label: sphereFullTitle(sphere) } }); setPhonePairRequestSeq((n) => n + 1); }, [navigateTo, sphere]);
 
+  const handleToggleTor = async () => {
+    if (torBusy) return;
+    const running = phase3Status?.torState === "running";
+    if (!running && state?.securityProfile === "localOnly") return announce("Tor needs zkAPI only or Cloud allowed");
+    setTorBusy(true);
+    try { const next = running ? await cloakIpc.stopTorDaemon() : await cloakIpc.startTorDaemon(); setPhase3Status(next); announce(running ? "Tor stopped" : "Tor started"); }
+    catch (err) { const r = await cloakIpc.getPhase3RuntimeStatus().catch(() => null); if (r) setPhase3Status(r); announce(r?.torStop ? r.torStop.title : errText(err)); }
+    finally { setTorBusy(false); }
+  };
   const handleToggleSealedVm = async () => {
     const running = phase3Status?.vmState === "running";
     if (!running && state?.securityProfile === "localOnly") return announce("The Sealed VM needs zkAPI only or Cloud allowed");
@@ -267,6 +277,7 @@ function MainShell() {
 
   const profileDotClass = state.securityProfile === "localOnly" ? "bg-ok" : state.securityProfile === "anonCloud" ? "bg-warn" : "bg-info";
   const profileShortLabel = state.securityProfile === "localOnly" ? "Local" : state.securityProfile === "anonCloud" ? "Anon" : "All";
+  const liveGrantCount = liveActiveGrants(grants, apps, state.doorPaused).length;
   const statusTooltip = `Security Profile: ${SECURITY_PROFILE_META[state.securityProfile].title} · ${state.doorPaused ? "Apps paused" : state.door.state === "open" ? `Apps ready (:${state.doorPort})` : "Apps stopped"} · Firewall: ${state.firewallLevel}`;
 
   return (
@@ -275,7 +286,7 @@ function MainShell() {
       <aside aria-label="Primary navigation" className="flex w-[72px] shrink-0 flex-col items-center justify-between overflow-y-auto px-1.5 py-3 select-none bg-mica border-e border-hairline">
         <div className="flex w-full flex-col items-center gap-3">
           <div className="flex flex-col items-center gap-0.5 pt-0.5" title={`Regents Cloak v0.10.3 · ${platformLabel(state.platform)}`}><CloakTileLogo size={26} /></div>
-          <nav aria-label="Cloak sections" className="flex w-full flex-col gap-1">{OPERATIONAL_SPHERES.map((item) => <RailButton key={item.id} label={item.railLabel} fullTitle={item.fullTitle} shortcutHint={item.shortcutHint} icon={SPHERE_ICONS[item.id]} active={sphere === item.id} badgeCount={item.id === "apps" ? apps.length : 0} badgeTone={state.doorPaused ? "warn" : "ok"} onClick={() => navigateTo(item.id)} />)}</nav>
+          <nav aria-label="Cloak sections" className="flex w-full flex-col gap-1">{OPERATIONAL_SPHERES.map((item) => <RailButton key={item.id} label={item.railLabel} fullTitle={item.fullTitle} shortcutHint={item.shortcutHint} icon={SPHERE_ICONS[item.id]} active={sphere === item.id} badgeCount={item.id === "apps" ? liveGrantCount : 0} badgeTone="ok" onClick={() => navigateTo(item.id)} />)}</nav>
         </div>
         <div className="flex w-full flex-col items-center gap-2 pt-2">
           <button type="button" onClick={() => navigateTo("settings", { settingsTab: "preferences" })} aria-label={statusTooltip} title={statusTooltip} className="inline-flex items-center gap-1 rounded-full bg-subtle px-2 py-0.5 text-[9.5px] font-medium text-sec cursor-pointer transition-colors hover:bg-hover hover:text-ink"><span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${profileDotClass}`} /><span>{profileShortLabel}</span></button>
@@ -290,7 +301,7 @@ function MainShell() {
             {returnLink ? <><button type="button" title={`Return to ${returnLink.label}`} onClick={() => navigateTo(returnLink.sphere, { localPage: returnLink.localPage, returnTo: null })} className="cloak-btn-secondary inline-flex min-w-0 max-w-full items-center gap-1 py-0.5 text-[12px]"><ChevronLeft aria-hidden="true" className="h-3.5 w-3.5 shrink-0 rtl:rotate-180" /><span className="truncate">Return to {returnLink.label}</span></button><button type="button" onClick={() => setReturnLink(null)} aria-label="Dismiss return bar" className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-muted hover:bg-hover hover:text-ink cursor-pointer"><X aria-hidden="true" className="h-3.5 w-3.5" /></button></>
               : <span className="truncate text-[12px] font-semibold text-sec">{sphere === "privateFunds" ? "Cloak Private Funds" : sphereFullTitle(sphere)}</span>}
           </div>
-          <div className="flex shrink-0 items-center gap-2"><NetworkTrafficSigil onOpenSecuritySettings={() => navigateTo("settings", { settingsTab: "preferences" })} onAnnounce={announce} /></div>
+          <div className="flex shrink-0 items-center gap-2"><NetworkTrafficSigil torRunning={phase3Status?.torState === "running"} torStarting={torBusy || phase3Status?.torState === "bootstrapping"} canStartTor={state.securityProfile !== "localOnly"} onToggleTor={() => void handleToggleTor()} onOpenSecuritySettings={() => navigateTo("settings", { settingsTab: "preferences" })} onAnnounce={announce} /></div>
         </header>
 
         <main id="main-content" ref={mainRef} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
@@ -302,10 +313,10 @@ function MainShell() {
           {(sphere === "settings" || sphere === "chat") && history.error && <p role="alert" className="mb-3 text-sm">{history.error}</p>}
           <Suspense fallback={<p role="status">Loading…</p>}>
             {sphere === "settings" && <GeneralView state={state} phase3Status={phase3Status} requestedTab={tabReqs.settings} saveChatHistory={history.saving} historyBusy={history.busy} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onUpdateSettings={handleUpdateSettings} onUpdateRule={handleUpdateRule} onChangeSaveChatHistory={async (v: boolean) => { if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted"); }} onSelectProfile={handleSelectProfile} onSelectPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onOpenAppsFirewall={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "settings", label: "Settings" } })} onOpenQuickBar={handleOpenQuickBar} onPreviewTripwire={handlePreviewTripwire} onRestoreDefaults={async () => { await runState(() => cloakIpc.restoreDefaults(), "Settings restored"); await refreshRagFolders(); }} onOpenTour={() => setActiveOverlay({ kind: "tour" })} onAnnounce={announce} checkUpdates={checkUpdates} onUpdatesChecked={() => setCheckUpdates(false)} trustProofsRequestSeq={trustProofsRequestSeq} phonePairRequestSeq={phonePairRequestSeq} />}
-            {sphere === "apps" && <AppsFirewallView state={state} tools={tools} apps={apps} activity={activity} requestedTab={tabReqs.apps} onRefreshAll={refreshAll} onApplyPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onUpdateRule={handleUpdateRule} onUpdateSpend={(patch: SpendPolicyPatch) => runState(() => cloakIpc.updateSpendPolicy(patch))} onSetPaused={(doorPaused: boolean) => handleUpdateSettings({ doorPaused }, doorPaused ? "Connected apps paused" : "Connected apps resumed")} onSetDefaultRoute={(route: DoorRoute, smartAutoFailover?: boolean) => runState(() => cloakIpc.setDefaultRoute(route, smartAutoFailover))} onPreviewTripwire={handlePreviewTripwire} onPreviewPermissionHud={handlePreviewPermissionHud} onOpenFunds={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "apps", label: "Connected Apps" } })} phase3Status={phase3Status} onStartCloak={handleStartCloak} onAnnounce={announce} />}
-            {sphere === "local" && <LocalWorkspaceView state={state} localServers={localServers} folders={ragFolders} refreshServers={refreshLocalServers} refreshFolders={refreshRagFolders} requestedPage={tabReqs.local} onStateUpdated={setState} onUpdateSettings={handleUpdateSettings} onOpenInChat={openCompose} onOpenAppsTab={(tab: AppsViewTab) => navigateTo("apps", { appsTab: tab, returnTo: { sphere: "local", localPage: "overview", label: "Local" } })} onAnnounce={announce} />}
+            {sphere === "apps" && <AppsFirewallView state={state} tools={tools} apps={apps} activity={activity} grants={grants} requestedTab={tabReqs.apps} onRefreshAll={refreshAll} onGrantsChanged={refreshGrants} onApplyPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onUpdateRule={handleUpdateRule} onUpdateSpend={(patch: SpendPolicyPatch) => runState(() => cloakIpc.updateSpendPolicy(patch))} onSetPaused={(doorPaused: boolean) => handleUpdateSettings({ doorPaused }, doorPaused ? "Connected apps paused" : "Connected apps resumed")} onSetDefaultRoute={(route: DoorRoute, smartAutoFailover?: boolean) => runState(() => cloakIpc.setDefaultRoute(route, smartAutoFailover))} onPreviewTripwire={handlePreviewTripwire} onPreviewPermissionHud={handlePreviewPermissionHud} onOpenFunds={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "apps", label: "Connected Apps" } })} phase3Status={phase3Status} onStartCloak={handleStartCloak} onAnnounce={announce} />}
+            {sphere === "local" && <LocalWorkspaceView state={state} localServers={localServers} folders={ragFolders} liveGrantCount={liveGrantCount} refreshServers={refreshLocalServers} refreshFolders={refreshRagFolders} requestedPage={tabReqs.local} onStateUpdated={setState} onUpdateSettings={handleUpdateSettings} onOpenInChat={openCompose} onOpenAppsTab={(tab: AppsViewTab) => navigateTo("apps", { appsTab: tab, returnTo: { sphere: "local", localPage: "overview", label: "Local" } })} onAnnounce={announce} />}
             {sphere === "chat" && <ChatView history={history} state={state} localServers={localServers} ragFolders={ragFolders} credentialsStatus={credentialsStatus} phase3Status={phase3Status} drawerOpen={chatDrawerOpen} drawerOverlay={isNarrowViewport} onToggleDrawer={toggleChatDrawer} onRefreshState={refreshAll} onStateUpdated={setState} onRefreshLocalServers={refreshLocalServers} onUpdateRule={handleUpdateRule} onUpdateSettings={handleUpdateSettings} onOpenGeneral={() => goSettings("chat", "Chat")} onOpenConnectedApps={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLiveTraffic={() => navigateTo("apps", { appsTab: "activity", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLocalModels={() => navigateTo("local", { localPage: "models", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPhonePairing={openPhonePairing} onStartAgain={handleStartAgain} onStartCloak={handleStartCloak} onAnnounce={announce} openRequest={chatRequest} onOpenRequestHandled={() => setChatRequest(null)} />}
-            {sphere === "privateFunds" && <ShieldedWalletView platform={state.platform} secretBacking={state.secretBacking} termsAccepted={Boolean(state.anonFundsTermsAccepted)} termsAcceptedAt={state.anonFundsTermsAcceptedAt ?? null} onStateUpdated={setState} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "zkapi", returnTo: { sphere: "privateFunds", label: "Private Funds" } })} onOpenGeneral={() => goSettings("privateFunds", "Private Funds")} onAnnounce={announce} />}
+            {sphere === "privateFunds" && <ShieldedWalletView platform={state.platform} secretBacking={state.secretBacking} termsAccepted={Boolean(state.anonFundsTermsAccepted)} termsAcceptedAt={state.anonFundsTermsAcceptedAt ?? null} onStateUpdated={setState} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "zkapi", returnTo: { sphere: "privateFunds", label: "Private Funds" } })} onStartTor={() => void handleStartAgain("tor")} onOpenGeneral={() => goSettings("privateFunds", "Private Funds")} onAnnounce={announce} />}
             {sphere === "localWork" && <LocalWorkView state={state} phase3Status={phase3Status} requestedTab={tabReqs.localWork} onOpenGeneral={() => goSettings("localWork", "Local Work")} onOpenFunds={() => navigateTo("privateFunds", { returnTo: { sphere: "localWork", label: "Local Work" } })} onOpenInChat={(text: string) => openCompose(text, "local")} onStartTor={() => { void handleStartAgain("tor"); }} onAnnounce={announce} />}
             {sphere === "cloud" && <PrivateCloudView state={state} chats={history.chats} phase3Status={phase3Status} requestedTab={tabReqs.cloud} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onCredentialsUpdated={setCredentialsStatus} onUpdateRule={handleUpdateRule} onSetVeniceAllTiers={(veniceAllTiers: boolean) => handleUpdateSettings({ veniceAllTiers })} onSetProofFreshness={(proofFreshness: AppSettingsPatch["proofFreshness"]) => handleUpdateSettings({ proofFreshness })} onOpenGeneral={() => goSettings("cloud", "Cloud AI")} onOpenChat={(chatId: string) => { history.select(chatId); navigateTo("chat"); }} onAnnounce={announce} />}
           </Suspense>

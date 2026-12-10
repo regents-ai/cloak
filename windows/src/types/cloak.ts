@@ -76,15 +76,18 @@ export interface AppStateSnapshot {
   engyRequireZdr?: boolean; engyAllowedRegions?: string[]; engyRequestToploc?: boolean;
   chutesE2eeEnabled?: boolean;
   offlineSessionEnforced?: boolean;
+  orbioTor?: boolean;
   configLoadError?: string | null; quarantinedConfigPath?: string | null; secretBacking?: SecretBackingDto | null;
 }
-export interface DetectedCodingTool { id: string; name: string; path: string; wired: boolean; wsl: boolean; }
+export interface DetectedCodingTool { id: string; name: string; path: string; wired: boolean; wsl: boolean; linkedAppId?: string | null; contextMcpWired?: boolean; supportsContextMcp?: boolean; }
 export interface WireOutcome { toolId: string; toolName: string; mode: string; configPath: string; summary: string; launchHint: string | null; }
-export interface DoorConnectionCheck { ok: boolean; latencyMs: number; summary: string; }
+export interface ContextMcpWireOutcome { toolId: string; toolName: string; configPath: string; summary: string; }
+export interface DoorConnectionCheck { ok: boolean; statusCode?: number; latencyMs: number; modelCount?: number; summary: string; }
 export interface ConnectedAppDto {
   id: string; name: string; keyPrefix: string; route: DoorRoute | null; effectiveRoute: DoorRoute; routeBlocked?: boolean; localOnly: boolean; modelOverride: string | null;
   allowedAlternatives: DoorRoute[]; paused: boolean; pinned: boolean; spentTodayMicroUsd: number; reservedTodayMicroUsd: number; spentThisMonthMicroUsd: number; reservedThisMonthMicroUsd: number;
   dailyLimitMicroUsd: number | null; monthlyLimitMicroUsd: number | null; perRequestLimitMicroUsd: number | null; projectId?: string | null; createdAt: string;
+  requests?: number; lastUsed?: string | null;
 }
 export interface PinnedAppDto { id: string; name: string; cloud: { kind: "chooseProvider"; providers: DoorRoute[] } | { kind: "switch"; enabled: boolean; canSwitch: boolean; detail: string }; }
 export interface AppRulesDto { localOnly: boolean | null; route: DoorRoute | null; modelOverride: string; allowedAlternatives: DoorRoute[]; dailyLimitMicroUsd: number | null; monthlyLimitMicroUsd: number | null; perRequestLimitMicroUsd: number | null; projectId?: string | null; paused: boolean; }
@@ -141,6 +144,10 @@ export interface GgufModelStatusDto {
   sha256Prefix: string | null; unfiltered: UnfilteredAdapterDto | null; ggufCapabilities?: string[]; pinned?: boolean; hardwareRecommended?: boolean; isUserOverride?: boolean;
 }
 export interface ModelUpdateInfoDto { modelId: string; repo: string; updateAvailable: boolean; deltaBytes: number; }
+export interface MatrixModelEntryDto { id: string; builtInModelName?: string | null; displayName: string; family: string; role: string; status: string; platforms: string[]; backends: string[]; runtime: string; format: string; repo: string; revision: string; primaryFile: string; sha256?: string | null; license: string; downloadGB: number; workingMemoryGB: number; minRamGiB: number; minVramGiB: number; minFreeDiskGiB: number; minChipTier: number; contextTokens: number; capabilities: { images: boolean; tools: boolean; streaming: boolean; reasoningEffort: boolean }; summary: string; }
+export interface EvaluatedMatrixModelDto { model: MatrixModelEntryDto; recommended: boolean; recommendedRoles: string[]; fitsRam: boolean; fitsVram: boolean; fitsDisk: boolean; fitNote: string; }
+export interface MachineMatrixResolutionDto { matrixRevision: string; matchedTierId: string; matchedTierLabel: string; platform: string; guidance: string; defaultModelId?: string | null; recommendedByRole: Record<string, string>; recommendedModels: EvaluatedMatrixModelDto[]; allowedModels: EvaluatedMatrixModelDto[]; diskConstrainedIds: string[]; }
+export interface ModelMatrixRefreshResultDto { status: "updated" | "upToDate" | "offline" | string; matrixRevision: string; addedModelIds: string[]; resolution: MachineMatrixResolutionDto; }
 export interface UserModelOverridesReportDto { path?: string | null; overrides: Array<{ id: string; displayName?: string | null; pinned: boolean }>; diagnostics: Array<{ line: number; key: string; severity: string; message: string }>; }
 export interface EncryptedKvCacheStatusDto { directory: string; mode: "ephemeral" | "sealed" | string; entryCount: number; usedBytes: number; maxBytes: number; }
 export interface LocalModelsEnhancedDto { catalog: GgufCatalogSnapshotDto; recommendedModelIds: string[]; pinnedModelIds: string[]; userOverrides: UserModelOverridesReportDto; kvCache: EncryptedKvCacheStatusDto; }
@@ -239,7 +246,7 @@ export interface SurplusTurnReceipt { requestedModel: string | null; actualModel
 export interface SurplusProviderCatalog { providers: Array<{ id: string; name: string; trusted: boolean; zdr: boolean; privacyLevel: string | null }>; }
 export interface SurplusPermit2Status { address: string; usdcBalanceMicroUsd: number; allowanceMicroUsd: number; approved: boolean; }
 export interface SurplusRouteProbeResult { ok: boolean; model: string; latencyMs: number; receipt: SurplusTurnReceipt | null; summary: string; }
-export type AppSettingsPatch = Partial<Pick<AppStateSnapshot, "doorPaused" | "localVoiceAutoSpeak" | "localUseDownloadedVoice" | "responseEffort" | "freeMemory" | "unfilteredLocal" | "doorModel" | "veniceAllTiers" | "venicePays" | "proofFreshness" | "welcomed" | "completedCodingAgentQuickstart" | "quickBarShortcut" | "checkUpdatesAutomatically" | "autoWithdrawBeforeExpiry" | "localUseMemory" | "localSyncHermesMemory" | "localShareMachineInfo" | "localUseAiProfile" | "surplusPrivacyLevel" | "surplusRequireZdr" | "surplusTrustedOnly" | "surplusRouteObjective" | "surplusMinDiscountPct" | "surplusProviderPin" | "surplusMaxTurnMicroUSD" | "surplusPreferPermit2Upto" | "primeTor" | "primeTeamId" | "primeShowGatewayModels" | "openrouterRequireZdr" | "openrouterAllowedHosts" | "openrouterAttribution" | "engyRequireZdr" | "engyAllowedRegions" | "engyRequestToploc" | "chutesE2eeEnabled" | "offlineSessionEnforced">> & { smartPrivatePreset?: SmartPrivatePreset; acceptWalletTerms?: boolean; acceptAnonFundsTerms?: boolean; clearVeniceUncertainTopUp?: boolean; clearSurplusUncertainPayment?: boolean };
+export type AppSettingsPatch = Partial<Pick<AppStateSnapshot, "doorPaused" | "localVoiceAutoSpeak" | "localUseDownloadedVoice" | "responseEffort" | "freeMemory" | "unfilteredLocal" | "doorModel" | "veniceAllTiers" | "venicePays" | "proofFreshness" | "welcomed" | "completedCodingAgentQuickstart" | "quickBarShortcut" | "checkUpdatesAutomatically" | "autoWithdrawBeforeExpiry" | "localUseMemory" | "localSyncHermesMemory" | "localShareMachineInfo" | "localUseAiProfile" | "surplusPrivacyLevel" | "surplusRequireZdr" | "surplusTrustedOnly" | "surplusRouteObjective" | "surplusMinDiscountPct" | "surplusProviderPin" | "surplusMaxTurnMicroUSD" | "surplusPreferPermit2Upto" | "primeTor" | "primeTeamId" | "primeShowGatewayModels" | "openrouterRequireZdr" | "openrouterAllowedHosts" | "openrouterAttribution" | "engyRequireZdr" | "engyAllowedRegions" | "engyRequestToploc" | "chutesE2eeEnabled" | "offlineSessionEnforced" | "orbioTor">> & { smartPrivatePreset?: SmartPrivatePreset; acceptWalletTerms?: boolean; acceptAnonFundsTerms?: boolean; clearVeniceUncertainTopUp?: boolean; clearSurplusUncertainPayment?: boolean };
 export interface CloudCostEstimate { route: DoorRoute; model: string; approxInputTokens: number; typicalReplyMinTokens: number; typicalReplyMaxTokens: number; fundingSourceLabel: string; availableCapacityNote: string | null; isCapacityWarning: boolean; displayRange: string; }
 export interface CloudActivityExportDto { filename: string; mimeType: string; content: string; }
 export interface PrivateInboxItem extends Timestamped { title: string; content: string; source: "note" | "clipboard" | "file" | "pdf" | "image_ocr" | "audio_transcript"; sourceLabel: string | null; status: PrivateInboxStatus; promotedTo: string[]; }
@@ -456,6 +463,11 @@ export interface OrbioPrivateTextResultDto { operationId: string; provider: stri
 export interface OrbioToolSpecDto { name: string; description: string; category: string; requiresSocialScope: boolean; requiresPublishConsent: boolean; estimatedCostMicroUsd: number | null; }
 export interface OrbioInfraToolSpecDto { name: string; description: string; mutatesRemoteState: boolean; requiresExpiryConsent: boolean; }
 
+export function liveActiveGrants(grants: PermissionGrant[], apps: ConnectedAppDto[], doorPaused: boolean): PermissionGrant[] {
+  if (doorPaused) return [];
+  const activeIds = new Set(apps.filter((a) => !a.paused).map((a) => a.id));
+  return grants.filter((g) => activeIds.has(g.appId));
+}
 export const formatMicroUsdInput = (microUsd: number) => (microUsd / 1_000_000).toFixed(2);
 export const formatRelativeTime = (iso: string): string => {
   const parsed = Date.parse(iso);

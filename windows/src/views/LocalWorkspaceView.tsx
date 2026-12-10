@@ -96,9 +96,9 @@ function MemoryProjectsSection({ state, folders, onStateUpdated, onUpdateSetting
 }
 
 export default function LocalWorkspaceView({
-  state, localServers, folders, refreshServers, refreshFolders, requestedPage, onStateUpdated, onUpdateSettings, onOpenInChat, onOpenAppsTab, onAnnounce,
+  state, localServers, folders, liveGrantCount = 0, refreshServers, refreshFolders, requestedPage, onStateUpdated, onUpdateSettings, onOpenInChat, onOpenAppsTab, onAnnounce,
 }: {
-  state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[]; folders: RagFolderDto[];
+  state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[]; folders: RagFolderDto[]; liveGrantCount?: number;
   refreshServers: () => Promise<DiscoveredLocalServerDto[]>; refreshFolders: () => Promise<RagFolderDto[]>;
   requestedPage?: { page: LocalPage; seq: number } | null; onStateUpdated: (next: AppStateSnapshot) => void;
   onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>; onOpenInChat: (text: string) => void;
@@ -193,6 +193,7 @@ export default function LocalWorkspaceView({
           <SectionCard headingId="local-overview-model" title="Local chat model" className="p-5 space-y-2.5" actions={<button type="button" className="cloak-btn-secondary" onClick={() => setPage("models")}>Manage models…</button>}><KvList rows={[{ label: "Selected model", value: state.defaultModel || "None" }, { label: "Local server", value: state.localServerUrl, mono: true, show: Boolean(state.localServerUrl) }]} /></SectionCard>
           <SectionCard headingId="local-overview-intel" title="Personal intelligence" className="p-5 space-y-3">
             <MetricStrip cols="grid-cols-1 sm:grid-cols-3" items={[{ label: "Saved projects", value: formatInt(state.projectProfiles.length) }, { label: "Active project", value: activeProject ? activeProject.name : "All folders" }, { label: "Approved folders", value: formatInt(folders.length) }]} />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]"><span className="text-sec">Agent permissions</span><StatusPill tone={liveGrantCount > 0 ? "green" : "neutral"}>{liveGrantCount === 0 ? "None active" : `${formatInt(liveGrantCount)} active`}</StatusPill></div>
             <div className="flex flex-wrap gap-2">{([["Private Inbox", () => setPage("inbox")], ["AI Profile", () => setPage("aiProfile")], ["Memory & Projects", () => setPage("memoryProjects")], ["Permissions", () => onOpenAppsTab("permissions")], ["Live Activity", () => onOpenAppsTab("activity")]] as const).map(([l, fn]) => <button key={l} type="button" className="cloak-btn-secondary" onClick={fn}>{l}</button>)}</div>
           </SectionCard>
           <SectionCard headingId="local-overview-docs" title="Documents & privacy" className="p-5 space-y-3">

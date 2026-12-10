@@ -67,7 +67,7 @@ fn binary_rag_index_search_and_vault_export_inspect_work_end_to_end() {
 fn binary_models_bridge_tor_and_hyperv_commands_output_valid_json() {
     let (bin, dir) = (env!("CARGO_BIN_EXE_cloak"), tempfile::tempdir().unwrap());
     let dp = dir.path().to_str().unwrap();
-    assert_eq!(run_ok_json(bin, &["models", "list", "--models-dir", dp, "--json"], "models")["models"].as_array().unwrap().len(), 8);
+    assert_eq!(run_ok_json(bin, &["models", "list", "--models-dir", dp, "--json"], "models")["models"].as_array().unwrap().len(), 9);
     let b = run_ok_json(bin, &["bridge", "quote", "--origin", "arcUSDC", "--destination", "baseUSDC", "--amount", "$5.25", "--json"], "bridge");
     assert_eq!((&b["origin"], &b["destination"], &b["amountAtomic"]), (&serde_json::json!("arcUSDC"), &serde_json::json!("baseUSDC"), &serde_json::json!("5250000000000000000")));
     let tor = run_ok_json(bin, &["tor", "status", "--data-dir", dp, "--json"], "tor");
