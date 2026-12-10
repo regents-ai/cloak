@@ -1,5 +1,5 @@
-Cloak 0.10.3 Beta for Mac
+Cloak 0.10.4 Beta for Mac
 
-- Added real provider logos across Chat pickers and headers, plus a circle-framed ETH mark for Anon Inference (zkAPI).
-- Replaced the unlabeled rail dot above Settings with a clickable Security Profile pill showing Local, Anon, or All.
-- Cleaned up Settings chrome on macOS 26: removed the sidebar Chat button and aligned the Tor pill with the titlebar.
+- Redesigned Settings with 20 polish upgrades, 4-column Cloud Providers gallery, and 2-part Chat model picker.
+- Added Secrets & SSH Broker (1Password + Touch ID/hostbound SSH via op-broker) and Best Local Models onboarding.
+- Added Private Funds anti-footgun guardrails and Taskmarket Margin Guard with a 3-layer Disclosure Firewall.

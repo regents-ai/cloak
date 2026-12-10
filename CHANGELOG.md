@@ -2,6 +2,12 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.10.4 (Beta) — 2026-12-10
+
+- **Rex-Inspired Settings Overhaul, 4-Column Cloud Providers Gallery & 2-Part Chat Picker.** Ships all 20 Rex-inspired Settings & UI upgrades (Search Settings, back/forward history, visual color-scheme & Classic/Glass pickers, Light/Dark theme galleries + Ghostty/iTerm2 import, Shortcuts editor, Notifications, Updates in General with live spinner, Dock/Menu-Bar icon visibility, Remote Devices, and Feedback modal), a responsive 4-column Cloud Providers gallery with multi-type notch filter badges (`Private Cloud`, `ZK`, `Direct`, `Gateway`), unified `Private Funds Wallet` naming, 2-part Chat provider/model submenu with hover Download + free-space readout, diverse Coding/Reasoning/Quick-Replies suggestions, offline Surplus wallet create/import, and all 23 `/break-ui` responsiveness & accessibility fixes.
+- **Native Secrets & SSH Broker (`nearai/op-broker` MIT) & Best Local Models Onboarding.** Adds a cross-OS native Secrets & SSH Broker across macOS (`SecretsBroker` + Touch ID/Login Password), Windows (`Named Pipe` + Windows Hello), and Linux (`SO_PEERCRED` Unix sockets + Polkit/PAM) for 1Password secrets (`op-remote`) and OpenSSH 8.9+ hostbound timed SSH approvals with fail-closed `policy.json` and rotating secret-free audit logs, plus hardware-matched **Best Local Models** onboarding and Windows/Linux Welcome Tour & download parity.
+- **Private Funds Anti-Footgun Guardrails (`SM-1`–`SM-7`) & Taskmarket Margin Guard + Disclosure Firewall.** Hardens Private Funds Wallet with 7 anti-footgun invariants (backed by 2 new TLA+ specs, bringing the suite to 43 models / 199 configs), adds Taskmarket Wave 1 Margin Guard (live break-even & fee-adjusted P&L protection) and a 3-layer Disclosure Firewall before external submissions, and updates the complete `0.10.4` documentation site.
+
 ## v0.10.3 (Beta) — 2026-12-09
 
 - **Real Cloud Provider Marks & zkAPI ETH Circle.** Replaced placeholder SF Symbols across macOS Chat pickers, empty states, toolbars, and Cloud activity rows with real company marks (`ProviderMarks`) and rendered Anon Inference (`zkAPI`) as an Ethereum diamond framed inside a circle (synced with Windows/Linux `ProviderLogos.tsx`).
