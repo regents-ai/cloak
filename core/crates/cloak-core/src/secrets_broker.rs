@@ -483,9 +483,9 @@ pub fn resolve_op_path(configured: &str) -> Option<String> {
 }
 fn default_op_bin_name() -> &'static str { if cfg!(windows) { "op.exe" } else { "op" } }
 fn is_executable(p: &Path) -> bool {
-    let Ok(m) = fs::metadata(p) else { return false }; if !m.is_file() { return false; }
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; m.permissions().mode() & 0o111 != 0 }
-    #[cfg(windows)] { true }
+    let Ok(m) = fs::metadata(p) else { return false };
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; m.is_file() && m.permissions().mode() & 0o111 != 0 }
+    #[cfg(windows)] { m.is_file() }
 }
 fn expand_tilde(s: &str) -> String {
     let h = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
