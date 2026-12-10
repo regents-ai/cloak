@@ -353,6 +353,19 @@ struct ShieldedPrivacyChecksCard: View {
     var body: some View {
         if !report.factors.isEmpty {
             VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    let (label, tint): (String, Color) = switch report.linkabilityRisk {
+                        case .low: ("Low linkability risk", .green)
+                        case .medium: ("Medium linkability risk", .orange)
+                        case .high: ("High linkability risk", .red)
+                    }
+                    ShieldedWalletPill(words: label, color: tint)
+                    if let wait = report.recommendedWaitHours { ShieldedWalletPill(words: "Wait ~\(wait)h+", color: .orange) }
+                    Spacer(minLength: 4)
+                    if let safe = report.suggestedSafeAmount, let onSelectAmount {
+                        Button("Snap to \(safe) \(report.tokenSymbol)") { onSelectAmount(safe) }.buttonStyle(.cloakPush).controlSize(.mini)
+                    }
+                }
                 ForEach(report.factors) { row in
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(alignment: .top, spacing: 7) {

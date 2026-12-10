@@ -1100,7 +1100,7 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
             validate_sweep_destination_is_0zk(&v_str(&receipt, &["destinationPrivateAddress", "destination_private_address"]).unwrap_or_default(), &own_0zk).map_err(hw_err)?;
             Ok(receipt)
         }
-        "prewarmArtifacts" | "privacyPoolsPrewarm" | "privacyPoolsSync" | "privacyPoolsPrepare" | "privacyPoolsExecute" | "privacyPoolsReconcile" => {
+        "prewarmArtifacts" | "privacyPoolsPrewarm" | "privacyPoolsSync" | "privacyPoolsPrepare" | "privacyPoolsExecute" | "privacyPoolsReconcile" | "allocateEphemeralRecipient" | "privacyPoolsPhase2Plan" => {
             if op == "privacyPoolsExecute" {
                 let (pre_gen, pre_net) = (w.session_generation(), w.current_network());
                 require_owner(&app, "Confirm it's you to authorize this Privacy Pools v2 operation.", "Owner verification was canceled, so the Privacy Pools operation was not executed.").await?;
@@ -1114,9 +1114,12 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
                 "privacyPoolsSync" => ("privacyPoolsSync", false, json!({})),
                 "privacyPoolsPrepare" => ("privacyPoolsPrepare", false, p),
                 "privacyPoolsExecute" => { let mut m = match p { Value::Object(m) => m, _ => serde_json::Map::new() }; m.insert("ownerAuthenticated".into(), Value::Bool(true)); ("privacyPoolsExecute", true, Value::Object(m)) }
+                "allocateEphemeralRecipient" => ("allocateEphemeralRecipient", false, p),
+                "privacyPoolsPhase2Plan" => ("privacyPoolsPhase2Plan", false, p),
                 _ => ("privacyPoolsReconcile", false, p.get("opId").and_then(Value::as_str).map_or_else(|| json!({}), |id| json!({ "opId": id }))),
             };
-            w.run_live_op(rt, engine_op, true, move |l| { let s = progress_sink(app); Ok(l.client.call_op(engine_op, &params, with_prog.then_some(&s as &ProgressSink))?) }).await
+            let need_online = !matches!(op.as_str(), "allocateEphemeralRecipient" | "privacyPoolsPhase2Plan");
+            w.run_live_op(rt, engine_op, need_online, move |l| { let s = progress_sink(app); Ok(l.client.call_op(engine_op, &params, with_prog.then_some(&s as &ProgressSink))?) }).await
         }
         other => Err(AppError::InvalidInput(format!("Unknown Cloak Private Funds op '{other}'."))),
     }

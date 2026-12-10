@@ -29,6 +29,8 @@ export const shieldedWalletIpc = {
   poolStats: (protocol?: "railgun" | "privacy_pools_v2"): Promise<SW.PoolStatsResponseDto> => sw("poolStats", protocol ? { protocol } : undefined),
   privacyPoolsPrewarm: (circuits?: string[]): Promise<SW.PrivacyPoolsLiveStateDto> => sw("privacyPoolsPrewarm", circuits ? { circuits } : {}),
   privacyPoolsReconcile: (opId?: string): Promise<SW.PrivacyPoolsLiveStateDto> => sw("privacyPoolsReconcile", opId ? { opId } : {}),
+  allocateEphemeralRecipient: (purpose = "withdraw", destinationLabel?: string): Promise<{ addressIndex: number; address: string; purpose: string }> => sw("allocateEphemeralRecipient", { purpose, destinationLabel }),
+  privacyPoolsPhase2Plan: (req: Record<string, unknown>): Promise<Record<string, unknown>> => sw("privacyPoolsPhase2Plan", req),
   hardwareDevices: (accountIndex = 0): Promise<SW.HardwareDevicesResponseDto> => sw("hardwareDevices", { accountIndex }),
   leanPcsProveWhir: (request: SW.LeanPcsWhirRequestDto): Promise<SW.LeanPcsWhirResponseDto> => sw("leanPcsProveWhir", request, () => ({ status: "unavailable", reason: "Upstream leanPCS WHIR proving requires the native cloak-wallet desktop binary.", result: null })),
   copySecret: (text: string, sensitive = true): Promise<number> => sw("copySecret", { text, sensitive }),

@@ -796,7 +796,9 @@ fn router(state: DoorState, side: Side) -> Router {
             .route("/v1/context/search", post(handle_context_search))
             .route("/v1/context/drafts", post(handle_context_drafts))
             .route("/v1/context/financial", any(handle_context_financial))
-            .route("/v1/context/publish", any(handle_context_publish)).route("/v1/context/mcp", post(handle_context_mcp)),
+            .route("/v1/context/publish", any(handle_context_publish)).route("/v1/context/mcp", post(handle_context_mcp))
+            .route("/v1/cloak/private-pay/capabilities", get(handle_private_pay_capabilities))
+            .route("/v1/cloak/private-pay/propose", post(handle_private_pay_propose)),
         Side::Guest => routes,
     };
     routes.fallback(handle_not_found).with_state(state)
@@ -1140,6 +1142,32 @@ async fn handle_context_financial(State(s): State<DoorState>, h: HeaderMap) -> R
 
 async fn handle_context_publish(State(s): State<DoorState>, h: HeaderMap) -> Response {
     handle_context_blocked(&s, &h, ContextPermissionScope::ExternalPublication, "External publication via Local Context API is permanently blocked.").await
+}
+
+async fn handle_private_pay_capabilities(State(state): State<DoorState>, headers: HeaderMap) -> Response {
+    if let Err(e) = admit_request(&state, &headers, Side::Host) { return e.into_http_response(false); }
+    context_api::json_ok(json!({
+        "supported": true, "mode": "propose_only_host_touch_id",
+        "rails": ["privacy-pools-v2-base-usdc", "privacy-pools-v2-eth"],
+        "zeroSecretBoundary": true, "publicStreamForbidden": true
+    }))
+}
+
+async fn handle_private_pay_propose(State(state): State<DoorState>, headers: HeaderMap, body: Body) -> Response {
+    let app = match admit_request(&state, &headers, Side::Host) { Ok(a) => a, Err(e) => return e.into_http_response(false) };
+    let Ok(bytes) = to_bytes(body, 64 * 1024).await else { return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", "Body too large.").into_http_response(false); };
+    #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")]
+    struct ProposeBody { grant_id: Uuid, merchant_id: String, asset_symbol: String, amount_atomic: u128, plan_sha256: String, #[serde(default)] requests_note_secret_or_witness: bool, #[serde(default)] requested_receipt_visibility: cloak_core::ReceiptVisibilityPolicy, #[serde(default)] guardrail_input: Option<cloak_core::GuardrailInput> }
+    let Ok(p) = serde_json::from_slice::<ProposeBody>(&bytes) else { return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", "Invalid private-pay proposal JSON.").into_http_response(false); };
+    let data_dir = state.context_backend.get().map(|b| b.taskmarket_data_dir()).unwrap_or_else(cloak_core::storage::default_data_dir);
+    let mut ledger = cloak_core::ShieldedGrantLedger::open(data_dir.join("wallet").join("shielded-grants.json"));
+    // Connected Apps NEVER self-approve: host_owner_approved is unconditionally false here.
+    let req = cloak_core::ShieldedSpendRequest { merchant_id: p.merchant_id, asset_symbol: p.asset_symbol, amount_atomic: p.amount_atomic, host_owner_approved: false, requests_note_secret_or_witness: p.requests_note_secret_or_witness, requested_receipt_visibility: p.requested_receipt_visibility };
+    match ledger.propose_or_reserve(p.grant_id, &app.name, &req, p.plan_sha256, p.guardrail_input.as_ref(), false, Utc::now()) {
+        Ok(receipt) => context_api::json_ok(json!({ "ok": true, "receipt": receipt })),
+        Err(cloak_core::GrantDecision::Denied { code, reason }) => DoorFailure::new(StatusCode::FORBIDDEN, "private_pay_denied", format!("{code}: {reason}")).into_http_response(false),
+        Err(cloak_core::GrantDecision::Allowed) => DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Unexpected grant state.").into_http_response(false),
+    }
 }
 
 async fn handle_context_mcp(State(state): State<DoorState>, headers: HeaderMap, body: Body) -> Response {

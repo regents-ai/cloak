@@ -154,10 +154,15 @@ export const PresetChips = <T extends string | number>({ options, selected, form
   </div>
 );
 
-export const PrivacyHintsList = ({ hints, title = "Privacy Hints", compact = false }: { hints: PrivacyHint[]; title?: string; compact?: boolean }) => hints.length === 0 ? null : (
+export const PrivacyHintsList = ({ hints, title = "Privacy Hints", compact = false, onSelectAmount }: { hints: PrivacyHint[]; title?: string; compact?: boolean; onSelectAmount?: (amt: string) => void }) => hints.length === 0 ? null : (
   <div className="space-y-1.5" role="region" aria-label={title}>
     {!compact && <p className="text-[11.5px] font-semibold text-sec">{title}</p>}
-    {hints.map((h) => <AlertBanner key={h.id} tone={h.severity === "caution" ? "warn" : "info"} title={h.title}><p className="text-[11.5px] text-sec">{h.detail}</p></AlertBanner>)}
+    {hints.map((h) => (
+      <AlertBanner key={h.id} tone={h.requiresAck ? "err" : h.severity === "caution" ? "warn" : "info"} title={h.title}
+        actions={h.suggestedAmount && onSelectAmount ? <button type="button" className="cloak-btn-secondary py-0.5 text-[11px]" onClick={() => onSelectAmount(h.suggestedAmount!)}>Snap to {h.suggestedAmount}</button> : undefined}>
+        <p className="text-[11.5px] text-sec">{h.detail}</p>
+      </AlertBanner>
+    ))}
   </div>
 );
 

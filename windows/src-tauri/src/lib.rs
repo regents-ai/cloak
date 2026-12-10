@@ -3181,9 +3181,11 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
                     k => { let wk = match k { "venice" => WalletKind::Venice, "surplus" => WalletKind::Surplus, "opengradient" => WalletKind::OpenGradient, _ => return Err(AppError::InvalidInput(format!("unsupported sourceKind '{k}'"))) }; let pk = Zeroizing::new(lock_state(&rt.credentials)?.wallet_private_key_for_kind(wk).map(str::to_string).ok_or_else(|| AppError::NotFound(format!("No {} found in vault.", wk.title())))?); Ok(cloak_core::EvmSecp256k1Signer::from_private_key_hex(pk.to_string())?) }
                 }
             };
+            if gas_sponsor_kind.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                return Err(AppError::InvalidInput("Cross-wallet gas sponsorship is disabled to prevent linking Work, Cloud, and Private Funds addresses on-chain. Use the gasless Tor permit bridge or fund this wallet directly.".into()));
+            }
             let signer = load_signer(source_kind.as_deref().unwrap_or("taskmarket"))?;
-            let sponsor = gas_sponsor_kind.as_deref().filter(|s| !s.trim().is_empty()).and_then(|s| load_signer(s).ok());
-            tm_val(cloak_core::send_base_transfer_over_tor_sponsored(&signer, sponsor.as_ref(), chain_id.unwrap_or(cloak_core::TASKMARKET_BASE_CHAIN_ID), &to, &asset, &amount_atomic, profile, effective_port, tor_unix.as_deref(), None).await?)
+            tm_val(cloak_core::send_base_transfer_over_tor_sponsored(&signer, None, chain_id.unwrap_or(cloak_core::TASKMARKET_BASE_CHAIN_ID), &to, &asset, &amount_atomic, profile, effective_port, tor_unix.as_deref(), None).await?)
         }
         TaskmarketCmd::RelayBasePermitTor { source_kind, to, destination_asset, amount_micro_usd } => {
             if let Some(app_ref) = app && !crate::funds::confirm_owner_for(app_ref, &format!("Bridge Base USDC gaslessly over Tor to Private Wallet ({to})")).await? { return Err(AppError::Vault("Owner authentication cancelled.".into())); }

@@ -440,4 +440,16 @@ test("Audit hardening & break-ui formatters handle positive sub-micro dust, NaN,
   );
   assert.ok(verboseErr.summary.length <= 151);
   assert.ok(verboseErr.detail && verboseErr.detail.includes("-32000"));
+
+  // Anti-footgun guardrails: self-address, persona collision, jagged max exit, and ETH bucket snap
+  const riskHints = evaluatePrivacyHints({
+    kind: "withdraw", symbol: "USDC", decimals: 6, amountUnits: "137420000", transportMode: "tor", buckets: [],
+    recentActivity: [{ id: "d1", timestamp: new Date(Date.now() - 600_000).toISOString(), kind: "deposit", symbol: "USDC", amountUnits: "137420000", decimals: 6, feeUnits: null, status: "confirmed", blockNumber: 1, counterparty: null, txHash: null, memo: null }],
+    notes: [], recipientAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ownDepositAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    availableBalanceUnits: "137420000", usesRelayer: false,
+  });
+  assert.ok(riskHints.some((h) => h.id === "self-address-collision" && h.requiresAck));
+  assert.ok(riskHints.some((h) => h.id === "self-eoa-broadcast" && h.requiresAck));
+  assert.ok(riskHints.some((h) => h.id === "jagged-full-exit"));
+  assert.ok(riskHints.some((h) => h.id === "round-trip-amount" && h.requiresAck));
 });

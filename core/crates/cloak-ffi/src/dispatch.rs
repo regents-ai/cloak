@@ -29,10 +29,11 @@ use cloak_core::orbio::{
     policy::validate_incognito_openai_compat_request, service::OrbioService,
 };
 use cloak_core::prime::{PRIME_LOCAL_SPEND_CAP_DISCLAIMER, parse_prime_models};
+use cloak_core::privacy_guardrails::{GuardrailInput, PoolBucketCount, evaluate_privacy_guardrails, plan_offline_privacy_schedule};
 use cloak_core::privacy_shield::{PrivacyShield, PrivacyShieldPolicy};
 use cloak_core::provider_catalog::{CatalogStore, SignedCatalog};
 use cloak_core::provider_registry::ProviderRegistry;
-use cloak_core::task_grant::{GrantEvaluationRequest, TaskGrant};
+use cloak_core::task_grant::{GrantEvaluationRequest, ShieldedAuthorityScope, ShieldedGrantLedger, TaskGrant};
 use cloak_core::private_inbox::{is_refused_secret_file, safe_library_slug};
 use cloak_core::rag::{LocalFolderRagIndex, MarkdownNoteMetadata, RagHit, extract_safe_query_terms, is_allowed_rag_file};
 use cloak_core::regents_account::{assert_profile_allows_regents_account, canonical_link_poll_message, compute_pkce_s256_challenge, generate_pkce_pair, verify_link_poll_signature};
@@ -254,6 +255,37 @@ fn dispatch_security(op: &str, params: Value) -> FfiResult {
         },
         "privacy_shield.parse_private_terms" => val(PrivacyShieldPolicy::parse_private_terms(&ffi_params!(params; raw: String).raw)),
         "privacy_shield.run_demo" => val(run_secret_firewall_demo()),
+        "privacy.evaluate_guardrails" => val(evaluate_privacy_guardrails(&parse_params::<GuardrailInput>(params)?)),
+        "privacy.plan_schedule" => {
+            let p = ffi_params!(params; total: f64, token_symbol: String, #[serde(default)] live_buckets: Vec<PoolBucketCount>, #[serde(default)] seed_unix: Option<i64>);
+            val(plan_offline_privacy_schedule(p.total, &p.token_symbol, &p.live_buckets, p.seed_unix.unwrap_or_else(|| Utc::now().timestamp())))
+        }
+        "task_grant.shielded_upsert_scope" => {
+            let p = ffi_params!(params; #[serde(default)] data_dir: Option<PathBuf>, scope: ShieldedAuthorityScope);
+            let mut l = ShieldedGrantLedger::open(p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json"));
+            l.upsert_scope(p.scope).map_err(|e| FfiError::invalid(e))?;
+            val(l.scopes())
+        }
+        "task_grant.shielded_list" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>);
+            let l = ShieldedGrantLedger::open(p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json"));
+            Ok(json!({ "scopes": l.scopes(), "reservations": l.reservations() }))
+        }
+        "task_grant.shielded_approve" => {
+            let p = ffi_params!(params; #[serde(default)] data_dir: Option<PathBuf>, reservation_id: Uuid, expected_plan_sha256: String);
+            let mut l = ShieldedGrantLedger::open(p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json"));
+            l.approve_pending(p.reservation_id, &p.expected_plan_sha256, Utc::now()).map_err(|d| FfiError::invalid(format!("{d:?}"))).and_then(val)
+        }
+        "task_grant.shielded_settle" => {
+            let p = ffi_params!(params; #[serde(default)] data_dir: Option<PathBuf>, reservation_id: Uuid, receipt_ref: String);
+            let mut l = ShieldedGrantLedger::open(p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json"));
+            l.settle_reservation(p.reservation_id, p.receipt_ref, Utc::now()).map_err(FfiError::invalid).and_then(val)
+        }
+        "task_grant.shielded_release" => {
+            let p = ffi_params!(params; #[serde(default)] data_dir: Option<PathBuf>, reservation_id: Uuid);
+            let mut l = ShieldedGrantLedger::open(p.data_dir.unwrap_or_else(default_data_dir).join("wallet").join("shielded-grants.json"));
+            l.release_reservation(p.reservation_id, Utc::now()).map_err(FfiError::invalid).and_then(val)
+        }
 
         // ---- Firewall & Security Profile ----
         "firewall.detect_level" => val(FirewallLevel::detect(&ffi_params!(params; snapshot: FirewallSettingsSnapshot).snapshot)),
@@ -1153,8 +1185,10 @@ fn dispatch_taskmarket_ops_and_companion(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, chain_id: Option<u64>, to: String, asset: String, amount_atomic: String, private_key_hex: Option<String>, gas_sponsor_private_key_hex: Option<String>, security_profile: Option<SecurityProfile>, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<String>, rpc_url: Option<String>);
             let c = open(p.data_dir)?;
             let signer = match p.private_key_hex.filter(|k| !k.trim().is_empty()) { Some(raw) => EvmSecp256k1Signer::from_private_key_hex(Zeroizing::new(raw).to_string()).map_err(tm_err)?, None => c.load_vault_signer().map_err(tm_err)?.ok_or_else(|| FfiError::new("taskmarket_error", "No Taskmarket wallet sealed in vault."))? };
-            let sponsor = match p.gas_sponsor_private_key_hex.filter(|k| !k.trim().is_empty()) { Some(raw) => Some(EvmSecp256k1Signer::from_private_key_hex(Zeroizing::new(raw).to_string()).map_err(tm_err)?), None => None };
-            val(ffi_runtime().block_on(cloak_core::send_base_transfer_over_tor_sponsored(&signer, sponsor.as_ref(), p.chain_id.unwrap_or(cloak_core::TASKMARKET_BASE_CHAIN_ID), &p.to, &p.asset, &p.amount_atomic, p.security_profile.unwrap_or(c.config.security_profile), p.tor_socks_port.or(c.config.tor_socks_port), p.tor_socks_unix_path.as_deref().or(c.config.tor_socks_unix_path.as_deref()), p.rpc_url.as_deref())).map_err(tm_err)?)
+            if p.gas_sponsor_private_key_hex.as_deref().is_some_and(|k| !k.trim().is_empty()) {
+                return Err(FfiError::invalid("Cross-wallet gas sponsorship is disabled to prevent linking Work, Cloud, and Private Funds addresses on-chain. Use the gasless Tor permit bridge or fund this wallet directly."));
+            }
+            val(ffi_runtime().block_on(cloak_core::send_base_transfer_over_tor_sponsored(&signer, None, p.chain_id.unwrap_or(cloak_core::TASKMARKET_BASE_CHAIN_ID), &p.to, &p.asset, &p.amount_atomic, p.security_profile.unwrap_or(c.config.security_profile), p.tor_socks_port.or(c.config.tor_socks_port), p.tor_socks_unix_path.as_deref().or(c.config.tor_socks_unix_path.as_deref()), p.rpc_url.as_deref())).map_err(tm_err)?)
         }
         "taskmarket.relay_base_permit_tor" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, to: String, destination_asset: Option<String>, amount_micro_usd: u64, private_key_hex: Option<String>, security_profile: Option<SecurityProfile>, tor_socks_port: Option<u16>, tor_socks_unix_path: Option<String>);

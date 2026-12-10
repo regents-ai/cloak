@@ -317,6 +317,18 @@ public enum ShieldedPrivacyHintEngine {
 
 public enum PrivacyFactorLevel: String, Hashable, Sendable { case good, caution, bad }
 public enum PrivacyFactorDetailKind: String, Hashable, Sendable { case none, commonAmounts, railgunTrees, privacyPoolsAsp }
+public enum PrivacyLinkabilityRisk: String, Hashable, Sendable { case low, medium, high }
+public struct KnownPersonaAddress: Hashable, Sendable { public let label, address: String; public init(label: String, address: String) { self.label = label; self.address = address } }
+public struct OwnDepositSignal: Hashable, Sendable {
+    public let amount: Decimal; public let timestampUnix: Int64; public let depositorAddress: String?; public let poolLeavesAtDeposit: UInt64?
+    public init(amount: Decimal, timestampUnix: Int64, depositorAddress: String? = nil, poolLeavesAtDeposit: UInt64? = nil) {
+        self.amount = amount; self.timestampUnix = timestampUnix; self.depositorAddress = depositorAddress; self.poolLeavesAtDeposit = poolLeavesAtDeposit
+    }
+}
+public struct OwnExitSignal: Hashable, Sendable { public let amount: Decimal; public let timestampUnix: Int64; public init(amount: Decimal, timestampUnix: Int64) { self.amount = amount; self.timestampUnix = timestampUnix } }
+public struct CleanBucketSnap: Hashable, Sendable { public let suggestedAmount: String; public let remainderText: String?; public let crowdCount: Int }
+public struct OfflineScheduleLeg: Identifiable, Hashable, Sendable { public let id: Int; public let amount: String; public let waitHours: Int; public let note: String }
+public struct OfflinePrivacySchedule: Hashable, Sendable { public let tokenSymbol: String; public let legs: [OfflineScheduleLeg]; public let remainderText: String?; public let totalWaitHours: Int }
 
 public struct PrivacyFactorRow: Identifiable, Hashable, Sendable {
     public let id: String; public let level: PrivacyFactorLevel; public let text: String; public let detailKind: PrivacyFactorDetailKind
@@ -336,13 +348,49 @@ public struct CommonAmountOption: Identifiable, Hashable, Sendable {
 public struct PoolAdviceReport: Hashable, Sendable {
     public let factors: [PrivacyFactorRow]; public let commonAmounts: [CommonAmountOption]
     public let isExitMode: Bool; public let tokenSymbol: String; public let activeTreeNumber: UInt32?; public let aspLeafCount: UInt64?
+    public let linkabilityRisk: PrivacyLinkabilityRisk; public let requiresExplicitAck: Bool
+    public let suggestedSafeAmount: String?; public let recommendedWaitHours: Int?
 }
 
 public enum ShieldedPoolAdvisor {
+    private static let fallbackUsdBuckets: [Decimal] = [5, 10, 25, 50, 100, 250, 500, 1000]
+    private static let fallbackEthBuckets: [Decimal] = [Decimal(string: "0.01")!, Decimal(string: "0.05")!, Decimal(string: "0.1")!, Decimal(string: "0.25")!, Decimal(string: "0.5")!, 1, 5]
+
+    public static func snapToCleanBucket(amountDecimal: String, tokenSymbol: String, snapshot: PoolAnonymitySnapshot?, isExit: Bool = false) -> CleanBucketSnap? {
+        guard let amt = ShieldedDecimalParser.parsePositiveAmount(amountDecimal) else { return nil }
+        let sym = PoolAnonymitySnapshot.normalizeSymbol(tokenSymbol), isEth = sym == "ETH" || sym == "WETH", dp = isEth ? 4 : 2
+        var cands: [(Decimal, String, Int)] = (snapshot?.buckets(forTokenSymbol: sym) ?? []).compactMap { b in guard let d = b.parsedAmount, d > 0 else { return nil }; let c = isExit ? max(b.exitCount, b.depositCount) : b.depositCount; return c >= 5 ? (d, b.bucketAmountDecimal, c) : nil }
+        if cands.isEmpty { cands = (isEth ? fallbackEthBuckets : fallbackUsdBuckets).map { ($0, ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: $0).stringValue, maxFractionDigits: dp).replacingOccurrences(of: ",", with: ""), 10) } }
+        if cands.contains(where: { absDec($0.0 - amt) <= amt * Decimal(string: "0.005")! }) { return nil }
+        cands.sort { $0.0 < $1.0 }; guard let best = cands.last(where: { $0.0 <= amt }) else { return nil }
+        let rem = amt - best.0, eps = isEth ? Decimal(string: "0.0001")! : Decimal(string: "0.005")!
+        return CleanBucketSnap(suggestedAmount: best.1, remainderText: rem > eps ? "\(ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: rem).stringValue, maxFractionDigits: dp)) \(sym)" : nil, crowdCount: best.2)
+    }
+
+    public static func planOfflineSchedule(totalDecimal: String, tokenSymbol: String, snapshot: PoolAnonymitySnapshot?, seedUnix: Int64 = Int64(Date().timeIntervalSince1970)) -> OfflinePrivacySchedule? {
+        guard let total = ShieldedDecimalParser.parsePositiveAmount(totalDecimal) else { return nil }
+        let sym = PoolAnonymitySnapshot.normalizeSymbol(tokenSymbol), isEth = sym == "ETH" || sym == "WETH", dp = isEth ? 4 : 2
+        var denoms: [Decimal] = (snapshot?.buckets(forTokenSymbol: sym) ?? []).compactMap(\.parsedAmount).filter { $0 > 0 }
+        if denoms.isEmpty { denoms = isEth ? fallbackEthBuckets : fallbackUsdBuckets }
+        var rem = total, legs: [OfflineScheduleLeg] = [], totalWait = 0, st = UInt64(bitPattern: seedUnix) &* 6364136223846793005 &+ 1442695040888963407
+        for d in Array(Set(denoms)).sorted(by: >) {
+            while rem >= d && legs.count < 8 {
+                st = st &* 6364136223846793005 &+ 1; let wait = legs.isEmpty ? 0 : Int(6 + ((st >> 32) % 25)); totalWait += wait
+                let amtStr = ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: d).stringValue, maxFractionDigits: dp).replacingOccurrences(of: ",", with: "")
+                legs.append(OfflineScheduleLeg(id: legs.count + 1, amount: amtStr, waitHours: wait, note: legs.isEmpty ? "Initial popular-bucket leg (fresh address)" : "Wait ~\(wait)h with jitter before next leg"))
+                rem -= d
+            }
+        }
+        let eps = isEth ? Decimal(string: "0.0001")! : Decimal(string: "0.005")!
+        return OfflinePrivacySchedule(tokenSymbol: sym, legs: legs, remainderText: rem > eps ? "\(ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: rem).stringValue, maxFractionDigits: dp)) \(sym)" : nil, totalWaitHours: totalWait)
+    }
+
     public static func evaluate(
         isPrivacyPoolsV2: Bool, isDeposit: Bool, isPrivateTransfer: Bool = false, usesRelayerOrBroadcaster: Bool, isRagequit: Bool = false,
         tokenSymbol: String, amountDecimal: String, availableBalanceDecimal: String? = nil, poolSnapshot: PoolAnonymitySnapshot?,
-        ownDepositAmounts: [Decimal] = [], viaTor: Bool, aspLeafCount: UInt64? = nil, nowUnix: Int64 = Int64(Date().timeIntervalSince1970)
+        ownDepositAmounts: [Decimal] = [], ownDepositSignals: [OwnDepositSignal] = [], recentExitSignals: [OwnExitSignal] = [],
+        recipientAddress: String? = nil, ownDepositAddress: String? = nil, knownPersonas: [KnownPersonaAddress] = [],
+        viaTor: Bool, aspLeafCount: UInt64? = nil, nowUnix: Int64 = Int64(Date().timeIntervalSince1970)
     ) -> PoolAdviceReport {
         let entered = ShieldedDecimalParser.parsePositiveAmount(amountDecimal)
         let balance = availableBalanceDecimal.flatMap { ShieldedDecimalParser.parsePOSIX($0) }
@@ -384,30 +432,72 @@ public enum ShieldedPoolAdvisor {
             } else if usesRelayerOrBroadcaster {
                 rows.append(.init(id: "sender", level: .good, text: "A \(isPrivacyPoolsV2 ? "relayer" : "broadcaster") submits this transaction, so none of your public accounts appear as sender."))
             } else {
-                rows.append(.init(id: "sender", level: .caution, text: "Self-broadcast pays gas from your public wallet and links it to this transaction on-chain."))
+                rows.append(.init(id: "sender", level: .bad, text: "Self-broadcast pays gas from your public wallet and links it to this transaction on-chain. Pin a broadcaster or use a relayer."))
             }
             rows.append(torRow(viaTor: viaTor))
-            if isExit, fresh, let amt = entered {
-                let fundCount = fundingDepositsAtLeast(amount: amt, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol)
-                if fundCount > 0 || tokenStats != nil {
-                    let lvl: PrivacyFactorLevel = fundCount >= 50 ? .good : (fundCount >= 10 ? .caution : .bad)
-                    let scope = isPrivacyPoolsV2 ? "observed pool deposits" : (tokenStats?.currentTree.map { "deposits in tree #\($0.treeNumber)" } ?? "pool deposits")
-                    rows.append(.init(id: "funding-crowd", level: lvl, text: "At least \(fundCount.formatted()) \(scope) are large enough to have funded this exit.", detailKind: isPrivacyPoolsV2 ? .privacyPoolsAsp : .railgunTrees))
-                }
-                let exits30 = exactMatchCount(amount: amt, isExit: true, use30d: true, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol)
-                let exitLvl: PrivacyFactorLevel = exits30 >= 10 ? .good : (exits30 >= 2 ? .caution : .bad)
-                let exitMsg = exits30 == 0 ? "No exits in the last 30 days used this exact amount." : "\(exits30.formatted()) \(exits30 == 1 ? "exit" : "exits") in the last 30 days used this amount."
-                rows.append(.init(id: "recent-exits", level: exitLvl, text: exitMsg, detailKind: .commonAmounts))
-                if let matchOwn = ownDepositAmounts.first(where: { $0 > 0 && absDec(amt - $0) * 20 <= $0 }) {
-                    let others = max(0, depositsWithin5Percent(of: matchOwn, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol) - 1)
-                    let corrLvl: PrivacyFactorLevel = others >= 30 ? .good : (others >= 5 ? .caution : .bad)
-                    let ownStr = ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: matchOwn).stringValue)
-                    let conj = others >= 30 ? "but" : "with only"
-                    rows.append(.init(id: "own-deposit-5pct", level: corrLvl, text: "This exit is within 5% of your \(ownStr) \(tokenSymbol) deposit, \(conj) at least \(others.formatted()) deposits by others in that range."))
+            var requiresAck = isRagequit || (!isPrivateTransfer && !usesRelayerOrBroadcaster)
+            var waitHours: Int? = nil
+            if isExit, !isRagequit, let rcpt = recipientAddress?.trimmingCharacters(in: .whitespacesAndNewlines), !rcpt.isEmpty {
+                if let own = ownDepositAddress, !own.isEmpty, own.caseInsensitiveCompare(rcpt) == .orderedSame {
+                    requiresAck = true
+                    rows.append(.init(id: "self-address-collision", level: .bad, text: "Destination is your own deposit address — withdrawing back to it directly links deposit and exit on-chain. Use a fresh address instead."))
+                } else if let persona = knownPersonas.first(where: { $0.address.caseInsensitiveCompare(rcpt) == .orderedSame }) {
+                    requiresAck = true
+                    rows.append(.init(id: "persona-collision", level: .bad, text: "Destination is your \(persona.label) wallet — withdrawing straight into it links this shielded exit to that Cloak persona. Use a fresh ephemeral address."))
                 }
             }
+            let snap = entered != nil ? snapToCleanBucket(amountDecimal: amountDecimal, tokenSymbol: tokenSymbol, snapshot: poolSnapshot, isExit: isExit) : nil
+            let mergedDeposits: [Decimal] = !ownDepositSignals.isEmpty ? ownDepositSignals.map(\.amount) : ownDepositAmounts
+            if isExit, let amt = entered {
+                if fresh {
+                    let fundCount = fundingDepositsAtLeast(amount: amt, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol)
+                    if fundCount > 0 || tokenStats != nil {
+                        let lvl: PrivacyFactorLevel = fundCount >= 50 ? .good : (fundCount >= 10 ? .caution : .bad)
+                        let scope = isPrivacyPoolsV2 ? "observed pool deposits" : (tokenStats?.currentTree.map { "deposits in tree #\($0.treeNumber)" } ?? "pool deposits")
+                        rows.append(.init(id: "funding-crowd", level: lvl, text: "At least \(fundCount.formatted()) \(scope) are large enough to have funded this exit.", detailKind: isPrivacyPoolsV2 ? .privacyPoolsAsp : .railgunTrees))
+                    }
+                    let exits30 = exactMatchCount(amount: amt, isExit: true, use30d: true, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol)
+                    let exitLvl: PrivacyFactorLevel = exits30 >= 10 ? .good : (exits30 >= 2 ? .caution : .bad)
+                    let exitMsg = exits30 == 0 ? "No exits in the last 30 days used this exact amount." : "\(exits30.formatted()) \(exits30 == 1 ? "exit" : "exits") in the last 30 days used this amount."
+                    rows.append(.init(id: "recent-exits", level: exitLvl, text: exitMsg, detailKind: .commonAmounts))
+                }
+                if let bal = balance, bal > 0, amt >= bal * Decimal(string: "0.98")!, snap != nil {
+                    rows.append(.init(id: "jagged-full-exit", level: .caution, text: "Withdrawing 100% of an odd balance skips change notes and makes amount matching easy. Snap to a common bucket and leave change shielded.", detailKind: .commonAmounts))
+                }
+                var matchedOwn = mergedDeposits.first(where: { $0 > 0 && absDec(amt - $0) * 20 <= $0 }), subsetMatch = false
+                if matchedOwn == nil, mergedDeposits.count >= 2 {
+                    let n = min(mergedDeposits.count, 12)
+                    outer: for i in 0..<n { for j in (i + 1)..<n { let s2 = mergedDeposits[i] + mergedDeposits[j]; if s2 > 0 && absDec(amt - s2) * 20 <= s2 { matchedOwn = s2; subsetMatch = true; break outer }; for k in (j + 1)..<n { let s3 = s2 + mergedDeposits[k]; if s3 > 0 && absDec(amt - s3) * 20 <= s3 { matchedOwn = s3; subsetMatch = true; break outer } } } }
+                }
+                if let matchOwn = matchedOwn {
+                    let others = fresh ? max(0, depositsWithin5Percent(of: matchOwn, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol) - 1) : 0
+                    let corrLvl: PrivacyFactorLevel = (fresh && others >= 30) ? .good : ((fresh && others >= 5) ? .caution : .bad)
+                    if !fresh || others < 20 { requiresAck = true }
+                    let ownStr = ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: matchOwn).stringValue)
+                    rows.append(.init(id: "own-deposit-5pct", level: corrLvl, text: "\(subsetMatch ? "This exit matches the sum of your recent deposits (\(ownStr) \(tokenSymbol))" : "This exit is within 5% of your \(ownStr) \(tokenSymbol) deposit"), \((fresh && others >= 30) ? "but" : "with only") at least \(others.formatted()) deposits by others in that range."))
+                }
+                if recentExitSignals.contains(where: { ex in let dt = nowUnix - ex.timestampUnix; return dt >= 0 && dt <= 86_400 && mergedDeposits.contains(where: { d in d > 0 && absDec((amt + ex.amount) - d) * 20 <= d }) }) {
+                    requiresAck = true; rows.append(.init(id: "split-exit-round-trip", level: .bad, text: "Combining this exit with another withdrawal within 24h reconstructs one of your prior deposits. Space exits further apart or change the amount."))
+                }
+                if let newest = ownDepositSignals.max(by: { $0.timestampUnix < $1.timestampUnix }) {
+                    let age = max(0, nowUnix - newest.timestampUnix), curL = effectiveAspLeaves ?? tokenStats?.currentTree.map { UInt64($0.depositCount) }
+                    let inter = (curL != nil && newest.poolLeavesAtDeposit != nil && curL! >= newest.poolLeavesAtDeposit!) ? (curL! - newest.poolLeavesAtDeposit!) : nil
+                    if age < 6 * 3600 || (inter != nil && inter! < 15) {
+                        requiresAck = true; waitHours = age < 6 * 3600 ? 12 : 24
+                        rows.append(.init(id: "cooldown-too-soon", level: .bad, text: "Deposit was only \(max(1, age / 60))m ago\(inter.map { " and only \($0) newer deposits entered since yours" } ?? ""). Wait 12–36h or until 15+ newer deposits enter the pool."))
+                    } else if age < 24 * 3600 { waitHours = max(1, Int(24 - age / 3600)); rows.append(.init(id: "cooldown-window", level: .caution, text: "Deposit is under 24h old (\(age / 3600)h). Waiting 24h+ with random jitter reduces timing correlation.")) }
+                }
+                let depositorSet = Set(ownDepositSignals.compactMap { $0.depositorAddress?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+                if depositorSet.count >= 2, let maxSingle = ownDepositSignals.map(\.amount).max(), amt > maxSingle * Decimal(string: "1.005")! {
+                    rows.append(.init(id: "cross-depositor-merge", level: .caution, text: "This withdrawal merges notes funded by \(depositorSet.count) different public addresses, linking those depositors together. Exit per-note separately."))
+                }
+            }
+            let risk: PrivacyLinkabilityRisk = rows.contains(where: { $0.level == .bad }) || requiresAck ? .high : (rows.contains(where: { $0.level == .caution }) ? .medium : .low)
+            return PoolAdviceReport(factors: rows, commonAmounts: common, isExitMode: isExit, tokenSymbol: tokenSymbol, activeTreeNumber: tokenStats?.currentTree?.treeNumber, aspLeafCount: effectiveAspLeaves, linkabilityRisk: risk, requiresExplicitAck: requiresAck, suggestedSafeAmount: snap?.suggestedAmount, recommendedWaitHours: waitHours)
         }
-        return PoolAdviceReport(factors: rows, commonAmounts: common, isExitMode: isExit, tokenSymbol: tokenSymbol, activeTreeNumber: tokenStats?.currentTree?.treeNumber, aspLeafCount: effectiveAspLeaves)
+        let depSnap = entered != nil ? snapToCleanBucket(amountDecimal: amountDecimal, tokenSymbol: tokenSymbol, snapshot: poolSnapshot, isExit: false) : nil
+        let depRisk: PrivacyLinkabilityRisk = rows.contains(where: { $0.level == .bad }) ? .high : (rows.contains(where: { $0.level == .caution }) ? .medium : .low)
+        return PoolAdviceReport(factors: rows, commonAmounts: common, isExitMode: isExit, tokenSymbol: tokenSymbol, activeTreeNumber: tokenStats?.currentTree?.treeNumber, aspLeafCount: effectiveAspLeaves, linkabilityRisk: depRisk, requiresExplicitAck: false, suggestedSafeAmount: depSnap?.suggestedAmount, recommendedWaitHours: nil)
     }
 
     private static func torRow(viaTor: Bool) -> PrivacyFactorRow {

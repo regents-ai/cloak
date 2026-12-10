@@ -142,6 +142,18 @@ enum ShieldedWalletSendStep: String, Decodable { case proving, sending, confirmi
 struct ShieldedWalletSendProgress: Decodable { let step: ShieldedWalletSendStep }
 struct ShieldedWalletFailure: Error, Decodable { let code, message: String }
 
+struct AllocatedEphemeralRecipient: Decodable, Sendable { let addressIndex: UInt32; let address, purpose: String; static func decodeRPC(_ d: Data) throws -> Self { try JSONDecoder().decode(Self.self, from: d) } }
+struct PrivacyPoolsPhase2PlanRequest: Encodable, Sendable {
+    let opId, target, scheme, mainEoaAddress, freshEphemeralAddress: String; let ephemeralIndex: UInt32; let usedEphemeralAddresses: [String]; let payToAddress: String; let facilitatorAddress: String?
+    let ppUsdcSharesRaw, liveExchangeRateMicroUsdcPerShare: UInt64; let maxSlippageBps: UInt32; let x402AmountMicroUsdc, maxTurnCapMicroUsdc, timeoutSeconds: UInt64; let hasUnsettledX402Guard, baseProductionCeremonyVerified: Bool
+    func encodeRPC() throws -> Data { try JSONEncoder().encode(self) }
+}
+struct PrivacyPoolsPhase2PlanReply: Decodable, Sendable {
+    let opId: String; let chainId: UInt64; let target, scheme, ppRouterAddress, freshEphemeralAddress: String; let ephemeralIndex: UInt32; let payToAddress: String
+    let expectedUnderlyingMicroUsdc, minUnderlyingOutMicroUsdc, x402AmountMicroUsdc: UInt64; let requiresEphemeralEth: Bool; let planSha256, honestScopeNote: String
+    static func decodeRPC(_ d: Data) throws -> Self { try JSONDecoder().decode(Self.self, from: d) }
+}
+
 enum ShieldedWalletJSON {
     static func object(_ fields: [(key: String, value: Data)]) -> Data {
         var line = Data("{".utf8)

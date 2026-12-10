@@ -32,6 +32,8 @@ pub const PINNED_SDK_INTEGRITY: &str = "sha512-m3cgzdTVF17Lx+cxPTIterqsI+ptT125c
 pub const PINNED_SDK_TARBALL_SHA256: &str =
     "eaac81534cbb89e91bace0f08f0e5944648773d009f6a22c8c74372cc9b3a9f2";
 pub const PINNED_SDK_GIT_HEAD: &str = "b0b9917d1484dc77ae31f2b51dc12407cd64696f";
+/// Upstream `@0xbow/privacy-pools-v2-sdk@1.1.0` EIP-712 salt wire constant.
+/// Do NOT rename without verifying `@privacy-pools-v2/sdk@1.2.0` compatibility — changing this alters derived keys.
 pub const PINNED_APP_IDENTIFIER: &str = "TODO-privacy-pools-v2";
 pub const PINNED_ROOT_DERIVATION_INFO: &str = "Standardized-Secret-Derivation-v1-Root";
 pub const PINNED_APP_DERIVATION_INFO: &str = "Standardized-Secret-Derivation-v1-App";

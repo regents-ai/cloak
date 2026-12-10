@@ -11,6 +11,7 @@ struct ShieldedWalletActionSheet: View {
     @State private var selectedRetryRecoveryKey = ""; @State private var problem: Problem?
     @State private var quotes = 0; @State private var review: Review?; @State private var sends = 0
     @State private var step: ShieldedWalletSendStep?; @State private var transactions: [String] = []
+    @State private var privacyRiskAck = false; @State private var allocatingFresh = false
 
     private enum Field { case amount, to, broadcast, action }
     private struct Problem { let field: Field; let message: String }
@@ -51,7 +52,7 @@ struct ShieldedWalletActionSheet: View {
             if let s = tokens.first(where: { $0.id == tokenID }), s.symbol.uppercased() == "ETH" || s.symbol.uppercased() == "WETH" {
                 broadcasterFee = "0.0005"; broadcasterMaxCap = "0.001"
             }
-            broadcastMode = (kind != .deposit && !wallet.configuredBroadcasterURL.isEmpty && !wallet.configuredBroadcasterAddress.isEmpty) ? .publicBroadcaster : .selfEoa
+            broadcastMode = (kind != .deposit && wallet.network != .testChain) ? .publicBroadcaster : .selfEoa
         }
         .task { if wallet.poolSnapshot == nil { await wallet.refreshPhase2ReadModelsQuietly() } }
     }
@@ -93,25 +94,19 @@ struct ShieldedWalletActionSheet: View {
                         LabeledContent("To") {
                             HStack(spacing: 8) {
                                 TextField("", text: $recipient, prompt: Text(kind == .send ? "0zk…" : "0x…")).labelsHidden().font(.callout.monospaced()).textFieldStyle(.roundedBorder)
-                                if kind == .withdraw, let addr = opened.publicAddress { Button("My address") { recipient = addr }.controlSize(.small) }
+                                if kind == .withdraw {
+                                    Button(allocatingFresh ? "Deriving…" : "Fresh address") { allocatingFresh = true; Task { defer { allocatingFresh = false }; do { recipient = try await wallet.allocateEphemeralRecipient(purpose: "railgun_withdraw").address } catch { show(error) } } }.controlSize(.small).disabled(allocatingFresh).tip("Derive a never-reused one-time ephemeral address disjoint from your deposit EOA.")
+                                }
                             }
                         }
                         problemText(.to)
                     }
                 }
                 if let selected {
-                    let ownDeps: [Decimal] = (wallet.notesSnapshot?.notes ?? [])
-                        .filter { $0.lockReason != .spent && ($0.tokenSymbol.caseInsensitiveCompare(selected.symbol) == .orderedSame || (selected.symbol.uppercased() == "WETH" && $0.tokenSymbol.uppercased() == "ETH")) }
-                        .compactMap { ShieldedDecimalParser.parsePositiveAmount($0.amountDecimal) }
-                    let report = ShieldedPoolAdvisor.evaluate(
-                        isPrivacyPoolsV2: false, isDeposit: kind == .deposit, isPrivateTransfer: kind == .send,
-                        usesRelayerOrBroadcaster: broadcastMode != .selfEoa, isRagequit: false,
-                        tokenSymbol: selected.symbol, amountDecimal: amount,
-                        availableBalanceDecimal: selected.shieldedAmount(selected.balance).posixEntry,
-                        poolSnapshot: wallet.poolSnapshot, ownDepositAmounts: ownDeps,
-                        viaTor: wallet.phase2TransportPosture.viaTor)
+                    let report = adviceReport(for: selected)
                     Section("Privacy checks") {
                         ShieldedPrivacyChecksCard(report: report) { amount = $0 }
+                        if report.requiresExplicitAck { Toggle("I understand this exit has high on-chain linkability risk and still want to proceed.", isOn: $privacyRiskAck).font(.caption).foregroundStyle(.orange).toggleStyle(.checkbox) }
                     }
                 }
                 if kind != .deposit { broadcastSection(selected: selected) }
@@ -123,10 +118,19 @@ struct ShieldedWalletActionSheet: View {
                     if quotes > 0 { ProgressView().controlSize(.small) }
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(quotes > 0)
-                    Button("Review") { requestQuote(for: selected) }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(!wallet.online || quotes > 0 || selected == nil)
+                    let needsAck = selected.map { adviceReport(for: $0).requiresExplicitAck } ?? false
+                    Button("Review") { requestQuote(for: selected) }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(!wallet.online || quotes > 0 || selected == nil || (needsAck && !privacyRiskAck))
                 }
             }.padding(20)
         }
+    }
+
+    private func adviceReport(for selected: Token) -> PoolAdviceReport {
+        let mSym: (String) -> Bool = { $0.caseInsensitiveCompare(selected.symbol) == .orderedSame || (selected.symbol.uppercased() == "WETH" && $0.uppercased() == "ETH") }, act = wallet.activitySnapshot?.entries ?? []
+        let ownDeps = (wallet.notesSnapshot?.notes ?? []).filter { $0.lockReason != .spent && mSym($0.tokenSymbol) }.compactMap { ShieldedDecimalParser.parsePositiveAmount($0.amountDecimal) }
+        let ownSigs = act.filter { $0.kind == .shield && $0.status != .failed && mSym($0.tokenSymbol) }.compactMap { e in ShieldedDecimalParser.parsePositiveAmount(e.amountDecimal).map { OwnDepositSignal(amount: $0, timestampUnix: e.timestampUnix) } }
+        let recentEx = act.filter { $0.kind == .unshield && $0.status != .failed && mSym($0.tokenSymbol) }.compactMap { e in ShieldedDecimalParser.parsePositiveAmount(e.amountDecimal).map { OwnExitSignal(amount: $0, timestampUnix: e.timestampUnix) } }
+        return ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: false, isDeposit: kind == .deposit, isPrivateTransfer: kind == .send, usesRelayerOrBroadcaster: broadcastMode != .selfEoa, isRagequit: false, tokenSymbol: selected.symbol, amountDecimal: amount, availableBalanceDecimal: selected.shieldedAmount(selected.balance).posixEntry, poolSnapshot: wallet.poolSnapshot, ownDepositAmounts: ownDeps, ownDepositSignals: ownSigs, recentExitSignals: recentEx, recipientAddress: kind == .withdraw ? recipient : nil, ownDepositAddress: opened.publicAddress, knownPersonas: wallet.knownPersonaAddresses(), viaTor: wallet.phase2TransportPosture.viaTor)
     }
 
     private func broadcastSection(selected: Token?) -> some View {

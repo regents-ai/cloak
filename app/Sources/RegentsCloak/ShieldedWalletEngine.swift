@@ -162,6 +162,14 @@ final class ShieldedWalletEngine {
         let f: [(key: String, value: Data)] = try opId.map { [("opId", try ShieldedWalletJSON.value($0))] } ?? []
         return try decodeRPC(await request("privacyPoolsReconcile", f), PrivacyPoolsLiveState.decodeRPC)
     }
+    func allocateEphemeralRecipient(purpose: String = "withdraw", destinationLabel: String? = nil) async throws -> AllocatedEphemeralRecipient {
+        var f: [(key: String, value: Data)] = [("purpose", try ShieldedWalletJSON.value(purpose))]
+        if let lbl = destinationLabel { f.append(("destinationLabel", try ShieldedWalletJSON.value(lbl))) }
+        return try decodeRPC(await request("allocateEphemeralRecipient", f), AllocatedEphemeralRecipient.decodeRPC)
+    }
+    func privacyPoolsPhase2Plan(_ req: PrivacyPoolsPhase2PlanRequest) async throws -> PrivacyPoolsPhase2PlanReply {
+        try decodeRPC(await request("privacyPoolsPhase2Plan", merging: try req.encodeRPC()), PrivacyPoolsPhase2PlanReply.decodeRPC)
+    }
 
     private func request(_ op: String, _ fields: [(key: String, value: Data)] = [], progress: @escaping (Data) throws -> Void = { _ in }) async throws -> Data {
         guard isRunning else { throw stoppedWith }

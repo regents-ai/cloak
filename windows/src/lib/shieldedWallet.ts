@@ -68,33 +68,83 @@ export function shortShieldedAddress(value: string): string {
   return rest.length <= 8 ? value : `${prefix}${rest.slice(0, 4).join("")}..${rest.slice(-4).join("")}`;
 }
 
-export interface PrivacyHint { id: string; severity: "caution" | "info"; category: "transport" | "amount" | "timing" | "split"; title: string; detail: string; }
-export interface PrivacyHintInput { kind: ShieldedActionKind; symbol: string; decimals: number; amountUnits: string | null; transportMode: TransportMode; buckets: PoolBucketDto[]; recentActivity: ShieldedActivityEntryDto[]; notes: ShieldedNoteDto[]; nowMs?: number; }
-const mkHint = (id: string, severity: PrivacyHint["severity"], category: PrivacyHint["category"], title: string, detail: string): PrivacyHint => ({ id, severity, category, title, detail });
+export interface PrivacyHint { id: string; severity: "caution" | "info"; category: "transport" | "amount" | "timing" | "split" | "address"; title: string; detail: string; requiresAck?: boolean; suggestedAmount?: string; }
+export interface PrivacyHintInput {
+  kind: ShieldedActionKind; symbol: string; decimals: number; amountUnits: string | null; transportMode: TransportMode;
+  buckets: PoolBucketDto[]; recentActivity: ShieldedActivityEntryDto[]; notes: ShieldedNoteDto[]; nowMs?: number;
+  recipientAddress?: string | null; ownDepositAddress?: string | null; knownPersonas?: Array<{ label: string; address: string }>;
+  availableBalanceUnits?: string | null; usesRelayer?: boolean; isRagequit?: boolean; aspLeafCount?: number | null;
+}
+const mkHint = (id: string, severity: PrivacyHint["severity"], category: PrivacyHint["category"], title: string, detail: string, extra?: { requiresAck?: boolean; suggestedAmount?: string }): PrivacyHint => ({ id, severity, category, title, detail, ...extra });
+const DEFAULT_USD_BUCKETS = [5, 10, 25, 50, 100, 250, 500, 1000], DEFAULT_ETH_BUCKETS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 5];
+
+export function snapToCleanBucket(amountNum: number, symbol: string, liveBuckets: PoolBucketDto[] = []): { suggested: string; rem: string | null } | null {
+  if (!Number.isFinite(amountNum) || amountNum <= 0) return null;
+  const sym = symbol.toUpperCase(), isEth = /^W?ETH$/.test(sym), places = isEth ? 4 : 2;
+  const fmt = (v: number) => { const s = v.toFixed(places); return isEth ? s.replace(/\.?0+$/, "") : s; };
+  const live = liveBuckets.filter((b) => b.symbol.toUpperCase() === sym && b.depositCount + b.withdrawCount >= 5)
+    .map((b) => Number(formatShieldedEntry(b.amountUnits, b.decimals))).filter((n) => Number.isFinite(n) && n > 0);
+  const denoms = (live.length > 0 ? live : (isEth ? DEFAULT_ETH_BUCKETS : DEFAULT_USD_BUCKETS)).sort((a, b) => a - b);
+  if (denoms.some((d) => Math.abs(d - amountNum) <= Math.max(amountNum * 0.005, 1e-6))) return null;
+  const best = [...denoms].reverse().find((d) => d <= amountNum);
+  if (!best) return null;
+  const rem = amountNum - best, eps = isEth ? 0.0001 : 0.005;
+  return { suggested: fmt(best), rem: rem > eps ? `${fmt(rem)} ${sym}` : null };
+}
 
 export function evaluatePrivacyHints(input: PrivacyHintInput): PrivacyHint[] {
   const hints: PrivacyHint[] = [], nowMs = input.nowMs ?? Date.now();
   if (input.transportMode === "directDegraded") hints.push(mkHint("transport-direct-degraded", "caution", "transport", "Direct connection (Tor is off)", "RPC, Subsquid, and Proof-of-Innocence endpoints can observe your IP address. Start Tor in Private Cloud for stronger metadata isolation."));
+  if (input.isRagequit) hints.push(mkHint("ragequit-public", "caution", "address", "Ragequit publicly exits to depositor", "Ragequit exits straight to your original deposit address and permanently links this note publicly.", { requiresAck: true }));
+  else if (input.kind === "withdraw" && input.usesRelayer === false) hints.push(mkHint("self-eoa-broadcast", "caution", "address", "Self-broadcast exposes your public EOA", "Paying exit gas from your public wallet links it on-chain. Use a relayer or pinned broadcaster instead.", { requiresAck: true }));
+  const rcpt = input.recipientAddress?.trim().toLowerCase() ?? "";
+  if (input.kind === "withdraw" && !input.isRagequit && rcpt) {
+    if (input.ownDepositAddress && input.ownDepositAddress.trim().toLowerCase() === rcpt) {
+      hints.push(mkHint("self-address-collision", "caution", "address", "Withdrawing back to your deposit address", "Exiting to the exact public EOA that deposited links deposit and withdrawal on-chain. Use a fresh ephemeral address instead.", { requiresAck: true }));
+    } else {
+      const p = input.knownPersonas?.find((k) => k.address.trim().toLowerCase() === rcpt);
+      if (p) hints.push(mkHint("persona-collision", "caution", "address", `Destination is your ${p.label} wallet`, `Withdrawing straight into ${p.label} links this shielded exit directly to that Cloak persona. Use a fresh one-time address instead.`, { requiresAck: true }));
+    }
+  }
   if (!input.amountUnits || !DIGITS.test(input.amountUnits)) return hints;
   const amount = BigInt(input.amountUnits);
   if (amount <= 0n) return hints;
   const sym = input.symbol.toUpperCase(), buckets = input.buckets.filter((b) => b.symbol.toUpperCase() === sym && DIGITS.test(b.amountUnits));
+  const amountNum = Number(formatShieldedEntry(input.amountUnits, input.decimals));
+  const snap = snapToCleanBucket(amountNum, sym, buckets);
   if (input.kind === "deposit" || input.kind === "withdraw") {
     const dust = /^(USDC|USDT|DAI)$/.test(sym) ? 10n * 10n ** BigInt(input.decimals) : /^W?ETH$/.test(sym) ? 10n ** BigInt(Math.max(0, input.decimals - 2)) : 0n;
     if (dust > 0n && amount < dust) hints.push(mkHint("amount-dust", "caution", "amount", "Small or dust amount", `Very small ${sym} amounts stand out on-chain and can lose a large share to Ethereum gas and protocol fees.`));
     else if (buckets.length > 0 && !buckets.some((b) => BigInt(b.amountUnits) === amount)) {
       const top = [...buckets].sort((a, b) => b.depositCount + b.withdrawCount - (a.depositCount + a.withdrawCount)).slice(0, 3).map((b) => b.label).join(", ");
-      hints.push(mkHint("amount-unique", "info", "amount", "Unique amount stands out", top ? `Unusual ${sym} figures are easier to correlate between Shield and Unshield. Common pool buckets include ${top}.` : `Round ${sym} amounts blend in better than highly specific decimals at the public Ethereum boundary.`));
-    } else if (buckets.length === 0 && (formatShieldedEntry(input.amountUnits, input.decimals).split(".")[1] ?? "").length >= 4) {
-      hints.push(mkHint("amount-precise-decimals", "info", "amount", "High-precision amount is easy to link", "Exact fractional amounts rarely repeat in the shielded pool. Consider a rounder amount when moving across the public Ethereum boundary."));
+      hints.push(mkHint("amount-unique", "info", "amount", "Unique amount stands out", top ? `Unusual ${sym} figures are easier to correlate between Shield and Unshield. Common pool buckets include ${top}.` : `Round ${sym} amounts blend in better than highly specific decimals at the public Ethereum boundary.`, { suggestedAmount: snap?.suggested }));
+    } else if (buckets.length === 0 && snap) {
+      hints.push(mkHint("amount-precise-decimals", "info", "amount", "Unique amount is easy to link", `Exact amounts like ${formatShieldedEntry(input.amountUnits, input.decimals)} ${sym} rarely repeat in the pool. Snap to ${snap.suggested} ${sym}${snap.rem ? ` (leave ${snap.rem})` : ""}.`, { suggestedAmount: snap.suggested }));
     }
   }
   if (input.kind === "withdraw") {
-    if (input.recentActivity.some((e) => {
-      if ((e.kind !== "deposit" && e.kind !== "shield") || e.symbol.toUpperCase() !== sym) return false;
-      const ts = Date.parse(e.timestamp), dep = toBigInt(e.amountUnits), diff = dep > amount ? dep - amount : amount - dep;
-      return Number.isFinite(ts) && nowMs - ts <= 86_400_000 && ts <= nowMs + 60_000 && dep > 0n && (diff * 100n <= dep * 15n || nowMs - ts <= 14_400_000);
-    })) hints.push(mkHint("timing-round-trip", "caution", "timing", "Quick deposit-to-withdraw round trip", "Unshielding shortly after a recent deposit narrows the pool anonymity window. Waiting longer between Shield and Unshield reduces timing correlation."));
+    if (input.availableBalanceUnits && DIGITS.test(input.availableBalanceUnits)) {
+      const avail = BigInt(input.availableBalanceUnits);
+      if (avail > 0n && amount * 100n >= avail * 98n && snap) hints.push(mkHint("jagged-full-exit", "caution", "amount", "Withdrawing full jagged balance", `Exiting 100% of an odd balance skips change notes. Snap to ${snap.suggested} ${sym} and leave change shielded.`, { suggestedAmount: snap.suggested }));
+    }
+    const deps = input.recentActivity.filter((e) => (e.kind === "deposit" || e.kind === "shield") && e.symbol.toUpperCase() === sym).map((e) => ({ ts: Date.parse(e.timestamp), amt: toBigInt(e.amountUnits) })).filter((d) => d.amt > 0n);
+    const within5 = (a: bigint, b: bigint) => { const d = a > b ? a - b : b - a; return b > 0n && d * 20n <= b; };
+    const matchedSingle = deps.find((d) => within5(amount, d.amt));
+    let matchedSubset = false;
+    if (!matchedSingle && deps.length >= 2) {
+      for (let i = 0; i < Math.min(deps.length, 10) && !matchedSubset; i++) for (let j = i + 1; j < Math.min(deps.length, 10); j++) if (within5(amount, deps[i]!.amt + deps[j]!.amt)) { matchedSubset = true; break; }
+    }
+    if (matchedSingle || matchedSubset) {
+      const bandOthers = buckets.filter((b) => within5(BigInt(b.amountUnits), amount)).reduce((s, b) => s + b.depositCount, 0);
+      hints.push(mkHint("round-trip-amount", "caution", "amount", matchedSubset ? "Exit matches sum of recent deposits" : "Exit matches your deposit (±5%)", "Matching your own deposit amount makes deposit↔withdraw correlation easy. Snap to a different common bucket or split across spaced exits.", { requiresAck: bandOthers < 20, suggestedAmount: snap?.suggested }));
+    }
+    const recentExits = input.recentActivity.filter((e) => (e.kind === "withdraw" || e.kind === "unshield") && e.symbol.toUpperCase() === sym);
+    if (recentExits.some((ex) => { const ts = Date.parse(ex.timestamp), exA = toBigInt(ex.amountUnits); return Number.isFinite(ts) && nowMs - ts >= 0 && nowMs - ts <= 86_400_000 && deps.some((d) => within5(amount + exA, d.amt)); })) {
+      hints.push(mkHint("split-round-trip", "caution", "timing", "Split exit reconstructs a prior deposit", "Combining this withdrawal with another exit within 24h matches one of your deposits. Space exits further apart or alter amounts.", { requiresAck: true }));
+    }
+    if (deps.some((d) => Number.isFinite(d.ts) && nowMs - d.ts <= 86_400_000 && d.ts <= nowMs + 60_000 && ((d.amt > amount ? d.amt - amount : amount - d.amt) * 100n <= d.amt * 15n || nowMs - d.ts <= 14_400_000))) {
+      hints.push(mkHint("timing-round-trip", "caution", "timing", "Quick deposit-to-withdraw round trip", "Unshielding shortly after a recent deposit narrows the pool anonymity window. Wait 12–36h or until 15+ newer deposits enter the pool.", { requiresAck: true }));
+    }
     const maxOf = (xs: string[]) => xs.reduce((m, x) => { const v = toBigInt(x); return v > m ? v : m; }, 0n);
     const spendable = input.notes.filter((n) => n.symbol.toUpperCase() === sym && n.lockState === "spendable"), maxNote = maxOf(spendable.map((n) => n.amountUnits)), maxBucket = maxOf(buckets.map((b) => b.amountUnits));
     const multiNote = spendable.length > 1 && maxNote > 0n && amount > maxNote;
@@ -126,7 +176,7 @@ export const evaluatePhase3SwapHints = (p: { sellAmountDecimal: string; sellSymb
 export const isQuoteExpired = (expiresAtUnix: number, nowUnix = Math.floor(Date.now() / 1000)) => nowUnix >= expiresAtUnix;
 const HW_MODELS: Record<string, string> = { nano_s: "Ledger Nano S (EOL)", nano_s_plus: "Ledger Nano S Plus", nano_x: "Ledger Nano X", stax: "Ledger Stax", flex: "Ledger Flex", trezor_one: "Trezor Model One", trezor_model_t: "Trezor Model T", trezor_safe_3: "Trezor Safe 3", trezor_safe_5: "Trezor Safe 5" };
 const HW_TRANSPORTS: Record<string, string> = { usb_hid: "USB HID", bluetooth: "Bluetooth (blocked)", network: "Network (blocked)", nfc: "NFC (blocked)" };
-const AI_TARGETS: Record<string, string> = { zkapiEth: "zkAPI (Ethereum ETH)", zkapi_eth: "zkAPI (Ethereum ETH)", veniceBaseUsdc: "Venice (Base USDC)", venice_base_usdc: "Venice (Base USDC)", boundlessTempoUsdce: "Boundless (Tempo USDC.e)", boundless_tempo_usdce: "Boundless (Tempo USDC.e)" };
+const AI_TARGETS: Record<string, string> = { zkapiEth: "zkAPI (Ethereum ETH)", zkapi_eth: "zkAPI (Ethereum ETH)", veniceBaseUsdc: "Venice (Base USDC)", venice_base_usdc: "Venice (Base USDC)", surplusBaseUsdc: "Surplus (Base USDC)", surplus_base_usdc: "Surplus (Base USDC)", openGradientBaseOpg: "OpenGradient (Base $OPG)", open_gradient_base_opg: "OpenGradient (Base $OPG)", boundlessTempoUsdce: "Boundless (Tempo USDC.e)", boundless_tempo_usdce: "Boundless (Tempo USDC.e)" };
 export const formatHardwareModelName = (m: string) => HW_MODELS[m.trim().toLowerCase()] ?? m;
 export const formatHardwareTransport = (t: string) => HW_TRANSPORTS[t.trim().toLowerCase()] ?? t;
 export const formatAiTargetLabel = (t: string) => AI_TARGETS[t] ?? t;

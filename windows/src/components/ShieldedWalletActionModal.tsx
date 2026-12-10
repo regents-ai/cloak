@@ -87,13 +87,16 @@ export function ShieldedWalletActionModal({
 
   useEffect(() => {
     const reset = (open && !prevRef.current.open) || (open && prevRef.current.kind !== kind); prevRef.current = { open, kind };
-    if (reset) { setTokenId(tokens[0]?.id ?? ""); setAmount(initialAmount ?? ""); setRecipient(""); setBroadcastMode("self_eoa"); setFieldError(null); setReview(null); setSendStep(null); setHashes([]); }
-  }, [open, kind, initialAmount]);
+    if (reset) { setTokenId(tokens[0]?.id ?? ""); setAmount(initialAmount ?? ""); setRecipient(""); setBroadcastMode(kind !== "deposit" && network !== "testChain" ? "public_broadcaster" : "self_eoa"); setRiskAck(false); setFieldError(null); setReview(null); setSendStep(null); setHashes([]); }
+  }, [open, kind, initialAmount, network]);
+  const [riskAck, setRiskAck] = useState(false);
+  const [allocFresh, setAllocFresh] = useState(false);
   useEffect(() => { if (open && !tokenId && tokens[0]) setTokenId(tokens[0].id); }, [open, tokenId, tokens]);
   useTauriEvent(shieldedWalletIpc.onProgress, (evt) => { if (open && evt.kind === "step") setSendStep(evt.step); });
 
   const selectedToken = tokens.find((t) => t.id === tokenId) ?? tokens[0] ?? null, parsedAmount = selectedToken ? parseShieldedAmount(amount, selectedToken.decimals) : null;
-  const hints = useMemo(() => !selectedToken ? [] : evaluatePrivacyHints({ kind, symbol: selectedToken.symbol, decimals: selectedToken.decimals, amountUnits: parsedAmount?.ok ? parsedAmount.units ?? null : null, transportMode, buckets, recentActivity, notes }), [selectedToken, kind, parsedAmount, transportMode, buckets, recentActivity, notes]);
+  const hints = useMemo(() => !selectedToken ? [] : evaluatePrivacyHints({ kind, symbol: selectedToken.symbol, decimals: selectedToken.decimals, amountUnits: parsedAmount?.ok ? parsedAmount.units ?? null : null, transportMode, buckets, recentActivity, notes, recipientAddress: kind === "withdraw" ? recipient : null, ownDepositAddress: opened.publicAddress, availableBalanceUnits: kind === "withdraw" ? selectedToken.balanceUnits : null, usesRelayer: broadcastMode !== "self_eoa" }), [selectedToken, kind, parsedAmount, transportMode, buckets, recentActivity, notes, recipient, opened.publicAddress, broadcastMode]);
+  const needsRiskAck = hints.some((h) => h.requiresAck);
   const onlineAllowed = transportMode === "tor" || transportMode === "directDegraded", copy = ACTION_COPY[kind], ActionIcon = copy.Icon;
 
   const quoteAct = useAsyncAction(async (action: ShieldedAction, token: TokenChoice, broadcast?: import("../types/shieldedWallet").ShieldedBroadcastOptionsDto) => { setReview({ handle: await shieldedWalletIpc.quote(action, broadcast), token }); }, (message) => setFieldError({ field: "general", message }));
@@ -121,6 +124,7 @@ export function ShieldedWalletActionModal({
     }
     const to = recipient.trim();
     if (kind !== "deposit" && !to) { setFieldError({ field: "to", message: kind === "send" ? "Enter the recipient’s private 0zk address." : "Enter the destination public 0x address." }); rcptRef.current?.focus(); return; }
+    if (needsRiskAck && !riskAck) { setFieldError({ field: "general", message: "Acknowledge the high linkability risk warning (or adjust amount / recipient) before reviewing." }); return; }
     let broadcast: import("../types/shieldedWallet").ShieldedBroadcastOptionsDto | undefined;
     if (kind !== "deposit") {
       if (broadcastMode === "self_eoa") {
@@ -169,11 +173,13 @@ export function ShieldedWalletActionModal({
             {fieldError?.field === "amount" && <p id={`${id}-amount-err`} className="text-[12px] text-err">{fieldError.message}</p>}
           </FormRow>
           {kind !== "deposit" && (
-            <FormRow label="Recipient" htmlFor={`${id}-to`} actions={kind === "withdraw" && opened.publicAddress && <button type="button" className="text-[12px] font-medium underline underline-offset-2 cursor-pointer text-sec" onClick={() => setRecipient(opened.publicAddress ?? "")}>Use my public address</button>}>
+            <FormRow label="Recipient" htmlFor={`${id}-to`} actions={kind === "withdraw" && <button type="button" disabled={allocFresh} className="text-[12px] font-medium underline underline-offset-2 cursor-pointer text-sec" onClick={() => { setAllocFresh(true); void shieldedWalletIpc.allocateEphemeralRecipient("railgun_withdraw").then((e) => setRecipient(e.address)).catch((err) => setFieldError({ field: "to", message: errText(err) })).finally(() => setAllocFresh(false)); }}>{allocFresh ? "Deriving…" : "Fresh address"}</button>}>
               <input ref={rcptRef} id={`${id}-to`} name="recipient" type="text" autoComplete="off" value={recipient} onChange={(e) => { setRecipient(e.target.value); if (fieldError?.field === "to") setFieldError(null); }} aria-invalid={fieldError?.field === "to" ? "true" : undefined} aria-describedby={fieldError?.field === "to" ? `${id}-to-err` : undefined} placeholder={kind === "send" ? "0zk…" : "0x…"} className="cloak-input font-mono-cloak w-full text-[12.5px]" />
               {fieldError?.field === "to" && <p id={`${id}-to-err`} className="text-[12px] text-err">{fieldError.message}</p>}
             </FormRow>
           )}
+          <PrivacyHintsList hints={hints} title="Privacy Guardrails" onSelectAmount={(a) => setAmount(a)} />
+          {needsRiskAck && <label className="flex items-start gap-2 text-[12px] text-err cursor-pointer"><input type="checkbox" className="mt-0.5" checked={riskAck} onChange={(e) => setRiskAck(e.target.checked)} /><span>I understand this exit has high on-chain linkability risk and still want to proceed.</span></label>}
           {kind !== "deposit" && network !== "testChain" && (
             <>
               <FormRow label="Broadcast mode" htmlFor={`${id}-bcast`}>

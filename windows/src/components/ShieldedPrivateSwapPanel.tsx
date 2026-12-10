@@ -94,8 +94,10 @@ export function ShieldedPrivateSwapPanel({ chains, activeChainId, transportMode,
   const dstTokens = chains.find((c) => c.chainId === f.destChainId)?.supportedTokens ?? ["ETH", "USDC", "USDC.e"];
   const swapHints = useMemo(() => (flow.quote ? evaluatePhase3SwapHints({ sellAmountDecimal: flow.quote.sellAmountDecimal, sellSymbol: flow.quote.sellTokenSymbol, sourceChainId: flow.quote.sourceChainId, destinationChainId: flow.quote.destinationChainId, transportMode, hasIsolatedTorCircuit: transportMode === "tor" && Boolean(flow.quote.isolatedTorCircuitId), priceImpactBps: flow.quote.priceImpactBps }) : []), [flow.quote, transportMode]);
 
+  const isTestnet = activeChainId === 31337 || activeChainId === 11155111;
   return (
     <div className="space-y-4">
+      {!isTestnet && <AlertBanner tone="info" title="RAILGUN swap execution gated on mainnet (quote preview only)"><p className="text-sec">Live mainnet RAILGUN swaps require the upcoming atomic RelayAdapt broadcaster rail and fail closed at execute so your main public EOA is never exposed. For live private exits today, use Privacy Pools v2 Relayed Withdraw.</p></AlertBanner>}
       <SectionCard title="Verified Private Swaps" className="p-5 space-y-4" actions={<StatusPill tone="neutral" icon={<ArrowLeftRight aria-hidden="true" className="h-3 w-3" />}>CoW · Across · CCTP</StatusPill>}
         subtitle="Swap or bridge from your RAILGUN shielded pool via CoW Protocol, Across, or Circle CCTP. Every quote is independently checked against Chainlink oracle freshness, slippage ceilings, EIP-55 checksums, and Tor circuit isolation before signing.">
         <form onSubmit={(e) => { e.preventDefault(); if (!flow.quoteAct.busy && !flow.execAct.busy) void flow.quoteAct.run(); }} className="space-y-3.5">
@@ -147,8 +149,10 @@ export function ShieldedFundAiPanel({ chains, activeChainId, transportMode, onli
   );
   const patch = (p: Partial<typeof f>) => { setF((c) => ({ ...c, ...p })); flow.invalidate(); };
 
+  const isTestnet = activeChainId === 31337 || activeChainId === 11155111;
   return (
     <div className="space-y-4">
+      {!isTestnet && <AlertBanner tone="info" title="RAILGUN AI execution gated on mainnet (quote preview only)"><p className="text-sec">Live mainnet RAILGUN 1-click AI funding requires the upcoming gasless broadcaster rail and fails closed at execute so your public EOA is never exposed. For live private funding today on Base or Ethereum, use Privacy Pools v2 Relayed Withdraw with “Fresh address”.</p></AlertBanner>}
       <SectionCard title="1-Click Fund Private AI From Shielded Pool" className="p-5 space-y-4" actions={<StatusPill tone={transportMode === "tor" ? "green" : "amber"} icon={<Lock aria-hidden="true" className="h-3 w-3" />}>{transportMode === "tor" ? "Isolated Tor circuit" : "Tor required for isolation"}</StatusPill>}
         subtitle="Top up zkAPI, Venice, or Boundless directly from your RAILGUN shielded balance using a fresh single-use deposit address over an isolated Tor circuit.">
         <div role="radiogroup" aria-label="Private AI funding destination" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">

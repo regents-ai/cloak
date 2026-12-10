@@ -189,6 +189,12 @@ struct WalletsPane: View {
                                             .buttonStyle(.cloakProminent).controlSize(.small)
                                             .tip("Move funds between Arc USDC, Venice Base USDC (gasless), Boundless Tempo USDC.e and Anon Inference ETH in 1–5 seconds through Relay.link.")
                                     }
+                                    Button {
+                                        let isAnon = settings.securityProfile == .anonCloud
+                                        ShieldedWallet.shared.pendingPrivateFund = .init(network: isAnon ? .ethereum : .base, target: isAnon ? "zkapi" : "venice")
+                                        AppDelegate.current?.showShieldedWallet()
+                                    } label: { Label("Fund Privately…", systemImage: "lock.shield") }
+                                        .controlSize(.small).tip("Top up Venice, Surplus, OpenGradient, or zkAPI from Privacy Pools v2 via a fresh zero-ETH ephemeral address over Tor.")
                                     Button { activeSheet = .recovery } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
                                         .controlSize(.small).tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
                                     Button("Terms & Privacy") { activeSheet = .terms }.controlSize(.small)

@@ -57,6 +57,8 @@ pub enum Op {
     EphemeralVaults,
     #[serde(alias = "sweep_ephemeral")]
     SweepEphemeral,
+    #[serde(alias = "allocate_ephemeral_recipient")]
+    AllocateEphemeralRecipient,
     #[serde(alias = "privacy_audit")]
     PrivacyAudit,
     // Phase 4B USB-only Ledger & Trezor hardware-derived custody (camelCase + snake_case).
@@ -763,6 +765,26 @@ pub struct SweepEphemeralRequest {
     pub address_index: u32,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AllocateEphemeralRecipientRequest {
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub op: Option<String>,
+    #[serde(default)]
+    pub purpose: Option<String>,
+    #[serde(default, alias = "destination_label")]
+    pub destination_label: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllocatedEphemeralResponse {
+    pub address_index: u32,
+    pub address: String,
+    pub purpose: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SweepEphemeralResponse {
@@ -837,6 +859,7 @@ pub enum Reply {
     PrivateAIFundingExecute(PrivateAIFundingExecuteResponse),
     EphemeralVaults(EphemeralVaultsResponse),
     SweepEphemeral(SweepEphemeralResponse),
+    AllocatedEphemeral(AllocatedEphemeralResponse),
     PrivacyAudit(Box<PrivacyAuditReport>),
     HardwareDevices(crate::hardware::HardwareDevicesResponse),
     HardwareDeriveWallet(crate::hardware::HardwareDeriveWalletResponse),

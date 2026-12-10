@@ -54,6 +54,7 @@ pub mod opengradient;
 pub mod orbio;
 pub mod permissions;
 pub mod prime;
+pub mod privacy_guardrails;
 pub mod privacy_shield;
 pub mod private_inbox;
 pub mod projects;
@@ -269,6 +270,13 @@ pub use prime::{
     PRIME_DEFAULT_MAX_OUTPUT_TOKENS, PRIME_LOCAL_SPEND_CAP_DISCLAIMER, PrimeCatalogModel,
     PrimeHostClass, is_allowed_prime_url, parse_prime_models,
 };
+pub use privacy_guardrails::{
+    CleanBucketSuggestion, GuardrailAction, GuardrailFinding, GuardrailInput, GuardrailReport,
+    GuardrailSeverity, LinkabilityRisk, OfflinePrivacySchedule, OfflineScheduleLeg,
+    OwnDepositSignal, OwnExitSignal, PersonaAddress, PoolBucketCount,
+    evaluate_privacy_guardrails, format_asset_amount, plan_offline_privacy_schedule,
+    suggest_clean_bucket,
+};
 pub use privacy_shield::{
     NeuralPIIFailurePolicy, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy, RedactionMap,
     RequestProtection, SecretFinding, StreamingUnscrubber,
@@ -347,8 +355,10 @@ pub use provider_registry::{
 pub use task_grant::{
     CostStatus, DataReleaseSummary, EscalationPolicy, EvidenceRequirement, EvidenceStatus,
     ExecutionReceipt, GrantCaller, GrantDecision, GrantEvaluationRequest, GrantNetworkPolicy,
-    OperationJournal, OperationRecord, OperationState, RetentionRequirement, TaskGrant,
-    TaskOperation,
+    OperationJournal, OperationRecord, OperationState, ReceiptVisibilityPolicy,
+    RetentionRequirement, ShieldedAuthorityScope, ShieldedGrantLedger, ShieldedReservation,
+    ShieldedReservationReceipt, ShieldedReservationStatus, ShieldedSpendRequest, TaskGrant,
+    TaskOperation, may_emit_to_public_payment_stream,
 };
 pub use firewall_demo::{SecretFirewallDemoResult, run_secret_firewall_demo};
 pub use knowledge_history::{

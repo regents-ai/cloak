@@ -367,7 +367,7 @@ export function ShieldedWalletView({
                 </SectionCard>
                 <ShieldedHardwareCustodyCard platform={platform} hasWallet sidecarVerified={status.sidecarVerified} onCopyText={copySecret} onDerived={() => void refreshStatus()} onAnnounce={onAnnounce} />
               </>}
-              {subTab === "privacyPools" && <PrivacyPoolsPanel network={status.network} transportMode={status.transportMode} onlineAllowed={onlineAllowed} sidecarVerified={status.sidecarVerified} canSend={Boolean(status.opened?.canSend)} syncing={syncing} syncSeq={syncSeq} onSwitchNetwork={handleSelectNet} onAnnounce={onAnnounce} />}
+              {subTab === "privacyPools" && <PrivacyPoolsPanel network={status.network} transportMode={status.transportMode} onlineAllowed={onlineAllowed} sidecarVerified={status.sidecarVerified} canSend={Boolean(status.opened?.canSend)} ownDepositAddress={status.opened?.publicAddress ?? null} syncing={syncing} syncSeq={syncSeq} onSwitchNetwork={handleSelectNet} onAnnounce={onAnnounce} />}
               {subTab === "pool" && <><TechnicalErrorBanner error={phase2Error} /><PoolExplorerSection title="Shielded Pool Explorer" data={phase2.pool} loading={loadingPhase2} canSelectAmount={Boolean(status.opened?.canSend)} onlineAllowed={onlineAllowed} onRefresh={() => void refreshPhase2()} onSyncNow={() => void handleSync()} onSelectAmount={(amt) => setActionModal({ kind: "deposit", initialAmount: amt })} /></>}
               {subTab === "activity" && (
                 <SectionCard title="Activity" subtitle="Exports redact addresses, tx hashes, and memos by default and neutralize CSV spreadsheet formulas." className="p-5 space-y-4"

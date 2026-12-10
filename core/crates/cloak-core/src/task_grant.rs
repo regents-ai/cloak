@@ -169,6 +169,83 @@ impl ShieldedAuthorityScope {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum ShieldedReservationStatus { PendingOwnerApproval, Reserved, Settled, Released }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct ShieldedReservation { pub reservation_id: Uuid, pub grant_id: Uuid, pub caller_label: String, pub merchant_id: String, pub asset_symbol: String, pub amount_atomic: u128, pub plan_sha256: String, pub visibility: ReceiptVisibilityPolicy, pub status: ShieldedReservationStatus, pub receipt_ref: Option<String>, pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc> }
+/// Zero-secret receipt returned to Connected Apps (no viewing keys, note secrets, commitments, or pool balances).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct ShieldedReservationReceipt { pub reservation_id: Uuid, pub grant_id: Uuid, pub merchant_id: String, pub asset_symbol: String, pub amount_atomic: u128, pub plan_sha256: String, pub visibility: ReceiptVisibilityPolicy, pub status: ShieldedReservationStatus, pub receipt_ref: Option<String> }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+struct ShieldedGrantStoreData { scopes: Vec<ShieldedAuthorityScope>, reservations: Vec<ShieldedReservation> }
+/// Host-owned persistent atomic ledger for Connected Apps private-payment proposals & bounded budgets.
+pub struct ShieldedGrantLedger { path: Option<PathBuf>, data: ShieldedGrantStoreData }
+impl ShieldedGrantLedger {
+    pub fn in_memory() -> Self { Self { path: None, data: ShieldedGrantStoreData::default() } }
+    pub fn open(path: PathBuf) -> Self { Self { data: fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(), path: Some(path) } }
+    pub fn upsert_scope(&mut self, scope: ShieldedAuthorityScope) -> Result<(), String> {
+        if matches!(scope.receipt_visibility, ReceiptVisibilityPolicy::PublicStreamAllowed) { return Err("private_receipt_public_stream_forbidden".into()); }
+        if let Some(s) = self.data.scopes.iter_mut().find(|s| s.grant_id == scope.grant_id) { *s = scope; } else { self.data.scopes.push(scope); }
+        self.persist()
+    }
+    pub fn scopes(&self) -> &[ShieldedAuthorityScope] { &self.data.scopes }
+    pub fn reservations(&self) -> &[ShieldedReservation] { &self.data.reservations }
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_or_reserve(&mut self, grant_id: Uuid, caller_label: &str, req: &ShieldedSpendRequest, plan_sha256: String, guard_input: Option<&crate::privacy_guardrails::GuardrailInput>, allow_high_risk_ack: bool, now: DateTime<Utc>) -> Result<ShieldedReservationReceipt, GrantDecision> {
+        let deny = |c: &str, r: &str| GrantDecision::Denied { code: c.into(), reason: r.into() };
+        let idx = self.data.scopes.iter().position(|s| s.grant_id == grant_id).ok_or_else(|| deny("grant_not_found", "No shielded authority scope registered."))?;
+        let propose_only = !req.host_owner_approved && self.data.scopes[idx].requires_host_owner_approval;
+        let mut eval_req = req.clone(); if propose_only { eval_req.host_owner_approved = true; }
+        if let GrantDecision::Denied { code, reason } = self.data.scopes[idx].evaluate_spend(&eval_req, now) { return Err(GrantDecision::Denied { code, reason }); }
+        if let Some(gi) = guard_input && crate::privacy_guardrails::evaluate_privacy_guardrails(gi).requires_explicit_ack && !(req.host_owner_approved && allow_high_risk_ack) { return Err(deny("privacy_guardrail_blocked", "Blocked by anti-footgun privacy guardrails.")); }
+        if plan_sha256.trim().len() < 16 { return Err(deny("invalid_plan_digest", "Canonical planSha256 digest is required.")); }
+        if !propose_only {
+            let scope = &mut self.data.scopes[idx];
+            if req.amount_atomic > scope.remaining_budget_atomic { return Err(deny("budget_exceeded", "Spend exceeds remaining shielded authority budget.")); }
+            scope.remaining_budget_atomic -= req.amount_atomic;
+        }
+        let vis = if matches!(req.requested_receipt_visibility, ReceiptVisibilityPolicy::MerchantScopedRedacted) { ReceiptVisibilityPolicy::MerchantScopedRedacted } else { ReceiptVisibilityPolicy::PrivateLocalEncryptedOnly };
+        let rec = ShieldedReservation { reservation_id: Uuid::new_v4(), grant_id, caller_label: caller_label.into(), merchant_id: req.merchant_id.clone(), asset_symbol: req.asset_symbol.clone(), amount_atomic: req.amount_atomic, plan_sha256, visibility: vis, status: if propose_only { ShieldedReservationStatus::PendingOwnerApproval } else { ShieldedReservationStatus::Reserved }, receipt_ref: None, created_at: now, updated_at: now };
+        self.data.reservations.insert(0, rec.clone()); self.data.reservations.truncate(200);
+        self.persist().map_err(|e| deny("ledger_persist_failed", &e))?;
+        Ok(Self::to_receipt(&rec))
+    }
+    pub fn approve_pending(&mut self, reservation_id: Uuid, expected_plan_sha256: &str, now: DateTime<Utc>) -> Result<ShieldedReservationReceipt, GrantDecision> {
+        let deny = |c: &str, r: &str| GrantDecision::Denied { code: c.into(), reason: r.into() };
+        let i = self.data.reservations.iter().position(|r| r.reservation_id == reservation_id).ok_or_else(|| deny("reservation_not_found", "Reservation not found."))?;
+        if self.data.reservations[i].status != ShieldedReservationStatus::PendingOwnerApproval { return Err(deny("invalid_state", "Reservation is not awaiting approval.")); }
+        if self.data.reservations[i].plan_sha256 != expected_plan_sha256 { return Err(deny("plan_digest_mismatch", "Approval digest does not match proposed plan.")); }
+        let (gid, amt) = (self.data.reservations[i].grant_id, self.data.reservations[i].amount_atomic);
+        let scope = self.data.scopes.iter_mut().find(|s| s.grant_id == gid).ok_or_else(|| deny("grant_not_found", "Shielded grant missing."))?;
+        if scope.revoked_at.is_some() || scope.expires_at.is_some_and(|e| now >= e) || amt > scope.remaining_budget_atomic { return Err(deny("budget_or_grant_unavailable", "Shielded grant inactive or budget exceeded.")); }
+        scope.remaining_budget_atomic -= amt;
+        let rec = &mut self.data.reservations[i]; rec.status = ShieldedReservationStatus::Reserved; rec.updated_at = now;
+        let out = Self::to_receipt(rec); self.persist().map_err(|e| deny("ledger_persist_failed", &e))?; Ok(out)
+    }
+    pub fn settle_reservation(&mut self, reservation_id: Uuid, receipt_ref: String, now: DateTime<Utc>) -> Result<ShieldedReservationReceipt, String> {
+        let rec = self.data.reservations.iter_mut().find(|r| r.reservation_id == reservation_id).ok_or("reservation not found")?;
+        if rec.status != ShieldedReservationStatus::Reserved { return Err("only Reserved entries may settle".into()); }
+        rec.status = ShieldedReservationStatus::Settled; rec.receipt_ref = Some(receipt_ref); rec.updated_at = now;
+        let out = Self::to_receipt(rec); self.persist()?; Ok(out)
+    }
+    pub fn release_reservation(&mut self, reservation_id: Uuid, now: DateTime<Utc>) -> Result<ShieldedReservationReceipt, String> {
+        let i = self.data.reservations.iter().position(|r| r.reservation_id == reservation_id).ok_or("reservation not found")?;
+        if matches!(self.data.reservations[i].status, ShieldedReservationStatus::Settled | ShieldedReservationStatus::Released) { return Err("reservation already finalized".into()); }
+        if self.data.reservations[i].status == ShieldedReservationStatus::Reserved {
+            let (gid, amt) = (self.data.reservations[i].grant_id, self.data.reservations[i].amount_atomic);
+            if let Some(s) = self.data.scopes.iter_mut().find(|s| s.grant_id == gid) { s.remaining_budget_atomic = s.remaining_budget_atomic.saturating_add(amt); }
+        }
+        let rec = &mut self.data.reservations[i]; rec.status = ShieldedReservationStatus::Released; rec.updated_at = now;
+        let out = Self::to_receipt(rec); self.persist()?; Ok(out)
+    }
+    fn to_receipt(r: &ShieldedReservation) -> ShieldedReservationReceipt { ShieldedReservationReceipt { reservation_id: r.reservation_id, grant_id: r.grant_id, merchant_id: r.merchant_id.clone(), asset_symbol: r.asset_symbol.clone(), amount_atomic: r.amount_atomic, plan_sha256: r.plan_sha256.clone(), visibility: r.visibility, status: r.status, receipt_ref: r.receipt_ref.clone() } }
+    fn persist(&self) -> Result<(), String> {
+        let Some(ref p) = self.path else { return Ok(()); };
+        if let Some(par) = p.parent() { let _ = make_owner_only_dir(par); }
+        write_owner_only_atomically(p, &serde_json::to_vec_pretty(&self.data).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

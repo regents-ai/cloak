@@ -48,6 +48,8 @@ const ENTITY_RULES: &[EntityRule] = &[
     EntityRule { kind: "PATH", case_insensitive: false, may_match: |s| s.contains("/Users/") || s.contains("/home/"), regex: unix_home_path_regex, accept: |s, start, _, val| !is_alias_token(val) && !prev_byte_matches(s, start, is_ascii_word_byte) },
     EntityRule { kind: "PATH", case_insensitive: false, may_match: |s| [":\\Users\\", ":/Users/", ":\\users\\", ":/users/"].iter().any(|p| s.contains(p)), regex: windows_home_path_regex, accept: |s, start, _, val| !is_alias_token(val) && !prev_byte_matches(s, start, is_ascii_word_byte) },
     EntityRule { kind: "EMAIL", case_insensitive: true, may_match: |s| s.as_bytes().contains(&b'@'), regex: email_regex, accept: |s, start, end, val| !is_alias_token(val) && !prev_byte_matches(s, start, is_email_local_byte) && !next_byte_matches(s, end, is_email_trail_byte) && !s.get(end..).is_some_and(|r| r.starts_with('.') && r.as_bytes().get(1).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'-')) },
+    EntityRule { kind: "SHIELDED_ADDR", case_insensitive: true, may_match: |s| s.contains("0zk1") || s.contains("u1") || s.contains("zs1"), regex: shielded_address_regex, accept: |s, start, end, val| !is_alias_token(val) && !prev_byte_matches(s, start, is_ascii_word_byte) && !next_byte_matches(s, end, is_ascii_word_byte) },
+    EntityRule { kind: "NOTE_REF", case_insensitive: true, may_match: |s| (s.contains("0x") || s.contains("0X")) && (contains_ascii_case_insensitive(s, "commitment") || contains_ascii_case_insensitive(s, "nullifier")), regex: note_ref_regex, accept: |_, _, _, val| !is_alias_token(val) },
     EntityRule { kind: "ETH", case_insensitive: true, may_match: |s| s.contains("0x") || s.contains("0X"), regex: eth_address_regex, accept: |s, start, end, val| !is_alias_token(val) && !prev_byte_matches(s, start, |b| b.is_ascii_hexdigit()) && !next_byte_matches(s, end, |b| b.is_ascii_hexdigit()) },
     EntityRule { kind: "ENS", case_insensitive: true, may_match: |s| contains_ascii_case_insensitive(s, ".eth"), regex: ens_regex, accept: |s, start, end, val| !is_alias_token(val) && !prev_byte_matches(s, start, is_ens_prev_byte) && !next_byte_matches(s, end, is_ens_next_byte) },
     EntityRule { kind: "IP", case_insensitive: true, may_match: has_digit_dot_digit, regex: ipv4_regex, accept: |s, start, end, val| !is_alias_token(val) && val != "127.0.0.1" && val != "0.0.0.0" && !val.starts_with("127.") && !prev_byte_matches(s, start, |b| b.is_ascii_digit() || b == b'.') && !next_byte_matches(s, end, |b| b.is_ascii_digit() || b == b'.') },
@@ -332,6 +334,7 @@ const SECRET_RULE_SPECS: &[SecretRuleSpec] = &[
     ("Zcash Spending Key", r"(?i)\bsecret-extended-key-(?:main|test)1[02-9ac-hj-np-z]{40,}\b", |s| s.as_bytes().contains(&b'1') && contains_ascii_case_insensitive(s, "secret-extended-key-"), RuleFilter::None),
     ("Zcash Unified Viewing Key", r"(?i)\b(?:uview|uviewtest|uivk|uivktest)1[02-9ac-hj-np-z]{40,}\b", |s| s.as_bytes().contains(&b'1') && (contains_ascii_case_insensitive(s, "uview") || contains_ascii_case_insensitive(s, "uivk")), RuleFilter::None),
     ("Zcash Sapling Viewing Key", r"(?i)\bzxviews?(?:testsapling)?1[02-9ac-hj-np-z]{40,}\b", |s| s.as_bytes().contains(&b'1') && contains_ascii_case_insensitive(s, "zxview"), RuleFilter::None),
+    ("Shielded Wallet Secret", r#"(?i)(?:nullifying[_ -]?key|revocable[_ -]?key|viewing[_ -]?private[_ -]?key|railgun[_ -]?viewing[_ -]?key|note[_ -]?preimage)["']?[ \t]*[:=\s][ \t]*["']?(?:0x)?[0-9a-f]{40,}\b"#, |s| contains_ascii_case_insensitive(s, "nullifying") || contains_ascii_case_insensitive(s, "revocable") || contains_ascii_case_insensitive(s, "viewing") || contains_ascii_case_insensitive(s, "preimage"), RuleFilter::None),
 ];
 static_regex!(pem_begin_regex, r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----");
 static_regex!(pem_end_regex, r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----");
@@ -747,7 +750,9 @@ fn mask_value_strings_recursively(val: &mut Value, map: &mut RedactionMap, terms
     }
 }
 // --- Entity Regexes, Scanning & Predicates ---
-static_regex!(alias_regex, r"\[(?:ENTITY|EMAIL|ETH|ENS|PATH|IP|PERSON|ORG|PHONE|ADDRESS|ID|FIN|DOB|USER)_\d+\]");
+static_regex!(alias_regex, r"\[(?:ENTITY|EMAIL|ETH|ENS|PATH|IP|PERSON|ORG|PHONE|ADDRESS|ID|FIN|DOB|USER|SHIELDED_ADDR|NOTE_REF)_\d+\]");
+static_regex!(shielded_address_regex, r"(?i)\b(?:0zk1[02-9ac-hj-np-z]{50,}|(?:u|zs)1[02-9ac-hj-np-z]{60,})\b");
+static_regex!(note_ref_regex, r"(?i)\b(?:commitment|nullifier|note[_-]?hash)[ \t]*[:=][ \t]*0[xX][0-9a-fA-F]{64}\b");
 static_regex!(unix_home_path_regex, r"/(?:Users|home)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._@%+-]+)*");
 static_regex!(windows_home_path_regex, r"(?i)[A-Za-z]:(?:\\Users\\[A-Za-z0-9._-]+(?:\\[A-Za-z0-9._@%+-]+)*|/Users/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._@%+-]+)*)");
 static_regex!(email_regex, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+");

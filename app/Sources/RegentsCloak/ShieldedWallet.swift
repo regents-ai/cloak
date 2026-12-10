@@ -148,6 +148,8 @@ final class ShieldedWallet {
     private(set) var visit = 0
     struct PendingShieldDeposit: Equatable, Sendable { let rail: PrivateDepositRailChoice; let network: ShieldedWalletNetwork; let symbol: String; let amount: String }
     var pendingShieldDeposit: PendingShieldDeposit?
+    struct PendingPrivateFund: Equatable, Sendable { let network: ShieldedWalletNetwork; let target: String }
+    var pendingPrivateFund: PendingPrivateFund?
 
     private static let idleLockSeconds: TimeInterval = 3_600
     @ObservationIgnored private var lastActivityAt: Date = .now
@@ -606,6 +608,15 @@ final class ShieldedWallet {
             let pp = try await engine().privacyPoolsReconcile(opId: opId)
             if showing, sessionGeneration == gen { privacyPoolsState = pp }
         } catch { if showing, sessionGeneration == gen { show(error, at: .privacyPools) } }
+    }
+    func allocateEphemeralRecipient(purpose: String = "withdraw", destinationLabel: String? = nil) async throws -> AllocatedEphemeralRecipient {
+        try await engine().allocateEphemeralRecipient(purpose: purpose, destinationLabel: destinationLabel)
+    }
+    func buildPrivacyPoolsPhase2Plan(_ req: PrivacyPoolsPhase2PlanRequest) async throws -> PrivacyPoolsPhase2PlanReply {
+        try await engine().privacyPoolsPhase2Plan(req)
+    }
+    func knownPersonaAddresses() -> [KnownPersonaAddress] {
+        CloakFundedWalletsStore.shared.allSources.compactMap { s in s.address.map { KnownPersonaAddress(label: s.label, address: $0) } }
     }
     func resolveEnsOverTor(name: String) async throws -> ShieldedResolvedEnsRecord {
         guard online else { throw ShieldedWalletProblem.offline }

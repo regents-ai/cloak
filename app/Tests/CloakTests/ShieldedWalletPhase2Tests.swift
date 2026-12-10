@@ -188,5 +188,27 @@ struct ShieldedWalletPhase2Tests {
         #expect(ppDep.factors.first(where: { $0.id == "asp-set" })?.text.contains("420 approved deposits") == true)
         let ppRq = ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: false, usesRelayerOrBroadcaster: false, isRagequit: true, tokenSymbol: "ETH", amountDecimal: "0.01", poolSnapshot: ppSnap, viaTor: true, aspLeafCount: 420, nowUnix: Self.nowUnix)
         #expect(ppRq.factors.first(where: { $0.id == "sender" })?.level == .bad)
+
+        // Anti-footgun guardrails: self-address, persona collision, subset-sum, cooldown, and offline schedule
+        let selfColl = ShieldedPoolAdvisor.evaluate(
+            isPrivacyPoolsV2: true, isDeposit: false, usesRelayerOrBroadcaster: true, tokenSymbol: "USDC", amountDecimal: "137.42", availableBalanceDecimal: "137.42",
+            poolSnapshot: Self.freshPoolSnapshot(), ownDepositSignals: [.init(amount: Decimal(string: "73.12")!, timestampUnix: Self.nowUnix - 600, depositorAddress: "0x1", poolLeavesAtDeposit: 418), .init(amount: Decimal(string: "64.30")!, timestampUnix: Self.nowUnix - 300, depositorAddress: "0x2", poolLeavesAtDeposit: 419)],
+            recipientAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ownDepositAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            viaTor: true, aspLeafCount: 420, nowUnix: Self.nowUnix)
+        #expect(selfColl.linkabilityRisk == .high && selfColl.requiresExplicitAck)
+        #expect(selfColl.factors.contains { $0.id == "self-address-collision" })
+        #expect(selfColl.factors.contains { $0.id == "own-deposit-5pct" })
+        #expect(selfColl.factors.contains { $0.id == "cooldown-too-soon" })
+        #expect(selfColl.factors.contains { $0.id == "jagged-full-exit" })
+        #expect(selfColl.factors.contains { $0.id == "cross-depositor-merge" })
+        let persona = ShieldedPoolAdvisor.evaluate(
+            isPrivacyPoolsV2: true, isDeposit: false, usesRelayerOrBroadcaster: true, tokenSymbol: "USDC", amountDecimal: "100",
+            poolSnapshot: Self.freshPoolSnapshot(), recipientAddress: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            knownPersonas: [.init(label: "Taskmarket · Base", address: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")], viaTor: true, nowUnix: Self.nowUnix)
+        #expect(persona.requiresExplicitAck && persona.factors.contains { $0.id == "persona-collision" })
+        let ethSnap = try #require(ShieldedPoolAdvisor.snapToCleanBucket(amountDecimal: "0.0378142", tokenSymbol: "ETH", snapshot: nil))
+        #expect(ethSnap.suggestedAmount == "0.01" && ethSnap.remainderText == "0.0278 ETH")
+        let sched = try #require(ShieldedPoolAdvisor.planOfflineSchedule(totalDecimal: "362.45", tokenSymbol: "USDC", snapshot: nil, seedUnix: Self.nowUnix))
+        #expect(sched.legs.map(\.amount) == ["250", "100", "10"] && sched.remainderText == "2.45 USDC")
     }
 }

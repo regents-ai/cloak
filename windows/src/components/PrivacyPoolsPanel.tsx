@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Clock, Download, Loader2, Lock, RefreshCw, Send, ShieldCheck, Wrench } from "lucide-react";
 import { StatusPill } from "./Controls";
-import { AlertBanner, FormRow, MetricStrip, SectionCard, ShowMoreFooter, SubtlePanel, TechnicalErrorBanner, useQuoteCountdown } from "./primitives";
+import { AlertBanner, FormRow, MetricStrip, PrivacyHintsList, SectionCard, ShowMoreFooter, SubtlePanel, TechnicalErrorBanner, useQuoteCountdown } from "./primitives";
 import { PoolExplorerSection } from "./PoolExplorerSection";
 import { ShieldedTxStepModal } from "./ShieldedWalletActionModal";
 import type {
   PoolStatsResponseDto, PrivacyPoolsExecutedReplyDto, PrivacyPoolsLiveStateDto, PrivacyPoolsOpKind,
   PrivacyPoolsPreparedPlanDto, PrivacyPoolsRouteDto, ShieldedWalletNetwork, TransportMode,
 } from "../types/shieldedWallet";
-import { isQuoteExpired, shortShieldedAddress } from "../lib/shieldedWallet";
+import { evaluatePrivacyHints, isQuoteExpired, parseShieldedAmount, shortShieldedAddress } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import { errText, formatCountdown, formatDecimalString } from "../lib/format";
 import { useAsyncAction, useKeyedAsync, useTauriEvent } from "../lib/hooks";
@@ -24,17 +24,18 @@ const routeSymbol = (r: PrivacyPoolsRouteDto) => r.symbol ?? r.externalSymbol ??
 const routeLabel = (r: PrivacyPoolsRouteDto) => { const s = routeSymbol(r), sh = r.shareSymbol ?? r.share_symbol; return sh ? `${s} (yield-wrapped ${sh})` : `${s} (direct pool)`; };
 
 export function PrivacyPoolsPanel({
-  network, transportMode, onlineAllowed, sidecarVerified, canSend, syncing = false, syncSeq = 0, onSwitchNetwork, onAnnounce,
+  network, transportMode, onlineAllowed, sidecarVerified, canSend, ownDepositAddress = null, syncing = false, syncSeq = 0, onSwitchNetwork, onAnnounce,
 }: {
   network: ShieldedWalletNetwork; transportMode: TransportMode; onlineAllowed: boolean;
-  sidecarVerified: boolean; canSend: boolean; syncing?: boolean; syncSeq?: number; onSwitchNetwork: (net: ShieldedWalletNetwork) => void; onAnnounce: (msg: string) => void;
+  sidecarVerified: boolean; canSend: boolean; ownDepositAddress?: string | null; syncing?: boolean; syncSeq?: number; onSwitchNetwork: (net: ShieldedWalletNetwork) => void; onAnnounce: (msg: string) => void;
 }) {
   const [state, setState] = useState<PrivacyPoolsLiveStateDto | null>(null), [poolStats, setPoolStats] = useState<PoolStatsResponseDto | null>(null);
   const [loading, setLoading] = useState(false), [loadingPoolStats, setLoadingPoolStats] = useState(false);
   const [artifactProg, setArtifactProg] = useState<{ circuit: string; done: number; total: number } | null>(null);
   const [stepLabel, setStepLabel] = useState<string | null>(null), [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [opModal, setOpModal] = useState<{ kind: PrivacyPoolsOpKind; asset?: string; amount?: string; noteCommitment?: string } | null>(null);
-  const [form, setForm] = useState({ asset: "ETH", amount: "", recipient: "", preferYield: false, ragequitAck: false });
+  const [form, setForm] = useState({ asset: "ETH", amount: "", recipient: "", preferYield: false, ragequitAck: false, riskAck: false });
+  const [allocFresh, setAllocFresh] = useState(false);
   const [plan, setPlan] = useState<PrivacyPoolsPreparedPlanDto | null>(null), [executed, setExecuted] = useState<PrivacyPoolsExecutedReplyDto | null>(null);
   const [notesLimit, setNotesLimit] = useState(50), [inFlightLimit, setInFlightLimit] = useState(50);
   const id = useId(), refreshLockRef = useRef(createRefreshLock()), syncingRef = useRef(syncing);
@@ -46,6 +47,7 @@ export function PrivacyPoolsPanel({
     if (!opModal) return;
     if (!form.amount.trim()) throw new Error("Enter an amount greater than zero.");
     if (OP_META[opModal.kind].needsRcpt && !form.recipient.trim()) throw new Error("Enter a destination address.");
+    if (opModal.kind === "relayed_withdraw" && ppNeedsRiskAck && !form.riskAck) throw new Error("Acknowledge the high linkability risk warning (or adjust amount / recipient) before reviewing.");
     setPlan(await shieldedWalletIpc.privacyPoolsPrepare({ kind: opModal.kind, assetSymbol: form.asset, amountDecimal: form.amount.trim(), recipient: form.recipient.trim() || null, noteCommitment: opModal.noteCommitment ?? null, preferYieldRoute: form.preferYield }));
   });
   const execAct = useAsyncAction(async () => {
@@ -83,9 +85,18 @@ export function PrivacyPoolsPanel({
 
   const routes = state?.routes ?? [], routeSymbols = useMemo(() => { const s = Array.from(new Set(routes.map(routeSymbol))); return s.length ? s : ["ETH", "USDC"]; }, [routes]);
   const openOp = (kind: PrivacyPoolsOpKind, o?: { asset?: string; amount?: string; noteCommitment?: string }) => {
-    setOpModal({ kind, ...o }); setForm({ asset: o?.asset ?? routeSymbols[0] ?? "ETH", amount: o?.amount ?? "", recipient: "", preferYield: false, ragequitAck: false });
+    setOpModal({ kind, ...o }); setForm({ asset: o?.asset ?? routeSymbols[0] ?? "ETH", amount: o?.amount ?? "", recipient: "", preferYield: false, ragequitAck: false, riskAck: false });
     setPlan(null); setExecuted(null); setStepLabel(null); prepareAct.clearError(); execAct.clearError();
   };
+  const ppHints = useMemo(() => {
+    if (!opModal) return [];
+    const dec = /^USDC|USDT|DAI$/i.test(form.asset) ? 6 : 18, parsed = parseShieldedAmount(form.amount, dec);
+    const kind = opModal.kind === "deposit" ? "deposit" : opModal.kind === "private_transfer" ? "send" : "withdraw";
+    const availStr = state?.spendableByAsset?.[form.asset], availP = availStr ? parseShieldedAmount(availStr, dec) : null;
+    const recentAct = (state?.notes ?? []).map((n) => ({ id: n.commitment, timestamp: new Date((((n as { createdAtUnix?: number }).createdAtUnix ?? 0)) * 1000).toISOString(), kind: "deposit" as const, token: null, symbol: n.assetSymbol, amountUnits: parseShieldedAmount(n.amountDecimal, /^USDC|USDT|DAI$/i.test(n.assetSymbol) ? 6 : 18).units ?? "0", decimals: /^USDC|USDT|DAI$/i.test(n.assetSymbol) ? 6 : 18, feeUnits: null, status: "confirmed" as const, blockNumber: null, counterparty: null, txHash: n.depositTxHash ?? null, memo: null }));
+    return evaluatePrivacyHints({ kind, symbol: form.asset, decimals: dec, amountUnits: parsed.ok ? parsed.units ?? null : null, transportMode, buckets: (poolStats ?? state?.poolStats)?.buckets ?? [], recentActivity: recentAct, notes: [], recipientAddress: opModal.kind === "relayed_withdraw" ? form.recipient : null, ownDepositAddress, availableBalanceUnits: kind === "withdraw" && availP?.ok ? availP.units ?? null : null, usesRelayer: opModal.kind !== "ragequit_public_exit", isRagequit: opModal.kind === "ragequit_public_exit", aspLeafCount: state?.aspLeafCount ?? null });
+  }, [opModal, form.asset, form.amount, form.recipient, state, poolStats, transportMode, ownDepositAddress]);
+  const ppNeedsRiskAck = ppHints.some((h) => h.requiresAck);
   const runOp = (kind: "prewarm" | "sync" | "reconcile", fn: () => Promise<PrivacyPoolsLiveStateDto>, msg: string) => {
     const seq = refreshLockRef.current.bump();
     return void panelOp.run(kind, async () => {
@@ -185,8 +196,10 @@ export function PrivacyPoolsPanel({
             slot: <>
               <FormRow label="Asset" htmlFor={`${id}-asset`}><select id={`${id}-asset`} className="cloak-input w-full" value={form.asset} onChange={(e) => setForm((f) => ({ ...f, asset: e.target.value }))}>{routeSymbols.map((s) => { const m = routes.find((r) => routeSymbol(r) === s); return <option key={s} value={s}>{m ? routeLabel(m) : s}</option>; })}</select></FormRow>
               <FormRow label={`Amount (${form.asset})`} htmlFor={`${id}-amt`}><input id={`${id}-amt`} type="text" inputMode="decimal" autoComplete="off" value={form.amount} onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value }))} placeholder="0.01" className="cloak-input w-full font-mono-cloak tabular-nums" /></FormRow>
-              {OP_META[opModal.kind].needsRcpt && <FormRow label="Recipient address" htmlFor={`${id}-rcpt`}><input id={`${id}-rcpt`} type="text" autoComplete="off" value={form.recipient} onChange={(e) => setForm((f) => ({ ...f, recipient: e.target.value }))} placeholder="0x…" className="cloak-input w-full font-mono-cloak text-[12.5px]" /></FormRow>}
+              {OP_META[opModal.kind].needsRcpt && <FormRow label="Recipient address" htmlFor={`${id}-rcpt`} actions={opModal.kind === "relayed_withdraw" && <button type="button" disabled={allocFresh} className="text-[12px] font-medium underline underline-offset-2 cursor-pointer text-sec" onClick={() => { setAllocFresh(true); void shieldedWalletIpc.allocateEphemeralRecipient("ppv2_withdraw").then((e) => setForm((f) => ({ ...f, recipient: e.address }))).catch((err) => setErrorMsg(errText(err))).finally(() => setAllocFresh(false)); }}>{allocFresh ? "Deriving…" : "Fresh address"}</button>}><input id={`${id}-rcpt`} type="text" autoComplete="off" value={form.recipient} onChange={(e) => setForm((f) => ({ ...f, recipient: e.target.value }))} placeholder="0x…" className="cloak-input w-full font-mono-cloak text-[12.5px]" /></FormRow>}
               {routes.some((r) => r.kind === "yieldShareWrapped" && routeSymbol(r) === form.asset) && <label className="flex items-center gap-2 text-[12.5px] cursor-pointer"><input type="checkbox" checked={form.preferYield} onChange={(e) => setForm((f) => ({ ...f, preferYield: e.target.checked }))} /><span>Prefer yield-wrapped pool route when available</span></label>}
+              <PrivacyHintsList hints={ppHints} title="Privacy Guardrails" onSelectAmount={opModal.kind === "ragequit_public_exit" ? undefined : (a) => setForm((f) => ({ ...f, amount: a }))} />
+              {opModal.kind === "relayed_withdraw" && ppNeedsRiskAck && <label className="flex items-start gap-2 text-[12px] text-err cursor-pointer"><input type="checkbox" className="mt-0.5" checked={form.riskAck} onChange={(e) => setForm((f) => ({ ...f, riskAck: e.target.checked }))} /><span>I understand this exit has high on-chain linkability risk and still want to proceed.</span></label>}
             </>,
           }}
         />

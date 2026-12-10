@@ -299,6 +299,10 @@ struct TaskmarketView: View {
                 Text("Tags (comma-separated)").font(.caption2).foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     TextField("", text: $store.postTags, prompt: Text("data-cleaning, json-extraction")).labelsHidden().textFieldStyle(.roundedBorder)
+                    Button {
+                        ShieldedWallet.shared.pendingPrivateFund = .init(network: .base, target: "taskmarket_requester")
+                        AppDelegate.current?.showShieldedWallet()
+                    } label: { Label("Fund Privately…", systemImage: "lock.shield") }.controlSize(.small).fixedSize().tip("Fund a fresh zero-ETH Base requester address directly from Privacy Pools v2 over Tor so bounties stay unlinkable to your personal EOA.")
                     Button("Post a Task…") { store.postChain = net; Task { await store.submitPostTaskDraft() } }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(store.postDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || rewardMicro == 0 || durSecs == nil || store.isBusy).accessibilityIdentifier("cloak.taskmarket.postTaskButton")
                 }
             }

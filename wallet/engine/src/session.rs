@@ -147,6 +147,10 @@ impl Session {
                 let req: SweepEphemeralRequest = parse(line)?;
                 self.wallet()?.sweep_ephemeral(req.address_index, report).await.map(Reply::SweepEphemeral)
             }
+            Op::AllocateEphemeralRecipient => {
+                let req: crate::protocol::AllocateEphemeralRecipientRequest = parse(line)?;
+                self.wallet()?.allocate_ephemeral_recipient(&req).map(Reply::AllocatedEphemeral)
+            }
             Op::PrivacyAudit => self
                 .wallet()?
                 .privacy_audit()
@@ -1718,6 +1722,24 @@ impl Wallet {
             heartbeat_seconds,
             round_id: Some(reading.round_id.to_string()),
         }
+    }
+
+    fn allocate_ephemeral_recipient(
+        &mut self,
+        req: &crate::protocol::AllocateEphemeralRecipientRequest,
+    ) -> Result<crate::protocol::AllocatedEphemeralResponse, Failure> {
+        let main_eoa = self.sender()?.address();
+        let (idx, signer) = self.next_fresh_ephemeral(main_eoa, None, "allocate ephemeral")?;
+        let addr = signer.address();
+        let checksummed = addr.to_checksum(None);
+        let purpose = req.purpose.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("withdraw").to_owned();
+        let label = req.destination_label.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&purpose).to_owned();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        self.meta.used_ephemeral_addresses.push(format!("{addr:#x}"));
+        self.meta.next_ephemeral_index = self.meta.next_ephemeral_index.max(idx.saturating_add(1));
+        self.push_ephemeral_vault(idx, checksummed.clone(), label, self.network.chain_id(), String::new(), "0".into(), String::new(), String::new(), None, now);
+        self.persist_metadata_if_saved()?;
+        Ok(crate::protocol::AllocatedEphemeralResponse { address_index: idx, address: checksummed, purpose })
     }
 
     fn next_fresh_ephemeral(

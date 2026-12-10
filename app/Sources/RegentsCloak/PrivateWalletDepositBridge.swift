@@ -58,23 +58,19 @@ struct SendToPrivateWalletSheet: View {
     let supervisor: Supervisor = Launch.supervisor
     @State private var rail: PrivateDepositRailChoice = PrivateDepositRailChoice.saved; @State private var selectedSourceID = ""; @State private var asset = "USDC"; @State private var amountText = ""; @State private var useGaslessEthPPv2 = false
     @State private var busy = false; @State private var statusMessage: String?; @State private var errorMessage: String?; @State private var completedTxRef: String?; @State private var completedShield: ShieldedWallet.PendingShieldDeposit?
+    @State private var freshDarkbloomDest: String?; @State private var allocatingDarkbloom = false
 
-    private static let usdcBuckets: [Double] = [5, 10, 25, 50, 100, 250, 500], ethBuckets: [Double] = [0.01, 0.05, 0.1, 0.25, 0.5, 1.0]
     private var activeSource: CloakFundedSourceWallet? { fundedStore.allSources.first(where: { $0.id == selectedSourceID }) ?? fundedStore.allSources.first(where: { $0.kind == initialSourceKind }) ?? fundedStore.allSources.first }
-    private var gasSponsorSource: CloakFundedSourceWallet? { guard let src = activeSource, !src.hasBaseEthGas else { return nil }; return fundedStore.allSources.first { $0.kind != .darkbloom && $0.id != src.id && $0.hasBaseEthGas && $0.address?.caseInsensitiveCompare(src.address ?? "") != .orderedSame } }
-    private var needsGaslessFallback: Bool { rail == .privacyPoolsV2 && asset == "USDC" && activeSource != nil && activeSource?.kind != .darkbloom && activeSource?.hasBaseEthGas == false && gasSponsorSource == nil }
+    private var needsGaslessFallback: Bool { rail == .privacyPoolsV2 && asset == "USDC" && activeSource != nil && activeSource?.kind != .darkbloom && activeSource?.hasBaseEthGas == false }
     private var willUseRelayPermit: Bool { rail == .railgun || (needsGaslessFallback && useGaslessEthPPv2) }
     private var profileAllowed: Bool { settings.securityProfile != .localOnly }
     private var torReady: Bool { settings.tokenTor && !shielded.allowDirectWithoutTor && supervisor.phase == .running && supervisor.torSocket != nil }
     private var privateDest: String? { if case .ready(let opened) = shielded.phase { return opened.publicAddress }; return nil }
     private var guardsReady: Bool { profileAllowed && torReady && settings.anonFundsTermsAccepted && privateDest != nil }
-    private var privacyBucketHint: (suggested: String, remainder: String?)? {
-        guard let val = Double(amountText.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "$", with: "")), val > 0 else { return nil }
-        let isEth = rail == .privacyPoolsV2 && asset == "ETH", buckets = isEth ? Self.ethBuckets : Self.usdcBuckets
-        if buckets.contains(where: { abs($0 - val) < (isEth ? 0.00001 : 0.001) }) { return nil }
-        guard let best = buckets.last(where: { $0 <= val }) else { return nil }
-        let rem = val - best
-        return (String(format: "%.2f", best), rem > (isEth ? 0.0001 : 0.005) ? (isEth ? String(format: "%.4f ETH", rem) : String(format: "$%.2f", rem)) : nil)
+    private var activePoolSnap: PoolAnonymitySnapshot? { rail == .privacyPoolsV2 ? (shielded.privacyPoolsPoolSnapshot ?? shielded.privacyPoolsState?.poolStats) : shielded.poolSnapshot }
+    private var privacyBucketHint: CleanBucketSnap? {
+        let sym = (rail == .privacyPoolsV2 && asset == "ETH") ? "ETH" : "USDC"
+        return ShieldedPoolAdvisor.snapToCleanBucket(amountDecimal: amountText.replacingOccurrences(of: "$", with: ""), tokenSymbol: sym, snapshot: activePoolSnap, isExit: false)
     }
 
     var body: some View {
@@ -100,10 +96,9 @@ struct SendToPrivateWalletSheet: View {
                             LabeledContent("Available") { Text(src.balanceSummary).font(.callout.weight(.semibold)).monospacedDigit() }
                             if rail == .privacyPoolsV2 { LabeledContent("Asset") { Picker("Asset", selection: $asset) { Text("Base USDC").tag("USDC"); Text("Base ETH").tag("ETH") }.pickerStyle(.segmented).labelsHidden().frame(width: 210) } }
                             else { LabeledContent("Bridge route") { Text("Base USDC → Ethereum ETH (gasless EIP-3009 over Tor)").font(.caption).foregroundStyle(.secondary) } }
-                            if let sp = gasSponsorSource, rail == .privacyPoolsV2, asset == "USDC" { Label("$0 Base ETH in \(src.label) — Cloak will gas-sponsor EIP-3009 via \(sp.label) over Tor.", systemImage: "bolt.shield.fill").font(.caption).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
-                            else if needsGaslessFallback { Toggle(isOn: $useGaslessEthPPv2) { VStack(alignment: .leading, spacing: 2) { Text("Gasless Tor Permit ($0 Base ETH needed)").font(.callout.weight(.medium)); Text("\(src.label) has 0 Base ETH for L2 gas. Bridge Base USDC → Ethereum ETH via gasless EIP-3009 permit over Tor and shield in Privacy Pools v2 on Ethereum.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }.toggleStyle(.switch) }
+                            if needsGaslessFallback { Toggle(isOn: $useGaslessEthPPv2) { VStack(alignment: .leading, spacing: 2) { Text("Gasless Tor Permit ($0 Base ETH needed)").font(.callout.weight(.medium)); Text("\(src.label) has 0 Base ETH for L2 gas. Cross-wallet gas sponsoring is disabled to keep Work and Cloud addresses unlinkable — bridge gaslessly via EIP-3009 over Tor instead.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }.toggleStyle(.switch) }
                             LabeledContent("Amount (\(rail == .railgun ? "USDC" : asset))") { HStack(spacing: 6) { TextField("", text: $amountText, prompt: Text(asset == "ETH" && rail == .privacyPoolsV2 ? "0.05" : "10.00")).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 110); Button("50%") { fillFraction(0.5, from: src) }.controlSize(.small); Button("Max") { fillFraction(1.0, from: src) }.controlSize(.small) } }
-                            if let hint = privacyBucketHint { HStack(spacing: 8) { Label("Unique amount reduces anonymity set.", systemImage: "eye.trianglebadge.exclamationmark").font(.caption).foregroundStyle(.orange); Spacer(); Button("Round to \(rail == .privacyPoolsV2 && asset == "ETH" ? "\(hint.suggested) ETH" : "$\(hint.suggested)")\(hint.remainder.map { " (leave \($0))" } ?? "")") { amountText = hint.suggested }.buttonStyle(.cloakPush).controlSize(.mini) } }
+                            if let hint = privacyBucketHint { HStack(spacing: 8) { Label("Unique amount reduces anonymity set.", systemImage: "eye.trianglebadge.exclamationmark").font(.caption).foregroundStyle(.orange); Spacer(); Button("Snap to \(hint.suggestedAmount) \(rail == .privacyPoolsV2 && asset == "ETH" ? "ETH" : "USDC")\(hint.remainderText.map { " (leave \($0))" } ?? "")") { amountText = hint.suggestedAmount }.buttonStyle(.cloakPush).controlSize(.mini) } }
                         } else { Text("Create or fund a Work or Cloud Base wallet first.").font(.caption).foregroundStyle(.secondary) }
                     }
                 }
@@ -123,9 +118,17 @@ struct SendToPrivateWalletSheet: View {
 
     private var darkbloomGuideRow: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Darkbloom payouts accrue on console.darkbloom.dev. Withdraw a round amount to your Cloak Private Funds 0x address above (Base for Privacy Pools v2, or Ethereum for RAILGUN), then shield over Tor.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Darkbloom payouts accrue on console.darkbloom.dev. Derive a fresh one-time deposit address below (so Darkbloom node earnings never cluster with Taskmarket or personal deposits), withdraw a round bucket amount, then shield over Tor.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let addr = freshDarkbloomDest { LabeledContent("Fresh Darkbloom payout 0x") { ShieldedWalletAddress(address: addr, sensitive: false, copyLabel: "Copy fresh Darkbloom address") } }
             HStack(spacing: 8) {
-                if let dest = privateDest { ShieldedCopyButton(text: dest, sensitive: false, label: "Copy Private 0x Address") }
+                Button(allocatingDarkbloom ? "Deriving…" : (freshDarkbloomDest == nil ? "Fresh Payout Address" : "New Address")) {
+                    allocatingDarkbloom = true
+                    Task {
+                        defer { allocatingDarkbloom = false }
+                        do { freshDarkbloomDest = try await shielded.allocateEphemeralRecipient(purpose: "darkbloom_payout").address }
+                        catch { errorMessage = ShieldedWallet.message(for: error) }
+                    }
+                }.controlSize(.small).disabled(!guardsReady || allocatingDarkbloom)
                 Button { NSWorkspace.shared.open(URL(string: "https://console.darkbloom.dev/")!) } label: { Label("Open Darkbloom Payouts", systemImage: "arrow.up.right.square") }.controlSize(.small)
                 Button("Open Private Funds") { closeAndOpenPrivate(prefill: .init(rail: rail, network: rail == .privacyPoolsV2 ? .base : .ethereum, symbol: "USDC", amount: "")) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!guardsReady)
             }
@@ -149,18 +152,20 @@ struct SendToPrivateWalletSheet: View {
         let keyHex: String?; do { keyHex = try Self.loadSourceKeyHex(src.kind) } catch { errorMessage = "Could not read \(src.label) key from Keychain."; return }
         if !useRelay {
             guard let atomic = parseAtomic(amountText, decimals: selAsset == "ETH" ? 18 : 6) else { errorMessage = "Enter a valid positive \(selAsset) amount."; return }
-            let sponsorHex: String? = gasSponsorSource.flatMap { try? Self.loadSourceKeyHex($0.kind) }
             do {
-                let r: TMBaseTorTransferReceipt = try await Task.detached(priority: .userInitiated) { struct P: Encodable { let dataDir: String; let chainId: UInt64; let to, asset, amountAtomic, securityProfile, torSocksUnixPath: String; let privateKeyHex, gasSponsorPrivateKeyHex: String? }; return try CloakFFI.invoke("taskmarket.base_transfer_tor", params: P(dataDir: dir, chainId: 8453, to: dest, asset: selAsset, amountAtomic: atomic, securityProfile: profile, torSocksUnixPath: torSock, privateKeyHex: keyHex, gasSponsorPrivateKeyHex: sponsorHex)) }.value
-                completedTxRef = r.txHash; completedShield = .init(rail: .privacyPoolsV2, network: .base, symbol: selAsset, amount: amountText)
-                statusMessage = r.gasSponsoredBy != nil ? "Sent \(amountText) Base \(selAsset) gaslessly over Tor (sponsored). Click below to auto-fill Privacy Pools v2 deposit." : "Sent \(amountText) Base \(selAsset) over Tor. Click below to auto-fill Privacy Pools v2 deposit."; await fundedStore.refresh()
+                let r: TMBaseTorTransferReceipt = try await Task.detached(priority: .userInitiated) { struct P: Encodable { let dataDir: String; let chainId: UInt64; let to, asset, amountAtomic, securityProfile, torSocksUnixPath: String; let privateKeyHex: String? }; return try CloakFFI.invoke("taskmarket.base_transfer_tor", params: P(dataDir: dir, chainId: 8453, to: dest, asset: selAsset, amountAtomic: atomic, securityProfile: profile, torSocksUnixPath: torSock, privateKeyHex: keyHex)) }.value
+                let cleanAmt = ShieldedPoolAdvisor.snapToCleanBucket(amountDecimal: amountText, tokenSymbol: selAsset, snapshot: activePoolSnap)?.suggestedAmount ?? amountText
+                completedTxRef = r.txHash; completedShield = .init(rail: .privacyPoolsV2, network: .base, symbol: selAsset, amount: cleanAmt)
+                statusMessage = "Sent \(amountText) Base \(selAsset) over Tor. Wait before shielding if desired; deposit pre-snaps to \(cleanAmt) \(selAsset) for bucket privacy."; await fundedStore.refresh()
             } catch { errorMessage = error.localizedDescription }
         } else {
             guard let micros = BridgeAsset.baseUSDC.parseStablecoinMicros(amountText) else { errorMessage = "Enter a valid positive USDC amount."; return }
             do {
                 let r: TMRelayBasePermitReceipt = try await Task.detached(priority: .userInitiated) { struct P: Encodable { let dataDir, to, destinationAsset, securityProfile, torSocksUnixPath: String; let amountMicroUsd: UInt64; let privateKeyHex: String? }; return try CloakFFI.invoke("taskmarket.relay_base_permit_tor", params: P(dataDir: dir, to: dest, destinationAsset: "ETH", securityProfile: profile, torSocksUnixPath: torSock, amountMicroUsd: micros, privateKeyHex: keyHex)) }.value
-                completedTxRef = r.requestId; completedShield = .init(rail: rail, network: .ethereum, symbol: "ETH", amount: r.amountOutFormatted)
-                statusMessage = "Bridged \(amountText) Base USDC → ~\(r.amountOutFormatted) ETH on Ethereum gaslessly over Tor ($0 Base ETH). Click below to auto-fill \(rail.shortTitle) deposit."; await fundedStore.refresh()
+                let snapped = ShieldedPoolAdvisor.snapToCleanBucket(amountDecimal: r.amountOutFormatted, tokenSymbol: "ETH", snapshot: activePoolSnap)
+                let cleanEth = snapped?.suggestedAmount ?? r.amountOutFormatted
+                completedTxRef = r.requestId; completedShield = .init(rail: rail, network: .ethereum, symbol: "ETH", amount: cleanEth)
+                statusMessage = "Bridged \(amountText) Base USDC → ~\(r.amountOutFormatted) ETH gaslessly over Tor ($0 Base ETH). Auto-snapped shield target to clean bucket \(cleanEth) ETH to avoid jagged-amount matching."; await fundedStore.refresh()
             } catch { errorMessage = error.localizedDescription }
         }
     }

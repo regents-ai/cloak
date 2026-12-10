@@ -137,15 +137,33 @@ private struct WalletForm: View {
             case .swap:
                 if !wallet.network.hasRailgunPool { baseRailgunUnavailableForm(feature: "Private swaps") }
                 else if opened.canSend {
-                    // `ShieldedWallet.executePrivateSwap` enforces Touch ID directly.
-                    ShieldedPrivateSwapView(dataSource: wallet.liveDataSource, securityProfile: wallet.securityProfile, ledger: wallet.phase3Ledger, poolSnapshot: wallet.poolSnapshot, recentActivity: wallet.activitySnapshot?.entries ?? [], spendableNotes: wallet.notesSnapshot?.spendableNotes ?? [], transport: wallet.phase2TransportPosture, initialSourceChainId: wallet.network.shieldedChainId, networkHeader: AnyView(ShieldedNetworkSection(wallet: wallet)), onAuthenticateOwner: nil).id(wallet.network)
+                    VStack(spacing: 0) {
+                        if wallet.network != .testChain && wallet.network != .sepolia {
+                            Label("Mainnet RAILGUN swap execution is gated (quote preview only) until the atomic RelayAdapt broadcaster rail ships. Use Privacy Pools v2 Relayed Withdraw for live private exits today.", systemImage: "info.circle")
+                                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+                            Divider()
+                        }
+                        // `ShieldedWallet.executePrivateSwap` enforces Touch ID directly.
+                        ShieldedPrivateSwapView(dataSource: wallet.liveDataSource, securityProfile: wallet.securityProfile, ledger: wallet.phase3Ledger, poolSnapshot: wallet.poolSnapshot, recentActivity: wallet.activitySnapshot?.entries ?? [], spendableNotes: wallet.notesSnapshot?.spendableNotes ?? [], transport: wallet.phase2TransportPosture, initialSourceChainId: wallet.network.shieldedChainId, networkHeader: AnyView(ShieldedNetworkSection(wallet: wallet)), onAuthenticateOwner: nil).id(wallet.network)
+                    }
                 } else { viewOnlyUnavailableForm(feature: "Private swaps") }
             case .fundAI:
-                if !wallet.network.hasRailgunPool { baseRailgunUnavailableForm(feature: "Private AI funding") }
+                if wallet.network == .base && opened.canSend {
+                    ShieldedPPv2CloudWorkFunderView(wallet: wallet, opened: opened).id(wallet.network)
+                } else if !wallet.network.hasRailgunPool { baseRailgunUnavailableForm(feature: "Private AI funding") }
                 else if opened.canSend {
                     VStack(spacing: 0) {
-                        // `ShieldedWallet.executePrivateAIFunding` enforces Touch ID directly.
-                        ShieldedFundPrivateAIView(dataSource: wallet.liveDataSource, securityProfile: wallet.securityProfile, ledger: wallet.phase3Ledger, knownPublicEOAs: Set([opened.publicAddress].compactMap { $0 }), sourceChainId: wallet.network.shieldedChainId, networkHeader: AnyView(ShieldedNetworkSection(wallet: wallet)), suggestedDestination: { await wallet.suggestedAIDestinationAddress(for: $0) }, onAuthenticateOwner: nil).id(wallet.network)
+                        if wallet.network == .ethereum {
+                            ShieldedPPv2CloudWorkFunderView(wallet: wallet, opened: opened).id(wallet.network)
+                        } else {
+                            if wallet.network != .testChain && wallet.network != .sepolia {
+                                Label("Mainnet RAILGUN AI execution is gated (quote preview only) until gasless broadcasters ship. Switch to Base or Ethereum for live Privacy Pools v2 funding.", systemImage: "info.circle")
+                                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+                                Divider()
+                            }
+                            // `ShieldedWallet.executePrivateAIFunding` enforces Touch ID directly.
+                            ShieldedFundPrivateAIView(dataSource: wallet.liveDataSource, securityProfile: wallet.securityProfile, ledger: wallet.phase3Ledger, knownPublicEOAs: Set([opened.publicAddress].compactMap { $0 }), sourceChainId: wallet.network.shieldedChainId, networkHeader: AnyView(ShieldedNetworkSection(wallet: wallet)), suggestedDestination: { await wallet.suggestedAIDestinationAddress(for: $0) }, onAuthenticateOwner: nil).id(wallet.network)
+                        }
                         Divider()
                         HStack(spacing: 10) {
                             let n = wallet.ephemeralVaults.count
@@ -156,6 +174,10 @@ private struct WalletForm: View {
                     }.task { do { _ = try await wallet.loadEphemeralVaults(); ephemeralVaultsError = nil } catch { ephemeralVaultsError = "Couldn't read ephemeral vaults: \(error.localizedDescription)" } }
                 } else { viewOnlyUnavailableForm(feature: "Private AI funding") }
             }
+        }
+        .onChange(of: wallet.pendingPrivateFund, initial: true) { _, req in
+            guard let req else { return }
+            wallet.network = req.network; selectedTab = .fundAI
         }
         .onChange(of: wallet.pendingShieldDeposit, initial: true) { _, req in
             guard let req else { return }
