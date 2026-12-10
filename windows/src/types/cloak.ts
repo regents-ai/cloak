@@ -140,7 +140,7 @@ export interface BridgeTransferRecordDto extends BridgeAmounts { status: string;
 export interface UnfilteredAdapterDto { id: string; repo: string; totalBytes: number; downloadedBytes: number; installed: boolean; }
 export interface GgufModelStatusDto {
   id: string; name: string; role: string; quant: string; repo: string; filename: string; downloadGb: number; workingMemoryGb: number; needsMemoryGb: number;
-  testedContext: string; capabilities: string[]; hasVisionMmproj: boolean; recommended: boolean; installed: boolean; downloadedBytes: number; totalBytes: number;
+  testedContext: string; capabilities: string[]; hasVisionMmproj: boolean; recommended: boolean; installed: boolean; downloadedBytes: number; totalBytes: number; hasPartials?: boolean;
   sha256Prefix: string | null; unfiltered: UnfilteredAdapterDto | null; ggufCapabilities?: string[]; pinned?: boolean; hardwareRecommended?: boolean; isUserOverride?: boolean;
 }
 export interface ModelUpdateInfoDto { modelId: string; repo: string; updateAvailable: boolean; deltaBytes: number; }
@@ -464,6 +464,18 @@ export interface OrbioGatewayModelDto { id: string; name: string; contextLength:
 export interface OrbioPrivateTextResultDto { operationId: string; provider: string; model: string; text: string; reasoning: string | null; receipt: OrbioVerificationReceiptDto; }
 export interface OrbioToolSpecDto { name: string; description: string; category: string; requiresSocialScope: boolean; requiresPublishConsent: boolean; estimatedCostMicroUsd: number | null; }
 export interface OrbioInfraToolSpecDto { name: string; description: string; mutatesRemoteState: boolean; requiresExpiryConsent: boolean; }
+
+export interface SecretsBrokerKeySettingDto { cache_seconds?: number | null; git_signing_only: boolean; }
+export interface SecretsBrokerPolicyDto { host_label: string; op_path: string; allowed_vaults: string[]; ssh_keys: string[]; key_settings: Record<string, SecretsBrokerKeySettingDto>; approval_cache_seconds: number; ssh_approval_max_minutes: number; approval_timeout_seconds: number; error?: string | null; }
+export interface SecretsBrokerApprovalDto { id: string; hosts: string[]; keys: string[]; why: string; secondsLeft: number; }
+export interface SecretsBrokerKnownHostDto { id: string; alias: string; allNames: string[]; keyType: string; fingerprint: string; rawLine: string; }
+export interface SecretsBrokerAuditEntryDto { id: string; ts: string; kind: string; decision: string; host: string; summary: string; detail?: string | null; }
+export interface SecretsBrokerTunnelStateDto { state: "stopped" | "connecting" | "running" | "retrying" | "error"; host?: string | null; id?: string | null; detail?: string | null; }
+export interface SecretsBrokerSnapshotDto {
+  isRunning: boolean; policy: SecretsBrokerPolicyDto; knownHosts: SecretsBrokerKnownHostDto[]; activeApprovals: SecretsBrokerApprovalDto[]; recentAudit: SecretsBrokerAuditEntryDto[];
+  opCliPath: string | null; onePasswordAgentAvailable: boolean; biometricsLabel: string; localCliInstalled: boolean; remoteHost: string; tunnelState: SecretsBrokerTunnelStateDto;
+  secretsSocketPath: string; agentSocketPath: string; baseDir: string; upstreamAgentPath: string; agentInstructionsSnippet: string; statusMessage?: string | null;
+}
 
 export function liveActiveGrants(grants: PermissionGrant[], apps: ConnectedAppDto[], doorPaused: boolean): PermissionGrant[] {
   if (doorPaused) return [];

@@ -65,6 +65,7 @@ pub mod regents_account;
 pub mod remote_mcp;
 pub mod library_archive;
 pub mod scrub_engine;
+pub mod secrets_broker;
 pub mod security_profile;
 pub mod spend_guard;
 pub mod state;
@@ -299,6 +300,10 @@ pub use regents_account::{
     verify_link_poll_signature,
 };
 pub use scrub_engine::{GitHookInstallResult, ScrubEngine, ScrubError, ScrubSecretHit, ScrubTextResult};
+pub use secrets_broker::{
+    KeySetting as SecretsBrokerKeySetting, SecretsBroker, SecretsBrokerApprovalSnapshot,
+    SecretsBrokerAuditEntry, SecretsBrokerKnownHost, SecretsBrokerPolicy,
+};
 pub use security_profile::{
     DoorRoute, NetworkPolicyVerdict, PlatformKind, SecurityProfile, check_provisioning_allowed,
     evaluate_network_policy_verdict,

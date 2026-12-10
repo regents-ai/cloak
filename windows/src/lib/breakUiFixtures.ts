@@ -563,6 +563,17 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
   if (cmd === "taskmarket_action") return handleTaskmarket(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
   if (cmd === "orbio_action") return handleOrbio(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
   if (cmd === "opengradient_action") return handleOpenGradient(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
+  if (cmd === "secrets_broker_action") return {
+    isRunning: cfg.dataset !== "empty", policy: { host_label: "devbox", op_path: "", allowed_vaults: cfg.dataset === "empty" ? [] : ["Agents"], ssh_keys: cfg.dataset === "empty" ? [] : ["devbox-ssh", "git-sign"], key_settings: { "git-sign": { cache_seconds: 900, git_signing_only: true } }, approval_cache_seconds: 0, ssh_approval_max_minutes: 30, approval_timeout_seconds: 60, error: null },
+    knownHosts: cfg.dataset === "empty" ? [] : [{ id: "web01:SHA256:abc", alias: "web01", allNames: ["web01"], keyType: "ssh-ed25519", fingerprint: "SHA256:9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", rawLine: "web01 ssh-ed25519 AAAA" }],
+    activeApprovals: cfg.dataset === "demo" ? [{ id: "a1b2c3", hosts: ["alice@web01"], keys: ["devbox-ssh"], why: "deploy release", secondsLeft: 720 }] : [],
+    recentAudit: cfg.dataset === "empty" ? [] : [{ id: "aud-1", ts: NOW_ISO, kind: "secret", decision: "approved", host: "devbox", summary: "op://Agents/Staging/token", detail: "approved" }],
+    opCliPath: cfg.os === "windows" ? "C:\\Program Files\\1Password CLI\\op.exe" : "/usr/local/bin/op", onePasswordAgentAvailable: true,
+    biometricsLabel: cfg.os === "windows" ? "Windows Hello" : "Linux Polkit", localCliInstalled: true, remoteHost: "devbox", tunnelState: { state: "stopped" },
+    secretsSocketPath: osPath(cfg.os, ".local/share/op-broker/secrets.sock"), agentSocketPath: osPath(cfg.os, ".local/share/op-broker/agent.sock"),
+    baseDir: osPath(cfg.os, ".local/share/op-broker"), upstreamAgentPath: cfg.os === "windows" ? "\\\\.\\pipe\\openssh-ssh-agent" : "~/.1password/agent.sock",
+    agentInstructionsSnippet: "op-remote read --reason \"<reason>\" \"op://Agents/Item/field\"",
+  } satisfies T.SecretsBrokerSnapshotDto as TRes;
   if (cmd === "set_security_profile") { if (args?.profile) { const p = args.profile as T.SecurityProfile; state = { ...state, securityProfile: p, firewallSnapshot: { ...state.firewallSnapshot, securityProfile: p } }; } return structuredClone(state) as TRes; }
   if (cmd === "apply_firewall_preset") { if (args?.preset) state = { ...state, firewallLevel: args.preset as T.FirewallPreset }; return structuredClone(state) as TRes; }
   if (cmd === "update_firewall_rule") { if (args?.patch) state = { ...state, firewallSnapshot: { ...state.firewallSnapshot, ...(args.patch as Partial<T.FirewallSettingsSnapshot>) } }; return structuredClone(state) as TRes; }

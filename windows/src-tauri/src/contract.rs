@@ -222,7 +222,7 @@ pub_dtos!(@f
     struct GgufModelStatusDto {
         id: String, name: String, role: String, quant: String, repo: String, filename: String, download_gb: f64, working_memory_gb: f64,
         needs_memory_gb: u64, tested_context: String, capabilities: Vec<String>, has_vision_mmproj: bool, recommended: bool, installed: bool,
-        downloaded_bytes: u64, total_bytes: u64, local_path: Option<String>, sha256_prefix: Option<String>, unfiltered: Option<UnfilteredAdapterDto>,
+        downloaded_bytes: u64, total_bytes: u64, #[serde(default)] has_partials: bool, local_path: Option<String>, sha256_prefix: Option<String>, unfiltered: Option<UnfilteredAdapterDto>,
         #[serde(default)] gguf_capabilities: Vec<String>, #[serde(default)] pinned: bool, #[serde(default)] hardware_recommended: bool, #[serde(default)] is_user_override: bool,
     }
     struct GgufCatalogSnapshotDto {
@@ -407,7 +407,7 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
             filename: primary.map(|f| f.path.clone()).unwrap_or_default(), download_gb: ((spec.total_bytes as f64 / 1_073_741_824.0) * 10.0).round() / 10.0,
             working_memory_gb: spec.memory_gib, needs_memory_gb: (spec.memory_gib + 6.0).ceil() as u64, tested_context: format!("{}k", (spec.context_tokens / 1024).max(1)),
             capabilities, has_vision_mmproj: spec.has_mmproj, recommended: spec.id == "inkling-2-mini-2.6", installed: status.installed,
-            downloaded_bytes: status.installed_bytes.saturating_add(status.partial_bytes), total_bytes: spec.total_bytes,
+            downloaded_bytes: status.installed_bytes.saturating_add(status.partial_bytes), total_bytes: spec.total_bytes, has_partials: status.has_partials,
             local_path: status.weights_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
             sha256_prefix: primary.filter(|f| !f.sha256.trim().is_empty()).map(|f| f.sha256.chars().take(12).collect()),
             unfiltered: status.unfiltered.as_ref().map(UnfilteredAdapterDto::from),

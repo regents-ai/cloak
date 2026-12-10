@@ -62,7 +62,7 @@ macro_rules! rt_cmds {
 
 mod agent_tasks; mod attachments; mod chat_history; mod clipboard_guard; pub mod contract;
 mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds; mod opengradient;
-mod library; mod local_memory; mod login_item; mod memory; mod near_traces; mod net_telemetry;
+mod library; mod local_memory; mod login_item; mod memory; mod near_traces; mod net_telemetry; mod secrets_broker;
 mod offline_data; mod orbio; mod parity_070; mod phone_companion; mod pins; mod platform_io;
 mod recipes; mod regents_account; mod rewording; mod session_log; mod shielded_hw;
 mod shielded_phase3; mod shielded_wallet; mod supertonic; mod trust_proofs;
@@ -327,7 +327,7 @@ fn build_custom_override_model_dto(ov: &UserModelOverride, path: &Path, pinned: 
         role: "specialist".into(), quant: "Custom GGUF".into(), repo: "local/models.user.toml".into(), filename, download_gb,
         working_memory_gb, needs_memory_gb: (working_memory_gb + 6.0).ceil() as u64, tested_context: format!("{}k", (ctx / 1024).max(1)),
         capabilities: vec!["Custom override".into()], has_vision_mmproj: gguf_capabilities.iter().any(|c| c == "vision"),
-        recommended: false, installed, downloaded_bytes: if installed { total_bytes } else { 0 }, total_bytes,
+        recommended: false, installed, downloaded_bytes: if installed { total_bytes } else { 0 }, total_bytes, has_partials: false,
         local_path: Some(path.to_string_lossy().into_owned()), sha256_prefix: None, unfiltered: None, gguf_capabilities,
         pinned: pinned || ov.pinned, hardware_recommended: false, is_user_override: true,
     }
@@ -1419,6 +1419,7 @@ async fn set_security_profile(profile: SecurityProfile, app: AppHandle, runtime:
     if !updated.security_profile().allows_near() { runtime.trust_state.clear_checks(); }
     runtime.save_config_and_sync(&updated)?;
     if !updated.security_profile().allows_any_cloud() {
+        if let Some(sb) = app.try_state::<Arc<secrets_broker::SecretsBrokerManager>>() { sb.on_profile_changed(false); }
         if let Some(c) = app.try_state::<Arc<Control>>() { c.force_local_only().await; return Ok(runtime.snapshot()); }
         let rt = Arc::clone(&runtime);
         let _ = tokio::task::spawn_blocking(move || { let _ = rt.stop_tor_daemon_internal(); let _ = rt.stop_zkapi_vm_internal(); }).await;
@@ -2964,7 +2965,8 @@ async fn run_download(app: &AppHandle, runtime: &CloakRuntime, id: &str, name: &
             let _ = app_p.emit(EVENT_MODEL_DOWNLOAD_PROGRESS, ModelDownloadProgressEvent { model_id: p.model_id, file_name: p.file_path, downloaded_bytes: p.overall_bytes_downloaded, total_bytes: p.overall_total_bytes, percent: pct, phase: phase.into(), message });
         }
     });
-    match tokio::select! { r = download => Ok(r), Ok(stop) = stop_rx => { cancel.store(true, Ordering::SeqCst); Err(stop) } } {
+    tokio::pin!(download);
+    match tokio::select! { r = &mut download => Ok(r), Ok(stop) = stop_rx => { cancel.store(true, Ordering::SeqCst); let _ = tokio::time::timeout(Duration::from_secs(2), &mut download).await; Err(stop) } } {
         Err(stop) => {
             if stop == DownloadStop::Cancel { let (dir, id_s) = (models_dir.clone(), id.to_string()); tokio::task::spawn_blocking(move || delete_model_files(&dir, &id_s)).await?.map_err(logged("model", AppError::Model))?; }
             let (phase, msg, kept) = match stop { DownloadStop::Pause => ("paused", format!("Paused {name}"), on_disk()), DownloadStop::Cancel => ("cancelled", format!("Cancelled {name}"), 0) };
@@ -3924,6 +3926,7 @@ fn save_pinned_app_choice(app: &AppHandle, item_id: &str) {
     emit_snapshot(app, &rt);
 }
 fn shutdown_app_resources(app: &AppHandle, cancel_imports: bool) {
+    if let Some(sb) = app.try_state::<Arc<secrets_broker::SecretsBrokerManager>>() { sb.shutdown(); }
     if let Some(w) = app.try_state::<Arc<shielded_wallet::ShieldedWalletManager>>() { w.stop_session_blocking(); }
     if let Some(z) = app.try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session_blocking(); }
     if let Some(o) = app.try_state::<offline_data::OfflineData>() { o.cancel_all(); }
@@ -3974,6 +3977,7 @@ pub fn run() {
     let shielded_wallet = Arc::new(shielded_wallet::ShieldedWalletManager::new(runtime.data_dir.clone()));
     let zcash_wallet = Arc::new(zcash_wallet::ZcashWalletManager::new(runtime.data_dir.clone()));
     let net_telemetry_state = Arc::new(net_telemetry::NetworkTelemetryState::default());
+    let secrets_broker = Arc::new(secrets_broker::SecretsBrokerManager::new(&runtime.data_dir, &runtime.home_dir));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -3981,7 +3985,7 @@ pub fn run() {
             else if args.iter().any(|a| a == "--quickbar") { let _ = toggle_quickbar_window(app); }
             else { show_main_window(app); }
         }))
-        .manage(runtime.clone()).manage(clipboard_guard.clone()).manage(shielded_wallet.clone()).manage(zcash_wallet.clone()).manage(net_telemetry_state.clone())
+        .manage(runtime.clone()).manage(clipboard_guard.clone()).manage(shielded_wallet.clone()).manage(zcash_wallet.clone()).manage(net_telemetry_state.clone()).manage(secrets_broker.clone())
         .manage(websites::ActiveImport::default()).manage(offline_data::OfflineData::default())
         .manage(TrayPanelHidden::default()).manage(WindowHibernator::default()).manage(WindowReadyState::default()).manage(CommandWheelOpenedAt::default()).manage(TrayAvailable(AtomicBool::new(false)))
         .plugin(tauri_plugin_clipboard_manager::init()).plugin(tauri_plugin_opener::init())
@@ -4040,6 +4044,7 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle();
             runtime.attach_app_handle(handle.clone());
+            secrets_broker.attach_app_handle(handle.clone());
             shielded_wallet.attach_clipboard(handle.clone(), Arc::clone(&clipboard_guard));
             zcash_wallet.attach_clipboard(handle.clone(), Arc::clone(&clipboard_guard));
             if !std::env::args().any(|a| a == login_item::BACKGROUND_FLAG) { let _ = show_main_window(handle); }
@@ -4133,7 +4138,7 @@ pub fn run() {
             parity_070::get_active_permission_prompt, parity_070::respond_permission_prompt, parity_070::preview_permission_hud, parity_070::export_intelligence_backup_v2, parity_070::restore_intelligence_backup_v2,
             regents_account::get_regents_account_state, regents_account::start_regents_device_link, regents_account::poll_regents_device_link, regents_account::cancel_regents_device_link, regents_account::open_regents_device_link_browser, regents_account::refresh_regents_account, regents_account::disconnect_regents_account,
             phone_companion::get_phone_companion_status, phone_companion::create_phone_pairing_invite, phone_companion::approve_phone_pairing, phone_companion::revoke_phone_pairing, phone_companion::stage_phone_guardian_vault, phone_companion::clear_phone_guardian_vault, phone_companion::cancel_phone_approval, phone_companion::ack_phone_transfer,
-            phone_companion::list_mesh_peers, phone_companion::pair_mesh_peer, phone_companion::unpair_mesh_peer, taskmarket_action, orbio::orbio_action, opengradient::opengradient_action,
+            phone_companion::list_mesh_peers, phone_companion::pair_mesh_peer, phone_companion::unpair_mesh_peer, taskmarket_action, orbio::orbio_action, opengradient::opengradient_action, secrets_broker::secrets_broker_action,
         ])
         .build(tauri::generate_context!()).expect("error while building Regents Cloak")
         .run(|app, event| { if let tauri::RunEvent::Exit = event { shutdown_app_resources(app, true); } });

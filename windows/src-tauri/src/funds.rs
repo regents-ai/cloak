@@ -117,6 +117,7 @@ fn polkit_action_for_prompt(prompt: &str) -> (&'static str, &'static str) {
     if l.contains("private key") || l.contains("recovery phrase") { ("sh.regents.cloak.reveal-key", "the secret stays hidden") }
     else if l.contains("export") || l.contains("backup") { ("sh.regents.cloak.export-vault", "the backup was not exported") }
     else if l.contains("unlock") { ("sh.regents.cloak.unlock-wallet", "the wallet stays locked") }
+    else if l.contains("secret") || l.contains("ssh key") || l.contains("log into") { ("sh.regents.cloak.secrets-broker", "the request was denied") }
     else { ("sh.regents.cloak.authorize-tx", "the transaction was not sent") }
 }
 #[cfg(any(target_os = "linux", test))] fn parse_proc_stat_start_time(stat_line: &str) -> Option<&str> { stat_line.rsplit_once(')')?.1.split_whitespace().nth(19) }
@@ -134,13 +135,22 @@ pub(crate) async fn confirm_owner_for(_app: &AppHandle, prompt: &str) -> Result<
     let (action_id, consequence) = polkit_action_for_prompt(prompt);
     let pid = std::process::id();
     let subject = std::fs::read_to_string("/proc/self/stat").ok().and_then(|l| parse_proc_stat_start_time(&l).map(|st| format!("{pid},{st}"))).unwrap_or_else(|| pid.to_string());
-    let mut cmd = tokio::process::Command::new("pkcheck");
-    cmd.args(["--action-id", action_id, "--process", &subject, "--allow-user-interaction"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-    crate::platform_io::configure_hidden_tokio(&mut cmd);
-    let out = cmd.output().await.map_err(|e| AppError::Vault(if e.kind() == std::io::ErrorKind::NotFound {
+    let run_pk = |aid: &str| {
+        let mut cmd = tokio::process::Command::new("pkcheck");
+        cmd.args(["--action-id", aid, "--process", &subject, "--allow-user-interaction"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        crate::platform_io::configure_hidden_tokio(&mut cmd);
+        cmd
+    };
+    let map_spawn = |e: std::io::Error| AppError::Vault(if e.kind() == std::io::ErrorKind::NotFound {
         format!("Linux Polkit (pkcheck) isn't installed on this PC, so {consequence}. Install polkitd and try again.")
-    } else { format!("Linux couldn't start the authentication prompt, so {consequence}. Try again.") }))?;
-    classify_pkcheck_result(out.status.code(), &String::from_utf8_lossy(&out.stderr), action_id, consequence)
+    } else { format!("Linux couldn't start the authentication prompt, so {consequence}. Try again.") });
+    let out = run_pk(action_id).output().await.map_err(map_spawn)?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if action_id == "sh.regents.cloak.secrets-broker" && is_unregistered_polkit_action(&stderr) {
+        let fb = run_pk("sh.regents.cloak.authorize-tx").output().await.map_err(map_spawn)?;
+        return classify_pkcheck_result(fb.status.code(), &String::from_utf8_lossy(&fb.stderr), "sh.regents.cloak.authorize-tx", consequence);
+    }
+    classify_pkcheck_result(out.status.code(), &stderr, action_id, consequence)
 }
 #[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) async fn confirm_owner_for(_app: &AppHandle, _prompt: &str) -> Result<bool, AppError> { Err(AppError::Vault("This sensitive wallet action requires OS owner re-authentication.".into())) }

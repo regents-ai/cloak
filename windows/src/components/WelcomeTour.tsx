@@ -19,10 +19,10 @@ const TourRow = ({ icon, title, badge, detail }: { icon: ReactNode; title: strin
 );
 
 /** Welcome sheet matching `TourView.swift`: both "Get started" and "Connect apps" open a focused 3-step guided tour. */
-export function WelcomeTour({ state, tools, localServers, boundless, onSelectProfile, onOpenLocalChat, onOpen, onOpenPhonePairing, onClose }: {
+export function WelcomeTour({ state, tools, localServers, boundless, onSelectProfile, onOpenLocalChat, onOpenNearChat, onOpen, onOpenPhonePairing, onClose }: {
   state: AppStateSnapshot; tools: DetectedCodingTool[]; localServers: DiscoveredLocalServerDto[]; boundless: boolean;
-  onSelectProfile: (profile: SecurityProfile) => Promise<void>; onOpenLocalChat: () => void; onOpen: (destination: TourDestination) => void;
-  onOpenPhonePairing?: () => void; onOpenQuickBar: () => void; onClose: () => void;
+  onSelectProfile: (profile: SecurityProfile) => Promise<void>; onOpenLocalChat: () => void; onOpenNearChat?: () => void; onOpen: (destination: TourDestination) => void;
+  onOpenPhonePairing?: () => void; onOpenQuickBar?: () => void; onClose: () => void;
 }) {
   const [track, setTrack] = useState<TourTrack | null>(null);
   const [step, setStep] = useState(0);
@@ -30,23 +30,21 @@ export function WelcomeTour({ state, tools, localServers, boundless, onSelectPro
   useEffect(() => { void cloakIpc.listGgufCatalog().then(setCatalog).catch(() => {}); }, []);
 
   const profile = state.securityProfile;
-  const installed = catalog?.models.find((m) => m.installed), recommended = catalog?.models.find((m) => m.recommended);
-  const server = localServers.find((s) => s.models.length > 0), ready = Boolean(installed || server);
+  const installed = catalog?.models.find((m) => m.installed), fits = !catalog || catalog.memoryGb == null || catalog.models.some((m) => catalog.memoryGb! >= m.needsMemoryGb);
+  const server = localServers.find((s) => s.models.length > 0), ready = Boolean(installed || server), nearAllowed = profile === "privateCloud";
   const detected = [...new Set([...tools.map((t) => t.name), ...localServers.map((s) => s.kind)])].slice(0, 5);
   const toolNames = tools.slice(0, 4).map((t) => t.name).join(" · ");
   const providers = `${boundless ? "Boundless, " : ""}NEAR AI, Venice, Surplus, and Anon Inference`;
-  const offlineDetail = installed ? `${installed.name} is installed and ready for private offline chat.`
-    : server ? `${server.kind} on this PC is ready for private offline chat.`
-    : recommended ? `Download ${recommended.name} (${recommended.downloadGb} GB) once for offline chat at $0 with no account.`
-    : "Download an open-weight model once for offline chat at $0 with no account.";
+  const caption = !fits ? (nearAllowed ? "This PC can't run a local model, so Cloak starts with NEAR TEE." : "This PC can't run a local model.") : null;
+  const offlineDetail = !fits ? (nearAllowed ? "This PC can't fit a local model, so finishing starts Chat with NEAR TEE." : "This PC can't fit a local model.")
+    : "Start by choosing recent AI models to download. These are used privately and never need an internet connection.";
 
   const finish = (active: TourTrack) => {
     if (active === "getStarted") {
-      if (ready) onOpenLocalChat();
-      else onOpen("local");
-    } else {
-      onOpen("apps");
-    }
+      if (fits) onOpenLocalChat();
+      else if (nearAllowed && onOpenNearChat) onOpenNearChat();
+      else onOpen("cloud");
+    } else onOpen("apps");
   };
 
   if (track === null) {
@@ -78,7 +76,7 @@ export function WelcomeTour({ state, tools, localServers, boundless, onSelectPro
               </button>
             )}
           </div>
-          <p className="text-center text-[12px] text-sec">Pick a quick 3-step tour — takes under 30 seconds.</p>
+          {caption && <p className="text-center text-[12px] text-sec">{caption}</p>}
         </div>
       </Modal>
     );
@@ -112,7 +110,7 @@ export function WelcomeTour({ state, tools, localServers, boundless, onSelectPro
       <div className="min-h-[250px] flex-1 overflow-y-auto px-6 py-4 space-y-2.5">
         {track === "getStarted" && step === 0 && (
           <>
-            <TourRow icon={<Laptop aria-hidden="true" className="h-4 w-4 text-ok" />} title="Built-in Local Models" badge={<StatusPill tone={ready ? "green" : "neutral"}>{ready ? "Ready offline" : "Free · Offline"}</StatusPill>} detail={offlineDetail} />
+            <TourRow icon={<Laptop aria-hidden="true" className="h-4 w-4 text-ok" />} title="Best Local Models" badge={!fits ? <StatusPill tone="amber">Cloud fallback</StatusPill> : ready ? <StatusPill tone="green">Ready offline</StatusPill> : undefined} detail={offlineDetail} />
             <TourRow icon={<ShieldCheck aria-hidden="true" className="h-4 w-4 text-info" />} title="Local Library & Voice" detail="Search local folders and PDFs or record offline voice notes inside Local." />
             <TourRow icon={<Lock aria-hidden="true" className="h-4 w-4 text-sec" />} title="Zero Unintended Traffic" detail="Your files and prompts stay on this PC unless you choose a cloud model." />
           </>

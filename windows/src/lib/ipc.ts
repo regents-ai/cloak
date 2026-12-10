@@ -198,4 +198,5 @@ export const cloakIpc = {
   revokeHermesRemoteMcpLease: (leaseId?: string | null): Promise<number> => rpc("revoke_hermes_remote_mcp_lease", { leaseId: leaseId ?? null }),
   orbioAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("orbio_action", { action, params }),
   opengradientAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("opengradient_action", { action, params }),
+  secretsBrokerAction: <TRes = T.SecretsBrokerSnapshotDto>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("secrets_broker_action", { action, params }),
 };

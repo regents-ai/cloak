@@ -3,8 +3,8 @@ import type { SecurityProfile } from "../types/cloak";
 export type CloakSphere = "chat" | "local" | "cloud" | "apps" | "privateFunds" | "localWork" | "settings";
 export type OperationalSphere = Exclude<CloakSphere, "settings">;
 export type LocalWorkTab = "darkbloom" | "taskmarket";
-export type LocalPillar = "models" | "files" | "voiceMedia" | "inboxProfile" | "offlinePacks";
-export type LocalPage = "models" | "library" | "websites" | "voice" | "inbox" | "aiProfile" | "memoryProjects" | "datasets" | "archive" | "localAccess" | "overview";
+export type LocalPillar = "models" | "files" | "voiceMedia" | "inboxProfile" | "secretsBroker" | "offlinePacks";
+export type LocalPage = "models" | "library" | "websites" | "voice" | "inbox" | "aiProfile" | "memoryProjects" | "secretsBroker" | "datasets" | "archive" | "localAccess" | "overview";
 export type CloudProviderTab = "wallets" | "near" | "boundless" | "venice" | "surplus" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "orbio" | "opengradient" | "zkapi";
 export type SettingsTab = "preferences" | "status" | "advanced" | "feedback";
 export interface ReturnLink { sphere: CloakSphere; localPage?: LocalPage; label: string; }
@@ -38,6 +38,7 @@ export const LOCAL_PILLARS: ReadonlyArray<{ id: LocalPillar; label: string; defa
   pillar("files", "Files", [["library", "Files & Search"], ["websites", "Websites"]]),
   pillar("voiceMedia", "Voice & Media", [["voice", "Voice & Media"]]),
   pillar("inboxProfile", "Inbox & Profile", [["inbox", "Private Inbox"], ["aiProfile", "AI Profile"], ["memoryProjects", "Memory & Projects"]]),
+  pillar("secretsBroker", "Secrets & SSH", [["secretsBroker", "Secrets & SSH"]]),
   pillar("offlinePacks", "Offline Packs", [["datasets", "Offline Packs"], ["archive", "Backup & Restore"], ["localAccess", "Local Access"], ["overview", "Summary"]]),
 ];
 export const localPillarsForPlatform = (platform: "windows" | "macos" | "linux") =>
@@ -84,7 +85,7 @@ const SCREEN_ROUTES: Record<string, ScreenDestination> = {
   local: LOCAL_MODELS, "local-models": LOCAL_MODELS, library: { sphere: "local", localPage: "library" },
   websites: { sphere: "local", localPage: "websites" }, voice: { sphere: "local", localPage: "voice" },
   inbox: { sphere: "local", localPage: "inbox" }, profile: { sphere: "local", localPage: "aiProfile" },
-  projects: MEMORY_PROJ, memory: MEMORY_PROJ, offline: { sphere: "local", localPage: "datasets" },
+  projects: MEMORY_PROJ, memory: MEMORY_PROJ, "secrets-broker": { sphere: "local", localPage: "secretsBroker" }, offline: { sphere: "local", localPage: "datasets" },
   cloud: { sphere: "cloud", cloudTab: "wallets" }, zkapi: { sphere: "cloud", cloudTab: "zkapi" },
   apps: { sphere: "apps", appsTab: "apps" }, activity: { sphere: "apps", appsTab: "activity" }, permissions: { sphere: "apps", appsTab: "permissions" },
   privateFunds: PRIVATE_FUNDS, shieldedWallet: PRIVATE_FUNDS,

@@ -15,6 +15,7 @@ const LocalFoldersSection = lazy(() => import("./LocalModelsView").then((m) => (
 const OfflineData = lazy(() => import("../components/OfflineData"));
 const PrivateInboxPanel = lazy(() => import("../components/PrivateInboxPanel").then((m) => ({ default: m.PrivateInboxPanel })));
 const AiProfilePanel = lazy(() => import("../components/AiProfilePanel").then((m) => ({ default: m.AiProfilePanel })));
+const SecretsBrokerPane = lazy(() => import("../components/SecretsBrokerPane").then((m) => ({ default: m.SecretsBrokerPane })));
 const WebsitesView = lazy(() => import("./WebsitesView"));
 const WindowsWorkspaceTools = lazy(() => import("./WindowsWorkspaceTools"));
 const ProjectsModal = lazy(() => import("../components/ProjectsModal").then((m) => ({ default: m.ProjectsModal })));
@@ -138,6 +139,7 @@ export default function LocalWorkspaceView({
         {page === "voice" && <WindowsWorkspaceTools platform={state.platform} folders={folders} onOpenInChat={onOpenInChat} />}
         {page === "inbox" && <PrivateInboxPanel folders={folders} onPromoted={() => void refreshFolders()} onAnnounce={notify} />}
         {page === "aiProfile" && <AiProfilePanel onAnnounce={notify} />}
+        {page === "secretsBroker" && <SecretsBrokerPane state={state} onAnnounce={notify} />}
         {page === "datasets" && <OfflineData folders={folders} refresh={refreshFolders} />}
       </Suspense>
 

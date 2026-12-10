@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, ArrowLeftRight, ArrowUpRight, CheckCircle2, Cloud, Download, FolderOpen, KeyRound, Lock, Play, Plus, QrCode, RefreshCw, ShieldCheck, Slash, Square, Upload, Wallet, XCircle } from "lucide-react";
-import { PROOF_FRESHNESS_OPTS, VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime, type AppStateSnapshot, type ChainBalanceSummaryDto, type FirewallRulePatch, type MemoryDto, type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness, type ProviderCredentialsStatusDto, type ProviderDefinitionDto, type VaultExportResultDto, type VaultImportResultDto, type VaultInspectResultDto, type VaultWalletDto, type VaultWalletKind, type VeniceConnectionCheckDto, type VeniceCreditBalanceDto, type VenicePays } from "../types/cloak";
+import { PROOF_FRESHNESS_OPTS, VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime, type AppStateSnapshot, type ChainBalanceSummaryDto, type FirewallRulePatch, type MemoryDto, type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness, type ProviderCredentialsStatusDto, type ProviderDefinitionDto, type SecretsBrokerSnapshotDto, type VaultExportResultDto, type VaultImportResultDto, type VaultInspectResultDto, type VaultWalletDto, type VaultWalletKind, type VeniceConnectionCheckDto, type VeniceCreditBalanceDto, type VenicePays } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
 import { errText, formatBytes, formatInt, lastCheckText, memoryDetail, shortMiddle } from "../lib/format";
 import { useAsyncAction, useKeyedAsync, usePolling } from "../lib/hooks";
@@ -121,12 +121,12 @@ function VaultModals({ modal, platform, initialKind, initialLabel, onClose, onCr
 
 export function PrivateCloudView({
   state, chats, phase3Status, requestedTab, onStateUpdated, onPhase3StatusUpdated, onCredentialsUpdated,
-  onUpdateRule, onSetVeniceAllTiers, onSetProofFreshness, onOpenGeneral, onOpenChat, onAnnounce,
+  onUpdateRule, onSetVeniceAllTiers, onSetProofFreshness, onOpenGeneral, onOpenSecretsBroker, onOpenChat, onAnnounce,
 }: {
   state: AppStateSnapshot; chats: Chat[]; phase3Status: Phase3RuntimeStatusDto | null; requestedTab?: { tab: CloudProviderTab; seq: number } | null;
   onStateUpdated: (next: AppStateSnapshot) => void; onPhase3StatusUpdated: (next: Phase3RuntimeStatusDto) => void; onCredentialsUpdated: (next: ProviderCredentialsStatusDto) => void;
   onUpdateRule: (patch: FirewallRulePatch) => Promise<void>; onSetVeniceAllTiers: (on: boolean) => Promise<void>; onSetProofFreshness: (freshness: ProofFreshness) => Promise<void>;
-  onOpenGeneral: () => void; onOpenChat: (chatId: string) => void; onAnnounce: (msg: string) => void;
+  onOpenGeneral: () => void; onOpenSecretsBroker?: () => void; onOpenChat: (chatId: string) => void; onAnnounce: (msg: string) => void;
 }) {
   const [selectedTab, setSelectedTab] = useState<CloudProviderTab>(requestedTab?.tab ?? "wallets");
   useEffect(() => { if (requestedTab) setSelectedTab(requestedTab.tab); }, [requestedTab]);
@@ -140,6 +140,7 @@ export function PrivateCloudView({
   const [qrTarget, setQrTarget] = useState<{ title: string; address: string; assetHint: string } | null>(null), [revealKeyWallet, setRevealKeyWallet] = useState<VaultWalletDto | null>(null);
   const [boundlessNote, setBoundlessNote] = useState<{ text: string; error: boolean } | null>(null), [phase3Error, setPhase3Error] = useState<string | null>(null), [memory, setMemory] = useState<MemoryDto | null>(null);
   const [nearModel, setNearModel] = useState(NEAR_DEFAULT_MODEL), [nearProof, setNearProof] = useState<NearAttestationResultDto | null>(null), [veniceCheck, setVeniceCheck] = useState<VeniceConnectionCheckDto | null>(null);
+  const [brokerSnap, setBrokerSnap] = useState<SecretsBrokerSnapshotDto | null>(null);
   const fw = state.firewallSnapshot, profile = state.securityProfile, termsAccepted = state.walletTermsAccepted;
   const allowedTabs = allowedCloudTabsForProfile(profile), activeTab = resolveCloudTab(selectedTab, profile), daemonAct = useKeyedAsync();
   const balSeqRef = useRef(0), cloudSeqRef = useRef(0);
@@ -166,6 +167,7 @@ export function PrivateCloudView({
   }, [onCredentialsUpdated, onPhase3StatusUpdated, readBalances, termsAccepted, profile]);
   useEffect(() => { void refreshCloudState(); }, [refreshCloudState, profile, termsAccepted]);
   useEffect(() => { void cloakIpc.listProviderDefinitions().then((list) => { if (Array.isArray(list)) setProviderDefs(list); }).catch(() => {}); }, []);
+  useEffect(() => { if (activeTab === "wallets") void cloakIpc.secretsBrokerAction("status").then(setBrokerSnap, () => {}); }, [activeTab]);
   useEffect(() => { setCompatNote(null); }, [activeTab]);
 
   const readMem = useCallback(() => { void cloakIpc.readMemory().then(setMemory, (e) => setPhase3Error(String(e))); }, []);
@@ -286,6 +288,30 @@ export function PrivateCloudView({
                       })}</div>
                     </SectionCard>
                   ))}
+                  {onOpenSecretsBroker && (
+                    <SectionCard headingId="remote-cloud-credentials-heading" title="Remote Cloud Host Credentials" className="p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                          <span aria-hidden="true" className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-hairline bg-subtle text-ink"><KeyRound className="h-3.5 w-3.5" /></span>
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[13px] font-medium">Secrets &amp; SSH Broker</span>
+                              {(() => { const ts = brokerSnap?.tunnelState.state; const active = ts === "running" || ts === "connecting" || ts === "retrying"; return <StatusPill tone={ts === "running" ? "green" : active ? "amber" : brokerSnap?.isRunning ? "green" : "neutral"}>{ts === "running" ? "Connected" : ts === "connecting" ? "Connecting…" : ts === "retrying" ? "Reconnecting…" : brokerSnap?.isRunning ? "Local Ready" : "Stopped"}</StatusPill>; })()}
+                            </div>
+                            <p className="text-[12px] text-sec">{state.platform === "windows" ? "Windows Hello" : "Linux Polkit"} approval for 1Password secrets &amp; hostbound SSH keys on remote Linux cloud VMs or local agents (credited to nearai/op-broker, MIT).</p>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          {brokerSnap && ["running", "connecting", "retrying"].includes(brokerSnap.tunnelState.state) ? (
+                            <button type="button" onClick={() => void cloakIpc.secretsBrokerAction("stop_tunnel").then(setBrokerSnap, () => {})} className="cloak-btn-secondary">Stop Tunnel</button>
+                          ) : brokerSnap?.remoteHost.trim() ? (
+                            <button type="button" onClick={() => void cloakIpc.secretsBrokerAction("start_tunnel", { host: brokerSnap.remoteHost }).then(setBrokerSnap, () => {})} className="cloak-btn-secondary">Start Tunnel</button>
+                          ) : null}
+                          <button type="button" onClick={onOpenSecretsBroker} className="cloak-btn-secondary">Manage…</button>
+                        </div>
+                      </div>
+                    </SectionCard>
+                  )}
                   <Disclosure title="Inspect, Bridge & Backup" subtitle="Wallets · Arc · Cross-Rail · .cloakvault" open={inspectOpen} onToggle={() => setInspectOpen((v) => !v)}>
                     <SectionCard headingId="vault-heading" title="Wallets" className="p-5 space-y-4" actions={<>
                       <button type="button" onClick={() => { setCreateSeed({ kind: "venice", label: "" }); setModal("createWallet"); }} className="cloak-btn-primary inline-flex items-center gap-1.5"><Plus aria-hidden="true" className="h-3.5 w-3.5" />Create Wallet…</button>

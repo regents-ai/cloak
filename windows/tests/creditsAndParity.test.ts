@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { liveActiveGrants, type ConnectedAppDto, type PermissionGrant } from "../src/types/cloak.ts";
+import { formatBytesProgress } from "../src/lib/format.ts";
 
 interface CreditEntry {
   name: string;
@@ -51,4 +52,12 @@ test("liveActiveGrants excludes grants when Door or parent app is paused or dele
   ] as PermissionGrant[];
   assert.deepEqual(liveActiveGrants(grants, apps, false).map((g) => g.id), ["g1"]);
   assert.deepEqual(liveActiveGrants(grants, apps, true), []);
+});
+
+test("formatBytesProgress displays truthful MB progress for sub-100 MB downloads on GB models", () => {
+  const gib = 1024 ** 3, mib = 1024 ** 2;
+  assert.equal(formatBytesProgress(42 * mib, Math.round(3.1 * gib)), "42.0 MB of 3.1 GB");
+  assert.equal(formatBytesProgress(0, Math.round(3.1 * gib)), "0.0 of 3.1 GB");
+  assert.equal(formatBytesProgress(Math.round(1.5 * gib), Math.round(3.1 * gib)), "1.5 of 3.1 GB");
+  assert.equal(formatBytesProgress(120 * mib, 400 * mib), "120 of 400 MB");
 });

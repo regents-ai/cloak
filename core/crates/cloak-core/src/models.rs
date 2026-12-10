@@ -44,7 +44,7 @@ impl ModelFileSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct AdapterStatus { pub spec: AdapterSpec, pub installed: bool, pub downloaded_bytes: u64 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct InstalledModelStatus { pub spec: CatalogModelSpec, pub installed: bool,
-    pub installed_bytes: u64, pub partial_bytes: u64, pub weights_path: Option<PathBuf>, pub mmproj_path: Option<PathBuf>, pub unfiltered: Option<AdapterStatus>, }
+    pub installed_bytes: u64, pub partial_bytes: u64, #[serde(default)] pub has_partials: bool, pub weights_path: Option<PathBuf>, pub mmproj_path: Option<PathBuf>, pub unfiltered: Option<AdapterStatus>, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ModelDownloadProgress { pub model_id: String, pub file_path: String,
     pub file_index: usize, pub total_files: usize, pub file_bytes_downloaded: u64, pub file_total_bytes: u64, pub overall_bytes_downloaded: u64, pub overall_total_bytes: u64,
     pub reused: bool, }
@@ -167,9 +167,17 @@ pub fn rewording_model_for_tier(tier: RewordingTier) -> Result<RewordingModelSpe
         chat_template_kwargs: serde_json::Value::Object(entry.chat_template_context.clone()).to_string(), weights,
         grammar: (grammar.file.clone(), grammar.sha256.to_ascii_lowercase()), files, }) }
 pub fn rewording_model() -> Result<RewordingModelSpec, ModelError> { rewording_model_for_tier(RewordingTier::Standard) }
-pub fn partial_downloaded_bytes(part_path: &Path, max_size: u64) -> u64 { let ckpt_path = checkpoint_file_path(part_path); if let Ok(bytes) = fs::read(&ckpt_path)
-        && let Ok(ckpt) = serde_json::from_slice::<ParallelCheckpoint>(&bytes) && is_valid_checkpoint_bounds(&ckpt) { return ckpt.segments.iter().map(|s| s.completed).sum::<u64>().min(max_size); }
-    fs::metadata(part_path).map_or(0, |m| m.len().min(max_size)) }
+pub fn partial_downloaded_bytes(part_path: &Path, max_size: u64) -> u64 {
+    let part_len = match fs::metadata(part_path) { Ok(m) if m.is_file() => m.len(), _ => return 0 };
+    let ckpt_path = checkpoint_file_path(part_path);
+    if ckpt_path.exists() {
+        let Ok(bytes) = fs::read(&ckpt_path) else { return 0 };
+        let Ok(ckpt) = serde_json::from_slice::<ParallelCheckpoint>(&bytes) else { return 0 };
+        if !is_valid_checkpoint_bounds(&ckpt) || part_len != ckpt.total_bytes || (max_size < u64::MAX / 2 && max_size > 0 && ckpt.total_bytes != max_size) { return 0; }
+        return ckpt.segments.iter().map(|s| s.completed).sum::<u64>().min(max_size);
+    }
+    part_len.min(max_size)
+}
 pub fn inspect_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> RewordingModelStatus { let dir = spec.dir(models_dir);
     let mut status = RewordingModelStatus { installed: true, downloaded_bytes: 0 }; for file in &spec.files { let path = dir.join(&file.path);
         let done = if fs::metadata(&path).ok().filter(|m| m.is_file()).is_some_and(|m| m.len() == file.size) { file.size
@@ -179,13 +187,14 @@ pub fn verify_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> R
     Ok(dir.join(&spec.weights)) }
 pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> InstalledModelStatus {
     let unfiltered = spec.unfiltered_lora.clone().map(|a| inspect_adapter_on_disk(models_dir, a)); let model_dir = installed_model_dir(models_dir, &spec);
-    let (mut installed_bytes, mut partial_bytes) = (0u64, 0u64); let mut all_present = !spec.files.is_empty(); let (mut weights_path, mut mmproj_path) = (None, None);
-    for file in &spec.files { let candidate = model_dir.join(&file.path); let part = part_file_path(&candidate);
-        if part.is_file() { partial_bytes = partial_bytes.saturating_add(partial_downloaded_bytes(&part, file.size.max(u64::MAX / 2))); } match fs::metadata(&candidate) {
+    let (mut installed_bytes, mut partial_bytes, mut has_partials) = (0u64, 0u64, false); let mut all_present = !spec.files.is_empty(); let (mut weights_path, mut mmproj_path) = (None, None);
+    for file in &spec.files { let candidate = model_dir.join(&file.path); let part = part_file_path(&candidate); let ckpt = checkpoint_file_path(&part);
+        let max_sz = if file.size > 0 { file.size } else { u64::MAX / 2 };
+        if part.is_file() || ckpt.is_file() { has_partials = true; partial_bytes = partial_bytes.saturating_add(partial_downloaded_bytes(&part, max_sz)); } match fs::metadata(&candidate) {
             Ok(meta) if meta.is_file() => { installed_bytes = installed_bytes.saturating_add(meta.len()); if file.size > 0 && meta.len() != file.size { all_present = false; }
                 if file.is_weights_gguf() && weights_path.is_none() { weights_path = Some(candidate);
                 } else if file.is_mmproj() && mmproj_path.is_none() { mmproj_path = Some(candidate); } } _ => all_present = false, } } InstalledModelStatus { spec,
-        installed: all_present, installed_bytes, partial_bytes, weights_path: all_present.then_some(weights_path).flatten(),
+        installed: all_present, installed_bytes, partial_bytes, has_partials: !all_present && has_partials, weights_path: all_present.then_some(weights_path).flatten(),
         mmproj_path: all_present.then_some(mmproj_path).flatten(), unfiltered, } }
 pub async fn download_model_files<F: FnMut(ModelDownloadProgress)>(models_dir: &Path, spec: &CatalogModelSpec, progress_cb: F,) -> Result<InstalledModelStatus, ModelError> {
     download_model_files_from_base(models_dir, spec, DEFAULT_HUGGINGFACE_BASE_URL, &local_weight_search_roots(models_dir), progress_cb).await }
@@ -554,13 +563,25 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
         assert!(!rec.is_empty() && rec.len() <= 5);
         assert!(matches!(check_model_updates(SecurityProfile::LocalOnly, &[], &ok_base).await, Err(ModelError::ProfileBlocked(_))));
         assert!(matches!(check_model_updates(SecurityProfile::AnonCloud, &[], &ok_base).await, Err(ModelError::ProfileBlocked(_))));
-        // Corrupt checkpoint segment bounds must be rejected and reinitialized cleanly.
+        // Corrupt checkpoint segment bounds must be rejected (returning 0, never preallocated full length) and reinitialized cleanly.
         let bad_part = dir.path().join("bad-ckpt.part"); let bad_ckpt = checkpoint_file_path(&bad_part);
         File::create(&bad_part).unwrap().set_len(file.size).unwrap();
         let corrupt = ParallelCheckpoint { total_bytes: file.size, sha256: sha.clone(), segments: vec![SegmentCheckpoint { start: 10, end: 5, completed: 999 }] };
         fs::write(&bad_ckpt, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        assert_eq!(partial_downloaded_bytes(&bad_part, file.size), 0);
         let rebuilt = load_or_init_checkpoint(&bad_part, &bad_ckpt, &file).unwrap();
         assert!(is_valid_checkpoint_bounds(&rebuilt) && rebuilt.segments[0].start == 0);
+        // Paused preallocated parallel .part reads .part.json segment sum (incl. 0 with has_partials), sequential falls back to file len.
+        let pspec = CatalogModelSpec { id: "paused-par".into(), manifest_name: "paused-par".into(), display_name: "Paused".into(), role: ModelRole::Everyday, role_title: "Everyday".into(), summary: "".into(), repo: "r/t".into(), revision: "1".into(), license: "mit".into(), engine: "llama.cpp".into(), is_gguf: true, has_mmproj: false, total_bytes: file.size, memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None, min_engine_build: None, drafters: Vec::new(), files: vec![file.clone()] };
+        let pdir = dir.path().join("paused-par"); fs::create_dir_all(&pdir).unwrap();
+        let ppart = pdir.join("weights.gguf.part"); let pckpt = checkpoint_file_path(&ppart);
+        File::create(&ppart).unwrap().set_len(file.size).unwrap();
+        fs::write(&pckpt, serde_json::to_vec(&ParallelCheckpoint { total_bytes: file.size, sha256: sha.clone(), segments: vec![SegmentCheckpoint { start: 0, end: 65_535, completed: 12_000 }, SegmentCheckpoint { start: 65_536, end: file.size - 1, completed: 8_000 }] }).unwrap()).unwrap();
+        let st1 = inspect_model_on_disk(dir.path(), pspec.clone()); assert_eq!((st1.partial_bytes, st1.has_partials), (20_000, true));
+        fs::write(&pckpt, serde_json::to_vec(&ParallelCheckpoint { total_bytes: file.size, sha256: sha.clone(), segments: vec![SegmentCheckpoint { start: 0, end: file.size - 1, completed: 0 }] }).unwrap()).unwrap();
+        let st0 = inspect_model_on_disk(dir.path(), pspec.clone()); assert_eq!((st0.partial_bytes, st0.has_partials), (0, true));
+        fs::remove_file(&pckpt).unwrap(); File::create(&ppart).unwrap().set_len(40_000).unwrap();
+        let st_seq = inspect_model_on_disk(dir.path(), pspec); assert_eq!((st_seq.partial_bytes, st_seq.has_partials), (40_000, true));
         // Ref-counted delete preserves mmproj still referenced by another installed model.
         let shared_mmproj = ModelFileSpec { path: "mmproj-f16.gguf".into(), remote_path: "mmproj-f16.gguf".into(), source_repo: "regent/test".into(), source_revision: "abc".into(),
             size: 4, sha256: "a".repeat(64), }; let make_spec = |id: &str| CatalogModelSpec {

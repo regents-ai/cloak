@@ -54,9 +54,14 @@ export function formatTime(iso: string | number | null | undefined): string {
   return d ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
 }
 export function formatBytesProgress(d: number, t: number): string {
-  const sd = Number.isFinite(d) && d >= 0 ? d : 0, st = Number.isFinite(t) && t > 0 ? t : 0;
-  const fmt = (v: number) => (v / 1024 ** 3).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  return `${fmt(st > 0 ? Math.min(sd, st) : sd)} of ${fmt(st)} GB`;
+  const sd = Number.isFinite(d) && d >= 0 ? d : 0, st = Number.isFinite(t) && t > 0 ? t : 0, clamped = st > 0 ? Math.min(sd, st) : sd;
+  if (st >= 1_000_000_000) {
+    const fmtGb = (v: number) => (v / 1024 ** 3).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    if (clamped > 0 && clamped < 100_000_000) return `${formatBytes(clamped)} of ${fmtGb(st)} GB`;
+    return `${fmtGb(clamped)} of ${fmtGb(st)} GB`;
+  }
+  const fmtMb = (v: number) => Math.round(v / 1024 ** 2).toLocaleString(undefined);
+  return `${fmtMb(clamped)} of ${fmtMb(st)} MB`;
 }
 export const downloadWord = (phase: string | undefined) => (phase === "verifying" ? "Checking" : phase === "paused" ? "Paused" : "Downloading");
 export const formatGib = (bytes: number) => (!Number.isFinite(bytes) || bytes < 0 ? "0 GB" : `${INT_FMT.format(Math.round(bytes / 1024 ** 3))} GB`);

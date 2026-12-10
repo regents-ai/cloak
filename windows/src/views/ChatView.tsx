@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useEffe
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import {
   AudioWaveform, BookOpen, Brain, CheckCircle2, ChevronDown, CircleStop, Cloud, CodeXml, Cpu, Download,
-  Eraser, Eye, Gauge, GitBranch, Hammer, Hash, Info, LoaderCircle, Lock, Mic, PanelLeft, Paperclip, PencilLine, Play,
+  Eraser, Eye, Gauge, GitBranch, Hammer, Hash, Info, LoaderCircle, Lock, Mic, PanelLeft, Paperclip, Pause, PencilLine, Play,
   Send, Shield, ShieldAlert, ShieldCheck, Smartphone, Sparkles, Square, Trash2, TriangleAlert, Undo2, Volume2, Waypoints, X, Zap,
 } from "lucide-react";
 import {
@@ -10,13 +10,13 @@ import {
   modelFixTitle, routeAllowedInProfile, routeRewords, type AgentStep, type AppSettingsPatch, type AppStateSnapshot,
   type ChatAttachment, type ChatHistoryMessage, type ChatTurnFailure, type ChatTurnRequest, type ChatTurnResponse,
   type ChatTurnReview, type DiscoveredLocalServerDto, type DoorRoute, type FirewallRulePatch, type GgufModelStatusDto,
-  type ManagedLlamaStatusDto, type ModelStop, type NearTracesSnapshotDto, type Phase3RuntimeStatusDto,
+  type ManagedLlamaStatusDto, type ModelDownloadProgressEvent, type ModelStop, type NearTracesSnapshotDto, type Phase3RuntimeStatusDto,
   type ProviderCredentialsStatusDto, type RagFolderDto, type ResponseEffort, type RewordOutcomeDto,
   type RewordingModelDto, type ScrubPreviewResult, type SmartPrivatePreset, type SmartPrivateSuggestionDto,
   type Stop, type StopPart, type TokenCounts, type TurnWording, type VenicePays,
 } from "../types/cloak";
 import { cloakIpc, isRecording, isTauriRuntime, pickAttachmentFiles, plural } from "../lib/ipc";
-import { errText, formatInt } from "../lib/format";
+import { errText, formatBytesProgress, formatGbValue, formatInt } from "../lib/format";
 import { useTauriEvent } from "../lib/hooks";
 import { deviceNoun, sampleLocalPath, sealedVmIsolationDetail, sealedVmName, sealedVmPaymentDiskLabel, secretBackingName, type CloakPlatform } from "../lib/platform";
 import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
@@ -249,7 +249,7 @@ export function ChatView({
   const [suggesting, setSuggesting] = useState(false), [suggestions, setSuggestions] = useState<SmartPrivateSuggestionDto[] | null>(null);
   const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, surplus: null, tempo: null, zkapi: null, prime_inference: null, openrouter: null, engy: null, deepinfra: null, akashml: null, chutes: null, orbio_incognito: null, orbio_gateway: null, opengradient_private: null, opengradient_verified: null });
   const [surplusFilter, setSurplusFilter] = useState(""), [nearFailed, setNearFailed] = useState(false);
-  const loads = useRef(new Map<CloudRoute, Promise<ModelLists[CloudRoute]>>()), [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null), [builtIns, setBuiltIns] = useState<GgufModelStatusDto[]>([]), [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set());
+  const loads = useRef(new Map<CloudRoute, Promise<ModelLists[CloudRoute]>>()), [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null), [builtIns, setBuiltIns] = useState<GgufModelStatusDto[]>([]), [catalogMemGb, setCatalogMemGb] = useState<number | null>(null), [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set()), [dlProgress, setDlProgress] = useState<Record<string, ModelDownloadProgressEvent>>({});
   const [looking, setLooking] = useState(false), lookGen = useRef(0), [useRag, setUseRag] = useState(true), [deleting, setDeleting] = useState<string | null>(null), [focusAfterDelete, setFocusAfterDelete] = useState<{ chat: string | null } | null>(null);
   const [sentFor, setSentFor] = useState<string | null>(null), [review, setReview] = useState<{ chatId: string; of: "box" | "unsent"; ready: ReadyReview; stale: boolean } | null>(null), [reviewBusy, setReviewBusy] = useState(false);
   const [continuing, setContinuing] = useState<ContinueSource | null>(null), reviewChat = useRef<string | null>(null), reviewSeqRef = useRef(0), activeChatIdRef = useRef(chat.id), [modelFocus, setModelFocus] = useState(0), [preview, setPreview] = useState<ScrubPreviewResult | null>(null), [error, setError] = useState<{ chat: string; text: string } | null>(null);
@@ -314,7 +314,7 @@ export function ChatView({
   };
   const lookForLocalModels = async () => {
     const gen = ++lookGen.current; setLooking(true);
-    try { const [, status, catalog] = await Promise.all([onRefreshLocalServers(), cloakIpc.getManagedLlamaStatus(), cloakIpc.listGgufCatalog()]); if (gen === lookGen.current) { setManaged(status); setBuiltIns(catalog.models); } }
+    try { const [, status, catalog] = await Promise.all([onRefreshLocalServers(), cloakIpc.getManagedLlamaStatus(), cloakIpc.listGgufCatalog()]); if (gen === lookGen.current) { setManaged(status); setBuiltIns(catalog.models); setCatalogMemGb(catalog.memoryGb); if (catalog.activeDownloads?.length) setDownloading(new Set(catalog.activeDownloads)); } }
     catch (err) { fail(err); } finally { if (gen === lookGen.current) setLooking(false); }
   };
   const readRewordingModel = useEffectEvent(() => { const id = chat.id; cloakIpc.getRewordingModel().then(setRewordingModel, (e: unknown) => fail(e, id)); });
@@ -322,8 +322,9 @@ export function ChatView({
   useTauriEvent(cloakIpc.onModelDownloadProgress, (ev) => {
     const underWay = ev.phase === "downloading" || ev.phase === "verifying";
     setDownloading((prev) => { if (prev.has(ev.modelId) === underWay) return prev; const next = new Set(prev); if (underWay) next.add(ev.modelId); else next.delete(ev.modelId); return next; });
+    setDlProgress((prev) => { if (underWay) return { ...prev, [ev.modelId]: ev }; if (!(ev.modelId in prev)) return prev; const next = { ...prev }; delete next[ev.modelId]; return next; });
     if (!underWay) readRewordingModel();
-    if (ev.phase === "complete") { cloakIpc.listGgufCatalog().then((c) => setBuiltIns(c.models)).catch(() => undefined); cloakIpc.getManagedLlamaStatus().then(setManaged).catch(() => undefined); }
+    if (ev.phase === "complete" || ev.phase === "paused" || ev.phase === "cancelled" || ev.phase === "failed") { cloakIpc.listGgufCatalog().then((c) => { setBuiltIns(c.models); setCatalogMemGb(c.memoryGb); }).catch(() => undefined); cloakIpc.getManagedLlamaStatus().then(setManaged).catch(() => undefined); }
   });
   const onModelsShown = useEffectEvent(() => { if (route === "local") void lookForLocalModels(); else if (routeAllowedInProfile(route, state.securityProfile) && !(route === "zkapi" && !zkapiReady) && lists[route] === null) loadModels(route).catch(() => undefined); });
   useEffect(() => { onModelsShown(); }, [route]);
@@ -335,13 +336,19 @@ export function ChatView({
     if (route !== "local") return CLOUD_ROUTES[route].picker(lists, { allTiers: state.veniceAllTiers, filter: surplusFilter, nearFailed });
     if (looking && !builtIns.length && !localServers.length) return { rows: [], red: [], status: "Looking for models on this PC…", note: null };
     const offered = builtIns.filter((m) => m.installed || m.filename.toLowerCase().endsWith(".gguf"));
-    const kept = offered.filter((m) => m.recommended || m.installed || downloading.has(m.id) || (managed?.running && managed.modelId === m.id));
+    const kept = offered.filter((m) => m.recommended || m.hardwareRecommended || m.installed || m.hasPartials || m.downloadedBytes > 0 || downloading.has(m.id) || (managed?.running && managed.modelId === m.id) || (catalogMemGb != null && catalogMemGb >= 32 && m.id === "qwen4-35b-a3b-ud-q3"));
     const rows: ModelChoice[] = [
       ...(kept.length ? kept : offered).map((m) => { const detail = [m.installed ? "Ready" : downloading.has(m.id) ? "Downloading…" : "Download needed", ...(m.hasVisionMmproj ? ["Vision"] : []), ...(m.capabilities.includes("Coding tools") ? ["Tools"] : [])].join(" · "); return { key: `builtin::${m.id}`, label: `${m.name} · ${detail}`, detail, model: m.name, builtInId: m.id, effort: m.capabilities.includes("Thinking depth") }; }),
       ...localServers.flatMap((srv) => srv.models.map((m) => ({ key: `local::${srv.baseUrl}::${m}`, label: localModelName(m), detail: srv.baseUrl, model: m, serverBaseUrl: srv.baseUrl, effort: srv.effortModels.includes(m) }))),
     ];
     return { rows, red: [], status: rows.length ? null : "Cloak couldn't find any models on this PC.", note: null };
-  }, [route, looking, managed, builtIns, downloading, localServers, lists, nearFailed, state.veniceAllTiers, surplusFilter]);
+  }, [route, looking, managed, builtIns, catalogMemGb, downloading, localServers, lists, nearFailed, state.veniceAllTiers, surplusFilter]);
+
+  const hasLocalReady = builtIns.some((m) => m.installed) || localServers.some((s) => s.models.length > 0);
+  const fittingBuiltIns = useMemo(() => builtIns.filter((m) => m.filename.toLowerCase().endsWith(".gguf") && (catalogMemGb == null || catalogMemGb >= m.needsMemoryGb)), [builtIns, catalogMemGb]);
+  const primaryRec = useMemo(() => fittingBuiltIns.find((m) => m.recommended) ?? fittingBuiltIns.find((m) => m.hardwareRecommended) ?? fittingBuiltIns[0] ?? null, [fittingBuiltIns]);
+  const onboardingModel = useMemo(() => route !== "local" || hasLocalReady ? null : (builtIns.find((m) => !m.installed && (downloading.has(m.id) || m.hasPartials || m.downloadedBytes > 0)) ?? primaryRec), [route, hasLocalReady, builtIns, downloading, primaryRec]);
+  const altRecs = useMemo(() => (!onboardingModel || downloading.has(onboardingModel.id) || onboardingModel.hasPartials || onboardingModel.downloadedBytes > 0) ? [] : fittingBuiltIns.filter((m) => m.id !== onboardingModel.id && !m.installed && (m.recommended || m.hardwareRecommended || (catalogMemGb != null && catalogMemGb >= 32 && m.id === "qwen4-35b-a3b-ud-q3"))), [onboardingModel, downloading, fittingBuiltIns, catalogMemGb]);
 
   const startingModel = (r: DoorRoute) => (r === "local" ? state.defaultModel : CLOUD_ROUTES[r].defaultModel(lists, state.chatModels[r], state.veniceAllTiers));
   const activeModel = chatModel ?? startingModel(route), continueOptions: ContinueOption[] = chatModes.flatMap((m) => (m.route !== "local" && m.enabled ? [{ route: m.route, model: startingModel(m.route) }] : []));
@@ -657,10 +664,10 @@ export function ChatView({
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" /><label htmlFor="chat-model-select" className="sr-only">Active model</label>
               <select ref={modelSelectRef} id="chat-model-select" value={activeChoice?.key ?? ""} aria-describedby="chat-model-hint" title={activeChoice?.label} disabled={starting !== null || cloakStart !== null} onFocus={() => onModelsShown()} onChange={(e) => void handleModelChange(e.target.value)} className="cloak-input w-full max-w-[260px] min-w-0 truncate py-1 text-[12px]">
-                {picker.status !== null && <option value="" disabled>{picker.status}</option>}{unlistedChoice && <option value={unlistedChoice.key}>{unlistedChoice.label}</option>}
-                {picker.rows.map((c) => <option key={c.key} value={c.key} title={c.detail}>{c.label}</option>)}
-                {picker.red.length > 0 && <optgroup label="NEAR AI Red">{picker.red.map((c) => <option key={c.key} value={c.key} title={c.detail}>{c.label}</option>)}</optgroup>}
-                {picker.note !== null && <option value="" disabled>{picker.note}</option>}
+                {picker.status !== null && <option value="" disabled className="text-[12px]">{picker.status}</option>}{unlistedChoice && <option value={unlistedChoice.key} className="text-[12px]">{unlistedChoice.label}</option>}
+                {picker.rows.map((c) => <option key={c.key} value={c.key} title={c.detail} className="text-[12px]">{c.label}</option>)}
+                {picker.red.length > 0 && <optgroup label="NEAR AI Red">{picker.red.map((c) => <option key={c.key} value={c.key} title={c.detail} className="text-[12px]">{c.label}</option>)}</optgroup>}
+                {picker.note !== null && <option value="" disabled className="text-[12px]">{picker.note}</option>}
               </select>
               {route === "surplus" && <input type="search" aria-label="Filter Surplus models" value={surplusFilter} onChange={(e) => setSurplusFilter(e.target.value)} placeholder="Search models…" className="cloak-input w-full max-w-[150px] min-w-0 py-1 text-[11.5px]" />}
             </div>
@@ -678,7 +685,39 @@ export function ChatView({
                 <div className="flex flex-col items-center justify-start pt-5 pb-6 text-center space-y-4">
                   <CloakTileLogo size={40} />
                   <div className="space-y-1 max-w-md"><h1 className="text-[17px] font-semibold tracking-tight">Private Chat · {DOOR_ROUTE_META[route].label}</h1><p className="text-[12.5px] text-sec">{route === "local" ? `Local on this ${deviceNoun(state.platform)}.` : `Privacy Shield checks every message on this ${deviceNoun(state.platform)} before it is sent.`}</p></div>
-                  <div className="flex flex-wrap justify-center gap-2 max-w-lg">{starterPromptsFor(state.platform).map((item) => <button key={item.label} type="button" onClick={() => setPrompt(item.prompt)} className="cloak-btn-secondary text-[12px]">{item.label}</button>)}</div>
+                  {onboardingModel ? (() => {
+                    const live = dlProgress[onboardingModel.id], busyDl = downloading.has(onboardingModel.id);
+                    const done = live?.downloadedBytes ?? onboardingModel.downloadedBytes, total = live?.totalBytes || onboardingModel.totalBytes;
+                    const hasPartial = Boolean(onboardingModel.hasPartials) || done > 0, pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+                    const startDl = (id: string) => void cloakIpc.downloadGgufModel(id).catch((e) => fail(e));
+                    return (
+                      <div className="w-full max-w-lg rounded-[10px] border border-hairline bg-subtle p-4 text-left space-y-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2"><span className="text-[13.5px] font-semibold">{onboardingModel.name}</span>{primaryRec?.id === onboardingModel.id && <StatusPill tone="green">Recommended</StatusPill>}</div>
+                          <p className="text-[12px] tabular-nums text-sec">{busyDl || hasPartial ? `${formatBytesProgress(done, total)}${busyDl ? " · Downloading…" : " · Paused"}` : `${formatGbValue(onboardingModel.downloadGb)} download${catalogMemGb ? ` for ${Math.round(catalogMemGb)} GB ${deviceNoun(state.platform)}` : ""}, then it works offline.`}</p>
+                        </div>
+                        {(busyDl || hasPartial) && <div className="h-1.5 w-full overflow-hidden rounded-full bg-hover"><div className="h-full bg-cta transition-[width]" style={{ width: `${pct}%` }} /></div>}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {busyDl ? <button type="button" onClick={() => void cloakIpc.pauseGgufDownload(onboardingModel.id).catch((e) => fail(e))} className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]"><Pause aria-hidden="true" className="h-3.5 w-3.5" />Pause</button>
+                            : <button type="button" onClick={() => startDl(onboardingModel.id)} className="cloak-btn-primary inline-flex items-center gap-1.5 text-[12px]"><Download aria-hidden="true" className="h-3.5 w-3.5" />{done > 0 ? "Continue" : "Download"}</button>}
+                          {(busyDl || hasPartial) && <button type="button" onClick={() => void cloakIpc.cancelGgufDownload(onboardingModel.id).catch((e) => fail(e))} className="cloak-btn-secondary text-[12px]">Cancel</button>}
+                          <button type="button" onClick={onOpenLocalModels} className="ml-auto text-[12px] font-medium text-info hover:underline cursor-pointer">More Models…</button>
+                        </div>
+                        {altRecs.length > 0 && (
+                          <div className="border-t border-hairline pt-2.5 space-y-2">
+                            {altRecs.map((alt) => (
+                              <div key={alt.id} className="flex items-center justify-between gap-2">
+                                <div className="min-w-0"><p className="truncate text-[12.5px] font-medium">{alt.name}</p><p className="text-[11.5px] tabular-nums text-sec">Also recommended · {formatGbValue(alt.downloadGb)}</p></div>
+                                <button type="button" onClick={() => startDl(alt.id)} className="cloak-btn-secondary shrink-0 text-[11.5px]">{alt.downloadedBytes > 0 ? "Continue" : "Download"}</button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })() : (
+                    <div className="flex flex-wrap justify-center gap-2 max-w-lg">{starterPromptsFor(state.platform).map((item) => <button key={item.label} type="button" onClick={() => setPrompt(item.prompt)} className="cloak-btn-secondary text-[12px]">{item.label}</button>)}</div>
+                  )}
                   {!trioGuideDismissed && !phonePairedName && onOpenPhonePairing && (
                     <div className="w-full max-w-lg rounded-[10px] border border-hairline bg-subtle p-3.5 text-left space-y-2.5">
                       <div className="flex items-start justify-between gap-2"><div className="flex items-center gap-2"><Smartphone aria-hidden="true" className="h-4 w-4 text-info shrink-0" /><span className="text-[13px] font-semibold">Connect iPhone &amp; regents.sh</span><StatusPill tone="neutral">Optional</StatusPill></div><DismissX onClick={() => { setTrioGuideDismissed(true); try { window.localStorage.setItem("sh.regents.cloak.trioGuideDismissed", "true"); } catch { /* ignore */ } }} /></div>

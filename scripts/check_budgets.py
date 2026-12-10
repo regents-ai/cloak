@@ -7,7 +7,7 @@ harness-agnostic local/cloud agent MCP bridge, Two-Way Disclosure Firewall, Priv
 Cloak Secrets & SSH Broker (nearai/op-broker), Mobile Companion Taskmarket API, and Audit Waves 1-4)
 while ensuring zero reduction in formal verification coverage:
 
-  - Total tracked code:        375,162 LOC -> <= 253,000 LOC (-32.6%)
+  - Total tracked code:        375,162 LOC -> <= 254,000 LOC (-32.3%)
   - Non-test production code:  324,016 LOC -> <= 215,000 LOC (-33.6%)
   - Formal verification specs: >= 19 TLA+ models, >= 89 TLC configs, 6 Z3 checks
 
@@ -31,8 +31,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE_REV = "100896de"
 BASELINE_TOTAL_LOC = 375_162
 BASELINE_PROD_LOC = 324_016
-MAX_TOTAL_LOC = 253_000  # <= 67.4% of 375,162 (includes v0.10.0-v0.10.3 features + Secrets & SSH Broker)
-MAX_PROD_LOC = 215_000   # <= 66.4% of 324,016 (includes v0.10.0-v0.10.3 features + Secrets & SSH Broker)
+MAX_TOTAL_LOC = 254_000  # <= 67.7% of 375,162 (includes v0.10.0-v0.10.3 features + macOS/Windows/Linux Secrets & SSH Broker)
+MAX_PROD_LOC = 215_000   # <= 66.4% of 324,016 (includes v0.10.0-v0.10.3 features + macOS/Windows/Linux Secrets & SSH Broker)
 
 MIN_TLA_MODELS = 19
 MIN_TLA_CONFIGS = 89

@@ -126,7 +126,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
   const renderModelCard = (model: GgufModelStatusDto) => {
     const running = llama?.running && llama.modelId === model.id, selected = model.installed && state.localServerUrl === null && state.defaultModel === model.name;
     const downloading = activeDl.has(model.id), deleting = catOp.isBusy(`del:${model.id}`), prog = downloading ? progress[model.id] : undefined;
-    const paused = !model.installed && !downloading && model.downloadedBytes > 0, bytes = prog?.downloadedBytes ?? model.downloadedBytes, word = downloadWord(paused ? "paused" : prog?.phase);
+    const paused = !model.installed && !downloading && (Boolean(model.hasPartials) || model.downloadedBytes > 0), bytes = prog?.downloadedBytes ?? model.downloadedBytes, word = downloadWord(paused ? "paused" : prog?.phase);
     const pinned = isPinned(model), update = updates[model.id], ggufBadges = (model.ggufCapabilities ?? []).filter((c) => c in GGUF_BADGE);
     const deleteModel = () => void catOp.run(`del:${model.id}`, async () => { await cloakIpc.deleteGgufModel(model.id); setProgress((p) => { const n = { ...p }; delete n[model.id]; return n; }); await refreshCatalog(); onAnnounce(`Deleted ${model.name} from this PC`); });
     return (
@@ -168,9 +168,9 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
             ) : (
               <>
                 <button type="button" aria-label={`${paused ? "Continue" : "Download"} ${model.name}`} disabled={anyDownloading} onClick={() => downloadModel(model)} className="cloak-btn-primary inline-flex items-center gap-1.5">
-                  <Download aria-hidden="true" className="h-3.5 w-3.5" />{paused ? "Continue" : "Download"}
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />{model.downloadedBytes > 0 ? "Continue" : "Download"}
                 </button>
-                {paused && <button type="button" disabled={deleting} aria-label={`Delete ${model.name}`} onClick={deleteModel} className="cloak-btn-secondary inline-flex items-center gap-1"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{deleting ? "Deleting…" : "Delete"}</button>}
+                {paused && <button type="button" disabled={deleting} aria-label={`Cancel ${model.name}`} onClick={deleteModel} className="cloak-btn-secondary inline-flex items-center gap-1"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{deleting ? "Cancelling…" : "Cancel"}</button>}
               </>
             )}
           </div>
