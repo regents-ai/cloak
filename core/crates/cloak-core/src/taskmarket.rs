@@ -335,7 +335,7 @@ pub fn build_create_task_body(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum OpPhase { Prepared, Approved, ChallengeRequested, PaymentSigned, Dispatched, Reconciling, Completed, Failed, Cancelled } #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum OutcomeTrack { #[default] NotStarted, Pending, Confirmed, Uncertain, Failed, NotApplicable, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketOperation { pub op_id: Uuid, pub kind: OpKind, pub phase: OpPhase, pub chain_id: u64, pub task_id: Option<String>, pub worker_address: Option<String>, pub submission_id: Option<String>, pub artifact_id: Option<String>,
     #[serde(default)] pub artifact_ids: Vec<String>, pub approved_artifact_sha256: Option<String>, #[serde(default)] pub approved_artifact_hashes: BTreeMap<String, String>, pub idempotency_key: String, pub request_method: String, pub request_path: String, pub request_body_json: String, pub approval_summary: String, pub exact_effect: String, pub approved_by_human: bool,
-    #[serde(default)] pub biometric_verified: bool, pub approved_at: Option<DateTime<Utc>>, #[serde(default)] pub approval_expires_at: Option<DateTime<Utc>>, #[serde(default)] pub inspected_terms_digest: Option<String>, #[serde(default)] pub acceptance_scope: Option<String>, #[serde(default)] pub proposed_by: Option<String>, #[serde(default)] pub remote_approval_id: Option<String>,
+    #[serde(default)] pub biometric_verified: bool, pub approved_at: Option<DateTime<Utc>>, #[serde(default)] pub approval_expires_at: Option<DateTime<Utc>>, #[serde(default)] pub inspected_terms_digest: Option<String>, #[serde(default)] pub acceptance_scope: Option<String>, #[serde(default)] pub proposed_by: Option<String>, #[serde(default)] pub remote_approval_id: Option<String>, #[serde(default)] pub draft_id: Option<String>,
     pub approved_max_micro_usd: u64, pub escrow_micro_usd: u64, pub fee_ceiling_micro_usd: u64, pub spend_reservation_id: Option<Uuid>, pub payment_credential_hash: Option<String>, pub payment_tx_hash: Option<String>,
     #[serde(default)] pub remote_intent_id: Option<String>, #[serde(default)] pub remote_intent_status: Option<String>, #[serde(default)] pub refund_tx_hash: Option<String>, pub payment_outcome: OutcomeTrack, pub task_action_outcome: OutcomeTrack, pub indexing_outcome: OutcomeTrack, pub refund_outcome: OutcomeTrack,
     #[serde(default)] pub error_class: Option<TaskmarketErrorClass>, #[serde(default)] pub financial_certainty: FinancialCertainty, #[serde(default)] pub retry_after_secs: Option<u64>,
@@ -1481,17 +1481,17 @@ pub fn recommend_model_for_task_with_pins(
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct RecordOutcomeRequest { pub task_id: String, pub category: String, #[serde(default)] pub tags: Vec<String>, #[serde(default)] pub harness_id: Option<String>, pub model_id: String, pub adapter_id: Option<String>, pub accepted: bool, #[serde(default)] pub rating: u8, #[serde(default)] pub net_reward_micro_usd: u64, #[serde(default)] pub bonus_micro_usd: u64, #[serde(default)] pub cloud_spend_micro_usd: u64,
     #[serde(default)] pub fees_micro_usd: u64, #[serde(default)] pub compute_secs: u64, #[serde(default)] pub winning_notes: String, } #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ModelTrackRecord { #[serde(default)] pub harness_id: Option<String>, pub model_id: String, pub adapter_id: Option<String>, pub category: String, pub attempts: u64, pub accepted: u64, pub accept_rate_pct: f64, pub avg_rating: f64, pub total_net_profit_micro_usd: i64, pub net_usd_per_hour: f64, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct DraftTaskAttachmentInput { pub file_name: String, #[serde(default)] pub mime_type: Option<String>, #[serde(default)] pub source_path: Option<String>, #[serde(default)] pub inline_content: Option<String>, #[serde(default)] pub inline_encoding: Option<String> }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct DraftTaskRequestInput { pub title: String, pub description: String, #[serde(default)] pub tags: Vec<String>, pub reward_micro_usd: u64, #[serde(default = "default_draft_duration")] pub duration_secs: u64, #[serde(default)] pub chain_id: Option<u64>, #[serde(default)] pub mode: Option<String>, #[serde(default)] pub terms_preset: Option<String>, #[serde(default)] pub checks: Vec<TaskCheckSpec>, #[serde(default)] pub attachments: Vec<DraftTaskAttachmentInput> }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct DraftTaskRequestInput { pub title: String, pub description: String, #[serde(default)] pub tags: Vec<String>, pub reward_micro_usd: u64, #[serde(default = "default_draft_duration")] pub duration_secs: u64, #[serde(default)] pub chain_id: Option<u64>, #[serde(default)] pub mode: Option<String>, #[serde(default)] pub terms_preset: Option<String>, #[serde(default)] pub checks: Vec<TaskCheckSpec>, #[serde(default)] pub attachments: Vec<DraftTaskAttachmentInput>, #[serde(default)] pub clean_room_id: Option<String>, #[serde(default)] pub private_holdout_checks: Vec<HoldoutCheckItem>, #[serde(default)] pub holdout_pass_threshold_pct: Option<u8> }
 fn default_draft_duration() -> u64 { 86_400 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskRequestDraft { pub draft_id: String, pub title: String, pub description: String, pub tags: Vec<String>, pub reward_micro_usd: u64, pub duration_secs: u64, pub chain_id: u64, pub mode: Option<String>, pub terms_preset: Option<String>, pub checks: Vec<TaskCheckSpec>, pub attachment_artifact_ids: Vec<String>, pub request_body: Value, pub draft_sha256: String, pub disclosure_scan: ArtifactLeakScan, pub ready_to_propose: bool, pub public_visibility_warning: String, pub proposed_by: Option<String>, pub created_at: DateTime<Utc> }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskRequestDraft { pub draft_id: String, pub title: String, pub description: String, pub tags: Vec<String>, pub reward_micro_usd: u64, pub duration_secs: u64, pub chain_id: u64, pub mode: Option<String>, pub terms_preset: Option<String>, pub checks: Vec<TaskCheckSpec>, pub attachment_artifact_ids: Vec<String>, pub request_body: Value, pub draft_sha256: String, pub disclosure_scan: ArtifactLeakScan, pub ready_to_propose: bool, pub public_visibility_warning: String, pub proposed_by: Option<String>, #[serde(default)] pub clean_room_id: Option<String>, #[serde(default)] pub holdout_suite_id: Option<String>, #[serde(default)] pub holdout_check_count: usize, pub created_at: DateTime<Utc> }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct QuarantinedSubmissionFile { pub file_name: String, pub key: Option<String>, pub quarantined_path: PathBuf, pub size_bytes: u64, pub actual_sha256: String, pub expected_sha256: Option<String>, pub hash_matched: bool, pub check_report: CheckReport, pub safety: BriefSafetyReport, pub preview_text: Option<String>, pub preview_truncated: bool }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct QuarantinedSubmissionReport { pub task_id: String, pub submission_id: String, pub verification_level: VerificationLevel, pub commitment_verified: bool, pub all_checks_passed: bool, pub all_hashes_matched: bool, pub safety_risk_level: String, pub safety_reasons: Vec<String>, pub untrusted_data_warning: String, pub files: Vec<QuarantinedSubmissionFile> }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct QuarantinedSubmissionReport { pub task_id: String, pub submission_id: String, pub verification_level: VerificationLevel, pub commitment_verified: bool, pub all_checks_passed: bool, pub all_hashes_matched: bool, pub safety_risk_level: String, pub safety_reasons: Vec<String>, pub untrusted_data_warning: String, pub files: Vec<QuarantinedSubmissionFile>, #[serde(default)] pub holdout_report: Option<HoldoutEvalReport> }
 // ---- Stateful TaskmarketController ----
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct PrepareOpRequest { pub kind: OpKind, pub task_id: Option<String>, pub worker_address: Option<String>, pub submission_id: Option<String>, pub artifact_id: Option<String>, #[serde(default)] pub artifact_ids: Vec<String>, pub body: Value, #[serde(default)] pub escrow_micro_usd: u64, #[serde(default)] pub fee_ceiling_micro_usd: u64, }
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketCapabilities { pub browse: ActionPolicy, pub prepare: ActionPolicy, pub claim: ActionPolicy, pub submit: ActionPolicy, pub fund: ActionPolicy, pub accept: ActionPolicy, pub reject: ActionPolicy, pub release: ActionPolicy, pub stake: ActionPolicy, pub paid_bid: ActionPolicy, pub withdraw: ActionPolicy, pub xmtp_enabled: bool, }
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskmarketSnapshot { pub config: TaskmarketConfig, pub network_gate: NetworkGateStatus, pub capabilities: TaskmarketCapabilities, #[serde(default)] pub wallet_status: TaskmarketWalletStatus, pub operations: Vec<TaskmarketOperation>, pub artifacts: Vec<StagedArtifact>,
     pub events: Vec<MarketEvent>, pub queued_notification_ids: Vec<String>, pub spend_snapshot: SpendSnapshot, pub last_spend_persistence_error: Option<String>, pub model_leaderboard: Vec<ModelTrackRecord>, pub playbook_count: usize,
-    #[serde(default)] pub has_legal_receipt: bool, #[serde(default)] pub task_budgets: BTreeMap<String, TaskMarginBudget>, } #[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct PersistedSpendError { error: Option<String> } pub struct TaskmarketController { dir: PathBuf, pub config: TaskmarketConfig, pub journal: TaskmarketJournal, pub spend_ledger: SpendLedger, pub event_feed: EventFeedState, pub artifacts: BTreeMap<String, StagedArtifact>, pub playbook: Vec<TaskPlaybookEntry>, persisted_spend_error: Option<String>, }
+    #[serde(default)] pub has_legal_receipt: bool, #[serde(default)] pub task_budgets: BTreeMap<String, TaskMarginBudget>, #[serde(default)] pub clean_rooms: Vec<CleanRoomSummary>, #[serde(default)] pub holdout_suites: Vec<HoldoutSuiteSummary>, } #[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct PersistedSpendError { error: Option<String> } pub struct TaskmarketController { dir: PathBuf, pub config: TaskmarketConfig, pub journal: TaskmarketJournal, pub spend_ledger: SpendLedger, pub event_feed: EventFeedState, pub artifacts: BTreeMap<String, StagedArtifact>, pub playbook: Vec<TaskPlaybookEntry>, persisted_spend_error: Option<String>, }
 /// Strictly verifies a payment challenge's asset contract matches the configured chain's expected stablecoin (CMN-9).
 fn validate_challenge_asset_for_chain(chain_id: u64, asset: Option<&str>) -> Result<&'static str, TaskmarketError> {
     let spec = network_spec_for_chain(chain_id).ok_or_else(|| TaskmarketError::SpendGuardRejected(format!("unsupported Taskmarket payment chain {chain_id}")))?;
@@ -1894,6 +1894,15 @@ impl TaskmarketController {
             if !input.checks.is_empty() { obj.insert("checks".into(), json!(input.checks)); }
             if !attachment_artifact_ids.is_empty() { obj.insert("attachmentArtifactIds".into(), json!(attachment_artifact_ids)); }
         }
+        let clean_room_id = input.clean_room_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        if let Some(ref cr_id) = clean_room_id {
+            let _ = load_clean_room_dictionary(&self.dir, cr_id)?;
+            let _ = bind_clean_room_ids(&self.dir, cr_id, Some(&draft_id), None)?;
+        }
+        let (holdout_suite_id, holdout_check_count) = if !input.private_holdout_checks.is_empty() {
+            let sum = self.register_holdout_suite(Some(draft_id.clone()), None, input.holdout_pass_threshold_pct.unwrap_or(100), input.private_holdout_checks)?;
+            (Some(sum.suite_id), sum.check_count)
+        } else { (None, 0) };
         let body_bytes = serde_json::to_vec(&body).map_err(|e| TaskmarketError::InvalidState(e.to_string()))?;
         let draft_sha256 = sha256_hex_bytes(&body_bytes);
         let ready_to_propose = disclosure.passed;
@@ -1901,7 +1910,7 @@ impl TaskmarketController {
             draft_id: draft_id.clone(), title, description: desc, tags, reward_micro_usd: input.reward_micro_usd, duration_secs: input.duration_secs,
             chain_id, mode: input.mode, terms_preset: input.terms_preset, checks: input.checks, attachment_artifact_ids, request_body: body, draft_sha256,
             disclosure_scan: disclosure, ready_to_propose, public_visibility_warning: PUBLIC_TASK_VISIBILITY_WARNING.into(),
-            proposed_by: caller_label.map(str::to_string), created_at: Utc::now(),
+            proposed_by: caller_label.map(str::to_string), clean_room_id, holdout_suite_id, holdout_check_count, created_at: Utc::now(),
         };
         with_taskmarket_lock(&self.dir, || {
             let mut map: BTreeMap<String, TaskRequestDraft> = load_json_or_default(&self.dir.join("drafts.json"))?;
@@ -1909,6 +1918,32 @@ impl TaskmarketController {
             write_json(&self.dir.join("drafts.json"), &map)
         })?;
         Ok(draft)
+    }
+    pub fn compile_clean_room(
+        &self, input: CleanRoomAbstractInput, data_dir: &Path, private_corpus: &[(String, String)],
+    ) -> Result<CleanRoomAbstractResult, TaskmarketError> {
+        compile_clean_room_abstraction(&self.dir, input, &self.config.private_terms, data_dir, private_corpus)
+    }
+    pub fn deabstract_submission(
+        &self, input: CleanRoomDeabstractInput, is_remote: bool,
+    ) -> Result<CleanRoomDeabstractResult, TaskmarketError> {
+        deabstract_submission_in(&self.dir, input, is_remote)
+    }
+    pub fn apply_clean_room_reintegration(
+        &self, session_id: &str, approved_manifest_sha256: &str,
+    ) -> Result<crate::local_models_workflows::StagedApplyOutcome, TaskmarketError> {
+        apply_clean_room_reintegration(&self.dir, session_id, approved_manifest_sha256)
+    }
+    pub fn register_holdout_suite(
+        &self, draft_id: Option<String>, task_id: Option<String>, pass_threshold_pct: u8, checks: Vec<HoldoutCheckItem>,
+    ) -> Result<HoldoutSuiteSummary, TaskmarketError> {
+        let suite = PrivateHoldoutSuite {
+            suite_id: format!("hs-{}", &Uuid::new_v4().to_string()[..12]),
+            draft_id: draft_id.filter(|s| !s.trim().is_empty()),
+            task_id: task_id.filter(|s| !s.trim().is_empty()),
+            pass_threshold_pct, checks, created_at: Utc::now(),
+        };
+        save_sealed_holdout_suite(&self.dir, suite)
     }
     pub fn prepare_create_task_from_draft(
         &mut self, draft_id: &str, fee_ceiling_micro_usd: u64, caller_label: Option<&str>,
@@ -1928,8 +1963,13 @@ impl TaskmarketController {
             escrow_micro_usd: draft.reward_micro_usd, fee_ceiling_micro_usd,
         };
         let mut op = match caller_label { Some(lbl) => self.prepare_op_from_agent(req, lbl)?, None => self.prepare_op(req)? };
+        op.draft_id = Some(draft.draft_id.clone());
         let overlap_note = if draft.disclosure_scan.corpus_overlap_hits.is_empty() { String::new() } else { format!(" · {} private-library overlap warning(s)", draft.disclosure_scan.corpus_overlap_hits.len()) };
-        op.exact_effect = format!("{} (escrow {} micro-USD on chain {}, draft {}{overlap_note})", PUBLIC_TASK_VISIBILITY_WARNING, draft.reward_micro_usd, draft.chain_id, &draft.draft_id[..8.min(draft.draft_id.len())]);
+        let moat_note = format!("{}{}",
+            if draft.clean_room_id.is_some() { " · Clean-Room sealed" } else { "" },
+            if draft.holdout_check_count > 0 { format!(" · {} private holdout(s) sealed locally", draft.holdout_check_count) } else { String::new() }
+        );
+        op.exact_effect = format!("{} (escrow {} micro-USD on chain {}, draft {}{overlap_note}{moat_note})", PUBLIC_TASK_VISIBILITY_WARNING, draft.reward_micro_usd, draft.chain_id, &draft.draft_id[..8.min(draft.draft_id.len())]);
         self.journal.upsert_and_persist(op.clone())?;
         Ok(op)
     }
@@ -1965,8 +2005,10 @@ impl TaskmarketController {
         &self, task_id: &str, submission_id: &str, checks: &[TaskCheckSpec], inline_override: Option<(&str, &[u8], Option<&str>)>, auth: Option<&CallerAuth>,
     ) -> Result<QuarantinedSubmissionReport, TaskmarketError> {
         let mut files = Vec::new();
+        let mut raw_files: Vec<(String, Vec<u8>)> = Vec::new();
         let (verification_level, commitment_verified) = if let Some((fname, bytes, expected_sha)) = inline_override {
             files.push(self.inspect_quarantined_bytes(task_id, submission_id, fname, None, bytes, expected_sha.map(str::to_string), checks)?);
+            raw_files.push((fname.to_string(), bytes.to_vec()));
             (VerificationLevel::LocalBytesChecked, false)
         } else {
             let manifest = self.inspect_submission_manifest(task_id, submission_id, auth).await?;
@@ -1985,10 +2027,12 @@ impl TaskmarketController {
                     let bytes = resp.bytes().await.map_err(|e| TaskmarketError::Http(format!("read '{fname}': {e}")))?;
                     if bytes.len() > 8 * 1024 * 1024 { continue; }
                     files.push(self.inspect_quarantined_bytes(task_id, submission_id, &fname, key, &bytes, exp_sha, checks)?);
+                    raw_files.push((fname, bytes.to_vec()));
                 }
             }
             (vl, cv)
         };
+        let holdout_report = load_sealed_holdout_suite(&self.dir, task_id)?.map(|suite| evaluate_holdout_suite(&suite, &raw_files));
         let all_checks_passed = !files.is_empty() && files.iter().all(|f| f.check_report.passed);
         let all_hashes_matched = !files.is_empty() && files.iter().all(|f| f.hash_matched);
         let mut safety_reasons = Vec::new();
@@ -2000,7 +2044,7 @@ impl TaskmarketController {
             for r in &f.safety.reasons { safety_reasons.push(format!("'{}': {r}", f.file_name)); }
         }
         let safety_risk_level = if high { "high" } else if med || !safety_reasons.is_empty() { "medium" } else { "low" }.into();
-        Ok(QuarantinedSubmissionReport { task_id: task_id.into(), submission_id: submission_id.into(), verification_level, commitment_verified, all_checks_passed, all_hashes_matched, safety_risk_level, safety_reasons, untrusted_data_warning: UNTRUSTED_SUBMISSION_WARNING.into(), files })
+        Ok(QuarantinedSubmissionReport { task_id: task_id.into(), submission_id: submission_id.into(), verification_level, commitment_verified, all_checks_passed, all_hashes_matched, safety_risk_level, safety_reasons, untrusted_data_warning: UNTRUSTED_SUBMISSION_WARNING.into(), files, holdout_report })
     }
     /// Bug 17 & Bug 28: Enforces `paused` on new commitments, `FeeAllowance` expiry & remaining
     /// budget, `EscrowDecisionAuthority.max_single_escrow_micro_usd`, `ProjectAuthority::allows_new_work`,
@@ -2056,7 +2100,7 @@ impl TaskmarketController {
         let op = TaskmarketOperation {
             op_id: Uuid::new_v4(), kind: req.kind, phase: OpPhase::Prepared, chain_id: self.config.chain_id, task_id: req.task_id, worker_address: req.worker_address, submission_id: req.submission_id, artifact_id: req.artifact_id.or_else(|| artifact_ids.first().cloned()), artifact_ids, approved_artifact_sha256: None, approved_artifact_hashes: BTreeMap::new(), idempotency_key: Uuid::new_v4().to_string(),
             request_method: "POST".into(), request_path: path, request_body_json: serde_json::to_string(&req.body).map_err(|e| TaskmarketError::InvalidState(e.to_string()))?, approval_summary: summary, exact_effect: effect, approved_by_human: false, biometric_verified: false,
-            approved_at: None, approval_expires_at: None, inspected_terms_digest, acceptance_scope, proposed_by: None, remote_approval_id: None,
+            approved_at: None, approval_expires_at: None, inspected_terms_digest, acceptance_scope, proposed_by: None, remote_approval_id: None, draft_id: None,
             approved_max_micro_usd, escrow_micro_usd: req.escrow_micro_usd, fee_ceiling_micro_usd: req.fee_ceiling_micro_usd, spend_reservation_id: None, payment_credential_hash: None, payment_tx_hash: None, remote_intent_id: None, remote_intent_status: None, refund_tx_hash: None, payment_outcome: OutcomeTrack::NotStarted, task_action_outcome: OutcomeTrack::NotStarted,
             indexing_outcome: OutcomeTrack::NotStarted, refund_outcome: OutcomeTrack::NotApplicable, error_class: None, financial_certainty: FinancialCertainty::NoneSent, retry_after_secs: None, user_message: None, last_error: None, response_json: None, created_at: now, updated_at: now,
         };
@@ -2549,6 +2593,10 @@ impl TaskmarketController {
     ) -> Result<(), TaskmarketError> {
         let is_recording_pending = status == 202 || j_str(&body, &["status"]).as_deref() == Some("recording_pending");
         if op.task_id.is_none() { op.task_id = j_str(&body, &["taskId", "id"]); }
+        if op.kind == OpKind::CreateTask && let (Some(did), Some(tid)) = (op.draft_id.as_deref(), op.task_id.as_deref()) {
+            let _ = bind_clean_room_ids(&self.dir, did, None, Some(tid));
+            let _ = bind_holdout_suite_task_id(&self.dir, did, tid);
+        }
         if op.submission_id.is_none() { op.submission_id = j_str(&body, &["submissionId"]); }
         if op.kind == OpKind::SetWithdrawalAddress && let Some(addr) = j_str(&body, &["withdrawalAddress"]) && is_valid_evm_address(&addr) { let _ = self.pin_withdrawal(op.chain_id, addr); }
         if is_recording_pending { let intent_id = j_str(&body, &["intentId"]); op.set_recording_pending(body, tx, intent_id); self.journal.upsert_and_persist(op.clone()) } else { self.mark_completed(op, body, tx) }
@@ -2557,6 +2605,10 @@ impl TaskmarketController {
         &mut self, op: &mut TaskmarketOperation, body: Value, tx: Option<String>,
     ) -> Result<(), TaskmarketError> {
         if op.task_id.is_none() { op.task_id = j_str(&body, &["taskId", "id"]); }
+        if op.kind == OpKind::CreateTask && let (Some(did), Some(tid)) = (op.draft_id.as_deref(), op.task_id.as_deref()) {
+            let _ = bind_clean_room_ids(&self.dir, did, None, Some(tid));
+            let _ = bind_holdout_suite_task_id(&self.dir, did, tid);
+        }
         if let Some(ref tid) = op.task_id {
             match op.kind { OpKind::ClaimTask | OpKind::CreateTask => { self.config.project_authority.active_task_ids.insert(tid.clone()); let _ = self.save_config(); } OpKind::AcceptSubmission | OpKind::AcceptSubmissions | OpKind::SettleTask | OpKind::ReleaseTask | OpKind::CancelTask | OpKind::RefundExpired | OpKind::RequesterTimeout | OpKind::ForfeitClaim | OpKind::DeclineHire if self.config.project_authority.active_task_ids.remove(tid) => { let _ = self.save_config(); } _ => {} }
         }
@@ -2598,6 +2650,8 @@ impl TaskmarketController {
             },
             wallet_status: self.wallet_status(), operations: self.journal.operations().to_vec(), artifacts, events: self.event_feed.events.clone(), queued_notification_ids: self.event_feed.queued_notification_ids.clone(), spend_snapshot: self.spend_ledger.snapshot(Utc::now()), last_spend_persistence_error: self.effective_spend_persistence_error(), model_leaderboard: self.model_leaderboard(), playbook_count: self.playbook.len(), has_legal_receipt,
             task_budgets: load_json_or_default(&self.dir.join("task_budgets.json")).unwrap_or_default(),
+            clean_rooms: list_clean_room_summaries(&self.dir),
+            holdout_suites: list_holdout_suite_summaries(&self.dir),
         }
     }
 }
@@ -2633,7 +2687,10 @@ pub fn taskmarket_mcp_tool_definitions() -> Vec<Value> {
         t("cloak_tm_get_task", "Read-only: inspect a Taskmarket task, get local model recommendation, playbook hints, terms digest, and (for local agents) optionally create an isolated workspace.", json!({"taskId":{"type":"string"},"createWorkspace":{"type":"boolean"}}), &["taskId"]),
         t("cloak_tm_list_submissions", "Read-only: list submissions for a task and optionally verify a specific submission manifest (SHA-256 + keccak256).", json!({"taskId":{"type":"string"},"submissionId":{"type":"string"}}), &["taskId"]),
         t("cloak_tm_inspect_submission", "Requester-safe quarantined review: download/verify a worker submission into quarantine, run structured checks + indirect prompt-injection & executable scan, and return an untrusted-data-framed preview.", json!({"taskId":{"type":"string"},"submissionId":{"type":"string"},"checks":{"type":"array"}}), &["taskId", "submissionId"]),
-        t("cloak_tm_draft_task_request", "Requester-side local-only drafting: validate a new Taskmarket work request, attach optional files (inlineContent required for cloud agents), run Cloak's Two-Way Disclosure Firewall (secrets, PII, private terms, Library overlap), and freeze a draftId required before proposing createTask.", json!({"title":{"type":"string"},"description":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"rewardMicroUsd":{"type":"integer"},"durationSecs":{"type":"integer"},"chainId":{"type":"integer"},"mode":{"type":"string"},"termsPreset":{"type":"string"},"checks":{"type":"array"},"attachments":{"type":"array"}}), &["title", "description", "tags", "rewardMicroUsd"]),
+        t("cloak_tm_abstract_task", "Requester-side Clean-Room Abstraction Compiler: deterministically alias private identifiers/terms, strip code comments, seal the inverse alias dictionary locally in Cloak's vault (never uploaded), and scan the abstracted output for residual leaks.", json!({"brief":{"type":"string"},"files":{"type":"array"},"customAliases":{"type":"array"},"autoTerms":{"type":"array","items":{"type":"string"}},"stripComments":{"type":"boolean"},"includeConfigPrivateTerms":{"type":"boolean"},"draftId":{"type":"string"},"taskId":{"type":"string"}}), &["brief"]),
+        t("cloak_tm_draft_task_request", "Requester-side local-only drafting: validate a new Taskmarket work request, attach optional files (inlineContent required for cloud agents), run Cloak's Two-Way Disclosure Firewall (secrets, PII, private terms, Library overlap), optionally bind a cleanRoomId and vault-sealed privateHoldoutChecks (NEVER uploaded), and freeze a draftId required before proposing createTask.", json!({"title":{"type":"string"},"description":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"rewardMicroUsd":{"type":"integer"},"durationSecs":{"type":"integer"},"chainId":{"type":"integer"},"mode":{"type":"string"},"termsPreset":{"type":"string"},"checks":{"type":"array"},"attachments":{"type":"array"},"cleanRoomId":{"type":"string"},"privateHoldoutChecks":{"type":"array"},"holdoutPassThresholdPct":{"type":"integer"}}), &["title", "description", "tags", "rewardMicroUsd"]),
+        t("cloak_tm_register_holdout_suite", "Requester-side Private Local Holdout Verifier: seal hidden deterministic zero-shell checks (JSON pointer/range/length, CSV cell/range, regex, substring, SHA-256) in Cloak's local vault bound to a draftId or taskId. NEVER uploaded; automatically graded inside cloak_tm_inspect_submission.", json!({"draftId":{"type":"string"},"taskId":{"type":"string"},"passThresholdPct":{"type":"integer"},"checks":{"type":"array"}}), &["checks"]),
+        t("cloak_tm_deabstract_submission", "Requester-side Clean-Room De-Abstractor: apply the vault-sealed inverse alias map to quarantined submission files (or inline files) and optionally stage a drift-guarded diff preview inside projectRoot (local agents only; remote cloud agents are text-only and owner GUI is required to apply).", json!({"cleanRoomOrTaskId":{"type":"string"},"taskId":{"type":"string"},"submissionId":{"type":"string"},"files":{"type":"array"},"projectRoot":{"type":"string"},"targetFileMap":{"type":"object"}}), &["cleanRoomOrTaskId"]),
         t("cloak_tm_stage_and_check", "Local-only: stage a deliverable artifact (via sourcePath for local agents or bounded inlineContent for local/cloud agents), run narrow structured checks + Two-Way Disclosure Firewall scan, and return exact failing checks for self-repair.", json!({"taskId":{"type":"string"},"sourcePath":{"type":"string"},"inlineContent":{"type":"string"},"inlineEncoding":{"type":"string"},"fileName":{"type":"string"},"mimeType":{"type":"string"},"role":{"type":"string"},"checks":{"type":"array"}}), &["taskId"]),
         t("cloak_tm_propose_action", "Propose-only: prepare an unapproved Taskmarket operation awaiting human + biometric approval in Cloak GUI (createTask requires a vetted draftId from cloak_tm_draft_task_request). Never executes or accesses wallet keys.", json!({"kind":{"type":"string"},"draftId":{"type":"string"},"taskId":{"type":"string"},"workerAddress":{"type":"string"},"submissionId":{"type":"string"},"artifactId":{"type":"string"},"body":{"type":"object"},"escrowMicroUsd":{"type":"integer"},"feeCeilingMicroUsd":{"type":"integer"}}), &["kind"]),
         t("cloak_tm_list_ops", "Read-only: list recent Taskmarket operations with phase, 4 outcome tracks, typed errorClass, and financialCertainty.", json!({"phase":{"type":"string"},"taskId":{"type":"string"},"limit":{"type":"integer"}}), &[]),
@@ -2747,6 +2804,27 @@ pub async fn dispatch_taskmarket_mcp_tool_with_context(
             let checks: Vec<TaskCheckSpec> = args.get("checks").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
             let report = c.inspect_submission_quarantined(tid, sid, &checks, None, None).await.map_err(err)?;
             Ok(json!({ "report": report }))
+        }
+        "cloak_tm_abstract_task" => {
+            let input: CleanRoomAbstractInput = serde_json::from_value(args.clone()).map_err(|e| (400u16, "invalid_request", format!("invalid abstract_task args: {e}")))?;
+            let res = c.compile_clean_room(input, data_dir, &ctx.private_corpus).map_err(err)?;
+            Ok(json!({ "result": res }))
+        }
+        "cloak_tm_register_holdout_suite" => {
+            let draft_id = args.get("draftId").and_then(Value::as_str).map(str::to_string);
+            let task_id = args.get("taskId").and_then(Value::as_str).map(str::to_string);
+            let threshold = args.get("passThresholdPct").and_then(Value::as_u64).unwrap_or(100).clamp(1, 100) as u8;
+            let checks: Vec<HoldoutCheckItem> = args.get("checks").cloned().ok_or_else(|| (400u16, "invalid_request", "checks array is required".into()))
+                .and_then(|v| serde_json::from_value(v).map_err(|e| (400u16, "invalid_request", format!("invalid holdout checks: {e}"))))?;
+            let summary = c.register_holdout_suite(draft_id, task_id, threshold, checks).map_err(err)?;
+            Ok(json!({ "holdoutSuite": summary, "note": "Sealed locally in Cloak vault. Never uploaded to Taskmarket; automatically evaluated during quarantined submission inspection." }))
+        }
+        "cloak_tm_deabstract_submission" => {
+            let input: CleanRoomDeabstractInput = serde_json::from_value(args.clone()).map_err(|e| (400u16, "invalid_request", format!("invalid deabstract args: {e}")))?;
+            let res = c.deabstract_submission(input, ctx.is_remote).map_err(|e| {
+                if matches!(e, TaskmarketError::AuthorizationDenied(_)) { (403u16, "remote_host_path_forbidden", e.to_string()) } else { err(e) }
+            })?;
+            Ok(json!({ "result": res, "note": "Re-integration apply is owner-only in Cloak GUI (never executable via MCP)." }))
         }
         "cloak_tm_draft_task_request" => {
             let input: DraftTaskRequestInput = serde_json::from_value(args.clone()).map_err(|e| (400u16, "invalid_request", format!("invalid draft args: {e}")))?;
@@ -3057,4 +3135,6 @@ impl TaskmarketController {
 }
 #[path = "taskmarket_disclosure.rs"] mod disclosure;
 pub use disclosure::*;
+#[path = "taskmarket_moats.rs"] mod moats;
+pub use moats::*;
 #[cfg(test)] #[path = "taskmarket_tests.rs"] mod tests;

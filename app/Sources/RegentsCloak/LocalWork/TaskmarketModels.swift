@@ -77,7 +77,55 @@ struct TMSpendCorruptState: Codable, Sendable { let quarantinedFile: String?; le
 struct TMSpendSnapshot: Codable, Sendable { let spentTodayMicroUSD: UInt64?; let reservedMicroUSD: UInt64?; let corruption: TMSpendCorruptState? }
 struct TMTaskMarginBudget: Codable, Sendable { let taskId: String; let rewardMicroUsd, maxCloudSpendMicroUsd, spentCloudMicroUsd: UInt64; let harnessId: String? }
 struct TMSnapshot: Codable, Sendable {
-    let config: TMConfig; let networkGate: TMGate; let capabilities: TMCaps; let walletStatus: TMWalletStatus?; let operations: [TMOp]; let artifacts: [TMArtifact]; let events: [TMEvent]; let queuedNotificationIds: [String]?; let spendSnapshot: TMSpendSnapshot?; let lastSpendPersistenceError: String?; let modelLeaderboard: [TMModelTrack]; let playbookCount: Int; let hasLegalReceipt: Bool?; let taskBudgets: [String: TMTaskMarginBudget]?
+    let config: TMConfig; let networkGate: TMGate; let capabilities: TMCaps; let walletStatus: TMWalletStatus?; let operations: [TMOp]; let artifacts: [TMArtifact]; let events: [TMEvent]; let queuedNotificationIds: [String]?; let spendSnapshot: TMSpendSnapshot?; let lastSpendPersistenceError: String?; let modelLeaderboard: [TMModelTrack]; let playbookCount: Int; let hasLegalReceipt: Bool?; let taskBudgets: [String: TMTaskMarginBudget]?; let cleanRooms: [TMCleanRoomSummary]?; let holdoutSuites: [TMHoldoutSuiteSummary]?
+}
+// MARK: - Wave 2: Clean-Room Abstraction & Private Local Holdout DTOs
+struct TMCleanRoomAliasEntry: Codable, Identifiable, Sendable { let original, alias, category: String; var id: String { "\(original)->\(alias)" } }
+struct TMCleanRoomFileSlice: Codable, Sendable { let fileName, content: String }
+struct TMCleanRoomSummary: Codable, Identifiable, Sendable { let cleanRoomId: String; let draftId, taskId: String?; let aliasCount, strippedCommentCount: Int; let createdAt: String; var id: String { cleanRoomId } }
+struct TMCleanRoomAbstractResult: Codable, Sendable { let cleanRoomId, abstractedBrief: String; let abstractedFiles: [TMCleanRoomFileSlice]; let aliasCount, replacementsApplied, strippedCommentCount: Int; let aliasPreview: [TMCleanRoomAliasEntry]; let residualDisclosureScan: TMLeakScan; let honestBoundaryNote: String }
+struct TMStagedFileDiff: Codable, Identifiable, Sendable { let relativePath, kind, previewDiff: String; let baselineSha256, stagedSha256: String?; var id: String { relativePath } }
+struct TMStagedDiffManifest: Codable, Sendable { let sessionId, manifestSha256: String; let changes: [TMStagedFileDiff] }
+struct TMStagedApplyOutcome: Codable, Sendable { let appliedPaths, deletedPaths: [String]; let manifestSha256: String }
+struct TMCleanRoomDeabstractFile: Codable, Identifiable, Sendable { let fileName, targetRelativePath, deabstractedContent: String; let replacementsRestored: Int; let safety: TMBriefSafety; var id: String { fileName } }
+struct TMCleanRoomDeabstractResult: Codable, Sendable { let cleanRoomId: String; let files: [TMCleanRoomDeabstractFile]; let totalRestored: Int; let safetyRiskLevel: String; let safetyReasons: [String]; let stagedSessionId: String?; let stagedDiffManifest: TMStagedDiffManifest?; let untrustedDataWarning: String }
+struct TMHoldoutSuiteSummary: Codable, Identifiable, Sendable { let suiteId: String; let draftId, taskId: String?; let checkCount, passThresholdPct: Int; let createdAt: String; var id: String { suiteId } }
+struct TMHoldoutCheckResult: Codable, Identifiable, Sendable { let id, label, status, detail: String; let fileName: String?; let weight: Int }
+struct TMHoldoutEvalReport: Codable, Sendable { let suiteId: String; let passedCount, failedCount, unsupportedCount, totalCount: Int; let earnedWeight, totalWeight: UInt64; let scorePct, thresholdPct: Int; let passed: Bool; let executionBoundary: String; let results: [TMHoldoutCheckResult] }
+struct TMQuarantinedFile: Codable, Identifiable, Sendable { let fileName, actualSha256: String; let sizeBytes: UInt64; let hashMatched: Bool; let checkReport: TMCheckReport; let safety: TMBriefSafety; let previewText: String?; let previewTruncated: Bool; var id: String { "\(fileName)-\(actualSha256)" } }
+struct TMQuarantinedReport: Codable, Sendable { let taskId, submissionId, verificationLevel, safetyRiskLevel, untrustedDataWarning: String; let commitmentVerified, allChecksPassed, allHashesMatched: Bool; let safetyReasons: [String]; let files: [TMQuarantinedFile]; let holdoutReport: TMHoldoutEvalReport? }
+struct TMTaskRequestDraft: Codable, Sendable { let draftId, draftSha256, publicVisibilityWarning: String; let readyToPropose: Bool; let disclosureScan: TMLeakScan; let cleanRoomId, holdoutSuiteId: String?; let holdoutCheckCount: Int? }
+struct TMHoldoutDraftItem: Identifiable, Sendable, Equatable {
+    let id: String
+    var label, kind, target, expected, maxVal, fileGlob: String
+    var weight: Int
+    func toWireObject() -> [String: Any] {
+        var spec: [String: Any]
+        switch kind {
+        case "jsonPointerEquals":
+            let expVal: Any = (expected.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) ?? expected
+            spec = ["kind": "jsonPointerEquals", "pointer": target, "expected": expVal]
+        case "jsonNumericRange":
+            spec = ["kind": "jsonNumericRange", "pointer": target]
+            if let lo = Double(expected.trimmingCharacters(in: .whitespaces)), lo.isFinite { spec["min"] = lo }
+            if let hi = Double(maxVal.trimmingCharacters(in: .whitespaces)), hi.isFinite { spec["max"] = hi }
+        case "csvCellEquals":
+            let parts = target.split(separator: ":", maxSplits: 1).map(String.init)
+            let row = Int(parts.first ?? "1") ?? 1
+            let col = parts.count > 1 ? parts[1] : "0"
+            spec = ["kind": "csvCellEquals", "row": max(1, row), "column": col, "expected": expected]
+        case "regexMatch":
+            spec = ["kind": "regexMatch", "pattern": expected, "mustMatch": true]
+        case "exactSha256":
+            spec = ["kind": "exactSha256", "expectedSha256": expected]
+        default:
+            spec = ["kind": "containsText", "needle": expected, "caseSensitive": false, "mustContain": true]
+        }
+        var out: [String: Any] = ["id": id, "label": label, "weight": max(1, weight), "spec": spec]
+        let g = fileGlob.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !g.isEmpty { out["fileGlob"] = g }
+        return out
+    }
 }
 struct TMWalletStatus: Codable, Sendable {
     let configured, keyStoredInVault, dedicatedTaskmarketWallet: Bool

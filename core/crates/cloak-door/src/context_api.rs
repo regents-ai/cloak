@@ -284,7 +284,7 @@ pub async fn handle_mcp_jsonrpc_scoped(
                     let is_remote = allowed_tools.is_some();
                     let required_scope = match n {
                         "cloak_tm_stage_and_check" => if is_remote && args.get("inlineContent").is_some() { ContextPermissionScope::WriteDrafts } else { ContextPermissionScope::ReadLibraryFiles },
-                        "cloak_tm_draft_task_request" | "cloak_tm_propose_action" => ContextPermissionScope::WriteDrafts,
+                        "cloak_tm_abstract_task" | "cloak_tm_draft_task_request" | "cloak_tm_register_holdout_suite" | "cloak_tm_deabstract_submission" | "cloak_tm_propose_action" => ContextPermissionScope::WriteDrafts,
                         "cloak_tm_get_task" if args.get("createWorkspace").and_then(Value::as_bool).unwrap_or(false) => ContextPermissionScope::WriteDrafts,
                         _ => ContextPermissionScope::ReadProjects,
                     };
@@ -293,7 +293,7 @@ pub async fn handle_mcp_jsonrpc_scoped(
                             let gate = backend.taskmarket_gate();
                             let _guard = match gate { Some(ref g) => Some(g.lock().await), None => None };
                             let mut private_corpus: Vec<(String, String)> = Vec::new();
-                            if matches!(n, "cloak_tm_draft_task_request" | "cloak_tm_stage_and_check") {
+                            if matches!(n, "cloak_tm_abstract_task" | "cloak_tm_draft_task_request" | "cloak_tm_stage_and_check") {
                                 for p in backend.read_projects() {
                                     let body = p.local_notes.trim().to_string();
                                     if !body.is_empty() { private_corpus.push((format!("Project: {}", p.name), body)); }
@@ -549,5 +549,30 @@ mod tests {
         }}})).await["result"]["structuredContent"];
         assert_eq!(remote_inline["readyToPropose"], json!(true));
         assert_eq!(remote_inline["passedChecks"], json!(true));
+
+        // 6. Wave 2 MCP tools: Clean-Room abstract -> draft with holdouts -> remote de-abstract text-only allowed, remote projectRoot BLOCKED!
+        let tools_list = call_mcp(&b, json!({"jsonrpc":"2.0","id":205,"method":"tools/list","params":{}})).await["result"]["tools"].as_array().cloned().unwrap();
+        for name in ["cloak_tm_abstract_task", "cloak_tm_register_holdout_suite", "cloak_tm_deabstract_submission"] {
+            assert!(tools_list.iter().any(|t| t["name"] == json!(name)), "missing MCP tool {name}");
+        }
+        let abs = &call_mcp(&b, json!({"jsonrpc":"2.0","id":206,"method":"tools/call","params":{"name":"cloak_tm_abstract_task","arguments":{
+            "brief":"Optimize ProjectHelios matrix step",
+            "customAliases":[{"original":"ProjectHelios","alias":"MatrixEngineX","category":"symbol"}]
+        }}})).await["result"]["structuredContent"]["result"];
+        let cr_id = abs["cleanRoomId"].as_str().unwrap();
+        assert_eq!(abs["abstractedBrief"], json!("Optimize MatrixEngineX matrix step"));
+        let hs = &call_mcp(&b, json!({"jsonrpc":"2.0","id":207,"method":"tools/call","params":{"name":"cloak_tm_register_holdout_suite","arguments":{
+            "taskId":"t-wave2-mcp", "passThresholdPct":100,
+            "checks":[{"id":"h1","label":"Check answer","spec":{"kind":"jsonPointerEquals","pointer":"/answer","expected":42}}]
+        }}})).await["result"]["structuredContent"]["holdoutSuite"];
+        assert_eq!(hs["checkCount"], json!(1));
+        let remote_deabs_ok = &call_remote(json!({"jsonrpc":"2.0","id":208,"method":"tools/call","params":{"name":"cloak_tm_deabstract_submission","arguments":{
+            "cleanRoomOrTaskId":cr_id, "files":[{"fileName":"out.txt","content":"MatrixEngineX done"}]
+        }}})).await["result"]["structuredContent"]["result"];
+        assert_eq!(remote_deabs_ok["files"][0]["deabstractedContent"], json!("ProjectHelios done"));
+        let remote_deabs_blocked = call_remote(json!({"jsonrpc":"2.0","id":209,"method":"tools/call","params":{"name":"cloak_tm_deabstract_submission","arguments":{
+            "cleanRoomOrTaskId":cr_id, "files":[{"fileName":"out.txt","content":"MatrixEngineX done"}], "projectRoot":tmp.path()
+        }}})).await;
+        assert_eq!(remote_deabs_blocked["error"]["data"]["code"], json!("remote_host_path_forbidden"));
     }
 }

@@ -105,4 +105,51 @@ struct TaskmarketFFITests {
         let blocked: TmCtrlOut = try CloakFFI.invoke("taskmarket.companion_control", params: TmCtrlReq(dataDir: dir.path, securityProfile: "localOnly", action: "start"))
         #expect(blocked.statusCode == 403 && blocked.error == "security_profile_blocked")
     }
+    @Test("Wave 2 FFI: Clean-Room Abstraction, Private Holdout Sealing, and Drift-Guarded Re-Integration")
+    func wave2CleanRoomAndPrivateHoldoutsFFI() throws {
+        let dir = try makeTempDir()
+        let repo = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: repo) }
+        struct EnablePatch: Encodable { let dataDir: String; let enabled: Bool }
+        let _: SnapshotDTO = try CloakFFI.invoke("taskmarket.update_config", params: EnablePatch(dataDir: dir.path, enabled: true))
+
+        // 1. Compile Clean-Room abstraction via FFI
+        struct AbsOut: Decodable { let cleanRoomId, abstractedBrief, honestBoundaryNote: String; let aliasCount, replacementsApplied: Int }
+        let absRaw = """
+        {"dataDir":\(String(data: try JSONEncoder().encode(dir.path), encoding: .utf8)!),"brief":"Optimize ProjectOrion solver","customAliases":[{"original":"ProjectOrion","alias":"KernelAlpha","category":"symbol"}],"stripComments":true}
+        """
+        let abs: AbsOut = try JSONDecoder().decode(AbsOut.self, from: try CloakFFI.invokeRawJSONData("taskmarket.abstract_task", rawParamsJSON: absRaw))
+        #expect(abs.abstractedBrief == "Optimize KernelAlpha solver")
+        #expect(abs.aliasCount == 1 && abs.replacementsApplied == 1)
+
+        // 2. Draft task with cleanRoomId + Private Holdout Suite -> NEVER leaked in public requestBody!
+        let draftRaw = """
+        {"dataDir":\(String(data: try JSONEncoder().encode(dir.path), encoding: .utf8)!),"title":"Optimize KernelAlpha","description":\(String(data: try JSONEncoder().encode(abs.abstractedBrief), encoding: .utf8)!),"tags":["math"],"rewardMicroUsd":2000000,"durationSecs":3600,"cleanRoomId":\(String(data: try JSONEncoder().encode(abs.cleanRoomId), encoding: .utf8)!),"privateHoldoutChecks":[{"id":"h1","label":"Hidden metric","spec":{"kind":"jsonPointerEquals","pointer":"/secretMetric","expected":"gold_holdout_99"}}],"holdoutPassThresholdPct":100}
+        """
+        let draftData = try CloakFFI.invokeRawJSONData("taskmarket.draft_task_request", rawParamsJSON: draftRaw)
+        let draftObj = try #require(JSONSerialization.jsonObject(with: draftData) as? [String: Any])
+        #expect(draftObj["readyToPropose"] as? Bool == true)
+        #expect(draftObj["holdoutCheckCount"] as? Int == 1)
+        let publicBodyStr = String(data: try JSONSerialization.data(withJSONObject: draftObj["requestBody"] ?? [:]), encoding: .utf8) ?? ""
+        #expect(!publicBodyStr.contains("gold_holdout_99"))
+
+        // 3. De-abstract & drift-guarded re-integration into local repo
+        let targetFile = repo.appendingPathComponent("solver.py")
+        try "def f(): return ProjectOrion()\n".write(to: targetFile, atomically: true, encoding: .utf8)
+        struct DeabsOut: Decodable { struct Manifest: Decodable { let manifestSha256: String }; let totalRestored: Int; let stagedSessionId: String?; let stagedDiffManifest: Manifest? }
+        let deabsRaw = """
+        {"dataDir":\(String(data: try JSONEncoder().encode(dir.path), encoding: .utf8)!),"cleanRoomOrTaskId":\(String(data: try JSONEncoder().encode(abs.cleanRoomId), encoding: .utf8)!),"files":[{"fileName":"solver.py","content":"def f(): return KernelAlpha() * 2\\n"}],"projectRoot":\(String(data: try JSONEncoder().encode(repo.path), encoding: .utf8)!)}
+        """
+        let deabs = try JSONDecoder().decode(DeabsOut.self, from: try CloakFFI.invokeRawJSONData("taskmarket.deabstract_submission", rawParamsJSON: deabsRaw))
+        #expect(deabs.totalRestored == 1)
+        let sessID = try #require(deabs.stagedSessionId)
+        let sha = try #require(deabs.stagedDiffManifest?.manifestSha256)
+        // Original untouched before explicit apply!
+        #expect(try String(contentsOf: targetFile, encoding: .utf8) == "def f(): return ProjectOrion()\n")
+        struct ApplyReq: Encodable { let dataDir, sessionId, approvedManifestSha256: String }
+        struct ApplyOut: Decodable { let appliedPaths: [String] }
+        let applied: ApplyOut = try CloakFFI.invoke("taskmarket.apply_reintegration", params: ApplyReq(dataDir: dir.path, sessionId: sessID, approvedManifestSha256: sha))
+        #expect(applied.appliedPaths == ["solver.py"])
+        #expect(try String(contentsOf: targetFile, encoding: .utf8).contains("ProjectOrion() * 2"))
+    }
 }

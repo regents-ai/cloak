@@ -11,7 +11,7 @@ pub const CLOAK_TASK_ID_HEADER: &str = "X-Cloak-Task-Id";
 pub const REMOTE_MCP_TOKEN_PREFIX: &str = "cloak-rmcp-";
 pub const REMOTE_MCP_CONTEXT_TOOLS: &[&str] = &["cloak_get_profile", "cloak_search_library", "cloak_get_projects", "cloak_get_memory", "cloak_write_draft"];
 pub const REMOTE_MCP_TASKMARKET_READ_TOOLS: &[&str] = &["cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_list_ops", "cloak_tm_get_op", "cloak_tm_action_queue", "cloak_tm_poll_events"];
-pub const REMOTE_MCP_TASKMARKET_PROPOSE_TOOLS: &[&str] = &["cloak_tm_draft_task_request", "cloak_tm_stage_and_check", "cloak_tm_inspect_submission", "cloak_tm_propose_action", "cloak_tm_reconcile_op"];
+pub const REMOTE_MCP_TASKMARKET_PROPOSE_TOOLS: &[&str] = &["cloak_tm_abstract_task", "cloak_tm_draft_task_request", "cloak_tm_register_holdout_suite", "cloak_tm_stage_and_check", "cloak_tm_inspect_submission", "cloak_tm_deabstract_submission", "cloak_tm_propose_action", "cloak_tm_reconcile_op"];
 
 pub fn is_remote_mcp_safe_tool(name: &str) -> bool {
     REMOTE_MCP_CONTEXT_TOOLS.contains(&name) || REMOTE_MCP_TASKMARKET_READ_TOOLS.contains(&name) || REMOTE_MCP_TASKMARKET_PROPOSE_TOOLS.contains(&name)

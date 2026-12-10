@@ -332,7 +332,7 @@ enum LocalContextAPI {
     private static func taskmarketToolData(name: String, args: [String: Any], isRemote: Bool, purpose: String?, endpoint: String, app: AgentApp, pc: PermissionCenter, snapshot: LocalContextSnapshot) async -> Result<[String: Any], APIError> {
         let scope: AgentPermissionScope = switch name {
         case "cloak_tm_stage_and_check": (isRemote && args["inlineContent"] != nil) ? .writeDrafts : .readLibraryFiles
-        case "cloak_tm_draft_task_request", "cloak_tm_propose_action": .writeDrafts
+        case "cloak_tm_abstract_task", "cloak_tm_draft_task_request", "cloak_tm_register_holdout_suite", "cloak_tm_deabstract_submission", "cloak_tm_propose_action": .writeDrafts
         case "cloak_tm_get_task" where (args["createWorkspace"] as? Bool) == true: .writeDrafts
         default: .readProjects
         }
@@ -343,8 +343,11 @@ enum LocalContextAPI {
             if let dir = snapshot.taskmarketDataDir, !dir.isEmpty { payload["dataDir"] = dir }
             if let prof = snapshot.taskmarketSecurityProfile, !prof.isEmpty { payload["securityProfile"] = prof }
             if let sock = snapshot.taskmarketTorSocketProvider?(), !sock.isEmpty { payload["torSocksUnixPath"] = sock }
-            if name == "cloak_tm_draft_task_request" || name == "cloak_tm_stage_and_check" {
+            if name == "cloak_tm_abstract_task" || name == "cloak_tm_draft_task_request" || name == "cloak_tm_stage_and_check" {
                 let probeText: String = {
+                    if name == "cloak_tm_abstract_task" {
+                        return (args["brief"] as? String) ?? ""
+                    }
                     if name == "cloak_tm_draft_task_request" {
                         return "\((args["title"] as? String) ?? "") \((args["description"] as? String) ?? "")"
                     }
@@ -374,7 +377,7 @@ enum LocalContextAPI {
                 }
                 return .success(obj)
             case .failure(let err):
-                let status = (err.code == "permission_forbidden" || err.code == "taskmarket_disabled") ? 403 : 400
+                let status = (err.code == "permission_forbidden" || err.code == "taskmarket_disabled" || err.code == "remote_host_path_forbidden" || err.code == "disclosure_blocked") ? 403 : 400
                 return .failure(APIError(status: status, code: err.code, message: err.message))
             }
         }

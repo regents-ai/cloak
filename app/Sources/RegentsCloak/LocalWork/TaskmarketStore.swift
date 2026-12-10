@@ -24,10 +24,12 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     var feeCapUSD = "0.50"; var grantCategoriesText = "data-cleaning, json-extraction, csv-normalization, text-summary"; var grantExpiryPreset: TaskmarketGrantExpiryPreset = .h24; var grantExpiryHours = "24"; var pinAddressText = ""; var pinVerifyNote: String?; var withdrawAmountUSD = "1.00"; var legalHumanConfirmed = false; var recoverySavedAcknowledged = false
     // Browse & recommendations
     var browseModeFilter = "claim"; var browseSearchQuery = ""; var browseTasks: [TMRichTaskSummary] = []; var browseRawById: [String: String] = [:]; var recommendations: [String: TMModelRec] = [:]
-    // Post task draft
+    // Post task draft + Wave 2 Clean-Room & Private Holdout state
     var postDescription = ""; var postRewardUSD = "1.00"; var postFeeUSD = "0.05"; var postDurationHours = "24"; var postTags = "data-cleaning, json-extraction"; var postChain: TaskmarketNetwork = .base; var postMode = "claim"; var postTermsPreset: TaskmarketTermsPreset = .standard
-    // Review submissions draft
-    var reviewTaskID = ""; var reviewSubmissions: [TMSubmissionSummary] = []; var selectedSubmission: TMSubmissionSummary?; var reviewedManifest: TMSubmissionManifest?; var reviewEscrowUSD = "1.00"; var reviewFeeUSD = "0.05"; var reviewFeedback = ""
+    var cleanRoomAliasText = ""; var cleanRoomStripComments = true; var cleanRoomOriginalBackup: String?; var cleanRoomResult: TMCleanRoomAbstractResult?
+    var holdoutItems: [TMHoldoutDraftItem] = []; var holdoutThresholdPct = "100"; var newHoldoutKind = "jsonPointerEquals"; var newHoldoutLabel = ""; var newHoldoutTarget = "/metrics/score"; var newHoldoutExpected = ""; var newHoldoutMax = ""; var newHoldoutGlob = ""
+    // Review submissions draft + Quarantined Holdout / Clean-Room De-Abstraction
+    var reviewTaskID = ""; var reviewSubmissions: [TMSubmissionSummary] = []; var selectedSubmission: TMSubmissionSummary?; var reviewedManifest: TMSubmissionManifest?; var quarantinedReport: TMQuarantinedReport?; var deabstractProjectRoot = ""; var deabstractResult: TMCleanRoomDeabstractResult?; var reintegrationOutcome: TMStagedApplyOutcome?; var reviewEscrowUSD = "1.00"; var reviewFeeUSD = "0.05"; var reviewFeedback = ""
     // Manual operation & artifact staging draft
     var manualAction: TaskmarketManualAction = .claimTask; var actionTaskID = ""; var actionWorker = ""; var actionNote = ""; var actionArtifactID = ""; var actionEscrowUSD = "0.00"; var actionFeeUSD = "0.05"; var stageTaskID = ""; var stageCheckKind = "nonEmptyText"; var stageRole: TaskmarketArtifactRole = .final; var stageScrubMetadata = true
     // Playbook outcome draft
@@ -353,7 +355,56 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         }
     }
     func openPostTaskSheet() { postChain = TaskmarketNetwork(rawValue: activeChainID) ?? .base; activeSheet = .postTask }
-    /// Bug 29.1 & 29.3: Validates preset (`standard | fast | flexible`), safe duration & reward, awaits chain switch error-checked.
+    func compileCleanRoomBrief() async {
+        let brief = postDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !brief.isEmpty else { errorText = "Enter a task description before running the Clean-Room Abstraction Compiler."; return }
+        var customAliases: [[String: Any]] = []; var autoTerms: [String] = []
+        for rawLine in cleanRoomAliasText.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            if let range = line.range(of: "=>") ?? line.range(of: "->") {
+                let orig = line[..<range.lowerBound].trimmingCharacters(in: .whitespaces)
+                let alias = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+                if !orig.isEmpty && !alias.isEmpty { customAliases.append(["original": orig, "alias": alias, "category": "custom"]) }
+            } else { autoTerms.append(line) }
+        }
+        let dir = dataDir, strip = cleanRoomStripComments
+        let payload: [String: Any] = ["dataDir": dir, "brief": brief, "customAliases": customAliases, "autoTerms": autoTerms, "stripComments": strip, "includeConfigPrivateTerms": true]
+        guard let reqData = try? JSONSerialization.data(withJSONObject: payload), let reqJSON = String(data: reqData, encoding: .utf8) else { return }
+        await runFFI { () -> (TMCleanRoomAbstractResult, TMSnapshot) in
+            let outData = try CloakFFI.invokeRawJSONData("taskmarket.abstract_task", rawParamsJSON: reqJSON)
+            let res = try JSONDecoder().decode(TMCleanRoomAbstractResult.self, from: outData)
+            let snap: TMSnapshot = try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir))
+            return (res, snap)
+        } onSuccess: { res, snap in
+            if cleanRoomOriginalBackup == nil { cleanRoomOriginalBackup = postDescription }
+            cleanRoomResult = res
+            postDescription = res.abstractedBrief
+            applySnapshot(snap)
+            notice = "Clean-room compiled (\(res.aliasCount) aliases sealed locally, \(res.replacementsApplied) replacement(s))."
+        }
+    }
+    func restoreOriginalBriefFromCleanRoom() {
+        if let orig = cleanRoomOriginalBackup { postDescription = orig }
+        cleanRoomOriginalBackup = nil; cleanRoomResult = nil
+    }
+    func addHoldoutDraftItem() {
+        let lbl = newHoldoutLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exp = newHoldoutExpected.trimmingCharacters(in: .whitespacesAndNewlines)
+        let maxV = newHoldoutMax.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !exp.isEmpty || (newHoldoutKind == "jsonNumericRange" && !maxV.isEmpty) else { errorText = "Enter an expected value or range bound for the private holdout check."; return }
+        let idx = holdoutItems.count + 1
+        holdoutItems.append(TMHoldoutDraftItem(
+            id: "h\(idx)",
+            label: lbl.isEmpty ? "Private holdout #\(idx) (\(newHoldoutKind))" : lbl,
+            kind: newHoldoutKind, target: newHoldoutTarget.trimmingCharacters(in: .whitespacesAndNewlines),
+            expected: exp, maxVal: maxV, fileGlob: newHoldoutGlob.trimmingCharacters(in: .whitespacesAndNewlines), weight: 1
+        ))
+        newHoldoutLabel = ""; newHoldoutExpected = ""; newHoldoutMax = ""; errorText = nil
+    }
+    func removeHoldoutDraftItem(_ id: String) { holdoutItems.removeAll { $0.id == id } }
+    /// Bug 29.1 & 29.3 + Wave 2: Routes through vetted draft + Clean-Room + Private Holdout sealing
+    /// when Clean-Room or Private Holdouts are configured (never leaks private holdouts into POST /tasks).
     func submitPostTaskDraft() async {
         let rewardMicro = TaskmarketHelpers.parseMicro(postRewardUSD); let feeMicro = TaskmarketHelpers.parseMicro(postFeeUSD)
         guard let durSecs = TaskmarketHelpers.parseDurationSeconds(postDurationHours) else { errorText = "Enter a valid positive duration in hours (e.g. 24)."; return }
@@ -361,12 +412,43 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         let desc = postDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !desc.isEmpty, rewardMicro > 0 else { errorText = "Enter a task description and a positive reward amount."; return }
         if activeChainID != postChain.rawValue { guard await patchConfig(chainId: postChain.rawValue) else { return } }
+        let effTags = tags.isEmpty ? ["general"] : tags
+        if cleanRoomResult != nil || !holdoutItems.isEmpty {
+            let firstLine = desc.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Taskmarket Request"
+            let title = String(firstLine.trimmingCharacters(in: CharacterSet(charactersIn: "# ").union(.whitespaces)).prefix(120))
+            let threshold = max(1, min(100, Int(holdoutThresholdPct.trimmingCharacters(in: .whitespaces)) ?? 100))
+            var draftPayload: [String: Any] = [
+                "dataDir": dataDir, "title": title.isEmpty ? "Taskmarket Request" : title, "description": desc,
+                "tags": effTags, "rewardMicroUsd": rewardMicro, "durationSecs": durSecs,
+                "chainId": postChain.rawValue, "mode": postMode, "termsPreset": postTermsPreset.rawValue,
+                "privateHoldoutChecks": holdoutItems.map { $0.toWireObject() }, "holdoutPassThresholdPct": threshold,
+            ]
+            if let cr = cleanRoomResult?.cleanRoomId { draftPayload["cleanRoomId"] = cr }
+            guard let draftJSONData = try? JSONSerialization.data(withJSONObject: draftPayload),
+                  let draftJSON = String(data: draftJSONData, encoding: .utf8) else { return }
+            let dir = dataDir
+            await runFFI { () -> (TMOp, TMSnapshot) in
+                let dData = try CloakFFI.invokeRawJSONData("taskmarket.draft_task_request", rawParamsJSON: draftJSON)
+                let draft = try JSONDecoder().decode(TMTaskRequestDraft.self, from: dData)
+                if !draft.readyToPropose {
+                    throw CloakFFIError(code: "disclosure_blocked", message: "Draft blocked by Disclosure Firewall: \(draft.disclosureScan.findings.joined(separator: "; "))")
+                }
+                struct PrepDraft: Encodable { let dataDir, draftId: String; let feeCeilingMicroUsd: UInt64 }
+                let op: TMOp = try CloakFFI.invoke("taskmarket.prepare_create_task_from_draft", params: PrepDraft(dataDir: dir, draftId: draft.draftId, feeCeilingMicroUsd: feeMicro))
+                let snap: TMSnapshot = try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir))
+                return (op, snap)
+            } onSuccess: { op, snap in
+                applySnapshot(snap); activeSheet = .approval(op)
+                notice = "Prepared task with sealed local protections (never uploaded). Review and approve to fund."
+            }
+            return
+        }
         struct Body: Encodable { let description, reward, mode, termsPreset: String; let duration, chainId: UInt64; let tags: [String] }
-        let payload = Body(description: desc, reward: String(rewardMicro), mode: postMode, termsPreset: postTermsPreset.rawValue, duration: durSecs, chainId: postChain.rawValue, tags: tags.isEmpty ? ["general"] : tags); let bodyJSON = (try? String(data: JSONEncoder().encode(payload), encoding: .utf8)) ?? "{}"
+        let payload = Body(description: desc, reward: String(rewardMicro), mode: postMode, termsPreset: postTermsPreset.rawValue, duration: durSecs, chainId: postChain.rawValue, tags: effTags); let bodyJSON = (try? String(data: JSONEncoder().encode(payload), encoding: .utf8)) ?? "{}"
         await prepareOp(kind: "createTask", taskID: nil, worker: nil, submissionID: nil, artifactID: nil, bodyJSON: bodyJSON, escrowMicro: rewardMicro, feeMicro: feeMicro)
     }
     func openReviewSubmissions(taskID: String, rewardMicro: UInt64?) {
-        reviewTaskID = taskID; reviewSubmissions = []; selectedSubmission = nil; reviewedManifest = nil; reviewFeedback = ""
+        reviewTaskID = taskID; reviewSubmissions = []; selectedSubmission = nil; reviewedManifest = nil; quarantinedReport = nil; deabstractResult = nil; reintegrationOutcome = nil; reviewFeedback = ""
         if let r = rewardMicro, r > 0 { reviewEscrowUSD = String(format: "%.2f", Double(r) / 1_000_000) }
         activeSheet = .reviewSubmissions
         if !taskID.trimmingCharacters(in: .whitespaces).isEmpty { Task { await loadSubmissions() } }
@@ -378,7 +460,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             struct P: Encodable { let dataDir, taskId: String }
             return try CloakFFI.invoke("taskmarket.list_submissions", params: P(dataDir: dir, taskId: tid)) as TMSubmissionsRes
         } onSuccess: { res in
-            reviewSubmissions = res.submissions; selectedSubmission = res.submissions.first; reviewedManifest = nil
+            reviewSubmissions = res.submissions; selectedSubmission = res.submissions.first; reviewedManifest = nil; quarantinedReport = nil; deabstractResult = nil; reintegrationOutcome = nil
             if let sid = res.submissions.first?.submissionId { await loadSubmissionManifest(taskID: tid, submissionID: sid) }
         }
     }
@@ -388,6 +470,46 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             struct P: Encodable { let dataDir, taskId, submissionId: String }
             return try CloakFFI.invoke("taskmarket.get_submission_manifest", params: P(dataDir: dir, taskId: tid, submissionId: submissionID)) as TMSubmissionManifest
         } onSuccess: { reviewedManifest = $0 }
+    }
+    func inspectSubmissionQuarantined(taskID: String, submissionID: String) async {
+        let dir = dataDir, tid = taskID.trimmingCharacters(in: .whitespaces)
+        guard !tid.isEmpty, !submissionID.isEmpty else { return }
+        await runFFI {
+            struct P: Encodable { let dataDir, taskId, submissionId: String }
+            return try CloakFFI.invoke("taskmarket.inspect_submission_quarantined", params: P(dataDir: dir, taskId: tid, submissionId: submissionID)) as TMQuarantinedReport
+        } onSuccess: { rep in
+            quarantinedReport = rep
+            if let hr = rep.holdoutReport { notice = "Quarantined inspect complete · Private Holdout \(hr.passedCount)/\(hr.totalCount) (\(hr.scorePct)%)." }
+            else { notice = "Quarantined inspect complete (\(rep.files.count) file(s))." }
+        }
+    }
+    func pickReintegrationProjectFolder() {
+        let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false
+        panel.prompt = "Select Project Root"
+        if panel.runModal() == .OK, let url = panel.url { deabstractProjectRoot = url.path }
+    }
+    func deabstractReviewedSubmission(taskID: String, submissionID: String) async {
+        let dir = dataDir, tid = taskID.trimmingCharacters(in: .whitespaces)
+        let root = deabstractProjectRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tid.isEmpty, !submissionID.isEmpty else { return }
+        await runFFI {
+            struct P: Encodable { let dataDir, cleanRoomOrTaskId, taskId, submissionId: String; let projectRoot: String? }
+            return try CloakFFI.invoke("taskmarket.deabstract_submission", params: P(dataDir: dir, cleanRoomOrTaskId: tid, taskId: tid, submissionId: submissionID, projectRoot: root.isEmpty ? nil : root)) as TMCleanRoomDeabstractResult
+        } onSuccess: { res in
+            deabstractResult = res; reintegrationOutcome = nil
+            notice = res.stagedDiffManifest != nil ? "De-abstracted (\(res.totalRestored) term(s) restored) and staged drift-guarded diff preview." : "De-abstracted \(res.files.count) file(s) (\(res.totalRestored) term(s) restored)."
+        }
+    }
+    func applyCleanRoomReintegration() async {
+        guard let sess = deabstractResult?.stagedSessionId, let sha = deabstractResult?.stagedDiffManifest?.manifestSha256 else { return }
+        let dir = dataDir
+        await runFFI {
+            struct P: Encodable { let dataDir, sessionId, approvedManifestSha256: String }
+            return try CloakFFI.invoke("taskmarket.apply_reintegration", params: P(dataDir: dir, sessionId: sess, approvedManifestSha256: sha)) as TMStagedApplyOutcome
+        } onSuccess: { out in
+            reintegrationOutcome = out
+            notice = "Applied de-abstracted diff to \(out.appliedPaths.count) file(s) with drift protection."
+        }
     }
     func pickAndStageArtifact(initialDirectory: URL? = nil) async {
         NSApp.activate(ignoringOtherApps: true)

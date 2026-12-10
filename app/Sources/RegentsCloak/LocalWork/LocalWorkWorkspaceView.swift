@@ -317,6 +317,60 @@ struct TaskmarketView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Tags (comma-separated)").font(.caption2).foregroundStyle(.secondary)
                 TextField("", text: $store.postTags, prompt: Text("data-cleaning, json-extraction")).labelsHidden().textFieldStyle(.roundedBorder)
+                DisclosureGroup("Clean-Room Abstraction Compiler (Local Vault Alias Map)") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Replace private symbols/terms (`Original => Alias` or one term per line to auto-alias). The inverse map is sealed in your local vault and never uploaded.").font(.caption2).foregroundStyle(.secondary)
+                        TextEditor(text: $store.cleanRoomAliasText).font(.caption.monospaced()).frame(minHeight: 54).padding(4).background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
+                        TMFlowLayout(spacing: 8) {
+                            Toggle("Strip code comments", isOn: $store.cleanRoomStripComments).toggleStyle(.checkbox).controlSize(.small)
+                            Button("Compile & Alias Brief") { Task { await store.compileCleanRoomBrief() } }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.postDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isBusy)
+                            if store.cleanRoomOriginalBackup != nil { Button("Restore Original") { store.restoreOriginalBriefFromCleanRoom() }.buttonStyle(.cloakPush).controlSize(.small) }
+                        }
+                        if let cr = store.cleanRoomResult {
+                            TMFlowLayout(spacing: 6) {
+                                StatusPill("Sealed: \(cr.cleanRoomId)", .ready, symbol: "lock.shield")
+                                StatusPill("\(cr.aliasCount) aliases · \(cr.replacementsApplied) replaced", .working)
+                                StatusPill(cr.residualDisclosureScan.passed ? "Residual Scan Clean" : "Residual Findings (\(cr.residualDisclosureScan.findings.count))", cr.residualDisclosureScan.passed ? .ready : .attention)
+                            }
+                            Text(cr.honestBoundaryNote).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.padding(.top, 4)
+                }
+                DisclosureGroup("Private Local Holdout Verifier (\(store.holdoutItems.count) hidden · Never Uploaded)") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Deterministic zero-shell checks sealed locally in Cloak's vault. Workers never see these assertions — Cloak auto-grades quarantined submissions locally.").font(.caption2).foregroundStyle(.secondary)
+                        TMFlowLayout(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Check Type").font(.caption2).foregroundStyle(.secondary)
+                                Picker("Holdout Type", selection: $store.newHoldoutKind) {
+                                    Text("JSON Pointer Equals").tag("jsonPointerEquals")
+                                    Text("JSON Numeric Range").tag("jsonNumericRange")
+                                    Text("CSV Cell Equals (row:col)").tag("csvCellEquals")
+                                    Text("Regex Match").tag("regexMatch")
+                                    Text("Contains Text").tag("containsText")
+                                    Text("Exact SHA-256").tag("exactSha256")
+                                }.labelsHidden().fixedSize()
+                            }
+                            labeledInput("Label", text: $store.newHoldoutLabel, placeholder: "Hidden RMSE check", width: 140)
+                            if ["jsonPointerEquals", "jsonNumericRange", "csvCellEquals"].contains(store.newHoldoutKind) {
+                                labeledInput(store.newHoldoutKind == "csvCellEquals" ? "Row:Col (1:score)" : "JSON Pointer", text: $store.newHoldoutTarget, placeholder: "/metrics/rmse", width: 130)
+                            }
+                            labeledInput(store.newHoldoutKind == "jsonNumericRange" ? "Min" : "Expected / Pattern", text: $store.newHoldoutExpected, placeholder: "0.0", width: 120)
+                            if store.newHoldoutKind == "jsonNumericRange" { labeledInput("Max", text: $store.newHoldoutMax, placeholder: "0.05", width: 76) }
+                            labeledInput("File Glob", text: $store.newHoldoutGlob, placeholder: "*.json", width: 84)
+                            labeledInput("Pass %", text: $store.holdoutThresholdPct, placeholder: "100", width: 58)
+                            Button("Add Private Check") { store.addHoldoutDraftItem() }.buttonStyle(.cloakPush).controlSize(.small)
+                        }
+                        ForEach(store.holdoutItems) { item in
+                            HStack(spacing: 6) {
+                                StatusPill(item.kind, .working)
+                                Text("\(item.label): \(item.target.isEmpty ? item.expected : "\(item.target) = \(item.expected)")").font(.caption2).lineLimit(1)
+                                Spacer()
+                                Button("Remove") { store.removeHoldoutDraftItem(item.id) }.buttonStyle(.cloakPush).controlSize(.mini)
+                            }
+                        }
+                    }.padding(.top, 4)
+                }
                 TMFlowLayout(spacing: 8) {
                     Button {
                         ShieldedWallet.shared.pendingPrivateFund = .init(network: .base, target: "taskmarket_requester")
@@ -350,7 +404,8 @@ struct TaskmarketView: View {
         @Bindable var store = store
         Section("Connect Local & Cloud Agent Harnesses") {
             TMFlowLayout(spacing: 6) {
-                StatusPill("13 cloak_tm_* MCP Tools", .ready, symbol: "cpu")
+                StatusPill("16 cloak_tm_* MCP Tools", .ready, symbol: "cpu")
+                StatusPill("Clean-Room & Private Holdouts", .ready, symbol: "checkmark.shield")
                 StatusPill("Propose-Only · Zero Key Exposure", .working, symbol: "lock.shield")
                 StatusPill("Touch ID Approval Gate", .ready, symbol: "touchid")
             }
@@ -378,7 +433,7 @@ struct TaskmarketView: View {
                     }
                 }
             }
-            Text("Works with any local harness (Claude Code, Codex, OpenCode, Cursor, Goose, Zed, Cline, Continue, Pi, Prime Agent, Hermes, or `cloak mcp-bridge` for stdio tools) and any Cloud Agent via Remote MCP Bridge. Agents can scout, draft tasks (`cloak_tm_draft_task_request`), inspect quarantined deliverables (`cloak_tm_inspect_submission`), stage outputs, and propose actions — wallet keys and approvals stay strictly inside Cloak.").font(.caption).foregroundStyle(.secondary)
+            Text("Works with any local harness (Claude Code, Codex, OpenCode, Cursor, Goose, Zed, Cline, Continue, Pi, Prime Agent, Hermes, or `cloak mcp-bridge` for stdio tools) and any Cloud Agent via Remote MCP Bridge. Agents can scout, compile clean-room briefs (`cloak_tm_abstract_task`), draft tasks with private holdouts (`cloak_tm_draft_task_request`, `cloak_tm_register_holdout_suite`), inspect quarantined deliverables (`cloak_tm_inspect_submission`), de-abstract outputs (`cloak_tm_deabstract_submission`), stage outputs, and propose actions — wallet keys, vault seals, and approvals stay strictly inside Cloak.").font(.caption).foregroundStyle(.secondary)
         }
         journalSection
         eventsSection
@@ -732,6 +787,58 @@ struct TaskmarketView: View {
                                     if let man = store.reviewedManifest, man.submissionId == sub.submissionId {
                                         TMFlowLayout(spacing: 6) { if man.commitmentVerified == true { StatusPill("Chain Commitment Verified (\(man.hashFunction ?? "keccak256"))", .ready, symbol: "checkmark.seal.fill") }; StatusPill(man.allArtifactsHaveSha256 ? "All Artifacts SHA-256 Verified" : "Unverified / Missing SHA-256", man.allArtifactsHaveSha256 ? .ready : .attention, symbol: "checkmark.shield") }
                                         ForEach(man.artifacts) { art in TMFlowLayout(spacing: 6) { Text(art.fileName ?? art.key ?? "artifact").font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle); if let bytes = art.sizeBytes { Text("(\(TaskmarketHelpers.formatCount(bytes)) B)").font(.caption2).foregroundStyle(.secondary) }; Text(art.sha256.map { "sha256 \($0.prefix(16))…" } ?? "no sha256").font(.caption2.monospaced()).foregroundStyle(.secondary); StatusPill(art.hasSha256 ? "SHA-256 OK" : "Missing", art.hasSha256 ? .ready : .blocked) } }
+                                    }
+                                    if let sid = sub.submissionId, !sid.isEmpty {
+                                        TMFlowLayout(spacing: 8) {
+                                            Button("Quarantined Inspect & Holdout Grade") { Task { await store.inspectSubmissionQuarantined(taskID: store.reviewTaskID, submissionID: sid) } }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy)
+                                            let hasCleanRoom = (store.snap?.cleanRooms ?? []).contains(where: { $0.taskId == store.reviewTaskID || $0.cleanRoomId == store.reviewTaskID })
+                                            if hasCleanRoom {
+                                                Button("Pick Project Folder…") { store.pickReintegrationProjectFolder() }.buttonStyle(.cloakPush).controlSize(.small)
+                                                Button("De-Abstract & Stage Diff") { Task { await store.deabstractReviewedSubmission(taskID: store.reviewTaskID, submissionID: sid) } }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy)
+                                            }
+                                        }
+                                        if let q = store.quarantinedReport, q.submissionId == sid {
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                TMFlowLayout(spacing: 6) {
+                                                    StatusPill(q.allChecksPassed ? "Public Checks Passed" : "Public Checks Failed", q.allChecksPassed ? .ready : .blocked)
+                                                    if let hr = q.holdoutReport {
+                                                        StatusPill("Private Holdout: \(hr.passedCount)/\(hr.totalCount) (\(hr.scorePct)%)", hr.passed ? .ready : .blocked, symbol: "lock.shield")
+                                                    } else {
+                                                        StatusPill("No Private Holdout Bound", .off)
+                                                    }
+                                                    StatusPill("Injection Safety: \(q.safetyRiskLevel.uppercased())", q.safetyRiskLevel == "low" ? .ready : (q.safetyRiskLevel == "high" ? .blocked : .attention))
+                                                }
+                                                if let hr = q.holdoutReport {
+                                                    Text(hr.executionBoundary).font(.caption2).foregroundStyle(.secondary)
+                                                    ForEach(hr.results) { r in
+                                                        Text("• [\(r.status.uppercased())] \(r.label): \(r.detail)").font(.caption2).foregroundStyle(r.status == "passed" ? .green : (r.status == "unsupported" ? .orange : .red))
+                                                    }
+                                                }
+                                                if !q.safetyReasons.isEmpty { Text("Safety alerts: \(q.safetyReasons.joined(separator: "; "))").font(.caption2).foregroundStyle(.red) }
+                                            }.padding(8).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                                        }
+                                        if let deabs = store.deabstractResult {
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                TMFlowLayout(spacing: 6) {
+                                                    StatusPill("De-Abstracted: \(deabs.totalRestored) term(s) restored", .ready, symbol: "arrow.uturn.backward")
+                                                    if let m = deabs.stagedDiffManifest {
+                                                        StatusPill("Staged Diff: \(m.changes.count) file(s) · sha256 \(m.manifestSha256.prefix(10))…", .working)
+                                                        Button("Apply Staged Diff to Project") { Task { await store.applyCleanRoomReintegration() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(store.isBusy)
+                                                    }
+                                                }
+                                                if let m = deabs.stagedDiffManifest {
+                                                    ForEach(m.changes) { ch in
+                                                        VStack(alignment: .leading, spacing: 2) {
+                                                            Text("\(ch.kind.uppercased()): \(ch.relativePath)").font(.caption2.weight(.semibold))
+                                                            Text(ch.previewDiff).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(8)
+                                                        }
+                                                    }
+                                                }
+                                                if let applied = store.reintegrationOutcome {
+                                                    Text("Applied cleanly (drift verified): \(applied.appliedPaths.joined(separator: ", "))").font(.caption2).foregroundStyle(.green)
+                                                }
+                                            }.padding(8).background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                                        }
                                     }
                                     Divider(); TMFlowLayout(spacing: 8) { labeledInput("Escrow USD", text: $store.reviewEscrowUSD, width: 92); labeledInput("Fee USD", text: $store.reviewFeeUSD, width: 82); labeledInput("Revision / rejection feedback", text: $store.reviewFeedback, width: 260) }
                                     TMFlowLayout(spacing: 8) {

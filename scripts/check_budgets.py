@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """CI LOC & Formal Verification Budget Gate for Regents Cloak.
 
-Enforces hard LOC ceilings against the verified `100896de` baseline (updated in v0.10.3
-for Full Orbio Suite, dual-track OpenGradient OHTTP/x402, Taskmarket v0.1 + 13 MCP tools,
+Enforces hard LOC ceilings against the verified `100896de` baseline (updated in v0.10.5
+for Full Orbio Suite, dual-track OpenGradient OHTTP/x402, Taskmarket v0.1 + 16 MCP tools,
 harness-agnostic local/cloud agent MCP bridge, Two-Way Disclosure Firewall, Private Data Mask,
-Cloak Secrets & SSH Broker (nearai/op-broker), Mobile Companion Taskmarket API, and Audit Waves 1-4)
-while ensuring zero reduction in formal verification coverage:
+Wave 1 Sovereign Wires, Wave 2 Requester & Privacy Moats — Clean-Room Abstraction Compiler &
+Private Local Holdout Verifier, Cloak Secrets & SSH Broker, Mobile Companion Taskmarket API,
+and Audit Waves 1-4) while ensuring zero reduction in formal verification coverage:
 
-  - Total tracked code:        375,162 LOC -> <= 254,000 LOC (-32.3%)
-  - Non-test production code:  324,016 LOC -> <= 215,000 LOC (-33.6%)
+  - Total tracked code:        375,162 LOC -> <= 279,000 LOC (-25.6%)
+  - Non-test production code:  324,016 LOC -> <= 236,500 LOC (-27.0%)
   - Formal verification specs: >= 19 TLA+ models, >= 89 TLC configs, 6 Z3 checks
 
 Usage:
@@ -31,8 +32,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE_REV = "100896de"
 BASELINE_TOTAL_LOC = 375_162
 BASELINE_PROD_LOC = 324_016
-MAX_TOTAL_LOC = 254_000  # <= 67.7% of 375,162 (includes v0.10.0-v0.10.3 features + macOS/Windows/Linux Secrets & SSH Broker)
-MAX_PROD_LOC = 215_000   # <= 66.4% of 324,016 (includes v0.10.0-v0.10.3 features + macOS/Windows/Linux Secrets & SSH Broker)
+MAX_TOTAL_LOC = 279_000  # <= 74.4% of 375,162 (+10% Wave 2 Requester & Privacy Moats budget)
+MAX_PROD_LOC = 236_500   # <= 73.0% of 324,016 (+10% Wave 2 Requester & Privacy Moats budget)
 
 MIN_TLA_MODELS = 19
 MIN_TLA_CONFIGS = 89

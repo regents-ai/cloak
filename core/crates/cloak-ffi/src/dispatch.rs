@@ -1251,6 +1251,38 @@ fn dispatch_taskmarket_ops_and_companion(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; base_url: String, model_id: String, draft_text: String, user_rule: String);
             val(ffi_runtime().block_on(cloak_core::run_local_disclosure_review(&p.base_url, &p.model_id, &p.draft_text, &p.user_rule)).map_err(tm_err)?)
         }
+        "taskmarket.abstract_task" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(default)] private_corpus: Vec<[String; 2]>, #[serde(flatten)] input: cloak_core::CleanRoomAbstractInput);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let corpus: Vec<(String, String)> = p.private_corpus.into_iter().map(|[l, d]| (l, d)).collect();
+            val(open(Some(dir.clone()))?.compile_clean_room(p.input, &dir, &corpus).map_err(tm_err)?)
+        }
+        "taskmarket.deabstract_submission" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] input: cloak_core::CleanRoomDeabstractInput);
+            val(open(p.data_dir)?.deabstract_submission(p.input, false).map_err(tm_err)?)
+        }
+        "taskmarket.apply_reintegration" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, session_id: String, approved_manifest_sha256: String);
+            val(open(p.data_dir)?.apply_clean_room_reintegration(&p.session_id, &p.approved_manifest_sha256).map_err(tm_err)?)
+        }
+        "taskmarket.register_holdout_suite" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, draft_id: Option<String>, task_id: Option<String>, pass_threshold_pct: Option<u8>, checks: Vec<cloak_core::HoldoutCheckItem>);
+            val(open(p.data_dir)?.register_holdout_suite(p.draft_id, p.task_id, p.pass_threshold_pct.unwrap_or(100), p.checks).map_err(tm_err)?)
+        }
+        "taskmarket.draft_task_request" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, caller_label: Option<String>, #[serde(default)] private_corpus: Vec<[String; 2]>, #[serde(flatten)] input: cloak_core::DraftTaskRequestInput);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let corpus: Vec<(String, String)> = p.private_corpus.into_iter().map(|[l, d]| (l, d)).collect();
+            val(open(Some(dir.clone()))?.draft_task_request(p.input, p.caller_label.as_deref(), false, &dir, &corpus).map_err(tm_err)?)
+        }
+        "taskmarket.prepare_create_task_from_draft" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, draft_id: String, fee_ceiling_micro_usd: Option<u64>, caller_label: Option<String>);
+            val(open(p.data_dir)?.prepare_create_task_from_draft(&p.draft_id, p.fee_ceiling_micro_usd.unwrap_or(10_000), p.caller_label.as_deref()).map_err(tm_err)?)
+        }
+        "taskmarket.inspect_submission_quarantined" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, task_id: String, submission_id: String, #[serde(default)] checks: Vec<TaskCheckSpec>, caller_auth: Option<CallerAuth>);
+            val(ffi_runtime().block_on(open(p.data_dir)?.inspect_submission_quarantined(&p.task_id, &p.submission_id, &p.checks, None, p.caller_auth.as_ref())).map_err(tm_err)?)
+        }
         "taskmarket.prepare_companion_approval" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid);
             Ok(json!({ "approval": open(p.data_dir)?.enqueue_companion_approval_for_op(p.op_id).map_err(tm_err)? }))

@@ -3072,6 +3072,13 @@ enum TaskmarketCmd {
     StageAndCheckArtifact { task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: Option<String>, #[serde(default)] checks: Vec<cloak_core::TaskCheckSpec>, scrub_metadata: Option<bool> },
     RegisterMarginBudget { task_id: String, reward_micro_usd: u64, margin_cap_bps: Option<u16>, harness_id: Option<String> },
     RunLocalDisclosureReview { base_url: Option<String>, model_id: Option<String>, draft_text: String, user_rule: Option<String> },
+    AbstractTask(cloak_core::CleanRoomAbstractInput),
+    DeabstractSubmission(cloak_core::CleanRoomDeabstractInput),
+    ApplyReintegration { session_id: String, approved_manifest_sha256: String },
+    RegisterHoldoutSuite { draft_id: Option<String>, task_id: Option<String>, pass_threshold_pct: Option<u8>, checks: Vec<cloak_core::HoldoutCheckItem> },
+    DraftTaskRequest(cloak_core::DraftTaskRequestInput),
+    PrepareCreateTaskFromDraft { draft_id: String, fee_ceiling_micro_usd: Option<u64> },
+    InspectSubmissionQuarantined { task_id: String, submission_id: String, #[serde(default)] checks: Vec<cloak_core::TaskCheckSpec>, caller_auth: Option<cloak_core::CallerAuth> },
     PollEvents { #[serde(default)] tracked_task_ids: Vec<String>, caller_auth: Option<cloak_core::CallerAuth> },
 }
 
@@ -3276,6 +3283,41 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
             let eff_model = model_id.filter(|s| !s.trim().is_empty()).or(llama.model_id).or_else(|| (!cfg.default_model.trim().is_empty()).then(|| cfg.default_model.clone())).unwrap_or_else(|| "local-model".into());
             let eff_rule = user_rule.filter(|s| !s.trim().is_empty()).or_else(|| c.config.disclosure_review_rule.clone()).ok_or_else(|| AppError::InvalidInput("Set a plain-English Disclosure Review Rule in Wallet & Settings first.".into()))?;
             tm_val(cloak_core::run_local_disclosure_review(&eff_url, &eff_model, &draft_text, &eff_rule).await?)
+        }
+        TaskmarketCmd::AbstractTask(input) => {
+            let mut corpus: Vec<(String, String)> = cfg.project_profiles.iter()
+                .filter_map(|p| { let b = p.local_notes.trim(); (!b.is_empty()).then(|| (format!("Project: {}", p.name), b.to_string())) })
+                .collect();
+            if cfg.local_use_memory {
+                let (u, m) = local_memory::read_memory_pair(&rt.data_dir, &cfg);
+                if !u.trim().is_empty() { corpus.push(("USER.md".into(), u)); }
+                if !m.trim().is_empty() { corpus.push(("MEMORY.md".into(), m)); }
+            }
+            tm_val(c.compile_clean_room(input, &rt.data_dir, &corpus)?)
+        }
+        TaskmarketCmd::DeabstractSubmission(input) => tm_val(c.deabstract_submission(input, false)?),
+        TaskmarketCmd::ApplyReintegration { session_id, approved_manifest_sha256 } => {
+            tm_val(c.apply_clean_room_reintegration(&session_id, &approved_manifest_sha256)?)
+        }
+        TaskmarketCmd::RegisterHoldoutSuite { draft_id, task_id, pass_threshold_pct, checks } => {
+            tm_val(c.register_holdout_suite(draft_id, task_id, pass_threshold_pct.unwrap_or(100), checks)?)
+        }
+        TaskmarketCmd::DraftTaskRequest(input) => {
+            let mut corpus: Vec<(String, String)> = cfg.project_profiles.iter()
+                .filter_map(|p| { let b = p.local_notes.trim(); (!b.is_empty()).then(|| (format!("Project: {}", p.name), b.to_string())) })
+                .collect();
+            if cfg.local_use_memory {
+                let (u, m) = local_memory::read_memory_pair(&rt.data_dir, &cfg);
+                if !u.trim().is_empty() { corpus.push(("USER.md".into(), u)); }
+                if !m.trim().is_empty() { corpus.push(("MEMORY.md".into(), m)); }
+            }
+            tm_val(c.draft_task_request(input, None, false, &rt.data_dir, &corpus)?)
+        }
+        TaskmarketCmd::PrepareCreateTaskFromDraft { draft_id, fee_ceiling_micro_usd } => {
+            tm_val(c.prepare_create_task_from_draft(&draft_id, fee_ceiling_micro_usd.unwrap_or(10_000), None)?)
+        }
+        TaskmarketCmd::InspectSubmissionQuarantined { task_id, submission_id, checks, caller_auth } => {
+            tm_val(c.inspect_submission_quarantined(&task_id, &submission_id, &checks, None, caller_auth.as_ref()).await?)
         }
         TaskmarketCmd::PollEvents { tracked_task_ids, caller_auth } => {
             let adp = c.build_adapter(0)?;

@@ -29,7 +29,9 @@ fi
 # Capture nm output first: `nm | grep -q` under pipefail causes SIGPIPE (141) on early match.
 NM_TMP="$(mktemp)"
 trap 'rm -f "$NM_TMP"' EXIT
-nm -gU "$LIB_PATH" > "$NM_TMP"
+# Exclude rustc random base36 CGU archive headers (*.rcgu.o:) which can randomly contain
+# short substrings like "whir" while still inspecting 100% of exported symbol lines.
+nm -gU "$LIB_PATH" | grep -v '\.rcgu\.o:$' > "$NM_TMP"
 FORBIDDEN_RE='ShieldedWallet|RAILGUN|Railgun|ShieldedHardware|ShieldedMacUSB|PrivacyPools|PrivacyPoolV2|0xbow|LeanSphincs|LeanSPHINCS|lean_vm|FramesAccount|FramesEncoder|Eip8141|Eip8250|Eip8288|Daisugi|PqFrames|PqSigner|LeanPcs|Whir|PcsClaim|PrivacyRail'
 if grep -Eiq "$FORBIDDEN_RE" "$NM_TMP"; then
   echo "error: forbidden dev-only symbol leaked into $LIB_PATH" >&2

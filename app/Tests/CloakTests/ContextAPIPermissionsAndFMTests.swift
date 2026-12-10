@@ -128,7 +128,8 @@ struct ContextAPIPermissionsAndFMTests {
             "cloak_models_matrix", "cloak_models_adopt_scan", "cloak_sessions_import_scrub",
             "cloak_kv_cache_inspect", "cloak_lora_plan_or_propose", "cloak_speculative_check", "cloak_routines_manage",
             "cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions",
-            "cloak_tm_inspect_submission", "cloak_tm_draft_task_request",
+            "cloak_tm_inspect_submission", "cloak_tm_abstract_task", "cloak_tm_draft_task_request",
+            "cloak_tm_register_holdout_suite", "cloak_tm_deabstract_submission",
             "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op",
             "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op",
         ]
@@ -137,9 +138,11 @@ struct ContextAPIPermissionsAndFMTests {
         let tmStatusRes = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": ["name": "cloak_tm_status", "arguments": [:]]]))
         let tmStatusSC = try #require((((try JSONSerialization.jsonObject(with: tmStatusRes.data) as? [String: Any])?["result"] as? [String: Any])?["structuredContent"] as? [String: Any]))
         #expect(tmStatusSC["enabled"] as? Bool == false)
-        // Propose requires .writeDrafts (not yet granted -> denied with -32003).
+        // Propose & Clean-Room abstract require .writeDrafts (not yet granted -> denied with -32003).
         let tmProposeDenied = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": ["name": "cloak_tm_propose_action", "arguments": ["kind": "claimTask", "taskId": "t-1", "body": [:]]]]))
         #expect(((try JSONSerialization.jsonObject(with: tmProposeDenied.data) as? [String: Any])?["error"] as? [String: Any])?["code"] as? Int == -32003)
+        let tmAbstractDenied = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": ["name": "cloak_tm_abstract_task", "arguments": ["brief": "secret"]]]))
+        #expect(((try JSONSerialization.jsonObject(with: tmAbstractDenied.data) as? [String: Any])?["error"] as? [String: Any])?["code"] as? Int == -32003)
         let mcpCallOK = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "cloak_search_library", "arguments": ["query": "monthly rent", "purpose": "Verify lease cost"]]]))
         let mcpCallOKText = String(decoding: mcpCallOK.data, as: UTF8.self)
         #expect(mcpCallOKText.contains("lease.md")); #expect(mcpCallOKText.contains("$2,800"))

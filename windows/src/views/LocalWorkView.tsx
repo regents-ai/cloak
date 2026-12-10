@@ -14,6 +14,8 @@ import {
   type TaskmarketOperationDto, type TaskmarketPlaybookEntryDto,
   type TaskmarketRichTaskDetailDto, type TaskmarketRichTaskSummaryDto, type TaskmarketSnapshotDto,
   type TaskmarketSubmissionListDto, type TaskmarketSubmissionManifestDto, type TaskmarketWalletBalanceDto,
+  type TaskmarketCleanRoomAbstractResultDto, type TaskmarketCleanRoomDeabstractResultDto, type TaskmarketStagedApplyOutcomeDto,
+  type TaskmarketQuarantinedReportDto, type TaskmarketDraftTaskResultDto,
 } from "../types/cloak";
 import { HoldToConfirmButton, Modal, StatusPill } from "../components/Controls";
 import { SendToPrivateModal } from "../components/SendToPrivateModal";
@@ -159,7 +161,12 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const [balance, setBalance] = useState<TaskmarketWalletBalanceDto | null>(null), [balLoading, setBalLoading] = useState(false);
   const [tasks, setTasks] = useState<TaskmarketRichTaskSummaryDto[]>([]), [taskRecs, setTaskRecs] = useState<Record<string, TaskmarketModelRecommendationDto>>({});
   const [brief, setBrief] = useState<{ task: TaskmarketRichTaskDetailDto; rec: TaskmarketModelRecommendationDto | null; matches: TaskmarketPlaybookEntryDto[] } | null>(null);
-  const [subs, setSubs] = useState<{ taskId: string; escrowMicro: number | null; list: TaskmarketSubmissionListDto | null; manifest: TaskmarketSubmissionManifestDto | null; note: string } | null>(null);
+  const [subs, setSubs] = useState<{ taskId: string; escrowMicro: number | null; list: TaskmarketSubmissionListDto | null; manifest: TaskmarketSubmissionManifestDto | null; quarantined?: TaskmarketQuarantinedReportDto | null; deabstract?: TaskmarketCleanRoomDeabstractResultDto | null; reintegration?: TaskmarketStagedApplyOutcomeDto | null; projectRoot?: string; note: string } | null>(null);
+  const [showCleanRoom, setShowCleanRoom] = useState(false), [crAliasText, setCrAliasText] = useState(""), [crStripComments, setCrStripComments] = useState(true), [crOriginalBackup, setCrOriginalBackup] = useState<string | null>(null), [crResult, setCrResult] = useState<TaskmarketCleanRoomAbstractResultDto | null>(null);
+  const [showHoldouts, setShowHoldouts] = useState(false), [holdoutThreshold, setHoldoutThreshold] = useState("100");
+  const [holdoutKind, setHoldoutKind] = useState<"jsonPointerEquals" | "jsonNumericRange" | "csvCellEquals" | "regexMatch" | "containsText" | "exactSha256">("jsonPointerEquals");
+  const [holdoutLabel, setHoldoutLabel] = useState(""), [holdoutTarget, setHoldoutTarget] = useState("/metrics/score"), [holdoutExpected, setHoldoutExpected] = useState(""), [holdoutMax, setHoldoutMax] = useState(""), [holdoutGlob, setHoldoutGlob] = useState("");
+  const [holdoutItems, setHoldoutItems] = useState<Array<{ id: string; label: string; kind: string; target: string; expected: string; maxVal: string; fileGlob: string }>>([]);
   const [reviewOp, setReviewOp] = useState<TaskmarketOperationDto | null>(null), [ownerVerified, setOwnerVerified] = useState(false), [overlapAck, setOverlapAck] = useState(false);
   const [legalModalOpen, setLegalModalOpen] = useState(false), [legalStatus, setLegalStatus] = useState<TaskmarketLegalStatusDto | null>(null), [legalDoc, setLegalDoc] = useState<TaskmarketCombinedLegalDocDto | null>(null), [legalSec, setLegalSec] = useState("__all__"), [legalHumanChecked, setLegalHumanChecked] = useState(false);
   const [cloakWallets, setCloakWallets] = useState<CloakBaseWalletDto[]>([]), [tourOpen, setTourOpen] = useState(false), [tourStep, setTourStep] = useState(0);
@@ -321,10 +328,68 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   };
   const parsedPostReward = parseUsdToMicro(form.escrowUsd), parsedPostHours = Number(form.postHours.trim());
   const postValidationError = !form.postDesc.trim() ? "Enter a task description & acceptance criteria." : !parsedPostReward || parsedPostReward <= 0 ? "Enter a positive reward amount (e.g. 1.00)." : !Number.isFinite(parsedPostHours) || parsedPostHours <= 0 || parsedPostHours > 87_600 ? "Enter a positive duration in hours (e.g. 24)." : null;
-  const handlePostTask = () => {
+  const handleCompileCleanRoom = async () => {
+    const brief = form.postDesc.trim();
+    if (!brief) return setError("Enter a task description before running the Clean-Room Abstraction Compiler.");
+    const customAliases: Array<{ original: string; alias: string; category: string }> = [], autoTerms: string[] = [];
+    for (const raw of crAliasText.split(/\r?\n/)) {
+      const line = raw.trim(); if (!line) continue;
+      const m = line.split(/=>|->/);
+      if (m.length >= 2 && m[0].trim() && m[1].trim()) customAliases.push({ original: m[0].trim(), alias: m[1].trim(), category: "custom" });
+      else autoTerms.push(line);
+    }
+    const res = await act<TaskmarketCleanRoomAbstractResultDto>("abstract_task", { brief, customAliases, autoTerms, stripComments: crStripComments, includeConfigPrivateTerms: true });
+    if (res) {
+      if (crOriginalBackup === null) setCrOriginalBackup(form.postDesc);
+      setCrResult(res); setF({ postDesc: res.abstractedBrief });
+      onAnnounce(`Clean-room compiled (${res.aliasCount} aliases sealed locally, ${res.replacementsApplied} replaced)`);
+    }
+  };
+  const handleAddHoldout = () => {
+    if (!holdoutExpected.trim() && !(holdoutKind === "jsonNumericRange" && holdoutMax.trim())) return setError("Enter an expected value or range bound for the private holdout check.");
+    const idx = holdoutItems.length + 1;
+    setHoldoutItems((p) => [...p, { id: `h${idx}`, label: holdoutLabel.trim() || `Private holdout #${idx} (${holdoutKind})`, kind: holdoutKind, target: holdoutTarget.trim(), expected: holdoutExpected.trim(), maxVal: holdoutMax.trim(), fileGlob: holdoutGlob.trim() }]);
+    setHoldoutLabel(""); setHoldoutExpected(""); setHoldoutMax(""); setError(null);
+  };
+  const toWireHoldout = (item: { id: string; label: string; kind: string; target: string; expected: string; maxVal: string; fileGlob: string }) => {
+    let spec: Record<string, unknown>;
+    if (item.kind === "jsonPointerEquals") {
+      let exp: unknown = item.expected; try { exp = JSON.parse(item.expected); } catch { /* keep string */ }
+      spec = { kind: "jsonPointerEquals", pointer: item.target, expected: exp };
+    } else if (item.kind === "jsonNumericRange") {
+      spec = { kind: "jsonNumericRange", pointer: item.target, ...(item.expected ? { min: Number(item.expected) } : {}), ...(item.maxVal ? { max: Number(item.maxVal) } : {}) };
+    } else if (item.kind === "csvCellEquals") {
+      const [r, c] = item.target.split(":");
+      spec = { kind: "csvCellEquals", row: Math.max(1, Number(r) || 1), column: c ?? "0", expected: item.expected };
+    } else if (item.kind === "regexMatch") {
+      spec = { kind: "regexMatch", pattern: item.expected, mustMatch: true };
+    } else if (item.kind === "exactSha256") {
+      spec = { kind: "exactSha256", expectedSha256: item.expected };
+    } else {
+      spec = { kind: "containsText", needle: item.expected, caseSensitive: false, mustContain: true };
+    }
+    return { id: item.id, label: item.label, weight: 1, ...(item.fileGlob ? { fileGlob: item.fileGlob } : {}), spec };
+  };
+  const handlePostTask = async () => {
     if (postValidationError || !parsedPostReward) return setError(postValidationError ?? "Invalid task fields.");
-    const duration = Math.max(60, Math.round(parsedPostHours * 3600)), tags = form.postTags.split(",").map((s) => s.trim()).filter(Boolean);
-    return prepareAndReview({ kind: "createTask", body: { description: form.postDesc.trim(), reward: String(parsedPostReward), duration, tags: tags.length ? tags : ["general"], chainId: snap?.config.chainId ?? 8453, mode: postMode, termsPreset: postTermsPreset }, escrowMicroUsd: parsedPostReward, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 0 }, "Prepared task");
+    const duration = Math.max(60, Math.round(parsedPostHours * 3600)), tags = form.postTags.split(",").map((s) => s.trim()).filter(Boolean), effTags = tags.length ? tags : ["general"];
+    const feeMicro = parseUsdToMicro(form.feeCeilUsd) ?? 0;
+    if (crResult || holdoutItems.length > 0) {
+      const desc = form.postDesc.trim();
+      const firstLine = desc.split(/\r?\n/)[0]?.replace(/^#+\s*/, "").trim().slice(0, 120) || "Taskmarket Request";
+      const thr = Math.max(1, Math.min(100, Number(holdoutThreshold) || 100));
+      const draft = await run(() => cloakIpc.taskmarketAction<TaskmarketDraftTaskResultDto>("draft_task_request", {
+        title: firstLine, description: desc, tags: effTags, rewardMicroUsd: parsedPostReward, durationSecs: duration,
+        chainId: snap?.config.chainId ?? 8453, mode: postMode, termsPreset: postTermsPreset,
+        cleanRoomId: crResult?.cleanRoomId ?? null, privateHoldoutChecks: holdoutItems.map(toWireHoldout), holdoutPassThresholdPct: thr,
+      }));
+      if (!draft) return;
+      if (!draft.readyToPropose) return setError(`Draft blocked by Disclosure Firewall: ${draft.disclosureScan.findings.join("; ")}`);
+      const op = await act<TaskmarketOperationDto>("prepare_create_task_from_draft", { draftId: draft.draftId, feeCeilingMicroUsd: feeMicro }, "Prepared task with sealed local protections");
+      if (op) setReviewOp(op);
+      return;
+    }
+    return prepareAndReview({ kind: "createTask", body: { description: form.postDesc.trim(), reward: String(parsedPostReward), duration, tags: effTags, chainId: snap?.config.chainId ?? 8453, mode: postMode, termsPreset: postTermsPreset }, escrowMicroUsd: parsedPostReward, feeCeilingMicroUsd: feeMicro }, "Prepared task");
   };
   const handleCopyRecoveryCode = async (code: string) => { try { await cloakIpc.copyPrivateKey(code); onAnnounce("Copied one-time recovery code (auto-clears in 60s)"); } catch { onAnnounce("Couldn't copy recovery code — select and copy manually."); } };
   const handleApproveExec = async (exec: boolean) => {
@@ -608,6 +673,60 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     <label className="flex min-w-0 flex-col gap-1 text-[11.5px]"><span className="font-medium text-sec">Terms preset</span><select data-testid="cloak-tm-post-terms" className="cloak-input w-full text-[12px]" value={postTermsPreset} onChange={(e) => setPostTermsPreset(e.target.value as (typeof TERMS_PRESETS)[number])}>{TERMS_PRESETS.map((p) => <option key={p} value={p}>{p}</option>)}</select></label>
                   </div>
                   <div className="flex flex-wrap items-end gap-2"><LabeledInput label="Tags (comma-separated)" placeholder="data-cleaning, csv-normalization" testId="cloak-tm-post-tags" cls="min-w-[min(100%,170px)] flex-1" value={form.postTags} onChange={(v) => setF({ postTags: v })} /><Btn id="cloak-tm-prepare-create" primary disabled={busy || Boolean(postValidationError)} title={postValidationError ?? undefined} onClick={() => void handlePostTask()}>Post Task…</Btn></div>
+                  <div className="rounded-[8px] border border-hairline bg-subtle/60">
+                    <button type="button" onClick={() => setShowCleanRoom((v) => !v)} className="flex w-full items-center justify-between px-3 py-2 text-left text-[12px] font-semibold cursor-pointer">
+                      <span className="flex items-center gap-1.5">{showCleanRoom ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}Clean-Room Abstraction Compiler (Local Vault Alias Map)</span>
+                      {crResult && <StatusPill tone="green">Sealed · {crResult.aliasCount} aliases</StatusPill>}
+                    </button>
+                    {showCleanRoom && (
+                      <div className="space-y-2 border-t border-hairline p-3 text-[11.5px]">
+                        <p className="text-sec">Alias private terms (<span className="font-mono-cloak">Original =&gt; Alias</span> or one term per line to auto-alias). The inverse map stays sealed in your local vault and is never uploaded.</p>
+                        <textarea rows={2} className="cloak-input w-full font-mono-cloak text-[11.5px]" placeholder={"ProjectHeliosCore => KernelAlpha\nInternalMetricName"} value={crAliasText} onChange={(e) => setCrAliasText(e.target.value)} />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={crStripComments} onChange={(e) => setCrStripComments(e.target.checked)} />Strip code comments</label>
+                          <Btn sm disabled={busy || !form.postDesc.trim()} onClick={() => void handleCompileCleanRoom()}>Compile &amp; Alias Brief</Btn>
+                          {crOriginalBackup !== null && <Btn sm onClick={() => { setF({ postDesc: crOriginalBackup }); setCrOriginalBackup(null); setCrResult(null); }}>Restore Original</Btn>}
+                        </div>
+                        {crResult && (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap gap-1.5">
+                              <StatusPill tone="green">Sealed: {crResult.cleanRoomId}</StatusPill>
+                              <StatusPill tone="blue">{crResult.replacementsApplied} replaced</StatusPill>
+                              <StatusPill tone={crResult.residualDisclosureScan.passed ? "green" : "amber"}>{crResult.residualDisclosureScan.passed ? "Residual scan clean" : `${crResult.residualDisclosureScan.findings.length} residual finding(s)`}</StatusPill>
+                            </div>
+                            <p className="text-[11px] text-sec">{crResult.honestBoundaryNote}</p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="rounded-[8px] border border-hairline bg-subtle/60">
+                    <button type="button" onClick={() => setShowHoldouts((v) => !v)} className="flex w-full items-center justify-between px-3 py-2 text-left text-[12px] font-semibold cursor-pointer">
+                      <span className="flex items-center gap-1.5">{showHoldouts ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}Private Local Holdout Verifier ({holdoutItems.length} hidden · Never Uploaded)</span>
+                      {holdoutItems.length > 0 && <StatusPill tone="green">Pass ≥ {holdoutThreshold}%</StatusPill>}
+                    </button>
+                    {showHoldouts && (
+                      <div className="space-y-2 border-t border-hairline p-3 text-[11.5px]">
+                        <p className="text-sec">Zero-shell deterministic checks sealed in your local vault. Workers never see these assertions — Cloak auto-grades quarantined submissions locally.</p>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <label className="flex flex-col gap-1"><span className="text-sec">Check type</span><select className="cloak-input text-[11.5px]" value={holdoutKind} onChange={(e) => setHoldoutKind(e.target.value as typeof holdoutKind)}><option value="jsonPointerEquals">JSON Pointer Equals</option><option value="jsonNumericRange">JSON Numeric Range</option><option value="csvCellEquals">CSV Cell Equals (row:col)</option><option value="regexMatch">Regex Match</option><option value="containsText">Contains Text</option><option value="exactSha256">Exact SHA-256</option></select></label>
+                          <LabeledInput label="Label" placeholder="Hidden RMSE check" value={holdoutLabel} onChange={setHoldoutLabel} />
+                          <LabeledInput label={holdoutKind === "csvCellEquals" ? "Row:Col (1:score)" : "JSON Pointer"} placeholder="/metrics/rmse" value={holdoutTarget} onChange={setHoldoutTarget} />
+                          <LabeledInput label={holdoutKind === "jsonNumericRange" ? "Min" : "Expected / Pattern"} placeholder="0.0" value={holdoutExpected} onChange={setHoldoutExpected} />
+                          {holdoutKind === "jsonNumericRange" && <LabeledInput label="Max" placeholder="0.05" value={holdoutMax} onChange={setHoldoutMax} />}
+                          <LabeledInput label="File glob" placeholder="*.json" value={holdoutGlob} onChange={setHoldoutGlob} />
+                          <LabeledInput label="Pass threshold %" placeholder="100" value={holdoutThreshold} onChange={setHoldoutThreshold} />
+                        </div>
+                        <Btn sm onClick={handleAddHoldout}>Add Private Check</Btn>
+                        {holdoutItems.map((h) => (
+                          <Row key={h.id} cls="rounded border border-hairline bg-card px-2 py-1 text-[11px]">
+                            <span><strong>{h.label}</strong> · <span className="font-mono-cloak text-sec">{h.kind} ({h.target || h.expected})</span></span>
+                            <Btn sm onClick={() => setHoldoutItems((p) => p.filter((x) => x.id !== h.id))}>Remove</Btn>
+                          </Row>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   {postValidationError && <p dir="auto" className="text-[11px] text-sec">{postValidationError}</p>}
                 </div>
               </SectionCard>
@@ -627,7 +746,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
           {subTab === "agents" && (
             <div className="space-y-4">
               <SectionCard title="Connect Local &amp; Cloud Agent Harnesses" subtitle="Connect any local harness (Claude Code, Codex, OpenCode, Cursor, Goose, Zed, Cline, Continue, Pi, Prime Agent, Hermes, or cloak mcp-bridge for stdio tools) or any Cloud Agent via Remote MCP Bridge — zero wallet keys ever leave Cloak."
-                badge={<div className="flex flex-wrap gap-1.5"><StatusPill tone="green" icon={<Cpu className="h-3 w-3" />}>13 cloak_tm_* MCP tools</StatusPill><StatusPill tone="blue">Propose-only · {osAuthLabel} gated</StatusPill></div>}>
+                badge={<div className="flex flex-wrap gap-1.5"><StatusPill tone="green" icon={<Cpu className="h-3 w-3" />}>16 cloak_tm_* MCP tools</StatusPill><StatusPill tone="green">Clean-Room &amp; Private Holdouts</StatusPill><StatusPill tone="blue">Propose-only · {osAuthLabel} gated</StatusPill></div>}>
                 <SubtlePanel className="space-y-2">
                   <Row cls="text-[12px]">
                     <span dir="auto" className="min-w-0 max-w-full break-all"><span className="text-sec">Streamable HTTP MCP:</span> <bdi dir="ltr" className="font-mono-cloak font-semibold">{mcpUrl}</bdi></span>
@@ -641,7 +760,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     <span className="font-medium text-sec">1-Click Connect (mints real CloakDoor key):</span>
                     {MCP_AGENTS.map(([id, lbl]) => <Btn key={id} id={`cloak-tm-wire-${id}`} sm disabled={wiringAgent !== null} onClick={() => void handleWireAgentMcp(id, lbl)}>{wiringAgent === id ? "Connecting…" : wiredAgents[id] ? `${lbl} ✓` : `Connect ${lbl}`}</Btn>)}
                   </div>
-                  <p dir="auto" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">Tools: <bdi dir="ltr" className="font-mono-cloak">cloak_tm_status, list_tasks, get_task, list_submissions, draft_task_request, inspect_submission, stage_and_check, propose_action, list_ops, get_op, action_queue, poll_events, reconcile_op</bdi>. Stdio harnesses can use <bdi dir="ltr" className="font-mono-cloak">cloak mcp-bridge</bdi>.</p>
+                  <p dir="auto" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">Tools: <bdi dir="ltr" className="font-mono-cloak">cloak_tm_status, list_tasks, get_task, list_submissions, abstract_task, draft_task_request, register_holdout_suite, inspect_submission, deabstract_submission, stage_and_check, propose_action, list_ops, get_op, action_queue, poll_events, reconcile_op</bdi>. Stdio harnesses can use <bdi dir="ltr" className="font-mono-cloak">cloak mcp-bridge</bdi>.</p>
                 </SubtlePanel>
               </SectionCard>
 
@@ -861,7 +980,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             {subs.list && !subs.list.submissions.length && <p className="text-sec">No submissions found for this task yet.</p>}
             {subs.list?.submissions.slice(0, subLimit).map((s, idx) => { const sid = s.submissionId ?? `sub-${idx}`, isRejected = Boolean(s.isRejected || s.rejectedAt), base = { taskId: subs.taskId, workerAddress: s.workerAddress ?? undefined, submissionId: s.submissionId ?? undefined }; return (
               <SubtlePanel key={sid} className="space-y-2 min-w-0">
-                <Row><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-1.5"><bdi dir="ltr" className="font-mono-cloak text-[12px] font-semibold break-all">{s.workerAddress ?? "Unknown worker"}</bdi>{isRejected && <StatusPill tone="red">Rejected</StatusPill>}</div><p className="text-[11px] text-sec break-all">ID: <bdi dir="ltr">{sid}</bdi> · {s.status ?? "submitted"} · {formatCount(s.artifactCount)} {s.artifactCount === 1 ? "artifact" : "artifacts"}</p></div>{s.submissionId && <Btn sm cls="shrink-0" disabled={busy} onClick={() => void run(async () => { const manifest = await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId: subs.taskId, submissionId: s.submissionId! }); setSubs((p) => (p ? { ...p, manifest } : p)); })}>Inspect Manifest</Btn>}</Row>
+                <Row><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-1.5"><bdi dir="ltr" className="font-mono-cloak text-[12px] font-semibold break-all">{s.workerAddress ?? "Unknown worker"}</bdi>{isRejected && <StatusPill tone="red">Rejected</StatusPill>}</div><p className="text-[11px] text-sec break-all">ID: <bdi dir="ltr">{sid}</bdi> · {s.status ?? "submitted"} · {formatCount(s.artifactCount)} {s.artifactCount === 1 ? "artifact" : "artifacts"}</p></div>{s.submissionId && <div className="flex flex-wrap gap-1.5 shrink-0"><Btn sm disabled={busy} onClick={() => void run(async () => { const manifest = await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId: subs.taskId, submissionId: s.submissionId! }); setSubs((p) => (p ? { ...p, manifest } : p)); })}>Inspect Manifest</Btn><Btn sm primary disabled={busy} onClick={() => void run(async () => { const quarantined = await cloakIpc.taskmarketAction<TaskmarketQuarantinedReportDto>("inspect_submission_quarantined", { taskId: subs.taskId, submissionId: s.submissionId! }); setSubs((p) => (p ? { ...p, quarantined } : p)); })}>Quarantined Inspect &amp; Holdouts</Btn></div>}</Row>
                 <div className="flex flex-wrap gap-1.5">
                   <Btn id={`cloak-tm-accept-${sid}`} primary sm title="Pay this worker for this task" disabled={busy || isRejected || !s.workerAddress} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "acceptSubmission", body: { worker: s.workerAddress, submissionId: s.submissionId }, escrowMicroUsd: subs.escrowMicro ?? 0, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 10000 }); }}>Pay This Worker for This Task</Btn>
                   <Btn id={`cloak-tm-revision-${sid}`} sm disabled={busy || isRejected} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "requestRevision", body: { feedback: subs.note.trim() || "Please revise deliverable per checks." }, escrowMicroUsd: 0, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 5000 }); }}>Request Revision</Btn>
@@ -872,6 +991,50 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             ); })}
             <LoadMoreBar shown={subLimit} total={subs.list?.submissions.length ?? 0} onMore={() => setSubLimit((n) => n + 50)} />
             {subs.manifest && <SubtlePanel className="space-y-1.5 min-w-0"><Row><span className="font-semibold [overflow-wrap:anywhere]">Artifact Manifest (<bdi dir="ltr">{subs.manifest.submissionId}</bdi>)</span><div className="flex flex-wrap gap-1.5">{subs.manifest.commitmentVerified && <StatusPill tone="green">Chain Commitment Verified ({subs.manifest.hashFunction ?? "keccak256"})</StatusPill>}<StatusPill tone={subs.manifest.allArtifactsHaveSha256 ? "green" : "amber"}>{subs.manifest.allArtifactsHaveSha256 ? "All SHA-256 Verified" : "Unverified Digest"}</StatusPill></div></Row>{subs.manifest.artifacts.map((a, i) => <Row key={a.key ?? i} cls="rounded border border-hairline bg-card px-2 py-1 text-[11.5px]"><span dir="auto" className="min-w-0 flex-1 [overflow-wrap:anywhere]">{a.fileName ?? a.key ?? "artifact"}{a.sizeBytes != null ? ` (${formatBytes(a.sizeBytes)})` : ""}</span><StatusPill tone={a.hasSha256 ? "green" : "amber"} title={a.sha256 ?? undefined}>{a.sha256 ? `sha256:${a.sha256.slice(0, 12)}…` : "Missing SHA-256"}</StatusPill></Row>)}</SubtlePanel>}
+            {subs.quarantined && (
+              <SubtlePanel className="space-y-2 min-w-0">
+                <div className="flex flex-wrap gap-1.5">
+                  <StatusPill tone={subs.quarantined.allChecksPassed ? "green" : "red"}>{subs.quarantined.allChecksPassed ? "Public Checks Passed" : "Public Checks Failed"}</StatusPill>
+                  {subs.quarantined.holdoutReport ? (
+                    <StatusPill tone={subs.quarantined.holdoutReport.passed ? "green" : "red"}>Private Holdout: {subs.quarantined.holdoutReport.passedCount}/{subs.quarantined.holdoutReport.totalCount} ({subs.quarantined.holdoutReport.scorePct}%)</StatusPill>
+                  ) : <StatusPill tone="neutral">No Private Holdout Bound</StatusPill>}
+                  <StatusPill tone={subs.quarantined.safetyRiskLevel === "low" ? "green" : subs.quarantined.safetyRiskLevel === "high" ? "red" : "amber"}>Injection Safety: {subs.quarantined.safetyRiskLevel.toUpperCase()}</StatusPill>
+                </div>
+                {subs.quarantined.holdoutReport && (
+                  <div className="space-y-1 text-[11.5px]">
+                    <p className="text-sec">{subs.quarantined.holdoutReport.executionBoundary}</p>
+                    {subs.quarantined.holdoutReport.results.map((r) => (
+                      <p key={r.id} className={r.status === "passed" ? "text-ok" : r.status === "unsupported" ? "text-warn" : "text-err"}>• [{r.status.toUpperCase()}] {r.label}: {r.detail}</p>
+                    ))}
+                  </div>
+                )}
+                {(snap?.cleanRooms ?? []).some((cr) => cr.taskId === subs.taskId || cr.cleanRoomId === subs.taskId) && (
+                  <div className="space-y-2 border-t border-hairline pt-2">
+                    <div className="flex flex-wrap items-end gap-2">
+                      <LabeledInput label="Local project root (optional for drift-guarded diff)" placeholder="/path/to/repo" cls="flex-1 min-w-[160px]" value={subs.projectRoot ?? ""} onChange={(v) => setSubs((p) => (p ? { ...p, projectRoot: v } : p))} />
+                      <Btn sm disabled={busy} onClick={() => void run(async () => { const deabstract = await cloakIpc.taskmarketAction<TaskmarketCleanRoomDeabstractResultDto>("deabstract_submission", { cleanRoomOrTaskId: subs.taskId, taskId: subs.taskId, submissionId: subs.quarantined!.submissionId, projectRoot: subs.projectRoot?.trim() || null }); setSubs((p) => (p ? { ...p, deabstract, reintegration: null } : p)); })}>De-Abstract &amp; Stage Diff</Btn>
+                    </div>
+                    {subs.deabstract && (
+                      <div className="space-y-1.5 text-[11.5px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusPill tone="green">De-Abstracted: {subs.deabstract.totalRestored} term(s) restored</StatusPill>
+                          {subs.deabstract.stagedDiffManifest && (
+                            <>
+                              <StatusPill tone="blue">Staged diff: {subs.deabstract.stagedDiffManifest.changes.length} file(s)</StatusPill>
+                              <Btn sm primary disabled={busy} onClick={() => void run(async () => { const out = await cloakIpc.taskmarketAction<TaskmarketStagedApplyOutcomeDto>("apply_reintegration", { sessionId: subs.deabstract!.stagedSessionId!, approvedManifestSha256: subs.deabstract!.stagedDiffManifest!.manifestSha256 }); setSubs((p) => (p ? { ...p, reintegration: out } : p)); onAnnounce(`Applied de-abstracted diff to ${out.appliedPaths.length} file(s)`); })}>Apply Staged Diff to Project</Btn>
+                            </>
+                          )}
+                        </div>
+                        {subs.deabstract.stagedDiffManifest?.changes.map((ch) => (
+                          <pre key={ch.relativePath} className="max-h-32 overflow-auto rounded border border-hairline bg-card p-2 font-mono-cloak text-[10.5px]">{`${ch.kind.toUpperCase()}: ${ch.relativePath}\n${ch.previewDiff}`}</pre>
+                        ))}
+                        {subs.reintegration && <p className="text-ok">Applied cleanly (drift verified): {subs.reintegration.appliedPaths.join(", ")}</p>}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </SubtlePanel>
+            )}
           </div>
         )}
       </Modal>

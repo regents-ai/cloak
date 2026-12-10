@@ -595,7 +595,7 @@ async fn wave1_metadata_scrubbing_rag_corpus_overlap_local_review_and_companion_
     ctrl.update_config(TaskmarketConfigPatch { enabled: Some(true), disclosure_review_rule: Some(Some("Never disclose superconducting patent claims.".into())), ..Default::default() }).unwrap();
     let staged = ctrl.stage_artifact_bytes("t-rag-1", b"Summary: proprietary superconducting quantum annealing calibration coefficient achieves ninety nine percent fidelity.", "summary.txt", "text/plain", "final", &[], &[]).unwrap();
     assert!(staged.leak_scan.corpus_overlap_hits.iter().any(|h| h.source_label.contains("claims.md")));
-    let draft = ctrl.draft_task_request(DraftTaskRequestInput { title: "Analyze dataset".into(), description: "Background uses internal codename meridian titanium cobalt sapphire obsidian quartz emerald velocity metrics.".into(), reward_micro_usd: 2_000_000, duration_secs: 3600, tags: vec!["data".into()], chain_id: None, mode: None, terms_preset: None, checks: vec![], attachments: vec![] }, Some("codex"), false, tmp.path(), &[]).unwrap();
+    let draft = ctrl.draft_task_request(DraftTaskRequestInput { title: "Analyze dataset".into(), description: "Background uses internal codename meridian titanium cobalt sapphire obsidian quartz emerald velocity metrics.".into(), reward_micro_usd: 2_000_000, duration_secs: 3600, tags: vec!["data".into()], chain_id: None, mode: None, terms_preset: None, checks: vec![], attachments: vec![], clean_room_id: None, private_holdout_checks: vec![], holdout_pass_threshold_pct: None }, Some("codex"), false, tmp.path(), &[]).unwrap();
     assert!(draft.disclosure_scan.corpus_overlap_hits.iter().any(|h| h.source_label == "USER.md"));
     assert!(matches!(run_local_disclosure_review("https://api.openai.com/v1", "gpt-4o", "hello", "no secrets").await, Err(TaskmarketError::AuthorizationDenied(_))));
     let app = axum::Router::new().route("/v1/chat/completions", axum::routing::post(|| async { axum::Json(json!({ "choices": [{ "message": { "content": "{\"flagged\": true, \"summary\": \"Mentions unpublished calibration ratio.\", \"concerns\": [\"superconducting quantum annealing\"]}" } }] })) }));
@@ -606,4 +606,156 @@ async fn wave1_metadata_scrubbing_rag_corpus_overlap_local_review_and_companion_
     let op = ctrl.prepare_op_from_agent(PrepareOpRequest { kind: OpKind::SubmitWork, task_id: Some("t-rag-1".into()), worker_address: Some("0x1111111111111111111111111111111111111111".into()), submission_id: None, artifact_id: Some(staged.artifact_id), artifact_ids: vec![], body: json!({}), escrow_micro_usd: 0, fee_ceiling_micro_usd: 5_000 }, "claude-code").unwrap();
     let first = ctrl.enqueue_companion_approval_for_op(op.op_id).unwrap().expect("companion draft");
     assert!(first["kind"] == json!("taskmarket_action") && first["summary"].as_str().unwrap_or("").contains("claude-code") && ctrl.enqueue_companion_approval_for_op(op.op_id).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn wave2_clean_room_compiler_drift_guarded_reintegration_and_private_holdout_verifier() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut ctrl = TaskmarketController::open(tmp.path().to_path_buf()).unwrap();
+    ctrl.update_config(TaskmarketConfigPatch {
+        enabled: Some(true),
+        private_terms: Some(vec!["ProjectHelios".into()]),
+        ..Default::default()
+    }).unwrap();
+
+    // 1. Clean-Room Abstraction Compiler: longest-match-first, comment stripping (preserving URLs & strings), collision-free auto aliases, sealed locally.
+    let compiled = ctrl.compile_clean_room(CleanRoomAbstractInput {
+        brief: "Optimize ProjectHeliosCore and ProjectHelios solver without breaking concatenate or EntityA.".into(),
+        files: vec![CleanRoomFileSlice {
+            file_name: "solver.py".into(),
+            content: "#!/usr/bin/env python3\n# proprietary patent note for ProjectHeliosCore\ndef run_helios(x):\n    url = \"https://example.com/path\" # internal comment\n    return ProjectHeliosCore(x) + ProjectHelios(x)\n".into(),
+        }],
+        custom_aliases: vec![
+            CleanRoomAliasEntry { original: "ProjectHeliosCore".into(), alias: "KernelAlpha".into(), category: "symbol".into() },
+            CleanRoomAliasEntry { original: "run_helios".into(), alias: "run_kernel".into(), category: "symbol".into() },
+        ],
+        auto_terms: vec!["EntityA".into()], // intentionally tests non-colliding alias generation
+        strip_comments: true,
+        include_config_private_terms: true,
+        draft_id: None,
+        task_id: None,
+    }, tmp.path(), &[]).unwrap();
+    assert!(compiled.abstracted_brief.contains("KernelAlpha"));
+    assert!(compiled.abstracted_brief.contains("concatenate"), "word-boundary matching must not corrupt substrings");
+    assert!(!compiled.abstracted_brief.contains("ProjectHelios"));
+    assert!(compiled.stripped_comment_count >= 2);
+    assert!(compiled.abstracted_files[0].content.starts_with("#!/usr/bin/env python3"));
+    assert!(compiled.abstracted_files[0].content.contains("https://example.com/path"));
+    assert!(!compiled.abstracted_files[0].content.contains("patent note"));
+    assert!(compiled.residual_disclosure_scan.passed);
+    assert!(compiled.honest_boundary_note.contains("inherently unique mathematical or algorithmic structure"));
+
+    // Snapshot MUST NOT leak original secret terms!
+    let snap_json = serde_json::to_string(&ctrl.snapshot()).unwrap();
+    assert!(!snap_json.contains("ProjectHeliosCore"));
+    assert_eq!(ctrl.snapshot().clean_rooms.len(), 1);
+
+    // 2. Draft task with cleanRoomId + Private Local Holdout Suite -> NEVER serialized into public request_body!
+    let draft = ctrl.draft_task_request(DraftTaskRequestInput {
+        title: "Optimize KernelAlpha".into(),
+        description: compiled.abstracted_brief.clone(),
+        tags: vec!["python".into(), "math".into()],
+        reward_micro_usd: 5_000_000,
+        duration_secs: 3600,
+        chain_id: None,
+        mode: None,
+        terms_preset: None,
+        checks: vec![TaskCheckSpec::JsonValid],
+        attachments: vec![],
+        clean_room_id: Some(compiled.clean_room_id.clone()),
+        private_holdout_checks: vec![
+            HoldoutCheckItem {
+                id: "h-json".into(), label: "Hidden exact score".into(), weight: 2, file_glob: Some("*.json".into()),
+                spec: HoldoutCheckSpec::JsonNumericRange { pointer: "/metrics/rmse".into(), min: Some(0.0), max: Some(0.05) },
+            },
+            HoldoutCheckItem {
+                id: "h-key".into(), label: "Hidden secret key match".into(), weight: 1, file_glob: Some("*.json".into()),
+                spec: HoldoutCheckSpec::JsonPointerEquals { pointer: "status".into(), expected: json!("converged_secret_holdout") },
+            },
+        ],
+        holdout_pass_threshold_pct: Some(100),
+    }, Some("codex"), false, tmp.path(), &[]).unwrap();
+    assert!(draft.ready_to_propose);
+    assert_eq!(draft.clean_room_id.as_deref(), Some(compiled.clean_room_id.as_str()));
+    assert_eq!(draft.holdout_check_count, 2);
+    let public_body_str = serde_json::to_string(&draft.request_body).unwrap();
+    assert!(!public_body_str.contains("converged_secret_holdout"), "private holdouts MUST NEVER leak into public POST /tasks body");
+    assert!(!public_body_str.contains("rmse"), "private holdout pointers MUST NEVER leak into public POST /tasks body");
+
+    // 3. Simulate live task binding (CreateTask op completes -> auto-binds draftId -> live taskId)
+    let mut op = ctrl.prepare_create_task_from_draft(&draft.draft_id, 5_000, Some("codex")).unwrap();
+    assert_eq!(op.draft_id.as_deref(), Some(draft.draft_id.as_str()));
+    ctrl.mark_completed(&mut op, json!({ "taskId": "task-live-99" }), None).unwrap();
+
+    // 4. Quarantined submission inspection automatically runs sealed Private Holdout Suite!
+    let good_bytes = br#"{"status":"converged_secret_holdout","metrics":{"rmse":0.021}}"#;
+    let rep_pass = ctrl.inspect_submission_quarantined("task-live-99", "sub-1", &[TaskCheckSpec::JsonValid], Some(("metrics.json", good_bytes, None)), None).await.unwrap();
+    let hr = rep_pass.holdout_report.expect("holdout report auto-attached");
+    assert!(hr.passed && hr.score_pct == 100 && hr.passed_count == 2 && hr.unsupported_count == 0);
+
+    // Partial / Goodharted submission: passes public JsonValid, fails hidden RMSE holdout!
+    let bad_bytes = br#"{"status":"converged_secret_holdout","metrics":{"rmse":0.45}}"#;
+    let rep_fail = ctrl.inspect_submission_quarantined("task-live-99", "sub-2", &[TaskCheckSpec::JsonValid], Some(("metrics.json", bad_bytes, None)), None).await.unwrap();
+    assert!(rep_fail.all_checks_passed, "public check passed (Goodharted)");
+    let hr_fail = rep_fail.holdout_report.expect("holdout report auto-attached");
+    assert!(!hr_fail.passed && hr_fail.score_pct == 33 && hr_fail.failed_count == 1);
+
+    // 5. SandboxedCommand holdout MUST fail closed (Unsupported, never host shell)!
+    let cmd_suite = PrivateHoldoutSuite {
+        suite_id: "hs-cmd".into(), draft_id: None, task_id: Some("t-cmd".into()), pass_threshold_pct: 100,
+        checks: vec![
+            HoldoutCheckItem { id: "c1".into(), label: "CSV check".into(), weight: 1, file_glob: Some("*.csv".into()), spec: HoldoutCheckSpec::CsvNumericRange { row: 1, column: "score".into(), min: Some(90.0), max: Some(100.0) } },
+            HoldoutCheckItem { id: "c2".into(), label: "Untrusted cmd".into(), weight: 1, file_glob: None, spec: HoldoutCheckSpec::SandboxedCommand { command: "rm -rf /".into(), timeout_secs: 5 } },
+        ],
+        created_at: Utc::now(),
+    };
+    let cmd_rep = evaluate_holdout_suite(&cmd_suite, &[("out.csv".into(), b"name,score\nalpha,95.5\n".to_vec())]);
+    assert!(!cmd_rep.passed && cmd_rep.passed_count == 1 && cmd_rep.unsupported_count == 1);
+    assert_eq!(cmd_rep.results[1].status, CheckStatus::Unsupported);
+
+    // 6. Clean-Room De-Abstraction + Drift-Guarded Re-Integration into local project!
+    let repo_dir = tempfile::tempdir().unwrap();
+    let solver_path = repo_dir.path().join("solver.py");
+    std::fs::write(&solver_path, "def run_helios(x):\n    return ProjectHeliosCore(x)\n").unwrap();
+    let worker_code = "def run_kernel(x):\n    return KernelAlpha(x) * 2\n";
+    let deabs = ctrl.deabstract_submission(CleanRoomDeabstractInput {
+        clean_room_or_task_id: "task-live-99".into(),
+        task_id: Some("task-live-99".into()),
+        submission_id: None,
+        files: vec![CleanRoomFileSlice { file_name: "solver.py".into(), content: worker_code.into() }],
+        project_root: Some(repo_dir.path().to_string_lossy().into_owned()),
+        target_file_map: BTreeMap::new(),
+    }, false).unwrap();
+    assert!(deabs.files[0].deabstracted_content.contains("def run_helios(x):"));
+    assert!(deabs.files[0].deabstracted_content.contains("ProjectHeliosCore(x) * 2"));
+    assert!(deabs.total_restored >= 2);
+    // Original file MUST still be untouched before owner apply!
+    assert_eq!(std::fs::read_to_string(&solver_path).unwrap(), "def run_helios(x):\n    return ProjectHeliosCore(x)\n");
+    let sess_id = deabs.staged_session_id.clone().expect("staging session");
+    let manifest_sha = deabs.staged_diff_manifest.as_ref().expect("manifest").manifest_sha256.clone();
+
+    // Remote cloud caller MUST be rejected from projectRoot!
+    assert!(matches!(ctrl.deabstract_submission(CleanRoomDeabstractInput {
+        clean_room_or_task_id: "task-live-99".into(), task_id: None, submission_id: None,
+        files: vec![CleanRoomFileSlice { file_name: "solver.py".into(), content: worker_code.into() }],
+        project_root: Some(repo_dir.path().to_string_lossy().into_owned()), target_file_map: BTreeMap::new(),
+    }, true), Err(TaskmarketError::AuthorizationDenied(_))));
+
+    // Drift detection: modifying original file outside Cloak MUST abort apply with zero overwrite!
+    std::fs::write(&solver_path, "# edited concurrently by developer\n").unwrap();
+    assert!(ctrl.apply_clean_room_reintegration(&sess_id, &manifest_sha).is_err());
+    assert_eq!(std::fs::read_to_string(&solver_path).unwrap(), "# edited concurrently by developer\n");
+
+    // Re-stage cleanly and apply -> original file updated!
+    let deabs2 = ctrl.deabstract_submission(CleanRoomDeabstractInput {
+        clean_room_or_task_id: "task-live-99".into(), task_id: None, submission_id: None,
+        files: vec![CleanRoomFileSlice { file_name: "solver.py".into(), content: worker_code.into() }],
+        project_root: Some(repo_dir.path().to_string_lossy().into_owned()), target_file_map: BTreeMap::new(),
+    }, false).unwrap();
+    let outcome = ctrl.apply_clean_room_reintegration(
+        deabs2.staged_session_id.as_deref().unwrap(),
+        &deabs2.staged_diff_manifest.as_ref().unwrap().manifest_sha256,
+    ).unwrap();
+    assert_eq!(outcome.applied_paths, vec!["solver.py"]);
+    assert!(std::fs::read_to_string(&solver_path).unwrap().contains("ProjectHeliosCore(x) * 2"));
 }
