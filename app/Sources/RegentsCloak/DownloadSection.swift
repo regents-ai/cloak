@@ -67,7 +67,9 @@ struct DownloadSection: View {
     static func progress(_ download: ModelDownload) -> String {
         let (scale, unit, digits) = download.total >= 1_000_000_000 ? (1e9, "GB", 1) : (1e6, "MB", 0)
         let amount = { (bytes: Int) in (Double(bytes) / scale).formatted(.number.precision(.fractionLength(digits))) }
-        let progress = "\(amount(download.done)) of \(amount(download.total)) \(unit)"
+        let progress = (download.total >= 1_000_000_000 && download.done > 0 && download.done < 100_000_000)
+            ? "\(Self.text(download.done)) of \(amount(download.total)) GB"
+            : "\(amount(download.done)) of \(amount(download.total)) \(unit)"
         guard download.state == .downloading, let speed = download.bytesPerSecond, let seconds = download.secondsLeft else { return progress }
         return "\(progress) · \(Self.speed(speed)) · \(timeLeft(seconds)) left"
     }

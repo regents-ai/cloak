@@ -38,6 +38,22 @@ extension Chat {
             ?? rewordingDownload
     }
 
+    var recommendedLocalDownloads: [ModelDownload] {
+        let chatDownloads = downloads.filter { !$0.rewords && $0.fits }
+        let hw = MacHardwareProfile.current
+        let tier: LocalChipTier = switch hw.tier { case .base: .base; case .pro: .pro; case .max: .max; case .ultra: .ultra }
+        var ordered: [ModelDownload] = [], seen: Set<String> = []
+        if recommendedLocalDownload.fits && !recommendedLocalDownload.rewords {
+            ordered.append(recommendedLocalDownload); seen.insert(recommendedLocalDownload.model.name)
+        }
+        for rec in LocalModelCatalog.recommendedList(for: .everyday, memoryGiB: hw.memoryGiB, chipTier: tier, chipGeneration: hw.generation) {
+            if let id = rec.builtInModelName, let dl = chatDownloads.first(where: { $0.model.name == id }), seen.insert(id).inserted {
+                ordered.append(dl)
+            }
+        }
+        return ordered
+    }
+
     var firstLocalDownload: ModelDownload {
         downloads.first { $0.fits && $0.model.name == Self.starterModelName } ?? recommendedLocalDownload
     }
@@ -47,10 +63,8 @@ extension Chat {
     var neededLocalDownload: ModelDownload? {
         switch llamaBlock {
         case nil: return nil
-        case .missing(let download):
-            let untouched = settings.answerModel == nil && download.model.memory > 0 && download.done == 0 && !download.isUnderWay
-            return untouched && firstLocalDownload.state != .installed ? firstLocalDownload : download
-        case .unknown, .mac: return firstLocalDownload
+        case .missing(let download): return download
+        case .unknown, .mac: return recommendedLocalDownload
         }
     }
 

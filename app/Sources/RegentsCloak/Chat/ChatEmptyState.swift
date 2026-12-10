@@ -46,7 +46,7 @@ struct EmptyChat: View {
                 mode: mode, providerLogo: CloudProviderLogo.forChat(kind: mode, providerName: chat.activeProviderName(for: mode, conversation: conversation)),
                 model: model(needed: needed), servedByAnotherApp: mode == .llama && chat.settings.externalLocalSelection != nil,
                 status: status.text, tone: status.tone)
-            if let needed { LocalOnboardingCard(chat: chat, download: needed).transition(.opacity) }
+            if let needed { LocalOnboardingCard(chat: chat, download: needed, showLlamaSettings: showLlamaSettings).transition(.opacity) }
             else if let requirement {
                 ModeSetupCard(requirement: requirement, openFunds: { chat.showingWallet = true }, openNearSettings: showNearSettings, openLocalModels: showLlamaSettings)
             } else if !agent { StarterChips(chat: chat, mode: mode) }
@@ -87,7 +87,7 @@ struct EmptyChat: View {
 }
 
 private struct LocalOnboardingCard: View {
-    let chat: Chat; let download: ModelDownload
+    let chat: Chat; let download: ModelDownload; let showLlamaSettings: () -> Void
     @State private var confirmingCancel = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -108,10 +108,17 @@ private struct LocalOnboardingCard: View {
     }
 
     private var downloadRows: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let isRecommended = download.model.name == chat.recommendedLocalDownload.model.name
+        let alternatives = (!download.isUnderWay && download.done == 0 && download.state != .installed)
+            ? chat.recommendedLocalDownloads.filter { $0.model.name != download.model.name && $0.fits && $0.state != .installed }
+            : []
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(download.model.label).font(.headline)
+                    HStack(spacing: 6) {
+                        Text(download.model.label).font(.headline)
+                        if isRecommended && download.state != .installed { StatusPill("Recommended", .ready) }
+                    }
                     Text(line).font(.callout).foregroundStyle(.secondary).monospacedDigit().contentTransition(.numericText()).fixedSize(horizontal: false, vertical: true)
                 }
                 if let source = download.model.repositoryURL {
@@ -123,7 +130,7 @@ private struct LocalOnboardingCard: View {
                     }
                 }
             }
-            if download.isUnderWay || (download.done > 0 && download.state != .installed) {
+            if download.isUnderWay || ((download.done > 0 || download.state == .stopped(.paused)) && download.state != .installed) {
                 ProgressView(value: Double(download.done), total: Double(max(download.total, 1)))
                     .accessibilityLabel("Downloading \(download.model.label)").accessibilityValue(DownloadSection.progress(download)).transition(.opacity)
             }
@@ -143,6 +150,24 @@ private struct LocalOnboardingCard: View {
                     Button(download.state == .installed ? "Use" : download.done > 0 ? "Continue" : "Download") { chat.downloadNeededLocalModel() }.buttonStyle(.cloakProminent).disabled(download.blocked != nil)
                     if download.hasPartials { Button("Cancel") { confirmingCancel = true } }
                     Spacer(minLength: 0)
+                    Button("More Models…") { showLlamaSettings() }.buttonStyle(.link).font(.callout)
+                }
+            }
+            if !alternatives.isEmpty {
+                Divider().opacity(0.5)
+                ForEach(alternatives, id: \.model.name) { alt in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(alt.model.label).font(.callout.weight(.semibold))
+                            Text("Also recommended · \(DownloadSection.text(alt.total))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Spacer(minLength: 8)
+                        Button(alt.done > 0 ? "Continue" : "Download") {
+                            chat.chooseLocalModel(alt)
+                            alt.start()
+                        }
+                        .controlSize(.small).disabled(alt.blocked != nil)
+                    }
                 }
             }
         }
@@ -150,7 +175,9 @@ private struct LocalOnboardingCard: View {
 
     private var line: String {
         if download.state == .installed { return "\(DownloadSection.text(download.total)) · already on this Mac" }
-        guard download.isUnderWay || download.done > 0 else { return "\(DownloadSection.text(download.total)) download, then it works offline." }
+        guard download.isUnderWay || download.done > 0 || download.state == .stopped(.paused) else {
+            return "\(DownloadSection.text(download.total)) download for \(MacHardwareProfile.current.summaryBadge), then it works offline."
+        }
         let progress = DownloadSection.progress(download)
         guard download.isUnderWay, chat.downloadToWaitFor === download, chat.waitingQuestion == nil else { return progress }
         return "\(progress). Ask now and it sends when ready."

@@ -65,7 +65,7 @@ struct ChatProviderModelPicker: View {
                 .frame(minHeight: 190, maxHeight: 440)
             }
             .padding(12)
-            .frame(width: 348)
+            .frame(width: 368)
             .task { await loadModels() }
         }
     }

@@ -59,7 +59,7 @@ struct ModelRow: View {
                     SymbolButton(download.done > 0 ? "Continue" : "Download", symbol: "arrow.down.circle") { download.start() }
                         .disabled(download.blocked != nil).overhanging()
                 }
-                if !download.rewords, download.isUnderWay || download.done > 0 {
+                if !download.rewords, download.isUnderWay || download.done > 0 || download.hasPartials {
                     SymbolButton("Remove", symbol: "trash") { removing = true }.overhanging()
                 }
             }
@@ -127,7 +127,7 @@ struct ModelRow: View {
     }
 
     private var state: (text: String, tone: Tone)? {
-        if download.isUnderWay || download.done > 0 || DownloadSection.tone(download.state) == .blocked {
+        if download.isUnderWay || download.done > 0 || download.state == .stopped(.paused) || DownloadSection.tone(download.state) == .blocked {
             return (DownloadSection.status(download.state), DownloadSection.tone(download.state))
         }
         return download.fits ? ("Not downloaded", .off) : nil

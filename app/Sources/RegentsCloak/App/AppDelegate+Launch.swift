@@ -125,7 +125,7 @@ extension AppDelegate {
         if !UserDefaults.standard.bool(forKey: Self.welcomed) {
             UserDefaults.standard.set(true, forKey: Self.welcomed)
             AppSettings.standard.releaseNotesSeen = ReleaseNotes.current?.version
-            if !conversations.firstLocalDownload.fits { conversations.kind = .near }
+            if !conversations.recommendedLocalDownload.fits { conversations.kind = .near }
             conversations.showingTour = true
             showChat()
         } else if AppSettings.standard.depositExpires != nil {

@@ -21,7 +21,7 @@ public final class ModelDownload {
     }
     public private(set) var bytesPerSecond: Double?
     public var secondsLeft: Double? { bytesPerSecond.flatMap { $0 > 0 ? Double(total - done) / $0 : nil } }
-    private var inPlace: Set<String> = []; private var partial: [String: Int] = [:]; private var free: Int?
+    private var inPlace: Set<String> = []; private var partial: [String: Int] = [:]; private var partialOnDisk: Set<String> = []; private var free: Int?
     public let model: Manifest.Model; public let rewords: Bool; public let fits: Bool; public let total: Int; public let hosts: [String]
     static let diskSpare = 1 << 30
     @ObservationIgnored public var onWillStart: (@MainActor () -> Void)?
@@ -29,6 +29,7 @@ public final class ModelDownload {
     @ObservationIgnored private let files: [Manifest.Model.File]; @ObservationIgnored private let folder: URL
     private static let waits: [Duration] = [.seconds(2), .seconds(4), .seconds(8)]; private static let speedWindow = Duration.seconds(5)
     @ObservationIgnored private var work: Task<Void, Never>?; @ObservationIgnored private var watch: Task<Void, Never>?
+    @ObservationIgnored private var activeTaskID: String?
     @ObservationIgnored private var online = true; @ObservationIgnored private var samples: [(at: ContinuousClock.Instant, bytes: Int)] = []
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "download")
 
@@ -38,13 +39,13 @@ public final class ModelDownload {
         self.model = model; rewords = model.name == manifest.model; fits = model.memory == 0 ? true : manifest.answerCheck(model, hardware: .current).1 == nil
         files = model.files; folder = layout.model(model); total = model.size
         hosts = files.compactMap { $0.url.host() }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
-        state = .stopped(nil); let s = Self.scanFiles(files: files, folder: folder); inPlace = s.inPlace; partial = s.partial
+        state = .stopped(nil); let s = Self.scanFiles(files: files, folder: folder); inPlace = s.inPlace; partial = s.partial; partialOnDisk = s.partialOnDisk
         if inPlace.count == files.count { state = .installed }; refreshAsync()
     }
     public convenience init(adapter: Manifest.Model.Adapter, manifest: Manifest, layout: Layout) { self.init(model: adapter.asDownloadModel(), manifest: manifest, layout: layout) }
 
     public var done: Int { files.reduce(0) { $0 + (inPlace.contains($1.path) ? $1.size : min(partial[$1.path] ?? 0, $1.size)) } }
-    public var hasPartials: Bool { partial.values.contains { $0 > 0 } }
+    public var hasPartials: Bool { !partialOnDisk.isEmpty || partial.values.contains { $0 > 0 } }
     public var isUnderWay: Bool { switch state { case .downloading, .waitingForNetwork, .retrying: true; case .installed, .stopped: false } }
     public func installedFilesMatchPins() async throws -> Bool {
         for f in files { guard Checks.isInPlace(f, in: folder), try await Checks.sha256(folder.appending(path: f.path)) == f.sha256 else { return false } }; return true
@@ -70,21 +71,28 @@ public final class ModelDownload {
         if let e = freeSpaceCache.withLock({ $0 }), e.path == key, e.at.duration(to: now) < .seconds(2) { return e.bytes }
         let b = freeSpace(at: ex); freeSpaceCache.withLock { $0 = (key, b, now) }; return b
     }
-    nonisolated private static func scanFiles(files: [Manifest.Model.File], folder: URL) -> (inPlace: Set<String>, partial: [String: Int]) {
+    nonisolated private static func scanFiles(files: [Manifest.Model.File], folder: URL) -> (inPlace: Set<String>, partial: [String: Int], partialOnDisk: Set<String>) {
         let ip = Set(files.filter { Checks.isInPlace($0, in: folder) }.map(\.path))
-        return (ip, Dictionary(uniqueKeysWithValues: files.filter { !ip.contains($0.path) }.map { ($0.path, Self.size(of: Self.partial(for: $0, in: folder))) }))
+        let remaining = files.filter { !ip.contains($0.path) }
+        let partMap = Dictionary(uniqueKeysWithValues: remaining.map { ($0.path, Self.partialBytes(for: $0, in: folder)) })
+        let onDisk = Set(remaining.filter {
+            FileManager.default.fileExists(atPath: Self.partial(for: $0, in: folder).path)
+                || FileManager.default.fileExists(atPath: Self.checkpoint(for: $0, in: folder).path)
+        }.map(\.path))
+        return (ip, partMap, onDisk)
     }
-    @concurrent private static func scanDisk(files: [Manifest.Model.File], folder: URL) async -> (Set<String>, [String: Int], Int?) {
-        let (ip, p) = scanFiles(files: files, folder: folder); return (ip, p, cachedFreeSpace(at: folder))
+    @concurrent private static func scanDisk(files: [Manifest.Model.File], folder: URL) async -> (Set<String>, [String: Int], Set<String>, Int?) {
+        let (ip, p, od) = scanFiles(files: files, folder: folder); return (ip, p, od, cachedFreeSpace(at: folder))
     }
 
     public func refreshAsync() {
         guard !isUnderWay else { return }; let files = self.files, folder = self.folder
         Task { [weak self] in
-            let (inPlace, partial, free) = await Self.scanDisk(files: files, folder: folder)
+            let (inPlace, partial, partialOnDisk, free) = await Self.scanDisk(files: files, folder: folder)
             guard let self, !self.isUnderWay else { return }
             if self.inPlace != inPlace { self.inPlace = inPlace }
             if self.partial != partial { self.partial = partial }
+            if self.partialOnDisk != partialOnDisk { self.partialOnDisk = partialOnDisk }
             if self.free != free { self.free = free }
             self.syncStateFromDisk()
         }
@@ -92,20 +100,32 @@ public final class ModelDownload {
 
     public func start() { guard case .stopped = state else { return }; refresh(); guard case .stopped = state, blocked == nil else { return }; onWillStart?(); begin() }
     public func pause() {
-        guard isUnderWay else { return }; work?.cancel(); state = .stopped(.paused)
-        after { d in d.read(); if d.inPlace.count == d.files.count { d.state = .installed } }
+        guard isUnderWay else { return }
+        let cancellingTaskID = activeTaskID
+        work?.cancel(); state = .stopped(.paused)
+        after { d in
+            if let tid = cancellingTaskID { await d.waitForFFITaskStop(tid) }
+            d.read()
+            if d.inPlace.count == d.files.count { d.state = .installed }
+        }
     }
     public func cancel() {
-        guard state != .installed else { return }; work?.cancel(); state = .stopped(nil)
+        guard state != .installed else { return }
+        let cancellingTaskID = activeTaskID
+        work?.cancel(); state = .stopped(nil)
         after { d in
+            if let tid = cancellingTaskID { await d.waitForFFITaskStop(tid) }
             for f in d.files where !d.inPlace.contains(f.path) {
-                try? FileManager.default.removeItem(at: Self.partial(for: f, in: d.folder)); try? FileManager.default.removeItem(at: d.folder.appending(path: f.path + ".part.json"))
+                try? FileManager.default.removeItem(at: Self.partial(for: f, in: d.folder)); try? FileManager.default.removeItem(at: Self.checkpoint(for: f, in: d.folder))
             }; d.read()
         }
     }
     public func remove() {
-        precondition(!rewords, "the model that rewords is never removed"); work?.cancel(); state = .stopped(nil)
+        precondition(!rewords, "the model that rewords is never removed")
+        let cancellingTaskID = activeTaskID
+        work?.cancel(); state = .stopped(nil)
         after { d in
+            if let tid = cancellingTaskID { await d.waitForFFITaskStop(tid) }
             struct Req: Encodable { let modelsDir, modelId: String }; struct Res: Decodable { let removedFiles, preservedSidecars: [String] }
             let r: Res? = try? CloakFFI.invoke("models.delete_preserving_shared", params: Req(modelsDir: d.folder.deletingLastPathComponent().path, modelId: d.model.name))
             if r == nil || (r?.removedFiles.isEmpty == true && r?.preservedSidecars.isEmpty == true) { try? FileManager.default.removeItem(at: d.folder) }
@@ -113,8 +133,12 @@ public final class ModelDownload {
         }
     }
     public func repair() {
+        let cancellingTaskID = activeTaskID
         work?.cancel(); state = .stopped(nil)
-        after { d in try? FileManager.default.removeItem(at: d.folder); d.read(); if d.blocked == nil { d.state = .downloading; await d.download() } }
+        after { d in
+            if let tid = cancellingTaskID { await d.waitForFFITaskStop(tid) }
+            try? FileManager.default.removeItem(at: d.folder); d.read(); if d.blocked == nil { d.state = .downloading; await d.download() }
+        }
     }
 
     private func begin() { state = .downloading; after { await $0.download() } }
@@ -125,6 +149,7 @@ public final class ModelDownload {
         let s = Self.scanFiles(files: files, folder: folder), f = Self.freeSpace(at: folder)
         if inPlace != s.inPlace { inPlace = s.inPlace }
         if partial != s.partial { partial = s.partial }
+        if partialOnDisk != s.partialOnDisk { partialOnDisk = s.partialOnDisk }
         if free != f { free = f }
     }
 
@@ -140,7 +165,7 @@ public final class ModelDownload {
                 guard !Task.isCancelled else { return }
                 read(); resetSpeed(); failures = 0; continue
             }
-            let before = Self.size(of: Self.partial(for: file, in: folder))
+            let before = Self.partialBytes(for: file, in: folder)
             do {
                 if let fetchOverride { try await fetchOverride(file) } else { try await fetchViaFFI(file) }
                 failures = 0
@@ -154,7 +179,7 @@ public final class ModelDownload {
                     logger.error("\(file.path, privacy: .public): \(String(describing: p), privacy: .public)")
                     if p == .network, !online { state = .waitingForNetwork; return }
                     let retryable = switch p { case .write: false; case .status(let c): c == 429 || c >= 500; case .network, .other: true }
-                    if Self.size(of: Self.partial(for: file, in: folder)) > before { failures = 0 }
+                    if Self.partialBytes(for: file, in: folder) > before { failures = 0 }
                     guard retryable, failures < Self.waits.count else { state = .stopped(.failed(p)); return }
                     state = .retrying(failures: failures + 1)
                     do { try await Task.sleep(for: Self.waits[failures]) } catch { return }
@@ -188,6 +213,8 @@ public final class ModelDownload {
                 baseUrl: p.baseURL, reuseRoots: LocalWeightCacheReuse.defaultSearchRoots().map(\.path)))
         } catch { throw Fault.problem(.other(error.localizedDescription)) }
         let tid = startRes.taskId
+        activeTaskID = tid
+        defer { if activeTaskID == tid { activeTaskID = nil } }
         try await withTaskCancellationHandler {
             while true {
                 try Task.checkCancellation()
@@ -201,6 +228,17 @@ public final class ModelDownload {
                 }
             }
         } onCancel: { let _: [String: Bool]? = try? CloakFFI.invoke("models.download_cancel", params: TReq(taskId: tid)) }
+    }
+
+    private func waitForFFITaskStop(_ tid: String) async {
+        struct TReq: Encodable { let taskId: String }
+        struct SRes: Decodable { let status: String }
+        for _ in 0..<15 {
+            guard !Task.isCancelled else { return }
+            guard let snap: SRes = try? CloakFFI.invoke("models.download_progress", params: TReq(taskId: tid)),
+                  snap.status == "running" else { return }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
     }
 
     private func measure() {
@@ -226,8 +264,37 @@ public final class ModelDownload {
 
 extension ModelDownload {
     enum Fault: Error, Equatable { case mismatch, problem(Problem) }
+    private struct ParallelCheckpoint: Decodable {
+        struct Segment: Decodable { let start: UInt64; let end: UInt64; let completed: UInt64 }
+        let totalBytes: UInt64; let sha256: String; let segments: [Segment]
+    }
     nonisolated static func partial(for file: Manifest.Model.File, in folder: URL) -> URL { folder.appending(path: file.path + ".part") }
+    nonisolated static func checkpoint(for file: Manifest.Model.File, in folder: URL) -> URL { folder.appending(path: file.path + ".part.json") }
     nonisolated static func size(of url: URL) -> Int { (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0 }
+    /// Returns true downloaded bytes for a partial file: reads `.part.json` segment totals for
+    /// preallocated parallel range downloads (`set_len(file.size)`), falling back to file length
+    /// only for single-stream sequential `.part` files that have no checkpoint sidecar.
+    nonisolated static func partialBytes(for file: Manifest.Model.File, in folder: URL) -> Int {
+        let partURL = partial(for: file, in: folder)
+        guard FileManager.default.fileExists(atPath: partURL.path) else { return 0 }
+        let ckptURL = checkpoint(for: file, in: folder)
+        if FileManager.default.fileExists(atPath: ckptURL.path) {
+            let totalU64 = UInt64(max(0, file.size))
+            guard let data = try? Data(contentsOf: ckptURL),
+                  let ckpt = try? JSONDecoder().decode(ParallelCheckpoint.self, from: data),
+                  ckpt.totalBytes == totalU64,
+                  ckpt.sha256.caseInsensitiveCompare(file.sha256) == .orderedSame,
+                  Self.size(of: partURL) == file.size else { return 0 }
+            var sum: UInt64 = 0
+            for seg in ckpt.segments where seg.start <= seg.end {
+                let cap = seg.end - seg.start + 1
+                let add = min(seg.completed, cap)
+                sum = sum >= totalU64 - add ? totalU64 : sum + add
+            }
+            return Int(min(sum, totalU64))
+        }
+        return min(Self.size(of: partURL), file.size)
+    }
     nonisolated static func freeSpace(at folder: URL) -> Int? { (try? existingAncestor(folder).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage.map(Int.init) }
     nonisolated static func paths() -> AsyncStream<Bool> {
         AsyncStream { c in let m = NWPathMonitor(); m.pathUpdateHandler = { c.yield($0.status == .satisfied) }; c.onTermination = { _ in m.cancel() }; m.start(queue: DispatchQueue(label: "sh.regents.cloak.app.network")) }

@@ -100,6 +100,60 @@ struct StateMachineAuditRegressionTests {
         #expect(dl.state == ModelDownload.State.stopped(nil))
     }
 
+    @Test("ModelDownload reports checkpointed bytes on paused parallel preallocated .part files instead of full sparse length")
+    @MainActor
+    func modelDownloadUsesParallelCheckpointBytesWhenPaused() async throws {
+        let root = try Self.makeTempDir("model-download-ckpt")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bundle = root.appending(path: "bundle", directoryHint: .isDirectory)
+        let support = root.appending(path: "support", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+
+        let totalSize = 3_000_000
+        let sha = String(repeating: "a", count: 64)
+        let file = Manifest.Model.File(
+            path: "model.safetensors", size: totalSize, sha256: sha,
+            url: URL(string: "https://huggingface.co/example/model/resolve/main/model.safetensors")!)
+        let model = Manifest.Model(name: "parallel-test", label: "Parallel Test", engine: .vmlx, memory: 0, files: [file])
+        let manifest = Manifest(release: "0.9.6", build: "test", cloakMemory: 8 << 30, model: "other", answerModels: [model], pins: [])
+        let layout = Layout(bundle: bundle, support: support)
+        let folder = layout.model(model)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        // Preallocate .part to full size (matching Rust download_parallel_ranges set_len) with only 250_000 bytes completed.
+        let partURL = folder.appending(path: "model.safetensors.part")
+        FileManager.default.createFile(atPath: partURL.path, contents: nil)
+        let fh = try FileHandle(forWritingTo: partURL)
+        try fh.truncate(atOffset: UInt64(totalSize))
+        try fh.close()
+        let ckptJSON = """
+        {"totalBytes":\(totalSize),"sha256":"\(sha)","segments":[{"start":0,"end":1499999,"completed":150000},{"start":1500000,"end":2999999,"completed":100000}]}
+        """
+        try Data(ckptJSON.utf8).write(to: folder.appending(path: "model.safetensors.part.json"))
+
+        let dl = ModelDownload(model: model, manifest: manifest, layout: layout)
+        #expect(dl.done == 250_000)
+        #expect(dl.hasPartials)
+
+        // Zero completed bytes in checkpoint still reports 0 done (not 3_000_000), while keeping hasPartials = true for Cancel.
+        let zeroCkpt = """
+        {"totalBytes":\(totalSize),"sha256":"\(sha)","segments":[{"start":0,"end":2999999,"completed":0}]}
+        """
+        try Data(zeroCkpt.utf8).write(to: folder.appending(path: "model.safetensors.part.json"))
+        dl.refresh()
+        #expect(dl.done == 0)
+        #expect(dl.hasPartials)
+
+        // Without .part.json (sequential single-stream fallback), falls back to .part file length.
+        try FileManager.default.removeItem(at: folder.appending(path: "model.safetensors.part.json"))
+        let fh2 = try FileHandle(forWritingTo: partURL)
+        try fh2.truncate(atOffset: 400_000)
+        try fh2.close()
+        dl.refresh()
+        #expect(dl.done == 400_000)
+    }
+
     // MARK: - 3. DarkbloomMode enforceSecurityProfile Ordering
 
     @Test(.timeLimit(.minutes(1)))

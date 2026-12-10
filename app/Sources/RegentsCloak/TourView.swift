@@ -39,8 +39,7 @@ struct TourView: View {
                 Button { dismiss(); showPhonePairing() } label: { Label("Pair iPhone & Web (Optional)", systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity) }
                     .accessibilityIdentifier("cloak.tour.pairPhone")
             }.controlSize(.extraLarge)
-            Text(caption ?? "Pick a quick 3-step tour — takes under 30 seconds.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            if let caption { Text(caption).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true) }
         }.padding(28)
     }
 
@@ -97,11 +96,12 @@ struct TourView: View {
     }
 
     @ViewBuilder private var getStartedStep1: some View {
-        let modelStatus: (String, Tone) = !chat.firstLocalDownload.fits ? ("Cloud fallback", .attention) : (chat.neededLocalDownload.flatMap { $0.state != .installed ? ("\(DownloadSection.text($0.total)) starter", .off) : nil } ?? ("Ready offline", .ready))
-        let modelDetail: String = !chat.firstLocalDownload.fits
+        let hasInstalledModel = chat.downloads.contains { !$0.rewords && $0.state == .installed }
+        let modelStatus: (String, Tone)? = !chat.recommendedLocalDownload.fits ? ("Cloud fallback", .attention) : (hasInstalledModel ? ("Ready offline", .ready) : nil)
+        let modelDetail: String = !chat.recommendedLocalDownload.fits
             ? (chat.isModeAllowed(.near) ? "This Mac can't fit a local model, so finishing starts Chat with \(Chat.Kind.near.name)." : "This Mac can't fit a local model.")
-            : (chat.neededLocalDownload.flatMap { $0.state != .installed ? "Finishing downloads the \(DownloadSection.text($0.total)) starter model in the background. You can start typing right away." : nil } ?? "Your local model is already installed and ready for private offline chat.")
-        TourItemRow(symbol: "laptopcomputer", tint: .green, title: "Built-in Local Models", badge: modelStatus, detail: modelDetail)
+            : "Start by choosing recent AI models to download. These are used privately and never need an internet connection."
+        TourItemRow(symbol: "laptopcomputer", tint: .green, title: "Best Local Models", badge: modelStatus, detail: modelDetail)
         TourItemRow(symbol: "doc.text.magnifyingglass", tint: .accentColor, title: "Local Library & Voice", detail: "Search local folders and PDFs or record offline voice notes inside Local.")
         TourItemRow(symbol: "lock.shield", tint: .secondary, title: "Zero Unintended Traffic", detail: "Your files and prompts stay on this Mac unless you choose a cloud model.")
     }
@@ -143,14 +143,18 @@ struct TourView: View {
     }
 
     private var caption: String? {
-        guard chat.firstLocalDownload.fits else { return chat.isModeAllowed(.near) ? "This Mac can't run a local model, so Cloak starts with \(Chat.Kind.near.name)." : "This Mac can't run a local model." }
-        guard let needed = chat.neededLocalDownload, needed.state != .installed else { return nil }
-        return "Get started includes a \(DownloadSection.text(needed.total)) offline starter model."
+        guard !chat.recommendedLocalDownload.fits else { return nil }
+        return chat.isModeAllowed(.near) ? "This Mac can't run a local model, so Cloak starts with \(Chat.Kind.near.name)." : "This Mac can't run a local model."
     }
 
     private func finish(_ activeTrack: Track) {
         switch activeTrack {
-        case .getStarted: if chat.firstLocalDownload.fits { chat.selectMode(.llama); chat.downloadNeededLocalModel() } else { chat.selectMode(.near) }; dismiss()
+        case .getStarted:
+            if chat.recommendedLocalDownload.fits {
+                if let current = chat.answerDownload, current.state != .installed, !current.isUnderWay, current.done == 0 { chat.settings.answerModel = nil }
+                chat.selectMode(.llama)
+            } else { chat.selectMode(.near) }
+            dismiss()
         case .connectApps: dismiss(); showConnectedApps()
         }
     }
