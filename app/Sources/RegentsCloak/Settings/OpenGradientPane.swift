@@ -1,4 +1,5 @@
 import AppKit
+import CloakChat
 import CloakControl
 import SwiftUI
 
@@ -16,6 +17,7 @@ struct OpenGradientPane: View {
     @State private var teeQuery = ""
     @State private var shownTees = 20
     @State private var shownReceipts = 20
+    @State private var showExistingWallet = false
 
     private static let maxPromptChars = 32_000
 
@@ -112,6 +114,7 @@ struct OpenGradientPane: View {
                 }
                 if let addr = og.walletAddress {
                     copyableMonoRow("Isolated Base Wallet", value: addr)
+                    HStack(spacing: 8) { ExportPrivateKeyButton(title: "OpenGradient Wallet", address: addr, loadKey: { try OpenGradientWalletKeychain.key() }); Spacer(minLength: 0) }
                     if let w = og.opgWallet {
                         LabeledContent("$OPG Balance", value: w.opgBalanceDisplay)
                         let allowance = formatPermit2Allowance(w.permit2AllowanceDisplay)
@@ -143,9 +146,12 @@ struct OpenGradientPane: View {
                         }
                     }
                 } else {
-                    Button("Create Isolated OpenGradient Base Wallet") { og.createIsolatedBaseWallet() }
-                        .buttonStyle(.cloakProminent).controlSize(.small)
-                        .disabled(og.busyMessage != nil)
+                    HStack(spacing: 8) {
+                        Button("Create Isolated OpenGradient Base Wallet") { og.createIsolatedBaseWallet() }.buttonStyle(.cloakProminent).controlSize(.small).disabled(og.busyMessage != nil)
+                        Button("Use Existing…") { showExistingWallet = true }.controlSize(.small).disabled(og.busyMessage != nil)
+                    }.sheet(isPresented: $showExistingWallet) {
+                        ExistingWalletSheet(targetName: "OpenGradient", excludeSlot: "OpenGradient", onImportHex: { try await og.importWallet(privateKeyHex: $0) }, onImportData: { try await og.importWallet(keyData: $0) })
+                    }
                 }
             }
             Picker("Proof Settlement Mode", selection: Binding(

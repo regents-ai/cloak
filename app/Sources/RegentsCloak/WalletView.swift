@@ -24,7 +24,7 @@ struct WalletView: View {
         }
         init(kind: Chat.Kind, payProvider: PayProvider = .boundless, profile: SecurityProfile = .privateCloud) {
             let preferred: FundsTab = switch kind {
-            case .token: switch payProvider { case .venice: .venice; case .surplus: .surplus; case .boundless: .boundless }
+            case .token: switch payProvider { case .venice: .venice; case .surplus: .surplus; case .boundless: .boundless; default: .overview }
             case .near: .near
             case .v: .zkapi
             case .llama: .overview
@@ -328,7 +328,7 @@ private struct FundsTabPill: View {
 struct WalletPresenceGate<Held: View>: View {
     let presence: WalletPresence; let readingLabel, unreadableLabel: String; let absentHeader: String?
     let absentDescription, createButtonLabel: String; let canCreate: Bool
-    let retry: () -> Void; let create: () -> Void; @ViewBuilder let held: (String) -> Held
+    let retry: () -> Void; let create: () -> Void; var onUseExisting: (() -> Void)? = nil; @ViewBuilder let held: (String) -> Held
     var body: some View {
         switch presence {
         case .looking:
@@ -338,9 +338,87 @@ struct WalletPresenceGate<Held: View>: View {
         case .absent, .creating:
             Section {
                 Text(absentDescription).foregroundStyle(.secondary)
-                if canCreate { HStack { Spacer(); Button(createButtonLabel, action: create).buttonStyle(.cloakProminent).disabled(presence == .creating) } }
+                if canCreate {
+                    HStack(spacing: 8) {
+                        Spacer()
+                        if let onUseExisting { Button("Use Existing…", action: onUseExisting).disabled(presence == .creating) }
+                        Button(createButtonLabel, action: create).buttonStyle(.cloakProminent).disabled(presence == .creating)
+                    }
+                }
             } header: { if let absentHeader { Text(absentHeader) } }
         case .held(let address): held(address)
+        }
+    }
+}
+
+struct ExistingWalletSheet: View {
+    let targetName: String; let excludeSlot: String
+    let onImportHex: (String) async throws -> Void; let onImportData: (Data) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var found: [(slot: String, address: String, loadKey: @Sendable () throws -> Data)] = []
+    @State private var hexInput = ""; @State private var busy = false; @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack { Text("Use Existing Wallet for \(targetName)").font(.headline); Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
+            if !found.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Reuse a Cloak EVM Wallet").font(.subheadline.weight(.medium))
+                    Text("Copies the key into \(targetName)'s Keychain slot offline. Note: reusing an address links on-chain activity across providers.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ForEach(found, id: \.slot) { item in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.slot).font(.callout.weight(.medium))
+                                Text(item.address).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer()
+                            Button("Use") {
+                                busy = true; errorMessage = nil
+                                Task {
+                                    defer { busy = false }
+                                    do {
+                                        let data = try await Task.detached(priority: .userInitiated) { try item.loadKey() }.value
+                                        try await onImportData(data); dismiss()
+                                    } catch { errorMessage = error.localizedDescription }
+                                }
+                            }.controlSize(.small).disabled(busy)
+                        }.padding(.vertical, 3)
+                    }
+                }
+                Divider()
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Import EVM Private Key").font(.subheadline.weight(.medium))
+                Text("Paste a 64-character hex private key (with or without 0x). Derived and stored 100% offline in macOS Keychain.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    SecureField("0x… 64-hex private key", text: $hexInput, prompt: Text("0x… 64-hex private key")).textFieldStyle(.roundedBorder).disabled(busy)
+                    Button(busy ? "Importing…" : "Import") {
+                        busy = true; errorMessage = nil; let raw = hexInput
+                        Task {
+                            defer { busy = false }
+                            do { try await onImportHex(raw); hexInput = ""; dismiss() }
+                            catch { errorMessage = error.localizedDescription }
+                        }
+                    }.buttonStyle(.cloakProminent).disabled(busy || hexInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+        }.padding(18).frame(width: 470).task {
+            let candidates: [(String, () async throws -> String?, @Sendable () throws -> Data)] = [
+                ("Boundless", { try await WalletKeychain.address() }, { try WalletKeychain.key() }),
+                ("Venice", { try await VeniceWalletKeychain.address() }, { try VeniceWalletKeychain.key() }),
+                ("Surplus", { try await SurplusWalletKeychain.address() }, { try SurplusWalletKeychain.key() }),
+                ("Arc", { try await ArcWalletKeychain.address() }, { try ArcWalletKeychain.key() }),
+                ("OpenGradient", { try await OpenGradientWalletKeychain.address() }, { try OpenGradientWalletKeychain.key() }),
+                ("Taskmarket", { try await TaskmarketWalletKeychain.address() }, { try TaskmarketWalletKeychain.key() }),
+            ]
+            var results: [(slot: String, address: String, loadKey: @Sendable () throws -> Data)] = []
+            for (slot, addrFn, keyFn) in candidates where slot != excludeSlot {
+                if let addr = try? await addrFn() { results.append((slot, addr, keyFn)) }
+            }
+            found = results
         }
     }
 }
@@ -363,7 +441,7 @@ struct TokenTorToggleRow: View {
         Toggle(isOn: $settings.tokenTor) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Route through Tor")
-                Text(settings.tokenTor ? "Hides your IP from Boundless and Venice (slower, requires Cloak running)." : "Direct: faster and works while Cloak is paused, but the provider sees your IP.")
+                Text(settings.tokenTor ? "Hides your IP from the cloud provider, but causes slower requests." : "Direct HTTPS: faster, but the cloud provider sees your IP.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -456,7 +534,7 @@ struct StartRow: View {
         if phase.state == .preparing {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text("Starting Cloak").font(.subheadline.weight(.semibold)); Spacer()
+                    Text("Starting Tor & Privacy Engine").font(.subheadline.weight(.semibold)); Spacer()
                     Text("Step \((supervisor.startStep?.rawValue ?? 0) + 1) of \(Supervisor.StartStep.allCases.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
                 StartupProgressView(supervisor: supervisor)
@@ -504,8 +582,8 @@ struct StartRow: View {
     }
     private func words(_ phase: Phase, fix: Fix?) -> String {
         switch phase {
-        case .paused: "Cloak is paused."; case .ready: "Cloak isn't running."; case .preparing: "Cloak is starting."
-        case .stopping(.restart): "Cloak is restarting."; case .stopping: "Cloak is stopping."; case .running: "Cloak is running."
+        case .paused: "Tor privacy engine is paused."; case .ready: "Tor privacy engine isn't running."; case .preparing: "Starting Tor privacy engine."
+        case .stopping(.restart): "Tor privacy engine is restarting."; case .stopping: "Tor privacy engine is stopping."; case .running: "Tor privacy engine is running."
         case .needsAttention(let r): switch fix { case .start?, .download?, .repair?: r.title(with: fix); case .showModel?, nil: "\(r.title) \(r.remedy)" }
         }
     }
@@ -515,7 +593,7 @@ struct VeniceFundsSections: View {
     let venice: VeniceMode; @Bindable var settings: AppSettings; let running: Bool
     @State private var onRampTarget: CardOnRamp.Target?; @State private var topUpText = "5"; @State private var topUpError: String?
     @State private var pendingTopUp: Amount?; @State private var apiKeyInput = ""; @State private var keyBusy = false; @State private var keyError: String?
-    @State private var confirmingRemoveKey = false
+    @State private var confirmingRemoveKey = false; @State private var showExistingWallet = false
     private static let onlyBaseUSDC = "Send USDC on Base only — other assets can't be recovered."
 
     var body: some View {
@@ -533,17 +611,20 @@ struct VeniceFundsSections: View {
                 if next == .key, running, venice.hasKey == true, venice.keyAccount == nil { Task { await venice.refreshKeyAccount() } }
             }
             .sheet(item: $onRampTarget) { target in CardOnRampSheet(target: target) { Task { await venice.refreshBalances() } } }
+            .sheet(isPresented: $showExistingWallet) {
+                ExistingWalletSheet(targetName: "Venice", excludeSlot: "Venice", onImportHex: { try await venice.importWallet(privateKeyHex: $0) }, onImportData: { try await venice.importWallet(keyData: $0) })
+            }
     }
 
     @ViewBuilder private var walletSections: some View {
         if let stop = venice.walletStop {
-            Section { StopRow(stop: stop, viaTor: settings.tokenTor, retry: running && venice.presence == .absent ? { Task { await venice.createWallet() } } : nil, dismiss: { venice.dismissWalletStop() }) }
+            Section { StopRow(stop: stop, viaTor: settings.tokenTor, retry: venice.presence == .absent ? { Task { await venice.createWallet() } } : nil, dismiss: { venice.dismissWalletStop() }) }
         }
         WalletPresenceGate(
             presence: venice.presence, readingLabel: "Reading Venice Base wallet…", unreadableLabel: "Cloak couldn't read the Venice wallet from Keychain.",
-            absentHeader: "Venice Wallet", absentDescription: "Creates a local Base USDC wallet on this Mac — pay per prompt with no Venice account.",
-            createButtonLabel: "Create Venice Wallet", canCreate: running,
-            retry: { Task { await venice.findWallet() } }, create: { Task { await venice.createWallet() } }
+            absentHeader: "Venice Wallet", absentDescription: "Creates a local Base USDC wallet on this Mac offline — pay per prompt with no Venice account.",
+            createButtonLabel: "Create Venice Wallet", canCreate: true,
+            retry: { Task { await venice.findWallet() } }, create: { Task { await venice.createWallet() } }, onUseExisting: { showExistingWallet = true }
         ) { address in
             Section {
                 WalletAddressRow(address: address, qrWarning: Self.onlyBaseUSDC)
@@ -696,7 +777,7 @@ struct VeniceFundsSections: View {
                 HStack { Text("Couldn't load Venice models (\(stop.kind.title)).").foregroundStyle(.secondary); Spacer(); Button(venice.working > 0 ? "Retrying…" : "Try Again") { Task { await venice.refreshModels() } }.disabled(venice.working > 0) }
             } else if running {
                 LabeledContent("Model") { ProgressView().controlSize(.small) }
-            } else { Text("Start Cloak to load Venice models.").foregroundStyle(.secondary) }
+            } else { Text("Start Tor (or turn off Tor) to load Venice models.").foregroundStyle(.secondary) }
         } header: { Text("Model") } footer: {
             Text("Powered by [Venice AI](https://venice.ai) ([Docs](https://docs.venice.ai) · [GitHub](https://github.com/veniceai)).").foregroundStyle(.secondary)
         }
@@ -712,6 +793,7 @@ struct VeniceFundsSections: View {
 
 struct WalletSections: View {
     let wallet: Wallet; let running: Bool
+    @State private var showExistingWallet = false
     var body: some View {
         if let stop = wallet.stop ?? wallet.readStop {
             let canRetryRead = wallet.stop == nil && running && wallet.presence.address != nil
@@ -719,12 +801,15 @@ struct WalletSections: View {
         }
         WalletPresenceGate(
             presence: wallet.presence, readingLabel: "Reading Boundless wallet…", unreadableLabel: "Cloak couldn't read the wallet.",
-            absentHeader: nil, absentDescription: "Cloak makes one wallet on this Mac. You add funds to it, and it pays for each chat you send.",
-            createButtonLabel: "Create Wallet", canCreate: running, retry: { Task { await wallet.find() } }, create: { Task { await wallet.create() } }
+            absentHeader: nil, absentDescription: "Cloak makes one wallet offline on this Mac. You add funds to it, and it pays for each chat you send.",
+            createButtonLabel: "Create Wallet", canCreate: true, retry: { Task { await wallet.find() } }, create: { Task { await wallet.create() } }, onUseExisting: { showExistingWallet = true }
         ) { address in
             Account(wallet: wallet, address: address, running: running)
             Holding(wallet: wallet, running: running)
             Models(wallet: wallet)
+        }
+        .sheet(isPresented: $showExistingWallet) {
+            ExistingWalletSheet(targetName: "Boundless", excludeSlot: "Boundless", onImportHex: { try await wallet.importWallet(privateKeyHex: $0) }, onImportData: { try await wallet.importWallet(keyData: $0) })
         }
         BoundlessAttributionSection(settings: wallet.settings)
     }
@@ -752,7 +837,7 @@ private struct BoundlessAttributionSection: View {
 private struct Unread: View {
     let running: Bool; let what: String
     var body: some View {
-        let why = running ? "Not read yet." : "Start Cloak to load the \(what)."
+        let why = running ? "Not read yet." : "Start Tor (or turn off Tor) to load the \(what)."
         Text("—").frame(maxWidth: .infinity, alignment: .trailing).contentShape(.rect).tip(why).accessibilityLabel(why)
     }
 }
@@ -1045,7 +1130,7 @@ extension RemoteStop {
         case .torExitBlocked: viaTor ? "The provider's firewall blocked this Tor exit node. Try again to switch to a fresh Tor circuit." : "The provider's firewall rejected the request. Try again in a moment."
         case .answerRefused: "The model declined to answer."
         case .failed: viaTor ? "No complete response came back over Tor. Try again for a fresh Tor circuit." : "No complete response came back. Try again."
-        case .unreachable: viaTor ? "Start Cloak, then try again." : "Couldn't reach Cloak's direct sender helper. Try again or enable Tor."
+        case .unreachable: viaTor ? "Start Tor, then try again." : "Couldn't reach Cloak's direct sender helper. Try again or enable Tor."
         }
     }
 }

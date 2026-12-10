@@ -166,6 +166,14 @@ struct CloudProviderLogo: View {
             switch providerName?.lowercased() {
             case "venice": .venice
             case "surplus": .surplus
+            case "orbio", "orbio incognito", "orbio gateway": .orbio
+            case "opengradient", "opengradient private", "opengradient verified": .openGradient
+            case "prime", "prime intellect": .primeInference
+            case "openrouter": .openRouter
+            case "engy": .engy
+            case "deepinfra": .deepInfra
+            case "akashml": .akashMl
+            case "chutes": .chutes
             default: .boundless
             }
         }

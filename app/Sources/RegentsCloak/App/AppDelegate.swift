@@ -575,7 +575,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private nonisolated static func compatDoorHTTP(route: Door.MacRoute, suffix: String, method: String, body: Data?) async throws -> Data {
+    nonisolated static func compatDoorHTTP(route: Door.MacRoute, suffix: String, method: String, body: Data?) async throws -> Data {
         if route == .orbioIncognito {
             let (dataDir, profile, viaTor, torProxy): (String, String, Bool, String?) = await MainActor.run {
                 let wantTor = AppSettings.standard.orbioTor
@@ -588,7 +588,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let models: [OrbioPrivateModelDTO] = try CloakFFI.invoke("orbio.list_private_models", params: Req(dataDir: dataDir, profile: profile, viaTor: viaTor, torSocksProxy: torProxy))
                     let list: [String: Any] = ["object": "list", "data": models.map { m -> [String: Any] in
                         let qualified = m.id.lowercased().hasPrefix("\(m.provider)/") ? m.id : "\(m.provider)/\(m.id)"
-                        return ["id": qualified, "object": "model", "owned_by": "orbio-incognito:\(m.provider)"]
+                        var item: [String: Any] = ["id": qualified, "name": m.name, "object": "model", "owned_by": "orbio-incognito:\(m.provider)"]
+                        if let ctx = m.contextLength { item["context_length"] = ctx }
+                        if let inp = m.inputUsdPerMtok, let out = m.outputUsdPerMtok { item["pricing_per_million"] = ["input": inp, "output": out] }
+                        return item
                     }]
                     return try JSONSerialization.data(withJSONObject: list)
                 }
@@ -654,7 +657,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if suffix == "/models" {
                     struct Req: Encodable { let dataDir: String }
                     let models: [OpenGradientModelInfoDTO] = try CloakFFI.invoke("opengradient.list_models", params: Req(dataDir: dataDir))
-                    let list: [String: Any] = ["object": "list", "data": models.map { ["id": $0.id, "object": "model", "owned_by": "opengradient:\($0.upstreamProvider)"] }]
+                    let list: [String: Any] = ["object": "list", "data": models.map { m -> [String: Any] in
+                        ["id": m.id, "name": m.name, "object": "model", "owned_by": "opengradient:\(m.upstreamProvider)", "context_length": m.contextLength, "supports_tools": m.supportsTools]
+                    }]
                     return try JSONSerialization.data(withJSONObject: list)
                 }
                 guard let body, let decoded = try? JSONSerialization.jsonObject(with: body) else {

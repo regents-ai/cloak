@@ -13,7 +13,7 @@ extension Chat {
     var canRewordLocally: Bool { rewordingDownload.state == .installed && rewordingDownload.fits }
 
     var canReword: Bool {
-        let directTokenReword = selected.map(kind(of:)) == .token && !settings.tokenTor && canRewordLocally
+        let directTokenReword = selected.map(kind(of:)) == .token && !tokenUsesTor(for: selected) && canRewordLocally
         return isOpen && rewording == nil && autoStarting == nil && (runningOrCanAutoStart || directTokenReword)
     }
 
@@ -31,7 +31,7 @@ extension Chat {
         if mode == .near {
             return isOpen && (nearMode.sendBlock == nil || (nearMode.hasKey == true && nearMode.route == nil && canAutoStart))
         }
-        if mode == .token && !settings.tokenTor {
+        if mode == .token && !tokenUsesTor(for: selected) {
             return isOpen && rewording == nil && (settings.neverReword || canRewordLocally)
         }
         return settings.neverReword ? isOpen : canReword
@@ -63,13 +63,28 @@ extension Chat {
     private func baseSendBlock(in mode: Kind, for conversation: Conversation? = nil) -> String? {
         if let refusal = modeRefusal(mode) { return refusal }
         let target = conversation ?? selected
-        if mode == .token, usesVenice(for: target) { return veniceMode.sendBlock(for: target, canAutoStart: canAutoStart) }
-        if mode == .token, usesSurplus(for: target) {
-            if settings.tokenTor && !runningOrCanAutoStart { return "Start Cloak to send." }
-            return target.flatMap { surplusMode.sendBlock(for: $0) }
+        if mode == .token {
+            let provider = activePayProvider(for: target)
+            if provider == .venice { return veniceMode.sendBlock(for: target, canAutoStart: canAutoStart) }
+            if provider == .surplus {
+                if settings.tokenTor && !runningOrCanAutoStart { return "Start Tor to send." }
+                return target.flatMap { surplusMode.sendBlock(for: $0) }
+            }
+            if provider.isCompat {
+                if tokenUsesTor(for: target) && !runningOrCanAutoStart { return "Start Tor to send." }
+                if !compatIsReady(provider) {
+                    return switch provider {
+                    case .orbioIncognito, .orbioGateway: "Connect Orbio in Cloud AI to send."
+                    case .openGradientPrivate: "Sign in or save an OpenGradient key in Cloud AI to send."
+                    case .openGradientVerified: "Create an OpenGradient Base wallet in Cloud AI to send."
+                    default: "Save a \(provider.shortTitle) API key in Cloud AI to send."
+                    }
+                }
+                return nil
+            }
         }
         return switch block(in: mode) {
-        case .notRunning?: "Start Cloak to send."
+        case .notRunning?: "Start Tor to send."
         case .noWallet?: "Create a wallet to send."
         case .noFunds?: "Add funds to send."
         case .closed?: "Deposit closed."
@@ -80,11 +95,11 @@ extension Chat {
     func runBlock(in mode: Kind) -> String? {
         if let refusal = modeRefusal(mode) { return refusal }
         if mode == .token, usesVeniceForAgent(in: selected) {
-            guard runningOrCanAutoStart else { return "Start Cloak to run." }
+            guard runningOrCanAutoStart else { return "Start Tor to run." }
             return veniceMode.sendBlock(for: selected, canAutoStart: canAutoStart)
         }
         return switch block(in: mode, forAgent: true) {
-        case .notRunning?: "Start Cloak to run."
+        case .notRunning?: "Start Tor to run."
         case .noWallet?: "Create a wallet to run."
         case .noFunds?: "Add funds to run."
         case .closed?: "Deposit closed."
@@ -94,13 +109,15 @@ extension Chat {
 
     func walletBlocks(in mode: Kind) -> Bool {
         let agentActive = selected.map(isAgent) ?? false
-        if mode == .token, agentActive ? usesVeniceForAgent(in: selected) : usesVenice(for: selected) {
-            return veniceMode.walletBlocks(for: selected)
-        }
-        if mode == .token, !agentActive, usesSurplus(for: selected) {
-            return settings.surplusPays == .key
-                ? (surplusMode.hasKey != true || surplusMode.keyAccount?.canSpend == false)
-                : (surplusMode.presence.address == nil || surplusMode.funds?.units == 0)
+        if mode == .token {
+            let provider = agentActive ? (usesVeniceForAgent(in: selected) ? PayProvider.venice : .boundless) : activePayProvider(for: selected)
+            if provider == .venice { return veniceMode.walletBlocks(for: selected) }
+            if provider == .surplus {
+                return settings.surplusPays == .key
+                    ? (surplusMode.hasKey != true || surplusMode.keyAccount?.canSpend == false)
+                    : (surplusMode.presence.address == nil || surplusMode.funds?.units == 0)
+            }
+            if provider.isCompat { return !compatIsReady(provider) }
         }
         return switch block(in: mode, forAgent: agentActive) {
         case .noWallet?, .noFunds?, .closed?: true
@@ -109,7 +126,7 @@ extension Chat {
     }
 
     private func block(in mode: Kind, forAgent: Bool = false) -> Block? {
-        let running = (mode == .token && !forAgent && !settings.tokenTor) || runningOrCanAutoStart
+        let running = (mode == .token && !forAgent && !tokenUsesTor(for: selected)) || runningOrCanAutoStart
         return mode == .token
             ? Block(running: running, hasWallet: wallet.presence.address != nil, lacksFunds: wallet.lacksFunds)
             : Block(running: running, closed: payer.closed)

@@ -78,7 +78,7 @@ public enum VeniceTokenHoldingsError: Error, Equatable, Sendable, LocalizedError
     public var errorDescription: String? {
         switch self {
         case .invalidAddress: "Enter a valid Base address starting with 0x (42 characters)."
-        case .torUnavailable: "Start Cloak to check on-chain Base holdings over Tor, or turn Tor off."
+        case .torUnavailable: "Start Tor to check on-chain Base holdings over Tor, or turn Tor off."
         case .rpcFailed(let detail): "Couldn't read Base token balances (\(detail))."
         }
     }

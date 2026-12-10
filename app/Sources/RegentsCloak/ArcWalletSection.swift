@@ -8,7 +8,7 @@ struct ArcFundsSections: View {
     @State private var gatewayDepositText = "5"; @State private var sendRecipient = ""; @State private var sendAmountText = "1"
     @State private var recoveryBurnTxHash = ""; @State private var showRecoveryInput = false
     @State private var confirmingAction: PendingAction?; @State private var mintGasWallet: ArcMode.MintGasWallet = .veniceBase
-    @State private var clearingBurnTxHash: String?; @State private var refreshedAt: Date?
+    @State private var clearingBurnTxHash: String?; @State private var refreshedAt: Date?; @State private var showExistingWallet = false
 
     private enum BridgeRail: String, CaseIterable, Identifiable {
         case gateway, cctpV2
@@ -85,6 +85,9 @@ struct ArcFundsSections: View {
                     Button("Cancel", role: .cancel) {}
                 } message: { Text($0.message) }
                 .onAppear { if bridgeRecipient.isEmpty, let veniceAddress { bridgeRecipient = veniceAddress } }
+                .sheet(isPresented: $showExistingWallet) {
+                    ExistingWalletSheet(targetName: "Arc", excludeSlot: "Arc", onImportHex: { try await arc.importWallet(privateKeyHex: $0) }, onImportData: { try await arc.importWallet(keyData: $0) })
+                }
                 .confirmationDialog("Clear pending CCTP V2 burn from list?", isPresented: Binding(get: { clearingBurnTxHash != nil }, set: { if !$0 { clearingBurnTxHash = nil } }), presenting: clearingBurnTxHash) { txHash in
                     Button("Clear Entry", role: .destructive) { arc.dismissCCTPBurn(txHash: txHash) }
                     Button("Cancel", role: .cancel) {}
@@ -97,8 +100,8 @@ struct ArcFundsSections: View {
     @ViewBuilder private var walletBody: some View {
         WalletPresenceGate(
             presence: arc.presence, readingLabel: "Reading Arc wallet…", unreadableLabel: "Cloak couldn't read the Arc wallet from Keychain.",
-            absentHeader: "Arc Wallet", absentDescription: "Creates an isolated self-custodial Arc wallet in this Mac's Keychain (USDC gas, Circle Gateway & CCTP V2).",
-            createButtonLabel: "Create Arc Wallet", canCreate: true, retry: { Task { await arc.findWallet() } }, create: { Task { await arc.createWallet() } }
+            absentHeader: "Arc Wallet", absentDescription: "Creates an isolated self-custodial Arc wallet offline in this Mac's Keychain (USDC gas, Circle Gateway & CCTP V2).",
+            createButtonLabel: "Create Arc Wallet", canCreate: true, retry: { Task { await arc.findWallet() } }, create: { Task { await arc.createWallet() } }, onUseExisting: { showExistingWallet = true }
         ) { address in
             Section {
                 WalletAddressRow(address: address, qrWarning: Self.onlyArcUSDC)

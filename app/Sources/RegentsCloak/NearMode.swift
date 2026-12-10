@@ -95,7 +95,7 @@ final class NearMode {
         if hasKey == nil { return "Checking NEAR key…" }
         if hasKey == false { return "Add your NEAR key to send." }
         if keyVerification == .rejected { return "NEAR rejected your API key. Update it in Settings." }
-        return route == nil ? "Start Cloak to send through Tor." : nil
+        return route == nil ? "Start Tor to send through Tor." : nil
     }
 
     func check(model: String? = nil, fresh: Bool = false) async {

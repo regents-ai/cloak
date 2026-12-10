@@ -98,7 +98,7 @@ extension Chat {
             let turn = Turn(original: original, reworded: nil)
             mark(&conversation, as: mode); conversation.turns.append(turn); opened = turn.id; update(conversation)
             send(turn.id, in: id, approvedProvider: approvedProvider)
-        } else if mode == .token && !settings.tokenTor {
+        } else if mode == .token && !tokenUsesTor(for: conversation) {
             guard canRewordLocally else { restoreDraft(); return }
             let sends = !settings.review
             start(id, original, .new(draft: written, picks: picked, mode: mode, sends: sends, approvedProvider: sends ? approvedProvider : nil))
@@ -113,7 +113,7 @@ extension Chat {
     func reword(_ turn: Turn, in conversation: UUID, openReview: Bool = false) {
         guard canReword, turn.answer == nil, sending[turn.id] == nil else { return }
         if let conv = conversations.first(where: { $0.id == conversation }),
-           kind(of: conv) == .token, !settings.tokenTor, canRewordLocally {
+           kind(of: conv) == .token, !tokenUsesTor(for: conv), canRewordLocally {
             start(conversation, turn.original, .again(turn.id, openReview: openReview))
             return
         }

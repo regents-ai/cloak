@@ -106,7 +106,7 @@ struct OrbioPane: View {
             Toggle(isOn: $settings.orbioTor) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Route Orbio through Tor")
-                    Text(settings.orbioTor ? "Routes Orbio OAuth token and API calls through Cloak's Tor proxy (requires Tor running). Browser sign-in still opens in your default browser." : "Direct HTTPS (default). Turn on to route Orbio OAuth token and API calls through Cloak's Tor proxy.")
+                    Text(settings.orbioTor ? "Hides your IP from the cloud provider, but causes slower requests. Browser sign-in still opens in your default browser." : "Direct HTTPS (default): faster, but the cloud provider sees your IP.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }

@@ -39,11 +39,11 @@ public enum FirewallPreset: String, CaseIterable, Identifiable, Codable, Sendabl
             [
                 "Blocks secrets and shows an alert",
                 "Masks personal details and private words; daily spend cap on",
-                "Local and NEAR AI connect directly; Boundless and Venice use Tor",
+                "Local and NEAR AI connect directly; Tor-routed cloud providers use Tor",
             ]
         case .strict:
             [
-                "Everything in Standard, plus Tor for NEAR AI, Boundless and Venice",
+                "Everything in Standard, plus Tor for NEAR AI and cloud providers",
                 "Blocks NEAR AI replies without a valid signature",
                 "Rewrites prompts on this Mac before they leave",
             ]

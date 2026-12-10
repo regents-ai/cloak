@@ -282,6 +282,16 @@ private struct TurnCard: View {
             case .near(let stop):
                 let row = NearStopRow(stop: stop, viaTor: chat.settings.nearTor, showSettings: showNearSettings, dismiss: dismiss)
                 if let failure = stop.signatureFailure { NearReplyVerification(rejected: failure) { row } } else { row }
+            case .compat(let provider, let message, _):
+                InlineNoticeBanner(text: message, title: "\(provider) · Request Failed", tone: .attention) {
+                    HStack(spacing: 6) {
+                        Button("Configure…") {
+                            let tab = PayProvider.allCases.first { $0.shortTitle == provider }?.cloudTab ?? .wallets
+                            AppDelegate.current?.showPrivateCloudSettings(tab)
+                        }.controlSize(.small)
+                        Button("Dismiss", action: dismiss).controlSize(.small)
+                    }
+                }
             case .secretBlocked(let detail):
                 InlineNoticeBanner(text: detail, title: "Firewall · Blocked", tone: .blocked, symbol: "exclamationmark.shield.fill") {
                     Button("Dismiss", action: dismiss).controlSize(.small)
