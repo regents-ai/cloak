@@ -72,7 +72,7 @@ public enum YukonBlockReason: Equatable, Sendable {
         case .securityProfileBlocked: "Blocked by Security Profile (choose All modes to run cloud coding agents)."
         case .cloakDoorClosed: "Waiting for CloakDoor localhost gateway to open."
         case .spendCapRequired: "Blocked: turn on Daily spend cap above before unattended Yukon runs."
-        case .secretTripwireRequired: "Blocked: turn on Secret Tripwire so API keys cannot leak into submission notes."
+        case .secretTripwireRequired: "Blocked: turn on Private Data Mask so API keys cannot leak into submission notes."
         case .onBattery: "Paused on battery. Plug in power to run benchmarks."
         case .lowPowerMode: "Paused in Low Power Mode."
         case .highThermal: "Paused while this Mac is thermally throttled."
@@ -171,7 +171,7 @@ public enum YukonRunner {
         let dom = shQuote(bundleID), key = shQuote(apiKey)
         var checks = [
             "[ \"$(defaults read \(dom) spendGuardEnabled 2>/dev/null)\" = \"1\" ] || { echo 'Blocked: enable Cloak Daily spend cap' >&2; exit 1; }",
-            "[ \"$(defaults read \(dom) doorBlockSecrets 2>/dev/null || echo 1)\" = \"1\" ] || { echo 'Blocked: enable Cloak Secret Tripwire' >&2; exit 1; }",
+            "[ \"$(defaults read \(dom) doorBlockSecrets 2>/dev/null || echo 1)\" = \"1\" ] || { echo 'Blocked: enable Cloak Private Data Mask' >&2; exit 1; }",
             "[ \"$(defaults read \(dom) securityProfile 2>/dev/null || echo privateCloud)\" != \"localOnly\" ] || { echo 'Blocked: Cloak is in Local only mode' >&2; exit 1; }",
             "[ \"$(defaults read \(dom) doorPaused 2>/dev/null || echo 0)\" != \"1\" ] || { echo 'Blocked: Cloak Connected Apps are paused' >&2; exit 1; }",
         ]

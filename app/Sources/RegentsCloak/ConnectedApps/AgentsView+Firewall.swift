@@ -63,6 +63,31 @@ extension AgentsView {
             }.padding(.vertical, 2)
 
             LabeledContent {
+                Toggle("Private Data Mask", isOn: Binding(
+                    get: { settings.doorBlockSecrets || settings.doorMaskEntities },
+                    set: { on in settings.doorBlockSecrets = on; settings.doorMaskEntities = on }
+                )).toggleStyle(.switch).labelsHidden()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 2) {
+                        Text("Private Data Mask")
+                        InfoButton("How Private Data Mask Works", hint: "Rewrites sensitive details before upload and rehydrates them in replies — easy to turn off anytime.") {
+                            BulletNote("Rewrite + Rehydration", bullets: [
+                                "Outbound Rewrite: Before sending to a cloud model, Cloak replaces personal/project details (emails, /Users/... paths, wallet addresses, ENS names, IPs, your Private words, and optional Smart Masking finds) with temporary in-memory placeholders like [PATH_1] or [PERSON_1].",
+                                "Inbound Rehydration: As the reply arrives, Cloak restores those placeholders back to your original text locally in the response you read — never inside model tool-call arguments.",
+                                "Raw Credentials: API keys, PEM keys, JWTs, wallet private keys, .env secrets, and seed phrases are caught before upload (Block, Scrub & Send, or Reroute Local) and are never rehydrated.",
+                                "Turn this switch off anytime to send prompts directly without masking or credential checks.",
+                            ])
+                        }
+                    }
+                    Text(settings.doorBlockSecrets || settings.doorMaskEntities
+                         ? "On · Rewrites personal details into placeholders before upload and rehydrates them in replies; catches raw credentials pre-send."
+                         : "Off · Prompts go to cloud models without masking or credential checks.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            LabeledContent {
                 TextField("Private words", text: $settings.doorPrivateTerms, prompt: Text("e.g. Acme Labs, cedar-relay, alice.eth"))
                     .labelsHidden().textFieldStyle(.roundedBorder).font(.callout).frame(maxWidth: 280)
             } label: {
@@ -205,11 +230,11 @@ extension AgentsView {
 
     @ViewBuilder
     private var firewallRulesRows: some View {
-        ruleToggle("Block secrets", subtitle: "Stops a request when Cloak detects a credential or recovery phrase.", isOn: $settings.doorBlockSecrets, info: (
-            "Block secrets", "Stops a request when Cloak detects a credential or recovery phrase.", [
+        ruleToggle("Catch raw credentials (Private Data Mask)", subtitle: "Pauses a cloud request when Cloak detects an API key, private key, or recovery phrase.", isOn: $settings.doorBlockSecrets, info: (
+            "Catch raw credentials", "Pauses a cloud request when Cloak detects an API key, private key, or recovery phrase.", [
                 "Checks messages, system prompts, tool definitions, and tool results on this Mac before sending or paying.",
-                "Blocks PEM private keys, AWS/OpenAI/Anthropic/GitHub/Stripe/Slack tokens, JWTs, wallet private keys, and .env secrets before dispatch.",
-                "Secrets are never logged, persisted, or restored in replies.",
+                "Catches PEM private keys, AWS/OpenAI/Anthropic/GitHub/Stripe/Slack tokens, JWTs, wallet private keys, and .env secrets before dispatch.",
+                "Raw credentials are never logged, persisted, or rehydrated in replies.",
             ]))
         if settings.doorBlockSecrets {
             LabeledContent {
@@ -220,16 +245,16 @@ extension AgentsView {
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Alert banner")
-                    Text("A short banner offers Block, Scrub & Send or Reroute Local if a secret is caught. No answer blocks it.")
+                    Text("A short banner offers Block, Scrub & Send or Reroute Local if a credential is caught. No answer blocks it.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
-        ruleToggle("Mask details", subtitle: "Swaps emails, addresses, file paths and your private words for placeholders.", isOn: $settings.doorMaskEntities, info: (
-            "Mask details", "Replaces detected details and your private words with placeholders.", [
-                "Replaces emails, Ethereum addresses, ENS names, /Users/... paths, IP addresses, optional Smart masking finds, and your Private words with placeholders ([PERSON_1], [ORG_1], [PATH_1]).",
-                "Alias maps stay in memory and are wiped when a conversation ends or Cloak stops.",
-                "Restores recognized placeholders in replies you see; secret values and tool-call arguments are never restored.",
+        ruleToggle("Rewrite & rehydrate personal details", subtitle: "Rewrites emails, addresses, file paths and your Private words into placeholders before upload, then rehydrates them locally in replies.", isOn: $settings.doorMaskEntities, info: (
+            "Rewrite & rehydrate personal details", "Replaces detected details with temporary placeholders on send, then restores them in replies you read.", [
+                "Rewrite (outbound): Replaces emails, Ethereum addresses, ENS names, /Users/... paths, IP addresses, optional Smart Masking finds, and your Private words with placeholders ([PERSON_1], [ORG_1], [PATH_1]).",
+                "Rehydration (inbound): Restores recognized placeholders back into the reply text you read on this Mac; model tool-call arguments and raw credentials are never rehydrated.",
+                "Alias maps stay strictly in memory and are wiped when a conversation ends or Cloak stops.",
             ]))
         if settings.doorMaskEntities { neuralPIIRow }
         VStack(alignment: .leading, spacing: 2) {

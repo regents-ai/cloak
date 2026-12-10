@@ -69,10 +69,10 @@ extension AgentsView {
             HStack(spacing: 8) {
                 Text("Compete on Yukon")
                 StatusPill(pill.text, pill.tone)
-                InfoButton("About Yukon Runner", note: "Routes coding-agent benchmark runs through CloakDoor (127.0.0.1:\(settings.doorPort)) behind your Daily spend cap, Secret Tripwire, and battery/thermal/overnight gates. Requires Cloak's All modes profile.")
+                InfoButton("About Yukon Runner", note: "Routes coding-agent benchmark runs through CloakDoor (127.0.0.1:\(settings.doorPort)) behind your Daily spend cap, Private Data Mask, and battery/thermal/overnight gates. Requires Cloak's All modes profile.")
             }
         } footer: {
-            Text("Fail-closed: never runs when Daily spend cap or Secret Tripwire is off. Uses regents-yukon so fleet teammates share ActiveGraph dead_ends.")
+            Text("Fail-closed: never runs when Daily spend cap or Private Data Mask is off. Uses regents-yukon so fleet teammates share ActiveGraph dead_ends.")
         }
     }
 

@@ -17,7 +17,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     private var inFlightCount = 0; private var lastSyncedGrantCategories: String?; private var lastSyncedFeeCapUSD: String?
     var isBusy: Bool { inFlightCount > 0 }
     var torPortText = ""; var showImportWallet = false; var showSwitchWallet = false; var importKeyHex = ""; var cliPathText = ""; var cliWalletDirText = ""; var existingCloakBaseWallets: [ExistingCloakBaseWallet] = []
-    var mcpTools: [DetectedCodingTool] = []; var wiredMcpToolIDs: Set<String> = []; var wiringMcpToolID: String?
+    var allDetectedTools: [DetectedCodingTool] = []; var mcpTools: [DetectedCodingTool] = []; var wiredMcpToolIDs: Set<String> = []; var wiringMcpToolID: String?
     private var autoBrowsedKey: String?
     // Grants & withdrawal pin inputs
     var feeCapUSD = "0.50"; var grantCategoriesText = "data-cleaning, json-extraction, csv-normalization, text-summary"; var grantExpiryPreset: TaskmarketGrantExpiryPreset = .h24; var grantExpiryHours = "24"; var pinAddressText = ""; var pinVerifyNote: String?; var withdrawAmountUSD = "1.00"; var legalHumanConfirmed = false; var recoverySavedAcknowledged = false
@@ -71,12 +71,13 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     }
     func refreshMcpHarnesses() async {
         let mcpURL = agentMcpEndpoint
-        let (tools, wired) = await Task.detached(priority: .utility) {
-            let found = LocalToolDetector.detectInstalled().filter { AgentAutoWirer.supportsNativeContextMCP(toolID: $0.id) }
+        let (allTools, tools, wired) = await Task.detached(priority: .utility) {
+            let detected = LocalToolDetector.detectInstalled()
+            let found = detected.filter { AgentAutoWirer.supportsNativeContextMCP(toolID: $0.id) }
             let set = Set(found.filter { AgentAutoWirer.isContextMCPWired(toolID: $0.id, contextMCPURL: mcpURL) }.map(\.id))
-            return (found, set)
+            return (detected, found, set)
         }.value
-        mcpTools = tools; wiredMcpToolIDs = wired
+        allDetectedTools = allTools; mcpTools = tools; wiredMcpToolIDs = wired
     }
     func connectAgentHarnessMCP(_ tool: DetectedCodingTool) async {
         guard wiringMcpToolID == nil else { return }
@@ -138,11 +139,11 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             if s.networkGate.allowed { await refreshWalletBalance() }
         }
     }
-    @discardableResult func patchConfig(enabled: Bool? = nil, paused: Bool? = nil, adapter: String? = nil, chainId: UInt64? = nil, requireTor: Bool? = nil, torSocksPort: UInt16?? = nil, torSocksUnixPath: String?? = nil, requireBiometricOnFinancialOps: Bool? = nil, walletAddress: String? = nil, bundledCliPath: String? = nil, bundledCliWalletDir: String? = nil) async -> Bool {
+    @discardableResult func patchConfig(enabled: Bool? = nil, paused: Bool? = nil, workerPaused: Bool? = nil, agentRequesterEnabled: Bool? = nil, maxAgentProposedEscrowMicroUsd: UInt64? = nil, workerMarginCapBps: UInt16? = nil, defaultAgentHarness: String?? = nil, adapter: String? = nil, chainId: UInt64? = nil, requireTor: Bool? = nil, torSocksPort: UInt16?? = nil, torSocksUnixPath: String?? = nil, requireBiometricOnFinancialOps: Bool? = nil, walletAddress: String? = nil, bundledCliPath: String? = nil, bundledCliWalletDir: String? = nil) async -> Bool {
         let dir = dataDir; var ok = false
         await runFFI {
-            struct P: Encodable { let dataDir: String; let enabled, paused, requireTor, requireBiometricOnFinancialOps: Bool?; let adapter, walletAddress, bundledCliPath, bundledCliWalletDir: String?; let chainId: UInt64?; let torSocksPort: UInt16??; let torSocksUnixPath: String?? }
-            return try CloakFFI.invoke("taskmarket.update_config", params: P(dataDir: dir, enabled: enabled, paused: paused, requireTor: requireTor, requireBiometricOnFinancialOps: requireBiometricOnFinancialOps, adapter: adapter, walletAddress: walletAddress, bundledCliPath: bundledCliPath, bundledCliWalletDir: bundledCliWalletDir, chainId: chainId, torSocksPort: torSocksPort, torSocksUnixPath: torSocksUnixPath)) as TMSnapshot
+            struct P: Encodable { let dataDir: String; let enabled, paused, workerPaused, agentRequesterEnabled, requireTor, requireBiometricOnFinancialOps: Bool?; let maxAgentProposedEscrowMicroUsd: UInt64?; let workerMarginCapBps: UInt16?; let defaultAgentHarness: String??; let adapter, walletAddress, bundledCliPath, bundledCliWalletDir: String?; let chainId: UInt64?; let torSocksPort: UInt16??; let torSocksUnixPath: String?? }
+            return try CloakFFI.invoke("taskmarket.update_config", params: P(dataDir: dir, enabled: enabled, paused: paused, workerPaused: workerPaused, agentRequesterEnabled: agentRequesterEnabled, requireTor: requireTor, requireBiometricOnFinancialOps: requireBiometricOnFinancialOps, maxAgentProposedEscrowMicroUsd: maxAgentProposedEscrowMicroUsd, workerMarginCapBps: workerMarginCapBps, defaultAgentHarness: defaultAgentHarness, adapter: adapter, walletAddress: walletAddress, bundledCliPath: bundledCliPath, bundledCliWalletDir: bundledCliWalletDir, chainId: chainId, torSocksPort: torSocksPort, torSocksUnixPath: torSocksUnixPath)) as TMSnapshot
         } onSuccess: { applySnapshot($0); notice = "Saved Taskmarket configuration."; ok = true }
         return ok
     }
@@ -304,6 +305,32 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             }
         } onSuccess: { ws in
             activeSheet = nil; notice = "Prepared isolated workspace at \(ws.workspacePath)."; AppDelegate.current?.openLocalChatWithDraft(ws.promptSeed)
+        }
+    }
+    func launchTaskInAgent(_ tool: DetectedCodingTool, taskID: String, rawJSON: String?) async {
+        let dir = dataDir, port = UInt16(settings.doorPort)
+        await runFFI { () -> (TMIsolatedWorkspace, HarnessLaunchPlanDTO) in
+            let ws: TMIsolatedWorkspace
+            if let rawJSON {
+                struct P: Encodable { let dataDir: String; let rawTask: CloakFFIRawValue }
+                ws = try CloakFFI.invoke("taskmarket.create_isolated_workspace", params: P(dataDir: dir, rawTask: CloakFFIRawValue(rawJSON)))
+            } else {
+                struct P: Encodable { let dataDir, taskId: String }
+                ws = try CloakFFI.invoke("taskmarket.create_isolated_workspace", params: P(dataDir: dir, taskId: taskID))
+            }
+            let plan = try CloakFFI.buildHarnessLaunchPlan(toolID: tool.id, toolName: tool.name, toolPath: tool.path, workspacePath: ws.workspacePath, promptSeed: ws.promptSeed, taskID: ws.taskId, doorPort: port)
+            return (ws, plan)
+        } onSuccess: { ws, plan in
+            activeSheet = nil
+            if plan.mode == "guiFolder" {
+                let wsURL = URL(fileURLWithPath: ws.workspacePath, isDirectory: true)
+                let appURL = URL(fileURLWithPath: tool.path)
+                if FileManager.default.fileExists(atPath: tool.path) { NSWorkspace.shared.open([wsURL], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) }
+                else { NSWorkspace.shared.activateFileViewerSelecting([wsURL]) }
+                copyToPasteboard(plan.clipboardPrompt ?? ws.promptSeed, label: "Opened isolated workspace in \(tool.name) & copied prompt seed (wallet-free).")
+            } else {
+                copyToPasteboard(plan.shellCommand, label: "Workspace ready at \(ws.workspacePath) — copied \(tool.name) launch command (with CLOAK_TASK_ID).")
+            }
         }
     }
     func openPostTaskSheet() { postChain = TaskmarketNetwork(rawValue: activeChainID) ?? .base; activeSheet = .postTask }

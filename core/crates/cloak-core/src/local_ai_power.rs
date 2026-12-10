@@ -4,7 +4,7 @@
 //!    + project/global `AGENTS.md` grounding.
 //! 2. Lossless local auto-compaction budget planner, model prompt builder & extractive fallback.
 //! 3. Security-gated local tool-call healing (Qwen/Gemma 4/Mistral/Hermes XML/token dialects,
-//!    execution-class markerless block, declared-tool allowlist, Secret Tripwire scan).
+//!    execution-class markerless block, declared-tool allowlist, Private Data Mask scan).
 //! 4. CloakDoor Lean Local Agent Mode (prunes bloated tool catalogs on `.local` routes).
 //! 5. Privacy-scrubbed Data Recipes & Coding Traces (ChatML/ShareGPT/DPO/GRPO JSONL with secret/PII
 //!    scrubbing + dedup + token stats) + Unsloth Dynamic Quant (`UD-*`) Pareto ranking + Apple Silicon
@@ -187,7 +187,7 @@ pub fn strip_leaked_tool_markup(text: &str) -> (String, usize) { let mut count =
     (if cleaned.is_empty() && count > 0 { text.to_string() } else { cleaned }, count) }
 /// Heals malformed text tool calls emitted by local GGUF/MLX models into spec-compliant OpenAI
 /// `choices[0].message.tool_calls` while enforcing execution-class markerless guards, declared-tool
-/// allowlists, and Cloak's Secret Tripwire.
+/// allowlists, and Cloak's Private Data Mask.
 pub fn heal_local_completion_tool_calls(completion_json: &[u8], declared_tools: &[String], scan_secrets: bool,) -> ToolHealOutcome {
     let fallback_utf8 = String::from_utf8_lossy(completion_json).into_owned(); let Ok(mut root) = serde_json::from_slice::<Value>(completion_json) else { return ToolHealOutcome {
             data_utf8: fallback_utf8, healed_count: 0, stripped_markup_count: 0, blocked_execution_count: 0, blocked_secret_kinds: Vec::new(), }; };

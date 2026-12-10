@@ -234,7 +234,7 @@ private struct TripwireHUDView: View {
                             Text("Secret Detected — \(prompt.appName)").font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                             if state.isPreview { StatusPill("PREVIEW", .attention) }
                         }
-                        Text("Outbound to \(prompt.destination) paused by the Firewall").font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                        Text("Outbound to \(prompt.destination) paused by Private Data Mask").font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
                     }
                     Spacer(minLength: 6)
                     Text("\(Int(ceil(state.remainingSeconds)))s")

@@ -2,7 +2,7 @@
 //! with 1:1 parity to macOS `NeuralPIIDetector.swift`.
 //!
 //! Invariants: zero silent downloads, fail-closed size + SHA-256 verification, strict separation
-//! from the Secret Tripwire (`Label::Secret`/`Url`/`UrlL2` excluded), and distinct error vs clean scan.
+//! from Private Data Mask credential rules (`Label::Secret`/`Url`/`UrlL2` excluded), and distinct error vs clean scan.
 
 use std::fs;
 use std::ops::Range;

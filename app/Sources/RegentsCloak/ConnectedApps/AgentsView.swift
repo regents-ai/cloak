@@ -72,8 +72,12 @@ struct AgentsView: View {
     @State var hermesBundleExport: HermesCloudBundleExportDTO?
     @State var hermesRemoteMCP: HermesRemoteMcpStatusDTO?
     @State var hermesRemoteLeaseCreated: HermesRemoteMcpCreateOutcomeDTO?
+    @State var hermesRemoteLabel = "Cloud Agent"
+    @State var hermesRemoteAllowContext = true
     @State var hermesRemoteAllowMemory = false
     @State var hermesRemoteAllowDrafts = false
+    @State var hermesRemoteAllowTaskmarketRead = false
+    @State var hermesRemoteAllowTaskmarketPropose = false
     @State var hermesRemoteTTLMinutes: UInt32 = 60
     @State var hermesRemoteBusy = false
     @State var showHermesRemoteMCP = false

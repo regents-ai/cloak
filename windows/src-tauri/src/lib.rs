@@ -995,9 +995,9 @@ impl CloakRuntime {
         let cfg = self.door_state.config();
         cloak_core::hermes_remote_mcp_status(&self.data_dir, cfg.security_profile(), cfg.offline_session_enforced)
     }
-    pub fn create_hermes_remote_mcp_lease_internal(&self, label: String, ttl_minutes: u32, allow_memory: bool, allow_write_draft: bool) -> Result<cloak_core::HermesRemoteMcpCreateOutcome, AppError> {
+    pub fn create_hermes_remote_mcp_lease_internal(&self, opts: cloak_core::RemoteMcpLeaseOptions) -> Result<cloak_core::RemoteMcpCreateOutcome, AppError> {
         let cfg = self.door_state.config();
-        cloak_core::create_hermes_remote_mcp_lease(&self.data_dir, self.door_port(), &label, ttl_minutes, allow_memory, allow_write_draft, cfg.security_profile(), cfg.offline_session_enforced)
+        cloak_core::create_remote_mcp_lease(&self.data_dir, self.door_port(), &opts, cfg.security_profile(), cfg.offline_session_enforced)
             .map_err(logged("apps", AppError::AgentWire))
     }
     pub fn revoke_hermes_remote_mcp_lease_internal(&self, lease_id: Option<String>) -> Result<usize, AppError> {
@@ -1633,7 +1633,7 @@ blocking_rt_cmd!(get_hermes_status() -> cloak_core::HermesInstallationStatus, |r
 blocking_rt_cmd!(audit_hermes_cloud_migration(profile_name: Option<String>) -> cloak_core::HermesCloudAuditReport, |rt| Ok(rt.audit_hermes_cloud_migration_internal(profile_name)));
 blocking_rt_cmd!(export_hermes_cloud_bundle(profile_name: Option<String>, mask_pii: Option<bool>) -> cloak_core::HermesCloudBundleExport, |rt| rt.export_hermes_cloud_bundle_internal(profile_name, mask_pii.unwrap_or(true)));
 blocking_rt_cmd!(get_hermes_remote_mcp_status() -> cloak_core::HermesRemoteMcpStatus, |rt| Ok(rt.hermes_remote_mcp_status_internal()));
-blocking_rt_cmd!(create_hermes_remote_mcp_lease(label: Option<String>, ttl_minutes: Option<u32>, allow_memory: Option<bool>, allow_write_draft: Option<bool>) -> cloak_core::HermesRemoteMcpCreateOutcome, |rt| rt.create_hermes_remote_mcp_lease_internal(label.unwrap_or_else(|| "Hermes Cloud".into()), ttl_minutes.unwrap_or(60), allow_memory.unwrap_or(false), allow_write_draft.unwrap_or(false)));
+blocking_rt_cmd!(create_hermes_remote_mcp_lease(label: Option<String>, ttl_minutes: Option<u32>, allow_context_read: Option<bool>, allow_memory: Option<bool>, allow_write_draft: Option<bool>, allow_taskmarket_read: Option<bool>, allow_taskmarket_propose: Option<bool>) -> cloak_core::RemoteMcpCreateOutcome, |rt| rt.create_hermes_remote_mcp_lease_internal(cloak_core::RemoteMcpLeaseOptions { label: label.unwrap_or_else(|| "Cloud Agent".into()), ttl_minutes: ttl_minutes.unwrap_or(60), allow_context_read: allow_context_read.unwrap_or(true), allow_memory: allow_memory.unwrap_or(false), allow_write_draft: allow_write_draft.unwrap_or(false), allow_taskmarket_read: allow_taskmarket_read.unwrap_or(false), allow_taskmarket_propose: allow_taskmarket_propose.unwrap_or(false) }));
 blocking_rt_cmd!(revoke_hermes_remote_mcp_lease(lease_id: Option<String>) -> usize, |rt| rt.revoke_hermes_remote_mcp_lease_internal(lease_id));
 
 rt_cmds! { async
@@ -2962,6 +2962,7 @@ enum TaskmarketCmd {
     BaseTransferTor { source_kind: Option<String>, gas_sponsor_kind: Option<String>, chain_id: Option<u64>, to: String, asset: String, amount_atomic: String },
     RelayBasePermitTor { source_kind: Option<String>, to: String, destination_asset: Option<String>, amount_micro_usd: u64 },
     WireAgentMcp { tool_id: String },
+    BuildHarnessLaunchPlan { tool_id: String, tool_name: Option<String>, tool_path: Option<String>, workspace_path: PathBuf, prompt_seed: String, task_id: String, custom_template: Option<String> },
     ActionQueue { limit: Option<u32>, cursor: Option<String>, caller_auth: Option<cloak_core::CallerAuth> },
     AckNotifications { #[serde(default)] ids: Vec<String> },
     TermsBounds { chain_id: Option<u64> },
@@ -3139,6 +3140,11 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
                 AgentAutoWirer::wire_context_mcp(tid, spec_name, &mcp_url, &api_key, &rt.home_dir, Some(&rt.backups_dir())).map_err(logged("apps", AppError::AgentWire))?
             };
             Ok(json!({ "toolId": out.tool_id, "toolName": out.tool_name, "configPath": out.config_path, "summary": out.summary, "mcpUrl": mcp_url }))
+        }
+        TaskmarketCmd::BuildHarnessLaunchPlan { tool_id, tool_name, tool_path, workspace_path, prompt_seed, task_id, custom_template } => {
+            let spec_name = tool_name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| LocalToolDetector::spec_by_id(&tool_id).map(|s| s.name.to_string()).unwrap_or_else(|| tool_id.clone()));
+            let tool = DetectedCodingTool { id: tool_id, name: spec_name, path: tool_path.unwrap_or_default(), wired: false, wsl: false };
+            tm_val(cloak_core::build_harness_launch_plan(&tool, &workspace_path, &prompt_seed, &task_id, rt.door_port(), custom_template.as_deref()))
         }
         TaskmarketCmd::ActionQueue { limit, cursor, caller_auth } => { let adp = c.build_adapter(0)?; Ok(c.get_action_queue(adp.as_ref(), limit.unwrap_or(20), cursor.as_deref(), caller_auth.as_ref()).await?) }
         TaskmarketCmd::AckNotifications { ids } => Ok(json!({ "cleared": c.acknowledge_notifications(&ids)?, "snapshot": taskmarket_snapshot_json(&c)? })),
@@ -3401,7 +3407,7 @@ pub fn set_linux_autostart_in(xdg_config_home: Option<&Path>, home: &Path, exec_
 #[cfg(target_os = "linux")]
 fn notify_linux_tripwire(prompt: &TripwirePromptEvent) {
     let kinds = if prompt.secret_kinds.is_empty() { "Sensitive credential".into() } else { prompt.secret_kinds.join(", ") };
-    let (summary, body) = (format!("Cloak Secret Tripwire — {}", prompt.app_name), format!("Paused outbound request to {} ({kinds}). Open Cloak to block, scrub, or reroute locally.", prompt.destination));
+    let (summary, body) = (format!("Cloak Private Data Mask — {}", prompt.app_name), format!("Paused outbound request to {} ({kinds}). Open Cloak to block, scrub, or reroute locally.", prompt.destination));
     if let Ok(mut child) = std::process::Command::new("notify-send").args(["--app-name=Regents Cloak", "--urgency=critical", "--icon=security-high", &summary, &body])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() { std::thread::spawn(move || { let _ = child.wait(); }); }
 }
@@ -3525,7 +3531,7 @@ fn ensure_utility_window(app: &AppHandle, label: &str) -> Option<(WebviewWindow,
     let (title, (w, h), center, non_act, transp) = match label {
         "quickbar" => ("Cloak Quick Bar", (640.0, 420.0), true, false, false),
         "traypanel" => ("Cloak", (360.0, 560.0), false, false, false),
-        "tripwire" => ("Cloak Secret Tripwire", (440.0, 170.0), false, true, false),
+        "tripwire" => ("Cloak Private Data Mask", (440.0, 170.0), false, true, false),
         "permission" => ("Cloak Permission Request", (440.0, 290.0), false, true, false),
         "commandwheel" => ("Cloak Command Wheel", (464.0, 464.0), true, false, true),
         _ => return None,

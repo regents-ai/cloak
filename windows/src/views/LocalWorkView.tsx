@@ -7,7 +7,7 @@ import { platformLabel } from "../lib/platform";
 import type { LocalWorkTab } from "../lib/navigation";
 import {
   formatCompactCount, formatCount, formatMicroUsd, formatSignedUsd, parseUsdToMicro,
-  type AppStateSnapshot, type CloakBaseWalletDto, type Phase3RuntimeStatusDto, type TaskmarketActionPolicy,
+  type AppStateSnapshot, type CloakBaseWalletDto, type DetectedCodingTool, type HarnessLaunchPlanDto, type Phase3RuntimeStatusDto, type TaskmarketActionPolicy,
   type TaskmarketActionQueueDto, type TaskmarketCombinedLegalDocDto, type TaskmarketIsolatedWorkspaceDto, type TaskmarketLegalStatusDto,
   type TaskmarketModelRecommendationDto, type TaskmarketOpKind, type TaskmarketOpPhase,
   type TaskmarketOperationDto, type TaskmarketPlaybookEntryDto,
@@ -24,7 +24,7 @@ type TmSubTab = "earn" | "request" | "agents" | "settings";
 const CHAINS = [[8453, "Base Mainnet (8453 · Default)"], [4217, "Tempo Mainnet (4217 · OUSD MPP)"], [84532, "Base Sepolia (84532 · Testnet)"], [42431, "Tempo Moderato (42431 · Test MPP)"]] as const;
 const CHAIN_NAME: Record<number, string> = { 8453: "Base Mainnet", 84532: "Base Sepolia", 4217: "Tempo", 42431: "Tempo Moderato" };
 const TOUR_KEY = "cloak.taskmarket.tourCompleted.v1";
-const MCP_AGENTS: ReadonlyArray<readonly [string, string]> = [["claude-code", "Claude Code"], ["codex", "Codex"], ["opencode", "OpenCode"], ["antigravity", "Antigravity"], ["hermes", "Hermes"]];
+const MCP_AGENTS: ReadonlyArray<readonly [string, string]> = [["claude-code", "Claude Code"], ["codex", "Codex"], ["opencode", "OpenCode"], ["grok-build", "Cursor / Grok"], ["goose", "Goose"], ["zed", "Zed"], ["cline", "Cline"], ["continue", "Continue"], ["pi", "Pi"], ["prime-agent", "Prime Agent"], ["antigravity", "Antigravity"], ["hermes", "Hermes"]];
 const ARTIFACT_ROLES = ["final", "attachment", "preview", "source"] as const;
 const TERMS_PRESETS = ["standard", "fast", "flexible"] as const;
 const GRANT_PRESETS: ReadonlyArray<readonly [GrantExpiryPreset, string]> = [["24h", "24h"], ["7d", "7d"], ["30d", "30d"], ["never", "Never"], ["custom", "Custom hrs"]];
@@ -160,6 +160,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const [legalModalOpen, setLegalModalOpen] = useState(false), [legalStatus, setLegalStatus] = useState<TaskmarketLegalStatusDto | null>(null), [legalDoc, setLegalDoc] = useState<TaskmarketCombinedLegalDocDto | null>(null), [legalSec, setLegalSec] = useState("__all__"), [legalHumanChecked, setLegalHumanChecked] = useState(false);
   const [cloakWallets, setCloakWallets] = useState<CloakBaseWalletDto[]>([]), [tourOpen, setTourOpen] = useState(false), [tourStep, setTourStep] = useState(0);
   const [sendPrivOpen, setSendPrivOpen] = useState(false), [wiringAgent, setWiringAgent] = useState<string | null>(null), [wiredAgents, setWiredAgents] = useState<Record<string, string>>({});
+  const [detectedTools, setDetectedTools] = useState<DetectedCodingTool[]>([]);
   const autoBrowseKeyRef = useRef<string | null>(null);
   const [recoveryCodeModal, setRecoveryCodeModal] = useState<{ chainId: number; code: string; address: string } | null>(null), [recoverySavedAck, setRecoverySavedAck] = useState(false);
   const [actionQueue, setActionQueue] = useState<TaskmarketActionQueueDto | null>(null), [lastExport, setLastExport] = useState<{ outputPath: string; exportedCount: number } | null>(null);
@@ -208,7 +209,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     finally { if (balSeqRef.current === seq) setBalLoading(false); }
   }, []);
 
-  useEffect(() => { if (tab === "taskmarket") { void refresh(); void cloakIpc.taskmarketAction<{ wallets: CloakBaseWalletDto[] }>("cloak_base_wallets", {}).then((r) => setCloakWallets(r.wallets ?? []), () => {}); } }, [tab, state.securityProfile, phase3Status?.torState, refresh]);
+  useEffect(() => { if (tab === "taskmarket") { void refresh(); void cloakIpc.taskmarketAction<{ wallets: CloakBaseWalletDto[] }>("cloak_base_wallets", {}).then((r) => setCloakWallets(r.wallets ?? []), () => {}); void cloakIpc.detectCodingTools().then(setDetectedTools, () => {}); } }, [tab, state.securityProfile, phase3Status?.torState, refresh]);
   useEffect(() => {
     if (tab !== "taskmarket" || !snap || snap.walletStatus?.keyStoredInVault) return;
     if (typeof localStorage !== "undefined" && localStorage.getItem(TOUR_KEY) !== "1") { setTourOpen(true); void cloakIpc.taskmarketAction<TaskmarketCombinedLegalDocDto>("legal_documents", {}).then(setLegalDoc, () => {}); }
@@ -256,6 +257,12 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const handleWorkInChat = async (task: TaskmarketRichTaskSummaryDto | TaskmarketRichTaskDetailDto) => {
     const ws = await act<TaskmarketIsolatedWorkspaceDto>("create_isolated_workspace", "description" in task ? { task } : { rawTask: { ...task, description: task.descriptionPreview } });
     if (ws) { setBrief(null); onAnnounce(`Isolated workspace ready: ${ws.workspacePath}`); onOpenInChat(ws.promptSeed); }
+  };
+  const handleLaunchInAgent = async (tool: DetectedCodingTool, task: TaskmarketRichTaskSummaryDto | TaskmarketRichTaskDetailDto) => {
+    const ws = await act<TaskmarketIsolatedWorkspaceDto>("create_isolated_workspace", "description" in task ? { task } : { rawTask: { ...task, description: task.descriptionPreview } });
+    if (!ws) return;
+    const plan = await run(() => cloakIpc.taskmarketAction<HarnessLaunchPlanDto>("build_harness_launch_plan", { toolId: tool.id, toolName: tool.name, toolPath: tool.path, workspacePath: ws.workspacePath, promptSeed: ws.promptSeed, taskId: ws.taskId }));
+    if (plan) { setBrief(null); await copy(plan.shellCommand, `${tool.name} launch command (isolated workspace + CLOAK_TASK_ID)`); }
   };
   const handleStage = () => {
     if (!form.artTaskId.trim()) return setError("Enter a Task ID before staging an artifact.");
@@ -496,6 +503,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           <Btn id={`cloak-tm-work-chat-${t.id}`} primary sm cls="inline-flex items-center gap-1" disabled={busy} onClick={() => void handleWorkInChat(t)}><MessageSquare className="h-3 w-3" />Work in Isolated Chat</Btn>
+                          {detectedTools.length > 0 && <select aria-label="Work in local agent harness" defaultValue="" disabled={busy} className="cloak-input py-1 text-[11.5px]" onChange={(e) => { const found = detectedTools.find((d) => d.id === e.target.value); e.currentTarget.value = ""; if (found) void handleLaunchInAgent(found, t); }}><option value="" disabled>Work in Agent…</option>{detectedTools.map((d) => <option key={`${d.id}-${d.wsl ? "wsl" : "host"}`} value={d.id}>{d.name}{d.wsl ? " (WSL)" : ""}</option>)}</select>}
                           <Btn id={`cloak-tm-inspect-${t.id}`} sm disabled={busy} onClick={() => void handleInspectBrief(t)}>Inspect Brief</Btn>
                           <Btn id={`cloak-tm-claim-${t.id}`} sm disabled={busy || !t.eligibility.eligible} onClick={() => void prepareAndReview({ kind: "claimTask", taskId: t.id, workerAddress: walletAddr, body: {}, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 1000 })}>Claim</Btn>
                           <Btn id={`cloak-tm-submissions-${t.id}`} sm disabled={busy} onClick={() => void openSubmissions(t.id, t.rewardMicroUsd)}>Review Submissions</Btn>
@@ -528,8 +536,10 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                           </div>
                           <Btn id={`cloak-tm-submit-${a.artifactId}`} sm disabled={busy || !a.checkReport.passed || blocked} onClick={() => void prepareAndReview({ kind: "submitWork", taskId: a.taskId, workerAddress: walletAddr, artifactId: a.artifactId, body: {}, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 1000 })}>Prepare Submit</Btn>
                         </Row>
-                        {blocked && <AlertBanner tone="err" title="Blocked by Pre-Publication PrivacyShield Scan"><p dir="auto">{leak!.findings.join(" · ")}</p></AlertBanner>}
+                        {blocked && <AlertBanner tone="err" title="Blocked by Private Data Mask Scan"><p dir="auto">{leak!.findings.join(" · ")}</p></AlertBanner>}
                         {binUnscanned && <p dir="auto" className="text-[11px] text-warn">Non-UTF-8 binary file was not scanned for text secrets — inspect manually before submitting.</p>}
+                        {leak?.corpusOverlapHits && leak.corpusOverlapHits.length > 0 && <p dir="auto" className="text-[11px] text-warn">Verbatim overlap with private docs: {leak.corpusOverlapHits.map((h) => `${h.sourceLabel} (${h.matchedWords}w)`).join(", ")}</p>}
+                        {leak?.advisoryDisclaimer && <p dir="auto" className="text-[10.5px] text-sec">{leak.advisoryDisclaimer}</p>}
                       </div>
                     ); })}
                     <LoadMoreBar shown={artLimit} total={snap.artifacts.length} onMore={() => setArtLimit((n) => n + 50)} />
@@ -569,8 +579,8 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
           {/* SUB-TAB 3: AGENTS & ACTIVITY */}
           {subTab === "agents" && (
             <div className="space-y-4">
-              <SectionCard title="Connect Local Agent Harnesses" subtitle="Let Claude Code, Codex, OpenCode, Goose, Cline, or Hermes browse, stage, leak-check, and propose Taskmarket actions via CloakDoor MCP — zero wallet keys ever leave Cloak."
-                badge={<div className="flex flex-wrap gap-1.5"><StatusPill tone="green" icon={<Cpu className="h-3 w-3" />}>11 cloak_tm_* MCP tools</StatusPill><StatusPill tone="blue">Propose-only · {osAuthLabel} gated</StatusPill></div>}>
+              <SectionCard title="Connect Local &amp; Cloud Agent Harnesses" subtitle="Connect any local harness (Claude Code, Codex, OpenCode, Cursor, Goose, Zed, Cline, Continue, Pi, Prime Agent, Hermes, or cloak mcp-bridge for stdio tools) or any Cloud Agent via Remote MCP Bridge — zero wallet keys ever leave Cloak."
+                badge={<div className="flex flex-wrap gap-1.5"><StatusPill tone="green" icon={<Cpu className="h-3 w-3" />}>13 cloak_tm_* MCP tools</StatusPill><StatusPill tone="blue">Propose-only · {osAuthLabel} gated</StatusPill></div>}>
                 <SubtlePanel className="space-y-2">
                   <Row cls="text-[12px]">
                     <span dir="auto" className="min-w-0 max-w-full break-all"><span className="text-sec">Streamable HTTP MCP:</span> <bdi dir="ltr" className="font-mono-cloak font-semibold">{mcpUrl}</bdi></span>
@@ -584,7 +594,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     <span className="font-medium text-sec">1-Click Connect (mints real CloakDoor key):</span>
                     {MCP_AGENTS.map(([id, lbl]) => <Btn key={id} id={`cloak-tm-wire-${id}`} sm disabled={wiringAgent !== null} onClick={() => void handleWireAgentMcp(id, lbl)}>{wiringAgent === id ? "Connecting…" : wiredAgents[id] ? `${lbl} ✓` : `Connect ${lbl}`}</Btn>)}
                   </div>
-                  <p dir="auto" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">Tools: <bdi dir="ltr" className="font-mono-cloak">cloak_tm_status, list_tasks, get_task, list_submissions, stage_and_check, propose_action, list_ops, get_op, action_queue, poll_events, reconcile_op</bdi>.</p>
+                  <p dir="auto" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">Tools: <bdi dir="ltr" className="font-mono-cloak">cloak_tm_status, list_tasks, get_task, list_submissions, draft_task_request, inspect_submission, stage_and_check, propose_action, list_ops, get_op, action_queue, poll_events, reconcile_op</bdi>. Stdio harnesses can use <bdi dir="ltr" className="font-mono-cloak">cloak mcp-bridge</bdi>.</p>
                 </SubtlePanel>
               </SectionCard>
 
@@ -629,7 +639,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                   <div className="space-y-1.5">
                     <div className="overflow-x-auto"><table data-testid="cloak-tm-leaderboard" className="w-full text-left text-[12px] tabular-nums">
                       <thead className="border-b border-hairline text-[11px] text-sec"><tr><th className="py-1 pr-2">Model / LoRA</th><th className="py-1 pr-2">Category</th><th className="py-1 pr-2">Accept</th><th className="py-1 pr-2">Avg Net</th><th className="py-1 pr-2">Total Net</th><th className="py-1 text-right">$/hr</th></tr></thead>
-                      <tbody className="divide-y divide-hairline">{snap?.modelLeaderboard.slice(0, lbLimit).map((r) => { const lbl = `${r.modelId}${r.adapterId ? ` + ${r.adapterId}` : ""}`; return <tr key={`${r.modelId}-${r.adapterId ?? ""}-${r.category}`}><td className="max-w-[175px] truncate py-1 pr-2 font-mono-cloak text-[11.5px]" title={lbl}>{lbl}</td><td dir="auto" className="max-w-[115px] truncate py-1 pr-2" title={r.category}>{r.category}</td><td className="py-1 pr-2 whitespace-nowrap"><bdi dir="ltr">{Number.isFinite(r.acceptRatePct) ? r.acceptRatePct.toFixed(0) : "0"}% ({formatCompactCount(r.accepted)}/{formatCompactCount(r.attempts)}){r.avgRating != null ? ` · ★${Math.round(r.avgRating)}` : ""}</bdi></td><td className="py-1 pr-2 whitespace-nowrap"><bdi dir="ltr">{fmtSignedUsd(Math.round(r.totalNetProfitMicroUsd / Math.max(1, r.attempts)))}</bdi></td><td className={`py-1 pr-2 font-semibold whitespace-nowrap ${r.totalNetProfitMicroUsd < 0 ? "text-err" : ""}`}><bdi dir="ltr">{fmtSignedUsd(r.totalNetProfitMicroUsd)}</bdi></td><td className={`py-1 text-right whitespace-nowrap ${r.netUsdPerHour < 0 ? "text-err" : ""}`}><bdi dir="ltr">{Number.isFinite(r.netUsdPerHour) ? formatSignedUsd(r.netUsdPerHour) : "—"}</bdi></td></tr>; })}</tbody>
+                      <tbody className="divide-y divide-hairline">{snap?.modelLeaderboard.slice(0, lbLimit).map((r) => { const lbl = `${r.harnessId ? `[${r.harnessId}] ` : ""}${r.modelId}${r.adapterId ? ` + ${r.adapterId}` : ""}`; return <tr key={`${r.harnessId ?? ""}-${r.modelId}-${r.adapterId ?? ""}-${r.category}`}><td className="max-w-[195px] truncate py-1 pr-2 font-mono-cloak text-[11.5px]" title={lbl}>{lbl}</td><td dir="auto" className="max-w-[115px] truncate py-1 pr-2" title={r.category}>{r.category}</td><td className="py-1 pr-2 whitespace-nowrap"><bdi dir="ltr">{Number.isFinite(r.acceptRatePct) ? r.acceptRatePct.toFixed(0) : "0"}% ({formatCompactCount(r.accepted)}/{formatCompactCount(r.attempts)}){r.avgRating != null ? ` · ★${Math.round(r.avgRating)}` : ""}</bdi></td><td className="py-1 pr-2 whitespace-nowrap"><bdi dir="ltr">{fmtSignedUsd(Math.round(r.totalNetProfitMicroUsd / Math.max(1, r.attempts)))}</bdi></td><td className={`py-1 pr-2 font-semibold whitespace-nowrap ${r.totalNetProfitMicroUsd < 0 ? "text-err" : ""}`}><bdi dir="ltr">{fmtSignedUsd(r.totalNetProfitMicroUsd)}</bdi></td><td className={`py-1 text-right whitespace-nowrap ${r.netUsdPerHour < 0 ? "text-err" : ""}`}><bdi dir="ltr">{Number.isFinite(r.netUsdPerHour) ? formatSignedUsd(r.netUsdPerHour) : "—"}</bdi></td></tr>; })}</tbody>
                     </table></div>
                     <LoadMoreBar shown={lbLimit} total={snap?.modelLeaderboard.length ?? 0} onMore={() => setLbLimit((n) => n + 50)} />
                   </div>
@@ -691,6 +701,14 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
 
               <SectionCard title="Earning Guardrails & Device Grant" subtitle="This computer may view work and prepare results up to your rolling 24h fee cap. Cloak always asks before publishing results, funding tasks, or deciding payment.">
                 {toggles.map(([key, testId, title, description, onMsg, offMsg], i) => <ToggleRow key={key} bordered={i > 0} testId={testId} title={title} description={description} checked={cfg[key]} disabled={busy} onChange={(v) => void act("update_config", { [key]: v }, v ? onMsg : offMsg)} />)}
+                <ToggleRow bordered testId="cloak-tm-toggle-worker-paused" title="Pause Worker Earning Only" description="Pauses new worker claims while still letting you and your connected agents post tasks as a requester." checked={Boolean(cfg.workerPaused)} disabled={busy} onChange={(v) => void act("update_config", { workerPaused: v }, v ? "Worker earning paused" : "Worker earning resumed")} />
+                <ToggleRow bordered testId="cloak-tm-toggle-agent-requester" title="Allow Agent Task Requests (MCP)" description="Lets connected local or cloud agents draft and propose public Taskmarket tasks up to your approval gate." checked={cfg.agentRequesterEnabled !== false} disabled={busy} onChange={(v) => void act("update_config", { agentRequesterEnabled: v }, v ? "Agent task requests enabled" : "Agent task requests paused")} />
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3 text-[12px]">
+                  <span className="font-medium">Worker cloud spend margin cap</span>
+                  <select className="cloak-input text-[12px]" value={cfg.workerMarginCapBps ?? 5000} disabled={busy} onChange={(e) => void act("update_config", { workerMarginCapBps: Number(e.target.value) }, "Worker margin cap updated")}>
+                    <option value={2500}>25% of task reward</option><option value={5000}>50% (Default)</option><option value={7500}>75% of task reward</option><option value={0}>Off (global cap only)</option>
+                  </select>
+                </div>
                 <ToggleRow bordered testId="cloak-tm-toggle-testnet" title="Base Sepolia Testnet (84532)" description="Default is Base Mainnet (8453 · api.taskmarket.dev). Enable only for testnet testing." checked={cfg.chainId === 84532 || cfg.chainId === 42431} disabled={busy} onChange={(v) => void act("update_config", { chainId: v ? 84532 : 8453 }, v ? "Switched to Base Sepolia testnet" : "Switched to Base Mainnet")} />
                 <div className="space-y-3 border-t border-hairline pt-3">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -870,6 +888,12 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
         {liveReviewOp && (
           <div className="space-y-3 text-[12.5px]">
             {error && <AlertBanner tone="err" title="Execution error"><p dir="auto">{error}</p></AlertBanner>}
+            {liveReviewOp.kind === "createTask" && (() => { let desc: string | null = null; try { const j = liveReviewOp.requestBodyJson ? JSON.parse(liveReviewOp.requestBodyJson) as { description?: string } : null; desc = typeof j?.description === "string" ? j.description : null; } catch { desc = null; } return (
+              <AlertBanner tone="warn" title="PUBLIC TASK — Visible to anyone on Taskmarket">
+                <p dir="auto">Review the exact task text below before signing. Cloak checks for secrets, PII, private words, and verbatim overlap with private docs, but cannot automatically judge high-level trade secrets or strategy.</p>
+                {desc && <pre dir="auto" className="mt-1.5 max-h-36 overflow-y-auto whitespace-pre-wrap break-words rounded border border-hairline bg-card/80 p-2 font-sans text-[11.5px]">{desc}</pre>}
+              </AlertBanner>
+            ); })()}
             <AlertBanner tone={liveReviewOp.phase === "completed" ? "ok" : RECOVERABLE_PHASES.has(liveReviewOp.phase) ? "warn" : liveReviewOp.phase === "failed" ? "err" : "info"} icon={liveReviewOp.phase === "completed" || liveReviewOp.approvedByHuman ? <CheckCircle2 className="h-4 w-4" /> : <ShieldAlert className="h-4 w-4" />} title={`${liveReviewOp.exactEffect} (${liveReviewOp.phase})`}>
               <p dir="auto">{liveReviewOp.userMessage || (reviewOpExecutable ? "Confirm the exact worker, escrow, fee ceiling, and frozen deliverable digest before dispatching." : "Operation has already moved past dispatch and cannot be re-executed.")}</p>
             </AlertBanner>

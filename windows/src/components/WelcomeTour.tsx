@@ -144,7 +144,7 @@ export function WelcomeTour({ state, tools, localServers, boundless, onSelectPro
         )}
         {track === "connectApps" && step === 1 && (
           <>
-            <TourRow icon={<ShieldAlert aria-hidden="true" className="h-4 w-4 text-warn" />} title="Secret Tripwire" detail="Catches API keys, private keys, and .env tokens on-device and blocks them before upload." />
+            <TourRow icon={<ShieldAlert aria-hidden="true" className="h-4 w-4 text-warn" />} title="Private Data Mask" detail="Rewrites personal details into placeholders before cloud upload and rehydrates them locally in replies, while catching API keys and .env secrets pre-send. Easy to toggle off anytime." />
             <TourRow icon={<EyeOff aria-hidden="true" className="h-4 w-4 text-info" />} title="PII Redaction & Instant Pause" detail="Masks sensitive details locally. Click Pause apps in the tray anytime to freeze all agent traffic immediately." />
             <TourRow icon={<Wallet aria-hidden="true" className="h-4 w-4 text-ok" />} title="Daily Spend Caps" detail="Set a hard local USD spend limit per day so autonomous agents can never run up an unexpected bill." />
           </>

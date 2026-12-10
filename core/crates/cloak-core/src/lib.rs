@@ -4,7 +4,7 @@
 //! `v0.6.4` across Windows, macOS, and Linux:
 //! - [`security_profile`]: `SecurityProfile` (`localOnly`, `anonCloud`, `privateCloud`) and `DoorRoute`
 //! - [`firewall`]: `FirewallPreset`, `FirewallLevel`, `FirewallSettingsSnapshot`, monotonicity invariants
-//! - [`privacy_shield`]: Deterministic secret tripwire, zero-width smuggling stripper, reversible `RedactionMap`
+//! - [`privacy_shield`]: Deterministic Private Data Mask (credential catcher + reversible Rewrite/Rehydration `RedactionMap`)
 //! - [`mcp_firewall`]: Newline-delimited JSON-RPC 2.0 stdio MCP Privacy Firewall (`-32001`/`-32002`/`-32003`)
 //! - [`scrub_engine`]: File/stdin/staged-diff secret scanner, scrubber, and Git pre-commit hook helper
 //! - [`spend_guard`]: Exact micro-USD `SpendPolicy`, `SpendLedger`, and fail-closed corrupt-ledger quarantine

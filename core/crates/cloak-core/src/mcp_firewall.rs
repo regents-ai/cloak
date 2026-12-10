@@ -298,7 +298,7 @@ impl MCPFirewallEngine {
             }
         }
 
-        // 2. Deterministic Secret Tripwire across the entire outbound request JSON.
+        // 2. Deterministic Private Data Mask credential scan across the entire outbound request JSON.
         if self.policy.block_secrets_in_requests {
             let findings = PrivacyShield::scan_request_json_for_secrets(line);
             if !findings.is_empty() {
@@ -378,7 +378,7 @@ impl MCPFirewallEngine {
         }
         let batch_ids: Vec<Value> = items.iter().filter_map(|it| it.get("id").filter(|v| !v.is_null()).cloned()).collect();
 
-        // 1. Secret tripwire across the entire batch payload first.
+        // 1. Private Data Mask credential scan across the entire batch payload first.
         if self.policy.block_secrets_in_requests {
             let findings = PrivacyShield::scan_request_json_for_secrets(line);
             if !findings.is_empty() {

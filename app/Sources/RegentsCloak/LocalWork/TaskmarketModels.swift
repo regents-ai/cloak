@@ -87,7 +87,7 @@ struct TMWalletStatus: Codable, Sendable {
         return secretBacking == "macOS Keychain" || secretBacking == "Windows DPAPI" || secretBacking == "Linux Secret Service"
     }
 }
-struct TMConfig: Codable, Sendable { let enabled, paused, requireTor, requireBiometricOnFinancialOps: Bool; let adapter, baseUrl, securityProfile, computePolicy: String; let chainId: UInt64; let torSocksPort: UInt16?; let torSocksUnixPath: String?; let wallet: TMWallet; let grant: TMGrant; let withdrawalPins: [String: TMPin]; let bundledCliPath, bundledCliWalletDir: String? }
+struct TMConfig: Codable, Sendable { let enabled, paused, requireTor, requireBiometricOnFinancialOps: Bool; let workerPaused, agentRequesterEnabled: Bool?; let maxAgentProposedEscrowMicroUsd: UInt64?; let workerMarginCapBps: UInt16?; let defaultAgentHarness: String?; let adapter, baseUrl, securityProfile, computePolicy: String; let chainId: UInt64; let torSocksPort: UInt16?; let torSocksUnixPath: String?; let wallet: TMWallet; let grant: TMGrant; let withdrawalPins: [String: TMPin]; let bundledCliPath, bundledCliWalletDir: String? }
 struct TMSubmissionSummary: Codable, Identifiable, Sendable { let submissionId, workerAddress, status, rejectedAt, submittedAt: String?; let isRejected: Bool?; let artifactCount: Int?; var id: String { submissionId ?? "\(workerAddress ?? "sub")-\(submittedAt ?? "")" }; var rejected: Bool { isRejected == true || rejectedAt != nil || status == "rejected" } }
 struct TMSubmissionsRes: Codable, Sendable { let taskId: String; let count: Int; let submissions: [TMSubmissionSummary] }
 struct TMManifestArtifact: Codable, Identifiable, Sendable { let key, fileName, mimeType, role, kind, sha256, keccak256: String?; let sizeBytes: UInt64?; let hasSha256: Bool; var id: String { key ?? fileName ?? sha256 ?? "art" } }
@@ -98,13 +98,20 @@ struct TMPin: Codable, Sendable { let chainId: UInt64; let pinnedAddress, pinned
 struct TMGate: Codable, Sendable { let allowed, requireTor: Bool; let securityProfile, computePolicy: String; let torSocksPort: UInt16?; let torSocksUnixPath: String?; let reason: String? }
 struct TMCaps: Codable, Sendable { let browse, prepare, claim, submit, fund, accept, reject, release, stake, paidBid, withdraw: String; let xmtpEnabled: Bool }
 struct TMOp: Codable, Identifiable, Sendable {
-    let opId, kind, phase, idempotencyKey, approvalSummary, exactEffect: String; let chainId, approvedMaxMicroUsd, escrowMicroUsd, feeCeilingMicroUsd: UInt64; let taskId, workerAddress, submissionId, artifactId, approvedArtifactSha256: String?; let paymentTxHash, remoteIntentId, remoteIntentStatus, refundTxHash, userMessage, lastError: String?
+    let opId, kind, phase, idempotencyKey, approvalSummary, exactEffect: String; let chainId, approvedMaxMicroUsd, escrowMicroUsd, feeCeilingMicroUsd: UInt64; let taskId, workerAddress, submissionId, artifactId, approvedArtifactSha256, requestBodyJson: String?; let paymentTxHash, remoteIntentId, remoteIntentStatus, refundTxHash, userMessage, lastError: String?
     let approvalExpiresAt, inspectedTermsDigest, acceptanceScope, proposedBy, errorClass, financialCertainty: String?; let retryAfterSecs: UInt64?
     let approvedByHuman, biometricVerified: Bool; let paymentOutcome, taskActionOutcome, indexingOutcome, refundOutcome: String; var id: String { opId }
+    var createTaskDescriptionPreview: String? {
+        guard kind == "createTask", let raw = requestBodyJson, let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let desc = obj["description"] as? String, !desc.isEmpty else { return nil }
+        return desc
+    }
 }
 struct TMCheckResult: Codable, Identifiable, Sendable { let check, status, detail: String; var id: String { "\(check)-\(detail)" } }
 struct TMCheckReport: Codable, Sendable { let passed, hasUnsupported: Bool; let results: [TMCheckResult] }
-struct TMLeakScan: Codable, Sendable { let passed: Bool; let secretCount, piiCount: Int; let binaryUnscanned: Bool?; let findings: [String]; var isBinaryUnscanned: Bool { binaryUnscanned == true } }
+struct TMCorpusOverlapHit: Codable, Identifiable, Sendable { let sourceLabel: String; let matchedWords: Int; let snippet: String; var id: String { "\(sourceLabel)-\(matchedWords)-\(snippet.prefix(24))" } }
+struct TMLeakScan: Codable, Sendable { let passed: Bool; let secretCount, piiCount: Int; let binaryUnscanned: Bool?; let privateTermHits: [String]?; let corpusOverlapHits: [TMCorpusOverlapHit]?; let advisoryDisclaimer: String?; let findings: [String]; var isBinaryUnscanned: Bool { binaryUnscanned == true } }
 struct TMArtifact: Codable, Identifiable, Sendable { let artifactId, taskId, fileName, mimeType, role, frozenSha256, verificationLevel: String; let frozenKeccak256: String?; let sizeBytes: UInt64; let checkReport: TMCheckReport; let leakScan: TMLeakScan; let uploadedKey: String?; var id: String { artifactId } }
 struct TMEvent: Codable, Identifiable, Sendable { let id, kind: String; let taskId, address, createdAt: String?; let chainId: UInt64? }
 struct TMVerifyRes: Codable, Sendable { let verified: Bool; let pinnedAddress, reason: String? }
@@ -154,10 +161,10 @@ struct TMRichTaskDetail: Decodable, Identifiable, Sendable {
     }
 }
 struct TMWalletBalance: Codable, Sendable { let chainId: UInt64; let walletAddress, nativeSymbol, nativeWei, stableSymbol: String; let stableMicroUsd: UInt64; let rpcError: String? }
-struct TMIsolatedWorkspace: Codable, Sendable { let taskId, workspacePath, briefPath, checksPath, promptSeed: String }
+struct TMIsolatedWorkspace: Codable, Sendable { let taskId, workspacePath, briefPath, checksPath, promptSeed: String; let playbookHintsPath, envPath: String? }
 struct TMModelRec: Codable, Sendable { let category, modelId, rationale: String; let adapterId, missingCapability: String?; let estimatedComputeCostUsd: Double; let estimatedLatencySecs: UInt64; let fitsHardware, installed: Bool }
-struct TMPlaybookEntry: Codable, Identifiable, Sendable { let id, taskId, category, modelId, winningNotes, recordedAt: String; let tags: [String]; let adapterId: String?; let accepted: Bool; let rating: Int; let netRewardMicroUsd, bonusMicroUsd, cloudSpendMicroUsd, feesMicroUsd, computeSecs: UInt64; let trueNetProfitMicroUsd: Int64 }
-struct TMModelTrack: Codable, Identifiable, Sendable { let modelId, category: String; let adapterId: String?; let attempts, accepted: UInt64; let acceptRatePct, avgRating, netUsdPerHour: Double; let totalNetProfitMicroUsd: Int64; var id: String { "\(modelId)|\(adapterId ?? "")|\(category)" } }
+struct TMPlaybookEntry: Codable, Identifiable, Sendable { let id, taskId, category, modelId, winningNotes, recordedAt: String; let tags: [String]; let adapterId, harnessId: String?; let accepted: Bool; let rating: Int; let netRewardMicroUsd, bonusMicroUsd, cloudSpendMicroUsd, feesMicroUsd, computeSecs: UInt64; let trueNetProfitMicroUsd: Int64 }
+struct TMModelTrack: Codable, Identifiable, Sendable { let modelId, category: String; let adapterId, harnessId: String?; let attempts, accepted: UInt64; let acceptRatePct, avgRating, netUsdPerHour: Double; let totalNetProfitMicroUsd: Int64; var id: String { "\(harnessId ?? "")|\(modelId)|\(adapterId ?? "")|\(category)" } }
 struct TMMatchPlaybookRes: Codable, Sendable { let matches: [TMPlaybookEntry]; let leaderboard: [TMModelTrack] }
 struct TMExportLoraRes: Codable, Sendable { let outputPath: String; let exportedCount: Int }
 struct TMRecordOutcomeRes: Codable, Sendable { let entry: TMPlaybookEntry; let leaderboard: [TMModelTrack]; let playbookCount: Int }

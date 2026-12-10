@@ -145,12 +145,12 @@ fn restore_top_model_section(text: &str, previous_model_block: Option<&str>) -> 
 fn yaml_escape(v: &str) -> String { v.replace('\\', "\\\\").replace('"', "\\\"") }
 fn install_hermes_provider_plugin(profile_dir: &Path, openai_base_url: &str) -> Result<PathBuf, AgentError> { let dir = profile_dir.join("plugins/model-providers/cloak");
     storage::make_owner_only_dir(&dir)?; let yaml_path = dir.join("plugin.yaml"); let py_path = dir.join("__init__.py"); let plugin_yaml = concat!("name: cloak-provider\n",
-        "kind: model-provider\n", "version: 1.0.0\n", "description: Regents Cloak local privacy gateway (Secret Tripwire, PII Shield, Local AI & Private Cloud)\n",
+        "kind: model-provider\n", "version: 1.0.0\n", "description: Regents Cloak local privacy gateway (Private Data Mask, Local AI & Private Cloud)\n",
         "author: Regents\n",); let escaped_url = yaml_escape(openai_base_url); let init_py = [
         "\"\"\"Regents Cloak native model-provider profile for Hermes Agent 1.0.0.\"\"\"".to_string(), "from providers import register_provider".into(),
         "from providers.base import ProviderProfile".into(), String::new(), "cloak_provider = ProviderProfile(".into(), "    name=\"cloak\",".into(),
         "    aliases=(\"regents-cloak\", \"cloakdoor\"),".into(), "    display_name=\"Regents Cloak (Private Gateway)\",".into(),
-        "    description=\"Local AI ($0) + private cloud with Secret Tripwire, prompt-cache-safe PII shield & Tor\",".into(),
+        "    description=\"Local AI ($0) + private cloud with Private Data Mask (rewrite + rehydration) & Tor\",".into(),
         "    signup_url=\"https://regents.sh/cloak/download\",".into(), "    env_vars=(\"CLOAK_API_KEY\", \"OPENAI_API_KEY\", \"OPENAI_BASE_URL\"),".into(),
         format!("    base_url=\"{escaped_url}\","), "    default_aux_model=\"cloak-local-only\",".into(), ")".into(), String::new(), "register_provider(cloak_provider)".into(),
         String::new(),].join("\n"); storage::write_owner_only_atomically(&yaml_path, plugin_yaml.as_bytes())?; storage::write_owner_only_atomically(&py_path, init_py.as_bytes())?;

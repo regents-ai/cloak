@@ -193,7 +193,7 @@ export const cloakIpc = {
   auditHermesCloudMigration: (profileName?: string | null): Promise<T.HermesCloudAuditReportDto> => rpc("audit_hermes_cloud_migration", { profileName: profileName ?? null }),
   exportHermesCloudBundle: (profileName?: string | null, maskPii = true): Promise<T.HermesCloudBundleExportDto> => rpc("export_hermes_cloud_bundle", { profileName: profileName ?? null, maskPii }),
   getHermesRemoteMcpStatus: (): Promise<T.HermesRemoteMcpStatusDto> => rpc("get_hermes_remote_mcp_status"),
-  createHermesRemoteMcpLease: (opts: { label?: string; ttlMinutes?: number; allowMemory?: boolean; allowWriteDraft?: boolean }): Promise<T.HermesRemoteMcpCreateOutcomeDto> => rpc("create_hermes_remote_mcp_lease", opts),
+  createHermesRemoteMcpLease: (opts: { label?: string; ttlMinutes?: number; allowContextRead?: boolean; allowMemory?: boolean; allowWriteDraft?: boolean; allowTaskmarketRead?: boolean; allowTaskmarketPropose?: boolean }): Promise<T.HermesRemoteMcpCreateOutcomeDto> => rpc("create_hermes_remote_mcp_lease", opts),
   revokeHermesRemoteMcpLease: (leaseId?: string | null): Promise<number> => rpc("revoke_hermes_remote_mcp_lease", { leaseId: leaseId ?? null }),
   orbioAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("orbio_action", { action, params }),
   opengradientAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("opengradient_action", { action, params }),

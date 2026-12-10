@@ -144,22 +144,28 @@ extension AgentsView {
                     }
                 }
 
-                DisclosureGroup("Remote Desktop MCP Bridge", isExpanded: $showHermesRemoteMCP) {
+                DisclosureGroup("Remote & Cloud Agent MCP Bridge", isExpanded: $showHermesRemoteMCP) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Issues a short-lived, MCP-only token (`cloak-rmcp-…`) for a remote or Cloud Hermes agent over SSH reverse tunnel or Tailscale Serve. Cannot call LLM/billing endpoints; every call prompts Cloak Permission Center as `[Remote Hermes]` and scrubs accidental secrets before leaving this Mac.")
+                        Text("Issues a short-lived, MCP-only token (`cloak-rmcp-…`) for ANY remote or cloud agent (Hermes Cloud, Cloud Codex, Cloud Claude, or a VPS harness) over SSH reverse tunnel or Tailscale Serve. Cannot call LLM/billing endpoints or read host paths; every call prompts Permission Center and scrubs secrets before leaving this Mac.")
                             .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         if let blocked = hermesRemoteMCP?.blockedReason {
                             Label(blocked, systemImage: "lock.fill").font(.caption).foregroundStyle(.orange)
                         } else {
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
+                                TextField("Agent label", text: $hermesRemoteLabel, prompt: Text("Cloud Agent (e.g. Cloud Codex, Hermes Cloud)")).labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 220)
                                 Picker("Expiry", selection: $hermesRemoteTTLMinutes) {
                                     Text("15 min").tag(UInt32(15)); Text("1 hour").tag(UInt32(60)); Text("4 hours").tag(UInt32(240))
-                                }.pickerStyle(.segmented).frame(maxWidth: 220)
-                                Toggle("Memory", isOn: $hermesRemoteAllowMemory).toggleStyle(.checkbox).font(.caption)
-                                Toggle("Drafts", isOn: $hermesRemoteAllowDrafts).toggleStyle(.checkbox).font(.caption)
+                                }.pickerStyle(.segmented).frame(maxWidth: 200)
                                 Spacer(minLength: 4)
                                 Button(hermesRemoteBusy ? "Creating…" : "Issue Token") { createHermesRemoteLease() }
                                     .controlSize(.small).buttonStyle(.borderedProminent).disabled(hermesRemoteBusy)
+                            }
+                            HStack(spacing: 10) {
+                                Toggle("Context", isOn: $hermesRemoteAllowContext).toggleStyle(.checkbox).font(.caption)
+                                Toggle("Memory", isOn: $hermesRemoteAllowMemory).toggleStyle(.checkbox).font(.caption)
+                                Toggle("Drafts", isOn: $hermesRemoteAllowDrafts).toggleStyle(.checkbox).font(.caption)
+                                Toggle("TM Scout", isOn: $hermesRemoteAllowTaskmarketRead).toggleStyle(.checkbox).font(.caption)
+                                Toggle("TM Propose", isOn: $hermesRemoteAllowTaskmarketPropose).toggleStyle(.checkbox).font(.caption)
                             }
                             if let created = hermesRemoteLeaseCreated {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -168,10 +174,11 @@ extension AgentsView {
                                         Spacer()
                                         CopyButton("Copy SSH Tunnel", side: 20, text: created.sshTunnelCommand)
                                         CopyButton("Copy Tailscale", side: 20, text: created.tailscaleServeCommand)
-                                        CopyButton("Copy Hermes YAML", side: 20, text: created.remoteHermesYamlSnippet)
+                                        if let mcpJson = created.remoteMcpJsonSnippet, !mcpJson.isEmpty { CopyButton("Copy MCP JSON", side: 20, text: mcpJson) }
+                                        CopyButton("Copy YAML", side: 20, text: created.remoteHermesYamlSnippet)
                                     }
                                     Text(created.sshTunnelCommand).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                                    Text(created.remoteHermesYamlSnippet).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                    Text(created.remoteMcpJsonSnippet ?? created.remoteHermesYamlSnippet).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                                 }.padding(8).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
                             }
                             if let leases = hermesRemoteMCP?.activeLeases, !leases.isEmpty {
@@ -194,7 +201,7 @@ extension AgentsView {
                 StatusPill(pill.text, pill.tone)
                 InfoButton(
                     "About Hermes Privacy",
-                    note: "Protects local Hermes Desktop & CLI traffic through CloakDoor (Secret Tripwire, prompt-cache-safe session PII shielding, Tor, and spend caps) with a reversible backup of ~/.hermes/config.yaml. Remote Hermes Cloud inference runs on Nous servers — use the Cloud Migration Audit before migrating a profile."
+                    note: "Protects local Hermes Desktop & CLI traffic through CloakDoor (Private Data Mask, prompt-cache-safe Rewrite + Rehydration, Tor, and spend caps) with a reversible backup of ~/.hermes/config.yaml. Remote Hermes Cloud inference runs on Nous servers — use the Cloud Migration Audit before migrating a profile."
                 )
             }
         } footer: {
@@ -354,13 +361,15 @@ extension AgentsView {
     private func createHermesRemoteLease() {
         hermesRemoteBusy = true; hermesError = nil
         let dataDir = Launch.layout.support.path, port = door.port, ttl = hermesRemoteTTLMinutes
-        let mem = hermesRemoteAllowMemory, drafts = hermesRemoteAllowDrafts
+        let label = hermesRemoteLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Cloud Agent" : hermesRemoteLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ctx = hermesRemoteAllowContext, mem = hermesRemoteAllowMemory, drafts = hermesRemoteAllowDrafts
+        let tmRead = hermesRemoteAllowTaskmarketRead, tmProp = hermesRemoteAllowTaskmarketPropose
         let prof = settings.securityProfile.rawValue, offline = settings.offlineSessionEnforced
         Task { @MainActor in
             defer { hermesRemoteBusy = false }
             do {
                 hermesRemoteLeaseCreated = try await Task.detached(priority: .userInitiated) {
-                    try CloakFFI.createHermesRemoteMCPLease(dataDir: dataDir, doorPort: port, label: "Hermes Cloud", ttlMinutes: ttl, allowMemory: mem, allowWriteDraft: drafts, securityProfile: prof, offlineSessionEnforced: offline)
+                    try CloakFFI.createRemoteMCPLease(dataDir: dataDir, doorPort: port, label: label, ttlMinutes: ttl, allowContextRead: ctx, allowMemory: mem, allowWriteDraft: drafts, allowTaskmarketRead: tmRead, allowTaskmarketPropose: tmProp, securityProfile: prof, offlineSessionEnforced: offline)
                 }.value
                 await refreshHermesState()
             } catch { hermesError = error.localizedDescription }

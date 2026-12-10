@@ -33,7 +33,7 @@ const SPEND_META = {
   perCall: { err: "Enter a valid per-request USD cap such as 0.50", patch: (v: number): SpendPolicyPatch => ({ perCallLimitMicroUsd: v }), msg: (v: number) => `Per-request cap set to ${formatMicroUsd(v)}` },
 };
 
-const CtrlRow = ({ id, label, desc, extra, bordered = false, children }: { id?: string; label: string; desc?: ReactNode; extra?: ReactNode; bordered?: boolean; children: ReactNode }) => (
+const CtrlRow = ({ id, label, desc, extra, bordered = false, children }: { id?: string; label: ReactNode; desc?: ReactNode; extra?: ReactNode; bordered?: boolean; children: ReactNode }) => (
   <div className={`flex flex-wrap items-center justify-between gap-3 ${bordered ? "border-t border-hairline pt-3" : ""}`}>
     <div className="min-w-0 flex-1">{id ? <label htmlFor={id} className="text-[13px] font-medium block">{label}</label> : <p className="text-[13px] font-medium">{label}</p>}{desc && <p className="text-[12px] text-sec">{desc}</p>}{extra}</div>
     {children}
@@ -65,7 +65,7 @@ export function AppsFirewallView({
   const [hermesBundle, setHermesBundle] = useState<HermesCloudBundleExportDto | null>(null);
   const [hermesRemote, setHermesRemote] = useState<HermesRemoteMcpStatusDto | null>(null);
   const [hermesLeaseCreated, setHermesLeaseCreated] = useState<HermesRemoteMcpCreateOutcomeDto | null>(null);
-  const [hermesRemoteOpts, setHermesRemoteOpts] = useState({ ttlMinutes: 60, allowMemory: false, allowWriteDraft: false });
+  const [hermesRemoteOpts, setHermesRemoteOpts] = useState({ label: "Cloud Agent", ttlMinutes: 60, allowContextRead: true, allowMemory: false, allowWriteDraft: false, allowTaskmarketRead: false, allowTaskmarketPropose: false });
   const [hermesMsg, setHermesMsg] = useState<string | null>(null);
   const initDrafts = () => ({ words: state.privateWords, model: state.doorModel, port: String(state.doorPort), daily: formatMicroUsdInput(state.spendPolicy.dailyLimitMicroUsd), monthly: state.spendPolicy.monthlyLimitMicroUsd !== null ? formatMicroUsdInput(state.spendPolicy.monthlyLimitMicroUsd) : "", perCall: formatMicroUsdInput(state.spendPolicy.perCallLimitMicroUsd) });
   const [drafts, setDrafts] = useState(initDrafts), dirtyDraftsRef = useRef(new Set<keyof ReturnType<typeof initDrafts>>()), [spendErr, setSpendErr] = useState<string | null>(null), [doorCheck, setDoorCheck] = useState<DoorConnectionCheck | null>(null);
@@ -335,25 +335,30 @@ export function AppsFirewallView({
                   )}
                 </div>
                 <div className="border-t border-hairline pt-3 space-y-2">
-                  <p className="text-[12.5px] font-medium">Remote Desktop MCP Bridge</p>
-                  <p className="text-[11.5px] text-sec">Issues a short-lived MCP-only token (<code>cloak-rmcp-…</code>) for a remote or Cloud Hermes agent over SSH reverse tunnel or Tailscale Serve. Cannot call LLM/billing endpoints; every call prompts Permission Center and scrubs secrets before leaving this PC.</p>
+                  <p className="text-[12.5px] font-medium">Remote &amp; Cloud Agent MCP Bridge</p>
+                  <p className="text-[11.5px] text-sec">Issues a short-lived MCP-only token (<code>cloak-rmcp-…</code>) for ANY remote or cloud agent (Hermes Cloud, Cloud Codex, Cloud Claude, VPS harness) over SSH reverse tunnel or Tailscale Serve. Cannot call LLM/billing endpoints or read host paths; every call prompts Permission Center and scrubs secrets before leaving this PC.</p>
                   {hermesRemote?.blockedReason ? (
                     <p className="text-[12px] text-warn">{hermesRemote.blockedReason}</p>
                   ) : (
                     <div className="space-y-2">
-                      <div className="flex flex-wrap items-center gap-2.5 text-[12px]">
+                      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                        <input type="text" aria-label="Remote agent label" value={hermesRemoteOpts.label} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, label: e.target.value }))} placeholder="Cloud Agent (e.g. Cloud Codex)" className="cloak-input w-44 text-[12px]" />
                         <select value={hermesRemoteOpts.ttlMinutes} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, ttlMinutes: Number(e.target.value) }))} className="cloak-input">
                           <option value={15}>15 min</option><option value={60}>1 hour</option><option value={240}>4 hours</option>
                         </select>
+                        <label className="inline-flex items-center gap-1"><input type="checkbox" checked={hermesRemoteOpts.allowContextRead} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, allowContextRead: e.target.checked }))} />Context</label>
                         <label className="inline-flex items-center gap-1"><input type="checkbox" checked={hermesRemoteOpts.allowMemory} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, allowMemory: e.target.checked }))} />Memory</label>
                         <label className="inline-flex items-center gap-1"><input type="checkbox" checked={hermesRemoteOpts.allowWriteDraft} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, allowWriteDraft: e.target.checked }))} />Drafts</label>
-                        <button type="button" disabled={miscOp.isBusy("hermes-rmcp")} className="cloak-btn-primary" onClick={() => void miscOp.run("hermes-rmcp", async () => { const c = await cloakIpc.createHermesRemoteMcpLease({ label: "Hermes Cloud", ...hermesRemoteOpts }); setHermesLeaseCreated(c); await refreshHermes(); onAnnounce("Issued Remote MCP Bridge token"); })}>Issue Token</button>
+                        <label className="inline-flex items-center gap-1"><input type="checkbox" checked={hermesRemoteOpts.allowTaskmarketRead} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, allowTaskmarketRead: e.target.checked }))} />TM Scout</label>
+                        <label className="inline-flex items-center gap-1"><input type="checkbox" checked={hermesRemoteOpts.allowTaskmarketPropose} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, allowTaskmarketPropose: e.target.checked }))} />TM Propose</label>
+                        <button type="button" disabled={miscOp.isBusy("hermes-rmcp")} className="cloak-btn-primary" onClick={() => void miscOp.run("hermes-rmcp", async () => { const c = await cloakIpc.createHermesRemoteMcpLease({ ...hermesRemoteOpts, label: hermesRemoteOpts.label.trim() || "Cloud Agent" }); setHermesLeaseCreated(c); await refreshHermes(); onAnnounce("Issued Remote MCP Bridge token"); })}>Issue Token</button>
                       </div>
                       {hermesLeaseCreated && (
                         <div className="space-y-1.5 rounded-[8px] border border-hairline bg-input p-2.5">
                           <CopySnippet value={hermesLeaseCreated.sshTunnelCommand} label="SSH Reverse Tunnel" onCopied={onAnnounce} />
                           <CopySnippet value={hermesLeaseCreated.tailscaleServeCommand} label="Tailscale Serve" onCopied={onAnnounce} />
-                          <CopySnippet value={hermesLeaseCreated.remoteHermesYamlSnippet} label="Remote Hermes YAML" onCopied={onAnnounce} />
+                          {hermesLeaseCreated.remoteMcpJsonSnippet && <CopySnippet value={hermesLeaseCreated.remoteMcpJsonSnippet} label="Remote MCP JSON (Any Agent)" onCopied={onAnnounce} />}
+                          <CopySnippet value={hermesLeaseCreated.remoteHermesYamlSnippet} label="Remote YAML" onCopied={onAnnounce} />
                         </div>
                       )}
                       {(hermesRemote?.activeLeases ?? []).map((l) => (
@@ -379,6 +384,9 @@ export function AppsFirewallView({
             <SegmentedControl<FirewallPreset> ariaLabel="Cloak Firewall level" value={activePreset} onChange={(next) => void onApplyPreset(next)} options={[{ value: "standard", label: "Standard" }, { value: "strict", label: "Strict" }, { value: "paranoid", label: "Paranoid" }]} />
             <p className="text-[12.5px] text-sec">{activePreset ? FIREWALL_PRESET_META[activePreset].summary : "Your own mix of rules. Pick a preset above, or change single rules below."}</p>
             {state.firewallCustomHighlights.length > 0 && <p className="text-[12px] font-medium text-warn [overflow-wrap:anywhere]">Customizations: {state.firewallCustomHighlights.join(" · ")}</p>}
+            <CtrlRow bordered label={<span title="Rewrite + Rehydration: Rewrites emails, paths, wallets, Private words, and optional Smart Masking finds into temporary in-memory placeholders ([PATH_1], [PERSON_1]) before cloud upload, then rehydrates them locally in replies (never in tool-call arguments). Raw credentials (API keys, private keys, .env secrets) are caught pre-send and never rehydrated.">Private Data Mask</span>} desc={fw.blockSecrets || fw.maskEntities ? "On · Rewrites personal details into placeholders before cloud upload and rehydrates them locally in replies; catches raw credentials pre-send. Toggle off anytime." : "Off · Cloud prompts are sent directly without placeholder rewrite/rehydration or credential checks."}>
+              <Switch label="Private Data Mask" checked={fw.blockSecrets || fw.maskEntities} onChange={(on) => void onUpdateRule({ blockSecrets: on, maskEntities: on })} />
+            </CtrlRow>
             <CtrlRow id="private-words-input" label="Private words" desc="Names, companies or project names, separated by commas. Cloak replaces them with placeholders before anything leaves this PC." extra={activeProject?.privateTerms.trim() ? <p className="mt-1 text-[11.5px] text-ok [overflow-wrap:anywhere]">Active project “{activeProject.name}” adds extra private words automatically.</p> : undefined}>
               <input id="private-words-input" type="text" value={drafts.words} onChange={(e) => setDraft({ words: e.target.value })} onBlur={commitWords} onKeyDown={(e) => { if (e.key === "Enter") commitWords(); }} placeholder="e.g. Acme Labs, cedar-relay, alice.eth" className="cloak-input w-full sm:w-[290px]" />
             </CtrlRow>
@@ -411,9 +419,9 @@ export function AppsFirewallView({
 
             <Disclosure title="Customize firewall rules" open={disc.rules} onToggle={() => toggleDisc("rules")}>
               <div className="space-y-3">
-                <ToggleRow title="Block secrets" description="Stops a request when Cloak detects a credential or recovery phrase. Secrets are never logged or restored." checked={fw.blockSecrets} onChange={(blockSecrets) => void onUpdateRule({ blockSecrets })} />
-                {fw.blockSecrets && <CtrlRow bordered label="Interactive alert banner" desc="Shows a brief floating banner (Block, Scrub & Send, or Reroute Local) when a secret is caught. Automatically blocks on timeout."><div className="flex shrink-0 items-center gap-2"><button type="button" onClick={() => void onPreviewTripwire()} className="cloak-btn-secondary">Preview Alert</button><Switch label="Interactive alert banner" checked={fw.tripwireHud} onChange={(tripwireHud) => void onUpdateRule({ tripwireHud })} /></div></CtrlRow>}
-                <ToggleRow bordered title="Replace personal details" description="Replaces emails, wallet addresses, ENS names, user paths, IP addresses and your Private words with placeholders." checked={fw.maskEntities} onChange={(maskEntities) => void onUpdateRule({ maskEntities })} />
+                <ToggleRow title="Catch raw credentials (Private Data Mask)" description="Pauses a cloud request when Cloak detects an API key, private key, or recovery phrase. Raw credentials are never logged or rehydrated." checked={fw.blockSecrets} onChange={(blockSecrets) => void onUpdateRule({ blockSecrets })} />
+                {fw.blockSecrets && <CtrlRow bordered label="Interactive alert banner" desc="Shows a brief floating banner (Block, Scrub & Send, or Reroute Local) when a credential is caught. Automatically blocks on timeout."><div className="flex shrink-0 items-center gap-2"><button type="button" onClick={() => void onPreviewTripwire()} className="cloak-btn-secondary">Preview Alert</button><Switch label="Interactive alert banner" checked={fw.tripwireHud} onChange={(tripwireHud) => void onUpdateRule({ tripwireHud })} /></div></CtrlRow>}
+                <ToggleRow bordered title="Rewrite & rehydrate personal details" description="Outbound Rewrite replaces emails, wallet addresses, ENS names, user paths, IPs, and your Private words with placeholders ([PATH_1], [PERSON_1]); Inbound Rehydration restores them locally in replies (never in tool-call arguments)." checked={fw.maskEntities} onChange={(maskEntities) => void onUpdateRule({ maskEntities })} />
                 {fw.maskEntities && (
                   <div className="border-t border-hairline pt-3 space-y-2.5">
                     <ToggleRow title="Smart masking (on-device neural NER)" description={`Runs a pure-C quantized transformer (${neural?.formattedSize ?? "12.1 MB"}, Apache-2.0) locally on CPU to mask people, companies, phone numbers, street addresses, IDs, financial accounts, and dates of birth. Downloaded only when you choose.`} checked={Boolean(state.neuralPii)} disabled={neuralAct.busy} onChange={toggleNeural} />

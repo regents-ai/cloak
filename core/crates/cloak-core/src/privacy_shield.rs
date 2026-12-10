@@ -26,7 +26,7 @@ impl PrivacyShieldPolicy {
         raw.split([',', '\n', '\r', ';']).map(str::trim).filter(|t| t.chars().count() >= 2 && seen.insert(t.to_lowercase())).map(str::to_string).collect()
     }
 }
-/// A deterministic pre-send secret tripwire match. Structurally never retains raw secret values.
+/// A deterministic pre-send Private Data Mask credential match. Structurally never retains raw secret values.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SecretFinding { pub kind: String }
 impl SecretFinding { pub fn new(kind: impl Into<String>) -> Self { Self { kind: kind.into() } } }
@@ -192,7 +192,7 @@ impl StreamingUnscrubber {
     }
     pub fn finish(&mut self) -> String { if self.pending.is_empty() { String::new() } else { let out = self.map.restore(&self.pending); self.pending.clear(); out } }
 }
-/// Deterministic pre-send Secret Tripwire and Reversible Alias Shield for `CloakDoor`.
+/// Deterministic pre-send Private Data Mask (credential catcher + reversible Rewrite/Rehydration shield) for `CloakDoor`.
 pub struct PrivacyShield;
 impl PrivacyShield {
     pub fn strip_invisible_smuggling_chars(text: &str) -> Cow<'_, str> {

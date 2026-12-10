@@ -251,7 +251,7 @@ struct TrustProofsSheet: View {
             }
             Text("Design specs checked in formal/ before release, not run inside this app at runtime. They do not replace an independent audit.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            KeyValueRow("Active Safeguards", value: "\(settings.firewallLevel.title) firewall · Secret Tripwire \(settings.doorBlockSecrets ? "on" : "off") · PII \(settings.doorNeuralPII ? "on" : "off")", labelWidth: 112)
+            KeyValueRow("Active Safeguards", value: "\(settings.firewallLevel.title) firewall · Private Data Mask \(settings.doorBlockSecrets || settings.doorMaskEntities ? "on" : "off") · Smart Masking \(settings.doorNeuralPII ? "on" : "off")", labelWidth: 112)
             KeyValueRow("Regents Account", value: regentsAccountTrustValue, labelWidth: 112)
             if let guestCheck = supervisor.status.check {
                 KeyValueRow("Linux VM Check", value: "\(guestCheck.passed ? "Verified" : "Failed") · \(guestCheck.at.formatted(.relative(presentation: .named)))", labelWidth: 112)

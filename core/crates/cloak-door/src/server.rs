@@ -1654,7 +1654,7 @@ fn leaves_tor_circuit_in_doubt(code: &str) -> bool {
 
 fn secret_refused(state: &DoorState, admitted: &AdmittedApp, model: String, endpoint: &str, started: Instant, kinds: Vec<String>, message: String) -> DoorFailure {
     let err = DoorFailure::secret_blocked(message);
-    let summary = format!("Secret Tripwire blocked: {}.", kinds.join(", "));
+    let summary = format!("Private Data Mask blocked: {}.", kinds.join(", "));
     log_door_failure(state, admitted, admitted.primary, Some(model), endpoint, "blocked", &err, 0, kinds, summary, started);
     err
 }

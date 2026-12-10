@@ -12,7 +12,7 @@ struct YukonRunnerTests {
         )
     }
 
-    @Test("Fails closed when spend cap, Secret Tripwire, CloakDoor, or security profile blocks cloud runs")
+    @Test("Fails closed when spend cap, Private Data Mask, CloakDoor, or security profile blocks cloud runs")
     func failClosedSafetyGates() {
         let cfg = YukonRunnerConfig(enabled: true, fleetID: "pf_9_lab", lens: .profiler)
         #expect(YukonRunner.evaluate(config: cfg, condition: clearCondition()) == .allow)

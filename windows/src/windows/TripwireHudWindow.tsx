@@ -21,7 +21,7 @@ export function TripwireHudWindow({ initialPrompt, onResolvedBrowserPreview }: {
   if (!prompt) return null;
   return (
     <FailClosedHudShell promptKey={prompt.id} ariaLabel={`Secret detected in ${prompt.appName}`} timeoutSeconds={prompt.timeoutSeconds} borderClass="border-warn-border" barColorVar="var(--status-amber)" onFailClosed={failClosed}
-      icon={<ShieldAlert aria-hidden="true" className="mt-0.5 h-4.5 w-4.5 shrink-0 text-warn" />} title={`Secret Detected · ${prompt.appName}`} subtitle={`Outbound to ${prompt.destination} paused by Cloak Privacy Shield`}
+      icon={<ShieldAlert aria-hidden="true" className="mt-0.5 h-4.5 w-4.5 shrink-0 text-warn" />} title={`Credential Caught · ${prompt.appName}`} subtitle={`Outbound to ${prompt.destination} paused by Cloak Private Data Mask`}
       body={<div className="flex flex-wrap items-center gap-1.5">{prompt.secretKinds.slice(0, 3).map((k) => <span key={k} title={k} className="max-w-full truncate rounded-full px-2 py-0.5 text-[11px] font-semibold text-err bg-err-bg border border-err-border">{k}</span>)}{prompt.secretKinds.length > 3 && <span className="text-[11px] tabular-nums text-muted">+{formatInt(prompt.secretKinds.length - 3)}</span>}</div>}
       actions={<>
         <button type="button" onClick={failClosed} className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#c92a2a] px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer"><Hand aria-hidden="true" className="h-3.5 w-3.5" />Block</button>

@@ -9,7 +9,7 @@
     ],
     "category": "DeveloperTool",
     "shortDescription": "Private local and cloud AI firewall for Linux",
-    "longDescription": "Regents Cloak protects your AI chats, coding agents, MCP tools, and Git commits with a local-first privacy firewall, secret tripwire, and daily spend caps.",
+    "longDescription": "Regents Cloak protects your AI chats, coding agents, MCP tools, and Git commits with a local-first privacy firewall, Private Data Mask, and daily spend caps.",
     "linux": {
       "deb": {
         "depends": [
