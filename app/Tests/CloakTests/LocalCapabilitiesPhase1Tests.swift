@@ -95,8 +95,8 @@ struct LocalCapabilitiesPhase1Tests {
     }
 
     @Test func testedCatalogSeparatesMetricsAndEnforcesHonestCapabilityBadges() throws {
-        let ssdStreamedIDs: Set<String> = ["qwen38-flash-next-jang2l", "qwen38-flash-next-jang4m"]
-        for name in ["qwen35-4b-vmlx", "inkling-mini-jangh2", "inkling-mini-nano", "inkling-mini-ora-2.6bpw", "inkling-mini-ora-2.4bpw", "inkling-mini-ud-q3-gguf", "inkling-mini-nvfp4-gguf", "inkling-mini-cyber-iq4", "inkling-mini-cyber-q6k", "qwen38-27b-vmlx", "qwen38-flash-next-jang2l", "qwen38-flash-next-jang4m"] {
+        let ssdStreamedIDs: Set<String> = ["qwen38-flash-next-jang2l", "qwen38-flash-next-jang4m", "qwen4-35b-a3b-ud-q3"]
+        for name in ["qwen35-4b-vmlx", "inkling-mini-jangh2", "qwen4-35b-a3b-ud-q3", "inkling-mini-nano", "inkling-mini-ora-2.6bpw", "inkling-mini-ora-2.4bpw", "inkling-mini-ud-q3-gguf", "inkling-mini-nvfp4-gguf", "inkling-mini-cyber-iq4", "inkling-mini-cyber-q6k", "qwen38-27b-vmlx", "qwen38-flash-next-jang2l", "qwen38-flash-next-jang4m"] {
             let rec = LocalModelCatalog.builtInRecord(for: name); #expect(rec != nil, "Missing tested catalog record for built-in model \(name)")
             if let rec {
                 #expect(rec.downloadGB > 0); #expect(rec.workingMemoryGB > 0); #expect(rec.testedContextTokens > 0)
@@ -122,6 +122,9 @@ struct LocalCapabilitiesPhase1Tests {
         #expect(LocalModelCatalog.recommended(for: .everyday, memoryGiB: 8, chipTier: .base, chipGeneration: 2)?.id == "qwen35-4b-vmlx")
         #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 8, chipTier: .base, chipGeneration: 2)?.id == "qwen35-4b-vmlx")
         #expect(LocalModelCatalog.recommended(for: .everyday, memoryGiB: 16, chipTier: .base, chipGeneration: 1)?.id == "inkling-mini-jangh2")
+        #expect(LocalModelCatalog.recommendedList(for: .everyday, memoryGiB: 16, chipTier: .base, chipGeneration: 1).map(\.id) == ["inkling-mini-jangh2"])
+        #expect(LocalModelCatalog.recommendedList(for: .everyday, memoryGiB: 48, chipTier: .max, chipGeneration: 4).map(\.id) == ["inkling-mini-jangh2", "qwen4-35b-a3b-ud-q3"])
+        let qwen4 = try #require(LocalModelCatalog.builtInRecord(for: "qwen4-35b-a3b-ud-q3")); #expect(qwen4.role == .everyday && qwen4.capabilities.images && qwen4.capabilities.tools && qwen4.minMacRAMGiB == 32 && qwen4.repo == "Qwen/Qwen4-35B-A3B")
         #expect(LocalModelCatalog.recommended(for: .fastSmall, memoryGiB: 16, chipTier: .base, chipGeneration: 1)?.id == "qwen35-4b-vmlx")
         #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 16, chipTier: .base, chipGeneration: 1)?.id == "inkling-mini-jangh2")
         #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 32, chipTier: .base, chipGeneration: 4)?.id == "inkling-mini-nvfp4-gguf")

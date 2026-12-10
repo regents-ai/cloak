@@ -142,9 +142,13 @@ struct CrossRailBridgeSheet: View {
             }
             if let note = CrossRailBridgePolicy.circleAlternativeNote(from: origin, to: destination) { Text(note).font(.caption).foregroundStyle(.secondary) }
             if zkAPIClearnetBlocked {
-                Label("Bridging to or from Anon Inference (zkAPI ETH) requires Tor to be enabled so your zkAPI address is never exposed over clearnet.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Label("Bridging to or from Anon Inference (zkAPI ETH) requires Tor to be enabled so your zkAPI address is never exposed over clearnet.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Enable & Start Tor") { settings.tokenTor = true; _ = supervisor.send(.start) }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(settings.securityProfile == .localOnly)
+                }
             } else if needsTorRunning {
-                Label("Start Cloak (Tor) from the menu bar to quote or bridge over Tor.", systemImage: "network.badge.shield.half.filled").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                InlineStartTorBanner(message: "Start Tor to quote or bridge over Tor.", supervisor: supervisor, settings: settings)
             }
             let quoteDisabledTip: String? = quoting ? "Fetching quote…"
                 : (executing ? "Bridge transfer in progress."

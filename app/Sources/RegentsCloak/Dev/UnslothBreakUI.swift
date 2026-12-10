@@ -205,7 +205,7 @@ enum BreakUISnapshotRunner {
         let mkComp = { Compose(chat: chat, fixedConversationID: conv.id, showDetails: {}, showNearSettings: {}, showLlamaSettings: {}, showLocalAccessSettings: {}) }
         let mkTurns = { Turns(chat: chat, conversation: conv, showAgents: {}, showNearSettings: {}, showLlamaSettings: {}) }
         let mkStudio = { Form { LocalModelStudioSection(settings: set, discovered: [], freeDiskBytes: 100_000_000_000) }.formStyle(.grouped) }
-        let mkPane = { LlamaPane(settings: set, downloads: app.downloads, adapterDownloads: app.adapterDownloads, rewording: app.download.model) }
+        let mkPane = { LlamaPane(settings: set, downloads: app.downloads, adapterDownloads: app.adapterDownloads, rewording: app.download.model).formStyle(.grouped) }
         let mkData = { LocalDataRecipeSheet(settings: set, initialConversations: [], onClose: {}) }
         let mkPower = { (t: LocalPowerToolsSheet.Tab) in LocalPowerToolsSheet(settings: set, discovered: [], freeDiskBytes: 100_000_000_000, onAdopted: {}, onClose: {}, initialTab: t) }
         s.mode = .worst; s.direction = .ltr
@@ -244,8 +244,19 @@ enum BreakUISnapshotRunner {
         snap("08_chat_header_900", out, w: 900, h: 120, mkChat()); snap("08_chat_header_620", out, w: 620, h: 120, mkChat()); snap("08_chat_header_480", out, w: 480, h: 480, mkChat())
         sel.poppedOutConversationID = cloudConv.id
         snap("08_chat_popout_640", out, w: 640, h: 480, mkPop()); snap("08_chat_popout_480", out, w: 480, h: 480, mkPop())
-        snap("08_orbio_pane_560", out, w: 560, h: 420, Form { OrbioPane(orbio: app.orbioMode, settings: set, supervisor: Launch.supervisor) }.formStyle(.grouped))
+        let prevOrbioTor = set.orbioTor; defer { set.orbioTor = prevOrbioTor }
+        set.orbioTor = false; snap("08_orbio_pane_560", out, w: 560, h: 420, Form { OrbioPane(orbio: app.orbioMode, settings: set, supervisor: Launch.supervisor) }.formStyle(.grouped))
+        set.orbioTor = true; snap("09_orbio_tor_560", out, w: 560, h: 460, Form { OrbioPane(orbio: app.orbioMode, settings: set, supervisor: Launch.supervisor) }.formStyle(.grouped))
+        set.orbioTor = prevOrbioTor
         snap("08_paste_key_560", out, w: 560, h: 420, Form { PrivateCloudPane(selectedProvider: .constant(.primeInference), settings: set, wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, payer: chat.payer, nearMode: chat.nearMode, supervisor: Launch.supervisor, download: app.download, showFunds: {}, showGeneral: {}, showStatus: {}) }.formStyle(.grouped))
+        let mkLlamaPrev = { (p: LlamaPane.PreviewState) in LlamaPane(settings: set, downloads: app.downloads, adapterDownloads: app.adapterDownloads, rewording: app.download.model, preview: p).formStyle(.grouped) }
+        snap("09_llamapane_spinners_780", out, w: 780, h: 1120, mkLlamaPrev(.init(checkingUpdates: true, refreshingList: true)))
+        snap("09_llamapane_uptodate_780", out, w: 780, h: 1120, mkLlamaPrev(.init(updateState: .upToDate, listRefreshState: .upToDate)))
+        snap("09_llamapane_new_updates_780", out, w: 780, h: 1120, mkLlamaPrev(.init(updateState: .updatesAvailable(1), listRefreshState: .added(1), newModelIDs: ["qwen4-35b-a3b-ud-q3"])))
+        let baseNet = Launch.networkMonitor.snapshot
+        snap("09_tor_popover_off_360", out, w: 360, h: 310, NetworkTrafficInspectorPopover(snapshot: baseNet, onOpenSecuritySettings: {}, overrideTorRunning: false, overrideLocalOnly: false))
+        snap("09_tor_popover_on_360", out, w: 360, h: 310, NetworkTrafficInspectorPopover(snapshot: baseNet, onOpenSecuritySettings: {}, overrideTorRunning: true, overrideLocalOnly: false))
+        snap("09_tor_popover_localonly_360", out, w: 360, h: 310, NetworkTrafficInspectorPopover(snapshot: baseNet, onOpenSecuritySettings: {}, overrideTorRunning: false, overrideLocalOnly: true))
     }
 }
 #endif

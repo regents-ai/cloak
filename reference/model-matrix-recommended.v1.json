@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "matrixKind": "recommended",
-  "matrixRevision": "2026-12-09.01",
-  "allowedMatrixRevision": "2026-12-09.01",
-  "generatedAt": "2026-12-09T19:00:00Z",
-  "expiresAt": "2027-06-09T19:00:00Z",
+  "matrixRevision": "2026-12-10.01",
+  "allowedMatrixRevision": "2026-12-10.01",
+  "generatedAt": "2026-12-10T15:45:00Z",
+  "expiresAt": "2027-06-10T15:45:00Z",
   "tiers": [
     {
       "tierId": "macos-8gb",
@@ -31,35 +31,35 @@
       "tierId": "macos-32gb-pro",
       "platform": "macos",
       "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "fastSmall": "qwen35-4b-vmlx", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-iq4"},
-      "guidance": "32–48 GB Base/Pro Mac: Inkling 2 Mini (Fast MLX) for speed and Native NVFP4 for full-precision coding."
+      "byRole": {"everyday": "inkling-mini-jangh2", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen35-4b-vmlx", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-iq4"},
+      "guidance": "32–48 GB Base/Pro Mac: Inkling 2 Mini (Fast MLX) or Qwen4 35B-A3B (MoE) for everyday work, plus Native NVFP4 for coding."
     },
     {
       "tierId": "macos-36gb-max",
       "platform": "macos",
       "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-27b-vmlx", "specialist": "inkling-mini-cyber-q6k"},
-      "guidance": "36–48 GB Max/Ultra Mac: Inkling 2 Mini for daily speed plus Qwen 3.8 27B for coding and vision."
+      "byRole": {"everyday": "inkling-mini-jangh2", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-27b-vmlx", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "36–48 GB Max/Ultra Mac: Inkling 2 Mini or Qwen4 35B-A3B (MoE) for everyday work, plus Qwen 3.8 27B for coding and vision."
     },
     {
       "tierId": "macos-64gb",
       "platform": "macos",
       "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang2l", "specialist": "inkling-mini-cyber-q6k"},
-      "guidance": "64–96 GB Mac: room for Inkling 2 Mini everyday + Qwen 3.8 Flash Next 181B MoE for flagship local coding."
+      "byRole": {"everyday": "inkling-mini-jangh2", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang2l", "specialist": "inkling-mini-cyber-q6k"},
+      "guidance": "64–96 GB Mac: Inkling 2 Mini or Qwen4 35B-A3B everyday + Qwen 3.8 Flash Next 181B MoE for flagship local coding."
     },
     {
       "tierId": "macos-128gb-max",
       "platform": "macos",
       "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang4m", "specialist": "inkling-mini-cyber-q6k"},
+      "byRole": {"everyday": "inkling-mini-jangh2", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang4m", "specialist": "inkling-mini-cyber-q6k"},
       "guidance": "128 GB Max/Ultra Mac: Qwen 3.8 Flash Next 4M (94.4% top-1) for flagship coding alongside Everyday models."
     },
     {
       "tierId": "macos-192gb-ultra",
       "platform": "macos",
       "defaultModelId": "inkling-mini-jangh2",
-      "byRole": {"everyday": "inkling-mini-jangh2", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang4m", "specialist": "inkling-2-small-iq2-xxs"},
+      "byRole": {"everyday": "inkling-mini-jangh2", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen35-4b-vmlx", "codingTools": "qwen38-flash-next-jang4m", "specialist": "inkling-2-small-iq2-xxs"},
       "guidance": "192–512 GB Studio: Qwen 3.8 Flash Next 4M + 594B Inkling 2 Small with full context and Darkbloom headroom."
     },
     {
@@ -94,14 +94,14 @@
       "tierId": "windows-gpu-24gb",
       "platform": "windows",
       "defaultModelId": "inkling-mini-nvfp4-gguf",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-iq4"},
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-iq4"},
       "guidance": "Windows 24 GB GPU (RTX 3090/4090): Inkling 2 Mini Native NVFP4 for full precision and Cyber IQ4 for security."
     },
     {
       "tierId": "windows-gpu-32gb",
       "platform": "windows",
       "defaultModelId": "inkling-mini-nvfp4-gguf",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-q6k"},
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-q6k"},
       "guidance": "Windows 32 GB+ GPU (RTX 5090 / Pro): Inkling 2 Mini Native NVFP4 + high-precision Q6_K specialists."
     },
     {
@@ -136,14 +136,14 @@
       "tierId": "linux-gpu-24gb",
       "platform": "linux",
       "defaultModelId": "inkling-mini-nvfp4-gguf",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-iq4"},
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-iq4"},
       "guidance": "Linux 24 GB GPU: Inkling 2 Mini Native NVFP4 for full quality + Cyber IQ4 specialist."
     },
     {
       "tierId": "linux-gpu-32gb",
       "platform": "linux",
       "defaultModelId": "inkling-mini-nvfp4-gguf",
-      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-q6k"},
+      "byRole": {"everyday": "inkling-mini-ora-2.6bpw", "everydayAlt": "qwen4-35b-a3b-ud-q3", "fastSmall": "qwen3-4b-gguf", "codingTools": "inkling-mini-nvfp4-gguf", "specialist": "inkling-mini-cyber-q6k"},
       "guidance": "Linux 32 GB+ GPU: Inkling 2 Mini Native NVFP4 + high-precision Q6_K specialists."
     },
     {

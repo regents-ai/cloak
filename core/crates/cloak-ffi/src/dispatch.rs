@@ -21,7 +21,7 @@ use cloak_core::local_models_studio::{ConnectedAppModelSpec, ExecutionProfile, H
 use cloak_core::local_models_workflows::{CompareProfilesRequest, ContextInspectorInput, EscalationBuildRequest, ExtendedEvalRequest, OfflineReadinessInput, OwnedDeviceScope, StagedWorkspaceSession, apply_staged_diff, build_context_inspector_snapshot, build_owned_device_scope_from_regents_account, build_staged_diff_manifest, check_offline_readiness, compare_two_profiles, create_staged_workspace, detect_platform_isolation_posture, export_model_recipe_bundle, export_pinned_models_for_mobile_companion, import_model_recipe_bundle, narrow_owned_device_scope, prepare_cloud_escalation_bundle, run_extended_evaluation};
 use cloak_core::regents_account::RegentsAccountSummary;
 use cloak_core::mcp_firewall::{MCPFirewallEngine, MCPFirewallPolicy};
-use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, download_files_with_cancel, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_installed_models};
+use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, download_files_with_cancel, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_all_installed_models, scan_installed_models};
 use cloak_core::neural_pii::{NeuralPiiManager, NeuralSpanDetector};
 use cloak_core::opengradient::{OpenGradientError, OpenGradientSettlementMode, service::OpenGradientService};
 use cloak_core::orbio::{
@@ -623,12 +623,14 @@ fn dispatch_local_ai(op: &str, params: Value) -> FfiResult {
         "local_ai.resolve_model_matrix" => {
             let p = ffi_params!(default params; data_dir: Option<PathBuf>, platform: Option<String>, ram_gib: Option<u32>, vram_gib: Option<u32>, backend: Option<String>, #[serde(default)] chip_tier: u8, free_disk_gib: Option<u32>);
             let (allowed, recommended) = cloak_core::ModelMatrixStore::new(&p.data_dir.unwrap_or_else(default_data_dir)).load_verified();
-            let mut q = cloak_core::detect_host_machine_spec(p.free_disk_gib.map(|g| u64::from(g) * 1_000_000_000), p.chip_tier);
-            if let Some(pl) = p.platform { q.platform = pl; }
-            if let Some(r) = p.ram_gib { q.ram_gib = r; }
-            if p.vram_gib.is_some() { q.vram_gib = p.vram_gib; }
-            if p.backend.is_some() { q.backend = p.backend; }
+            let q = matrix_query(p.platform, p.ram_gib, p.vram_gib, p.backend, p.chip_tier, p.free_disk_gib);
             val(cloak_core::resolve_machine_model_matrix(&allowed, &recommended, &q))
+        }
+        "local_ai.refresh_model_matrix" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>, profile: Option<SecurityProfile>, #[serde(default)] offline_session: bool, platform: Option<String>, ram_gib: Option<u32>, vram_gib: Option<u32>, backend: Option<String>, #[serde(default)] chip_tier: u8, free_disk_gib: Option<u32>, #[serde(default)] known_model_ids: Vec<String>, base_url: Option<String>);
+            let store = cloak_core::ModelMatrixStore::new(&p.data_dir.unwrap_or_else(default_data_dir));
+            let q = matrix_query(p.platform, p.ram_gib, p.vram_gib, p.backend, p.chip_tier, p.free_disk_gib);
+            val(ffi_runtime().block_on(cloak_core::refresh_model_matrix_ota(&store, p.profile.unwrap_or(SecurityProfile::LocalOnly), p.offline_session, &q, &p.known_model_ids, p.base_url.as_deref())))
         }
         "local_ai.apply_thinking_budget" => { let p = ffi_params!(params; request_json: String, budget_tokens: Option<u32>); let (out, applied) = cloak_core::apply_thinking_budget_to_request(p.request_json.as_bytes(), p.budget_tokens); Ok(json!({ "dataUtf8": String::from_utf8_lossy(&out), "applied": applied })) }
         "local_ai.cut_thought_continuation" => Ok(json!({ "continuation": cloak_core::build_cut_thought_continuation(&ffi_params!(params; partial: String).partial) })),
@@ -650,6 +652,16 @@ fn dispatch_local_ai(op: &str, params: Value) -> FfiResult {
         }
         _ => Err(FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}"))),
     }
+}
+
+#[inline(never)]
+fn matrix_query(platform: Option<String>, ram_gib: Option<u32>, vram_gib: Option<u32>, backend: Option<String>, chip_tier: u8, free_disk_gib: Option<u32>) -> cloak_core::MachineSpecQuery {
+    let mut q = cloak_core::detect_host_machine_spec(free_disk_gib.map(|g| u64::from(g) * 1_000_000_000), chip_tier);
+    if let Some(pl) = platform { q.platform = pl; }
+    if let Some(r) = ram_gib { q.ram_gib = r; }
+    if vram_gib.is_some() { q.vram_gib = vram_gib; }
+    if backend.is_some() { q.backend = backend; }
+    q
 }
 
 #[inline(never)]
@@ -681,7 +693,7 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         }
         "models.check_updates" => {
             let p = ffi_params!(params; profile: SecurityProfile, models_dir: PathBuf, base_url: Option<String>, override_path: Option<PathBuf>);
-            let inst = scan_installed_models(&p.models_dir, p.override_path.as_deref()).map_err(|e| FfiError::failed("model_error", e))?;
+            let inst = scan_all_installed_models(&p.models_dir, p.override_path.as_deref()).map_err(|e| FfiError::failed("model_error", e))?;
             val(ffi_runtime().block_on(check_model_updates(p.profile, &inst, &p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()))).map_err(|e| FfiError::failed("model_update_error", e))?)
         }
         "models.delete_preserving_shared" => {

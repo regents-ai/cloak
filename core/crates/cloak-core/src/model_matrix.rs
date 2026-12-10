@@ -8,10 +8,13 @@ use std::path::{Path, PathBuf};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use crate::models::{GpuBackend, detect_gpu_backend, detect_linux_vram_bytes, detect_system_memory_gib};
 use crate::provider_catalog::CATALOG_SIGNING_PUBKEYS_ED25519;
+use crate::security_profile::SecurityProfile;
 use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
 pub const MODEL_MATRIX_SIGN_DOMAIN: &[u8] = b"regents-cloak-model-matrix-v1\n";
+pub const DEFAULT_MODEL_MATRIX_BASE_URL: &str = "https://regents.sh/cloak/catalog";
 pub const BUNDLED_ALLOWED_MATRIX_JSON: &str = include_str!("../../../../reference/model-matrix-allowed.v1.json");
 pub const BUNDLED_RECOMMENDED_MATRIX_JSON: &str = include_str!("../../../../reference/model-matrix-recommended.v1.json");
 const MAX_MATRIX_BYTES: usize = 2 * 1024 * 1024;
@@ -168,6 +171,23 @@ pub fn resolve_machine_model_matrix(allowed: &AllowedModelMatrix, recommended: &
     MachineMatrixResolution { matrix_revision: allowed.matrix_revision.clone(), matched_tier_id: matched_tier.tier_id.clone(),
         matched_tier_label: matched_tier.label.clone(), platform: plat, guidance: rec_tier.map(|r| r.guidance.clone()).unwrap_or_default(),
         default_model_id, recommended_by_role, recommended_models, allowed_models, disk_constrained_ids, } }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct ModelMatrixRefreshResult { pub status: String, pub matrix_revision: String, pub added_model_ids: Vec<String>, pub resolution: MachineMatrixResolution }
+pub async fn refresh_model_matrix_ota(store: &ModelMatrixStore, profile: SecurityProfile, offline_session: bool, query: &MachineSpecQuery, known_model_ids: &[String], base_url: Option<&str>) -> ModelMatrixRefreshResult {
+    let mut updated_ota = false; let offline = !matches!(profile, SecurityProfile::PrivateCloud) || offline_session;
+    if !offline && let Ok(client) = reqwest::Client::builder().connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(6)).user_agent("regents-cloak/0.10").build() {
+        let base = base_url.unwrap_or(DEFAULT_MODEL_MATRIX_BASE_URL).trim_end_matches('/');
+        let fetch = |name: &str| { let c = client.clone(); let u = format!("{base}/{name}"); async move {
+            let r = c.get(&u).send().await.ok()?; if !r.status().is_success() { return None; }
+            let b = r.bytes().await.ok()?; (b.len() <= MAX_MATRIX_BYTES).then(|| b.to_vec()) } };
+        let (ab, asb, rb, rsb) = tokio::join!(fetch("model-matrix-allowed.v1.json"), fetch("model-matrix-allowed.v1.sig"), fetch("model-matrix-recommended.v1.json"), fetch("model-matrix-recommended.v1.sig"));
+        if let (Some(a), Some(asig), Some(r), Some(rsig)) = (ab, asb, rb, rsb) && store.verify_and_store(&a, &asig, &r, &rsig).is_ok() { updated_ota = true; } }
+    let (allowed, recommended) = store.load_verified();
+    let res = resolve_machine_model_matrix(&allowed, &recommended, query);
+    let known: HashSet<&str> = known_model_ids.iter().map(String::as_str).collect();
+    let added: Vec<String> = res.allowed_models.iter().filter(|m| m.fits_ram && m.fits_vram && !known.contains(m.model.id.as_str()) && m.model.built_in_model_name.as_deref().is_none_or(|b| !known.contains(b))).map(|m| m.model.id.clone()).collect();
+    let status = if offline { "offline" } else if updated_ota || !added.is_empty() { "updated" } else { "upToDate" };
+    ModelMatrixRefreshResult { status: status.into(), matrix_revision: res.matrix_revision.clone(), added_model_ids: added, resolution: res } }
 #[cfg(test)]
 mod tests { use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -191,10 +211,20 @@ mod tests { use super::*;
     #[test] fn signed_matrix_store_enforces_ed25519_and_anti_rollback() { let tmp = tempfile::tempdir().unwrap();
         let kp = Ed25519KeyPair::from_seed_unchecked(&[7u8; 32]).unwrap(); let mut pk = [0u8; 32];
         pk.copy_from_slice(kp.public_key().as_ref()); let store = ModelMatrixStore::with_pubkeys(tmp.path(), [pk, [0u8; 32]]);
-        let (mut a, mut r) = ModelMatrixStore::bundled(); a.matrix_revision = "2026-12-10.01".into();
-        r.matrix_revision = "2026-12-10.01".into(); r.allowed_matrix_revision = "2026-12-10.01".into();
+        let (mut a, mut r) = ModelMatrixStore::bundled(); a.matrix_revision = "2026-12-10.02".into();
+        r.matrix_revision = "2026-12-10.02".into(); r.allowed_matrix_revision = "2026-12-10.02".into();
         let (ab, rb) = (serde_json::to_vec(&a).unwrap(), serde_json::to_vec(&r).unwrap());
         let sig_a = kp.sign(&[MODEL_MATRIX_SIGN_DOMAIN, &ab].concat()); let sig_r = kp.sign(&[MODEL_MATRIX_SIGN_DOMAIN, &rb].concat());
         let (la, _) = store.verify_and_store(&ab, sig_a.as_ref(), &rb, sig_r.as_ref()).expect("valid signed update");
-        assert_eq!(la.matrix_revision, "2026-12-10.01");
-        assert!(store.verify_and_store(&ab, sig_a.as_ref(), &rb, sig_r.as_ref()).is_err(), "replay/rollback must fail"); } }
+        assert_eq!(la.matrix_revision, "2026-12-10.02");
+        assert!(store.verify_and_store(&ab, sig_a.as_ref(), &rb, sig_r.as_ref()).is_err(), "replay/rollback must fail"); }
+    #[tokio::test] async fn refresh_model_matrix_ota_gates_offline_and_detects_new_models() {
+        let tmp = tempfile::tempdir().unwrap(); let store = ModelMatrixStore::new(tmp.path());
+        let q = MachineSpecQuery { platform: "macos".into(), ram_gib: 48, vram_gib: None, backend: Some("metal".into()), chip_tier: 2, free_disk_gib: Some(200) };
+        let base_ids: Vec<String> = resolve_machine_model_matrix(&ModelMatrixStore::bundled().0, &ModelMatrixStore::bundled().1, &q).allowed_models.into_iter().map(|m| m.model.id).collect();
+        assert!(base_ids.contains(&"qwen4-35b-a3b-ud-q3".to_string()));
+        let off = refresh_model_matrix_ota(&store, SecurityProfile::LocalOnly, false, &q, &base_ids, Some("http://127.0.0.1:1")).await;
+        assert_eq!(off.status, "offline"); assert!(off.added_model_ids.is_empty());
+        let without_qwen4: Vec<String> = base_ids.iter().filter(|id| *id != "qwen4-35b-a3b-ud-q3").cloned().collect();
+        let diff = refresh_model_matrix_ota(&store, SecurityProfile::PrivateCloud, true, &q, &without_qwen4, None).await;
+        assert_eq!(diff.status, "offline"); assert_eq!(diff.added_model_ids, vec!["qwen4-35b-a3b-ud-q3"]); } }

@@ -104,6 +104,15 @@ public enum LocalModelCatalog {
         }
     }
 
+    public static func recommendedList(for role: LocalModelRole, memoryGiB: Int, chipTier: LocalChipTier = .pro, chipGeneration: Int? = nil) -> [TestedModelRecord] {
+        guard let primary = recommended(for: role, memoryGiB: memoryGiB, chipTier: chipTier, chipGeneration: chipGeneration) else { return [] }
+        guard role == .everyday else { return [primary] }
+        let extras = records(for: .everyday, memoryGiB: memoryGiB, chipTier: chipTier).filter {
+            $0.id != primary.id && $0.builtInModelName != nil && $0.status == .verifiedDefault && $0.runsComfortably(memoryGiB: memoryGiB, chipTier: chipTier)
+        }
+        return [primary] + extras
+    }
+
     public static func hardwareGuidance(memoryGiB: Int, chipTier: LocalChipTier = .pro, chipGeneration: Int? = nil) -> String {
         switch memoryGiB {
         case ..<12: "8 GB tier: use built-in Qwen 3.5 4B (Fast + Vision) for chat & Photos Q&A plus Apple's on-device speech recognition and PDF reading; use Cloud when you need larger coding models."
@@ -121,10 +130,10 @@ public enum LocalModelCatalog {
 
     public static func externalCapabilities(server: DiscoveredLocalModel.ServerKind, modelID: String) -> LocalModelCapabilities {
         let l = modelID.lowercased(), textOnly = ["aion", "coder-only", "text-only", "embed", "rerank"].contains(where: l.contains)
-        let vision = ["-vl", "_vl", "vision", "vlm", "gemma-4", "gemma4", "gemma-3", "qwen3.8", "qwen3.5", "qwen2.5-vl", "daisyrose", "pixtral", "fastvlm", "minicpm-v", "smolvlm", "llava", "internvl", "glm-4v"].contains(where: l.contains)
+        let vision = ["-vl", "_vl", "vision", "vlm", "gemma-4", "gemma4", "gemma-3", "qwen4", "qwen3.8", "qwen3.5", "qwen2.5-vl", "daisyrose", "pixtral", "fastvlm", "minicpm-v", "smolvlm", "llava", "internvl", "glm-4v"].contains(where: l.contains)
             || (l.contains("inkling-2") && [DiscoveredLocalModel.ServerKind.splash, .mlxServe, .lmStudio].contains(server))
         let tools = ["qwen", "daisyrose", "inkling", "llama3", "llama-3", "llama4", "mistral", "devstral", "codestral", "deepseek", "gemma-4", "gemma4", "glm", "nemotron", "gpt-oss", "command-r", "hermes", "kimi", "minimax", "bonsai", "kolibri"].contains(where: l.contains)
-        return LocalModelCapabilities(images: !textOnly && vision, tools: !textOnly && tools, streaming: true, reasoningEffort: ["inkling", "qwen3", "deepseek-r1", "daisyrose", "gpt-oss"].contains(where: l.contains))
+        return LocalModelCapabilities(images: !textOnly && vision, tools: !textOnly && tools, streaming: true, reasoningEffort: ["inkling", "qwen4", "qwen3", "deepseek-r1", "daisyrose", "gpt-oss"].contains(where: l.contains))
     }
 
     private static func statusSortOrder(_ s: TestedModelRecord.QualificationStatus) -> Int {

@@ -206,10 +206,11 @@ pub use local_ai_wave2::{
 };
 pub use model_matrix::{
     AllowedModelMatrix, BUNDLED_ALLOWED_MATRIX_JSON, BUNDLED_RECOMMENDED_MATRIX_JSON,
-    EvaluatedMatrixModel, MODEL_MATRIX_SIGN_DOMAIN, MachineMatrixResolution, MachineSpecQuery,
-    MachineTierSpec, MatrixCapabilities, MatrixModelEntry, ModelMatrixStore,
-    RecommendedModelMatrix, RecommendedTierEntry, backend_wire_name, current_platform_name,
-    detect_host_machine_spec, resolve_machine_model_matrix, validate_matrix_pair,
+    DEFAULT_MODEL_MATRIX_BASE_URL, EvaluatedMatrixModel, MODEL_MATRIX_SIGN_DOMAIN,
+    MachineMatrixResolution, MachineSpecQuery, MachineTierSpec, MatrixCapabilities,
+    MatrixModelEntry, ModelMatrixRefreshResult, ModelMatrixStore, RecommendedModelMatrix,
+    RecommendedTierEntry, backend_wire_name, current_platform_name, detect_host_machine_spec,
+    refresh_model_matrix_ota, resolve_machine_model_matrix, validate_matrix_pair,
     verify_signed_matrix_bytes,
 };
 pub use mcp_firewall::{
@@ -237,6 +238,7 @@ pub use models::{
     find_curated_model, inspect_adapter_on_disk, inspect_model_on_disk, inspect_rewording_model,
     is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots,
     parse_curated_catalog_json, parse_user_model_overrides_toml, partial_downloaded_bytes,
+    scan_all_installed_models,
     recommended_for_hardware,
     reuse_cached_model_file, rewording_model, rewording_model_for_tier, scan_installed_models,
     verify_adapter, verify_rewording_model,

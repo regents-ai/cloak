@@ -14,6 +14,7 @@ struct ModelRow: View {
     var onTogglePin: (() -> Void)? = nil
     var ggufBadges: [String] = []
     var updateInfo: ModelUpdateInfo? = nil
+    var isNew = false
     let choose: () -> Void
     @State private var removing = false
 
@@ -75,6 +76,9 @@ struct ModelRow: View {
                 .accessibilityAddTraits(chosen ? .isSelected : []).accessibilityHint(download.fits ? "" : unfit)
             } else { rowText(label) }
         }
+        .padding(.horizontal, isNew ? 8 : 0).padding(.vertical, isNew ? 5 : 0)
+        .background(isNew ? Color.accentColor.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .overlay { if isNew { RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.65), lineWidth: 1) } }
         .tip(download.fits ? "" : unfit)
         .alert("Remove \(label)", isPresented: $removing) {
             Button("Remove", role: .destructive) { download.remove() }
@@ -87,6 +91,10 @@ struct ModelRow: View {
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(label)
+                if isNew {
+                    Text("NEW").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 5).padding(.vertical, 1.5).background(Color.accentColor, in: Capsule()).fixedSize()
+                }
                 if let highlight = record?.highlightBadge {
                     Label(highlight, systemImage: "star.fill").font(.caption2.weight(.semibold)).foregroundStyle(.tint)
                         .lineLimit(1).fixedSize().padding(.horizontal, 6).padding(.vertical, 1.5).background(.tint.opacity(0.14), in: Capsule())

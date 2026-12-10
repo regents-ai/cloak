@@ -137,6 +137,9 @@ struct PrivateCloudPane: View {
     @ViewBuilder private var nearSections: some View {
         let traces = nearMode.traces
         PrivateCloudBrandHeader(spec: .near, showFunds: showFunds)
+        if settings.nearTor && supervisor.torSocket == nil {
+            Section { InlineStartTorBanner(message: "NEAR AI is configured to route through Tor. Start Tor or turn off Tor for NEAR below.", supervisor: supervisor, settings: settings) }
+        }
         Section {
             Row("Key", note: "Your API key from cloud.near.ai, kept in macOS Keychain. NEAR ties requests to your account.") { KeyRow(mode: nearMode) }
         } footer: {

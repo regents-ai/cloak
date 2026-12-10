@@ -19,8 +19,9 @@ struct VeniceAccountCreditSection: View {
                     statusPill(for: readiness)
                     if venice.checkingKeyAccount { ProgressView().controlSize(.mini); Text("Checking…").font(.caption).foregroundStyle(.secondary) }
                     else if let checkedAt = account?.checkedAt { Text(Self.freshnessText(checkedAt: checkedAt, now: now)).font(.caption).foregroundStyle(.secondary) }
-                    else if case .uncheckedSaved = readiness { Text(running ? "Not checked yet" : "Start Cloak or turn Tor off to check").font(.caption).foregroundStyle(.secondary) }
+                    else if case .uncheckedSaved = readiness { Text(running ? "Not checked yet" : "Start Tor or turn Tor off to check").font(.caption).foregroundStyle(.secondary) }
                     Spacer(minLength: 8)
+                    if !running { TorControlButton() }
                     if let onManage { Button("Manage…", action: onManage).controlSize(.small) }
                     if running { Button { Task { await venice.refreshKeyAccount() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }.controlSize(.small).disabled(venice.checkingKeyAccount) }
                 }.padding(.vertical, 1)

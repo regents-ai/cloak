@@ -136,8 +136,48 @@ private struct LiveDualWaveCanvas: View {
     nonisolated private static func norm(_ bps: UInt64) -> CGFloat { bps == 0 ? 0 : CGFloat(min(1.0, max(0.14, log10(1.0 + Double(bps) / 128.0) / 4.8))) }
 }
 
-private struct NetworkTrafficInspectorPopover: View {
+struct TorControlButton: View {
+    var supervisor: Supervisor = Launch.supervisor
+    var settings: AppSettings = .standard
+    var overrideRunning: Bool? = nil
+    var overrideLocalOnly: Bool? = nil
+    var body: some View {
+        let localOnly = overrideLocalOnly ?? (settings.securityProfile == .localOnly)
+        let preparing = overrideRunning == nil && supervisor.phase.state == .preparing
+        let running = overrideRunning ?? (supervisor.phase.state == .running || supervisor.torSocket != nil)
+        if preparing {
+            Button { _ = supervisor.send(.pause) } label: { HStack(spacing: 4) { ProgressView().controlSize(.mini); Text("Stop Tor") } }
+                .controlSize(.small).fixedSize().disabled(localOnly).tip("Tor is starting… Click to stop.")
+        } else if running {
+            Button("Stop Tor") { _ = supervisor.send(.pause) }
+                .controlSize(.small).fixedSize().disabled(localOnly).tip("Stop Cloak's managed Tor proxy.")
+        } else {
+            Button("Start Tor") { _ = supervisor.send(.start) }
+                .buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(localOnly)
+                .tip(localOnly ? "Tor is disabled in Local-only mode." : "Start Cloak's managed Tor proxy.")
+        }
+    }
+}
+
+struct InlineStartTorBanner: View {
+    let message: String
+    var supervisor: Supervisor = Launch.supervisor
+    var settings: AppSettings = .standard
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "network.slash").foregroundStyle(.orange).accessibilityHidden(true)
+            Text(supervisor.phase.state == .preparing ? "Starting Cloak's Tor proxy…" : message)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            TorControlButton(supervisor: supervisor, settings: settings)
+        }
+    }
+}
+
+struct NetworkTrafficInspectorPopover: View {
     let snapshot: NetworkTrafficMonitor.Snapshot; let onOpenSecuritySettings: () -> Void
+    var supervisor: Supervisor = Launch.supervisor; var settings: AppSettings = .standard
+    var overrideTorRunning: Bool? = nil; var overrideLocalOnly: Bool? = nil
     @State private var copied = false
     private var policyLabel: String {
         let base = snapshot.policyRaw == "localOnly" ? "Local only" : (snapshot.policyRaw == "anonCloud" ? "Tor only (zkAPI)" : "Cloud allowed")
@@ -184,7 +224,15 @@ private struct NetworkTrafficInspectorPopover: View {
                 metricRow("Live rate", "↑ \(NetworkTrafficSigil.compactRate(snapshot.uploadBps))/s   ↓ \(NetworkTrafficSigil.compactRate(snapshot.downloadBps))/s")
                 metricRow("Via Tor", "↑ \(NetworkTrafficSigil.compactBytes(snapshot.torTotalUploadBytes))   ↓ \(NetworkTrafficSigil.compactBytes(snapshot.torTotalDownloadBytes))", .green)
                 metricRow("Direct (non-Tor)", "↑ \(NetworkTrafficSigil.compactBytes(snapshot.directTotalUploadBytes))   ↓ \(NetworkTrafficSigil.compactBytes(snapshot.directTotalDownloadBytes))", snapshot.directTotalUploadBytes + snapshot.directTotalDownloadBytes > 0 ? .orange : .secondary)
-                metricRow("Tor circuits", "Cloud: \(snapshot.cloudTorRunning ? "On" : "Off") · Funds: \(snapshot.walletTorRunning ? "On" : "Off")")
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Tor circuits").font(.caption).foregroundStyle(.secondary)
+                        Text("Cloud: \(snapshot.cloudTorRunning ? "On" : "Off") · Funds: \(snapshot.walletTorRunning ? "On" : "Off")")
+                            .font(.system(size: 11, design: .monospaced)).monospacedDigit()
+                    }
+                    Spacer(minLength: 8)
+                    TorControlButton(supervisor: supervisor, settings: settings, overrideRunning: overrideTorRunning, overrideLocalOnly: overrideLocalOnly)
+                }
             }
             if !snapshot.externalSockets.isEmpty {
                 Divider()

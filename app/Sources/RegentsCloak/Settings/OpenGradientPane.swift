@@ -20,106 +20,45 @@ struct OpenGradientPane: View {
     private static let maxPromptChars = 32_000
 
     private var opgCapError: String? {
-        let trimmed = opgCapDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "Enter a positive $OPG cap." }
-        guard let v = Double(trimmed), v.isFinite, v > 0, v <= 1_000_000 else {
-            return "Cap must be a positive number up to 1,000,000 OPG."
-        }
+        let t = opgCapDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return "Enter a positive $OPG cap." }
+        guard let v = Double(t), v.isFinite, v > 0, v <= 1_000_000 else { return "Cap must be a positive number up to 1,000,000 OPG." }
         return nil
     }
-
     private var filteredTees: [OpenGradientTeeSummaryDTO] {
         let q = teeQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return og.activeTees }
-        return og.activeTees.filter {
-            $0.endpoint.lowercased().contains(q)
-                || $0.teeId.lowercased().contains(q)
-                || $0.pcrHash.lowercased().contains(q)
-                || $0.paymentAddress.lowercased().contains(q)
-        }
+        return q.isEmpty ? og.activeTees : og.activeTees.filter { $0.endpoint.lowercased().contains(q) || $0.teeId.lowercased().contains(q) || $0.pcrHash.lowercased().contains(q) || $0.paymentAddress.lowercased().contains(q) }
     }
 
     var body: some View {
         Section {
             HStack(spacing: 10) {
-                CloudProviderLogo(provider: .openGradient, size: 20)
-                    .frame(width: 32, height: 32)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                CloudProviderLogo(provider: .openGradient, size: 20).frame(width: 32, height: 32).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("OpenGradient").font(.headline)
-                    Text("Confidential OHTTP (no wallet) & Direct Base $OPG x402 · Registry-attested AWS Nitro TEEs")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Confidential OHTTP (no wallet) & Direct Base $OPG x402 · Registry-attested AWS Nitro TEEs").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
-                Button("Doctor") { og.runDoctor() }.controlSize(.small).disabled(og.busyMessage != nil)
+                Spacer(); Button("Doctor") { og.runDoctor() }.controlSize(.small).disabled(og.busyMessage != nil)
             }
-            Picker("Track", selection: $tab) {
-                Text("Private (OHTTP)").tag(0)
-                Text("Verified ($OPG x402)").tag(1)
-                Text("Receipts & Enclaves").tag(2)
-            }
-            .pickerStyle(.segmented)
-        }
-        .onChange(of: settings.securityProfile) { _, _ in og.refreshStatus() }
+            Picker("Track", selection: $tab) { Text("Private (OHTTP)").tag(0); Text("Verified ($OPG x402)").tag(1); Text("Receipts & Enclaves").tag(2) }.pickerStyle(.segmented)
+        }.onChange(of: settings.securityProfile) { _, _ in og.refreshStatus() }
 
-        if let notice = og.status?.profileNotice {
-            Section {
-                Label(notice, systemImage: "lock.shield")
-                    .foregroundStyle(.orange).font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        if let busy = og.busyMessage {
-            Section {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(busy).font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        if let err = og.errorMessage {
-            Section {
-                Label(err, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red).font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-        }
+        if let notice = og.status?.profileNotice { Section { Label(notice, systemImage: "lock.shield").foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true) } }
+        if settings.tokenTor && Launch.supervisor.torSocket == nil { Section { InlineStartTorBanner(message: "OpenGradient requires Tor while Tor routing is enabled.", settings: settings) } }
+        if let busy = og.busyMessage { Section { HStack(spacing: 8) { ProgressView().controlSize(.small); Text(busy).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } } }
+        if let err = og.errorMessage { Section { Label(err, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) } }
         if let summary = og.doctorSummary {
             Section("OpenGradient Status") {
-                ScrollView {
-                    Text(summary)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxHeight: 130)
-                HStack(spacing: 8) {
-                    Button("Copy") { copyToPasteboard(summary) }.controlSize(.small)
-                    Button("Dismiss") { og.doctorSummary = nil }.controlSize(.small)
-                }
+                ScrollView { Text(summary).font(.caption.monospaced()).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }.frame(maxHeight: 130)
+                HStack(spacing: 8) { Button("Copy") { copyToPasteboard(summary) }.controlSize(.small); Button("Dismiss") { og.doctorSummary = nil }.controlSize(.small) }
             }
         }
-
-        if tab == 0 { privateOhttpSections }
-        else if tab == 1 { verifiedX402Sections }
-        else { receiptsAndEnclavesSections }
-
+        if tab == 0 { privateOhttpSections } else if tab == 1 { verifiedX402Sections } else { receiptsAndEnclavesSections }
         if let res = og.lastResult {
             Section("Latest Verified Reply") {
-                ScrollView {
-                    Text(res.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                .frame(maxHeight: 220)
+                ScrollView { Text(res.text).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(maxHeight: 220)
                 LabeledContent("Verified Locally", value: res.receipt.verifiedLocally ? "RSA-PSS-SHA256 Verified" : "Unverified")
-                copyableMonoRow("TEE Enclave", value: res.receipt.teeId)
-                copyableMonoRow("PCR Measurement", value: res.receipt.pcrHash)
+                copyableMonoRow("TEE Enclave", value: res.receipt.teeId); copyableMonoRow("PCR Measurement", value: res.receipt.pcrHash)
                 if let sm = res.receipt.settlementMode { LabeledContent("Settlement Mode", value: sm) }
                 if let tx = res.receipt.paymentTxHash { copyableMonoRow("Base $OPG Payment Tx", value: tx) }
                 if let stx = res.receipt.settlementTxHash { copyableMonoRow("Settlement Tx", value: stx) }
@@ -129,48 +68,22 @@ struct OpenGradientPane: View {
 
     @ViewBuilder private var privateOhttpSections: some View {
         Section("Track 1 · OpenGradient Private (Confidential OHTTP · No Wallet)") {
-            Text("HPKE-encrypts your prompt client-side to an on-chain registered TEE (`DHKEM-X25519 + ChaCha20-Poly1305`) and verifies the enclave's RSA-PSS signature locally before releasing plaintext. Relay sees account/IP + ciphertext only; commercial upstream LLM providers (OpenAI, Anthropic, Google, xAI) still receive plaintext from the proxy enclave.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text("HPKE-encrypts your prompt client-side to an on-chain registered TEE (`DHKEM-X25519 + ChaCha20-Poly1305`) and verifies the enclave's RSA-PSS signature locally before releasing plaintext. Relay sees account/IP + ciphertext only; commercial upstream LLM providers (OpenAI, Anthropic, Google, xAI) still receive plaintext from the proxy enclave.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             LabeledContent("Auth Status", value: authStatusLabel(og.status?.authKind))
-            if let email = og.status?.accountEmail, !email.isEmpty {
-                copyableMonoRow("Account", value: email)
-            }
+            if let email = og.status?.accountEmail, !email.isEmpty { copyableMonoRow("Account", value: email) }
             copyableMonoRow("OHTTP Relay", value: og.status?.relayUrl ?? "https://chat-api.memchat.io/api/v1/developer/ohttp")
             HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    Text("Developer API Key")
-                    Spacer(minLength: 8)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { apiKeyFocused = true }
-                SecureField("Developer API Key", text: $apiKeyDraft, prompt: Text("Paste key (df_sk_…)"))
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 220)
-                    .focused($apiKeyFocused)
-                    .onSubmit {
-                        guard og.busyMessage == nil, !apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                        og.saveApiKey(apiKeyDraft); apiKeyDraft = ""
-                    }
-                Button("Save Key") { og.saveApiKey(apiKeyDraft); apiKeyDraft = "" }
-                    .buttonStyle(.cloakProminent).controlSize(.small)
-                    .disabled(og.busyMessage != nil || apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                HStack(spacing: 0) { Text("Developer API Key"); Spacer(minLength: 8) }.contentShape(Rectangle()).onTapGesture { apiKeyFocused = true }
+                SecureField("Developer API Key", text: $apiKeyDraft, prompt: Text("Paste key (df_sk_…)")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 220).focused($apiKeyFocused)
+                    .onSubmit { guard og.busyMessage == nil, !apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty else { return }; og.saveApiKey(apiKeyDraft); apiKeyDraft = "" }
+                Button("Save Key") { og.saveApiKey(apiKeyDraft); apiKeyDraft = "" }.buttonStyle(.cloakProminent).controlSize(.small).disabled(og.busyMessage != nil || apiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             HStack(spacing: 8) {
-                Button("Sign in via Browser (/cli-auth)…") { og.openBrowserCliAuth() }
-                    .controlSize(.small)
-                    .disabled(og.busyMessage != nil || !(og.status?.allowedInCurrentProfile ?? true))
-                if og.isPrivateConfigured {
-                    Button("Disconnect", role: .destructive) { og.disconnectPrivate() }
-                        .controlSize(.small)
-                        .disabled(og.busyMessage != nil)
-                }
+                Button("Sign in via Browser (/cli-auth)…") { og.openBrowserCliAuth() }.controlSize(.small).disabled(og.busyMessage != nil || !(og.status?.allowedInCurrentProfile ?? true))
+                if og.isPrivateConfigured { Button("Disconnect", role: .destructive) { og.disconnectPrivate() }.controlSize(.small).disabled(og.busyMessage != nil) }
             }
         }
-        Section("Test Verified OHTTP Prompt") {
-            modelAndPromptControls(verifiedX402: false)
-        }
+        Section("Test Verified OHTTP Prompt") { modelAndPromptControls(verifiedX402: false) }
     }
 
     @ViewBuilder private var verifiedX402Sections: some View {

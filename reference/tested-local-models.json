@@ -19,6 +19,25 @@
     "evidence": "Batch #1 + Tool Calling verified on M4 Max 48 GB: 6/6 suites PASS (tool_calling_roundtrip 2.60 s), 0 loops, 12.91 GB measured peak unified footprint with DSpark MTP (~10.3 GB lean without MTP), RAM-only KV prefix cache. Text-only in current JANGH2 MLX bundle."
   },
   {
+    "id": "qwen4-35b-a3b-ud-q3",
+    "builtInModelName": "qwen4-35b-a3b-ud-q3",
+    "name": "Qwen4 35B-A3B (Vision · MoE)",
+    "role": "everyday",
+    "usedFor": "Frontier Apache-2.0 everyday chat, long-horizon agentic work, coding, and Photos Q&A (35B MoE / 3B active + SSD-streamed Engram n-gram table) on ≥32 GB Macs",
+    "repo": "Qwen/Qwen4-35B-A3B",
+    "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b12858 + libmtmd)",
+    "status": "verifiedDefault",
+    "downloadGB": 31.78,
+    "workingMemoryGB": 21.5,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 32,
+    "recommendedMinChipTier": 0,
+    "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
+    "evidence": "Qwen/Qwen4-35B-A3B (35B MoE / 3B active, hybrid Gated DeltaNet + QSA, native 1M-context architecture) packaged via Unsloth Dynamic v3.1 UD-Q3_K_XL (19.36 GB core + 899 MB F16 qwen3vl_merger vision projector + 11.52 GB SSD-streamed PLE/Engram n-gram shard via llama.cpp b12858 TENSOR_READ_LAZY). Keeps ~21.5 GB resident RAM on ≥32 GB Macs."
+  },
+  {
     "id": "inkling-mini-nano",
     "builtInModelName": "inkling-mini-nano",
     "name": "Inkling 2 Mini (Full Quality + Vision · DFlash 2)",

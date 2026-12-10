@@ -495,7 +495,7 @@ struct StartRow: View {
                         case .showModel?: Button(Fix.showModel.title, action: Fix.showModel)
                         case nil: EmptyView()
                         }
-                    case .paused, .ready: Button("Start") { supervisor.send(.start) }
+                    case .paused, .ready: Button("Start Tor") { supervisor.send(.start) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(AppSettings.standard.securityProfile == .localOnly)
                     case .preparing, .stopping, .running: ProgressView().controlSize(.small)
                     }
                 }

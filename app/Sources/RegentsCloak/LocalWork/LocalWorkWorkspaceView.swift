@@ -138,7 +138,10 @@ struct TaskmarketView: View {
                     Button("Open Connections…") { AppDelegate.current?.showSettings(on: .general) }.buttonStyle(.cloakPush).controlSize(.mini)
                 }
             } else if let reason = store.snap?.networkGate.reason {
-                Label(reason, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Label(reason, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    if store.snap?.config.requireTor == true && supervisor.torSocket == nil { Spacer(minLength: 8); TorControlButton(supervisor: supervisor, settings: settings) }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10).background(.bar.opacity(0.65))
@@ -469,6 +472,7 @@ struct TaskmarketView: View {
                         TextField("", text: $store.torPortText, prompt: Text("Tor SOCKS5 port (auto)")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 165).accessibilityIdentifier("cloak.taskmarket.torPortInput")
                         Button("Apply Port") { Task { await store.patchConfig(torSocksPort: UInt16(store.torPortText.trimmingCharacters(in: .whitespaces)), torSocksUnixPath: supervisor.torSocket) } }.buttonStyle(.cloakPush).controlSize(.small).fixedSize().accessibilityIdentifier("cloak.taskmarket.torPortApply")
                         StatusPill(supervisor.torSocket != nil ? "Cloak Tor Socket Up" : "Cloak Tor Off", supervisor.torSocket != nil ? .ready : .off)
+                        TorControlButton(supervisor: supervisor, settings: settings)
                     }
                     if let c = store.snap?.capabilities { TMFlowLayout(spacing: 6) { StatusPill("Browse/Prepare: \(c.browse)", .ready); StatusPill("Claim: \(c.claim)", .attention); StatusPill("Submit: \(c.submit)", .attention); StatusPill("Stake/Paid Bids: Disabled", .off); StatusPill("XMTP: Excluded", .off) } }
                     Divider()

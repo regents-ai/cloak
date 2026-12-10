@@ -2575,6 +2575,93 @@
           "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
         }
       ]
+    },
+    {
+      "name": "qwen4-35b-a3b-base",
+      "role": "Base provenance checkpoint for Qwen/Qwen4-35B-A3B (35B MoE / 3B active + 20B PLE/Engram n-gram table + native vision), supplying the official compatibility chat_template.jinja.",
+      "repo": "Qwen/Qwen4-35B-A3B",
+      "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+      "last_modified": "2026-12-08T06:25:25.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": null,
+      "library": "transformers",
+      "architectures": [
+        "Qwen4MoeForConditionalGeneration"
+      ],
+      "quantization": null,
+      "total_bytes": 11897,
+      "files": [
+        {
+          "path": "chat_template.jinja",
+          "remote_path": "tokenizer-compat/chat_template.jinja",
+          "size": 11897,
+          "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+        }
+      ]
+    },
+    {
+      "name": "qwen4-35b-a3b-ud-q3",
+      "role": "Everyday multimodal sparse MoE Local Llama answer model (35B / 3B active, Apache-2.0) from Qwen/Qwen4-35B-A3B via Unsloth Dynamic v3.1 UD-Q3_K_XL GGUF + F16 vision projector (qwen3vl_merger). Shard 2 holds the 11.52 GB PLE/Engram n-gram table streamed lazily from SSD via llama.cpp b12858 TENSOR_READ_LAZY (~21.5 GB resident RAM on >=32 GB Macs and >=24 GB VRAM GPUs).",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+      "only": [
+        "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+        "mmproj-F16.gguf"
+      ],
+      "vendor_files": {
+        "from": "qwen4-35b-a3b-base",
+        "paths": [
+          "tokenizer-compat/chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "answers": {
+        "label": "Qwen4 35B-A3B (Vision · MoE)",
+        "memory_gib": 20.0,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-12-08T06:25:25.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "Qwen/Qwen4-35B-A3B"
+      ],
+      "library": null,
+      "architectures": [
+        "Qwen4MoeForConditionalGeneration"
+      ],
+      "quantization": "UD-Q3_K_XL",
+      "total_bytes": 31780296857,
+      "files": [
+        {
+          "path": "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+          "remote_path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+          "size": 19360743520,
+          "sha256": "8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810"
+        },
+        {
+          "path": "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+          "remote_path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        },
+        {
+          "path": "mmproj-F16.gguf",
+          "size": 899283200,
+          "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"
+        },
+        {
+          "path": "chat_template.jinja",
+          "remote_path": "tokenizer-compat/chat_template.jinja",
+          "size": 11897,
+          "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+          "from": "qwen4-35b-a3b-base"
+        }
+      ]
     }
   ]
 }

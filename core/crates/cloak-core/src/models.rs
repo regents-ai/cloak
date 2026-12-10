@@ -111,6 +111,24 @@ fn validate_relative_model_path(rel: &str) -> Result<(), ModelError> { let path 
 pub fn default_models_dir(data_dir: &Path) -> PathBuf { data_dir.join("models") }
 pub fn scan_installed_models(models_dir: &Path, override_manifest: Option<&Path>) -> Result<Vec<InstalledModelStatus>, ModelError> {
     Ok(load_curated_catalog(override_manifest)?.into_iter().map(|spec| inspect_model_on_disk(models_dir, spec)).collect()) }
+pub fn scan_all_installed_models(models_dir: &Path, override_manifest: Option<&Path>) -> Result<Vec<InstalledModelStatus>, ModelError> {
+    let mut out = scan_installed_models(models_dir, override_manifest)?;
+    let seen: HashSet<String> = out.iter().map(|s| s.spec.manifest_name.clone()).collect();
+    let raw = match override_manifest { Some(p) if p.is_file() => fs::read_to_string(p)?, _ => EMBEDDED_MODELS_JSON.to_string() };
+    if let Ok(manifest) = serde_json::from_str::<RawManifest>(&raw) {
+        let by_name: HashMap<&str, &RawManifestModel> = manifest.models.iter().map(|m| (m.name.as_str(), m)).collect();
+        for e in manifest.models.iter().filter(|m| m.answers.is_some() && !seen.contains(&m.name) && models_dir.join(&m.name).is_dir()) {
+            if let Ok(files) = resolve_manifest_files(e, &by_name) {
+                let is_gguf = files.iter().any(ModelFileSpec::is_weights_gguf); let has_mmproj = files.iter().any(ModelFileSpec::is_mmproj);
+                let total_bytes = if e.total_bytes > 0 { e.total_bytes } else { files.iter().map(|f| f.size).sum() };
+                let a = e.answers.as_ref(); let spec = CatalogModelSpec { id: e.name.clone(), manifest_name: e.name.clone(),
+                    display_name: a.and_then(|x| x.label.clone()).unwrap_or_else(|| e.name.clone()), role: ModelRole::Everyday, role_title: "Everyday".into(),
+                    summary: e.role.clone(), repo: e.repo.clone(), revision: e.revision.clone(), license: e.license.clone().unwrap_or_else(|| "apache-2.0".into()),
+                    engine: e.engine.clone().unwrap_or_else(|| if is_gguf { "llama.cpp" } else { "mlx" }.into()), is_gguf, has_mmproj, total_bytes,
+                    memory_gib: a.and_then(|x| x.memory_gib).unwrap_or(10.0), context_tokens: a.and_then(|x| x.context_tokens).unwrap_or(19_456),
+                    files, unfiltered_lora: None, min_engine_build: e.min_engine_build, drafters: e.drafters.clone() };
+                out.push(inspect_model_on_disk(models_dir, spec));
+            } } } Ok(out) }
 pub fn installed_model_dir(models_dir: &Path, spec: &CatalogModelSpec) -> PathBuf { let primary = models_dir.join(&spec.id); let fallback = models_dir.join(&spec.manifest_name);
     if !primary.is_dir() && fallback.is_dir() { fallback } else { primary } }
 fn verify_all_files(dir: &Path, files: &[ModelFileSpec]) -> Result<(), ModelError> { for file in files { if !verify_file_sha256(&dir.join(&file.path), &file.sha256, file.size)? {
@@ -355,19 +373,25 @@ pub async fn check_model_updates(profile: SecurityProfile, installed: &[Installe
     if !matches!(profile, SecurityProfile::PrivateCloud) { return Err(ModelError::ProfileBlocked(format!("{profile:?} profile forbids clearnet HF model update checks."))); }
     let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(30))
         .user_agent("regents-cloak/0.10").build().map_err(|e| ModelError::Download { path: "updates".into(), detail: e.to_string() })?;
-    #[derive(Deserialize)] struct HfResp { #[serde(default)] siblings: Vec<HfSib> }
+    #[derive(Deserialize)] struct HfResp { #[serde(default)] sha: Option<String>, #[serde(default)] siblings: Vec<HfSib> }
     #[derive(Deserialize)] struct HfSib { rfilename: String, #[serde(default)] size: Option<u64>, #[serde(default)] lfs: Option<HfLfs> }
-    #[derive(Deserialize)] struct HfLfs { sha256: String, #[serde(default)] size: Option<u64> } let (mut cache, mut updates) = (HashMap::<String, Vec<HfSib>>::new(), Vec::new());
-    for st in installed.iter().filter(|m| m.installed) { for file in &st.spec.files { if !cache.contains_key(&file.source_repo) {
+    #[derive(Deserialize)] struct HfLfs { sha256: String, #[serde(default)] size: Option<u64> }
+    let (mut cache, mut updates) = (HashMap::<String, (Option<String>, Vec<HfSib>)>::new(), Vec::new());
+    for st in installed.iter().filter(|m| m.installed) { let before = updates.len();
+        for file in &st.spec.files { if !cache.contains_key(&file.source_repo) {
                 let url = format!("{}/api/models/{}?blobs=true", base_url.trim_end_matches('/'), file.source_repo);
                 let resp = client.get(&url).send().await.map_err(|e| ModelError::Download { path: file.source_repo.clone(), detail: e.to_string() })?;
                 if !resp.status().is_success() { return Err(ModelError::Download { path: file.source_repo.clone(), detail: format!("HTTP {}", resp.status()) }); }
                 let parsed: HfResp = resp.json().await.map_err(|e| ModelError::Download { path: file.source_repo.clone(), detail: e.to_string() })?;
-                cache.insert(file.source_repo.clone(), parsed.siblings); }
-            if let Some(sib) = cache.get(&file.source_repo).and_then(|s| s.iter().find(|x| x.rfilename == file.remote_path)) && let Some(lfs) = &sib.lfs {
+                cache.insert(file.source_repo.clone(), (parsed.sha, parsed.siblings)); }
+            if let Some((_, sibs)) = cache.get(&file.source_repo) && let Some(sib) = sibs.iter().find(|x| x.rfilename == file.remote_path) && let Some(lfs) = &sib.lfs {
                 let (inst, up) = (file.sha256.to_ascii_lowercase(), lfs.sha256.trim().to_ascii_lowercase()); let avail = up.len() == 64 && up != inst;
                 updates.push(ModelUpdateInfo { model_id: st.spec.id.clone(), repo: file.source_repo.clone(), file_path: file.path.clone(),
-                    installed_sha256: inst, upstream_sha256: up, update_available: avail, delta_bytes: if avail { lfs.size.or(sib.size).unwrap_or(file.size) } else { 0 }, }); } } }
+                    installed_sha256: inst, upstream_sha256: up, update_available: avail, delta_bytes: if avail { lfs.size.or(sib.size).unwrap_or(file.size) } else { 0 }, }); } }
+        if updates.len() == before && let Some((Some(up_sha), _)) = cache.get(&st.spec.repo) {
+            let (inst, up) = (st.spec.revision.to_ascii_lowercase(), up_sha.trim().to_ascii_lowercase()); let avail = up.len() == 40 && up != inst;
+            updates.push(ModelUpdateInfo { model_id: st.spec.id.clone(), repo: st.spec.repo.clone(), file_path: "revision".into(),
+                installed_sha256: inst, upstream_sha256: up, update_available: avail, delta_bytes: 0 }); } }
     Ok(updates) }
 fn model_family_key(id: &str) -> String { let low = id.to_ascii_lowercase(); ["inkling-mini-cyber", "inkling-2-mini", "qwen38", "qwen35", "qwen3", "smollm2"]
         .iter().find(|p| low.starts_with(**p)).map(|p| (*p).into()).unwrap_or_else(|| low.split('-').take(2).collect::<Vec<_>>().join("-")) }

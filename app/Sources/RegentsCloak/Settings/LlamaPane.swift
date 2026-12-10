@@ -10,6 +10,15 @@ struct LlamaPane: View {
     let downloads: [ModelDownload]
     let adapterDownloads: [String: ModelDownload]
     let rewording: Manifest.Model
+    enum UpdateCheckState: Equatable { case idle, upToDate, updatesAvailable(Int), failed(String) }
+    enum ListRefreshState: Equatable { case idle, upToDate, added(Int) }
+    struct PreviewState {
+        var checkingUpdates = false, updateState: UpdateCheckState = .idle
+        var refreshingList = false, listRefreshState: ListRefreshState = .idle
+        var newModelIDs: [String] = []
+    }
+    var preview: PreviewState? = nil
+
     @State private var discovered: [DiscoveredLocalModel] = []
     @State private var scanningServers = false
     @State private var lastScannedAt: Date?
@@ -17,12 +26,19 @@ struct LlamaPane: View {
     @State private var ggufBadges: [String: [String]] = [:]
     @State private var updatesByModel: [String: ModelUpdateInfo] = [:]
     @State private var checkingUpdates = false
+    @State private var updateCheckState: UpdateCheckState = .idle
+    @State private var refreshingList = false
+    @State private var listRefreshState: ListRefreshState = .idle
+    @State private var newlyAddedModelIDs: [String] = []
+    @State private var extraMatrixModels: [EvaluatedMatrixModelDTO] = []
+    @State private var baselineMatrixModelIDs: Set<String> = []
     @State private var overridesReport: UserModelOverridesReport?
     @State private var freeDiskBytes: UInt64? = MacHardwareProfile.availableDiskBytes(at: Launch.layout.support)
     @State private var matrixResolution: MachineMatrixResolutionDTO?
     @ScaledMetric(relativeTo: .body) private var roleSymbolWidth: CGFloat = 16
+    private static let featuredAvailableTopID = "qwen4-35b-a3b-ud-q3"
 
-    private static func ranked(_ models: [ModelDownload]) -> [ModelDownload] {
+    private static func ranked(_ models: [ModelDownload], prioritizeFeatured: Bool = false) -> [ModelDownload] {
         func statusRank(_ s: TestedModelRecord.QualificationStatus?) -> Int {
             switch s { case .verifiedDefault: 0; case .verifiedAlternative: 1; case .evaluationCandidate: 2; case .experimentalEngine: 3; case nil: 4 }
         }
@@ -31,6 +47,10 @@ struct LlamaPane: View {
         }
         return models.sorted { l, r in
             if l.fits != r.fits { return l.fits }
+            if prioritizeFeatured && l.fits && r.fits {
+                let lf = l.model.name == featuredAvailableTopID, rf = r.model.name == featuredAvailableTopID
+                if lf != rf { return lf }
+            }
             let lr = LocalModelCatalog.builtInRecord(for: l.model.name), rr = LocalModelCatalog.builtInRecord(for: r.model.name)
             if statusRank(lr?.status) != statusRank(rr?.status) { return statusRank(lr?.status) < statusRank(rr?.status) }
             if roleRank(lr?.role) != roleRank(rr?.role) { return roleRank(lr?.role) < roleRank(rr?.role) }
@@ -63,7 +83,14 @@ struct LlamaPane: View {
             tasksSection(hardware: hardware, chipTier: chipTier, chatDownloads: chatDownloads, externalSelection: externalSelection, chosenBuiltIn: chosenBuiltIn)
             let pinnedSet = Set(settings.pinnedLocalModels)
             let installedModels = chatDownloads.filter { $0.state == .installed }
-            let availableModels = chatDownloads.filter { $0.state != .installed }
+            let availableModels = Self.ranked(chatDownloads.filter { $0.state != .installed }, prioritizeFeatured: true)
+            let effCheckingUpdates = preview?.checkingUpdates ?? checkingUpdates
+            let effUpdateState = preview?.updateState ?? updateCheckState
+            let effRefreshingList = preview?.refreshingList ?? refreshingList
+            let effListRefreshState = preview?.listRefreshState ?? listRefreshState
+            let effNewIDs = preview?.newModelIDs ?? newlyAddedModelIDs
+            let newSet = Set(effNewIDs)
+            let currentVersion = "v\(Launch.manifest.release)"
 
             Section {
                 if installedModels.isEmpty {
@@ -72,17 +99,9 @@ struct LlamaPane: View {
                 } else {
                     let pinnedInstalled = installedModels.filter { pinnedSet.contains($0.model.name) }
                     let otherInstalled = installedModels.filter { !pinnedSet.contains($0.model.name) }
-                    ForEach(pinnedInstalled, id: \.model.name) { download in
-                        ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: true, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
-                            settings.selectExternalLocal(nil); settings.answerModel = download.model.name
-                        }
-                    }
+                    ForEach(pinnedInstalled, id: \.model.name) { modelRow($0, chosenBuiltIn: chosenBuiltIn, externalSelection: externalSelection, best: best, pinned: true, isNew: false) }
                     if !pinnedInstalled.isEmpty && !otherInstalled.isEmpty { Divider().opacity(0.45) }
-                    ForEach(otherInstalled, id: \.model.name) { download in
-                        ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: false, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
-                            settings.selectExternalLocal(nil); settings.answerModel = download.model.name
-                        }
-                    }
+                    ForEach(otherInstalled, id: \.model.name) { modelRow($0, chosenBuiltIn: chosenBuiltIn, externalSelection: externalSelection, best: best, pinned: false, isNew: false) }
                 }
             } header: {
                 HStack(spacing: 6) {
@@ -92,35 +111,73 @@ struct LlamaPane: View {
                             .padding(.horizontal, 6).padding(.vertical, 1).background(Color.primary.opacity(0.06), in: Capsule())
                     }
                     InfoButton("About Model", hint: bullets.joined(separator: " ")) { BulletNote("Local Models", bullets: bullets) }
-                    Spacer()
+                    Spacer(minLength: 6)
+                    if effCheckingUpdates {
+                        HStack(spacing: 4) { ProgressView().controlSize(.mini); Text("Checking…").font(.caption).foregroundStyle(.secondary) }
+                    } else if effUpdateState == .upToDate {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(.green)
+                            Text("You're up to date").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else if case .updatesAvailable(let count) = effUpdateState {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.down.circle.fill").font(.caption2).foregroundStyle(.orange)
+                            Text(count == 1 ? "Updates available" : "Updates available (\(count))").font(.caption.weight(.medium)).foregroundStyle(.orange)
+                        }
+                    } else if case .failed(let msg) = effUpdateState {
+                        Text("Check failed").font(.caption).foregroundStyle(.orange).tip(msg)
+                    }
+                    Text(currentVersion).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+                        .tip("Cloak \(currentVersion)\(matrixResolution.map { " · Catalog \($0.matrixRevision)" } ?? "")")
                     if settings.securityProfile != .localOnly {
-                        Button(checkingUpdates ? "Checking…" : "Check Updates") { checkModelUpdates() }.buttonStyle(.borderless).font(.caption).disabled(checkingUpdates)
+                        Button("Check Updates") { checkModelUpdates(manual: true) }
+                            .buttonStyle(.borderless).font(.caption).disabled(effCheckingUpdates || settings.offlineSessionEnforced)
+                            .tip(settings.offlineSessionEnforced ? "Paused while Strict Offline Session is on." : "Check Hugging Face for newer weights for your installed models.")
                     }
                 }
             }
 
-            if !availableModels.isEmpty {
+            if !availableModels.isEmpty || !extraMatrixModels.isEmpty {
+                let newlyAddedDownloads = effNewIDs.compactMap { id in availableModels.first { $0.model.name == id } }
+                let pinnedAvailable = availableModels.filter { !newSet.contains($0.model.name) && pinnedSet.contains($0.model.name) }
+                let otherAvailable = availableModels.filter { !newSet.contains($0.model.name) && !pinnedSet.contains($0.model.name) }
                 Section {
-                    let pinnedAvailable = availableModels.filter { pinnedSet.contains($0.model.name) }
-                    let otherAvailable = availableModels.filter { !pinnedSet.contains($0.model.name) }
-                    ForEach(pinnedAvailable, id: \.model.name) { download in
-                        ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: true, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
-                            settings.selectExternalLocal(nil); settings.answerModel = download.model.name
-                        }
+                    ForEach(extraMatrixModels) { entry in
+                        NewMatrixModelRow(entry: entry).transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
                     }
+                    ForEach(newlyAddedDownloads, id: \.model.name) { download in
+                        modelRow(download, chosenBuiltIn: chosenBuiltIn, externalSelection: externalSelection, best: best, pinned: pinnedSet.contains(download.model.name), isNew: true)
+                            .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
+                    }
+                    if (!extraMatrixModels.isEmpty || !newlyAddedDownloads.isEmpty) && (!pinnedAvailable.isEmpty || !otherAvailable.isEmpty) { Divider().opacity(0.45) }
+                    ForEach(pinnedAvailable, id: \.model.name) { modelRow($0, chosenBuiltIn: chosenBuiltIn, externalSelection: externalSelection, best: best, pinned: true, isNew: false) }
                     if !pinnedAvailable.isEmpty && !otherAvailable.isEmpty { Divider().opacity(0.45) }
-                    ForEach(otherAvailable, id: \.model.name) { download in
-                        ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: false, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
-                            settings.selectExternalLocal(nil); settings.answerModel = download.model.name
-                        }
-                    }
+                    ForEach(otherAvailable, id: \.model.name) { modelRow($0, chosenBuiltIn: chosenBuiltIn, externalSelection: externalSelection, best: best, pinned: false, isNew: false) }
                 } header: {
                     HStack(spacing: 6) {
                         Text("Available to Install")
-                        Text("\(availableModels.count)").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                        Text("\(availableModels.count + extraMatrixModels.count)").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
                             .padding(.horizontal, 6).padding(.vertical, 1).background(Color.primary.opacity(0.06), in: Capsule())
-                        Spacer()
-                        Text("Ranked for \(hardware.summaryBadge)").font(.caption2).foregroundStyle(.secondary)
+                        Button { refreshAvailableList() } label: {
+                            HStack(spacing: 4) {
+                                if effRefreshingList { ProgressView().controlSize(.mini); Text("Refreshing…") }
+                                else { Image(systemName: "arrow.clockwise").font(.caption2); Text("Refresh List") }
+                            }
+                        }
+                        .buttonStyle(.borderless).font(.caption).disabled(effRefreshingList)
+                        .tip("Check for newly approved models compatible with this Mac.")
+                        if !effRefreshingList {
+                            if effListRefreshState == .upToDate {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(.green)
+                                    Text("Up to date").font(.caption).foregroundStyle(.secondary)
+                                }
+                            } else if case .added(let count) = effListRefreshState {
+                                Text("+\(count) new").font(.caption.weight(.medium)).foregroundStyle(.tint)
+                            }
+                        }
+                        Spacer(minLength: 6)
+                        Text("Ranked for \(hardware.summaryBadge)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                 } footer: {
                     HStack(spacing: 4) {
@@ -158,7 +215,7 @@ struct LlamaPane: View {
             }
             userOverridesSection
         }
-        .onAppear { refresh(); refreshMatrix(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides(); if settings.securityProfile != .localOnly { checkModelUpdates() } }
+        .onAppear { refresh(); refreshMatrix(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides(); if settings.securityProfile == .privateCloud && !settings.offlineSessionEnforced { checkModelUpdates(manual: false) } }
         .onReturn { refresh(); refreshMatrix(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides() }
         .onChange(of: downloads.map(\.state)) { refresh(); inspectInstalledGGUFs() }
     }
@@ -189,7 +246,7 @@ struct LlamaPane: View {
             }.padding(.vertical, 2)
 
             ForEach([LocalModelRole.everyday, .fastSmall, .codingTools]) { role in
-                if let rec = LocalModelCatalog.recommended(for: role, memoryGiB: hardware.memoryGiB, chipTier: chipTier, chipGeneration: hardware.generation) {
+                ForEach(LocalModelCatalog.recommendedList(for: role, memoryGiB: hardware.memoryGiB, chipTier: chipTier, chipGeneration: hardware.generation)) { rec in
                     let matching = rec.builtInModelName.flatMap { name in chatDownloads.first { $0.model.name == name } }
                     let isSelected = externalSelection == nil && matching?.model.name == chosenBuiltIn
                     HStack(alignment: .top, spacing: 8) {
@@ -376,14 +433,63 @@ struct LlamaPane: View {
             let result = found; await MainActor.run { ggufBadges = result }
         }
     }
-    private func checkModelUpdates() {
-        guard settings.securityProfile != .localOnly, !checkingUpdates else { return }
-        let profile = settings.securityProfile.rawValue, modelsDir = Launch.layout.support.appending(path: "models").path
+    private func modelRow(_ download: ModelDownload, chosenBuiltIn: String?, externalSelection: AppSettings.ExternalLocalSelection?, best: String?, pinned: Bool, isNew: Bool) -> some View {
+        ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: pinned, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name], isNew: isNew) {
+            settings.selectExternalLocal(nil); settings.answerModel = download.model.name
+        }
+    }
+    private func checkModelUpdates(manual: Bool) {
+        guard settings.securityProfile != .localOnly, !settings.offlineSessionEnforced, !checkingUpdates else { return }
+        if settings.securityProfile == .anonCloud { updateCheckState = .failed("Model update checks pause in Anon-only mode."); return }
+        let profile = settings.securityProfile.rawValue, modelsDir = Launch.layout.support.appending(path: "models").path, started = ContinuousClock.now
         checkingUpdates = true
         Task.detached(priority: .utility) {
-            let list = (try? CloakFFI.checkModelUpdates(profile: profile, modelsDir: modelsDir)) ?? []
-            let result = Dictionary(uniqueKeysWithValues: list.filter(\.updateAvailable).map { ($0.modelId, $0) })
-            await MainActor.run { updatesByModel = result; checkingUpdates = false }
+            let outcome: Result<[ModelUpdateInfo], Error> = Result { try CloakFFI.checkModelUpdates(profile: profile, modelsDir: modelsDir) }
+            if manual {
+                let elapsed = started.duration(to: .now)
+                if elapsed < .milliseconds(450) { try? await Task.sleep(for: .milliseconds(450) - elapsed) }
+            }
+            await MainActor.run {
+                switch outcome {
+                case .success(let list):
+                    let avail = Dictionary(uniqueKeysWithValues: list.filter(\.updateAvailable).map { ($0.modelId, $0) })
+                    updatesByModel = avail; updateCheckState = avail.isEmpty ? .upToDate : .updatesAvailable(avail.count)
+                case .failure(let err): updateCheckState = .failed(err.localizedDescription)
+                }
+                checkingUpdates = false
+            }
+        }
+    }
+    private func refreshAvailableList() {
+        guard !refreshingList else { return }
+        refresh(); loadUserOverrides()
+        let hw = MacHardwareProfile.current, tier: UInt8 = switch hw.tier { case .base: 0; case .pro: 1; case .max: 2; case .ultra: 3 }
+        let diskGiB = freeDiskBytes.map { UInt32(min($0 / 1_000_000_000, UInt64(UInt32.max))) }, dir = Launch.layout.support.path
+        let profile = settings.securityProfile.rawValue, offline = settings.offlineSessionEnforced, started = ContinuousClock.now
+        let known = Array(baselineMatrixModelIDs.union(downloads.map(\.model.name)).union(extraMatrixModels.map(\.model.id)))
+        let builtInNames = Set(downloads.map(\.model.name))
+        refreshingList = true
+        Task.detached(priority: .utility) {
+            let res = try? CloakFFI.refreshModelMatrix(dataDir: dir, profile: profile, offlineSession: offline, platform: "macos", ramGiB: UInt32(hw.memoryGiB), backend: "metal", chipTier: tier, freeDiskGiB: diskGiB, knownModelIds: known)
+            let elapsed = started.duration(to: .now)
+            if elapsed < .milliseconds(450) { try? await Task.sleep(for: .milliseconds(450) - elapsed) }
+            await MainActor.run {
+                if let res {
+                    matrixResolution = res.resolution
+                    baselineMatrixModelIDs.formUnion(res.resolution.allowedModels.map(\.model.id))
+                    let addedSet = Set(res.addedModelIds)
+                    let newBuiltIn = res.addedModelIds.filter { builtInNames.contains($0) && !newlyAddedModelIDs.contains($0) }
+                    let existingExtra = Set(extraMatrixModels.map(\.model.id))
+                    let newExtra = res.resolution.allowedModels.filter { addedSet.contains($0.model.id) && !builtInNames.contains($0.model.id) && ($0.model.builtInModelName.map { !builtInNames.contains($0) } ?? true) && !existingExtra.contains($0.model.id) }
+                    let totalNew = newBuiltIn.count + newExtra.count
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) {
+                        if !newBuiltIn.isEmpty { newlyAddedModelIDs.insert(contentsOf: newBuiltIn, at: 0) }
+                        if !newExtra.isEmpty { extraMatrixModels.insert(contentsOf: newExtra, at: 0) }
+                        listRefreshState = totalNew > 0 ? .added(totalNew) : .upToDate
+                    }
+                } else { listRefreshState = .upToDate }
+                refreshingList = false
+            }
         }
     }
     private func loadUserOverrides() { overridesReport = try? CloakFFI.loadUserModelOverrides() }
@@ -401,7 +507,7 @@ struct LlamaPane: View {
     private func refreshMatrix() {
         let hw = MacHardwareProfile.current, tier: UInt8 = switch hw.tier { case .base: 0; case .pro: 1; case .max: 2; case .ultra: 3 }
         let diskGiB = freeDiskBytes.map { UInt32(min($0 / 1_000_000_000, UInt64(UInt32.max))) }, dir = Launch.layout.support.path
-        Task.detached(priority: .utility) { let res = try? CloakFFI.resolveModelMatrix(dataDir: dir, platform: "macos", ramGiB: UInt32(hw.memoryGiB), backend: "metal", chipTier: tier, freeDiskGiB: diskGiB); await MainActor.run { matrixResolution = res } }
+        Task.detached(priority: .utility) { let res = try? CloakFFI.resolveModelMatrix(dataDir: dir, platform: "macos", ramGiB: UInt32(hw.memoryGiB), backend: "metal", chipTier: tier, freeDiskGiB: diskGiB); await MainActor.run { matrixResolution = res; if let res { baselineMatrixModelIDs.formUnion(res.allowedModels.map(\.model.id)) } } }
     }
     private static func statusPill(_ status: TestedModelRecord.QualificationStatus) -> StatusPill {
         let tone: Tone = switch status { case .verifiedDefault, .verifiedAlternative: .ready; case .evaluationCandidate: .off; case .experimentalEngine: .attention }
@@ -437,5 +543,33 @@ private struct UnfilteredAdapterSection: View {
         } header: { Text("Behavior") } footer: {
             Text("An optional \(size) uncensored add-on from [Hugging Face](\(repoURL.absoluteString)). It stops refusals, with about 1.5% lower accuracy.")
         }
+    }
+}
+
+private struct NewMatrixModelRow: View {
+    let entry: EvaluatedMatrixModelDTO
+    var body: some View {
+        let m = entry.model
+        LabeledContent {
+            HStack(spacing: 4) {
+                Text(String(format: "%.1f GB", m.downloadGB)).monospacedDigit().foregroundStyle(.secondary).padding(.trailing, 4)
+                if let url = URL(string: "https://huggingface.co/\(m.repo)") {
+                    SymbolButton("Open on Hugging Face", symbol: "arrow.up.right.square") { NSWorkspace.shared.open(url) }.overhanging()
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(m.displayName)
+                    Text("NEW").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 5).padding(.vertical, 1.5).background(Color.accentColor, in: Capsule()).fixedSize()
+                    InfoButton(m.displayName, note: "\(m.runtime) · \(m.license) · rev \(m.revision.prefix(8))\n\n\(m.summary)")
+                }
+                Text("\(entry.fitNote) · \(m.contextTokens / 1000)K ctx").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.65), lineWidth: 1))
     }
 }

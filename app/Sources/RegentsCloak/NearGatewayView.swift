@@ -260,7 +260,11 @@ struct NearGatewayInsightsView: View {
                     case .tenMinutes: "Checks hardware unless verified within 10 minutes."
                     case .oneHour: "Checks hardware unless verified within 1 hour."
                     }
-                    HStack(spacing: 6) { StatusPill("Not checked", .off); Text(mode.route == nil ? "Start Cloak to check over Tor, or turn off Tor for NEAR in Settings." : freshness).font(.caption).foregroundStyle(.secondary) }
+                    if mode.route == nil && chat.settings.nearTor {
+                        InlineStartTorBanner(message: "Start Tor to check hardware over Tor, or turn off Tor for NEAR in Settings.", settings: chat.settings)
+                    } else {
+                        HStack(spacing: 6) { StatusPill("Not checked", .off); Text(mode.route == nil ? "Start Tor to check over Tor, or turn off Tor for NEAR in Settings." : freshness).font(.caption).foregroundStyle(.secondary) }
+                    }
                 }
             }
         }

@@ -120,7 +120,7 @@ struct TrustProofsSheet: View {
                         if supervisor.phase.state == .preparing {
                             HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Starting…").font(.caption).foregroundStyle(.secondary) }
                         } else {
-                            Button("Start Tor") { _ = supervisor.send(.start) }.controlSize(.small)
+                            Button("Start Tor") { _ = supervisor.send(.start) }.controlSize(.small).disabled(AppSettings.standard.securityProfile == .localOnly)
                         }
                     } else {
                         Button(near.checking != nil ? "Checking…" : "Check Now") { Task { await near.check(fresh: true) } }
