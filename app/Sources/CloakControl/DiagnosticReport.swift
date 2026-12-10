@@ -58,14 +58,14 @@ public enum DiagnosticReport {
     }
 
     private static func isDevOrScratchCrash(_ raw: String) -> Bool {
-        if raw.contains("sh.regents.cloak.dev") || raw.contains("Cloak Dev.app") { return true }
+        if raw.contains("sh.regents.cloak.dev") || raw.contains("Cloak Dev") { return true }
         guard let newline = raw.firstIndex(of: "\n"),
               let data = raw[raw.index(after: newline)...].data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
         let procPath = (json["procPath"] as? String) ?? ""
         let bundleID = (json["bundleInfo"] as? [String: Any])?["CFBundleIdentifier"] as? String
-        return bundleID == "sh.regents.cloak.dev" || procPath.contains("/scratch/") || procPath.contains("Cloak Dev.app")
+        return Places.isDevBundleIdentifier(bundleID) || procPath.contains("/scratch/") || procPath.contains("Cloak Dev")
     }
 
     @concurrent

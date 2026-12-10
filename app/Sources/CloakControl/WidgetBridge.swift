@@ -106,7 +106,7 @@ public enum WidgetBridge {
         }
     }
 
-    public static var urlScheme: String { Bundle.main.bundleIdentifier == "sh.regents.cloak.dev" ? "cloak-dev" : "cloak" }
+    public static var urlScheme: String { Places.isDev ? "cloak-dev" : "cloak" }
     public static func ensureURLToken() { _ = urlToken() }
     private static func urlToken() -> String {
         if let s = defaults.string(forKey: urlTokenKey), s.count >= 32 { return s }

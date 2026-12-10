@@ -53,6 +53,7 @@ Run every applicable gate before pushing to `main`:
 ## Git, CI & Release Coordination
 
 - **Worktrees:** Never edit the primary checkout directly when working in parallel; use dedicated git worktrees under `<workspace>/worktrees/cloak/`.
+- **Cloak Dev builds (`Cloak Dev <Letter>.app`):** Every agent-built macOS dev app MUST carry a single uppercase letter label (`A`–`Z`) via `./app/build.sh dev <Letter>` (or `CLOAK_DEV_LABEL=<Letter> ./app/build.sh dev`), producing `Cloak Dev <Letter>.app` (`CFBundleDisplayName` = `Cloak Dev <Letter>`, `CFBundleIdentifier` = `sh.regents.cloak.dev.<letter>`). Check `/Applications/Cloak Dev*.app` to reuse your own lane's letter or pick the next unused letter, remove the worktree copy (`app/build/Cloak Dev*.app`) after installing to `/Applications/` so Spotlight never shows duplicate icons, never install an unlabeled `Cloak Dev.app`, never touch `/Applications/Cloak.app` or another agent's letter, and report your letter to the user.
 - **Commits & Changelog:** Commit concise, scoped changes with a clear why, update `CHANGELOG.md` for user-visible changes, and push cleanly to `origin/main` once local gates pass.
 - **CI discipline (zero tight loops):** Never run `gh run watch` loops or tight polling scripts. Use sparse one-shot `gh run list` / `gh run view` checks (and note workflows use `concurrency: cancel-in-progress: true` per ref — avoid stomping an active release commit's CI).
 - **Release ownership:**

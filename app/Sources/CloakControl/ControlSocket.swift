@@ -15,10 +15,18 @@ public enum Places {
         return bundle.hasPrefix(preview + ".") ? String(bundle.dropFirst(preview.count)) : nil
     }()
     public static let isWalletPreview = walletPreviewSuffix != nil
+    public static func devLabel(for bundleIdentifier: String?) -> String? {
+        guard let id = bundleIdentifier, id.hasPrefix("sh.regents.cloak.dev.") else { return nil }
+        let tail = id.dropFirst("sh.regents.cloak.dev.".count)
+        guard tail.count == 1, let ch = tail.first, ch.isASCII, ch.isLetter else { return nil }
+        return String(ch).uppercased()
+    }
+    public static let devLabel: String? = devLabel(for: Bundle.main.bundleIdentifier)
+    public static var devDisplayName: String { devLabel.map { "Cloak Dev \($0)" } ?? "Cloak Dev" }
     public static let isDev: Bool = {
         isDevBundleIdentifier(Bundle.main.bundleIdentifier)
             || ProcessInfo.processInfo.environment["CLOAK_DEV"] == "1"
-            || Bundle.main.bundleURL.path.contains("/Cloak Dev.app")
+            || Bundle.main.bundleURL.lastPathComponent.hasPrefix("Cloak Dev")
     }()
 
     public static let support: URL = {

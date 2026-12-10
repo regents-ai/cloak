@@ -9,11 +9,17 @@ struct LocalLibraryTests {
     @Test("Places.isDevBundleIdentifier recognizes dev flavors and excludes production")
     func devBundleIdentifiers() {
         #expect(Places.isDevBundleIdentifier("sh.regents.cloak.dev"))
+        #expect(Places.isDevBundleIdentifier("sh.regents.cloak.dev.a"))
         #expect(Places.isDevBundleIdentifier("sh.regents.cloak.dev.library"))
         #expect(Places.isDevBundleIdentifier("sh.regents.cloak.dev.wallet-preview"))
         #expect(!Places.isDevBundleIdentifier("sh.regents.cloak"))
         #expect(!Places.isDevBundleIdentifier("sh.regents.cloak.development"))
         #expect(!Places.isDevBundleIdentifier(nil))
+        #expect(Places.devLabel(for: "sh.regents.cloak.dev.a") == "A")
+        #expect(Places.devLabel(for: "sh.regents.cloak.dev.z") == "Z")
+        #expect(Places.devLabel(for: "sh.regents.cloak.dev") == nil)
+        #expect(Places.devLabel(for: "sh.regents.cloak.dev.wallet-preview") == nil)
+        #expect(Places.devLabel(for: "sh.regents.cloak") == nil)
     }
     @Test("LocalFolderRAGIndex indexes .md/.txt/.pdf, excludes .env secrets, and prunes removed folders")
     func indexingSearchCitationsAndFolderRemoval() throws {

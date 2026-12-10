@@ -21,12 +21,13 @@
 #     app/build.sh                  builds slim Cloak.app (~35 MB DMG) + SHA-256-pinned on-demand runtime packs
 #     app/build.sh full             builds self-contained full Cloak.app (bundles guest VM + vMLX)
 #     app/build.sh no-darkbloom     builds without Darkbloom's window
-#     app/build.sh dev              builds isolated Cloak Dev.app (sh.regents.cloak.dev, full by default)
-#     app/build.sh dev slim         builds isolated slim Cloak Dev.app + local runtime packs
+#     app/build.sh dev [A-Z]        builds isolated Cloak Dev[ A-Z].app (sh.regents.cloak.dev[.<letter>], full by default)
+#     app/build.sh dev [A-Z] slim   builds isolated slim Cloak Dev[ A-Z].app + local runtime packs
 set -eu
 cd "$(dirname "$0")/.."
 
 dev=""
+dev_label="${CLOAK_DEV_LABEL:-}"
 pack_mode=""
 darkbloom="-Xswiftc -DDARKBLOOM"
 for arg in "$@"; do
@@ -36,12 +37,20 @@ for arg in "$@"; do
 	dev) dev="1" ;;
 	slim) pack_mode="slim" ;;
 	full) pack_mode="full" ;;
+	[A-Za-z]) dev_label="$(printf '%s' "$arg" | tr '[:lower:]' '[:upper:]')" ;;
 	*)
-		echo "usage: app/build.sh [dev] [slim|full] [no-darkbloom]" >&2
+		echo "usage: app/build.sh [dev [A-Z]] [slim|full] [no-darkbloom]" >&2
 		exit 2
 		;;
 	esac
 done
+if [ -n "$dev_label" ]; then
+	dev_label=$(printf '%s' "$dev_label" | tr '[:lower:]' '[:upper:]')
+	case "$dev_label" in
+	[A-Z]) ;;
+	*) echo "error: dev label must be a single letter A-Z (got '$dev_label')" >&2; exit 2 ;;
+	esac
+fi
 
 # Production builds default to slim (on-demand SHA-256-pinned runtime packs);
 # local dev builds default to full unless `slim` is explicitly requested.
@@ -102,7 +111,15 @@ lockf /tmp/cloak-build.lock nice -n 10 env CLOAK_FFI_PROFILE=release swift build
 bin=$(CLOAK_FFI_PROFILE=release swift build --package-path app -c release --show-bin-path)
 
 if [ -n "$dev" ]; then
-	app="app/build/Cloak Dev.app"
+	if [ -n "$dev_label" ]; then
+		dev_label_lower=$(printf '%s' "$dev_label" | tr '[:upper:]' '[:lower:]')
+		dev_display="Cloak Dev $dev_label"
+		dev_bundle_id="sh.regents.cloak.dev.$dev_label_lower"
+	else
+		dev_display="Cloak Dev"
+		dev_bundle_id="sh.regents.cloak.dev"
+	fi
+	app="app/build/$dev_display.app"
 else
 	app="app/build/Cloak.app"
 fi
@@ -189,10 +206,10 @@ version=$(git rev-list --count HEAD)
 release=$(plutil -extract release raw app/release.json)
 sed -e "s/RELEASE/$release/" -e "s/BUILD/$version/" app/Info.plist > "$app/Contents/Info.plist"
 if [ -n "$dev" ]; then
-	plutil -replace CFBundleIdentifier -string "sh.regents.cloak.dev" "$app/Contents/Info.plist"
-	plutil -replace CFBundleDisplayName -string "Cloak Dev" "$app/Contents/Info.plist"
-	plutil -replace CFBundleName -string "Cloak Dev" "$app/Contents/Info.plist"
-	plutil -replace CFBundleURLTypes.0.CFBundleURLName -string "sh.regents.cloak.dev.action" "$app/Contents/Info.plist"
+	plutil -replace CFBundleIdentifier -string "$dev_bundle_id" "$app/Contents/Info.plist"
+	plutil -replace CFBundleDisplayName -string "$dev_display" "$app/Contents/Info.plist"
+	plutil -replace CFBundleName -string "$dev_display" "$app/Contents/Info.plist"
+	plutil -replace CFBundleURLTypes.0.CFBundleURLName -string "${dev_bundle_id}.action" "$app/Contents/Info.plist"
 	plutil -replace CFBundleURLTypes.0.CFBundleURLSchemes -json '["cloak-dev"]' "$app/Contents/Info.plist"
 else
 	plutil -insert SUFeedURL -string "$(plutil -extract update_feed raw app/release.json)" "$app/Contents/Info.plist"
