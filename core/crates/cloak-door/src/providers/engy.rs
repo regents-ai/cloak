@@ -31,10 +31,14 @@ impl OpenAiCompatHooks for EngyHooks {
     }
     fn prepare_chat_body(&self, body: &mut Value) -> Result<(), DoorFailure> {
         if let Some(obj) = body.as_object_mut() {
-            if self.require_zdr { obj.insert("zdr".into(), json!(true)); }
             let regions: Vec<String> = self.allowed_regions.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
-            if !regions.is_empty() { obj.insert("regions".into(), json!(regions)); }
-            if self.request_toploc { obj.insert("toploc".into(), json!(true)); }
+            if self.require_zdr || !regions.is_empty() || self.request_toploc {
+                let mut prov = obj.get("provider").and_then(Value::as_object).cloned().unwrap_or_default();
+                if self.require_zdr { prov.insert("zdr".into(), json!(true)); }
+                if !regions.is_empty() { prov.insert("regions".into(), json!(regions)); }
+                if self.request_toploc { prov.insert("require_proof".into(), json!(true)); }
+                obj.insert("provider".into(), Value::Object(prov));
+            }
         }
         Ok(())
     }
@@ -71,6 +75,10 @@ mod tests {
         let hdrs = hooks.extra_headers();
         assert_eq!((hdrs.get("x-engy-zdr").map(String::as_str), hdrs.get("x-engy-regions").map(String::as_str), hdrs.get("x-engy-proof").map(String::as_str)),
             (Some("true"), Some("eu-west"), Some("toploc")));
+        let mut body = json!({"model": "deepseek-ai/DeepSeek-V3", "messages": []});
+        hooks.prepare_chat_body(&mut body).unwrap();
+        assert_eq!((&body["provider"]["zdr"], &body["provider"]["regions"], &body["provider"]["require_proof"]),
+            (&json!(true), &json!(["eu-west"]), &json!(true)));
         let err = hooks.map_http_error(503, b"no worker in eu-west");
         assert_eq!(err.code, "engy_no_eligible_worker");
         assert!(crate::hold::nothing_charged(&err));

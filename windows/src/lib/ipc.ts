@@ -54,7 +54,7 @@ export const cloakIpc = {
     listConnectedApps: r0<T.ConnectedAppDto[]>(), getPinnedApps: r0<T.PinnedAppDto[]>(), listRecentActivity: r0<T.ActivityEntryDto[]>(),
     ranAgentChats: r0<string[]>(), readChats: r0<SavedChats>(), prepareForUpdate: r0<void>(), toggleQuickBar: r0<void>(), toggleCommandWheel: r0<void>(), previewTripwireHud: r0<void>(),
     discoverLocalServers: r0<T.DiscoveredLocalServerDto[]>(), listRagFolders: r0<T.RagFolderDto[]>(), getRagIndexSize: r0<T.RagIndexSize>(), clearRagIndex: r0<T.RagIndexSize>(),
-    getProviderCredentialsStatus: r0<T.ProviderCredentialsStatusDto>(), listProviderDefinitions: r0<T.ProviderDefinitionDto[]>(), testVeniceConnection: r0<T.VeniceConnectionCheckDto>(), listVaultWallets: r0<T.VaultWalletDto[]>(),
+    getProviderCredentialsStatus: r0<T.ProviderCredentialsStatusDto>(), listProviderDefinitions: r0<T.ProviderDefinitionDto[]>(), getProviderPrivacyTaxonomy: r0<T.EvaluatedPrivacyTaxonomyDto>(), testVeniceConnection: r0<T.VeniceConnectionCheckDto>(), listVaultWallets: r0<T.VaultWalletDto[]>(),
     getWalletBalances: r0<T.ChainBalanceSummaryDto>(), listBridgeTransfers: r0<T.BridgeTransferRecordDto[]>(), listGgufCatalog: r0<T.GgufCatalogSnapshotDto>(),
     getLocalModelsEnhanced: r0<T.LocalModelsEnhancedDto>(), checkLocalModelUpdates: r0<T.ModelUpdateInfoDto[]>(), resolveModelMatrix: r0<T.MachineMatrixResolutionDto>(), openUserModelOverrides: r0<T.UserModelOverridesReportDto>(),
     listPinnedModelArtifacts: r0<T.PinnedArtifactStoreDto>(),

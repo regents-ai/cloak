@@ -117,6 +117,11 @@ export interface RagFolderDto { id: string; path: string; name: string; fileCoun
 export interface RagIndexSize { fileCount: number; chunkCount: number; bytes: number; }
 export interface RagHitDto { folderId: string; relativePath: string; citation: string; snippet: string; score: number; title: string | null; tags: string[]; wikilinks: string[]; }
 export interface ProviderKeyMetadataDto { label?: string | null; creditLimitMicroUsd?: number | null; usageMicroUsd?: number | null; expiresAt?: string | null; isFreeTier?: boolean | null; checkedAt?: string | null; }
+export type CloudPrivacyTag = "unlinkable" | "anonNet" | "e2ee" | "attested" | "zdr" | "standard";
+export interface PrivacyTagMetaDto { id: CloudPrivacyTag; label: string; tooltip: string; lightHex: string; darkHex: string; }
+export interface EvaluatedProviderModeDto { id: string; label: string; runnable: boolean; enforcedTags: CloudPrivacyTag[]; upstreamTags: CloudPrivacyTag[]; nonPrivacyBadge?: string | null; caveat?: string | null; }
+export interface EvaluatedProviderTaxonomyDto { providerId: string; modes: EvaluatedProviderModeDto[]; }
+export interface EvaluatedPrivacyTaxonomyDto { tags: PrivacyTagMetaDto[]; providers: EvaluatedProviderTaxonomyDto[]; }
 export interface ProviderDefinitionDto {
   id: string; displayName: string; doorRoute: DoorRoute; baseUrl: string; torSupport: string; cancellationSemantics: string;
   supportedPlatforms: { macos: boolean; linux: boolean; windows: boolean };

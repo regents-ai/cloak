@@ -11,7 +11,7 @@ struct PrivacyFactMatrixView: View {
             let retentionPolicy: Retention
         }
         let providerId, displayName, cancellationSemantics, torSupport: String
-        let privacyMatrix: Matrix
+        let privacyMatrix: Matrix; let modes: [SettingsView.CloudPrivacyTaxonomy.Mode]?
         let localSpendCapDisclaimer: String?
     }
     enum AnyCodableValue: Decodable {
@@ -36,10 +36,10 @@ struct PrivacyFactMatrixView: View {
         }
     }
 
-    let providerID: String
+    let providerID: String; var context: SettingsView.CloudPrivacyTaxonomy.Context? = nil
     private var info: Payload? {
-        struct Req: Encodable { let providerId: String }
-        return try? CloakFFI.invoke("providers.privacy_matrix", params: Req(providerId: providerID))
+        struct Req: Encodable { let providerId: String; let context: SettingsView.CloudPrivacyTaxonomy.Context? }
+        return try? CloakFFI.invoke("providers.privacy_matrix", params: Req(providerId: providerID, context: context))
     }
 
     var body: some View {
@@ -53,6 +53,7 @@ struct PrivacyFactMatrixView: View {
                 fact("Plaintext access", formatCamel(m.plaintextAccess))
                 fact("Verification", formatCamel(m.verificationStatus))
                 fact("Cancellation", formatCamel(info.cancellationSemantics))
+                if let modes = info.modes, !modes.isEmpty { Divider().padding(.vertical, 2); ProviderPrivacyModesView(modes: modes) }
                 Text("Policy source: \(m.retentionPolicy.policySource) (checked \(m.retentionPolicy.checkedAt))")
                     .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 if let disclaimer = info.localSpendCapDisclaimer {
@@ -79,5 +80,34 @@ struct PrivacyFactMatrixView: View {
             spaced.append(ch)
         }
         return spaced.split(separator: " ").map { acronyms[$0.lowercased()] ?? $0.capitalized }.joined(separator: " ")
+    }
+}
+
+struct ProviderPrivacyModesView: View {
+    let modes: [SettingsView.CloudPrivacyTaxonomy.Mode]
+    @Environment(\.colorScheme) private var colorScheme
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Modes & Enforced Properties").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(modes) { mode in
+                VStack(alignment: .leading, spacing: 4) {
+                    TMFlowLayout(spacing: 5) {
+                        Text(mode.label).font(.caption.weight(.medium)).foregroundStyle(mode.runnable ? .primary : .secondary)
+                        if !mode.runnable && mode.enforcedTags.isEmpty && mode.upstreamTags.isEmpty { Text("Off").font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule()) }
+                        ForEach(mode.enforcedTags) { tag in let c = tag.color(for: colorScheme)
+                            HStack(spacing: 4) { Circle().fill(c).frame(width: 6, height: 6); Text(tag.title).font(.caption2.weight(.semibold)) }
+                                .padding(.horizontal, 6).padding(.vertical, 2).background(c.opacity(0.16), in: Capsule()).tip(tag.summary)
+                        }
+                        ForEach(mode.upstreamTags) { tag in let c = tag.color(for: colorScheme)
+                            Text("\(tag.title) · Upstream").font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 2)
+                                .overlay(Capsule().strokeBorder(c.opacity(0.55), style: StrokeStyle(lineWidth: 0.9, dash: [3, 2])))
+                                .tip("Supported upstream by the provider, but not yet verified or enforced by Cloak (never satisfies filters).")
+                        }
+                        if let badge = mode.nonPrivacyBadge { Text(badge).font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule()) }
+                    }
+                    if let caveat = mode.caveat { Text(caveat).font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true) }
+                }
+            }
+        }
     }
 }

@@ -102,7 +102,7 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "singleWallet",
-        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://boundless.computer", "checkedAt": "2026-12-09" },
+        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://boundless.computer (Tempo MPP removes API accounts, but wallet/channel remains linkable and no contractual ZDR is verified)", "checkedAt": "2026-12-10" },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": "onchainWallet"
@@ -154,7 +154,7 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "unlinkableZkTicket",
-        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://regents.sh/docs/trust-boundaries", "checkedAt": "2026-12-09" },
+        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://regents.sh/docs/trust-boundaries (One-time ZK credentials over Tor prevent account/IP linkage; upstream model host retention varies by model)", "checkedAt": "2026-12-10" },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": "unlinkableEthDeposit"
@@ -258,7 +258,7 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "accountApiKey",
-        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://deepinfra.com/privacy", "checkedAt": "2026-12-09" },
+        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://deepinfra.com/privacy (Direct hosted models document ZDR with exceptions, but third-party models are excluded; Cloak does not yet filter non-direct models)", "checkedAt": "2026-12-10" },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": { "accountBilled": { "meteringDelayNote": "Direct DeepInfra account billing; no gateway intermediary." } }
@@ -310,9 +310,9 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "accountApiKey",
-        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://chutes.ai (Attested ML-KEM-768 E2EE beta; standard HTTPS is NOT client-encrypted; gateway sees billing/routing metadata & timing/size)", "checkedAt": "2026-12-09" },
-        "plaintextAccess": "enclaveAfterAttestedE2ee",
-        "verificationStatus": "hardwareAttestedVerified",
+        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://chutes.ai (Standard HTTPS active; Attested ML-KEM-768 E2EE session negotiation is not yet wired and fails closed if enabled)", "checkedAt": "2026-12-10" },
+        "plaintextAccess": "servingHostOnly",
+        "verificationStatus": "none",
         "paymentVisibility": { "accountBilled": { "meteringDelayNote": "Billed to your Chutes account; gateway sees routing & billing metadata." } }
       }
     },
@@ -669,5 +669,118 @@
       "reasoning": false,
       "pricing": { "inputUsdPerMtok": 1.00, "outputUsdPerMtok": 5.00, "cachedInputUsdPerMtok": null }
     }
-  ]
+  ],
+  "privacyTaxonomy": {
+    "tags": [
+      { "id": "unlinkable", "label": "Unlinkable", "tooltip": "Cloak does not send a reusable account, API key, or wallet identity with each inference request.", "lightHex": "#CC79A7", "darkHex": "#E6A4D0" },
+      { "id": "anonNet", "label": "Anon Net", "tooltip": "The inference endpoint does not directly learn your source IP because Cloak routes through Tor or an oblivious relay.", "lightHex": "#E69F00", "darkHex": "#F4B942" },
+      { "id": "e2ee", "label": "E2EE", "tooltip": "Your prompt is encrypted on your device to the model-serving enclave, not merely protected by website TLS.", "lightHex": "#0072B2", "darkHex": "#56B4E9" },
+      { "id": "attested", "label": "Attested", "tooltip": "Cloak locally verifies hardware-backed evidence binding the protected execution environment to the key it trusts.", "lightHex": "#009E73", "darkHex": "#35C49A" },
+      { "id": "zdr", "label": "ZDR", "tooltip": "This mode is configured not to retain prompt or response content after processing, failing closed if unavailable.", "lightHex": "#D55E00", "darkHex": "#FF7A59" },
+      { "id": "standard", "label": "Standard", "tooltip": "Normal account or API inference over HTTPS; no stronger privacy property above is enforced by Cloak for this mode.", "lightHex": "#6B7280", "darkHex": "#AAB2BF" }
+    ],
+    "providers": [
+      {
+        "providerId": "zkapi",
+        "catalogIds": ["zkapi"],
+        "modes": [
+          { "id": "anon", "label": "Anon Inference (Tor)", "baseEnforcedTags": ["unlinkable", "anonNet"], "upstreamTags": [], "torGate": "required", "runnableByDefault": true, "caveat": "One-time ZK credentials prevent account/wallet linkage over Tor, but do not encrypt prompts away from the upstream model host." }
+        ]
+      },
+      {
+        "providerId": "near",
+        "catalogIds": ["near"],
+        "modes": [
+          { "id": "confidential", "label": "Confidential TEE", "baseEnforcedTags": ["e2ee", "attested", "zdr"], "upstreamTags": [], "torGate": "nearTor", "runnableByDefault": true, "caveat": "Cloak excludes non-TEE third-party models and verifies Intel TDX/GPU attestation locally. API key remains account-linked." }
+        ]
+      },
+      {
+        "providerId": "orbio",
+        "catalogIds": ["orbio_incognito", "orbio_gateway"],
+        "modes": [
+          { "id": "incognito", "label": "Incognito (TEE)", "baseEnforcedTags": ["e2ee", "attested", "zdr"], "upstreamTags": [], "torGate": "orbioTor", "runnableByDefault": true, "caveat": "Account billing stays linked to Orbio; key custody is not appraised. Fails closed on unsupported features." },
+          { "id": "gateway", "label": "737-Model Gateway", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "orbioTor", "runnableByDefault": true, "caveat": "Standard cloud gateway over TLS; plaintext visible to Orbio gateway and serving host." }
+        ]
+      },
+      {
+        "providerId": "opengradient",
+        "catalogIds": ["opengradient_private", "opengradient_verified"],
+        "modes": [
+          { "id": "private-ohttp", "label": "Private (OHTTP)", "baseEnforcedTags": ["anonNet"], "upstreamTags": [], "torGate": "none", "runnableByDefault": true, "nonPrivacyBadge": "Signature Verified", "caveat": "OHTTP hides your IP/account from the proxy enclave, but commercial upstreams (Anthropic, OpenAI, Google, xAI) receive plaintext. Cloak verifies the registry RSA-PSS signature, not a local TDX quote." },
+          { "id": "verified-x402", "label": "Verified ($OPG x402)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "nonPrivacyBadge": "Signature Verified", "caveat": "Pinned TLS + local RSA-PSS verification over Base $OPG x402; commercial upstreams receive plaintext and wallet is linkable." }
+        ]
+      },
+      {
+        "providerId": "venice",
+        "catalogIds": ["venice"],
+        "modes": [
+          { "id": "private", "label": "Private (ZDR)", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Contract-enforced ZDR; Venice proxy sees plaintext over TLS." },
+          { "id": "tee", "label": "TEE (Provider-Declared)", "baseEnforcedTags": ["zdr"], "upstreamTags": ["attested"], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Cloak does not independently verify Venice TEE quotes yet; Venice proxy still handles plaintext." },
+          { "id": "e2ee", "label": "E2EE", "baseEnforcedTags": [], "upstreamTags": ["e2ee", "attested", "zdr"], "torGate": "none", "runnableByDefault": false, "caveat": "Supported upstream by Venice; not yet wired in Cloak." },
+          { "id": "anonymized", "label": "Anonymized (All Tiers)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "toggleGate": "veniceAllTiers", "runnableByDefault": false, "caveat": "Upstream model company can read and may retain messages." }
+        ]
+      },
+      {
+        "providerId": "surplus",
+        "catalogIds": ["surplus"],
+        "modes": [
+          { "id": "zdr", "label": "Zero Retention (:zdr)", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "toggleGate": "surplusRequireZdr", "runnableByDefault": true, "caveat": "Fail-closed /zdr route with x-si-require: data.zdr; gateway and serving host see plaintext." },
+          { "id": "standard", "label": "Standard Order-Book", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "toggleGate": "notSurplusRequireZdr", "runnableByDefault": false, "caveat": "Standard order-book routing without ZDR pinning." }
+        ]
+      },
+      {
+        "providerId": "chutes",
+        "catalogIds": ["chutes"],
+        "modes": [
+          { "id": "https", "label": "Standard HTTPS", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "none", "runnableByDefault": true, "caveat": "Selecting a TEE model over standard HTTPS does not enable client-side encryption." },
+          { "id": "e2ee-tee", "label": "Attested ML-KEM-768 E2EE", "baseEnforcedTags": [], "upstreamTags": ["e2ee", "attested"], "torGate": "none", "runnableByDefault": false, "caveat": "Live ML-KEM-768 E2EE session negotiation is not yet wired; enabling E2EE fails closed without HTTPS downgrade." }
+        ]
+      },
+      {
+        "providerId": "boundless",
+        "catalogIds": ["tempo"],
+        "modes": [
+          { "id": "mpp", "label": "Tempo MPP (USDC.e)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Accountless pay-per-prompt, but Tempo wallet/channel remains linkable and no contractual ZDR is verified." }
+        ]
+      },
+      {
+        "providerId": "engy",
+        "catalogIds": ["engy"],
+        "modes": [
+          { "id": "certified-zdr", "label": "Certified ZDR (fail-closed 503)", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "none", "toggleGate": "engyRequireZdr", "runnableByDefault": true, "nonPrivacyBadge": "TOPLOC Model Proof (Unverified)", "caveat": "Routes via provider.zdr=true to certified TEE or Engy no-log workers; fails 503 if unavailable. TOPLOC checks model math, not hardware privacy." },
+          { "id": "default", "label": "Standard Worker Pool", "baseEnforcedTags": [], "upstreamTags": ["zdr"], "torGate": "none", "toggleGate": "notEngyRequireZdr", "runnableByDefault": false, "nonPrivacyBadge": "TOPLOC Model Proof (Unverified)", "caveat": "Enable Require Certified ZDR to enforce provider.zdr=true fail-closed." }
+        ]
+      },
+      {
+        "providerId": "openrouter",
+        "catalogIds": ["openrouter"],
+        "modes": [
+          { "id": "zdr-pinned", "label": "ZDR (allow_fallbacks: false)", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "none", "toggleGate": "openrouterRequireZdr", "runnableByDefault": false, "caveat": "Sends provider.zdr=true and allow_fallbacks=false with plugins disabled. Verify Safety Retention is disabled in your OpenRouter account for strict ZDR." },
+          { "id": "default", "label": "Standard Router", "baseEnforcedTags": [], "upstreamTags": ["zdr"], "torGate": "none", "toggleGate": "notOpenrouterRequireZdr", "runnableByDefault": true, "caveat": "Enable Request ZDR endpoints to enforce provider.zdr=true and allow_fallbacks=false." }
+        ]
+      },
+      {
+        "providerId": "prime_inference",
+        "catalogIds": ["prime_inference"],
+        "modes": [
+          { "id": "hosted", "label": "Prime Hosted", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "primeTor", "runnableByDefault": true, "caveat": "Direct Prime-hosted models over HTTPS; non-TEE." },
+          { "id": "gateway", "label": "Prime Gateway", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "primeTor", "toggleGate": "primeShowGateway", "runnableByDefault": true, "caveat": "Third-party models routed through Prime Gateway; retention is provider-dependent." }
+        ]
+      },
+      {
+        "providerId": "deepinfra",
+        "catalogIds": ["deepinfra"],
+        "modes": [
+          { "id": "direct", "label": "Direct API", "baseEnforcedTags": [], "upstreamTags": ["zdr"], "torGate": "none", "runnableByDefault": true, "caveat": "Direct hosted models document ZDR with exceptions, but third-party models are excluded and not yet filtered by Cloak." }
+        ]
+      },
+      {
+        "providerId": "akashml",
+        "catalogIds": ["akashml"],
+        "modes": [
+          { "id": "default", "label": "Direct API", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "none", "runnableByDefault": true, "caveat": "Transient inputs with up to 30-day error-log retention exception (not ZDR)." }
+        ]
+      }
+    ]
+  }
 }

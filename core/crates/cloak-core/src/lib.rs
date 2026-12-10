@@ -351,11 +351,14 @@ pub use provider_catalog::{
     verify_catalog_bytes, verify_catalog_signature,
 };
 pub use provider_registry::{
-    AccountLinkage, BUNDLED_PROVIDER_CATALOG_JSON, COMPILED_ALLOWED_ORIGINS, CancellationSemantics,
-    DiscoveryMode, EndpointCapabilities, ExecutionLocation, PaymentVisibility, PlaintextAccess,
-    PlatformSupport, PrivacyFactMatrix, ProtocolFamily, ProviderAuthType, ProviderDefinition,
-    ProviderId, ProviderOverlayEntry, ProviderRegistry, RegistryError, RetentionPolicyKind,
-    RetentionPolicyRecord, SignedCatalogOverlay, TorSupportPolicy, VerificationStatus,
+    AccountLinkage, BUNDLED_PROVIDER_CATALOG_JSON, BundledPrivacyTaxonomy, COMPILED_ALLOWED_ORIGINS,
+    CancellationSemantics, CloudPrivacyTag, DiscoveryMode, EndpointCapabilities,
+    EvaluatedPrivacyTaxonomy, EvaluatedProviderMode, EvaluatedProviderTaxonomy, ExecutionLocation,
+    PaymentVisibility, PlaintextAccess, PlatformSupport, PrivacyFactMatrix, PrivacyTagMeta,
+    ProtocolFamily, ProviderAuthType, ProviderDefinition, ProviderId, ProviderOverlayEntry,
+    ProviderPrivacyModeSpec, ProviderRegistry, ProviderTaxonomySpec, RegistryError,
+    RetentionPolicyKind, RetentionPolicyRecord, RuntimePrivacyContext, SignedCatalogOverlay,
+    TorSupportPolicy, VerificationStatus, provider_matches_tags,
 };
 pub use task_grant::{
     CostStatus, DataReleaseSummary, EscalationPolicy, EvidenceRequirement, EvidenceStatus,

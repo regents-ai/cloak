@@ -32,7 +32,7 @@ use cloak_core::prime::{PRIME_LOCAL_SPEND_CAP_DISCLAIMER, parse_prime_models};
 use cloak_core::privacy_guardrails::{GuardrailInput, PoolBucketCount, evaluate_privacy_guardrails, plan_offline_privacy_schedule};
 use cloak_core::privacy_shield::{PrivacyShield, PrivacyShieldPolicy};
 use cloak_core::provider_catalog::{CatalogStore, SignedCatalog};
-use cloak_core::provider_registry::ProviderRegistry;
+use cloak_core::provider_registry::{ProviderRegistry, RuntimePrivacyContext};
 use cloak_core::task_grant::{GrantEvaluationRequest, ShieldedAuthorityScope, ShieldedGrantLedger, TaskGrant};
 use cloak_core::private_inbox::{is_refused_secret_file, safe_library_slug};
 use cloak_core::rag::{LocalFolderRagIndex, MarkdownNoteMetadata, RagHit, extract_safe_query_terms, is_allowed_rag_file};
@@ -958,15 +958,42 @@ fn dispatch_runtime(op: &str, params: Value) -> FfiResult {
     }
 }
 
+#[derive(serde::Deserialize)] #[serde(rename_all = "camelCase", default)]
+struct CompatSettingsParams {
+    prime_team_id: Option<String>, prime_show_gateway_models: bool,
+    openrouter_require_zdr: bool, openrouter_allowed_hosts: Vec<String>, openrouter_attribution: bool,
+    engy_require_zdr: bool, engy_allowed_regions: Vec<String>, engy_request_toploc: bool, chutes_e2ee_enabled: bool,
+}
+impl Default for CompatSettingsParams {
+    fn default() -> Self { Self { prime_team_id: None, prime_show_gateway_models: true, openrouter_require_zdr: false, openrouter_allowed_hosts: Vec::new(), openrouter_attribution: false, engy_require_zdr: true, engy_allowed_regions: Vec::new(), engy_request_toploc: false, chutes_e2ee_enabled: false } }
+}
+impl CompatSettingsParams {
+    fn into_route_settings(self) -> cloak_door::CloudRouteSettings {
+        cloak_door::CloudRouteSettings { prime_team_id: self.prime_team_id, prime_show_gateway_models: self.prime_show_gateway_models, openrouter_require_zdr: self.openrouter_require_zdr, openrouter_allowed_hosts: self.openrouter_allowed_hosts, openrouter_attribution: self.openrouter_attribution, engy_require_zdr: self.engy_require_zdr, engy_allowed_regions: self.engy_allowed_regions, engy_request_toploc: self.engy_request_toploc, chutes_e2ee_enabled: self.chutes_e2ee_enabled, ..Default::default() }
+    }
+}
+
 #[inline(never)]
 fn dispatch_providers(op: &str, params: Value) -> FfiResult {
     match op {
         // ---- Cloud Provider Registry, Signed Catalog, Prime, OpenRouter & Task Grants ----
         "providers.list_definitions" => val(ProviderRegistry::bundled().list()),
+        "providers.privacy_taxonomy" => val(ProviderRegistry::bundled().evaluate_taxonomy(&if params.is_null() { RuntimePrivacyContext::default() } else { parse_params(params)? })),
         "providers.privacy_matrix" => {
-            let p = ffi_params!(params; provider_id: String);
-            let def = ProviderRegistry::bundled().get(&p.provider_id).ok_or_else(|| FfiError::invalid(format!("unknown provider '{}'", p.provider_id)))?;
-            Ok(json!({ "providerId": def.id, "displayName": def.display_name, "privacyMatrix": def.privacy_matrix, "cancellationSemantics": def.cancellation_semantics, "supportedPlatforms": def.supported_platforms, "torSupport": def.tor_support, "localSpendCapDisclaimer": (def.id == "prime_inference").then_some(PRIME_LOCAL_SPEND_CAP_DISCLAIMER) }))
+            let p = ffi_params!(params; provider_id: String, #[serde(default)] context: Option<RuntimePrivacyContext>);
+            let reg = ProviderRegistry::bundled();
+            let def = reg.get(&p.provider_id).ok_or_else(|| FfiError::invalid(format!("unknown provider '{}'", p.provider_id)))?;
+            let modes = reg.evaluated_modes_for(&def.id, &p.context.unwrap_or_default());
+            Ok(json!({ "providerId": def.id, "displayName": def.display_name, "privacyMatrix": def.privacy_matrix, "cancellationSemantics": def.cancellation_semantics, "supportedPlatforms": def.supported_platforms, "torSupport": def.tor_support, "modes": modes, "localSpendCapDisclaimer": (def.id == "prime_inference").then_some(PRIME_LOCAL_SPEND_CAP_DISCLAIMER) }))
+        }
+        "providers.compat_prepare_request" => {
+            let p = ffi_params!(params; route: DoorRoute, suffix: String, method: String, body: Option<Value>, #[serde(flatten)] cfg: CompatSettingsParams);
+            val(cloak_door::compat_prepare_request(p.route, &p.cfg.into_route_settings(), &p.suffix, &p.method, p.body).map_err(|e| FfiError::new(e.code, e.message))?)
+        }
+        "providers.compat_postprocess" => {
+            let p = ffi_params!(params; route: DoorRoute, status: u16, #[serde(default)] is_models: bool, body_base64: String, #[serde(flatten)] cfg: CompatSettingsParams);
+            let out = cloak_door::compat_postprocess(p.route, &p.cfg.into_route_settings(), p.status, p.is_models, &b64_decode(&p.body_base64)?).map_err(|e| FfiError::new(e.code, e.message))?;
+            Ok(json!({ "bodyBase64": b64_encode(&out) }))
         }
         "providers.validate_url" => {
             let p = ffi_params!(params; provider_id: String, url: String);

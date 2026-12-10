@@ -53,8 +53,10 @@ export const CLOUD_PROVIDER_TABS: ReadonlyArray<{ id: CloudProviderTab; label: s
   { id: "orbio", label: "Orbio" }, { id: "opengradient", label: "OpenGradient" }, { id: "zkapi", label: "Anon Inference" },
 ];
 export const CLOUD_PROVIDER_GROUPS: ReadonlyArray<{ id: string; label: string; providers: ReadonlyArray<Exclude<CloudProviderTab, "wallets">> }> = [
-  { id: "private", label: "Private Cloud & zkAPI", providers: ["zkapi", "near", "boundless", "venice", "surplus", "chutes", "orbio", "opengradient"] },
-  { id: "other", label: "Other Cloud Providers", providers: ["prime_inference", "openrouter", "engy", "deepinfra", "akashml"] },
+  { id: "anonymous", label: "Anonymous & Unlinkable", providers: ["zkapi"] },
+  { id: "attested", label: "Encrypted & Attested", providers: ["near", "orbio"] },
+  { id: "zdr", label: "Zero-Retention & Oblivious", providers: ["opengradient", "venice", "surplus"] },
+  { id: "direct", label: "Direct & Gateway", providers: ["boundless", "engy", "openrouter", "prime_inference", "deepinfra", "chutes", "akashml"] },
 ];
 export const CLOUD_PROVIDER_URLS: Record<Exclude<CloudProviderTab, "wallets">, string> = {
   zkapi: "https://zkapi.openanonymity.ai", near: "https://cloud.near.ai", boundless: "https://boundless.network",

@@ -2,6 +2,7 @@ import AppKit
 import CloakChat
 import CloakControl
 import CloakDoor
+import CloakFFI
 import CloakSupervisor
 import SwiftUI
 
@@ -43,41 +44,59 @@ struct SettingsView: View {
         }
     }
 
-    enum CloudInferenceType: String, CaseIterable, Identifiable, Hashable {
-        case zkapi, verifiablyPrivate, encrypted, privateInference, standard
+    enum CloudPrivacyTag: String, CaseIterable, Identifiable, Hashable, Codable {
+        case unlinkable, anonNet, e2ee, attested, zdr, standard
         var id: Self { self }
-        var title: String {
+        var title: String { switch self { case .unlinkable: "Unlinkable"; case .anonNet: "Anon Net"; case .e2ee: "E2EE"; case .attested: "Attested"; case .zdr: "ZDR"; case .standard: "Standard" } }
+        /// Colorblind-safe Okabe-Ito palette tuned for Light and Dark macOS surfaces.
+        func color(for scheme: ColorScheme) -> Color {
+            let d = scheme == .dark
             switch self {
-            case .zkapi: "zkAPI"; case .verifiablyPrivate: "Verifiably Private"; case .encrypted: "Encrypted"; case .privateInference: "Private"; case .standard: "Inference"
-            }
-        }
-        var color: Color {
-            switch self {
-            case .zkapi: .purple; case .verifiablyPrivate: .green; case .encrypted: .cyan; case .privateInference: .blue; case .standard: .secondary
+            case .unlinkable: return d ? Color(red: 0.902, green: 0.643, blue: 0.816) : Color(red: 0.800, green: 0.475, blue: 0.655)
+            case .anonNet:    return d ? Color(red: 0.957, green: 0.725, blue: 0.259) : Color(red: 0.902, green: 0.624, blue: 0.000)
+            case .e2ee:       return d ? Color(red: 0.337, green: 0.706, blue: 0.914) : Color(red: 0.000, green: 0.447, blue: 0.698)
+            case .attested:   return d ? Color(red: 0.208, green: 0.769, blue: 0.604) : Color(red: 0.000, green: 0.620, blue: 0.451)
+            case .zdr:        return d ? Color(red: 1.000, green: 0.478, blue: 0.349) : Color(red: 0.835, green: 0.369, blue: 0.000)
+            case .standard:   return d ? Color(red: 0.667, green: 0.698, blue: 0.749) : Color(red: 0.420, green: 0.447, blue: 0.502)
             }
         }
         var summary: String {
             switch self {
-            case .zkapi: "Unlinkable zero-knowledge payment proofs over Tor — prompts cannot be tied to your identity or wallet."
-            case .verifiablyPrivate: "Hardware-attested TEE enclave or cryptographic execution verification (Intel TDX / NVIDIA GPU attestation)."
-            case .encrypted: "Client-side end-to-end or oblivious payload encryption (ML-KEM-768 E2EE, OHTTP, or attested E2EE)."
-            case .privateInference: "Zero-data-retention (ZDR) or no-account pay-per-prompt privacy policy."
-            case .standard: "Standard hosted or gateway cloud inference (protected locally by Cloak's Privacy Shield & optional Tor)."
+            case .unlinkable: "Cloak does not send a reusable account, API key, or wallet identity with each inference request."
+            case .anonNet: "The inference endpoint does not directly learn your source IP because Cloak routes through Tor or an oblivious relay."
+            case .e2ee: "Your prompt is encrypted on your device to the model-serving enclave, not merely protected by website TLS."
+            case .attested: "Cloak locally verifies hardware-backed evidence binding the protected execution environment to the key it trusts."
+            case .zdr: "This mode is configured not to retain prompt or response content after processing, failing closed if unavailable."
+            case .standard: "Normal account or API inference over HTTPS; no stronger privacy property above is enforced by Cloak for this mode."
             }
         }
     }
-
-    enum CloudProviderGroup: String, CaseIterable, Identifiable {
-        case zkapi = "zkAPI Inference", verifiablyPrivate = "Verifiably Private Inference", privateInference = "Private Inference", standard = "Inference"
-        var id: Self { self }
-        var providers: [CloudProviderTab] {
-            switch self {
-            case .zkapi: [.zkapi]
-            case .verifiablyPrivate: [.near, .venice, .chutes, .orbio, .openGradient]
-            case .privateInference: [.boundless, .surplus, .engy, .openRouter, .primeInference, .deepInfra]
-            case .standard: [.akashMl]
+    struct CloudPrivacyTaxonomy {
+        struct Context: Encodable {
+            let torRunning, tokenTor, nearTor, orbioTor, primeTor, surplusRequireZdr, veniceAllTiers, openrouterRequireZdr, engyRequireZdr, primeShowGateway, chutesE2eeEnabled: Bool
+            @MainActor init(settings: AppSettings, torRunning: Bool) {
+                self.torRunning = torRunning; self.tokenTor = settings.tokenTor; self.nearTor = settings.nearTor; self.orbioTor = settings.orbioTor; self.primeTor = false
+                self.surplusRequireZdr = settings.surplusRequireZDR; self.veniceAllTiers = settings.veniceAllTiers; self.openrouterRequireZdr = settings.openrouterRequireZDR
+                self.engyRequireZdr = settings.engyRequireZDR; self.primeShowGateway = settings.primeShowGatewayModels; self.chutesE2eeEnabled = settings.chutesE2EEEnabled
             }
         }
+        struct Mode: Decodable, Identifiable, Hashable { let id, label: String; let runnable: Bool; let enforcedTags, upstreamTags: [CloudPrivacyTag]; let nonPrivacyBadge, caveat: String?; var enforcedSet: Set<CloudPrivacyTag> { Set(enforcedTags) } }
+        struct Provider: Decodable { let providerId: String; let modes: [Mode] }
+        struct Snapshot: Decodable {
+            let providers: [Provider]
+            func modes(for tab: CloudProviderTab) -> [Mode] { providers.first(where: { $0.providerId == tab.taxonomyID })?.modes ?? [] }
+            func matches(provider tab: CloudProviderTab, selected: Set<CloudPrivacyTag>) -> Bool { selected.isEmpty || modes(for: tab).contains { $0.runnable && selected.isSubset(of: $0.enforcedSet) } }
+            func displayMode(for tab: CloudProviderTab, selected: Set<CloudPrivacyTag>) -> Mode? {
+                let r = modes(for: tab).filter(\.runnable)
+                return (!selected.isEmpty ? r.first(where: { selected.isSubset(of: $0.enforcedSet) }) : nil) ?? r.first
+            }
+        }
+        @MainActor static func evaluate(settings: AppSettings, torRunning: Bool) -> Snapshot { (try? CloakFFI.invoke("providers.privacy_taxonomy", params: Context(settings: settings, torRunning: torRunning))) ?? Snapshot(providers: []) }
+    }
+    enum CloudProviderGroup: String, CaseIterable, Identifiable {
+        case anonymous = "Anonymous & Unlinkable", attested = "Encrypted & Attested", zdrAndOblivious = "Zero-Retention & Oblivious", directAndGateway = "Direct & Gateway"
+        var id: Self { self }
+        var providers: [CloudProviderTab] { switch self { case .anonymous: [.zkapi]; case .attested: [.near, .orbio]; case .zdrAndOblivious: [.openGradient, .venice, .surplus]; case .directAndGateway: [.boundless, .engy, .openRouter, .primeInference, .deepInfra, .chutes, .akashMl] } }
     }
 
     enum CloudProviderTab: String, CaseIterable, Identifiable {
@@ -104,25 +123,14 @@ struct SettingsView: View {
             }
         }
         static let allProviders: [CloudProviderTab] = [
-            .zkapi, .near, .venice, .chutes, .orbio, .openGradient,
-            .boundless, .surplus, .engy, .openRouter, .primeInference, .deepInfra, .akashMl,
+            .zkapi, .near, .orbio, .openGradient, .venice, .surplus,
+            .boundless, .engy, .openRouter, .primeInference, .deepInfra, .chutes, .akashMl,
         ]
-        var inferenceTypes: [CloudInferenceType] {
+        var taxonomyID: String {
             switch self {
-            case .wallets: []
-            case .zkapi: [.zkapi, .privateInference]
-            case .near: [.verifiablyPrivate, .encrypted]
-            case .venice: [.verifiablyPrivate, .encrypted, .privateInference, .standard]
-            case .chutes: [.verifiablyPrivate, .encrypted, .standard]
-            case .orbio: [.verifiablyPrivate, .encrypted, .standard]
-            case .openGradient: [.verifiablyPrivate, .encrypted, .privateInference]
-            case .boundless: [.privateInference]
-            case .surplus: [.privateInference, .standard]
-            case .engy: [.privateInference, .standard]
-            case .openRouter: [.privateInference, .standard]
-            case .primeInference: [.privateInference, .standard]
-            case .deepInfra: [.privateInference, .standard]
-            case .akashMl: [.standard]
+            case .wallets: ""; case .zkapi: "zkapi"; case .near: "near"; case .orbio: "orbio"; case .openGradient: "opengradient"
+            case .venice: "venice"; case .surplus: "surplus"; case .boundless: "boundless"; case .chutes: "chutes"
+            case .engy: "engy"; case .openRouter: "openrouter"; case .primeInference: "prime_inference"; case .deepInfra: "deepinfra"; case .akashMl: "akashml"
             }
         }
         func isAllowed(in profile: SecurityProfile) -> Bool {

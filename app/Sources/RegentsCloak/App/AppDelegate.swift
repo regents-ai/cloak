@@ -705,29 +705,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 throw Self.mapOpenGradientFFIError(ffiErr)
             }
         }
-        struct ValReq: Encodable { let providerId, url: String }; struct ValRes: Decodable { let allowed: Bool; let reason: String? }
-        let spec: (id: String, base: String, kc: ProviderKeychain)? = switch route {
-        case .primeInference: ("prime_inference", "https://api.pinference.ai/api/v1", .prime)
-        case .openRouter: ("openrouter", "https://openrouter.ai/api/v1", .openrouter)
-        case .engy: ("engy", "https://api.engy.ai/v1", .engy)
-        case .deepInfra: ("deepinfra", "https://api.deepinfra.com/v1/openai", .deepinfra)
-        case .akashMl: ("akashml", "https://api.akashml.com/v1", .akashml)
-        case .chutes: ("chutes", "https://llm.chutes.ai/v1", .chutes)
-        default: nil
+        let spec: (doorRoute: String, kc: ProviderKeychain)? = switch route {
+        case .primeInference: ("primeInference", .prime); case .openRouter: ("openRouter", .openrouter); case .engy: ("engy", .engy)
+        case .deepInfra: ("deepInfra", .deepinfra); case .akashMl: ("akashMl", .akashml); case .chutes: ("chutes", .chutes); default: nil
         }
         guard let spec else { throw LocalServerDiscovery.DiscoveryError.unreachable("Unsupported compat route \(route.rawValue)") }
-        let urlStr = spec.base + suffix
-        let check: ValRes = try CloakFFI.invoke("providers.validate_url", params: ValReq(providerId: spec.id, url: urlStr))
-        guard check.allowed, let url = URL(string: urlStr) else { throw LocalServerDiscovery.DiscoveryError.unreachable(check.reason ?? "Origin not in compiled allowlist.") }
-        var req = URLRequest(url: url); req.httpMethod = method; req.httpBody = body; req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        struct CompatCfg: Sendable {
+            let primeTeamId: String?; let primeShowGatewayModels, openrouterRequireZdr, openrouterAttribution, engyRequireZdr, engyRequestToploc, chutesE2eeEnabled: Bool
+            let openrouterAllowedHosts, engyAllowedRegions: [String]
+            var dict: [String: Any] { ["primeTeamId": primeTeamId ?? NSNull(), "primeShowGatewayModels": primeShowGatewayModels, "openrouterRequireZdr": openrouterRequireZdr, "openrouterAllowedHosts": openrouterAllowedHosts, "openrouterAttribution": openrouterAttribution, "engyRequireZdr": engyRequireZdr, "engyAllowedRegions": engyAllowedRegions, "engyRequestToploc": engyRequestToploc, "chutesE2eeEnabled": chutesE2eeEnabled] }
+        }
+        let cfg = await MainActor.run { let s = AppSettings.standard; return CompatCfg(primeTeamId: s.primeTeamID.isEmpty ? nil : s.primeTeamID, primeShowGatewayModels: s.primeShowGatewayModels, openrouterRequireZdr: s.openrouterRequireZDR, openrouterAttribution: s.openrouterAttribution, engyRequireZdr: s.engyRequireZDR, engyRequestToploc: s.engyRequestTOPLOC, chutesE2eeEnabled: s.chutesE2EEEnabled, openrouterAllowedHosts: s.openrouterAllowedHosts, engyAllowedRegions: s.engyAllowedRegions) }.dict
+        var prepParams = cfg; prepParams["route"] = spec.doorRoute; prepParams["suffix"] = suffix; prepParams["method"] = method
+        if let body, let parsed = try? JSONSerialization.jsonObject(with: body) { prepParams["body"] = parsed }
+        let prepRes: [String: Any]
+        do {
+            let out = try CloakFFI.invokeRawJSONData("providers.compat_prepare_request", rawParamsJSON: String(decoding: try JSONSerialization.data(withJSONObject: prepParams), as: UTF8.self))
+            guard let obj = try JSONSerialization.jsonObject(with: out) as? [String: Any] else { throw LocalServerDiscovery.DiscoveryError.unreachable("Invalid prepared compat request.") }
+            prepRes = obj
+        } catch let err as CloakFFIError { throw CloakDoor.Failure(err.code == "chutes_e2ee_not_configured" ? 501 : (err.code == "disallowed_url" ? 403 : 400), err.code, err.message) }
+        guard let urlStr = prepRes["url"] as? String, let url = URL(string: urlStr) else { throw LocalServerDiscovery.DiscoveryError.unreachable("Origin not in compiled allowlist.") }
+        let preparedBody: Data? = (prepRes["body"].flatMap { $0 is NSNull ? nil : try? JSONSerialization.data(withJSONObject: $0) }) ?? body
+        var req = URLRequest(url: url); req.httpMethod = method; req.httpBody = preparedBody; req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if preparedBody != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        for (k, v) in (prepRes["headers"] as? [String: String]) ?? [:] { req.setValue(v, forHTTPHeaderField: k) }
         if let key = try? spec.kc.key(), !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         else if method == "POST" { throw LocalServerDiscovery.DiscoveryError.unreachable("Save a \(route.providerName) API key in Settings → Cloud first.") }
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        let (data, resp) = try await session.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 502
-        guard (200..<300).contains(code) else { throw LocalServerDiscovery.DiscoveryError.unreachable("\(route.providerName) returned HTTP \(code).") }
-        return data
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil); defer { session.finishTasksAndInvalidate() }
+        let (data, resp) = try await session.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 502
+        var postParams = cfg; postParams["route"] = spec.doorRoute; postParams["status"] = code; postParams["isModels"] = (suffix == "/models"); postParams["bodyBase64"] = data.base64EncodedString()
+        do {
+            struct PostRes: Decodable { let bodyBase64: String }
+            let out = try CloakFFI.invokeRawJSONData("providers.compat_postprocess", rawParamsJSON: String(decoding: try JSONSerialization.data(withJSONObject: postParams), as: UTF8.self))
+            return Data(base64Encoded: try JSONDecoder().decode(PostRes.self, from: out).bodyBase64) ?? data
+        } catch let err as CloakFFIError { throw CloakDoor.Failure(code, err.code, err.message) }
     }
 }

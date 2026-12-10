@@ -93,6 +93,38 @@ impl OpenAiCompatHooks for CompatProviderHooks {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)] #[serde(rename_all = "camelCase")]
+pub struct PreparedCompatRequest {
+    pub url: String,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub body: Option<serde_json::Value>,
+}
+
+/// Validates origin allowlist and applies provider-specific request hooks (`PrimeHooks`,
+/// `OpenRouterHooks`, `EngyHooks`, fail-closed `Chutes` E2EE gate) for callers outside `cloak-door`
+/// (such as macOS Swift via `cloak-ffi`).
+pub fn compat_prepare_request(
+    route: DoorRoute, s: &CloudRouteSettings, suffix: &str, method: &str, mut body: Option<serde_json::Value>,
+) -> Result<PreparedCompatRequest, DoorFailure> {
+    let is_inf = method.eq_ignore_ascii_case("POST");
+    let hooks = CompatProviderHooks::for_route(route, s, is_inf)?;
+    let url = format!("{}{suffix}", hooks.base_url());
+    cloak_core::ProviderRegistry::bundled().validate_url(hooks.provider_id(), &url)
+        .map_err(|e| DoorFailure::new(axum::http::StatusCode::FORBIDDEN, "disallowed_url", e.to_string()))?;
+    if is_inf && let Some(ref mut v) = body { hooks.prepare_chat_body(v)?; }
+    Ok(PreparedCompatRequest { url, headers: hooks.extra_headers(), body })
+}
+
+/// Maps upstream HTTP errors (e.g., Engy fail-closed `503`) and normalizes `/models` responses
+/// (e.g., Prime Hosted vs Gateway filtering) using the exact same Rust hooks as Windows/Linux.
+pub fn compat_postprocess(
+    route: DoorRoute, s: &CloudRouteSettings, status: u16, is_models: bool, resp_body: &[u8],
+) -> Result<Vec<u8>, DoorFailure> {
+    let hooks = CompatProviderHooks::for_route(route, s, !is_models)?;
+    if !(200..300).contains(&status) { return Err(hooks.map_http_error(status, resp_body)); }
+    if is_models { hooks.normalize_models(resp_body.to_vec()) } else { Ok(resp_body.to_vec()) }
+}
+
 pub async fn compat_list_models(route: DoorRoute, s: &CloudRouteSettings, api_key: Option<&str>, transport: CompatTransport) -> Result<Vec<u8>, DoorFailure> {
     let hooks = CompatProviderHooks::for_route(route, s, false)?;
     OpenAiCompatAdapter::new(hooks, transport).discover_models(api_key).await.map_err(DoorFailure::from)

@@ -61,12 +61,12 @@ struct PrivateCloudPane: View {
                         case .venice: tokenRail(.venice, ready: tokenReady) { VeniceFundsSections(venice: veniceMode, settings: settings, running: tokenReady) }
                         #endif
                         case .near: nearSections
-                        case .primeInference: compatSections(providerID: "prime_inference", keychain: .prime, note: "Prime Hosted vs Prime Gateway provenance is kept separate. Tor is opt-in experimental.")
-                        case .openRouter: compatSections(providerID: "openrouter", keychain: .openrouter, note: "Hard provider allowlist (allow_fallbacks: false), plugins disabled by default, zero attribution headers by default, honest ZDR/Safety Retention disclosure.")
-                        case .engy: compatSections(providerID: "engy", keychain: .engy, note: "Independent ZDR, region, and TOPLOC proof toggles. Fails closed on 503; TOPLOC proofs are tagged unverified.")
-                        case .deepInfra: compatSections(providerID: "deepinfra", keychain: .deepinfra, note: "Direct OpenAI-compatible serving host with no gateway intermediary.")
-                        case .akashMl: compatSections(providerID: "akashml", keychain: .akashml, note: "Direct AkashML host. Transient inputs with up to 30-day error-log exception; verification status: none.")
-                        case .chutes: compatSections(providerID: "chutes", keychain: .chutes, note: "Standard HTTPS — selecting a TEE model here does NOT enable client-side encryption. Attested ML-KEM-768 E2EE fails closed with zero fallback to HTTPS.")
+                        case .primeInference: compatSections(providerID: "prime_inference", keychain: .prime, running: running, note: "Prime Hosted vs Prime Gateway provenance is kept separate. Local spend caps apply on this Mac only.")
+                        case .openRouter: compatSections(providerID: "openrouter", keychain: .openrouter, running: running, note: "Hard provider allowlist (allow_fallbacks: false), plugins disabled by default, zero attribution headers by default.")
+                        case .engy: compatSections(providerID: "engy", keychain: .engy, running: running, note: "Independent Certified ZDR, region, and TOPLOC proof toggles. Fails closed on 503; TOPLOC checks model math, not TEE privacy.")
+                        case .deepInfra: compatSections(providerID: "deepinfra", keychain: .deepinfra, running: running, note: "Direct OpenAI-compatible serving host. Direct-host ZDR excludes third-party models.")
+                        case .akashMl: compatSections(providerID: "akashml", keychain: .akashml, running: running, note: "Direct AkashML host. Transient inputs with up to 30-day error-log exception; verification status: none.")
+                        case .chutes: compatSections(providerID: "chutes", keychain: .chutes, running: running, note: "Standard HTTPS is active — selecting a TEE model here does NOT enable client-side encryption. Enabling E2EE fails closed with zero fallback.")
                         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
                         case .orbio: if let orb = BreakUIStore.shared.cloudOrbioMode ?? AppDelegate.current?.orbioMode { OrbioPane(orbio: orb, settings: settings, supervisor: supervisor) }
                         case .openGradient: if let og = BreakUIStore.shared.cloudOpenGradientMode ?? AppDelegate.current?.openGradientMode { OpenGradientPane(og: og, settings: settings) }
@@ -78,6 +78,10 @@ struct PrivateCloudPane: View {
                             PrivateCloudBrandHeader(spec: .zkapi, showFunds: showFunds)
                             if !settings.walletTermsAccepted { Section { walletTermsPrompt } }
                             else { if !running { Section { StartRow(supervisor: supervisor, download: download, showDetails: showStatus) } }; VWallet(payer: payer, settings: settings, running: running) }
+                        }
+                        if [.boundless, .surplus, .venice, .near, .orbio, .openGradient, .zkapi].contains(activeProvider) {
+                            let modes = SettingsView.CloudPrivacyTaxonomy.evaluate(settings: settings, torRunning: running).modes(for: activeProvider)
+                            if !modes.isEmpty { Section { ProviderPrivacyModesView(modes: modes) } }
                         }
                     }
                     .onChange(of: payer.review) { _, review in guard activeProvider == .zkapi, review != nil else { return }; DispatchQueue.main.async { withAnimation(reduceMotion ? nil : Motion.settle) { proxy.scrollTo("v-review-actions", anchor: .bottom) } } }
@@ -202,7 +206,8 @@ struct PrivateCloudPane: View {
         }
     }
 
-    @ViewBuilder private func compatSections(providerID: String, keychain: ProviderKeychain, note: String) -> some View {
+    @ViewBuilder private func compatSections(providerID: String, keychain: ProviderKeychain, running: Bool, note: String) -> some View {
+        let ctx = SettingsView.CloudPrivacyTaxonomy.Context(settings: settings, torRunning: running)
         Section {
             HStack(spacing: 10) {
                 CloudProviderLogo(provider: activeProvider, size: 20).frame(width: 32, height: 32).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -214,8 +219,34 @@ struct PrivateCloudPane: View {
                 }
             }
         }
-        Section { PrivacyFactMatrixView(providerID: providerID) }
+        Section { PrivacyFactMatrixView(providerID: providerID, context: ctx) }
         Section { CompatKeyRow(keychain: keychain, providerLabel: activeProvider.title) } footer: { Text(note) }
+        compatRoutingSection(providerID: providerID)
+    }
+
+    @ViewBuilder private func compatRoutingSection(providerID: String) -> some View {
+        let csv = { (get: @escaping () -> [String], set: @escaping ([String]) -> Void) in
+            Binding<String>(get: { get().joined(separator: ", ") }, set: { set($0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }) })
+        }
+        switch providerID {
+        case "prime_inference":
+            Section("Routing") { Toggle("Show Prime Gateway models", isOn: $settings.primeShowGatewayModels); LabeledContent("Team ID") { TextField("", text: $settings.primeTeamID, prompt: Text("Optional X-Prime-Team-ID")).labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 220) } }
+        case "openrouter":
+            Section {
+                Toggle("Request ZDR endpoints (allow_fallbacks: false)", isOn: $settings.openrouterRequireZDR)
+                LabeledContent("Allowed hosts") { TextField("", text: csv({ settings.openrouterAllowedHosts }, { settings.openrouterAllowedHosts = $0 }), prompt: Text("e.g. DeepInfra, Together")).labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 240) }
+                Toggle("Send Cloak attribution headers", isOn: $settings.openrouterAttribution)
+            } header: { Text("Routing & ZDR") } footer: { Text("Always disables plugins by default. Verify Safety Retention is off in your OpenRouter account for strict ZDR.") }
+        case "engy":
+            Section {
+                Toggle("Require Certified ZDR (fail-closed 503)", isOn: $settings.engyRequireZDR); Toggle("Request TOPLOC proof (unverified)", isOn: $settings.engyRequestTOPLOC)
+                LabeledContent("Allowed regions") { TextField("", text: csv({ settings.engyAllowedRegions }, { settings.engyAllowedRegions = $0 }), prompt: Text("e.g. eu, us")).labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 220) }
+            } header: { Text("Routing & ZDR") } footer: { Text("Sends provider.{zdr, regions, require_proof} and fails closed on HTTP 503 if no eligible worker exists.") }
+        case "chutes":
+            Section { Toggle("Require Attested ML-KEM-768 E2EE (fail-closed)", isOn: $settings.chutesE2EEEnabled) }
+                header: { Text("Transport") } footer: { Text("Live E2EE session negotiation is not yet wired; turning this on blocks Standard HTTPS fallback with HTTP 501.") }
+        default: EmptyView()
+        }
     }
 }
 

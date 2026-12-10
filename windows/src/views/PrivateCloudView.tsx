@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, ArrowLeftRight, ArrowUpRight, CheckCircle2, Cloud, Download, FolderOpen, KeyRound, Lock, Play, Plus, QrCode, RefreshCw, ShieldCheck, Slash, Square, Upload, Wallet, XCircle } from "lucide-react";
-import { PROOF_FRESHNESS_OPTS, VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime, type AppStateSnapshot, type ChainBalanceSummaryDto, type FirewallRulePatch, type MemoryDto, type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness, type ProviderCredentialsStatusDto, type ProviderDefinitionDto, type SecretsBrokerSnapshotDto, type VaultExportResultDto, type VaultImportResultDto, type VaultInspectResultDto, type VaultWalletDto, type VaultWalletKind, type VeniceConnectionCheckDto, type VeniceCreditBalanceDto, type VenicePays } from "../types/cloak";
+import { PROOF_FRESHNESS_OPTS, VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime, type AppStateSnapshot, type ChainBalanceSummaryDto, type CloudPrivacyTag, type EvaluatedPrivacyTaxonomyDto, type FirewallRulePatch, type MemoryDto, type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness, type ProviderCredentialsStatusDto, type ProviderDefinitionDto, type SecretsBrokerSnapshotDto, type VaultExportResultDto, type VaultImportResultDto, type VaultInspectResultDto, type VaultWalletDto, type VaultWalletKind, type VeniceConnectionCheckDto, type VeniceCreditBalanceDto, type VenicePays } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
 import { errText, formatBytes, formatInt, lastCheckText, memoryDetail, shortMiddle } from "../lib/format";
 import { useAsyncAction, useKeyedAsync, usePolling } from "../lib/hooks";
@@ -13,7 +13,7 @@ import { AlertBanner, ConfirmActionBar, CopyButton, FormRow, KvList, MetricStrip
 import { CloudSpendActivitySection } from "../components/CloudSpendActivitySection";
 import { InlineTorBanner } from "../components/NetworkTrafficSigil";
 import { OrbioSection } from "../components/OrbioSection";
-import { PrivacyFactMatrix } from "../components/PrivacyFactMatrix";
+import { PRIVACY_TAG_FALLBACK, PrivacyFactMatrix, ProviderPrivacyModes } from "../components/PrivacyFactMatrix";
 import { CloudProviderLogo } from "../components/ProviderLogos";
 import { ProviderApiKeyForm, SurplusProviderSection } from "../components/SurplusProviderSection";
 import { OpenGradientSection } from "../components/OpenGradientSection";
@@ -133,7 +133,7 @@ export function PrivateCloudView({
   const [inspectOpen, setInspectOpen] = useState(false), [openAdv, setOpenAdv] = useState<Record<string, boolean>>({}), [walletLimit, setWalletLimit] = useState(50);
   const [creds, setCreds] = useState<ProviderCredentialsStatusDto | null>(null), [wallets, setWallets] = useState<VaultWalletDto[]>([]);
   const [balances, setBalances] = useState<ChainBalanceSummaryDto | null>(null), [balError, setBalError] = useState<string | null>(null), [veniceCredit, setVeniceCredit] = useState<VeniceCreditBalanceDto | null>(null);
-  const [providerDefs, setProviderDefs] = useState<ProviderDefinitionDto[]>([]), [compatNote, setCompatNote] = useState<string | null>(null), [pendingExternalUrl, setPendingExternalUrl] = useState<string | null>(null);
+  const [providerDefs, setProviderDefs] = useState<ProviderDefinitionDto[]>([]), [taxonomy, setTaxonomy] = useState<EvaluatedPrivacyTaxonomyDto | null>(null), [selectedTags, setSelectedTags] = useState<CloudPrivacyTag[]>([]), [compatNote, setCompatNote] = useState<string | null>(null), [pendingExternalUrl, setPendingExternalUrl] = useState<string | null>(null);
   const [primeTeamDraft, setPrimeTeamDraft] = useState(state.primeTeamId ?? ""), [orHostsDraft, setOrHostsDraft] = useState((state.openrouterAllowedHosts ?? []).join(", ")), [engyRegionsDraft, setEngyRegionsDraft] = useState((state.engyAllowedRegions ?? []).join(", "));
   const [modal, setModal] = useState<null | "bridge" | "arc" | "traces" | "terms" | "veniceTopUp" | "createWallet" | "exportVault" | "importVault">(null);
   const [createSeed, setCreateSeed] = useState<{ kind: VaultWalletKind; label: string }>({ kind: "venice", label: "" }), [veniceTopUpSeen, setVeniceTopUpSeen] = useState(false);
@@ -167,6 +167,7 @@ export function PrivateCloudView({
   }, [onCredentialsUpdated, onPhase3StatusUpdated, readBalances, termsAccepted, profile]);
   useEffect(() => { void refreshCloudState(); }, [refreshCloudState, profile, termsAccepted]);
   useEffect(() => { void cloakIpc.listProviderDefinitions().then((list) => { if (Array.isArray(list)) setProviderDefs(list); }).catch(() => {}); }, []);
+  useEffect(() => { void cloakIpc.getProviderPrivacyTaxonomy().then((t) => { if (t?.providers) setTaxonomy(t); }).catch(() => {}); }, [phase3Status?.torState, fw.tokenTor, fw.nearTor, state.orbioTor, state.primeTor, state.surplusRequireZdr, state.veniceAllTiers, state.openrouterRequireZdr, state.engyRequireZdr, state.primeShowGatewayModels, state.chutesE2eeEnabled]);
   useEffect(() => { if (activeTab === "wallets") void cloakIpc.secretsBrokerAction("status").then(setBrokerSnap, () => {}); }, [activeTab]);
   useEffect(() => { setCompatNote(null); }, [activeTab]);
 
@@ -213,16 +214,25 @@ export function PrivateCloudView({
     surplus: { title: "Surplus", rail: creds?.hasSurplusKey && !wallets.some((w) => w.kind === "surplus") ? "Your Surplus API key" : "Discounted ZDR · Base USDC (x402) or API key", status: wallets.some((w) => w.kind === "surplus") ? <StatusPill tone="green">Wallet ready</StatusPill> : creds?.hasSurplusKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="neutral">Not configured</StatusPill> },
     venice: { title: "Venice", rail: state.venicePays === "key" ? "Venice account — DIEM / USD credits" : "Pays in USDC on Base (x402)", status: state.venicePays === "key" ? (creds?.hasVeniceKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="amber">Key missing</StatusPill>) : <StatusPill tone={veniceCredit?.walletCreditUsd ? "green" : "neutral"}>{veniceCredit?.walletCreditUsd != null ? `${dollarsToCents(veniceCredit.walletCreditUsd)} credit` : "Base USDC"}</StatusPill> },
     near: { title: "NEAR AI", rail: "Hardware-verified TEE · API key", status: creds?.hasNearKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="amber">Key missing</StatusPill> },
-    chutes: { title: "Chutes", rail: "Attested ML-KEM-768 E2EE / HTTPS · API key", status: compatPill("chutes") },
+    chutes: { title: "Chutes", rail: "Standard HTTPS · API key", status: compatPill("chutes") },
     orbio: { title: "Orbio", rail: "Attested Incognito · 737-Model Gateway · Tools & Infra (OAuth)", status: <StatusPill tone="neutral">OAuth Suite</StatusPill> },
-    opengradient: { title: "OpenGradient", rail: "Confidential OHTTP (no wallet) & Direct Base $OPG x402", status: creds?.configuredProviders?.includes("opengradient_private") || wallets.some((w) => w.kind === "opengradient") ? <StatusPill tone="green">Configured</StatusPill> : <StatusPill tone="neutral">Not set</StatusPill> },
+    opengradient: { title: "OpenGradient", rail: "OHTTP Relay & Base $OPG x402", status: creds?.configuredProviders?.includes("opengradient_private") || wallets.some((w) => w.kind === "opengradient") ? <StatusPill tone="green">Configured</StatusPill> : <StatusPill tone="neutral">Not set</StatusPill> },
     prime_inference: { title: "Prime", rail: "Prime Hosted & Gateway · API key", status: compatPill("prime_inference") },
-    openrouter: { title: "OpenRouter", rail: "Hard allowlist & ZDR · API key", status: compatPill("openrouter") },
-    engy: { title: "Engy", rail: "Certified ZDR & TOPLOC · API key", status: compatPill("engy") },
+    openrouter: { title: "OpenRouter", rail: state.openrouterRequireZdr ? "ZDR pinned · API key" : "Multi-host router · API key", status: compatPill("openrouter") },
+    engy: { title: "Engy", rail: (state.engyRequireZdr ?? true) ? "Certified ZDR · API key" : "Worker pool · API key", status: compatPill("engy") },
     deepinfra: { title: "DeepInfra", rail: "Direct OpenAI-compatible host · API key", status: compatPill("deepinfra") },
     akashml: { title: "AkashML", rail: "Direct AkashML host · API key", status: compatPill("akashml") },
   };
+  const modesFor = (id: Exclude<CloudProviderTab, "wallets">) => taxonomy?.providers.find((p) => p.providerId === id)?.modes ?? [];
+  const providerMatches = (id: Exclude<CloudProviderTab, "wallets">) => selectedTags.length === 0 || modesFor(id).some((m) => m.runnable && selectedTags.every((t) => m.enforcedTags.includes(t)));
+  const displayModeFor = (id: Exclude<CloudProviderTab, "wallets">) => {
+    const r = modesFor(id).filter((m) => m.runnable);
+    return (selectedTags.length ? r.find((m) => selectedTags.every((t) => m.enforcedTags.includes(t))) : r[0]) ?? r[0] ?? null;
+  };
+  const toggleTagFilter = (t: CloudPrivacyTag) => setSelectedTags((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]));
   const visibleProviderGroups = CLOUD_PROVIDER_GROUPS.map((g) => ({ ...g, providers: g.providers.filter((id) => allowedTabs.includes(id)) })).filter((g) => g.providers.length > 0);
+  const galleryProviders = visibleProviderGroups.flatMap((g) => g.providers);
+  const filteredGalleryProviders = galleryProviders.filter(providerMatches);
   const tabLabel = (id: CloudProviderTab) => CLOUD_PROVIDER_TABS.find((t) => t.id === id)?.label ?? id;
   const termsPrompt = <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 p-3.5 text-[12.5px]"><span className="text-sec">Accept the Beta Wallet Terms in Overview to pay from a wallet.</span><button type="button" className="cloak-btn-primary shrink-0" onClick={() => setSelectedTab("wallets")}>Review Terms…</button></SubtlePanel>;
   const tokenTorToggle = <ToggleRow title="Route through Tor" description="Hides your IP from the cloud provider, but causes slower requests." disabled={profile !== "privateCloud"} checked={fw.tokenTor} onChange={(tokenTor) => void onUpdateRule({ tokenTor })} />;
@@ -268,26 +278,33 @@ export function PrivateCloudView({
                     <p className="flex min-h-[18px] items-center gap-1.5 text-[12px] text-warn">{balances?.isLowBalance ? <><AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>Running low. Add $5 to $20 to the wallet your chats use.</span></> : balances?.exceedsBetaGuidance ? <><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>Beta: keep wallet balances small ($5 to $20) and keep an encrypted wallet backup.</span></> : null}</p>
                   </section>
                   {profile === "privateCloud" && state.venicePays === "key" && creds?.hasVeniceKey && <section className="cloak-card p-4"><VeniceAccountCreditSection hasVeniceKey canReachCloud credit={veniceCredit} refreshing={refreshBalAct.busy} onRefresh={() => void refreshBalances()} /></section>}
-                  {visibleProviderGroups.map((group) => (
-                    <SectionCard key={group.id} headingId={`providers-${group.id}-heading`} title={group.label} subtitle={group.id === "other" ? "Hover a provider to configure it, or click ↗ to open its website in your default browser." : undefined} className="p-5 space-y-2.5">
-                      <div className="cloak-subtle divide-y divide-hairline overflow-hidden">{group.providers.map((tab) => {
-                        const r = providerRowsByTab[tab], siteUrl = CLOUD_PROVIDER_URLS[tab];
+                  <SectionCard headingId="providers-gallery-heading" title={`Cloud Providers (${selectedTags.length ? `${filteredGalleryProviders.length} of ${galleryProviders.length}` : galleryProviders.length})`} className="p-5 space-y-3"
+                    actions={selectedTags.length > 0 ? <button type="button" onClick={() => setSelectedTags([])} className="cloak-btn-secondary text-[11.5px]">Clear filters</button> : undefined}>
+                    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by privacy property">
+                      <span className="text-[11.5px] font-medium text-muted mr-1">Filter by type</span>
+                      {(taxonomy?.tags ?? Object.values(PRIVACY_TAG_FALLBACK)).map((tag) => { const on = selectedTags.includes(tag.id); return (
+                        <button key={tag.id} type="button" aria-pressed={on} title={tag.tooltip} onClick={() => toggleTagFilter(tag.id)} className="inline-flex items-center gap-1.5 rounded-[7px] border px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer" style={{ backgroundColor: on ? `${tag.darkHex}24` : undefined, borderColor: on ? `${tag.darkHex}80` : "var(--hairline)", color: on ? "var(--ink)" : "var(--sec)" }}><span aria-hidden="true" className="h-1.5 w-3 rounded-full" style={{ backgroundColor: tag.darkHex }} />{tag.label}</button>); })}
+                    </div>
+                    {selectedTags.includes("anonNet") && !torRunning && <InlineTorBanner message="Tor is stopped — start Tor to include Tor-routed providers under Anon Net." running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} />}
+                    {filteredGalleryProviders.length === 0 ? (
+                      <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 p-3 text-[12px] text-sec"><span>No provider has a single runnable mode enforcing all selected properties.</span><button type="button" onClick={() => setSelectedTags([])} className="cloak-btn-secondary">Show All</button></SubtlePanel>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">{filteredGalleryProviders.map((tab) => {
+                        const r = providerRowsByTab[tab], siteUrl = CLOUD_PROVIDER_URLS[tab], dm = displayModeFor(tab), tags = dm?.enforcedTags ?? ["standard" as CloudPrivacyTag];
                         return (
-                          <div key={tab} onClick={() => setSelectedTab(tab)} className="group flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer transition-colors hover:bg-hover/70">
-                            <div className="flex min-w-0 items-center gap-3">
-                              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-hairline bg-card text-ink"><CloudProviderLogo id={tab} /></span>
-                              <div className="min-w-0"><p className="text-[13px] font-medium">{r.title}</p><p className="text-[11.5px] text-sec">{r.rail}</p></div>
+                          <div key={tab} onClick={() => setSelectedTab(tab)} className="group flex flex-col justify-between gap-2 rounded-[11px] border border-hairline bg-subtle/60 p-3 min-h-[138px] cursor-pointer transition-colors hover:border-[var(--accent)] hover:bg-hover/70">
+                            <div className="flex items-start justify-between gap-2"><span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-hairline bg-card text-ink"><CloudProviderLogo id={tab} /></span>
+                              <div className="flex items-center gap-1 pt-1">{tags.map((t) => { const m = PRIVACY_TAG_FALLBACK[t]; return <span key={t} title={`${m.label}${dm ? ` (${dm.label})` : ""}: ${m.tooltip}`} aria-label={m.label} className="h-[5px] w-3 rounded-full" style={{ backgroundColor: m.darkHex, opacity: selectedTags.length > 0 && !selectedTags.includes(t) ? 0.25 : 0.95 }} />; })}</div>
                             </div>
-                            <div className="flex shrink-0 items-center gap-2">
-                              {r.status}
-                              <button type="button" onClick={(e) => { e.stopPropagation(); setSelectedTab(tab); }} className="cloak-btn-secondary opacity-0 pointer-events-none transition-opacity duration-150 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto">Configure…</button>
-                              <button type="button" onClick={(e) => { e.stopPropagation(); setPendingExternalUrl(siteUrl); }} aria-label={`Open ${r.title} website`} title={`Open ${siteUrl} in default browser…`} className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-hairline bg-card text-sec transition-colors hover:border-[var(--accent)] hover:text-ink cursor-pointer"><ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" /></button>
+                            <div className="min-w-0 space-y-0.5"><p className="text-[13px] font-semibold truncate">{r.title}</p>
+                              <p className="text-[11px] text-sec line-clamp-2 group-hover:hidden">{selectedTags.length > 0 && dm && modesFor(tab).filter((x) => x.runnable).length > 1 ? `Via ${dm.label}` : r.rail}</p>
+                              <div className="hidden group-hover:block pt-0.5"><button type="button" onClick={(e) => { e.stopPropagation(); setSelectedTab(tab); }} className="cloak-btn-primary text-[11px] py-0.5 px-2">Configure…</button></div>
                             </div>
-                          </div>
-                        );
+                            <div className="flex items-center justify-end gap-1.5 pt-1">{r.status}<button type="button" onClick={(e) => { e.stopPropagation(); setPendingExternalUrl(siteUrl); }} aria-label={`Open ${r.title} website`} title={`Open ${siteUrl} in default browser…`} className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] border border-hairline bg-card text-sec hover:border-[var(--accent)] hover:text-ink cursor-pointer"><ArrowUpRight aria-hidden="true" className="h-3 w-3" /></button></div>
+                          </div>);
                       })}</div>
-                    </SectionCard>
-                  ))}
+                    )}
+                  </SectionCard>
                   {onOpenSecretsBroker && (
                     <SectionCard headingId="remote-cloud-credentials-heading" title="Remote Cloud Host Credentials" className="p-5">
                       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -383,7 +400,7 @@ export function PrivateCloudView({
           )}
 
           {activeTab === "venice" && (
-            <ProviderCard title="Venice" rail={state.venicePays === "key" ? "Venice account (DIEM / USD credits) · zero-retention" : "Base USDC (x402 prepaid) · zero-retention"} summary="Venice says it does not keep your prompts."
+            <ProviderCard title="Venice" rail={state.venicePays === "key" ? "Venice account (DIEM / USD credits) · Private ZDR" : "Base USDC (x402 prepaid) · Private ZDR"} summary="Contract-enforced zero data retention on Private/TEE models. Cloak does not verify Venice TEE quotes yet."
               status={<div className="flex flex-wrap items-center gap-1.5">{keyPill(creds?.hasVeniceKey)}<StatusPill tone="green" icon={<Cloud aria-hidden="true" className="h-3 w-3" />}>{fw.tokenTor ? "Tor on" : "Tor off"}</StatusPill></div>}
               advancedOpen={Boolean(openAdv.venice)} onToggleAdvanced={() => toggleAdv("venice")}
               advancedContent={<div className="space-y-3">{tokenTorToggle}<ToggleRow bordered title="All tiers" description="Adds Anonymous models. The company that runs each one can read your messages and may keep them." disabled={profile !== "privateCloud"} checked={state.veniceAllTiers} onChange={(on) => void onSetVeniceAllTiers(on)} /></div>}>
@@ -395,6 +412,7 @@ export function PrivateCloudView({
               {termsAccepted ? <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2 text-[12px]"><div className="flex flex-wrap items-center gap-2 tabular-nums"><span className="text-sec">Venice x402 wallet credit (Base USDC):</span><span className="font-semibold">{veniceCredit?.walletCreditUsd != null ? dollarsToCents(veniceCredit.walletCreditUsd) : (veniceCredit?.walletCreditStop ?? "Not read")}</span>{veniceCredit?.walletBaseUsdcMicro != null && <span className="text-muted">· Base USDC: {formatMicroUsd(veniceCredit.walletBaseUsdcMicro)}</span>}</div><button type="button" onClick={() => { setVeniceTopUpSeen(true); setModal("veniceTopUp"); }} className="cloak-btn-secondary">Top Up…</button></div> : termsPrompt}
               {veniceTestAct.error && <p role="alert" className="text-[12px] text-err">{veniceTestAct.error}</p>}
               {veniceCheck && <div className={`rounded-[8px] p-3 space-y-2 text-[12px] ${veniceCheck.ok ? "cloak-tone-ok" : "cloak-tone-warn"}`}><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold">{veniceCheck.summary}</span><div className="flex items-center gap-2 tabular-nums"><StatusPill tone={veniceCheck.viaTor ? "green" : "neutral"}>{veniceCheck.viaTor ? "Tor on" : "Tor off"}</StatusPill>{veniceCheck.ok && <span className="text-sec">{plural(veniceCheck.modelCount, "model", "models")} · {formatInt(veniceCheck.latencyMs)}ms</span>}</div></div>{veniceCheck.sampleModels.length > 0 && <div className="flex flex-wrap gap-1.5">{veniceCheck.sampleModels.map((m) => <code key={m} className="font-mono-cloak rounded border border-hairline bg-card px-2 py-0.5 text-[11px]">{m}</code>)}</div>}</div>}
+              <ProviderPrivacyModes modes={modesFor("venice")} />
             </ProviderCard>
           )}
 
@@ -431,14 +449,14 @@ export function PrivateCloudView({
                       <button type="button" className="cloak-btn-secondary" onClick={() => void cloakIpc.startOpenRouterPkce(45123).then((p) => setCompatNote(`OpenRouter PKCE ready: ${p.authUrl}`)).catch((e) => setCompatNote(errText(e)))}>Connect via OpenRouter PKCE…</button>
                     </>}
                     {activeTab === "engy" && <>
-                      <ToggleRow title="Require Certified ZDR (fail-closed 503)" description="Refuses to relax constraints if no eligible ZDR worker is available." checked={state.engyRequireZdr ?? false} onChange={(v) => void cloakIpc.updateSettings({ engyRequireZdr: v }).then(onStateUpdated)} />
+                      <ToggleRow title="Require Certified ZDR (fail-closed 503)" description="Sends provider.zdr = true and refuses to relax constraints if no eligible ZDR worker is available." checked={state.engyRequireZdr ?? true} onChange={(v) => void cloakIpc.updateSettings({ engyRequireZdr: v }).then(onStateUpdated)} />
                       <ToggleRow bordered title="Request TOPLOC proof (unverified)" description="Requests TOPLOC receipt metadata; verifying TOPLOC requires rerunning the model on suitable hardware." checked={state.engyRequestToploc ?? false} onChange={(v) => void cloakIpc.updateSettings({ engyRequestToploc: v }).then(onStateUpdated)} />
                       <InlineSaveRow value={engyRegionsDraft} onChange={setEngyRegionsDraft} placeholder="Allowed regions (comma-separated, e.g. eu-west, us-east)" btn="Save Regions" onSave={() => void cloakIpc.updateSettings({ engyAllowedRegions: engyRegionsDraft.split(",").map((s) => s.trim()).filter(Boolean) }).then(onStateUpdated)} />
                     </>}
                     {activeTab !== "prime_inference" && activeTab !== "openrouter" && activeTab !== "engy" && <p className="text-[12px] text-sec">Origin-pinned direct HTTPS transport (`redirect::Policy::none()`). Interrupted streams mark usage CostPending/unresolved.</p>}
                   </div>
                 }>
-                {def && <PrivacyFactMatrix def={def} disclaimer={disclaimer} />}
+                {def && <PrivacyFactMatrix def={def} disclaimer={disclaimer} modes={modesFor(activeTab)} />}
                 {profile === "privateCloud" && activeTab === "prime_inference" && state.primeTor && <InlineTorBanner message="Tor routing is enabled for Prime, but Tor is currently stopped." running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} />}
                 <ProviderApiKeyForm key={activeTab} id={`${activeTab}-api-key`} label={`${def?.displayName ?? activeTab} API key`} hasKey={hasKey} onSave={(k) => saveCompatKey(activeTab, k)} onClear={() => saveCompatKey(activeTab, null)} />
                 {compatNote && <p className="text-[12px] text-sec break-all">{compatNote}</p>}

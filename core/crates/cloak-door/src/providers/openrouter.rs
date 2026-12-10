@@ -72,11 +72,9 @@ impl OpenAiCompatHooks for OpenRouterHooks {
         let hosts: Vec<String> = self.allowed_hosts.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         if !hosts.is_empty() || self.require_zdr {
             let mut prov = obj.get("provider").and_then(Value::as_object).cloned().unwrap_or_default();
-            if !hosts.is_empty() {
-                prov.insert("only".into(), json!(hosts));
-                prov.insert("require_parameters".into(), json!(true));
-                prov.insert("allow_fallbacks".into(), json!(false));
-            }
+            if !hosts.is_empty() { prov.insert("only".into(), json!(hosts)); }
+            prov.insert("require_parameters".into(), json!(true));
+            prov.insert("allow_fallbacks".into(), json!(false));
             if self.require_zdr { prov.insert("zdr".into(), json!(true)); }
             obj.insert("provider".into(), Value::Object(prov));
         }

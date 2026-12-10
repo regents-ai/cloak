@@ -2886,6 +2886,18 @@ async fn compare_local_model_profiles(
     }).await.map_err(|e| AppError::Runtime(e.to_string()))
 }
 tauri_sync_cmd!(list_provider_definitions() -> Value => serde_json::to_value(cloak_core::ProviderRegistry::bundled().list()).unwrap_or_else(|_| json!([])));
+#[tauri::command]
+fn get_provider_privacy_taxonomy(runtime: State<'_, Arc<CloakRuntime>>) -> Value {
+    let cfg = runtime.door_state.config();
+    let tor_running = runtime.tor_socks_addr_if_ready().is_some();
+    let ctx = cloak_core::RuntimePrivacyContext {
+        tor_running, token_tor: cfg.token_tor, near_tor: cfg.near_tor, orbio_tor: cfg.orbio_tor, prime_tor: cfg.prime_tor,
+        surplus_require_zdr: cfg.surplus_require_zdr, venice_all_tiers: cfg.venice_all_tiers,
+        openrouter_require_zdr: cfg.openrouter_require_zdr, engy_require_zdr: cfg.engy_require_zdr,
+        prime_show_gateway: cfg.prime_show_gateway_models, chutes_e2ee_enabled: cfg.chutes_e2ee_enabled,
+    };
+    serde_json::to_value(cloak_core::ProviderRegistry::bundled().evaluate_taxonomy(&ctx)).unwrap_or_else(|_| json!({}))
+}
 tauri_sync_cmd!(start_openrouter_pkce(callback_port: u16) -> Result<Value, AppError> => {
     let s = cloak_door::OpenRouterPkceSession::start(callback_port, Utc::now()).map_err(AppError::Runtime)?;
     Ok(json!({ "authUrl": s.auth_url, "callbackUrl": s.callback_url, "state": s.state, "challenge": s.challenge, "expiresAt": s.expires_at.to_rfc3339() }))
@@ -4162,7 +4174,7 @@ pub fn run() {
             library::library_ask_local, library::library_search, library::library_renewal, library::library_open_passage, library::library_export, library::library_restore,
             list_rag_folders, add_rag_folder, remove_rag_folder, reindex_rag_folder, search_rag, get_rag_index_size, clear_rag_index,
             get_provider_credentials_status, set_near_api_key, verify_near_tee, set_venice_api_key, test_venice_connection, list_provider_models,
-            set_provider_api_key, list_provider_definitions, start_openrouter_pkce,
+            set_provider_api_key, list_provider_definitions, get_provider_privacy_taxonomy, start_openrouter_pkce,
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault, get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, resolve_model_matrix, refresh_model_matrix, toggle_pin_local_model, get_user_model_overrides, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
             list_pinned_model_artifacts, pin_model_artifact, remove_pinned_model_artifact, set_active_pinned_model_artifact, inspect_local_gguf, inspect_hf_gguf_repo, search_hf_gguf_repos, run_local_model_smoke_check, install_hf_model_artifact,

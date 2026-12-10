@@ -490,6 +490,24 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
       ],
     } satisfies T.CloudSpendSummaryDto as TRes;
   }
+  if (cmd === "get_provider_privacy_taxonomy") return {
+    tags: [
+      { id: "unlinkable", label: "Unlinkable", tooltip: "No reusable account/wallet identity.", lightHex: "#CC79A7", darkHex: "#E6A4D0" }, { id: "anonNet", label: "Anon Net", tooltip: "Tor or OHTTP hides your IP.", lightHex: "#E69F00", darkHex: "#F4B942" },
+      { id: "e2ee", label: "E2EE", tooltip: "Encrypted on device to enclave.", lightHex: "#0072B2", darkHex: "#56B4E9" }, { id: "attested", label: "Attested", tooltip: "Hardware attestation verified locally.", lightHex: "#009E73", darkHex: "#35C49A" },
+      { id: "zdr", label: "ZDR", tooltip: "Fail-closed zero data retention.", lightHex: "#D55E00", darkHex: "#FF7A59" }, { id: "standard", label: "Standard", tooltip: "Standard HTTPS inference.", lightHex: "#6B7280", darkHex: "#AAB2BF" },
+    ],
+    providers: [
+      { providerId: "zkapi", modes: [{ id: "anon", label: "Anon Inference (Tor)", runnable: true, enforcedTags: ["unlinkable", "anonNet"], upstreamTags: [] }] },
+      { providerId: "near", modes: [{ id: "confidential", label: "Confidential TEE", runnable: true, enforcedTags: ["e2ee", "attested", "zdr"], upstreamTags: [] }] },
+      { providerId: "orbio", modes: [{ id: "incognito", label: "Incognito (TEE)", runnable: true, enforcedTags: ["e2ee", "attested", "zdr"], upstreamTags: [] }, { id: "gateway", label: "737-Model Gateway", runnable: true, enforcedTags: ["standard"], upstreamTags: [] }] },
+      { providerId: "opengradient", modes: [{ id: "private-ohttp", label: "Private (OHTTP)", runnable: true, enforcedTags: ["anonNet"], upstreamTags: [], nonPrivacyBadge: "Signature Verified" }] },
+      { providerId: "venice", modes: [{ id: "private", label: "Private (ZDR)", runnable: true, enforcedTags: ["zdr"], upstreamTags: [] }, { id: "tee", label: "TEE", runnable: true, enforcedTags: ["zdr"], upstreamTags: ["attested"] }, { id: "e2ee", label: "E2EE", runnable: false, enforcedTags: [], upstreamTags: ["e2ee", "attested", "zdr"] }] },
+      { providerId: "surplus", modes: [{ id: "zdr", label: "Zero Retention (:zdr)", runnable: true, enforcedTags: ["zdr"], upstreamTags: [] }] }, { providerId: "engy", modes: [{ id: "certified-zdr", label: "Certified ZDR", runnable: true, enforcedTags: ["zdr"], upstreamTags: [], nonPrivacyBadge: "TOPLOC Model Proof (Unverified)" }] },
+      { providerId: "openrouter", modes: [{ id: "default", label: "Standard Router", runnable: true, enforcedTags: ["standard"], upstreamTags: ["zdr"] }] }, { providerId: "chutes", modes: [{ id: "https", label: "Standard HTTPS", runnable: true, enforcedTags: ["standard"], upstreamTags: [] }, { id: "e2ee-tee", label: "ML-KEM-768 E2EE", runnable: false, enforcedTags: [], upstreamTags: ["e2ee", "attested"] }] },
+      { providerId: "boundless", modes: [{ id: "mpp", label: "Tempo MPP", runnable: true, enforcedTags: ["standard"], upstreamTags: [] }] }, { providerId: "prime_inference", modes: [{ id: "hosted", label: "Prime Hosted", runnable: true, enforcedTags: ["standard"], upstreamTags: [] }] },
+      { providerId: "deepinfra", modes: [{ id: "direct", label: "Direct API", runnable: true, enforcedTags: ["standard"], upstreamTags: ["zdr"] }] }, { providerId: "akashml", modes: [{ id: "default", label: "Direct API", runnable: true, enforcedTags: ["standard"], upstreamTags: [] }] },
+    ],
+  } satisfies T.EvaluatedPrivacyTaxonomyDto as TRes;
   if (cmd === "list_provider_definitions") return [
     { id: "prime_inference", displayName: cfg.dataset === "worst" ? "Prime Intellect Confidential Compute (Benachrichtigungseinstellungen)" : "Prime Intellect", doorRoute: "prime_inference", baseUrl: cfg.dataset === "worst" ? LONG_URL : "https://api.pinference.ai/api/v1", torSupport: "Optional Tor", cancellationSemantics: "Best-effort cancel", supportedPlatforms: { macos: true, linux: true, windows: true }, privacyMatrix: { executionLocation: "Partner GPU cluster", accountLinkage: "API key", plaintextAccess: "Transient in memory", verificationStatus: "Policy documented", retentionPolicy: { kind: { transientWithErrorLogException: { days: 30 } }, policySource: cfg.dataset === "worst" ? LONG_URL : "https://docs.primeintellect.ai/privacy", checkedAt: "2026-12-08" } } },
     { id: "openrouter", displayName: "OpenRouter (ZDR)", doorRoute: "openrouter", baseUrl: "https://openrouter.ai/api/v1", torSupport: "Optional Tor", cancellationSemantics: "HTTP abort", supportedPlatforms: { macos: true, linux: true, windows: true }, privacyMatrix: { executionLocation: "Selected ZDR hosts", accountLinkage: "PKCE key", plaintextAccess: "Host-dependent", verificationStatus: "ZDR filter", retentionPolicy: { kind: "zeroDataRetention", policySource: "https://openrouter.ai/privacy", checkedAt: "2026-12-08" } } },

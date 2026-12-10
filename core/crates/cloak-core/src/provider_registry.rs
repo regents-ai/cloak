@@ -173,17 +173,88 @@ pub struct ProviderOverlayEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct SignedCatalogOverlay { pub catalog_revision: String, pub providers: Vec<ProviderOverlayEntry> }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum CloudPrivacyTag { Unlinkable, AnonNet, E2ee, Attested, Zdr, Standard }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct PrivacyTagMeta { pub id: CloudPrivacyTag, pub label: String, pub tooltip: String, pub light_hex: String, pub dark_hex: String }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct ProviderPrivacyModeSpec {
+    pub id: String, pub label: String, #[serde(default)] pub base_enforced_tags: Vec<CloudPrivacyTag>, #[serde(default)] pub upstream_tags: Vec<CloudPrivacyTag>,
+    #[serde(default)] pub tor_gate: String, #[serde(default)] pub toggle_gate: Option<String>, #[serde(default = "default_true_flag")] pub runnable_by_default: bool,
+    #[serde(default)] pub non_privacy_badge: Option<String>, #[serde(default)] pub caveat: Option<String>,
+}
+const fn default_true_flag() -> bool { true }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct ProviderTaxonomySpec { pub provider_id: String, #[serde(default)] pub catalog_ids: Vec<String>, #[serde(default)] pub modes: Vec<ProviderPrivacyModeSpec> }
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct BundledPrivacyTaxonomy { #[serde(default)] pub tags: Vec<PrivacyTagMeta>, #[serde(default)] pub providers: Vec<ProviderTaxonomySpec> }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase", default)]
+pub struct RuntimePrivacyContext {
+    pub tor_running: bool, pub token_tor: bool, pub near_tor: bool, pub orbio_tor: bool, pub prime_tor: bool,
+    pub surplus_require_zdr: bool, pub venice_all_tiers: bool, pub openrouter_require_zdr: bool, pub engy_require_zdr: bool, pub prime_show_gateway: bool, pub chutes_e2ee_enabled: bool,
+}
+impl Default for RuntimePrivacyContext {
+    fn default() -> Self { Self { tor_running: false, token_tor: true, near_tor: false, orbio_tor: false, prime_tor: false, surplus_require_zdr: true, venice_all_tiers: false, openrouter_require_zdr: false, engy_require_zdr: true, prime_show_gateway: true, chutes_e2ee_enabled: false } }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct EvaluatedProviderMode {
+    pub id: String, pub label: String, pub runnable: bool, pub enforced_tags: Vec<CloudPrivacyTag>, pub upstream_tags: Vec<CloudPrivacyTag>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub non_privacy_badge: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pub caveat: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct EvaluatedProviderTaxonomy { pub provider_id: String, pub modes: Vec<EvaluatedProviderMode> }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct EvaluatedPrivacyTaxonomy { pub tags: Vec<PrivacyTagMeta>, pub providers: Vec<EvaluatedProviderTaxonomy> }
+/// Existential per-mode AND filter: matches ONLY if >=1 runnable mode enforces every selected tag.
+pub fn provider_matches_tags(modes: &[EvaluatedProviderMode], selected: &[CloudPrivacyTag]) -> bool {
+    selected.is_empty() || modes.iter().any(|m| m.runnable && selected.iter().all(|t| m.enforced_tags.contains(t)))
+}
+
 #[derive(Debug, Clone)]
-pub struct ProviderRegistry { providers: BTreeMap<String, ProviderDefinition> }
+pub struct ProviderRegistry { providers: BTreeMap<String, ProviderDefinition>, taxonomy: BundledPrivacyTaxonomy }
 
 impl ProviderRegistry {
     pub fn bundled() -> &'static Self {
         static BUNDLED: OnceLock<ProviderRegistry> = OnceLock::new();
         BUNDLED.get_or_init(|| {
-            #[derive(Deserialize)] struct Raw { providers: Vec<ProviderDefinition> }
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct Raw { providers: Vec<ProviderDefinition>, #[serde(default)] privacy_taxonomy: BundledPrivacyTaxonomy }
             let raw: Raw = serde_json::from_str(BUNDLED_PROVIDER_CATALOG_JSON).expect("bundled provider-catalog.v1.json valid");
-            Self { providers: raw.providers.into_iter().map(|p| (p.id.clone(), p)).collect() }
+            Self { providers: raw.providers.into_iter().map(|p| (p.id.clone(), p)).collect(), taxonomy: raw.privacy_taxonomy }
         })
+    }
+    pub fn evaluate_taxonomy(&self, ctx: &RuntimePrivacyContext) -> EvaluatedPrivacyTaxonomy {
+        let providers = self.taxonomy.providers.iter().map(|spec| {
+            let modes = spec.modes.iter().map(|m| {
+                let runnable = match m.toggle_gate.as_deref() {
+                    Some("veniceAllTiers") => ctx.venice_all_tiers, Some("surplusRequireZdr") => ctx.surplus_require_zdr,
+                    Some("notSurplusRequireZdr") => !ctx.surplus_require_zdr, Some("engyRequireZdr") => ctx.engy_require_zdr,
+                    Some("notEngyRequireZdr") => !ctx.engy_require_zdr, Some("openrouterRequireZdr") => ctx.openrouter_require_zdr,
+                    Some("notOpenrouterRequireZdr") => !ctx.openrouter_require_zdr, Some("primeShowGateway") => ctx.prime_show_gateway,
+                    _ => m.runnable_by_default,
+                };
+                let tor_active = match m.tor_gate.as_str() {
+                    "required" => true, "tokenTor" => ctx.token_tor && ctx.tor_running, "nearTor" => ctx.near_tor && ctx.tor_running,
+                    "orbioTor" => ctx.orbio_tor && ctx.tor_running, "primeTor" => ctx.prime_tor && ctx.tor_running, _ => false,
+                };
+                let enforced: Vec<CloudPrivacyTag> = if runnable {
+                    let mut s: Vec<CloudPrivacyTag> = m.base_enforced_tags.iter().copied().filter(|t| *t != CloudPrivacyTag::Standard).collect();
+                    if tor_active && !s.contains(&CloudPrivacyTag::AnonNet) { s.push(CloudPrivacyTag::AnonNet); }
+                    s.sort(); s.dedup();
+                    if s.is_empty() { s.push(CloudPrivacyTag::Standard); }
+                    s
+                } else { Vec::new() };
+                let upstream: Vec<CloudPrivacyTag> = m.upstream_tags.iter().copied().filter(|t| !enforced.contains(t)).collect();
+                EvaluatedProviderMode { id: m.id.clone(), label: m.label.clone(), runnable, enforced_tags: enforced, upstream_tags: upstream, non_privacy_badge: m.non_privacy_badge.clone(), caveat: m.caveat.clone() }
+            }).collect();
+            EvaluatedProviderTaxonomy { provider_id: spec.provider_id.clone(), modes }
+        }).collect();
+        EvaluatedPrivacyTaxonomy { tags: self.taxonomy.tags.clone(), providers }
+    }
+    pub fn evaluated_modes_for(&self, id: &str, ctx: &RuntimePrivacyContext) -> Vec<EvaluatedProviderMode> {
+        let key = id.trim().to_ascii_lowercase();
+        let target = self.taxonomy.providers.iter().find(|p| p.provider_id == key || p.catalog_ids.iter().any(|c| c == &key)).map(|p| p.provider_id.as_str());
+        target.and_then(|t| self.evaluate_taxonomy(ctx).providers.into_iter().find(|p| p.provider_id == t).map(|p| p.modes)).unwrap_or_default()
     }
     pub fn list(&self) -> Vec<&ProviderDefinition> { self.providers.values().collect() }
     pub fn get(&self, id: &str) -> Option<&ProviderDefinition> { self.providers.get(ProviderId::parse(id).as_str()) }

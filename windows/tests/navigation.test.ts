@@ -62,7 +62,7 @@ test("Cloud AI tabs filter live by security profile", () => {
   assert.equal(resolveCloudTab("openrouter", "anonCloud"), "wallets");
   assert.equal(resolveCloudTab("zkapi", "anonCloud"), "zkapi");
   assert.equal(resolveCloudTab("surplus", "privateCloud"), "surplus");
-  assert.deepEqual(CLOUD_PROVIDER_GROUPS.map((g) => g.label), ["Private Cloud & zkAPI", "Other Cloud Providers"]);
+  assert.deepEqual(CLOUD_PROVIDER_GROUPS.map((g) => g.label), ["Anonymous & Unlinkable", "Encrypted & Attested", "Zero-Retention & Oblivious", "Direct & Gateway"]);
   for (const g of CLOUD_PROVIDER_GROUPS) {
     for (const id of g.providers) assert.match(CLOUD_PROVIDER_URLS[id], /^https:\/\//);
   }
