@@ -209,26 +209,53 @@ struct MenuPanelView: View {
 
     private var gatewayHeroSection: some View {
         let status = gatewayStatus
-        return Button { withAnimation(reduceMotion ? nil : Motion.quick) { state.showEndpoints.toggle() } } label: {
-            HStack(spacing: 10) {
-                Group {
-                    if let icon = NSApp?.applicationIconImage { Image(nsImage: icon).resizable().interpolation(.high) }
-                    else { Image(systemName: "shield.lefthalf.filled").font(.title3).foregroundStyle(.tint) }
-                }.frame(width: 30, height: 30).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous)).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Cloak Door").font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                    HStack(spacing: 5) {
-                        Circle().fill(status.color).frame(width: 7, height: 7).accessibilityHidden(true)
-                        Text(status.label).font(.caption).foregroundStyle(settings.doorPaused ? .orange : .secondary).lineLimit(1)
+        return HStack(spacing: 8) {
+            Button { withAnimation(reduceMotion ? nil : Motion.quick) { state.showEndpoints.toggle() } } label: {
+                HStack(spacing: 10) {
+                    Group {
+                        if let icon = NSApp?.applicationIconImage { Image(nsImage: icon).resizable().interpolation(.high) }
+                        else { Image(systemName: "shield.lefthalf.filled").font(.title3).foregroundStyle(.tint) }
+                    }.frame(width: 30, height: 30).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous)).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Cloak Door").font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Circle().fill(status.color).frame(width: 7, height: 7).accessibilityHidden(true)
+                            Text(status.label).font(.caption).foregroundStyle(settings.doorPaused ? .orange : .secondary).lineLimit(1)
+                        }
                     }
-                }
-                Spacer(minLength: 6)
-                Image(systemName: state.showEndpoints ? "chevron.down" : "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
-            }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background((state.showEndpoints ? Color.accentColor.opacity(hoveringHero ? 0.18 : 0.12) : Color.primary.opacity(hoveringHero ? 0.10 : 0.06)), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(state.showEndpoints ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08), lineWidth: 0.75))
-        }.buttonStyle(.plain).onHover { hoveringHero = $0 }.tip("Click to copy local Cloak Door endpoints or pause/resume Connected Apps.")
+                    Spacer(minLength: 4)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).tip("Click to copy local Cloak Door endpoints or pause/resume Connected Apps.")
+            torQuickToggleButton
+            Button { withAnimation(reduceMotion ? nil : Motion.quick) { state.showEndpoints.toggle() } } label: {
+                Image(systemName: state.showEndpoints ? "chevron.down" : "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 20, height: 26).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(state.showEndpoints ? "Hide Cloak Door endpoints" : "Show Cloak Door endpoints")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background((state.showEndpoints ? Color.accentColor.opacity(hoveringHero ? 0.18 : 0.12) : Color.primary.opacity(hoveringHero ? 0.10 : 0.06)), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(state.showEndpoints ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08), lineWidth: 0.75))
+        .onHover { hoveringHero = $0 }
+    }
+
+    private var torQuickToggleButton: some View {
+        let allowed = settings.securityProfile.allowsAnyCloud, phase = supervisor.phase
+        let isOn = phase == .running, isBusy = phase.state == .preparing || phase.state == .stopping
+        let blocked: Bool = { if case .needsAttention(let r) = phase { return Fix.startStops(for: r, download: download) }; return false }()
+        let disabled = !allowed || phase.state == .stopping || blocked
+        let purple = Color(red: 0.62, green: 0.36, blue: 0.88)
+        let tip = !allowed ? "Tor is disabled in Local only mode." : (isOn ? "Tor running — click to stop Tor." : (phase.state == .preparing ? "Starting Tor — click to cancel." : "Start Tor."))
+        return Button {
+            if isOn || phase.state == .preparing { supervisor.send(.pause) } else { supervisor.send(.start) }
+        } label: {
+            ZStack {
+                Circle().fill(isOn ? purple.opacity(0.24) : Color.primary.opacity(0.07))
+                Circle().strokeBorder(isOn ? purple.opacity(0.58) : Color.primary.opacity(0.14), lineWidth: 0.9)
+                if isBusy { ProgressView().controlSize(.mini) }
+                else { TorOnionMark().stroke(isOn ? purple : Color.secondary, style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)).frame(width: 14, height: 14) }
+            }.frame(width: 26, height: 26).contentShape(Circle())
+        }
+        .buttonStyle(.tactile(Circle(), pressScale: 0.93, hoverOpacity: 0.08)).disabled(disabled).opacity(disabled ? 0.42 : 1)
+        .tip(tip).accessibilityLabel("Toggle Tor").accessibilityValue(isOn ? "On" : (isBusy ? "Starting" : "Off"))
     }
 
     private var endpointsDrawer: some View {
@@ -435,5 +462,22 @@ struct CompactPrivacyToggleButton: View {
                 .overlay(Circle().strokeBorder(isOn ? Color.green.opacity(0.45) : Color.primary.opacity(0.12), lineWidth: 1))
                 .animation(reduceMotion ? nil : .hover, value: hovering).animation(reduceMotion ? nil : Motion.quick, value: isOn)
         }.buttonStyle(.tactile(Circle(), pressScale: 0.93, hoverOpacity: 0)).onHover { hovering = $0 }.tip(tip).accessibilityLabel("\(label): \(isOn ? "on" : "off")")
+    }
+}
+
+private struct TorOnionMark: Shape {
+    func path(in r: CGRect) -> Path {
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.minX + r.width * x, y: r.minY + r.height * y) }
+        var p = Path()
+        p.move(to: pt(0.50, 0.22)); p.addQuadCurve(to: pt(0.36, 0.06), control: pt(0.45, 0.11))
+        p.move(to: pt(0.50, 0.22)); p.addQuadCurve(to: pt(0.64, 0.06), control: pt(0.55, 0.11))
+        p.move(to: pt(0.50, 0.22))
+        p.addCurve(to: pt(0.84, 0.62), control1: pt(0.62, 0.28), control2: pt(0.84, 0.42))
+        p.addCurve(to: pt(0.50, 0.94), control1: pt(0.84, 0.82), control2: pt(0.68, 0.94))
+        p.addCurve(to: pt(0.16, 0.62), control1: pt(0.32, 0.94), control2: pt(0.16, 0.82))
+        p.addCurve(to: pt(0.50, 0.22), control1: pt(0.16, 0.42), control2: pt(0.38, 0.28))
+        p.move(to: pt(0.50, 0.25)); p.addCurve(to: pt(0.50, 0.93), control1: pt(0.31, 0.48), control2: pt(0.31, 0.78))
+        p.move(to: pt(0.50, 0.25)); p.addCurve(to: pt(0.50, 0.93), control1: pt(0.69, 0.48), control2: pt(0.69, 0.78))
+        return p
     }
 }

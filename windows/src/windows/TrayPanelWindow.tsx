@@ -138,15 +138,21 @@ export function TrayPanelWindow() {
   return (
     <div className="mx-auto flex h-full max-h-[600px] w-full max-w-[336px] flex-col overflow-hidden rounded-[14px] bg-card border border-strong shadow-[var(--shadow-float)]">
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
-        <button type="button" aria-expanded={showEndpoints} onClick={() => setShowEndpoints((v) => !v)} title="Click to copy local Cloak Door endpoints or pause/resume Connected Apps."
-          className={`flex w-full items-center gap-2.5 rounded-[11px] border px-2.5 py-2 text-left cursor-pointer transition-colors ${showEndpoints ? "border-info/40 bg-info/10" : "border-hairline bg-subtle hover:bg-hover"}`}>
-          <CloakTileLogo size={28} />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-[13px] font-semibold leading-tight text-ink">Cloak Door</p>
-            <p className="mt-0.5 flex items-center gap-1.5 text-[11.5px]"><span aria-hidden="true" className={`h-[7px] w-[7px] shrink-0 rounded-full ${gwDot}`} /><span className={`truncate ${state?.doorPaused ? "text-warn" : "text-sec"}`}>{gwLabel}</span></p>
-          </div>
-          {showEndpoints ? <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sec" /> : <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sec" />}
-        </button>
+        <div className={`flex w-full items-center gap-2 rounded-[11px] border px-2.5 py-2 transition-colors ${showEndpoints ? "border-info/40 bg-info/10" : "border-hairline bg-subtle hover:bg-hover"}`}>
+          <button type="button" aria-expanded={showEndpoints} onClick={() => setShowEndpoints((v) => !v)} title="Click to copy local Cloak Door endpoints or pause/resume Connected Apps." className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer">
+            <CloakTileLogo size={28} />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13px] font-semibold leading-tight text-ink">Cloak Door</p>
+              <p className="mt-0.5 flex items-center gap-1.5 text-[11.5px]"><span aria-hidden="true" className={`h-[7px] w-[7px] shrink-0 rounded-full ${gwDot}`} /><span className={`truncate ${state?.doorPaused ? "text-warn" : "text-sec"}`}>{gwLabel}</span></p>
+            </div>
+          </button>
+          <button type="button" disabled={!cloudAllowed || startAgainAction.busy} onClick={() => void (torRunning || torBooting ? run(cloakIpc.stopTorDaemon(), setPhase3) : startAgainAction.run("tor"))} aria-label="Toggle Tor" aria-pressed={torRunning} title={!cloudAllowed ? "Tor is disabled in Local PC only mode." : torRunning ? "Tor running — click to stop Tor." : "Start Tor."} className={`inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full border transition-colors ${torRunning ? "border-purple-400/60 bg-purple-500/20 text-purple-300" : "border-hairline bg-subtle text-sec hover:text-ink"} ${!cloudAllowed ? "opacity-40 cursor-not-allowed" : "cursor-pointer"}`}>
+            <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 3.5Q7.2 1.8 5.8 1M8 3.5Q8.8 1.8 10.2 1M8 3.5C9.9 4.5 13.4 6.7 13.4 9.9C13.4 13.1 10.9 15 8 15C5.1 15 2.6 13.1 2.6 9.9C2.6 6.7 6.1 4.5 8 3.5ZM8 4C5 7.7 5 12.5 8 14.9M8 4C11 7.7 11 12.5 8 14.9" /></svg>
+          </button>
+          <button type="button" aria-expanded={showEndpoints} aria-label={showEndpoints ? "Hide Cloak Door endpoints" : "Show Cloak Door endpoints"} onClick={() => setShowEndpoints((v) => !v)} className="inline-flex h-6 w-5 shrink-0 items-center justify-center text-sec cursor-pointer">
+            {showEndpoints ? <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" /> : <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />}
+          </button>
+        </div>
 
         {showEndpoints && (
           <section aria-label="Cloak Door endpoints" className={`${CARD} space-y-1 p-2`}>

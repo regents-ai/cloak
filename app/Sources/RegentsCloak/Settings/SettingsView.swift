@@ -162,7 +162,7 @@ struct SettingsView: View {
     let settings: AppSettings; let prompt: QuickPrompt; let supervisor: Supervisor; let door: Door; let updates: Updates
     let near: NearMode; let payer: Payer; let download: ModelDownload; let showTour: () -> Void; let openFirewall: () -> Void
     @Bindable var selection: Selection
-    @State private var searchQuery = ""
+    @State private var searchQuery = ""; @State private var hoveringEngine = false
 
     private static func makeWindow(rootView: SettingsView, selection: Selection) -> NSWindow {
         let window = ClosingWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -202,7 +202,7 @@ struct SettingsView: View {
                     if !searchQuery.isEmpty { Button { searchQuery = "" } label: { Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.secondary) }.buttonStyle(.plain).accessibilityLabel("Clear search") }
                 }.padding(.horizontal, 9).padding(.vertical, 6).background(Color.primary.opacity(0.08), in: Capsule()).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 10)
 
-                Button { searchQuery = ""; selection.generalTab = .status } label: {
+                Button { AppDelegate.current?.showMainWindow() } label: {
                     HStack(spacing: 9) {
                         Image(nsImage: CloakAppIconRenderer.previewImage(for: settings.appIconStyle)).resizable().interpolation(.high).frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         VStack(alignment: .leading, spacing: 1) {
@@ -210,8 +210,8 @@ struct SettingsView: View {
                             Text(engineStatusSubtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }; Spacer(minLength: 0)
                     }.padding(.horizontal, 8).padding(.vertical, 6)
-                        .background(selection.generalTab == .status && trimmedQuery.isEmpty ? Color.primary.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).contentShape(Rectangle())
-                }.buttonStyle(.plain).padding(.horizontal, 10).padding(.bottom, 6)
+                        .background(hoveringEngine ? Color.primary.opacity(0.09) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous)).contentShape(Rectangle())
+                }.buttonStyle(.plain).onHover { hoveringEngine = $0 }.tip("Open or bring Cloak to the foreground.").accessibilityLabel("Open Cloak main window").padding(.horizontal, 10).padding(.bottom, 6)
 
                 List(selection: Binding<GeneralSubTab?>(get: { trimmedQuery.isEmpty ? selection.generalTab : nil }, set: { if let v = $0 { searchQuery = ""; selection.generalTab = v } })) {
                     ForEach(Array(GeneralSubTab.sidebarGroups.enumerated()), id: \.offset) { idx, group in
@@ -233,10 +233,10 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .navigation) {
                     HStack(spacing: 0) {
-                        Button { selection.goBack() } label: { Image(systemName: "chevron.left").frame(width: 22, height: 20) }.disabled(!selection.canGoBack).help("Back (⌘[)").accessibilityLabel("Back")
+                        Button { selection.goBack() } label: { Image(systemName: "chevron.left").font(.system(size: 13, weight: .medium)).frame(width: 26, height: 24).contentShape(Rectangle()) }.disabled(!selection.canGoBack).help("Back (⌘[)").accessibilityLabel("Back")
                         Divider().frame(height: 14)
-                        Button { selection.goForward() } label: { Image(systemName: "chevron.right").frame(width: 22, height: 20) }.disabled(!selection.canGoForward).help("Forward (⌘])").accessibilityLabel("Forward")
-                    }.buttonStyle(.borderless).padding(.horizontal, 4).padding(.vertical, 2).background(Color.primary.opacity(0.07), in: Capsule())
+                        Button { selection.goForward() } label: { Image(systemName: "chevron.right").font(.system(size: 13, weight: .medium)).frame(width: 26, height: 24).contentShape(Rectangle()) }.disabled(!selection.canGoForward).help("Forward (⌘])").accessibilityLabel("Forward")
+                    }.buttonStyle(.borderless)
                 }
                 ToolbarItem(placement: .automatic) { NetworkTrafficSigil() }.sharedBackgroundVisibility(.hidden)
             }.frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -270,7 +270,7 @@ struct SettingsView: View {
     @ViewBuilder private func generalTabContent(_ tab: GeneralSubTab) -> some View {
         Group {
             switch tab {
-            case .preferences: GeneralPane(settings: settings, prompt: prompt, updates: updates, openFirewall: openFirewall)
+            case .preferences: GeneralPane(settings: settings, prompt: prompt, supervisor: supervisor, download: download, updates: updates, openFirewall: openFirewall)
             case .remoteHosts: RemoteHostsPane(settings: settings); case .interface: InterfacePane(settings: settings)
             case .themes: ThemesPane(settings: settings); case .shortcuts: ShortcutsPane(settings: settings, prompt: prompt)
             case .notifications: NotificationsPane(settings: settings)

@@ -146,7 +146,7 @@ struct SettingsSearchEntry: Identifiable, Hashable {
 enum SettingsSearchIndex {
     static let all: [SettingsSearchEntry] = [
         .init(id: "upd", title: "Software Updates & Channel", subtitle: "Check for signed updates, auto-check, and Stable/Beta channel", tab: .preferences, keywords: ["sparkle", "beta", "stable", "version", "update"]),
-        .init(id: "conn", title: "Connections (Security Profile)", subtitle: "Switch between Local only, Anon only, and All modes", tab: .preferences, keywords: ["tor", "local", "anon", "cloud", "profile", "security"]),
+        .init(id: "conn", title: "Connections (Security Profile) & Tor", subtitle: "Switch between Local only, Anon only, and All modes or start/stop Tor", tab: .preferences, keywords: ["tor", "onion", "start tor", "stop tor", "local", "anon", "cloud", "profile", "security"]),
         .init(id: "fw", title: "Firewall Preset", subtitle: "Standard, Strict, or Custom disclosure rules for connected apps", tab: .preferences, keywords: ["secrets", "pii", "mask", "rules", "tripwire"]),
         .init(id: "label", title: "Device Label", subtitle: "Name this Mac for Companion pairing, Darkbloom, and Taskmarket", tab: .preferences, keywords: ["client", "hostname", "device", "name", "companion"]),
         .init(id: "remctl", title: "Remote Control", subtitle: "Allow paired phones and external links to run actions in Cloak", tab: .preferences, keywords: ["phone", "handoff", "kill switch", "external", "remote"]),

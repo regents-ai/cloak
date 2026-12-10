@@ -17,42 +17,6 @@ struct DetailsView: View {
     var body: some View {
         let status = supervisor.status
         Form {
-            Section {
-                LabeledContent("Tor") {
-                    HStack(spacing: 10) {
-                        StatusPill(supervisor.phase == .paused ? "Stopped" : supervisor.phase.title, phaseTone(status.state))
-                        switch supervisor.phase {
-                        case .running, .preparing: Button("Stop Tor") { supervisor.send(.pause) }.controlSize(.small)
-                        case .paused, .ready: Button("Start Tor") { supervisor.send(.start) }.controlSize(.small)
-                        case .stopping, .needsAttention: EmptyView()
-                        }
-                    }
-                }
-                if supervisor.phase.state == .preparing { StartupProgressView(supervisor: supervisor).padding(.vertical, 2) }
-                if let reason = status.reason {
-                    let fix = Fix(for: reason, download: download)
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(reason.title(with: fix))
-                            Text(reason.remedy(with: fix)).foregroundStyle(.secondary)
-                        }.accessibilityElement(children: .combine)
-                        Spacer(minLength: 0)
-                        if case .needsAttention = supervisor.phase {
-                            switch fix {
-                            case .start?: Button(Fix.start.title) { supervisor.send(.start) }
-                            case .repair?:
-                                HStack(spacing: 6) {
-                                    Button(Fix.showModel.title, action: Fix.showModel)
-                                    Button(Fix.repair.title) { download.repair() }.buttonStyle(.cloakProminent)
-                                }
-                            case .showModel?: Button(Fix.showModel.title, action: Fix.showModel)
-                            case .download?, nil: EmptyView()
-                            }
-                        }
-                    }
-                }
-            } footer: { Text("Tor and the local rewriter start automatically when you send a Tor chat.") }
-
             if download.state != .installed { DownloadSection(download: download) }
             if let crash = recentCrash {
                 Section {
@@ -241,9 +205,5 @@ struct DetailsView: View {
     @ViewBuilder private func lastCheck(_ check: StatusDocument.Check?) -> some View {
         if let check { HStack(spacing: 6) { Text(check.at.formatted(date: .omitted, time: .shortened)).monospacedDigit(); StatusPill(check.passed ? "Checked" : "Failed", check.passed ? .ready : .blocked) } }
         else { StatusPill("Not yet", .off) }
-    }
-
-    private func phaseTone(_ state: CloakControl.State) -> Tone {
-        switch state { case .running: .ready; case .preparing, .stopping: .working; case .ready, .paused: .off; case .needsAttention: .blocked }
     }
 }

@@ -101,10 +101,8 @@ export function GeneralView({
   });
   const torPct = phase3Status && Number.isFinite(phase3Status.torBootstrapPercent) ? Math.max(0, Math.min(100, Math.round(phase3Status.torBootstrapPercent))) : 0;
   const vmUnsupported = state.platform === "linux";
-  const daemonRows = [
-    { kind: "tor" as const, label: "Tor", state: phase3Status?.torState, text: phase3Status?.torState === "running" ? "Connected" : phase3Status?.torState === "bootstrapping" ? `Connecting ${torPct}%` : "Stopped", start: "Start Tor", stop: "Stop Tor", blocked: false },
-    { kind: "vm" as const, label: "Sealed VM", state: phase3Status?.vmState, text: vmUnsupported ? "Unavailable" : phase3Status?.vmState === "running" ? "Running" : "Stopped", start: "Start Sealed VM", stop: "Stop VM", blocked: vmUnsupported || (phase3Status?.vmState !== "running" && !phase3Status?.hypervPreflight?.ready) },
-  ];
+  const torRow = { kind: "tor" as const, label: "Tor", state: phase3Status?.torState, text: phase3Status?.torState === "running" ? "Connected" : phase3Status?.torState === "bootstrapping" ? `Connecting ${torPct}%` : "Stopped", start: "Start Tor", stop: "Stop Tor", blocked: false };
+  const daemonRows = [{ kind: "vm" as const, label: "Sealed VM", state: phase3Status?.vmState, text: vmUnsupported ? "Unavailable" : phase3Status?.vmState === "running" ? "Running" : "Stopped", start: "Start Sealed VM", stop: "Stop VM", blocked: vmUnsupported || (phase3Status?.vmState !== "running" && !phase3Status?.hypervPreflight?.ready) }];
 
   return (
     <div className="mx-auto max-w-[820px] space-y-5 pb-8">
@@ -123,6 +121,13 @@ export function GeneralView({
                 <div key={hdr} className="space-y-2"><p className="text-[11.5px] font-semibold text-sec">{hdr}</p><ul className="space-y-1.5">{items.map((i) => <li key={i} className={`flex items-start gap-2 text-[12.5px] ${muted ? "text-sec" : ""}`}>{!muted ? <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" /> : state.securityProfile === "privateCloud" ? <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" /> : <Slash aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />}<span>{i}</span></li>)}</ul></div>
               ))}
             </SubtlePanel>
+          </SectionCard>
+
+          <SectionCard headingId="general-tor-heading" title="Tor" subtitle={state.securityProfile === "localOnly" ? "Turn on zkAPI only or Cloud allowed above to use Tor." : "Tor and the local rewriter start automatically when you send a Tor chat."} className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2"><span className="text-[13px] font-medium">Tor</span><StatusPill tone={state.securityProfile === "localOnly" ? "neutral" : torRow.state === "running" ? "green" : torRow.state === "error" ? "red" : "neutral"}>{state.securityProfile === "localOnly" ? "Off" : torRow.text}</StatusPill></div>
+              {state.securityProfile !== "localOnly" && <button type="button" disabled={daemonAct.isBusy("tor")} onClick={() => toggleDaemon("tor")} className="cloak-btn-secondary inline-flex items-center gap-1.5">{torRow.state === "running" ? <><Square aria-hidden="true" className="h-3 w-3" />{daemonAct.isBusy("tor") ? "Stopping…" : "Stop Tor"}</> : <><Play aria-hidden="true" className="h-3 w-3" />{daemonAct.isBusy("tor") ? "Starting…" : "Start Tor"}</>}</button>}
+            </div>
           </SectionCard>
 
           <SectionCard headingId="rule-2-heading" title="Cloak Firewall" className="p-5 space-y-4" actions={state.firewallLevel === "custom" ? (<><StatusPill tone="amber" icon={<SlidersHorizontal aria-hidden="true" className="h-3 w-3" />}>Custom</StatusPill><button type="button" onClick={() => void onSelectPreset("standard")} className="cloak-btn-secondary">Reset</button></>) : <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>{FIREWALL_PRESET_META[state.firewallLevel].title}</StatusPill>}>
