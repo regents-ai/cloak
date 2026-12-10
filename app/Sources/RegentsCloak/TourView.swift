@@ -119,7 +119,7 @@ struct TourView: View {
 
     @ViewBuilder private var getStartedStep3: some View {
         TourItemRow(symbol: "circle.grid.cross", tint: .accentColor, title: "Menu Bar & Command Wheel", detail: "Ask Cloak from the top bar anytime, or press ⌥⇧Space anywhere for the radial menu.")
-        TourItemRow(symbol: "briefcase", tint: .green, title: "Private Funds & Work", detail: "Hold shielded EVM or Zcash balances in Private, and earn while idle in Work (Darkbloom & Taskmarket).")
+        TourItemRow(symbol: "briefcase", tint: .green, title: "Private Funds Wallet & Work", detail: "Hold shielded EVM or Zcash balances in Private Funds Wallet, and earn while idle in Work (Darkbloom & Taskmarket).")
         TourItemRow(symbol: "cable.connector", tint: .secondary, title: "Shield Coding Agents Later", detail: "Open Apps anytime to route Claude Code, Codex, OpenCode, or Cursor through Cloak's firewall.")
     }
 

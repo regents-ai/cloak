@@ -128,7 +128,7 @@ private struct RegentsAccountLinkSheet: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Scopes: identity, paired iOS/Web device discovery, and read-only linked Privy wallet display.", systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
-                    Label("Never accesses Cloak Private Funds, zkAPI Sealed VM, or local Library keys. Pauses automatically outside All modes.", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary)
+                    Label("Never accesses Cloak Private Funds Wallet, zkAPI Sealed VM, or local Library keys. Pauses automatically outside All modes.", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary)
                 }
             }.padding(18)
         } footer: {

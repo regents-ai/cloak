@@ -193,7 +193,7 @@ private struct ZcashRestoreSheet: View {
     let wallet: ZcashWallet; @Environment(\.dismiss) private var dismiss
     @State private var phrase = ""; @State private var birthday = ""; @State private var passphrase = ""; @State private var busy = false; @State private var error: String?
     var body: some View {
-        ActionSheetChrome(title: "Restore 24-Word Zcash Wallet", subtitle: "12-word EVM Private Funds phrases are never valid for Zcash.", width: 500) {
+        ActionSheetChrome(title: "Restore 24-Word Zcash Wallet", subtitle: "12-word EVM Private Funds Wallet phrases are never valid for Zcash.", width: 500) {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) { Text("24-word Zcash BIP-39 phrase").font(.caption).foregroundStyle(.secondary); SecureField("", text: $phrase, prompt: Text("word1 word2 … word24")).labelsHidden().textFieldStyle(.roundedBorder).privacySensitive() }
                 VStack(alignment: .leading, spacing: 4) { Text("Birthday height (optional · dual-candidate scan if blank)").font(.caption).foregroundStyle(.secondary); TextField("", text: $birthday, prompt: Text("e.g. 2800000")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder) }

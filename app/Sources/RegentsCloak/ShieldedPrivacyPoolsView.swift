@@ -13,7 +13,7 @@ struct ShieldedAnonFundsTermsGateView: View {
     @State private var acceptedProtocols = false
 
     private static let riskBullets: [LocalizedStringKey] = [
-        "**Beta software — permanent loss of funds is possible:** Cloak Private Funds (RAILGUN, Privacy Pools v2, stealth addresses, and private swaps) is experimental open-source software offered “as is” with zero warranties. Bugs, failed proofs, relayer errors, or lost recovery phrases can permanently lock or destroy funds.",
+        "**Beta software — permanent loss of funds is possible:** Cloak Private Funds Wallet (RAILGUN, Privacy Pools v2, stealth addresses, and private swaps) is experimental open-source software offered “as is” with zero warranties. Bugs, failed proofs, relayer errors, or lost recovery phrases can permanently lock or destroy funds.",
         "**Unaudited smart contracts & third-party protocols:** Cloak connects to independent smart contracts, ASP services, relayers, and DEX/bridge routers outside Regents Labs' control. Regents Labs has not audited these contracts and cannot reverse, rescue, or insure transactions.",
         "**BN254 cryptography advisory (keep balances modest):** On December 6, 2026, the Ethereum Foundation highlighted accelerated research into BN254 discrete-log attacks. Keep shielded deposits modest while Cloak migrates toward post-quantum proving.",
         "**Self-custody on this Mac only:** Your recovery phrase, Keychain secrets, and encrypted vault state stay exclusively on this Mac and never sync to iCloud. Back up your 12-word phrase before wiping or replacing this Mac.",
@@ -25,7 +25,7 @@ struct ShieldedAnonFundsTermsGateView: View {
         if readOnly {
             return acceptedAt.map { "Signed locally on this Mac on \($0.formatted(date: .abbreviated, time: .shortened))." } ?? "Signed locally on this Mac."
         }
-        return "Review and sign locally before using Cloak Private Funds."
+        return "Review and sign locally before using Cloak Private Funds Wallet."
     }
 
     var body: some View {
@@ -81,7 +81,7 @@ struct ShieldedAnonFundsTermsGateView: View {
             Image(systemName: "exclamationmark.shield").font(.title2).foregroundStyle(.orange).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Text("Cloak Private Funds Beta Terms").font(.headline)
+                    Text("Cloak Private Funds Wallet Beta Terms").font(.headline)
                     ShieldedWalletPill(words: "Beta", color: .orange)
                 }
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -103,7 +103,7 @@ struct ShieldedAnonFundsTermsGateView: View {
 
     @ViewBuilder private var toggles: some View {
         Toggle(isOn: $acceptedBetaLoss) {
-            Text("I understand Cloak Private Funds is beta software and permanent loss of funds is possible.").font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text("I understand Cloak Private Funds Wallet is beta software and permanent loss of funds is possible.").font(.callout).fixedSize(horizontal: false, vertical: true)
         }.toggleStyle(.checkbox)
         Toggle(isOn: $acceptedProtocols) {
             Text("I accept self-custody on this Mac only, modest BN254 deposit limits, ASP screening rules, and third-party protocol risks.").font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -810,7 +810,7 @@ struct ShieldedPPv2CloudWorkFunderView: View {
         if let s, !s.legs.isEmpty { schedule = s } else { plannerError = "Amount is below the smallest common \(target.asset) bucket." }
     }
     private func runPrepare() async {
-        guard let mainEoa = opened.publicAddress else { errorMsg = "Unlock Private Funds first."; return }
+        guard let mainEoa = opened.publicAddress else { errorMsg = "Unlock Private Funds Wallet first."; return }
         let trimmedAmt = amount.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmedAmt.count <= 32, let dec = ShieldedDecimalParser.parsePositiveAmount(trimmedAmt), dec <= Decimal(10_000_000_000) else { errorMsg = "Enter a valid positive \(target.asset) amount."; return }
         prepareGen += 1; let gen = prepareGen; let startNet = wallet.network; let startTarget = target

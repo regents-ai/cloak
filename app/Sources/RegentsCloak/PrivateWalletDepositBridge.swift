@@ -99,7 +99,7 @@ struct SendToPrivateWalletSheet: View {
     }
 
     var body: some View {
-        ActionSheetChrome(title: "Send to Private Wallet", subtitle: "Move Work or Cloud earnings into Cloak Private Funds strictly over Tor.", symbol: "lock.shield.fill", width: 600, minWidth: 320, height: 710) {
+        ActionSheetChrome(title: "Send to Private Funds Wallet", subtitle: "Move Work or Cloud earnings into Cloak Private Funds Wallet strictly over Tor.", symbol: "lock.shield.fill", width: 600, minWidth: 320, height: 710) {
             Form {
                 Section("Privacy & Tor Gate (Required)") {
                     if guardsReady {
@@ -107,7 +107,7 @@ struct SendToPrivateWalletSheet: View {
                     } else {
                         guardRow("Security profile", ok: profileAllowed, detail: profileAllowed ? settings.securityProfile.title : "Blocked by Local only") { Button("Open Settings") { AppDelegate.current?.showSettings(on: .general) }.controlSize(.small) }
                         guardRow("Tor isolation", ok: torReady, detail: torReady ? "Tor active · isolated circuits" : (!settings.tokenTor || shielded.allowDirectWithoutTor ? "Tor must be ON (clearnet blocked)" : "Cloak Tor not running")) { Button("Turn On Tor & Start") { settings.tokenTor = true; shielded.allowDirectWithoutTor = false; _ = supervisor.send(.start) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!profileAllowed) }
-                        guardRow("Private Funds vault", ok: settings.anonFundsTermsAccepted && privateDest != nil, detail: privateDest.map { "Ready (\(ShieldedWalletAddress.short($0)))" } ?? (!settings.anonFundsTermsAccepted ? "Accept Private Funds Beta Terms first" : "Open & unlock Private Funds first")) { Button("Open Private Funds") { closeAndOpenPrivate(prefill: nil) }.controlSize(.small) }
+                        guardRow("Private Funds Wallet vault", ok: settings.anonFundsTermsAccepted && privateDest != nil, detail: privateDest.map { "Ready (\(ShieldedWalletAddress.short($0)))" } ?? (!settings.anonFundsTermsAccepted ? "Accept Private Funds Wallet Beta Terms first" : "Open & unlock Private Funds Wallet first")) { Button("Open Private Funds Wallet") { closeAndOpenPrivate(prefill: nil) }.controlSize(.small) }
                     }
                 }
                 Section("Private Destination Rail") {
@@ -116,7 +116,7 @@ struct SendToPrivateWalletSheet: View {
                         Picker("Private Rail", selection: $rail) { ForEach(PrivateDepositRailChoice.allCases) { Text($0.shortTitle).tag($0) } }.pickerStyle(.segmented).labelsHidden()
                     }
                     Text(rail.subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let dest = privateDest { LabeledContent("Private Funds 0x deposit") { ShieldedWalletAddress(address: dest, sensitive: false, copyLabel: "Copy deposit address") } }
+                    if let dest = privateDest { LabeledContent("Private Funds Wallet 0x deposit") { ShieldedWalletAddress(address: dest, sensitive: false, copyLabel: "Copy deposit address") } }
                 }
                 Section("Source Wallet & Amount") {
                     if !selectableSources.isEmpty { LabeledContent("From") { HStack(spacing: 8) { Picker("From", selection: $selectedSourceID) { ForEach(selectableSources) { w in Text("\(w.label) (\(w.balanceSummary))").tag(w.id) } }.pickerStyle(.menu).labelsHidden(); if fundedStore.isScanning { ProgressView().controlSize(.small) } else { Button { Task { await fundedStore.refresh() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).help("Refresh balances over Tor") } } } }
@@ -139,7 +139,7 @@ struct SendToPrivateWalletSheet: View {
                 }
                 if let statusMessage { Section { Label(statusMessage, systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) } }
                 if let errorMessage { Section { Label(errorMessage, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) } }
-                if let tx = completedTxRef { Section("Next Step — Auto-Filled Shield in \(rail.shortTitle)") { LabeledContent("Transfer / Intent") { ShieldedWalletAddress(address: tx, sensitive: false) }; Button { closeAndOpenPrivate(prefill: completedShield) } label: { Label("Open Private Funds & Shield Now", systemImage: "lock.shield.fill") }.buttonStyle(.cloakProminent) } }
+                if let tx = completedTxRef { Section("Next Step — Auto-Filled Shield in \(rail.shortTitle)") { LabeledContent("Transfer / Intent") { ShieldedWalletAddress(address: tx, sensitive: false) }; Button { closeAndOpenPrivate(prefill: completedShield) } label: { Label("Open Private Funds Wallet & Shield Now", systemImage: "lock.shield.fill") }.buttonStyle(.cloakProminent) } }
             }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
         } footer: {
             if busy { ProgressView().controlSize(.small); Text("Sending over Tor…").font(.caption).foregroundStyle(.secondary) }
@@ -165,7 +165,7 @@ struct SendToPrivateWalletSheet: View {
                     }
                 }.controlSize(.small).disabled(!guardsReady || allocatingDarkbloom)
                 Button { NSWorkspace.shared.open(URL(string: "https://console.darkbloom.dev/")!) } label: { Label("Open Darkbloom Payouts", systemImage: "arrow.up.right.square") }.controlSize(.small)
-                Button("Open Private Funds") { closeAndOpenPrivate(prefill: .init(rail: rail, network: rail == .privacyPoolsV2 ? .base : .ethereum, symbol: "USDC", amount: "")) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!guardsReady)
+                Button("Open Private Funds Wallet") { closeAndOpenPrivate(prefill: .init(rail: rail, network: rail == .privacyPoolsV2 ? .base : .ethereum, symbol: "USDC", amount: "")) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!guardsReady)
             }
         }
     }
@@ -184,10 +184,10 @@ struct SendToPrivateWalletSheet: View {
         return data.map { "0x" + $0.map { String(format: "%02x", $0) }.joined() }
     }
     private func executeTransfer() async {
-        guard guardsReady, let src = activeSource, let dest = privateDest, let torSock = supervisor.torSocket else { errorMessage = "Tor and Private Funds prerequisites must all be green before sending."; return }
+        guard guardsReady, let src = activeSource, let dest = privateDest, let torSock = supervisor.torSocket else { errorMessage = "Tor and Private Funds Wallet prerequisites must all be green before sending."; return }
         errorMessage = nil; statusMessage = nil; busy = true; defer { busy = false }
         let useRelay = willUseRelayPermit
-        guard (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Send \(amountText) \(useRelay ? "USDC" : asset) from \(src.label) to Cloak Private Funds over Tor")) == true else { errorMessage = "Touch ID / password authentication cancelled."; return }
+        guard (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Send \(amountText) \(useRelay ? "USDC" : asset) from \(src.label) to Cloak Private Funds Wallet over Tor")) == true else { errorMessage = "Touch ID / password authentication cancelled."; return }
         let dir = Launch.layout.support.path, profile = settings.securityProfile.rawValue, selAsset = asset
         let keyHex: String?; do { keyHex = try Self.loadSourceKeyHex(src.kind) } catch { errorMessage = "Could not read \(src.label) key from Keychain."; return }
         if !useRelay {

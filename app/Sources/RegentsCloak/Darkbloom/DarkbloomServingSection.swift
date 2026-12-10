@@ -150,7 +150,7 @@ struct DarkbloomServingSection: View {
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Earnings & Payouts")
-                    Text("Accrue to your linked console.darkbloom.dev account — route payouts to Cloak Private Funds (PPv2 or RAILGUN) over Tor.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("Accrue to your linked console.darkbloom.dev account — route payouts to Cloak Private Funds Wallet (PPv2 or RAILGUN) over Tor.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

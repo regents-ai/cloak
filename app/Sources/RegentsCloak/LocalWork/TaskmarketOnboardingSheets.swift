@@ -91,7 +91,7 @@ struct TaskmarketTourSheet: View {
             Text("Earn USDC on Base locally — connected across Cloak").font(.title3.weight(.semibold))
             Text("Complete supervised agent tasks with your $0 local models, keep keys sealed in macOS Keychain, and route earnings anywhere in Cloak:").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             tourCard("arrow.triangle.2.circlepath.circle.fill", .blue, "Share a Wallet with Cloud AI", "Designate an existing Venice, Surplus, or OpenGradient Base wallet so Taskmarket earnings pay for Cloud inference directly — zero transfers.")
-            tourCard("lock.shield.fill", .green, "Deposit Earnings to Private Funds over Tor", "Move Base USDC or ETH from Taskmarket, Darkbloom, or Cloud wallets straight into Privacy Pools v2 (Base) or RAILGUN (Ethereum) with Tor strictly required.")
+            tourCard("lock.shield.fill", .green, "Deposit Earnings to Private Funds Wallet over Tor", "Move Base USDC or ETH from Taskmarket, Darkbloom, or Cloud wallets straight into Privacy Pools v2 (Base) or RAILGUN (Ethereum) with Tor strictly required.")
             tourCard("touchid", .orange, "Supervised by Default", "Local agent harnesses (Claude Code, Codex, OpenCode, Goose, Hermes) can browse, stage, and propose — never sign or move funds without your Touch ID approval.")
         }
     }
@@ -118,7 +118,7 @@ struct TaskmarketTourSheet: View {
                 }
             }
             if case .ready(let opened) = ShieldedWallet.shared.phase, let pub = opened.publicAddress {
-                HStack(alignment: .top, spacing: 8) { Image(systemName: "lock.shield").foregroundStyle(.secondary).padding(.top, 1); Text("Private Funds wallet detected (\(ShieldedWalletAddress.short(pub))). Cloak keeps your public Taskmarket identity separate from your Private seed, and lets you send earnings to Private Funds in one click.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }.padding(10).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                HStack(alignment: .top, spacing: 8) { Image(systemName: "lock.shield").foregroundStyle(.secondary).padding(.top, 1); Text("Private Funds Wallet detected (\(ShieldedWalletAddress.short(pub))). Cloak keeps your public Taskmarket identity separate from your Private seed, and lets you send earnings to Private Funds Wallet in one click.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }.padding(10).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             if showKeyImport { HStack(spacing: 8) { SecureField("", text: $store.importKeyHex, prompt: Text("0x… 64-hex private key")).labelsHidden().font(.caption.monospaced()).textFieldStyle(.roundedBorder); Button("Import & Seal") { Task { await store.importDedicatedWallet() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(store.importKeyHex.trimmingCharacters(in: .whitespaces).isEmpty || store.isBusy) } }
         }

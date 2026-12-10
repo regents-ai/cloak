@@ -30,7 +30,7 @@ public enum CloakSphere: String, CaseIterable, Identifiable, Sendable {
         case .local: "Local"
         case .cloudAndCredits: "Cloud AI"
         case .connectedApps: "Connected Apps"
-        case .privateFunds: "Private Funds"
+        case .privateFunds: "Private Funds Wallet"
         case .localWork: "Local Work"
         }
     }

@@ -10,13 +10,13 @@ struct ShieldedWalletView: View {
         Group {
             if !anonFundsTermsAccepted.wrappedValue {
                 VStack(spacing: 0) {
-                    NetworkTrafficTopStrip(title: "Private Funds")
+                    NetworkTrafficTopStrip(title: "Private Funds Wallet")
                     ShieldedAnonFundsTermsGateView(embeddedInForm: embeddedInSettings, onAccept: { anonFundsTermsAccepted.wrappedValue = true; onAcceptAnonFundsTerms?(); ShieldedWallet.shared.setPaneVisible(true) })
                 }
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
-                        Picker("Private Funds Rail", selection: $rail) { ForEach(PrivateFundsRail.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                        Picker("Private Funds Wallet Rail", selection: $rail) { ForEach(PrivateFundsRail.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
                         Spacer()
                         NetworkTrafficSigil()
                     }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
@@ -66,7 +66,7 @@ private struct WalletScreens: View {
                 Section {
                     VStack(spacing: 14) {
                         Image(systemName: "lock.fill").font(.system(size: 32)).foregroundStyle(.tint)
-                        Text("Private Funds Locked").font(.headline)
+                        Text("Private Funds Wallet Locked").font(.headline)
                         Text(reason).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Text("Your keys stay sealed in Keychain — no seed phrase or viewing key needed.").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         if let err = wallet.lockError { Text(err).font(.caption).foregroundStyle(.red) }
@@ -226,7 +226,7 @@ private struct WalletForm: View {
                 if let addr = opened.publicAddress { LabeledContent("Public address") { ShieldedWalletAddress(address: addr, copyLabel: "Copy public address") } }
             }
             Section {
-                if termsAcceptedAt != nil { Button("Cloak Private Funds Beta Terms…") { activeSheet = .terms } }
+                if termsAcceptedAt != nil { Button("Cloak Private Funds Wallet Beta Terms…") { activeSheet = .terms } }
                 if opened.canSend {
                     HStack(spacing: 8) {
                         Button(loadingPhrase ? "Waiting for Touch ID…" : "Recovery phrase") {
@@ -305,8 +305,8 @@ private struct PrivacyAndNodesSection: View {
             }
             LabeledContent("RPC quorum") { HStack(spacing: 8) { Text(opened.rpcQuorumCount >= 2 ? "\(opened.rpcQuorumCount) RPCs" : "Single RPC").monospacedDigit().foregroundStyle(.secondary); Button("Configure…", action: onConfigureNodes).controlSize(.small) } }
             if wallet.online && !wallet.isTorLocked {
-                Toggle("Use Tor for Cloak Private Funds", isOn: useTorBinding)
-                    .alert("Disable Tor for Cloak Private Funds?", isPresented: $confirmDisableTor) { Button("Disable Tor", role: .destructive) { wallet.allowDirectWithoutTor = true }; Button("Keep Tor On", role: .cancel) {} } message: { Text("Direct clearnet exposes your IP address to RPC and pool endpoints. Only disable Tor for troubleshooting.") }
+                Toggle("Use Tor for Cloak Private Funds Wallet", isOn: useTorBinding)
+                    .alert("Disable Tor for Cloak Private Funds Wallet?", isPresented: $confirmDisableTor) { Button("Disable Tor", role: .destructive) { wallet.allowDirectWithoutTor = true }; Button("Keep Tor On", role: .cancel) {} } message: { Text("Direct clearnet exposes your IP address to RPC and pool endpoints. Only disable Tor for troubleshooting.") }
             }
         } header: { Text("Privacy & Nodes") } footer: {
             Text(wallet.isTorLocked ? "Tor is locked on by your Anon only profile." : ((wallet.allowDirectWithoutTor && wallet.online) ? "Tor is off — direct clearnet exposes your IP address. Turn Tor back on to protect privacy." : "Traffic routes through Tor by default."))

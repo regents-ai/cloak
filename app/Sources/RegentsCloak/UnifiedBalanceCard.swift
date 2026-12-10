@@ -49,13 +49,24 @@ struct UnifiedBalanceCard: View {
     var lastRefreshedAt: Date? = nil
     var arrivalTarget: ArrivalTarget? = nil
     var primaryAction: (() -> Void)? = nil
+    var embeddedInForm: Bool = true
     @ScaledMetric(relativeTo: .title) private var totalSize: CGFloat = 24
 
     private var isETHOnly: Bool { summary.chains.count == 1 && summary.chains.first?.id == .ethereum }
     private var totalHeadline: String { isETHOnly ? "Total: \(UnifiedBalanceSummary.formatETH(gwei: summary.totalZkAPIGwei))" : "Total: \(summary.formattedTotalUSD)" }
 
     var body: some View {
-        Section {
+        if embeddedInForm {
+            Section { contentRows }
+        } else {
+            VStack(alignment: .leading, spacing: 10) { contentRows }
+                .padding(14)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+        }
+    }
+
+    @ViewBuilder private var contentRows: some View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(totalHeadline)
                     .font(.system(size: totalSize, weight: .semibold, design: .rounded).monospacedDigit())
@@ -106,6 +117,5 @@ struct UnifiedBalanceCard: View {
                 Label("Beta reminder: keep cloud wallet balances small ($5–$20) and keep an encrypted .cloakvault backup.", systemImage: "shield.lefthalf.filled")
                     .font(.caption).foregroundStyle(.orange)
             }
-        }
     }
 }

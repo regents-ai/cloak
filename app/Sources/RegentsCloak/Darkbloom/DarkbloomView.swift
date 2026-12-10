@@ -364,7 +364,7 @@ private struct DarkbloomNetworksSection: View {
                         Text(network.settlement).font(.caption).foregroundStyle(.secondary)
                         Button { showSendToPrivate = true } label: { Label("Send to Private Wallet", systemImage: "lock.shield") }
                             .controlSize(.mini).disabled(network.status != .active)
-                            .tip(network.status == .active ? "Route \(network.name) earnings into Cloak Private Funds (PPv2 or RAILGUN) over Tor." : "Available once \(network.name) launches.")
+                            .tip(network.status == .active ? "Route \(network.name) earnings into Cloak Private Funds Wallet (PPv2 or RAILGUN) over Tor." : "Available once \(network.name) launches.")
                     }
                     Text(network.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(.vertical, 2)

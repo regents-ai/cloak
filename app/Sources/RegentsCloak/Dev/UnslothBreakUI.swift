@@ -331,6 +331,8 @@ enum BreakUISnapshotRunner {
         snap("12_send_private_600", out, w: 600, h: 710, SendToPrivateWalletSheet(initialSourceKind: .darkbloom)); snap("12_send_private_320", out, w: 320, h: 710, SendToPrivateWalletSheet(initialSourceKind: .taskmarket))
         s.mode = .off
         snap("13_secrets_broker_720", out, w: 720, h: 980, SecretsBrokerPane(settings: set, service: .shared).formStyle(.grouped))
+        snap("14_cloud_gallery_960", out, w: 960, h: 880, WalletsPane(wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: set, nearMode: chat.nearMode, supervisor: Launch.supervisor, download: app.download, showFunds: {}, showGeneral: {}, showStatus: {}, openCloudProvider: { _ in }, previewHoveredProvider: .venice, previewBypassTerms: true))
+        snap("14_cloud_gallery_filtered_960", out, w: 960, h: 660, WalletsPane(wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: set, nearMode: chat.nearMode, supervisor: Launch.supervisor, download: app.download, showFunds: {}, showGeneral: {}, showStatus: {}, openCloudProvider: { _ in }, previewHoveredProvider: .near, previewSelectedTypes: [.verifiablyPrivate], previewBypassTerms: true))
     }
 }
 #endif

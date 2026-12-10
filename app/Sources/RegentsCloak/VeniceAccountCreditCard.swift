@@ -8,13 +8,38 @@ enum VeniceAccountLinks {
 }
 
 struct VeniceAccountCreditSection: View {
-    let venice: VeniceMode; let running: Bool; var compact = false; var activeModelID: String? = nil; var onManage: (() -> Void)? = nil
+    let venice: VeniceMode; let running: Bool; var compact = false; var activeModelID: String? = nil; var onManage: (() -> Void)? = nil; var embeddedInForm = true
     @State private var showAllRateLimits = false; @State private var showOnChainHoldings = false; @State private var watchAddressInput = ""
 
     var body: some View {
         TimelineView(.everyMinute) { ctx in
-            let now = ctx.date, readiness = venice.accountReadiness(at: now), account = venice.keyAccount
-            Section {
+            if embeddedInForm {
+                Section { creditBody(now: ctx.date) } header: { sectionHeader } footer: { sectionFooter }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionHeader.font(.subheadline.weight(.semibold))
+                    creditBody(now: ctx.date)
+                    sectionFooter.font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(14)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+            }
+        }
+    }
+
+    @ViewBuilder private var sectionHeader: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Venice account")
+            Text("Daily inference credit from staked DIEM (separate from on-chain wallets).").font(.caption).foregroundStyle(.secondary).textCase(nil)
+        }
+    }
+    @ViewBuilder private var sectionFooter: some View {
+        if !compact { Text("Staked DIEM refreshes daily credit on your Venice account. To restrict spending to DIEM only, set a $0 USD spending limit on your key at venice.ai/settings/api — Cloak cannot determine from balance checks alone which balance Venice will charge next.").foregroundStyle(.secondary) }
+    }
+
+    @ViewBuilder private func creditBody(now: Date) -> some View {
+        let readiness = venice.accountReadiness(at: now), account = venice.keyAccount
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     statusPill(for: readiness)
                     if venice.checkingKeyAccount { ProgressView().controlSize(.mini); Text("Checking…").font(.caption).foregroundStyle(.secondary) }
@@ -78,15 +103,6 @@ struct VeniceAccountCreditSection: View {
                     Link("DIEM calculator", destination: VeniceAccountLinks.diemCalculator)
                     Spacer(minLength: 0)
                 }.font(.caption)
-            } header: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Venice account")
-                    Text("Daily inference credit from staked DIEM (separate from on-chain wallets).").font(.caption).foregroundStyle(.secondary).textCase(nil)
-                }
-            } footer: {
-                if !compact { Text("Staked DIEM refreshes daily credit on your Venice account. To restrict spending to DIEM only, set a $0 USD spending limit on your key at venice.ai/settings/api — Cloak cannot determine from balance checks alone which balance Venice will charge next.").foregroundStyle(.secondary) }
-            }
-        }
     }
 
     private func onChainHoldingsDisclosure(now: Date) -> some View {

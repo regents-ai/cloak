@@ -152,7 +152,6 @@ struct MenuPanelView: View {
     private var fieldFill: Color { reduceTransparency ? Color(nsColor: .controlBackgroundColor) : Color.primary.opacity(0.06) }
     private var fieldStroke: Color { contrast == .increased ? Color(nsColor: .labelColor).opacity(0.35) : Color.primary.opacity(0.10) }
     private var fieldShape: ConcentricRectangle { ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true) }
-    private var showFundsShortcut: Bool { settings.securityProfile.allowsAnyCloud && (state.selectedMode != .llama || door.hasSpendOrActivityToday) }
     private var connectedAppsSpendLine: String? {
         let snap = door.spendSnapshot, spent = snap.spentTodayMicroUSD, pending = snap.reservedMicroUSD; guard spent > 0 || pending > 0 else { return nil }
         let policy = AppSettings.spendPolicy(in: .standard), spentText = Self.usd(spent), pendingSuffix = pending > 0 ? " · \(Self.usd(pending)) pending" : ""
@@ -282,10 +281,10 @@ struct MenuPanelView: View {
             if let last = state.lastChat { MenuActionRow(title: "Continue Chat", symbol: "arrow.uturn.forward", trailingText: last.formatted(.relative(presentation: .named))) { dismiss(); actions.continueLastChat() } }
             MenuActionRow(title: "Open Chat", symbol: "bubble.left") { dismiss(); actions.showChat() }
             MenuActionRow(title: "Local", symbol: "laptopcomputer") { dismiss(); actions.showLocalWorkspace() }
-            if showFundsShortcut { MenuActionRow(title: "Cloud AI", symbol: "cloud", trailingText: actions.fundsBadge(), trailingTint: .green) { dismiss(); actions.showFunds() } }
             MenuActionRow(title: "Work", symbol: "briefcase") { dismiss(); actions.showLocalWork() }
-            MenuActionRow(title: "Connected Apps", symbol: "cable.connector", pill: settings.doorPaused ? ("Paused", .attention) : (liveGrants > 0 ? ("\(liveGrants) \(liveGrants == 1 ? "grant" : "grants")", .ready) : nil)) { dismiss(); actions.showConnectedApps() }
-            if ShieldedWalletView.isAvailable { MenuActionRow(title: "Private Funds", symbol: "lock.shield") { dismiss(); actions.showShieldedWallet() } }
+            MenuActionRow(title: "Cloud", symbol: "cloud", trailingText: settings.securityProfile.allowsAnyCloud ? actions.fundsBadge() : nil, trailingTint: .green) { dismiss(); actions.showFunds() }
+            if ShieldedWalletView.isAvailable { MenuActionRow(title: "Private Funds Wallet", symbol: "lock.shield") { dismiss(); actions.showShieldedWallet() } }
+            MenuActionRow(title: "External Apps", symbol: "cable.connector", pill: settings.doorPaused ? ("Paused", .attention) : (liveGrants > 0 ? ("\(liveGrants) \(liveGrants == 1 ? "grant" : "grants")", .ready) : nil)) { dismiss(); actions.showConnectedApps() }
         }
     }
 

@@ -43,11 +43,40 @@ struct SettingsView: View {
         }
     }
 
+    enum CloudInferenceType: String, CaseIterable, Identifiable, Hashable {
+        case zkapi, verifiablyPrivate, encrypted, privateInference, standard
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .zkapi: "zkAPI"; case .verifiablyPrivate: "Verifiably Private"; case .encrypted: "Encrypted"; case .privateInference: "Private"; case .standard: "Inference"
+            }
+        }
+        var color: Color {
+            switch self {
+            case .zkapi: .purple; case .verifiablyPrivate: .green; case .encrypted: .cyan; case .privateInference: .blue; case .standard: .secondary
+            }
+        }
+        var summary: String {
+            switch self {
+            case .zkapi: "Unlinkable zero-knowledge payment proofs over Tor — prompts cannot be tied to your identity or wallet."
+            case .verifiablyPrivate: "Hardware-attested TEE enclave or cryptographic execution verification (Intel TDX / NVIDIA GPU attestation)."
+            case .encrypted: "Client-side end-to-end or oblivious payload encryption (ML-KEM-768 E2EE, OHTTP, or attested E2EE)."
+            case .privateInference: "Zero-data-retention (ZDR) or no-account pay-per-prompt privacy policy."
+            case .standard: "Standard hosted or gateway cloud inference (protected locally by Cloak's Privacy Shield & optional Tor)."
+            }
+        }
+    }
+
     enum CloudProviderGroup: String, CaseIterable, Identifiable {
-        case privateCloudAndZkapi = "Private Cloud & zkAPI"; case otherCloud = "Other Cloud Providers"
+        case zkapi = "zkAPI Inference", verifiablyPrivate = "Verifiably Private Inference", privateInference = "Private Inference", standard = "Inference"
         var id: Self { self }
         var providers: [CloudProviderTab] {
-            switch self { case .privateCloudAndZkapi: [.zkapi, .near, .boundless, .venice, .surplus, .chutes, .orbio, .openGradient]; case .otherCloud: [.primeInference, .openRouter, .engy, .deepInfra, .akashMl] }
+            switch self {
+            case .zkapi: [.zkapi]
+            case .verifiablyPrivate: [.near, .venice, .chutes, .orbio, .openGradient]
+            case .privateInference: [.boundless, .surplus, .engy, .openRouter, .primeInference, .deepInfra]
+            case .standard: [.akashMl]
+            }
         }
     }
 
@@ -74,6 +103,28 @@ struct SettingsView: View {
             case .engy: URL(string: "https://engy.ai"); case .deepInfra: URL(string: "https://deepinfra.com"); case .akashMl: URL(string: "https://akashml.com")
             }
         }
+        static let allProviders: [CloudProviderTab] = [
+            .zkapi, .near, .venice, .chutes, .orbio, .openGradient,
+            .boundless, .surplus, .engy, .openRouter, .primeInference, .deepInfra, .akashMl,
+        ]
+        var inferenceTypes: [CloudInferenceType] {
+            switch self {
+            case .wallets: []
+            case .zkapi: [.zkapi, .privateInference]
+            case .near: [.verifiablyPrivate, .encrypted]
+            case .venice: [.verifiablyPrivate, .encrypted, .privateInference, .standard]
+            case .chutes: [.verifiablyPrivate, .encrypted, .standard]
+            case .orbio: [.verifiablyPrivate, .encrypted, .standard]
+            case .openGradient: [.verifiablyPrivate, .encrypted, .privateInference]
+            case .boundless: [.privateInference]
+            case .surplus: [.privateInference, .standard]
+            case .engy: [.privateInference, .standard]
+            case .openRouter: [.privateInference, .standard]
+            case .primeInference: [.privateInference, .standard]
+            case .deepInfra: [.privateInference, .standard]
+            case .akashMl: [.standard]
+            }
+        }
         func isAllowed(in profile: SecurityProfile) -> Bool {
             switch self {
             case .wallets: profile.allowsAnyCloud
@@ -86,7 +137,7 @@ struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
         case general, llama, privateCloud, anonFunds, connectedApps
         var id: Self { self }
-        var title: String { switch self { case .general: "Settings"; case .llama: "Local Models"; case .privateCloud: "Cloud AI"; case .anonFunds: "Private Funds"; case .connectedApps: "Connected Apps" } }
+        var title: String { switch self { case .general: "Settings"; case .llama: "Local Models"; case .privateCloud: "Cloud AI"; case .anonFunds: "Private Funds Wallet"; case .connectedApps: "Connected Apps" } }
     }
 
     @MainActor @Observable

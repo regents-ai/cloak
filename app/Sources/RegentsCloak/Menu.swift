@@ -272,12 +272,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(Action("Command Wheel (⌥⇧Space)", symbol: "circle.grid.cross", run: showCommandWheel))
         menu.addItem(Action("Open Chat", symbol: "bubble.left", run: showChat))
         menu.addItem(Action("Local", symbol: "laptopcomputer", run: showLocalWorkspace))
-        if settings.securityProfile.allowsAnyCloud, (door.hasSpendOrActivityToday || phase == .running) {
-            menu.addItem(Action("Cloud AI", symbol: "cloud", run: showFunds))
-        }
         menu.addItem(Action("Work", symbol: "briefcase", run: showLocalWork))
-        menu.addItem(Action("Connected Apps", symbol: "cable.connector", run: showConnectedApps))
-        if ShieldedWalletView.isAvailable { menu.addItem(Action("Private Funds", symbol: "lock.shield", run: showShieldedWallet)) }
+        menu.addItem(Action("Cloud", symbol: "cloud", run: showFunds))
+        if ShieldedWalletView.isAvailable { menu.addItem(Action("Private Funds Wallet", symbol: "lock.shield", run: showShieldedWallet)) }
+        menu.addItem(Action("External Apps", symbol: "cable.connector", run: showConnectedApps))
         #if DARKBLOOM
         if indicator.isDarkbloomServing { menu.addItem(Action("Darkbloom Earn…", symbol: "server.rack") { AppDelegate.current.showDarkbloom() }) }
         #endif

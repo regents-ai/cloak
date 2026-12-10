@@ -46,7 +46,7 @@ struct RegentsCloakApp: App {
                         .disabled(!AppSettings.standard.securityProfile.allowsAnyCloud)
                     Button("Connected Apps") { app.showAgents() }.keyboardShortcut("4", modifiers: [.command, .option])
                     if ShieldedWalletView.isAvailable {
-                        Button("Private Funds") { app.showShieldedWallet() }.keyboardShortcut("5", modifiers: [.command, .option])
+                        Button("Private Funds Wallet") { app.showShieldedWallet() }.keyboardShortcut("5", modifiers: [.command, .option])
                     }
                     Button("Local Work") { app.showLocalWork() }.keyboardShortcut("6", modifiers: [.command, .option])
                     Divider()

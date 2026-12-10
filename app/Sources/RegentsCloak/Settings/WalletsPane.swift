@@ -25,8 +25,11 @@ struct WalletsPane: View {
     @State private var refreshingAll = false; @State private var lastRefreshedAt: Date?
     @State private var compatKeys: [SettingsView.CloudProviderTab: Bool] = [:]
     @State private var hoveredProvider: SettingsView.CloudProviderTab?
+    @State private var selectedTypes: Set<SettingsView.CloudInferenceType> = []
+    var previewHoveredProvider: SettingsView.CloudProviderTab? = nil
+    var previewSelectedTypes: Set<SettingsView.CloudInferenceType>? = nil
+    var previewBypassTerms = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .body) private var providerSymbolWidth: CGFloat = 18
 
     private enum OverviewStatus { case amount(String), state(String, Tone) }
 
@@ -87,7 +90,7 @@ struct WalletsPane: View {
     }
 
     private var orbioStatus: OverviewStatus {
-        let st = AppDelegate.current.orbioMode.status?.connection
+        let st = AppDelegate.current?.orbioMode.status?.connection
         switch st?.state {
         case "connected":
             if let bal = st?.keyInfo?.balanceUsd { return .amount("\(bal.formatted(.currency(code: "USD"))) Orbio") }
@@ -138,122 +141,45 @@ struct WalletsPane: View {
                         }.padding(.vertical, 4)
                     }
                 }
-            } else if !settings.walletTermsAccepted {
+            } else if !settings.walletTermsAccepted && !previewBypassTerms {
                 WalletTermsGateView(settings: settings, embeddedInForm: true)
             } else {
                 let unified = UnifiedBalanceBuilder.snapshot(settings: settings, wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode, payer: payer, nearMode: nearMode)
-                Form {
-                    UnifiedBalanceCard(
-                        summary: unified,
-                        primaryActionTitle: (running || tokenReady) ? "Refresh All" : nil,
-                        primaryActionBusy: refreshingAll,
-                        lastRefreshedAt: lastRefreshedAt,
-                        arrivalTarget: .cloudAndFundsOverview,
-                        primaryAction: (running || tokenReady) ? { Task { await refreshAll() } } : nil)
-                    if settings.securityProfile.allowsTokenInference && settings.venicePays == .key && veniceMode.hasKey == true {
-                        VeniceAccountCreditSection(venice: veniceMode, running: tokenReady, compact: true) { openCloudProvider(.venice) }
-                    }
-                    if !running { Section { StartRow(supervisor: supervisor, download: download, showDetails: showStatus) } }
-                    Section {
-                        if settings.securityProfile.allowsZkAPI { walletOverviewRow(provider: .zkapi, rail: "Pays in ETH with unlinkable ZK proofs over Tor", status: zkAPIStatus) }
-                        if settings.securityProfile.allowsNear { walletOverviewRow(provider: .near, rail: "Hardware-verified TEE · API key", status: nearStatus) }
-                        if settings.securityProfile.allowsTokenInference {
-                            walletOverviewRow(provider: .boundless, rail: "Pays per message in USDC.e on Tempo", status: boundlessStatus)
-                            walletOverviewRow(provider: .venice, rail: settings.venicePays == .key ? "Venice account — DIEM / credits" : "Pays in USDC on Base", status: veniceStatus)
-                            walletOverviewRow(provider: .surplus, rail: settings.surplusPays == .key ? "Your Surplus API key" : "Pays per prompt in USDC on Base (x402)", status: surplusStatus)
-                            walletOverviewRow(provider: .chutes, rail: "Attested ML-KEM-768 E2EE / HTTPS · API key", status: compatStatus(.chutes))
-                            walletOverviewRow(provider: .orbio, rail: "Attested Incognito · 737-Model Gateway · Tools & Infra (OAuth)", status: orbioStatus)
-                            walletOverviewRow(provider: .openGradient, rail: "Confidential OHTTP (no wallet) & Direct Base $OPG x402", status: AppDelegate.current.openGradientMode.isPrivateConfigured || AppDelegate.current.openGradientMode.walletAddress != nil ? .state("Configured", .ready) : .state("Not set up", .off))
+                let activeFilter = previewSelectedTypes ?? selectedTypes
+                let allowedProviders = SettingsView.CloudProviderTab.allProviders.filter { $0.isAllowed(in: settings.securityProfile) }
+                let visibleProviders = activeFilter.isEmpty ? allowedProviders : allowedProviders.filter { !$0.inferenceTypes.filter(activeFilter.contains).isEmpty }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        UnifiedBalanceCard(
+                            summary: unified,
+                            primaryActionTitle: (running || tokenReady) ? "Refresh All" : nil,
+                            primaryActionBusy: refreshingAll,
+                            lastRefreshedAt: lastRefreshedAt,
+                            arrivalTarget: .cloudAndFundsOverview,
+                            primaryAction: (running || tokenReady) ? { Task { await refreshAll() } } : nil,
+                            embeddedInForm: false)
+                        if settings.securityProfile.allowsTokenInference && settings.venicePays == .key && veniceMode.hasKey == true {
+                            VeniceAccountCreditSection(venice: veniceMode, running: tokenReady, compact: true, onManage: { openCloudProvider(.venice) }, embeddedInForm: false)
                         }
-                    } header: { Text("Private Cloud & zkAPI") }
-                    if settings.securityProfile.allowsTokenInference {
-                        Section {
-                            walletOverviewRow(provider: .primeInference, rail: "Prime Hosted & Gateway · API key", status: compatStatus(.primeInference))
-                            walletOverviewRow(provider: .openRouter, rail: "Hard allowlist & ZDR · API key", status: compatStatus(.openRouter))
-                            walletOverviewRow(provider: .engy, rail: "Certified ZDR & TOPLOC · API key", status: compatStatus(.engy))
-                            walletOverviewRow(provider: .deepInfra, rail: "Direct OpenAI-compatible host · API key", status: compatStatus(.deepInfra))
-                            walletOverviewRow(provider: .akashMl, rail: "Direct AkashML host · API key", status: compatStatus(.akashMl))
-                        } header: { Text("Other Cloud Providers") } footer: { Text("Hover a provider to configure it, or click ↗ to open its website in your default browser.").foregroundStyle(.secondary) }
-                    }
-                    Section {
-                        let sb = SecretsBrokerService.shared
-                        HStack(spacing: 10) {
-                            Image(systemName: "key.viewfinder").font(.callout.weight(.medium)).foregroundStyle(.tint)
-                                .frame(width: 28, height: 28).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text("Secrets & SSH Broker").fontWeight(.medium)
-                                    StatusPill(sb.tunnelState.isActive ? sb.tunnelState.badgeTitle : (sb.isRunning ? "Local Ready" : "Stopped"), sb.tunnelState.isActive ? sb.tunnelState.badgeTone : (sb.isRunning ? .ready : .off))
-                                }
-                                Text("Touch ID approval for 1Password secrets & hostbound SSH keys on remote Linux cloud VMs or local agents (credited to nearai/op-broker, MIT).")
-                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 8)
-                            if sb.tunnelState.isActive {
-                                Button("Stop Tunnel") { sb.stopTunnel() }.controlSize(.small)
-                            } else if !sb.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Button("Start Tunnel") { sb.startTunnel() }.controlSize(.small)
-                            }
-                            Button("Manage…") {
-                                AppDelegate.current?.showLocalWorkspace(page: .secretsBroker, returnTo: CloakReturnLink(sphere: .cloudAndCredits, label: "Cloud AI"))
-                            }.controlSize(.small)
+                        if !running {
+                            StartRow(supervisor: supervisor, download: download, showDetails: showStatus)
+                                .cloudOverviewSurface()
                         }
-                        .padding(.vertical, 2)
-                    } header: { Text("Remote Cloud Host Credentials") }
-                    Section {
-                        DisclosureGroup(isExpanded: Binding(
-                            get: { showInspectBridgeAndBackup },
-                            set: { next in withAnimation(reduceMotion ? nil : Motion.settle) { showInspectBridgeAndBackup = next } }
-                        )) {
-                            BetaWalletNotice(includeZkAPILimit: true)
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("All Cloak wallets stay on this Mac only (never synced to iCloud).").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                TMFlowLayout(spacing: 8) {
-                                    if settings.securityProfile == .privateCloud {
-                                        Button { activeSheet = .crossRailBridge } label: { Label("Bridge…", systemImage: "arrow.left.arrow.right") }
-                                            .buttonStyle(.cloakProminent).controlSize(.small)
-                                            .tip("Move funds between Arc USDC, Venice Base USDC (gasless), Boundless Tempo USDC.e and Anon Inference ETH in 1–5 seconds through Relay.link.")
-                                    }
-                                    Button {
-                                        let isAnon = settings.securityProfile == .anonCloud
-                                        ShieldedWallet.shared.pendingPrivateFund = .init(network: isAnon ? .ethereum : .base, target: isAnon ? "zkapi" : "venice")
-                                        AppDelegate.current?.showShieldedWallet()
-                                    } label: { Label("Fund Privately…", systemImage: "lock.shield") }
-                                        .controlSize(.small).tip("Top up Venice, Surplus, OpenGradient, or zkAPI from Privacy Pools v2 via a fresh zero-ETH ephemeral address over Tor.")
-                                    Button { activeSheet = .recovery } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
-                                        .controlSize(.small).tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
-                                    Button("Terms & Privacy") { activeSheet = .terms }.controlSize(.small)
-                                }
-                            }
-                            if settings.securityProfile == .privateCloud {
-                                Divider()
-                                HStack(alignment: .top, spacing: 10) {
-                                    Image(systemName: "arrow.triangle.2.circlepath.circle").font(.title3).foregroundStyle(.tint).frame(width: 24).padding(.top, 1).accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Arc").font(.headline)
-                                        Text("A USDC wallet on Arc, with a quick bridge to Base. Arc is a public ledger.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                    }
-                                }.padding(.vertical, 2)
-                                ArcFundsSections(arc: arcMode, veniceAddress: veniceMode.presence.address, settings: settings)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.left.arrow.right.circle").foregroundStyle(.secondary)
-                                Text("Inspect, Bridge & Backup").fontWeight(.medium)
-                                Spacer()
-                                Text("Arc · Cross-Rail · .cloakvault").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    if settings.securityProfile == .anonCloud {
-                        Section {
+                        providersGallerySection(allowed: allowedProviders, visible: visibleProviders, activeFilter: activeFilter)
+                        secretsBrokerCard
+                        inspectBridgeAndBackupCard
+                        if settings.securityProfile == .anonCloud {
                             HStack(spacing: 8) {
                                 Image(systemName: "theatermasks").foregroundStyle(.secondary).accessibilityHidden(true)
-                                Text("Boundless, NEAR AI and Venice are hidden under \(SecurityProfile.anonCloud.title).").font(.caption).foregroundStyle(.secondary)
+                                Text("Other cloud providers are hidden under \(SecurityProfile.anonCloud.title).").font(.caption).foregroundStyle(.secondary)
                                 Spacer(); Button("Change…", action: showGeneral).controlSize(.small)
                             }
+                            .cloudOverviewSurface()
                         }
                     }
+                    .frame(maxWidth: 960)
+                    .padding(.horizontal, 24).padding(.vertical, 16)
+                    .frame(maxWidth: .infinity)
                 }
                 .onHover { inside in if !inside { hoveredProvider = nil } }
                 .onDisappear { hoveredProvider = nil }
@@ -279,18 +205,193 @@ struct WalletsPane: View {
     private func refreshOnActive(running: Bool, tokenReady: Bool) async {
         guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }
         await refreshCompatKeys()
-        AppDelegate.current.orbioMode.refreshStatus()
+        AppDelegate.current?.orbioMode.refreshStatus()
         if settings.securityProfile.allowsTokenInference { await wallet.ensureLoaded() }
         if running || tokenReady { await refreshAll() }
     }
 
-    private func walletOverviewRow(provider: SettingsView.CloudProviderTab, rail: String, status: OverviewStatus) -> some View {
-        CloudProviderOverviewRow(
+    private static let galleryColumns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4)
+
+    @ViewBuilder
+    private func providersGallerySection(
+        allowed: [SettingsView.CloudProviderTab],
+        visible: [SettingsView.CloudProviderTab],
+        activeFilter: Set<SettingsView.CloudInferenceType>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Cloud Providers").font(.subheadline.weight(.semibold))
+                Text(activeFilter.isEmpty ? "\(allowed.count)" : "\(visible.count) of \(allowed.count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1.5).background(Color.primary.opacity(0.07), in: Capsule())
+                Spacer(minLength: 8)
+                if !activeFilter.isEmpty {
+                    Button("Clear filters") { withAnimation(reduceMotion ? nil : Motion.quick) { selectedTypes.removeAll() } }
+                        .buttonStyle(.borderless).font(.caption)
+                }
+            }
+            TMFlowLayout(spacing: 6) {
+                Text("Filter by type").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.trailing, 4).padding(.vertical, 4)
+                ForEach(SettingsView.CloudInferenceType.allCases) { kind in
+                    let isOn = activeFilter.contains(kind)
+                    Button {
+                        withAnimation(reduceMotion ? nil : Motion.quick) {
+                            if selectedTypes.contains(kind) { selectedTypes.remove(kind) } else { selectedTypes.insert(kind) }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                                .font(.caption).foregroundStyle(isOn ? kind.color : .secondary)
+                            Capsule().fill(kind.color).frame(width: 11, height: 5).accessibilityHidden(true)
+                            Text(kind.title).font(.caption.weight(isOn ? .semibold : .medium)).foregroundStyle(isOn ? .primary : .secondary)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(isOn ? kind.color.opacity(0.14) : Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(isOn ? kind.color.opacity(0.45) : Color.primary.opacity(0.09), lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .tip(kind.summary)
+                    .accessibilityLabel("Filter by \(kind.title)")
+                    .accessibilityAddTraits(isOn ? .isSelected : [])
+                }
+            }
+            if visible.isEmpty {
+                HStack(spacing: 8) {
+                    Text("No providers match the selected inference types.").font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Show All") { withAnimation(reduceMotion ? nil : Motion.quick) { selectedTypes.removeAll() } }.controlSize(.small)
+                }
+                .cloudOverviewSurface()
+            } else {
+                LazyVGrid(columns: Self.galleryColumns, spacing: 10) {
+                    ForEach(visible) { provider in
+                        providerCard(for: provider, activeFilter: activeFilter)
+                    }
+                }
+                .animation(reduceMotion ? nil : Motion.quick, value: activeFilter)
+            }
+        }
+    }
+
+    private var secretsBrokerCard: some View {
+        let sb = SecretsBrokerService.shared
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Remote Cloud Host Credentials").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Image(systemName: "key.viewfinder").font(.callout.weight(.medium)).foregroundStyle(.tint)
+                    .frame(width: 28, height: 28).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Secrets & SSH Broker").fontWeight(.medium)
+                        StatusPill(sb.tunnelState.isActive ? sb.tunnelState.badgeTitle : (sb.isRunning ? "Local Ready" : "Stopped"), sb.tunnelState.isActive ? sb.tunnelState.badgeTone : (sb.isRunning ? .ready : .off))
+                    }
+                    Text("Touch ID approval for 1Password secrets & hostbound SSH keys on remote Linux cloud VMs or local agents (credited to nearai/op-broker, MIT).")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if sb.tunnelState.isActive { Button("Stop Tunnel") { sb.stopTunnel() }.controlSize(.small) }
+                else if !sb.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Button("Start Tunnel") { sb.startTunnel() }.controlSize(.small) }
+                Button("Manage…") {
+                    AppDelegate.current?.showLocalWorkspace(page: .secretsBroker, returnTo: CloakReturnLink(sphere: .cloudAndCredits, label: "Cloud AI"))
+                }.controlSize(.small)
+            }
+        }
+        .cloudOverviewSurface()
+    }
+
+    private var inspectBridgeAndBackupCard: some View {
+        DisclosureGroup(isExpanded: Binding(
+            get: { showInspectBridgeAndBackup },
+            set: { next in withAnimation(reduceMotion ? nil : Motion.settle) { showInspectBridgeAndBackup = next } }
+        )) {
+            VStack(alignment: .leading, spacing: 10) {
+                BetaWalletNotice(includeZkAPILimit: true)
+                Text("All Cloak wallets stay on this Mac only (never synced to iCloud).").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                TMFlowLayout(spacing: 8) {
+                    if settings.securityProfile == .privateCloud {
+                        Button { activeSheet = .crossRailBridge } label: { Label("Bridge…", systemImage: "arrow.left.arrow.right") }
+                            .buttonStyle(.cloakProminent).controlSize(.small)
+                            .tip("Move funds between Arc USDC, Venice Base USDC (gasless), Boundless Tempo USDC.e and Anon Inference ETH in 1–5 seconds through Relay.link.")
+                    }
+                    Button {
+                        let isAnon = settings.securityProfile == .anonCloud
+                        ShieldedWallet.shared.pendingPrivateFund = .init(network: isAnon ? .ethereum : .base, target: isAnon ? "zkapi" : "venice")
+                        AppDelegate.current?.showShieldedWallet()
+                    } label: { Label("Fund Privately…", systemImage: "lock.shield") }
+                        .controlSize(.small).tip("Top up Venice, Surplus, OpenGradient, or zkAPI from Privacy Pools Wallet via a fresh zero-ETH ephemeral address over Tor.")
+                    Button { activeSheet = .recovery } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
+                        .controlSize(.small).tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
+                    Button("Terms & Privacy") { activeSheet = .terms }.controlSize(.small)
+                }
+                if settings.securityProfile == .privateCloud {
+                    Divider()
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle").font(.title3).foregroundStyle(.tint).frame(width: 24).padding(.top, 1).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Arc").font(.headline)
+                            Text("A USDC wallet on Arc, with a quick bridge to Base. Arc is a public ledger.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.padding(.vertical, 2)
+                    ArcFundsSections(arc: arcMode, veniceAddress: veniceMode.presence.address, settings: settings)
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.left.arrow.right.circle").foregroundStyle(.secondary)
+                Text("Inspect, Bridge & Backup").fontWeight(.medium)
+                Spacer()
+                Text("Arc · Cross-Rail · .cloakvault").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .cloudOverviewSurface()
+    }
+
+    private func providerRail(for provider: SettingsView.CloudProviderTab) -> String {
+        switch provider {
+        case .wallets: ""
+        case .zkapi: "Unlinkable ZK ETH proofs over Tor"
+        case .near: "Hardware-verified TEE · API key"
+        case .boundless: "Pay per message · Tempo USDC.e"
+        case .venice: settings.venicePays == .key ? "DIEM / credits · TEE & ZDR" : "Base USDC · TEE & ZDR"
+        case .surplus: settings.surplusPays == .key ? "500+ models · Surplus API key" : "500+ models · Base USDC x402"
+        case .chutes: "Attested ML-KEM-768 E2EE / HTTPS"
+        case .orbio: "Attested Incognito & Gateway"
+        case .openGradient: "Confidential OHTTP & Base $OPG"
+        case .primeInference: "Prime Hosted & Gateway · API key"
+        case .openRouter: "Hard allowlist & ZDR · API key"
+        case .engy: "Certified ZDR & TOPLOC · API key"
+        case .deepInfra: "Direct OpenAI-compatible host"
+        case .akashMl: "Direct AkashML host · API key"
+        }
+    }
+
+    private func providerStatus(for provider: SettingsView.CloudProviderTab) -> OverviewStatus {
+        switch provider {
+        case .wallets: .state("", .off)
+        case .zkapi: zkAPIStatus
+        case .near: nearStatus
+        case .boundless: boundlessStatus
+        case .venice: veniceStatus
+        case .surplus: surplusStatus
+        case .orbio: orbioStatus
+        case .openGradient:
+            (AppDelegate.current?.openGradientMode.isPrivateConfigured == true || AppDelegate.current?.openGradientMode.walletAddress != nil)
+                ? .state("Configured", .ready) : .state("Not set up", .off)
+        case .chutes, .primeInference, .openRouter, .engy, .deepInfra, .akashMl:
+            compatStatus(provider)
+        }
+    }
+
+    private func providerCard(for provider: SettingsView.CloudProviderTab, activeFilter: Set<SettingsView.CloudInferenceType>) -> some View {
+        let status = providerStatus(for: provider)
+        return CloudProviderGalleryCard(
             provider: provider,
-            rail: rail,
+            rail: providerRail(for: provider),
             statusAmount: { if case .amount(let a) = status { return a }; return nil }(),
             statusPill: { if case .state(let w, let t) = status { return (w, t) }; return nil }(),
-            isHovered: hoveredProvider == provider,
+            activeFilter: activeFilter,
+            isHovered: (previewHoveredProvider ?? hoveredProvider) == provider,
             onHoverChange: { inside in
                 if inside { hoveredProvider = provider }
                 else if hoveredProvider == provider { hoveredProvider = nil }
@@ -319,11 +420,12 @@ struct WalletsPane: View {
     }
 }
 
-private struct CloudProviderOverviewRow: View {
+private struct CloudProviderGalleryCard: View {
     let provider: SettingsView.CloudProviderTab
     let rail: String
     let statusAmount: String?
     let statusPill: (String, Tone)?
+    let activeFilter: Set<SettingsView.CloudInferenceType>
     let isHovered: Bool
     let onHoverChange: (Bool) -> Void
     let onConfigure: () -> Void
@@ -331,47 +433,88 @@ private struct CloudProviderOverviewRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 10) {
-            CloudProviderLogo(provider: provider, size: 17)
-                .frame(width: 28, height: 28)
-                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(provider.title).fontWeight(.medium)
-                Text(rail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            if let statusAmount {
-                Text(statusAmount).font(.callout).monospacedDigit()
-            } else if let statusPill {
-                StatusPill(statusPill.0, statusPill.1)
-            }
-            ZStack(alignment: .trailing) {
-                Color.clear.frame(width: 82, height: 22)
-                if isHovered {
-                    Button("Configure…", action: onConfigure)
-                        .controlSize(.small)
-                        .transition(.opacity)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
+                CloudProviderLogo(provider: provider, size: 19)
+                    .frame(width: 32, height: 32)
+                    .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Spacer(minLength: 4)
+                HStack(spacing: 3) {
+                    ForEach(provider.inferenceTypes) { kind in
+                        let dim = !activeFilter.isEmpty && !activeFilter.contains(kind)
+                        Capsule()
+                            .fill(kind.color.opacity(dim ? 0.25 : 0.95))
+                            .frame(width: 12, height: 5)
+                            .tip("\(kind.title): \(kind.summary)")
+                            .accessibilityLabel(kind.title)
+                    }
                 }
+                .padding(.top, 3)
             }
-            if provider.websiteURL != nil {
-                Button(action: onOpenWebsite) {
-                    Image(systemName: "arrow.up.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(isHovered ? Color.primary : Color.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Color.primary.opacity(isHovered ? 0.09 : 0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(provider.title)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1).truncationMode(.tail)
+                ZStack(alignment: .topLeading) {
+                    Text(rail)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        .opacity(isHovered ? 0 : 1)
+                    if isHovered {
+                        Button("Configure…", action: onConfigure)
+                            .buttonStyle(.cloakProminent)
+                            .controlSize(.small)
+                            .transition(.opacity)
+                            .accessibilityIdentifier("cloak.cloud.configure.\(provider.rawValue)")
+                    }
                 }
-                .buttonStyle(.plain)
-                .tip("Open \(provider.websiteURL?.host() ?? provider.title) in default browser…")
-                .accessibilityLabel("Open \(provider.title) website")
-                .accessibilityIdentifier("cloak.cloud.openSite.\(provider.rawValue)")
+                .frame(minHeight: 30, alignment: .topLeading)
+            }
+
+            Spacer(minLength: 2)
+
+            HStack(spacing: 5) {
+                Spacer(minLength: 0)
+                if let statusAmount {
+                    Text(statusAmount)
+                        .font(.caption.weight(.medium)).monospacedDigit()
+                        .foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                } else if let statusPill {
+                    StatusPill(statusPill.0, statusPill.1)
+                }
+                if provider.websiteURL != nil {
+                    Button(action: onOpenWebsite) {
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(isHovered ? Color.primary : Color.secondary)
+                            .frame(width: 22, height: 22)
+                            .background(Color.primary.opacity(isHovered ? 0.11 : 0.055), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .tip("Open \(provider.websiteURL?.host() ?? provider.title) in default browser…")
+                    .accessibilityLabel("Open \(provider.title) website")
+                    .accessibilityIdentifier("cloak.cloud.openSite.\(provider.rawValue)")
+                }
             }
         }
-        .padding(.horizontal, 6).padding(.vertical, 4)
-        .background(Color.primary.opacity(isHovered ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .contentShape(Rectangle())
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 146, maxHeight: 146, alignment: .topLeading)
+        .background(Color.primary.opacity(isHovered ? 0.075 : 0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(isHovered ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.085), lineWidth: isHovered ? 1 : 0.75))
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onTapGesture { onConfigure() }
         .onHover(perform: onHoverChange)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+    }
+}
+
+private extension View {
+    func cloudOverviewSurface() -> some View {
+        self.padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
     }
 }

@@ -831,7 +831,7 @@ struct ShieldedWalletPhase2Panel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("Section", selection: $selectedTab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }
-                .pickerStyle(.segmented).labelsHidden().accessibilityLabel("Cloak Private Funds details")
+                .pickerStyle(.segmented).labelsHidden().accessibilityLabel("Cloak Private Funds Wallet details")
             switch selectedTab {
             case .pool: ShieldedWalletPoolView(snapshot: poolSnapshot, isLoading: loadingTab == .pool, errorMessage: errorByTab[.pool], ownDepositAmounts: ownDepositsByToken, onRefresh: { Task { await load(.pool) } }, onSelectBucketAmount: onSelectBucketAmount)
             case .notes: ShieldedWalletNotesView(snapshot: notesSnapshot, isLoading: loadingTab == .notes, errorMessage: errorByTab[.notes], onRefresh: { Task { await load(.notes) } })

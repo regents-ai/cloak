@@ -303,7 +303,7 @@ final class ShieldedWallet {
         Task {
             defer { unlocking = false }
             do {
-                try await authenticateOwner(reason: "Unlock Cloak Private Funds")
+                try await authenticateOwner(reason: "Unlock Cloak Private Funds Wallet")
                 if case .locked = phase { phase = .closed }
                 touchActivity(); reopen()
             } catch {
@@ -450,9 +450,9 @@ final class ShieldedWallet {
         guard online else { throw ShieldedWalletProblem.offline }
         let gen = sessionGeneration
         let reason: String = switch quote.terms.action.kind {
-        case .deposit: "approve this Cloak Private Funds deposit"
-        case .send: "approve this private Cloak Private Funds send"
-        case .withdraw: "approve this Cloak Private Funds withdrawal"
+        case .deposit: "approve this Cloak Private Funds Wallet deposit"
+        case .send: "approve this private Cloak Private Funds Wallet send"
+        case .withdraw: "approve this Cloak Private Funds Wallet withdrawal"
         }
         try await authenticateOwner(reason: reason)
         guard showing, sessionGeneration == gen else { throw CancellationError() }
@@ -512,7 +512,7 @@ final class ShieldedWallet {
     func executePrivateSwap(_ r: PrivateSwapExecuteRequest) async throws -> PrivateSwapExecuteResponse {
         guard online else { throw ShieldedWalletProblem.offline }
         let gen = sessionGeneration
-        try await authenticateOwner(reason: "confirm this private swap from Cloak Private Funds")
+        try await authenticateOwner(reason: "confirm this private swap from Cloak Private Funds Wallet")
         guard showing, sessionGeneration == gen else { throw CancellationError() }
         let res = try await engine().privateSwapExecute(r); await syncAfterMutation(generation: gen); return res
     }
@@ -520,7 +520,7 @@ final class ShieldedWallet {
     func executePrivateAIFunding(_ r: PrivateAIFundingExecuteRequest) async throws -> PrivateAIFundingExecuteResponse {
         guard online else { throw ShieldedWalletProblem.offline }
         let gen = sessionGeneration
-        try await authenticateOwner(reason: "confirm 1-click Private AI funding from Cloak Private Funds")
+        try await authenticateOwner(reason: "confirm 1-click Private AI funding from Cloak Private Funds Wallet")
         guard showing, sessionGeneration == gen else { throw CancellationError() }
         let res = try await engine().privateAIFundExecute(r); await syncAfterMutation(generation: gen, reloadVaults: true); return res
     }
