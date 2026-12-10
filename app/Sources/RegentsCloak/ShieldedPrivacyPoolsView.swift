@@ -13,10 +13,10 @@ struct ShieldedAnonFundsTermsGateView: View {
     @State private var acceptedProtocols = false
 
     private static let riskBullets: [LocalizedStringKey] = [
-        "**Beta software — permanent loss of funds is possible:** Cloak Private Funds Wallet (RAILGUN, Privacy Pools v2, stealth addresses, and private swaps) is experimental open-source software offered “as is” with zero warranties. Bugs, failed proofs, relayer errors, or lost recovery phrases can permanently lock or destroy funds.",
+        "**Beta software — permanent loss of funds is possible:** Cloak Private Funds Wallet (RAILGUN, Privacy Pools v2, Zcash Testnet Beta, stealth addresses, and private swaps) is experimental open-source software offered “as is” with zero warranties. Bugs, failed proofs, relayer errors, or lost recovery phrases can permanently lock or destroy funds.",
         "**Unaudited smart contracts & third-party protocols:** Cloak connects to independent smart contracts, ASP services, relayers, and DEX/bridge routers outside Regents Labs' control. Regents Labs has not audited these contracts and cannot reverse, rescue, or insure transactions.",
         "**BN254 cryptography advisory (keep balances modest):** On December 6, 2026, the Ethereum Foundation highlighted accelerated research into BN254 discrete-log attacks. Keep shielded deposits modest while Cloak migrates toward post-quantum proving.",
-        "**Self-custody on this Mac only:** Your recovery phrase, Keychain secrets, and encrypted vault state stay exclusively on this Mac and never sync to iCloud. Back up your 12-word phrase before wiping or replacing this Mac.",
+        "**Self-custody on this Mac only:** Your recovery phrases, Keychain secrets, and encrypted vault state stay exclusively on this Mac and never sync to iCloud. EVM Private Funds uses a 12-word phrase; Zcash Testnet Beta uses an isolated 24-word ZIP-32 seed (never covered by 12-word EVM phrases or `.cloakvault` v1 backups). Back up both before wiping or replacing this Mac.",
         "**ASP screening & public Ragequit:** Privacy Pools v2 deposits enter **ASP Screening Pending** until bulk association-set verification succeeds. **Ragequit** is an explicit public exit that permanently links the withdrawal to your original deposit address on-chain.",
     ]
 

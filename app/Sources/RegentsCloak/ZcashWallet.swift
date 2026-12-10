@@ -78,6 +78,13 @@ final class ZcashWallet {
         switch transportDecision { case .offline: .offline; case .directClearnetOptIn: .direct; case .torRequired: .torUnixSocket(path: try await ensureTor().socketPath) }
     }
     func installRuntimePack() async { lastError = nil; busy = true; defer { busy = false }; do { try await Launch.supervisor.runtimePacks.ensureInstalled(.zcash, transport: try await runtimePackTransport()) } catch { lastError = error.localizedDescription } }
+    var hasLocalHelperBinary: Bool { (try? resolvedHelperBinary()) != nil }
+    func clearBroadcastNotice() { lastBroadcastNotice = nil }
+    func generateFreshReceiveAddress() async {
+        guard let eng = engine else { return }; lastError = nil
+        do { let addr = try await eng.newReceiveAddress(); if addr.shieldedOnly { receiveAddress = addr } }
+        catch { lastError = error.localizedDescription }
+    }
     private func resolvedHelperBinary() throws -> (url: URL, sha256: String) {
         if let pin = Launch.supervisor.manifest.pin(for: .zcashWallet) { let url = Launch.layout.url(pin); if FileManager.default.isReadableFile(atPath: url.path) { return (url, pin.sha256) } }
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV

@@ -59,6 +59,7 @@ Production macOS builds (`app/build.sh` slim mode, default) ship a **~73 MB core
 | `tor/tor` + `tor/libevent-2.1.7.dylib` | `host/build.sh` | Bundled in `.app` | Tor Browser `16.0.1` (`tor 0.4.9.16`) | Host-managed Tor client bound to owner-only Unix SOCKS5 socket (`IsolateSOCKSAuth`) |
 | `guest/Image` + `guest/initrd.gz` | `guest/build.sh` | On-demand Pack 2 (`Cloak-Runtime-linux-vm-*.tar.gz`, ~134 MB) | Linux `arm64` (macOS) / `amd64` (Windows Hyper-V) kernel + initramfs (`cloak-sender`, `cloak-pay`, `zkapi-walletd`, `Node.js 24.22.2`, `Pi 1.3.0`, `NVlabs/SoL-Pi`, `everystate 0.4.4`) | Ephemeral NIC-less Linux microVM (`2 vCPU`, **`2048 MiB`** demand-paged boot RAM for `/init` `switch_root` -> **`512 MiB`** idle virtio-balloon floor, `vsock`-only; no `VZVirtioNetworkDevice`) |
 | `anon_funds_ppv2` (`node` + Privacy Pools v2 SDK) | `wallet/privacy-pools-worker/` | On-demand Pack 3 (`Cloak-Runtime-anon-funds-ppv2-*.tar.gz`, ~91 MB, Apple-notarized; NEVER in `Cloak.app`) | Standalone arm64 Node.js + `@0xbow/privacy-pools-v2-sdk@1.1.0` | Sandboxed Privacy Pools v2 proving & bulk ASP sync runtime; `scripts/verify_prod_exclusion.py` enforces `0` Node/JS/ZK artifacts inside `Cloak.app` |
+| `anon_funds_zcash` (`cloak-zcash-wallet`) | `cloak-zcash-wallet` (Rust) | On-demand Pack 4 (`Cloak-Runtime-anon-funds-zcash-*.tar.gz`, ~11 MB, downloaded over Tor; NEVER in `Cloak.app`) | SHA-256-pinned Rust Zcash worker + SQLCipher | Sandboxed `sandbox-exec (deny network*)` Zcash Testnet Beta worker (shielded-only Unified Addresses, isolated 24-word ZIP-32 custody, Tor-first `lightwalletd`/`Zaino` routing; see [docs/zcash-wallet.md](zcash-wallet.md)) |
 
 ### Host ↔ Guest `vsock` Port Map
 
@@ -84,6 +85,7 @@ All seven secrets flow through `app/Sources/CloakControl/KeychainStore.swift` (`
 | `sh.regents.cloak.arc-wallet` | `<0xAddress>` | `CloakChat/Remote.swift` (`ArcWalletKeychain`) | 32-byte separate private key for Circle Arc (`USDC`, Chain `5042`) |
 | `sh.regents.cloak.near` | `near` | `CloakChat/Near.swift` (`NearKeychain`) | User's NEAR AI Cloud API key |
 | `sh.regents.cloak.venice` | `venice` | `CloakChat/Keychain.swift` (`ProviderKeychain.venice`) | User's optional Venice Inference API key |
+| `sh.regents.cloak.zcash-wallet.<network>` | `seed.<hash>` & `dbkey.<hash>` | `CloakChat/ZcashWalletVault.swift` | Isolated 24-word ZIP-32 Zcash seed + metadata and separate 32-byte SQLCipher DB key (`testnet` active; `mainnet` compile-time locked) |
 
 ### Enforceable 3-Tier Security Profiles & Isolation Boundaries
 

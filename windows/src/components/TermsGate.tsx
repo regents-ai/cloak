@@ -25,10 +25,10 @@ const anonSpec = (platform: CloakPlatform): TermsSpec => {
     sections: [{
       title: "Cloak Private Funds Beta Terms",
       items: [
-        ['Beta software ("as is") — loss of funds is possible:', "Cloak Private Funds (RAILGUN v2 & Privacy Pools v2) is experimental beta software offered without warranties or guarantees. Bugs, misconfigurations, RPC failures, or failed proofs can result in permanent loss of funds."],
+        ['Beta software ("as is") — loss of funds is possible:', "Cloak Private Funds (RAILGUN v2, Privacy Pools v2, and Zcash Testnet Beta) is experimental beta software offered without warranties or guarantees. Bugs, misconfigurations, RPC failures, or failed proofs can result in permanent loss of funds."],
         ["Unaudited smart contracts & third-party protocols:", "Neither Cloak's wallet integration nor the underlying third-party smart contracts, relayers, or Association Set Providers (RAILGUN v2, 0xbow Privacy Pools v2, CoW/Across/CCTP bridges) have been audited by Regents Labs."],
         ["BN254 cryptography advisory (Dec 6, 2026):", "Both RAILGUN v2 and Privacy Pools v2 currently use Groth16 proofs over the BN254 curve. Ethereum Foundation researchers noted reduced classical security margin on BN254; keep shielded balances modest while non-BN254 and post-quantum proving matures."],
-        ["Self-custody on this device only:", `Your 12-word recovery phrase and spending keys stay sealed in ${vault} on this ${dev} and are never sent to Regents Labs. If you lose your recovery phrase or wipe this ${dev}, Regents Labs cannot recover your funds.`],
+        ["Self-custody on this device only:", `Your 12-word EVM recovery phrase, isolated 24-word Zcash ZIP-32 seed (never covered by EVM phrases or .cloakvault v1), and spending keys stay sealed in ${vault} on this ${dev} and are never sent to Regents Labs. If you lose your recovery phrases or wipe this ${dev}, Regents Labs cannot recover your funds.`],
         ["ASP screening, PoI standby & public Ragequit:", "Deposits may wait in Proof-of-Innocence or ASP screening before becoming privately spendable. Ragequit exits return funds to the original public depositor address on-chain and are public."],
       ],
     }],

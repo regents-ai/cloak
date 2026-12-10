@@ -149,6 +149,16 @@ The `cloak-wallet` Rust helper runs inside a macOS `sandbox-exec` profile that d
 
 ---
 
+## 7D. Zcash Private Funds (Testnet Beta — Shielded-Only Custody & Tor-First Routing)
+
+> **Honest Status:** Zcash Private Funds ships in **Testnet Beta** (`utest1…` shielded-only Unified Addresses). Mainnet is compile-time locked (`CLOAK_ZCASH_MAINNET_AUDITED`) pending Phase 4 independent cryptographic security audit. Full user & architecture reference: [`docs/zcash-wallet.md`](zcash-wallet.md) · Live QA guide: [`docs/zcash-testnet-qa.md`](zcash-testnet-qa.md).
+
+- **Isolated 24-word ZIP-32 Custody & SQLCipher DB:** Uses an independent 24-word BIP-39 phrase (`zip32-nu7-ironwood`, `use_qsk = true`) and a separate random 32-byte SQLCipher key stored in device-only Keychain (`sh.regents.cloak.zcash-wallet.<network>`), Windows DPAPI, or Linux Freedesktop Secret Service / explicit ≥12-char passphrase (fail-closed refusal of `LocalKeyFile`). Never overlaps with 12-word EVM phrases or `.cloakvault` v1 exports; rejects BIP-39 passphrases fail-closed in Beta v1.
+- **Process Confinement & Single-Endpoint Tor Tunnel:** SHA-256-pinned `cloak-zcash-wallet` (delivered via macOS Runtime Pack 4 `anon_funds_zcash` or verified Tauri sidecar) runs under macOS `sandbox-exec (deny network*)`, Windows `ProcessJobObject`, or Linux `PR_SET_PDEATHSIG` + `env_clear()`, routing strictly to one active TLS `lightwalletd` / `Zaino` `(host, port)` (`:443`, `:9067`, or validated TLS port `>= 1024`) over Tor by default (hard-blocked under `Local only`, Tor-locked under `Anon only`, fail-closed zero silent clearnet downgrade).
+- **Exact Integer Zatoshis, Pre-Broadcast Journal & Inert Memos:** Enforces integer zatoshi arithmetic, session/route-bound 2-step review + OS owner approval, durable pre-broadcast SQLCipher commit (`SignAndPersist` → `Broadcast`) with `outcomeUnknown` reconciliation blocking accidental double-spends, and strictly inert plain-text memo rendering never forwarded to Chat or MCP. Formally modeled in [`formal/models/ZcashWalletLifecycle.tla`](../formal/models/ZcashWalletLifecycle.tla) (`SingleSqlcipherWorker`, `BroadcastErrorPreservesOutcomeUnknown`, `LockedNeverRevertsToReady`) plus `EmergencyLockdownUnsafeZcashLeak.cfg`.
+
+---
+
 ## 8. Formal Verification (`formal/`)
 
 Four bounded Everystate TLA+ specifications verify critical Shielded Wallet state transitions (with planted-bug counterexample configs and JSONL conformance traces, part of Cloak's 66 TLA+ configs across 15 state machines):
