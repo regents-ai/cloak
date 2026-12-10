@@ -229,7 +229,7 @@ struct CloudContinuationSheet: View {
         let profile = chat.settings.securityProfile
         let initial: Destination = if profile.allowsNear { .near }
         else if profile.allowsTokenInference {
-            switch chat.settings.payProvider { case .venice: .venice; case .surplus: .surplus; case .boundless: .boundless }
+            switch chat.settings.payProvider { case .venice: .venice; case .surplus: .surplus; default: .boundless }
         } else { .zkapi }
         _destination = State(initialValue: initial)
         _questionText = State(initialValue: pending.sourceTurn.original)

@@ -37,7 +37,8 @@ use crate::{
 
 const SEALED_ENTROPY: &[u8] = b"sh.regents.cloak.orbio-oauth.v1";
 const SESSION_FILENAME: &str = "orbio-oauth.sealed";
-const PENDING_TTL_SECS: i64 = 300;
+const PENDING_FILENAME: &str = "orbio-oauth-pending.sealed";
+const PENDING_TTL_SECS: i64 = 600;
 const REFRESH_LEAD_SECS: i64 = 60;
 
 const LOOPBACK_CALLBACK_PATH: &str = "/oauth/orbio/callback";
@@ -141,6 +142,39 @@ impl OrbioOAuthManager {
     fn http_client(&self, via_tor: bool) -> Result<Client, OrbioError> {
         self.broker.build_http_client(via_tor)
     }
+
+    fn pending_path(&self) -> PathBuf { self.session_path.with_file_name(PENDING_FILENAME) }
+    fn save_pending(&self, pending: &OrbioPendingOAuth) {
+        #[derive(Serialize)]
+        struct SealedPending<'a> {
+            state: &'a str, redirect_uri: &'a str, auth_url: &'a str,
+            requested_scopes: &'a [String], expires_at_unix: i64, pkce_verifier: &'a str,
+        }
+        let rec = SealedPending {
+            state: &pending.state, redirect_uri: &pending.redirect_uri, auth_url: &pending.auth_url,
+            requested_scopes: &pending.requested_scopes, expires_at_unix: pending.expires_at_unix,
+            pkce_verifier: &pending.pkce_verifier,
+        };
+        if let Ok(plain) = serde_json::to_vec(&rec) && let Ok(sealed) = self.secret_store.protect(&plain, SEALED_ENTROPY) {
+            let _ = write_owner_only_atomically(&self.pending_path(), &sealed);
+        }
+    }
+    fn load_pending_from_disk(&self) -> Option<OrbioPendingOAuth> {
+        #[derive(Deserialize)]
+        struct SealedPendingOwned {
+            state: String, redirect_uri: String, auth_url: String,
+            requested_scopes: Vec<String>, expires_at_unix: i64, pkce_verifier: String,
+        }
+        let raw = fs::read(self.pending_path()).ok()?;
+        let plain = self.secret_store.unprotect(&raw, SEALED_ENTROPY).ok()?;
+        let rec: SealedPendingOwned = serde_json::from_slice(&plain).ok()?;
+        Some(OrbioPendingOAuth {
+            state: rec.state, redirect_uri: rec.redirect_uri, auth_url: rec.auth_url,
+            requested_scopes: rec.requested_scopes, expires_at_unix: rec.expires_at_unix,
+            pkce_verifier: Zeroizing::new(rec.pkce_verifier),
+        })
+    }
+    fn clear_pending_disk(&self) { let _ = fs::remove_file(self.pending_path()); }
 
     fn load_session(&self) -> Result<Option<SealedOrbioSession>, OrbioError> {
         let raw = match fs::read(&self.session_path) {
@@ -262,6 +296,7 @@ impl OrbioOAuthManager {
             pkce_verifier: verifier,
         };
         *self.pending.lock().await = Some(pending.clone());
+        self.save_pending(&pending);
         Ok(pending)
     }
 
@@ -308,17 +343,20 @@ impl OrbioOAuthManager {
 
         let pending = {
             let mut guard = self.pending.lock().await;
+            if guard.is_none() { *guard = self.load_pending_from_disk(); }
             let Some(p) = guard.as_ref() else {
-                return Err(OrbioError::OAuthFailed("No active Orbio sign-in session.".into()));
+                return Err(OrbioError::OAuthFailed("No active Orbio sign-in session (sign-in expired or already used). Click Connect Orbio… to try again.".into()));
             };
             if now.timestamp() > p.expires_at_unix {
                 *guard = None;
-                return Err(OrbioError::OAuthFailed("Orbio sign-in challenge expired; start again.".into()));
+                self.clear_pending_disk();
+                return Err(OrbioError::OAuthFailed("Orbio sign-in challenge expired; click Connect Orbio… to try again.".into()));
             }
             if !constant_time_eq(p.state.as_bytes(), returned_state.as_bytes()) {
                 return Err(OrbioError::OAuthFailed("Orbio OAuth state mismatch (CSRF check failed).".into()));
             }
             // Consume single-use challenge immediately before transmitting the code.
+            self.clear_pending_disk();
             guard.take().unwrap()
         };
         let token_url = format!("{}/api/oauth/token", self.issuer_base);

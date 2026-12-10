@@ -12,6 +12,7 @@ struct GeneralPane: View {
         let profile = settings.securityProfile, firewall = settings.firewallLevel
         let customNotes = firewall == .custom ? FirewallLevel.customHighlights(from: settings.firewallSnapshot) : []
         Form {
+            UpdatesSection(updates: updates, profile: settings.securityProfile)
             Section("Connections") {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("Connections", selection: $settings.securityProfile) {
@@ -140,7 +141,6 @@ struct GeneralPane: View {
                     }.controlSize(.small)
                 }
             }
-            UpdatesSection(updates: updates, profile: settings.securityProfile)
         }
         .task { login = await LoginItem.fresh() }
         .onReturn { Task { login = await LoginItem.fresh() } }
@@ -154,19 +154,97 @@ private struct UpdatesSection: View {
         self.updates = updates; self.profile = profile
         _checks = State(initialValue: updates.checksAutomatically)
     }
+
     var body: some View {
-        let disabledReason = updates.updatesAvailabilityReason
-        Section("Updates") {
-            Row("Check automatically", note: disabledReason ?? "Checks the update server directly from this Mac — never shares chat data.") {
+        let disabledReason = updates.updatesAvailabilityReason, avail = updates.availability
+        Section {
+            TimelineView(.periodic(from: .now, by: 15)) { ctx in
+                HStack(spacing: 12) {
+                    ZStack(alignment: .bottomTrailing) {
+                        Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high).frame(width: 38, height: 38).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        statusBadge(avail.status).offset(x: 3, y: 3)
+                    }.accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(statusTitle(avail.status)).font(.callout.weight(.semibold))
+                        Text(statusSubtitle(avail.status, lastCheckedAt: avail.lastCheckedAt, now: ctx.date)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    switch avail.status {
+                    case .checking:
+                        ProgressView().controlSize(.small)
+                    case .available:
+                        HStack(spacing: 6) {
+                            Button("Install Update") { updates.installAvailableUpdate() }.buttonStyle(.cloakProminent).controlSize(.small)
+                            SymbolButton("Check Again", symbol: "arrow.clockwise") { updates.checkInline() }.overhanging()
+                        }
+                    default:
+                        Button("Check Now") { updates.checkInline() }
+                            .controlSize(.small).buttonStyle(.bordered).clipShape(Capsule())
+                            .disabled(disabledReason != nil)
+                            .tip(disabledReason ?? "Check for signed Cloak updates.")
+                    }
+                }.padding(.vertical, 3)
+            }
+            Row("Check automatically", note: disabledReason ?? "Checks for signed updates directly from this Mac — never shares chat data.") {
                 Switch("Check automatically", isOn: Binding(get: { checks }, set: {
-                    updates.checksAutomatically = $0
-                    checks = updates.checksAutomatically
-                }))
-                .disabled(disabledReason != nil)
-                .tip(disabledReason ?? "Automatically check for signed Cloak updates.")
+                    updates.checksAutomatically = $0; checks = updates.checksAutomatically
+                })).disabled(disabledReason != nil).tip(disabledReason ?? "Automatically check for signed Cloak updates.")
             }
         }
         .onChange(of: profile) { _, _ in checks = updates.checksAutomatically }
         .onReturn { checks = updates.checksAutomatically }
+    }
+
+    @ViewBuilder private func statusBadge(_ status: UpdateAvailability.Status) -> some View {
+        switch status {
+        case .checking:
+            Circle().fill(Color(nsColor: .windowBackgroundColor)).frame(width: 16, height: 16)
+                .overlay(ProgressView().controlSize(.mini).scaleEffect(0.62))
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+        case .upToDate:
+            Circle().fill(Color.green).frame(width: 16, height: 16)
+                .overlay(Image(systemName: "checkmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.white))
+        case .available:
+            Circle().fill(Color.accentColor).frame(width: 16, height: 16)
+                .overlay(Image(systemName: "arrow.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.white))
+        case .paused, .devBuild:
+            Circle().fill(Color.secondary).frame(width: 16, height: 16)
+                .overlay(Image(systemName: "pause.fill").font(.system(size: 7.5, weight: .bold)).foregroundStyle(.white))
+        case .error:
+            Circle().fill(Color.orange).frame(width: 16, height: 16)
+                .overlay(Image(systemName: "exclamationmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white))
+        case .idle: EmptyView()
+        }
+    }
+
+    private func statusTitle(_ status: UpdateAvailability.Status) -> String {
+        switch status {
+        case .checking: "Checking for updates…"
+        case .upToDate: "Cloak is up to date"
+        case .available(let v): "Cloak \(v) is available"
+        case .paused(let p): "Updates paused under \(p)"
+        case .devBuild: "Updates disabled in Cloak Dev"
+        case .error: "Update check failed"
+        case .idle: "Cloak \(updates.currentVersion)"
+        }
+    }
+
+    private func statusSubtitle(_ status: UpdateAvailability.Status, lastCheckedAt: Date?, now: Date) -> String {
+        switch status {
+        case .checking: return "Cloak \(updates.currentVersion)"
+        case .available: return "Installed: Cloak \(updates.currentVersion) · EdDSA & ML-DSA-65 signed"
+        case .paused: return "Switch Connections to All modes to check over HTTPS."
+        case .devBuild: return "Cloak \(updates.currentVersion) · Release Cloak.app updates independently."
+        case .error(let msg): return msg
+        case .upToDate, .idle:
+            guard let lastCheckedAt else { return "Cloak \(updates.currentVersion)" }
+            let elapsed = max(0, Int(now.timeIntervalSince(lastCheckedAt)))
+            if elapsed < 10 { return "Last checked now" }
+            if elapsed < 60 { return "Last checked \(elapsed) seconds ago" }
+            let mins = elapsed / 60
+            if mins < 60 { return "Last checked \(mins) \(mins == 1 ? "minute" : "minutes") ago" }
+            let hrs = mins / 60
+            return hrs < 24 ? "Last checked \(hrs) \(hrs == 1 ? "hour" : "hours") ago" : "Last checked \(lastCheckedAt.formatted(date: .abbreviated, time: .shortened))"
+        }
     }
 }

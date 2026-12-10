@@ -59,7 +59,7 @@ extension Chat {
             return
         }
 
-        if mode == .v || settings.tokenTor {
+        if mode == .v || (mode == .token && tokenUsesTor(for: conversation)) {
             if supervisor.phase != .running, canAutoStart {
                 startThen(in: id) { [weak self] in
                     self?.send(turn, in: id, approvedProvider: approvedProvider, allowDegradedNeural: allowDegradedNeural)
@@ -166,6 +166,30 @@ extension Chat {
                     }
                     finish(turn, in: id, result, tokens: tokens, cloudUsage: usageReceipt)
                     await wallet.refresh()
+                }
+                return
+
+            default:
+                let provider = settings.payProvider, modelID = settings.compatModel(for: provider)
+                stampTokenProvider(provider, on: &conversation)
+                guard let shielded = prepareAndProtect(turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else { return }
+                let msgs = CloudRequestInspector.wireMessages(from: shielded.wire, targetTurn: turn).map { ["role": $0.role, "content": $0.content] }
+                sendTasks[turn] = Task { [weak self] in
+                    guard let self else { return }
+                    defer { self.sendTasks[turn] = nil }
+                    do {
+                        let reqData = try JSONSerialization.data(withJSONObject: ["model": modelID, "messages": msgs, "stream": false])
+                        let resData = try await AppDelegate.compatDoorHTTP(route: provider.macRoute, suffix: "/chat/completions", method: "POST", body: reqData)
+                        let (rawText, tokens) = Self.parseCompatCompletion(resData)
+                        guard !rawText.isEmpty else {
+                            self.finish(turn, in: id, .failure(.compat(provider: provider.shortTitle, message: "\(provider.shortTitle) returned an empty response.", sent: true))); return
+                        }
+                        let restored = self.restoreAnswer(rawText, turn: turn, using: shielded.map)
+                        self.finish(turn, in: id, .success(restored), tokens: tokens)
+                    } catch {
+                        let msg = (error as? CloakDoor.Failure)?.message ?? error.localizedDescription
+                        self.finish(turn, in: id, .failure(.compat(provider: provider.shortTitle, message: msg, sent: false)))
+                    }
                 }
                 return
             }
@@ -275,8 +299,24 @@ extension Chat {
         case .surplus(let s): [.unreachable, .failed, .torExitBlocked].contains(s.kind)
         case .tempo(let s): [.torDown, .torExitBlocked, .failed].contains(s.code)
         case .zkapi(let s): [.torDown, .providerFailed, .timedOut, .ended, .failed].contains(s.code)
-        case .near, .secretBlocked, .neuralPIIBlocked: false
+        case .near, .compat, .secretBlocked, .neuralPIIBlocked: false
         }
+    }
+
+    private static func parseCompatCompletion(_ data: Data) -> (String, Tokens?) {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ("", nil) }
+        var text = ""
+        if let choices = root["choices"] as? [[String: Any]], let first = choices.first {
+            if let msg = first["message"] as? [String: Any] {
+                if let s = msg["content"] as? String { text = s }
+                else if let parts = msg["content"] as? [[String: Any]] { text = parts.compactMap { $0["text"] as? String }.joined() }
+            } else if let t = first["text"] as? String { text = t }
+        } else if let t = root["text"] as? String { text = t }
+        var tokens: Tokens? = nil
+        if let u = root["usage"] as? [String: Any], let i = (u["prompt_tokens"] as? NSNumber)?.intValue, let o = (u["completion_tokens"] as? NSNumber)?.intValue {
+            tokens = Tokens(input: i, output: o)
+        }
+        return (text, tokens)
     }
 
     private func press(_ turn: UUID, at index: Int, in conversation: inout Conversation) {

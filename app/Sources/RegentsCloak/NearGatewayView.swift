@@ -219,7 +219,7 @@ struct NearGatewayInsightsView: View {
     private var statusSection: some View {
         let mode = chat.nearMode
         let checking = mode.checking != nil
-        let checkDisabledReason: String? = checking ? "Hardware attestation check is already running." : (mode.route == nil ? "Start Cloak to run checks over Tor, or switch NEAR to Direct in Settings." : nil)
+        let checkDisabledReason: String? = checking ? "Hardware attestation check is already running." : (mode.route == nil ? "Start Tor to run checks over Tor, or switch NEAR to Direct in Settings." : nil)
         return SectionGroup("Status") {
             HStack(spacing: 8) {
                 Button { Task { await mode.check(fresh: true) } } label: {

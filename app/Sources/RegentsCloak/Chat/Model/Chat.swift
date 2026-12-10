@@ -52,6 +52,7 @@ final class Chat {
             case surplus(SurplusStop)
             case zkapi(PayStop)
             case near(NearStop)
+            case compat(provider: String, message: String, sent: Bool)
             case secretBlocked(String)
             case neuralPIIBlocked(String)
 
@@ -62,6 +63,7 @@ final class Chat {
                 case .surplus(let s): s.kind.rawValue
                 case .zkapi(let s): s.code.rawValue
                 case .near(let s): s.kind.rawValue
+                case .compat: "compat_provider_error"
                 case .secretBlocked: "secret_blocked"
                 case .neuralPIIBlocked: "neural_pii_unavailable"
                 }
@@ -74,6 +76,7 @@ final class Chat {
                 case .surplus(let s): s.text
                 case .zkapi(let s): s.detail
                 case .near(let s): s.text
+                case .compat(_, let m, _): m
                 case .secretBlocked(let d), .neuralPIIBlocked(let d): d
                 }
             }
@@ -85,6 +88,7 @@ final class Chat {
                 case .surplus(let s): s.sent
                 case .zkapi(let s): [.providerFailed, .answerRefused, .timedOut, .ended].contains(s.code)
                 case .near(let s): s.sent
+                case .compat(_, _, let sent): sent
                 case .secretBlocked, .neuralPIIBlocked: false
                 }
             }
@@ -275,9 +279,20 @@ final class Chat {
     var inspectingSentReceipt: SentCloudReceipt?
     var pendingCloudContinuation: PendingCloudContinuation?
     @ObservationIgnored var pendingDraftReviewAfterContinuation = false
+    struct CompatModelInfo: Identifiable, Equatable, Sendable {
+        let id, name: String
+        let contextLength: Int?
+        let inputPerMillion, outputPerMillion: Decimal?
+        let subtitle: String?
+    }
+
     var sentCloudReceipts: [UUID: SentCloudReceipt] = [:]
     var shieldedCounts: [UUID: Int] = [:]
     var degradedPrivacyTurns: [UUID: String] = [:]
+    var compatModels: [PayProvider: [CompatModelInfo]] = [:]
+    var compatLoading: Set<PayProvider> = []
+    var compatErrors: [PayProvider: String] = [:]
+    var compatKeyPresent: [PayProvider: Bool] = [:]
     @ObservationIgnored let logger = Logger(subsystem: "sh.regents.cloak.app", category: "chat")
 
     init(

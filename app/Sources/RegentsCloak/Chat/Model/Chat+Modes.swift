@@ -93,26 +93,132 @@ extension Chat {
         }
     }
 
-    func usesVenice(for conversation: Conversation?) -> Bool {
-        if let raw = conversation?.lastTokenProvider, let p = PayProvider(rawValue: raw) { return p == .venice }
-        return settings.payProvider == .venice
-    }
-    func usesSurplus(for conversation: Conversation?) -> Bool {
-        if let raw = conversation?.lastTokenProvider, let p = PayProvider(rawValue: raw) { return p == .surplus }
-        return settings.payProvider == .surplus
+    struct ChatSuggestion: Identifiable {
+        let preset: SmartPrivatePreset
+        let title, modelDisplayName, providerDisplayName, badge: String
+        let targetMode: Kind; let payProvider: PayProvider?; let modelID: String?; let localDownloadName: String?
+        let ready: Bool; let fallbackSummary: String
+        var id: SmartPrivatePreset { preset }
+        var subtitle: String { ready ? "\(modelDisplayName) · \(providerDisplayName) · \(badge)" : fallbackSummary }
     }
 
+    func chatSuggestions() -> [ChatSuggestion] {
+        var used: Set<String> = []
+        let installedLocal = downloads.filter { !$0.rewords && $0.fits && $0.state == .installed }
+        let fastLocal = installedLocal.first { $0.model.name == Self.starterModelName } ?? installedLocal.min { $0.total < $1.total }
+        let codingLocal = installedLocal.first { LocalModelCatalog.builtInRecord(for: $0.model.name)?.capabilities.tools == true } ?? installedLocal.max { $0.total < $1.total }
+
+        func nearPick(_ matchers: [String]) -> (id: String, name: String)? {
+            guard settings.securityProfile.allowsNear, nearMode.hasKey == true, nearMode.keyVerification != .rejected else { return nil }
+            let catalog = nearMode.standardModels.isEmpty ? NearModel.defaultCatalog : nearMode.standardModels
+            for q in matchers {
+                if let m = catalog.first(where: { !used.contains("near::\($0.id)") && ($0.id.lowercased().contains(q) || $0.name.lowercased().contains(q)) }) {
+                    return (m.id, m.name)
+                }
+            }
+            return catalog.first(where: { !used.contains("near::\($0.id)") }).map { ($0.id, $0.name) }
+        }
+
+        func pickFor(_ preset: SmartPrivatePreset) -> ChatSuggestion {
+            let d = smartPrivateDecision(for: preset)
+            if preset == .fast, let local = fastLocal {
+                let key = "llama::\(local.model.name)"; used.insert(key)
+                return ChatSuggestion(preset: preset, title: preset.title, modelDisplayName: local.model.label, providerDisplayName: "Local", badge: "Free · Offline", targetMode: .llama, payProvider: nil, modelID: nil, localDownloadName: local.model.name, ready: true, fallbackSummary: d.summary)
+            }
+            let preferredMatchers: [String] = switch preset {
+            case .coding: ["coder", "deepseek-v3", "sonnet", "qwen3-30b", "qwen"]
+            case .reasoning: ["glm", "gpt-oss-120b", "deepseek-r1", "opus", "thinking", "r1"]
+            case .fast: ["haiku", "flash", "mini", "20b", "8b", "llama-3.3", "30b"]
+            }
+            if settings.securityProfile.allowsTokenInference {
+                if surplusMode.isReadyForSending, let m = surplusMode.offered.first(where: { m in !used.contains("token:surplus:\(m.id)") && preferredMatchers.contains { m.id.lowercased().contains($0) || m.name.lowercased().contains($0) } }) {
+                    used.insert("token:surplus:\(m.id)")
+                    return ChatSuggestion(preset: preset, title: preset.title, modelDisplayName: m.name, providerDisplayName: "Surplus", badge: "Order-book", targetMode: .token, payProvider: .surplus, modelID: m.id, localDownloadName: nil, ready: true, fallbackSummary: d.summary)
+                }
+                if (settings.venicePays == .key ? veniceMode.isKeyRouteAvailable() : (veniceMode.credit?.canSpend == true)),
+                   let m = veniceMode.offered.first(where: { m in !m.offline && !used.contains("token:venice:\(m.id)") && preferredMatchers.contains { m.id.lowercased().contains($0) || m.name.lowercased().contains($0) } }) {
+                    used.insert("token:venice:\(m.id)")
+                    return ChatSuggestion(preset: preset, title: preset.title, modelDisplayName: m.name, providerDisplayName: "Venice", badge: "ZDR", targetMode: .token, payProvider: .venice, modelID: m.id, localDownloadName: nil, ready: true, fallbackSummary: d.summary)
+                }
+            }
+            if let np = nearPick(preferredMatchers) {
+                used.insert("near::\(np.id)")
+                return ChatSuggestion(preset: preset, title: preset.title, modelDisplayName: np.name, providerDisplayName: "NEAR AI", badge: "TEE", targetMode: .near, payProvider: nil, modelID: np.id, localDownloadName: nil, ready: true, fallbackSummary: d.summary)
+            }
+            if settings.securityProfile.allowsTokenInference {
+                for p in PayProvider.allCases where p.isCompat && compatIsReady(p) {
+                    let list = compatModels[p] ?? []
+                    let picked = list.first(where: { m in !used.contains("token:\(p.rawValue):\(m.id)") && preferredMatchers.contains { m.id.lowercased().contains($0) || m.name.lowercased().contains($0) } })
+                        ?? list.first(where: { !used.contains("token:\(p.rawValue):\($0.id)") })
+                    let mid = picked?.id ?? p.defaultModelID, mname = picked?.name ?? Self.shortModelName(mid)
+                    if !used.contains("token:\(p.rawValue):\(mid)") {
+                        used.insert("token:\(p.rawValue):\(mid)")
+                        return ChatSuggestion(preset: preset, title: preset.title, modelDisplayName: mname, providerDisplayName: p.shortTitle, badge: "Cloud", targetMode: .token, payProvider: p, modelID: mid, localDownloadName: nil, ready: true, fallbackSummary: d.summary)
+                    }
+                }
+            }
+            if let local = (preset == .coding ? codingLocal : installedLocal.first(where: { !used.contains("llama::\($0.model.name)") })) ?? fastLocal,
+               !used.contains("llama::\(local.model.name)") {
+                used.insert("llama::\(local.model.name)")
+                return ChatSuggestion(preset: preset, title: preset.title, modelDisplayName: local.model.label, providerDisplayName: "Local", badge: "Free · Offline", targetMode: .llama, payProvider: nil, modelID: nil, localDownloadName: local.model.name, ready: true, fallbackSummary: d.summary)
+            }
+            let targetMode: Kind = switch d.rail { case .near: .near; case .zkapi: .v; case .venice, .surplus, .boundless: .token }
+            let targetPay: PayProvider? = switch d.rail { case .venice: .venice; case .surplus: .surplus; case .boundless: .boundless; case .near, .zkapi: nil }
+            return ChatSuggestion(preset: preset, title: preset.title, modelDisplayName: d.rail.title, providerDisplayName: d.rail.privacyBadge, badge: d.rail.privacyBadge, targetMode: targetMode, payProvider: targetPay, modelID: nil, localDownloadName: nil, ready: d.ready, fallbackSummary: d.summary)
+        }
+        return [pickFor(.coding), pickFor(.reasoning), pickFor(.fast)]
+    }
+
+    func applySuggestion(_ s: ChatSuggestion, inPopout: Bool = false) {
+        settings.smartPrivatePreset = s.preset
+        agentOn = false
+        if let localName = s.localDownloadName, let dl = downloads.first(where: { $0.model.name == localName }) {
+            chooseLocalModel(dl); selectMode(.llama, inPopout: inPopout); return
+        }
+        selectMode(s.targetMode, inPopout: inPopout)
+        if s.targetMode == .near, let mid = s.modelID { settings.nearModel = mid }
+        else if s.targetMode == .token, let p = s.payProvider {
+            selectPayProvider(p)
+            if let mid = s.modelID {
+                switch p {
+                case .surplus: settings.surplusModel = SurplusChoice(id: mid, name: s.modelDisplayName)
+                case .venice: if let m = veniceMode.offered.first(where: { $0.id == mid }) { settings.veniceModel = VeniceChoice(id: m.id, name: m.name, tier: m.tier) }
+                case .boundless: wallet.model = mid
+                default: settings.setCompatModel(mid, for: p)
+                }
+            }
+        }
+    }
+
+    func activePayProvider(for conversation: Conversation?) -> PayProvider {
+        if let raw = conversation?.lastTokenProvider, let p = PayProvider(rawValue: raw) { return p }
+        return settings.payProvider
+    }
+
+    func tokenUsesTor(for conversation: Conversation? = nil) -> Bool {
+        let p = activePayProvider(for: conversation)
+        if p.usesOrbioTor { return settings.orbioTor }
+        return p.usesTokenTor ? settings.tokenTor : false
+    }
+
+    func usesVenice(for conversation: Conversation?) -> Bool { activePayProvider(for: conversation) == .venice }
+    func usesSurplus(for conversation: Conversation?) -> Bool { activePayProvider(for: conversation) == .surplus }
+
     func selectPayProvider(_ provider: PayProvider) {
-        guard settings.payProvider != provider else { return }
-        settings.payProvider = provider
-        pendingProviderSwitch = nil
-        guard settings.securityProfile.allowsTokenInference && settings.walletTermsAccepted,
-              supervisor.phase == .running || !settings.tokenTor else { return }
+        let changed = settings.payProvider != provider
+        if changed { settings.payProvider = provider; pendingProviderSwitch = nil }
+        guard settings.securityProfile.allowsTokenInference else { return }
+        if provider.isCompat {
+            Task { await loadCompatModels(for: provider) }
+            return
+        }
+        guard changed, settings.walletTermsAccepted, supervisor.phase == .running || !settings.tokenTor else { return }
         Task {
             switch provider {
             case .boundless: await wallet.refresh()
             case .venice: if veniceMode.models == nil { await veniceMode.refresh() }
             case .surplus: if surplusMode.models == nil { await surplusMode.refresh() }
+            default: break
             }
         }
     }

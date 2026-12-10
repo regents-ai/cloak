@@ -192,6 +192,11 @@ extension AppDelegate {
         settings.show()
     }
 
+    func showUpdatesInSettings() {
+        showGeneralSettings(.preferences)
+        updates.checkInline()
+    }
+
     func showLocalModelsSettings(_ tab: SettingsView.LocalSubTab) {
         switch tab {
         case .models: openLocalModels()

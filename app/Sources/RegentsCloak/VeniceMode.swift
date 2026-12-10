@@ -125,7 +125,7 @@ final class VeniceMode {
 
     func sendBlock(for conversation: Conversation?, canAutoStart: Bool) -> String? {
         if let conversation, retired.contains(conversation.id) { return "Model unavailable. Start a new chat." }
-        if !running && !canAutoStart { return "Start Cloak to send." }
+        if !running && !canAutoStart { return "Start Tor to send." }
         switch conversation?.venice?.pays ?? settings.venicePays {
         case .wallet:
             switch presence {
@@ -166,15 +166,28 @@ final class VeniceMode {
     }
 
     func createWallet() async {
-        guard running, presence.create() else { return }
-        walletStop = nil
+        guard presence.create() else { return }; walletStop = nil
         do throws(RemoteStop) {
-            let addr = try await Remote.create(exchange: exchange) { k, a in try await VeniceWalletKeychain.store(key: k, address: a) }
-            presence = .held(address: addr); await refresh()
+            let addr = try await Remote.createOffline { k, a in try await VeniceWalletKeychain.store(key: k, address: a) }
+            presence = .held(address: addr); if running { await refresh() }
         } catch {
             presence = .absent; walletStop = error
             logger.error("Venice wallet create stopped: \(error.code.rawValue, privacy: .public) \(error.detail, privacy: .public)")
         }
+    }
+    func importWallet(privateKeyHex: String) async throws(RemoteStop) {
+        guard presence.create() else { return }; walletStop = nil
+        do throws(RemoteStop) {
+            let addr = try await Remote.importOffline(privateKeyHex: privateKeyHex) { k, a in try await VeniceWalletKeychain.store(key: k, address: a) }
+            presence = .held(address: addr); if running { await refresh() }
+        } catch { presence = .absent; walletStop = error; throw error }
+    }
+    func importWallet(keyData: Data) async throws(RemoteStop) {
+        guard presence.create() else { return }; walletStop = nil
+        do throws(RemoteStop) {
+            let addr = try await Remote.importOffline(keyData: keyData) { k, a in try await VeniceWalletKeychain.store(key: k, address: a) }
+            presence = .held(address: addr); if running { await refresh() }
+        } catch { presence = .absent; walletStop = error; throw error }
     }
 
     func findKey() async {

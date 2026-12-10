@@ -88,7 +88,7 @@ struct NetworkTrafficSigil: View {
         if kb < 1_024 { return kb < 10 ? String(format: "%.1fK", kb) : "\(Int(kb.rounded()))K" }
         let mb = kb / 1_024.0; return mb < 10 ? String(format: "%.1fM", mb) : "\(Int(mb.rounded()))M"
     }
-    static func compactBytes(_ bytes: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file) }
+    static func compactBytes(_ bytes: UInt64) -> String { bytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file) }
 }
 
 struct NetworkTrafficTopStrip: View {
@@ -180,7 +180,7 @@ struct NetworkTrafficInspectorPopover: View {
     var overrideTorRunning: Bool? = nil; var overrideLocalOnly: Bool? = nil
     @State private var copied = false
     private var policyLabel: String {
-        let base = snapshot.policyRaw == "localOnly" ? "Local only" : (snapshot.policyRaw == "anonCloud" ? "Tor only (zkAPI)" : "Cloud allowed")
+        let base = SecurityProfile(rawValue: snapshot.policyRaw)?.title ?? "All modes"
         return snapshot.offlineSessionEnforced ? "\(base) · Offline" : base
     }
     private var verdictText: String {
@@ -195,7 +195,7 @@ struct NetworkTrafficInspectorPopover: View {
                 : "Watching Cloak’s process tree — no external traffic observed right now."
         case .authorizedProvisioning: return "Authorized model or offline-data download in progress (permitted under Local only)."
         case .torActive: return "External traffic is routed through Tor."
-        case .directActive: return "Direct clearnet traffic active (permitted under Cloud allowed)."
+        case .directActive: return "Direct clearnet traffic active (permitted under All modes)."
         case .localOnlyLeak, .torOnlyDirectLeak, .offlineSessionLeak: return snapshot.anomalyMessage ?? "Policy mismatch detected."
         }
     }
@@ -205,7 +205,7 @@ struct NetworkTrafficInspectorPopover: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Live Network Watcher").font(.headline)
-                    Text(snapshot.watcherActive ? snapshot.backend : "Monitoring unavailable or starting…").font(.caption2).foregroundStyle(.secondary)
+                    Text(snapshot.watcherActive ? "In-process macOS socket monitor" : "Monitoring unavailable or starting…").font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Text(policyLabel).font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.08), in: Capsule())
