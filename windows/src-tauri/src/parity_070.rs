@@ -195,10 +195,12 @@ impl Parity070State {
 
 camel_struct!(@plain struct MemorySnapshotPayload { user_md: String, memory_md: String });
 
+pub type TmProposalHook = Arc<dyn Fn(&serde_json::Value) + Send + Sync>;
+
 pub struct TauriContextBackend {
     parity: Arc<Parity070State>, door_state: cloak_door::DoorState, rag_index: Arc<Mutex<cloak_core::LocalFolderRagIndex>>,
     tor_manager: Option<Arc<cloak_core::TorManager>>, taskmarket_gate: Option<Arc<tokio::sync::Mutex<()>>>,
-    on_tm_proposal: Option<Arc<dyn Fn(&serde_json::Value) + Send + Sync>>,
+    on_tm_proposal: Option<TmProposalHook>,
 }
 impl TauriContextBackend {
     pub fn new(parity: Arc<Parity070State>, door_state: cloak_door::DoorState, rag_index: Arc<Mutex<cloak_core::LocalFolderRagIndex>>) -> Self {
@@ -207,7 +209,7 @@ impl TauriContextBackend {
     pub fn with_taskmarket_runtime(mut self, tor_manager: Arc<cloak_core::TorManager>, taskmarket_gate: Arc<tokio::sync::Mutex<()>>) -> Self {
         self.tor_manager = Some(tor_manager); self.taskmarket_gate = Some(taskmarket_gate); self
     }
-    pub fn with_taskmarket_proposal_hook(mut self, hook: Arc<dyn Fn(&serde_json::Value) + Send + Sync>) -> Self {
+    pub fn with_taskmarket_proposal_hook(mut self, hook: TmProposalHook) -> Self {
         self.on_tm_proposal = Some(hook); self
     }
 }

@@ -4,9 +4,7 @@ import CloakSupervisor
 import SwiftUI
 
 struct PrivateCloudDisabledPane: View {
-    let profile: SecurityProfile
-    let showGeneral: () -> Void
-
+    let profile: SecurityProfile; let showGeneral: () -> Void
     var body: some View {
         Form {
             Section {
@@ -25,33 +23,18 @@ struct PrivateCloudDisabledPane: View {
 
 struct PrivateCloudPane: View {
     @Binding var selectedProvider: SettingsView.CloudProviderTab
-    @Bindable var settings: AppSettings
-    @Bindable var wallet: Wallet
-    let veniceMode: VeniceMode
-    let surplusMode: SurplusMode
-    let payer: Payer
-    let nearMode: NearMode
-    let supervisor: Supervisor
-    let download: ModelDownload
-    let showFunds: () -> Void
-    let showGeneral: () -> Void
-    let showStatus: () -> Void
-    @State private var confirmingDisableTraces = false
-    @State private var showProviderAdvanced = false
-    @State private var copiedTracesPath = false
-    @State private var pendingExternalURL: URL?
+    @Bindable var settings: AppSettings; @Bindable var wallet: Wallet
+    let veniceMode: VeniceMode; let surplusMode: SurplusMode; let payer: Payer; let nearMode: NearMode
+    let supervisor: Supervisor; let download: ModelDownload; let showFunds, showGeneral, showStatus: () -> Void
+    @State private var confirmingDisableTraces = false; @State private var showProviderAdvanced = false
+    @State private var copiedTracesPath = false; @State private var pendingExternalURL: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var allowedProviders: [SettingsView.CloudProviderTab] {
-        SettingsView.CloudProviderTab.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
-    }
-    private var activeProvider: SettingsView.CloudProviderTab {
-        allowedProviders.contains(selectedProvider) ? selectedProvider : (allowedProviders.first ?? .zkapi)
-    }
+    private var allowedProviders: [SettingsView.CloudProviderTab] { SettingsView.CloudProviderTab.allCases.filter { $0.isAllowed(in: settings.securityProfile) } }
+    private var activeProvider: SettingsView.CloudProviderTab { allowedProviders.contains(selectedProvider) ? selectedProvider : (allowedProviders.first ?? .zkapi) }
 
     var body: some View {
         let running = supervisor.phase == .running, tokenReady = !settings.tokenTor || running, traces = nearMode.traces
-
         Group {
             if !settings.securityProfile.allowsAnyCloud {
                 PrivateCloudDisabledPane(profile: settings.securityProfile, showGeneral: showGeneral)
@@ -63,12 +46,10 @@ struct PrivateCloudPane: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: "theatermasks").foregroundStyle(.secondary).accessibilityHidden(true)
                                     Text("Only Anon Inference and Wallets are on under \(settings.securityProfile.title).").font(.caption).foregroundStyle(.secondary)
-                                    Spacer()
-                                    Button("Change…", action: showGeneral).controlSize(.small)
+                                    Spacer(); Button("Change…", action: showGeneral).controlSize(.small)
                                 }
                             }
                         }
-
                         switch activeProvider {
                         case .wallets: EmptyView()
                         case .boundless: tokenRail(.boundless, ready: tokenReady) { WalletSections(wallet: wallet, running: tokenReady) }
@@ -86,40 +67,22 @@ struct PrivateCloudPane: View {
                         case .zkapi:
                             PrivateCloudBrandHeader(spec: .zkapi, showFunds: showFunds)
                             if !settings.walletTermsAccepted { Section { walletTermsPrompt } }
-                            else {
-                                if !running { Section { StartRow(supervisor: supervisor, download: download, showDetails: showStatus) } }
-                                VWallet(payer: payer, settings: settings, running: running)
-                            }
+                            else { if !running { Section { StartRow(supervisor: supervisor, download: download, showDetails: showStatus) } }; VWallet(payer: payer, settings: settings, running: running) }
                         }
                     }
-                    .onChange(of: payer.review) { _, review in
-                        guard activeProvider == .zkapi, review != nil else { return }
-                        DispatchQueue.main.async { withAnimation(reduceMotion ? nil : Motion.settle) { proxy.scrollTo("v-review-actions", anchor: .bottom) } }
-                    }
-                    .onChange(of: payer.stop) { _, stop in
-                        guard activeProvider == .zkapi, stop != nil else { return }
-                        DispatchQueue.main.async { withAnimation(reduceMotion ? nil : Motion.settle) { proxy.scrollTo("v-stop-banner", anchor: .center) } }
-                    }
+                    .onChange(of: payer.review) { _, review in guard activeProvider == .zkapi, review != nil else { return }; DispatchQueue.main.async { withAnimation(reduceMotion ? nil : Motion.settle) { proxy.scrollTo("v-review-actions", anchor: .bottom) } } }
+                    .onChange(of: payer.stop) { _, stop in guard activeProvider == .zkapi, stop != nil else { return }; DispatchQueue.main.async { withAnimation(reduceMotion ? nil : Motion.settle) { proxy.scrollTo("v-stop-banner", anchor: .center) } } }
                 }
             }
         }
-        .onAppear {
-            if !allowedProviders.contains(selectedProvider), let first = allowedProviders.first { selectedProvider = first }
-            refreshActiveProvider()
-        }
+        .onAppear { if !allowedProviders.contains(selectedProvider), let first = allowedProviders.first { selectedProvider = first }; refreshActiveProvider() }
         .onChange(of: selectedProvider) { _, _ in showProviderAdvanced = false; refreshActiveProvider() }
-        .onChange(of: settings.securityProfile) { _, _ in
-            if !allowedProviders.contains(selectedProvider), let first = allowedProviders.first { selectedProvider = first }
-        }
+        .onChange(of: settings.securityProfile) { _, _ in if !allowedProviders.contains(selectedProvider), let first = allowedProviders.first { selectedProvider = first } }
         .task(id: "\(activeProvider.rawValue)-\(settings.walletTermsAccepted)-\(running)-\(tokenReady)") { refreshActiveProvider() }
         .alert("Remove \(traces.exportedCount) exported \(traces.exportedCount == 1 ? "trace" : "traces")", isPresented: $confirmingDisableTraces) {
-            Button("Remove Traces", role: .destructive) { traces.setEnabled(false, deleteFiles: true) }
-            Button("Cancel", role: .cancel) {}
+            Button("Remove Traces", role: .destructive) { traces.setEnabled(false, deleteFiles: true) }; Button("Cancel", role: .cancel) {}
         } message: { Text("The copies in Cloak's Traces folder are deleted. Traces already sent stay with Trace Commons until you withdraw them there.") }
-        .sheet(item: Binding<CompatExternalURL?>(
-            get: { pendingExternalURL.map(CompatExternalURL.init) },
-            set: { pendingExternalURL = $0?.url }
-        )) { item in
+        .sheet(item: Binding<CompatExternalURL?>(get: { pendingExternalURL.map(CompatExternalURL.init) }, set: { pendingExternalURL = $0?.url })) { item in
             ExternalBrowserConfirmSheet(url: item.url, onConfirm: { NSWorkspace.shared.open(item.url) }, onClose: { pendingExternalURL = nil })
         }
     }
@@ -140,11 +103,8 @@ struct PrivateCloudPane: View {
         if settings.nearTor && supervisor.torSocket == nil {
             Section { InlineStartTorBanner(message: "NEAR AI is configured to route through Tor. Start Tor or turn off Tor for NEAR below.", supervisor: supervisor, settings: settings) }
         }
-        Section {
-            Row("Key", note: "Your API key from cloud.near.ai, kept in macOS Keychain. NEAR ties requests to your account.") { KeyRow(mode: nearMode) }
-        } footer: {
-            if nearMode.hasKey != true { Text("Get a free or paid key at [cloud.near.ai](https://cloud.near.ai).") }
-        }
+        Section { Row("Key", note: "Your API key from cloud.near.ai, kept in macOS Keychain. NEAR ties requests to your account.") { KeyRow(mode: nearMode) } }
+            footer: { if nearMode.hasKey != true { Text("Get a free or paid key at [cloud.near.ai](https://cloud.near.ai).") } }
         Section {
             Row("Share traces", note: "Saves the NEAR AI chats you choose to Cloak's Traces folder, to hand on at gateway.near.ai.") {
                 Switch("Share traces", isOn: Binding(get: { settings.nearShareTraces }, set: { on in
@@ -156,25 +116,18 @@ struct PrivateCloudPane: View {
                     HStack(spacing: 4) {
                         Text(traces.exportedCount == 0 ? "Empty" : "\(traces.exportedCount) exported").foregroundStyle(.secondary)
                         SymbolButton(copiedTracesPath ? "Copied Path" : "Copy Path", symbol: copiedTracesPath ? "checkmark" : "doc.on.doc") {
-                            traces.copyFolderPath(); copiedTracesPath = true
-                            Task { try? await Task.sleep(for: .seconds(1.5)); copiedTracesPath = false }
+                            traces.copyFolderPath(); copiedTracesPath = true; Task { try? await Task.sleep(for: .seconds(1.5)); copiedTracesPath = false }
                         }.overhanging()
                         SymbolButton("Show in Finder", symbol: "folder") { traces.revealInFinder() }.overhanging()
                     }
                 }
             }
-        } footer: {
-            Text("Cloak keeps chats encrypted end to end and uploads nothing. Add this folder as Exported traces at [gateway.near.ai](https://gateway.near.ai).")
-        }
+        } footer: { Text("Cloak keeps chats encrypted end to end and uploads nothing. Add this folder as Exported traces at [gateway.near.ai](https://gateway.near.ai).") }
         Section {
             HStack(spacing: 6) {
-                SettingsMenuRow("Model", value: nearMode.selectedModel.name, selection: $settings.nearModel,
-                                note: "Private models on NEAR's verified secure hardware. Third-party incognito models are left out.") {
+                SettingsMenuRow("Model", value: nearMode.selectedModel.name, selection: $settings.nearModel, note: "Private models on NEAR's verified secure hardware. Third-party incognito models are left out.") {
                     ForEach(nearMode.standardModels) { Text($0.name).tag($0.id) }
-                    if !nearMode.redTeamModels.isEmpty {
-                        Divider()
-                        ForEach(nearMode.redTeamModels) { Text($0.name).tag($0.id) }
-                    }
+                    if !nearMode.redTeamModels.isEmpty { Divider(); ForEach(nearMode.redTeamModels) { Text($0.name).tag($0.id) } }
                 }
                 if nearMode.loadingModels { ProgressView().controlSize(.small) }
                 else {
@@ -184,15 +137,11 @@ struct PrivateCloudPane: View {
                 }
             }
             if !nearMode.selectedModel.compactSummary.isEmpty {
-                LabeledContent("Details") {
-                    Text(nearMode.selectedModel.compactSummary).font(.caption).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
-                }
+                LabeledContent("Details") { Text(nearMode.selectedModel.compactSummary).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true) }
             }
             if let err = nearMode.modelsError {
                 HStack(spacing: 8) {
-                    Text(err).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
+                    Text(err).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true); Spacer(minLength: 8)
                     Button(nearMode.loadingModels ? "Retrying…" : "Try Again") { Task { await nearMode.refreshModels(force: true) } }
                         .controlSize(.small).fixedSize().disabled(nearMode.loadingModels || nearMode.route == nil)
                         .tip(nearMode.route == nil ? "Start Tor to connect over Tor, or turn off Tor for NEAR below." : "Retry fetching the live NEAR AI model catalog.")
@@ -201,16 +150,12 @@ struct PrivateCloudPane: View {
             SettingsDisclosureButton(title: "Connection · \(settings.nearTor ? "Tor" : "Direct")", isExpanded: $showProviderAdvanced)
             if showProviderAdvanced {
                 Row("Route through Tor", note: "Hides your IP from the cloud provider, but causes slower requests (~30s hardware check).") { Switch("Route through Tor", isOn: $settings.nearTor) }
-                Row("Encryption", note: "Cloak encrypts your whole request on this Mac, including your messages and request settings. Only the protected NEAR model servers holding the verified key can open it. NEAR encrypts the whole reply, and Cloak checks and opens it on this Mac.") {
-                    Text(Near.encryptionLabel).foregroundStyle(.secondary)
-                }
+                Row("Encryption", note: "Cloak encrypts your whole request on this Mac, including your messages and request settings. Only the protected NEAR model servers holding the verified key can open it. NEAR encrypts the whole reply, and Cloak checks and opens it on this Mac.") { Text(Near.encryptionLabel).foregroundStyle(.secondary) }
             }
         } footer: {
             HStack(spacing: 4) {
                 Text("NEAR's hardware check proves the server and its key, not the model.").fixedSize(horizontal: false, vertical: true)
-                InfoButton("About NEAR") {
-                    LinkNote(text: "Hardware attestation verifies the enclave server and its Ed25519 signing and encryption key, not model weights. Powered by [NEAR AI Cloud](https://cloud.near.ai), [NEAR AI Gateway](https://gateway.near.ai), [Trace Commons](https://github.com/TraceCommons/trace-commons) and [Dstack](https://github.com/Dstack-TEE/dstack).")
-                }
+                InfoButton("About NEAR") { LinkNote(text: "Hardware attestation verifies the enclave server and its Ed25519 signing and encryption key, not model weights. Powered by [NEAR AI Cloud](https://cloud.near.ai), [NEAR AI Gateway](https://gateway.near.ai), [Trace Commons](https://github.com/TraceCommons/trace-commons) and [Dstack](https://github.com/Dstack-TEE/dstack).") }
             }
         }
     }
@@ -219,8 +164,7 @@ struct PrivateCloudPane: View {
         Toggle(isOn: $settings.tokenTor) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Route through Tor")
-                Text(settings.tokenTor ? "Hides your IP from the cloud provider, but causes slower requests." : "Direct HTTPS: faster, but the cloud provider sees your IP.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(settings.tokenTor ? "Hides your IP from the cloud provider, but causes slower requests." : "Direct HTTPS: faster, but the cloud provider sees your IP.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -228,8 +172,7 @@ struct PrivateCloudPane: View {
     private var walletTermsPrompt: some View {
         HStack(spacing: 10) {
             Image(systemName: "doc.text").foregroundStyle(.secondary).accessibilityHidden(true)
-            Text("Accept the Beta Wallet Terms to pay from a wallet.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
+            Text("Accept the Beta Wallet Terms to pay from a wallet.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true); Spacer(minLength: 8)
             Button("Review Terms…", action: showFunds).buttonStyle(.cloakProminent).controlSize(.small)
         }.padding(.vertical, 2)
     }
@@ -238,13 +181,12 @@ struct PrivateCloudPane: View {
         guard settings.securityProfile.allowsAnyCloud else { return }
         let running = supervisor.phase == .running, tokenReady = !settings.tokenTor || running
         switch activeProvider {
-        case .wallets: break
+        case .wallets, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: break
         case .boundless: guard settings.walletTermsAccepted else { return }; Task { await wallet.ensureLoaded(); if tokenReady { await wallet.refresh() } }
         case .near: nearMode.traces.refresh(); Task { await nearMode.refreshModels() }
         case .surplus: if settings.walletTermsAccepted && tokenReady { Task { await surplusMode.refresh() } }
         case .venice: if settings.walletTermsAccepted && tokenReady { Task { await veniceMode.refresh() } }
         case .zkapi: if settings.walletTermsAccepted && running { payer.follow() }
-        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: break
         case .orbio: AppDelegate.current.orbioMode.refreshStatus()
         case .openGradient: AppDelegate.current.openGradientMode.refreshAll()
         }
@@ -253,23 +195,12 @@ struct PrivateCloudPane: View {
     @ViewBuilder private func compatSections(providerID: String, keychain: ProviderKeychain, note: String) -> some View {
         Section {
             HStack(spacing: 10) {
-                CloudProviderLogo(provider: activeProvider, size: 20)
-                    .frame(width: 32, height: 32)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(activeProvider.title).font(.headline)
-                    if let host = activeProvider.websiteURL?.host() { Text(host).font(.caption).foregroundStyle(.secondary) }
-                }
+                CloudProviderLogo(provider: activeProvider, size: 20).frame(width: 32, height: 32).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) { Text(activeProvider.title).font(.headline); if let host = activeProvider.websiteURL?.host() { Text(host).font(.caption).foregroundStyle(.secondary) } }
                 Spacer()
                 if let url = activeProvider.websiteURL {
-                    Button { pendingExternalURL = url } label: {
-                        HStack(spacing: 4) {
-                            Text(url.host() ?? "Website").font(.caption)
-                            Image(systemName: "arrow.up.right").font(.caption2.weight(.semibold))
-                        }
-                    }
-                    .buttonStyle(.bordered).controlSize(.small)
-                    .accessibilityLabel("Open \(activeProvider.title) website")
+                    Button { pendingExternalURL = url } label: { HStack(spacing: 4) { Text(url.host() ?? "Website").font(.caption); Image(systemName: "arrow.up.right").font(.caption2.weight(.semibold)) } }
+                        .buttonStyle(.bordered).controlSize(.small).accessibilityLabel("Open \(activeProvider.title) website")
                 }
             }
         }
@@ -278,83 +209,49 @@ struct PrivateCloudPane: View {
     }
 }
 
-private struct CompatExternalURL: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
-}
+private struct CompatExternalURL: Identifiable { let url: URL; var id: String { url.absoluteString } }
 
 private struct CompatKeyRow: View {
     let keychain: ProviderKeychain; let providerLabel: String
-    @State private var hasKey = false; @State private var draft = ""; @State private var busy = false
-    @State private var errorMessage: String?
+    @State private var hasKey = false; @State private var draft = ""; @State private var busy = false; @State private var errorMessage: String?
     @FocusState private var keyFocused: Bool
 
     private func saveKey() {
         let k = draft.trimmingCharacters(in: .whitespacesAndNewlines); guard !k.isEmpty, !busy else { return }
         busy = true; errorMessage = nil
-        Task {
-            defer { busy = false }
-            do { try await keychain.store(k); draft = ""; hasKey = true }
-            catch { errorMessage = "Couldn't save key to Keychain." }
-        }
+        Task { defer { busy = false }; do { try await keychain.store(k); draft = ""; hasKey = true } catch { errorMessage = "Couldn't save key to Keychain." } }
     }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    Text("\(providerLabel) API Key")
-                    Spacer(minLength: 8)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { if !(hasKey && draft.isEmpty) && !busy { keyFocused = true } }
+                HStack(spacing: 0) { Text("\(providerLabel) API Key"); Spacer(minLength: 8) }.contentShape(Rectangle()).onTapGesture { if !(hasKey && draft.isEmpty) && !busy { keyFocused = true } }
                 if hasKey && draft.isEmpty {
                     StatusPill("Saved", .ready)
                     Button("Remove", role: .destructive) {
                         busy = true; errorMessage = nil
-                        Task {
-                            defer { busy = false }
-                            do { try await keychain.remove(); hasKey = false }
-                            catch { errorMessage = "Couldn't remove key from Keychain." }
-                        }
+                        Task { defer { busy = false }; do { try await keychain.remove(); hasKey = false } catch { errorMessage = "Couldn't remove key from Keychain." } }
                     }.controlSize(.small).disabled(busy)
                 } else {
-                    SecureField("Paste key", text: $draft, prompt: Text("Paste key"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 200)
-                        .focused($keyFocused)
-                        .onSubmit(saveKey)
-                        .disabled(busy)
-                    Button("Save", action: saveKey)
-                        .controlSize(.small).disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    SecureField("Paste key", text: $draft, prompt: Text("Paste key")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 200).focused($keyFocused).onSubmit(saveKey).disabled(busy)
+                    Button("Save", action: saveKey).controlSize(.small).disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
-        }.task(id: providerLabel) {
-            errorMessage = nil
-            do { hasKey = try await keychain.has() }
-            catch { hasKey = false; errorMessage = "Couldn't read Keychain status." }
-        }
+        }.task(id: providerLabel) { errorMessage = nil; do { hasKey = try await keychain.has() } catch { hasKey = false; errorMessage = "Couldn't read Keychain status." } }
     }
 }
 
 private struct KeyRow: View {
     let mode: NearMode
-    @State private var stage = Stage.reading
-    @State private var key = ""
-    @State private var confirmingRemove = false
+    @State private var stage = Stage.reading; @State private var key = ""; @State private var confirmingRemove = false
     enum Stage: Equatable { case reading, unread, shown, replacing, saving, notSaved, removing, notRemoved }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             switch stage {
             case .reading: ProgressView().controlSize(.small).accessibilityLabel("Checking")
-            case .unread:
-                HStack(spacing: 2) {
-                    StatusPill("Couldn't check", .attention)
-                    SymbolButton("Try Again", symbol: "arrow.clockwise") { Task { await read() } }.overhanging()
-                }
+            case .unread: HStack(spacing: 2) { StatusPill("Couldn't check", .attention); SymbolButton("Try Again", symbol: "arrow.clockwise") { Task { await read() } }.overhanging() }
             case .shown where mode.hasKey == true, .removing, .notRemoved: saved
             case .shown, .replacing, .saving, .notSaved: field
             }
@@ -362,43 +259,28 @@ private struct KeyRow: View {
         }
         .task { await read() }
         .onChange(of: key) { if stage == .notSaved { stage = mode.hasKey == true ? .replacing : .shown } }
-        .alert("Remove Key", isPresented: $confirmingRemove) {
-            Button("Remove", role: .destructive, action: remove); Button("Cancel", role: .cancel) {}
-        } message: { Text("NEAR AI chats can't send until you save a key again.") }
+        .alert("Remove Key", isPresented: $confirmingRemove) { Button("Remove", role: .destructive, action: remove); Button("Cancel", role: .cancel) {} }
+            message: { Text("NEAR AI chats can't send until you save a key again.") }
     }
 
     private var saved: some View {
         HStack(spacing: 2) {
             StatusPill("Saved", .ready)
             if stage == .removing { ProgressView().controlSize(.small).accessibilityLabel("Removing") }
-            else {
-                SymbolButton("Replace", symbol: "pencil") { stage = .replacing }.overhanging()
-                SymbolButton("Remove", symbol: "trash") { confirmingRemove = true }.overhanging()
-            }
+            else { SymbolButton("Replace", symbol: "pencil") { stage = .replacing }.overhanging(); SymbolButton("Remove", symbol: "trash") { confirmingRemove = true }.overhanging() }
         }
     }
 
     private var field: some View {
         HStack(spacing: 6) {
-            SecureField("NEAR key", text: $key, prompt: Text("NEAR key"))
-                .labelsHidden().accessibilityLabel("NEAR API key").frame(width: 220).onSubmit(save).disabled(stage == .saving)
+            SecureField("NEAR key", text: $key, prompt: Text("NEAR key")).labelsHidden().accessibilityLabel("NEAR API key").frame(width: 220).onSubmit(save).disabled(stage == .saving)
             if stage == .saving { ProgressView().controlSize(.small).accessibilityLabel("Saving") }
-            else {
-                if mode.hasKey == true { Button("Cancel") { key = ""; stage = .shown } }
-                Button("Save", action: save).disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            else { if mode.hasKey == true { Button("Cancel") { key = ""; stage = .shown } }; Button("Save", action: save).disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
         }
     }
 
     private var stop: String? { stage == .notSaved ? "Couldn't save the key." : (stage == .notRemoved ? "Couldn't remove the key." : nil) }
     private func read() async { stage = .reading; do { try await mode.find(); stage = .shown } catch { stage = .unread } }
-    private func save() {
-        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines); guard !typed.isEmpty else { return }
-        stage = .saving
-        Task { do { try await mode.save(typed); key = ""; stage = .shown } catch { stage = .notSaved } }
-    }
-    private func remove() {
-        stage = .removing
-        Task { do { try await mode.remove(); stage = .shown } catch { stage = .notRemoved } }
-    }
+    private func save() { let typed = key.trimmingCharacters(in: .whitespacesAndNewlines); guard !typed.isEmpty else { return }; stage = .saving; Task { do { try await mode.save(typed); key = ""; stage = .shown } catch { stage = .notSaved } } }
+    private func remove() { stage = .removing; Task { do { try await mode.remove(); stage = .shown } catch { stage = .notRemoved } } }
 }

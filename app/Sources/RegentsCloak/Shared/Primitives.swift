@@ -5,18 +5,12 @@ import SwiftUI
 @MainActor
 enum ConcealedClipboard {
     static func copy(_ value: String, clearAfter seconds: Int = 60) {
-        let pb = NSPasteboard.general
-        pb.prepareForNewContents(with: .currentHostOnly)
-        let item = NSPasteboardItem()
-        item.setString(value, forType: .string)
+        let pb = NSPasteboard.general; pb.prepareForNewContents(with: .currentHostOnly)
+        let item = NSPasteboardItem(); item.setString(value, forType: .string)
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-        pb.writeObjects([item])
-        let count = pb.changeCount
-        Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            if NSPasteboard.general.changeCount == count { NSPasteboard.general.clearContents() }
-        }
+        pb.writeObjects([item]); let count = pb.changeCount
+        Task { try? await Task.sleep(for: .seconds(seconds)); if NSPasteboard.general.changeCount == count { NSPasteboard.general.clearContents() } }
     }
 }
 
@@ -24,10 +18,7 @@ enum ConcealedClipboard {
 struct ActionSheetChrome<HeaderTrailing: View, Content: View, Footer: View>: View {
     let title: String; var subtitle: String? = nil; var symbol: String? = nil; var symbolTint: Color = .accentColor
     var width: CGFloat = 560; var minWidth: CGFloat? = nil; var height: CGFloat? = nil; var maxHeight: CGFloat? = nil
-    @ViewBuilder var headerTrailing: () -> HeaderTrailing
-    @ViewBuilder var content: () -> Content
-    @ViewBuilder var footer: () -> Footer
-
+    @ViewBuilder var headerTrailing: () -> HeaderTrailing; @ViewBuilder var content: () -> Content; @ViewBuilder var footer: () -> Footer
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 10) {
@@ -35,8 +26,7 @@ struct ActionSheetChrome<HeaderTrailing: View, Content: View, Footer: View>: Vie
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline)
                     if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                }
-                Spacer(minLength: 8); headerTrailing()
+                }; Spacer(minLength: 8); headerTrailing()
             }.padding(.horizontal, 18).padding(.vertical, 14)
             Divider(); content(); Divider()
             HStack(spacing: 10) { footer() }.padding(.horizontal, 18).padding(.vertical, 12)
@@ -55,11 +45,8 @@ struct FundActionSheet<Content: View, FooterLeading: View>: View {
     let title: String; var subtitle: String? = nil; var primaryTitle: String; var primaryDisabled = false; var busy = false
     var width: CGFloat = 460; var cancelTitle = "Cancel"; let onCancel: () -> Void; let onPrimary: () -> Void
     @ViewBuilder var footerLeading: () -> FooterLeading; @ViewBuilder var content: () -> Content
-
     var body: some View {
-        ActionSheetChrome(title: title, subtitle: subtitle, width: width) {
-            Form { content() }.formStyle(.grouped)
-        } footer: {
+        ActionSheetChrome(title: title, subtitle: subtitle, width: width) { Form { content() }.formStyle(.grouped) } footer: {
             if busy { ProgressView().controlSize(.small) }
             footerLeading(); Spacer(minLength: 0)
             Button(cancelTitle, action: onCancel).keyboardShortcut(.cancelAction)
@@ -75,63 +62,27 @@ extension FundActionSheet where FooterLeading == EmptyView {
 }
 
 /// Confirmation sheet before opening an external URL in the user's default browser.
-/// Dismisses on top-right X, Escape, or Command-W; confirms on bottom-right Yes (or Return).
 struct ExternalBrowserConfirmSheet: View {
-    let url: URL
-    let onConfirm: () -> Void
-    let onClose: () -> Void
-
+    let url: URL; let onConfirm: () -> Void; let onClose: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "arrow.up.right.square")
-                    .font(.title2)
-                    .foregroundStyle(Color.accentColor)
-                    .accessibilityHidden(true)
+                Image(systemName: "arrow.up.right.square").font(.title2).foregroundStyle(Color.accentColor).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Open \(url.absoluteString) in your default web browser?")
-                        .font(.headline)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                    Text("Your browser will connect directly outside Cloak.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Open \(url.absoluteString) in your default web browser?").font(.headline).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Text("Your browser will connect directly outside Cloak.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Color.primary.opacity(0.08), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close")
-                .accessibilityIdentifier("cloak.externalLink.close")
-                .keyboardShortcut(.cancelAction)
+                    Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 24, height: 24).background(Color.primary.opacity(0.08), in: Circle())
+                }.buttonStyle(.plain).accessibilityLabel("Close").accessibilityIdentifier("cloak.externalLink.close").keyboardShortcut(.cancelAction)
             }
             HStack {
-                // Hidden Cmd+W close binding so Command-W always dismisses this modal cleanly.
-                Button("") { onClose() }
-                    .keyboardShortcut("w", modifiers: .command)
-                    .frame(width: 0, height: 0)
-                    .opacity(0)
-                    .accessibilityHidden(true)
+                Button("") { onClose() }.keyboardShortcut("w", modifiers: .command).frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
                 Spacer()
-                Button("Yes") {
-                    onConfirm()
-                    onClose()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier("cloak.externalLink.yes")
+                Button("Yes") { onConfirm(); onClose() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("cloak.externalLink.yes")
             }
-        }
-        .padding(20)
-        .frame(width: 440)
-        .onExitCommand { onClose() }
-        .onReceive(NotificationCenter.default.publisher(for: .cloakDismissActiveSheet)) { _ in onClose() }
+        }.padding(20).frame(width: 440).onExitCommand { onClose() }.onReceive(NotificationCenter.default.publisher(for: .cloakDismissActiveSheet)) { _ in onClose() }
     }
 }
 
@@ -139,7 +90,6 @@ struct ExternalBrowserConfirmSheet: View {
 struct InlineNoticeBanner<Trailing: View>: View {
     let text: String; var title: String? = nil; var tone: Tone = .attention; var symbol: String? = nil; var onDismiss: (() -> Void)? = nil
     @ViewBuilder var trailing: () -> Trailing
-
     var body: some View {
         HStack(alignment: title == nil ? .center : .top, spacing: 8) {
             Image(systemName: symbol ?? tone.symbol).font(.callout).foregroundStyle(tone.color).accessibilityHidden(true)
@@ -152,9 +102,7 @@ struct InlineNoticeBanner<Trailing: View>: View {
                 Button(action: onDismiss) { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).foregroundStyle(.secondary).frame(width: 20, height: 20) }
                     .buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.10))
             }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity, alignment: .leading)
-        .background(tone.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }.padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity, alignment: .leading).background(tone.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
@@ -178,16 +126,13 @@ struct SectionGroup<HeaderTrailing: View, Content: View>: View {
             HStack(spacing: 6) {
                 if let symbol { Image(systemName: symbol).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true) }
                 Text(title).font(.headline); Spacer(minLength: 4); headerTrailing()
-            }
-            content()
+            }; content()
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 extension SectionGroup where HeaderTrailing == EmptyView {
-    init(_ title: String, symbol: String? = nil, @ViewBuilder content: @escaping () -> Content) {
-        self.init(title, symbol: symbol, headerTrailing: { EmptyView() }, content: content)
-    }
+    init(_ title: String, symbol: String? = nil, @ViewBuilder content: @escaping () -> Content) { self.init(title, symbol: symbol, headerTrailing: { EmptyView() }, content: content) }
 }
 
 /// Compact key-value row with optional monospaced formatting and trailing content.
@@ -203,20 +148,16 @@ struct KeyValueRow<Trailing: View>: View {
 }
 
 extension KeyValueRow where Trailing == EmptyView {
-    init(_ label: String, value: String, monospaced: Bool = false, labelWidth: CGFloat? = nil) {
-        self.init(label: label, value: value, monospaced: monospaced, labelWidth: labelWidth) { EmptyView() }
-    }
+    init(_ label: String, value: String, monospaced: Bool = false, labelWidth: CGFloat? = nil) { self.init(label: label, value: value, monospaced: monospaced, labelWidth: labelWidth) { EmptyView() } }
 }
 
 /// Monospaced address/digest row with copy button (supports standard or custom concealed pasteboard copy).
 struct CopyableAddressRow: View {
     let label: String?; let value: String; var copyTitle = "Copy"; var wrap = false; var labelWidth: CGFloat? = nil; var onCopy: (() -> Void)? = nil
     @State private var copied = false
-
     init(_ label: String? = nil, value: String, copyTitle: String = "Copy", wrap: Bool = false, labelWidth: CGFloat? = nil, onCopy: (() -> Void)? = nil) {
         self.label = label; self.value = value; self.copyTitle = copyTitle; self.wrap = wrap; self.labelWidth = labelWidth; self.onCopy = onCopy
     }
-
     var body: some View {
         HStack(alignment: wrap ? .top : .firstTextBaseline, spacing: 8) {
             if let label { Text(label).font(.caption).foregroundStyle(.secondary).frame(width: labelWidth, alignment: .leading) }
@@ -241,12 +182,8 @@ struct ProofBadgeRow<Trailing: View>: View {
         LabeledContent(label) {
             HStack(spacing: 6) {
                 if let badge { StatusPill(badge.text, badge.tone) }
-                if let detail {
-                    Text(detail).font(monospacedDetail ? .system(.caption, design: .monospaced) : .caption)
-                        .foregroundStyle(monospacedDetail ? .primary : .secondary).lineLimit(monospacedDetail ? 1 : 2).truncationMode(.middle).textSelection(.enabled)
-                }
-                if let copyValue { CopyButton(copyTitle, side: 22, text: copyValue) }
-                trailing()
+                if let detail { Text(detail).font(monospacedDetail ? .system(.caption, design: .monospaced) : .caption).foregroundStyle(monospacedDetail ? .primary : .secondary).lineLimit(monospacedDetail ? 1 : 2).truncationMode(.middle).textSelection(.enabled) }
+                if let copyValue { CopyButton(copyTitle, side: 22, text: copyValue) }; trailing()
             }
         }
     }
@@ -268,12 +205,9 @@ struct RailAccountCard<Actions: View, Body: View>: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) { Text(title).font(.headline); if let badge { StatusPill(badge.text, badge.tone) } }
                     if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
-                }
-                Spacer(minLength: 8)
-                if let balance { Text(balance).font(.title3.weight(.semibold).monospacedDigit()) }
-                actions()
-            }
-            content()
+                }; Spacer(minLength: 8)
+                if let balance { Text(balance).font(.title3.weight(.semibold).monospacedDigit()) }; actions()
+            }; content()
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -298,8 +232,7 @@ struct MetricHairlineStrip: View {
                         Text(item.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10).padding(.horizontal, idx == 0 ? 0 : 12)
                 }
-            }
-            Divider()
+            }; Divider()
         }
     }
 }
@@ -307,14 +240,9 @@ struct MetricHairlineStrip: View {
 /// Labeled copy button with temporary "Copied" confirmation state.
 struct CopyActionButton: View {
     let title: String; var copiedTitle = "Copied"; let copy: () -> Void
-    @State private var copied = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    init(_ title: String = "Copy", copiedTitle: String = "Copied", text: String) {
-        self.title = title; self.copiedTitle = copiedTitle; self.copy = { Clipboard.copy(text) }
-    }
-    init(_ title: String = "Copy", copiedTitle: String = "Copied", copy: @escaping () -> Void) {
-        self.title = title; self.copiedTitle = copiedTitle; self.copy = copy
-    }
+    @State private var copied = false; @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    init(_ title: String = "Copy", copiedTitle: String = "Copied", text: String) { self.title = title; self.copiedTitle = copiedTitle; self.copy = { Clipboard.copy(text) } }
+    init(_ title: String = "Copy", copiedTitle: String = "Copied", copy: @escaping () -> Void) { self.title = title; self.copiedTitle = copiedTitle; self.copy = copy }
     var body: some View {
         Button {
             copy(); withAnimation(reduceMotion ? nil : Motion.quick) { copied = true }
@@ -328,14 +256,9 @@ struct CodeSnippetBox: View {
     let title, code: String; var buttonTitle = "Copy"; var caption: String? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary); Spacer()
-                CopyActionButton(buttonTitle, text: code).controlSize(.small)
-            }
-            Text(code).font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator))
+            HStack(spacing: 8) { Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary); Spacer(); CopyActionButton(buttonTitle, text: code).controlSize(.small) }
+            Text(code).font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator))
             if let caption { Text(caption).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
     }
@@ -343,97 +266,68 @@ struct CodeSnippetBox: View {
 
 /// Animated rotating-chevron disclosure button with built-in Reduce Motion support.
 struct DisclosureHeader<Trailing: View>: View {
-    let title: String; @Binding var isExpanded: Bool; var secondaryTitle = false
-    @ViewBuilder var trailing: () -> Trailing
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
-
+    let title: String; @Binding var isExpanded: Bool; var secondaryTitle = false; @ViewBuilder var trailing: () -> Trailing
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion; @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
     var body: some View {
-        Button {
-            withAnimation(reduceMotion ? nil : Motion.settle) { isExpanded.toggle() }
-        } label: {
+        Button { withAnimation(reduceMotion ? nil : Motion.settle) { isExpanded.toggle() } } label: {
             HStack(spacing: 6) {
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0)).frame(width: chevronWidth).accessibilityHidden(true)
-                Text(title).font(secondaryTitle ? .callout : .body).foregroundStyle(secondaryTitle ? .secondary : .primary)
-                Spacer(minLength: 0); trailing()
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary).rotationEffect(.degrees(isExpanded ? 90 : 0)).frame(width: chevronWidth).accessibilityHidden(true)
+                Text(title).font(secondaryTitle ? .callout : .body).foregroundStyle(secondaryTitle ? .secondary : .primary); Spacer(minLength: 0); trailing()
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-        }
-        .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.99, hoverOpacity: 0.08, outset: 4))
-        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        }.buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.99, hoverOpacity: 0.08, outset: 4)).accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
     }
 }
 
 extension DisclosureHeader where Trailing == EmptyView {
-    init(_ title: String, isExpanded: Binding<Bool>, secondaryTitle: Bool = false) {
-        self.init(title: title, isExpanded: isExpanded, secondaryTitle: secondaryTitle) { EmptyView() }
-    }
+    init(_ title: String, isExpanded: Binding<Bool>, secondaryTitle: Bool = false) { self.init(title: title, isExpanded: isExpanded, secondaryTitle: secondaryTitle) { EmptyView() } }
 }
 
 /// Compact capsule chip for counts, RAM budgets, and capability tags.
 struct MetricPill: View {
     let text: String; var tint: Color = .secondary; var fillOpacity: Double = 0.08
-    init(_ text: String, tint: Color = .secondary, fillOpacity: Double = 0.08) {
-        self.text = text; self.tint = tint; self.fillOpacity = fillOpacity
-    }
+    init(_ text: String, tint: Color = .secondary, fillOpacity: Double = 0.08) { self.text = text; self.tint = tint; self.fillOpacity = fillOpacity }
     var body: some View {
-        Text(text).font(.caption2.weight(.medium)).foregroundStyle(tint).monospacedDigit()
-            .padding(.horizontal, 6).padding(.vertical, 1.5).background(tint.opacity(fillOpacity), in: Capsule()).fixedSize()
+        Text(text).font(.caption2.weight(.medium)).foregroundStyle(tint).monospacedDigit().padding(.horizontal, 6).padding(.vertical, 1.5).background(tint.opacity(fillOpacity), in: Capsule()).fixedSize()
     }
 }
 
 /// Compact inline notice/status row for grouped `Form` sections.
 struct BannerBox<Trailing: View>: View {
-    let symbol: String; var tint: Color = .orange; var title: String? = nil; let detail: String
-    @ViewBuilder var trailing: () -> Trailing
+    let symbol: String; var tint: Color = .orange; var title: String? = nil; let detail: String; @ViewBuilder var trailing: () -> Trailing
     var body: some View {
         HStack(alignment: title == nil ? .center : .top, spacing: 8) {
             Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 if let title { Text(title).font(.callout.weight(.medium)) }
-                Text(detail).font(title == nil ? .caption : .caption).foregroundStyle(title == nil ? .primary : .secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 4); trailing()
+                Text(detail).font(.caption).foregroundStyle(title == nil ? .primary : .secondary).fixedSize(horizontal: false, vertical: true)
+            }; Spacer(minLength: 4); trailing()
         }.padding(.vertical, 2)
     }
 }
 
 extension BannerBox where Trailing == EmptyView {
-    init(symbol: String, tint: Color = .orange, title: String? = nil, detail: String) {
-        self.init(symbol: symbol, tint: tint, title: title, detail: detail) { EmptyView() }
-    }
+    init(symbol: String, tint: Color = .orange, title: String? = nil, detail: String) { self.init(symbol: symbol, tint: tint, title: title, detail: detail) { EmptyView() } }
 }
 
 /// Section header with optional info popover and trailing content.
 struct SectionHeader<Trailing: View>: View {
-    let title: String; var infoTitle: String? = nil; var infoNote: String? = nil
-    @ViewBuilder var trailing: () -> Trailing
+    let title: String; var infoTitle: String? = nil; var infoNote: String? = nil; @ViewBuilder var trailing: () -> Trailing
     var body: some View {
-        HStack(spacing: 4) {
-            Text(title)
-            if let infoNote { InfoButton(infoTitle ?? "About \(title)", note: infoNote) }
-            Spacer(minLength: 0); trailing()
-        }
+        HStack(spacing: 4) { Text(title); if let infoNote { InfoButton(infoTitle ?? "About \(title)", note: infoNote) }; Spacer(minLength: 0); trailing() }
     }
 }
 
 extension SectionHeader where Trailing == EmptyView {
-    init(_ title: String, infoTitle: String? = nil, infoNote: String? = nil) {
-        self.init(title: title, infoTitle: infoTitle, infoNote: infoNote) { EmptyView() }
-    }
+    init(_ title: String, infoTitle: String? = nil, infoNote: String? = nil) { self.init(title: title, infoTitle: infoTitle, infoNote: infoNote) { EmptyView() } }
 }
 
 /// Standard row with optional leading symbol, title/subtitle, and trailing controls.
 struct ActionRow<Trailing: View>: View {
-    let title: String; var subtitle: String? = nil; var symbol: String? = nil; var symbolTint: Color = .secondary
-    @ViewBuilder var trailing: () -> Trailing
+    let title: String; var subtitle: String? = nil; var symbol: String? = nil; var symbolTint: Color = .secondary; @ViewBuilder var trailing: () -> Trailing
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             if let symbol { Image(systemName: symbol).foregroundStyle(symbolTint).accessibilityHidden(true) }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.callout.weight(.medium))
-                if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-            }
+            VStack(alignment: .leading, spacing: 2) { Text(title).font(.callout.weight(.medium)); if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
             Spacer(minLength: 8); trailing()
         }.padding(.vertical, 2)
     }
@@ -441,14 +335,12 @@ struct ActionRow<Trailing: View>: View {
 
 /// Labeled monospaced value row with optional status pill and copy button.
 struct CopyableMonoRow: View {
-    let label: String; let value: String; var copyTitle = "Copy"; var maxWidth: CGFloat? = 230
-    var pill: (String, Tone)? = nil; var buttonSide: CGFloat = 26
+    let label: String; let value: String; var copyTitle = "Copy"; var maxWidth: CGFloat? = 230; var pill: (String, Tone)? = nil; var buttonSide: CGFloat = 26
     var body: some View {
         LabeledContent(label) {
             HStack(spacing: 4) {
                 if let pill { StatusPill(pill.0, pill.1) }
-                Text(value).font(.caption.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: maxWidth, alignment: .trailing)
+                Text(value).font(.caption.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle).frame(maxWidth: maxWidth, alignment: .trailing)
                 CopyButton(copyTitle, side: buttonSide, text: value).overhanging()
             }
         }

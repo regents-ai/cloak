@@ -4,28 +4,20 @@ import CloakSupervisor
 import SwiftUI
 
 private struct EmptyChatHeader: View {
-    let mode: Chat.Kind
-    var providerLogo: SettingsView.CloudProviderTab? = nil
-    let model: String
-    let servedByAnotherApp: Bool
-    let status: String
-    let tone: Tone
+    let mode: Chat.Kind; var providerLogo: SettingsView.CloudProviderTab? = nil; let model: String
+    let servedByAnotherApp: Bool; let status: String; let tone: Tone
     @State private var landed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 8) {
-            if let providerLogo {
-                CloudProviderLogo(provider: providerLogo, size: 28)
-            } else {
-                Image(systemName: mode.symbol).font(.title).foregroundStyle(mode.tint).accessibilityHidden(true)
-            }
+            if let providerLogo { CloudProviderLogo(provider: providerLogo, size: 28) }
+            else { Image(systemName: mode.symbol).font(.title).foregroundStyle(mode.tint).accessibilityHidden(true) }
             Text(mode.name).font(.title3.weight(.semibold))
             HStack(spacing: 2) {
                 Text(servedByAnotherApp ? "\(model) · served by another app" : model)
                 if servedByAnotherApp { InfoButton("Another app", note: "Cloak can't check what that app sends out.") }
-            }
-            .font(.callout).foregroundStyle(.secondary)
+            }.font(.callout).foregroundStyle(.secondary)
             if tone != .ready || landed {
                 HStack(spacing: 6) {
                     if tone != .ready { StatusPill(status, tone) }
@@ -40,13 +32,8 @@ private struct EmptyChatHeader: View {
 }
 
 struct EmptyChat: View {
-    let chat: Chat
-    let conversation: Conversation
-    let mode: Chat.Kind
-    let agent: Bool
-    let showNearSettings: () -> Void
-    let showLlamaSettings: () -> Void
-    var showPhonePairing: () -> Void = {}
+    let chat: Chat; let conversation: Conversation; let mode: Chat.Kind; let agent: Bool
+    let showNearSettings: () -> Void; let showLlamaSettings: () -> Void; var showPhonePairing: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -56,27 +43,18 @@ struct EmptyChat: View {
         let status = status(needed: needed, requirement: requirement)
         VStack(alignment: .leading, spacing: 16) {
             EmptyChatHeader(
-                mode: mode,
-                providerLogo: CloudProviderLogo.forChat(kind: mode, providerName: chat.activeProviderName(for: mode, conversation: conversation)),
-                model: model(needed: needed),
-                servedByAnotherApp: mode == .llama && chat.settings.externalLocalSelection != nil,
+                mode: mode, providerLogo: CloudProviderLogo.forChat(kind: mode, providerName: chat.activeProviderName(for: mode, conversation: conversation)),
+                model: model(needed: needed), servedByAnotherApp: mode == .llama && chat.settings.externalLocalSelection != nil,
                 status: status.text, tone: status.tone)
-            if let needed {
-                LocalOnboardingCard(chat: chat, download: needed).transition(.opacity)
-            } else if let requirement {
-                ModeSetupCard(
-                    requirement: requirement, openFunds: { chat.showingWallet = true },
-                    openNearSettings: showNearSettings, openLocalModels: showLlamaSettings)
-            } else if !agent {
-                StarterChips(chat: chat, mode: mode)
-            }
+            if let needed { LocalOnboardingCard(chat: chat, download: needed).transition(.opacity) }
+            else if let requirement {
+                ModeSetupCard(requirement: requirement, openFunds: { chat.showingWallet = true }, openNearSettings: showNearSettings, openLocalModels: showLlamaSettings)
+            } else if !agent { StarterChips(chat: chat, mode: mode) }
             if let better { BetterModelCard(chat: chat, download: better).transition(.opacity) }
             if !chat.settings.trioOnboardingClosed, chat.phone.state.name == nil {
                 ConnectTrioCard(
-                    hasPendingPhone: chat.phone.state.pending != nil,
-                    onPairPhone: showPhonePairing,
-                    onConnectWeb: { AppDelegate.current?.showSettings(on: .general) },
-                    onDismiss: { chat.settings.trioOnboardingClosed = true }
+                    hasPendingPhone: chat.phone.state.pending != nil, onPairPhone: showPhonePairing,
+                    onConnectWeb: { AppDelegate.current?.showSettings(on: .general) }, onDismiss: { chat.settings.trioOnboardingClosed = true }
                 ).transition(.opacity)
             }
             if let notes = ReleaseNotes.current, chat.settings.releaseNotesSeen != notes.version {
@@ -100,21 +78,16 @@ struct EmptyChat: View {
 
     private func model(needed: ModelDownload?) -> String {
         let model = switch mode {
-        case .llama:
-            chat.settings.externalLocalSelection?.displayName ?? needed?.model.label ?? chat.activeModelName(for: .llama, conversation: conversation)
-        case .token:
-            [chat.activeProviderName(for: mode, conversation: conversation), chat.activeModelName(for: mode, conversation: conversation)]
-                .compactMap(\.self).joined(separator: " · ")
-        case .near, .v:
-            chat.activeModelName(for: mode, conversation: conversation)
+        case .llama: chat.settings.externalLocalSelection?.displayName ?? needed?.model.label ?? chat.activeModelName(for: .llama, conversation: conversation)
+        case .token: [chat.activeProviderName(for: mode, conversation: conversation), chat.activeModelName(for: mode, conversation: conversation)].compactMap(\.self).joined(separator: " · ")
+        case .near, .v: chat.activeModelName(for: mode, conversation: conversation)
         }
         return agent ? "\(Chat.Kind.agentName) · \(model)" : model
     }
 }
 
 private struct LocalOnboardingCard: View {
-    let chat: Chat
-    let download: ModelDownload
+    let chat: Chat; let download: ModelDownload
     @State private var confirmingCancel = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -123,19 +96,14 @@ private struct LocalOnboardingCard: View {
             if download.fits { downloadRows } else {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("This Mac can't run a local model.").font(.callout).foregroundStyle(.secondary)
-                    if chat.settings.securityProfile.allowsNear {
-                        Button("Use \(Chat.Kind.near.name)") { chat.selectMode(.near) }.buttonStyle(.cloakProminent)
-                    }
+                    if chat.settings.securityProfile.allowsNear { Button("Use \(Chat.Kind.near.name)") { chat.selectMode(.near) }.buttonStyle(.cloakProminent) }
                 }
             }
         }
-        .padding(.top, 8)
-        .animation(reduceMotion ? nil : Motion.settle, value: download.isUnderWay)
-        .animation(reduceMotion ? nil : Motion.settle, value: line)
+        .padding(.top, 8).animation(reduceMotion ? nil : Motion.settle, value: download.isUnderWay).animation(reduceMotion ? nil : Motion.settle, value: line)
         .task { await Notifier.shared.refresh() }
         .confirmationDialog("Cancel download", isPresented: $confirmingCancel) {
-            Button("Cancel Download", role: .destructive) { download.cancel() }
-            Button("Keep Downloading", role: .cancel) {}
+            Button("Cancel Download", role: .destructive) { download.cancel() }; Button("Keep Downloading", role: .cancel) {}
         } message: { Text("What has downloaded so far is deleted from this Mac.") }
     }
 
@@ -166,16 +134,13 @@ private struct LocalOnboardingCard: View {
             }
             HStack(spacing: 10) {
                 if download.isUnderWay {
-                    Button("Pause") { download.pause() }
-                    Button("Cancel") { confirmingCancel = true }
-                    Spacer(minLength: 0)
+                    Button("Pause") { download.pause() }; Button("Cancel") { confirmingCancel = true }; Spacer(minLength: 0)
                     if chat.settings.notifyWhenReady {
                         if Notifier.shared.permission == .undecided { Button("Notify me") { Task { await Notifier.shared.ask() } } }
                         else if Notifier.shared.permission == .allowed { StatusPill("Will notify", .ready) }
                     }
                 } else {
-                    Button(download.state == .installed ? "Use" : download.done > 0 ? "Continue" : "Download") { chat.downloadNeededLocalModel() }
-                        .buttonStyle(.cloakProminent).disabled(download.blocked != nil)
+                    Button(download.state == .installed ? "Use" : download.done > 0 ? "Continue" : "Download") { chat.downloadNeededLocalModel() }.buttonStyle(.cloakProminent).disabled(download.blocked != nil)
                     if download.hasPartials { Button("Cancel") { confirmingCancel = true } }
                     Spacer(minLength: 0)
                 }
@@ -210,8 +175,7 @@ private struct StarterChips: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 8) {
                     ForEach(Self.starters.filter { !$0.attaches || mode == .llama }, id: \.title) { s in
                         Button {
-                            chat.draft = s.text; chat.composerFocus += 1
-                            if s.attaches { pickLocalFiles(for: chat) }
+                            chat.draft = s.text; chat.composerFocus += 1; if s.attaches { pickLocalFiles(for: chat) }
                         } label: { Label(s.title, systemImage: s.symbol).frame(maxWidth: .infinity, alignment: .leading) }
                         .buttonStyle(.cloakPush).buttonBorderShape(.roundedRectangle(radius: 10)).controlSize(.large)
                         .accessibilityLabel(s.title).accessibilityHint(s.attaches ? "Fills in the message and opens the file picker" : "Fills in the message")
@@ -254,41 +218,24 @@ private struct BetterModelCard: View {
                 Text(DownloadSection.text(block)).font(.callout).foregroundStyle(.secondary)
             }
         }
-        .animation(reduceMotion ? nil : Motion.settle, value: download.isUnderWay)
-        .animation(reduceMotion ? nil : Motion.settle, value: installed)
+        .animation(reduceMotion ? nil : Motion.settle, value: download.isUnderWay).animation(reduceMotion ? nil : Motion.settle, value: installed)
     }
 }
 
 private struct ConnectTrioCard: View {
-    let hasPendingPhone: Bool
-    let onPairPhone: () -> Void
-    let onConnectWeb: () -> Void
-    let onDismiss: () -> Void
-
+    let hasPendingPhone: Bool; let onPairPhone: () -> Void; let onConnectWeb: () -> Void; let onDismiss: () -> Void
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Image(systemName: "laptopcomputer.and.iphone")
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .accessibilityHidden(true)
-                    Text("Connect iPhone & regents.sh")
-                        .font(.headline)
-                    StatusPill("Optional", .off)
-                    Spacer(minLength: 8)
-                    CloseXButton(action: onDismiss)
+                    Image(systemName: "laptopcomputer.and.iphone").font(.callout.weight(.semibold)).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                    Text("Connect iPhone & regents.sh").font(.headline); StatusPill("Optional", .off); Spacer(minLength: 8); CloseXButton(action: onDismiss)
                 }
                 Text("Pair Regents Mobile on iPhone and optionally link your regents.sh account to hand off local chats, stream this Mac’s models away from home, and co-sign with Face ID.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
-                    Button(hasPendingPhone ? "Approve iPhone…" : "Pair iPhone…", action: onPairPhone)
-                        .buttonStyle(.cloakProminent)
-                    Button("Connect regents.sh…", action: onConnectWeb)
-                        .buttonStyle(.cloakPush)
-                    Spacer(minLength: 0)
+                    Button(hasPendingPhone ? "Approve iPhone…" : "Pair iPhone…", action: onPairPhone).buttonStyle(.cloakProminent)
+                    Button("Connect regents.sh…", action: onConnectWeb).buttonStyle(.cloakPush); Spacer(minLength: 0)
                 }
             }
         }
@@ -299,12 +246,7 @@ private struct ReleaseNotesCard: View {
     let notes: ReleaseNotes; let close: () -> Void
     var body: some View {
         Card {
-            HStack(spacing: 6) {
-                Text("Version \(notes.version)").font(.headline)
-                StatusPill("Updated", .ready)
-                Spacer(minLength: 8)
-                CloseXButton(action: close)
-            }
+            HStack(spacing: 6) { Text("Version \(notes.version)").font(.headline); StatusPill("Updated", .ready); Spacer(minLength: 8); CloseXButton(action: close) }
             ReleaseNotesLines(notes: notes).font(.callout)
         }
     }
@@ -313,8 +255,7 @@ private struct ReleaseNotesCard: View {
 private struct CloseXButton: View {
     let action: () -> Void
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "xmark").foregroundStyle(.secondary).frame(width: 22, height: 22).contentShape(Circle())
-        }.buttonStyle(.plain).hover(Circle()).tip("Close").accessibilityLabel("Close")
+        Button(action: action) { Image(systemName: "xmark").foregroundStyle(.secondary).frame(width: 22, height: 22).contentShape(Circle()) }
+            .buttonStyle(.plain).hover(Circle()).tip("Close").accessibilityLabel("Close")
     }
 }

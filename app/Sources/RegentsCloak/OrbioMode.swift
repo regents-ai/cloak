@@ -6,122 +6,46 @@ import Foundation
 import Observation
 
 struct OrbioAccountKeyInfoDTO: Codable, Equatable, Sendable {
-    let balanceUsd: Double?
-    let usageUsd: Double?
-    let limitUsd: Double?
-    let appFeeBps: UInt32?
-    let label: String?
-    let scopes: [String]
-    let checkedAt: String
+    let balanceUsd, usageUsd, limitUsd: Double?; let appFeeBps: UInt32?; let label: String?; let scopes: [String]; let checkedAt: String
 }
-
 struct OrbioConnectionStatusDTO: Codable, Equatable, Sendable {
-    let state: String
-    let allowedInCurrentProfile: Bool
-    let profileNotice: String?
-    let clientId: String
-    let grantedScopes: [String]
-    let expiresAtUnix: Int64?
-    let keyInfo: OrbioAccountKeyInfoDTO?
-    let uncertainReason: String?
+    let state: String; let allowedInCurrentProfile: Bool; let profileNotice: String?; let clientId: String
+    let grantedScopes: [String]; let expiresAtUnix: Int64?; let keyInfo: OrbioAccountKeyInfoDTO?; let uncertainReason: String?
 }
-
 struct OrbioEvidenceScopeDTO: Codable, Equatable, Sendable {
-    let provider: String
-    let softwareTrust: String
-    let keySource: String
-    let upstreamEvidence: String
-    let composePinned: Bool
-    let keyCustodyAppraised: Bool
-    let honestyNote: String
+    let provider, softwareTrust, keySource, upstreamEvidence: String; let composePinned, keyCustodyAppraised: Bool; let honestyNote: String
 }
-
 struct OrbioVerificationReceiptDTO: Codable, Equatable, Identifiable, Sendable {
-    let operationId: String
-    let receiptId: String?
-    let servingProvider: String
-    let model: String
-    let protocolName: String
-    let outcome: String
-    let scope: OrbioEvidenceScopeDTO
-    let attestationChecks: [String]
-    let receiptChecks: [String]
-    let promptTokens: UInt64?
-    let completionTokens: UInt64?
-    let costStatus: String
-    let chargeNotice: String?
-    let recordedAt: String
+    let operationId: String; let receiptId: String?; let servingProvider, model, protocolName, outcome: String
+    let scope: OrbioEvidenceScopeDTO; let attestationChecks, receiptChecks: [String]
+    let promptTokens, completionTokens: UInt64?; let costStatus: String; let chargeNotice: String?; let recordedAt: String
     var id: String { operationId }
-
     private enum CodingKeys: String, CodingKey {
-        case operationId, receiptId, servingProvider, model, outcome, scope
+        case operationId, receiptId, servingProvider, model, outcome, scope, attestationChecks, receiptChecks, promptTokens, completionTokens, costStatus, chargeNotice, recordedAt
         case protocolName = "protocol"
-        case attestationChecks, receiptChecks, promptTokens, completionTokens, costStatus, chargeNotice, recordedAt
     }
 }
-
 struct OrbioSuiteStatusDTO: Codable, Equatable, Sendable {
-    let connection: OrbioConnectionStatusDTO
-    let incognitoWorkerReady: Bool
-    let incognitoWorkerDetail: String
-    let torQualified: Bool
-    let recentReceipts: [OrbioVerificationReceiptDTO]
-    let unresolvedOperations: Int
+    let connection: OrbioConnectionStatusDTO; let incognitoWorkerReady: Bool; let incognitoWorkerDetail: String
+    let torQualified: Bool; let recentReceipts: [OrbioVerificationReceiptDTO]; let unresolvedOperations: Int
 }
-
 struct OrbioPendingOAuthDTO: Codable, Equatable, Sendable {
-    let state: String
-    let redirectUri: String
-    let authUrl: String
-    let requestedScopes: [String]
-    let expiresAtUnix: Int64
+    let state, redirectUri, authUrl: String; let requestedScopes: [String]; let expiresAtUnix: Int64
 }
-
 struct OrbioPrivateModelDTO: Codable, Equatable, Identifiable, Sendable {
-    let provider: String
-    let id: String
-    let name: String
-    let contextLength: UInt64?
-    let maxOutputTokens: UInt64?
-    let inputUsdPerMtok: Double?
-    let outputUsdPerMtok: Double?
+    let provider, id, name: String; let contextLength, maxOutputTokens: UInt64?; let inputUsdPerMtok, outputUsdPerMtok: Double?
 }
-
 struct OrbioGatewayModelDTO: Codable, Equatable, Identifiable, Sendable {
-    let id: String
-    let name: String
-    let contextLength: UInt64?
-    let supportsTools: Bool
-    let supportsVision: Bool
-    let inputUsdPerMtok: Double?
-    let outputUsdPerMtok: Double?
+    let id, name: String; let contextLength: UInt64?; let supportsTools, supportsVision: Bool; let inputUsdPerMtok, outputUsdPerMtok: Double?
 }
-
 struct OrbioPrivateTextResultDTO: Codable, Equatable, Sendable {
-    let operationId: String
-    let provider: String
-    let model: String
-    let text: String
-    let reasoning: String?
-    let receipt: OrbioVerificationReceiptDTO
+    let operationId, provider, model, text: String; let reasoning: String?; let receipt: OrbioVerificationReceiptDTO
 }
-
 struct OrbioToolSpecDTO: Codable, Equatable, Identifiable, Sendable {
-    let name: String
-    let description: String
-    let category: String
-    let requiresSocialScope: Bool
-    let requiresPublishConsent: Bool
-    let estimatedCostMicroUsd: UInt64?
-    var id: String { name }
+    let name, description, category: String; let requiresSocialScope, requiresPublishConsent: Bool; let estimatedCostMicroUsd: UInt64?; var id: String { name }
 }
-
 struct OrbioInfraToolSpecDTO: Codable, Equatable, Identifiable, Sendable {
-    let name: String
-    let description: String
-    let mutatesRemoteState: Bool
-    let requiresExpiryConsent: Bool
-    var id: String { name }
+    let name, description: String; let mutatesRemoteState, requiresExpiryConsent: Bool; var id: String { name }
 }
 
 @MainActor @Observable
@@ -144,125 +68,75 @@ final class OrbioMode {
     var isConnected: Bool { status?.connection.state == "connected" }
     var isRefreshUncertain: Bool { status?.connection.state == "refreshUncertain" }
     var isRevoked: Bool { status?.connection.state == "revoked" }
-
-    var redirectURI: String {
-        if Bundle.main.bundleIdentifier?.lowercased().contains(".dev") == true {
-            return "cloak-dev://oauth/orbio/callback"
-        }
-        return "cloak://oauth/orbio/callback"
-    }
-
+    var redirectURI: String { Bundle.main.bundleIdentifier?.lowercased().contains(".dev") == true ? "cloak-dev://oauth/orbio/callback" : "cloak://oauth/orbio/callback" }
     private var dataDirPath: String { Launch.layout.support.path }
-
-    private func profileRaw() -> String {
-        AppSettings.standard.securityProfile.rawValue
-    }
-
-    private func wantsTor() -> Bool {
-        AppSettings.standard.orbioTor
-    }
-
+    private func profileRaw() -> String { AppSettings.standard.securityProfile.rawValue }
+    private func wantsTor() -> Bool { AppSettings.standard.orbioTor }
     private func torProxyURL() -> String? {
         guard AppSettings.standard.orbioTor, let sock = Launch.supervisor.torSocket else { return nil }
-        if sock.hasPrefix("/") || sock.hasPrefix("socks") || sock.hasPrefix("unix://") { return sock }
-        return "socks5h://\(sock)"
+        return (sock.hasPrefix("/") || sock.hasPrefix("socks") || sock.hasPrefix("unix://")) ? sock : "socks5h://\(sock)"
     }
 
     func refreshStatus() {
         struct Req: Encodable { let dataDir, profile: String; let torSocksProxy: String? }
-        do {
-            status = try CloakFFI.invoke("orbio.status", params: Req(dataDir: dataDirPath, profile: profileRaw(), torSocksProxy: torProxyURL()))
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+        do { status = try CloakFFI.invoke("orbio.status", params: Req(dataDir: dataDirPath, profile: profileRaw(), torSocksProxy: torProxyURL())) }
+        catch { errorMessage = error.localizedDescription }
     }
 
     func startOAuth(extraScopes: [String] = []) {
         errorMessage = nil
         struct Req: Encodable { let dataDir, profile, redirectUri: String; let extraScopes: [String] }
         do {
-            let pending: OrbioPendingOAuthDTO = try CloakFFI.invoke(
-                "orbio.start_oauth",
-                params: Req(dataDir: dataDirPath, profile: profileRaw(), redirectUri: redirectURI, extraScopes: extraScopes)
-            )
-            if wantsTor(), Launch.supervisor.torSocket == nil, Launch.supervisor.phase.state != .preparing {
-                _ = Launch.supervisor.send(.start)
-            }
-            if let url = URL(string: pending.authUrl) {
-                pendingRedirectURL = url
-                NSWorkspace.shared.open(url)
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+            let pending: OrbioPendingOAuthDTO = try CloakFFI.invoke("orbio.start_oauth", params: Req(dataDir: dataDirPath, profile: profileRaw(), redirectUri: redirectURI, extraScopes: extraScopes))
+            if wantsTor(), Launch.supervisor.torSocket == nil, Launch.supervisor.phase.state != .preparing { _ = Launch.supervisor.send(.start) }
+            if let url = URL(string: pending.authUrl) { pendingRedirectURL = url; NSWorkspace.shared.open(url) }
+        } catch { errorMessage = error.localizedDescription }
     }
 
     func handleOAuthCallback(url: URL) {
         guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
         let items = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-        if let err = items["error"], !err.isEmpty {
-            errorMessage = "Orbio sign-in cancelled: \(err)"
-            return
-        }
-        guard let state = items["state"], let code = items["code"], !state.isEmpty, !code.isEmpty else {
-            errorMessage = "Orbio OAuth callback missing state or code."
-            return
-        }
+        if let err = items["error"], !err.isEmpty { errorMessage = "Orbio sign-in cancelled: \(err)"; return }
+        guard let state = items["state"], let code = items["code"], !state.isEmpty, !code.isEmpty else { errorMessage = "Orbio OAuth callback missing state or code."; return }
         guard handledOAuthStates.insert(state).inserted else { return }
-        let iss = items["iss"]
-        let dataDir = dataDirPath, profile = profileRaw(), viaTor = wantsTor()
-        busyMessage = viaTor && Launch.supervisor.torSocket == nil ? "Starting Tor to complete Orbio sign-in…" : "Completing Orbio sign-in…"
-        errorMessage = nil
+        let iss = items["iss"], dataDir = dataDirPath, profile = profileRaw(), viaTor = wantsTor()
+        busyMessage = viaTor && Launch.supervisor.torSocket == nil ? "Starting Tor to complete Orbio sign-in…" : "Completing Orbio sign-in…"; errorMessage = nil
         Task {
             defer { self.busyMessage = nil }
             if viaTor, Launch.supervisor.torSocket == nil {
                 if Launch.supervisor.phase.state != .preparing { _ = Launch.supervisor.send(.start) }
                 _ = await Launch.supervisor.settled()
             }
-            let tor = self.torProxyURL()
-            self.busyMessage = "Completing Orbio sign-in…"
+            let tor = self.torProxyURL(); self.busyMessage = "Completing Orbio sign-in…"
             struct Req: Encodable { let dataDir, profile, state, code: String; let iss: String?; let viaTor: Bool; let torSocksProxy: String? }
             do {
-                let _: OrbioConnectionStatusDTO = try await Task.detached {
-                    try CloakFFI.invoke("orbio.complete_oauth", params: Req(dataDir: dataDir, profile: profile, state: state, code: code, iss: iss, viaTor: viaTor, torSocksProxy: tor))
-                }.value
+                let _: OrbioConnectionStatusDTO = try await Task.detached { try CloakFFI.invoke("orbio.complete_oauth", params: Req(dataDir: dataDir, profile: profile, state: state, code: code, iss: iss, viaTor: viaTor, torSocksProxy: tor)) }.value
                 self.refreshStatus()
-            } catch {
-                self.errorMessage = error.localizedDescription
-            }
+            } catch { self.errorMessage = error.localizedDescription }
         }
     }
 
     private struct BasicReq: Encodable, Sendable { let dataDir, profile: String; let viaTor: Bool; let torSocksProxy: String? }
-
     private func runOrbio<Res: Decodable & Sendable>(_ op: String, busy: String, onSuccess: @escaping @MainActor (Res) -> Void) {
         let req = BasicReq(dataDir: dataDirPath, profile: profileRaw(), viaTor: wantsTor(), torSocksProxy: torProxyURL())
         busyMessage = busy; errorMessage = nil
         Task {
             defer { self.busyMessage = nil }
-            do {
-                let res: Res = try await Task.detached { try CloakFFI.invoke(op, params: req) }.value
-                onSuccess(res)
-            } catch { self.errorMessage = error.localizedDescription }
+            do { let res: Res = try await Task.detached { try CloakFFI.invoke(op, params: req) }.value; onSuccess(res) }
+            catch { self.errorMessage = error.localizedDescription }
         }
     }
 
-    func refreshBalance() {
-        runOrbio("orbio.refresh_key_info", busy: "Refreshing Orbio balance…") { (_: OrbioAccountKeyInfoDTO) in self.refreshStatus() }
-    }
-
+    func refreshBalance() { runOrbio("orbio.refresh_key_info", busy: "Refreshing Orbio balance…") { (_: OrbioAccountKeyInfoDTO) in self.refreshStatus() } }
     func disconnectLocal() {
-        errorMessage = nil
-        struct Req: Encodable { let dataDir: String }; struct Res: Decodable { let disconnected: Bool }
+        errorMessage = nil; struct Req: Encodable { let dataDir: String }; struct Res: Decodable { let disconnected: Bool }
         do { let _: Res = try CloakFFI.invoke("orbio.disconnect_local", params: Req(dataDir: dataDirPath)); lastPrivateResult = nil; refreshStatus() }
         catch { errorMessage = error.localizedDescription }
     }
-
     func revokeUpstream() {
         struct Res: Decodable, Sendable { let revoked: Bool }
         runOrbio("orbio.revoke_upstream", busy: "Revoking Orbio access upstream…") { (_: Res) in self.lastPrivateResult = nil; self.refreshStatus() }
     }
-
     func refreshPrivateModels() { runOrbio("orbio.list_private_models", busy: "Fetching Orbio Incognito models…") { self.privateModels = $0 } }
     func refreshGatewayModels() { runOrbio("orbio.list_gateway_models", busy: "Fetching Orbio Gateway models…") { self.gatewayModels = $0 } }
 
@@ -280,15 +154,13 @@ final class OrbioMode {
     }
 
     func cancelActiveOperation() {
-        guard let opId = activeOperationId else { return }
-        let dataDir = dataDirPath
+        guard let opId = activeOperationId else { return }; let dataDir = dataDirPath
         struct Req: Encodable { let dataDir, operationId: String }; struct Res: Decodable { let cancelled: Bool }
         Task.detached { let _: Res? = try? CloakFFI.invoke("orbio.cancel", params: Req(dataDir: dataDir, operationId: opId)) }
     }
 
     func runPrivateText(provider: String, model: String, prompt: String, maxTokens: UInt32?) {
-        let dataDir = dataDirPath, profile = profileRaw(), viaTor = wantsTor(), tor = torProxyURL()
-        let spendPolicy = AppSettings.spendPolicy(in: .standard), opId = UUID().uuidString.lowercased()
+        let dataDir = dataDirPath, profile = profileRaw(), viaTor = wantsTor(), tor = torProxyURL(), spendPolicy = AppSettings.spendPolicy(in: .standard), opId = UUID().uuidString.lowercased()
         activeOperationId = opId; busyMessage = "Checking evidence → Encrypting → Enclave → Verifying…"; errorMessage = nil
         Task {
             defer { self.busyMessage = nil; if self.activeOperationId == opId { self.activeOperationId = nil } }
@@ -343,32 +215,20 @@ final class OrbioMode {
 
 enum AnyCodableValue: Codable, Equatable, Sendable {
     case string(String), int(Int64), double(Double), bool(Bool), array([AnyCodableValue]), object([String: AnyCodableValue]), null
-
     init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
-        if c.decodeNil() { self = .null }
-        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
-        else if let i = try? c.decode(Int64.self) { self = .int(i) }
-        else if let d = try? c.decode(Double.self) { self = .double(d) }
-        else if let s = try? c.decode(String.self) { self = .string(s) }
-        else if let a = try? c.decode([AnyCodableValue].self) { self = .array(a) }
-        else if let o = try? c.decode([String: AnyCodableValue].self) { self = .object(o) }
-        else { self = .null }
+        if c.decodeNil() { self = .null } else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let i = try? c.decode(Int64.self) { self = .int(i) } else if let d = try? c.decode(Double.self) { self = .double(d) }
+        else if let s = try? c.decode(String.self) { self = .string(s) } else if let a = try? c.decode([AnyCodableValue].self) { self = .array(a) }
+        else if let o = try? c.decode([String: AnyCodableValue].self) { self = .object(o) } else { self = .null }
     }
-
     func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         switch self {
-        case .string(let s): try c.encode(s)
-        case .int(let i): try c.encode(i)
-        case .double(let d): try c.encode(d)
-        case .bool(let b): try c.encode(b)
-        case .array(let a): try c.encode(a)
-        case .object(let o): try c.encode(o)
-        case .null: try c.encodeNil()
+        case .string(let s): try c.encode(s); case .int(let i): try c.encode(i); case .double(let d): try c.encode(d)
+        case .bool(let b): try c.encode(b); case .array(let a): try c.encode(a); case .object(let o): try c.encode(o); case .null: try c.encodeNil()
         }
     }
-
     var prettyText: String {
         let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         return (try? String(data: enc.encode(self), encoding: .utf8)) ?? ""

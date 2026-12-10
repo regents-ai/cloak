@@ -10,8 +10,7 @@ import SwiftUI
 final class PermissionPromptHUDController {
     static let shared = PermissionPromptHUDController()
 
-    @MainActor
-    @Observable
+    @MainActor @Observable
     final class State {
         var prompt: PermissionRequestPrompt?
         var isPreview = false
@@ -21,18 +20,11 @@ final class PermissionPromptHUDController {
         var totalSeconds: Double = 25
     }
 
-    private struct PendingRequest {
-        let prompt: PermissionRequestPrompt
-        let isPreview: Bool
-        let continuation: CheckedContinuation<PermissionDecision, Never>
-    }
-
+    private struct PendingRequest { let prompt: PermissionRequestPrompt; let isPreview: Bool; let continuation: CheckedContinuation<PermissionDecision, Never> }
     private let state = State()
     private let panel = FloatingGlassHUDPanel(width: 412, height: 280)
     private let hosting: NSHostingController<PermissionPromptHUDView>
-    private var queue: [PendingRequest] = []
-    private var active: PendingRequest?
-    private var countdownTask: Task<Void, Never>?
+    private var queue: [PendingRequest] = []; private var active: PendingRequest?; private var countdownTask: Task<Void, Never>?
 
     private init() {
         hosting = NSHostingController(rootView: PermissionPromptHUDView(state: state, decide: { _ in }))
@@ -51,12 +43,9 @@ final class PermissionPromptHUDController {
         guard active?.isPreview != true, !queue.contains(where: \.isPreview) else { return }
         Task { @MainActor in
             let sample = PermissionRequestPrompt(
-                appID: UUID(), appName: "Claude Code", purpose: "Prepare a weekly project report.",
-                endpoint: "mcp:cloak_write_draft",
-                requestedScopes: [.readLibraryFiles, .readAIProfile, .writeDrafts],
-                requestedCategories: [.howIWork, .myProjects, .myInstructions],
-                folderNames: ["Regents Docs"], outputDestinationLabel: "Reports",
-                requestedInferenceBudgetMicroUSD: 500_000, timeoutSeconds: 20)
+                appID: UUID(), appName: "Claude Code", purpose: "Prepare a weekly project report.", endpoint: "mcp:cloak_write_draft",
+                requestedScopes: [.readLibraryFiles, .readAIProfile, .writeDrafts], requestedCategories: [.howIWork, .myProjects, .myInstructions],
+                folderNames: ["Regents Docs"], outputDestinationLabel: "Reports", requestedInferenceBudgetMicroUSD: 500_000, timeoutSeconds: 20)
             _ = await decide(for: sample, isPreview: true)
         }
     }
@@ -65,18 +54,15 @@ final class PermissionPromptHUDController {
         countdownTask?.cancel(); countdownTask = nil
         guard !queue.isEmpty else {
             active = nil; state.prompt = nil; state.isPreview = false
-            panel.fadeOutIfVisible { [weak self] in self?.active == nil }
-            return
+            panel.fadeOutIfVisible { [weak self] in self?.active == nil }; return
         }
-        let next = queue.removeFirst()
-        active = next
+        let next = queue.removeFirst(); active = next
         let total = max(next.prompt.timeoutSeconds, 5)
         state.prompt = next.prompt; state.isPreview = next.isPreview
         state.selectedCategories = next.prompt.requestedCategories.isEmpty ? Set(AIProfileCategory.allCases) : next.prompt.requestedCategories
         state.selectedInferenceBudgetMicroUSD = next.prompt.requestedInferenceBudgetMicroUSD
         state.totalSeconds = total; state.remainingSeconds = total
         panel.presentTopRight(hosting: hosting, width: 412, minHeight: 220, maxHeight: 460, fitHeight: 480, priority: .interactive)
-
         let promptID = next.prompt.id
         countdownTask = Task { [weak self] in
             let start = ContinuousClock.now
@@ -94,8 +80,7 @@ final class PermissionPromptHUDController {
     private func resolveActive(with decision: PermissionDecision) {
         guard let current = active else { return }
         countdownTask?.cancel(); countdownTask = nil; active = nil
-        current.continuation.resume(returning: decision)
-        presentNext()
+        current.continuation.resume(returning: decision); presentNext()
     }
 }
 
@@ -118,18 +103,15 @@ private struct PermissionPromptHUDView: View {
                         Text("Purpose: \(prompt.purpose)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                     Spacer(minLength: 6)
-                    Text("\(Int(ceil(state.remainingSeconds)))s")
-                        .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary)
+                    Text("\(Int(ceil(state.remainingSeconds)))s").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 2).background(Color.secondary.opacity(0.14), in: Capsule())
                 }
-
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Requested permissions").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     ForEach(prompt.requestedScopes) { scope in
                         HStack(spacing: 6) {
                             Image(systemName: scope.symbol).font(.caption).foregroundStyle(.tint).frame(width: 16).accessibilityHidden(true)
-                            Text(scope.title).font(.caption.weight(.medium))
-                            Spacer()
+                            Text(scope.title).font(.caption.weight(.medium)); Spacer()
                             if scope == .readLibraryFiles, !prompt.folderNames.isEmpty {
                                 Text(prompt.folderNames.prefix(2).joined(separator: ", ")).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             } else if scope == .writeDrafts {
@@ -139,16 +121,11 @@ private struct PermissionPromptHUDView: View {
                     }
                     HStack(spacing: 6) {
                         Image(systemName: "creditcard").font(.caption).foregroundStyle(.tint).frame(width: 16).accessibilityHidden(true)
-                        Text("Inference spend cap").font(.caption.weight(.medium))
-                        Spacer()
+                        Text("Inference spend cap").font(.caption.weight(.medium)); Spacer()
                         Picker("Inference spend cap", selection: $state.selectedInferenceBudgetMicroUSD) {
-                            Text("Default rules").tag(UInt64?.none)
-                            Text("Up to $0.25").tag(UInt64?.some(250_000))
-                            Text("Up to $0.50").tag(UInt64?.some(500_000))
-                            Text("Up to $1.00").tag(UInt64?.some(1_000_000))
-                            Text("Up to $2.00").tag(UInt64?.some(2_000_000))
-                        }
-                        .labelsHidden().controlSize(.mini).frame(maxWidth: 130)
+                            Text("Default rules").tag(UInt64?.none); Text("Up to $0.25").tag(UInt64?.some(250_000)); Text("Up to $0.50").tag(UInt64?.some(500_000))
+                            Text("Up to $1.00").tag(UInt64?.some(1_000_000)); Text("Up to $2.00").tag(UInt64?.some(2_000_000))
+                        }.labelsHidden().controlSize(.mini).frame(maxWidth: 130)
                     }
                     if prompt.requestedScopes.contains(.readAIProfile) {
                         VStack(alignment: .leading, spacing: 4) {
@@ -156,49 +133,31 @@ private struct PermissionPromptHUDView: View {
                             let cats = prompt.requestedCategories.isEmpty ? AIProfileCategory.allCases : AIProfileCategory.allCases.filter { prompt.requestedCategories.contains($0) }
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 6)], alignment: .leading, spacing: 4) {
                                 ForEach(cats) { cat in
-                                    Toggle(cat.title, isOn: Binding(
-                                        get: { state.selectedCategories.contains(cat) },
-                                        set: { if $0 { state.selectedCategories.insert(cat) } else { state.selectedCategories.remove(cat) } }
-                                    ))
-                                    .toggleStyle(.checkbox).controlSize(.mini)
+                                    Toggle(cat.title, isOn: Binding(get: { state.selectedCategories.contains(cat) }, set: { if $0 { state.selectedCategories.insert(cat) } else { state.selectedCategories.remove(cat) } }))
+                                        .toggleStyle(.checkbox).controlSize(.mini)
                                 }
                             }
-                        }
-                        .padding(.top, 2)
+                        }.padding(.top, 2)
                     }
-                }
-                .padding(8)
-                .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
-
+                }.padding(8).background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(prompt.blockedBoundaries) { blocked in
                         HStack(spacing: 6) {
                             Image(systemName: blocked.symbol).font(.caption2).foregroundStyle(.secondary).frame(width: 16).accessibilityHidden(true)
-                            Text(blocked.title).font(.caption2).foregroundStyle(.secondary)
-                            Spacer()
-                            StatusPill("Not permitted", .blocked)
+                            Text(blocked.title).font(.caption2).foregroundStyle(.secondary); Spacer(); StatusPill("Not permitted", .blocked)
                         }
                     }
                 }
-
                 GeometryReader { proxy in
                     Capsule().fill(Color.secondary.opacity(0.18))
                         .overlay(alignment: .leading) { Capsule().fill(Color.accentColor.opacity(0.75)).frame(width: proxy.size.width * progress) }
-                }
-                .frame(height: 3)
-
+                }.frame(height: 3)
                 HStack(spacing: 8) {
-                    Button("Deny") { decide(.deny) }.controlSize(.small)
-                    Spacer()
-                    Button("Allow once") {
-                        decide(.allowOnce(categories: state.selectedCategories, inferenceBudgetMicroUSD: state.selectedInferenceBudgetMicroUSD))
-                    }.controlSize(.small).disabled(missingCategories)
-                    Button("Allow for 1 hour") {
-                        decide(.allowForOneHour(categories: state.selectedCategories, inferenceBudgetMicroUSD: state.selectedInferenceBudgetMicroUSD))
-                    }.buttonStyle(.cloakProminent).controlSize(.small).disabled(missingCategories)
+                    Button("Deny") { decide(.deny) }.controlSize(.small); Spacer()
+                    Button("Allow once") { decide(.allowOnce(categories: state.selectedCategories, inferenceBudgetMicroUSD: state.selectedInferenceBudgetMicroUSD)) }.controlSize(.small).disabled(missingCategories)
+                    Button("Allow for 1 hour") { decide(.allowForOneHour(categories: state.selectedCategories, inferenceBudgetMicroUSD: state.selectedInferenceBudgetMicroUSD)) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(missingCategories)
                 }
-            }
-            .padding(14)
+            }.padding(14)
         }
     }
 }
