@@ -90,6 +90,70 @@ impl TargetShell {
     pub mode: WiringMode, pub config_path: String, pub summary: String, pub launch_hint: Option<String>, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct ContextMcpWireOutcome { pub tool_id: String, pub tool_name: String, pub config_path: String, pub summary: String }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum HarnessLaunchMode { CliTerminal, GuiFolder, CustomCommand }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct HarnessLaunchPlan {
+    pub tool_id: String, pub tool_name: String, pub mode: HarnessLaunchMode, pub command: String, pub args: Vec<String>,
+    pub cwd: String, pub env: BTreeMap<String, String>, pub clipboard_prompt: Option<String>, pub shell_command: String,
+}
+/// Builds a safe, wallet-key-free launch plan handing an isolated Taskmarket workspace to ANY coding harness.
+pub fn build_harness_launch_plan(
+    tool: &DetectedCodingTool, workspace_path: &Path, prompt_seed: &str, task_id: &str, door_port: u16, custom_template: Option<&str>,
+) -> HarnessLaunchPlan {
+    let ws = workspace_path.to_string_lossy().into_owned();
+    let door_url = format!("http://127.0.0.1:{door_port}");
+    let mut env = BTreeMap::from([
+        ("CLOAK_TASK_ID".into(), task_id.to_string()),
+        ("CLOAK_DOOR_PORT".into(), door_port.to_string()),
+        ("CLOAK_DOOR_URL".into(), door_url.clone()),
+        ("CLOAK_WORKSPACE".into(), ws.clone()),
+    ]);
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    if let Some(tpl) = custom_template.map(str::trim).filter(|s| !s.is_empty()) {
+        let rendered = tpl.replace("{workspace}", &ws).replace("{brief}", &workspace_path.join("TASK_BRIEF.md").to_string_lossy())
+            .replace("{task_id}", task_id).replace("{prompt}", prompt_seed);
+        return HarnessLaunchPlan {
+            tool_id: tool.id.clone(), tool_name: tool.name.clone(), mode: HarnessLaunchMode::CustomCommand,
+            command: "sh".into(), args: vec!["-lc".into(), rendered.clone()], cwd: ws, env, clipboard_prompt: Some(prompt_seed.into()), shell_command: rendered,
+        };
+    }
+    let bin = if tool.path.trim().is_empty() { tool.id.as_str() } else { tool.path.as_str() };
+    let is_gui = bin.ends_with(".app") || bin.to_ascii_lowercase().ends_with(".exe") && matches!(tool.id.as_str(), "grok-build" | "antigravity" | "zed");
+    if is_gui {
+        let cmd = if cfg!(target_os = "macos") { "open".into() } else { bin.to_string() };
+        let args = if cfg!(target_os = "macos") { vec!["-a".into(), bin.to_string(), ws.clone()] } else { vec![ws.clone()] };
+        let shell_command = if cfg!(target_os = "macos") { format!("open -a {} {}", quote(bin), quote(&ws)) } else { format!("{} {}", quote(bin), quote(&ws)) };
+        return HarnessLaunchPlan {
+            tool_id: tool.id.clone(), tool_name: tool.name.clone(), mode: HarnessLaunchMode::GuiFolder,
+            command: cmd, args, cwd: ws, env, clipboard_prompt: Some(prompt_seed.into()), shell_command,
+        };
+    }
+    let (cmd, args): (&str, Vec<String>) = match tool.id.as_str() {
+        "claude-code" => (bin, vec!["--add-dir".into(), ws.clone(), prompt_seed.into()]),
+        "codex" => (bin, vec!["-C".into(), ws.clone(), "-c".into(), "model_provider=cloak".into(), prompt_seed.into()]),
+        "opencode" => (bin, vec![ws.clone()]),
+        "goose" => (bin, vec!["session".into()]),
+        "pi" => (bin, vec!["--provider".into(), "cloak".into(), "--model".into(), "cloak".into()]),
+        "prime-agent" => (bin, vec!["--provider".into(), "cloak".into(), "--model".into(), "cloak".into()]),
+        "fx" => (bin, vec!["--provider".into(), "cloak".into()]),
+        "hermes" => (bin, vec!["chat".into(), "-q".into(), prompt_seed.into()]),
+        "aider" => (bin, vec!["--model".into(), "openai/cloak".into(), "--message".into(), prompt_seed.into()]),
+        "cline" => (bin, vec![ws.clone()]),
+        "continue" => (bin, vec![ws.clone()]),
+        _ => (bin, vec![ws.clone()]),
+    };
+    env.insert("CLOAK_ENV_PROFILE".into(), format!("~/.cloak/agents/{}.env", tool.id));
+    let mut parts = vec![format!("cd {}", quote(&ws)), format!("CLOAK_TASK_ID={}", quote(task_id))];
+    let mut cmd_parts = vec![quote(cmd)];
+    cmd_parts.extend(args.iter().map(|a| quote(a)));
+    parts.push(cmd_parts.join(" "));
+    let shell_command = format!("{} && {} {}", parts[0], parts[1], parts[2]);
+    HarnessLaunchPlan {
+        tool_id: tool.id.clone(), tool_name: tool.name.clone(), mode: HarnessLaunchMode::CliTerminal,
+        command: cmd.into(), args, cwd: ws, env, clipboard_prompt: Some(prompt_seed.into()), shell_command,
+    }
+}
 #[derive(Debug, Error)] pub enum AgentError { #[error("Cloak couldn't change that app's settings file. Close the app, then try again.")] Io(#[from] std::io::Error),
     #[error("That app's settings file couldn't be read. Fix or remove it, then try again.")] Json(#[from] serde_json::Error), #[error("{0}")] Policy(String), }
 #[derive(Debug, Serialize, Deserialize)] struct JsonBackup { existed: bool, previous_values: BTreeMap<String, Option<String>> }
@@ -292,35 +356,73 @@ impl AgentAutoWirer { const MANAGED_START: &'static str = "# >>> cloak-managed >
             "fx" => restore_provider_entry(&home.join(".fx/settings.json"), "providers", "cloak", &backups.join("fx.json"))? | remove_env_profiles("fx", home),
             "hermes" => crate::hermes::unwire_hermes(None, home, Some(backups))?, _ => remove_env_profiles(tool_id, home), };
         if Self::unwire_context_mcp(tool_id, home, Some(backups)).unwrap_or(false) { changed = true; } Ok(changed) }
-    pub fn supports_native_context_mcp(tool_id: &str) -> bool { matches!(tool_id, "claude-code" | "antigravity" | "opencode" | "codex" | "hermes") }
+    pub fn supports_native_context_mcp(tool_id: &str) -> bool {
+        matches!(tool_id, "claude-code" | "antigravity" | "opencode" | "codex" | "hermes" | "grok-build" | "goose" | "zed" | "cline" | "continue" | "pi" | "prime-agent")
+    }
     pub fn is_context_mcp_wired(tool_id: &str, context_mcp_url: &str, home: &Path) -> bool { let srv = Self::CONTEXT_MCP_SERVER_NAME; match tool_id {
             "claude-code" => json_str_at(&home.join(".claude.json"), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
             "antigravity" => json_str_at(&home.join(".gemini/config/mcp_config.json"), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
             "opencode" => json_str_at(&home.join(".config/opencode/opencode.json"), &["mcp", srv, "url"]).as_deref() == Some(context_mcp_url),
             "codex" => fs::read_to_string(home.join(".codex/config.toml")).is_ok_and(|t| t.contains(Self::MCP_MANAGED_START) && t.contains(context_mcp_url)),
             "hermes" => crate::hermes::is_hermes_context_mcp_wired(context_mcp_url, home),
+            "grok-build" => json_str_at(&home.join(".cursor/mcp.json"), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
+            "cline" => json_str_at(&home.join(".cline/mcp_settings.json"), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
+            "pi" => json_str_at(&home.join(".pi/agent/mcp.json"), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
+            "prime-agent" => json_str_at(&home.join(".prime/agent/mcp.json"), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
+            "zed" => read_json_object(&home.join(".config/zed/settings.json")).and_then(|r| r.get("context_servers")?.get(srv)?.get("command")?.get("args")?.as_array().cloned()).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(context_mcp_url))),
+            "goose" => fs::read_to_string(goose_config_path(home, TargetShell::current())).is_ok_and(|t| t.contains(Self::MCP_MANAGED_START) && t.contains(context_mcp_url)),
+            "continue" => fs::read_to_string(home.join(".continue/config.yaml")).is_ok_and(|t| t.contains(Self::MCP_MANAGED_START) && t.contains(context_mcp_url)),
             _ => json_str_at(&home.join(format!(".cloak/agents/{tool_id}-mcp.json")), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url), } }
     pub fn wire_context_mcp(tool_id: &str, tool_name: &str, context_mcp_url: &str, api_key: &str, home: &Path, backup_dir: Option<&Path>,
     ) -> Result<ContextMcpWireOutcome, AgentError> { let default_backups = home.join(".cloak/agent-backups"); let backups = backup_dir.unwrap_or(&default_backups);
         storage::make_owner_only_dir(backups)?; let srv = Self::CONTEXT_MCP_SERVER_NAME; let bearer = format!("Bearer {api_key}");
         let make = |target: &Path, summary: String| ContextMcpWireOutcome { tool_id: tool_id.into(), tool_name: tool_name.into(),
-            config_path: target.to_string_lossy().into_owned(), summary, }; match tool_id { "claude-code" => { let target = home.join(".claude.json");
-                merge_named_entry(&target, "mcpServers", srv, json!({"type": "http", "url": context_mcp_url, "headers": {"Authorization": bearer}}), &backups.join("claude-code-mcp.json"))?;
-                Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.claude.json (0600)."))) } "antigravity" => {
-                let target = home.join(".gemini/config/mcp_config.json");
+            config_path: target.to_string_lossy().into_owned(), summary, };
+        let http_entry = json!({"type": "http", "url": context_mcp_url, "headers": {"Authorization": bearer}});
+        match tool_id {
+            "claude-code" => { let target = home.join(".claude.json");
+                merge_named_entry(&target, "mcpServers", srv, http_entry, &backups.join("claude-code-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.claude.json (0600)."))) }
+            "antigravity" => { let target = home.join(".gemini/config/mcp_config.json");
                 merge_named_entry(&target, "mcpServers", srv, json!({"url": context_mcp_url, "headers": {"Authorization": bearer}}), &backups.join("antigravity-mcp.json"))?;
-                Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.gemini/config/mcp_config.json (0600)."))) } "opencode" => {
-                let target = home.join(".config/opencode/opencode.json");
+                Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.gemini/config/mcp_config.json (0600)."))) }
+            "opencode" => { let target = home.join(".config/opencode/opencode.json");
                 merge_named_entry(&target, "mcp", srv, json!({"type": "remote", "url": context_mcp_url, "headers": {"Authorization": bearer}, "enabled": true}), &backups.join("opencode-mcp.json"))?;
-                Ok(make(&target, format!("Added `{srv}` remote MCP server to ~/.config/opencode/opencode.json (0600)."))) } "codex" => {
-                let target = home.join(".codex/config.toml"); let block = format!(
+                Ok(make(&target, format!("Added `{srv}` remote MCP server to ~/.config/opencode/opencode.json (0600)."))) }
+            "codex" => { let target = home.join(".codex/config.toml"); let block = format!(
                     "{}\n[mcp_servers.cloak_context]\nurl = \"{context_mcp_url}\"\nbearer_token_env_var = \"CLOAK_CODEX_API_KEY\"\n{}",
                     Self::MCP_MANAGED_START, Self::MCP_MANAGED_END);
                 merge_managed_block_with_markers(&target, Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &block, &backups.join("codex-mcp.json"))?;
                 Ok(make(&target, "Added `[mcp_servers.cloak_context]` to ~/.codex/config.toml (uses CLOAK_CODEX_API_KEY).".into())) }
-            "hermes" => crate::hermes::wire_hermes_context_mcp(None, context_mcp_url, api_key, home, Some(backups)), _ => { let dir = home.join(".cloak/agents");
+            "hermes" => crate::hermes::wire_hermes_context_mcp(None, context_mcp_url, api_key, home, Some(backups)),
+            "grok-build" => { let target = home.join(".cursor/mcp.json");
+                merge_named_entry(&target, "mcpServers", srv, http_entry, &backups.join("grok-build-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.cursor/mcp.json (0600)."))) }
+            "cline" => { let target = home.join(".cline/mcp_settings.json");
+                merge_named_entry(&target, "mcpServers", srv, http_entry, &backups.join("cline-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.cline/mcp_settings.json (0600)."))) }
+            "pi" => { let target = home.join(".pi/agent/mcp.json");
+                merge_named_entry(&target, "mcpServers", srv, http_entry, &backups.join("pi-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.pi/agent/mcp.json (0600)."))) }
+            "prime-agent" => { let target = home.join(".prime/agent/mcp.json");
+                merge_named_entry(&target, "mcpServers", srv, http_entry, &backups.join("prime-agent-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.prime/agent/mcp.json (0600)."))) }
+            "zed" => { let target = home.join(".config/zed/settings.json");
+                merge_named_entry(&target, "context_servers", srv, json!({"command": {"path": "cloak", "args": ["mcp-bridge", "--app", "zed", "--url", context_mcp_url]}}), &backups.join("zed-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` stdio MCP bridge (`cloak mcp-bridge`) to ~/.config/zed/settings.json."))) }
+            "goose" => { let target = goose_config_path(home, TargetShell::current()); let block = format!(
+                    "{}\nextensions:\n  cloak-context:\n    name: Regents Cloak\n    type: stdio\n    cmd: cloak\n    args: [\"mcp-bridge\", \"--app\", \"goose\", \"--url\", \"{context_mcp_url}\"]\n    enabled: true\n{}",
+                    Self::MCP_MANAGED_START, Self::MCP_MANAGED_END);
+                merge_managed_block_with_markers(&target, Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &block, &backups.join("goose-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` stdio MCP bridge (`cloak mcp-bridge`) to {}.", target.display()))) }
+            "continue" => { let target = home.join(".continue/config.yaml"); let block = format!(
+                    "{}\nmcpServers:\n  - name: {srv}\n    command: cloak\n    args: [\"mcp-bridge\", \"--app\", \"continue\", \"--url\", \"{context_mcp_url}\"]\n{}",
+                    Self::MCP_MANAGED_START, Self::MCP_MANAGED_END);
+                merge_managed_block_with_markers(&target, Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &block, &backups.join("continue-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` stdio MCP bridge (`cloak mcp-bridge`) to ~/.continue/config.yaml."))) }
+            _ => { let dir = home.join(".cloak/agents");
                 storage::make_owner_only_dir(&dir)?; let target = dir.join(format!("{tool_id}-mcp.json")); let mut root = Map::new();
-                root.insert("mcpServers".into(), json!({ srv: { "type": "http", "url": context_mcp_url, "headers": { "Authorization": bearer } } }));
+                root.insert("mcpServers".into(), json!({ srv: http_entry }));
                 write_json_pretty(&target, &root)?; Ok(make(&target, format!("Saved owner-only Context MCP config to ~/.cloak/agents/{tool_id}-mcp.json (0600)."))) } } }
     pub fn unwire_context_mcp(tool_id: &str, home: &Path, backup_dir: Option<&Path>) -> Result<bool, AgentError> { let default_backups = home.join(".cloak/agent-backups");
         let backups = backup_dir.unwrap_or(&default_backups); let srv = Self::CONTEXT_MCP_SERVER_NAME; match tool_id {
@@ -328,7 +430,15 @@ impl AgentAutoWirer { const MANAGED_START: &'static str = "# >>> cloak-managed >
             "antigravity" => restore_provider_entry(&home.join(".gemini/config/mcp_config.json"), "mcpServers", srv, &backups.join("antigravity-mcp.json")),
             "opencode" => restore_provider_entry(&home.join(".config/opencode/opencode.json"), "mcp", srv, &backups.join("opencode-mcp.json")),
             "codex" => remove_managed_block_with_markers(&home.join(".codex/config.toml"), Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &backups.join("codex-mcp.json")),
-            "hermes" => crate::hermes::unwire_hermes_context_mcp(None, home, Some(backups)), _ => { let target = home.join(format!(".cloak/agents/{tool_id}-mcp.json"));
+            "hermes" => crate::hermes::unwire_hermes_context_mcp(None, home, Some(backups)),
+            "grok-build" => restore_provider_entry(&home.join(".cursor/mcp.json"), "mcpServers", srv, &backups.join("grok-build-mcp.json")),
+            "cline" => restore_provider_entry(&home.join(".cline/mcp_settings.json"), "mcpServers", srv, &backups.join("cline-mcp.json")),
+            "pi" => restore_provider_entry(&home.join(".pi/agent/mcp.json"), "mcpServers", srv, &backups.join("pi-mcp.json")),
+            "prime-agent" => restore_provider_entry(&home.join(".prime/agent/mcp.json"), "mcpServers", srv, &backups.join("prime-agent-mcp.json")),
+            "zed" => restore_provider_entry(&home.join(".config/zed/settings.json"), "context_servers", srv, &backups.join("zed-mcp.json")),
+            "goose" => remove_managed_block_with_markers(&goose_config_path(home, TargetShell::current()), Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &backups.join("goose-mcp.json")),
+            "continue" => remove_managed_block_with_markers(&home.join(".continue/config.yaml"), Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &backups.join("continue-mcp.json")),
+            _ => { let target = home.join(format!(".cloak/agents/{tool_id}-mcp.json"));
                 if !target.exists() { return Ok(false); } fs::remove_file(&target)?; Ok(true) } } }
     pub fn fish_conf_path(home: &Path) -> PathBuf { home.join(".config/fish/conf.d/regents-cloak.fish") }
     pub fn wire_fish_conf(tool_id: &str, vars: &[(&str, &str)], home: &Path) -> Result<PathBuf, AgentError> { let target = Self::fish_conf_path(home);
@@ -520,11 +630,23 @@ mod tests { use super::*;
         let (base_url, openai_url, api_key) = ("http://127.0.0.1:8742", "http://127.0.0.1:8742/v1", format!("cloak-{}", "c".repeat(64)));
         let codex = mk_tool("codex", "ChatGPT", "/usr/local/bin/codex"); AgentAutoWirer::wire(&codex, base_url, openai_url, &api_key, home, None).unwrap();
         let cfg = fs::read_to_string(home.join(".codex/config.toml")).unwrap(); assert!(cfg.contains("wire_api = \"responses\"")); assert!(!cfg.contains("wire_api = \"chat\""));
-        let mcp_url = "http://127.0.0.1:8742/mcp"; for id in ["antigravity", "claude-code", "opencode", "codex"] { assert!(AgentAutoWirer::supports_native_context_mcp(id));
+        let mcp_url = "http://127.0.0.1:8742/v1/context/mcp";
+        for id in ["antigravity", "claude-code", "opencode", "codex", "grok-build", "goose", "zed", "cline", "continue", "pi", "prime-agent"] {
+            assert!(AgentAutoWirer::supports_native_context_mcp(id), "{id} native mcp");
             let out = AgentAutoWirer::wire_context_mcp(id, id, mcp_url, &api_key, home, None).unwrap(); assert!(!out.config_path.is_empty());
             assert!(AgentAutoWirer::is_context_mcp_wired(id, mcp_url, home), "{id} mcp wired");
             assert!(AgentAutoWirer::unwire_context_mcp(id, home, None).unwrap(), "{id} mcp unwire");
-            assert!(!AgentAutoWirer::is_context_mcp_wired(id, mcp_url, home), "{id} mcp unwired"); } }
+            assert!(!AgentAutoWirer::is_context_mcp_wired(id, mcp_url, home), "{id} mcp unwired");
+        }
+        let ws = home.join("ws/task-42");
+        let claude = mk_tool("claude-code", "Claude Code", "/usr/local/bin/claude");
+        let plan = build_harness_launch_plan(&claude, &ws, "Solve task 42", "task-42", 8742, None);
+        assert_eq!(plan.mode, HarnessLaunchMode::CliTerminal);
+        assert_eq!(plan.env.get("CLOAK_TASK_ID").map(String::as_str), Some("task-42"));
+        assert!(plan.shell_command.contains("CLOAK_TASK_ID='task-42'"));
+        let custom = build_harness_launch_plan(&claude, &ws, "Solve task 42", "task-42", 8742, Some("my-agent --cwd {workspace} --task {task_id}"));
+        assert_eq!(custom.mode, HarnessLaunchMode::CustomCommand);
+        assert!(custom.shell_command.contains("my-agent --cwd") && custom.shell_command.contains("--task task-42")); }
     #[test]
     fn prime_agent_pi_and_fx_export_accurate_pinned_model_limits_and_modalities() { let home_dir = tempfile::tempdir().unwrap(); let home = home_dir.path();
         let (base_url, openai_url, api_key) = ("http://127.0.0.1:8742", "http://127.0.0.1:8742/v1", format!("cloak-{}", "d".repeat(64))); let spec = ConnectedAppModelSpec {

@@ -9,7 +9,7 @@ use chrono::Utc;
 use cloak_core::{
     AiProfileCategory, AiProfileEntry, ContextPermissionScope, PermissionCheckOutcome,
     PermissionDuration, PrivacyShield, ProjectProfile, SecurityProfile,
-    dispatch_taskmarket_mcp_tool, storage, taskmarket_mcp_tool_definitions,
+    storage, taskmarket_mcp_tool_definitions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -186,7 +186,7 @@ pub fn capabilities_json() -> Value {
         },
         "grantableScopes": ["read_library_files", "read_ai_profile", "read_memory", "read_projects", "write_drafts"],
         "hardBlockedScopes": ["read_financial_info", "external_publication"],
-        "mcpTools": ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft", "cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op", "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op"]
+        "mcpTools": ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft", "cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_inspect_submission", "cloak_tm_draft_task_request", "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op", "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op"]
     })
 }
 
@@ -237,7 +237,7 @@ pub async fn handle_mcp_jsonrpc_scoped(
             let tools: Vec<Value> = match allowed_tools {
                 Some(allow) => all_tools.into_iter().filter(|t| {
                     let n = t["name"].as_str().unwrap_or("");
-                    allow.iter().any(|a| a == n) && cloak_core::HERMES_REMOTE_MCP_SAFE_TOOLS.contains(&n)
+                    allow.iter().any(|a| a == n) && cloak_core::is_remote_mcp_safe_tool(n)
                 }).collect(),
                 None => all_tools,
             };
@@ -247,7 +247,7 @@ pub async fn handle_mcp_jsonrpc_scoped(
             let params = req.get("params").cloned().unwrap_or(Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             if let Some(allow) = allowed_tools
-                && (!allow.iter().any(|a| a == name) || !cloak_core::HERMES_REMOTE_MCP_SAFE_TOOLS.contains(&name))
+                && (!allow.iter().any(|a| a == name) || !cloak_core::is_remote_mcp_safe_tool(name))
             {
                 return (rpc_err(id, -32003, format!("Tool '{name}' is not enabled on this Remote MCP Bridge lease."), Some(json!({"code": "remote_mcp_tool_forbidden"}))), 0);
             }
@@ -280,9 +280,10 @@ pub async fn handle_mcp_jsonrpc_scoped(
                     }
                 }
                 n if n.starts_with("cloak_tm_") => {
+                    let is_remote = allowed_tools.is_some();
                     let required_scope = match n {
-                        "cloak_tm_stage_and_check" => ContextPermissionScope::ReadLibraryFiles,
-                        "cloak_tm_propose_action" => ContextPermissionScope::WriteDrafts,
+                        "cloak_tm_stage_and_check" => if is_remote && args.get("inlineContent").is_some() { ContextPermissionScope::WriteDrafts } else { ContextPermissionScope::ReadLibraryFiles },
+                        "cloak_tm_draft_task_request" | "cloak_tm_propose_action" => ContextPermissionScope::WriteDrafts,
                         "cloak_tm_get_task" if args.get("createWorkspace").and_then(Value::as_bool).unwrap_or(false) => ContextPermissionScope::WriteDrafts,
                         _ => ContextPermissionScope::ReadProjects,
                     };
@@ -290,7 +291,22 @@ pub async fn handle_mcp_jsonrpc_scoped(
                         Ok(_) => {
                             let gate = backend.taskmarket_gate();
                             let _guard = match gate { Some(ref g) => Some(g.lock().await), None => None };
-                            dispatch_taskmarket_mcp_tool(&backend.taskmarket_data_dir(), n, &args, Some(app_name), backend.taskmarket_runtime_context())
+                            let mut private_corpus: Vec<(String, String)> = Vec::new();
+                            if matches!(n, "cloak_tm_draft_task_request" | "cloak_tm_stage_and_check") {
+                                for p in backend.read_projects() {
+                                    let body = p.local_notes.trim().to_string();
+                                    if !body.is_empty() { private_corpus.push((format!("Project: {}", p.name), body)); }
+                                }
+                                let mem = backend.read_memory();
+                                if !mem.memory_md.trim().is_empty() { private_corpus.push(("MEMORY.md".into(), mem.memory_md)); }
+                            }
+                            let ctx = cloak_core::TaskmarketMcpContext {
+                                caller_label: Some(app_name.to_string()),
+                                is_remote,
+                                runtime_sync: backend.taskmarket_runtime_context(),
+                                private_corpus,
+                            };
+                            cloak_core::dispatch_taskmarket_mcp_tool_with_context(&backend.taskmarket_data_dir(), n, &args, &ctx)
                                 .await
                                 .map_err(|(st, code, msg)| DoorFailure::new(StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST), code, msg))
                         }
@@ -420,5 +436,104 @@ mod tests {
             c.update_config(cloak_core::TaskmarketConfigPatch { paused: Some(true), ..Default::default() }).unwrap();
         }
         assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"claimTask","taskId":"t2","body":{}}}})).await.get("error").is_some());
+    }
+
+    #[tokio::test]
+    async fn general_local_and_cloud_agent_taskmarket_requester_and_remote_isolation() {
+        let tmp = tempfile::tempdir().unwrap();
+        {
+            let mut c = TaskmarketController::open(tmp.path().to_path_buf()).unwrap();
+            c.update_config(cloak_core::TaskmarketConfigPatch {
+                enabled: Some(true),
+                worker_paused: Some(true),
+                private_terms: Some(vec!["ProjectHelios".into()]),
+                ..Default::default()
+            }).unwrap();
+            c.create_dedicated_wallet().unwrap();
+        }
+        struct CorpusBackend { dir: PathBuf }
+        impl ContextBackend for CorpusBackend {
+            fn check_permission(&self, _: Uuid, _: &str, _: ContextPermissionScope) -> PermissionCheckOutcome { PermissionCheckOutcome::NeedsPrompt }
+            fn prompt_user<'a>(&'a self, _: Uuid, _: &'a str, _: ContextPermissionScope, _: &'a str) -> BoxFuture<'a, ContextPermissionDecision> {
+                Box::pin(async { ContextPermissionDecision { allowed: true, duration: None, allowed_profile_categories: vec![] } })
+            }
+            fn record_grant_and_consume(&self, _: Uuid, _: &str, _: ContextPermissionScope, _: &ContextPermissionDecision) -> Result<Vec<AiProfileCategory>, String> { Ok(vec![]) }
+            fn record_denial(&self, _: Uuid, _: &str, _: ContextPermissionScope, _: &str) {}
+            fn read_profile(&self, _: Option<&[AiProfileCategory]>) -> Vec<AiProfileEntry> { vec![] }
+            fn read_memory(&self) -> ContextMemorySnapshot { ContextMemorySnapshot { user_md: String::new(), memory_md: String::new() } }
+            fn read_projects(&self) -> Vec<ProjectProfile> {
+                vec![ProjectProfile {
+                    id: Uuid::new_v4(), name: "InternalProof".into(), approved_folders: vec![], private_terms: String::new(),
+                    route: cloak_core::ProjectRoutePreference::KeepCurrent, door_model_override: String::new(),
+                    local_notes: "Our proprietary lemma proves zeta zero density bounds using novel spectral sieve weights".into(),
+                    escalation_policy: Default::default(), allowed_providers: vec![], allowed_hosts: vec![],
+                    retention_requirement: Default::default(), max_task_cost_micro_usd: None,
+                    pinned_model_ids: Default::default(), created_at: Utc::now(), updated_at: Utc::now(),
+                }]
+            }
+            fn search_library(&self, _: &str, _: usize) -> Vec<ContextSearchHit> { vec![] }
+            fn taskmarket_data_dir(&self) -> PathBuf { self.dir.clone() }
+        }
+        let b: Arc<dyn ContextBackend> = Arc::new(CorpusBackend { dir: tmp.path().to_path_buf() });
+
+        // 1. Raw unscanned createTask via MCP MUST fail with draft_required!
+        let raw_create = call_mcp(&b, json!({"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"createTask","body":{"description":"raw"},"escrowMicroUsd":1_000_000}}})).await;
+        assert_eq!(raw_create["error"]["data"]["code"], json!("draft_required"));
+
+        // 2. worker_paused blocks ClaimTask while still permitting Requester CreateTask!
+        let blocked_claim = call_mcp(&b, json!({"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"claimTask","taskId":"t-worker","body":{}}}})).await;
+        assert!(blocked_claim.get("error").is_some());
+
+        // 3. Draft catching private_terms + private Project corpus overlap!
+        let dirty_draft = &call_mcp(&b, json!({"jsonrpc":"2.0","id":103,"method":"tools/call","params":{"name":"cloak_tm_draft_task_request","arguments":{
+            "title":"Clean CSV dataset for ProjectHelios",
+            "description":"Note: Our proprietary lemma proves zeta zero density bounds using novel spectral sieve weights in section 3.",
+            "tags":["csv"], "rewardMicroUsd":2_000_000, "checks":[{"kind":"nonEmptyText"}]
+        }}})).await["result"]["structuredContent"];
+        assert_eq!(dirty_draft["readyToPropose"], json!(false));
+        assert!(!dirty_draft["disclosureScan"]["privateTermHits"].as_array().unwrap().is_empty());
+        assert!(!dirty_draft["disclosureScan"]["corpusOverlapHits"].as_array().unwrap().is_empty());
+        let dirty_id = dirty_draft["draft"]["draftId"].as_str().unwrap();
+        let blocked_dirty = call_mcp(&b, json!({"jsonrpc":"2.0","id":104,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"createTask","draftId":dirty_id}}})).await;
+        assert_eq!(blocked_dirty["error"]["data"]["code"], json!("disclosure_blocked"));
+
+        // 4. Clean vetted draft proposes cleanly with publicVisibilityWarning even while worker_paused = true!
+        let clean_draft = &call_mcp(&b, json!({"jsonrpc":"2.0","id":105,"method":"tools/call","params":{"name":"cloak_tm_draft_task_request","arguments":{
+            "title":"Normalize public climate CSV",
+            "description":"Normalize columns to ISO-8601 dates and UTF-8 JSON.",
+            "tags":["csv","json"], "rewardMicroUsd":3_000_000, "checks":[{"kind":"jsonValid"}]
+        }}})).await["result"]["structuredContent"];
+        assert_eq!(clean_draft["readyToPropose"], json!(true));
+        let clean_id = clean_draft["draft"]["draftId"].as_str().unwrap();
+        let proposed = &call_mcp(&b, json!({"jsonrpc":"2.0","id":106,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"createTask","draftId":clean_id,"feeCeilingMicroUsd":5_000}}})).await["result"]["structuredContent"];
+        assert_eq!(proposed["operation"]["phase"], json!("prepared"));
+        assert!(proposed["operation"]["exactEffect"].as_str().unwrap().contains("PUBLIC TASK"));
+
+        // 5. Cloud / Remote agent lease isolation: MUST reject host sourcePath & createWorkspace, MUST allow bounded inlineContent!
+        let allow: Vec<String> = cloak_core::REMOTE_MCP_TASKMARKET_READ_TOOLS.iter().chain(cloak_core::REMOTE_MCP_TASKMARKET_PROPOSE_TOOLS.iter()).map(|s| (*s).to_string()).collect();
+        let call_remote = |body: Value| {
+            let b = Arc::clone(&b);
+            let allow = allow.clone();
+            async move {
+                let (resp, _) = handle_mcp_jsonrpc_scoped(&b, Uuid::new_v4(), "[Remote Agent: Cloud Codex]", body.to_string().as_bytes(), Some(&allow), true).await;
+                serde_json::from_slice::<Value>(&to_bytes(resp.into_body(), 1024 * 1024).await.unwrap()).unwrap()
+            }
+        };
+        let host_file = tmp.path().join("ok.json");
+        std::fs::write(&host_file, "{\"ok\":true}").unwrap();
+        let remote_path_err = call_remote(json!({"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t-cloud","sourcePath":host_file}}})).await;
+        assert_eq!(remote_path_err["error"]["data"]["code"], json!("remote_host_path_forbidden"));
+        let remote_ws_err = call_remote(json!({"jsonrpc":"2.0","id":202,"method":"tools/call","params":{"name":"cloak_tm_get_task","arguments":{"taskId":"t-cloud","createWorkspace":true}}})).await;
+        assert_eq!(remote_ws_err["error"]["data"]["code"], json!("remote_host_path_forbidden"));
+        let remote_att_err = call_remote(json!({"jsonrpc":"2.0","id":203,"method":"tools/call","params":{"name":"cloak_tm_draft_task_request","arguments":{
+            "title":"Remote draft", "description":"Clean brief", "tags":["data"], "rewardMicroUsd":1_000_000,
+            "attachments":[{"fileName":"ok.json","sourcePath":host_file}]
+        }}})).await;
+        assert_eq!(remote_att_err["error"]["data"]["code"], json!("remote_host_path_forbidden"));
+        let remote_inline = &call_remote(json!({"jsonrpc":"2.0","id":204,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{
+            "taskId":"t-cloud", "fileName":"result.json", "inlineContent":"{\"answer\":42}", "checks":[{"kind":"jsonValid"}]
+        }}})).await["result"]["structuredContent"];
+        assert_eq!(remote_inline["readyToPropose"], json!(true));
+        assert_eq!(remote_inline["passedChecks"], json!(true));
     }
 }

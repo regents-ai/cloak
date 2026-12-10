@@ -128,6 +128,7 @@ struct ContextAPIPermissionsAndFMTests {
             "cloak_models_matrix", "cloak_models_adopt_scan", "cloak_sessions_import_scrub",
             "cloak_kv_cache_inspect", "cloak_lora_plan_or_propose", "cloak_speculative_check", "cloak_routines_manage",
             "cloak_tm_status", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions",
+            "cloak_tm_inspect_submission", "cloak_tm_draft_task_request",
             "cloak_tm_stage_and_check", "cloak_tm_propose_action", "cloak_tm_list_ops", "cloak_tm_get_op",
             "cloak_tm_action_queue", "cloak_tm_poll_events", "cloak_tm_reconcile_op",
         ]

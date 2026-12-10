@@ -1039,15 +1039,15 @@ enum ContextMcpCaller {
 fn admit_context_mcp_caller(state: &DoorState, headers: &HeaderMap) -> Result<ContextMcpCaller, DoorFailure> {
     check_browser_origin(headers)?;
     let presented = extract_bearer_or_api_key(headers)?;
-    if presented.starts_with(cloak_core::HERMES_REMOTE_MCP_TOKEN_PREFIX) {
+    if presented.starts_with(cloak_core::REMOTE_MCP_TOKEN_PREFIX) {
         let cfg = state.config();
         if cfg.door_paused { return Err(DoorFailure::connected_apps_paused()); }
         let data_dir = state.context_backend.get().map(|b| b.taskmarket_data_dir()).unwrap_or_else(cloak_core::storage::default_data_dir);
-        let validated = cloak_core::validate_hermes_remote_mcp_token(&data_dir, &presented, cfg.security_profile(), cfg.offline_session_enforced)
+        let validated = cloak_core::validate_remote_mcp_token(&data_dir, &presented, cfg.security_profile(), cfg.offline_session_enforced)
             .ok_or_else(DoorFailure::unauthorized)?;
         return Ok(ContextMcpCaller::Remote {
             lease_id: validated.lease_id,
-            app_name: format!("[Remote Hermes: {}]", validated.label),
+            app_name: format!("[Remote Agent: {}]", validated.label),
             allowed_tools: validated.allowed_tools,
             data_dir,
         });
@@ -1142,7 +1142,7 @@ async fn handle_context_mcp(State(state): State<DoorState>, headers: HeaderMap, 
         ContextMcpCaller::Local { app_id, app_name } => context_api::handle_mcp_jsonrpc(&backend, app_id, &app_name, &bytes).await,
         ContextMcpCaller::Remote { lease_id, app_name, allowed_tools, data_dir } => {
             let (resp, redacted) = context_api::handle_mcp_jsonrpc_scoped(&backend, lease_id, &app_name, &bytes, Some(&allowed_tools), true).await;
-            cloak_core::record_hermes_remote_mcp_call(&data_dir, lease_id, redacted);
+            cloak_core::record_remote_mcp_call(&data_dir, lease_id, redacted);
             resp
         }
     }
@@ -1284,6 +1284,8 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     let declared_tools = if route == DoorRoute::Local {
         cloak_core::extract_declared_tool_names(&outbound_bytes)
     } else { Vec::new() };
+    let header_task_id: Option<String> = headers.get("x-cloak-task-id").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(64).collect());
+    let tm_data_dir: Option<PathBuf> = header_task_id.as_ref().map(|_| state.context_backend.get().map(|b| b.taskmarket_data_dir()).unwrap_or_else(cloak_core::storage::default_data_dir));
     let pricing = Pricing::in_list(&list, &model);
     let mut reservation_id = None;
     let mut open_hold: Option<OpenHold> = None;
@@ -1292,6 +1294,15 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         let perm_rem = admitted.app_id().and_then(|id| state.context_backend.get().and_then(|b| b.active_inference_budget_remaining_micro_usd(id)));
         if perm_rem == Some(0) {
             let err = DoorFailure::new(StatusCode::FORBIDDEN, "permission_budget_exhausted", "This app's temporary permission inference budget has been exhausted.");
+            log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
+            return err.into_http_response(anthropic);
+        }
+        let task_margin_rem = match (header_task_id.as_deref(), tm_data_dir.as_deref()) {
+            (Some(tid), Some(dir)) => cloak_core::check_task_margin_budget(dir, tid, 1).map(|c| (c.allowed, c.remaining_micro_usd, c.reason)),
+            _ => None,
+        };
+        if let Some((false, _, reason)) = task_margin_rem {
+            let err = DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "task_margin_budget_exhausted", reason.unwrap_or_else(|| "Taskmarket worker margin cap reached; switch to Local AI ($0).".into()));
             log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
             return err.into_http_response(anthropic);
         }
@@ -1317,11 +1328,21 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             };
             let policy = g.config.spend_policy.clone();
             let base_cap = spend_cap(&g.spend_ledger.snapshot(Utc::now()), &policy, &admitted);
-            let cap = match (base_cap, perm_rem) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
+            let task_rem = task_margin_rem.map(|(_, rem, _)| rem);
+            let cap = [base_cap, perm_rem, task_rem].into_iter().flatten().min();
             let (capped, hold) = hold::plan(outbound_bytes, pricing, cap);
             if perm_rem.is_some_and(|rem| hold > rem) {
                 drop(g);
                 let err = DoorFailure::new(StatusCode::FORBIDDEN, "permission_budget_exhausted", "This request exceeds the remaining temporary permission inference budget.");
+                log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
+                return err.into_http_response(anthropic);
+            }
+            if let (Some(tid), Some(dir)) = (header_task_id.as_deref(), tm_data_dir.as_deref())
+                && let Some(chk) = cloak_core::check_task_margin_budget(dir, tid, hold)
+                && !chk.allowed
+            {
+                drop(g);
+                let err = DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "task_margin_budget_exhausted", chk.reason.unwrap_or_else(|| "Taskmarket worker margin cap exceeded.".into()));
                 log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
                 return err.into_http_response(anthropic);
             }
@@ -1425,21 +1446,25 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                     _ => {}
                 }
                 if let StreamEvent::Completed { ref usage, cost, .. } = ev {
+                    let mut settled_for_task: u64 = 0;
                     if let Some(res_id) = reservation_id {
                         let mut g = st.lock_inner();
                         if let Some(vc) = cost && let Some(compute_micro_usd) = vc.total_compute_micro_usd() {
                             g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Reported), vc.diem_micro_units(), vc.usd_micro_units());
                             if let Some(ref mut h) = ph { h.settle(compute_micro_usd); }
+                            settled_for_task = compute_micro_usd;
                         } else {
                             let synth = serde_json::to_vec(&json!({"usage": usage.as_ref().map(|u| json!({"prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens}))})).unwrap_or_default();
                             match hold::charge_detailed(&synth, pricing, route) {
                                 hold::ChargeOutcome::Reported { compute_micro_usd, diem_micro_usd, usd_micro_usd } => {
                                     g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Reported), diem_micro_usd, usd_micro_usd);
                                     if let Some(ref mut h) = ph { h.settle(compute_micro_usd); }
+                                    settled_for_task = compute_micro_usd;
                                 }
                                 hold::ChargeOutcome::Estimated { compute_micro_usd } => {
                                     g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Estimated), None, None);
                                     if let Some(ref mut h) = ph { h.settle(compute_micro_usd); }
+                                    settled_for_task = compute_micro_usd;
                                 }
                                 hold::ChargeOutcome::Unknown => {
                                     g.spend_ledger.mark_ambiguous_with_source(res_id, SpendCostSource::Unknown);
@@ -1447,6 +1472,9 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                                 }
                             }
                         }
+                    }
+                    if settled_for_task > 0 && let (Some(tid), Some(dir)) = (header_task_id.as_deref(), tm_data_dir.as_deref()) {
+                        cloak_core::record_task_cloud_spend(dir, tid, settled_for_task, Some(&admitted.name));
                     }
                     st.record_outcome(route, Some(&m_id), None, false);
                     let cache_note = usage.as_ref().and_then(|u| u.cached_prompt_tokens.filter(|&c| c > 0).map(|c| {
@@ -1564,6 +1592,9 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                     if is_unknown { ph.charge_ambiguous(); } else { ph.settle(settled); }
                 } else if settled > 0 && let (Some(app_id), Some(b)) = (admitted.app_id(), state.context_backend.get()) {
                     b.record_inference_spend(app_id, settled);
+                }
+                if settled > 0 && let (Some(tid), Some(dir)) = (header_task_id.as_deref(), tm_data_dir.as_deref()) {
+                    cloak_core::record_task_cloud_spend(dir, tid, settled, Some(&admitted.name));
                 }
             }
             state.record_outcome(route, Some(&model), None, false);
@@ -2272,6 +2303,16 @@ mod tests {
         assert_eq!(r.headers().get("x-cloak-prompt-cache-hit-pct").and_then(|v| v.to_str().ok()), Some("80"));
         let act = state.list_recent_activity();
         assert_eq!(act[0].cached_prompt_tokens, Some(800));
+        // 1b. Worker Margin Guard on X-Cloak-Task-Id blocks over-margin paid cloud calls with HTTP 402!
+        cloak_core::register_task_margin_budget(tmp.path(), "t-door-cap", 1_000, 1_000, Some("Claude Code")).unwrap();
+        cloak_core::record_task_cloud_spend(tmp.path(), "t-door-cap", 100, Some("Claude Code"));
+        let capped = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {local_key}")).header("Content-Type", "application/json")
+            .header("X-Cloak-Task-Id", "t-door-cap")
+            .body(serde_json::to_vec(&json!({"model": "cloak", "messages": [{"role": "user", "content": "hi"}]})).unwrap())
+            .send().await.unwrap();
+        assert_eq!(capped.status(), 402);
+        assert!(capped.text().await.unwrap().contains("task_margin_budget_exhausted"));
         assert!(act[0].summary.contains("800 cached (80%)"));
 
         // 2. Remote MCP token MUST be 403-rejected on LLM endpoints

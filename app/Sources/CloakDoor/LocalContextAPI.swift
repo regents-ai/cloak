@@ -219,7 +219,7 @@ enum LocalContextAPI {
     ) async -> HTTPResponse {
         let syntheticApp = AgentApp(
             id: UUID(uuidString: lease.leaseId) ?? UUID(),
-            name: "[Remote Hermes: \(lease.label)]",
+            name: "[Remote Agent: \(lease.label)]",
             added: .now,
             fingerprint: Data()
         )
@@ -285,7 +285,7 @@ enum LocalContextAPI {
             case "cloak_write_draft":
                 outcome = await writeDraftData(title: (args["title"] as? String) ?? "", content: (args["content"] as? String) ?? "", folderName: args["folder_name"] as? String, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot)
             case let tm where tm.hasPrefix("cloak_tm_"):
-                outcome = await taskmarketToolData(name: tm, args: args, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot)
+                outcome = await taskmarketToolData(name: tm, args: args, isRemote: remoteLease != nil, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot)
             case "cloak_models_matrix", "cloak_models_adopt_scan", "cloak_sessions_import_scrub",
                  "cloak_kv_cache_inspect", "cloak_lora_plan_or_propose", "cloak_speculative_check", "cloak_routines_manage":
                 do {
@@ -327,17 +327,17 @@ enum LocalContextAPI {
         return ["name": name, "description": desc, "inputSchema": schema]
     }
 
-    private static func taskmarketToolData(name: String, args: [String: Any], purpose: String?, endpoint: String, app: AgentApp, pc: PermissionCenter, snapshot: LocalContextSnapshot) async -> Result<[String: Any], APIError> {
+    private static func taskmarketToolData(name: String, args: [String: Any], isRemote: Bool, purpose: String?, endpoint: String, app: AgentApp, pc: PermissionCenter, snapshot: LocalContextSnapshot) async -> Result<[String: Any], APIError> {
         let scope: AgentPermissionScope = switch name {
-        case "cloak_tm_stage_and_check": .readLibraryFiles
-        case "cloak_tm_propose_action": .writeDrafts
+        case "cloak_tm_stage_and_check": (isRemote && args["inlineContent"] != nil) ? .writeDrafts : .readLibraryFiles
+        case "cloak_tm_draft_task_request", "cloak_tm_propose_action": .writeDrafts
         case "cloak_tm_get_task" where (args["createWorkspace"] as? Bool) == true: .writeDrafts
         default: .readProjects
         }
         switch await pc.authorize(appID: app.id, appName: app.name, scope: scope, endpoint: endpoint, purpose: purpose ?? "Taskmarket MCP tool \(name)") {
         case .denied(let c, let m): return .failure(APIError(status: 403, code: c, message: m))
         case .allowed:
-            var payload: [String: Any] = ["name": name, "arguments": args, "callerLabel": app.name]
+            var payload: [String: Any] = ["name": name, "arguments": args, "callerLabel": app.name, "isRemote": isRemote]
             if let dir = snapshot.taskmarketDataDir, !dir.isEmpty { payload["dataDir"] = dir }
             if let prof = snapshot.taskmarketSecurityProfile, !prof.isEmpty { payload["securityProfile"] = prof }
             if let sock = snapshot.taskmarketTorSocketProvider?(), !sock.isEmpty { payload["torSocksUnixPath"] = sock }

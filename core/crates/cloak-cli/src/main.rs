@@ -66,6 +66,8 @@ enum Commands {
     Scrub(ScrubArgs),
     /// Wrap a stdio MCP server behind Cloak's local Privacy Shield and tool policy firewall.
     McpProxy(McpProxyArgs),
+    /// Bridge stdio MCP (JSON-RPC 2.0) to CloakDoor's Streamable HTTP /v1/context/mcp endpoint for any local or remote agent.
+    McpBridge(McpBridgeArgs),
     /// Detect, wire, or unwire local coding agents (Claude Code, Codex, OpenCode, Goose, etc.).
     Agents { #[command(subcommand)] action: AgentsAction },
     /// Index and search local folders with SQLite FTS5 + Obsidian metadata (100% on-device).
@@ -143,6 +145,25 @@ struct McpProxyArgs {
     #[arg(long)] print_config: bool,
     #[arg(long)] server_name: Option<String>,
     #[arg(last = true)] command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+struct McpBridgeArgs {
+    /// Connected app/tool ID (e.g. goose, zed, continue, claude-code) whose owner-only API key is loaded automatically.
+    #[arg(long)] app: Option<String>,
+    /// Target Streamable HTTP MCP URL (defaults to http://127.0.0.1:<port>/v1/context/mcp).
+    #[arg(long)] url: Option<String>,
+    #[arg(long, default_value_t = DEFAULT_DOOR_PORT)] port: u16,
+    /// Explicit bearer token (overrides wired app key; prefer --api-key-env or --app to avoid process-list exposure).
+    #[arg(long)] api_key: Option<String>,
+    /// Environment variable containing the Cloak API key or remote lease token (defaults to CLOAK_API_KEY).
+    #[arg(long)] api_key_env: Option<String>,
+    /// Optional Taskmarket task ID forwarded as X-Cloak-Task-Id for per-task Margin Guard & spend attribution.
+    #[arg(long)] task: Option<String>,
+    /// Optional TaskGrant ID forwarded as X-Cloak-Grant-Id.
+    #[arg(long)] grant: Option<String>,
+    /// Explicitly allow forwarding to a non-loopback HTTPS URL (e.g., Tailscale Serve).
+    #[arg(long)] allow_remote_url: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -362,6 +383,7 @@ fn main() -> ExitCode {
         Commands::Serve(a) => run_cli(|| run_serve(a)),
         Commands::Scrub(a) => run_cli(|| run_scrub(a)),
         Commands::McpProxy(a) => run_cli(|| run_mcp_proxy(a)),
+        Commands::McpBridge(a) => run_cli(|| run_mcp_bridge(a)),
         Commands::Agents { action } => run_cli(|| run_agents(action)),
         Commands::Rag { action } => run_cli(|| run_rag(action)),
         Commands::Vault { action } => run_cli(|| run_vault(action)),
@@ -708,6 +730,41 @@ fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
         Ok(s) => ExitCode::from(s.code().unwrap_or(1).clamp(1, 255) as u8),
         Err(_) => ExitCode::FAILURE,
     })
+}
+
+fn run_mcp_bridge(args: McpBridgeArgs) -> CliRes {
+    let home = storage::user_home_dir().ok_or_else(|| CliErr::fail("cloak mcp-bridge: could not determine home directory"))?;
+    let url = args.url.unwrap_or_else(|| format!("http://127.0.0.1:{}/v1/context/mcp", args.port));
+    let token = args.api_key
+        .or_else(|| args.api_key_env.as_deref().and_then(|k| std::env::var(k).ok()))
+        .or_else(|| std::env::var("CLOAK_API_KEY").ok())
+        .or_else(|| args.app.as_deref().and_then(|id| AgentAutoWirer::wired_api_key(id, &home)))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CliErr::fail("cloak mcp-bridge: no Cloak API key found. Wire the agent with `cloak agents wire <tool>` or set CLOAK_API_KEY."))?;
+    let task_id = args.task.or_else(|| std::env::var("CLOAK_TASK_ID").ok());
+    let grant_id = args.grant.or_else(|| std::env::var("CLOAK_GRANT_ID").ok());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ctx("cloak mcp-bridge: runtime")?;
+    let (stdin, stdout) = (io::stdin(), io::stdout());
+    pump_lines(stdin.lock(), 5 * 1024 * 1024, |line| {
+        let mut out = stdout.lock();
+        match rt.block_on(cloak_core::forward_mcp_jsonrpc_http(&url, &token, line, task_id.as_deref(), grant_id.as_deref(), args.allow_remote_url)) {
+            Ok(Some(resp)) => { let _ = out.write_all(&resp); if !resp.ends_with(b"\n") { let _ = out.write_all(b"\n"); } let _ = out.flush(); }
+            Ok(None) => {}
+            Err(msg) => {
+                let id = serde_json::from_slice::<serde_json::Value>(line).ok().and_then(|v| v.get("id").cloned()).unwrap_or(serde_json::Value::Null);
+                let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": msg}}));
+                let _ = out.flush();
+            }
+        }
+        true
+    }, || {
+        let mut out = stdout.lock();
+        let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": serde_json::Value::Null, "error": {"code": -32600, "message": "MCP JSON-RPC line exceeded 5 MiB limit"}}));
+        let _ = out.flush();
+        true
+    });
+    Ok(ExitCode::SUCCESS)
 }
 
 fn pump_lines<R: BufRead>(mut reader: R, max_bytes: usize, mut on_line: impl FnMut(&[u8]) -> bool, mut on_oversized: impl FnMut() -> bool) {
