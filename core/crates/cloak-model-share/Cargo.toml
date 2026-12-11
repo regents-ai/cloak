@@ -8,6 +8,7 @@ publish = false
 description = "Regents Cloak ModelTorrent-compatible distribution contracts, TUF trust verifier, isolated transfer worker, and crash-safe coordinator"
 
 [dependencies]
+anyhow = "1"
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true

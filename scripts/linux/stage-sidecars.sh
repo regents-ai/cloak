@@ -49,6 +49,8 @@ build_and_stage_rust() {
 
 echo "Staging Regents Cloak Linux binaries (${TARGET_TRIPLE})..."
 build_and_stage_rust "core/Cargo.toml"         "core/target/release/cloak"                "${BIN_DIR}/cloak-${TARGET_TRIPLE}" -p cloak-cli
+# Confined peer-to-peer transfer helper; Tauri installs it beside the app as `/usr/bin/cloak-share-worker`.
+build_and_stage_rust "core/Cargo.toml"         "core/target/release/cloak-share-worker"   "${BIN_DIR}/cloak-share-worker-${TARGET_TRIPLE}" -p cloak-model-share --bin cloak-share-worker
 build_and_stage_rust "guest/near/Cargo.toml"   "guest/near/target/release/cloak-near"     "${CLOUD_BIN_DIR}/cloak-near"
 build_and_stage_rust "guest/sender/Cargo.toml" "guest/sender/target/release/cloak-sender" "${CLOUD_BIN_DIR}/cloak-sender"
 build_and_stage_rust "wallet/Cargo.toml"       "wallet/target/release/cloak-wallet"       "${CLOUD_BIN_DIR}/cloak-wallet" --locked -p cloak-wallet --bin cloak-wallet

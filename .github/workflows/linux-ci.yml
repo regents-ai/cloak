@@ -19,7 +19,8 @@ jobs:
     name: Linux (${{ matrix.arch }}) Rust Core, Engines & Tauri Shell
     # These runners have no OS keyring, so the tests opt in to the owner-only key file by name.
     # The installed-.deb job below runs with a real keyring and without this opt-in.
-    env: { CLOAK_ALLOW_PLAINTEXT_KEYFILE: "1" }
+    # The model-sharing sandbox check also looks up one public name from inside the sandbox.
+    env: { CLOAK_ALLOW_PLAINTEXT_KEYFILE: "1", CLOAK_SHARE_TEST_PUBLIC_DNS: github.com }
     strategy:
       fail-fast: false
       matrix:
@@ -119,6 +120,9 @@ jobs:
           dpkg -L regents-cloak
           ./scripts/linux/verify-installed-linux.sh --report linux-installed-smoke-report.json
           cat linux-installed-smoke-report.json
+      - name: Run the sandbox break-out and transfer checks against the installed cloak-share-worker
+        env: { CLOAK_SHARE_WORKER_BIN: /usr/bin/cloak-share-worker, CLOAK_SHARE_TEST_PUBLIC_DNS: github.com }
+        run: cargo test --manifest-path core/Cargo.toml -p cloak-model-share --test worker_confinement -- --nocapture
       - name: Upload installed-Linux smoke verification report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

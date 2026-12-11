@@ -6,19 +6,24 @@
 //!   dht: None, disable_local_service_discovery: true, .. }` — zero model-payload upload during download.
 //! - `TransferMode::ReadOnlySeed` is a separate session opened only for an already-committed,
 //!   SHA-256-verified artifact under an explicit sharing grant with `enable_upnp_port_forwarding: false`.
+//! - `ReadOnlySeed` reads through `ReadOnlySeedStorage`: files opened read-only, every write refused.
 //! - Public mode rejects loopback/private/link-local peers (`TRN-04`); loopback peers require
 //!   `allow_loopback_peers_for_test: true` strictly in isolated test harnesses.
 
+use std::fs::File;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use bytes::Bytes;
+use librqbit::storage::filesystem::OurFileExt;
+use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
     AddTorrent, AddTorrentOptions, ConnectionOptions, ListenerMode, ListenerOptions, ManagedTorrent,
-    Session, SessionOptions, limits::LimitsConfig,
+    ManagedTorrentShared, Session, SessionOptions, TorrentMetadata, limits::LimitsConfig,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -168,6 +173,85 @@ impl TorrentSessionHandle {
     }
 }
 
+/// Seeding storage over the committed folder: opens each file read-only and refuses every write,
+/// so seeding needs no write right on the folder in any sandbox.
+#[derive(Clone)]
+struct ReadOnlySeedStorageFactory {
+    dir: PathBuf,
+}
+
+impl StorageFactory for ReadOnlySeedStorageFactory {
+    type Storage = ReadOnlySeedStorage;
+
+    fn create(&self, _shared: &ManagedTorrentShared, _metadata: &TorrentMetadata) -> anyhow::Result<ReadOnlySeedStorage> {
+        Ok(ReadOnlySeedStorage { dir: self.dir.clone(), files: Vec::new() })
+    }
+
+    fn clone_box(&self) -> BoxStorageFactory {
+        self.clone().boxed()
+    }
+}
+
+struct ReadOnlySeedStorage {
+    dir: PathBuf,
+    /// One entry per torrent file; `None` for BEP 47 padding files, which have no data on disk.
+    files: Vec<Option<Arc<File>>>,
+}
+
+impl ReadOnlySeedStorage {
+    fn file(&self, file_id: usize) -> anyhow::Result<&File> {
+        self.files.get(file_id).and_then(Option::as_deref).with_context(|| format!("no seed file with id {file_id}"))
+    }
+}
+
+fn refuse_seed_write() -> anyhow::Result<()> {
+    anyhow::bail!("the seed storage is read-only")
+}
+
+impl TorrentStorage for ReadOnlySeedStorage {
+    fn init(&mut self, _shared: &ManagedTorrentShared, metadata: &TorrentMetadata) -> anyhow::Result<()> {
+        self.files = metadata
+            .file_infos
+            .iter()
+            .map(|info| {
+                if info.attrs.padding {
+                    return Ok(None);
+                }
+                let path = self.dir.join(&info.relative_filename);
+                let file = File::open(&path).with_context(|| format!("error opening seed file {path:?} read-only"))?;
+                Ok(Some(Arc::new(file)))
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok(())
+    }
+
+    fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
+        self.file(file_id)?.pread_exact(offset, buf)
+    }
+
+    fn pwrite_all(&self, _file_id: usize, _offset: u64, _buf: &[u8]) -> anyhow::Result<()> {
+        refuse_seed_write()
+    }
+
+    fn remove_file(&self, _file_id: usize, _filename: &Path) -> anyhow::Result<()> {
+        refuse_seed_write()
+    }
+
+    fn remove_directory_if_empty(&self, _path: &Path) -> anyhow::Result<()> {
+        refuse_seed_write()
+    }
+
+    fn ensure_file_length(&self, file_id: usize, length: u64) -> anyhow::Result<()> {
+        let actual = self.file(file_id)?.metadata()?.len();
+        anyhow::ensure!(actual == length, "seed file {file_id} is {actual} bytes, not {length}, and the seed storage is read-only");
+        Ok(())
+    }
+
+    fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
+        Ok(Box::new(Self { dir: self.dir.clone(), files: self.files.clone() }))
+    }
+}
+
 pub struct RqbitTransport;
 
 impl RqbitTransport {
@@ -249,12 +333,17 @@ impl RqbitTransport {
         .await
         .map_err(|e| TransportError::Engine(format!("session init failed: {e:#}")))?;
 
+        let storage_factory = match spec.mode {
+            TransferMode::DownloadNoUpload => None,
+            TransferMode::ReadOnlySeed => Some(ReadOnlySeedStorageFactory { dir: spec.target_dir.clone() }.boxed()),
+        };
         let add_opts = AddTorrentOptions {
             overwrite: true,
             output_folder: Some(spec.target_dir.to_string_lossy().into_owned()),
             disable_trackers,
             initial_peers: (!spec.initial_peers.is_empty()).then_some(spec.initial_peers),
             trackers: (!spec.approved_trackers.is_empty()).then_some(spec.approved_trackers),
+            storage_factory,
             ..Default::default()
         };
 

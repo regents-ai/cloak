@@ -17,7 +17,7 @@ fail() { echo "[FAIL] $*" >&2; exit 1; }
 log()  { echo "[verify-linux] $*"; }
 
 log "1. Verifying installed .deb package layout..."
-for exe in /usr/bin/regents-cloak /usr/bin/cloak; do [[ -x "${exe}" ]] || fail "${exe} missing or not executable"; done
+for exe in /usr/bin/regents-cloak /usr/bin/cloak /usr/bin/cloak-share-worker; do [[ -x "${exe}" ]] || fail "${exe} missing or not executable"; done
 for cfg in /etc/apparmor.d/regents-cloak /usr/share/polkit-1/actions/sh.regents.cloak.policy; do [[ -f "${cfg}" ]] || fail "${cfg} missing"; done
 grep -q 'sh.regents.cloak.reveal-key' /usr/share/polkit-1/actions/sh.regents.cloak.policy || fail "Polkit policy missing reveal-key"
 grep -q 'auth_self' /usr/share/polkit-1/actions/sh.regents.cloak.policy || fail "Polkit policy missing auth_self"
@@ -26,7 +26,7 @@ grep -q 'auth_self' /usr/share/polkit-1/actions/sh.regents.cloak.policy || fail 
 MAX_GLIBC="$(python3 -c '
 import re, subprocess
 vers = []
-for b in ("/usr/bin/regents-cloak", "/usr/bin/cloak"):
+for b in ("/usr/bin/regents-cloak", "/usr/bin/cloak", "/usr/bin/cloak-share-worker"):
     out = subprocess.check_output(["objdump", "-T", b], text=True, errors="ignore")
     vers.extend(tuple(map(int, m.groups())) for m in re.finditer(r"GLIBC_(\d+)\.(\d+)", out))
 top = max(vers) if vers else (0, 0)
@@ -72,6 +72,27 @@ export TEST_HOME="${WORK_ROOT}/home" TEST_RUNTIME="${WORK_ROOT}/runtime" TEST_CO
        TEST_DATA="${WORK_ROOT}/data" TEST_CACHE="${WORK_ROOT}/cache" TEST_LOG_DIR="${WORK_ROOT}/logs"
 mkdir -p "${TEST_HOME}" "${TEST_RUNTIME}" "${TEST_CONFIG}" "${TEST_DATA}" "${TEST_CACHE}" "${TEST_LOG_DIR}"
 chmod 700 "${TEST_RUNTIME}"
+
+# The installed app must find its peer-to-peer transfer helper and report it confined on this kernel.
+SHARE_JSON="$(/usr/bin/cloak models share-status --json --data-dir "${WORK_ROOT}/share-data")"
+python3 -c '
+import json, sys
+s = json.loads(sys.argv[1])
+assert s["workerBinaryAvailable"] is True, f"installed app cannot find cloak-share-worker: {s}"
+posture = s["posture"]
+assert posture["sandboxEnforced"] is True, f"model-sharing helper is not confined here: {posture}"
+' "${SHARE_JSON}" || fail "Model-sharing helper check failed: ${SHARE_JSON}"
+log "Model sharing: helper found, confinement $(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["posture"]["sandboxMode"])' "${SHARE_JSON}")"
+
+# The AppImage must carry the same helper, byte for byte, as the installed package.
+if [[ -n "${APPIMAGE_PATH}" && -f "${APPIMAGE_PATH}" ]]; then
+  APPIMAGE_PATH="$(realpath "${APPIMAGE_PATH}")"
+  chmod +x "${APPIMAGE_PATH}"
+  (cd "${WORK_ROOT}" && "${APPIMAGE_PATH}" --appimage-extract usr/bin/cloak-share-worker >/dev/null)
+  [[ -x "${WORK_ROOT}/squashfs-root/usr/bin/cloak-share-worker" ]] || fail "AppImage is missing usr/bin/cloak-share-worker"
+  cmp -s /usr/bin/cloak-share-worker "${WORK_ROOT}/squashfs-root/usr/bin/cloak-share-worker" || fail "AppImage cloak-share-worker differs from the installed one"
+  log "AppImage carries the same cloak-share-worker as the installed package"
+fi
 
 INNER_SCRIPT="${WORK_ROOT}/run-in-session.sh"
 cat > "${INNER_SCRIPT}" <<'EOF'
@@ -171,9 +192,9 @@ fi
 
 python3 - "${REPORT_PATH}" "${RESOURCE_ROOT}" "${TOR_VER}" "${MAX_GLIBC}" "${SECRET_SERVICE_OK}" \
   "${APPARMOR_PROFILE_LOADED}" "${HOST_BWRAP_OK}" "${HOST_BWRAP_DETAIL}" "${DIR_MODE}" "${SOCK_MODE}" \
-  "${STATUS_JSON}" "${DOCTOR_JSON}" "${APPIMAGE_OK}" "${APPIMAGE_DOCTOR_JSON}" <<'PY'
+  "${STATUS_JSON}" "${DOCTOR_JSON}" "${APPIMAGE_OK}" "${APPIMAGE_DOCTOR_JSON}" "${SHARE_JSON}" <<'PY'
 import json, sys
-p, root, tor, glibc, sec, aa, bw_ok, bw_d, dm, sm, st, doc, ai_ok, ai_doc = sys.argv[1:]
+p, root, tor, glibc, sec, aa, bw_ok, bw_d, dm, sm, st, doc, ai_ok, ai_doc, share = sys.argv[1:]
 with open(p, "w", encoding="utf-8") as fh:
     json.dump({
         "passed": True, "resourceRoot": root, "bundledTorVersion": tor, "maxGlibcVersion": glibc,
@@ -181,12 +202,13 @@ with open(p, "w", encoding="utf-8") as fh:
         "secretServicePingPassed": sec == "true", "controlDirMode": dm, "controlSockMode": sm,
         "debStatus": json.loads(st), "debDoctor": json.loads(doc), "staleSocketRecoveryPassed": True,
         "kill9OrphanCount": 0, "appImageSmoke": ai_ok, "appImageDoctor": None if ai_doc == "null" else json.loads(ai_doc),
+        "modelShare": {k: json.loads(share)[k] for k in ("posture", "workerBinaryAvailable")},
     }, fh, indent=2)
 print(f"Wrote verification report to {p}")
 PY
 EOF
 
 chmod +x "${INNER_SCRIPT}"
-export APPIMAGE_PATH REPORT_PATH RESOURCE_ROOT TOR_VER MAX_GLIBC WORK_ROOT APPARMOR_PROFILE_LOADED HOST_BWRAP_OK HOST_BWRAP_DETAIL
+export APPIMAGE_PATH REPORT_PATH RESOURCE_ROOT TOR_VER MAX_GLIBC WORK_ROOT APPARMOR_PROFILE_LOADED HOST_BWRAP_OK HOST_BWRAP_DETAIL SHARE_JSON
 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" "${INNER_SCRIPT}"
 log "ALL real-Linux installed runtime checks PASSED."

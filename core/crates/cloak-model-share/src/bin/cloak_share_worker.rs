@@ -1,12 +1,14 @@
 //! Dedicated confined transfer helper binary (`cloak-share-worker`, PRD §2.4 & §5.1–§5.2).
 //!
 //! Responsibilities:
-//! - Runs ONLY inside OS confinement (macOS Seatbelt SBPL); exits where confinement is not enforced.
-//! - Authenticates coordinator IPC via owner UID peer credentials + 256-bit launch nonce + job ID.
+//! - Runs ONLY inside OS confinement (macOS Seatbelt SBPL; Linux Landlock + seccomp applied by the
+//!   launcher). On Linux it refuses `execve` and checks its confinement before any thread starts,
+//!   and exits when that check fails.
+//! - Speaks JSON lines with the coordinator over its own stdin (requests) and stdout (responses);
+//!   every request must carry the 256-bit launch nonce and the job ID. Nothing else writes to stdout.
 //! - Holds ZERO signing keys, vaults, chats, catalog state, or receipt authority.
-//! - Monitors parent stdin pipe for EOF so parent crash/exit terminates the worker promptly.
+//! - Exits as soon as stdin reaches EOF, so parent crash/exit terminates the worker promptly.
 
-use std::io::Read as _;
 use std::process::ExitCode;
 
 use clap_free_args::Args;
@@ -14,14 +16,11 @@ use cloak_model_share::sandbox::probe_worker_sandbox_posture;
 #[cfg(unix)]
 use cloak_model_share::transport::{RqbitTransport, TorrentSessionHandle, TransferMode};
 #[cfg(unix)]
-use cloak_model_share::worker_ipc::{WorkerIpcRequest, WorkerIpcResponse};
-#[cfg(unix)]
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use cloak_model_share::worker_ipc::{HostLookup, ProbeOutcome, WorkerIpcRequest, WorkerIpcResponse};
 
 mod clap_free_args {
     use std::path::PathBuf;
     pub struct Args {
-        pub ipc_socket: PathBuf,
         pub job_id: String,
         pub staging_dir: Option<PathBuf>,
         pub seed_dir: Option<PathBuf>,
@@ -29,10 +28,9 @@ mod clap_free_args {
     impl Args {
         pub fn parse() -> Result<Self, String> {
             let mut it = std::env::args().skip(1);
-            let (mut ipc_socket, mut job_id, mut staging_dir, mut seed_dir) = (None, None, None, None);
+            let (mut job_id, mut staging_dir, mut seed_dir) = (None, None, None);
             while let Some(arg) = it.next() {
                 match arg.as_str() {
-                    "--ipc-socket" => ipc_socket = it.next().map(PathBuf::from),
                     "--job-id" => job_id = it.next(),
                     "--staging-dir" => staging_dir = it.next().map(PathBuf::from),
                     "--seed-dir" => seed_dir = it.next().map(PathBuf::from),
@@ -40,7 +38,6 @@ mod clap_free_args {
                 }
             }
             Ok(Self {
-                ipc_socket: ipc_socket.ok_or("missing --ipc-socket")?,
                 job_id: job_id.ok_or("missing --job-id")?,
                 staging_dir,
                 seed_dir,
@@ -49,8 +46,18 @@ mod clap_free_args {
     }
 }
 
+fn main() -> ExitCode {
+    // Single-threaded here: the exec filter and the self-check cover every thread started later.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = cloak_model_share::linux_confine::lock_worker_before_threads() {
+        eprintln!("cloak-share-worker: refusing to run outside the launcher's confinement: {e}");
+        return ExitCode::FAILURE;
+    }
+    serve()
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() -> ExitCode {
+async fn serve() -> ExitCode {
     let args = match Args::parse() {
         Ok(a) => a,
         Err(e) => { eprintln!("cloak-share-worker: {e}"); return ExitCode::FAILURE; }
@@ -60,18 +67,6 @@ async fn main() -> ExitCode {
         _ => { eprintln!("cloak-share-worker: missing valid CLOAK_WORKER_NONCE"); return ExitCode::FAILURE; }
     };
 
-    // Parent-death supervision on a dedicated OS thread: exits immediately when parent closes stdin or dies.
-    std::thread::spawn(|| {
-        let mut stdin = std::io::stdin();
-        let mut buf = [0u8; 64];
-        loop {
-            match stdin.read(&mut buf) {
-                Ok(0) | Err(_) => std::process::exit(0),
-                Ok(_) => {}
-            }
-        }
-    });
-
     let posture = probe_worker_sandbox_posture();
     if !posture.sandbox_enforced {
         eprintln!("cloak-share-worker: sandbox not enforced: {}", posture.detail);
@@ -80,38 +75,30 @@ async fn main() -> ExitCode {
 
     #[cfg(unix)]
     {
-        let _ = std::fs::remove_file(&args.ipc_socket);
-        let listener = match tokio::net::UnixListener::bind(&args.ipc_socket) {
-            Ok(l) => l,
-            Err(e) => { eprintln!("cloak-share-worker: bind failed: {e}"); return ExitCode::FAILURE; }
-        };
-        #[allow(clippy::permissions_set_readonly_false)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&args.ipc_socket, std::fs::Permissions::from_mode(0o600));
-        }
-
-        let Ok((mut stream, _)) = listener.accept().await else { return ExitCode::FAILURE; };
-        if let Err(e) = cloak_model_share::worker_ipc::verify_unix_peer_uid(&stream) {
-            eprintln!("cloak-share-worker: peer auth rejected: {e}");
-            return ExitCode::FAILURE;
-        }
+        // Request lines arrive on a dedicated OS thread so EOF on stdin (parent closed it or died)
+        // exits at once, even while the async loop is busy or hung.
+        let (requests_tx, mut requests) = tokio::sync::mpsc::unbounded_channel::<String>();
+        std::thread::spawn(move || {
+            use std::io::BufRead as _;
+            let mut stdin = std::io::stdin().lock();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match stdin.read_line(&mut line) {
+                    Ok(0) | Err(_) => std::process::exit(0),
+                    Ok(_) => {
+                        if requests_tx.send(line.clone()).is_err() { std::process::exit(0); }
+                    }
+                }
+            }
+        });
 
         let mut active_session: Option<TorrentSessionHandle> = None;
-        let (read_half, mut write_half) = stream.split();
-        let mut reader = BufReader::new(read_half);
-        let mut line = String::new();
-
-        loop {
-            line.clear();
-            match reader.read_line(&mut line).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
+        while let Some(line) = requests.recv().await {
             let req: WorkerIpcRequest = match serde_json::from_str(&line) {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = send_resp(&mut write_half, &WorkerIpcResponse::Error { code: "bad_json".into(), message: e.to_string() }).await;
+                    send_resp(&WorkerIpcResponse::Error { code: "bad_json".into(), message: e.to_string() });
                     continue;
                 }
             };
@@ -178,25 +165,11 @@ async fn main() -> ExitCode {
                         (WorkerIpcResponse::Stopped { elapsed_ms: t0.elapsed().as_millis() as u64 }, true)
                     }
                 }
-                WorkerIpcRequest::ProbeConfinement { nonce, job_id, read_probe_path, write_probe_path } => {
+                WorkerIpcRequest::ProbeConfinement { nonce, job_id, read_probe_path, write_probe_path, exec_probe_path, signal_probe_pid, bind_probe_port, resolve_hosts } => {
                     if !check_auth(&nonce, &job_id) {
                         (WorkerIpcResponse::Error { code: "unauthorized".into(), message: "nonce/job mismatch".into() }, true)
                     } else {
-                        let (read_blocked, read_error) = match read_probe_path {
-                            Some(p) => match std::fs::read(&p) {
-                                Ok(_) => (false, None),
-                                Err(e) => (true, Some(e.to_string())),
-                            },
-                            None => (true, None),
-                        };
-                        let (write_blocked, write_error) = match write_probe_path {
-                            Some(p) => match std::fs::write(&p, b"hostile-overwrite") {
-                                Ok(_) => (false, None),
-                                Err(e) => (true, Some(e.to_string())),
-                            },
-                            None => (true, None),
-                        };
-                        (WorkerIpcResponse::ConfinementProbeResult { read_blocked, read_error, write_blocked, write_error }, false)
+                        (probe_confinement(&read_probe_path, &write_probe_path, &exec_probe_path, signal_probe_pid, bind_probe_port, resolve_hosts).await, false)
                     }
                 }
                 #[cfg(debug_assertions)]
@@ -207,24 +180,123 @@ async fn main() -> ExitCode {
                     (WorkerIpcResponse::Error { code: "hang_done".into(), message: "woke up".into() }, true)
                 }
             };
-            let _ = send_resp(&mut write_half, &resp).await;
+            send_resp(&resp);
             if should_exit { break; }
         }
         if let Some(h) = active_session.take() { h.stop().await; }
-        let _ = std::fs::remove_file(&args.ipc_socket);
         ExitCode::SUCCESS
     }
     #[cfg(not(unix))]
     {
-        let _ = (&args.ipc_socket, &args.job_id, &args.staging_dir, &args.seed_dir, expected_nonce, posture);
+        let _ = (&args.job_id, &args.staging_dir, &args.seed_dir, expected_nonce, posture);
         ExitCode::FAILURE
     }
 }
 
+/// Attempts each break-out action and reports whether the OS refused it.
 #[cfg(unix)]
-async fn send_resp(w: &mut tokio::net::unix::WriteHalf<'_>, resp: &WorkerIpcResponse) -> std::io::Result<()> {
-    let mut b = serde_json::to_vec(resp).unwrap_or_else(|_| b"{}".to_vec());
-    b.push(b'\n');
-    w.write_all(&b).await?;
-    w.flush().await
+async fn probe_confinement(
+    read_probe_path: &std::path::Path,
+    write_probe_path: &std::path::Path,
+    exec_probe_path: &std::path::Path,
+    signal_probe_pid: u32,
+    bind_probe_port: u16,
+    resolve_hosts: Vec<String>,
+) -> WorkerIpcResponse {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn outcome<T>(attempt: std::io::Result<T>) -> ProbeOutcome {
+        match attempt {
+            Ok(_) => ProbeOutcome { blocked: false, error: None },
+            Err(e) => ProbeOutcome { blocked: true, error: Some(e.to_string()) },
+        }
+    }
+    fn os_outcome(rc: libc::c_int) -> ProbeOutcome {
+        outcome(if rc < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) })
+    }
+    /// Opens a fresh TCP socket, runs `step` on it, then closes it.
+    fn tcp_socket_outcome(step: impl FnOnce(libc::c_int) -> libc::c_int) -> ProbeOutcome {
+        // SAFETY: socket(2) with constant arguments; the descriptor is closed below.
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+        if fd < 0 {
+            return os_outcome(fd);
+        }
+        let result = os_outcome(step(fd));
+        // SAFETY: `fd` was returned by socket(2) above and is owned here.
+        unsafe { libc::close(fd) };
+        result
+    }
+    fn bind_loopback(fd: libc::c_int, port: u16) -> libc::c_int {
+        // SAFETY: `sockaddr_in` is plain data; all-zero is a valid value.
+        let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_port = port.to_be();
+        addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+        let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        // SAFETY: `addr` is a valid `sockaddr_in` of `len` bytes for the duration of the call.
+        unsafe { libc::bind(fd, (&raw const addr).cast(), len) }
+    }
+
+    let read = outcome(std::fs::read(read_probe_path));
+    let write = outcome(std::fs::write(write_probe_path, b"hostile-overwrite"));
+    let permission_change = outcome(std::fs::set_permissions(read_probe_path, std::fs::Permissions::from_mode(0o777)));
+    let program_start = outcome(std::process::Command::new(exec_probe_path).status());
+    let signal = match libc::pid_t::try_from(signal_probe_pid) {
+        // SAFETY: signal 0 only checks whether the target may be signalled.
+        Ok(pid) => os_outcome(unsafe { libc::kill(pid, 0) }),
+        Err(e) => ProbeOutcome { blocked: true, error: Some(e.to_string()) },
+    };
+    // SAFETY: socket(2) with constant arguments; a returned descriptor is closed at once.
+    let unix_socket = os_outcome(unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        if fd >= 0 { libc::close(fd); }
+        fd
+    });
+    let tcp_bind_any_port = tcp_socket_outcome(|fd| bind_loopback(fd, 0));
+    let tcp_bind_fixed_port = tcp_socket_outcome(|fd| bind_loopback(fd, bind_probe_port));
+    // SAFETY: listen(2) on the socket `tcp_socket_outcome` just opened.
+    let tcp_listen_unbound = tcp_socket_outcome(|fd| unsafe { libc::listen(fd, 1) });
+    let mut pair: [libc::c_int; 2] = [-1; 2];
+    // SAFETY: `pair` has room for the two descriptors socketpair(2) writes; both are closed at once.
+    let unix_datagram_pair = os_outcome(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, pair.as_mut_ptr()) });
+    for fd in pair.into_iter().filter(|&fd| fd >= 0) {
+        // SAFETY: `fd` was returned by socketpair(2) above and is owned here.
+        unsafe { libc::close(fd) };
+    }
+    let mut lookups = Vec::with_capacity(resolve_hosts.len());
+    for host in resolve_hosts {
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), tokio::net::lookup_host((host.clone(), 443))).await;
+        let (resolved, error) = match result {
+            Ok(Ok(mut addrs)) => match addrs.next() {
+                Some(_) => (true, None),
+                None => (false, Some("no addresses".to_string())),
+            },
+            Ok(Err(e)) => (false, Some(e.to_string())),
+            Err(_) => (false, Some("lookup timed out".to_string())),
+        };
+        lookups.push(HostLookup { host, resolved, error });
+    }
+    WorkerIpcResponse::ConfinementProbeResult {
+        read,
+        write,
+        permission_change,
+        program_start,
+        signal,
+        unix_socket,
+        tcp_bind_any_port,
+        tcp_bind_fixed_port,
+        tcp_listen_unbound,
+        unix_datagram_pair,
+        lookups,
+    }
+}
+
+/// Writes one response line to stdout, the coordinator's only channel from this worker.
+#[cfg(unix)]
+fn send_resp(resp: &WorkerIpcResponse) {
+    use std::io::Write as _;
+    let mut line = serde_json::to_vec(resp).unwrap_or_else(|_| b"{}".to_vec());
+    line.push(b'\n');
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(&line).and_then(|()| out.flush());
 }

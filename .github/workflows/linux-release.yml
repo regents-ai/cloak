@@ -78,6 +78,7 @@ jobs:
             APPDIR="src-tauri/target/release/bundle/appimage/Regents Cloak.AppDir"
             cp -af src-tauri/target/cloud-binaries/. "${APPDIR}/usr/lib/Regents Cloak/binaries/"
             cp -af src-tauri/target/llama-runtime/. "${APPDIR}/usr/lib/Regents Cloak/llama-runtime/"
+            cp -af src-tauri/binaries/cloak-share-worker-x86_64-unknown-linux-gnu "${APPDIR}/usr/bin/cloak-share-worker"
             if [[ -f src-tauri/target/cloud-binaries/cloak-zcash-wallet ]]; then
               cmp -s src-tauri/target/cloud-binaries/cloak-zcash-wallet "${APPDIR}/usr/lib/Regents Cloak/binaries/cloak-zcash-wallet"
             fi
@@ -89,6 +90,9 @@ jobs:
             if [[ ! -f "${OUT_APPIMAGE}" ]]; then mv -f ./*.AppImage "${OUT_APPIMAGE}"; fi
           fi
           find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
+          # Every package must carry the confined peer-to-peer transfer helper.
+          [[ "$(dpkg -c src-tauri/target/release/bundle/deb/*.deb | grep -c ' \./usr/bin/cloak-share-worker$')" -eq 1 ]]
+          [[ "$(rpm -qlp src-tauri/target/release/bundle/rpm/*.rpm | grep -cx '/usr/bin/cloak-share-worker')" -eq 1 ]]
       - name: Install .deb and run real-Linux runtime verification (glibc <= 2.39, D-Bus, keyring, AppArmor, kill -9)
         run: |
           DEB_FILE="$(ls windows/src-tauri/target/release/bundle/deb/*.deb | head -n 1)"
@@ -101,6 +105,11 @@ jobs:
           fi
           ./scripts/linux/verify-installed-linux.sh "${EXTRA_ARGS[@]}" --report "linux-release-${{ matrix.arch }}-report.json"
           cat "linux-release-${{ matrix.arch }}-report.json"
+      - name: Run the sandbox break-out and transfer checks against the installed cloak-share-worker
+        env:
+          CLOAK_SHARE_WORKER_BIN: /usr/bin/cloak-share-worker
+          CLOAK_SHARE_TEST_PUBLIC_DNS: github.com
+        run: cargo test --manifest-path core/Cargo.toml -p cloak-model-share --test worker_confinement -- --nocapture
       - name: Collect bundles and compute SHA256SUMS
         run: |
           mkdir -p release-out

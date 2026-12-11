@@ -33,7 +33,7 @@ use crate::transport::{
 };
 use crate::worker_ipc::{
     WorkerClientHandle, WorkerIpcRequest, WorkerIpcResponse, WorkerLaunchConfig,
-    launch_confined_worker, owner_only_ipc_runtime_dir, resolve_share_worker_binary,
+    launch_confined_worker, resolve_share_worker_binary,
 };
 
 const MAX_RETAINED_TERMINAL_STATUSES: usize = 24;
@@ -391,11 +391,9 @@ impl ShareRuntimeManager {
     ) -> Result<CommittedInstallRecord, String> {
         let worker_bin = resolve_share_worker_binary(std::env::current_exe().ok().as_deref())
             .ok_or_else(|| "cloak-share-worker binary not found (build core --bin cloak-share-worker)".to_string())?;
-        let runtime_dir = owner_only_ipc_runtime_dir().map_err(|e| e.to_string())?;
         let mut handle = launch_confined_worker(WorkerLaunchConfig {
             worker_bin,
             job_id: job_id.to_string(),
-            runtime_dir,
             writable_staging_dir: Some(staging_dir.to_path_buf()),
             readonly_seed_dir: None,
         })
@@ -536,11 +534,9 @@ impl ShareRuntimeManager {
         }
 
         let share_id = format!("seed-{}", Uuid::new_v4().simple());
-        let runtime_dir = owner_only_ipc_runtime_dir().map_err(|e| e.to_string())?;
         let mut handle = launch_confined_worker(WorkerLaunchConfig {
             worker_bin,
             job_id: share_id.clone(),
-            runtime_dir,
             writable_staging_dir: None,
             readonly_seed_dir: Some(inst.payload_dir.clone()),
         })
@@ -801,16 +797,9 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn state_machine_invariants_anon_cloud_stops_https_clean_stop_and_short_ipc_dir() {
+    async fn state_machine_invariants_anon_cloud_stops_https_and_clean_stop() {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = Arc::new(ShareRuntimeManager::default());
-
-        #[cfg(unix)]
-        {
-            let ipc_dir = owner_only_ipc_runtime_dir().unwrap();
-            let sock_len = ipc_dir.join("s-0123456789.sock").to_string_lossy().len();
-            assert!(sock_len < 96, "Unix socket path must be < 96 bytes (got {sock_len})");
-        }
 
         let cancel_https = Arc::new(AtomicBool::new(false));
         let cancel_p2p = Arc::new(AtomicBool::new(false));

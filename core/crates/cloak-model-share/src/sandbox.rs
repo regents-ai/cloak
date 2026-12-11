@@ -2,10 +2,20 @@
 //!
 //! Security contract:
 //! - Unsupported confinement disables P2P fail-closed (no in-process or unsandboxed fallback).
-//! - macOS uses a strict Seatbelt SBPL profile confining writes exclusively to the job staging
-//!   directory (or zero writes in read-only seed mode) and denying unrelated home/user reads.
-//! - Linux keeps P2P disabled fail-closed: Landlock confines only the calling thread, so the
-//!   multi-threaded worker cannot confine itself after start; the launcher must apply it before exec.
+//! - The launcher talks to the worker only over the worker's stdin/stdout pipes; the worker opens no
+//!   control socket of its own. Closing stdin ends the worker (parent-death supervision).
+//! - macOS uses a strict Seatbelt SBPL profile, passed inline to `sandbox-exec -p`, confining writes
+//!   exclusively to the job staging directory (or zero writes in read-only seed mode) and denying
+//!   unrelated home/user reads.
+//! - Linux confinement is applied by the launcher between `fork` and `exec` (`linux_confine`): Landlock
+//!   ABI v4 limits the filesystem to the worker binary, the ELF loader, read-only system libraries,
+//!   resolver files and CA bundle, and the job folder, and allows TCP bind only to a kernel-assigned
+//!   port in seed mode; a seccomp filter refuses UNIX and other non-IP sockets, socket pairs other
+//!   than stream pairs, `listen`/`accept` in download mode, process creation, signals to other
+//!   processes, SysV/POSIX IPC, keyrings, memory-only files, io_uring, and permission, owner, extended
+//!   attribute and timestamp changes. Before starting any thread the worker also refuses `execve` and
+//!   checks that it is confined, so a worker started outside the launcher does not serve. A kernel
+//!   without Landlock ABI v4 (Linux 6.7) reports P2P off and the launcher refuses to start the worker.
 //! - Windows separates AppContainer/restricted-token filesystem authority from Job Object lifetime;
 //!   a Job Object alone is never reported as filesystem confinement.
 
@@ -33,9 +43,7 @@ pub struct SandboxConfig {
     pub writable_staging_dir: Option<PathBuf>,
     /// Explicitly authorized read-only committed payload directory (seed mode only).
     pub readonly_seed_dir: Option<PathBuf>,
-    /// Owner-only IPC socket path inside the coordinator runtime directory.
-    pub ipc_socket_path: PathBuf,
-    /// Optional binary path of the worker executable itself (needed for dynamic loader read access).
+    /// Canonical path of the worker executable itself (the only program the sandbox may execute).
     pub worker_exe_path: PathBuf,
 }
 
@@ -47,18 +55,12 @@ fn sbpl_escape(path: &Path) -> String {
 /// Generates a minimal fail-closed macOS Seatbelt (SBPL) profile for `cloak-share-worker`.
 /// Denies arbitrary filesystem reads/writes, process forks/execs, and unrelated user data.
 pub fn build_macos_seatbelt_profile(cfg: &SandboxConfig) -> String {
-    let sock_dir = cfg.ipc_socket_path.parent().unwrap_or_else(|| Path::new("/tmp"));
     let exe_esc = sbpl_escape(&cfg.worker_exe_path);
-    let sock_dir_canon = std::fs::canonicalize(sock_dir).unwrap_or_else(|_| sock_dir.to_path_buf());
-    let sock_canon = cfg.ipc_socket_path.file_name().map(|n| sock_dir_canon.join(n)).unwrap_or_else(|| cfg.ipc_socket_path.clone());
-    let sock_esc = sock_canon.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-    let sock_dir_esc = sock_dir_canon.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
 
     let mut rules = String::from("(version 1)\n(deny default)\n(import \"system.sb\")\n");
     rules.push_str(&format!("(allow process-exec (literal \"{exe_esc}\"))\n"));
     rules.push_str("(allow file-read-metadata)\n");
     rules.push_str(&format!("(allow file-read* (literal \"{exe_esc}\"))\n"));
-    rules.push_str(&format!("(allow file-read* file-write* (literal \"{sock_esc}\") (subpath \"{sock_dir_esc}\"))\n"));
     if let Some(stage) = &cfg.writable_staging_dir {
         let s = sbpl_escape(stage);
         rules.push_str(&format!("(allow file-read* file-write* (subpath \"{s}\"))\n"));
@@ -67,9 +69,30 @@ pub fn build_macos_seatbelt_profile(cfg: &SandboxConfig) -> String {
         let s = sbpl_escape(seed);
         rules.push_str(&format!("(allow file-read* (subpath \"{s}\"))\n"));
     }
-    // Network sockets (TCP/UDP for P2P + Unix domain socket for coordinator IPC).
+    // Network sockets (TCP/UDP for P2P).
     rules.push_str("(allow network-outbound)\n(allow network-inbound)\n(allow network-bind)\n(allow system-socket)\n");
     rules
+}
+
+/// Maps the running kernel's Landlock ABI to the Linux worker posture: the launcher's ruleset needs
+/// ABI v4 (filesystem rights through `Truncate` plus TCP bind rules), first shipped in Linux 6.7.
+pub fn linux_posture_for_landlock_abi(abi: Option<i32>) -> WorkerSandboxPosture {
+    match abi {
+        Some(v) if v >= 4 => WorkerSandboxPosture {
+            platform: "linux".into(),
+            sandbox_mode: "linux-landlock-seccomp".into(),
+            sandbox_enforced: true,
+            parent_death_wired: true,
+            detail: "Peer-to-peer sharing runs in a separate helper that can change files only in its own model folder and cannot start other programs.".into(),
+        },
+        _ => WorkerSandboxPosture {
+            platform: "linux".into(),
+            sandbox_mode: "unavailable".into(),
+            sandbox_enforced: false,
+            parent_death_wired: true,
+            detail: "Peer-to-peer sharing is off: it needs Linux 6.7 or newer with Landlock enabled. Models still download over HTTPS.".into(),
+        },
+    }
 }
 
 /// Probes current OS confinement capability before permitting any P2P session (`D06`, PRD §5.2).
@@ -91,13 +114,7 @@ pub fn probe_worker_sandbox_posture() -> WorkerSandboxPosture {
     }
     #[cfg(target_os = "linux")]
     {
-        WorkerSandboxPosture {
-            platform: "linux".into(),
-            sandbox_mode: "landlock-unqualified".into(),
-            sandbox_enforced: false,
-            parent_death_wired: true,
-            detail: "Linux Landlock confinement of cloak-share-worker is not yet qualified — P2P disabled fail-closed".into(),
-        }
+        linux_posture_for_landlock_abi(crate::linux_confine::landlock_abi())
     }
     #[cfg(target_os = "windows")]
     {
@@ -124,6 +141,21 @@ pub fn probe_worker_sandbox_posture() -> WorkerSandboxPosture {
             sandbox_enforced: false,
             parent_death_wired: false,
             detail: "Unsupported OS confinement — P2P disabled fail-closed".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::linux_posture_for_landlock_abi;
+
+    #[test]
+    fn linux_posture_needs_landlock_abi_4() {
+        for abi in [None, Some(1), Some(3)] {
+            assert!(!linux_posture_for_landlock_abi(abi).p2p_allowed(), "ABI {abi:?} must keep sharing off");
+        }
+        for abi in [Some(4), Some(8)] {
+            assert!(linux_posture_for_landlock_abi(abi).p2p_allowed(), "ABI {abi:?} must allow sharing");
         }
     }
 }

@@ -2,7 +2,8 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "externalBin": [
-      "binaries/cloak"
+      "binaries/cloak",
+      "binaries/cloak-share-worker"
     ],
     "resources": {
       "target/cloud-binaries": "binaries",

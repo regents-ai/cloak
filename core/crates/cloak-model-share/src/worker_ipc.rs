@@ -1,4 +1,7 @@
-//! Owner-authenticated local IPC and confined launcher for `cloak-share-worker` (`D06`, `NET-02`, PRD §5.1–§5.2).
+//! Pipe-based local IPC and confined launcher for `cloak-share-worker` (`D06`, `NET-02`, PRD §5.1–§5.2).
+//!
+//! Requests are JSON lines written to the worker's stdin; responses are JSON lines read from its
+//! stdout. Each request carries the 256-bit launch nonce and the job ID. Closing stdin ends the worker.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -8,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::process::{Child, Command};
 
 use crate::sandbox::{SandboxConfig, WorkerSandboxPosture, probe_worker_sandbox_posture};
@@ -34,11 +39,40 @@ pub enum WorkerIpcRequest {
     StartSession { nonce: String, job_id: String, spec: TransferSessionSpec },
     Stats { nonce: String, job_id: String },
     Stop { nonce: String, job_id: String },
-    /// Diagnostic confinement test: attempts to read `path` or write `write_probe_path` inside the confined worker.
-    ProbeConfinement { nonce: String, job_id: String, read_probe_path: Option<PathBuf>, write_probe_path: Option<PathBuf> },
+    /// Diagnostic break-out test run inside the confined worker: reads `read_probe_path`, overwrites
+    /// `write_probe_path`, changes the read probe's permissions, starts `exec_probe_path`, sends signal 0
+    /// to `signal_probe_pid`, creates a UNIX socket, binds TCP `127.0.0.1:0` and `127.0.0.1:bind_probe_port`,
+    /// listens on a never-bound TCP socket, creates a UNIX datagram pair, and resolves each host.
+    ProbeConfinement {
+        nonce: String,
+        job_id: String,
+        read_probe_path: PathBuf,
+        write_probe_path: PathBuf,
+        exec_probe_path: PathBuf,
+        signal_probe_pid: u32,
+        bind_probe_port: u16,
+        resolve_hosts: Vec<String>,
+    },
     /// Diagnostic unresponsiveness test: freezes IPC handling to prove external coordinator kill <= 2s.
     #[cfg(debug_assertions)]
     SimulateHang { nonce: String, job_id: String },
+}
+
+/// Result of one attempted action inside the confined worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeOutcome {
+    pub blocked: bool,
+    pub error: Option<String>,
+}
+
+/// Result of resolving one host name inside the confined worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostLookup {
+    pub host: String,
+    pub resolved: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,10 +89,17 @@ pub enum WorkerIpcResponse {
     Stats { stats: Option<TorrentTransferStats> },
     Stopped { elapsed_ms: u64 },
     ConfinementProbeResult {
-        read_blocked: bool,
-        read_error: Option<String>,
-        write_blocked: bool,
-        write_error: Option<String>,
+        read: ProbeOutcome,
+        write: ProbeOutcome,
+        permission_change: ProbeOutcome,
+        program_start: ProbeOutcome,
+        signal: ProbeOutcome,
+        unix_socket: ProbeOutcome,
+        tcp_bind_any_port: ProbeOutcome,
+        tcp_bind_fixed_port: ProbeOutcome,
+        tcp_listen_unbound: ProbeOutcome,
+        unix_datagram_pair: ProbeOutcome,
+        lookups: Vec<HostLookup>,
     },
     Error { code: String, message: String },
 }
@@ -67,7 +108,6 @@ pub enum WorkerIpcResponse {
 pub struct WorkerLaunchConfig {
     pub worker_bin: PathBuf,
     pub job_id: String,
-    pub runtime_dir: PathBuf,
     pub writable_staging_dir: Option<PathBuf>,
     pub readonly_seed_dir: Option<PathBuf>,
 }
@@ -80,50 +120,9 @@ pub struct WorkerClientHandle {
     pub capabilities: TransportCapabilities,
     pub sandbox: WorkerSandboxPosture,
     #[cfg(unix)]
-    stream: tokio::net::UnixStream,
-    socket_path: PathBuf,
-    sbpl_profile_path: Option<PathBuf>,
-}
-
-/// Checks Unix peer credentials (`LOCAL_PEERCRED` on macOS, `SO_PEERCRED` on Linux) against our own UID.
-#[cfg(unix)]
-pub fn verify_unix_peer_uid(stream: &tokio::net::UnixStream) -> Result<(), WorkerIpcError> {
-    let cred = stream.peer_cred().map_err(|e| WorkerIpcError::AuthFailed(format!("peer_cred failed: {e}")))?;
-    let my_uid = unsafe { libc::geteuid() };
-    if cred.uid() != my_uid {
-        return Err(WorkerIpcError::AuthFailed(format!("peer UID {} != owner UID {my_uid}", cred.uid())));
-    }
-    Ok(())
-}
-
-/// Returns a short, owner-only `0700` IPC socket directory guaranteed to stay well under
-/// macOS's 104-byte `sockaddr_un.sun_path` limit (`SM-11`), rejecting symlinks and foreign owners.
-pub fn owner_only_ipc_runtime_dir() -> Result<PathBuf, WorkerIpcError> {
+    stdin: ChildStdin,
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let uid = unsafe { libc::geteuid() };
-        let candidate = std::env::temp_dir().join(format!("cloak-sh-{uid}"));
-        let dir = if candidate.to_string_lossy().len() <= 72 {
-            candidate
-        } else {
-            PathBuf::from(format!("/tmp/cloak-sh-{uid}"))
-        };
-        if let Ok(meta) = std::fs::symlink_metadata(&dir) {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(WorkerIpcError::Launch(format!("refusing unsafe IPC runtime dir '{}'", dir.display())));
-            }
-            if meta.uid() != uid {
-                return Err(WorkerIpcError::AuthFailed(format!("IPC runtime dir '{}' owned by UID {} != {uid}", dir.display(), meta.uid())));
-            }
-        }
-        cloak_core::storage::make_owner_only_dir(&dir).map_err(|e| WorkerIpcError::Launch(e.to_string()))?;
-        Ok(dir)
-    }
-    #[cfg(not(unix))]
-    {
-        Err(WorkerIpcError::SandboxUnavailable("Windows AppContainer worker IPC pending qualification".into()))
-    }
+    stdout: BufReader<ChildStdout>,
 }
 
 /// Launches `cloak-share-worker` under OS confinement and completes the authenticated IPC handshake.
@@ -134,84 +133,61 @@ pub async fn launch_confined_worker(cfg: WorkerLaunchConfig) -> Result<WorkerCli
         return Err(WorkerIpcError::SandboxUnavailable(posture.detail));
     }
     let worker_bin = std::fs::canonicalize(&cfg.worker_bin).unwrap_or_else(|_| cfg.worker_bin.clone());
-    // Ensure Unix domain socket path stays strictly below macOS 104-byte `SUN_LEN` (`SM-11`).
-    let runtime_dir = if cfg.runtime_dir.to_string_lossy().len() + 24 > 96 {
-        owner_only_ipc_runtime_dir()?
-    } else {
-        cloak_core::storage::make_owner_only_dir(&cfg.runtime_dir)
-            .map_err(|e| WorkerIpcError::Launch(e.to_string()))?;
-        cfg.runtime_dir.clone()
-    };
-
     let nonce = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
-    let sock_name = format!("s-{}.sock", &nonce[..10]);
-    let socket_path = runtime_dir.join(sock_name);
-    let _ = std::fs::remove_file(&socket_path);
 
     let sandbox_cfg = SandboxConfig {
         writable_staging_dir: cfg.writable_staging_dir.clone(),
         readonly_seed_dir: cfg.readonly_seed_dir.clone(),
-        ipc_socket_path: socket_path.clone(),
         worker_exe_path: worker_bin.clone(),
     };
 
-    let (mut cmd, sbpl_profile_path) = {
+    let mut cmd = {
         #[cfg(target_os = "macos")]
         {
             let profile = crate::sandbox::build_macos_seatbelt_profile(&sandbox_cfg);
-            let ppath = runtime_dir.join(format!("s-{}.sb", &nonce[..10]));
-            cloak_core::storage::write_owner_only_atomically(&ppath, profile.as_bytes())
-                .map_err(|e| WorkerIpcError::Launch(e.to_string()))?;
             let mut c = Command::new("/usr/bin/sandbox-exec");
-            c.arg("-f").arg(&ppath).arg(&worker_bin);
-            (c, Some(ppath))
+            c.arg("-p").arg(profile).arg(&worker_bin);
+            c
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            let confinement = crate::linux_confine::LinuxConfinement::build(&sandbox_cfg)
+                .map_err(|e| WorkerIpcError::SandboxUnavailable(e.to_string()))?;
+            let mut c = Command::new(&worker_bin);
+            // SAFETY: `apply_in_child` is async-signal-safe (raw syscalls on data built before fork).
+            unsafe { c.pre_exec(move || confinement.apply_in_child()) };
+            c
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = &sandbox_cfg;
-            (Command::new(&worker_bin), None::<PathBuf>)
+            Command::new(&worker_bin)
         }
     };
 
-    cmd.arg("--ipc-socket").arg(&socket_path)
-        .arg("--job-id").arg(&cfg.job_id)
+    cmd.arg("--job-id").arg(&cfg.job_id)
         .env_clear()
         .env("CLOAK_WORKER_NONCE", &nonce)
-        .stdin(Stdio::piped()) // Closing coordinator handle triggers EOF parent-death supervision.
-        .stdout(Stdio::null())
+        .stdin(Stdio::piped()) // Requests in; closing it ends the worker (parent-death supervision).
+        .stdout(Stdio::piped()) // Responses out.
         .stderr(Stdio::null());
     if let Some(st) = &cfg.writable_staging_dir { cmd.arg("--staging-dir").arg(st); }
     if let Some(sd) = &cfg.readonly_seed_dir { cmd.arg("--seed-dir").arg(sd); }
 
     let mut child = cmd.spawn().map_err(|e| WorkerIpcError::Launch(format!("spawn failed: {e}")))?;
 
-    #[cfg(unix)]
-    let stream = {
-        let deadline = Instant::now() + Duration::from_secs(4);
-        let mut connected = None;
-        while Instant::now() < deadline {
-            if let Ok(Some(status)) = child.try_wait() {
-                return Err(WorkerIpcError::Launch(format!("worker exited early: {status}")));
-            }
-            if socket_path.exists() && let Ok(s) = tokio::net::UnixStream::connect(&socket_path).await {
-                connected = Some(s);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        let s = connected.ok_or_else(|| WorkerIpcError::Launch("timed out waiting for worker IPC socket".into()))?;
-        verify_unix_peer_uid(&s)?;
-        s
-    };
-
     #[cfg(not(unix))]
     {
-        let _ = (child.kill().await, sbpl_profile_path);
+        let _ = child.kill().await;
         Err(WorkerIpcError::SandboxUnavailable("Windows AppContainer worker IPC pending qualification".into()))
     }
 
     #[cfg(unix)]
     {
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill().await;
+            return Err(WorkerIpcError::Launch("worker pipes unavailable".into()));
+        };
         let mut handle = WorkerClientHandle {
             worker_pid: child.id().unwrap_or(0),
             child,
@@ -219,9 +195,8 @@ pub async fn launch_confined_worker(cfg: WorkerLaunchConfig) -> Result<WorkerCli
             job_id: cfg.job_id.clone(),
             capabilities: crate::transport::RqbitTransport::capabilities(),
             sandbox: posture,
-            stream,
-            socket_path,
-            sbpl_profile_path,
+            stdin,
+            stdout: BufReader::new(stdout),
         };
         let ack = handle.send_request(&WorkerIpcRequest::Handshake { nonce: nonce.clone(), job_id: cfg.job_id }).await?;
         match ack {
@@ -259,10 +234,10 @@ impl WorkerClientHandle {
     pub async fn send_request(&mut self, req: &WorkerIpcRequest) -> Result<WorkerIpcResponse, WorkerIpcError> {
         let mut line = serde_json::to_vec(req).map_err(|e| WorkerIpcError::Protocol(e.to_string()))?;
         line.push(b'\n');
-        self.stream.write_all(&line).await.map_err(|e| WorkerIpcError::Protocol(e.to_string()))?;
-        let mut reader = BufReader::new(&mut self.stream);
+        self.stdin.write_all(&line).await.map_err(|e| WorkerIpcError::Protocol(e.to_string()))?;
+        self.stdin.flush().await.map_err(|e| WorkerIpcError::Protocol(e.to_string()))?;
         let mut resp_line = String::new();
-        let n = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut resp_line))
+        let n = tokio::time::timeout(Duration::from_secs(5), self.stdout.read_line(&mut resp_line))
             .await
             .map_err(|_| WorkerIpcError::Protocol("IPC response timeout".into()))?
             .map_err(|e| WorkerIpcError::Protocol(e.to_string()))?;
@@ -289,7 +264,6 @@ impl WorkerClientHandle {
                 let _ = tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await;
             }
         }
-        self.cleanup_files();
         Ok(t0.elapsed())
     }
 
@@ -297,20 +271,13 @@ impl WorkerClientHandle {
         let t0 = Instant::now();
         let _ = self.child.kill().await;
         let _ = tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await;
-        self.cleanup_files();
         t0.elapsed()
-    }
-
-    fn cleanup_files(&self) {
-        let _ = std::fs::remove_file(&self.socket_path);
-        if let Some(p) = &self.sbpl_profile_path { let _ = std::fs::remove_file(p); }
     }
 }
 
 impl Drop for WorkerClientHandle {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
-        self.cleanup_files();
     }
 }
 
