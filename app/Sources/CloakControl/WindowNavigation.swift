@@ -162,3 +162,108 @@ public struct CloakNavigationState: Equatable, Sendable {
         chatDrawerOpen.toggle()
     }
 }
+
+/// Outcome of evaluating a click on a parent window while a modal sheet is attached.
+public enum ModalOutsideClickDecision: Equatable, Sendable {
+    case ignore
+    case dismissTopSheet
+    case blockedByEditing
+}
+
+/// Pure, testable state machine tracking per-sheet `isEditing` / in-progress locks,
+/// dirty text-field deltas against initial snapshots, active IME composition, and
+/// outside-click dismissal eligibility across all modals.
+public struct CloakModalDismissGuardState: Equatable, Sendable {
+    public struct Rect: Equatable, Sendable {
+        public let x, y, width, height: Double
+        public init(x: Double, y: Double, width: Double, height: Double) {
+            self.x = x; self.y = y; self.width = width; self.height = height
+        }
+        public func contains(x px: Double, y py: Double) -> Bool {
+            px >= x && px <= x + width && py >= y && py <= y + height
+        }
+    }
+
+    private struct SheetEntry: Equatable, Sendable {
+        var explicitLocks: [UUID: Bool] = [:]
+        var textBaselines: [UInt: String] = [:]
+        var dirtyControls: Set<UInt> = []
+        var imeActive = false
+        var isBlocked: Bool {
+            imeActive || !dirtyControls.isEmpty || explicitLocks.values.contains(true)
+        }
+    }
+
+    private var sheets: [Int: SheetEntry] = [:]
+
+    public init() {}
+
+    public mutating func setExplicitGuard(sheetID: Int, token: UUID, isEditing: Bool) {
+        sheets[sheetID, default: SheetEntry()].explicitLocks[token] = isEditing
+    }
+
+    public mutating func removeExplicitGuard(sheetID: Int, token: UUID) {
+        sheets[sheetID]?.explicitLocks.removeValue(forKey: token)
+        pruneIfEmpty(sheetID)
+    }
+
+    public mutating func recordBaselineIfNeeded(sheetID: Int, controlID: UInt, value: String) {
+        var entry = sheets[sheetID, default: SheetEntry()]
+        if entry.textBaselines[controlID] == nil {
+            entry.textBaselines[controlID] = value
+            sheets[sheetID] = entry
+        }
+    }
+
+    public mutating func updateTextValue(sheetID: Int, controlID: UInt, value: String) {
+        var entry = sheets[sheetID, default: SheetEntry()]
+        let baseline = entry.textBaselines[controlID] ?? ""
+        if entry.textBaselines[controlID] == nil {
+            entry.textBaselines[controlID] = baseline
+        }
+        if value == baseline {
+            entry.dirtyControls.remove(controlID)
+        } else {
+            entry.dirtyControls.insert(controlID)
+        }
+        sheets[sheetID] = entry
+    }
+
+    public mutating func setIMEActive(sheetID: Int, active: Bool) {
+        sheets[sheetID, default: SheetEntry()].imeActive = active
+        pruneIfEmpty(sheetID)
+    }
+
+    public mutating func clearSheet(_ sheetID: Int) {
+        sheets.removeValue(forKey: sheetID)
+    }
+
+    public func isEditingOrBusy(sheetID: Int) -> Bool {
+        sheets[sheetID]?.isBlocked ?? false
+    }
+
+    private mutating func pruneIfEmpty(_ sheetID: Int) {
+        guard let e = sheets[sheetID], e.explicitLocks.isEmpty, e.textBaselines.isEmpty, e.dirtyControls.isEmpty, !e.imeActive else { return }
+        sheets.removeValue(forKey: sheetID)
+    }
+
+    public static func evaluateOutsideClick(
+        clickX: Double,
+        clickY: Double,
+        topSheetFrame: Rect,
+        clickedWindowFrame: Rect,
+        isAncestorOfTopSheet: Bool,
+        isEligibleSwiftUISheet: Bool,
+        hasInteractiveChildPopover: Bool,
+        isTopLeftTrafficLight: Bool,
+        isEditingOrBusy: Bool
+    ) -> ModalOutsideClickDecision {
+        guard isEligibleSwiftUISheet, isAncestorOfTopSheet, !hasInteractiveChildPopover, !isTopLeftTrafficLight else {
+            return .ignore
+        }
+        guard clickedWindowFrame.contains(x: clickX, y: clickY), !topSheetFrame.contains(x: clickX, y: clickY) else {
+            return .ignore
+        }
+        return isEditingOrBusy ? .blockedByEditing : .dismissTopSheet
+    }
+}

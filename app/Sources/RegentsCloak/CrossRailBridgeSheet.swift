@@ -92,6 +92,7 @@ struct CrossRailBridgeSheet: View {
             Button("Done", action: onClose).keyboardShortcut(.cancelAction)
         }
         .textSelection(.enabled)
+        .modalEditingGuard(quoting || executing || !customRecipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .onAppear {
             let loaded = journal.loadChecked(); records = loaded.records; journalCorruption = loaded.corruption
             pickBestInitialOrigin()

@@ -25,6 +25,7 @@ extension AppDelegate {
         signal(SIGPIPE, SIG_IGN)
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 1000])
         NSWindow.allowsAutomaticWindowTabbing = false
+        ModalOutsideClickMonitor.shared.install()
         Self.current = self
         AppWindow.applyPresentationPreferences(settings: .standard)
         let chatFolder = Launch.layout.conversations

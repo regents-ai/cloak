@@ -989,7 +989,7 @@ struct TaskmarketView: View {
             HStack(spacing: 8) { Text(info.code).font(.title3.monospaced().weight(.bold)).textSelection(.enabled); Spacer(); Button(recoveryCopied ? "Copied (60s clear)" : "Copy (60s clear)") { ConcealedClipboard.copy(info.code, clearAfter: 60); recoveryCopied = true; Task { try? await Task.sleep(for: .seconds(2)); recoveryCopied = false } }.buttonStyle(.cloakPush).controlSize(.small) }.padding(10).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             Toggle("I have safely stored this one-time recovery code offline.", isOn: $store.recoverySavedAcknowledged).toggleStyle(.checkbox); Spacer()
             HStack { Spacer(); Button("Done") { store.activeSheet = nil }.buttonStyle(.cloakProminent).disabled(!store.recoverySavedAcknowledged) }
-        }.padding(20).frame(minWidth: 520, idealWidth: 580, minHeight: 280).interactiveDismissDisabled(!store.recoverySavedAcknowledged)
+        }.padding(20).frame(minWidth: 520, idealWidth: 580, minHeight: 280).dismissOnSheetRequest().modalEditingGuard(!store.recoverySavedAcknowledged)
     }
     private var withdrawSheet: some View {
         @Bindable var store = store

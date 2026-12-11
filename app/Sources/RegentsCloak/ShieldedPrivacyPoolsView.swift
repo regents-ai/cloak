@@ -650,7 +650,7 @@ private struct PrivacyPoolsOperationSheet: View {
                         || (kind != .ragequitPublicExit && currentPrivacyReport.requiresExplicitAck && !privacyRiskAck))
             }
         }
-        .interactiveDismissDisabled(executing || preparing)
+        .modalEditingGuard(executing || preparing)
         .onChange(of: wallet.network) { plan = nil; ragequitAck = false; privacyRiskAck = false; if !executing { dismiss() } }
         .onChange(of: selectedRouteId) { errorMessage = nil; privacyRiskAck = false }
         .onChange(of: amountText) { privacyRiskAck = false }

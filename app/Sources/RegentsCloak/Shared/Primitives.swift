@@ -30,7 +30,7 @@ struct ActionSheetChrome<HeaderTrailing: View, Content: View, Footer: View>: Vie
             }.padding(.horizontal, 18).padding(.vertical, 14)
             Divider(); content(); Divider()
             HStack(spacing: 10) { footer() }.padding(.horizontal, 18).padding(.vertical, 12)
-        }.frame(minWidth: minWidth ?? width, idealWidth: width, maxWidth: width, minHeight: height, idealHeight: height).frame(maxHeight: maxHeight).buttonStyle(.cloakPush)
+        }.frame(minWidth: minWidth ?? width, idealWidth: width, maxWidth: width, minHeight: height, idealHeight: height).frame(maxHeight: maxHeight).buttonStyle(.cloakPush).dismissOnSheetRequest()
     }
 }
 
@@ -51,7 +51,7 @@ struct FundActionSheet<Content: View, FooterLeading: View>: View {
             footerLeading(); Spacer(minLength: 0)
             Button(cancelTitle, action: onCancel).keyboardShortcut(.cancelAction)
             Button(primaryTitle, action: onPrimary).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(primaryDisabled || busy)
-        }
+        }.modalEditingGuard(busy)
     }
 }
 
@@ -82,7 +82,7 @@ struct ExternalBrowserConfirmSheet: View {
                 Spacer()
                 Button("Yes") { onConfirm(); onClose() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("cloak.externalLink.yes")
             }
-        }.padding(20).frame(width: 440).onExitCommand { onClose() }.onReceive(NotificationCenter.default.publisher(for: .cloakDismissActiveSheet)) { _ in onClose() }
+        }.padding(20).frame(width: 440).onExitCommand { onClose() }.dismissOnSheetRequest(onClose)
     }
 }
 

@@ -31,7 +31,7 @@ struct ShieldedWalletActionSheet: View {
             if !transactions.isEmpty { done } else if let review { reviewing(review) } else { form }
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 480, idealHeight: kind == .deposit ? 520 : 640)
-        .interactiveDismissDisabled(sends > 0 || quotes > 0)
+        .modalEditingGuard(sends > 0 || quotes > 0)
         .onChange(of: wallet.network) { review = nil; problem = nil; privacyRiskAck = false; if sends == 0 { dismiss() } }
         .onChange(of: tokenID) {
             problem = nil; privacyRiskAck = false

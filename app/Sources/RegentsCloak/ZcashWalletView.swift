@@ -411,7 +411,7 @@ private struct ZcashCreateSheet: View {
             if !needsPack {
                 Button(saving ? "Saving…" : "Save Wallet") { guard let c = created else { return }; saving = true; Task { defer { saving = false }; do { try await wallet.saveVerifiedNewWallet(mnemonic24: c.mnemonic24, birthdayHeight: c.birthdayHeight, useQsk: c.useQsk); dismiss() } catch { self.error = error.localizedDescription } } }.buttonStyle(.cloakProminent).disabled(!verified || saving)
             }
-        }.interactiveDismissDisabled(saving || packState.isBusy)
+        }.modalEditingGuard(saving || packState.isBusy)
             .task { await generateSeedIfReady() }
             .onChange(of: packState.isReady) { _, ready in if ready { Task { await generateSeedIfReady() } } }
     }
@@ -452,7 +452,7 @@ private struct ZcashRestoreSheet: View {
             if !needsPack {
                 Button(busy ? "Restoring…" : "Restore Wallet") { guard case .valid(let b) = birthdayCheck else { return }; busy = true; error = nil; Task { defer { busy = false }; do { try await wallet.restoreWallet(mnemonic24: phrase, birthdayHeight: b, passphrase: passphrase.isEmpty ? nil : passphrase); dismiss() } catch { self.error = error.localizedDescription } } }.buttonStyle(.cloakProminent).disabled(wordCount != 24 || busy || birthdayInvalid)
             }
-        }.interactiveDismissDisabled(busy || packState.isBusy)
+        }.modalEditingGuard(busy || packState.isBusy)
     }
 }
 
@@ -495,7 +495,7 @@ private struct ZcashSendSheet: View {
             Spacer()
             if let r = prepared { Button(wallet.proving ? "Proving…" : "Approve with Touch ID & Send") { busy = true; error = nil; Task { defer { busy = false }; do { _ = try await wallet.authorizeAndSend(reviewId: r.reviewId); dismiss() } catch { self.error = error.localizedDescription } } }.buttonStyle(.cloakProminent).disabled(busy || wallet.proving) }
             else { Button(busy ? "Validating…" : "Review Send") { busy = true; error = nil; Task { defer { busy = false }; do { prepared = try await wallet.prepareSend(recipient: recipient, amountText: amount, memo: memo) } catch { self.error = error.localizedDescription } } }.buttonStyle(.cloakProminent).disabled(recipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || amount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || memoBytes > 512 || busy) }
-        }.interactiveDismissDisabled(busy || wallet.proving)
+        }.modalEditingGuard(busy || wallet.proving)
     }
 }
 
@@ -534,7 +534,7 @@ private struct ZcashRecoveryExportSheet: View {
                 busy = true; error = nil
                 Task { defer { busy = false; pass = ""; confirm = "" }; do { let exp = try await wallet.exportRecovery(passphrase: pass), panel = NSSavePanel(); panel.nameFieldStringValue = "Regents-Cloak-Zcash-\(wallet.network.rawValue).cloakzcash"; guard panel.runModal() == .OK, let dest = panel.url else { return }; try Places.writeOwnerOnlyAtomically(try JSONEncoder().encode(exp), to: dest); saved = "Saved encrypted Zcash recovery to \(dest.lastPathComponent)." } catch { self.error = error.localizedDescription } }
             }.buttonStyle(.cloakProminent).disabled(busy || effectivePassCount < 12 || pass != confirm)
-        }.interactiveDismissDisabled(busy)
+        }.modalEditingGuard(busy)
     }
 }
 

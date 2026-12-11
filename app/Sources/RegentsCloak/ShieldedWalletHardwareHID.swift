@@ -180,7 +180,7 @@ struct ShieldedWalletHardwareSheet: View {
             Button("Verify & Derive 0zk Wallet", action: deriveAndSave).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
                 .disabled(deriveDisabledReason != nil)
                 .tip(deriveDisabledReason ?? "Verify the USB hardware signature and derive your local 0zk wallet.")
-        }.interactiveDismissDisabled(isDeriving).task { await refreshDevices() }
+        }.modalEditingGuard(isDeriving).task { await refreshDevices() }
     }
 
     private func refreshDevices() async {

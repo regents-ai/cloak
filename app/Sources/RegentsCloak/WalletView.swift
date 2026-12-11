@@ -116,6 +116,8 @@ struct WalletView: View {
                 WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode)
             }
         }
+        .dismissOnSheetRequest()
+        .modalEditingGuard(wallet.presence == .creating || payer.review != nil)
     }
 
     private func fundsContent(running: Bool, tokenReady: Bool, visibleTabs: [FundsTab]) -> some View {
@@ -407,7 +409,7 @@ struct ExistingWalletSheet: View {
                 }
             }
             if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-        }.padding(18).frame(width: 470).task {
+        }.padding(18).frame(width: 470).dismissOnSheetRequest().modalEditingGuard(busy || !hexInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).task {
             let candidates: [(String, () async throws -> String?, @Sendable () throws -> Data)] = [
                 ("Boundless", { try await WalletKeychain.address() }, { try WalletKeychain.key() }),
                 ("Venice", { try await VeniceWalletKeychain.address() }, { try VeniceWalletKeychain.key() }),

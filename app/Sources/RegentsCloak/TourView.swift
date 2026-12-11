@@ -20,7 +20,7 @@ struct TourView: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: track)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: step)
             .onExitCommand { dismiss() }
-            .onReceive(NotificationCenter.default.publisher(for: .cloakDismissActiveSheet)) { _ in dismiss() }
+            .dismissOnSheetRequest()
             .task { detectedTools = await Task.detached(priority: .utility) { CodingAgentQuickstart.detectFeaturedTools() }.value }
     }
 

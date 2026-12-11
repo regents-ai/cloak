@@ -114,6 +114,7 @@ struct FeedbackBugReportSheet: View {
             Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
         }
         .onAppear { if screenCapture == nil { screenCapture = initialScreenCapture } }
+        .modalEditingGuard(isSendingAny || !trimmedFeedback.isEmpty || !attachments.isEmpty)
         .sheet(isPresented: $showingDiagnostics) {
             if let app = AppDelegate.current { DiagnosticReportSheet(supervisor: Launch.supervisor, negotiatedCryptoSummary: app.nearMode.negotiatedCryptoSummary) }
         }

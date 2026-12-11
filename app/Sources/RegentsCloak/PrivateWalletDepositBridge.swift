@@ -158,6 +158,7 @@ struct SendToPrivateWalletSheet: View {
             if activeSource?.kind != .darkbloom && completedTxRef == nil { Button(willUseRelayPermit ? "Step 1: Bridge to Staging (Tor · $0 ETH)" : "Step 1: Transfer to Staging (Tor)") { Task { await executeTransfer() } }.buttonStyle(.cloakProminent).disabled(!guardsReady || activeSource == nil || amountText.trimmingCharacters(in: .whitespaces).isEmpty || busy) }
         }
         .onChange(of: rail) { _, next in PrivateDepositRailChoice.saved = next; if next == .railgun { asset = "USDC" }; errorMessage = nil }
+        .modalEditingGuard(busy || allocatingDarkbloom || !amountText.trimmingCharacters(in: .whitespaces).isEmpty)
         .onChange(of: needsGaslessFallback, initial: true) { _, need in if need { useGaslessEthPPv2 = true } }
         .task { if settings.anonFundsTermsAccepted { shielded.setPaneVisible(true) }; await fundedStore.refresh(); if selectedSourceID.isEmpty, let match = selectableSources.first(where: { $0.kind == initialSourceKind }) ?? selectableSources.first { selectedSourceID = match.id }; if needsGaslessFallback { useGaslessEthPPv2 = true }; if guardsReady { _ = try? await shielded.loadEphemeralVaults() } }
     }

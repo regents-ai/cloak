@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronRight, Copy, X } from "lucide-react";
+import { isOutsideModalClick, shouldBlockModalDismiss, type ModalDismissSource } from "../lib/modalDismissGuard";
 
 export interface SegmentedOption<T extends string> { value: T; label: string; disabled?: boolean; }
 const DISABLED_BTN = "cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed", EASE = "duration-150 ease-[var(--ease-out)]";
@@ -71,33 +72,78 @@ export const StatusPill = ({ tone, icon, title, children }: { tone: keyof typeof
   <span title={title ?? (typeof children === "string" || typeof children === "number" ? String(children) : undefined)} className={`inline-flex max-w-[min(100%,240px)] min-w-0 shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[0.71875rem] font-semibold leading-tight ${PILL_CLASS[tone]}`}>{icon && <span className="shrink-0">{icon}</span>}<span className="truncate">{children}</span></span>
 );
 
-export function Modal({ open, title, subtitle, onClose, children, footer, maxWidth = "max-w-lg", id, hideHeader = false, bodyClassName, variant = "modal", titleIcon, headerActions, closeLabel = "Close dialog" }: {
+const CONTROL_SEL = "input:not([type='hidden']):not([type='submit']):not([type='button']), textarea, select";
+function readControlVal(el: Element): string {
+  if (el instanceof HTMLInputElement) return el.type === "checkbox" || el.type === "radio" ? String(el.checked) : el.value;
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return el.value;
+  return "";
+}
+
+export function Modal({ open, title, subtitle, onClose, children, footer, maxWidth = "max-w-lg", id, hideHeader = false, bodyClassName, variant = "modal", titleIcon, headerActions, closeLabel = "Close dialog", editing = false, busy = false }: {
   open: boolean; title?: string; subtitle?: string; onClose: () => void; children: ReactNode; footer?: ReactNode; maxWidth?: string; id?: string;
-  hideHeader?: boolean; bodyClassName?: string; variant?: "modal" | "drawer"; titleIcon?: ReactNode; headerActions?: ReactNode; closeLabel?: string;
+  hideHeader?: boolean; bodyClassName?: string; variant?: "modal" | "drawer"; titleIcon?: ReactNode; headerActions?: ReactNode; closeLabel?: string; editing?: boolean; busy?: boolean;
 }) {
   const titleId = useId(), dialogRef = useRef<HTMLDialogElement | null>(null);
+  const baselinesRef = useRef<WeakMap<Element, string>>(new WeakMap());
+  const [dirtyInputs, setDirtyInputs] = useState(false);
+  const [nudging, setNudging] = useState(false);
+  const nudgeTimerRef = useRef<number | null>(null);
+  useEffect(() => () => { if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current); }, []);
   useEffect(() => {
     const d = dialogRef.current;
     if (!open || !d) return;
+    setDirtyInputs(false);
+    setNudging(false);
+    baselinesRef.current = new WeakMap();
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!d.open) d.showModal();
+    d.querySelectorAll(CONTROL_SEL).forEach((el) => baselinesRef.current.set(el, readControlVal(el)));
     (d.querySelector<HTMLElement>("[data-autofocus]") ?? d).focus();
     return () => opener?.focus();
   }, [open]);
+  const syncDirty = useCallback(() => {
+    const d = dialogRef.current;
+    if (!d) return;
+    let dirty = false;
+    d.querySelectorAll(CONTROL_SEL).forEach((el) => {
+      const cur = readControlVal(el);
+      if (!baselinesRef.current.has(el)) baselinesRef.current.set(el, "");
+      if (cur !== baselinesRef.current.get(el)) dirty = true;
+    });
+    setDirtyInputs(dirty);
+  }, []);
+  const triggerNudge = useCallback(() => {
+    setNudging(true);
+    if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
+    nudgeTimerRef.current = window.setTimeout(() => { setNudging(false); nudgeTimerRef.current = null; }, 1200);
+  }, []);
+  const attemptClose = useCallback((source: ModalDismissSource) => {
+    if (shouldBlockModalDismiss({ source, busy, editing, dirtyInputs })) {
+      triggerNudge();
+      return;
+    }
+    onClose();
+  }, [busy, editing, dirtyInputs, onClose, triggerNudge]);
   if (!open) return null;
   const drawer = variant === "drawer", stickyModal = !drawer && Boolean(footer);
   const frame = drawer ? `cloak-drawer m-0 ms-auto h-screen max-h-screen w-full ${maxWidth} overflow-hidden border-s p-0` : `cloak-modal m-auto w-[calc(100vw-2rem)] ${maxWidth} max-h-[85vh] ${stickyModal ? "overflow-hidden p-0" : `overflow-y-auto ${hideHeader ? "flex flex-col p-0" : "p-5"}`} overscroll-contain rounded-[12px] border`;
   return (
     <dialog id={id} ref={dialogRef} aria-labelledby={hideHeader ? undefined : titleId} tabIndex={-1}
-      onCancel={(e) => { e.preventDefault(); onClose(); }} onClose={onClose}
-      onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w") { e.preventDefault(); e.stopPropagation(); onClose(); } }}
-      onMouseDown={(e) => { const b = e.currentTarget.getBoundingClientRect(); if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) onClose(); }}
+      data-nudge={nudging ? "true" : undefined}
+      onCancel={(e) => { e.preventDefault(); attemptClose("escape"); }}
+      onInput={syncDirty} onChange={syncDirty}
+      onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w") { e.preventDefault(); e.stopPropagation(); attemptClose("escape"); } }}
+      onMouseDown={(e) => { if (isOutsideModalClick(e.target === e.currentTarget, e.clientX, e.clientY, e.currentTarget.getBoundingClientRect())) attemptClose("backdrop"); }}
       className={`${frame} bg-card text-ink border-strong shadow-[var(--shadow-float)] backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}>
       <div className={drawer ? "flex h-full flex-col" : stickyModal ? "flex max-h-[85vh] flex-col" : ""}>
         {!hideHeader && (
           <div className={`flex items-start justify-between gap-3 border-b border-hairline ${drawer || stickyModal ? "px-5 py-3.5 shrink-0" : "pb-3"}`}>
             <div className="min-w-0 flex-1"><h2 id={titleId} dir="auto" className="flex items-center gap-2 text-[15px] font-semibold tracking-tight [overflow-wrap:anywhere]">{titleIcon}<span className="min-w-0">{title}</span></h2>{subtitle && <p dir="auto" className="mt-0.5 text-[12px] text-sec [overflow-wrap:anywhere]">{subtitle}</p>}</div>
-            <div className="flex shrink-0 items-center gap-1.5">{headerActions}<button type="button" onClick={onClose} aria-label={closeLabel} className="cloak-icon-btn inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] cursor-pointer text-sec bg-hover"><X aria-hidden="true" className="h-4 w-4" /></button></div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {nudging && <StatusPill tone="amber">{busy ? "In progress" : "Editing"}</StatusPill>}
+              {headerActions}
+              <button type="button" disabled={busy} onClick={() => attemptClose("close-button")} aria-label={closeLabel} className="cloak-icon-btn inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed text-sec bg-hover"><X aria-hidden="true" className="h-4 w-4" /></button>
+            </div>
           </div>
         )}
         <div className={bodyClassName ?? (drawer || stickyModal ? "min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4" : hideHeader ? "" : "pt-4")}>{children}</div>
@@ -110,7 +156,7 @@ export function Modal({ open, title, subtitle, onClose, children, footer, maxWid
 export const ConfirmModal = ({ open, title, body, confirmLabel, busyLabel, cancelLabel = "Cancel", busy = false, danger = false, onConfirm, onClose }: {
   open: boolean; title: string; body: ReactNode; confirmLabel: string; busyLabel?: string; cancelLabel?: string; busy?: boolean; danger?: boolean; onConfirm: () => void; onClose: () => void;
 }) => (
-  <Modal open={open} title={title} onClose={() => !busy && onClose()} maxWidth="max-w-md">
+  <Modal open={open} title={title} busy={busy} onClose={() => !busy && onClose()} maxWidth="max-w-md">
     <div className="space-y-4">
       <div className="text-[13px] text-sec leading-relaxed">{body}</div>
       <div className="flex justify-end gap-2"><button type="button" className="cloak-btn-secondary" disabled={busy} onClick={onClose}>{cancelLabel}</button><button type="button" className={danger ? "cloak-btn-danger" : "cloak-btn-primary"} disabled={busy} onClick={onConfirm}>{busy ? (busyLabel ?? `${confirmLabel}…`) : confirmLabel}</button></div>

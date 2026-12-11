@@ -228,4 +228,66 @@ struct WindowNavigationTests {
             }
         }
     }
+
+    @Test("Modal outside-click guard closes idle sheets, blocks while editing/IME/busy, and cleans up tokens")
+    func modalOutsideClickAndEditingGuardStateMachine() {
+        var guardState = CloakModalDismissGuardState()
+        let sheetID = 42
+        let parent = CloakModalDismissGuardState.Rect(x: 0, y: 0, width: 1080, height: 680)
+        let sheet = CloakModalDismissGuardState.Rect(x: 160, y: 80, width: 760, height: 520)
+
+        // Idle outside click on parent backdrop dismisses the top sheet.
+        #expect(CloakModalDismissGuardState.evaluateOutsideClick(
+            clickX: 40, clickY: 300, topSheetFrame: sheet, clickedWindowFrame: parent,
+            isAncestorOfTopSheet: true, isEligibleSwiftUISheet: true,
+            hasInteractiveChildPopover: false, isTopLeftTrafficLight: false,
+            isEditingOrBusy: guardState.isEditingOrBusy(sheetID: sheetID)
+        ) == .dismissTopSheet)
+
+        // Clicking inside the sheet, on a child popover, on traffic lights, or on a non-ancestor is ignored.
+        #expect(CloakModalDismissGuardState.evaluateOutsideClick(
+            clickX: 400, clickY: 300, topSheetFrame: sheet, clickedWindowFrame: parent,
+            isAncestorOfTopSheet: true, isEligibleSwiftUISheet: true,
+            hasInteractiveChildPopover: false, isTopLeftTrafficLight: false, isEditingOrBusy: false
+        ) == .ignore)
+        #expect(CloakModalDismissGuardState.evaluateOutsideClick(
+            clickX: 40, clickY: 300, topSheetFrame: sheet, clickedWindowFrame: parent,
+            isAncestorOfTopSheet: true, isEligibleSwiftUISheet: true,
+            hasInteractiveChildPopover: true, isTopLeftTrafficLight: false, isEditingOrBusy: false
+        ) == .ignore)
+        #expect(CloakModalDismissGuardState.evaluateOutsideClick(
+            clickX: 20, clickY: 660, topSheetFrame: sheet, clickedWindowFrame: parent,
+            isAncestorOfTopSheet: true, isEligibleSwiftUISheet: true,
+            hasInteractiveChildPopover: false, isTopLeftTrafficLight: true, isEditingOrBusy: false
+        ) == .ignore)
+
+        // Pre-filled baseline text does NOT block until actually edited; typing blocks; reverting unblocks.
+        guardState.recordBaselineIfNeeded(sheetID: sheetID, controlID: 101, value: "https://openface.co")
+        #expect(!guardState.isEditingOrBusy(sheetID: sheetID))
+        guardState.updateTextValue(sheetID: sheetID, controlID: 101, value: "https://custom.mirror")
+        #expect(guardState.isEditingOrBusy(sheetID: sheetID))
+        #expect(CloakModalDismissGuardState.evaluateOutsideClick(
+            clickX: 40, clickY: 300, topSheetFrame: sheet, clickedWindowFrame: parent,
+            isAncestorOfTopSheet: true, isEligibleSwiftUISheet: true,
+            hasInteractiveChildPopover: false, isTopLeftTrafficLight: false,
+            isEditingOrBusy: guardState.isEditingOrBusy(sheetID: sheetID)
+        ) == .blockedByEditing)
+        guardState.updateTextValue(sheetID: sheetID, controlID: 101, value: "https://openface.co")
+        #expect(!guardState.isEditingOrBusy(sheetID: sheetID))
+
+        // Explicit token locks (e.g. multiple subviews inside Funds) compose cleanly and release on disappear.
+        let tokA = UUID(), tokB = UUID()
+        guardState.setExplicitGuard(sheetID: sheetID, token: tokA, isEditing: true)
+        guardState.setExplicitGuard(sheetID: sheetID, token: tokB, isEditing: true)
+        guardState.removeExplicitGuard(sheetID: sheetID, token: tokA)
+        #expect(guardState.isEditingOrBusy(sheetID: sheetID))
+        guardState.removeExplicitGuard(sheetID: sheetID, token: tokB)
+        #expect(!guardState.isEditingOrBusy(sheetID: sheetID))
+
+        // Active IME composition blocks until cleared; clearSheet purges all state.
+        guardState.setIMEActive(sheetID: sheetID, active: true)
+        #expect(guardState.isEditingOrBusy(sheetID: sheetID))
+        guardState.clearSheet(sheetID)
+        #expect(!guardState.isEditingOrBusy(sheetID: sheetID))
+    }
 }

@@ -42,6 +42,7 @@ struct WalletRecoverySheet: View {
             taskmarketWalletAddress = Self.loadTaskmarketWalletAddress(dataDir: Launch.layout.support.path)
         }
         .onChange(of: mode) { errorMessage = nil; successMessage = nil }
+        .modalEditingGuard(busy || !passphrase.isEmpty || !confirmPassphrase.isEmpty || !restorePassphrase.isEmpty)
         .onDisappear { passphrase = ""; confirmPassphrase = ""; restorePassphrase = ""; unlockedPayload = nil }
     }
     @ViewBuilder private var exportSections: some View {

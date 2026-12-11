@@ -22,7 +22,7 @@ export function ShieldedTxStepModal({ open, title, subtitle, busy, onClose, step
   done: { title: string; body: ReactNode; hashes: string[]; hashLabel?: string; onCopyHash: (h: string) => void };
 }) {
   return (
-    <Modal open={open} onClose={() => { if (!busy) onClose(); }} title={title} subtitle={subtitle} maxWidth="max-w-lg">
+    <Modal open={open} busy={busy} editing={step === "review"} onClose={() => { if (!busy) onClose(); }} title={title} subtitle={subtitle} maxWidth="max-w-lg">
       {step === "done" ? (
         <div className="space-y-4">
           <AlertBanner tone="ok" icon={<CheckCircle2 aria-hidden="true" className="h-4 w-4" />} title={done.title}>{done.body}</AlertBanner>

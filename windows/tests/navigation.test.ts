@@ -6,6 +6,7 @@ import {
 } from "../src/lib/navigation.ts";
 import { shortcutFor } from "../src/lib/shortcuts.ts";
 import { IDLE_NETWORK_TELEMETRY, buildWavePath, formatCompactBytes, formatCompactRate, isPolicyAnomaly, sigilPresentation } from "../src/lib/networkTelemetry.ts";
+import { isOutsideModalClick, shouldBlockModalDismiss } from "../src/lib/modalDismissGuard.ts";
 
 test("operational rail spheres match 6-sphere + bottom Settings layout including Local Work", () => {
   assert.deepEqual(
@@ -137,4 +138,27 @@ test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak aler
   assert.equal(updatesPausedTitle("localOnly"), "Updates paused in Local-only Mode");
   assert.equal(updatesPausedTitle("anonCloud"), "Updates paused in Anon-only mode");
   assert.equal(updatesPausedTitle("privateCloud"), "Updates paused");
+});
+
+test("Modal outside-click and isEditing/busy dismiss guard protects in-progress edits across all modals", () => {
+  const rect = { left: 200, right: 700, top: 100, bottom: 560 };
+  assert.equal(isOutsideModalClick(true, 100, 300, rect), true);
+  assert.equal(isOutsideModalClick(true, 450, 300, rect), false);
+  // Clicks on child controls (e.g. protruding <select> menus) must never dismiss even if outside rect.
+  assert.equal(isOutsideModalClick(false, 100, 300, rect), false);
+
+  // Idle modal closes on backdrop, escape, and close button.
+  assert.equal(shouldBlockModalDismiss({ source: "backdrop" }), false);
+  assert.equal(shouldBlockModalDismiss({ source: "escape" }), false);
+  assert.equal(shouldBlockModalDismiss({ source: "close-button" }), false);
+
+  // Editing or dirty inputs block accidental backdrop/Escape dismissal while keeping explicit Close usable.
+  assert.equal(shouldBlockModalDismiss({ source: "backdrop", editing: true }), true);
+  assert.equal(shouldBlockModalDismiss({ source: "escape", dirtyInputs: true }), true);
+  assert.equal(shouldBlockModalDismiss({ source: "close-button", editing: true, dirtyInputs: true }), false);
+
+  // Active in-flight operation (busy) blocks all dismissal paths until finished.
+  assert.equal(shouldBlockModalDismiss({ source: "backdrop", busy: true }), true);
+  assert.equal(shouldBlockModalDismiss({ source: "escape", busy: true }), true);
+  assert.equal(shouldBlockModalDismiss({ source: "close-button", busy: true }), true);
 });
