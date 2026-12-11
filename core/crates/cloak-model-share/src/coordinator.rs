@@ -581,6 +581,22 @@ impl ModelDistributionCoordinator {
         sandbox_enforced: bool,
         grant_ttl_secs: u64,
     ) -> Result<TransferJobRecord, CoordinatorError> {
+        self.start_install_job_with_id(Uuid::new_v4(), idempotency_key, plan, source, available_disk_bytes, sandbox_enforced, grant_ttl_secs)
+    }
+
+    // OpenFace allocates the same live transfer ID before the catalog lookup so
+    // Stop can target it throughout. Only the coordinator creates a durable job.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_install_job_with_id(
+        &mut self,
+        id: Uuid,
+        idempotency_key: &str,
+        plan: &InstallPlan,
+        source: ModelTransferSource,
+        available_disk_bytes: u64,
+        sandbox_enforced: bool,
+        grant_ttl_secs: u64,
+    ) -> Result<TransferJobRecord, CoordinatorError> {
         if let Some(existing) = self.journal.jobs.values().find(|j| j.idempotency_key == idempotency_key) {
             return Ok(existing.clone());
         }
@@ -610,7 +626,7 @@ impl ModelDistributionCoordinator {
             return Err(CoordinatorError::InsufficientSpace { needed: projected, available: available_disk_bytes });
         }
 
-        let job_id = format!("job-{}", Uuid::new_v4());
+        let job_id = format!("job-{id}");
         let staging_dir = self.root.join("staging").join(&job_id);
         make_owner_only_dir(&staging_dir).map_err(|e| CoordinatorError::StorageIo(e.to_string()))?;
         let now = Utc::now();

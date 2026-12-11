@@ -2998,9 +2998,7 @@ async fn browse_openface_catalog(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn start_openface_download(
-    mirror_url: Option<String>,
-    repo_type: Option<String>,
-    repo_id: String,
+    selection: cloak_model_share::openface::OpenFaceSelection,
     use_p2p: bool,
     allow_dht: Option<bool>,
     explicit_p2p_consent: bool,
@@ -3010,9 +3008,7 @@ async fn start_openface_download(
     let st = cloak_model_share::runtime::global_share_runtime()
         .start_openface_download(
             runtime.data_dir.clone(),
-            mirror_url,
-            repo_type.unwrap_or_else(|| "model".into()),
-            repo_id,
+            selection,
             use_p2p,
             allow_dht.unwrap_or(true),
             cfg.security_profile(),
@@ -3020,7 +3016,7 @@ async fn start_openface_download(
             explicit_p2p_consent,
         )
         .await
-        .map_err(AppError::Runtime)?;
+        .map_err(|e| AppError::Runtime(e.to_string()))?;
     serde_json::to_value(st).map_err(|e| AppError::Runtime(e.to_string()))
 }
 

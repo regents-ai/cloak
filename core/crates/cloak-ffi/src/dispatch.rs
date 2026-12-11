@@ -61,8 +61,6 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{FfiError, FfiResult, b64_decode, b64_encode, parse_params, parse_timestamp};
 
-fn default_openface_model_type() -> String { "model".into() }
-
 fn ffi_runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("cloak-ffi tokio runtime"))
@@ -834,9 +832,7 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.openface_download" => {
             let p = ffi_params!(params;
                 data_dir: Option<PathBuf>,
-                mirror_url: Option<String>,
-                #[serde(default = "default_openface_model_type")] repo_type: String,
-                repo_id: String,
+                selection: cloak_model_share::openface::OpenFaceSelection,
                 #[serde(default)] use_p2p: bool,
                 #[serde(default)] allow_dht: bool,
                 security_profile: SecurityProfile,
@@ -846,9 +842,17 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
             let rt = cloak_model_share::runtime::global_share_runtime();
             let res = ffi_runtime().block_on(rt.start_openface_download(
-                dir, p.mirror_url, p.repo_type, p.repo_id, p.use_p2p, p.allow_dht,
+                dir, p.selection, p.use_p2p, p.allow_dht,
                 p.security_profile, p.offline_session_enforced, p.explicit_p2p_consent,
-            )).map_err(|e| FfiError::new("openface_download_error", e))?;
+            )).map_err(|e| {
+                use cloak_model_share::openface::OpenFaceError;
+                let code = match e {
+                    OpenFaceError::CatalogChanged => "openface_catalog_changed",
+                    OpenFaceError::Stopped => "openface_stopped",
+                    _ => "openface_download_error",
+                };
+                FfiError::failed(code, e)
+            })?;
             val(res)
         }
         "models.share_start_seed" => {

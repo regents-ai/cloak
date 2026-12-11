@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use cloak_core::{
-    ComputeArbiterInput, DEFAULT_MODEL_SEEDING_UPLOAD_BPS, MemoryPressureLevel, ModelFileSpec,
+    ComputeArbiterInput, DEFAULT_MODEL_SEEDING_UPLOAD_BPS, MemoryPressureLevel,
     ModelTransferSource, SecurityProfile, check_model_transfer_allowed,
     download_files_verified_with_cancel, evaluate_compute_arbitration, local_weight_search_roots,
 };
@@ -25,7 +25,7 @@ use crate::coordinator::{
     ModelDistributionCoordinator, REVOKED_BY_POLICY, SharingState,
 };
 use crate::openface::{
-    OPENFACE_DEFAULT_TRACKERS, OpenFaceCatalogEntry, OpenFaceManifest, OpenFaceSecurityAudit,
+    OPENFACE_DEFAULT_TRACKERS, OpenFaceCatalogEntry, OpenFaceError, OpenFaceManifest, OpenFaceSecurityAudit, OpenFaceSelection,
     OpenFaceVerifiedPackage, build_verified_package_from_parts, collect_local_dir_for_packing,
     fetch_openface_verified_package, pack_openface_hybrid_files,
 };
@@ -50,7 +50,7 @@ const UNCONFIRMED_STOP: &str = "Could not confirm the transfer stopped. Restart 
 const STOPPED_REASON: &str = "Stopped.";
 
 fn is_active_phase(phase: &str) -> bool {
-    matches!(phase, "starting" | "downloading" | "verifying" | "seeding" | "stopping")
+    matches!(phase, "checking" | "starting" | "downloading" | "verifying" | "seeding" | "stopping")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +60,7 @@ pub struct LiveTransferStatus {
     pub kind: String, // "download-https" | "download-p2p" | "seed"
     pub repo_id: String,
     pub install_id: Option<String>,
+    pub selection: Option<OpenFaceSelection>,
     pub infohash_v1: String,
     pub infohash_v2: Option<String>,
     pub phase: String,
@@ -327,18 +328,21 @@ impl ShareRuntimeManager {
     }
 
     fn upsert_status(&self, st: LiveTransferStatus) {
-        if let Ok(mut map) = self.statuses.lock() {
-            map.insert(st.id.clone(), st);
-            let mut terminal: Vec<(DateTime<Utc>, String)> = map.iter()
-                .filter(|(_, v)| !is_active_phase(&v.phase))
-                .map(|(k, v)| (v.updated_at, k.clone()))
-                .collect();
-            if terminal.len() > MAX_RETAINED_TERMINAL_STATUSES {
-                terminal.sort_by_key(|(ts, _)| *ts);
-                let excess = terminal.len() - MAX_RETAINED_TERMINAL_STATUSES;
-                for (_, old_id) in terminal.into_iter().take(excess) {
-                    map.remove(&old_id);
-                }
+        let mut map = self.statuses.lock().unwrap_or_else(|e| e.into_inner());
+        Self::insert_status(&mut map, st);
+    }
+
+    fn insert_status(map: &mut BTreeMap<String, LiveTransferStatus>, st: LiveTransferStatus) {
+        map.insert(st.id.clone(), st);
+        let mut terminal: Vec<(DateTime<Utc>, String)> = map.iter()
+            .filter(|(_, v)| !is_active_phase(&v.phase))
+            .map(|(k, v)| (v.updated_at, k.clone()))
+            .collect();
+        if terminal.len() > MAX_RETAINED_TERMINAL_STATUSES {
+            terminal.sort_by_key(|(ts, _)| *ts);
+            let excess = terminal.len() - MAX_RETAINED_TERMINAL_STATUSES;
+            for (_, old_id) in terminal.into_iter().take(excess) {
+                map.remove(&old_id);
             }
         }
     }
@@ -355,59 +359,37 @@ impl ShareRuntimeManager {
     pub async fn start_openface_download(
         self: &Arc<Self>,
         data_dir: PathBuf,
-        mirror_url: Option<String>,
-        repo_type: String,
-        repo_id: String,
+        selection: OpenFaceSelection,
         use_p2p: bool,
         allow_dht: bool,
         profile: SecurityProfile,
         offline_session_enforced: bool,
         explicit_p2p_consent: bool,
-    ) -> Result<LiveTransferStatus, String> {
+    ) -> Result<LiveTransferStatus, OpenFaceError> {
         let source = if use_p2p { ModelTransferSource::P2pDownload } else { ModelTransferSource::HttpsProvisioning };
-        check_model_transfer_allowed(profile, offline_session_enforced, source, "OpenFace model download")?;
+        check_model_transfer_allowed(profile, offline_session_enforced, source, "OpenFace model download")
+            .map_err(OpenFaceError::PolicyDenied)?;
         if use_p2p && !explicit_p2p_consent {
-            return Err("Explicit user consent is required before joining a public P2P swarm.".into());
+            return Err(OpenFaceError::PolicyDenied("Explicit user consent is required before joining a public P2P swarm.".into()));
         }
         let posture = probe_worker_sandbox_posture();
         if use_p2p && !posture.p2p_allowed() {
-            return Err(format!("SandboxUnavailable: {}", posture.detail));
+            return Err(OpenFaceError::PolicyDenied(posture.detail));
         }
 
-        let pkg = fetch_openface_verified_package(
-            mirror_url.as_deref(),
-            &repo_type,
-            &repo_id,
-            profile,
-            offline_session_enforced,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-
-        if let Ok(map) = self.statuses.lock()
-            && map.values().any(|s| (s.kind == "download-https" || s.kind == "download-p2p") && is_active_phase(&s.phase) && s.infohash_v1 == pkg.audited.infohash_v1)
-        {
-            return Err(format!("A download for '{}' is already in progress.", pkg.audited.repo_id));
-        }
-        let job = self.with_coordinator(&data_dir, |coord| {
-            coord.sync_policy(profile, offline_session_enforced)?;
-            let plan = coord.plan_install(&pkg.artifact, &pkg.binding, Some(&pkg.rights), pkg.audited.trust_badge, None, posture.p2p_allowed())?;
-            let avail_bytes = available_volume_bytes(&data_dir).unwrap_or(plan.required_reservation_bytes.saturating_add(1 << 30));
-            let idem = format!("openface-{}-{}-{}", pkg.audited.infohash_v1, if use_p2p { "p2p" } else { "https" }, Uuid::new_v4().simple());
-            coord.start_install_job(&idem, &plan, source, avail_bytes, explicit_p2p_consent, 4 * 3600)
-        }).map_err(|e| e.to_string())?;
-
-        let status = LiveTransferStatus {
-            id: job.job_id.clone(),
+        let id = Uuid::new_v4();
+        let mut status = LiveTransferStatus {
+            id: format!("job-{id}"),
             kind: if use_p2p { "download-p2p".into() } else { "download-https".into() },
-            repo_id: pkg.audited.repo_id.clone(),
+            repo_id: selection.repo_id.clone(),
             install_id: None,
-            infohash_v1: pkg.audited.infohash_v1.clone(),
-            infohash_v2: Some(pkg.audited.infohash_v2.clone()),
-            phase: "downloading".into(),
+            infohash_v1: selection.infohash_v1.clone(),
+            infohash_v2: Some(selection.infohash_v2.clone()),
+            selection: Some(selection.clone()),
+            phase: "checking".into(),
             downloaded_bytes: 0,
             uploaded_bytes: 0,
-            total_bytes: pkg.audited.total_size_bytes,
+            total_bytes: 0,
             live_peers: 0,
             download_speed_bps: 0,
             upload_speed_bps: 0,
@@ -415,10 +397,46 @@ impl ShareRuntimeManager {
             error: None,
             updated_at: Utc::now(),
         };
-        self.upsert_status(status.clone());
-
-        let (handle, signals) = live_signals();
-        self.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(job.job_id.clone(), handle);
+        // The metadata request is part of the same cancellable operation. A
+        // policy change or Stop must not leave a lookup that can start later.
+        let (handle, mut signals) = live_signals();
+        {
+            let mut map = self.statuses.lock().unwrap_or_else(|e| e.into_inner());
+            if map.values().any(|s| s.kind != "seed" && is_active_phase(&s.phase) && s.infohash_v1 == selection.infohash_v1) {
+                return Err(OpenFaceError::Transfer(format!("A download for '{}' is already in progress.", selection.repo_id)));
+            }
+            self.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(status.id.clone(), handle);
+            Self::insert_status(&mut map, status.clone());
+        }
+        let lookup = fetch_openface_verified_package(&selection, profile, offline_session_enforced);
+        let prepared = unless_stopped(&mut signals.stop, lookup).await
+            .unwrap_or(Err(OpenFaceError::Stopped))
+            .and_then(|(pkg, record)| {
+                let job = self.with_coordinator(&data_dir, |coord| {
+                    if *signals.stop.borrow() { return Err(CoordinatorError::PolicyRevoked(STOPPED_REASON.into())); }
+                    coord.sync_policy(profile, offline_session_enforced)?;
+                    let plan = coord.plan_install(&pkg.artifact, &pkg.binding, Some(&pkg.rights), pkg.audited.trust_badge, None, posture.p2p_allowed())?;
+                    let avail_bytes = available_volume_bytes(&data_dir).unwrap_or(plan.required_reservation_bytes.saturating_add(1 << 30));
+                    let idem = format!("openface-{}-{}-{}", pkg.audited.infohash_v1, if use_p2p { "p2p" } else { "https" }, id.simple());
+                    coord.start_install_job_with_id(id, &idem, &plan, source, avail_bytes, explicit_p2p_consent, 4 * 3600)
+                }).map_err(|e| OpenFaceError::Transfer(e.to_string()))?;
+                Ok((pkg, record, job))
+            });
+        let (pkg, record, job) = match prepared {
+            Ok(ready) => ready,
+            Err(error) => {
+                let _ = signals.exited.send(true);
+                if self.release_handle(&status.id) {
+                    self.statuses.lock().unwrap_or_else(|e| e.into_inner()).remove(&status.id);
+                }
+                return Err(error);
+            }
+        };
+        status.phase = "downloading".into();
+        status.total_bytes = pkg.audited.total_size_bytes;
+        self.update_status(&status.id, |current| {
+            if current.phase == "checking" { *current = status.clone(); }
+        });
 
         let mgr = self.clone();
         let job_id = job.job_id.clone();
@@ -426,7 +444,9 @@ impl ShareRuntimeManager {
         tokio::spawn(async move {
             let TaskSignals { mut stop, exited } = signals;
             let mut worker = None;
-            let transfer = if use_p2p {
+            let transfer = if *stop.borrow() {
+                Err(STOPPED_REASON.into())
+            } else if use_p2p {
                 mgr.run_p2p_download_task(&job_id, &staging_dir, &pkg, allow_dht, &mut stop, &mut worker).await
             } else {
                 mgr.run_https_download_task(&data_dir, &job_id, &staging_dir, &pkg, &mut stop).await
@@ -445,7 +465,12 @@ impl ShareRuntimeManager {
                 Ok(()) => {
                     // The download worker is confirmed exited before the coordinator verifies every file's SHA-256.
                     mgr.update_status(&job_id, |s| s.phase = "verifying".into());
-                    mgr.commit_verified_package(&data_dir, &job_id, &pkg)
+                    // Keep the exact reviewed metadata by journal job, including for two
+                    // different mirrors of the same artifact. Never add it to the payload.
+                    let path = data_dir.join("model-share/metainfo").join(format!("{job_id}.openface.json"));
+                    serde_json::to_vec(&record).map_err(|e| e.to_string())
+                        .and_then(|bytes| cloak_core::storage::write_owner_only_atomically(&path, &bytes).map_err(|e| e.to_string()))
+                        .and_then(|()| mgr.commit_verified_package(&data_dir, &job_id, &pkg))
                 }
             };
             match outcome {
@@ -483,19 +508,9 @@ impl ShareRuntimeManager {
         pkg: &OpenFaceVerifiedPackage,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<(), String> {
-        let base_url = if pkg.entry.manifest.repo_type == "dataset" {
-            "https://huggingface.co/datasets"
-        } else {
-            cloak_core::models::DEFAULT_HUGGINGFACE_BASE_URL
-        };
-        let specs: Vec<ModelFileSpec> = pkg.entry.manifest.files.iter().map(|f| ModelFileSpec {
-            path: f.path.clone(),
-            remote_path: f.path.clone(),
-            source_repo: pkg.entry.manifest.repo_id.clone(),
-            source_revision: pkg.entry.manifest.revision.clone(),
-            sha256: f.sha256.to_ascii_lowercase(),
-            size: f.size_bytes,
-        }).collect();
+        let manifest = &pkg.entry.manifest;
+        let base_url = manifest.https_base();
+        let specs: Vec<_> = manifest.files.iter().map(|f| manifest.file_spec(f)).collect();
         let staging_parent = staging_dir.parent().ok_or_else(|| "invalid staging path".to_string())?;
         let staging_leaf = staging_dir.file_name().and_then(|s| s.to_str()).ok_or_else(|| "invalid staging leaf".to_string())?;
         let reuse = local_weight_search_roots(&data_dir.join("models"));
@@ -623,6 +638,7 @@ impl ShareRuntimeManager {
             kind: "seed".into(),
             repo_id: inst.repo_id.clone().unwrap_or_else(|| inst.install_id.clone()),
             install_id: Some(inst.install_id.clone()),
+            selection: None,
             infohash_v1: String::new(),
             infohash_v2: None,
             phase: "starting".into(),
@@ -1015,7 +1031,7 @@ mod tests {
 
     fn live_status(id: &str, kind: &str) -> LiveTransferStatus {
         LiveTransferStatus {
-            id: id.into(), kind: kind.into(), repo_id: "org/live".into(), install_id: None,
+            id: id.into(), kind: kind.into(), repo_id: "org/live".into(), selection: None, install_id: None,
             infohash_v1: "d".repeat(40), infohash_v2: None,
             phase: if kind == "seed" { "seeding" } else { "downloading" }.into(),
             downloaded_bytes: 0, uploaded_bytes: 0, total_bytes: 1000, live_peers: 2,
@@ -1030,19 +1046,19 @@ mod tests {
 
         mgr.upsert_status(LiveTransferStatus {
             id: "job-https".into(), kind: "download-https".into(), repo_id: "Qwen/Qwen3-0.6B".into(),
-            install_id: None, infohash_v1: "a".repeat(40), infohash_v2: None, phase: "downloading".into(),
+            selection: None, install_id: None, infohash_v1: "a".repeat(40), infohash_v2: None, phase: "downloading".into(),
             downloaded_bytes: 100, uploaded_bytes: 0, total_bytes: 1000, live_peers: 0,
             download_speed_bps: 50, upload_speed_bps: 0, upload_cap_bps: None, error: None, updated_at: Utc::now(),
         });
         mgr.upsert_status(LiveTransferStatus {
             id: "job-p2p".into(), kind: "download-p2p".into(), repo_id: "org/p2p".into(),
-            install_id: None, infohash_v1: "b".repeat(40), infohash_v2: None, phase: "downloading".into(),
+            selection: None, install_id: None, infohash_v1: "b".repeat(40), infohash_v2: None, phase: "downloading".into(),
             downloaded_bytes: 200, uploaded_bytes: 0, total_bytes: 2000, live_peers: 3,
             download_speed_bps: 100, upload_speed_bps: 0, upload_cap_bps: None, error: None, updated_at: Utc::now(),
         });
         mgr.upsert_status(LiveTransferStatus {
             id: "job-done".into(), kind: "download-https".into(), repo_id: "org/done".into(),
-            install_id: Some("inst-done".into()), infohash_v1: "c".repeat(40), infohash_v2: None, phase: "completed".into(),
+            selection: None, install_id: Some("inst-done".into()), infohash_v1: "c".repeat(40), infohash_v2: None, phase: "completed".into(),
             downloaded_bytes: 500, uploaded_bytes: 0, total_bytes: 500, live_peers: 0,
             download_speed_bps: 0, upload_speed_bps: 0, upload_cap_bps: None, error: None, updated_at: Utc::now(),
         });
@@ -1129,7 +1145,7 @@ mod tests {
         mgr.with_coordinator(tmp.path(), |c| c.sync_policy(SecurityProfile::PrivateCloud, false)).unwrap();
         mgr.upsert_status(LiveTransferStatus {
             id: "job-p2p".into(), kind: "download-p2p".into(), repo_id: "org/p2p".into(),
-            install_id: None, infohash_v1: "b".repeat(40), infohash_v2: None, phase: "downloading".into(),
+            selection: None, install_id: None, infohash_v1: "b".repeat(40), infohash_v2: None, phase: "downloading".into(),
             downloaded_bytes: 200, uploaded_bytes: 0, total_bytes: 2000, live_peers: 3,
             download_speed_bps: 100, upload_speed_bps: 0, upload_cap_bps: None, error: None, updated_at: Utc::now(),
         });

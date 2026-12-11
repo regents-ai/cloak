@@ -16,7 +16,7 @@ public final class ModelDownload {
         didSet {
             guard state != oldValue else { return }
             logger.info("\(String(describing: oldValue), privacy: .public) --> \(String(describing: self.state), privacy: .public)")
-            followNetwork(); if state != .downloading { resetSpeed() }
+            if state != .downloading { followNetwork(); resetSpeed() }
         }
     }
     public private(set) var bytesPerSecond: Double?
@@ -28,16 +28,20 @@ public final class ModelDownload {
     @ObservationIgnored public var policyProvider: (@MainActor () -> (profileRaw: String, offlineSessionEnforced: Bool))?
     @ObservationIgnored var fetchOverride: (@MainActor (Manifest.Model.File) async throws -> Void)?
     @ObservationIgnored private let files: [Manifest.Model.File]; @ObservationIgnored private let folder: URL
+    @ObservationIgnored private let reuseRoots: [URL]
     private static let waits: [Duration] = [.seconds(2), .seconds(4), .seconds(8)]; private static let speedWindow = Duration.seconds(5)
     @ObservationIgnored private var work: Task<Void, Never>?; @ObservationIgnored private var watch: Task<Void, Never>?
+    @ObservationIgnored private var diskScan: Task<Void, Never>?
     @ObservationIgnored private var activeTaskID: String?
     @ObservationIgnored private var online = true; @ObservationIgnored private var samples: [(at: ContinuousClock.Instant, bytes: Int)] = []
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "download")
 
-    isolated deinit { work?.cancel(); watch?.cancel() }
+    isolated deinit { work?.cancel(); watch?.cancel(); diskScan?.cancel() }
 
     public init(model: Manifest.Model, manifest: Manifest, layout: Layout) {
         self.model = model; rewords = model.name == manifest.model; fits = model.memory == 0 ? true : manifest.answerCheck(model, hardware: .current).1 == nil
+        // Only committed views are candidates. Both source and copy must match the built-in pin.
+        reuseRoots = [layout.support.appending(path: "model-share/runtime-views")] + LocalWeightCacheReuse.defaultSearchRoots()
         files = model.files; folder = layout.model(model); total = model.size
         hosts = files.compactMap { $0.url.host() }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
         state = .stopped(nil); let s = Self.scanFiles(files: files, folder: folder); inPlace = s.inPlace; partial = s.partial; partialOnDisk = s.partialOnDisk
@@ -88,9 +92,10 @@ public final class ModelDownload {
 
     public func refreshAsync() {
         guard !isUnderWay else { return }; let files = self.files, folder = self.folder
-        Task { [weak self] in
+        diskScan?.cancel()
+        diskScan = Task { [weak self] in
             let (inPlace, partial, partialOnDisk, free) = await Self.scanDisk(files: files, folder: folder)
-            guard let self, !self.isUnderWay else { return }
+            guard let self, !Task.isCancelled, !self.isUnderWay else { return }
             if self.inPlace != inPlace { self.inPlace = inPlace }
             if self.partial != partial { self.partial = partial }
             if self.partialOnDisk != partialOnDisk { self.partialOnDisk = partialOnDisk }
@@ -117,7 +122,7 @@ public final class ModelDownload {
         after { d in
             if let tid = cancellingTaskID { await d.waitForFFITaskStop(tid) }
             for f in d.files where !d.inPlace.contains(f.path) {
-                try? FileManager.default.removeItem(at: Self.partial(for: f, in: d.folder)); try? FileManager.default.removeItem(at: Self.checkpoint(for: f, in: d.folder))
+                d.removePartial(f)
             }; d.read()
         }
     }
@@ -147,11 +152,18 @@ public final class ModelDownload {
         let prev = work; work = Task { await prev?.value; guard !Task.isCancelled else { return }; await step(self) }
     }
     private func read() {
+        // A local copy can finish before an earlier background scan returns.
+        diskScan?.cancel()
         let s = Self.scanFiles(files: files, folder: folder), f = Self.freeSpace(at: folder)
         if inPlace != s.inPlace { inPlace = s.inPlace }
         if partial != s.partial { partial = s.partial }
         if partialOnDisk != s.partialOnDisk { partialOnDisk = s.partialOnDisk }
         if free != f { free = f }
+    }
+
+    private func removePartial(_ file: Manifest.Model.File) {
+        try? FileManager.default.removeItem(at: Self.partial(for: file, in: folder))
+        try? FileManager.default.removeItem(at: Self.checkpoint(for: file, in: folder))
     }
 
     private func download() async {
@@ -162,12 +174,16 @@ public final class ModelDownload {
         }
         var failures = 0
         while let file = files.first(where: { !Checks.isInPlace($0, in: folder) }) {
-            if await LocalWeightCacheReuse.tryImportVerified(file: file, into: folder) {
+            if await LocalWeightCacheReuse.tryImportVerified(file: file, into: folder, searchRoots: reuseRoots) {
                 guard !Task.isCancelled else { return }
+                if partialOnDisk.contains(file.path) { removePartial(file) }
                 read(); resetSpeed(); failures = 0; continue
             }
             let before = Self.partialBytes(for: file, in: folder)
             do {
+                try Task.checkCancellation()
+                // Lack of a network must never interrupt a fully local import.
+                followNetwork()
                 if let fetchOverride { try await fetchOverride(file) } else { try await fetchViaFFI(file) }
                 failures = 0
             } catch let fault as Fault {
@@ -212,7 +228,7 @@ public final class ModelDownload {
             startRes = try CloakFFI.invoke("models.download_start", params: SReq(
                 modelsDir: folder.deletingLastPathComponent().path, modelId: model.name,
                 files: [FFile(path: file.path, remotePath: p.remotePath, sourceRepo: p.repo, sourceRevision: p.revision, sha256: file.sha256, size: UInt64(max(0, file.size)))],
-                baseUrl: p.baseURL, reuseRoots: LocalWeightCacheReuse.defaultSearchRoots().map(\.path),
+                baseUrl: p.baseURL, reuseRoots: reuseRoots.map(\.path),
                 securityProfile: pol?.profileRaw, offlineSessionEnforced: pol?.offlineSessionEnforced ?? false))
         } catch { throw Fault.problem(.other(error.localizedDescription)) }
         let tid = startRes.taskId

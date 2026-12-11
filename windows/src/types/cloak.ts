@@ -502,7 +502,14 @@ export interface SecretsBrokerSnapshotDto {
   secretsSocketPath: string; agentSocketPath: string; baseDir: string; upstreamAgentPath: string; agentInstructionsSnippet: string; statusMessage?: string | null;
 }
 
+export interface OpenFaceSelectionDto {
+  id: string; mirrorUrl: string; repoType: string; repoId: string; revision: string; subset: string;
+  partIndex: number; partTotal: number; infohashV1: string; infohashV2: string;
+  manifestSha256: string; signedPayloadSha256: string;
+  archiveOnly: boolean; trustPolicyVersion: string;
+}
 export interface LiveModelShareTransferDto {
+  selection: OpenFaceSelectionDto | null;
   id: string; kind: "download-https" | "download-p2p" | "seed"; repoId: string; installId: string | null;
   infohashV1: string; infohashV2: string | null; phase: string;
   downloadedBytes: number; uploadedBytes: number; totalBytes: number;
@@ -525,10 +532,12 @@ export interface ModelShareStatusDto {
   seedBlocks?: Record<string, string>;
 }
 export interface OpenFaceAuditedItemDto {
+  selection: OpenFaceSelectionDto; downloadIssue: string | null;
+  files: { path: string; size: number; sha256: string; url: string }[];
   repoId: string; repoType: string; revision: string; upstreamUrl: string; license: string | null;
   totalSizeBytes: number; fileCount: number; formats: string[]; infohashV1: string; infohashV2: string; magnetUri: string;
   seederCount: number; trackerSeeders: number; trackerLeechers: number; health: string; hasTorrentBlob: boolean;
-  locallyVerifiedWitnesses: number; trustBadge: string; pickleWarningFiles: string[];
+  locallyVerifiedWitnesses: number; validSignatureCount: number; trustBadge: string; pickleWarningFiles: string[];
   seedingEligible: boolean; seedingDenialReason: string | null; summary: string; torrentUrl: string;
 }
 export interface OpenFaceBrowseResponseDto {

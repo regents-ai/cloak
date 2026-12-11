@@ -190,8 +190,8 @@ export const cloakIpc = {
   inspectLocalTorrent: (input: string): Promise<T.LocalTorrentInspectDto> => rpc("inspect_local_torrent", { input }),
   browseOpenFaceCatalog: (opts: { mirrorUrl?: string | null; query?: string; health?: string | null; maxSizeBytes?: number | null; safeOnly?: boolean } = {}): Promise<T.OpenFaceBrowseResponseDto> =>
     rpc("browse_openface_catalog", { mirrorUrl: opts.mirrorUrl ?? null, query: opts.query ?? "", health: opts.health ?? null, maxSizeBytes: opts.maxSizeBytes ?? null, safeOnly: Boolean(opts.safeOnly) }),
-  startOpenFaceDownload: (opts: { mirrorUrl?: string | null; repoType?: string; repoId: string; useP2p: boolean; allowDht?: boolean; explicitP2pConsent: boolean }): Promise<T.LiveModelShareTransferDto> =>
-    rpc("start_openface_download", { mirrorUrl: opts.mirrorUrl ?? null, repoType: opts.repoType ?? "model", repoId: opts.repoId, useP2p: opts.useP2p, allowDht: opts.allowDht ?? true, explicitP2pConsent: opts.explicitP2pConsent }),
+  startOpenFaceDownload: (opts: { selection: T.OpenFaceSelectionDto; useP2p: boolean; allowDht?: boolean; explicitP2pConsent: boolean }): Promise<T.LiveModelShareTransferDto> =>
+    rpc("start_openface_download", { selection: opts.selection, useP2p: opts.useP2p, allowDht: opts.allowDht ?? true, explicitP2pConsent: opts.explicitP2pConsent }),
   startModelShareSeed: (opts: { installId: string; uploadCapBps?: number | null; allowDht?: boolean; explicitSeedConsent: boolean }): Promise<T.LiveModelShareTransferDto> =>
     rpc("start_model_share_seed", { installId: opts.installId, uploadCapBps: opts.uploadCapBps ?? null, allowDht: opts.allowDht ?? true, explicitSeedConsent: opts.explicitSeedConsent }),
   stopModelShare: (id?: string | null): Promise<{ stopped: number }> => rpc("stop_model_share", { id: id ?? null }),

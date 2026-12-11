@@ -2,18 +2,20 @@
 //! Go-compatible Ed25519 multi-witness verification, and deterministic BEP-52 Hybrid v1+v2
 //! canonical packing (`CANONICAL_PACKING.md` v1) unified with ModelTorrent & Cloak contracts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use cloak_core::{ModelTransferSource, SecurityProfile, check_model_transfer_allowed};
+use cloak_core::{ModelFileSpec, ModelTransferSource, SecurityProfile, check_model_transfer_allowed};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 use crate::bencode::{ParsedTorrentV1, parse_v1_torrent_bytes, sha1_hex, validate_safe_relative_path};
@@ -40,6 +42,12 @@ pub enum OpenFaceError {
     PolicyDenied(String),
     #[error("invalid mirror URL: {0}")]
     InvalidMirror(String),
+    #[error("This listing changed or is no longer available. Browse again to review the current files.")]
+    CatalogChanged,
+    #[error("Stopped.")]
+    Stopped,
+    #[error("{0}")]
+    Transfer(String),
     #[error("network request failed: {0}")]
     Network(String),
     #[error("invalid OpenFace payload: {0}")]
@@ -137,6 +145,7 @@ pub struct OpenFaceManifest {
     pub schema_version: String,
     pub repo_id: String,
     pub repo_type: String,
+    #[serde(default)]
     pub revision: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub subset: String,
@@ -165,11 +174,24 @@ pub struct OpenFaceManifest {
     pub webseeds: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trackers: Vec<String>,
+    #[serde(default, deserialize_with = "read_inventory")]
     pub files: Vec<OpenFaceFileEntry>,
     pub security: OpenFaceSecurityAudit,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attestations: Vec<OpenFaceAttestation>,
     pub created_at: DateTime<Utc>,
+}
+
+// Search results can omit files, return null, or omit a field on one file.
+// An incomplete inventory is never usable, even if some of its files were valid.
+fn read_inventory<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<OpenFaceFileEntry>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Inventory { Complete(Vec<OpenFaceFileEntry>), Incomplete(serde::de::IgnoredAny) }
+    Ok(match Inventory::deserialize(d)? {
+        Inventory::Complete(files) => files,
+        Inventory::Incomplete(_) => Vec::new(),
+    })
 }
 
 fn is_zero_i64(v: &i64) -> bool { *v == 0 }
@@ -186,15 +208,49 @@ pub struct OpenFaceCatalogEntry {
     #[serde(default)] pub has_torrent_blob: bool,
 }
 
+#[derive(Deserialize)]
+struct OpenFaceSearchPage<'a> {
+    #[serde(borrow, default)] items: Vec<&'a RawValue>,
+    #[serde(default)] total: u64,
+}
+
+/// The raw digest includes the entire file inventory, editorial fields and attestations.
+/// Dynamic catalog statistics live outside the manifest and do not invalidate the choice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpenFaceSearchPage {
-    #[serde(default)] pub items: Vec<OpenFaceCatalogEntry>,
-    #[serde(default)] pub count: u64,
-    #[serde(default)] pub total: u64,
-    #[serde(default)] pub page: u64,
-    #[serde(default)] pub limit: u64,
-    #[serde(default)] pub total_pages: u64,
-    #[serde(default)] pub offset: u64,
+#[serde(rename_all = "camelCase")]
+pub struct OpenFaceSelection {
+    pub id: String,
+    pub mirror_url: String,
+    pub repo_type: String,
+    pub repo_id: String,
+    pub revision: String,
+    pub subset: String,
+    pub part_index: i64,
+    pub part_total: i64,
+    pub infohash_v1: String,
+    pub infohash_v2: String,
+    pub manifest_sha256: String,
+    pub signed_payload_sha256: String,
+    pub archive_only: bool,
+    pub trust_policy_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFaceBrowseRow {
+    #[serde(flatten)]
+    pub item: OpenFaceAuditedItem,
+    pub selection: OpenFaceSelection,
+    pub files: Vec<OpenFaceDownloadFile>,
+    pub download_issue: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenFaceDownloadFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+    pub url: String,
 }
 
 /// Locally audited & trust-graded catalog row exposed to Cloak UI / CLI / FFI.
@@ -249,7 +305,7 @@ pub struct OpenFaceBrowseResponse {
     pub mirror_url: String,
     pub stats: Option<OpenFaceStats>,
     pub total: u64,
-    pub items: Vec<OpenFaceAuditedItem>,
+    pub items: Vec<OpenFaceBrowseRow>,
     pub note: String,
 }
 
@@ -280,7 +336,10 @@ pub fn validate_openface_mirror_url(raw: Option<&str>) -> Result<String, OpenFac
     if parsed.username() != "" || parsed.password().is_some() {
         return Err(OpenFaceError::InvalidMirror("credentials in mirror URL are forbidden".into()));
     }
-    Ok(trimmed.trim_end_matches('/').to_string())
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(OpenFaceError::InvalidMirror("Use the mirror base URL without a query or fragment.".into()));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
 /// Applies the escaping Go `json.Marshal` adds over serde_json output (`<`, `>`, `&`, U+2028 and
@@ -490,6 +549,130 @@ pub fn audit_openface_entry(mirror_url: &str, entry: &OpenFaceCatalogEntry) -> O
     }
 }
 
+impl OpenFaceManifest {
+    pub(crate) fn https_base(&self) -> &'static str {
+        if self.repo_type == "dataset" { "https://huggingface.co/datasets" }
+        else { cloak_core::models::DEFAULT_HUGGINGFACE_BASE_URL }
+    }
+
+    /// Both preview links and the HTTPS worker use the same revision and encoded paths.
+    pub(crate) fn file_spec(&self, f: &OpenFaceFileEntry) -> ModelFileSpec {
+        let mut url = Url::parse(cloak_core::models::DEFAULT_HUGGINGFACE_BASE_URL).expect("constant HTTPS origin");
+        url.path_segments_mut().expect("HTTPS path").extend(f.path.split('/'));
+        ModelFileSpec {
+            path: f.path.clone(),
+            remote_path: url.path()[1..].to_owned(),
+            source_repo: self.repo_id.clone(),
+            source_revision: self.revision.clone(),
+            sha256: f.sha256.to_ascii_lowercase(),
+            size: f.size_bytes,
+        }
+    }
+}
+
+impl OpenFaceSelection {
+    fn fingerprint(&self) -> String {
+        // A selection identifies a choice, never permission to transfer or a trust decision.
+        let mut hash = Sha256::new();
+        hash.update(b"openface-snapshot/v1\0");
+        hash.update(self.trust_policy_version.as_bytes());
+        hash.update([u8::from(self.archive_only)]);
+        hash.update(self.mirror_url.as_bytes());
+        hash.update([0]);
+        for key in approved_openface_witness_keys(&self.mirror_url) { hash.update(key); }
+        hash.update(self.manifest_sha256.as_bytes());
+        hex::encode(hash.finalize())
+    }
+
+    fn lookup_url(&self) -> Result<Url, OpenFaceError> {
+        let mirror = validate_openface_mirror_url(Some(&self.mirror_url))?;
+        let mut parts = self.repo_id.split('/');
+        if self.mirror_url != mirror || self.id != self.fingerprint()
+            || !matches!(self.repo_type.as_str(), "model" | "dataset")
+            || !matches!((parts.next(), parts.next(), parts.next()), (Some(org), Some(repo), None)
+                if !org.is_empty() && !repo.is_empty())
+            || self.repo_id.contains("..") || self.repo_id.split('/').any(|s| s == ".")
+            || !self.repo_id.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+        {
+            return Err(OpenFaceError::CatalogChanged);
+        }
+        let mut url = Url::parse(&format!("{mirror}/api/v1/repos/{}/{}", self.repo_type, self.repo_id))
+            .map_err(|e| OpenFaceError::InvalidMirror(e.to_string()))?;
+        if !self.subset.is_empty() { url.query_pairs_mut().append_pair("subset", &self.subset); }
+        Ok(url)
+    }
+}
+
+fn download_issue(entry: &OpenFaceCatalogEntry, selection: &OpenFaceSelection, count: Option<usize>) -> Option<&'static str> {
+    let m = &entry.manifest;
+    let hex = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if m.schema_version != OPENFACE_SCHEMA_VERSION || selection.lookup_url().is_err() {
+        return Some("Choose a supported OpenFace model or dataset.");
+    }
+    if !hex(&m.revision, 40) { return Some("Choose a listing with a full 40-character commit ID."); }
+    if (m.part_index, m.part_total) != (0, 0) && !(1..=m.part_total).contains(&m.part_index) {
+        return Some("Choose a listing with a valid part number and total.");
+    }
+    if m.files.is_empty() || count.is_some_and(|n| n != m.files.len()) {
+        return Some("This mirror omitted file details. Browse a mirror with every path, size and SHA-256.");
+    }
+    if m.files.len() > crate::MAX_TORRENT_FILES { return Some("Choose a smaller subset with at most 4,096 files."); }
+    let mut paths = BTreeSet::new();
+    for file in &m.files {
+        if validate_safe_relative_path(&file.path).is_err() || !paths.insert(file.path.nfc().collect::<String>().to_ascii_lowercase()) || !hex(&file.sha256, 64) {
+            return Some("Choose a listing with distinct file paths and a SHA-256 for every file.");
+        }
+    }
+    if m.files.iter().try_fold(0u64, |n, f| n.checked_add(f.size_bytes)) != Some(m.total_size_bytes) {
+        return Some("The file sizes disagree with the archive size. Browse another mirror.");
+    }
+    if !entry.has_torrent_blob || m.piece_length == 0 || !hex(&m.infohash_v1, 40) || !hex(&m.infohash_v2, 64) {
+        return Some("Choose a listing with complete torrent metadata.");
+    }
+    None
+}
+
+struct Listing<'a> {
+    entry: OpenFaceCatalogEntry,
+    selection: OpenFaceSelection,
+    download_issue: Option<&'static str>,
+    manifest: &'a RawValue,
+}
+
+/// Stored next to the torrent, outside the files made available to a runtime.
+/// This is provenance only. It confers no permission to run or share anything.
+#[derive(Serialize)]
+pub struct OpenFaceSourceRecord {
+    pub selection: OpenFaceSelection,
+    pub manifest: Box<RawValue>,
+}
+
+/// Preserve the original manifest bytes. A slim or incomplete file list can still
+/// be displayed, but cannot supply a signature, file preview or download.
+fn read_listing<'a>(mirror: &str, raw: &'a [u8]) -> Result<Listing<'a>, OpenFaceError> {
+    #[derive(Deserialize)]
+    struct Envelope<'a> {
+        #[serde(borrow)] manifest: &'a RawValue,
+        file_count: Option<usize>,
+    }
+    let invalid = |e: serde_json::Error| OpenFaceError::InvalidPayload(e.to_string());
+    let envelope: Envelope = serde_json::from_slice(raw).map_err(invalid)?;
+    let mut entry: OpenFaceCatalogEntry = serde_json::from_slice(raw).map_err(invalid)?;
+    let m = &entry.manifest;
+    let mut selection = OpenFaceSelection {
+        id: String::new(), mirror_url: mirror.into(), repo_type: m.repo_type.clone(), repo_id: m.repo_id.clone(),
+        revision: m.revision.clone(), subset: m.subset.clone(), part_index: m.part_index, part_total: m.part_total,
+        infohash_v1: m.infohash_v1.clone(), infohash_v2: m.infohash_v2.clone(),
+        manifest_sha256: hex::encode(Sha256::digest(envelope.manifest.get().as_bytes())),
+        signed_payload_sha256: hex::encode(canonical_openface_manifest_digest(m)?),
+        archive_only: true, trust_policy_version: "openface-witness-v1".into(),
+    };
+    selection.id = selection.fingerprint();
+    let issue = download_issue(&entry, &selection, envelope.file_count);
+    if m.files.is_empty() { entry.manifest.attestations.clear(); }
+    Ok(Listing { entry, selection, download_issue: issue, manifest: envelope.manifest })
+}
+
 const MAX_OPENFACE_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OPENFACE_TORRENT_BYTES: usize = crate::bencode::MAX_METAINFO_BYTES;
 
@@ -554,62 +737,58 @@ pub async fn fetch_openface_browse(
     }
     let body = read_bounded_bytes(resp, MAX_OPENFACE_JSON_BYTES).await?;
     let page: OpenFaceSearchPage = serde_json::from_slice(&body).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-    let mut items: Vec<OpenFaceAuditedItem> = page.items.iter().map(|e| audit_openface_entry(&mirror, e)).collect();
-    if let Some(max_b) = query.max_size_bytes {
-        items.retain(|i| i.total_size_bytes <= max_b);
-    }
-    if query.safe_only {
-        items.retain(|i| i.pickle_warning_files.is_empty());
+    let mut items = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in page.items {
+        let Listing { entry, selection, download_issue, .. } = read_listing(&mirror, raw.get().as_bytes())?;
+        if !seen.insert(selection.id.clone()) || query.max_size_bytes.is_some_and(|limit| entry.manifest.total_size_bytes > limit) { continue; }
+        let item = audit_openface_entry(&mirror, &entry);
+        if query.safe_only && (!item.pickle_warning_files.is_empty() || entry.manifest.security.has_pickle_files) { continue; }
+        let files = if download_issue.is_some() { Vec::new() } else {
+            entry.manifest.files.iter().map(|f| {
+                let spec = entry.manifest.file_spec(f);
+                OpenFaceDownloadFile { url: spec.download_url(entry.manifest.https_base()), path: spec.path, size: spec.size, sha256: spec.sha256 }
+            }).collect()
+        };
+        items.push(OpenFaceBrowseRow { item, selection, files, download_issue: download_issue.map(str::to_owned) });
     }
     Ok(OpenFaceBrowseResponse {
         mirror_url: mirror,
         stats,
         total: page.total,
         items,
-        note: "OpenFace manifests are third-party witness-attested (distinct from Regents-Curated TUF pins). Every file SHA-256 is verified locally after download; P2P upload stays disabled until SHA-256 verification completes.".into(),
+        note: "Cloak checks each file against the listing’s SHA-256. Downloading an archive does not enable it for chat or sharing.".into(),
     })
 }
 
 /// Fetches an OpenFace repo manifest + its canonical hybrid `.torrent`, verifies parity locally,
 /// and translates it into Cloak's unified `ArtifactContentV1` + `TransportBindingV1` + `RedistributionRightsDecision`.
 pub async fn fetch_openface_verified_package(
-    mirror_url: Option<&str>,
-    repo_type: &str,
-    repo_id: &str,
+    selected: &OpenFaceSelection,
     profile: SecurityProfile,
     offline_session_enforced: bool,
-) -> Result<OpenFaceVerifiedPackage, OpenFaceError> {
+) -> Result<(OpenFaceVerifiedPackage, OpenFaceSourceRecord), OpenFaceError> {
     check_model_transfer_allowed(profile, offline_session_enforced, ModelTransferSource::HttpsProvisioning, "OpenFace catalog & package access")
         .map_err(OpenFaceError::PolicyDenied)?;
-    let mirror = validate_openface_mirror_url(mirror_url)?;
-    let rtype = match repo_type.trim() { "model" | "dataset" => repo_type.trim(), other => return Err(OpenFaceError::InvalidPayload(format!("unsupported repo_type '{other}'"))) };
-    let clean_repo = repo_id.trim().trim_matches('/');
-    if !clean_repo.contains('/') || clean_repo.contains("..") || clean_repo.contains('\\') {
-        return Err(OpenFaceError::InvalidPayload(format!("invalid repo_id '{repo_id}'")));
-    }
-
+    let mirror = &selected.mirror_url;
     let client = http_client()?;
-    let entry_url = format!("{mirror}/api/v1/repos/{rtype}/{clean_repo}");
-    let resp = client.get(&entry_url).send().await.map_err(|e| OpenFaceError::Network(e.to_string()))?;
+    let resp = client.get(selected.lookup_url()?).send().await.map_err(|e| OpenFaceError::Network(e.to_string()))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND { return Err(OpenFaceError::CatalogChanged); }
     if !resp.status().is_success() {
         return Err(OpenFaceError::Network(format!("OpenFace repo lookup failed (HTTP {})", resp.status())));
     }
     let entry_bytes = read_bounded_bytes(resp, MAX_OPENFACE_JSON_BYTES).await?;
-    let entry: OpenFaceCatalogEntry = serde_json::from_slice(&entry_bytes).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-    if entry.manifest.schema_version != OPENFACE_SCHEMA_VERSION {
-        return Err(OpenFaceError::InvalidPayload(format!("unexpected schema '{}'", entry.manifest.schema_version)));
-    }
-    if !entry.has_torrent_blob || entry.manifest.infohash_v2.len() != 64 || !entry.manifest.infohash_v2.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(OpenFaceError::VerificationFailed("repo does not have a valid 64-hex canonical .torrent blob yet".into()));
-    }
-
-    let turl = format!("{mirror}/api/v1/torrents/{}.torrent", entry.manifest.infohash_v2.to_ascii_lowercase());
+    let Listing { entry, selection: current, download_issue: issue, manifest } = read_listing(mirror, &entry_bytes)
+        .map_err(|_| OpenFaceError::CatalogChanged)?;
+    if selected != &current || issue.is_some() { return Err(OpenFaceError::CatalogChanged); }
+    let turl = format!("{mirror}/api/v1/torrents/{}.torrent", selected.infohash_v2.to_ascii_lowercase());
     let tresp = client.get(&turl).send().await.map_err(|e| OpenFaceError::Network(e.to_string()))?;
     if !tresp.status().is_success() {
         return Err(OpenFaceError::Network(format!("OpenFace torrent download failed (HTTP {})", tresp.status())));
     }
     let tbytes = read_bounded_bytes(tresp, MAX_OPENFACE_TORRENT_BYTES).await?;
-    build_verified_package_from_parts(&mirror, entry, tbytes)
+    let package = build_verified_package_from_parts(mirror, entry, tbytes)?;
+    Ok((package, OpenFaceSourceRecord { selection: current, manifest: manifest.to_owned() }))
 }
 
 pub fn build_verified_package_from_parts(
@@ -623,7 +802,8 @@ pub fn build_verified_package_from_parts(
     if !parsed.infohash_v1.eq_ignore_ascii_case(&m.infohash_v1) {
         return Err(OpenFaceError::VerificationFailed(format!("torrent infohash_v1 {} != manifest {}", parsed.infohash_v1, m.infohash_v1)));
     }
-    if let Some(ref v2) = parsed.infohash_v2 && !v2.eq_ignore_ascii_case(&m.infohash_v2) {
+    let v2 = parsed.infohash_v2.as_ref().ok_or_else(|| OpenFaceError::VerificationFailed("Missing OpenFace hybrid infohash".into()))?;
+    if !v2.eq_ignore_ascii_case(&m.infohash_v2) {
         return Err(OpenFaceError::VerificationFailed(format!("torrent infohash_v2 {v2} != manifest {}", m.infohash_v2)));
     }
     if parsed.piece_length != m.piece_length {

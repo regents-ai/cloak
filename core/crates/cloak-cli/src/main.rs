@@ -1065,8 +1065,11 @@ fn run_models(action: ModelsAction) -> CliRes {
             let res = rt.block_on(cloak_model_share::openface::fetch_openface_browse(&q, cfg.security_profile(), cfg.offline_session_enforced))
                 .ctx("cloak models openface-search")?;
             Ok(emit_json_or(json, &res, |r| {
-                println!("OpenFace mirror {} ({} verified matches):", r.mirror_url, r.total);
-                for it in &r.items {
+                println!("OpenFace mirror {} ({} on this page)", r.mirror_url, r.items.len());
+                for row in &r.items {
+                    let it = &row.item;
+                    println!("  {} @ {} {}", it.repo_type, it.revision, row.selection.subset);
+                    if let Some(reason) = &row.download_issue { println!("  {reason}"); }
                     println!("  {:<38} {:>6.2} GB  {:<10} seeders={} witnesses={} seed_ok={} pickle={}",
                         it.repo_id, it.total_size_bytes as f64 / 1e9, it.health, it.seeder_count,
                         it.locally_verified_witnesses, it.seeding_eligible, it.pickle_warning_files.len());
