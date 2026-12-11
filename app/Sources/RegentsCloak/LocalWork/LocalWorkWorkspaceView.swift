@@ -8,7 +8,7 @@ import CloakDarkbloom
 import CloakFFI
 import CloakSupervisor
 import SwiftUI
-/// Top-level `Local Work` workspace uniting Darkbloom, Antseed, and native Taskmarket.
+/// Top-level `Local Work` workspace.
 struct LocalWorkWorkspaceView: View {
     let settings: AppSettings, supervisor: Supervisor; @Bindable var selection: MainWindowSelection; let isVisible: Bool
     let antseed: @MainActor () -> AntseedMode
@@ -36,6 +36,7 @@ struct LocalWorkWorkspaceView: View {
                     ContentUnavailableView("Darkbloom Unavailable", systemImage: "bolt.slash", description: Text("This build does not include the Darkbloom Earn runtime."))
                     #endif
                 case .taskmarket: TaskmarketView(settings: settings, supervisor: supervisor)
+                case .poidh: PoidhWorkspaceView(settings: settings, isVisible: isVisible)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -51,6 +52,7 @@ private struct LocalWorkTabBar: View {
                     tabButton(.darkbloom, symbol: "bolt.fill", axID: "cloak.localWork.tab.darkbloom")
                     tabButton(.antseed, symbol: "leaf.fill", axID: "cloak.localWork.tab.antseed")
                     tabButton(.taskmarket, symbol: "briefcase.fill", axID: "cloak.localWork.tab.taskmarket")
+                    tabButton(.poidh, symbol: "photo.badge.checkmark", axID: "cloak.localWork.tab.poidh")
                 }.padding(3).background(Color.primary.opacity(0.055), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
                 Spacer(minLength: 8)
                 if let stopDarkbloom {

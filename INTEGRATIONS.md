@@ -124,6 +124,13 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
   - *Ignore by default:* Two-Mac cluster/pair internals, upstream CI sharding, and model-internal kernel tweaks unless they change CLI flags, capability tags, or local API compatibility.
 - **Boundary:** Separate `--local` (loopback-only, no coordinator contact) from `--me-first` (account-linked browser flow, not anonymous). Activity-aware pausing is Darkbloom's `--me-first` behavior, not a Cloak-managed pause hook. Never run `install.sh`, `darkbloom start`, or account linking during a review. Do not ship Darkbloom publicly without explicit permission per Decision 36.
 
+### POIDH
+- **ID** `poidh`
+- **Status** Implemented on the macOS branch, unreleased. Checked with offline fixtures and anonymous public reads on all three networks on 11 December 2026. No chain confirmation.
+- **Workflow** In Work, load up to 100 recent open listings or look up a canonical POIDH link. Search loaded text and pin one listing to compare it across networks. List refresh keeps dated individual records. Refresh details to update a decision or issuer comment. Open an unsent brief for either open bounty with a description in local Chat. The draft asks for a proof checklist and quotes the listing as untrusted data. It sends nothing.
+- **Boundary** `app/Sources/RegentsCloak/LocalWork/Poidh*.swift` uses direct public reads on request in All modes with Strict Offline Session off. POIDH sees the network request and, for an individual read, the bounty ID. Search terms, comparisons and briefs stay out of requests. No proof media, account, wallet, chain reads or writes. Only indexed data is shown. The original website may add corrections.
+- **Sources** [Feed](https://github.com/picsoritdidnthappen/poidh-app/blob/b41a3916c86f3df29f11b3341a163918188da98d/src/app/bounties/data/route.ts), [individual record](https://github.com/picsoritdidnthappen/poidh-app/blob/b41a3916c86f3df29f11b3341a163918188da98d/src/app/%5Bnetname%5D/bounty/%5Bid%5D/data/route.ts) and [v3 numbering](https://github.com/picsoritdidnthappen/poidh-app/blob/b41a3916c86f3df29f11b3341a163918188da98d/SKILL.md#frontend-ids-vs-contract-ids). Recheck changes to the returned IDs, vote state or network numbering before relying on those fields. Degen is retired. Base website numbers through 986 and Arbitrum through 180 belong to v2.
+
 ### Daydreams Taskmarket *(active desktop & privacy companion — updated `2026-12-11` at `v0.10.6`)*
 - **ID:** `taskmarket`
 - **Status:** Active
