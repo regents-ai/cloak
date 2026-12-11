@@ -318,7 +318,7 @@ struct MenuPanelView: View {
     private var utilityFooterSection: some View {
         let availableUpdate = settings.securityProfile == .privateCloud ? updateAvailability.availableVersion : nil
         return VStack(spacing: 2) {
-            MenuActionRow(title: availableUpdate.map { "Update Available (\($0))…" } ?? "Check for Updates…", symbol: "arrow.down.circle", symbolTint: availableUpdate != nil ? .blue : .secondary, dotColor: availableUpdate != nil ? .blue : nil) { dismiss(); actions.checkForUpdates() }
+            MenuActionRow(title: availableUpdate.map { "Update Available \($0.hasPrefix("v") ? $0 : "v\($0)")" } ?? "Check for Updates…", symbol: "arrow.down.circle", symbolTint: availableUpdate != nil ? .blue : .secondary, dotColor: availableUpdate != nil ? .blue : nil) { dismiss(); actions.checkForUpdates() }
             MenuActionRow(title: "Settings…", symbol: "gearshape", trailingText: "⌘,", trailingTint: .secondary) { dismiss(); actions.showSettings() }
             MenuActionRow(title: "Quit Cloak", symbol: "power", trailingText: "⌘Q", trailingTint: .secondary) { dismiss(); NSApp.terminate(nil) }
         }

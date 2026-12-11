@@ -200,7 +200,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
         let availableUpdate = settings.securityProfile == .privateCloud ? updateAvailability.availableVersion : nil
-        menu.addItem(Action(availableUpdate.map { "Update Available (\($0))…" } ?? "Check for Updates…", symbol: "arrow.down.circle", run: checkForUpdates))
+        menu.addItem(Action(availableUpdate.map { "Update Available \($0.hasPrefix("v") ? $0 : "v\($0)")" } ?? "Check for Updates…", symbol: "arrow.down.circle", run: checkForUpdates))
         menu.addItem(Action("Settings…", symbol: "gearshape", key: ",", run: showSettings))
         menu.addItem(Action("Quit Cloak", symbol: "power", key: "q") { NSApp.terminate(nil) })
     }

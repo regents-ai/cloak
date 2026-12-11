@@ -228,7 +228,7 @@ export function TrayPanelWindow() {
         {blockedEntry && (() => { const blockedText = `Blocked ${blockedEntry.secretKinds[0] ?? "secret"} from ${blockedEntry.appName}`; return <section aria-label="Blocked secret alert" className={`${CARD} flex items-center gap-2 px-3 py-2`}><ShieldAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-err" /><p className="min-w-0 flex-1 truncate text-[12px] font-medium" title={blockedText}>{blockedText}</p><button type="button" onClick={() => openMain("apps")} className="shrink-0 text-[11.5px] font-medium text-info cursor-pointer hover:underline">Inspect</button></section>; })()}
 
         <div className="border-t border-hairline pt-1.5 space-y-0.5">
-          <ActionRow icon={ArrowDownCircle} iconTone={availUpdate ? "text-info" : undefined} dot={Boolean(availUpdate)} title={availUpdate ? `Update Available (${availUpdate})…` : "Check for Updates…"} onClick={() => openMain("updates")} />
+          <ActionRow icon={ArrowDownCircle} iconTone={availUpdate ? "text-info" : undefined} dot={Boolean(availUpdate)} title={availUpdate ? `Update Available v${availUpdate.replace(/^v/i, "")}` : "Check for Updates…"} onClick={() => openMain("updates")} />
           <ActionRow icon={Settings} title="Settings…" onClick={() => openMain("settings")} />
           <ActionRow icon={Power} title="Quit Cloak" onClick={() => run(cloakIpc.quitApp())} />
         </div>
