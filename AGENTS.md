@@ -19,9 +19,9 @@ Start Regent work with the workspace workflow skill when present. Load the relev
 
 Interface copy also follows `better-writing`, `better-accessibility`, and `apple-design`.
 
-## Current Architecture (`0.10.4 Beta`)
+## Current Architecture (`0.10.5 Beta`)
 
-- **macOS native app (`app/`, `host/`, `vmlx-worker/`, `llama-worker/`, `nano-worker/`, `rewriter-kit/`):** SwiftUI + AppKit menu-bar app (Rex-style 10-pane Settings, 4-column Cloud Providers gallery across 13 providers, native Secrets & SSH Broker via `nearai/op-broker`, Private Data Mask, Local Work Darkbloom + Taskmarket), `Virtualization.framework` NIC-less Linux arm64 microVM (`2048 MiB` demand-paged boot RAM / `512 MiB` idle virtio-balloon floor), 3 sandboxed local inference workers, and slim `.dmg` + 4 required SHA-256-pinned on-demand runtime packs (`vmlx`, `linux_vm`, Apple-notarized `anon_funds_ppv2`, and Apple-notarized `orbio_incognito`, plus optional `anon_funds_zcash`).
+- **macOS native app (`app/`, `host/`, `vmlx-worker/`, `llama-worker/`, `nano-worker/`, `rewriter-kit/`):** SwiftUI + AppKit menu-bar app (Rex-style 10-pane Settings with Tor in General and round menu-bar onion toggle, 6-tag mode-first Cloud privacy taxonomy across 13 providers, full clickable download source URLs, native Secrets & SSH Broker via `nearai/op-broker`, Private Data Mask, Local Work Darkbloom + Taskmarket Waves 1–3), `Virtualization.framework` NIC-less Linux arm64 microVM (`2048 MiB` demand-paged boot RAM / `512 MiB` idle virtio-balloon floor), 3 sandboxed local inference workers, and slim `.dmg` + 5 SHA-256-pinned on-demand runtime packs (`vmlx`, `linux_vm`, Apple-notarized `anon_funds_ppv2`, Apple-notarized `anon_funds_zcash`, and Apple-notarized `orbio_incognito`).
 - **Shared Rust core (`core/crates/{cloak-core,cloak-door,cloak-cli,cloak-ffi}`):** Single source of truth for `PrivacyShield` (Private Data Mask + 3-layer Two-Way Disclosure Firewall), `Firewall`, `MCPFirewall`, `Vault`, `RAG`, `SpendGuard`, `ShieldedGrantLedger`, `SecretsBroker`, `Taskmarket`, `MemoryGovernor`, `SecurityProfile`, Anthropic/OpenAI/Responses/Decisions/Embeddings translation, `RegentsAccount`, Hyper-V/Firecracker VM helpers, and `libcloak_ffi.a` linked by macOS.
 - **Shielded Wallet & Cloak Private Funds (`wallet/`):** Sandboxed Rust `cloak-wallet` engine + isolated Node.js Privacy Pools v2 worker (`wallet/privacy-pools-worker/`, delivered strictly via on-demand Pack 3 `anon_funds_ppv2`, NEVER bundled in `Cloak.app`) + `SM-1`–`SM-7` anti-footgun guardrails + isolated Zcash Testnet Beta worker (`anon_funds_zcash`).
 - **Cloak Mesh & Handoff (`handoff/`):** Local Go `cloak-handoff` server for SSE streaming, multi-device pairing, paired iPhone screenshot search, Mobile Companion Taskmarket API, and Tailscale persistence.
@@ -31,8 +31,8 @@ Interface copy also follows `better-writing`, `better-accessibility`, and `apple
 
 Run every applicable gate before pushing to `main`:
 
-1. **LOC & Formal Budget Gate (`scripts/check_budgets.py`):** Must report `BUDGET_GATE_OK`. Hard ceilings: **`<= 254,000` total tracked LOC** and **`<= 215,000` non-test prod LOC**, plus all formal models intact (**43 TLA+ models / 199 configs**).
-2. **Memory & Sealed VM Floor Gate (`scripts/bench_memory.py --smoke`):** Must report **9/9 `[OK]`**. Permanently enforces:
+1. **LOC & Formal Budget Gate (`scripts/check_budgets.py`):** Must report `BUDGET_GATE_OK`. Hard ceilings: **`<= 279,000` total tracked LOC** and **`<= 236,500` non-test prod LOC**, plus all formal models intact (**43 TLA+ models / 199 configs**).
+2. **Memory & Sealed VM Floor Gate (`scripts/bench_memory.py --smoke`):** Must report **13/13 `[OK]`**. Permanently enforces:
    - macOS Sealed VM boots at **`>= 2048 MiB`** (`Guest.defaultMemorySize = 2048 << 20`) with **`>= 512 MiB`** idle virtio-balloon floor (`Guest.idleBalloonTargetBytes = 512 << 20`) so Linux's 50%-RAM `tmpfs` cap (`1024 MiB`) never hits `ENOSPC` unpacking the ~285 MiB initrd during `/init` `switch_root`.
    - Windows Hyper-V boots at **`2048 MiB`** (`AllowOvercommit: true`) with `512 MiB` idle / `256 MiB` min dynamic memory.
    - `MemoryGovernor` 120s idle eviction + mutual exclusion, `mmap` + `q8_0` KV, lazy Tauri windows + 30s tray WebView hibernation, lazy `credits.json`, and ephemeral Privacy Pools worker reaping.

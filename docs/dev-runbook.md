@@ -1,9 +1,9 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
-This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (`0.10.4 Beta` across macOS, Windows, and Linux Tauri v2).
+This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (`0.10.5 Beta` across macOS, Windows, and Linux Tauri v2).
 
 - Product overview & user guide: [README.md](../README.md)
-- Full `v0.10.4 Beta` architecture map: [docs/tech-stack.md](tech-stack.md)
+- Full `v0.10.5 Beta` architecture map: [docs/tech-stack.md](tech-stack.md)
 - Formal verification (`43` TLA+ models / `199` configs + `6` Z3 checks + `13` Lean 4 theorems): [formal/README.md](../formal/README.md)
 - Windows & Linux parity contract: [docs/windows-plan.md](windows-plan.md)
 - Product specification & gates: [docs/spec-v0.4.md](spec-v0.4.md) · [docs/plan.md](plan.md)
@@ -134,7 +134,7 @@ cargo test --manifest-path wallet/Cargo.toml --offline --locked -p cloak-wallet
 
 Every macOS, Windows, and Linux release MUST update both `CHANGELOG.md` and `regents` `platform/priv/public/changelog.json` (`/changelog/cloak`) with zero skipped versions, and run a changelog-driven docs audit across both `cloak` and `regents` `/docs/cloak` docs (`python3 scripts/check_release_readiness.py --audit-checklist --regents-dir <path-to-regents>`).
 
-- **macOS (`0.10.4 Beta` pipeline):** Requires a clean git tree pushed to `origin/main`, Developer ID identity (`367G3Z7G3J`), Sparkle EdDSA key (`cloak` in login Keychain), Apple notary profile (`cloak-notary`), standalone arm64 `CLOAK_NODE_BIN` + `wallet/privacy-pools-worker/node_modules` + `workers/orbio-incognito/node_modules` for Packs 3 & 4, and concise `app/release-notes.md` (1–3 bullets, ≤120 chars each, ≤360 chars total). `app/release.sh` runs `scripts/check_release_readiness.py --platform macos` and `PROD_EXCLUSION_OK`, Apple-notarizes `Cloak.app`, `cloak-worker-vmlx`, Pack 3/4 `node`/addons, and the DMG, and builds Sparkle `appcast.xml` + LZMA deltas from `app/build/release-history/`. `app/publish.sh` publishes the GitHub Release, verifies live `appcast.xml`, and auto-updates `regents-ai/homebrew-tap`.
+- **macOS (`0.10.5 Beta` pipeline):** Requires a clean git tree pushed to `origin/main`, Developer ID identity (`367G3Z7G3J`), Sparkle EdDSA key (`cloak` in login Keychain), Apple notary profile (`cloak-notary`), standalone arm64 `CLOAK_NODE_BIN` + `wallet/privacy-pools-worker/node_modules` + `workers/orbio-incognito/node_modules` for Packs 3 & 5 (plus `CLOAK_ZCASH_WALLET_BIN` for Pack 4 `anon_funds_zcash`), and concise `app/release-notes.md` (1–3 bullets, ≤120 chars each, ≤360 chars total). `app/release.sh` runs `scripts/check_release_readiness.py --platform macos` and `PROD_EXCLUSION_OK`, Apple-notarizes `Cloak.app`, `cloak-worker-vmlx`, Pack 3/5 `node`/addons, Pack 4 `cloak-zcash-wallet`, and the DMG, and builds Sparkle `appcast.xml` + LZMA deltas from `app/build/release-history/`. `app/publish.sh` publishes the GitHub Release, verifies live `appcast.xml`, and auto-updates `regents-ai/homebrew-tap`.
 
 ```bash
 python3 scripts/check_release_readiness.py --platform macos --audit-checklist --regents-dir ../regents

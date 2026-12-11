@@ -1,5 +1,5 @@
-Cloak 0.10.4 Beta for Mac
+Cloak 0.10.5 Beta for Mac
 
-- Redesigned Settings with 20 polish upgrades, 4-column Cloud Providers gallery, and 2-part Chat model picker.
-- Added Secrets & SSH Broker (1Password + Touch ID/hostbound SSH via op-broker) and Best Local Models onboarding.
-- Added Private Funds anti-footgun guardrails and Taskmarket Margin Guard with a 3-layer Disclosure Firewall.
+- Added 6-tag mode-first Cloud privacy filters, clickable source URLs on every download, and Zcash inline setup.
+- Shipped 2-step Deposit into Private Funds, Tor in General Settings, menu-bar onion toggle, and single Tor sigil.
+- Added Taskmarket Wave 2–3 Clean-Room Compiler, Holdout Verifier, LoRA Flywheel, 4-tier Arbiter, and Economy router.
