@@ -10,6 +10,7 @@ All notable changes to Cloak are documented in this file.
 - **Privacy Pools signing message.** When signing on Base or Ethereum is not allowed yet, the message now says what is missing: a sync that checks the pool's verifier contracts and its list of approved deposits.
 - **Session log (Windows and Linux).** Log lines are no longer also printed, unredacted, to the error output, which on Linux is kept on disk in the system journal. The log stays in memory only.
 - **Windows build check.** A failed compile check, package install or lint check now fails its step, not only a failure in the step's last command.
+- **Windows and Linux checks.** Both build checks are green again. The Linux test job, which runs on servers with no keyring, opts in by name to the owner-only key file (`CLOAK_ALLOW_PLAINTEXT_KEYFILE=1`); the installed-package job keeps a real keyring and no opt-in. Lint fixes for the servers' newer Rust in the shared core and the desktop shell, and four unused Windows items removed or narrowed. The Windows 11 walk-through checks now match the app: streamed answers arrive in pieces, a slow folder picker still counts, the offline-voice download shows its real size, a new user has no tray credit line, and a wallet backup is refused on a PC with no Windows Hello.
 
 ## v0.10.7 (Beta) — 2026-12-11
 
