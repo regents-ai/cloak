@@ -17,6 +17,7 @@ use cloak_core::firewall::{FirewallLevel, FirewallPreset, FirewallSettingsSnapsh
 use cloak_core::firewall_demo::run_secret_firewall_demo;
 use cloak_core::gguf::parse_gguf_header_path;
 use cloak_core::gguf_scan::check_gguf_model;
+use cloak_core::job_record::{self, JobRecord};
 use cloak_core::library_archive::{IntelligenceBundle, open_archive_bytes, seal_intelligence_archive};
 use cloak_core::local_models_studio::{ConnectedAppModelSpec, ExecutionProfile, HfInspectConfig, ModelArtifact, PinnedArtifactStore, SmokeCheckRequest, inspect_hf_gguf_repo, inspect_hf_mlx_repo, inspect_local_gguf_file, inspect_local_mlx_dir, is_apple_silicon_host, run_loopback_smoke_check, search_hf_gguf_repos, search_hf_mlx_repos};
 use cloak_core::local_models_workflows::{CompareProfilesRequest, ContextInspectorInput, EscalationBuildRequest, ExtendedEvalRequest, OfflineReadinessInput, OwnedDeviceScope, StagedWorkspaceSession, apply_staged_diff, build_context_inspector_snapshot, build_owned_device_scope_from_regents_account, build_staged_diff_manifest, check_offline_readiness, compare_two_profiles, create_staged_workspace, detect_platform_isolation_posture, export_model_recipe_bundle, export_pinned_models_for_mobile_companion, import_model_recipe_bundle, narrow_owned_device_scope, prepare_cloud_escalation_bundle, run_extended_evaluation};
@@ -238,7 +239,7 @@ fn default_true() -> bool { true }
 pub fn dispatch(op: &str, params: Value) -> FfiResult {
     match op.split_once('.').map(|(ns, _)| ns).unwrap_or("") {
         "privacy_shield" | "firewall" | "security_profile" | "scrub_engine" => dispatch_security(op, params),
-        "vault" | "spend" | "bridge" | "surplus" | "trust_bundle" | "cloud_usage" => dispatch_funds_and_cloud(op, params),
+        "vault" | "spend" | "bridge" | "surplus" | "trust_bundle" | "job_record" | "cloud_usage" => dispatch_funds_and_cloud(op, params),
         "agents" | "mcp_firewall" | "anthropic" | "responses" | "diagnostics" => dispatch_agents_and_bridges(op, params),
         "local_ai" => dispatch_local_ai(op, params),
         "models" | "gguf" => dispatch_models(op, params),
@@ -502,6 +503,12 @@ fn dispatch_funds_and_cloud(op: &str, params: Value) -> FfiResult {
         "trust_bundle.verify_file" => val(verify_receipt_bundle_file(&ffi_params!(params; path: PathBuf).path)),
         "trust_bundle.formal_catalog" => val(formal_verification_catalog()),
         "trust_bundle.sha256_hex" => Ok(json!({ "sha256": sha256_hex(&b64_decode(&ffi_params!(params; bytes_base64: String).bytes_base64)?) })),
+
+        // ---- Job Records ----
+        "job_record.seal" => {
+            let p = ffi_params!(params; data_dir: PathBuf, record: JobRecord);
+            val(job_record::seal(&p.data_dir, &p.record).map_err(|e| FfiError::failed(e.kind(), e))?)
+        }
 
         // ---- Cloud Usage & Analytics ----
         "cloud_usage.estimate_tokens" => Ok(json!({ "tokens": estimate_approx_tokens(&ffi_params!(params; messages: Vec<String>).messages) })),

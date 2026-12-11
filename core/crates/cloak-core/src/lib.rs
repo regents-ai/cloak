@@ -22,6 +22,7 @@
 //! - [`control`]: `cloak`'s one-line JSON control channel to the running Windows app, over an owner-only named pipe
 //! - [`agent_task`]: The owner's agent tasks in the Sealed VM: the runner's frames, Pi's event lines, and how a task ends
 //! - [`jcs`]: RFC 8785 canonical JSON, a strict parser that refuses duplicate keys, and `sha256:` digests over it
+//! - [`job_record`]: A signed record of each job the Sealed VM runs, sealed with this computer's record key, and its check
 
 pub mod agent_task;
 pub mod agents;
@@ -42,6 +43,7 @@ pub mod hyperv_guest;
 #[cfg(windows)]
 mod hyperv_boot_files;
 pub mod jcs;
+pub mod job_record;
 pub mod knowledge_history;
 pub mod linux_sandbox;
 pub mod local_ai_power;

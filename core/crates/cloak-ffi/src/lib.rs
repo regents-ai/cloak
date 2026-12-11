@@ -829,4 +829,21 @@ mod tests {
         // Restore online LocalOnly policy for any subsequent tests in the same process.
         let _ = call("models.sync_policy", json!({ "securityProfile": "localOnly", "offlineSessionEnforced": false }));
     }
+
+    #[test]
+    fn job_record_seal_signs_the_record_the_mac_app_sends() {
+        let dir = tempfile::tempdir().unwrap();
+        let job_id = "6F9619FF-8B86-D011-B42D-00C04FC964FF";
+        let record = json!({
+            "schemaVersion": "cloak.job-record.v1", "jobId": job_id, "sessionId": "C56A4180-65AA-42EC-A945-5FD21DEC0538",
+            "model": "qwen3", "taskSha256": "aa", "outputSha256": "bb", "errorSha256": "cc", "exitStatus": 0, "signalled": false,
+            "startedAt": "2026-12-11T10:00:00Z", "endedAt": "2026-12-11T10:00:05Z", "environment": { "kernel": "dd", "initrd": "ee" },
+        });
+        let sealed = call("job_record.seal", json!({ "dataDir": dir.path(), "record": record }));
+        assert_eq!(sealed["ok"], true, "{sealed}");
+        let key_id = sealed["result"]["signature"]["key_id"].as_str().unwrap().to_owned();
+        let bytes = std::fs::read(dir.path().join("job-records").join(format!("{}.json", job_id.to_lowercase()))).unwrap();
+        assert_eq!(cloak_core::job_record::check(&bytes, &Default::default()), cloak_core::job_record::RecordCheck::Signed { key_id });
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), sealed["result"]);
+    }
 }

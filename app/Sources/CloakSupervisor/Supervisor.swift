@@ -94,6 +94,8 @@ public final class Supervisor {
     private struct Stack {
         var tor: Tor?; var worker: WorkerChannel?; var relay: Relay?; var verification: Verification?; var guest: Guest?
         var watches: [Task<Void, Never>] = []; var tasks = AgentTasks()
+        /// SHA-256 of each Sealed VM piece the start check verified, by name, for job records.
+        var environment: [String: String] = [:]
     }
     private struct Local { let model: String; let lora: String?; let relay: Relay; let ending: Ending; let follower: Task<Void, Never> }
     private final class Ending: Sendable {
@@ -367,7 +369,7 @@ public final class Supervisor {
     public func run(_ request: Runner.Request) -> AsyncThrowingStream<Runner.Event, any Error> {
         guard case .running = phase, let guest = stack.guest else { return AgentTasks.refused(.notRunning) }
         guest.restoreFullMemory()
-        return stack.tasks.run(request) { try await guest.connect(to: Runner.port) }
+        return stack.tasks.run(request, environment: stack.environment, dataFolder: layout.support) { try await guest.connect(to: Runner.port) }
     }
 
     public var status: StatusDocument { manifest.status(of: phase, check: check, detail: detail) }
@@ -404,7 +406,12 @@ public final class Supervisor {
         startStep = .checking; endLocal(.interrupted); await localEnding?.value
         do {
             try await runtimePacks.ensureInstalled(.linuxVM); try Task.checkCancellation()
-            for case (_, let failure?) in await Checks.run(manifest, layout, hardware: hardware, for: .torStartup) { throw failure }
+            let findings = await Checks.run(manifest, layout, hardware: hardware, for: .torStartup)
+            for case (_, let failure?) in findings { throw failure }
+            let verified = Set(findings.map(\.0.name))
+            for pin in manifest.pins where [Manifest.Part.kernel, .initrd].contains(pin.part) && verified.contains(pin.part.rawValue) {
+                stack.environment[pin.part.rawValue] = pin.sha256
+            }
             try await Self.placePins([(.worker, layout.worker, 0o755)], missingMessage: "worker: not pinned in manifest", manifest: manifest, layout: layout)
             try Task.checkCancellation()
 

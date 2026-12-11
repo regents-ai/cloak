@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ use cloak_core::{
     run_secret_firewall_demo, scan_installed_models, sha256_file_hex, storage,
     verify_minisign_signature, verify_receipt_bundle_file, worker_sandbox_posture_summary,
 };
+use cloak_core::job_record::{self, RecordCheck};
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
     MeshPeerConfig, MeshPeerRegistry, SenderSidecarClient, UpstreamAdapter,
@@ -109,6 +111,8 @@ enum Commands {
     Taskmarket { #[arg(long)] data_dir: Option<PathBuf>, #[command(subcommand)] action: TaskmarketAction },
     /// Manage native Cloak SIWA agent identities, Regents pairing, and grant-controlled typed signing.
     Siwa { #[arg(long)] data_dir: Option<PathBuf>, #[command(subcommand)] action: SiwaAction },
+    /// Check a signed record of a Sealed VM job, or show this computer's record key.
+    Record { #[command(subcommand)] action: RecordAction },
 }
 
 #[derive(Debug, Args)]
@@ -263,6 +267,19 @@ enum HypervAction { Check { #[arg(long)] data_dir: Option<PathBuf>, #[arg(long)]
 enum TrustAction {
     Status { #[arg(long)] config: Option<PathBuf>, #[arg(long)] json: bool },
     Verify { path: PathBuf, #[arg(long)] json: bool },
+}
+
+#[derive(Debug, Subcommand)]
+enum RecordAction {
+    /// Say how strong a job record is: Altered, Signed, Pinned or Unreadable.
+    Verify {
+        file: PathBuf,
+        /// Cloak's built `manifest.json`; a record is Pinned only when every piece it ran on matches its pins.
+        #[arg(long)] manifest: Option<PathBuf>,
+        #[arg(long)] json: bool,
+    },
+    /// Show this computer's record key, to compare with the key a record names.
+    Key { #[arg(long)] data_dir: Option<PathBuf>, #[arg(long)] json: bool },
 }
 
 #[derive(Debug, Args)]
@@ -433,6 +450,7 @@ fn main() -> ExitCode {
         Commands::Demo { action } => run_demo(action),
         Commands::Taskmarket { data_dir: d, action } => run_cli(|| run_taskmarket(d, action)),
         Commands::Siwa { data_dir: d, action } => run_cli(|| run_siwa(d, action)),
+        Commands::Record { action } => run_cli(|| run_record(action)),
     }
 }
 
@@ -1314,6 +1332,43 @@ fn run_trust(action: TrustAction) -> ExitCode {
                 ReceiptBundleCheck::Unreadable => eprintln!("UNREADABLE: {} could not be opened or parsed as a Cloak receipt bundle.", d.path),
             });
             if intact { ExitCode::SUCCESS } else { ExitCode::from(2) }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordVerifyDocument { path: String, strength: &'static str, key_id: Option<String>, sentence: &'static str }
+
+fn run_record(action: RecordAction) -> CliRes {
+    match action {
+        RecordAction::Verify { file, manifest, json } => {
+            let pins = match manifest {
+                Some(path) => {
+                    let bytes = fs::read(&path).map_err(|e| CliErr::invalid(format!("Couldn't read {}: {e}", path.display())))?;
+                    job_record::manifest_pins(&bytes).map_err(|e| CliErr::invalid(format!("{} is not a Cloak manifest: {e}", path.display())))?
+                }
+                None => BTreeMap::new(),
+            };
+            let mut bytes = Vec::new();
+            fs::File::open(&file)
+                .and_then(|f| f.take(job_record::MAX_RECORD_BYTES as u64 + 1).read_to_end(&mut bytes))
+                .map_err(|e| CliErr::invalid(format!("Couldn't read {}: {e}", file.display())))?;
+            let check = job_record::check(&bytes, &pins);
+            let doc = RecordVerifyDocument { path: file.display().to_string(), strength: check.word(), key_id: check.key_id().map(str::to_owned), sentence: check.sentence() };
+            emit_json_or(json, &doc, |d| {
+                println!("{}", d.strength);
+                if let Some(key_id) = &d.key_id { println!("Key  {key_id}"); }
+                println!("{}", d.sentence);
+            });
+            Ok(if matches!(check, RecordCheck::Signed { .. } | RecordCheck::Pinned { .. }) { ExitCode::SUCCESS } else { ExitCode::from(2) })
+        }
+        RecordAction::Key { data_dir: d, json } => {
+            let key_id = job_record::record_key_id(&data_dir(d)).ctx("Couldn't read this computer's record key")?;
+            Ok(emit_json_or(json, &json!({ "keyId": key_id }), |_| match &key_id {
+                Some(key_id) => println!("{key_id}"),
+                None => println!("No record key yet. Cloak makes one when it seals its first job record."),
+            }))
         }
     }
 }
