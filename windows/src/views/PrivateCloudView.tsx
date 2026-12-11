@@ -1,12 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, ArrowLeftRight, ArrowUpRight, CheckCircle2, Cloud, Download, FolderOpen, KeyRound, Lock, Play, Plus, QrCode, RefreshCw, ShieldCheck, Slash, Square, Upload, Wallet, XCircle } from "lucide-react";
-import { PROOF_FRESHNESS_OPTS, SECURITY_PROFILE_META, VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime, type AppStateSnapshot, type ChainBalanceSummaryDto, type CloudPrivacyTag, type EvaluatedPrivacyTaxonomyDto, type FirewallRulePatch, type MemoryDto, type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness, type ProviderCredentialsStatusDto, type ProviderDefinitionDto, type SecretsBrokerSnapshotDto, type SecurityProfile, type VaultExportResultDto, type VaultImportResultDto, type VaultInspectResultDto, type VaultWalletDto, type VaultWalletKind, type VeniceConnectionCheckDto, type VeniceCreditBalanceDto, type VenicePays } from "../types/cloak";
+import { PROOF_FRESHNESS_OPTS, SECURITY_PROFILE_META, VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime, type AppStateSnapshot, type ChainBalanceSummaryDto, type CloudPrivacyTag, type EvaluatedPrivacyTaxonomyDto, type FirewallRulePatch, type MemoryDto, type NearAttestationResultDto, type PhalaCheckResultDto, type Phase3RuntimeStatusDto, type ProofFreshness, type ProviderCredentialsStatusDto, type ProviderDefinitionDto, type SecretsBrokerSnapshotDto, type SecurityProfile, type VaultExportResultDto, type VaultImportResultDto, type VaultInspectResultDto, type VaultWalletDto, type VaultWalletKind, type VeniceConnectionCheckDto, type VeniceCreditBalanceDto, type VenicePays } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
 import { errText, formatBytes, formatInt, lastCheckText, memoryDetail, shortMiddle } from "../lib/format";
 import { useAsyncAction, useKeyedAsync, usePolling } from "../lib/hooks";
 import { cloakIpc, openVaultDialog, plural, saveVaultDialog } from "../lib/ipc";
 import { deviceNoun, secretAccountLabel } from "../lib/platform";
-import { BOUNDLESS_DEFAULT_MODEL, NEAR_CATALOG, NEAR_DEFAULT_MODEL } from "../lib/models";
+import { BOUNDLESS_DEFAULT_MODEL, NEAR_CATALOG, NEAR_DEFAULT_MODEL, PHALA_DEFAULT_MODEL } from "../lib/models";
 import { CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_TABS, CLOUD_PROVIDER_URLS, allowedCloudTabsForProfile, resolveCloudTab, type CloudProviderTab } from "../lib/navigation";
 import { CopySnippet, Disclosure, ExternalBrowserConfirmModal, Modal, SegmentedControl, StatusPill } from "../components/Controls";
 import { AlertBanner, ConfirmActionBar, CopyButton, FormRow, KvList, MetricStrip, ProgressBar, SectionCard, ShowMoreFooter, SubtlePanel, ToggleRow } from "../components/primitives";
@@ -141,6 +141,7 @@ export function PrivateCloudView({
   const [boundlessNote, setBoundlessNote] = useState<{ text: string; error: boolean } | null>(null), [phase3Error, setPhase3Error] = useState<string | null>(null), [memory, setMemory] = useState<MemoryDto | null>(null);
   const [nearModel, setNearModel] = useState(NEAR_DEFAULT_MODEL), [nearProof, setNearProof] = useState<NearAttestationResultDto | null>(null), [veniceCheck, setVeniceCheck] = useState<VeniceConnectionCheckDto | null>(null);
   const [brokerSnap, setBrokerSnap] = useState<SecretsBrokerSnapshotDto | null>(null);
+  const [phalaModels, setPhalaModels] = useState<{ ids: string[]; error: string | null }>({ ids: [], error: null }), [phalaCheck, setPhalaCheck] = useState<PhalaCheckResultDto | null>(null);
   const [compatTest, setCompatTest] = useState<{ ok: boolean; text: string } | null>(null), [compatSaving, setCompatSaving] = useState(false), compatTestSeqRef = useRef(0);
   const fw = state.firewallSnapshot, profile = state.securityProfile, termsAccepted = state.walletTermsAccepted;
   const allowedTabs = allowedCloudTabsForProfile(profile), activeTab = resolveCloudTab(selectedTab, profile), daemonAct = useKeyedAsync();
@@ -176,6 +177,12 @@ export function PrivateCloudView({
   useEffect(() => { if (activeTab === "zkapi") readMem(); }, [activeTab, readMem]);
   usePolling(activeTab === "zkapi", 3000, readMem);
 
+  useEffect(() => {
+    if (activeTab !== "phala" || profile !== "privateCloud") return;
+    void cloakIpc.listProviderModels("phala").then((raw) => { const d = (raw as { data?: unknown } | null)?.data; setPhalaModels({ ids: Array.isArray(d) ? (d as Array<{ id?: unknown } | null>).flatMap((m) => typeof m?.id === "string" ? [m.id] : []) : [], error: null }); }, (err) => setPhalaModels({ ids: [], error: errText(err) }));
+  }, [activeTab, profile, fw.tokenTor, phase3Status?.torState]);
+  const phalaCheckAct = useAsyncAction(async () => { const r = await cloakIpc.verifyPhala(); setPhalaCheck(r); onAnnounce(r.summary); });
+  const savePhalaKey = async (val: string | null) => { const next = await cloakIpc.setProviderApiKey("phala", val); setCreds(next); onCredentialsUpdated(next); onAnnounce(val ? "Phala key saved" : "Phala key cleared"); };
   const nearVerifyAct = useAsyncAction(async () => { const p = await cloakIpc.verifyNearTee(nearModel); setNearProof(p); onAnnounce(p.summary); });
   const veniceTestAct = useAsyncAction(async () => { const r = await cloakIpc.testVeniceConnection(); setVeniceCheck(r); onAnnounce(r.summary); });
   const boundlessAct = useAsyncAction(async (w: string, fn: () => Promise<string>) => { setBoundlessNote({ text: w, error: false }); const t = await fn(); setBoundlessNote({ text: t, error: false }); onAnnounce(t); await refreshBalances(); }, (text) => setBoundlessNote({ text, error: true }));
@@ -225,6 +232,7 @@ export function PrivateCloudView({
     surplus: { title: "Surplus", rail: creds?.hasSurplusKey && !wallets.some((w) => w.kind === "surplus") ? "Your Surplus API key" : "Discounted ZDR · Base USDC (x402) or API key", status: wallets.some((w) => w.kind === "surplus") ? <StatusPill tone="green">Wallet ready</StatusPill> : creds?.hasSurplusKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="neutral">Not configured</StatusPill> },
     venice: { title: "Venice", rail: state.venicePays === "key" ? "Venice account — DIEM / USD credits" : "Pays in USDC on Base (x402)", status: state.venicePays === "key" ? (creds?.hasVeniceKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="amber">Key missing</StatusPill>) : <StatusPill tone={veniceCredit?.walletCreditUsd ? "green" : "neutral"}>{veniceCredit?.walletCreditUsd != null ? `${dollarsToCents(veniceCredit.walletCreditUsd)} credit` : "Base USDC"}</StatusPill> },
     near: { title: "NEAR AI", rail: "Hardware-verified TEE · API key", status: creds?.hasNearKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="amber">Key missing</StatusPill> },
+    phala: { title: "Phala", rail: "Verified TEE · API key", status: keyPill(creds?.configuredProviders?.includes("phala")) },
     chutes: { title: "Chutes", rail: "Standard HTTPS · API key", status: compatPill("chutes") },
     orbio: { title: "Orbio", rail: "Attested Incognito · 737-Model Gateway · Tools & Infra (OAuth)", status: <StatusPill tone="neutral">OAuth Suite</StatusPill> },
     opengradient: { title: "OpenGradient", rail: "OHTTP Relay & Base $OPG x402", status: creds?.configuredProviders?.includes("opengradient_private") || wallets.some((w) => w.kind === "opengradient") ? <StatusPill tone="green">Configured</StatusPill> : <StatusPill tone="neutral">Not set</StatusPill> },
@@ -389,6 +397,29 @@ export function PrivateCloudView({
               {nearProof && <div className={`rounded-[8px] p-3.5 space-y-2.5 text-[12px] ${nearProof.ok ? "cloak-tone-ok" : "cloak-tone-warn"}`}><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold">{nearProof.summary}</span>{nearProof.hybridPqc && <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>{nearProof.tlsKeyExchange ?? "X25519MLKEM768"} · Quantum-resistant</StatusPill>}</div><MetricStrip cols="grid-cols-2 sm:grid-cols-4" items={[{ label: "Verified servers", value: formatInt(nearProof.modelServers) }, { label: "Verified GPUs", value: formatInt(nearProof.gpus) }, { label: "Model key", value: nearProof.modelKeyFingerprint ?? "Unavailable", mono: true }, { label: "Connection", value: [nearProof.tlsProtocol, nearProof.tlsKeyExchange].filter(Boolean).join(" · ") || "Verified", mono: true }]} /></div>}
             </ProviderCard>
           )}
+
+          {activeTab === "phala" && (() => {
+            const hasKey = Boolean(creds?.configuredProviders?.includes("phala")), model = state.chatModels.phala ?? PHALA_DEFAULT_MODEL, proof = phalaCheck?.proof ?? null;
+            return (
+              <ProviderCard title="Phala" rail="Verified TEE · zero retention · API key" summary="Cloak checks Phala's gateway hardware before sending, and shows a reply only with Phala's signed receipt."
+                status={keyPill(hasKey)} advancedOpen={Boolean(openAdv.phala)} onToggleAdvanced={() => toggleAdv("phala")}
+                advancedContent={<div className="space-y-3">
+                  {creds?.nearSidecarPath && <p className="font-mono-cloak text-[11.5px] min-w-0 truncate text-muted" title={creds.nearSidecarPath}>Helper: {creds.nearSidecarPath}</p>}
+                  {proof ? <KvList className="space-y-0.5 text-[11.5px]" rows={[{ label: "App", value: shortMiddle(proof.appId, 10, 8), mono: true }, { label: "Source", value: proof.repoUrl, mono: true }, { label: "Connection", value: [proof.tlsProtocol, proof.tlsKeyExchange].filter(Boolean).join(" · ") || "Verified", mono: true }]} /> : <p className="text-[12px] text-sec">Check Phala to see its proof.</p>}
+                </div>}>
+                <ProviderApiKeyForm id="phala-api-key-input" label="Phala API key" hasKey={hasKey} onSave={(k) => savePhalaKey(k)} onClear={() => savePhalaKey(null)} />
+                <p className="text-[12px] text-sec">Get a key at <button type="button" onClick={() => setPendingExternalUrl("https://cloud.phala.com")} className="text-info hover:underline cursor-pointer">cloud.phala.com</button>.</p>
+                {profile === "privateCloud" && fw.tokenTor && <InlineTorBanner message="Tor routing is enabled for Phala, but Tor is currently stopped." running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} />}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2 text-[12px]"><span className="text-sec">Tor</span><StatusPill tone={fw.tokenTor ? "green" : "neutral"}>{fw.tokenTor ? "On" : "Off"}</StatusPill></div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2">
+                  <div className="flex flex-wrap items-center gap-2"><label htmlFor="phala-model" className="text-[12px] text-sec">Model</label><select id="phala-model" value={model} disabled={profile !== "privateCloud"} onChange={(e) => void cloakIpc.setChatModel("phala", e.target.value).then(onStateUpdated, (err) => onAnnounce(errText(err)))} className="cloak-input py-1 text-[12px] max-w-[260px]">{[...new Set([model, ...phalaModels.ids])].map((id) => <option key={id} value={id}>{id}</option>)}</select></div>
+                  <div className="flex flex-wrap items-center gap-2">{phalaCheck ? (phalaCheck.ok ? <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>Verified</StatusPill> : <StatusPill tone="red">Failed</StatusPill>) : <StatusPill tone="neutral">Not checked</StatusPill>}{proof && <span className="font-mono-cloak text-[11.5px] text-sec" title={proof.repoCommit}>{proof.repoCommit.slice(0, 7)}</span>}<button type="button" disabled={phalaCheckAct.busy || profile !== "privateCloud"} className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void phalaCheckAct.run()}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${phalaCheckAct.busy ? "animate-spin" : ""}`} />{phalaCheckAct.busy ? "Checking…" : "Check"}</button></div>
+                </div>
+                {(phalaCheckAct.error || (phalaCheck && !phalaCheck.ok) || phalaModels.error) && <p role="alert" className="text-[12px] text-warn [overflow-wrap:anywhere]">{phalaCheckAct.error ?? (phalaCheck && !phalaCheck.ok ? phalaCheck.summary : phalaModels.error)}</p>}
+                <p className="text-[11.5px] text-muted">Phala's hardware check proves the gateway and its public code, not the model.</p>
+              </ProviderCard>
+            );
+          })()}
 
           {activeTab === "boundless" && (
             <ProviderCard title="Boundless" rail="Tempo USDC.e · pay per prompt" summary="Pays per prompt in USDC.e on Tempo, with gas paid in USDC.e too. Cloak builds each payment on this PC and signs only those payments."

@@ -43,7 +43,7 @@ extension NearStop {
         case .pin: "Server changed"; case .send: viaTor ? "Dropped over Tor" : "Interrupted"
         case .status:
             switch code { case 401: "Invalid key"; case 403: viaTor ? "Blocked over Tor" : "Invalid key"; case 429: "Rate limited"; default: "NEAR error" }
-        case .reply: "Answer refused"; case .helper: "Damaged"; case .ended: "Stopped"; case .key: "Key unreadable"
+        case .reply: "Answer refused"; case .receipt: "Receipt refused"; case .helper: "Damaged"; case .ended: "Stopped"; case .key: "Key unreadable"
         }
     }
 
@@ -68,6 +68,7 @@ extension NearStop {
             case .requiredButUnavailable: "This policy requires a verified signature, so Cloak blocked the reply."
             case nil: "NEAR's answer didn't open, so it isn't shown."
             }
+        case .receipt: "The reply's receipt didn't check out, so it isn't shown. Your message was sent and may have been charged."
         case .helper: "Reinstall Cloak."; case .ended: "The part of Cloak that talks to NEAR quit."; case .key: "The keychain didn't give Cloak your NEAR key."
         }
     }

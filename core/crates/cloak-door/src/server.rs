@@ -564,7 +564,7 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
         DoorRoute::AkashMl => "akashml_unavailable", DoorRoute::Chutes => "chutes_unavailable",
         DoorRoute::OrbioIncognito => "orbio_incognito_unavailable", DoorRoute::OrbioGateway => "orbio_gateway_unavailable",
         DoorRoute::OpenGradientPrivate => "opengradient_private_unavailable",
-        DoorRoute::OpenGradientVerified => "opengradient_verified_unavailable",
+        DoorRoute::OpenGradientVerified => "opengradient_verified_unavailable", DoorRoute::Phala => "phala_unavailable",
     }
 }
 
@@ -600,7 +600,7 @@ fn effective_model(route: DoorRoute, ordered: &[String], forced: Option<&str>, a
         DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
         | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
         | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
-        | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => {
+        | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified | DoorRoute::Phala => {
             pick.ok_or_else(|| miss(unavailable_code(route), &format!("{} lists no models right now.", route.provider_name())))
         }
         DoorRoute::Tempo | DoorRoute::Zkapi if anthropic => pick.ok_or_else(|| DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", "The provider lists no models right now.")),
@@ -1420,6 +1420,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 (DoorRoute::OrbioGateway, _) => (SpendFundingKind::AccountCredit, None, "orbio_gateway", "Orbio USD"),
                 (DoorRoute::OpenGradientPrivate, _) => (SpendFundingKind::AccountCredit, None, "opengradient_private", "OpenGradient account"),
                 (DoorRoute::OpenGradientVerified, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "opengradient_verified", "OPG"),
+                (DoorRoute::Phala, _) => (SpendFundingKind::AccountCredit, None, "phala", "Phala credits"),
                 (DoorRoute::Tempo | DoorRoute::Local, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Tempo), "boundless", "USDC.e"),
             };
             let policy = g.config.spend_policy.clone();
@@ -2115,7 +2116,7 @@ mod tests {
         let (key, app_id) = (created.one_time_api_key, created.app.id);
         let srv = DoorServer::bind(state.clone(), 0).await.unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let new_routes = [DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes];
+        let new_routes = [DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes, DoorRoute::Phala];
         for profile in [SecurityProfile::LocalOnly, SecurityProfile::AnonCloud] {
             state.update_config(|c| c.set_security_profile(profile));
             for route in new_routes {

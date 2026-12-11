@@ -23,7 +23,7 @@ pub enum ProjectRoutePreference {
     KeepCurrent,
     Local, Near, Venice, Tempo, Surplus, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Chutes,
-    OpenGradientPrivate, OpenGradientVerified,
+    OpenGradientPrivate, OpenGradientVerified, Phala,
 }
 
 impl ProjectRoutePreference {
@@ -36,7 +36,7 @@ impl ProjectRoutePreference {
             Self::Engy => DoorRoute::Engy, Self::DeepInfra => DoorRoute::DeepInfra,
             Self::AkashMl => DoorRoute::AkashMl, Self::Chutes => DoorRoute::Chutes,
             Self::OpenGradientPrivate => DoorRoute::OpenGradientPrivate,
-            Self::OpenGradientVerified => DoorRoute::OpenGradientVerified,
+            Self::OpenGradientVerified => DoorRoute::OpenGradientVerified, Self::Phala => DoorRoute::Phala,
         })
     }
 }

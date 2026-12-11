@@ -1,9 +1,9 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
-This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (`0.10.7 Beta` across macOS, Windows, and Linux Tauri v2).
+This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (`0.10.8 Beta` on macOS, `0.10.7 Beta` on Windows and Linux Tauri v2).
 
 - Product overview & user guide: [README.md](../README.md)
-- Full `v0.10.7 Beta` architecture map: [docs/tech-stack.md](tech-stack.md)
+- Full `v0.10.8 Beta` architecture map: [docs/tech-stack.md](tech-stack.md)
 - Formal verification (`44` TLA+ models / `205` configs + `6` Z3 checks + `13` Lean 4 theorems): [formal/README.md](../formal/README.md)
 - Windows & Linux parity contract: [docs/windows-plan.md](windows-plan.md)
 - Product specification & gates: [docs/spec-v0.4.md](spec-v0.4.md) · [docs/plan.md](plan.md)
@@ -98,12 +98,15 @@ cloak="app/build/Cloak.app/Contents/MacOS/cloak"
 "$cloak" doctor
 "$cloak" start
 "$cloak" status --json
-"$cloak" trust status
 "$cloak" verify-release
 "$cloak" pause
+"$cloak" record verify <job record.json>
+"$cloak" record key
 ```
 
-CLI subcommands include `status`, `start`, `pause`, `resume`, `stop`, `verify`, `doctor`, `verify-release`, `crypto-status`, `trust`, `profile`, `inbox`, `permissions`, `demo`, `scrub`, and `mcp-proxy`.
+CLI subcommands are `status`, `start`, `pause`, `resume`, `stop`, `verify`, `doctor`, `verify-release`, `crypto-status`, `scrub`, `mcp-proxy`, `taskmarket` and `record`. (`trust`, `profile`, `inbox`, `permissions` and `demo` belong to the Windows and Linux `cloak`.)
+
+`record verify <file> [--manifest <path>] [--json]` checks a job record from `<data folder>/job-records/` offline and prints Signed, Pinned, Altered or Unreadable, the key id and one sentence; it exits 0 for Signed or Pinned, 2 otherwise. With no `--manifest` it uses the `Contents/Resources/manifest.json` of the Cloak.app that holds this `cloak`, following the link Homebrew puts on the PATH, so a record this Mac made can say Pinned with no flag. `record key [--data-dir <dir>] [--json]` prints this Mac's record key id from the app's data folder, to compare with the key a record names, or says none exists yet; it never makes one. Both are the same as the Windows and Linux `cloak record` commands (`docs/windows-plan.md`, "Job records").
 
 AppleScript commands (control & window focus only):
 
@@ -134,7 +137,7 @@ cargo test --manifest-path wallet/Cargo.toml --offline --locked -p cloak-wallet
 
 Every macOS, Windows, and Linux release MUST update both `CHANGELOG.md` and `regents` `platform/priv/public/changelog.json` (`/changelog/cloak`) with zero skipped versions, and run a changelog-driven docs audit across both `cloak` and `regents` `/docs/cloak` docs (`python3 scripts/check_release_readiness.py --audit-checklist --regents-dir <path-to-regents>`).
 
-- **macOS (`0.10.7 Beta` pipeline):** Requires a clean git tree pushed to `origin/main`, Developer ID identity (`367G3Z7G3J`), Sparkle EdDSA key (`cloak` in login Keychain), Apple notary profile (`cloak-notary`), standalone arm64 `CLOAK_NODE_BIN` + `wallet/privacy-pools-worker/node_modules` + `workers/orbio-incognito/node_modules` for Packs 3 & 5 (plus `CLOAK_ZCASH_WALLET_BIN` for Pack 4 `anon_funds_zcash`), and concise `app/release-notes.md` (1–3 bullets, ≤120 chars each, ≤360 chars total). `app/release.sh` runs `scripts/check_release_readiness.py --platform macos` and `PROD_EXCLUSION_OK`, Apple-notarizes `Cloak.app`, `cloak-worker-vmlx`, Pack 3/5 `node`/addons, Pack 4 `cloak-zcash-wallet`, and the DMG, and builds Sparkle `appcast.xml` + LZMA deltas from `app/build/release-history/`. `app/publish.sh` publishes the GitHub Release, verifies live `appcast.xml`, and auto-updates `regents-ai/homebrew-tap`.
+- **macOS (`0.10.8 Beta` pipeline):** Requires a clean git tree pushed to `origin/main`, Developer ID identity (`367G3Z7G3J`), Sparkle EdDSA key (`cloak` in login Keychain), Apple notary profile (`cloak-notary`), standalone arm64 `CLOAK_NODE_BIN` + `wallet/privacy-pools-worker/node_modules` + `workers/orbio-incognito/node_modules` for Packs 3 & 5 (plus `CLOAK_ZCASH_WALLET_BIN` for Pack 4 `anon_funds_zcash`), and concise `app/release-notes.md` (1–3 bullets, ≤120 chars each, ≤360 chars total). `app/release.sh` runs `scripts/check_release_readiness.py --platform macos` and `PROD_EXCLUSION_OK`, Apple-notarizes `Cloak.app`, `cloak-worker-vmlx`, Pack 3/5 `node`/addons, Pack 4 `cloak-zcash-wallet`, and the DMG, and builds Sparkle `appcast.xml` + LZMA deltas from `app/build/release-history/`. `app/publish.sh` publishes the GitHub Release, verifies live `appcast.xml`, and auto-updates `regents-ai/homebrew-tap`.
 
 ```bash
 python3 scripts/check_release_readiness.py --platform macos --audit-checklist --regents-dir ../regents

@@ -44,6 +44,7 @@ struct BrandMark: Shape {
         "M16.084 23.272L19.035 18.157C19.252 18.282 19.504 18.353 19.763 18.353H21.345C21.865 18.353 22.345 18.078 22.605 17.625L23.395 16.255C23.654 15.806 23.654 15.253 23.395 14.804L20.975 10.613C20.715 10.164 20.235 9.887 19.716 9.885H18.134C17.614 9.885 17.134 10.161 16.875 10.613L11.197 20.451C10.937 20.9 10.937 21.454 11.197 21.903L11.987 23.273C12.247 23.721 12.727 24 13.247 24H14.829C15.349 24 15.829 23.725 16.089 23.272Z",
     ], box: CGSize(width: 24, height: 24))
     static let near = BrandMark(outlines: ["M70.6 5.2L53.4 33.1C52.1 35 54.6 37.3 56.4 35.7L74.9 17.6C75.4 17.2 76.1 17.5 76.1 18.2V70.4C76.1 71.1 75.2 71.4 74.8 70.9L21.9 5.5C19.6 2.7 16.3 1 12.7 1H11C4.9 1 0 5.9 0 12V78C0 84.1 4.9 89 11 89C14.8 89 18.4 87 20.4 83.8L36.6 56.9C37.9 55 35.4 52.7 33.6 54.3L15.1 72.4C14.6 72.8 13.9 72.5 13.9 71.8V19.6C13.9 18.9 14.8 18.6 15.2 19.1L68.1 84.5C70.4 87.3 73.7 89 77.3 89H79C85.1 89 90 84.1 90 78V12C90 5.9 85.1 1 79 1C75.2 1 71.6 3 69.6 5.2Z"], box: CGSize(width: 90, height: 90))
+    static let phala = BrandMark(outlines: ["M11.2 29.3337H16.5333V37.3337H11.2V29.3337Z", "M32.5333 16.0003H37.8667V24.0003H32.5333V16.0003Z", "M16.5333 24.0003H32.5333V29.3337H16.5333V24.0003Z", "M11.2 10.667H32.5333V16.0003H16.5333V24.0003L11.2 23.9337V10.667Z"], box: CGSize(width: 26.6667, height: 26.6667), origin: CGPoint(x: 11.2, y: 10.667))
     static let base = BrandMark(outlines: ["M54.921 110.034C85.359 110.034 110.034 85.402 110.034 55.017C110.034 24.6319 85.359 0 54.921 0C26.0432 0 2.35281 22.1714 0 50.3923H72.8467V59.6416H0C2.35281 87.8625 26.0432 110.034 54.921 110.034Z"], box: CGSize(width: 111, height: 111))
     static let ethereumTop = BrandMark(outlines: ["M12 2.2L5.8 12.3L12 16L18.2 12.3L12 2.2Z"], box: CGSize(width: 24, height: 24))
     static let ethereumBottom = BrandMark(outlines: ["M12 17.5L5.8 13.8L12 21.8L18.2 13.8L12 17.5Z"], box: CGSize(width: 24, height: 24))
@@ -173,6 +174,7 @@ struct CloudProviderLogo: View {
             case "engy": .engy
             case "deepinfra": .deepInfra
             case "akashml": .akashMl
+            case "phala": .phala
             case "chutes": .chutes
             default: .boundless
             }
@@ -183,6 +185,7 @@ struct CloudProviderLogo: View {
             switch provider {
             case .zkapi: ZkApiCircleMark(size: size)
             case .near: BrandMark.near.fill(.primary).frame(width: size * 0.9, height: size * 0.9)
+            case .phala: BrandMark.phala.fill(.primary).frame(width: size * 0.9, height: size * 0.9)
             case .boundless: BrandMark.boundless.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size, height: size)
             case .venice: BrandMark.venice.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 0.92, height: size)
             case .surplus: BrandMark.surplusMark.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 0.95, height: size * 0.95)
@@ -235,7 +238,7 @@ struct DarkbloomBrandHeader: View {
 }
 
 struct IntegrationCardSpec: Identifiable {
-    enum MarkKind { case thinkingMachinesWordmark, qwen, newmean, boundless, tempo, near, surplus, venice, base, ethereum, darkbloom }
+    enum MarkKind { case thinkingMachinesWordmark, qwen, newmean, boundless, tempo, near, phala, surplus, venice, base, ethereum, darkbloom }
     struct Partner: Identifiable {
         let id, name: String; let mark: MarkKind; let url: URL; var hidesTextLabel = false
         init(_ id: String, name: String, mark: MarkKind, url: String, hidesTextLabel: Bool = false) { self.id = id; self.name = name; self.mark = mark; self.url = URL(string: url)!; self.hidesTextLabel = hidesTextLabel }
@@ -252,6 +255,7 @@ struct IntegrationCardSpec: Identifiable {
     static let localCards = [thinkingMachines, qwen, newmean]
     static let boundless = IntegrationCardSpec(id: "boundless-tempo", eyebrow: "PRIVATE CLOUD", note: "Tempo USDC.e · MPP", summary: "Pay-per-prompt open-weight inference over HTTP 402 MPP sessions using Tempo USDC.e.", partners: [.init("boundless", name: "Boundless", mark: .boundless, url: "https://boundless.network"), .init("tempo", name: "Tempo", mark: .tempo, url: "https://tempo.xyz")], noteURL: URL(string: "https://mpp.dev"), pills: [.init("Boundless", "https://boundless.network"), .init("Tempo", "https://tempo.xyz")])
     static let near = IntegrationCardSpec(id: "near", eyebrow: "PRIVATE CLOUD", note: "Hardware TEE", summary: "Hardware-attested Intel TDX + NVIDIA GPU enclaves with end-to-end encryption and optional Trace Commons export.", partners: [.init("near", name: "NEAR AI", mark: .near, url: "https://cloud.near.ai")], noteURL: URL(string: "https://cloud.near.ai"), pills: [.init("NEAR AI Cloud", "https://cloud.near.ai"), .init("Gateway", "https://gateway.near.ai")])
+    static let phala = IntegrationCardSpec(id: "phala", eyebrow: "PRIVATE CLOUD", note: "Hardware TEE", summary: "Open models behind Phala's hardware-checked gateway. Cloak checks the gateway's public code before it sends and keeps Phala's receipt for each reply.", partners: [.init("phala", name: "Phala", mark: .phala, url: "https://phala.com")], noteURL: URL(string: "https://phala.com"), pills: [.init("Phala Cloud", "https://cloud.phala.com")])
     static let surplus = IntegrationCardSpec(id: "surplus-base", eyebrow: "PRIVATE CLOUD", note: "Order-book · Base USDC x402", summary: "Order-book inference across 500+ models with Surplus model-integrity checks, paid per prompt via gasless Base USDC (x402) or your own Surplus API key. Cloak strips secrets/PII locally and hides your IP over Tor.", partners: [.init("surplus", name: "Surplus", mark: .surplus, url: "https://surplusintelligence.ai"), .init("base", name: "Base", mark: .base, url: "https://base.org")], noteURL: URL(string: "https://surplusintelligence.ai/docs/marketplace/provider-verification"), pills: [.init("Surplus Intelligence", "https://surplusintelligence.ai"), .init("Verification Docs", "https://surplusintelligence.ai/docs/marketplace/provider-verification"), .init("Base", "https://base.org")])
     static let venice = IntegrationCardSpec(id: "venice-base", eyebrow: "PRIVATE CLOUD", note: "DIEM / Credits · Base USDC", summary: "Zero-data-retention cloud inference using your Venice account (daily DIEM credits / account credits) or a local Base USDC wallet (x402).", partners: [.init("venice", name: "Venice", mark: .venice, url: "https://venice.ai"), .init("base", name: "Base", mark: .base, url: "https://base.org")], noteURL: URL(string: "https://venice.ai"), pills: [.init("Venice", "https://venice.ai"), .init("Base", "https://base.org")])
     static let zkapi = IntegrationCardSpec(id: "ethereum-zkapi", eyebrow: "PRIVATE CLOUD", note: "zkAPI · ETH", summary: "Unlinkable zero-knowledge ETH credentials minted freshly per prompt over Tor with Cover Traffic and local prompt rewriting.", partners: [.init("ethereum", name: "Ethereum", mark: .ethereum, url: "https://ethereum.org")], noteURL: URL(string: "https://zkapi.openanonymity.ai"), pills: [.init("zkAPI", "https://zkapi.openanonymity.ai"), .init("Ethereum", "https://ethereum.org")])
@@ -271,6 +275,7 @@ struct PartnerMarkGlyph: View {
             case .boundless: BrandMark.boundless.fill(.primary, style: FillStyle(eoFill: true)).frame(width: 18 * scale, height: 18 * scale)
             case .tempo: BrandMark.tempo.fill(.primary).frame(width: 14 * scale, height: 14 * scale)
             case .near: BrandMark.near.fill(.primary).frame(width: 16 * scale, height: 16 * scale)
+            case .phala: BrandMark.phala.fill(.primary).frame(width: 16 * scale, height: 16 * scale)
             case .surplus: BrandMark.surplusMark.fill(.primary, style: FillStyle(eoFill: true)).frame(width: 17 * scale, height: 17 * scale)
             case .venice: BrandMark.venice.fill(.primary, style: FillStyle(eoFill: true)).frame(width: 17 * scale, height: 19 * scale)
             case .base: BrandMark.base.fill(.primary).frame(width: 16 * scale, height: 16 * scale)

@@ -44,12 +44,13 @@ pub use serving_router::{
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, NEAR_KEY_WORDS, NearAskStop,
     NearAttestationProof, NearCompletionResult, NearResponseSignature, NearRoute,
-    NearSidecarClient, NearSignatureBlock, NearSigner, SURPLUS_WALLET_WORDS, SurplusClient,
+    NearSidecarClient, NearSignatureBlock, NearSigner, DEFAULT_PHALA_MODEL, PHALA_KEY_WORDS, PhalaAskStop,
+    PhalaCompletionResult, PhalaProof, PhalaReceipt, PhalaUpstream, SURPLUS_WALLET_WORDS, SurplusClient,
     SurplusCompletionResult, SurplusGuardReader, SurplusGuardWriter, VENICE_KEY_WORDS,
     VENICE_WALLET_WORDS, VeniceClient,
     VeniceKeyCreditBalance, VeniceModelRateLimit, VeniceModelsResult, cloak_stopped,
     locate_handoff_sidecar, locate_near_sidecar, locate_sender_sidecar, parse_near_ask_answer, parse_near_check_answer,
-    parse_near_models_answer, shutdown_near_helper,
+    parse_near_models_answer, parse_phala_ask_answer, parse_phala_check_answer, parse_phala_models_answer, shutdown_near_helper,
 };
 pub use context_api::{
     ContextBackend, ContextDraftRequest, ContextDraftResult, ContextMemorySnapshot,

@@ -8,22 +8,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::decisions::{DecisionEngine, SmartRouteDecision};
 
-const fn preferred_order(preset: SmartPrivatePreset) -> [DoorRoute; 11] {
+const fn preferred_order(preset: SmartPrivatePreset) -> [DoorRoute; 12] {
     match preset {
         SmartPrivatePreset::Fast => [
             DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Zkapi,
             DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter,
-            DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
+            DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes, DoorRoute::Phala,
         ],
         SmartPrivatePreset::Coding => [
             DoorRoute::Near, DoorRoute::Tempo, DoorRoute::Venice, DoorRoute::Zkapi,
             DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter,
-            DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
+            DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes, DoorRoute::Phala,
         ],
         SmartPrivatePreset::Reasoning => [
             DoorRoute::Zkapi, DoorRoute::Near, DoorRoute::Tempo, DoorRoute::Venice,
             DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter,
-            DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
+            DoorRoute::Engy, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes, DoorRoute::Phala,
         ],
     }
 }
@@ -303,6 +303,10 @@ mod tests {
         assert_eq!(health.failover(DoorRoute::Venice, coding, SecurityProfile::AnonCloud, now), [DoorRoute::Zkapi]);
         assert!(health.failover(DoorRoute::Local, coding, private, now).is_empty());
         assert!(health.failover(DoorRoute::Venice, coding, SecurityProfile::LocalOnly, now).is_empty());
+        for preset in [SmartPrivatePreset::Fast, coding, SmartPrivatePreset::Reasoning] {
+            assert_eq!(health.plan(preset, private, |_| true, now).last(), Some(&DoorRoute::Phala));
+            assert!(!core_preset_order(preset).contains(&DoorRoute::Phala));
+        }
 
         // Auth failure MUST NOT demote a healthy provider into a 120s outage.
         health.record(DoorRoute::Near, Some("near_unauthorized"), now);

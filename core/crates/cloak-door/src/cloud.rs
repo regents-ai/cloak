@@ -6,16 +6,17 @@ use axum::http::StatusCode; use cloak_core::{ CloakConfig, DoorRoute, EncryptedC
     SurplusTurnReceipt, SurplusUpstreamProvider, SurplusX402Terms, VeniceAccountStatus, VenicePays,
     WalletKind, WalletSigningKey, build_surplus_chat_headers, decimal_uint256_from_bytes, encode_exact_payment_signature_header, encode_permit2_payment_signature_header,
     is_allowed_surplus_url, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path, write_owner_only_atomically, }; use rand::RngCore; use rand::rngs::OsRng;
-use serde::{Deserialize, Serialize}; use serde_json::{Value, json}; use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use serde::{Deserialize, Serialize, de::DeserializeOwned}; use serde_json::{Value, json}; use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command}; use crate::chat_stream::{ChatStreamError, StreamedReply, read_chat_stream}; use crate::error::DoorFailure;
 use crate::sender::{ SenderSidecarClient, VENICE_API, VeniceAnswer, VeniceStop, VeniceStopKind, fresh_64_hex_identity, };
 use crate::server::{BoxFuture, LoopbackUpstreamAdapter, UpstreamAdapter}; use crate::zkapi::ZkApiClient; pub const DEFAULT_NEAR_MODEL: &str = "Qwen/Qwen3.8-27B";
 pub const NEAR_KEY_WORDS: &str = "Add your NEAR key in Private Cloud."; pub const VENICE_KEY_WORDS: &str = "Add your Venice key in Private Cloud.";
 pub const VENICE_WALLET_WORDS: &str = "Create a Venice wallet in Private Cloud.";
 pub const SURPLUS_WALLET_WORDS: &str = "Create or fund a Surplus Base wallet (or add a Surplus API key) in Private Cloud.";
-const NEAR_TOR_STOPPED_WORDS: &str = "Start Cloak to route NEAR AI Gateway through Tor, or turn off Tor for NEAR in Private Cloud.";
-const NEAR_HELPER_QUIT_WORDS: &str = "Cloak's NEAR helper quit before it answered. Try again.";
-const NEAR_HELPER_START_WORDS: &str = "Cloak's NEAR helper didn't start. Install Cloak again, then try again."; const SIDECAR_TIMEOUT: Duration = Duration::from_secs(120);
+const NEAR_TOR_STOPPED_WORDS: &str = "Start Cloak to route NEAR AI Gateway through Tor, or turn off Tor for NEAR in Private Cloud."; const SIDECAR_TIMEOUT: Duration = Duration::from_secs(120);
+pub const DEFAULT_PHALA_MODEL: &str = "qwen/qwen3.8-27b"; pub const PHALA_KEY_WORDS: &str = "Add your Phala key in Private Cloud.";
+const PHALA_TOR_STOPPED_WORDS: &str = "Start Cloak to route Phala through Tor, or turn off Tor for cloud providers in Private Cloud.";
+const PHALA_RECEIPT_WORDS: &str = "Phala's signed receipt for this reply was missing or didn't match, so the reply isn't shown. The message was already sent and may have been charged.";
 const SEALED_VM_WORDS: &str = "zkAPI Anon Inference needs the Sealed VM. Start it in Private Cloud, then try again.";
 const SIGNATURE_INVALID_STOP: &str = "the reply was refused: response signature failed verification:";
 const SIGNATURE_REQUIRED_STOP: &str = "the reply was refused: required response signature unavailable:";
@@ -78,7 +79,7 @@ impl NearRoute {
     pub fn pick(near_tor: bool, cloak_tor: Option<SocketAddr>) -> Option<Self> { if near_tor { cloak_tor.map(Self::Tor) } else { Some(Self::Direct) } }
     pub fn via_tor(self) -> bool { matches!(self, Self::Tor(_)) }
     fn line(self) -> Value { match self { Self::Direct => json!({"via": "direct"}),
-            Self::Tor(s) => json!({"via": "tor_tcp", "addr": s.to_string(), "near_identity": fresh_tor_identity(), "intel_identity": fresh_tor_identity()}), } } }
+            Self::Tor(s) => json!({"via": "tor_tcp", "addr": s.to_string(), "service_identity": fresh_tor_identity(), "intel_identity": fresh_tor_identity()}), } } }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct NearAttestationProof { pub passed_at: u64, pub model_servers: usize,
     pub gpus: usize, pub model_key: String, pub gateway_tls_key_sha256: String, pub tls_protocol: Option<String>, pub tls_cipher_suite: Option<String>,
     pub tls_key_exchange: Option<String>, pub hybrid_pqc: bool, }
@@ -86,6 +87,20 @@ impl NearAttestationProof {
     pub fn summary(&self) -> String { let s = if self.model_servers == 1 { "1 server".into() } else { format!("{} servers", self.model_servers) };
         let g = if self.gpus == 1 { "1 GPU".into() } else { format!("{} GPUs", self.gpus) };
         format!("NEAR TEE verified ({s}, {g}{})", if self.hybrid_pqc { " · PQ-TLS" } else { "" }) } }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct PhalaProof { pub passed_at: u64, pub keyset_digest: String,
+    pub not_after: u64, pub tls_key_sha256: String, pub app_id: String, pub compose_sha256: String, pub repo_url: String, pub repo_commit: String,
+    pub tls_protocol: Option<String>, pub tls_cipher_suite: Option<String>, pub tls_key_exchange: Option<String>, pub hybrid_pqc: bool, }
+impl PhalaProof {
+    pub fn summary(&self) -> String { format!("Phala gateway verified · code {}{}", self.repo_commit.get(..7).unwrap_or(&self.repo_commit), if self.hybrid_pqc { " · PQ-TLS" } else { "" }) } }
+/// Read from the helper's snake_case receipt line; written camelCase for the apps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all(serialize = "camelCase"))] pub struct PhalaUpstream { pub session_id: String, pub model_id: String,
+    pub host: String, pub tee_source: String, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all(serialize = "camelCase"))] pub struct PhalaReceipt { pub id: String, pub served_at: u64,
+    pub key_id: String, pub request_sha256: String, pub response_sha256: String, pub upstream: Vec<PhalaUpstream>, }
+#[derive(Debug, Clone, PartialEq, Eq)] pub struct PhalaCompletionResult { pub proof: PhalaProof, pub reply_bytes: Vec<u8>, pub receipt: PhalaReceipt, }
+#[derive(Debug, Clone, PartialEq, Eq)] pub struct PhalaAskStop { pub failure: DoorFailure, pub sent: bool, }
+impl From<PhalaAskStop> for DoorFailure {
+    fn from(stop: PhalaAskStop) -> Self { stop.failure } }
 #[derive(Debug, Clone, PartialEq, Eq)] pub struct NearCompletionResult { pub proof: NearAttestationProof, pub reply_bytes: Vec<u8>, pub signature: NearResponseSignature, }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)] pub enum NearSigner { #[serde(rename = "provider_tee")] ModelServer, #[serde(rename = "gateway")] Gateway, }
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)] #[serde(tag = "status", rename_all = "lowercase")] pub enum NearResponseSignature {
@@ -98,55 +113,69 @@ impl From<NearAskStop> for DoorFailure {
 impl From<HelperBroke> for DoorFailure {
     fn from(b: HelperBroke) -> Self { b.failure } }
 fn near_stop(failure: DoorFailure, sent: bool) -> NearAskStop { NearAskStop { failure, sent, signature_block: None } }
-fn near_unreadable(detail: &str) -> DoorFailure {
-    DoorFailure::new(StatusCode::BAD_GATEWAY, "invalid_upstream_response", "Cloak's NEAR helper may be damaged. Install Cloak again, then try again.").with_detail(detail) }
+fn helper_words(service: DoorRoute, what: &str) -> String { format!("Cloak's {} helper {what}", service.provider_name()) }
+fn helper_unreadable(service: DoorRoute, detail: &str) -> DoorFailure {
+    DoorFailure::new(StatusCode::BAD_GATEWAY, "invalid_upstream_response", helper_words(service, "may be damaged. Install Cloak again, then try again.")).with_detail(detail) }
 #[derive(Debug, Clone)] pub struct NearSidecarClient { sidecar_path: PathBuf }
 impl NearSidecarClient {
     pub fn new(sidecar_path: impl Into<PathBuf>) -> Self { Self { sidecar_path: sidecar_path.into() } }
-    pub fn discover() -> Result<Self, DoorFailure> { locate_near_sidecar().map(Self::new).ok_or_else(|| {
-            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "near_sidecar_missing", "Cloak's NEAR helper is missing. Install Cloak again to put it back, then try again.")
+    pub fn discover(service: DoorRoute) -> Result<Self, DoorFailure> { locate_near_sidecar().map(Self::new).ok_or_else(|| {
+            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "near_sidecar_missing", helper_words(service, "is missing. Install Cloak again to put it back, then try again."))
                 .with_detail("cloak-near was not found; build guest/near or set CLOAK_NEAR_BIN") }) }
     pub fn sidecar_path(&self) -> &Path { &self.sidecar_path }
     pub async fn models(&self, route: NearRoute, require_pq: bool) -> Result<Vec<u8>, DoorFailure> {
-        parse_near_models_answer(&self.exchange(&json!({"request": "models", "route": route.line(), "require_pq": require_pq})).await?, route.via_tor()) }
+        parse_near_models_answer(&self.exchange(DoorRoute::Near, &json!({"request": "models", "route": route.line(), "require_pq": require_pq})).await?, route.via_tor()) }
     pub async fn check(&self, model: &str, route: NearRoute, proof_age_secs: u64, require_pq: bool) -> Result<NearAttestationProof, DoorFailure> {
         let req = json!({"request": "check", "model": model, "route": route.line(), "proof_age": proof_age_secs, "require_pq": require_pq});
-        parse_near_check_answer(&self.exchange(&req).await?, route.via_tor()) }
+        parse_near_check_answer(&self.exchange(DoorRoute::Near, &req).await?, route.via_tor()) }
     #[allow(clippy::too_many_arguments)] pub async fn ask(&self, model: &str, api_key: &str, openai_body: &[u8], route: NearRoute,
         proof_age_secs: u64, require_pq: bool, require_signature: bool,) -> Result<NearCompletionResult, NearAskStop> { if api_key.trim().is_empty() {
             return Err(near_stop(DoorFailure::new(StatusCode::UNAUTHORIZED, "near_api_key_missing", NEAR_KEY_WORDS), false)); }
         let body_val: Value = serde_json::from_slice(openai_body).map_err(|_| near_stop(DoorFailure::unreadable_request("the NEAR chat body is not JSON"), false))?;
         let req = json!({ "request": "ask", "model": model, "route": route.line(), "proof_age": proof_age_secs,
             "key": api_key, "body": body_val, "require_pq": require_pq, "require_signature": require_signature, });
-        let answer = self.exchange(&req).await.map_err(|b| near_stop(b.failure, b.delivered))?; parse_near_ask_answer(&answer, route.via_tor()) }
-    async fn exchange(&self, request: &Value) -> Result<Value, HelperBroke> { let mut line = serde_json::to_vec(request)
+        let answer = self.exchange(DoorRoute::Near, &req).await.map_err(|b| near_stop(b.failure, b.delivered))?; parse_near_ask_answer(&answer, route.via_tor()) }
+    pub async fn phala_models(&self, route: NearRoute) -> Result<Vec<u8>, DoorFailure> {
+        parse_phala_models_answer(&self.exchange(DoorRoute::Phala, &json!({"request": "phala_models", "route": route.line()})).await?, route.via_tor()) }
+    pub async fn phala_check(&self, route: NearRoute, proof_age_secs: u64) -> Result<PhalaProof, DoorFailure> {
+        let req = json!({"request": "phala_check", "route": route.line(), "proof_age": proof_age_secs});
+        parse_phala_check_answer(&self.exchange(DoorRoute::Phala, &req).await?, route.via_tor()) }
+    pub async fn phala_ask(&self, api_key: &str, openai_body: &[u8], route: NearRoute, proof_age_secs: u64) -> Result<PhalaCompletionResult, PhalaAskStop> {
+        let unsent = |failure| PhalaAskStop { failure, sent: false };
+        if api_key.trim().is_empty() { return Err(unsent(DoorFailure::new(StatusCode::UNAUTHORIZED, "phala_api_key_missing", PHALA_KEY_WORDS))); }
+        let body: Value = serde_json::from_slice(openai_body).map_err(|_| unsent(DoorFailure::unreadable_request("the Phala chat body is not JSON")))?;
+        let req = json!({"request": "phala_ask", "route": route.line(), "proof_age": proof_age_secs, "key": api_key, "body": body});
+        let answer = self.exchange(DoorRoute::Phala, &req).await.map_err(|b| PhalaAskStop { failure: b.failure, sent: b.delivered })?; parse_phala_ask_answer(&answer, route.via_tor()) }
+    async fn exchange(&self, service: DoorRoute, request: &Value) -> Result<Value, HelperBroke> { let mut line = serde_json::to_vec(request)
             .map_err(|_| HelperBroke { failure: DoorFailure::unreadable_request("the cloak-near request did not serialize"), delivered: false })?; line.push(b'\n');
         let mut slot = NEAR_HELPER.lock().await; let kept = slot.take().filter(|k| k.path == self.sidecar_path)
             .and_then(|mut k| matches!(k.child.try_wait(), Ok(None)).then_some(k)); let mut helper = match kept { Some(h) => h,
-            None => self.start().map_err(|failure| HelperBroke { failure, delivered: false })?, };
-        let quit = |d: String| DoorFailure::new(StatusCode::BAD_GATEWAY, "near_sidecar_io", NEAR_HELPER_QUIT_WORDS).with_detail(d); let mut delivered = false; let io_fut = async {
+            None => self.start(service).map_err(|failure| HelperBroke { failure, delivered: false })?, };
+        let quit_words = helper_words(service, "quit before it answered. Try again.");
+        let quit = |d: String| DoorFailure::new(StatusCode::BAD_GATEWAY, "near_sidecar_io", quit_words.clone()).with_detail(d); let mut delivered = false; let io_fut = async {
             helper.stdin.write_all(&line).await.map_err(|e| quit(format!("writing the request to cloak-near: {e}")))?;
             helper.stdin.flush().await.map_err(|e| quit(format!("flushing the request to cloak-near: {e}")))?; delivered = true; let mut resp = String::new();
             let n = helper.stdout.read_line(&mut resp).await.map_err(|e| quit(format!("reading the answer from cloak-near: {e}")))?; if n == 0 || resp.trim().is_empty() {
-                return Err(DoorFailure::new(StatusCode::BAD_GATEWAY, "near_sidecar_empty", NEAR_HELPER_QUIT_WORDS).with_detail("cloak-near exited without an answer")); }
-            serde_json::from_str::<Value>(resp.trim()).map_err(|_| near_unreadable("the cloak-near answer is not JSON")) };
+                return Err(DoorFailure::new(StatusCode::BAD_GATEWAY, "near_sidecar_empty", quit_words.clone()).with_detail("cloak-near exited without an answer")); }
+            serde_json::from_str::<Value>(resp.trim()).map_err(|_| helper_unreadable(service, "the cloak-near answer is not JSON")) };
         let outcome = tokio::time::timeout(SIDECAR_TIMEOUT, io_fut).await.unwrap_or_else(|_| {
-            Err(DoorFailure::new(StatusCode::GATEWAY_TIMEOUT, "near_timed_out", "NEAR took too long to check its hardware or answer. Try again.")
+            Err(DoorFailure::new(StatusCode::GATEWAY_TIMEOUT, "near_timed_out", format!("{} took too long to check its hardware or answer. Try again.", service.provider_name()))
                 .with_detail(format!("no answer from cloak-near in {} seconds", SIDECAR_TIMEOUT.as_secs()))) }); if outcome.is_ok() { *slot = Some(helper); }
         outcome.map_err(|failure| HelperBroke { failure, delivered }) }
-    fn start(&self) -> Result<RunningHelper, DoorFailure> {
+    fn start(&self, service: DoorRoute) -> Result<RunningHelper, DoorFailure> {
+        let start_words = helper_words(service, "didn't start. Install Cloak again, then try again.");
         cloak_core::verify_sidecar_before_spawn(&self.sidecar_path).map_err(|e| {
-            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "near_sidecar_integrity_failed", NEAR_HELPER_START_WORDS)
+            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "near_sidecar_integrity_failed", start_words.clone())
                 .with_detail(e.to_string())
         })?;
-        let io_err = |w: &str| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "near_sidecar_io", NEAR_HELPER_START_WORDS).with_detail(format!("no {w} pipe to cloak-near"));
+        let io_err = |w: &str| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "near_sidecar_io", start_words.clone()).with_detail(format!("no {w} pipe to cloak-near"));
         let mut cmd = Command::new(&self.sidecar_path);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         cloak_core::configure_child_death_signal(cmd.as_std_mut());
         let mut child = cmd.spawn().map_err(|e| {
-            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "near_sidecar_spawn_failed", NEAR_HELPER_START_WORDS)
+            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "near_sidecar_spawn_failed", start_words.clone())
                 .with_detail(format!("starting cloak-near: {e}"))
         })?;
         let pid = child.id().unwrap_or(0);
@@ -207,53 +236,83 @@ impl Drop for RunningHelper {
 }
 
 fn fresh_tor_identity() -> String { let mut b = [0u8; 8]; OsRng.fill_bytes(&mut b); hex::encode(b) }
+fn hybrid_pqc(key_exchange: Option<&str>) -> bool { key_exchange.is_some_and(|k| k.to_ascii_uppercase().contains("MLKEM")) }
 #[derive(Deserialize)] struct WireProofLine { passed_at: u64, model_servers: usize, gpus: usize, model_key: String, gateway_tls_key_sha256: String,
     #[serde(default)] tls_protocol: Option<String>, #[serde(default)] tls_cipher_suite: Option<String>, #[serde(default)] tls_key_exchange: Option<String>, }
 impl From<WireProofLine> for NearAttestationProof {
-    fn from(w: WireProofLine) -> Self { let hybrid_pqc = w.tls_key_exchange.as_deref().is_some_and(|k| k.to_ascii_uppercase().contains("MLKEM")); Self {
+    fn from(w: WireProofLine) -> Self { let hybrid_pqc = hybrid_pqc(w.tls_key_exchange.as_deref()); Self {
             passed_at: w.passed_at, model_servers: w.model_servers, gpus: w.gpus, model_key: w.model_key,
             gateway_tls_key_sha256: w.gateway_tls_key_sha256, tls_protocol: w.tls_protocol, tls_cipher_suite: w.tls_cipher_suite, tls_key_exchange: w.tls_key_exchange, hybrid_pqc,
         } } }
-fn parse_stopped_failure(val: &Value, use_tor: bool) -> DoorFailure { let stop = val.get("stop").and_then(Value::as_str).unwrap_or("failed");
+#[derive(Deserialize)] struct WirePhalaProof { passed_at: u64, keyset_digest: String, not_after: u64, tls_key_sha256: String, app_id: String, compose_sha256: String,
+    repo_url: String, repo_commit: String, #[serde(default)] tls_protocol: Option<String>, #[serde(default)] tls_cipher_suite: Option<String>, #[serde(default)] tls_key_exchange: Option<String>, }
+impl From<WirePhalaProof> for PhalaProof {
+    fn from(w: WirePhalaProof) -> Self { let hybrid_pqc = hybrid_pqc(w.tls_key_exchange.as_deref()); Self { passed_at: w.passed_at, keyset_digest: w.keyset_digest,
+            not_after: w.not_after, tls_key_sha256: w.tls_key_sha256, app_id: w.app_id, compose_sha256: w.compose_sha256, repo_url: w.repo_url, repo_commit: w.repo_commit,
+            tls_protocol: w.tls_protocol, tls_cipher_suite: w.tls_cipher_suite, tls_key_exchange: w.tls_key_exchange, hybrid_pqc, } } }
+fn parse_stopped_failure(service: DoorRoute, val: &Value, use_tor: bool) -> DoorFailure { let stop = val.get("stop").and_then(Value::as_str).unwrap_or("failed");
     let code_num = val.get("code").and_then(Value::as_u64); let text = val.get("text").and_then(Value::as_str).unwrap_or_default();
-    let detail = code_num.map_or_else(|| format!("{stop}: {text}"), |c| format!("{stop} {c}: {text}")); let key_words = "NEAR didn't accept your key. Replace it in Private Cloud.";
-    let (status, code, msg) = match (stop, code_num) { ("status", Some(401)) => (StatusCode::UNAUTHORIZED, "near_unauthorized", key_words),
-        ("status", Some(402)) => (StatusCode::PAYMENT_REQUIRED, "insufficient_funds", "Your NEAR account has no credit for this. Add credit with NEAR, then try again."),
-        ("status", Some(404)) => (StatusCode::NOT_FOUND, "model_not_found", "NEAR doesn't serve this model now. Pick another model."),
-        ("status", Some(429)) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", "NEAR is limiting your account. Wait, then send again."),
-        ("status", Some(403)) if use_tor => (StatusCode::BAD_GATEWAY, "near_upstream_error", "NEAR or its firewall turned this Tor exit away. Try again for a fresh Tor exit, check your key in Private Cloud, or turn off Tor for NEAR AI."),
-        ("status", Some(403)) => (StatusCode::BAD_GATEWAY, "near_upstream_error", key_words),
-        ("status", _) => (StatusCode::BAD_GATEWAY, "near_upstream_error", "NEAR couldn't answer right now. Try again in a moment."),
-        ("refused", _) => (StatusCode::BAD_GATEWAY, "attestation_failed", "NEAR's servers don't match what this version of Cloak accepts. Update Cloak."),
-        ("pin", _) => (StatusCode::BAD_GATEWAY, "attestation_failed", "NEAR answered from a server other than the one checked. Try again."),
-        ("fetch", _) if use_tor => (StatusCode::SERVICE_UNAVAILABLE, "near_unreachable", "Tor couldn't reach NEAR or Intel's attestation servers (slow or blocked Tor exit). Try again for a fresh Tor circuit, or turn off Tor for NEAR AI in Private Cloud."),
-        ("fetch", _) => (StatusCode::SERVICE_UNAVAILABLE, "near_unreachable", "Cloak couldn't reach NEAR or Intel's attestation servers. Check your internet connection, then try again."),
-        ("connect", _) if use_tor => (StatusCode::SERVICE_UNAVAILABLE, "near_unreachable", "The Tor circuit to NEAR failed. Try again for a fresh Tor exit."),
-        ("connect", _) => (StatusCode::SERVICE_UNAVAILABLE, "near_unreachable", "Cloak couldn't connect to NEAR. Check your internet connection, then try again."),
-        ("request", _) => (StatusCode::BAD_REQUEST, "invalid_request_error", "This request can't go to NEAR as it is. Pick another model, then try again."),
-        ("line", _) => (StatusCode::BAD_REQUEST, "invalid_request_error", "Cloak's request to NEAR wasn't formed right. Update Cloak, then try again."),
-        ("send", _) if use_tor => (StatusCode::BAD_GATEWAY, "near_failed", "The Tor circuit dropped before NEAR's answer finished. Try again for a fresh Tor exit."),
-        ("send", _) => (StatusCode::BAD_GATEWAY, "near_failed", "The connection dropped before NEAR's answer came. Try again."),
-        ("reply", _) => (StatusCode::BAD_GATEWAY, "near_failed", "NEAR's answer didn't open, so it isn't shown. Try again."),
-        _ => (StatusCode::BAD_GATEWAY, "near_failed", "NEAR couldn't answer right now. Try again in a moment."), }; DoorFailure::new(status, code, msg).with_detail(detail) }
-pub fn parse_near_models_answer(val: &Value, use_tor: bool) -> Result<Vec<u8>, DoorFailure> { match val.get("answer").and_then(Value::as_str) {
-        Some("models") => serde_json::to_vec(val.get("models").ok_or_else(|| near_unreadable("the models answer has no models"))?)
-            .map_err(|_| near_unreadable("the models answer did not serialize")), Some("stopped") => Err(parse_stopped_failure(val, use_tor)),
-        _ => Err(near_unreadable("cloak-near answered a models request unexpectedly")), } }
-pub fn parse_near_check_answer(val: &Value, use_tor: bool) -> Result<NearAttestationProof, DoorFailure> { match val.get("answer").and_then(Value::as_str) { Some("passed") => {
-            let p = val.get("proof").cloned().ok_or_else(|| near_unreadable("the check answer has no proof"))?;
-            Ok(NearAttestationProof::from(serde_json::from_value::<WireProofLine>(p).map_err(|_| near_unreadable("the check answer's proof did not read"))?)) }
-        Some("stopped") => Err(parse_stopped_failure(val, use_tor)), _ => Err(near_unreadable("cloak-near answered a check unexpectedly")), } }
+    let detail = code_num.map_or_else(|| format!("{stop}: {text}"), |c| format!("{stop} {c}: {text}")); let (n, phala) = (service.provider_name(), service == DoorRoute::Phala);
+    let [unauthorized, upstream, unreachable, failed] = if phala { ["phala_unauthorized", "phala_upstream_error", "phala_unreachable", "phala_failed"] }
+        else { ["near_unauthorized", "near_upstream_error", "near_unreachable", "near_failed"] };
+    let tor_off = if phala { "turn off Tor for cloud providers" } else { "turn off Tor for NEAR AI" }; let key_words = format!("{n} didn't accept your key. Replace it in Private Cloud.");
+    let (status, code, msg) = match (stop, code_num) { ("receipt", _) if phala => (StatusCode::BAD_GATEWAY, "phala_receipt_failed", PHALA_RECEIPT_WORDS.to_string()),
+        ("status", Some(401)) => (StatusCode::UNAUTHORIZED, unauthorized, key_words),
+        ("status", Some(402)) => (StatusCode::PAYMENT_REQUIRED, "insufficient_funds", format!("Your {n} account has no credit for this. Add credit with {n}, then try again.")),
+        ("status", Some(404)) => (StatusCode::NOT_FOUND, "model_not_found", format!("{n} doesn't serve this model now. Pick another model.")),
+        ("status", Some(412 | 503)) if phala => (StatusCode::SERVICE_UNAVAILABLE, "phala_no_verified_host", "Phala has no verified, no-retention host for this model right now. Pick another model or try again.".to_string()),
+        ("status", Some(429)) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", format!("{n} is limiting your account. Wait, then send again.")),
+        ("status", Some(403)) if use_tor => (StatusCode::BAD_GATEWAY, upstream, format!("{n} or its firewall turned this Tor exit away. Try again for a fresh Tor exit, check your key in Private Cloud, or {tor_off}.")),
+        ("status", Some(403)) => (StatusCode::BAD_GATEWAY, upstream, key_words),
+        ("status", _) => (StatusCode::BAD_GATEWAY, upstream, format!("{n} couldn't answer right now. Try again in a moment.")),
+        ("refused", _) => (StatusCode::BAD_GATEWAY, "attestation_failed", format!("{n}'s servers don't match what this version of Cloak accepts. Update Cloak.")),
+        ("pin", _) => (StatusCode::BAD_GATEWAY, "attestation_failed", format!("{n} answered from a server other than the one checked. Try again.")),
+        ("fetch", _) if use_tor => (StatusCode::SERVICE_UNAVAILABLE, unreachable, format!("Tor couldn't reach {n} or Intel's attestation servers (slow or blocked Tor exit). Try again for a fresh Tor circuit, or {tor_off} in Private Cloud.")),
+        ("fetch", _) => (StatusCode::SERVICE_UNAVAILABLE, unreachable, format!("Cloak couldn't reach {n} or Intel's attestation servers. Check your internet connection, then try again.")),
+        ("connect", _) if use_tor => (StatusCode::SERVICE_UNAVAILABLE, unreachable, format!("The Tor circuit to {n} failed. Try again for a fresh Tor exit.")),
+        ("connect", _) => (StatusCode::SERVICE_UNAVAILABLE, unreachable, format!("Cloak couldn't connect to {n}. Check your internet connection, then try again.")),
+        ("request", _) => (StatusCode::BAD_REQUEST, "invalid_request_error", format!("This request can't go to {n} as it is. Pick another model, then try again.")),
+        ("line", _) => (StatusCode::BAD_REQUEST, "invalid_request_error", format!("Cloak's request to {n} wasn't formed right. Update Cloak, then try again.")),
+        ("send", _) if use_tor => (StatusCode::BAD_GATEWAY, failed, format!("The Tor circuit dropped before {n}'s answer finished. Try again for a fresh Tor exit.")),
+        ("send", _) => (StatusCode::BAD_GATEWAY, failed, format!("The connection dropped before {n}'s answer came. Try again.")),
+        ("reply", _) => (StatusCode::BAD_GATEWAY, failed, format!("{n}'s answer didn't open, so it isn't shown. Try again.")),
+        _ => (StatusCode::BAD_GATEWAY, failed, format!("{n} couldn't answer right now. Try again in a moment.")), }; DoorFailure::new(status, code, msg).with_detail(detail) }
+fn models_answer(service: DoorRoute, val: &Value, use_tor: bool) -> Result<Vec<u8>, DoorFailure> { let bad = |d: &str| helper_unreadable(service, d);
+    match val.get("answer").and_then(Value::as_str) {
+        Some("models") => serde_json::to_vec(val.get("models").ok_or_else(|| bad("the models answer has no models"))?).map_err(|_| bad("the models answer did not serialize")),
+        Some("stopped") => Err(parse_stopped_failure(service, val, use_tor)), _ => Err(bad("cloak-near answered a models request unexpectedly")), } }
+fn proof_answer<W: DeserializeOwned, P: From<W>>(service: DoorRoute, val: &Value, use_tor: bool) -> Result<P, DoorFailure> { let bad = |d: &str| helper_unreadable(service, d);
+    match val.get("answer").and_then(Value::as_str) { Some("passed") => {
+            let p = val.get("proof").cloned().ok_or_else(|| bad("the check answer has no proof"))?;
+            Ok(P::from(serde_json::from_value::<W>(p).map_err(|_| bad("the check answer's proof did not read"))?)) }
+        Some("stopped") => Err(parse_stopped_failure(service, val, use_tor)), _ => Err(bad("cloak-near answered a check unexpectedly")), } }
+pub fn parse_near_models_answer(val: &Value, use_tor: bool) -> Result<Vec<u8>, DoorFailure> { models_answer(DoorRoute::Near, val, use_tor) }
+pub fn parse_near_check_answer(val: &Value, use_tor: bool) -> Result<NearAttestationProof, DoorFailure> { proof_answer::<WireProofLine, _>(DoorRoute::Near, val, use_tor) }
 #[derive(Deserialize)] struct WireReplied { proof: WireProofLine, reply: Value, signature: NearResponseSignature }
-pub fn parse_near_ask_answer(val: &Value, use_tor: bool) -> Result<NearCompletionResult, NearAskStop> { match val.get("answer").and_then(Value::as_str) { Some("replied") => {
-            let r: WireReplied = serde_json::from_value(val.clone()).map_err(|_| near_stop(near_unreadable("the helper's reply did not read"), true))?;
-            let reply_bytes = serde_json::to_vec(&r.reply).map_err(|_| near_stop(near_unreadable("the helper's reply did not serialize"), true))?;
+pub fn parse_near_ask_answer(val: &Value, use_tor: bool) -> Result<NearCompletionResult, NearAskStop> { let bad = |d: &str| near_stop(helper_unreadable(DoorRoute::Near, d), true);
+    match val.get("answer").and_then(Value::as_str) { Some("replied") => {
+            let r: WireReplied = serde_json::from_value(val.clone()).map_err(|_| bad("the helper's reply did not read"))?;
+            let reply_bytes = serde_json::to_vec(&r.reply).map_err(|_| bad("the helper's reply did not serialize"))?;
             Ok(NearCompletionResult { proof: r.proof.into(), reply_bytes, signature: r.signature }) } Some("stopped") => {
-            let Some(sent) = val.get("sent").and_then(Value::as_bool) else { return Err(near_stop(near_unreadable("the helper's stop has no sent flag"), true)); };
+            let Some(sent) = val.get("sent").and_then(Value::as_bool) else { return Err(bad("the helper's stop has no sent flag")); };
             let text = val.get("text").and_then(Value::as_str).unwrap_or_default(); let signature_block = if text.starts_with(SIGNATURE_INVALID_STOP) {
                 Some(NearSignatureBlock::Invalid) } else if text.starts_with(SIGNATURE_REQUIRED_STOP) { Some(NearSignatureBlock::RequiredButUnavailable) } else { None };
-            Err(NearAskStop { failure: parse_stopped_failure(val, use_tor), sent, signature_block }) }
-        _ => Err(near_stop(near_unreadable("cloak-near answered an ask unexpectedly"), true)), } }
+            Err(NearAskStop { failure: parse_stopped_failure(DoorRoute::Near, val, use_tor), sent, signature_block }) }
+        _ => Err(bad("cloak-near answered an ask unexpectedly")), } }
+pub fn parse_phala_models_answer(val: &Value, use_tor: bool) -> Result<Vec<u8>, DoorFailure> { models_answer(DoorRoute::Phala, val, use_tor) }
+pub fn parse_phala_check_answer(val: &Value, use_tor: bool) -> Result<PhalaProof, DoorFailure> { proof_answer::<WirePhalaProof, _>(DoorRoute::Phala, val, use_tor) }
+#[derive(Deserialize)] struct WirePhalaReplied { proof: WirePhalaProof, reply: Value }
+/// A `replied` answer without a readable signed receipt is refused: the reply is never shown.
+pub fn parse_phala_ask_answer(val: &Value, use_tor: bool) -> Result<PhalaCompletionResult, PhalaAskStop> {
+    let bad = |d: &str| PhalaAskStop { failure: helper_unreadable(DoorRoute::Phala, d), sent: true }; match val.get("answer").and_then(Value::as_str) { Some("replied") => {
+            let receipt = val.get("receipt").cloned().and_then(|c| serde_json::from_value::<PhalaReceipt>(c).ok()).ok_or_else(|| PhalaAskStop { sent: true,
+                failure: DoorFailure::new(StatusCode::BAD_GATEWAY, "phala_receipt_failed", PHALA_RECEIPT_WORDS).with_detail("the helper's reply has no readable receipt") })?;
+            let r: WirePhalaReplied = serde_json::from_value(val.clone()).map_err(|_| bad("the helper's reply did not read"))?;
+            let reply_bytes = serde_json::to_vec(&r.reply).map_err(|_| bad("the helper's reply did not serialize"))?;
+            Ok(PhalaCompletionResult { proof: r.proof.into(), reply_bytes, receipt }) } Some("stopped") => {
+            let Some(sent) = val.get("sent").and_then(Value::as_bool) else { return Err(bad("the helper's stop has no sent flag")); };
+            Err(PhalaAskStop { failure: parse_stopped_failure(DoorRoute::Phala, val, use_tor), sent }) }
+        _ => Err(bad("cloak-near answered an ask unexpectedly")), } }
 #[derive(Debug, Clone, PartialEq, Eq)] pub struct VeniceModelsResult { pub models_json: Vec<u8>, pub model_ids: Vec<String>, pub via_tor: bool, pub latency_ms: u64 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct VeniceModelRateLimit { pub model: String,
     pub requests_per_minute: Option<u64>, pub requests_per_day: Option<u64>, pub tokens_per_minute: Option<u64>, pub tokens_per_day: Option<u64>, }
@@ -439,6 +498,13 @@ fn venice_door_body(body: &[u8]) -> Result<Vec<u8>, DoorFailure> { let Ok(Value:
         return Err(DoorFailure::invalid("The body must be a JSON object.")); };
     fields.entry("venice_parameters").or_insert_with(|| json!({"include_venice_system_prompt": false, "enable_web_search": "off"}));
     Ok(Value::Object(fields).to_string().into_bytes()) }
+fn phala_door_body(body: &[u8]) -> Result<Vec<u8>, DoorFailure> { let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
+        return Err(DoorFailure::invalid("The body must be a JSON object.")); };
+    if fields.get("model").and_then(Value::as_str).is_none_or(|m| m.trim().is_empty() || m == "cloak-local") { fields.insert("model".into(), json!(DEFAULT_PHALA_MODEL)); }
+    Ok(Value::Object(fields).to_string().into_bytes()) }
+/// A helper stop before anything reached the provider is relabelled so the spend hold is released.
+fn unsent_stop(failure: DoorFailure, sent: bool, code: &'static str) -> DoorFailure {
+    if !sent && !crate::hold::nothing_charged(&failure) { DoorFailure::new(failure.status, code, failure.message).with_detail(failure.detail) } else { failure } }
 fn venice_wallet_failure(stop: VeniceStop, via_tor: bool) -> DoorFailure { let (st, code) = match stop.kind {
         _ if !stop.sent => (StatusCode::SERVICE_UNAVAILABLE, "venice_unavailable"),
         VeniceStopKind::SignIn | VeniceStopKind::Refused => (StatusCode::UNAUTHORIZED, "venice_unauthorized"),
@@ -455,7 +521,7 @@ fn map_venice_http_error(status: u16) -> DoorFailure { let (http, code, msg) = m
         429 => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", VeniceStopKind::RateLimit.words(false)),
         _ => (StatusCode::BAD_GATEWAY, "venice_upstream_error", "Venice couldn't answer right now. Try again in a moment."), };
     DoorFailure::new(http, code, msg).with_detail(format!("Venice answered status {status}")) }
-#[derive(Debug, Clone, PartialEq, Eq)] pub struct CloudRouteSettings { pub near_tor: bool, pub near_require_signature: bool, pub near_proof_age_secs: u64,
+#[derive(Debug, Clone, PartialEq, Eq)] pub struct CloudRouteSettings { pub near_tor: bool, pub near_require_signature: bool, pub proof_age_secs: u64,
     pub near_require_pq: bool, pub token_tor: bool, pub venice_all_tiers: bool, pub venice_pays: VenicePays, pub surplus_require_zdr: bool,
     pub surplus_privacy_level: SurplusPrivacyLevel, pub surplus_route_objective: SurplusRouteObjective, pub surplus_min_discount_pct: Option<u8>,
     pub surplus_provider_pin: Option<String>, pub surplus_max_turn_micro_usd: u64, pub surplus_prefer_permit2_upto: bool, pub prime_tor: bool, pub prime_team_id: Option<String>,
@@ -463,7 +529,7 @@ fn map_venice_http_error(status: u16) -> DoorFailure { let (http, code, msg) = m
     pub engy_allowed_regions: Vec<String>, pub engy_request_toploc: bool, pub chutes_e2ee_enabled: bool, pub orbio_tor: bool, pub spend_policy: SpendPolicy,
     pub security_profile: cloak_core::SecurityProfile, }
 impl Default for CloudRouteSettings {
-    fn default() -> Self { Self { near_tor: false, near_require_signature: false, near_proof_age_secs: 600, near_require_pq: false,
+    fn default() -> Self { Self { near_tor: false, near_require_signature: false, proof_age_secs: 600, near_require_pq: false,
             token_tor: true, venice_all_tiers: false, venice_pays: VenicePays::default(), surplus_require_zdr: true, surplus_privacy_level: SurplusPrivacyLevel::ZeroRetention,
             surplus_route_objective: SurplusRouteObjective::Price, surplus_min_discount_pct: None,
             surplus_provider_pin: None, surplus_max_turn_micro_usd: SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, surplus_prefer_permit2_upto: false, prime_tor: false, prime_team_id: None,
@@ -472,7 +538,7 @@ impl Default for CloudRouteSettings {
             engy_request_toploc: false, chutes_e2ee_enabled: false, orbio_tor: false, spend_policy: SpendPolicy::enabled_defaults(), security_profile: cloak_core::SecurityProfile::LocalOnly, } } }
 impl CloudRouteSettings {
     pub fn from_config(cfg: &CloakConfig) -> Self { Self { near_tor: cfg.firewall_snapshot.near_tor, near_require_signature: cfg.firewall_snapshot.near_require_signature,
-            near_proof_age_secs: cfg.proof_freshness.seconds(), near_require_pq: false, token_tor: cfg.firewall_snapshot.token_tor, venice_all_tiers: cfg.venice_all_tiers,
+            proof_age_secs: cfg.proof_freshness.seconds(), near_require_pq: false, token_tor: cfg.firewall_snapshot.token_tor, venice_all_tiers: cfg.venice_all_tiers,
             venice_pays: cfg.venice_pays, surplus_require_zdr: cfg.surplus_require_zdr, surplus_privacy_level: cfg.surplus_privacy_level,
             surplus_route_objective: cfg.surplus_route_objective, surplus_min_discount_pct: cfg.surplus_min_discount_pct, surplus_provider_pin: cfg.surplus_provider_pin.clone(),
             surplus_max_turn_micro_usd: cfg.surplus_max_turn_micro_usd, surplus_prefer_permit2_upto: cfg.surplus_prefer_permit2_upto, prime_tor: cfg.prime_tor,
@@ -481,7 +547,8 @@ impl CloudRouteSettings {
             engy_allowed_regions: cfg.engy_allowed_regions.clone(), engy_request_toploc: cfg.engy_request_toploc, chutes_e2ee_enabled: cfg.chutes_e2ee_enabled, orbio_tor: cfg.orbio_tor,
             spend_policy: cfg.spend_policy.clone(), security_profile: cfg.security_profile(), } } }
 enum VenicePayer { Key(String), Wallet { address: String, key: WalletSigningKey } }
-pub type NearClientSource = Arc<dyn Fn() -> BoxFuture<'static, Result<NearSidecarClient, DoorFailure>> + Send + Sync>;
+/// The helper for `service` (NEAR or Phala), so a missing helper is named for the service asked.
+pub type NearClientSource = Arc<dyn Fn(DoorRoute) -> BoxFuture<'static, Result<NearSidecarClient, DoorFailure>> + Send + Sync>;
 pub type SenderClientSource = Arc<dyn Fn() -> BoxFuture<'static, Result<Arc<SenderSidecarClient>, DoorFailure>> + Send + Sync>;
 pub type CloakTorSource = Arc<dyn Fn() -> Option<SocketAddr> + Send + Sync>;
 pub type SurplusGuardReader = Arc<dyn Fn() -> Option<SurplusPaymentGuard> + Send + Sync>;
@@ -510,10 +577,11 @@ impl CompositeUpstreamAdapter {
     pub fn set_zkapi_client(&self, client: Option<Arc<ZkApiClient>>) { if let Ok(mut g) = self.zkapi_client.lock() { *g = client; } }
     pub fn sync_from_config(&self, cfg: &CloakConfig) { if let Ok(mut g) = self.settings.lock() { *g = CloudRouteSettings::from_config(cfg); } }
     fn current_settings(&self) -> CloudRouteSettings { self.settings.lock().map(|g| g.clone()).unwrap_or_default() }
-    async fn build_near_client(&self) -> Result<NearSidecarClient, DoorFailure> { match &self.near_client { Some(s) => s().await, None => NearSidecarClient::discover() } }
-    fn near_route(&self, near_tor: bool) -> Result<NearRoute, DoorFailure> {
-        let words = if self.cloak_tor.is_some() { NEAR_TOR_STOPPED_WORDS } else { "NEAR AI through Tor works only in the Cloak app." };
-        NearRoute::pick(near_tor, self.cloak_tor.as_ref().and_then(|t| t())).ok_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "tor_not_running", words)) }
+    async fn build_near_client(&self, service: DoorRoute) -> Result<NearSidecarClient, DoorFailure> { match &self.near_client { Some(s) => s(service).await, None => NearSidecarClient::discover(service) } }
+    fn proof_route(&self, service: DoorRoute, tor: bool) -> Result<NearRoute, DoorFailure> { let words = match (service, self.cloak_tor.is_some()) {
+            (DoorRoute::Phala, true) => PHALA_TOR_STOPPED_WORDS, (DoorRoute::Phala, false) => "Phala through Tor works only in the Cloak app.",
+            (_, true) => NEAR_TOR_STOPPED_WORDS, (_, false) => "NEAR AI through Tor works only in the Cloak app.", };
+        NearRoute::pick(tor, self.cloak_tor.as_ref().and_then(|t| t())).ok_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "tor_not_running", words)) }
     fn venice_payer(&self, pays: VenicePays) -> Result<VenicePayer, DoorFailure> { let guard = self.credentials.lock().ok(); match pays {
             VenicePays::Key => guard.and_then(|c| c.venice_api_key().map(str::to_string)).map(VenicePayer::Key)
                 .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "venice_api_key_missing", VENICE_KEY_WORDS)),
@@ -545,7 +613,8 @@ impl CompositeUpstreamAdapter {
 impl UpstreamAdapter for CompositeUpstreamAdapter {
     fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> { Box::pin(async move { match route {
                 DoorRoute::Local => self.local.list_models(route).await, DoorRoute::Near => { let s = self.current_settings();
-                    self.build_near_client().await?.models(self.near_route(s.near_tor)?, s.near_require_pq).await } DoorRoute::Venice => { let s = self.current_settings();
+                    self.build_near_client(route).await?.models(self.proof_route(route, s.near_tor)?, s.near_require_pq).await }
+                DoorRoute::Phala => { let s = self.current_settings(); self.build_near_client(route).await?.phala_models(self.proof_route(route, s.token_tor)?).await } DoorRoute::Venice => { let s = self.current_settings();
                     self.venice_payer(s.venice_pays)?; let client = VeniceClient::new(self.venice_sender(s.token_tor).await?, fresh_64_hex_identity(), s.token_tor);
                     venice_door_list(&client.fetch_text_models().await?, s.venice_all_tiers) }
                 DoorRoute::Tempo => self.vm_sender_client().ok_or_else(cloak_stopped)?.list_boundless_models().await, DoorRoute::Surplus => { let s = self.current_settings();
@@ -573,11 +642,16 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     serde_json::to_vec(&json!({ "object": "list", "data": data })).map_err(|_| DoorFailure::invalid_upstream()) } } }) }
     fn complete<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> { Box::pin(async move { match route {
                 DoorRoute::Local => self.local.complete(route, openai_body, identity).await, DoorRoute::Near => { let s = self.current_settings();
-                    let via = self.near_route(s.near_tor)?; let key = self.credentials.lock().ok().and_then(|c| c.near_api_key().map(str::to_string))
+                    let via = self.proof_route(route, s.near_tor)?; let key = self.credentials.lock().ok().and_then(|c| c.near_api_key().map(str::to_string))
                         .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "near_api_key_missing", NEAR_KEY_WORDS))?;
                     let model = serde_json::from_slice::<Value>(&openai_body).ok().and_then(|v| v.get("model")?.as_str().map(str::to_string))
-                        .filter(|m| !m.trim().is_empty() && m != "cloak-local").unwrap_or_else(|| DEFAULT_NEAR_MODEL.into()); let res = self.build_near_client().await?
-                        .ask(&model, &key, &openai_body, via, s.near_proof_age_secs, s.near_require_pq, s.near_require_signature).await.map_err(|stop| if !stop.sent && !crate::hold::nothing_charged(&stop.failure) { DoorFailure::new(stop.failure.status, "near_not_sent", stop.failure.message).with_detail(stop.failure.detail) } else { stop.failure })?; Ok(res.reply_bytes) }
+                        .filter(|m| !m.trim().is_empty() && m != "cloak-local").unwrap_or_else(|| DEFAULT_NEAR_MODEL.into()); let res = self.build_near_client(route).await?
+                        .ask(&model, &key, &openai_body, via, s.proof_age_secs, s.near_require_pq, s.near_require_signature).await.map_err(|stop| unsent_stop(stop.failure, stop.sent, "near_not_sent"))?; Ok(res.reply_bytes) }
+                DoorRoute::Phala => { let s = self.current_settings(); let via = self.proof_route(route, s.token_tor)?;
+                    let key = self.credentials.lock().ok().and_then(|c| c.provider_api_key(route.as_str()).map(str::to_string))
+                        .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "phala_api_key_missing", PHALA_KEY_WORDS))?;
+                    let res = self.build_near_client(route).await?.phala_ask(&key, &phala_door_body(&openai_body)?, via, s.proof_age_secs).await
+                        .map_err(|stop| unsent_stop(stop.failure, stop.sent, "phala_not_sent"))?; Ok(res.reply_bytes) }
                 DoorRoute::Venice => { let s = self.current_settings(); let body = venice_door_body(&openai_body)?; let payer = self.venice_payer(s.venice_pays)?;
                     let sender = self.venice_sender(s.token_tor).await?; let client = VeniceClient::new(Arc::clone(&sender), identity, s.token_tor); match payer {
                         VenicePayer::Key(key) => client.chat_completions(&key, &body).await, VenicePayer::Wallet { address, key } => {
@@ -702,6 +776,33 @@ mod tests { use super::*;
         let stopped = json!({"answer": "stopped", "sent": false, "stop": "refused", "text": "MRTD mismatch"});
         assert_eq!(parse_near_check_answer(&stopped, false).unwrap_err().code, "attestation_failed"); }
     #[test]
+    fn phala_helper_answers_need_a_receipt_and_every_stop_names_phala() {
+        let proof = json!({"passed_at": 1764630000u64, "keyset_digest": format!("sha256:{}", "cc".repeat(32)), "not_after": 1764633600u64, "tls_key_sha256": "dd".repeat(32),
+            "app_id": "ee".repeat(20), "compose_sha256": "ff".repeat(32), "repo_url": "https://example.invalid/gateway", "repo_commit": "be2eb41".repeat(5), "tls_key_exchange": "X25519MLKEM768"});
+        let checked = parse_phala_check_answer(&json!({"answer": "passed", "sent": false, "proof": proof}), false).unwrap();
+        assert!(checked.hybrid_pqc && checked.summary().contains("code be2eb41 ") && checked.not_after == 1764633600);
+        let receipt = json!({"id": "rcpt-1", "served_at": 1764630001u64, "key_id": "k1", "request_sha256": "11".repeat(32), "response_sha256": "22".repeat(32),
+            "upstream": [{"session_id": "33", "model_id": DEFAULT_PHALA_MODEL, "host": "host-1", "tee_source": "gateway"}]});
+        let replied = json!({"answer": "replied", "sent": true, "proof": proof, "reply": {"id": "chatcmpl-1"}, "receipt": receipt});
+        let done = parse_phala_ask_answer(&replied, false).unwrap(); assert_eq!(done.receipt.upstream[0].model_id, DEFAULT_PHALA_MODEL);
+        assert_eq!(serde_json::to_value(&done.receipt).unwrap()["upstream"][0]["teeSource"], "gateway");
+        for bad in [json!(null), json!({"id": "rcpt-1"})] { let mut r = replied.clone(); r["receipt"] = bad;
+            let stop = parse_phala_ask_answer(&r, false).unwrap_err(); assert_eq!((stop.failure.code, stop.sent), ("phala_receipt_failed", true)); }
+        let mut no_receipt = replied.clone(); no_receipt.as_object_mut().unwrap().remove("receipt");
+        assert_eq!(parse_phala_ask_answer(&no_receipt, false).unwrap_err().failure.code, "phala_receipt_failed");
+        for (step, code_num, sent, tor, want) in [("line", None, false, false, "invalid_request_error"), ("request", None, false, false, "invalid_request_error"),
+            ("fetch", None, false, true, "phala_unreachable"), ("refused", None, false, false, "attestation_failed"), ("connect", None, false, false, "phala_unreachable"),
+            ("pin", None, false, false, "attestation_failed"), ("send", None, true, true, "phala_failed"), ("status", Some(401), true, false, "phala_unauthorized"),
+            ("status", Some(402), true, false, "insufficient_funds"), ("status", Some(412), true, false, "phala_no_verified_host"), ("status", Some(503), true, false, "phala_no_verified_host"),
+            ("status", Some(403), true, true, "phala_upstream_error"), ("reply", None, true, false, "phala_failed"), ("receipt", None, true, false, "phala_receipt_failed")] {
+            let stopped = json!({"answer": "stopped", "sent": sent, "stop": step, "code": code_num, "text": "x"}); let stop = parse_phala_ask_answer(&stopped, tor).unwrap_err();
+            assert_eq!((stop.failure.code, stop.sent), (want, sent), "{step} {code_num:?}"); assert!(!stop.failure.message.contains("NEAR"), "{step}: {}", stop.failure.message); }
+        assert_eq!(parse_near_ask_answer(&json!({"answer": "stopped", "sent": true, "stop": "status", "code": 503, "text": "x"}), false).unwrap_err().failure.code, "near_upstream_error");
+        assert_eq!(parse_phala_models_answer(&json!({"answer": "models", "sent": false, "models": {"data": []}}), false).unwrap(), br#"{"data":[]}"#);
+        let line = NearRoute::Tor(SocketAddr::from(([127, 0, 0, 1], 19050))).line();
+        assert!(line["service_identity"].as_str().is_some_and(|i| i.len() == 16) && line["intel_identity"].is_string());
+        assert_eq!(serde_json::from_slice::<Value>(&phala_door_body(br#"{"model":"cloak-local","messages":[]}"#).unwrap()).unwrap()["model"], DEFAULT_PHALA_MODEL); }
+    #[test]
     fn the_door_lists_venices_private_models_with_their_prices() {
         let spec = |priv_: &str, tee: bool, off: bool, i: f64, o: f64| json!({"name": "M", "privacy": priv_, "offline": off, "availableContextTokens": 131_072, "capabilities": {"supportsTeeAttestation": tee}, "pricing": {"input": {"usd": i}, "output": {"usd": o}}});
         let mut remap = spec("private", false, false, 0.7, 2.8); remap["deprecation"] = json!({"autoRemap": true}); let v = json!({"object": "list", "data": [
@@ -759,9 +860,9 @@ mod tests { use super::*;
         assert!(h_asked.lock().unwrap().iter().any(|r| r["op"] == "venice_sign")); }
     #[cfg(unix)]
     #[tokio::test]
-    async fn near_sidecar_subprocess_and_tor_only_gate() { use std::os::unix::fs::PermissionsExt; let dir = tempfile::tempdir().unwrap();
+    async fn near_and_phala_share_the_helper_subprocess_and_tor_gate() { use std::os::unix::fs::PermissionsExt; let dir = tempfile::tempdir().unwrap();
         let mock = dir.path().join("mock-cloak-near");
-        std::fs::write(&mock, "#!/bin/sh\nn=0\nwhile IFS= read -r line; do\nn=$((n+1))\ncase \"$line\" in\n  *'\"request\":\"check\"'*) printf '{\"answer\":\"passed\",\"sent\":false,\"proof\":{\"passed_at\":1764630000,\"model_servers\":2,\"gpus\":4,\"model_key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"gateway_tls_key_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"tls_protocol\":\"TLS 1.3\",\"tls_key_exchange\":\"X25519MLKEM768\"}}\\n' ;;\n  *'\"request\":\"ask\"'*) printf '{\"answer\":\"replied\",\"sent\":true,\"proof\":{\"passed_at\":1764630000,\"model_servers\":2,\"gpus\":4,\"model_key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"gateway_tls_key_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"tls_protocol\":\"TLS 1.3\",\"tls_key_exchange\":\"X25519MLKEM768\"},\"reply\":{\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"Attested reply\"}}]},\"signature\":{\"status\":\"verified\",\"kind\":\"provider_tee\",\"chat_id\":\"chatcmpl-1\",\"signing_algo\":\"ed25519\",\"signing_address\":\"0x123\",\"request_hash\":\"11\",\"response_hash\":\"22\"}}\\n' ;;\n  *) printf '{\"answer\":\"models\",\"sent\":false,\"models\":{\"object\":\"list\",\"data\":[{\"id\":\"Qwen/Qwen3.8-27B\"},{\"id\":\"line-%s\"}]}}\\n' \"$n\" ;;\nesac\ndone\n").unwrap();
+        std::fs::write(&mock, concat!("#!/bin/sh\nn=0\nwhile IFS= read -r line; do\nn=$((n+1))\ncase \"$line\" in\n", "  *'\"request\":\"phala_models\"'*) printf '{\"answer\":\"models\",\"sent\":false,\"models\":{\"object\":\"list\",\"data\":[{\"id\":\"qwen/qwen3.8-27b\"}]}}\\n' ;;\n  *'\"request\":\"phala_check\"'*) printf '{\"answer\":\"passed\",\"sent\":false,\"proof\":{\"passed_at\":1764630000,\"keyset_digest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"not_after\":1764633600,\"tls_key_sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"app_id\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"compose_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"repo_url\":\"https://example.invalid/gateway\",\"repo_commit\":\"be2eb41be2eb41be2eb41be2eb41be2eb41be2eb\",\"tls_protocol\":\"TLS 1.3\",\"tls_key_exchange\":\"X25519MLKEM768\"}}\\n' ;;\n  *'\"request\":\"phala_ask\"'*) case \"$line\" in\n    *'\"key\":\"no-receipt\"'*) printf '{\"answer\":\"replied\",\"sent\":true,\"proof\":{\"passed_at\":1764630000,\"keyset_digest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"not_after\":1764633600,\"tls_key_sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"app_id\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"compose_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"repo_url\":\"https://example.invalid/gateway\",\"repo_commit\":\"be2eb41be2eb41be2eb41be2eb41be2eb41be2eb\",\"tls_protocol\":\"TLS 1.3\",\"tls_key_exchange\":\"X25519MLKEM768\"},\"reply\":{\"id\":\"chatcmpl-2\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"Phala reply\"}}]}}\\n' ;;\n    *'\"model\":\"qwen/qwen3.8-27b\"'*) printf '{\"answer\":\"replied\",\"sent\":true,\"proof\":{\"passed_at\":1764630000,\"keyset_digest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"not_after\":1764633600,\"tls_key_sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"app_id\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"compose_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"repo_url\":\"https://example.invalid/gateway\",\"repo_commit\":\"be2eb41be2eb41be2eb41be2eb41be2eb41be2eb\",\"tls_protocol\":\"TLS 1.3\",\"tls_key_exchange\":\"X25519MLKEM768\"},\"reply\":{\"id\":\"chatcmpl-2\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"Phala reply\"}}]},\"receipt\":{\"id\":\"rcpt-1\",\"served_at\":1764630001,\"key_id\":\"k1\",\"request_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"response_sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"upstream\":[{\"session_id\":\"33\",\"model_id\":\"qwen/qwen3.8-27b\",\"host\":\"host-1\",\"tee_source\":\"gateway\"}]}}\\n' ;;\n    *) printf '{\"answer\":\"stopped\",\"sent\":false,\"stop\":\"connect\",\"text\":\"refused\"}\\n' ;;\n  esac ;;\n", "  *'\"request\":\"check\"'*) printf '{\"answer\":\"passed\",\"sent\":false,\"proof\":{\"passed_at\":1764630000,\"model_servers\":2,\"gpus\":4,\"model_key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"gateway_tls_key_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"tls_protocol\":\"TLS 1.3\",\"tls_key_exchange\":\"X25519MLKEM768\"}}\\n' ;;\n  *'\"request\":\"ask\"'*) printf '{\"answer\":\"replied\",\"sent\":true,\"proof\":{\"passed_at\":1764630000,\"model_servers\":2,\"gpus\":4,\"model_key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"gateway_tls_key_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"tls_protocol\":\"TLS 1.3\",\"tls_key_exchange\":\"X25519MLKEM768\"},\"reply\":{\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"Attested reply\"}}]},\"signature\":{\"status\":\"verified\",\"kind\":\"provider_tee\",\"chat_id\":\"chatcmpl-1\",\"signing_algo\":\"ed25519\",\"signing_address\":\"0x123\",\"request_hash\":\"11\",\"response_hash\":\"22\"}}\\n' ;;\n  *) printf '{\"answer\":\"models\",\"sent\":false,\"models\":{\"object\":\"list\",\"data\":[{\"id\":\"Qwen/Qwen3.8-27B\"},{\"id\":\"line-%s\"}]}}\\n' \"$n\" ;;\nesac\ndone\n")).unwrap();
         std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).unwrap(); let client = NearSidecarClient::new(&mock);
         assert!(String::from_utf8_lossy(&client.models(NearRoute::Direct, false).await.unwrap()).contains("Qwen/Qwen3.8-27B"));
         assert_eq!(client.check("Qwen/Qwen3.8-27B", NearRoute::Direct, 600, false).await.unwrap().gpus, 4);
@@ -770,6 +871,24 @@ mod tests { use super::*;
         assert!(String::from_utf8_lossy(&client.models(NearRoute::Direct, false).await.unwrap()).contains("line-4")); let socks = SocketAddr::from(([127, 0, 0, 1], 19050));
         assert_eq!(NearRoute::pick(true, None), None); assert_eq!(NearRoute::pick(true, Some(socks)), Some(NearRoute::Tor(socks)));
         assert_eq!(NearRoute::pick(false, None), Some(NearRoute::Direct));
+        // Phala goes through the same helper process: models, check, and an ask whose signed receipt is required.
+        assert!(String::from_utf8_lossy(&client.phala_models(NearRoute::Direct).await.unwrap()).contains(DEFAULT_PHALA_MODEL));
+        assert!(client.phala_check(NearRoute::Direct, 0).await.unwrap().summary().contains("be2eb41"));
+        let stop = client.phala_ask("no-receipt", br#"{"model":"qwen/qwen3.8-27b","messages":[]}"#, NearRoute::Direct, 600).await.unwrap_err();
+        assert_eq!((stop.failure.code, stop.sent), ("phala_receipt_failed", true));
+        let creds = EncryptedCredentialStore::open(dir.path().join("creds.sealed"), SecretStore::new(dir.path())).unwrap(); let creds = Arc::new(Mutex::new(creds));
+        let settings = Arc::new(Mutex::new(CloudRouteSettings { token_tor: false, ..Default::default() })); let source = mock.clone();
+        let adapter = CompositeUpstreamAdapter::new(Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()), Arc::clone(&creds), Arc::clone(&settings))
+            .with_near_client(Arc::new(move |_| { let m = source.clone(); Box::pin(async move { Ok(NearSidecarClient::new(m)) }) }));
+        let id = fresh_64_hex_identity(); assert!(String::from_utf8_lossy(&adapter.list_models(DoorRoute::Phala).await.unwrap()).contains(DEFAULT_PHALA_MODEL));
+        assert_eq!(adapter.complete(DoorRoute::Phala, br#"{"messages":[]}"#.to_vec(), &id).await.unwrap_err().code, "phala_api_key_missing");
+        creds.lock().unwrap().set_provider_api_key("phala", Some("phala-key".into())).unwrap();
+        assert!(String::from_utf8_lossy(&adapter.complete(DoorRoute::Phala, br#"{"model":"cloak-local","messages":[]}"#.to_vec(), &id).await.unwrap()).contains("Phala reply"));
+        let unsent = adapter.complete(DoorRoute::Phala, br#"{"model":"other","messages":[]}"#.to_vec(), &id).await.unwrap_err();
+        assert!(unsent.code == "phala_not_sent" && crate::hold::nothing_charged(&unsent));
+        settings.lock().unwrap().token_tor = true; assert_eq!(adapter.complete(DoorRoute::Phala, br#"{"messages":[]}"#.to_vec(), &id).await.unwrap_err().code, "tor_not_running");
+        let gone = NearSidecarClient::new(dir.path().join("missing")).phala_models(NearRoute::Direct).await.unwrap_err();
+        assert!(gone.message.contains("Phala helper") && !gone.message.contains("NEAR"));
         shutdown_near_helper();
         assert_eq!(NEAR_HELPER_PID.load(Ordering::SeqCst), 0);
     }

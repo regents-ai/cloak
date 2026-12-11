@@ -159,6 +159,21 @@ struct SentCloudReceiptSheet: View {
                         }
                     }
 
+                    if let phala = receipt.phala {
+                        InspectorCard("Hardware", symbol: "memorychip") {
+                            StatusPill("Verified", .ready).fixedSize()
+                            KeyValueRow("Checked", value: phala.proof.passedAt.formatted(date: .abbreviated, time: .shortened), labelWidth: 86)
+                            KeyValueRow("Code", value: phala.proof.commit, monospaced: true, labelWidth: 86)
+                            KeyValueRow("Fingerprint", value: phala.proof.tlsKeyPrint, monospaced: true, labelWidth: 86)
+                            Text("Phala's hardware check proves the gateway and its public code, not the model.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        InspectorCard("Receipt", symbol: "checkmark.seal") {
+                            CopyableAddressRow("ID", value: phala.receipt.id, labelWidth: 86)
+                            KeyValueRow("Served", value: phala.receipt.servedAt.formatted(date: .abbreviated, time: .shortened), labelWidth: 86)
+                            ForEach(phala.receipt.upstream, id: \.sessionId) { KeyValueRow("Host", value: "\($0.host) · \($0.teeSource)", labelWidth: 86) }
+                        }
+                    }
+
                     InspectorCard("Outgoing message", symbol: "arrow.up.doc") { OutgoingMessageBox(text: receipt.outgoingText) }
                     InspectorReplacementsCard(count: receipt.replacementCount, replacements: receipt.replacements, disclaimer: nil, memoryNote: nil, isExpanded: $showAliasMap)
                     InspectorContextCard(context: receipt.includedContext, wireMessages: receipt.wireMessages, showPrivateTerms: false, isExpanded: $showIncludedMessages)

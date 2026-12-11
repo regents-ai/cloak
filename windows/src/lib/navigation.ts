@@ -5,7 +5,7 @@ export type OperationalSphere = Exclude<CloakSphere, "settings">;
 export type LocalWorkTab = "darkbloom" | "taskmarket";
 export type LocalPillar = "models" | "files" | "voiceMedia" | "inboxProfile" | "secretsBroker" | "offlinePacks";
 export type LocalPage = "models" | "library" | "websites" | "voice" | "inbox" | "aiProfile" | "memoryProjects" | "secretsBroker" | "datasets" | "archive" | "localAccess" | "overview";
-export type CloudProviderTab = "wallets" | "near" | "boundless" | "venice" | "surplus" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "orbio" | "opengradient" | "zkapi";
+export type CloudProviderTab = "wallets" | "near" | "phala" | "boundless" | "venice" | "surplus" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "orbio" | "opengradient" | "zkapi";
 export type SettingsTab = "preferences" | "status" | "advanced" | "feedback";
 export interface ReturnLink { sphere: CloakSphere; localPage?: LocalPage; label: string; }
 export interface SphereMeta { id: CloakSphere; railLabel: string; fullTitle: string; shortcutHint: string; }
@@ -46,7 +46,7 @@ export const localPillarsForPlatform = (platform: "windows" | "macos" | "linux")
 export const pillarForLocalPage = (page: LocalPage): LocalPillar => LOCAL_PILLARS.find((p) => p.subPages.some((sub) => sub.id === page))?.id ?? "models";
 
 export const CLOUD_PROVIDER_TABS: ReadonlyArray<{ id: CloudProviderTab; label: string }> = [
-  { id: "wallets", label: "Overview" }, { id: "near", label: "NEAR AI" }, { id: "boundless", label: "Boundless" },
+  { id: "wallets", label: "Overview" }, { id: "near", label: "NEAR AI" }, { id: "phala", label: "Phala" }, { id: "boundless", label: "Boundless" },
   { id: "venice", label: "Venice" }, { id: "surplus", label: "Surplus" },
   { id: "prime_inference", label: "Prime" }, { id: "openrouter", label: "OpenRouter" }, { id: "engy", label: "Engy" },
   { id: "deepinfra", label: "DeepInfra" }, { id: "akashml", label: "AkashML" }, { id: "chutes", label: "Chutes" },
@@ -54,12 +54,12 @@ export const CLOUD_PROVIDER_TABS: ReadonlyArray<{ id: CloudProviderTab; label: s
 ];
 export const CLOUD_PROVIDER_GROUPS: ReadonlyArray<{ id: string; label: string; providers: ReadonlyArray<Exclude<CloudProviderTab, "wallets">> }> = [
   { id: "anonymous", label: "Anonymous & Unlinkable", providers: ["zkapi"] },
-  { id: "attested", label: "Encrypted & Attested", providers: ["near", "orbio"] },
+  { id: "attested", label: "Encrypted & Attested", providers: ["near", "phala", "orbio"] },
   { id: "zdr", label: "Zero-Retention & Oblivious", providers: ["opengradient", "venice", "surplus"] },
   { id: "direct", label: "Direct & Gateway", providers: ["boundless", "engy", "openrouter", "prime_inference", "deepinfra", "chutes", "akashml"] },
 ];
 export const CLOUD_PROVIDER_URLS: Record<Exclude<CloudProviderTab, "wallets">, string> = {
-  zkapi: "https://zkapi.openanonymity.ai", near: "https://cloud.near.ai", boundless: "https://boundless.network",
+  zkapi: "https://zkapi.openanonymity.ai", near: "https://cloud.near.ai", phala: "https://phala.com", boundless: "https://boundless.network",
   venice: "https://venice.ai", surplus: "https://surplusintelligence.ai", chutes: "https://chutes.ai", orbio: "https://www.orbio.so", opengradient: "https://opengradient.ai",
   prime_inference: "https://www.primeintellect.ai", openrouter: "https://openrouter.ai",
   engy: "https://engy.ai", deepinfra: "https://deepinfra.com", akashml: "https://akashml.com",

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentStep, AgentTaskEnd, ChatAttachment, ChatTurnFailure, ChatTurnRequest, CloudUsageReceipt, DoorRoute, NearSignature, NearTraceTurnInput, RagCitationDto, SentRequest, SurplusTurnReceipt, TokenCounts, VenicePays } from "../types/cloak";
+import type { AgentStep, AgentTaskEnd, ChatAttachment, ChatTurnFailure, ChatTurnRequest, CloudUsageReceipt, DoorRoute, NearSignature, NearTraceTurnInput, PhalaProof, PhalaReceipt, RagCitationDto, SentRequest, SurplusTurnReceipt, TokenCounts, VenicePays } from "../types/cloak";
 import { useTauriEvent } from "./hooks";
 import { cloakIpc } from "./ipc";
 
@@ -11,6 +11,7 @@ export interface ChatMessage {
   costMicroUsd?: number; nearSignature?: NearSignature; sentRequest?: SentRequest; attestationSummary?: string | null;
   citations?: RagCitationDto[]; guarantees?: string[]; attachments?: Array<{ id: string; name: string; truncated: boolean; kind?: ChatAttachment["kind"]; detail?: string | null }>;
   tokens?: TokenCounts; surplusReceipt?: SurplusTurnReceipt | null; usageReceipt?: CloudUsageReceipt | null; restoredCount?: number;
+  phalaReceipt?: PhalaReceipt | null; phalaProof?: PhalaProof | null;
   failure?: ChatFailure; agent?: true; steps?: AgentStep[]; end?: Exclude<AgentTaskEnd, { kind: "answered" }>;
 }
 export interface ChatLink { id: string; title: string; }

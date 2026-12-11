@@ -50,7 +50,7 @@ struct AgentsView: View {
             guard AppSettings.doorRouteRefusal(for: route, in: .standard) == nil else { return false }
             return switch route {
             case .local: true; case .near: !settings.nearTor
-            case .venice, .surplus, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
+            case .venice, .surplus, .phala, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
             case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: true; case .tempo, .zkapi: false
             }
         }

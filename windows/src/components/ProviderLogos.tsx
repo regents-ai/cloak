@@ -27,6 +27,18 @@ export function CloudProviderLogo({ id, className = "h-[18px] w-[18px]" }: { id:
           <path d="M70.6 5.2L53.4 33.1C52.1 35 54.6 37.3 56.4 35.7L74.9 17.6C75.4 17.2 76.1 17.5 76.1 18.2V70.4C76.1 71.1 75.2 71.4 74.8 70.9L21.9 5.5C19.6 2.7 16.3 1 12.7 1H11C4.9 1 0 5.9 0 12V78C0 84.1 4.9 89 11 89C14.8 89 18.4 87 20.4 83.8L36.6 56.9C37.9 55 35.4 52.7 33.6 54.3L15.1 72.4C14.6 72.8 13.9 72.5 13.9 71.8V19.6C13.9 18.9 14.8 18.6 15.2 19.1L68.1 84.5C70.4 87.3 73.7 89 77.3 89H79C85.1 89 90 84.1 90 78V12C90 5.9 85.1 1 79 1C75.2 1 71.6 3 69.6 5.2Z" />
         </svg>
       );
+    case "phala":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true" className={className} fill="none">
+          <rect width="24" height="24" rx="6" fill="#CDFA50" />
+          <svg x="5" y="5" width="14" height="14" viewBox="11.2 10.667 26.6667 26.6667" fill="#111">
+            <path d="M11.2 29.3337H16.5333V37.3337H11.2V29.3337Z" />
+            <path d="M32.5333 16.0003H37.8667V24.0003H32.5333V16.0003Z" />
+            <path d="M16.5333 24.0003H32.5333V29.3337H16.5333V24.0003Z" />
+            <path d="M11.2 10.667H32.5333V16.0003H16.5333V24.0003L11.2 23.9337V10.667Z" />
+          </svg>
+        </svg>
+      );
     case "boundless":
       return (
         <svg viewBox="0 0 535 511" aria-hidden="true" className={className} fill="currentColor" fillRule="evenodd">

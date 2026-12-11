@@ -2,7 +2,7 @@
 export type SecurityProfile = "localOnly" | "anonCloud" | "privateCloud";
 export type FirewallPreset = "standard" | "strict" | "paranoid";
 export type FirewallRewriteMode = "review" | "automatic" | "off";
-export type DoorRoute = "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "orbio_incognito" | "orbio_gateway" | "opengradient_private" | "opengradient_verified";
+export type DoorRoute = "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "phala" | "orbio_incognito" | "orbio_gateway" | "opengradient_private" | "opengradient_verified";
 export type TripwireDecision = "block" | "scrubAndSend" | "rerouteLocal";
 export type ProjectRoutePreference = "keepCurrent" | DoorRoute;
 export type ChatAttachmentKind = "text" | "pdf" | "document" | "image" | "audio" | "video";
@@ -107,7 +107,10 @@ export interface ChatTurnResponse {
   secretKinds: string[]; entitiesMasked: number; costMicroUsd: number; tokens: TokenCounts | null; restoredCount: number; nearSignature: NearSignature | null;
   sentRequest: SentRequest | null; guarantees: string[]; timestamp: string; citations?: RagCitationDto[]; attestationSummary?: string | null;
   surplusReceipt?: SurplusTurnReceipt | null; usageReceipt?: CloudUsageReceipt | null; neuralPiiBlocked?: boolean; degradedPrivacyReason?: string | null;
+  phalaReceipt?: PhalaReceipt | null; phalaProof?: PhalaProof | null;
 }
+export interface PhalaReceipt { id: string; servedAt: number; keyId: string; requestSha256: string; responseSha256: string; upstream: Array<{ sessionId: string; modelId: string; host: string; teeSource: string }>; }
+export interface PhalaProof { passedAt: number; keysetDigest: string; notAfter: number; tlsKeySha256: string; appId: string; composeSha256: string; repoUrl: string; repoCommit: string; tlsProtocol: string | null; tlsCipherSuite: string | null; tlsKeyExchange: string | null; hybridPqc: boolean; }
 export interface AgentStep { tool: string; detail: string | null; }
 export type AgentTaskEnd = { kind: "answered"; answer: string } | { kind: "stopped" } | { kind: "cloakStopped" } | { kind: "unreachable" } | { kind: "failed"; sentence: string | null };
 export type NearSignature = ({ state: "modelVerified" | "gatewayVerified"; completion: string; algorithm: string; signerKey: string; requestHash: string; responseHash: string }) | { state: "unavailable"; completion: string | null } | { state: "invalidBlocked" } | { state: "unavailableBlocked" };
@@ -134,6 +137,7 @@ export interface OpenRouterPkceDto { authUrl: string; callbackUrl: string; state
 export interface ProviderCredentialsStatusDto { hasNearKey: boolean; hasVeniceKey: boolean; hasSurplusKey?: boolean; configuredProviders?: string[]; providerKeyMeta?: Record<string, ProviderKeyMetadataDto>; nearSidecarAvailable: boolean; nearSidecarPath: string | null; senderSidecarAvailable: boolean; torSocksAvailable: boolean; torSocksAddr?: string | null; activeLocalServerUrl: string | null; secretBacking?: SecretBackingDto | null; }
 export interface SmartPrivateSuggestionDto { preset: SmartPrivatePreset; route: Exclude<DoorRoute, "local">; ready: boolean; }
 export interface NearAttestationResultDto { ok: boolean; model: string; modelServers: number; gpus: number; modelKeyFingerprint: string | null; tlsProtocol: string | null; tlsKeyExchange: string | null; hybridPqc: boolean; summary: string; }
+export interface PhalaCheckResultDto { ok: boolean; summary: string; proof: PhalaProof | null; }
 export interface VeniceConnectionCheckDto { ok: boolean; modelCount: number; sampleModels: string[]; viaTor: boolean; latencyMs: number; summary: string; }
 export interface VaultWalletDto { id: string; kind: VaultWalletKind; address: string; label: string; createdAt: string; }
 export interface VaultExportResultDto { path: string; entryCount: number; sha256Prefix: string; summary: string; }
@@ -380,6 +384,7 @@ export const DOOR_ROUTE_META: Record<DoorRoute, { label: string; shortLabel: str
   prime_inference: { label: "Prime Inference", shortLabel: "Prime" }, openrouter: { label: "OpenRouter", shortLabel: "OpenRouter" },
   engy: { label: "Engy (SN53)", shortLabel: "Engy" }, deepinfra: { label: "DeepInfra", shortLabel: "DeepInfra" },
   akashml: { label: "AkashML", shortLabel: "AkashML" }, chutes: { label: "Chutes (SN64)", shortLabel: "Chutes" },
+  phala: { label: "Phala", shortLabel: "Phala" },
   orbio_incognito: { label: "Orbio Incognito", shortLabel: "Orbio (Incognito)" },
   orbio_gateway: { label: "Orbio Gateway", shortLabel: "Orbio" },
   opengradient_private: { label: "OpenGradient Private", shortLabel: "OG Private" },
@@ -401,7 +406,7 @@ export function resolveAppRouteStatus(app: Pick<ConnectedAppDto, "localOnly" | "
   if (failover && profile === "anonCloud") return { blocked: false, route: "zkapi", label: "zkAPI (failover)", tone: "amber" };
   return { blocked: true, route: null, label: `Blocked (${DOOR_ROUTE_META[chosen].shortLabel})`, tone: "amber" };
 }
-export const routeRewords = (route: DoorRoute) => route === "zkapi" || route === "venice" || route === "tempo" || route === "surplus" || route === "opengradient_verified";
+export const routeRewords = (route: DoorRoute) => route === "zkapi" || route === "venice" || route === "tempo" || route === "surplus" || route === "opengradient_verified" || route === "phala";
 export const enforcesPromptRewriting = (profile: SecurityProfile) => profile === "anonCloud";
 
 const DIGITS = /^\d+$/;

@@ -1,4 +1,5 @@
-//! Development probe for NEAR AI Cloud hardware proofs (Intel TDX + ITA GPU).
+//! Development probe for NEAR AI Cloud hardware proofs (Intel TDX + ITA GPU)
+//! and for the proof of Phala's gateway.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -7,23 +8,26 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cloak_near::{
-    ask, fetch_collateral, fetch_ita_keys, fetch_ita_tokens, fetch_report, verify_gpu,
-    verify_intel, FetchError, Kept, Pins, Proxy, Route, Routes, SocksAddr, Stop,
+    ask, fetch_collateral, fetch_ita_keys, fetch_ita_tokens, fetch_phala_attestation, fetch_phala_collateral,
+    fetch_report, verify_gpu, verify_intel, verify_phala, FetchError, Kept, PhalaPins, Pins, Proxy, Route, Routes,
+    SocksAddr, Stop,
 };
 use hex::encode as hex;
 use serde_json::json;
 
 const PINS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/near-pins.json"));
+const PHALA_PINS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/phala-pins.json"));
 const ATTEMPTS: u32 = 3;
 
 fn main() -> ExitCode {
-    let (mut socks, mut direct, mut model, mut save, mut key_file, mut proof_age, mut repeat) =
-        (None, false, None, None, None, None, None);
+    let (mut socks, mut direct, mut phala, mut model, mut save, mut key_file, mut proof_age, mut repeat) =
+        (None, false, false, None, None, None, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--socks" => match args.next().and_then(|a| a.parse::<SocketAddr>().ok()) { Some(a) => socks = Some(a), None => return usage() },
             "--direct" => direct = true,
+            "--phala" => phala = true,
             "--model" => model = args.next(),
             "--save" => save = args.next().map(PathBuf::from),
             "--key-file" => key_file = args.next().map(PathBuf::from),
@@ -31,6 +35,15 @@ fn main() -> ExitCode {
             "--repeat" => match args.next().and_then(|a| a.parse::<u32>().ok()) { Some(n) if n > 0 => repeat = Some(n), _ => return usage() },
             _ => return usage(),
         }
+    }
+    if socks.is_some() == direct || (phala && (model.is_some() || key_file.is_some() || proof_age.is_some() || repeat.is_some())) {
+        return usage();
+    }
+    if phala {
+        return match run_phala(socks, save) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(m) => { println!("Stopped: {m}"); ExitCode::FAILURE }
+        };
     }
     let Some(model) = model else { return usage(); };
     if socks.is_some() == direct || (key_file.is_some() && save.is_some()) || (key_file.is_none() && (proof_age.is_some() || repeat.is_some())) {
@@ -56,7 +69,7 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: cloak-near-probe (--socks HOST:PORT | --direct) --model NAME [--save DIR | --key-file FILE [--proof-age SECONDS] [--repeat N]]");
+    eprintln!("usage: cloak-near-probe (--socks HOST:PORT | --direct) (--model NAME [--save DIR | --key-file FILE [--proof-age SECONDS] [--repeat N]] | --phala [--save DIR])");
     ExitCode::from(2)
 }
 
@@ -108,7 +121,7 @@ fn run(socks: Option<SocketAddr>, model: &str, save: Option<PathBuf>) -> Result<
     let mut busy = 0;
     let fetched = loop {
         let t0 = Instant::now();
-        match fetch_report(&routes.near, model) {
+        match fetch_report(&routes.service, model) {
             Ok(f) => {
                 println!("Report: {} bytes in {:.1} s on one connection; gateway TLS key {}", f.report.len(), t0.elapsed().as_secs_f64(), hex(f.spki_sha256));
                 break f;
@@ -160,7 +173,7 @@ fn run(socks: Option<SocketAddr>, model: &str, save: Option<PathBuf>) -> Result<
         hex(proof.gateway_key), hex(proof.model_key), proof.gateway_tcb);
 
     let t0 = Instant::now();
-    let tokens = fetch_ita_tokens(&routes.near, model, &fetched.nonce)
+    let tokens = fetch_ita_tokens(&routes.service, model, &fetched.nonce)
         .map_err(|e| format!("fetching Intel Trust Authority's tokens from NEAR ({:.1} s): {e}", t0.elapsed().as_secs_f64()))?;
     println!("Intel Trust Authority's tokens, from NEAR under the same nonce: {} bytes in {:.1} s", tokens.len(), t0.elapsed().as_secs_f64());
 
@@ -191,12 +204,39 @@ fn run(socks: Option<SocketAddr>, model: &str, save: Option<PathBuf>) -> Result<
     Ok(())
 }
 
+fn run_phala(socks: Option<SocketAddr>, save: Option<PathBuf>) -> Result<(), String> {
+    let pins: PhalaPins = serde_json::from_str(PHALA_PINS).map_err(|e| format!("the Phala pins file: {e}"))?;
+    println!("Checking Phala's gateway");
+    let ids = [fresh_identity()?, fresh_identity()?];
+    let routes = make_routes(socks, &ids);
+    let t0 = Instant::now();
+    let fetched = fetch_phala_attestation(&routes.service, false).map_err(|e| format!("fetching the attestation: {e}"))?;
+    println!("Report: {} bytes in {:.1} s on one connection; gateway TLS key {}; {} {} {}", fetched.report.len(), t0.elapsed().as_secs_f64(),
+        hex(fetched.spki_sha256), fetched.tls.protocol, fetched.tls.cipher_suite, fetched.tls.key_exchange);
+    let collateral = fetch_phala_collateral(&routes.intel, &fetched.report).map_err(|e| format!("fetching Intel's collateral: {e}"))?;
+    let fetched_at = seconds_now()?;
+    if let Some(dir) = &save {
+        let collateral = serde_json::to_vec(&collateral).map_err(|e| format!("encoding the collateral: {e}"))?;
+        for (name, bytes) in [("report.json", fetched.report.clone()), ("nonce.hex", hex(fetched.nonce).into_bytes()),
+            ("spki.hex", hex(fetched.spki_sha256).into_bytes()), ("collateral.json", collateral), ("fetched-at.txt", fetched_at.to_string().into_bytes())] {
+            std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(name), bytes)).map_err(|e| format!("saving {name} in {}: {e}", dir.display()))?;
+        }
+        println!("Saved the report, nonce, TLS key hash, Intel's collateral and the time in {}", dir.display());
+    }
+    let proof = verify_phala(&fetched.report, &fetched.nonce, &fetched.spki_sha256, &collateral, &pins, fetched_at)
+        .map_err(|r| format!("refused: {r}"))?;
+    println!("Phala's gateway passed: keyset sha256:{}, valid until {}, app id {}, compose SHA-256 {}, declared source {} at {}, receipt keys {}",
+        hex(proof.keyset_digest), proof.not_after, hex(&proof.app_id), hex(proof.compose_sha256), proof.repo_url, proof.repo_commit,
+        proof.receipt_keys.iter().map(|(id, k)| format!("{id} {}", hex(k))).collect::<Vec<_>>().join(", "));
+    Ok(())
+}
+
 fn make_routes<'a>(socks: Option<SocketAddr>, ids: &'a [String; 2]) -> Routes<'a> {
     let r = |id: &'a str| match socks {
         Some(addr) => Route::Tor(Proxy { addr: SocksAddr::Tcp(addr), user: id, password: "cloak" }),
         None => Route::Direct,
     };
-    Routes { near: r(&ids[0]), intel: r(&ids[1]) }
+    Routes { service: r(&ids[0]), intel: r(&ids[1]) }
 }
 
 fn fresh_identity() -> Result<String, String> {

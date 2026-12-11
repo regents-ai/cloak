@@ -55,7 +55,7 @@ struct ChatProviderModelPicker: View {
                         switch kind {
                         case .near: nearModels
                         case .token:
-                            if usesVenice { veniceModels } else if usesSurplus { surplusModels } else if activePay.isCompat { compatModels(activePay) } else { boundlessModels }
+                            if usesVenice { veniceModels } else if usesSurplus { surplusModels } else if activePay == .phala { phalaModels } else if activePay.isCompat { compatModels(activePay) } else { boundlessModels }
                         case .v: zkAPIModels
                         case .llama:
                             if let server = chat.settings.externalLocalSelection { externalModels(server) } else { builtInModels }
@@ -119,6 +119,23 @@ struct ChatProviderModelPicker: View {
             let discount = model.bestDiscountPct.map { $0 >= 1 ? "-\(Int($0.rounded()))% · " : "" } ?? ""
             row(model.name, detail: "\(discount)\(model.provider) · \(price(model.inputPerMillion, model.outputPerMillion))", selected: model.id == selected) {
                 chat.settings.surplusModel = SurplusChoice(id: model.id, name: model.name)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var phalaModels: some View {
+        let phala = chat.phalaMode
+        if phala.loadingModels && phala.models.isEmpty { status("Loading Phala models…") }
+        else if phala.models.isEmpty { status(phala.modelsError ?? "Phala models will appear when Cloak can reach Phala.") }
+        phalaRows(phala.standardModels, selected: phala.selectedModelID)
+        if !phala.uncensoredModels.isEmpty { Divider(); phalaRows(phala.uncensoredModels, selected: phala.selectedModelID) }
+    }
+
+    private func phalaRows(_ models: [PhalaModel], selected: String) -> some View {
+        ForEach(models) { model in
+            row(model.name, detail: model.inputPerMillion.flatMap { i in model.outputPerMillion.map { price(i, $0) } } ?? "Verified TEE", selected: model.id == selected) {
+                chat.settings.setCompatModel(model.id, for: .phala)
             }
         }
     }
@@ -222,6 +239,7 @@ struct ChatProviderModelPicker: View {
         case .token:
             if usesVenice { if chat.veniceMode.models == nil { await chat.veniceMode.refreshModels() } }
             else if usesSurplus { if chat.surplusMode.models == nil { await chat.surplusMode.refreshModels() } }
+            else if activePay == .phala { await chat.phalaMode.refreshModels() }
             else if activePay.isCompat { await chat.loadCompatModels(for: activePay) }
             else if chat.wallet.look == nil { await chat.wallet.refresh() }
         case .v:

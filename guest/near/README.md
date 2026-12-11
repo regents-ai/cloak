@@ -3,9 +3,10 @@
 Slices 1 to 3 of Cloak's NEAR mode: the check of NEAR AI Cloud's hardware
 proof, its Intel quotes and Intel Trust Authority's verdict on its GPUs,
 made before anything is sent, and the chat requests that follow a passed
-check, encrypted to the model key the check established. It holds
+check, encrypted to the model key the check established. It also serves
+a second service, Phala's private inference gateway (see "Phala"). It holds
 no account: the caller gives the key for each request. `cloak-near`, the
-helper the Mac app starts for NEAR mode, runs it one line at a time (see
+helper the Mac app starts for NEAR and Phala, runs it one line at a time (see
 "The helper"). app/build.sh builds the helper, puts it in the app at
 `Contents/Resources/near/cloak-near` and pins it in the app's manifest; the
 app checks that pin before each start of it. The crate is not part of the
@@ -384,6 +385,10 @@ permissively licensed and pinned by Cargo.lock: `ring` 0.17.14 (Apache-2.0
 AND ISC), for PS384, and `base64` 0.23.1 (MIT OR Apache-2.0), for Intel's
 tokens. No dependency was added for Intel Trust Authority.
 
+For Phala, `k256` 0.14.0 and `sha3` 0.12.0 (both MIT OR Apache-2.0, with
+`keccak` 0.2.2 and `sponge-cursor` 0.1.0 under them) recover the secp256k1
+signatures, over Keccak-256, of the chain behind Phala's receipt key.
+
 ## Pins
 
 `reference/near-pins.json` says how they were obtained. When NEAR deploys a
@@ -396,10 +401,19 @@ pins the compose file without its host's label, so a new server whose
 compose file differs from a pinned one only in the label's digits passes;
 the gateway set pins the whole compose file through MRCONFIGID.
 
+`reference/phala-pins.json` holds Phala's: `repo_url`, the source the
+gateway must declare; `kms_roots`, the key-service roots its receipt keys
+may come from (compressed secp256k1, hex); and `gateway`, the measurement
+sets it may run as (MRTD, RTMR0-2, app-id, key-provider, mr-kms,
+os-image-hash). The compose file is not pinned, so a new gateway release
+with the same measured OS and app passes. Every value was read from the live
+report of 11 December 2026 kept in `tests/fixtures/phala`, which passes the
+whole check against them.
+
 ## The helper
 
 `cloak-near` (`src/bin/cloak-near.rs`, its lines in `src/helper.rs`) is
-the helper the Mac app starts for NEAR mode. It runs on the Mac, not in
+the helper the Mac app starts for NEAR and Phala. It runs on the Mac, not in
 the guest, and takes no arguments: the account key never goes on its
 command line. It reads one request a line on standard input, each one JSON
 object, and writes one answer a line on standard output for each, in
@@ -411,22 +425,23 @@ or write those two, never the key, a message or a reply.
 
 One `Kept` lasts as long as the helper: Intel's collateral and keys for an
 hour, and a proof kept by one line can serve a later one (see "Proof
-age"). The pins are compiled in from `reference/near-pins.json`, as the
-probe's are.
+age"). The pins are compiled in from `reference/near-pins.json` and
+`reference/phala-pins.json`, as the probe's are.
 
 ### Requests
 
 Every field is required, and any other field is refused.
 
-- `request`: `check` or `ask`.
+- `request`: `check` or `ask` (Phala's lines are under "Phala").
 - `model`: the model's name on NEAR AI Cloud.
 - `route`: `{"via":"direct"}` or
-  `{"via":"tor","socket":PATH,"near_identity":NAME,"intel_identity":NAME}`.
-  **Direct** is an ordinary connection from the Mac: NEAR and Intel see
-  the Mac's internet address. **Tor** goes through tor's SOCKS port at the
-  socket file PATH, NEAR's connections under the SOCKS user name
-  `near_identity` and Intel's under `intel_identity`, so each has a
-  circuit of its own (the SOCKS password is always `cloak`).
+  `{"via":"tor","socket":PATH,"service_identity":NAME,"intel_identity":NAME}`.
+  **Direct** is an ordinary connection from the Mac: the service and Intel
+  see the Mac's internet address. **Tor** goes through tor's SOCKS port at
+  the socket file PATH, the service's connections (NEAR's or Phala's) under
+  the SOCKS user name `service_identity` and Intel's under
+  `intel_identity`, so each has a circuit of its own (the SOCKS password is
+  always `cloak`).
 - `proof_age`: seconds, at most 3600. A proof kept for the model that
   passed no longer ago than this is used; 0 uses and keeps none.
 - For `ask` only: `key`, the account key, and `body`, the OpenAI-shaped
@@ -437,7 +452,7 @@ fetches and checks a new one, and sends nothing to the chat endpoint. It
 needs no key, so the app can run it before the person types. An `ask`
 runs `ask`: the same check, then the request.
 
-    {"request":"check","model":"Qwen/Qwen3.8-27B","route":{"via":"tor","socket":"/var/folders/xy/abc123/T/cloak-tor.Ab12Cd/socks","near_identity":"5f0c9a1e","intel_identity":"b7d24e60"},"proof_age":600}
+    {"request":"check","model":"Qwen/Qwen3.8-27B","route":{"via":"tor","socket":"/var/folders/xy/abc123/T/cloak-tor.Ab12Cd/socks","service_identity":"5f0c9a1e","intel_identity":"b7d24e60"},"proof_age":600}
     {"request":"ask","model":"Qwen/Qwen3.8-27B","route":{"via":"direct"},"proof_age":600,"key":"sk-example","body":{"model":"Qwen/Qwen3.8-27B","messages":[{"role":"user","content":"ping"}]}}
 
 ### Answers
@@ -483,6 +498,130 @@ quotes it back.
     {"answer":"stopped","sent":true,"stop":"status","code":401,"text":"NEAR answered 401: invalid key"}
     {"answer":"stopped","sent":false,"stop":"line","text":"the line is not JSON"}
 
+## Phala
+
+Phala's private inference gateway, `inference.phala.com`, follows the open
+ACI rules (`aci/1`, spec/aci.md in github.com/Dstack-TEE/private-ai-gateway).
+The helper lists its models, proves its gateway under a fresh nonce before
+anything is sent, sends a chat request only on a connection showing the
+proven TLS key, and returns the reply only with a signed receipt that
+matches the bytes sent and received. Every Phala request (models,
+attestation, chat, receipt, session) goes on the service route, and Intel's
+collateral on the Intel route, as NEAR's do. A failed check stops; there is
+no other mode.
+
+### Lines
+
+The route is the same as NEAR's, `require_pq` (false when not given) asks
+for post-quantum TLS on every connection, and any other field is refused.
+
+- `{"request":"phala_models","route":R}` answers `models` (`sent` false)
+  with Phala's `GET /v1/models` answer, kept to the models that run in
+  sealed hardware (`is_tee` true), answer `/v1/chat/completions` and give
+  text. 30 of the 36 listed on 11 December did.
+- `{"request":"phala_check","route":R,"proof_age":N}` answers `passed`
+  (`sent` false) with `proof`. It sends nothing to the chat endpoint and
+  needs no key.
+- `{"request":"phala_ask","route":R,"proof_age":N,"key":K,"body":B}`
+  answers `replied` (`sent` true) with `proof`, `reply` (Phala's JSON
+  reply) and `receipt`.
+
+`proof` holds `passed_at`, `keyset_digest` (`sha256:` and hex), `not_after`
+(when the keyset expires), `tls_key_sha256`, `app_id`, `compose_sha256`,
+`repo_url`, `repo_commit`, and the TLS facts of the proof's connection
+(`tls_protocol`, `tls_cipher_suite`, `tls_key_exchange`). `receipt` holds
+`id`, `served_at`, `key_id`, `request_sha256` and `response_sha256` (of the
+exact bytes sent and received), and `upstream`, one entry per verified hop:
+`session_id`, `model_id`, `host` (the session's upstream name) and
+`tee_source`.
+
+Stops have the same steps as NEAR's (see "Answers"), plus one: `receipt`,
+`sent` true, when the receipt did not check out. The reply is
+then withheld; the text says so and that the message was already sent and
+may have been charged.
+
+    {"request":"phala_check","route":{"via":"direct"},"proof_age":600}
+    {"answer":"passed","sent":false,"proof":{"passed_at":1797015256,"keyset_digest":"sha256:d9abe2187d6258e4a3e45bbcf3a39684bf015c5ca45af92d0f4a6452739eb14f","not_after":1799306181,"tls_key_sha256":"506c4c558fb9e1c9555c773777838196f04ccdaab012709306eddeee85e17775","app_id":"89c51ab856bee41efe78c40309a4deb277a02a0f","compose_sha256":"86024c7ab23ad594a0dd03dbb89868e028b048f6819f6863c03c7f15acefacc1","repo_url":"https://github.com/Dstack-TEE/private-ai-gateway.git","repo_commit":"be2eb4164b775d6e52e8a9badb02a1a9232442bf","tls_protocol":"TLS 1.3","tls_cipher_suite":"TLS13_AES_128_GCM_SHA256","tls_key_exchange":"X25519MLKEM768"}}
+
+### The proof
+
+`proof_age` is at most 3600. A kept proof is used when it passed no longer
+ago than the proof age, its keyset has not expired, it was made on the same
+kind of route and under the same pins; 0 uses and keeps none. Otherwise:
+
+- A new connection to `inference.phala.com` (Mozilla's roots), recording
+  the SHA-256 of the certificate's key, then
+  `GET /v1/aci/attestation?nonce=<32 fresh bytes, hex>`, with no key.
+- The report must say `aci/1` and Intel TDX. The keyset's canonical JSON
+  (RFC 8785) must hash to the digest the report names, and the quote's
+  report data must be the SHA-256 of the statement over that digest and
+  our nonce.
+- The quote passes the same hardware check as NEAR's gateway: Intel's chain
+  and collateral, not debug, the event log replays to RTMR3, the compose
+  file matches MRCONFIGID, and exactly one compose-hash event names it. The
+  measurements must be a pinned set.
+- The declared source must be the pinned repository, its commit 40
+  lowercase hex digits, and the measured compose file must set
+  `PRIVATE_AI_GATEWAY_REPO_URL` and `PRIVATE_AI_GATEWAY_REPO_COMMIT` to
+  exactly those values, once each.
+- The keyset must not have expired nor claim more than 366 days. Every
+  receipt key is a 32-byte Ed25519 key and none is also an encryption key.
+- Every receipt key has a `dstack-kms` custody entry: the app's key signed
+  its purpose and key-service key, and a key-service root signed the
+  measured app id with the app's key. That root must be pinned.
+- The TLS key the report binds for `inference.phala.com`, in its evidence
+  and in its keyset, must be the key of the connection it came on.
+
+### The request and its receipt
+
+The body must be a JSON object. `stream` is set to false and `provider`
+gets `zdr` and `aci_verified` set to true (its other members kept); it is
+serialized once, and those bytes are sent and hashed. A new connection must
+show the proven TLS key, or nothing is sent. Then `POST
+/v1/chat/completions` with the key as a bearer token, never retried. A
+status other than 2xx, a compressed reply or one that is not JSON stops.
+
+The receipt named by `X-Receipt-Id` is fetched with the same key, and the
+sessions it cites without one, on connections showing the proven TLS key
+(a 404 is asked again three times, briefly; through Tor a failed exit is
+tried on a new circuit). The receipt must be for this request, signed
+(Ed25519, over its canonical JSON without the signature) by a receipt key
+of a keyset this helper proved (up to three new proofs are made to find
+one), within that keyset's life and ten minutes of this computer's clock.
+Its events must hold exactly one request over the bytes sent, exactly one
+response over the bytes received, and at least one upstream hop, every one
+verified, required and naming a session. Each session record must hash to
+its id, hold evidence that hashes to its digest, cover the receipt's time
+and assert attested hardware.
+
+### What the Phala check does not prove
+
+- **That the images were built from the declared commit.** The check proves
+  that the measured deployment declares that commit, not that its images
+  were built from it.
+- **The upstream hosts' own hardware.** Cloak checks that each session
+  record is the one the receipt cites and is internally consistent; it
+  does not check the upstream hosts' hardware evidence itself. That rests
+  on the gateway's verifier, which runs in the measured deployment.
+- **That the key service holds the receipt key.** The custody chain is
+  signed over the app's secp256k1 key and the key-service key the entry
+  names; the Ed25519 receipt key is bound by the hardware quote through the
+  keyset. That the two come from the same key service rests on the measured
+  gateway code.
+- **What the upstream does with the message** beyond what its session
+  record asserts.
+
+### Refreshing the Phala fixture and pins
+
+    cargo run --locked --bin cloak-near-probe -- --direct --phala --save tests/fixtures/phala
+
+The probe fetches a new report and Intel's collateral, saves them with the
+nonce, TLS key hash and time, then runs the whole check against the pins and
+prints the outcome. When Phala deploys a new gateway the check is refused
+at the pins: read the new measurements from the saved report, review them,
+update `reference/phala-pins.json`, and run the probe again until it passes
+and `cargo test --locked` passes on the new fixture.
+
 ## Running it
 
     cargo build --locked
@@ -492,6 +631,8 @@ quotes it back.
     cargo run --locked --bin cloak-near-probe -- --direct --model Qwen/Qwen3.8-27B
     cargo run --locked --bin cloak-near-probe -- --socks 127.0.0.1:9050 --model Qwen/Qwen3.8-27B --key-file FILE
     cargo run --locked --bin cloak-near-probe -- --socks 127.0.0.1:9050 --model Qwen/Qwen3.8-27B --key-file FILE --proof-age 600 --repeat 3
+    cargo run --locked --bin cloak-near-probe -- --direct --phala
+    cargo test --locked --lib -- --ignored phala::live   # Phala, live and read-only, no key
 
 The gate checks:
 
@@ -534,6 +675,26 @@ The gate checks:
   closes every connection: both answers say the line stopped while
   fetching the proof, with `sent` false, and neither standard output nor
   standard error holds the key or the message's words.
+- `tests/phala.rs`: Phala's check against the saved live report of 11
+  December 2026 (`tests/fixtures/phala`), which passes at its fetch time
+  and is refused for another nonce, another connection key, a changed
+  keyset member, a receipt key without custody, an unpinned key-service
+  root, an unpinned measurement, a commit the measured compose file does
+  not name, an expired keyset and one valid for more than 366 days.
+- `src/phala.rs`: the ACI spec's published vectors (keyset digest, report
+  data, session id, receipt signature and body hashes) and its custody
+  root; the model filter; the compose file naming the commit once, not
+  twice or with a longer value. Against a stand-in gateway on this machine
+  with a proof kept by hand: a matching receipt returns the reply; a wrong
+  request or response hash, a bad signature, no receipt id, a failed or
+  optional upstream hop, an unknown keyset and a session that does not
+  hash to its id each stop at `receipt` with `sent` true and no reply;
+  another connection key stops at `pin` with nothing sent; a `phala_check`
+  line with a kept proof opens no connection, and under a proof age of
+  zero neither line uses it. The `live` tests, ignored by default, run
+  `phala_check`, `phala_models`, every listed session's recompute and a
+  `phala_ask` with a fake key (which must stop at `status` 401) against
+  the real gateway.
 - `src/gate.rs`: matches NEAR's published v4 Ed25519 request and reply
   vector. The offline gateway exercises the SOCKS and TLS path, opens the
   complete request, and returns a sealed response and a wire-byte receipt.
@@ -552,7 +713,9 @@ chat request through `ask`, the message "ping", after the proof check. It
 never prints the key. `--repeat N` makes N such requests with one `Kept`,
 and `--proof-age SECONDS` (0 when not given) is the proof age it keeps a
 passed proof for; for each request it says how long it took and how long
-before the reply its proof passed.
+before the reply its proof passed. `--phala` (with `--save DIR` or not)
+checks Phala's gateway instead, with no key (see "Refreshing the Phala
+fixture and pins").
 
 [NEAR AI proxy's v4 wire specification](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 defines the encryption used here. The Ed25519 known-answer data in
@@ -562,4 +725,7 @@ NEAR's `cloud-api` (PolyForm Strict) was read, to learn how its gateway
 builds Intel's evidence; nothing is copied from it. Intel's
 `trustauthority-client-for-go` and its token documentation, and NVIDIA's
 `nvtrust` attestation SDK and appraisal policy, were read; the claim names
-they document are used.
+they document are used. The ACI spec and test vectors of
+`Dstack-TEE/private-ai-gateway` at commit
+7a129d44256ad1e532754a0e8942c81371c6c560 were read, and its published test
+values are used in the tests; none of its code is used.

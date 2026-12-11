@@ -21,6 +21,8 @@
 //! - [`hyperv_guest`]: Windows HCS / Hyper-V (`AF_HYPERV`) sealed NIC-less Linux MicroVM preflight & supervisor
 //! - [`control`]: `cloak`'s one-line JSON control channel to the running Windows app, over an owner-only named pipe
 //! - [`agent_task`]: The owner's agent tasks in the Sealed VM: the runner's frames, Pi's event lines, and how a task ends
+//! - [`jcs`]: RFC 8785 canonical JSON, a strict parser that refuses duplicate keys, and `sha256:` digests over it
+//! - [`job_record`]: A signed record of each job the Sealed VM runs, sealed with this computer's record key, and its check
 
 pub mod agent_task;
 pub mod agents;
@@ -35,10 +37,13 @@ pub mod encrypted_kv_cache;
 pub mod firewall;
 pub mod firewall_demo;
 pub mod gguf;
+pub mod gguf_scan;
 pub mod hermes;
 pub mod hyperv_guest;
 #[cfg(windows)]
 mod hyperv_boot_files;
+pub mod jcs;
+pub mod job_record;
 pub mod knowledge_history;
 pub mod linux_sandbox;
 pub mod local_ai_power;
@@ -135,6 +140,10 @@ pub use firewall::{
     FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallSettingsSnapshot,
 };
 pub use gguf::{GgufError, GgufMetadata, parse_gguf_header_path, parse_gguf_header_reader};
+pub use gguf_scan::{
+    GgufScanReport, ModelCheck, ModelCheckState, ScanCheck, ScanCheckId, ScanFinding, ScanOutcome, check_gguf_model,
+    scan_gguf_control_tokens,
+};
 pub use hyperv_guest::{
     AF_HYPERV, ALLOWLISTED_VSOCK_PORTS, FIRECRACKER_IDLE_RECLAIM_MIB, GUEST_MEMORY_MAX_MIB,
     GUEST_MEMORY_MIB, GUEST_MEMORY_MIN_MIB, HV_GUID_VSOCK_SUFFIX, HV_PROTOCOL_RAW, HyperVError,
@@ -242,7 +251,7 @@ pub use models::{
     download_files_verified_with_cancel, download_files_with_cancel, download_model_files,
     download_model_files_from_base, find_curated_model, inspect_adapter_on_disk,
     inspect_model_on_disk, inspect_rewording_model, is_safe_model_id, load_curated_catalog,
-    load_user_model_overrides, local_weight_search_roots, parse_curated_catalog_json,
+    load_user_model_overrides, local_weight_search_roots, parse_curated_catalog_json, pinned_gguf_fingerprints,
     parse_user_model_overrides_toml, partial_downloaded_bytes, scan_all_installed_models,
     recommended_for_hardware, reuse_cached_model_file, rewording_model, rewording_model_for_tier,
     scan_installed_models, verify_adapter, verify_and_mint_install_receipt, verify_rewording_model,

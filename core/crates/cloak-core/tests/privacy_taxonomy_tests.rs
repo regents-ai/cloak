@@ -9,7 +9,7 @@ fn mode_first_taxonomy_prevents_false_unions_and_upstream_leakage() {
     let mut ctx = RuntimePrivacyContext::default();
     let tax = reg.evaluate_taxonomy(&ctx);
     assert_eq!(tax.tags.len(), 6);
-    assert_eq!(tax.providers.len(), 13);
+    assert_eq!(tax.providers.len(), 14);
     let modes_of = |id: &str| {
         tax.providers.iter().find(|p| p.provider_id == id).expect(id).modes.clone()
     };
@@ -64,6 +64,11 @@ fn mode_first_taxonomy_prevents_false_unions_and_upstream_leakage() {
     assert!(provider_matches_tags(&engy, &[CloudPrivacyTag::Zdr]));
     assert!(!provider_matches_tags(&engy, &[CloudPrivacyTag::Attested]));
 
+    // Phala: gateway hardware checked locally + no-retention requested (attested+zdr), never e2ee; Tor off by default.
+    let phala = modes_of("phala");
+    assert!(provider_matches_tags(&phala, &[CloudPrivacyTag::Attested, CloudPrivacyTag::Zdr]));
+    assert!(!provider_matches_tags(&phala, &[CloudPrivacyTag::E2ee]) && !provider_matches_tags(&phala, &[CloudPrivacyTag::AnonNet]));
+
     // Boundless (Tor off), OpenRouter (ZDR off), Prime, DeepInfra, AkashML are Standard.
     for id in ["boundless", "openrouter", "prime_inference", "deepinfra", "akashml"] {
         let m = modes_of(id);
@@ -84,5 +89,6 @@ fn mode_first_taxonomy_prevents_false_unions_and_upstream_leakage() {
     assert!(!provider_matches_tags(&live_of("boundless"), &[CloudPrivacyTag::Standard]));
     assert!(provider_matches_tags(&live_of("near"), &[CloudPrivacyTag::E2ee, CloudPrivacyTag::Attested, CloudPrivacyTag::Zdr, CloudPrivacyTag::AnonNet]));
     assert!(provider_matches_tags(&live_of("openrouter"), &[CloudPrivacyTag::Zdr]));
+    assert!(provider_matches_tags(&live_of("phala"), &[CloudPrivacyTag::Attested, CloudPrivacyTag::Zdr, CloudPrivacyTag::AnonNet]));
     assert!(provider_matches_tags(&live_of("venice"), &[CloudPrivacyTag::AnonNet, CloudPrivacyTag::Zdr]));
 }

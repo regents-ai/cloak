@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return Near(helper: near.helper, sha256: near.sha256)
     }()
     lazy var nearMode = NearMode(near: near, supervisor: supervisor, settings: .standard)
+    lazy var phalaMode = PhalaMode(near: near, supervisor: supervisor, settings: .standard)
     let menuBarIndicator = MenuBarIndicator()
     var madeChat: Chat?
     var chatSentCloudReceipts: [SentCloudReceipt] { madeChat.map { Array($0.sentCloudReceipts.values) } ?? [] }
@@ -48,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let madeChat { return madeChat }
         let chat = Chat(
             supervisor: supervisor, settings: .standard, folder: Launch.layout.conversations, wallet: Launch.layout.wallet,
-            queue: Launch.payQueue, door: door, nearMode: nearMode, downloads: downloads, adapterDownloads: adapterDownloads)
+            queue: Launch.payQueue, door: door, nearMode: nearMode, phalaMode: phalaMode, downloads: downloads, adapterDownloads: adapterDownloads)
         chat.onAnswerArrived = { [weak self] conversation in
             guard let self, !self.isChatWindowVisibleAndKey else { return }
             self.menuBarIndicator.hasUnreadAnswer = true
@@ -229,7 +230,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Remote.surplusTransport(identity: id) { useTor ? try await supervisor.surplus($0) : try await supervisor.surplusDirect($0) }
         }
         let resolveNearRoute: @MainActor () -> NearRoute? = {
-            AppSettings.standard.nearTor ? supervisor.torSocket.map { .tor(socket: $0, near: Chat.newIdentity(), intel: Chat.newIdentity()) } : .direct
+            AppSettings.standard.nearTor ? supervisor.torSocket.map { .tor(socket: $0, service: Chat.newIdentity(), intel: Chat.newIdentity()) } : .direct
+        }
+        let resolvePhalaRoute: @MainActor () -> NearRoute? = {
+            AppSettings.standard.tokenTor ? supervisor.torSocket.map { .tor(socket: $0, service: Chat.newIdentity(), intel: Chat.newIdentity()) } : .direct
         }
         let mapRail: @Sendable (Door.MacRoute) -> PrivateCloudRail? = {
             switch $0 { case .near: .near; case .venice: .venice; case .surplus: .surplus; case .tempo: .boundless; case .zkapi: .zkapi; default: nil }
@@ -463,6 +467,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 },
                 compatModels: { route in try await Self.compatDoorHTTP(route: route, suffix: "/models", method: "GET", body: nil) },
                 compatComplete: { route, body, _ in try await Self.compatDoorHTTP(route: route, suffix: "/chat/completions", method: "POST", body: body) },
+                phalaModels: {
+                    let (route, preferredID) = await MainActor.run { (resolvePhalaRoute(), AppSettings.standard.compatModel(for: .phala)) }
+                    guard let route else { throw CloakDoor.Failure(503, "phala_unavailable", "Start Tor to use Phala, or turn off Tor for cloud providers in Settings.") }
+                    let list = try await near.phalaModels(route: route)
+                    return try PhalaModel.openAIModelsJSON(for: list.first { $0.id == preferredID }.map { [$0] + list.filter { $0.id != preferredID } } ?? list)
+                },
+                phalaComplete: { body in
+                    let (route, proofAge) = await MainActor.run { (resolvePhalaRoute(), AppSettings.standard.proofFreshness) }
+                    guard let route else { throw CloakDoor.Failure(503, "phala_unavailable", "Start Tor to use Phala, or turn off Tor for cloud providers in Settings.") }
+                    return try await near.phalaAsk(route: route, proofAge: proofAge, key: { try ProviderKeychain.phala.key() }, body: body).reply
+                },
                 preferredModel: { payment in
                     switch payment {
                     case .zkapi: AppSettings.vModel(in: .standard)
@@ -484,6 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .near: "\(nearTor ? "Tor" : "Direct HTTPS") · hardware-attested NEAR enclave · \(Near.encryptionLabel)"
                     case .venice: "\(tokenTor ? "Tor" : "Direct HTTPS") · Venice AI"
                     case .surplus: "\(tokenTor ? "Tor" : "Direct HTTPS") · Surplus Intelligence"
+                    case .phala: "\(tokenTor ? "Tor" : "Direct HTTPS") · hardware-checked Phala gateway"
                     case .tempo: "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless (Tempo USDC.e)\(AppSettings.boundlessAttribution(in: d) ? " · User-Agent: Cloak" : "")"
                     case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
                     case .orbioIncognito:

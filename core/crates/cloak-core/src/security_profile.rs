@@ -48,14 +48,15 @@ pub enum DoorRoute {
     OrbioGateway,
     OpenGradientPrivate,
     OpenGradientVerified,
+    Phala,
 }
 
 impl DoorRoute {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus, Self::Zkapi,
         Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Chutes,
         Self::OrbioIncognito, Self::OrbioGateway,
-        Self::OpenGradientPrivate, Self::OpenGradientVerified,
+        Self::OpenGradientPrivate, Self::OpenGradientVerified, Self::Phala,
     ];
 
     pub const fn is_cloud(self) -> bool { !matches!(self, Self::Local) }
@@ -82,6 +83,7 @@ impl DoorRoute {
             Self::OrbioGateway => "Orbio Gateway",
             Self::OpenGradientPrivate => "OpenGradient Private",
             Self::OpenGradientVerified => "OpenGradient Verified",
+            Self::Phala => "Phala",
         }
     }
 
@@ -103,6 +105,7 @@ impl DoorRoute {
             Self::OrbioGateway => "Orbio",
             Self::OpenGradientPrivate => "OpenGradient (OHTTP)",
             Self::OpenGradientVerified => "OpenGradient ($OPG)",
+            Self::Phala => "Phala",
         }
     }
 
@@ -128,11 +131,12 @@ impl DoorRoute {
             Self::OrbioGateway => "Orbio Gateway · Standard Cloud (OAuth)",
             Self::OpenGradientPrivate => "OpenGradient Private · Confidential OHTTP",
             Self::OpenGradientVerified => "OpenGradient Verified · Direct $OPG x402",
+            Self::Phala => "Phala · Hardware TEE",
         }
     }
 
     pub const fn rewords(self) -> bool {
-        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl | Self::Chutes | Self::OrbioGateway | Self::OpenGradientVerified)
+        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl | Self::Chutes | Self::OrbioGateway | Self::OpenGradientVerified | Self::Phala)
     }
 
     pub const fn uses_spend_ledger(self) -> bool { !matches!(self, Self::Local) }
@@ -146,7 +150,7 @@ impl DoorRoute {
             Self::AkashMl => "akashml", Self::Chutes => "chutes",
             Self::OrbioIncognito => "orbio_incognito", Self::OrbioGateway => "orbio_gateway",
             Self::OpenGradientPrivate => "opengradient_private",
-            Self::OpenGradientVerified => "opengradient_verified",
+            Self::OpenGradientVerified => "opengradient_verified", Self::Phala => "phala",
         }
     }
 
@@ -159,7 +163,7 @@ impl DoorRoute {
             Self::AkashMl => "AkashML", Self::Chutes => "Chutes (SN64)",
             Self::OrbioIncognito => "Orbio Incognito", Self::OrbioGateway => "Orbio Gateway",
             Self::OpenGradientPrivate => "OpenGradient Private (OHTTP)",
-            Self::OpenGradientVerified => "OpenGradient Verified ($OPG)",
+            Self::OpenGradientVerified => "OpenGradient Verified ($OPG)", Self::Phala => "Phala",
         }
     }
 
@@ -174,6 +178,7 @@ impl DoorRoute {
             Self::OrbioIncognito | Self::OrbioGateway => "api.orbio.so",
             Self::OpenGradientPrivate => "chat-api.memchat.io",
             Self::OpenGradientVerified => "ogevmdevnet.opengradient.ai (Registry TEE)",
+            Self::Phala => "inference.phala.com",
         }
     }
 
@@ -198,6 +203,7 @@ impl DoorRoute {
             Self::OrbioGateway => ("Orbio account", "Billed to your Orbio balance (standard gateway; plaintext seen by gateway & serving host)."),
             Self::OpenGradientPrivate => ("OpenGradient account", "Billed to your OpenGradient account via OHTTP relay (no user wallet)."),
             Self::OpenGradientVerified => ("OpenGradient Base $OPG", "Paid per message in $OPG on Base via Permit2 x402 from your isolated OpenGradient wallet."),
+            Self::Phala => ("Phala key", "Billed to your Phala account balance."),
         }
     }
 }
@@ -310,7 +316,7 @@ impl SecurityProfile {
             | DoorRoute::PrimeInference | DoorRoute::OpenRouter
             | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
             | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
-            | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => {
+            | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified | DoorRoute::Phala => {
                 self.allows_token_inference()
             }
         }
@@ -559,6 +565,7 @@ mod tests {
         assert_eq!(serde_json::to_string(&SecurityProfile::PrivateCloud).unwrap(), "\"privateCloud\"");
         assert_eq!(serde_json::to_string(&DoorRoute::Local).unwrap(), "\"local\"");
         assert_eq!(serde_json::to_string(&DoorRoute::Zkapi).unwrap(), "\"zkapi\"");
+        assert_eq!(serde_json::to_string(&DoorRoute::Phala).unwrap(), "\"phala\"");
     }
 
     #[test]
@@ -581,12 +588,12 @@ mod tests {
             DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
             DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
             DoorRoute::OrbioIncognito, DoorRoute::OrbioGateway,
-            DoorRoute::OpenGradientPrivate, DoorRoute::OpenGradientVerified,
+            DoorRoute::OpenGradientPrivate, DoorRoute::OpenGradientVerified, DoorRoute::Phala,
         ] {
             assert!(!local.allows_route(blocked) && local.route_refusal(blocked).is_some(), "LocalOnly must block {blocked:?}");
             assert!(!anon.allows_route(blocked) && anon.route_refusal(blocked).is_some(), "AnonCloud must block {blocked:?}");
         }
-        assert!(!DoorRoute::OrbioIncognito.rewords() && DoorRoute::OrbioGateway.rewords());
+        assert!(!DoorRoute::OrbioIncognito.rewords() && DoorRoute::OrbioGateway.rewords() && DoorRoute::Phala.rewords());
 
         let cloud = SecurityProfile::PrivateCloud;
         assert!(cloud.allows_near() && cloud.allows_token_inference() && cloud.allows_zkapi()

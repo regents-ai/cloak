@@ -4,7 +4,6 @@
 pub mod bencode;
 pub mod contracts;
 pub mod coordinator;
-pub mod jcs;
 #[cfg(target_os = "linux")]
 pub mod linux_confine;
 pub mod openface;
@@ -33,7 +32,6 @@ pub use coordinator::{
     LeaseKind, ModelDistributionCoordinator, RuntimeState, SharingState, TransferJobPhase,
     TransferJobRecord, TxStage,
 };
-pub use jcs::{JcsError, canonical_jcs_bytes, canonical_jcs_string, parse_strict_json_no_dups, parse_uint64_decimal, sha256_prefixed_jcs};
 pub use sandbox::{
     SandboxConfig, WorkerSandboxPosture, build_macos_seatbelt_profile, linux_posture_for_landlock_abi,
     probe_worker_sandbox_posture,

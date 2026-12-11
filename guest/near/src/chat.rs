@@ -1,6 +1,6 @@
 //! Attested E2EE v4 chat requests to NEAR AI Cloud.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,14 +10,15 @@ use serde_json::{json, Map, Value};
 
 use crate::e2ee::{ReplyKey, SealKey, CHAT_PATH};
 use crate::fetch::{
-    connect_with_policy, families, fetch_ita_tokens_with_policy, fetch_report_with_policy, mozilla,
-    request, TlsSession, NEAR,
+    connect_with_policy, families, fetch_families, fetch_ita_tokens_with_policy,
+    fetch_report_with_policy, mozilla, request, TlsSession, NEAR,
 };
 use crate::gpu::keys_cover;
+use crate::phala::PhalaKept;
 use crate::signature::{fetch_and_verify_signature, SignatureError, SignatureOutcome};
 use crate::{
-    fetch_collateral, fetch_ita_keys, verify_gpu, verify_intel, Collateral, FetchError, Pins,
-    Proof, Refusal, Route, Routes,
+    fetch_ita_keys, verify_gpu, verify_intel, Collateral, FetchError, Pins, Proof, Refusal, Route,
+    Routes,
 };
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -37,8 +38,9 @@ pub enum Stop {
     Connect(FetchError),
     Pin,
     Send(FetchError),
-    Status { code: u16, detail: String },
+    Status { service: &'static str, code: u16, detail: String },
     Reply(String),
+    Receipt(String),
 }
 
 impl fmt::Display for Stop {
@@ -50,8 +52,9 @@ impl fmt::Display for Stop {
             Stop::Connect(e) => write!(f, "connecting to send the request: {e}"),
             Stop::Pin => write!(f, "the gateway showed a certificate key other than the one its proof is tied to"),
             Stop::Send(e) => write!(f, "sending the request: {e}"),
-            Stop::Status { code, detail } => write!(f, "NEAR answered {code}: {detail}"),
+            Stop::Status { service, code, detail } => write!(f, "{service} answered {code}: {detail}"),
             Stop::Reply(w) => write!(f, "the reply was refused: {w}"),
+            Stop::Receipt(w) => write!(f, "the reply is withheld because Phala's receipt did not check out; the message was already sent and may have been charged: {w}"),
         }
     }
 }
@@ -59,7 +62,7 @@ impl std::error::Error for Stop {}
 
 impl Stop {
     pub fn sent(&self) -> bool {
-        matches!(self, Stop::Send(_) | Stop::Status { .. } | Stop::Reply(_))
+        matches!(self, Stop::Send(_) | Stop::Status { .. } | Stop::Reply(_) | Stop::Receipt(_))
     }
 }
 
@@ -70,6 +73,7 @@ pub struct Kept {
     keys_at: u64,
     keys: Vec<u8>,
     proofs: HashMap<(bool, String, [u8; 32]), Passed>,
+    pub(crate) phala: PhalaKept,
 }
 
 fn pins_key(pins: &Pins) -> [u8; 32] {
@@ -115,10 +119,11 @@ impl Kept {
             keys_at: 0,
             keys: Vec::new(),
             proofs: HashMap::new(),
+            phala: PhalaKept::default(),
         })
     }
 
-    fn route_uses_tor(routes: &Routes) -> bool { !matches!(routes.near, Route::Direct) }
+    fn route_uses_tor(routes: &Routes) -> bool { !matches!(routes.service, Route::Direct) }
 
     fn proof_for(&self, via_tor: bool, model: &str, pins: &Pins, proof_age: u64, now: u64) -> Option<Passed> {
         self.proofs
@@ -148,12 +153,12 @@ impl Kept {
         }
     }
 
-    fn collateral_for(&mut self, intel: &Route, report: &[u8], now: u64) -> Result<&[Collateral], Stop> {
+    pub(crate) fn collateral_for(&mut self, intel: &Route, families: BTreeSet<(String, String)>, now: u64) -> Result<&[Collateral], Stop> {
         let expired = self.collateral.is_empty() || self.collateral_at > now || now - self.collateral_at > self.max_age;
-        let covered = !expired && families(report).map_err(Stop::Fetch)?.iter()
+        let covered = !expired && families.iter()
             .all(|(f, ca)| self.collateral.iter().any(|c| &c.fmspc == f && &c.ca == ca));
         if !covered {
-            let fetched = fetch_collateral(intel, report).map_err(Stop::Fetch)?;
+            let fetched = fetch_families(intel, families).map_err(Stop::Fetch)?;
             self.merge_collateral(fetched, expired, now);
         }
         Ok(&self.collateral)
@@ -196,7 +201,7 @@ pub fn ask_with_options(
     let via_tor = Kept::route_uses_tor(routes);
     let pk = pins_key(pins);
     let (reply, tls_session, signature) = send_with_options(
-        &passed.proof, &routes.near, &mozilla(), model, api_key, body, require_pq, require_signature,
+        &passed.proof, &routes.service, &mozilla(), model, api_key, body, require_pq, require_signature,
     )
     .inspect_err(|stop| {
         if matches!(stop, Stop::Pin | Stop::Reply(_) | Stop::Connect(_)) {
@@ -229,26 +234,31 @@ pub fn check_with_policy(
     Ok(passed)
 }
 
-fn prove_with_policy(routes: &Routes, model: &str, pins: &Pins, kept: &mut Kept, require_pq: bool) -> Result<Passed, Stop> {
-    let map_fetch = |err: FetchError| {
+/// A failed fetch of a proof as a `Stop`: a refused post-quantum handshake is a
+/// connection the caller's policy would not take, anything else a fetch.
+pub(crate) fn fetch_stop(require_pq: bool) -> impl Fn(FetchError) -> Stop {
+    move |err| {
         if require_pq && matches!(&err, FetchError::Connect(m) if m.contains("post-quantum")) {
             Stop::Connect(err)
         } else {
             Stop::Fetch(err)
         }
-    };
-    let fetched = fetch_report_with_policy(&routes.near, model, &mozilla(), require_pq).map_err(map_fetch)?;
+    }
+}
+
+fn prove_with_policy(routes: &Routes, model: &str, pins: &Pins, kept: &mut Kept, require_pq: bool) -> Result<Passed, Stop> {
+    let fetched = fetch_report_with_policy(&routes.service, model, &mozilla(), require_pq).map_err(fetch_stop(require_pq))?;
     let now = seconds()?;
-    let collateral = kept.collateral_for(&routes.intel, &fetched.report, now)?;
+    let collateral = kept.collateral_for(&routes.intel, families(&fetched.report).map_err(Stop::Fetch)?, now)?;
     let intel = verify_intel(&fetched.report, &fetched.nonce, &fetched.spki_sha256, model, collateral, pins, now).map_err(Stop::Refused)?;
-    let tokens = fetch_ita_tokens_with_policy(&routes.near, model, &fetched.nonce, &mozilla(), require_pq).map_err(map_fetch)?;
+    let tokens = fetch_ita_tokens_with_policy(&routes.service, model, &fetched.nonce, &mozilla(), require_pq).map_err(fetch_stop(require_pq))?;
     let now = seconds()?;
     let keys = kept.keys_for(&routes.intel, &tokens, now)?;
     let gpu = verify_gpu(&tokens, &fetched.nonce, model, &intel, keys, pins, now).map_err(Stop::Refused)?;
     Ok(Passed { proof: Proof { intel, gpu }, at: now, tls: Some(fetched.tls) })
 }
 
-fn seconds() -> Result<u64, Stop> {
+pub(crate) fn seconds() -> Result<u64, Stop> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Stop::Request("the clock reads before 1970".into()))?.as_secs())
 }
 
@@ -299,7 +309,7 @@ pub(crate) fn send_with_options(
     ).map_err(Stop::Send)?;
     if answer.status != 200 {
         answer.body = String::from_utf8_lossy(&answer.body).replace(api_key, "[the key]").into_bytes();
-        return Err(Stop::Status { code: answer.status, detail: answer.detail() });
+        return Err(Stop::Status { service: "NEAR", code: answer.status, detail: answer.detail() });
     }
     let envelope: EncryptedReply = serde_json::from_slice(&answer.body)
         .map_err(|_| Stop::Reply("it has no v4 response envelope".into()))?;
@@ -470,7 +480,7 @@ mod proof_age {
         thread::spawn(move || { for c in listener.incoming() { drop(c); } });
         let route = Route::Tor(Proxy { addr: SocksAddr::Tcp(addr), user: "proof", password: "age" });
         let body = json!({"model": model, "messages": [{"role": "user", "content": "ping"}]}).to_string();
-        ask(&Routes { near: route, intel: route }, model, "sk-stand-in", body.as_bytes(), pins, kept, proof_age)
+        ask(&Routes { service: route, intel: route }, model, "sk-stand-in", body.as_bytes(), pins, kept, proof_age)
     }
 
     fn attempt(kept: &mut Kept, model: &str, proof_age: Duration) -> Result<Answered, Stop> {

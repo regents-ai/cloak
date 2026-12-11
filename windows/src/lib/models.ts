@@ -63,6 +63,7 @@ export const veniceDefault = (models: VeniceModel[] | null, picked: string | und
 };
 
 export const BOUNDLESS_DEFAULT_MODEL = "deepseek/deepseek-v4-flash-0731";
+export const PHALA_DEFAULT_MODEL = "qwen/qwen3.8-27b";
 export const parseBoundlessModels = (raw: unknown): BoundlessModel[] => {
   const err = "the provider's models did not read";
   return requireData(raw, err).flatMap((v): BoundlessModel[] => {

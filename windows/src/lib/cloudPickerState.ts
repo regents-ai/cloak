@@ -37,6 +37,7 @@ export interface CloudProviderMeta {
 export const CLOUD_PROVIDERS: readonly CloudProviderMeta[] = [
   { route: "zkapi", title: "Anon Inference", subtitle: () => "Unlinkable zkAPI · ETH deposit", tab: "zkapi", group: "private" },
   { route: "near", title: "NEAR TEE", subtitle: () => "Sealed hardware · NEAR key", tab: "near", group: "private" },
+  { route: "phala", title: "Phala", subtitle: () => "Verified TEE · Phala key", tab: "phala", group: "private" },
   { route: "tempo", title: "Boundless", subtitle: () => "Tempo USDC.e · Local rewrite", tab: "boundless", group: "private" },
   { route: "venice", title: "Venice", subtitle: (s) => `Zero-retention · ${s.venicePays === "key" ? "DIEM / key" : "Base USDC"}`, tab: "venice", group: "private" },
   { route: "surplus", title: "Surplus", subtitle: () => "Order-book · ZDR / Base USDC", tab: "surplus", group: "private" },

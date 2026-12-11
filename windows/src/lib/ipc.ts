@@ -161,6 +161,7 @@ export const cloakIpc = {
   setLocalServer: (baseUrl: string | null, model?: string): Promise<T.AppStateSnapshot> => rpc("set_local_server", { baseUrl, model }),
   searchRag: (query: string, limit?: number): Promise<T.RagHitDto[]> => rpc("search_rag", { query, limit }),
   verifyNearTee: (model?: string): Promise<T.NearAttestationResultDto> => rpc("verify_near_tee", { model }),
+  verifyPhala: (): Promise<T.PhalaCheckResultDto> => rpc("verify_phala"),
   transcribeVoiceWav: (wavBytes: Uint8Array): Promise<string> => (isTauriRuntime() ? invoke("transcribe_voice_wav", wavBytes) : rpc("transcribe_voice_wav")),
   saveVoiceTranscript: (input: Omit<T.VoiceNoteDto, "created" | "localSummary" | "actionItems" | "modelUsed">): Promise<T.VoiceNoteDto> => rpc("save_voice_transcript", { ...input }),
   exportNearTrace: (chatId: string, model: string, createdMs: number, turns: T.NearTraceTurnInput[]): Promise<T.NearTracesSnapshotDto> => rpc("export_near_trace", { chatId, model, createdMs, turns }),

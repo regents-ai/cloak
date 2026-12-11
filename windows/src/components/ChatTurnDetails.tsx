@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Circle, Eye, KeyRound, LoaderCircle, RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles } from "lucide-react";
-import { DOOR_ROUTE_META, type CloudCostEstimate, type NearSignature, type ReviewMessage, type SentRequest, type SurplusTurnReceipt } from "../types/cloak";
+import { DOOR_ROUTE_META, type CloudCostEstimate, type NearSignature, type PhalaProof, type PhalaReceipt, type ReviewMessage, type SentRequest, type SurplusTurnReceipt } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, plural } from "../lib/ipc";
 import { formatDateTime, formatDecimalString, formatInt } from "../lib/format";
 import type { PendingTurn } from "../lib/chatHistory";
@@ -25,7 +25,7 @@ const PRE_SEND_RATES: Record<string, [number, number, string]> = {
   opengradient_verified: [0.5, 1.8, "Isolated Base $OPG wallet (x402 Permit2 · pinned TEE TLS)"],
 };
 const CONTINUE_DETAILS: Record<CloudRoute, string> = {
-  near: "Encrypted to sealed, verified hardware. Uses your NEAR key.", venice: "Venice promises not to keep your messages. Uses your Venice key.",
+  near: "Encrypted to sealed, verified hardware. Uses your NEAR key.", phala: "Checked hardware. Phala promises not to keep your messages. Uses your Phala key.", venice: "Venice promises not to keep your messages. Uses your Venice key.",
   surplus: "Discounted zero-retention routing across 500+ models via isolated Base USDC or Surplus API key.", tempo: "Paid from your Tempo wallet.",
   zkapi: "Each message uses a fresh pass that can't be linked to your deposit or to each other. Sent through Tor.",
   prime_inference: "Prime Inference API key (Prime Hosted vs Gateway labeled separately; local spend cap).",
@@ -136,7 +136,8 @@ export function SurplusReceiptLine({ receipt, onAnnounce }: { receipt: SurplusTu
   );
 }
 
-export function SentDialog({ request, signature, surplusReceipt, restoredCount, waiting, onClose }: { request: SentRequest | undefined; signature: NearSignature | undefined; surplusReceipt?: SurplusTurnReceipt | null; restoredCount?: number; waiting: boolean; onClose: () => void }) {
+const shortId = (s: string) => (s.length > 14 ? `${s.slice(0, 14)}…` : s);
+export function SentDialog({ request, signature, surplusReceipt, phalaReceipt, phalaProof, restoredCount, waiting, onClose }: { request: SentRequest | undefined; signature: NearSignature | undefined; surplusReceipt?: SurplusTurnReceipt | null; phalaReceipt?: PhalaReceipt | null; phalaProof?: PhalaProof | null; restoredCount?: number; waiting: boolean; onClose: () => void }) {
   const [saved, setSaved] = useState<string | null>(null);
   const exportReceipt = async () => { if (!request) return; try { const d = await cloakIpc.exportChatReceipt(request, signature ?? null, restoredCount ?? null); if (d !== null) setSaved(`Saved (${d}…)`); } catch { setSaved("Export failed"); } };
   return (
@@ -144,6 +145,8 @@ export function SentDialog({ request, signature, surplusReceipt, restoredCount, 
       {request && <div className="space-y-4">
         <RequestSections request={request} sent />
         {request.route === "near" && <Section title="Response signature">{signature ? <><p className={`flex items-center gap-1.5 text-[12.5px] font-semibold ${signatureVerified(signature) ? "text-info" : "text-err"}`}><SigIcon s={signature} className="h-3.5 w-3.5 shrink-0" />{SIG_COPY[signature.state][0]}</p>{sigPairs(signature).length > 0 && kv(sigPairs(signature), true)}</> : <p className="text-[12.5px] text-sec">{waiting ? "Waiting" : "None"}</p>}</Section>}
+        {request.route === "phala" && <Section title="Receipt">{phalaReceipt ? kv([["ID", phalaReceipt.id], ["Time", formatDateTime(phalaReceipt.servedAt * 1000, { dateStyle: "medium", timeStyle: "medium" })], ["Hosts", [...new Set(phalaReceipt.upstream.map((u) => u.host))].join(", "), phalaReceipt.upstream.length > 0]], true) : <p className="text-[12.5px] text-sec">{waiting ? "Waiting" : "None"}</p>}</Section>}
+        {request.route === "phala" && phalaProof && <Section title="Proof">{kv([["Code", phalaProof.repoCommit.slice(0, 7)], ["App", shortId(phalaProof.appId)]], true)}</Section>}
         {request.route === "surplus" && surplusReceipt && <Section title="Surplus routing receipt">{kv([["Provider", surplusReceipt.provider ?? "Surplus"], ["Requested", surplusReceipt.requestedModel ?? request.model], ["Served", surplusReceipt.actualModel ?? surplusReceipt.requestedModel ?? request.model], ["Payment", surplusReceipt.paymentScheme ?? "api_key"], ["Cost", `$${formatDecimalString(surplusReceipt.costUsd, 4)}`, surplusReceipt.costUsd !== null], ["Savings", `${Math.round(surplusReceipt.discountPct ?? 0)}% vs list price`, surplusReceipt.discountPct !== null], ["Request ID", surplusReceipt.requestId, Boolean(surplusReceipt.requestId)], ["Routing time", `${formatInt(surplusReceipt.routingDecisionMs ?? 0)} ms`, surplusReceipt.routingDecisionMs !== null]], true)}</Section>}
         <div className="flex items-center gap-3 pt-3 border-t border-hairline"><button type="button" className="cloak-btn-secondary" disabled={!isTauriRuntime()} onClick={() => void exportReceipt()}>Export Receipt…</button>{saved && <span className="min-w-0 truncate text-[12px] text-sec">{saved}</span>}<button type="button" className="cloak-btn-primary ml-auto" onClick={onClose}>Done</button></div>
       </div>}

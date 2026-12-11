@@ -119,6 +119,7 @@ impl Parity070State {
         let (funding_source, capacity_note, is_warning) = match route {
             DoorRoute::Local => ("Local PC ($0.00)", None, false),
             DoorRoute::Near => ("NEAR AI account", None, false),
+            DoorRoute::Phala => ("Phala account", Some("Verified TEE gateway · zero retention".into()), false),
             DoorRoute::Venice => match cfg.venice_pays {
                 cloak_core::VenicePays::Key => ("Venice API key", (!has_venice_key).then(|| "No Venice key saved yet.".into()), !has_venice_key),
                 cloak_core::VenicePays::Wallet => ("Venice Base USDC wallet", Some("Paid per turn on Base".into()), false),

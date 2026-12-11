@@ -1,4 +1,4 @@
-//! Network transport for NEAR AI Cloud and Intel DCAP/ITA: SOCKS5-over-Tor or
+//! Network transport for NEAR AI Cloud, Phala and Intel DCAP/ITA: SOCKS5-over-Tor or
 //! direct TCP, TLS 1.3 with hybrid ML-KEM preference, SPKI pinning, and HTTP/1.1.
 
 use std::collections::{BTreeSet, HashMap};
@@ -29,7 +29,7 @@ const MODELS_LIMIT: usize = 2 << 20;
 const INTEL_LIMIT: usize = 1 << 20;
 const HEAD_LIMIT: usize = 64 << 10;
 const STEP: Duration = Duration::from_secs(60);
-const PATHS: u32 = 3;
+pub(crate) const PATHS: u32 = 3;
 const TOKEN_ASKS: u32 = 3;
 const USER_AGENT: &str = "curl/8.7.1";
 
@@ -60,6 +60,7 @@ pub enum FetchError {
     Busy { retry_after: Option<u64> },
     Status { host: &'static str, code: u16, detail: String },
     Malformed(String),
+    Compressed,
 }
 
 impl fmt::Display for FetchError {
@@ -70,6 +71,7 @@ impl fmt::Display for FetchError {
             FetchError::Busy { retry_after: None } => write!(f, "the gateway is busy"),
             FetchError::Status { host, code, detail } => write!(f, "{host} answered {code}: {detail}"),
             FetchError::Malformed(d) => write!(f, "unexpected answer: {d}"),
+            FetchError::Compressed => write!(f, "unexpected answer: a compressed body"),
         }
     }
 }
@@ -99,7 +101,7 @@ pub(crate) fn connect_with_policy(
     Ok((tls, spki, session))
 }
 
-fn check_status(host: &'static str, answer: Answer, map_429_busy: bool) -> Result<Answer, FetchError> {
+pub(crate) fn check_status(host: &'static str, answer: Answer, map_429_busy: bool) -> Result<Answer, FetchError> {
     match answer.status {
         200 => Ok(answer),
         429 if map_429_busy => Err(FetchError::Busy {
@@ -109,7 +111,7 @@ fn check_status(host: &'static str, answer: Answer, map_429_busy: bool) -> Resul
     }
 }
 
-fn retry_tor_get<T>(
+pub(crate) fn retry_tor_get<T>(
     route: &Route,
     tag: &str,
     max_attempts: u32,
@@ -129,7 +131,7 @@ fn retry_tor_get<T>(
             Ok(v) => return Ok(v),
             Err(FetchError::Status { code, .. })
                 if attempt < max_attempts && matches!(code, 403 | 429 | 502 | 503 | 504) => attempt += 1,
-            Err(FetchError::Malformed(_)) if attempt < max_attempts => attempt += 1,
+            Err(FetchError::Malformed(_) | FetchError::Compressed) if attempt < max_attempts => attempt += 1,
             Err(err) => return Err(err),
         }
     }
@@ -170,7 +172,11 @@ pub(crate) fn fetch_models_with_roots(route: &Route, roots: &RootCertStore, requ
 }
 
 pub fn fetch_collateral(route: &Route, report: &[u8]) -> Result<Vec<Collateral>, FetchError> {
-    families(report)?.into_iter().map(|(fmspc, ca)| family_collateral(route, fmspc, ca)).collect()
+    fetch_families(route, families(report)?)
+}
+
+pub(crate) fn fetch_families(route: &Route, families: BTreeSet<(String, String)>) -> Result<Vec<Collateral>, FetchError> {
+    families.into_iter().map(|(fmspc, ca)| family_collateral(route, fmspc, ca)).collect()
 }
 
 pub(crate) fn families(report: &[u8]) -> Result<BTreeSet<(String, String)>, FetchError> {
@@ -445,7 +451,7 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
     }
 
@@ -492,7 +498,7 @@ pub(crate) fn request(
     }).collect::<Result<Vec<_>, FetchError>>()?;
     let mut answer = Answer { status, headers, body: Vec::new() };
     if answer.header("content-encoding").is_some_and(|v| !v.eq_ignore_ascii_case("identity")) {
-        return Err(FetchError::Malformed("a compressed body".into()));
+        return Err(FetchError::Compressed);
     }
     answer.body = if answer.header("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
         reader.chunked(limit)?

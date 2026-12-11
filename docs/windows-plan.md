@@ -273,7 +273,21 @@ A left click on the tray icon opens the `traypanel` window above the pointer, ke
 5. **`cloak-door::sender`** — Framed wire client (`Y`/`R`/`S`/`K`/`L`/`P`/`A`) for `cloak-sender` (`--tcp 127.0.0.1:0` on Windows, `--unix` on Unix), powering live `DoorRoute::Tempo` (Boundless MPP), live per-chain RPC balance queries, and live Relay.link `"Bridge to other chains"` quotes/execution/status.
 6. **`cloak-door::llama_runtime`** — Managed loopback `llama-server` process supervisor (Windows Job Object `KILL_ON_JOB_CLOSE`, `--host 127.0.0.1`, `--mmproj` vision pairing, `/health` probe).
 7. **`cloak-door::zkapi`** — Framed `cloak-pay` wire client (`vsock 8021`: `R`/`C`/`V` requests, `H` holds, `A` answer, 16 MiB frame cap) wired into `CompositeUpstreamAdapter` for `DoorRoute::ZkApi`.
-8. **`cloak-cli`** — Adds `cloak models list`, `cloak bridge quote`, `cloak tor status`, and `cloak hyperv check`.
+8. **`cloak-cli`** — Adds `cloak models list`, `cloak bridge quote`, `cloak tor status`, and `cloak hyperv check`. `cloak models check <file.gguf> [--json]` says Verified when the file's SHA-256 matches any `.gguf` file pinned in `reference/models.json` or `reference/windows-models.json`; otherwise it reads only the chat turn-marker rows, leaving out media placeholders, (`cloak-core::gguf_scan`) and says Flagged or Unsigned, a warning a determined editor can evade (the fingerprint is the defence).
+
+### Job records (`cloak record`)
+Each job the Mac app runs in the Sealed VM ends in a signed record at `<data folder>/job-records/<job id>.json` (`cloak-core::job_record`, FFI op `job_record.seal`). It holds the job and session ids, the model asked for, the SHA-256 of the task, of the output and of the error output (never their text), the exit status and whether a signal ended it, the start and end times, and the SHA-256 of each Sealed VM piece the start check verified (`kernel`, `initrd`). This computer's record key signs it: Ed25519, made with the first record, kept in its own file encrypted by Cloak's secret store, never exported. The signature follows Uplift Factory's proof digest rule (Ed25519 over `"sha256:" + hex(SHA-256(RFC 8785 payload))`). Only the Mac app writes records so far. The Mac app's bundled `cloak` and the Windows and Linux `cloak` both read them with the commands below, through the same core reader (FFI ops `job_record.check` and `job_record.key_id` on the Mac), with the same words, JSON fields and exit codes.
+
+`cloak record verify <file> [--manifest <manifest.json>] [--json]` prints one word, the key id and one sentence, and exits 0 for Signed or Pinned, 2 otherwise:
+
+| Word | Meaning |
+| --- | --- |
+| Signed | Unchanged since the key named in the record signed it. This does not show the key is your computer's: compare it with `cloak record key` on the computer that ran the job. |
+| Pinned | Signed, and every piece the job ran on matches the pins in the Mac app's `Cloak.app/Contents/Resources/manifest.json`: the pins the app checks at start. The Mac's bundled `cloak` uses its own app's manifest by default; elsewhere, or for another manifest, pass it with `--manifest`. With no manifest a record is at most Signed. |
+| Altered | Changed after it was signed, or its signature does not match its key. |
+| Unreadable | Not a job record: not strict JSON, a duplicate key, over 64 KiB, or another shape. |
+
+`cloak record key [--data-dir <dir>] [--json]` prints this computer's record key id, or says none exists yet; it never makes a key. On the Mac the default data folder is the app's own (`~/Library/Application Support/Regents Cloak`, or the Cloak Dev folder for a dev build).
 
 ### Phase-2/3 Tauri v2 IPC Commands (`camelCase` JSON)
 36. `get_wallet_balances() -> ChainBalanceSummaryDto` (`totalFormattedUsd`, `totalEthText`, `isEthOnly`, `isLowBalance`, `exceedsBetaGuidance`, `chains: ChainBalanceRowDto[]`)

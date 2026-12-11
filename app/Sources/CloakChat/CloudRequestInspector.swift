@@ -244,6 +244,7 @@ public struct SentCloudReceipt: Codable, Identifiable, Sendable, Equatable {
     public var spending: CloudSpendingSummary
     public let rewrittenLocally: Bool, degradedNotice: String?, sentAt: Date
     public var restoredPlaceholderCount: Int, nearSignature: NearResponseSignature?, usage: CloudUsageReceipt?, surplusReceipt: SurplusTurnReceipt?
+    public var phala: PhalaEvidence?
 
     public init(from prepared: PreparedCloudRequest, sentAt: Date = .now, restoredPlaceholderCount: Int = 0, nearSignature: NearResponseSignature? = nil, usage: CloudUsageReceipt? = nil, surplusReceipt: SurplusTurnReceipt? = nil) {
         conversationID = prepared.conversationID; turnID = prepared.turnID; providerName = prepared.providerName; modelName = prepared.modelName

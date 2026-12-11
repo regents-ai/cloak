@@ -118,14 +118,14 @@ public final class Door {
         case local, near, venice, surplus, tempo, zkapi
         case primeInference = "prime_inference", openRouter = "openrouter", engy, deepInfra = "deepinfra", akashMl = "akashml", chutes
         case orbioIncognito = "orbio_incognito", orbioGateway = "orbio_gateway"
-        case openGradientPrivate = "opengradient_private", openGradientVerified = "opengradient_verified"
+        case openGradientPrivate = "opengradient_private", openGradientVerified = "opengradient_verified", phala
         public var id: Self { self }; public var isCloud: Bool { self != .local }
         public var isCompatCloud: Bool { switch self { case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified: true; default: false } }
         public var providerName: String { switch self {
         case .local: "Local"; case .near: "NEAR AI"; case .venice: "Venice"; case .surplus: "Surplus"; case .tempo: "Boundless"; case .zkapi: "Anon Inference"
         case .primeInference: "Prime Inference"; case .openRouter: "OpenRouter"; case .engy: "Engy"; case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"
         case .orbioIncognito: "Orbio Incognito"; case .orbioGateway: "Orbio Gateway"
-        case .openGradientPrivate: "OpenGradient Private"; case .openGradientVerified: "OpenGradient Verified"
+        case .openGradientPrivate: "OpenGradient Private"; case .openGradientVerified: "OpenGradient Verified"; case .phala: "Phala"
         } }
         public var title: String { switch self {
         case .local: "Local · Free"; case .near: "NEAR AI"; case .venice: "Venice · DIEM / Credits or Base USDC"
@@ -135,6 +135,7 @@ public final class Door {
         case .akashMl: "AkashML · Direct API Key"; case .chutes: "Chutes (SN64) · API Key"
         case .orbioIncognito: "Orbio Incognito · Attested Private Text"; case .orbioGateway: "Orbio Gateway · Standard Cloud"
         case .openGradientPrivate: "OpenGradient Private · Confidential OHTTP"; case .openGradientVerified: "OpenGradient Verified · Base $OPG x402"
+        case .phala: "Phala · Hardware TEE"
         } }
         public var usesSpendLedger: Bool { self != .local && self != .near }
     }
@@ -143,8 +144,8 @@ public final class Door {
         let reword: @Sendable ([String]) async throws(RewriteStop) -> [String], queue: PayQueue, exchange: Exchange
         let wallet: @Sendable () async throws -> String?, key: Remote.Key, sealing: @Sendable () async throws -> SymmetricKey?
         let macRoute: @Sendable () -> MacRoute, routeAllowed: @Sendable (MacRoute) -> String?
-        let localModels, nearModels, veniceModels, surplusModels: @Sendable () async throws -> Data
-        let localComplete, localEmbeddings, nearComplete: @Sendable (Data) async throws -> Data
+        let localModels, nearModels, veniceModels, surplusModels, phalaModels: @Sendable () async throws -> Data
+        let localComplete, localEmbeddings, nearComplete, phalaComplete: @Sendable (Data) async throws -> Data
         let veniceComplete, surplusComplete: @Sendable (Data, String) async throws -> Data
         let compatModels: @Sendable (MacRoute) async throws -> Data
         let compatComplete: @Sendable (MacRoute, Data, String) async throws -> Data
@@ -173,6 +174,7 @@ public final class Door {
             surplusComplete: (@Sendable (Data, String) async throws -> Data)? = nil, preferredSurplusModel: @escaping @Sendable () -> String? = { nil },
             compatModels: (@Sendable (MacRoute) async throws -> Data)? = nil,
             compatComplete: (@Sendable (MacRoute, Data, String) async throws -> Data)? = nil,
+            phalaModels: (@Sendable () async throws -> Data)? = nil, phalaComplete: (@Sendable (Data) async throws -> Data)? = nil,
             preferredModel: @escaping @Sendable (Payment) -> String? = { _ in nil }, forcedModel: @escaping @Sendable () -> String? = { nil },
             spendLedger: SpendLedger = SpendLedger(), spendPolicy: @escaping @Sendable () -> SpendPolicy = { .disabled },
             requestMaxMicroUSD: @escaping @Sendable (Payment) -> UInt64 = { _ in 50_000 },
@@ -198,6 +200,8 @@ public final class Door {
             self.surplusComplete = surplusComplete ?? { _, _ in throw Failure(503, "surplus_unavailable", "Surplus Intelligence is not configured for Connected Apps.") }
             self.compatModels = compatModels ?? { r in throw Failure(503, "provider_unavailable", "\(r.providerName) is not configured for Connected Apps.") }
             self.compatComplete = compatComplete ?? { r, _, _ in throw Failure(503, "provider_unavailable", "\(r.providerName) is not configured for Connected Apps.") }
+            self.phalaModels = phalaModels ?? { throw Failure(503, "phala_unavailable", "Phala is not set up for Connected Apps.") }
+            self.phalaComplete = phalaComplete ?? { _ in throw Failure(503, "phala_unavailable", "Phala is not set up for Connected Apps.") }
             self.preferredSurplusModel = preferredSurplusModel; self.preferredModel = preferredModel; self.forcedModel = forcedModel
             self.spendLedger = spendLedger; self.spendPolicy = spendPolicy; self.requestMaxMicroUSD = requestMaxMicroUSD
             self.privacyPolicy = privacyPolicy; self.privacyPolicyForProject = privacyPolicyForProject ?? { _ in (privacyPolicy(), nil) }
@@ -208,6 +212,7 @@ public final class Door {
             case .deepInfra: "Direct HTTPS · DeepInfra"; case .akashMl: "Direct HTTPS · AkashML"; case .chutes: "Standard HTTPS · Chutes (SN64)"
             case .orbioIncognito: "Attested E2EE · Orbio Incognito"; case .orbioGateway: "Standard HTTPS · Orbio Gateway"
             case .openGradientPrivate: "Confidential OHTTP · OpenGradient TEE"; case .openGradientVerified: "Pinned TLS + Base $OPG x402 · OpenGradient TEE"
+            case .phala: "Hardware-checked Phala gateway"
             } }
             self.boundlessAttribution = boundlessAttribution; self.neuralDetector = neuralDetector
             self.autoFailoverRoutes = autoFailoverRoutes; self.onRailOutcome = onRailOutcome; self.contextProvider = contextProvider
@@ -233,8 +238,8 @@ public final class Door {
     private struct SessionKey: Hashable, Sendable { let app: UUID; let session: String? }
     private struct Ready: Sendable {
         enum Way: Sendable {
-            case payer, wallet(DepositStore), local, near, venice(VeniceChat.Pays), surplus, compat(MacRoute)
-            var route: MacRoute { switch self { case .payer: .zkapi; case .wallet: .tempo; case .local: .local; case .near: .near; case .venice: .venice; case .surplus: .surplus; case .compat(let r): r } }
+            case payer, wallet(DepositStore), local, near, venice(VeniceChat.Pays), surplus, phala, compat(MacRoute)
+            var route: MacRoute { switch self { case .payer: .zkapi; case .wallet: .tempo; case .local: .local; case .near: .near; case .venice: .venice; case .surplus: .surplus; case .phala: .phala; case .compat(let r): r } }
         }
         enum WireFormat: Sendable { case chatCompletions, anthropic(model: String), responses(model: String) }
         let app: UUID, sessionKey: SessionKey, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
@@ -764,6 +769,7 @@ public final class Door {
         case .near: fresh = try await fetch("near_unavailable", parts.nearModels)
         case .venice: fresh = try await fetch("venice_unavailable", parts.veniceModels)
         case .surplus: fresh = try await fetch("surplus_unavailable", parts.surplusModels)
+        case .phala: fresh = try await fetch("phala_unavailable", parts.phalaModels)
         case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified:
             fresh = try await fetch("provider_unavailable") { try await parts.compatModels(route) }
         }
@@ -773,7 +779,7 @@ public final class Door {
     private func resolveModel(route: MacRoute, askedModel: String, ordered: [String], forced: String?, side: Side, anthropic: Bool) throws(Failure) -> String {
         let ids = Set(ordered)
         switch route {
-        case .local, .near, .venice, .surplus, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified:
+        case .local, .near, .venice, .surplus, .phala, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified:
             let pref: String? = route == .venice ? parts.preferredVeniceModel() : (route == .surplus ? parts.preferredSurplusModel() : nil)
             if let forced, ids.contains(forced) { return forced }; if ids.contains(askedModel) { return askedModel }
             if let pref, ids.contains(pref) { return pref }; if let first = ordered.first { return first }
@@ -877,7 +883,7 @@ public final class Door {
 
         let way: Ready.Way
         switch route {
-        case .local: way = .local; case .near: way = .near; case .venice: way = .venice(parts.venicePays()); case .surplus: way = .surplus; case .zkapi: way = .payer
+        case .local: way = .local; case .near: way = .near; case .venice: way = .venice(parts.venicePays()); case .surplus: way = .surplus; case .zkapi: way = .payer; case .phala: way = .phala
         case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified: way = .compat(route)
         case .tempo:
             let key = try await sealing()
@@ -967,8 +973,8 @@ public final class Door {
             throw Failure(402, "task_margin_budget_exhausted", check.reason ?? "Task '\(tid)' cloud inference margin cap reached; switch to Local AI ($0).")
         }
         let venicePays: VeniceChat.Pays? = if case .venice(let p) = way { p } else { nil }
-        let funding: SpendFundingKind = (route == .near || route == .openGradientPrivate || (route.isCompatCloud && route != .openGradientVerified) || venicePays == .key) ? .accountCredit : .walletPayment
-        let netID: PaymentNetwork.ID? = switch route { case .zkapi: .ethereum; case .venice: venicePays == .key ? nil : .base; case .surplus, .openGradientVerified: .base; case .near, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate: nil; case .tempo, .local: .tempo }
+        let funding: SpendFundingKind = (route == .near || route == .phala || route == .openGradientPrivate || (route.isCompatCloud && route != .openGradientVerified) || venicePays == .key) ? .accountCredit : .walletPayment
+        let netID: PaymentNetwork.ID? = switch route { case .zkapi: .ethereum; case .venice: venicePays == .key ? nil : .base; case .surplus, .openGradientVerified: .base; case .near, .phala, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate: nil; case .tempo, .local: .tempo }
         let spec = netID.map(PaymentNetwork.network(for:))
         let (slug, asset, method, detail): (String, String, String, String) = switch route {
         case .zkapi: ("zkapi", "ETH", "Ethereum ETH deposit (zkAPI)", "Reserved up to \(estStr) (pending settlement).")
@@ -976,6 +982,7 @@ public final class Door {
                        funding == .accountCredit ? "Reserved up to \(estStr) compute budget (Venice account credits)." : "Reserved up to \(estStr) (pending settlement).")
         case .surplus: ("surplus", spec?.stableAsset ?? "USDC", "Surplus · Base USDC x402 / API key", "Reserved up to \(estStr) (Surplus Base USDC x402 / API key).")
         case .near: ("near", "NEAR credits", "NEAR AI account (API key)", "Reserved up to \(estStr) compute budget (NEAR AI account · \(Near.encryptionLabel)).")
+        case .phala: ("phala", "Phala credits", "Phala account (API key)", "Reserved up to \(estStr) local spend budget (Phala account).")
         case .orbioIncognito:
             ("orbio_incognito", "Orbio credits", "Orbio account (OAuth · Incognito attested)", "Reserved up to \(estStr) local spend budget (Orbio Incognito attested private text).")
         case .orbioGateway:
@@ -1056,6 +1063,18 @@ public final class Door {
                     throw s.kind == .key ? Failure(401, "near_auth_failed", "NEAR AI rejected the configured API key.") : Failure(s.sent ? 502 : 503, "near_\(s.kind.rawValue)", s.text)
                 } catch let f as Failure { if f.code == "near_unavailable" { definitePreCharge = true }; throw f }
                 catch { logger.error("door NEAR completion failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "near_failed", error.localizedDescription) }
+            case .phala:
+                dispatchedPaid = true
+                do { completion = try await parts.phalaComplete(ready.body) }
+                catch let s as NearStop {
+                    if !s.sent { definitePreCharge = true }; logger.error("door Phala stopped: \(s.kind.rawValue, privacy: .public) \(s.text, privacy: .private)")
+                    throw switch s.kind {
+                    case .key: Failure(401, "phala_auth_failed", "Cloak couldn't read the Phala API key.")
+                    case .receipt: Failure(502, "phala_receipt_failed", s.text)
+                    default: Failure(s.sent ? 502 : 503, "phala_\(s.kind.rawValue)", s.text)
+                    }
+                } catch let f as Failure { if f.code == "phala_unavailable" { definitePreCharge = true }; throw f }
+                catch { logger.error("door Phala completion failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "phala_failed", error.localizedDescription) }
             case .venice:
                 dispatchedPaid = true
                 do { completion = try await parts.veniceComplete(ready.body, ready.identity) }
@@ -1169,6 +1188,9 @@ public final class Door {
         case .near:
             await commitEstOrUnres(.accountCredit, rail: "NEAR AI account (API key)", noteFn: { "Estimated \($0) compute value from NEAR token counts (no wallet transfer)." }, detailFn: { "Estimated \($0) compute usage on your NEAR AI account (reserved up to \(resStr))." },
                                    unres: .unresolvedNear(reason: "provider omitted token counts"), unresDetail: "Usage unknown — NEAR omitted token counts (conservatively counted up to \(resStr)).")
+        case .phala:
+            await commitEstOrUnres(.accountCredit, rail: "Phala account (API key)", noteFn: { "Estimated \($0) compute value from Phala token counts (no wallet transfer)." }, detailFn: { "Estimated \($0) compute usage on your Phala account (reserved up to \(resStr))." },
+                                   unres: .unresolvedProvider(rail: "Phala account (API key)", reason: "provider omitted token counts"), unresDetail: "Usage unknown — Phala omitted token counts (conservatively counted up to \(resStr)).")
         case .surplus:
             await commitEstOrUnres(.walletPayment, rail: "Surplus · Base USDC x402 / Key", noteFn: { "Estimated \($0) compute value from Surplus token counts." }, detailFn: { "Estimated \($0) compute usage on Surplus (reserved up to \(resStr))." },
                                    unres: .unresolvedSurplus(reason: "provider omitted token counts"), unresDetail: "Usage unknown — Surplus omitted token counts (conservatively counted up to \(resStr)).")
@@ -1209,7 +1231,7 @@ public final class Door {
                 e.chargedMicroUSD = ready.estimatedMaxMicroUSD
                 switch ready.way {
                 case .venice(let p): e.sentReceipt?.usage = .unresolvedVenice(pays: p); case .surplus: e.sentReceipt?.usage = .unresolvedSurplus()
-                case .wallet: e.sentReceipt?.usage = .unresolvedBoundless(); case .near: e.sentReceipt?.usage = .unresolvedNear()
+                case .wallet: e.sentReceipt?.usage = .unresolvedBoundless(); case .near: e.sentReceipt?.usage = .unresolvedNear(); case .phala: e.sentReceipt?.usage = .unresolvedProvider(rail: "Phala account (API key)")
                 case .payer: e.sentReceipt?.usage = .unresolvedZkAPI(); case .compat(let r): e.sentReceipt?.usage = .unresolvedProvider(rail: r == .openGradientVerified ? "OpenGradient · Base $OPG x402" : "\(r.providerName) account (API key)"); case .local: break
                 }
             }

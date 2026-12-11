@@ -4,7 +4,7 @@ import CloakFFI
 import CryptoKit
 import Foundation
 
-/// `cloak`: terminal control CLI for Cloak's supervisor, release verification, scrubbing, MCP proxy, and Taskmarket.
+/// `cloak`: terminal control CLI for Cloak's supervisor, release verification, scrubbing, MCP proxy, Taskmarket, and job records.
 @main
 struct Cloak: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -13,6 +13,7 @@ struct Cloak: ParsableCommand {
         subcommands: [
             StatusCommand.self, Start.self, Pause.self, Resume.self, Stop.self, Verify.self, Doctor.self,
             VerifyRelease.self, CryptoStatus.self, ScrubCommand.self, MCPProxyCommand.self, TaskmarketCLI.self,
+            RecordCommand.self,
         ])
 }
 

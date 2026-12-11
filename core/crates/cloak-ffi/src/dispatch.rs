@@ -16,12 +16,14 @@ use cloak_core::encrypted_kv_cache::{DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCach
 use cloak_core::firewall::{FirewallLevel, FirewallPreset, FirewallSettingsSnapshot};
 use cloak_core::firewall_demo::run_secret_firewall_demo;
 use cloak_core::gguf::parse_gguf_header_path;
+use cloak_core::gguf_scan::check_gguf_model;
+use cloak_core::job_record::{self, JobRecord};
 use cloak_core::library_archive::{IntelligenceBundle, open_archive_bytes, seal_intelligence_archive};
 use cloak_core::local_models_studio::{ConnectedAppModelSpec, ExecutionProfile, HfInspectConfig, ModelArtifact, PinnedArtifactStore, SmokeCheckRequest, inspect_hf_gguf_repo, inspect_hf_mlx_repo, inspect_local_gguf_file, inspect_local_mlx_dir, is_apple_silicon_host, run_loopback_smoke_check, search_hf_gguf_repos, search_hf_mlx_repos};
 use cloak_core::local_models_workflows::{CompareProfilesRequest, ContextInspectorInput, EscalationBuildRequest, ExtendedEvalRequest, OfflineReadinessInput, OwnedDeviceScope, StagedWorkspaceSession, apply_staged_diff, build_context_inspector_snapshot, build_owned_device_scope_from_regents_account, build_staged_diff_manifest, check_offline_readiness, compare_two_profiles, create_staged_workspace, detect_platform_isolation_posture, export_model_recipe_bundle, export_pinned_models_for_mobile_companion, import_model_recipe_bundle, narrow_owned_device_scope, prepare_cloud_escalation_bundle, run_extended_evaluation};
 use cloak_core::regents_account::RegentsAccountSummary;
 use cloak_core::mcp_firewall::{MCPFirewallEngine, MCPFirewallPolicy};
-use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_all_installed_models, scan_installed_models};
+use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, pinned_gguf_fingerprints, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_all_installed_models, scan_installed_models};
 use cloak_core::neural_pii::{NeuralPiiManager, NeuralSpanDetector};
 use cloak_core::opengradient::{OpenGradientError, OpenGradientSettlementMode, service::OpenGradientService};
 use cloak_core::orbio::{
@@ -44,7 +46,7 @@ use cloak_core::state::{DEFAULT_DOOR_PORT, SmartPrivatePreset};
 use cloak_core::storage::default_data_dir;
 use cloak_core::surplus::{SurplusChatPolicy, SurplusEip3009Transfer, SurplusPaymentResponse, SurplusPaymentScheme, SurplusPermit2Transfer, SurplusProviderCatalog, SurplusRouteObjective, SurplusTurnReceipt, SurplusX402Terms, build_surplus_chat_headers, build_surplus_model_id, eip3009_signing_digest, encode_exact_payment_signature_header, encode_permit2_payment_signature_header, filter_surplus_request_headers, is_allowed_surplus_url, permit2_signing_digest, recover_eth_signer, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path, validate_permit2_approval_cap};
 use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, taskmarket_agent_config_snippet, taskmarket_mcp_tool_definitions};
-use cloak_core::trust_bundle::{AttestationSummary, BuildPosture, ReceiptBundle, ReceiptEntry, formal_verification_catalog, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file};
+use cloak_core::trust_bundle::{AttestationSummary, BuildPosture, ReceiptBundle, ReceiptEntry, formal_verification_catalog, sha256_file_hex, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file};
 use cloak_core::vault::{VaultEntry, WalletRecoveryVault, derive_evm_address_from_key, is_valid_evm_address};
 use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, PrimeModelProfile, TargetShell};
 use cloak_door::anthropic::AnthropicBridge;
@@ -237,7 +239,7 @@ fn default_true() -> bool { true }
 pub fn dispatch(op: &str, params: Value) -> FfiResult {
     match op.split_once('.').map(|(ns, _)| ns).unwrap_or("") {
         "privacy_shield" | "firewall" | "security_profile" | "scrub_engine" => dispatch_security(op, params),
-        "vault" | "spend" | "bridge" | "surplus" | "trust_bundle" | "cloud_usage" => dispatch_funds_and_cloud(op, params),
+        "vault" | "spend" | "bridge" | "surplus" | "trust_bundle" | "job_record" | "cloud_usage" => dispatch_funds_and_cloud(op, params),
         "agents" | "mcp_firewall" | "anthropic" | "responses" | "diagnostics" => dispatch_agents_and_bridges(op, params),
         "local_ai" => dispatch_local_ai(op, params),
         "models" | "gguf" => dispatch_models(op, params),
@@ -501,6 +503,21 @@ fn dispatch_funds_and_cloud(op: &str, params: Value) -> FfiResult {
         "trust_bundle.verify_file" => val(verify_receipt_bundle_file(&ffi_params!(params; path: PathBuf).path)),
         "trust_bundle.formal_catalog" => val(formal_verification_catalog()),
         "trust_bundle.sha256_hex" => Ok(json!({ "sha256": sha256_hex(&b64_decode(&ffi_params!(params; bytes_base64: String).bytes_base64)?) })),
+
+        // ---- Job Records ----
+        "job_record.seal" => {
+            let p = ffi_params!(params; data_dir: PathBuf, record: JobRecord);
+            val(job_record::seal(&p.data_dir, &p.record).map_err(|e| FfiError::failed(e.kind(), e))?)
+        }
+        "job_record.check" => {
+            let p = ffi_params!(params; path: PathBuf, manifest_path: Option<PathBuf>);
+            let check = job_record::check_file(&p.path, p.manifest_path.as_deref()).map_err(|e| FfiError::invalid(e.to_string()))?;
+            Ok(json!({ "strength": check.word(), "keyId": check.key_id(), "sentence": check.sentence() }))
+        }
+        "job_record.key_id" => {
+            let p = ffi_params!(params; data_dir: PathBuf);
+            Ok(json!({ "keyId": job_record::record_key_id(&p.data_dir).map_err(|e| FfiError::failed(e.kind(), e))? }))
+        }
 
         // ---- Cloud Usage & Analytics ----
         "cloud_usage.estimate_tokens" => Ok(json!({ "tokens": estimate_approx_tokens(&ffi_params!(params; messages: Vec<String>).messages) })),
@@ -781,15 +798,10 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.share_sync_policy" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let mut coord = cloak_model_share::ModelDistributionCoordinator::open(&dir)
-                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            let (epoch, revoked_jobs, revoked_shares) = coord
-                .sync_policy(p.security_profile, p.offline_session_enforced)
-                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            let stopped_live = ffi_runtime().block_on(
+            let outcome = ffi_runtime().block_on(
                 cloak_model_share::runtime::global_share_runtime().sync_policy(&dir, p.security_profile, p.offline_session_enforced)
             ).map_err(|e| FfiError::new("share_sync_error", e))?;
-            Ok(json!({ "policyEpoch": epoch, "revokedJobs": revoked_jobs, "revokedShares": revoked_shares, "stoppedLive": stopped_live }))
+            Ok(json!({ "policyEpoch": outcome.policy_epoch, "revokedJobs": outcome.revoked_jobs, "revokedShares": outcome.revoked_shares, "stoppedLive": outcome.stopped_live }))
         }
         "models.openface_browse" => {
             let p = ffi_params!(default params;
@@ -883,9 +895,8 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.share_discard_staging" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, job_id: String);
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let mut coord = cloak_model_share::ModelDistributionCoordinator::open(&dir)
+            let removed = cloak_model_share::runtime::global_share_runtime().discard_staging(&dir, &p.job_id)
                 .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            let removed = coord.discard_staging(&p.job_id).map_err(|e| FfiError::new(e.code(), e.to_string()))?;
             Ok(json!({ "removed": removed }))
         }
         "models.inspect_local_torrent" => {
@@ -958,6 +969,12 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.download_progress" => { let tid = ffi_params!(params; task_id: String).task_id; let e = download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&tid).cloned().ok_or_else(|| FfiError::new("not_found", format!("download task '{tid}' not found")))?; val(e.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone()) }
         "models.download_cancel" => { let tid = ffi_params!(params; task_id: String).task_id; Ok(json!({ "cancelled": download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&tid).is_some_and(|e| { e.cancel.store(true, Ordering::Relaxed); true }) })) }
         "models.inspect_local_gguf" => { let p = ffi_params!(params; path: PathBuf, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>); val(inspect_local_gguf_file(&p.path, p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)), p.host_free_disk_bytes).map_err(|e| FfiError::failed("studio_error", e))?) }
+        "models.check_gguf" => {
+            let p = ffi_params!(params; path: PathBuf, sha256: Option<String>);
+            let trusted = pinned_gguf_fingerprints().map_err(|e| FfiError::failed("studio_error", e))?;
+            let sha256 = match p.sha256 { Some(s) => s.to_ascii_lowercase(), None => sha256_file_hex(&p.path).map_err(|e| FfiError::failed("studio_error", e))? };
+            val(check_gguf_model(&p.path, &sha256, &trusted).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
         "models.inspect_hf_repo" => {
             let p = ffi_params!(params; repo_ref: String, preferred_file: Option<String>, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool, base_url: Option<String>, bearer_token: Option<String>, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>);
             let cfg = HfInspectConfig { security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly), offline_session_enforced: p.offline_session_enforced, base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()), bearer_token: p.bearer_token, host_ram_bytes: p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)), host_free_disk_bytes: p.host_free_disk_bytes, is_apple_silicon: is_apple_silicon_host() };

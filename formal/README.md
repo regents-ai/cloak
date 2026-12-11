@@ -6,7 +6,7 @@ and filesystem state machines, checked with
 [Everystate](https://github.com/mattzcarey/everystate) (`everystate@0.4.4`, MIT, native Rust, zero JVM),
 paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 
-> **Scope honesty (`spec A19`, verified for `v0.10.7 Beta` — `2026-12-11`):** Bounded TLA+ model checking, Lean 4 protocol models, and Z3 SMT policy checks
+> **Scope honesty (`spec A19`, verified for `v0.10.8 Beta` — `2026-12-11`):** Bounded TLA+ model checking, Lean 4 protocol models, and Z3 SMT policy checks
 > verify the stated safety invariants and temporal liveness properties inside each
 > specification’s stated bounds and check recorded traces against those models. They are
 > verified in `formal/` during development/CI (alongside `scripts/check_budgets.py`,

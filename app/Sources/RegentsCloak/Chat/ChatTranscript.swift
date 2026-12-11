@@ -283,6 +283,13 @@ private struct TurnCard: View {
             case .near(let stop):
                 let row = NearStopRow(stop: stop, viaTor: chat.settings.nearTor, showSettings: showNearSettings, dismiss: dismiss)
                 if let failure = stop.signatureFailure { NearReplyVerification(rejected: failure) { row } } else { row }
+            case .phala(let stop):
+                InlineNoticeBanner(text: PhalaMode.words(for: stop, viaTor: chat.settings.tokenTor), title: "Phala", tone: .attention) {
+                    HStack(spacing: 6) {
+                        Button("Configure…") { AppDelegate.current?.showPrivateCloudSettings(.phala) }.controlSize(.small)
+                        Button("Dismiss", action: dismiss).controlSize(.small)
+                    }
+                }
             case .compat(let provider, let message, _):
                 InlineNoticeBanner(text: message, title: "\(provider) · Request Failed", tone: .attention) {
                     HStack(spacing: 6) {

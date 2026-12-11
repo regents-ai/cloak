@@ -23,7 +23,7 @@ import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAl
 import { useDictation } from "../lib/voiceCapture";
 import { getQuickstartBadgeState } from "../lib/codingAgentQuickstart";
 import {
-  BOUNDLESS_DEFAULT_MODEL, NEAR_CATALOG, NEAR_DEFAULT_MODEL, SURPLUS_CATALOG, SURPLUS_DEFAULT_MODEL,
+  BOUNDLESS_DEFAULT_MODEL, NEAR_CATALOG, NEAR_DEFAULT_MODEL, PHALA_DEFAULT_MODEL, SURPLUS_CATALOG, SURPLUS_DEFAULT_MODEL,
   boundlessRows, localModelName, nearRows, parseBoundlessModels, parseNearModels, parseSurplusModels,
   parseVeniceModels, parseZkapiModels, surplusRows, veniceDefault, veniceRows, zkapiDefault, zkapiRows,
   type BoundlessModel, type CloudRoute, type ModelRow, type NearModel, type SurplusModel, type VeniceModel, type ZkapiModel,
@@ -61,7 +61,7 @@ type ReadyReview = Extract<ChatTurnReview, { state: "ready" }>;
 const COMPAT_ROUTES = ["prime_inference", "openrouter", "engy", "deepinfra", "akashml", "chutes", "orbio_incognito", "orbio_gateway", "opengradient_private", "opengradient_verified"] as const;
 type CompatRoute = (typeof COMPAT_ROUTES)[number];
 interface ModelLists {
-  near: NearModel[] | null; venice: VeniceModel[] | null; surplus: SurplusModel[] | null; tempo: BoundlessModel[] | null; zkapi: ZkapiModel[] | null;
+  near: NearModel[] | null; phala: ModelRow[] | null; venice: VeniceModel[] | null; surplus: SurplusModel[] | null; tempo: BoundlessModel[] | null; zkapi: ZkapiModel[] | null;
   prime_inference: ModelRow[] | null; openrouter: ModelRow[] | null; engy: ModelRow[] | null; deepinfra: ModelRow[] | null; akashml: ModelRow[] | null; chutes: ModelRow[] | null;
   orbio_incognito: ModelRow[] | null; orbio_gateway: ModelRow[] | null;
   opengradient_private: ModelRow[] | null; opengradient_verified: ModelRow[] | null;
@@ -78,7 +78,7 @@ const EFFORT_ICONS: Record<ResponseEffort, typeof Zap> = { low: Zap, medium: Gau
 const VISION_HINTS = ["vision", "-vl", "vl:", "llava", "gemma-3", "gemma3", "qwen3.5", "qwen3.8", "qwen4", "inkling"];
 const PRESETS: ReadonlyArray<{ preset: SmartPrivatePreset; label: string; Icon: typeof Zap }> = [{ preset: "coding", label: "Coding", Icon: CodeXml }, { preset: "reasoning", label: "Reasoning", Icon: Brain }, { preset: "fast", label: "Quick", Icon: Zap }];
 const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = {
-  near: "NEAR TEE · Hardware-attested TEE", surplus: "Surplus · Discounted ZDR · Base USDC", tempo: "Boundless · Local rewrite · Tempo USDC.e", zkapi: "zkAPI · Unlinkable ZK proofs · Tor",
+  near: "NEAR TEE · Hardware-attested TEE", phala: "Phala · Verified TEE · Zero retention", surplus: "Surplus · Discounted ZDR · Base USDC", tempo: "Boundless · Local rewrite · Tempo USDC.e", zkapi: "zkAPI · Unlinkable ZK proofs · Tor",
   prime_inference: "Prime Inference · API key (local spend cap)", openrouter: "OpenRouter · Hard host allowlist", engy: "Engy (SN53) · ZDR / Region / TOPLOC",
   deepinfra: "DeepInfra · Direct serving host", akashml: "AkashML · Direct host (30d error-log exception)", chutes: "Chutes (SN64) · Standard HTTPS / E2EE",
   orbio_incognito: "Orbio Incognito · Attested E2EE private text", orbio_gateway: "Orbio Gateway · Standard Cloud (OAuth)",
@@ -105,6 +105,7 @@ const compatSpec = (r: CompatRoute) => ({
 });
 const CLOUD_ROUTES: Record<CloudRoute, { parse: (raw: unknown) => ModelLists[CloudRoute]; picker: (l: ModelLists, ctx: { allTiers: boolean; filter: string; nearFailed: boolean }) => ModelPicker; defaultModel: (l: ModelLists, saved: string | undefined, allTiers: boolean) => string }> = {
   near: { parse: parseNearModels, picker: (l, { nearFailed }) => { const m = l.near ?? NEAR_CATALOG; return { rows: cloudChoices("near", nearRows(m.filter((x) => !x.red))), red: cloudChoices("near", nearRows(m.filter((x) => x.red))), status: null, note: nearFailed ? "Couldn't refresh live NEAR catalog; showing verified default models." : null }; }, defaultModel: (_l, s) => s ?? NEAR_DEFAULT_MODEL },
+  phala: { parse: parseCompatModels, picker: (l) => simplePicker("phala", l.phala ?? [], "Phala models will appear when Cloak can reach Phala."), defaultModel: (_l, s) => s ?? PHALA_DEFAULT_MODEL },
   venice: { parse: parseVeniceModels, picker: (l, { allTiers }) => simplePicker("venice", veniceRows(l.venice ?? [], allTiers), "Venice models will appear when Cloak can reach Venice."), defaultModel: (l, s, all) => veniceDefault(l.venice, s, all) ?? "" },
   surplus: { parse: parseSurplusModels, picker: (l, { filter }) => { const all = l.surplus ?? SURPLUS_CATALOG, q = filter.trim().toLowerCase(); return simplePicker("surplus", surplusRows(q ? all.filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)) : all), "No Surplus models match that search."); }, defaultModel: (_l, s) => s ?? SURPLUS_DEFAULT_MODEL },
   tempo: { parse: parseBoundlessModels, picker: (l) => simplePicker("tempo", boundlessRows(l.tempo ?? []), "Set up Boundless in Cloud AI to load its model list."), defaultModel: (_l, s) => s ?? BOUNDLESS_DEFAULT_MODEL },
@@ -248,7 +249,7 @@ export function ChatView({
   const rewordingChat = history.chats.find((c) => c.rewording !== null), rewordsElsewhere = rewordsHere && rewordingChat !== undefined && rewordingChat.id !== chat.id, boxHeld = chat.unsent !== null || (rewordsHere && (rewordingChat !== undefined || !canReword));
   const [switching, setSwitching] = useState<{ to: DoorRoute; from: DoorRoute; turns: number; go: (chatId: string, fresh: boolean) => void } | null>(null);
   const [suggesting, setSuggesting] = useState(false), [suggestions, setSuggestions] = useState<SmartPrivateSuggestionDto[] | null>(null);
-  const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, surplus: null, tempo: null, zkapi: null, prime_inference: null, openrouter: null, engy: null, deepinfra: null, akashml: null, chutes: null, orbio_incognito: null, orbio_gateway: null, opengradient_private: null, opengradient_verified: null });
+  const [lists, setLists] = useState<ModelLists>({ near: null, phala: null, venice: null, surplus: null, tempo: null, zkapi: null, prime_inference: null, openrouter: null, engy: null, deepinfra: null, akashml: null, chutes: null, orbio_incognito: null, orbio_gateway: null, opengradient_private: null, opengradient_verified: null });
   const [surplusFilter, setSurplusFilter] = useState(""), [nearFailed, setNearFailed] = useState(false);
   const loads = useRef(new Map<CloudRoute, Promise<ModelLists[CloudRoute]>>()), [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null), [builtIns, setBuiltIns] = useState<GgufModelStatusDto[]>([]), [catalogMemGb, setCatalogMemGb] = useState<number | null>(null), [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set()), [dlProgress, setDlProgress] = useState<Record<string, ModelDownloadProgressEvent>>({});
   const [looking, setLooking] = useState(false), lookGen = useRef(0), [useRag, setUseRag] = useState(true), [deleting, setDeleting] = useState<string | null>(null), [focusAfterDelete, setFocusAfterDelete] = useState<{ chat: string | null } | null>(null);
@@ -300,6 +301,7 @@ export function ChatView({
     return [
       { route: "local" as DoorRoute, label: "Local AI", enabled: true, tooltip: "Answered on this PC, for free." },
       { route: "near" as DoorRoute, label: "NEAR TEE", enabled: ok("near"), tooltip: ok("near") ? "NEAR's sealed hardware, encrypted end to end." : ROUTE_OFF },
+      ...(credentialsStatus?.configuredProviders?.includes("phala") ? [{ route: "phala" as DoorRoute, label: "Phala", enabled: ok("phala"), tooltip: ok("phala") ? "Phala's checked hardware. Phala promises not to keep your messages." : ROUTE_OFF }] : []),
       { route: "venice" as DoorRoute, label: "Direct Venice", enabled: ok("venice"), tooltip: ok("venice") ? "Venice, which keeps nothing you send." : ROUTE_OFF },
       { route: "surplus" as DoorRoute, label: "Surplus", enabled: ok("surplus"), tooltip: ok("surplus") ? "Discounted zero-retention routing across 500+ models via isolated Base USDC or Surplus API key." : ROUTE_OFF },
       ...(tempoAvailable ? [{ route: "tempo" as DoorRoute, label: "Boundless", enabled: ok("tempo"), tooltip: ok("tempo") ? "Boundless, paid per prompt in USDC.e." : ROUTE_OFF }] : []),
@@ -461,6 +463,7 @@ export function ChatView({
     if (route === "local") { const srv = localServers.find((s) => s.active); return [...proj, { label: "Network", value: "Nothing leaves this PC", ok: true }, { label: "Engine", value: `${srv ? srv.kind : "Built-in model"} on this PC`, ok: true }, { label: "Library", value: ragFolders.length && useRag ? `On (${plural(ragFolders.length, "folder", "folders")})` : ragFolders.length ? "Off for this message" : "No folders added", ok: true }, { label: "Cost", value: "$0.00", ok: true }]; }
     if (route === "zkapi") return [...proj, { label: "Tier", value: "Private Cloud · Unlinkable ZK / Tor", ok: true }, { label: "Isolation", value: sealedVmIsolationDetail(state.platform), ok: true }, { label: "Anonymity", value: "One-time key, Tor and Cover Traffic always on", ok: true }, ...rewording, shield, { label: "Payments", value: sealedVmPaymentDiskLabel(state.platform), ok: true }];
     if (route === "near") return [...proj, { label: "Tier", value: "Private Cloud · Hardware TEE (E2EE)", ok: true }, { label: "Hardware", value: fw.nearRequireSignature ? "Verified, signed replies required" : "Verified", ok: true }, { label: "Transport", value: fw.nearTor ? "Over Tor" : "Direct connection", ok: true }, shield, cap];
+    if (route === "phala") return [...proj, { label: "Tier", value: "Private Cloud · Verified TEE", ok: true }, { label: "Hardware", value: "Gateway checked, signed receipts", ok: true }, { label: "Transport", value: fw.tokenTor ? "Over Tor" : "Direct connection", ok: fw.tokenTor }, ...rewording, shield, cap];
     if (isTokenRoute(route)) return [...proj, { label: "Tier", value: "Private Cloud · Zero-retention", ok: true }, { label: "Provider", value: route === "tempo" ? "Boundless, paid per prompt in USDC.e" : route === "surplus" ? `Surplus Intelligence · ${state.surplusRequireZdr !== false ? "ZDR enforced" : "standard"}` : "Venice, zero retention", ok: true }, { label: "Transport", value: fw.tokenTor ? "Over Tor" : "Direct connection", ok: fw.tokenTor }, ...rewording, shield, cap];
     return [...proj, { label: "Tier", value: "Standard Cloud (API key — remote provider sees scrubbed text)", ok: false }, { label: "Provider", value: SUGGESTED_PROVIDER[route], ok: true }, { label: "Transport", value: route === "prime_inference" && state.primeTor ? "Over Tor" : "Direct HTTPS", ok: route === "prime_inference" && Boolean(state.primeTor) }, shield, cap];
   }, [route, state, localServers, ragFolders.length, useRag, activeProject, agentChat, neverReword, reviewsRewrites]);
@@ -476,7 +479,7 @@ export function ChatView({
     catch (err) { const stopped = await cloakIpc.getManagedLlamaStatus(); setManaged(stopped); if (stopped.stop?.modelId !== builtIn.id) throw err; return stopped.stop; } finally { setStarting(null); }
   };
   const cloakNeed = useEffectEvent((sendRoute: DoorRoute, task: boolean): "start" | { stop: string | null } | null => {
-    const fw = state.firewallSnapshot, needs = routeAllowedInProfile(sendRoute, state.securityProfile) && (task || sendRoute === "zkapi" ? !cloakRunning : isTokenRoute(sendRoute) ? fw.tokenTor && !cloakRunning : sendRoute === "near" && fw.nearTor && Boolean(credentialsStatus?.hasNearKey) && phase3Status?.torState !== "running");
+    const fw = state.firewallSnapshot, needs = routeAllowedInProfile(sendRoute, state.securityProfile) && (task || sendRoute === "zkapi" ? !cloakRunning : isTokenRoute(sendRoute) ? fw.tokenTor && !cloakRunning : (sendRoute === "near" ? fw.nearTor && Boolean(credentialsStatus?.hasNearKey) : sendRoute === "phala" && fw.tokenTor && Boolean(credentialsStatus?.configuredProviders?.includes("phala"))) && phase3Status?.torState !== "running");
     return !needs ? null : cloudStop ? { stop: waitingWords(cloudStop.part, cloudStop.stop) } : "start";
   });
   const cloakFirst = async (chatId: string, sendRoute: DoorRoute, task = false): Promise<{ stop: string | null } | null> => {
@@ -505,7 +508,7 @@ export function ChatView({
         id: resp.id, role: "assistant", text: resp.reply, route: resp.route, model: resp.model, pays: resend.pays, blocked: resp.blocked, neuralPiiBlocked: resp.neuralPiiBlocked,
         degradedPrivacyReason: resp.degradedPrivacyReason ?? undefined, secretKinds: resp.secretKinds, entitiesMasked: resp.entitiesMasked, costMicroUsd: resp.costMicroUsd,
         tokens: resp.tokens ?? undefined, restoredCount: resp.restoredCount, nearSignature: resp.nearSignature ?? undefined, sentRequest: resp.sentRequest ?? undefined,
-        surplusReceipt: resp.surplusReceipt ?? undefined, usageReceipt: resp.usageReceipt ?? undefined, attestationSummary: resp.attestationSummary, citations: resp.citations,
+        surplusReceipt: resp.surplusReceipt ?? undefined, usageReceipt: resp.usageReceipt ?? undefined, phalaReceipt: resp.phalaReceipt ?? undefined, phalaProof: resp.phalaProof ?? undefined, attestationSummary: resp.attestationSummary, citations: resp.citations,
         guarantees: resp.guarantees, failure: resp.failure ? { kind: resp.failure, stopped: resp.stopped, question, resend } : undefined,
       };
       turn.answer(reply);
@@ -629,10 +632,10 @@ export function ChatView({
   const handleToggleRead = useCallback((id: string, text: string) => { toggleReading(id, text).catch((err) => setError({ chat: chat.id, text: errText(err) })); }, [chat.id]);
 
   const hasCloudSecrets = route !== "local" && state.firewallSnapshot.blockSecrets && (preview?.secretCount ?? 0) > 0;
-  const torRule: "nearTor" | "tokenTor" | null = route === "near" ? "nearTor" : isTokenRoute(route) ? "tokenTor" : null, torOn = torRule !== null && state.firewallSnapshot[torRule];
+  const torRule: "nearTor" | "tokenTor" | null = route === "near" ? "nearTor" : isTokenRoute(route) || route === "phala" ? "tokenTor" : null, torOn = torRule !== null && state.firewallSnapshot[torRule];
   const torTip = torRule === "nearTor"
     ? (torOn ? (phase3Status?.torState === "running" ? "Tor is on for NEAR, so NEAR sees a Tor address, not yours. It's slower. Click to turn it off." : "Tor is on for NEAR. Cloak starts when you send and connects through Tor. Click to go direct.") : "Tor is off for NEAR, so NEAR sees this PC's address. Click to send over Tor.")
-    : (torOn ? (cloakRunning ? `Tor is on, so ${route === "venice" ? "Venice" : route === "surplus" ? "Surplus" : "Boundless"} sees a Tor address, not yours. It's slower. Click to go direct.` : "Tor is on. Cloak starts when you send and connects through Tor. Click to go direct.") : "Tor is off, so it's faster, and the provider sees this PC's address. Click to send over Tor.");
+    : (torOn ? ((route === "phala" ? phase3Status?.torState === "running" : cloakRunning) ? `Tor is on, so ${DOOR_ROUTE_META[route].shortLabel} sees a Tor address, not yours. It's slower. Click to go direct.` : "Tor is on. Cloak starts when you send and connects through Tor. Click to go direct.") : "Tor is off, so it's faster, and the provider sees this PC's address. Click to send over Tor.");
   const threadUsage = useMemo(() => messages.reduce((acc, m) => { if (m.role === "assistant" && !m.blocked) { if (m.tokens) acc.totalTokens += m.tokens.input + m.tokens.output; if (m.costMicroUsd && m.costMicroUsd > 0) acc.costMicroUsd += m.costMicroUsd; } return acc; }, { totalTokens: 0, costMicroUsd: 0 }), [messages]);
   const hiddenCount = Math.max(0, messages.length - visibleLimit), windowedMessages = hiddenCount > 0 ? messages.slice(hiddenCount) : messages, quickstartBadge = getQuickstartBadgeState(state.completedCodingAgentQuickstart, true);
 
@@ -834,7 +837,7 @@ export function ChatView({
       </Modal>
       <ReviewDialog review={review && review.chatId === chat.id ? review.ready : null} stale={review?.stale ?? false} busy={reviewBusy} onRefresh={() => review && review.chatId === chat.id && void runReview(review.of)} onSend={() => review && review.chatId === chat.id && void runReview(review.of, review.ready.fingerprint)} onClose={() => setReview(null)} />
       <ContinueDialog source={continuing} options={continueOptions} nearKey={Boolean(credentialsStatus?.hasNearKey)} onAddNearKey={() => { setContinuing(null); onOpenPrivateCloud(); }} onContinue={continueInCloud} onClose={() => setContinuing(null)} />
-      <SentDialog key={sentFor} request={sentShown} signature={sentReply?.nearSignature} surplusReceipt={sentReply?.surplusReceipt} restoredCount={sentReply?.restoredCount} waiting={sentReply === undefined} onClose={() => setSentFor(null)} />
+      <SentDialog key={sentFor} request={sentShown} signature={sentReply?.nearSignature} surplusReceipt={sentReply?.surplusReceipt} phalaReceipt={sentReply?.phalaReceipt} phalaProof={sentReply?.phalaProof} restoredCount={sentReply?.restoredCount} waiting={sentReply === undefined} onClose={() => setSentFor(null)} />
       {modal === "projects" && <Suspense fallback={null}><ProjectsModal open state={state} ragFolders={ragFolders} onStateUpdated={onStateUpdated} onAnnounce={onAnnounce} onClose={() => setModal(null)} /></Suspense>}
       {modal === "quickstart" && <Suspense fallback={null}><CodingAgentQuickstartModal open state={state} onStateUpdated={onStateUpdated} onOpenConnectedApps={onOpenConnectedApps} onOpenLiveTraffic={onOpenLiveTraffic} onAnnounce={onAnnounce} onClose={() => setModal(null)} /></Suspense>}
     </div>
