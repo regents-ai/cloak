@@ -29,6 +29,8 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
   const filename = "chat-history.sqlite3";
   const proof = { checks: [] };
   const button = name => getPage().getByRole("button", { name, exact: true });
+  // The Settings page can show its own "Settings" link, so the rail button is found by its place.
+  const openSettings = () => getPage().locator("aside[aria-label='Primary navigation']").getByRole("button", { name: "Settings", exact: true }).click();
   const user = () => getPage().getByRole("article", { name: "Your message" });
   const replies = () => getPage().getByRole("article", { name: "Assistant reply" });
   const failed = () => getPage().getByRole("article", { name: "Failed request" });
@@ -41,7 +43,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
   const makePrompt = () => "Reference " + randomUUID() + ". Name one color in a single word.";
 
   async function checkSwitch(checked) {
-    await button("Settings").click();
+    await openSettings();
     await getPage().getByRole("switch", { name: "Save chat history", checked })
       .and(getPage().locator(":enabled")).waitFor();
   }
@@ -139,13 +141,13 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await button("Read aloud").click();
     await played(1);
     const autoRead = checked => getPage().getByRole("switch", { name: "Read replies aloud automatically", checked });
-    await button("Settings").click();
+    await openSettings();
     await autoRead(false).click();
     await autoRead(true).waitFor();
     await newLocalChat();
     await send(makePrompt());
     await played(2);
-    await button("Settings").click();
+    await openSettings();
     await autoRead(true).click();
     await autoRead(false).waitFor();
     proof.checks.push("Windows' own voice returned audible speech as a WAV file. Read aloud played a reply and finished, and with automatic reading on a new reply was played without a press.");
@@ -282,7 +284,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     proof.checks.push("With a chosen local server that does not answer, a turn shows as not answered. With the built-in model chosen again and still stopped, asking again started it and answered in place, with the question shown once.");
 
     // A chat keeps the provider it started with, so the cloud turn needs an empty chat.
-    await button("Settings").click();
+    await openSettings();
     const profiles = getPage().getByRole("radiogroup", { name: "Allowed connections" });
     const previousProfile = await profiles.getByRole("radio", { checked: true }).innerText();
     await profiles.getByRole("radio", { name: "Cloud allowed", exact: true }).click();
@@ -298,7 +300,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.equal(await sentRecord().count(), 0, "A blocked turn offered a record of something sent.");
     assert.equal(stored().chats.length, 2, "A refused turn created a saved chat.");
     assert.equal(stored().blobs.length, 4, "A refused turn was saved to chat history.");
-    await button("Settings").click();
+    await openSettings();
     await profiles.getByRole("radio", { name: previousProfile, exact: true }).click();
     await profiles.getByRole("radio", { name: previousProfile, checked: true }).waitFor();
     proof.checks.push("With saving on, the firewall blocked a synthetic private-key header before dispatch and saved neither message.");
