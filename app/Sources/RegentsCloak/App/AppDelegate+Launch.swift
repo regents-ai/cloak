@@ -1,4 +1,5 @@
 import AppKit
+import CloakAntseed
 import CloakChat
 import CloakControl
 #if DARKBLOOM
@@ -252,6 +253,7 @@ extension AppDelegate {
                 } else if AppSettings.standard.walletTermsAccepted {
                     Task { await self.madeChat?.arcMode.refresh() }
                 }
+                if let antseed = self.madeAntseedMode { Task { await antseed.enforce(allowsCloud: profile.allowsCloudIntegrations, allowsServing: profile.allowsNetworkServing) } }
                 #if DARKBLOOM
                 self.madeDarkbloomMode?.enforceSecurityProfile(allowsNetworkServing: profile.allowsNetworkServing)
                 #endif
@@ -329,6 +331,7 @@ extension AppDelegate {
         ShieldedWallet.shared.stopForQuit()
         ZcashWallet.shared.stopForQuit()
         madeChat?.keepDraft()
+        let antseedToStop = madeAntseedMode
         #if DARKBLOOM
         let darkbloomToStop = madeDarkbloomMode
         darkbloomQoSMonitor.stop(mode: madeDarkbloomMode)
@@ -339,6 +342,7 @@ extension AppDelegate {
         supervisor.quit { [server, door, logger] in
             server?.close()
             Task {
+                await antseedToStop?.stopForQuit()
                 #if DARKBLOOM
                 await darkbloomToStop?.stopNetworkServingForQuit()
                 #endif

@@ -1,4 +1,5 @@
 import AppKit
+import CloakAntseed
 import CloakChat
 import CloakControl
 #if DARKBLOOM
@@ -142,6 +143,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window
     }()
     let folderRAGWatcher = LocalFolderRAGWatcher()
+
+    var madeAntseedMode: AntseedMode?
+    var antseedMode: AntseedMode {
+        if let madeAntseedMode { return madeAntseedMode }
+        let key = "antseed.processes"
+        let mode = AntseedMode(parts: .live(
+            searchDirectories: LocalToolDetector.defaultSearchDirectories(),
+            authorize: { reason in do { try await OwnerAuth.authenticateForSigning(reason: reason, bypassGrace: true); return true } catch { return false } },
+            allowsCloud: { AppSettings.standard.securityProfile.allowsCloudIntegrations },
+            allowsServing: { AppSettings.standard.securityProfile.allowsNetworkServing },
+            localModels: {
+                await LocalServerDiscovery.discover().filter { $0.server != .darkbloomLocal }.map {
+                    AntseedLocalModel(server: $0.server.rawValue, baseURL: $0.baseURL.absoluteString.replacing(/(\/v1)?\/?$/, with: ""), model: $0.modelID)
+                }
+            },
+            openURL: { NSWorkspace.shared.open($0) },
+            loadProcesses: { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([String: AntseedProcess].self, from: $0) } ?? [:] },
+            saveProcesses: { UserDefaults.standard.set(try? JSONEncoder().encode($0), forKey: key) }
+        ))
+        madeAntseedMode = mode
+        return mode
+    }
 
     #if DARKBLOOM
     var madeDarkbloomMode: DarkbloomMode?

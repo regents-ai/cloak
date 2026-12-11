@@ -25,7 +25,6 @@ final class MainWindowSelection {
     var connectedAppsTab: ConnectedAppsTab = .apps { didSet { if connectedAppsTab != oldValue { Speed.untilDrawn("connected apps tab") } } }
     var localWorkTab: LocalWorkTab = .darkbloom {
         didSet {
-            if localWorkTab == .antseed { localWorkTab = oldValue == .antseed ? .darkbloom : oldValue; return }
             if localWorkTab != oldValue { Speed.untilDrawn("local work tab") }
         }
     }
@@ -131,6 +130,7 @@ struct MainWorkspaceView: View {
                     if let link = selection.returnLink { ReturnBreadcrumbBar(label: link.label, onReturn: followReturn, onDismiss: { selection.returnLink = nil }); Divider() }
                     AppKitPaneDeck(selection: selection.sphere, onVisibilityChange: { sphere, visible in
                         if sphere == .privateFunds { ShieldedWallet.shared.setPaneVisible(visible && settings.anonFundsTermsAccepted) }
+                        if sphere == .localWork, !visible { AppDelegate.current?.madeAntseedMode?.close() }
                         #if DARKBLOOM
                         if sphere == .localWork { if visible && selection.localWorkTab == .darkbloom { darkbloom().open() } else { AppDelegate.current?.madeDarkbloomMode?.close() } }
                         #endif
@@ -183,9 +183,9 @@ struct MainWorkspaceView: View {
                 .formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent).textSelection(.enabled).frame(maxWidth: .infinity, maxHeight: .infinity)
         case .localWork:
             #if DARKBLOOM
-            LocalWorkWorkspaceView(settings: settings, supervisor: supervisor, selection: selection, isVisible: selection.sphere == .localWork, darkbloom: darkbloom)
+            LocalWorkWorkspaceView(settings: settings, supervisor: supervisor, selection: selection, isVisible: selection.sphere == .localWork, antseed: { AppDelegate.current.antseedMode }, darkbloom: darkbloom)
             #else
-            LocalWorkWorkspaceView(settings: settings, supervisor: supervisor, selection: selection, isVisible: selection.sphere == .localWork)
+            LocalWorkWorkspaceView(settings: settings, supervisor: supervisor, selection: selection, isVisible: selection.sphere == .localWork, antseed: { AppDelegate.current.antseedMode })
             #endif
         }
     }

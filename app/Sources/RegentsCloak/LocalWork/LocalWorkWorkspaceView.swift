@@ -1,4 +1,5 @@
 import AppKit
+import CloakAntseed
 import CloakChat
 import CloakControl
 #if DARKBLOOM
@@ -7,24 +8,28 @@ import CloakDarkbloom
 import CloakFFI
 import CloakSupervisor
 import SwiftUI
-/// Top-level `Local Work` workspace uniting Darkbloom, greyed-out Antseed, and native Taskmarket.
+/// Top-level `Local Work` workspace uniting Darkbloom, Antseed, and native Taskmarket.
 struct LocalWorkWorkspaceView: View {
     let settings: AppSettings, supervisor: Supervisor; @Bindable var selection: MainWindowSelection; let isVisible: Bool
+    let antseed: @MainActor () -> AntseedMode
     #if DARKBLOOM
     let darkbloom: @MainActor () -> DarkbloomMode
     #endif
     var body: some View {
         VStack(spacing: 0) {
+            let seed = antseed()
+            let stopAntseed: (() -> Void)? = seed.servingActive ? { Task { await seed.stopSeller() } } : nil
             #if DARKBLOOM
             let db = darkbloom()
             let dbActive = db.state == .serving || db.state == .loading || db.state == .connecting
-            LocalWorkTabBar(selection: $selection.localWorkTab, stopDarkbloom: dbActive ? { db.stop() } : nil)
+            LocalWorkTabBar(selection: $selection.localWorkTab, stopDarkbloom: dbActive ? { db.stop() } : nil, stopAntseed: stopAntseed)
             #else
-            LocalWorkTabBar(selection: $selection.localWorkTab, stopDarkbloom: nil)
+            LocalWorkTabBar(selection: $selection.localWorkTab, stopDarkbloom: nil, stopAntseed: stopAntseed)
             #endif
             Group {
                 switch selection.localWorkTab {
-                case .darkbloom, .antseed:
+                case .antseed: AntseedView(mode: seed, settings: settings, isVisible: isVisible && selection.localWorkTab == .antseed)
+                case .darkbloom:
                     #if DARKBLOOM
                     DarkbloomView(mode: darkbloom(), settings: settings, embedded: true, isVisible: isVisible && selection.localWorkTab == .darkbloom)
                     #else
@@ -37,21 +42,24 @@ struct LocalWorkWorkspaceView: View {
     }
 }
 private struct LocalWorkTabBar: View {
-    @Binding var selection: LocalWorkTab; let stopDarkbloom: (() -> Void)?
+    @Binding var selection: LocalWorkTab; let stopDarkbloom: (() -> Void)?; let stopAntseed: (() -> Void)?
     @Namespace private var tabNS; @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 HStack(spacing: 3) {
                     tabButton(.darkbloom, symbol: "bolt.fill", axID: "cloak.localWork.tab.darkbloom")
-                    Button {} label: { HStack(spacing: 5) { Image(systemName: "leaf").imageScale(.small); Text(LocalWorkTab.antseed.rawValue); Text("Soon").font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 1).background(Color.secondary.opacity(0.18), in: Capsule()) }.font(.callout.weight(.medium)).padding(.horizontal, 11).padding(.vertical, 4.5).foregroundStyle(.secondary) }
-                        .buttonStyle(.plain).disabled(true).opacity(0.45).allowsHitTesting(false).focusable(false).accessibilityLabel("Antseed, coming soon, unavailable")
+                    tabButton(.antseed, symbol: "leaf.fill", axID: "cloak.localWork.tab.antseed")
                     tabButton(.taskmarket, symbol: "briefcase.fill", axID: "cloak.localWork.tab.taskmarket")
                 }.padding(3).background(Color.primary.opacity(0.055), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
                 Spacer(minLength: 8)
                 if let stopDarkbloom {
                     Button(role: .destructive, action: stopDarkbloom) { Label("Stop Darkbloom", systemImage: "stop.circle.fill") }
                         .controlSize(.small).tip("Immediately stop Darkbloom compute serving.")
+                }
+                if let stopAntseed {
+                    Button(role: .destructive, action: stopAntseed) { Label("Stop Antseed", systemImage: "stop.circle.fill") }
+                        .controlSize(.small).tip("Stop serving models on Antseed.")
                 }
                 NetworkTrafficSigil()
             }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity).background(.bar)
