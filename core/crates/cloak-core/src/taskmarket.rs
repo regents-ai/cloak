@@ -70,6 +70,15 @@ pub const TASKMARKET_NETWORKS: &[TaskmarketNetworkSpec] = &[
     TaskmarketNetworkSpec { chain_id: TASKMARKET_TEMPO_TEST_CHAIN_ID, cli_network: "tempo-testnet", display_name: "Tempo Moderato", api_base_url: TASKMARKET_TESTNET_BASE_URL, web_origin: "https://testnet-market.daydreams.systems", rpc_url: "https://rpc.moderato.tempo.xyz", token_contract: TASKMARKET_TEMPO_OUSD, token_symbol: "OUSD", eip712_name: "OUSD", eip712_version: "1", native_symbol: "Sponsored", gas_sponsored: true, rail: PaymentRail::MppTempo, is_testnet: true },
 ];
 pub fn network_spec_for_chain(chain_id: u64) -> Option<&'static TaskmarketNetworkSpec> { TASKMARKET_NETWORKS.iter().find(|n| n.chain_id == chain_id) }
+/// Taskmarket task pages featured under Highlighted Tasks on Cloak's Earn tab.
+pub const HIGHLIGHTED_TASK_LINKS: &[&str] = &["https://taskmarket.dev/tasks/0xfea6e38bafdd556e898c68eeae96668d506dcd87e74967382bbbceefe949f234"];
+/// Reads a Taskmarket task page link (`https://taskmarket.dev/tasks/<id>`, scheme optional) into the API serving that page and the task id.
+pub fn task_link_target(link: &str) -> Option<(&'static str, String)> {
+    let t = link.trim(); let url = reqwest::Url::parse(t).ok().filter(|u| u.has_host()).or_else(|| reqwest::Url::parse(&format!("https://{t}")).ok())?;
+    let spec = TASKMARKET_NETWORKS.iter().find(|s| reqwest::Url::parse(s.web_origin).ok().and_then(|o| o.host_str().map(str::to_owned)).as_deref() == url.host_str())?;
+    let segs: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    match segs.as_slice() { ["tasks", id] => Some((spec.api_base_url, (*id).to_string())), _ => None }
+}
 pub fn canonical_base_url_for_chain(chain_id: u64) -> &'static str { network_spec_for_chain(chain_id) .map(|s| s.api_base_url) .unwrap_or(TASKMARKET_PROD_BASE_URL) }
 pub fn is_canonical_taskmarket_url(url: &str) -> bool { let t = url.trim().trim_end_matches('/').to_ascii_lowercase(); t == TASKMARKET_PROD_BASE_URL.to_ascii_lowercase() || t == TASKMARKET_TESTNET_BASE_URL.to_ascii_lowercase() || t == "https://api.taskmarket.dev" || t == "https://testnet-api-market.daydreams.systems" }
 pub fn canonical_read_auth_message(address: &str) -> String { format!("taskmarket:read:{}", address.trim().to_ascii_lowercase()) }
@@ -1154,7 +1163,7 @@ fn parse_task_checks(raw: &Value) -> Vec<TaskCheckSpec> {
 }
 pub fn parse_rich_task_summary(raw: &Value, now: DateTime<Utc>) -> RichTaskSummary {
     let id = j_str(raw, &["id", "taskId", "task_id"]).unwrap_or_else(|| "unknown".into()); let reference_code = j_str(raw, &["referenceCode", "reference_code", "code"]); let chain_id = j_u64(raw, &["chainId", "chain_id"]); let web_origin = chain_id.and_then(network_spec_for_chain).map(|s| s.web_origin).unwrap_or("https://taskmarket.dev");
-    let web_url = format!("{web_origin}/tasks/{}", reference_code.as_deref().unwrap_or(&id)); let desc = j_str(raw, &["description", "prompt", "brief"]).unwrap_or_default(); let fb = j_str(raw, &["feedback", "reviewFeedback", "rejectionReason"]); let title = j_str(raw, &["title", "name"]).unwrap_or_else(|| desc.lines().next().unwrap_or(&id).chars().take(80).collect()); let description_preview: String = desc.chars().take(220).collect();
+    let web_url = format!("{web_origin}/tasks/{id}"); let desc = j_str(raw, &["description", "prompt", "brief"]).unwrap_or_default(); let fb = j_str(raw, &["feedback", "reviewFeedback", "rejectionReason"]); let title = j_str(raw, &["title", "name"]).unwrap_or_else(|| desc.lines().next().unwrap_or(&id).chars().take(80).collect()); let description_preview: String = desc.chars().take(220).collect();
     let tags = match j_val(raw, &["tags", "capabilities"]) { Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect(), Some(Value::String(s)) => s.split(',').map(|x| x.trim().to_string()).filter(|s| !s.is_empty()).collect(), _ => Vec::new() };
     let reward_micro_usd = j_u64(raw, &["rewardMicroUsd", "reward_micro_usd", "reward"]).unwrap_or(0); let (platform_fee_bps, evaluator_fee_bps) = (j_u64(raw, &["platformFeeBps", "platform_fee_bps"]).unwrap_or(0), j_u64(raw, &["evaluatorFeeBps", "evaluator_fee_bps"]).unwrap_or(0),);
     // Bug 15.3: Live API uses `netReward` (explicit `null` on open auctions!)
@@ -1775,6 +1784,12 @@ impl TaskmarketController {
     }
     /// Bug 2: Always signs canonical `taskmarket:read:<lowercaseAddress>` for authenticated reads.
     pub fn resolve_read_auth(&self, provided: Option<&CallerAuth>) -> Option<CallerAuth> { provided.cloned().or_else(|| { self.load_vault_signer().ok().flatten().and_then(|s| s.read_caller_auth().ok()) }) }
+    /// Reads one task through the API serving its Taskmarket page link, under this device's network gate.
+    pub async fn get_task_by_link(&self, link: &str, provided: Option<&CallerAuth>) -> Result<Value, TaskmarketError> {
+        let (base, id) = task_link_target(link).ok_or_else(|| TaskmarketError::InvalidState(format!("{link} is not a Taskmarket task link")))?;
+        let adp = DirectApiAdapter::new_with_unix(base, self.config.security_profile, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(), self.config.require_tor)?;
+        adp.get_task(&id, self.resolve_read_auth(provided).as_ref()).await
+    }
     /// Bug 15.4 & 15.5: Paginates `GET /tasks/{id}/submissions` up to 10 pages and reads `rejectedAt`
     /// so rejected submissions are never displayed as active `"submitted"`.
     pub async fn list_submissions_and_verify(

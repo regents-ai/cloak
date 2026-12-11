@@ -933,3 +933,14 @@ fn wave3_lora_flywheel_compute_arbiter_economy_router_dead_ends_and_scout_alerts
     assert!(ctrl.dismiss_scout_alert(&a1.alert_id).unwrap());
     assert!(ctrl.snapshot().scout_alerts.iter().find(|x| x.alert_id == a1.alert_id).unwrap().dismissed);
 }
+#[test]
+fn task_links_resolve_to_the_api_serving_their_page() {
+    let id = "0xfea6e38bafdd556e898c68eeae96668d506dcd87e74967382bbbceefe949f234";
+    assert_eq!(task_link_target(&format!("https://taskmarket.dev/tasks/{id}?published=1")), Some((TASKMARKET_PROD_BASE_URL, id.to_string())));
+    assert_eq!(task_link_target(&format!(" taskmarket.dev/tasks/{id}/ ")), Some((TASKMARKET_PROD_BASE_URL, id.to_string())));
+    assert_eq!(task_link_target("https://testnet-market.daydreams.systems/tasks/0xabc"), Some((TASKMARKET_TESTNET_BASE_URL, "0xabc".to_string())));
+    for not_a_task in ["https://example.com/tasks/0xabc", "https://taskmarket.dev/tasks", "https://taskmarket.dev/tasks/0xabc/submissions", "ethpq"] { assert_eq!(task_link_target(not_a_task), None, "{not_a_task}"); }
+    for link in HIGHLIGHTED_TASK_LINKS { assert!(task_link_target(link).is_some(), "{link}"); }
+    let summary = parse_rich_task_summary(&json!({"id": id, "referenceCode": "TSK-PDMMJNBX", "chainId": TASKMARKET_TEMPO_CHAIN_ID}), Utc::now());
+    assert_eq!(summary.settlement.web_url, format!("https://taskmarket.dev/tasks/{id}"));
+}
