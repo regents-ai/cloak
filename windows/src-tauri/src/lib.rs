@@ -3240,6 +3240,8 @@ enum TaskmarketCmd {
     VerifyWithdrawal { chain_id: u64, server_reported: Option<String>, caller_auth: Option<cloak_core::CallerAuth> },
     BrowseTasks { #[serde(default)] filter: cloak_core::TaskFilter, caller_auth: Option<cloak_core::CallerAuth> },
     GetTask { task_id: String, caller_auth: Option<cloak_core::CallerAuth> },
+    GetTaskLink { link: String, caller_auth: Option<cloak_core::CallerAuth> },
+    HighlightedTasks { caller_auth: Option<cloak_core::CallerAuth> },
     ListSubmissions { task_id: String, caller_auth: Option<cloak_core::CallerAuth> },
     GetSubmissionManifest { task_id: String, submission_id: String, caller_auth: Option<cloak_core::CallerAuth> },
     WalletBalance { chain_id: Option<u64>, wallet_address: Option<String>, rpc_url: Option<String> },
@@ -3322,6 +3324,18 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
         TaskmarketCmd::GetTask { task_id, caller_auth } => {
             let eff = c.resolve_read_auth(caller_auth.as_ref());
             tm_val(cloak_core::parse_rich_task_detail(&c.build_adapter(0)?.get_task(&task_id, eff.as_ref()).await?, Utc::now()))
+        }
+        TaskmarketCmd::GetTaskLink { link, caller_auth } => {
+            let raw = c.get_task_by_link(&link, caller_auth.as_ref()).await?;
+            tm_val(cloak_core::parse_rich_task_detail(&raw, Utc::now()))
+        }
+        TaskmarketCmd::HighlightedTasks { caller_auth } => {
+            let mut tasks = Vec::new();
+            for link in cloak_core::taskmarket::HIGHLIGHTED_TASK_LINKS {
+                let raw = c.get_task_by_link(link, caller_auth.as_ref()).await?;
+                tasks.push(cloak_core::parse_rich_task_detail(&raw, Utc::now()).summary);
+            }
+            Ok(json!({ "tasks": tasks }))
         }
         TaskmarketCmd::ListSubmissions { task_id, caller_auth } => Ok(c.list_submissions_and_verify(&task_id, caller_auth.as_ref()).await?),
         TaskmarketCmd::GetSubmissionManifest { task_id, submission_id, caller_auth } => Ok(c.inspect_submission_manifest(&task_id, &submission_id, caller_auth.as_ref()).await?),
