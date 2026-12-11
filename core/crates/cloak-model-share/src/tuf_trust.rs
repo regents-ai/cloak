@@ -1,6 +1,8 @@
-//! TUF-compliant metadata verification (`TR-01`..`TR-05`):
+//! TUF-style metadata verification (`TR-01`..`TR-05`):
 //! threshold Ed25519 Root/Timestamp/Snapshot/Targets verification, key rotation,
 //! retired zero-seed key denylist, durable atomic version floors, and separate revocation policy.
+//! The roles follow TUF, but the encoding and signing domain are Cloak's own: this is not
+//! wire-compatible with the TUF specification and has not been run against its conformance suite.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;

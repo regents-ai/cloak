@@ -48,6 +48,8 @@ pub enum CoordinatorError {
     CorruptJournal(String),
     #[error("StorageIo: {0}")]
     StorageIo(String),
+    #[error("OwnedElsewhere: {0}")]
+    OwnedElsewhere(String),
 }
 
 impl CoordinatorError {
@@ -63,6 +65,7 @@ impl CoordinatorError {
             Self::NotFound(_) => "NotFound",
             Self::CorruptJournal(_) => "CorruptJournal",
             Self::StorageIo(_) => "StorageIo",
+            Self::OwnedElsewhere(_) => "OwnedElsewhere",
         }
     }
 }
@@ -252,6 +255,36 @@ pub struct ModelDistributionCoordinator {
     root: PathBuf,
     boot_session_id: String,
     pub journal: CoordinatorJournal,
+    /// Exclusive lock on `state/owner.lock`, held for the coordinator's lifetime: one owner per data directory.
+    _owner_lock: fs::File,
+}
+
+/// Takes the cross-process owner lock without waiting.
+// `File::try_lock` is Rust 1.89; the workspace already needs a newer toolchain than its declared 1.85.
+#[allow(clippy::incompatible_msrv)]
+fn lock_owner_file(path: &Path) -> Result<fs::File, CoordinatorError> {
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)
+        .map_err(|e| CoordinatorError::StorageIo(e.to_string()))?;
+    file.try_lock().map_err(|e| match e {
+        fs::TryLockError::WouldBlock => CoordinatorError::OwnedElsewhere("model sharing is in use by another Cloak process".into()),
+        fs::TryLockError::Error(e) => CoordinatorError::StorageIo(e.to_string()),
+    })?;
+    set_owner_only_file_permissions(path).map_err(|e| CoordinatorError::StorageIo(e.to_string()))?;
+    Ok(file)
+}
+
+fn load_journal(path: &Path) -> Result<CoordinatorJournal, CoordinatorError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CoordinatorJournal::default()),
+        Err(e) => return Err(CoordinatorError::CorruptJournal(e.to_string())),
+    };
+    let parsed: CoordinatorJournal = serde_json::from_slice(&bytes)
+        .map_err(|e| CoordinatorError::CorruptJournal(format!("failed parsing authority journal: {e}")))?;
+    if parsed.schema_version != 1 {
+        return Err(CoordinatorError::CorruptJournal(format!("unsupported journal schema_version {}", parsed.schema_version)));
+    }
+    Ok(parsed)
 }
 
 fn short_slug(id: &str) -> String {
@@ -306,26 +339,23 @@ fn link_or_copy_owned(src: &Path, dst: &Path) -> Result<(), CoordinatorError> {
 }
 
 impl ModelDistributionCoordinator {
+    /// Becomes the single owner of `data_dir` (fails with `OwnedElsewhere` while another owner holds
+    /// it) and recovers whatever the previous owner left in flight.
     pub fn open(data_dir: &Path) -> Result<Self, CoordinatorError> {
         let root = data_dir.join("model-share");
         for sub in ["staging", "payloads", "metainfo", "runtime-views", "state"] {
             make_owner_only_dir(&root.join(sub)).map_err(|e| CoordinatorError::StorageIo(e.to_string()))?;
         }
-        let jpath = root.join("state/journal.json");
-        let journal = if jpath.is_file() {
-            let bytes = fs::read(&jpath).map_err(|e| CoordinatorError::CorruptJournal(e.to_string()))?;
-            let parsed: CoordinatorJournal = serde_json::from_slice(&bytes)
-                .map_err(|e| CoordinatorError::CorruptJournal(format!("failed parsing authority journal: {e}")))?;
-            if parsed.schema_version != 1 {
-                return Err(CoordinatorError::CorruptJournal(format!("unsupported journal schema_version {}", parsed.schema_version)));
-            }
-            parsed
-        } else {
-            CoordinatorJournal::default()
-        };
-        let mut coord = Self { root, boot_session_id: format!("boot-{}", Uuid::new_v4()), journal };
-        coord.reconcile_on_startup()?;
+        let owner_lock = lock_owner_file(&root.join("state/owner.lock"))?;
+        let journal = load_journal(&root.join("state/journal.json"))?;
+        let mut coord = Self { root, boot_session_id: format!("boot-{}", Uuid::new_v4()), journal, _owner_lock: owner_lock };
+        coord.recover_after_restart()?;
         Ok(coord)
+    }
+
+    /// Reads the journal without taking ownership: no lock, no directory creation, no writes.
+    pub fn read_journal(data_dir: &Path) -> Result<CoordinatorJournal, CoordinatorError> {
+        load_journal(&data_dir.join("model-share/state/journal.json"))
     }
 
     pub fn root_dir(&self) -> &Path { &self.root }
@@ -347,7 +377,8 @@ impl ModelDistributionCoordinator {
     }
 
     /// Reconciles transient leases, interrupted transactions, and in-flight jobs after restart (`STORE-02`, `STORE-03`, `STORE-04`).
-    pub fn reconcile_on_startup(&mut self) -> Result<(), CoordinatorError> {
+    /// Runs only from `open`, under the owner lock, so everything in flight belongs to a previous owner that is gone.
+    fn recover_after_restart(&mut self) -> Result<(), CoordinatorError> {
         let current_boot = self.boot_session_id.clone();
         let mut changed = false;
         // Release stale transient leases from dead boots while ALWAYS preserving persistent InstallPin leases.
@@ -404,7 +435,11 @@ impl ModelDistributionCoordinator {
 
     /// Updates effective SecurityProfile/Offline policy, bumps monotonic `policy_epoch`,
     /// and revokes any incompatible active jobs or sharing sessions (`AUTH-04`, `NET-02`).
+    /// An unchanged policy keeps the current epoch, so in-flight jobs stay valid.
     pub fn sync_policy(&mut self, profile: SecurityProfile, offline_session_enforced: bool) -> Result<(u64, Vec<String>, Vec<String>), CoordinatorError> {
+        if profile == self.journal.security_profile && offline_session_enforced == self.journal.offline_session_enforced {
+            return Ok((self.journal.policy_epoch, Vec::new(), Vec::new()));
+        }
         self.journal.security_profile = profile;
         self.journal.offline_session_enforced = offline_session_enforced;
         self.journal.policy_epoch = self.journal.policy_epoch.saturating_add(1);
@@ -948,7 +983,8 @@ mod tests {
             fs::write(job.staging_dir.join("weights.gguf"), &weights).unwrap();
             fs::write(job.staging_dir.join("LICENSE"), &notice).unwrap();
             assert!(c.commit_staged_job_with_crash_hook(&job.job_id, &art, &binding, &torrent, None, Some(cp)).is_err());
-            // Reopen after crash -> must reconcile cleanly, zero committed installs, zero false Ready!
+            // The crashed owner is gone; reopen must reconcile cleanly, zero committed installs, zero false Ready!
+            drop(c);
             let reopened = ModelDistributionCoordinator::open(tmp.path()).unwrap();
             assert!(reopened.journal.installs.is_empty(), "crash at {cp:?} must NOT leave a committed install");
             assert!(reopened.journal.pending_txs.is_empty());
@@ -1007,6 +1043,71 @@ mod tests {
         c.release_runtime_lease(&inst.install_id).unwrap();
         assert!(c.remove_install(&inst.install_id).unwrap());
         assert!(!inst.payload_dir.exists() && !inst.runtime_view_dir.exists());
+    }
+
+    fn owner_with_https_job(dir: &Path) -> (ModelDistributionCoordinator, TransferJobRecord) {
+        let (_, _, _, art, binding, rights) = fixture();
+        let mut owner = ModelDistributionCoordinator::open(dir).unwrap();
+        owner.sync_policy(SecurityProfile::PrivateCloud, false).unwrap();
+        let plan = owner.plan_install(&art, &binding, Some(&rights), TrustBadge::RegentsCurated, None, true).unwrap();
+        let job = owner.start_install_job("https-job", &plan, ModelTransferSource::HttpsProvisioning, 100 << 20, true, 3600).unwrap();
+        (owner, job)
+    }
+
+    #[test]
+    fn status_reads_never_disturb_a_running_download_and_completion_commits() {
+        let (weights, notice, torrent, art, binding, _) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut owner, job) = owner_with_https_job(tmp.path());
+        fs::write(job.staging_dir.join("weights.gguf"), &weights).unwrap();
+        fs::write(job.staging_dir.join("LICENSE"), &notice).unwrap();
+        let journal_path = tmp.path().join("model-share/state/journal.json");
+        let before = fs::read(&journal_path).unwrap();
+
+        for _ in 0..3 {
+            let seen = ModelDistributionCoordinator::read_journal(tmp.path()).unwrap();
+            assert_eq!(seen.jobs[&job.job_id].phase, TransferJobPhase::Downloading);
+            assert!(seen.leases.contains_key(&format!("lease-job-{}", job.job_id)));
+        }
+        assert_eq!(fs::read(&journal_path).unwrap(), before, "reading status must not write the journal");
+        assert!(matches!(ModelDistributionCoordinator::open(tmp.path()), Err(CoordinatorError::OwnedElsewhere(_))));
+
+        let inst = owner.commit_staged_job(&job.job_id, &art, &binding, &torrent, None).unwrap();
+        let after = ModelDistributionCoordinator::read_journal(tmp.path()).unwrap();
+        assert_eq!(after.jobs[&job.job_id].phase, TransferJobPhase::Completed);
+        assert!(after.installs.contains_key(&inst.install_id));
+    }
+
+    #[test]
+    fn recovery_runs_only_after_the_previous_owner_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (owner, job) = owner_with_https_job(tmp.path());
+        drop(owner);
+        let next = ModelDistributionCoordinator::open(tmp.path()).unwrap();
+        assert_eq!(next.journal.jobs[&job.job_id].phase, TransferJobPhase::Paused);
+        assert!(!next.journal.leases.contains_key(&format!("lease-job-{}", job.job_id)));
+    }
+
+    #[test]
+    fn unchanged_policy_keeps_the_epoch() {
+        let (_, _, _, art, binding, rights) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = ModelDistributionCoordinator::open(tmp.path()).unwrap();
+        let (epoch, _, _) = c.sync_policy(SecurityProfile::PrivateCloud, false).unwrap();
+        let plan = c.plan_install(&art, &binding, Some(&rights), TrustBadge::RegentsCurated, None, true).unwrap();
+        assert_eq!(c.sync_policy(SecurityProfile::PrivateCloud, false).unwrap(), (epoch, vec![], vec![]));
+        assert_eq!(c.journal.policy_epoch, epoch);
+        let job = c.start_install_job("before-resync", &plan, ModelTransferSource::HttpsProvisioning, 100 << 20, true, 3600).unwrap();
+
+        let (bumped, _, _) = c.sync_policy(SecurityProfile::LocalOnly, false).unwrap();
+        assert_eq!(bumped, epoch + 1);
+        c.cancel_job(&job.job_id).unwrap();
+        assert!(matches!(
+            c.start_install_job("stale", &plan, ModelTransferSource::HttpsProvisioning, 100 << 20, true, 3600),
+            Err(CoordinatorError::PolicyRevoked(_))
+        ));
+        let fresh = c.plan_install(&art, &binding, Some(&rights), TrustBadge::RegentsCurated, None, true).unwrap();
+        assert!(c.start_install_job("fresh", &fresh, ModelTransferSource::HttpsProvisioning, 100 << 20, true, 3600).is_ok());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

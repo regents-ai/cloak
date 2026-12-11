@@ -781,15 +781,10 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.share_sync_policy" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let mut coord = cloak_model_share::ModelDistributionCoordinator::open(&dir)
-                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            let (epoch, revoked_jobs, revoked_shares) = coord
-                .sync_policy(p.security_profile, p.offline_session_enforced)
-                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            let stopped_live = ffi_runtime().block_on(
+            let outcome = ffi_runtime().block_on(
                 cloak_model_share::runtime::global_share_runtime().sync_policy(&dir, p.security_profile, p.offline_session_enforced)
             ).map_err(|e| FfiError::new("share_sync_error", e))?;
-            Ok(json!({ "policyEpoch": epoch, "revokedJobs": revoked_jobs, "revokedShares": revoked_shares, "stoppedLive": stopped_live }))
+            Ok(json!({ "policyEpoch": outcome.policy_epoch, "revokedJobs": outcome.revoked_jobs, "revokedShares": outcome.revoked_shares, "stoppedLive": outcome.stopped_live }))
         }
         "models.openface_browse" => {
             let p = ffi_params!(default params;
@@ -883,9 +878,8 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.share_discard_staging" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, job_id: String);
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let mut coord = cloak_model_share::ModelDistributionCoordinator::open(&dir)
+            let removed = cloak_model_share::runtime::global_share_runtime().discard_staging(&dir, &p.job_id)
                 .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            let removed = coord.discard_staging(&p.job_id).map_err(|e| FfiError::new(e.code(), e.to_string()))?;
             Ok(json!({ "removed": removed }))
         }
         "models.inspect_local_torrent" => {

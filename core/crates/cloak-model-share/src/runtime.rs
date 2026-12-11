@@ -3,6 +3,7 @@
 //! and separately authorized read-only swarm seeding with `<= 2s` policy revocation.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -20,11 +21,11 @@ use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use crate::coordinator::{
-    CommittedInstallRecord, CoordinatorJournal, ModelDistributionCoordinator,
+    CommittedInstallRecord, CoordinatorError, CoordinatorJournal, ModelDistributionCoordinator,
 };
 use crate::openface::{
     OPENFACE_DEFAULT_TRACKERS, OpenFaceCatalogEntry, OpenFaceManifest, OpenFaceSecurityAudit,
-    build_verified_package_from_parts, collect_local_dir_for_packing,
+    OpenFaceVerifiedPackage, build_verified_package_from_parts, collect_local_dir_for_packing,
     fetch_openface_verified_package, pack_openface_hybrid_files,
 };
 use crate::sandbox::{WorkerSandboxPosture, probe_worker_sandbox_posture};
@@ -73,6 +74,15 @@ pub struct ShareRuntimeSnapshot {
     pub worker_binary_available: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicySyncOutcome {
+    pub policy_epoch: u64,
+    pub revoked_jobs: Vec<String>,
+    pub revoked_shares: Vec<String>,
+    pub stopped_live: usize,
+}
+
 struct ManagedHandle {
     cancel: Arc<AtomicBool>,
     worker: Arc<AsyncMutex<Option<WorkerClientHandle>>>,
@@ -82,7 +92,8 @@ struct ManagedHandle {
 pub struct ShareRuntimeManager {
     statuses: Mutex<BTreeMap<String, LiveTransferStatus>>,
     handles: Mutex<BTreeMap<String, ManagedHandle>>,
-    reconciled_once: AtomicBool,
+    /// The long-lived coordinator owning each data directory this process has touched.
+    coordinators: Mutex<BTreeMap<PathBuf, ModelDistributionCoordinator>>,
 }
 
 static GLOBAL_SHARE_RUNTIME: OnceLock<Arc<ShareRuntimeManager>> = OnceLock::new();
@@ -133,13 +144,59 @@ fn default_idle_arbiter(upload_cap_bps: Option<u64>) -> cloak_core::ComputeArbit
     })
 }
 
-impl ShareRuntimeManager {
-    fn open_coordinator(&self, data_dir: &Path) -> Result<ModelDistributionCoordinator, String> {
-        let mut coord = ModelDistributionCoordinator::open(data_dir).map_err(|e| e.to_string())?;
-        if !self.reconciled_once.swap(true, Ordering::SeqCst) {
-            let _ = coord.reconcile_on_startup();
+/// Records in the journal that one transfer (`target_id`) or every transfer has stopped:
+/// its share session ends and its seed lease is released.
+fn settle_stopped(coord: &mut ModelDistributionCoordinator, target_id: Option<&str>) {
+    let share_ids: Vec<String> = coord.journal.shares.keys().cloned().collect();
+    for sid in share_ids {
+        if target_id.is_none() || target_id == Some(sid.as_str()) {
+            let _ = coord.stop_share(&sid);
         }
-        Ok(coord)
+    }
+    if let Some(id) = target_id {
+        let _ = coord.release_seed_lease(id);
+    } else {
+        let lease_ids: Vec<String> = coord.journal.leases.iter()
+            .filter(|(_, l)| l.kind == crate::coordinator::LeaseKind::ActiveSeed)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for lid in lease_ids {
+            if let Some(sid) = lid.strip_prefix("lease-seed-") {
+                let _ = coord.release_seed_lease(sid);
+            }
+        }
+    }
+}
+
+impl ShareRuntimeManager {
+    /// Runs `f` on this process's owner of `data_dir`, becoming the owner on first use.
+    /// `f` is synchronous, so the map lock is never held across an `.await`.
+    fn with_coordinator<T>(
+        &self,
+        data_dir: &Path,
+        f: impl FnOnce(&mut ModelDistributionCoordinator) -> Result<T, CoordinatorError>,
+    ) -> Result<T, CoordinatorError> {
+        let mut owners = self.coordinators.lock().unwrap_or_else(|e| e.into_inner());
+        let coord = match owners.entry(data_dir.to_path_buf()) {
+            Entry::Occupied(owner) => owner.into_mut(),
+            Entry::Vacant(slot) => slot.insert(ModelDistributionCoordinator::open(data_dir)?),
+        };
+        f(coord)
+    }
+
+    /// Commits a verified, fully staged package, records its metadata, and writes the
+    /// ModelTorrent compat sidecar in `metainfo/` (never inside the runtime view).
+    fn commit_verified_package(&self, data_dir: &Path, job_id: &str, pkg: &OpenFaceVerifiedPackage) -> Result<CommittedInstallRecord, String> {
+        let inst = self.with_coordinator(data_dir, |coord| {
+            let inst = coord.commit_staged_job(job_id, &pkg.artifact, &pkg.binding, &pkg.torrent_bytes, None)?;
+            let _ = coord.set_install_metadata(&inst.install_id, Some(pkg.audited.repo_id.clone()), pkg.audited.license.clone());
+            Ok(inst)
+        }).map_err(|e| e.to_string())?;
+        let compat_path = data_dir.join("model-share/metainfo").join(format!("{}.modeltorrent.json", inst.install_id));
+        if let Ok(bytes) = serde_json::to_vec_pretty(&pkg.compat_manifest) {
+            let _ = cloak_core::storage::write_owner_only_atomically(&compat_path, &bytes);
+        }
+        Ok(inst)
     }
 
     /// Zero-disk in-memory flags for 1 Hz `NetworkTrafficMonitor` policy classification (`SM-02`).
@@ -160,9 +217,20 @@ impl ShareRuntimeManager {
         (https, p2p_dl, p2p_seed)
     }
 
+    /// Reads status from the journal on disk. Becomes the owner first when nobody owns `data_dir`;
+    /// never waits behind a running commit and never writes while an owner exists.
     pub fn snapshot(&self, data_dir: &Path) -> Result<ShareRuntimeSnapshot, String> {
-        let mut coord = self.open_coordinator(data_dir)?;
-        for (id, inst) in &mut coord.journal.installs {
+        if let Ok(mut owners) = self.coordinators.try_lock()
+            && !owners.contains_key(data_dir)
+        {
+            match ModelDistributionCoordinator::open(data_dir) {
+                Ok(coord) => { owners.insert(data_dir.to_path_buf(), coord); }
+                Err(CoordinatorError::OwnedElsewhere(_)) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        let mut journal = ModelDistributionCoordinator::read_journal(data_dir).map_err(|e| e.to_string())?;
+        for (id, inst) in &mut journal.installs {
             if inst.repo_id.is_none() || inst.license_spdx.is_none() {
                 let compat_path = data_dir.join("model-share/metainfo").join(format!("{id}.modeltorrent.json"));
                 if let Ok(raw) = fs::read(&compat_path)
@@ -179,7 +247,7 @@ impl ShareRuntimeManager {
         Ok(ShareRuntimeSnapshot {
             posture: probe_worker_sandbox_posture(),
             capabilities: RqbitTransport::capabilities(),
-            coordinator: coord.journal,
+            coordinator: journal,
             live_transfers,
             worker_binary_available,
         })
@@ -243,21 +311,18 @@ impl ShareRuntimeManager {
         .await
         .map_err(|e| e.to_string())?;
 
-        let mut coord = self.open_coordinator(&data_dir)?;
-        coord.sync_policy(profile, offline_session_enforced).map_err(|e| e.to_string())?;
         if let Ok(map) = self.statuses.lock()
             && map.values().any(|s| (s.kind == "download-https" || s.kind == "download-p2p") && is_active_phase(&s.phase) && s.infohash_v1 == pkg.audited.infohash_v1)
         {
             return Err(format!("A download for '{}' is already in progress.", pkg.audited.repo_id));
         }
-        let plan = coord
-            .plan_install(&pkg.artifact, &pkg.binding, Some(&pkg.rights), pkg.audited.trust_badge, None, posture.p2p_allowed())
-            .map_err(|e| e.to_string())?;
-        let avail_bytes = available_volume_bytes(&data_dir).unwrap_or(plan.required_reservation_bytes.saturating_add(1 << 30));
-        let idem = format!("openface-{}-{}-{}", pkg.audited.infohash_v1, if use_p2p { "p2p" } else { "https" }, Uuid::new_v4().simple());
-        let job = coord
-            .start_install_job(&idem, &plan, source, avail_bytes, explicit_p2p_consent, 4 * 3600)
-            .map_err(|e| e.to_string())?;
+        let job = self.with_coordinator(&data_dir, |coord| {
+            coord.sync_policy(profile, offline_session_enforced)?;
+            let plan = coord.plan_install(&pkg.artifact, &pkg.binding, Some(&pkg.rights), pkg.audited.trust_badge, None, posture.p2p_allowed())?;
+            let avail_bytes = available_volume_bytes(&data_dir).unwrap_or(plan.required_reservation_bytes.saturating_add(1 << 30));
+            let idem = format!("openface-{}-{}-{}", pkg.audited.infohash_v1, if use_p2p { "p2p" } else { "https" }, Uuid::new_v4().simple());
+            coord.start_install_job(&idem, &plan, source, avail_bytes, explicit_p2p_consent, 4 * 3600)
+        }).map_err(|e| e.to_string())?;
 
         let status = LiveTransferStatus {
             id: job.job_id.clone(),
@@ -303,9 +368,7 @@ impl ShareRuntimeManager {
                     s.live_peers = 0;
                 }),
                 Err(err) => {
-                    if let Ok(mut c) = ModelDistributionCoordinator::open(&data_dir) {
-                        let _ = c.cancel_job(&job_id);
-                    }
+                    let _ = mgr.with_coordinator(&data_dir, |c| c.cancel_job(&job_id));
                     let was_cancelled = cancel.load(Ordering::SeqCst);
                     mgr.update_status(&job_id, |s| {
                         s.phase = if was_cancelled { "stopped".into() } else { "failed".into() };
@@ -326,7 +389,7 @@ impl ShareRuntimeManager {
         data_dir: &Path,
         job_id: &str,
         staging_dir: &Path,
-        pkg: &crate::openface::OpenFaceVerifiedPackage,
+        pkg: &OpenFaceVerifiedPackage,
         cancel: &Arc<AtomicBool>,
     ) -> Result<CommittedInstallRecord, String> {
         let base_url = if pkg.entry.manifest.repo_type == "dataset" {
@@ -365,17 +428,7 @@ impl ShareRuntimeManager {
         .await
         .map_err(|e| e.to_string())?;
         self.update_status(job_id, |s| s.phase = "verifying".into());
-        let mut coord = ModelDistributionCoordinator::open(data_dir).map_err(|e| e.to_string())?;
-        let inst = coord
-            .commit_staged_job(job_id, &pkg.artifact, &pkg.binding, &pkg.torrent_bytes, None)
-            .map_err(|e| e.to_string())?;
-        let _ = coord.set_install_metadata(&inst.install_id, Some(pkg.audited.repo_id.clone()), pkg.audited.license.clone());
-        // Persist ModelTorrent compat manifest sidecar in `metainfo/` (never inside runtime view!).
-        let compat_path = data_dir.join("model-share/metainfo").join(format!("{}.modeltorrent.json", inst.install_id));
-        if let Ok(bytes) = serde_json::to_vec_pretty(&pkg.compat_manifest) {
-            let _ = cloak_core::storage::write_owner_only_atomically(&compat_path, &bytes);
-        }
-        Ok(inst)
+        self.commit_verified_package(data_dir, job_id, pkg)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -384,7 +437,7 @@ impl ShareRuntimeManager {
         data_dir: &Path,
         job_id: &str,
         staging_dir: &Path,
-        pkg: &crate::openface::OpenFaceVerifiedPackage,
+        pkg: &OpenFaceVerifiedPackage,
         allow_dht: bool,
         cancel: &Arc<AtomicBool>,
         worker_slot: &Arc<AsyncMutex<Option<WorkerClientHandle>>>,
@@ -471,16 +524,7 @@ impl ShareRuntimeManager {
 
         // Download worker is completely stopped BEFORE trusted coordinator verifies full-file SHA-256!
         self.update_status(job_id, |s| s.phase = "verifying".into());
-        let mut coord = ModelDistributionCoordinator::open(data_dir).map_err(|e| e.to_string())?;
-        let inst = coord
-            .commit_staged_job(job_id, &pkg.artifact, &pkg.binding, &pkg.torrent_bytes, None)
-            .map_err(|e| e.to_string())?;
-        let _ = coord.set_install_metadata(&inst.install_id, Some(pkg.audited.repo_id.clone()), pkg.audited.license.clone());
-        let compat_path = data_dir.join("model-share/metainfo").join(format!("{}.modeltorrent.json", inst.install_id));
-        if let Ok(bytes) = serde_json::to_vec_pretty(&pkg.compat_manifest) {
-            let _ = cloak_core::storage::write_owner_only_atomically(&compat_path, &bytes);
-        }
-        Ok(inst)
+        self.commit_verified_package(data_dir, job_id, pkg)
     }
 
     /// Starts an explicitly authorized read-only confined seeding session for an already-committed install.
@@ -504,16 +548,16 @@ impl ShareRuntimeManager {
             return Err(format!("SandboxUnavailable: {}", posture.detail));
         }
 
-        let mut coord = self.open_coordinator(&data_dir)?;
-        coord.sync_policy(profile, offline_session_enforced).map_err(|e| e.to_string())?;
         if let Ok(map) = self.statuses.lock()
             && map.values().any(|s| s.kind == "seed" && is_active_phase(&s.phase) && s.install_id.as_deref() == Some(install_id.as_str()))
         {
             return Err(format!("Bundle '{install_id}' is already actively seeding."));
         }
-        let inst = coord.journal.installs.get(&install_id)
-            .ok_or_else(|| format!("NotFound: committed install '{install_id}'"))?
-            .clone();
+        let inst = self.with_coordinator(&data_dir, |coord| {
+            coord.sync_policy(profile, offline_session_enforced)?;
+            coord.journal.installs.get(&install_id).cloned()
+                .ok_or_else(|| CoordinatorError::NotFound(format!("committed install '{install_id}'")))
+        }).map_err(|e| e.to_string())?;
         let torrent_bytes = fs::read(&inst.metainfo_path).map_err(|e| format!("missing metainfo: {e}"))?;
         let parsed = crate::bencode::parse_v1_torrent_bytes(&torrent_bytes).map_err(|e| e.to_string())?;
 
@@ -580,6 +624,10 @@ impl ShareRuntimeManager {
                 return Err("unexpected worker response starting seed".into());
             }
         }
+        if let Err(e) = self.with_coordinator(&data_dir, |coord| coord.acquire_seed_lease(&share_id, &inst.install_id)) {
+            let _ = handle.stop_bounded().await;
+            return Err(e.to_string());
+        }
 
         let status = LiveTransferStatus {
             id: share_id.clone(),
@@ -600,7 +648,6 @@ impl ShareRuntimeManager {
             updated_at: Utc::now(),
         };
         self.upsert_status(status.clone());
-        let _ = coord.acquire_seed_lease(&share_id, &inst.install_id);
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_slot = Arc::new(AsyncMutex::new(Some(handle)));
         if let Ok(mut hm) = self.handles.lock() {
@@ -629,9 +676,7 @@ impl ShareRuntimeManager {
                 }
             }
             if let Some(h) = worker_slot.lock().await.take() { let _ = h.stop_bounded().await; }
-            if let Ok(mut c) = ModelDistributionCoordinator::open(&lease_dir) {
-                let _ = c.release_seed_lease(&sid);
-            }
+            let _ = mgr.with_coordinator(&lease_dir, |c| c.release_seed_lease(&sid));
             mgr.update_status(&sid, |s| { s.phase = "stopped".into(); s.upload_speed_bps = 0; s.live_peers = 0; });
             if let Ok(mut hm) = mgr.handles.lock() { hm.remove(&sid); }
         });
@@ -696,30 +741,28 @@ impl ShareRuntimeManager {
         let pkg = build_verified_package_from_parts(crate::openface::DEFAULT_OPENFACE_MIRROR, entry, packed.torrent_bytes)
             .map_err(|e| e.to_string())?;
 
-        let mut coord = self.open_coordinator(data_dir)?;
-        let plan = coord
-            .plan_install(&pkg.artifact, &pkg.binding, Some(&pkg.rights), pkg.audited.trust_badge, None, true)
-            .map_err(|e| e.to_string())?;
-        let avail = available_volume_bytes(data_dir).unwrap_or(plan.required_reservation_bytes.saturating_add(1 << 30));
-        let job = coord
-            .start_install_job(&format!("local-pack-{}", Uuid::new_v4().simple()), &plan, ModelTransferSource::LocalImport, avail, false, 3600)
-            .map_err(|e| e.to_string())?;
+        let job = self.with_coordinator(data_dir, |coord| {
+            let plan = coord.plan_install(&pkg.artifact, &pkg.binding, Some(&pkg.rights), pkg.audited.trust_badge, None, true)?;
+            let avail = available_volume_bytes(data_dir).unwrap_or(plan.required_reservation_bytes.saturating_add(1 << 30));
+            coord.start_install_job(&format!("local-pack-{}", Uuid::new_v4().simple()), &plan, ModelTransferSource::LocalImport, avail, false, 3600)
+        }).map_err(|e| e.to_string())?;
         for (rel, src_path, _) in &collected {
             let dst = job.staging_dir.join(rel);
             if let Some(p) = dst.parent() { fs::create_dir_all(p).map_err(|e| e.to_string())?; }
             fs::copy(src_path, &dst).map_err(|e| e.to_string())?;
         }
-        let inst = coord.commit_staged_job(&job.job_id, &pkg.artifact, &pkg.binding, &pkg.torrent_bytes, None).map_err(|e| e.to_string())?;
-        let _ = coord.set_install_metadata(&inst.install_id, Some(repo_id.to_string()), Some(license_spdx.to_string()));
-        let compat_path = data_dir.join("model-share/metainfo").join(format!("{}.modeltorrent.json", inst.install_id));
-        if let Ok(bytes) = serde_json::to_vec_pretty(&pkg.compat_manifest) {
-            let _ = cloak_core::storage::write_owner_only_atomically(&compat_path, &bytes);
-        }
-        Ok(inst)
+        self.commit_verified_package(data_dir, &job.job_id, &pkg)
     }
 
     /// Stops one active transfer/seed or all active transfers/seeds within `<= 2s` (`NET-02`, `SM-04`).
     pub async fn stop_transfers(&self, data_dir: &Path, target_id: Option<&str>) -> Result<usize, String> {
+        let stopped = self.stop_live(target_id).await?;
+        let _ = self.with_coordinator(data_dir, |coord| { settle_stopped(coord, target_id); Ok(()) });
+        Ok(stopped)
+    }
+
+    /// Stops live workers and tasks without the coordinator, so a stop never waits behind a running commit.
+    async fn stop_live(&self, target_id: Option<&str>) -> Result<usize, String> {
         let to_stop: Vec<(String, ManagedHandle)> = {
             let mut hm = self.handles.lock().map_err(|_| "lock poisoned".to_string())?;
             match target_id {
@@ -744,61 +787,46 @@ impl ShareRuntimeManager {
             });
             stopped += 1;
         }
-        if let Ok(mut coord) = ModelDistributionCoordinator::open(data_dir) {
-            let share_ids: Vec<String> = coord.journal.shares.keys().cloned().collect();
-            for sid in share_ids {
-                if target_id.is_none() || target_id == Some(sid.as_str()) {
-                    let _ = coord.stop_share(&sid);
-                }
-            }
-            if let Some(id) = target_id {
-                let _ = coord.release_seed_lease(id);
-            } else {
-                let lease_ids: Vec<String> = coord.journal.leases.iter()
-                    .filter(|(_, l)| l.kind == crate::coordinator::LeaseKind::ActiveSeed)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for lid in lease_ids {
-                    if let Some(sid) = lid.strip_prefix("lease-seed-") {
-                        let _ = coord.release_seed_lease(sid);
-                    }
-                }
-            }
-        }
         Ok(stopped)
     }
 
-    /// Enforces `SecurityProfile` + `offlineSessionEnforced` changes immediately (`NET-02`, `SM-03`).
-    pub async fn sync_policy(&self, data_dir: &Path, profile: SecurityProfile, offline_session_enforced: bool) -> Result<usize, String> {
-        let mut coord = self.open_coordinator(data_dir)?;
-        let _ = coord.sync_policy(profile, offline_session_enforced).map_err(|e| e.to_string())?;
+    /// Enforces `SecurityProfile` + `offlineSessionEnforced` changes immediately (`NET-02`, `SM-03`):
+    /// live transfers the new policy forbids stop first, then the coordinator records the change.
+    pub async fn sync_policy(&self, data_dir: &Path, profile: SecurityProfile, offline_session_enforced: bool) -> Result<PolicySyncOutcome, String> {
         let disallow_https = offline_session_enforced || matches!(profile, SecurityProfile::AnonCloud);
         let disallow_p2p = offline_session_enforced || !matches!(profile, SecurityProfile::PrivateCloud);
-        if disallow_https || disallow_p2p {
-            let to_revoke: Vec<String> = self.statuses.lock().map(|m| {
-                m.values()
-                    .filter(|s| is_active_phase(&s.phase) && match s.kind.as_str() {
-                        "download-https" => disallow_https,
-                        "download-p2p" | "seed" => disallow_p2p,
-                        _ => offline_session_enforced,
-                    })
-                    .map(|s| s.id.clone())
-                    .collect()
-            }).unwrap_or_default();
-            let mut count = 0usize;
-            for id in to_revoke {
-                count += self.stop_transfers(data_dir, Some(&id)).await?;
-            }
-            Ok(count)
-        } else {
-            Ok(0)
+        let to_revoke: Vec<String> = self.statuses.lock().map(|m| {
+            m.values()
+                .filter(|s| is_active_phase(&s.phase) && match s.kind.as_str() {
+                    "download-https" => disallow_https,
+                    "download-p2p" | "seed" => disallow_p2p,
+                    _ => offline_session_enforced,
+                })
+                .map(|s| s.id.clone())
+                .collect()
+        }).unwrap_or_default();
+        let mut stopped_live = 0usize;
+        for id in &to_revoke {
+            stopped_live += self.stop_live(Some(id)).await?;
         }
+        let (policy_epoch, revoked_jobs, revoked_shares) = self.with_coordinator(data_dir, |coord| {
+            let synced = coord.sync_policy(profile, offline_session_enforced)?;
+            for id in &to_revoke { settle_stopped(coord, Some(id)); }
+            Ok(synced)
+        }).map_err(|e| e.to_string())?;
+        Ok(PolicySyncOutcome { policy_epoch, revoked_jobs, revoked_shares, stopped_live })
+    }
+
+    /// Deletes a stopped job's private staging directory through this process's owner.
+    pub fn discard_staging(&self, data_dir: &Path, job_id: &str) -> Result<bool, CoordinatorError> {
+        self.with_coordinator(data_dir, |coord| coord.discard_staging(job_id))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coordinator::{TransferJobPhase, TransferJobRecord};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn state_machine_invariants_anon_cloud_stops_https_clean_stop_and_short_ipc_dir() {
@@ -839,13 +867,13 @@ mod tests {
         }
         assert_eq!(mgr.telemetry_flags(), (true, true, false));
 
-        let stopped_local = mgr.sync_policy(tmp.path(), SecurityProfile::LocalOnly, false).await.unwrap();
+        let stopped_local = mgr.sync_policy(tmp.path(), SecurityProfile::LocalOnly, false).await.unwrap().stopped_live;
         assert_eq!(stopped_local, 1);
         assert!(cancel_p2p.load(Ordering::SeqCst));
         assert!(!cancel_https.load(Ordering::SeqCst));
         assert_eq!(mgr.telemetry_flags(), (true, false, false));
 
-        let stopped_anon = mgr.sync_policy(tmp.path(), SecurityProfile::AnonCloud, false).await.unwrap();
+        let stopped_anon = mgr.sync_policy(tmp.path(), SecurityProfile::AnonCloud, false).await.unwrap().stopped_live;
         assert_eq!(stopped_anon, 1);
         assert!(cancel_https.load(Ordering::SeqCst));
         assert_eq!(mgr.telemetry_flags(), (false, false, false));
@@ -864,5 +892,116 @@ mod tests {
         let saved = snap.coordinator.installs.get(&inst.install_id).unwrap();
         assert_eq!(saved.repo_id.as_deref(), Some("org/stream-demo"));
         assert_eq!(saved.license_spdx.as_deref(), Some("Apache-2.0"));
+    }
+
+    const STAGED_FILES: [(&str, &[u8]); 2] = [("LICENSE", b"Apache-2.0"), ("model.gguf", &[7u8; 40_000])];
+
+    /// An offline verified package built like `pack_local_dir_for_sharing` builds one.
+    fn offline_package() -> OpenFaceVerifiedPackage {
+        let packed = crate::openface::pack_openface_hybrid_bytes("org--poll-demo@111111111111", &STAGED_FILES, Some(16_384), &[], &[]).unwrap();
+        let entry: OpenFaceCatalogEntry = serde_json::from_value(serde_json::json!({ "manifest": {
+            "schema_version": crate::openface::OPENFACE_SCHEMA_VERSION, "repo_id": "org/poll-demo", "repo_type": "model",
+            "revision": "1".repeat(40), "license": "Apache-2.0", "total_size_bytes": packed.total_bytes,
+            "piece_length": packed.piece_length, "infohash_v1": packed.infohash_v1, "infohash_v2": packed.infohash_v2,
+            "magnet_uri": packed.magnet_uri, "files": packed.files,
+            "security": { "status": "safe", "has_pickle_files": false }, "created_at": Utc::now(),
+        }})).unwrap();
+        build_verified_package_from_parts(crate::openface::DEFAULT_OPENFACE_MIRROR, entry, packed.torrent_bytes).unwrap()
+    }
+
+    fn start_https_job(mgr: &ShareRuntimeManager, data_dir: &Path, pkg: &OpenFaceVerifiedPackage) -> TransferJobRecord {
+        mgr.with_coordinator(data_dir, |c| {
+            c.sync_policy(SecurityProfile::PrivateCloud, false)?;
+            let plan = c.plan_install(&pkg.artifact, &pkg.binding, Some(&pkg.rights), pkg.audited.trust_badge, None, false)?;
+            c.start_install_job("poll-job", &plan, ModelTransferSource::HttpsProvisioning, 1 << 30, false, 3600)
+        }).unwrap()
+    }
+
+    fn write_staged_files(staging_dir: &Path) {
+        for (path, data) in STAGED_FILES { fs::write(staging_dir.join(path), data).unwrap(); }
+    }
+
+    #[test]
+    fn status_polling_does_not_disturb_a_download_and_completion_installs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = offline_package();
+        let mgr = ShareRuntimeManager::default();
+        let job = start_https_job(&mgr, tmp.path(), &pkg);
+        for _ in 0..3 {
+            let snap = mgr.snapshot(tmp.path()).unwrap();
+            assert_eq!(snap.coordinator.jobs[&job.job_id].phase, TransferJobPhase::Downloading);
+            assert!(snap.coordinator.leases.contains_key(&format!("lease-job-{}", job.job_id)));
+        }
+        write_staged_files(&job.staging_dir);
+        let inst = mgr.commit_verified_package(tmp.path(), &job.job_id, &pkg).unwrap();
+        let snap = mgr.snapshot(tmp.path()).unwrap();
+        assert_eq!(snap.coordinator.jobs[&job.job_id].phase, TransferJobPhase::Completed);
+        assert!(snap.coordinator.installs.contains_key(&inst.install_id));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn policy_change_stops_live_transfers_while_the_coordinator_is_busy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(ShareRuntimeManager::default());
+        mgr.with_coordinator(tmp.path(), |c| c.sync_policy(SecurityProfile::PrivateCloud, false)).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        mgr.upsert_status(LiveTransferStatus {
+            id: "job-p2p".into(), kind: "download-p2p".into(), repo_id: "org/p2p".into(),
+            install_id: None, infohash_v1: "b".repeat(40), infohash_v2: None, phase: "downloading".into(),
+            downloaded_bytes: 200, uploaded_bytes: 0, total_bytes: 2000, live_peers: 3,
+            download_speed_bps: 100, upload_speed_bps: 0, upload_cap_bps: None, error: None, updated_at: Utc::now(),
+        });
+        mgr.handles.lock().unwrap().insert("job-p2p".into(), ManagedHandle { cancel: cancel.clone(), worker: Arc::new(AsyncMutex::new(None)) });
+
+        // Another thread holds the coordinator, as a commit hashing a large download does.
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let (mgr, dir) = (mgr.clone(), tmp.path().to_path_buf());
+            std::thread::spawn(move || mgr.with_coordinator(&dir, |_| {
+                held_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            }))
+        };
+        held_rx.recv().unwrap();
+
+        let sync = {
+            let (mgr, dir) = (mgr.clone(), tmp.path().to_path_buf());
+            tokio::spawn(async move { mgr.sync_policy(&dir, SecurityProfile::LocalOnly, false).await })
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !cancel.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "the live transfer must stop without waiting for the coordinator");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(mgr.telemetry_flags(), (false, false, false));
+        assert!(!sync.is_finished(), "recording the change still waits for the coordinator");
+
+        release_tx.send(()).unwrap();
+        holder.join().unwrap().unwrap();
+        let outcome = sync.await.unwrap().unwrap();
+        assert_eq!(outcome.stopped_live, 1);
+        assert_eq!(mgr.snapshot(tmp.path()).unwrap().coordinator.security_profile, SecurityProfile::LocalOnly);
+    }
+
+    #[test]
+    fn a_second_manager_can_read_but_not_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = offline_package();
+        let first = ShareRuntimeManager::default();
+        let job = start_https_job(&first, tmp.path(), &pkg);
+
+        // A second manager stands in for a second process: its owner lock conflicts with the first.
+        let second = ShareRuntimeManager::default();
+        assert_eq!(second.snapshot(tmp.path()).unwrap().coordinator.jobs[&job.job_id].phase, TransferJobPhase::Downloading);
+        assert!(matches!(second.discard_staging(tmp.path(), &job.job_id), Err(CoordinatorError::OwnedElsewhere(_))));
+        assert!(job.staging_dir.is_dir());
+
+        write_staged_files(&job.staging_dir);
+        let inst = first.commit_verified_package(tmp.path(), &job.job_id, &pkg).unwrap();
+        let seen = second.snapshot(tmp.path()).unwrap().coordinator;
+        assert_eq!(seen.jobs[&job.job_id].phase, TransferJobPhase::Completed);
+        assert!(seen.installs.contains_key(&inst.install_id));
     }
 }
