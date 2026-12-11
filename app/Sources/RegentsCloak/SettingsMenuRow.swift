@@ -14,7 +14,7 @@ struct SettingsMenuRow<Selection: Hashable, Options: View>: View {
             } label: {
                 HStack(spacing: 8) {
                     Text(title).layoutPriority(1); Spacer(minLength: 4)
-                    Text(value).lineLimit(1).foregroundStyle(.secondary)
+                    Text(value).lineLimit(1).foregroundStyle(.secondary).help(value)
                     Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4).contentShape(.rect)
             }

@@ -302,6 +302,9 @@ pub enum ComputeWorkloadTier {
     Tier3BackgroundMaintenance = 3,
 }
 
+/// Default conservative upload rate cap for consented discretionary model seeding (1 MiB/s per QOS-01).
+pub const DEFAULT_MODEL_SEEDING_UPLOAD_BPS: u64 = 1_048_576;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct ComputeArbiterInput {
     pub host_ram_bytes: u64,
@@ -317,6 +320,10 @@ pub struct ComputeArbiterInput {
     #[serde(default)] pub thermal_nominal: bool,
     #[serde(default)] pub user_idle_secs: u64,
     #[serde(default = "default_min_idle_yield_secs")] pub min_idle_secs_for_yield: u64,
+    #[serde(default)] pub metered_or_unknown_network: bool,
+    #[serde(default)] pub disk_pressure_high: bool,
+    #[serde(default)] pub requested_upload_cap_bps: Option<u64>,
+    #[serde(default)] pub active_model_install: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
@@ -328,6 +335,16 @@ pub struct ComputeArbiterDecision {
     pub pause_yukon: bool,
     pub evict_idle_auxiliaries: bool,
     pub evict_idle_heavy_models: bool,
+    /// User-requested model installation (download + verification) admission.
+    pub allow_model_transfer: bool,
+    /// Explicit discretionary model seeding admission (NEVER inferred from Tier 3 winning!).
+    pub allow_model_seeding: bool,
+    /// Effective upload cap in bytes/sec (`0` whenever `allow_model_seeding` is `false`).
+    pub recommended_upload_bps: u64,
+    /// Max concurrent SHA-256 verification workers (`1` under load/pressure, `2` when idle).
+    pub verification_io_concurrency: u32,
+    /// Explicit human-readable reasons why discretionary model seeding is paused.
+    pub seeding_pause_reasons: Vec<String>,
     pub rationale: Vec<String>,
 }
 
@@ -388,6 +405,25 @@ pub fn evaluate_compute_arbitration(input: &ComputeArbiterInput) -> ComputeArbit
         ComputeWorkloadTier::Tier3BackgroundMaintenance
     };
 
+    // Explicit discretionary model seeding admission (QOS-01): NEVER infer from Tier 3 winning.
+    let mut seeding_pause_reasons = Vec::new();
+    if critical || input.memory_pressure == MemoryPressureLevel::Warning { seeding_pause_reasons.push("memory pressure".into()); }
+    else if tight_ram { seeding_pause_reasons.push("tight free RAM".into()); }
+    if tier0_active { seeding_pause_reasons.push("foreground chat or coding agent active".into()); }
+    if urgent_commitment { seeding_pause_reasons.push("urgent paid Taskmarket deadline".into()); }
+    if !input.on_ac_power { seeding_pause_reasons.push("running on battery".into()); }
+    if !input.thermal_nominal { seeding_pause_reasons.push("elevated thermals".into()); }
+    if input.metered_or_unknown_network { seeding_pause_reasons.push("metered or unknown-cost network".into()); }
+    if input.disk_pressure_high { seeding_pause_reasons.push("high disk pressure".into()); }
+    if input.user_idle_secs < input.min_idle_secs_for_yield { seeding_pause_reasons.push("recent foreground activity".into()); }
+    let allow_model_seeding = seeding_pause_reasons.is_empty();
+    let allow_model_transfer = !critical && !input.disk_pressure_high;
+    let base_cap = input.requested_upload_cap_bps.unwrap_or(DEFAULT_MODEL_SEEDING_UPLOAD_BPS).max(65_536);
+    let recommended_upload_bps = if !allow_model_seeding { 0 }
+        else if input.active_paid_commitments > 0 || input.active_model_install { (base_cap / 2).max(65_536) }
+        else { base_cap };
+    let verification_io_concurrency = if tier0_active || urgent_commitment || tight_ram || input.disk_pressure_high { 1 } else { 2 };
+
     ComputeArbiterDecision {
         winning_tier,
         allow_foreground_chat: true,
@@ -396,6 +432,11 @@ pub fn evaluate_compute_arbitration(input: &ComputeArbiterInput) -> ComputeArbit
         pause_yukon,
         evict_idle_auxiliaries,
         evict_idle_heavy_models,
+        allow_model_transfer,
+        allow_model_seeding,
+        recommended_upload_bps,
+        verification_io_concurrency,
+        seeding_pause_reasons,
         rationale,
     }
 }

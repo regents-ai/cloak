@@ -65,10 +65,10 @@ struct PrivateInboxView: View {
         .onAppear(perform: reloadItems)
         .onReceive(NotificationCenter.default.publisher(for: KnowledgeSnapshotCoordinator.notification)) { _ in reloadItems() }
         .sheet(item: $stagingItem) { item in
-            StageInboxToProfileSheet(item: item) { stageManualProfile(item: item, category: $0, text: $1) }
+            StageInboxToProfileSheet(item: item) { try stageManualProfile(item: item, category: $0, text: $1) }
         }
         .sheet(item: $memoryItem) { item in
-            AppendInboxToMemorySheet(item: item) { appendToMemory(item: item, line: $0) }
+            AppendInboxToMemorySheet(item: item, syncHermes: chat.settings.localSyncHermesMemory) { try appendToMemory(item: item, line: $0) }
         }
         .confirmationDialog("Delete “\(deletingItem?.title ?? "item")”?", isPresented: Binding(get: { deletingItem != nil }, set: { if !$0 { deletingItem = nil } }), presenting: deletingItem) { item in
             Button("Delete", role: .destructive) { deleteItem(item) }
@@ -192,7 +192,7 @@ struct PrivateInboxView: View {
                 if !approvedFolders.isEmpty {
                     Menu("Save to Library") {
                         ForEach(approvedFolders, id: \.self) { folder in
-                            Button(URL(filePath: folder).lastPathComponent) { saveToLibrary(item: item, folderPath: folder) }
+                            Button(CloakByteFormat.folderLabel(for: folder, among: approvedFolders)) { saveToLibrary(item: item, folderPath: folder) }
                         }
                     }.controlSize(.small)
                 }
@@ -288,26 +288,22 @@ struct PrivateInboxView: View {
         }
     }
 
-    private func stageManualProfile(item: PrivateInboxItem, category: AIProfileCategory, text: String) {
+    private func stageManualProfile(item: PrivateInboxItem, category: AIProfileCategory, text: String) throws {
         errorBanner = nil; errorOffersModelsLink = false
-        do {
-            KnowledgeSnapshotCoordinator.capture(reason: "Before Private Inbox profile staging", settings: chat.settings)
-            _ = try PrivateInboxStore.shared.stageInProfileReviewQueue(item: item, category: category, text: text)
-            notifyChange()
-            statusOffersProfileLink = true
-            statusBanner = "Staged in AI Profile Review Queue under \(category.title)."
-        } catch { errorBanner = error.localizedDescription }
+        KnowledgeSnapshotCoordinator.capture(reason: "Before Private Inbox profile staging", settings: chat.settings)
+        _ = try PrivateInboxStore.shared.stageInProfileReviewQueue(item: item, category: category, text: text)
+        notifyChange()
+        statusOffersProfileLink = true
+        statusBanner = "Staged in AI Profile Review Queue under \(category.title)."
     }
 
-    private func appendToMemory(item: PrivateInboxItem, line: String) {
+    private func appendToMemory(item: PrivateInboxItem, line: String) throws {
         errorBanner = nil; errorOffersModelsLink = false
-        do {
-            KnowledgeSnapshotCoordinator.capture(reason: "Before adding Private Inbox note to Memory", settings: chat.settings)
-            try PrivateInboxStore.shared.appendToMemory(item: item, noteLine: line, syncHermes: chat.settings.localSyncHermesMemory)
-            notifyChange()
-            statusOffersProfileLink = false
-            statusBanner = "Added to MEMORY.md with a Time Machine snapshot saved."
-        } catch { errorBanner = error.localizedDescription }
+        KnowledgeSnapshotCoordinator.capture(reason: "Before adding Private Inbox note to Memory", settings: chat.settings)
+        try PrivateInboxStore.shared.appendToMemory(item: item, noteLine: line, syncHermes: chat.settings.localSyncHermesMemory)
+        notifyChange()
+        statusOffersProfileLink = false
+        statusBanner = "Added to MEMORY.md with a Time Machine snapshot saved."
     }
 
     private func saveToLibrary(item: PrivateInboxItem, folderPath: String) {
@@ -334,51 +330,128 @@ struct PrivateInboxView: View {
 }
 
 private struct StageInboxToProfileSheet: View {
-    let item: PrivateInboxItem; let onStage: (AIProfileCategory, String) -> Void
+    let item: PrivateInboxItem; let onStage: (AIProfileCategory, String) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var category: AIProfileCategory = .whatIveLearned
     @State private var text: String
+    @State private var errorMessage: String?
+    private let initialText: String
 
-    init(item: PrivateInboxItem, onStage: @escaping (AIProfileCategory, String) -> Void) {
+    init(item: PrivateInboxItem, onStage: @escaping (AIProfileCategory, String) throws -> Void) {
         self.item = item; self.onStage = onStage
-        _text = State(initialValue: String(item.body.prefix(240)).replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines))
+        let clean = item.body
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let seed = String(clean.prefix(240))
+        self.initialText = seed
+        _text = State(initialValue: seed)
     }
 
+    private var trimmedCount: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).count }
+    private var overLimit: Bool { trimmedCount > AIProfileItem.maxTextLength }
+
     var body: some View {
-        ActionSheetChrome(title: "Stage in AI Profile Review Queue", subtitle: "Items enter your Review Queue as pending until you approve them.", width: 460) {
-            VStack(alignment: .leading, spacing: 12) {
-                Picker("Category", selection: $category) { ForEach(AIProfileCategory.allCases) { Text($0.title).tag($0) } }
-                TextEditor(text: $text).font(.body).frame(height: 110).padding(6)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
-            }.padding(18)
+        ActionSheetChrome(title: "Stage in AI Profile Review Queue", subtitle: "Items enter your Review Queue as pending until you approve them.", width: 460, minHeight: 280, height: 340, maxHeight: 520) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Picker("Category", selection: $category) { ForEach(AIProfileCategory.allCases) { Text($0.title).tag($0) } }
+                    TextEditor(text: $text).font(.body).frame(minHeight: 110, maxHeight: 220).padding(6)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+                        .accessibilityLabel("Profile item text")
+                    HStack(alignment: .top, spacing: 8) {
+                        if overLimit {
+                            let excess = trimmedCount - AIProfileItem.maxTextLength
+                            Text("Over the \(AIProfileItem.maxTextLength)-character limit by \(excess.formatted()) \(excess == 1 ? "character" : "characters").")
+                                .font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        Text("\(trimmedCount.formatted()) / \(AIProfileItem.maxTextLength)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(overLimit ? .red : .secondary)
+                            .fixedSize()
+                    }
+                    if let errorMessage { InlineNoticeBanner(errorMessage, tone: .blocked) }
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            }
         } footer: {
-            Spacer()
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Stage for Review") { onStage(category, text); dismiss() }
-                .buttonStyle(.cloakProminent).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Spacer(minLength: 0)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).fixedSize()
+            let disabledReason: String? = trimmedCount == 0 ? "Enter profile text first."
+                : (overLimit ? "Shorten to \(AIProfileItem.maxTextLength) characters or fewer." : nil)
+            Button("Stage for Review") {
+                errorMessage = nil
+                do { try onStage(category, text); dismiss() }
+                catch { errorMessage = error.localizedDescription }
+            }.buttonStyle(.cloakProminent).disabled(disabledReason != nil).tip(disabledReason ?? "Stage this note in your AI Profile Review Queue.").fixedSize()
         }
+        .modalEditingGuard(text != initialText || category != .whatIveLearned)
     }
 }
 
 private struct AppendInboxToMemorySheet: View {
-    let item: PrivateInboxItem; let onAppend: (String) -> Void
+    let item: PrivateInboxItem; let syncHermes: Bool; let onAppend: (String) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var line: String
+    @State private var existingMemoryLength = 0
+    @State private var errorMessage: String?
+    private let initialLine: String
 
-    init(item: PrivateInboxItem, onAppend: @escaping (String) -> Void) {
-        self.item = item; self.onAppend = onAppend
-        _line = State(initialValue: item.title.isEmpty ? String(item.body.prefix(160)) : item.title)
+    init(item: PrivateInboxItem, syncHermes: Bool, onAppend: @escaping (String) throws -> Void) {
+        self.item = item; self.syncHermes = syncHermes; self.onAppend = onAppend
+        let raw = item.title.isEmpty ? String(item.body.prefix(160)) : item.title
+        let clean = raw
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.initialLine = clean
+        _line = State(initialValue: clean)
     }
 
+    private var cleanLine: String {
+        line.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private var bulletOverhead: Int { existingMemoryLength == 0 ? 2 : 3 }
+    private var projectedTotal: Int { cleanLine.isEmpty ? existingMemoryLength : existingMemoryLength + bulletOverhead + cleanLine.count }
+    private var remainingBudget: Int { LocalMemoryStore.memoryLimit - projectedTotal }
+
     var body: some View {
-        ActionSheetChrome(title: "Add to Local Memory", subtitle: "Appends one bullet to MEMORY.md after saving a Time Machine snapshot.", width: 440) {
-            TextField("Memory bullet", text: $line).textFieldStyle(.roundedBorder).padding(18)
+        ActionSheetChrome(title: "Add to Local Memory", subtitle: "Appends one bullet to MEMORY.md after saving a Time Machine snapshot.", width: 440, minHeight: 240, height: 280, maxHeight: 460) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("Memory bullet", text: $line, prompt: Text("Memory bullet"), axis: .vertical)
+                        .labelsHidden().textFieldStyle(.roundedBorder).lineLimit(2...5)
+                        .accessibilityLabel("Memory bullet")
+                    if remainingBudget >= 0 {
+                        Text("\(remainingBudget.formatted()) of \(LocalMemoryStore.memoryLimit.formatted()) chars left in MEMORY.md")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        let excess = -remainingBudget
+                        Text("Over MEMORY.md limit by \(excess.formatted()) \(excess == 1 ? "char" : "chars") — shorten this bullet or trim older lines in Memory & Projects.")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let errorMessage { InlineNoticeBanner(errorMessage, tone: .blocked) }
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            }
         } footer: {
-            Spacer()
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Add Bullet") { onAppend(line); dismiss() }
-                .buttonStyle(.cloakProminent).disabled(line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Spacer(minLength: 0)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).fixedSize()
+            let disabledReason: String? = cleanLine.isEmpty ? "Enter a concise memory bullet first."
+                : (remainingBudget < 0 ? "Exceeds the \(LocalMemoryStore.memoryLimit.formatted())-character MEMORY.md limit." : nil)
+            Button("Add Bullet") {
+                errorMessage = nil
+                do { try onAppend(line); dismiss() }
+                catch { errorMessage = error.localizedDescription }
+            }.buttonStyle(.cloakProminent).disabled(disabledReason != nil).tip(disabledReason ?? "Append this bullet to MEMORY.md.").fixedSize()
+        }
+        .modalEditingGuard(line != initialLine)
+        .onAppear {
+            existingMemoryLength = LocalMemoryStore().load(syncHermes: syncHermes).memory.trimmingCharacters(in: .whitespacesAndNewlines).count
         }
     }
 }

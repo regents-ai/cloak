@@ -738,42 +738,94 @@ struct ShieldedActivityExportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var format: ShieldedActivityExporter.Format = .csv
     @State private var redactionMode: ActivityRedactionMode = .redacted
-    @State private var saveError: String?; @State private var savedNotice: String?; @State private var isWriting = false
+    @State private var saveError: String?; @State private var savedNotice: String?
+    @State private var isWriting = false; @State private var isCopying = false; @State private var copied = false
+    @State private var previewTimestampUnix = Int64(Date().timeIntervalSince1970)
 
-    private func renderPayload(for slice: [ShieldedActivityEntry]) -> String {
-        format == .csv ? ShieldedActivityExporter.exportCSV(slice, mode: redactionMode)
-            : ShieldedActivityExporter.exportPlainText(slice, mode: redactionMode, chainId: chainId, exportedAtUnix: Int64(Date().timeIntervalSince1970))
+    private var busy: Bool { isWriting || isCopying }
+
+    nonisolated private static func renderPayload(
+        entries: [ShieldedActivityEntry],
+        format: ShieldedActivityExporter.Format,
+        mode: ActivityRedactionMode,
+        chainId: UInt64,
+        exportedAtUnix: Int64,
+        totalEntryCount: Int? = nil
+    ) -> String {
+        format == .csv
+            ? ShieldedActivityExporter.exportCSV(entries, mode: mode)
+            : ShieldedActivityExporter.exportPlainText(entries, mode: mode, chainId: chainId, exportedAtUnix: exportedAtUnix, totalEntryCount: totalEntryCount)
     }
+
     private var previewText: String {
-        let lines = renderPayload(for: Array(entries.prefix(6))).split(separator: "\n", omittingEmptySubsequences: false)
-        let head = lines.prefix(6).joined(separator: "\n")
-        return (entries.count > 6 || lines.count > 6) ? "\(head)\n…" : head
+        let limit = format == .csv ? 5 : 3
+        let slice = ShieldedActivityExporter.topDeterministically(entries, limit: limit)
+        let body = Self.renderPayload(
+            entries: slice, format: format, mode: redactionMode,
+            chainId: chainId, exportedAtUnix: previewTimestampUnix, totalEntryCount: entries.count
+        ).trimmingCharacters(in: .newlines)
+        return entries.count > slice.count ? "\(body)\n…" : body
     }
 
     var body: some View {
-        ActionSheetChrome(title: "Export shielded activity", width: 540, height: 520) {
+        ActionSheetChrome(title: "Export shielded activity", width: 540, minWidth: 340, minHeight: 440, height: 540, onDismissRequest: { if !busy { dismiss() } }) {
             VStack(alignment: .leading, spacing: 10) {
                 Form {
                     Section {
-                        Picker("Format", selection: $format) { ForEach(ShieldedActivityExporter.Format.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
-                        Picker("Privacy", selection: $redactionMode) { ForEach(ActivityRedactionMode.allCases) { Text($0.title).tag($0) } }.pickerStyle(.radioGroup)
+                        Picker("Format", selection: $format) { ForEach(ShieldedActivityExporter.Format.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).disabled(busy)
+                        Picker("Privacy", selection: $redactionMode) { ForEach(ActivityRedactionMode.allCases) { Text($0.title).tag($0) } }.pickerStyle(.radioGroup).disabled(busy)
                     } footer: { Text(redactionMode.summary) }
                     if redactionMode == .full {
                         Section { InlineNoticeBanner("Unredacted exports contain full 0zk addresses, public 0x addresses, and transaction hashes. Store the file securely.", tone: .attention) }
                     }
-                    Section("Preview (\(entries.count) \(entries.count == 1 ? "entry" : "entries"))") {
-                        ScrollView([.horizontal, .vertical]) { Text(previewText).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                            .frame(height: 110).privacySensitive(redactionMode == .full)
+                    Section("Preview (\(entries.count.formatted()) \(entries.count == 1 ? "entry" : "entries"))") {
+                        if entries.isEmpty {
+                            Text("No shielded activity entries match the current filter.")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            ScrollView([.horizontal, .vertical]) {
+                                Text(previewText).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(minHeight: 110, idealHeight: 140).privacySensitive(redactionMode == .full)
+                        }
                     }
                 }.formStyle(.grouped)
                 if let saveError { ShieldedWalletProblemText(message: saveError).padding(.horizontal, 18) }
-                else if let savedNotice { Label(savedNotice, systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green).padding(.horizontal, 18) }
+                else if let savedNotice {
+                    Label(savedNotice, systemImage: "checkmark.circle.fill")
+                        .font(.callout).foregroundStyle(.green)
+                        .lineLimit(1).truncationMode(.middle).help(savedNotice)
+                        .padding(.horizontal, 18)
+                }
             }
         } footer: {
-            ShieldedCopyButton(text: renderPayload(for: entries), sensitive: redactionMode == .full, label: "Copy")
+            Button(action: copyPayloadLazily) {
+                Label(copied ? (redactionMode == .full ? "Copied · 30s" : "Copied") : (isCopying ? "Copying…" : "Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
+            }
+            .controlSize(.small).fixedSize()
+            .disabled(entries.isEmpty || busy)
+            .help(redactionMode == .full ? "Copy (this Mac only · clears automatically after 30s)" : "Copy (this Mac only)")
             Spacer()
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(isWriting ? "Saving…" : "Save…", action: presentSavePanel).keyboardShortcut(.defaultAction).disabled(isWriting || entries.isEmpty)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy).fixedSize()
+            Button(isWriting ? "Saving…" : "Save…", action: presentSavePanel).keyboardShortcut(.defaultAction).disabled(busy || entries.isEmpty).fixedSize()
+        }
+        .modalEditingGuard(busy)
+    }
+
+    private func copyPayloadLazily() {
+        guard !entries.isEmpty, !busy else { return }
+        let snapshotEntries = entries, fmt = format, mode = redactionMode, cid = chainId
+        let nowUnix = Int64(Date().timeIntervalSince1970)
+        isCopying = true
+        Task {
+            let payload = await Task.detached(priority: .userInitiated) {
+                Self.renderPayload(entries: snapshotEntries, format: fmt, mode: mode, chainId: cid, exportedAtUnix: nowUnix)
+            }.value
+            ShieldedWalletClipboard.shared.copy(payload, sensitive: mode == .full)
+            isCopying = false
+            copied = true
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
         }
     }
 
@@ -782,14 +834,15 @@ struct ShieldedActivityExportSheet: View {
         let panel = NSSavePanel(); panel.canCreateDirectories = true
         panel.allowedContentTypes = format == .csv ? [.commaSeparatedText] : [.plainText]
         panel.nameFieldStringValue = "cloak-shielded-activity-\(redactionMode == .redacted ? "redacted" : "full").\(format.fileExtension)"
-        let data = Data(renderPayload(for: entries).utf8)
+        let snapshotEntries = entries, fmt = format, mode = redactionMode, cid = chainId
+        let nowUnix = Int64(Date().timeIntervalSince1970)
         panel.begin { res in
             guard res == .OK, let dest = panel.url else { return }
             isWriting = true
             Task {
                 defer { isWriting = false }
                 do {
-                    try await Self.writeOwnerOnlyAtomically(data, to: dest)
+                    try await Self.renderAndWriteOwnerOnlyAtomically(entries: snapshotEntries, format: fmt, mode: mode, chainId: cid, exportedAtUnix: nowUnix, to: dest)
                     savedNotice = "Saved \(dest.lastPathComponent)"
                     AccessibilityNotification.Announcement("Saved \(dest.lastPathComponent)").post()
                 } catch { saveError = "Couldn’t save file: \(error.localizedDescription)" }
@@ -797,10 +850,18 @@ struct ShieldedActivityExportSheet: View {
         }
     }
 
-    nonisolated private static func writeOwnerOnlyAtomically(_ data: Data, to url: URL) async throws {
+    nonisolated private static func renderAndWriteOwnerOnlyAtomically(
+        entries: [ShieldedActivityEntry],
+        format: ShieldedActivityExporter.Format,
+        mode: ActivityRedactionMode,
+        chainId: UInt64,
+        exportedAtUnix: Int64,
+        to url: URL
+    ) async throws {
         try await Task.detached(priority: .userInitiated) {
             let state = ShieldedPhase2Telemetry.signposter.beginInterval("ExportActivityWrite")
             defer { ShieldedPhase2Telemetry.signposter.endInterval("ExportActivityWrite", state) }
+            let data = Data(renderPayload(entries: entries, format: format, mode: mode, chainId: chainId, exportedAtUnix: exportedAtUnix).utf8)
             try Places.writeOwnerOnlyAtomically(data, to: url)
         }.value
     }

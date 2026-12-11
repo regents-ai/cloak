@@ -133,8 +133,9 @@ public struct SurplusTurnReceipt: Codable, Sendable, Equatable {
     }
 
     public var savingsPercent: Int? {
-        guard let buyer = buyerCostMicro, let list = listCostMicro, list > 0, list >= buyer else { return nil }
-        return Int((Double(list - buyer) / Double(list) * 100.0).rounded())
+        guard let buyer = buyerCostMicro, let list = listCostMicro, list > buyer else { return nil }
+        let pct = Int((Double(list - buyer) / Double(list) * 100.0).rounded())
+        return pct > 0 ? pct : nil
     }
 
     public func mismatchReportText() -> String {

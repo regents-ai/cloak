@@ -26,6 +26,8 @@ struct WalletTermsGateView: View {
                  : "Review and sign before viewing Cloak's wallets and funding screens."
     }
 
+    private func closeSheet() { if let onCancel { onCancel() } else { dismiss() } }
+
     var body: some View {
         if embeddedInForm {
             Form {
@@ -35,9 +37,11 @@ struct WalletTermsGateView: View {
                 if !readOnly {
                     Section("Sign Locally") {
                         consentToggles
-                        HStack(spacing: 10) {
-                            Label("Signed on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
-                            Spacer(); Button("Sign & Continue") { settings.acceptWalletTerms() }.buttonStyle(.cloakProminent).disabled(!canSign)
+                        let lockNote = Label("Signed on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
+                        let signBtn = Button("Sign & Continue") { settings.acceptWalletTerms() }.buttonStyle(.cloakProminent).disabled(!canSign).fixedSize()
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) { lockNote.fixedSize(horizontal: true, vertical: false); Spacer(minLength: 8); signBtn }
+                            VStack(alignment: .leading, spacing: 8) { lockNote.fixedSize(horizontal: false, vertical: true); HStack { Spacer(minLength: 0); signBtn } }
                         }
                     }
                 }
@@ -51,36 +55,61 @@ struct WalletTermsGateView: View {
                         SectionGroup("Terms", symbol: "exclamationmark.shield") { TermsBulletList(bullets: Self.termsBullets) }
                         Divider()
                         SectionGroup("Privacy Policy", symbol: "hand.raised") { TermsBulletList(bullets: Self.privacyBullets) }
+                        if !readOnly {
+                            Divider()
+                            VStack(alignment: .leading, spacing: 10) { consentToggles }
+                        }
                     }.padding(.horizontal, 22).padding(.vertical, 16)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).textSelection(.enabled)
                 Divider()
                 if readOnly {
-                    HStack {
-                        Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary); Spacer()
-                        Button("Done") { if let onCancel { onCancel() } else { dismiss() } }.keyboardShortcut(.defaultAction)
+                    let lockNote = Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
+                    let doneBtn = Button("Done", action: closeSheet).keyboardShortcut(.cancelAction).fixedSize()
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { lockNote.fixedSize(horizontal: true, vertical: false); Spacer(minLength: 8); doneBtn }
+                        VStack(alignment: .leading, spacing: 8) { lockNote.fixedSize(horizontal: false, vertical: true); HStack { Spacer(minLength: 0); doneBtn } }
                     }.padding(.horizontal, 22).padding(.vertical, 14)
                 } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        consentToggles
-                        HStack(spacing: 10) {
-                            Label("Signed on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary); Spacer()
-                            if let onCancel { Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction) }
-                            Button("Sign & Continue") { settings.acceptWalletTerms() }.buttonStyle(.cloakProminent).disabled(!canSign).keyboardShortcut(.defaultAction)
-                        }.padding(.top, 4)
+                    let lockNote = Label("Signed on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
+                    let actions = HStack(spacing: 10) {
+                        if let onCancel { Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction).fixedSize() }
+                        Button("Sign & Continue") { settings.acceptWalletTerms() }.buttonStyle(.cloakProminent).disabled(!canSign).keyboardShortcut(.defaultAction).fixedSize()
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { lockNote.fixedSize(horizontal: true, vertical: false); Spacer(minLength: 8); actions }
+                        VStack(alignment: .leading, spacing: 8) { lockNote.fixedSize(horizontal: false, vertical: true); HStack { Spacer(minLength: 0); actions } }
                     }.padding(.horizontal, 22).padding(.vertical, 14)
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(minWidth: 320, idealWidth: 640, maxWidth: 680, minHeight: 420, idealHeight: 580)
+            .onExitCommand { closeSheet() }
+            .dismissOnSheetRequest { closeSheet() }
         }
     }
 
     private var headerRow: some View {
-        HStack(alignment: .center, spacing: 10) {
+        let titleBlock = HStack(alignment: .top, spacing: 10) {
             Image(systemName: "doc.text.magnifyingglass").font(.title2).foregroundStyle(.orange).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) { Text("Terms & Privacy").font(.headline); StatusPill("Beta", .attention) }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text("Terms & Privacy").font(.headline).fixedSize(horizontal: true, vertical: false)
+                        StatusPill("Beta", .attention).fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Terms & Privacy").font(.headline).fixedSize(horizontal: false, vertical: true)
+                        StatusPill("Beta", .attention).fixedSize()
+                    }
+                }
                 Text(headerSubtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            Link(destination: Self.walletGuideURL) { HStack(spacing: 3) { Text("Wallet guide"); Image(systemName: "arrow.up.right").font(.caption2).accessibilityHidden(true) }.font(.caption) }.fixedSize()
+        }
+        let guideLink = Link(destination: Self.walletGuideURL) {
+            HStack(spacing: 3) { Text("Wallet guide"); Image(systemName: "arrow.up.right").font(.caption2).accessibilityHidden(true) }.font(.caption)
+        }.fixedSize()
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 10) { titleBlock.frame(minWidth: 160, idealWidth: 220, maxWidth: .infinity, alignment: .leading); guideLink }
+            VStack(alignment: .leading, spacing: 8) { titleBlock; HStack { Spacer(minLength: 0); guideLink } }
         }
     }
 

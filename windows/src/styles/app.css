@@ -88,6 +88,8 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 .cloak-countdown-bar { width: 100%; transform-origin: left center; animation: cloak-countdown linear forwards; }
 :dir(rtl) .cloak-countdown-bar { transform-origin: right center; }
 .cloak-modal[open] { transform-origin: center; opacity: 1; transform: scale(1); transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out); @starting-style { opacity: 0; transform: scale(0.96); } }
+@keyframes cloak-modal-nudge { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-5px); } 55% { transform: translateX(5px); } 80% { transform: translateX(-2px); } }
+.cloak-modal[data-nudge="true"], .cloak-drawer[data-nudge="true"] { animation: cloak-modal-nudge 220ms ease; }
 .cloak-modal[open]::backdrop { opacity: 1; transition: opacity 220ms var(--ease-out); @starting-style { opacity: 0; } }
 .cloak-drawer[open] { transform: translateX(0); transition: transform 350ms var(--ease-drawer); @starting-style { transform: translateX(100%); } }
 :dir(rtl) .cloak-drawer[open] { @starting-style { transform: translateX(-100%); } }
@@ -113,7 +115,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
   .cloak-seg-indicator { transition: opacity 120ms ease !important; }
   .cloak-reduce-no-transform { transition-property: opacity, background-color, border-color, color !important; transition-duration: 120ms !important; transition-timing-function: ease !important; }
   .cloak-modal[open], .cloak-drawer[open], .cloak-toast, .cloak-popover, .cloak-popover-down, .cloak-disclosure-panel, .cloak-tab-panel { transform: none; transition: opacity 160ms ease; @starting-style { opacity: 0; transform: none; } }
-  .animate-spin, .cloak-countdown-bar { animation: none !important; }
+  .animate-spin, .cloak-countdown-bar, .cloak-modal[data-nudge="true"], .cloak-drawer[data-nudge="true"] { animation: none !important; }
   .cloak-toast[data-exiting="true"] { opacity: 0; transform: none; transition: opacity 140ms ease; }
 }
 .answer-text { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }

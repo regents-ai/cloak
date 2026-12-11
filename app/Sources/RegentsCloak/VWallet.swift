@@ -47,7 +47,7 @@ private struct AddressSection: View {
             WalletAddressRow(address: funding.address, qrWarning: Self.only)
             LabeledContent("Asset", value: "ETH · Ethereum Mainnet")
             Only(words: Self.only)
-            LabeledContent("Wallet Balance", value: Ether.text(wei: funding.ethBalance) ?? "—")
+            LabeledContent("Wallet Balance") { Text(Ether.text(wei: funding.ethBalance) ?? "—").monospacedDigit() }
             Text("Step 1: Send ETH here on Ethereum Mainnet. Step 2: Move ETH into your deposit below to unlock unlinkable one-time keys.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let r = payer.returning, r.phase == "return_pending" {
                 LabeledContent("Pending") { HStack(spacing: 4) { ProgressView().controlSize(.small); if let h = r.transactionHash { Hash(h) } } }
@@ -58,14 +58,19 @@ private struct AddressSection: View {
             if let review = payer.review, case .transfer = review {
                 ReviewRows(payer: payer, review: review)
             } else {
-                HStack(spacing: 8) {
+                let leadingPart = HStack(spacing: 8) {
                     if CardOnRamp.isConfigured && securityProfile == .privateCloud {
-                        Button { onRampTarget = .ethereumETH(address: funding.address) } label: { Label("Add ETH", systemImage: "creditcard") }.buttonStyle(.cloakProminent)
+                        Button { onRampTarget = .ethereumETH(address: funding.address) } label: { Label("Add ETH", systemImage: "creditcard") }.buttonStyle(.cloakProminent).fixedSize()
                     }
-                    if payer.activity == .quotingTransfer { ProgressView().controlSize(.small); Text("Fetching transfer quote over Tor…").font(.callout).foregroundStyle(.secondary) }
-                    Spacer()
-                    if let block = payer.transferBlock, payer.activity != .quotingTransfer { Text(block.words).foregroundStyle(.secondary) }
-                    TransferButton(payer: payer, balance: funding.ethBalance, destination: $destination, amount: $amount).disabled(payer.transferBlock != nil || payer.activity != nil)
+                    if payer.activity == .quotingTransfer { ProgressView().controlSize(.small); Text("Fetching transfer quote over Tor…").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                }
+                let trailingPart = HStack(spacing: 8) {
+                    if let block = payer.transferBlock, payer.activity != .quotingTransfer { Text(block.words).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    TransferButton(payer: payer, balance: funding.ethBalance, destination: $destination, amount: $amount).fixedSize().disabled(payer.transferBlock != nil || payer.activity != nil)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { leadingPart; Spacer(minLength: 8); trailingPart }
+                    VStack(alignment: .leading, spacing: 8) { leadingPart; HStack { Spacer(minLength: 0); trailingPart } }
                 }
             }
         } header: { Text("ETH Wallet") } footer: {
@@ -86,19 +91,19 @@ private struct TransferButton: View {
         Button("Transfer…") { open = true }.tip("Sends ETH from this wallet to an address you type.").popover(isPresented: $open, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 8) {
-                    GridRow { Text("To"); TextField("To", text: $destination, prompt: Text("0x…")).font(.body.monospaced()).frame(width: 360).accessibilityLabel("Recipient Ethereum address") }
+                    GridRow { Text("To"); TextField("To", text: $destination, prompt: Text("0x…")).font(.body.monospaced()).textFieldStyle(.roundedBorder).frame(minWidth: 260, idealWidth: 360, maxWidth: 400).accessibilityLabel("Recipient Ethereum address") }
                     GridRow {
                         Text("Amount")
                         HStack(spacing: 8) {
-                            TextField("Amount", text: $amount, prompt: Text("0.0")).monospacedDigit().frame(width: 160).accessibilityLabel("Amount in ETH")
+                            TextField("Amount", text: $amount, prompt: Text("0.0")).monospacedDigit().textFieldStyle(.roundedBorder).frame(minWidth: 120, idealWidth: 160).accessibilityLabel("Amount in ETH")
                             Text("ETH").foregroundStyle(.secondary)
-                            Button("Max") { amount = Ether.exact(wei: balance) ?? "" }.tip("All of the balance, less the fee.")
+                            Button("Max") { amount = Ether.exact(wei: balance) ?? "" }.fixedSize().tip("All of the balance, less the fee.")
                         }
                     }
                 }.labelsHidden().onSubmit(review)
-                if let wrong { Text(wrong.rawValue).font(.callout).foregroundStyle(.red) }
+                if let wrong { Text(wrong.rawValue).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                 Text("Beta: Ethereum Mainnet transfers are irreversible. Double-check the recipient address before confirming.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack { Spacer(); Button("Review", action: review).keyboardShortcut(.defaultAction) }
+                HStack { Spacer(); Button("Review", action: review).keyboardShortcut(.defaultAction).fixedSize() }
             }.padding(16)
         }
     }
@@ -138,7 +143,7 @@ private struct DepositSection: View {
             case .ready, .settling: Held(payer: payer, settings: settings)
             case .withdrawing(let phase):
                 Moving(symbol: "arrow.up.circle", title: "Withdrawing", help: Self.phase(phase), hash: payer.withdrawal?.transactionHash)
-                if let dest = payer.withdrawal?.destination { LabeledContent("To") { Text(dest).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled) } }
+                if let dest = payer.withdrawal?.destination { LabeledContent("To") { Text(dest).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(dest) } }
                 if ["quoted", "waiting_settlement", "waiting_funds", "reverted"].contains(phase) { WithdrawRow(payer: payer, prominent: true, confirmBeforeQuote: false) }
             case .taken: Text("This deposit was closed on the chain. Any ETH still in the wallet above can still be transferred out.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .unread, .failed: EmptyView()
@@ -186,20 +191,20 @@ private struct Held: View {
                 }
                 LabeledContent("Expiry Alerts") {
                     HStack(spacing: 8) {
-                        notifPermission.pill
+                        notifPermission.pill.fixedSize()
                         if notifPermission == .notDetermined {
                             Button("Enable Alerts") { Task { notifPermission = await ExpiryNotificationPermission.requestAndSchedule(for: expiry) } }
-                                .controlSize(.small).tip("Request macOS notification permission for 10, 5, 2-day and 24-hour expiry reminders.")
+                                .controlSize(.small).fixedSize().tip("Request macOS notification permission for 10, 5, 2-day and 24-hour expiry reminders.")
                         } else if notifPermission == .denied {
-                            Button("System Settings…") { ExpiryNotificationPermission.openSystemNotificationSettings() }.controlSize(.small)
+                            Button("System Settings…") { ExpiryNotificationPermission.openSystemNotificationSettings() }.controlSize(.small).fixedSize()
                         } else if notifPermission == .unavailable {
-                            Text(ExpiryNotificationPermission.lastError ?? "Unavailable on this build").font(.caption2).foregroundStyle(.secondary)
+                            Text(ExpiryNotificationPermission.lastError ?? "Unavailable on this build").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
                 Toggle("Auto-withdraw 3 days before expiry", isOn: $settings.autoWithdrawBeforeExpiry).tip("Automatically withdraws unspent ETH back to your wallet 3 days before expiry while Cloak is open and running.")
-                if band == .near { Label("Expires \(expiry.formatted(.dateTime.day().month())). Withdraw before then.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-                else if band == .due { Label("Expired. Withdraw now.", systemImage: "exclamationmark.octagon.fill").foregroundStyle(.red) }
+                if band == .near { Label("Expires \(expiry.formatted(.dateTime.day().month())). Withdraw before then.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+                else if band == .due { Label("Expired. Withdraw now.", systemImage: "exclamationmark.octagon.fill").foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             }
             Text("Turns spend from this deposit automatically using fresh one-time keys. To add more ETH, withdraw first and make a new deposit.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             WithdrawRow(payer: payer, prominent: band == .near || band == .due, confirmBeforeQuote: true)
@@ -218,14 +223,17 @@ private struct WithdrawRow: View {
         else if confirmBeforeQuote, let preview = payer.withdrawalPreview { WithdrawalPreviewRows(payer: payer, preview: preview) }
         else {
             let previewing = payer.activity == .previewingWithdrawal, quoting = payer.activity == .quotingWithdrawal, busy = previewing || quoting
-            HStack(spacing: 8) {
-                if busy { ProgressView().controlSize(.small); Text(previewing ? "Estimating Ethereum gas fee over Tor…" : "Preparing withdrawal quote over Tor…").font(.callout).foregroundStyle(.secondary) }
-                Spacer()
-                if let block = payer.withdrawBlock, !busy { Text(block.words).foregroundStyle(.secondary) }
-                let btn = Button(previewing ? "Estimating…" : quoting ? "Quoting…" : "Withdraw") {
-                    Task { if confirmBeforeQuote { await payer.previewWithdrawal() } else { await payer.quoteWithdrawal() } }
-                }.tip("Checks live Ethereum gas fees before starting a withdrawal.").disabled(payer.withdrawBlock != nil || payer.activity != nil)
-                if prominent { btn.buttonStyle(.cloakProminent) } else { btn }
+            let statusPart = Group {
+                if busy { HStack(spacing: 8) { ProgressView().controlSize(.small); Text(previewing ? "Estimating Ethereum gas fee over Tor…" : "Preparing withdrawal quote over Tor…").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
+                else if let block = payer.withdrawBlock { Text(block.words).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            }
+            let rawBtn = Button(previewing ? "Estimating…" : quoting ? "Quoting…" : "Withdraw") {
+                Task { if confirmBeforeQuote { await payer.previewWithdrawal() } else { await payer.quoteWithdrawal() } }
+            }.fixedSize().tip("Checks live Ethereum gas fees before starting a withdrawal.").disabled(payer.withdrawBlock != nil || payer.activity != nil)
+            let withdrawBtn = Group { if prominent { rawBtn.buttonStyle(.cloakProminent) } else { rawBtn } }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { statusPart; Spacer(minLength: 8); withdrawBtn }
+                VStack(alignment: .leading, spacing: 8) { statusPart; HStack { Spacer(minLength: 0); withdrawBtn } }
             }
         }
     }
@@ -236,9 +244,9 @@ private struct WithdrawalPreviewRows: View {
     var body: some View {
         let block = payer.previewBlock(preview), quoting = payer.activity == .quotingWithdrawal
         Group {
-            if let bal = payer.withdrawal?.privateBalance { LabeledContent("Amount", value: Ether.text(gwei: bal)) }
-            if let dest = payer.funding?.address { LabeledContent("To") { Text(dest).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled) } }
-            LabeledContent("Estimated Fee", value: Ether.text(wei: preview.feeReserveWei).map { "Up to \($0)" } ?? "—")
+            if let bal = payer.withdrawal?.privateBalance { LabeledContent("Amount") { Text(Ether.text(gwei: bal)).monospacedDigit() } }
+            if let dest = payer.funding?.address { LabeledContent("To") { Text(dest).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(dest) } }
+            LabeledContent("Estimated Fee") { Text(Ether.text(wei: preview.feeReserveWei).map { "Up to \($0)" } ?? "—").monospacedDigit() }
             VStack(alignment: .leading, spacing: 8) {
                 if let block, !quoting {
                     let note: String = if case .needs(let sf) = block, let eth = Ether.text(wei: NSDecimalNumber(decimal: sf).stringValue) {
@@ -248,11 +256,19 @@ private struct WithdrawalPreviewRows: View {
                 } else if !quoting {
                     Text("Starting withdrawal reserves this deposit and pauses Anon Inference spending until the withdrawal completes. Canceling now keeps your deposit active.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(spacing: 8) {
-                    if quoting { ProgressView().controlSize(.small); Text("Preparing withdrawal proof & quote over Tor…").font(.callout).foregroundStyle(.secondary) }
-                    Spacer()
-                    Button("Cancel", action: payer.cancelReview).disabled(quoting)
-                    Button(quoting ? "Preparing…" : "Start Withdrawal") { Task { await payer.quoteWithdrawal() } }.buttonStyle(.cloakProminent).disabled(quoting || block != nil || payer.activity != nil)
+                let actionButtons = HStack(spacing: 8) {
+                    Button("Cancel", action: payer.cancelReview).fixedSize().disabled(quoting)
+                    Button(quoting ? "Preparing…" : "Start Withdrawal") { Task { await payer.quoteWithdrawal() } }.buttonStyle(.cloakProminent).fixedSize().disabled(quoting || block != nil || payer.activity != nil)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        if quoting { ProgressView().controlSize(.small); Text("Preparing withdrawal proof & quote over Tor…").font(.callout).foregroundStyle(.secondary) }
+                        Spacer(minLength: 8); actionButtons
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        if quoting { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Preparing withdrawal proof & quote over Tor…").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
+                        HStack { Spacer(minLength: 0); actionButtons }
+                    }
                 }
             }.id("v-withdrawal-preview-actions")
         }
@@ -263,25 +279,41 @@ private struct Amount: View {
     let payer: Payer; @Binding var text: String; @State private var wrong = false
     var body: some View {
         let dollars = Self.dollars(text)
-        LabeledContent("Amount") {
-            HStack(spacing: 6) {
-                ForEach(["5", "10", "20"], id: \.self) { p in Button("$\(p)") { text = p; wrong = false }.controlSize(.small).buttonStyle(.cloakPush).tint(text == p ? .accentColor : nil) }
-                Text("$").foregroundStyle(.secondary).padding(.leading, 4)
-                TextField("Amount", text: $text, prompt: Text("10")).labelsHidden().accessibilityLabel("Deposit amount in US dollars").frame(width: 56)
-                    .onSubmit { if payer.depositBlock == nil && payer.activity == nil { deposit() } }.onChange(of: text) { wrong = false }
+        let presets = ForEach(["5", "10", "20"], id: \.self) { p in
+            Button("$\(p)") { text = p; wrong = false }.controlSize(.small).buttonStyle(.cloakPush).fixedSize().tint(text == p ? .accentColor : nil)
+        }
+        let fieldGroup = HStack(spacing: 6) {
+            Text("$").foregroundStyle(.secondary)
+            TextField("Amount", text: $text, prompt: Text("10")).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                .accessibilityLabel("Deposit amount in US dollars").frame(minWidth: 72, maxWidth: 110)
+                .onSubmit { if payer.depositBlock == nil && payer.activity == nil { deposit() } }.onChange(of: text) { wrong = false }
+        }
+        ViewThatFits(in: .horizontal) {
+            LabeledContent("Amount") { HStack(spacing: 6) { presets; fieldGroup.padding(.leading, 4) } }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Amount")
+                HStack(spacing: 8) { TMFlowLayout(spacing: 6) { presets }; Spacer(minLength: 4); fieldGroup }
             }
         }
         Text("Start with $5–$10 ($5 unlocks up to Tier 25 models; $10+ gives room for multiple flagship turns). Keep a small ETH buffer in your wallet for withdrawal gas. Beta · 30-day protocol limit: untouched Anon Inference deposits expire after 30 days at the protocol layer and can be claimed by the operator — withdraw unused ETH before day 30. [Wallet security & 30-day limit](https://regents.sh/docs/cloak/wallets).")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        if wrong { Text("Enter an amount in dollars, like 10.").foregroundStyle(.red) }
-        else if let dollars, dollars > 50 { Text("Over $50. Deposit only what you'll spend.").foregroundStyle(.orange) }
+        if wrong { Text("Enter an amount in dollars, like 10.").foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+        else if let dollars, dollars > 50 { Text("Over $50. Deposit only what you'll spend.").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
         let quoting = payer.activity == .quotingDeposit
-        HStack(spacing: 8) {
-            if quoting { ProgressView().controlSize(.small); Text("Fetching ETH quote over Tor…").font(.callout).foregroundStyle(.secondary) }
-            Spacer()
-            if let block = payer.depositBlock, !quoting { Text(block.words).foregroundStyle(.secondary) }
-            Button(quoting ? "Quoting…" : "Get Deposit Quote", action: deposit)
-                .tip("Shows what the deposit and Ethereum fee cost in ETH before anything is sent.").disabled(payer.depositBlock != nil || payer.activity != nil)
+        let quoteBtn = Button(quoting ? "Quoting…" : "Get Deposit Quote", action: deposit)
+            .fixedSize().tip("Shows what the deposit and Ethereum fee cost in ETH before anything is sent.").disabled(payer.depositBlock != nil || payer.activity != nil)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                if quoting { ProgressView().controlSize(.small); Text("Fetching ETH quote over Tor…").font(.callout).foregroundStyle(.secondary) }
+                Spacer(minLength: 8)
+                if let block = payer.depositBlock, !quoting { Text(block.words).foregroundStyle(.secondary) }
+                quoteBtn
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                if quoting { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Fetching ETH quote over Tor…").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
+                else if let block = payer.depositBlock { Text(block.words).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                HStack { Spacer(minLength: 0); quoteBtn }
+            }
         }
     }
     private func deposit() {
@@ -303,16 +335,31 @@ private struct ReviewRows: View {
         Group {
             switch review {
             case .deposit(_, let microUSD):
-                LabeledContent("Amount") { Text((Decimal(quote.inputMicroUsd ?? microUSD) / 1_000_000).formatted(.currency(code: "USD"))) }
-                LabeledContent("Deposit", value: Ether.text(wei: quote.principalWei) ?? "—")
-            case .withdrawal: LabeledContent("Amount", value: Ether.text(gwei: quote.amount))
-            case .transfer: LabeledContent("Amount", value: Ether.text(wei: quote.principalWei) ?? "—")
+                LabeledContent("Amount") { Text((Decimal(quote.inputMicroUsd ?? microUSD) / 1_000_000).formatted(.currency(code: "USD"))).monospacedDigit() }
+                LabeledContent("Deposit") { Text(Ether.text(wei: quote.principalWei) ?? "—").monospacedDigit() }
+            case .withdrawal: LabeledContent("Amount") { Text(Ether.text(gwei: quote.amount)).monospacedDigit() }
+            case .transfer: LabeledContent("Amount") { Text(Ether.text(wei: quote.principalWei) ?? "—").monospacedDigit() }
             }
-            if let dest = quote.destination { LabeledContent("To") { Text(dest).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled) } }
-            LabeledContent("Fee", value: cost(wei: quote.requiredFeeWei).map { "Up to \($0)" } ?? "—")
-            LabeledContent("Total", value: cost(wei: quote.requiredTotalWei) ?? "—")
+            if let dest = quote.destination { LabeledContent("To") { Text(dest).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(dest) } }
+            LabeledContent("Fee") { Text(cost(wei: quote.requiredFeeWei).map { "Up to \($0)" } ?? "—").monospacedDigit() }
+            LabeledContent("Total") { Text(cost(wei: quote.requiredTotalWei) ?? "—").monospacedDigit() }
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 let expired = quote.expired(at: ctx.date), block = payer.confirmBlock(review), busy = isQuoting || isApproving
+                let statusArea = Group {
+                    if isQuoting { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Refreshing quote over Tor…").font(.callout).foregroundStyle(.secondary) } }
+                    else if isApproving { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Submitting on Ethereum over Tor…").font(.callout).foregroundStyle(.secondary) } }
+                    else if timed {
+                        if !expired {
+                            HStack(spacing: 4) { Text("Quote valid for").foregroundStyle(.secondary); Text(quote.expires, style: .timer).monospacedDigit().fontWeight(.medium) }
+                                .font(.callout).tip("Quotes hold for 30 seconds while ETH rate and gas are locked.")
+                        } else { Label("Quote expired", systemImage: "clock.badge.exclamationmark").font(.callout).foregroundStyle(.orange) }
+                    }
+                }
+                let actionButtons = HStack(spacing: 8) {
+                    Button(isWithdrawal ? "Close" : "Cancel", action: payer.cancelReview).fixedSize().disabled(isApproving)
+                    Button(isQuoting ? "Quoting…" : isApproving ? "Submitting…" : (expired ? again : title)) { Task { await payer.confirm() } }
+                        .buttonStyle(.cloakProminent).fixedSize().disabled(busy || (!expired && block != nil))
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     if !busy, timed {
                         Text(expired ? "This 30-second quote expired before confirmation. Click New Quote to fetch a fresh ETH rate and fee." : "Click \(title) before the timer runs out to sign and submit on Ethereum Mainnet.")
@@ -323,20 +370,18 @@ private struct ReviewRows: View {
                             .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     }
                     if !busy { Text(disclaimer).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                    HStack(spacing: 8) {
-                        if isQuoting { ProgressView().controlSize(.small); Text("Refreshing quote over Tor…").font(.callout).foregroundStyle(.secondary) }
-                        else if isApproving { ProgressView().controlSize(.small); Text("Submitting on Ethereum over Tor…").font(.callout).foregroundStyle(.secondary) }
-                        else if timed {
-                            if !expired {
-                                HStack(spacing: 4) { Text("Quote valid for").foregroundStyle(.secondary); Text(quote.expires, style: .timer).monospacedDigit().fontWeight(.medium) }
-                                    .font(.callout).tip("Quotes hold for 30 seconds while ETH rate and gas are locked.")
-                            } else { Label("Quote expired", systemImage: "clock.badge.exclamationmark").font(.callout).foregroundStyle(.orange) }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            statusArea.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            if let block, !busy { Text(block.words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: true, vertical: false) }
+                            actionButtons
                         }
-                        Spacer()
-                        if let block, !busy { Text(block.words).font(.callout).foregroundStyle(.secondary) }
-                        Button(isWithdrawal ? "Close" : "Cancel", action: payer.cancelReview).disabled(isApproving)
-                        Button(isQuoting ? "Quoting…" : isApproving ? "Submitting…" : (expired ? again : title)) { Task { await payer.confirm() } }
-                            .buttonStyle(.cloakProminent).disabled(busy || (!expired && block != nil))
+                        VStack(alignment: .leading, spacing: 8) {
+                            statusArea
+                            if let block, !busy { Text(block.words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                            HStack { Spacer(minLength: 0); actionButtons }
+                        }
                     }
                 }.id("v-review-actions")
             }
@@ -373,9 +418,9 @@ private struct Failed: View {
     let payer: Payer; let fault: String
     var body: some View {
         HStack(spacing: 8) {
-            StatusPill("Stopped", .blocked).tip(fault).accessibilityValue(fault); Spacer()
+            StatusPill("Stopped", .blocked).fixedSize().tip(fault).accessibilityValue(fault); Spacer()
             if payer.activity != nil { ProgressView().controlSize(.mini) }
-            Button(payer.activity != nil ? "Retrying…" : "Try Again") { Task { await payer.retry() } }.disabled(payer.activity != nil)
+            Button(payer.activity != nil ? "Retrying…" : "Try Again") { Task { await payer.retry() } }.fixedSize().disabled(payer.activity != nil)
         }
     }
 }
@@ -429,16 +474,16 @@ private struct ModelSection: View {
     private func depositTierTable(selectedCap: UInt64?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Tiers").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text("Deposit").frame(width: 44, alignment: .leading); Text("Hold").frame(width: 44, alignment: .leading); Text("Unlocks").frame(maxWidth: .infinity, alignment: .leading)
+            Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 6) {
+                GridRow {
+                    Text("Deposit").fixedSize(); Text("Hold").fixedSize(); Text("Unlocks").frame(maxWidth: .infinity, alignment: .leading)
                 }.font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
-                Divider()
+                Divider().gridCellUnsizedAxes(.horizontal)
                 ForEach(Self.depositTiers) { t in
                     let sel = selectedCap == t.id
-                    HStack(alignment: .top, spacing: 10) {
-                        Text(t.depositLabel).font(.caption.monospacedDigit().weight(sel ? .semibold : .medium)).foregroundStyle(sel ? Color.accentColor : .primary).frame(width: 44, alignment: .leading)
-                        Text(t.holdLabel).font(.caption.monospacedDigit()).foregroundStyle(sel ? Color.accentColor : .secondary).frame(width: 44, alignment: .leading)
+                    GridRow {
+                        Text(t.depositLabel).font(.caption.monospacedDigit().weight(sel ? .semibold : .medium)).foregroundStyle(sel ? Color.accentColor : .primary).fixedSize()
+                        Text(t.holdLabel).font(.caption.monospacedDigit()).foregroundStyle(sel ? Color.accentColor : .secondary).fixedSize()
                         VStack(alignment: .leading, spacing: 2) {
                             if let badge = t.badge {
                                 Text("\(t.tierLabel) · \(badge)").font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 1)
@@ -459,7 +504,7 @@ private struct ModelSection: View {
 
 private struct Hash: View {
     let hash: String; init(_ hash: String) { self.hash = hash }
-    var body: some View { HStack(spacing: 4) { Text(hash).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160).textSelection(.enabled); CopyButton(text: hash) } }
+    var body: some View { HStack(spacing: 4) { Text(hash).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160).textSelection(.enabled).help(hash); CopyButton(text: hash) } }
 }
 
 private struct PressStopRow: View {
@@ -491,7 +536,7 @@ private struct StopLine<Actions: View>: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) { Text(title).fontWeight(.medium); if let words { Text(words).foregroundStyle(.secondary) } }
+            VStack(alignment: .leading, spacing: 2) { Text(title).fontWeight(.medium); if let words { Text(words).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
             Spacer(); actions
         }
     }

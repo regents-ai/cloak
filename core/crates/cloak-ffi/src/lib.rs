@@ -771,4 +771,62 @@ mod tests {
         assert_eq!(after["result"]["authKind"], "chatSession");
         assert_eq!(after["result"]["accountEmail"], "alice@example.com");
     }
+
+    #[test]
+    fn model_share_ffi_status_offline_inspect_and_policy_sync_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = call("models.share_status", json!({ "dataDir": dir.path() }));
+        assert_eq!(st["ok"], true, "models.share_status failed: {st}");
+        assert_eq!(st["result"]["capabilities"]["disableUploadCompiled"], true);
+        assert_eq!(st["result"]["capabilities"]["engineVersion"], "9.1.0");
+
+        // Offline local .torrent and magnet inspection (zero sockets; unknown external = Inspect Only).
+        let raw = cloak_model_share::build_v1_torrent_bytes("ffi-demo", &[("w.gguf", b"hello-weights")], 16_384, None).unwrap();
+        let tpath = dir.path().join("demo.torrent");
+        std::fs::write(&tpath, &raw).unwrap();
+        let insp = call("models.inspect_local_torrent", json!({ "input": tpath }));
+        assert_eq!(insp["ok"], true);
+        assert_eq!(insp["result"]["kind"], "torrent");
+        assert_eq!(insp["result"]["torrent"]["trustBadge"], "unknownExternalInspectOnly");
+        assert_eq!(insp["result"]["torrent"]["installPermitted"], false);
+        let ih = insp["result"]["torrent"]["infohashV1"].as_str().unwrap();
+        let mag = call("models.inspect_local_torrent", json!({ "input": format!("magnet:?xt=urn:btmh:1220f5bea8f2839d9aa03b69a31381e753f701db1ba854834591a6706717695c6f15&xt=urn:btih:{ih}&dn=demo") }));
+        assert_eq!(mag["ok"], true);
+        assert_eq!(mag["result"]["kind"], "magnet");
+        assert_eq!(mag["result"]["magnet"]["infohashV1"], ih);
+        assert_eq!(mag["result"]["magnet"]["isHybridV2"], true);
+
+        // Local directory OpenFace hybrid v1+v2 + ModelTorrent pack commits cleanly and rejects `other` license.
+        let src_dir = dir.path().join("src-model");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("weights.gguf"), b"synthetic-gguf-payload-for-openface-pack").unwrap();
+        std::fs::write(src_dir.join("LICENSE"), b"Apache-2.0").unwrap();
+        let bad_lic = call("models.share_pack_local_dir", json!({
+            "dataDir": dir.path(), "sourceDir": &src_dir, "repoId": "org/demo",
+            "revisionSha": "3d03cee88c0acbe4e71b94b567ab14e6e55f40c9", "licenseSpdx": "other"
+        }));
+        assert_eq!(bad_lic["ok"], false);
+        let packed = call("models.share_pack_local_dir", json!({
+            "dataDir": dir.path(), "sourceDir": &src_dir, "repoId": "org/demo",
+            "revisionSha": "3d03cee88c0acbe4e71b94b567ab14e6e55f40c9", "licenseSpdx": "Apache-2.0"
+        }));
+        assert_eq!(packed["ok"], true, "share_pack_local_dir failed: {packed}");
+        let inst_id = packed["result"]["installId"].as_str().unwrap();
+        assert!(dir.path().join("model-share/metainfo").join(format!("{inst_id}.modeltorrent.json")).is_file());
+
+        // OpenFace browse fails closed under OfflineSession and AnonCloud (zero network).
+        let off_browse = call("models.openface_browse", json!({ "securityProfile": "privateCloud", "offlineSessionEnforced": true }));
+        assert_eq!(off_browse["ok"], false);
+        let anon_browse = call("models.openface_browse", json!({ "securityProfile": "anonCloud", "offlineSessionEnforced": false }));
+        assert_eq!(anon_browse["ok"], false);
+
+        // Policy sync enforces OfflineSession fail-closed on models.download_start.
+        let sync = call("models.sync_policy", json!({ "securityProfile": "localOnly", "offlineSessionEnforced": true }));
+        assert_eq!(sync["ok"], true);
+        let blocked = call("models.download_start", json!({ "modelsDir": dir.path(), "modelId": "smollm2-360m-instruct", "securityProfile": "privateCloud", "offlineSessionEnforced": false }));
+        assert_eq!(blocked["ok"], false);
+        assert_eq!(blocked["error"]["code"], "policy_blocked");
+        // Restore online LocalOnly policy for any subsequent tests in the same process.
+        let _ = call("models.sync_policy", json!({ "securityProfile": "localOnly", "offlineSessionEnforced": false }));
+    }
 }

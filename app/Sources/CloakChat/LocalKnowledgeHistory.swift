@@ -41,21 +41,21 @@ public struct LocalKnowledgeSnapshot: Identifiable, Codable, Equatable, Sendable
     public var summary: String {
         var parts: [String] = []
         let approved = profile.approvedCount, pending = profile.pendingCount
-        if approved > 0 { parts.append(approved == 1 ? "1 profile item" : "\(approved) profile items") }
-        if pending > 0 { parts.append("\(pending) pending") }
+        if approved > 0 { parts.append(approved == 1 ? "1 profile item" : "\(approved.formatted()) profile items") }
+        if pending > 0 { parts.append("\(pending.formatted()) pending") }
         if !memoryContents.isEmpty { parts.append("Memory") }
-        if !projects.isEmpty { parts.append(projects.count == 1 ? "1 project" : "\(projects.count) projects") }
+        if !projects.isEmpty { parts.append(projects.count == 1 ? "1 project" : "\(projects.count.formatted()) projects") }
         return parts.isEmpty ? "Empty state" : parts.joined(separator: " · ")
     }
 
     public func changes(from older: LocalKnowledgeSnapshot) -> [String] {
         var deltas: [String] = []
         let d = profile.approvedCount - older.profile.approvedCount
-        if d > 0 { deltas.append("+\(d) approved profile \(d == 1 ? "item" : "items")") }
-        else if d < 0 { deltas.append("\(d) approved profile \(abs(d) == 1 ? "item" : "items")") }
+        if d > 0 { deltas.append("+\(d.formatted()) approved profile \(d == 1 ? "item" : "items")") }
+        else if d < 0 { deltas.append("\(d.formatted()) approved profile \(abs(d) == 1 ? "item" : "items")") }
         else if profile.items != older.profile.items { deltas.append("Profile updated") }
         if userMemory != older.userMemory || notesMemory != older.notesMemory { deltas.append("Memory updated") }
-        if projects.count != older.projects.count { deltas.append("Projects: \(older.projects.count) → \(projects.count)") }
+        if projects.count != older.projects.count { deltas.append("Projects: \(older.projects.count.formatted()) → \(projects.count.formatted())") }
         else if projects != older.projects || activeProjectID != older.activeProjectID { deltas.append("Projects updated") }
         return deltas
     }

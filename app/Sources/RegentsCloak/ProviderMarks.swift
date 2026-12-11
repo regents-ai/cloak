@@ -282,12 +282,18 @@ struct PartnerMarkGlyph: View {
 }
 
 private struct PartnerLockupLink: View {
-    let partner: IntegrationCardSpec.Partner; var markScale: CGFloat = 1.0; var font: Font = .title3.weight(.semibold)
+    let partner: IntegrationCardSpec.Partner; var markScale: CGFloat = 1.0; var font: Font = .title3.weight(.semibold); var allowShrink = false
     var body: some View {
         Link(destination: partner.url) {
             HStack(spacing: 6) {
                 PartnerMarkGlyph(kind: partner.mark, scale: markScale)
-                if !partner.hidesTextLabel { Text(partner.name).font(font).foregroundStyle(.primary).lineLimit(1).fixedSize() }
+                if !partner.hidesTextLabel {
+                    if allowShrink {
+                        Text(partner.name).font(font).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.75)
+                    } else {
+                        Text(partner.name).font(font).foregroundStyle(.primary).lineLimit(1).fixedSize()
+                    }
+                }
             }.padding(.horizontal, 6).padding(.vertical, 3).contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }.buttonStyle(.plain).hover(RoundedRectangle(cornerRadius: 7, style: .continuous)).accessibilityLabel(partner.name).tip("Open \(partner.url.host() ?? partner.name)")
     }
@@ -338,11 +344,11 @@ struct IntegrationCardView: View {
             Spacer(minLength: 2)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) { ForEach(Array(spec.partners.enumerated()), id: \.element.id) { i, p in if i > 0 { Text("+").font(.caption.weight(.medium)).foregroundStyle(.tertiary).accessibilityHidden(true) }; PartnerLockupLink(partner: p) } }
-                VStack(spacing: 2) { ForEach(Array(spec.partners.enumerated()), id: \.element.id) { i, p in HStack(spacing: 4) { PartnerLockupLink(partner: p, markScale: 0.95, font: .body.weight(.semibold)); if i == 0 && spec.partners.count > 1 { Text("+").font(.caption2.weight(.medium)).foregroundStyle(.tertiary).accessibilityHidden(true) } } } }
+                VStack(spacing: 2) { ForEach(Array(spec.partners.enumerated()), id: \.element.id) { i, p in HStack(spacing: 4) { PartnerLockupLink(partner: p, markScale: 0.95, font: .body.weight(.semibold), allowShrink: true); if i == 0 && spec.partners.count > 1 { Text("+").font(.caption2.weight(.medium)).foregroundStyle(.tertiary).accessibilityHidden(true) } } } }
             }
             Spacer(minLength: 2)
-            if let url = spec.noteURL { Link(destination: url) { Text(spec.note).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }.buttonStyle(.plain).tip("Open \(url.host() ?? spec.note)") }
-            else { Text(spec.note).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
+            if let url = spec.noteURL { Link(destination: url) { Text(spec.note).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center).truncationMode(.tail) }.buttonStyle(.plain).tip("\(spec.note) — Open \(url.host() ?? spec.note)") }
+            else { Text(spec.note).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center).truncationMode(.tail).help(spec.note) }
         }
         .frame(maxWidth: .infinity, minHeight: 96).padding(12)
         .background(Color.primary.opacity(hovering ? 0.055 : 0.03), in: shape).overlay(shape.stroke(Color.primary.opacity(hovering ? 0.22 : 0.11), lineWidth: 1))

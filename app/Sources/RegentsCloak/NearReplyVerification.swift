@@ -1,6 +1,11 @@
 import CloakChat
 import SwiftUI
 
+private struct NearResponseSheetPayload: Identifiable {
+    let id = UUID()
+    let answer: String
+}
+
 /// Per-reply NEAR cryptographic signature verification border, popover, and full-response sheet.
 struct NearReplyVerification<Content: View>: View {
     var signature: NearResponseSignature? = nil
@@ -9,9 +14,11 @@ struct NearReplyVerification<Content: View>: View {
     @ViewBuilder let content: Content
 
     @State private var showingInfo = false
-    @State private var showingResponse = false
+    @State private var presentedResponse: NearResponseSheetPayload?
     @State private var hoveringBorder = false
     @State private var size = CGSize.zero
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var signatureLabelWidth: CGFloat = 104
 
     private var verified: Bool { rejected == nil && signature?.isVerified == true }
     private var tint: Color { verified ? Color(nsColor: .systemBlue) : Color(nsColor: .systemRed) }
@@ -33,6 +40,21 @@ struct NearReplyVerification<Content: View>: View {
         }
     }
 
+    private var signatureRows: [(label: String, value: String)] {
+        guard let signature else { return [] }
+        let candidates: [(String, String?)] = [
+            ("Completion", signature.chatId),
+            ("Algorithm", signature.signingAlgo?.uppercased()),
+            ("Signer key", signature.signingAddress),
+            ("Request hash", signature.requestHash),
+            ("Response hash", signature.responseHash),
+        ]
+        return candidates.compactMap { label, raw in
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            return (label, trimmed)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button { showingInfo = true } label: {
@@ -43,13 +65,16 @@ struct NearReplyVerification<Content: View>: View {
             .accessibilityHint("Shows signature details")
             .popover(isPresented: $showingInfo, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(title).font(.headline)
+                    Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
                     Text(explanation).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if answer != nil {
-                        Button("See full response") { showingInfo = false; showingResponse = true }.buttonStyle(.link)
+                    if let answer {
+                        Button("See full response") {
+                            showingInfo = false
+                            presentedResponse = NearResponseSheetPayload(answer: answer)
+                        }.buttonStyle(.link)
                     }
                 }
-                .font(.callout).padding(14).frame(width: 300, alignment: .leading)
+                .font(.callout).padding(14).frame(minWidth: 260, idealWidth: 320, maxWidth: 360, alignment: .leading)
             }
             content
         }
@@ -71,33 +96,51 @@ struct NearReplyVerification<Content: View>: View {
             }
         }
         .task(id: hoveringBorder) {
-            guard hoveringBorder, !showingInfo, !showingResponse, NSApp.isActive else { return }
+            guard hoveringBorder, !showingInfo, presentedResponse == nil, NSApp.isActive else { return }
             if (try? await Task.sleep(for: .milliseconds(300))) != nil, NSApp.isActive { showingInfo = true }
         }
-        .sheet(isPresented: $showingResponse) { if let answer { responseSheet(answer) } }
+        .sheet(item: $presentedResponse) { payload in
+            responseSheet(payload.answer)
+        }
     }
 
     private func responseSheet(_ answer: String) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Full NEAR response").font(.headline)
-                Spacer()
-                Button("Done") { showingResponse = false }.keyboardShortcut(.defaultAction)
+        let rows = signatureRows
+        let trimmedAnswer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Text("Full NEAR response").font(.headline).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("Done") { presentedResponse = nil }.keyboardShortcut(.cancelAction).fixedSize().layoutPriority(1)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Label(title, systemImage: symbol).font(.subheadline.weight(.semibold))
-                    Text(explanation).foregroundStyle(.secondary)
+                    Label {
+                        Text(title).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: symbol).foregroundStyle(tint)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    Text(explanation).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Divider()
-                    Text(answer).frame(maxWidth: .infinity, alignment: .leading)
-                    if let signature {
+                    if trimmedAnswer.isEmpty {
+                        Text("No response text.").foregroundStyle(.secondary)
+                    } else {
+                        Text(answer).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if !rows.isEmpty {
                         Divider()
-                        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                            detailRow("Completion", signature.chatId)
-                            detailRow("Algorithm", signature.signingAlgo?.uppercased())
-                            detailRow("Signer key", signature.signingAddress)
-                            detailRow("Request hash", signature.requestHash)
-                            detailRow("Response hash", signature.responseHash)
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(rows, id: \.label) { row in
+                                if dynamicTypeSize.isAccessibilitySize {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(row.label).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                        CopyableAddressRow(value: row.value, copyTitle: "Copy \(row.label.lowercased())", wrap: true)
+                                    }
+                                } else {
+                                    CopyableAddressRow(row.label, value: row.value, copyTitle: "Copy \(row.label.lowercased())", wrap: true, labelWidth: signatureLabelWidth)
+                                }
+                            }
                         }
                     }
                 }
@@ -105,17 +148,8 @@ struct NearReplyVerification<Content: View>: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 500, idealWidth: 560, minHeight: 360, idealHeight: 400)
-    }
-
-    @ViewBuilder
-    private func detailRow(_ label: String, _ value: String?) -> some View {
-        if let value {
-            GridRow {
-                Text(label).foregroundStyle(.secondary)
-                Text(value).font(.system(.caption, design: .monospaced))
-            }
-        }
+        .frame(minWidth: 360, idealWidth: 560, minHeight: 320, idealHeight: 420)
+        .dismissOnSheetRequest { presentedResponse = nil }
     }
 }
 

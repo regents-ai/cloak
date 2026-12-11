@@ -16,8 +16,11 @@ struct LocalDataRecipeSheet: View {
     @State private var format: FormatOption = .chatml; @State private var sourceFiles: [URL] = []
     @State private var importedAgentConvs: [RecipeConversationInputDTO] = []; @State private var agentImportBadge: String?
     @State private var includePlaybooks = true; @State private var scrubSecrets = true; @State private var maskPII = true
-    @State private var includeThinking = false; @State private var building = false; @State private var report: DataRecipeBuildReportDTO?
-    @State private var errorText: String?; @State private var showAllWarnings = false
+    @State private var includeThinking = false; @State private var buildingMode: BuildMode?; @State private var importingAgents = false
+    @State private var report: DataRecipeBuildReportDTO?; @State private var errorText: String?; @State private var warningsLimit = 4
+
+    private enum BuildMode { case preview, export }
+    private var isBusy: Bool { buildingMode != nil || importingAgents }
 
     static func formatAgentImportBadge(threads: Int, secrets: Int, pii: Int) -> String {
         "\(threads.formatted()) \(threads == 1 ? "thread" : "threads") · \(secrets.formatted()) \(secrets == 1 ? "secret" : "secrets") / \(pii.formatted()) PII scrubbed"
@@ -30,17 +33,12 @@ struct LocalDataRecipeSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Data Recipes & Training Traces").font(.headline)
-                    Text("Build privacy-scrubbed fine-tuning JSONL on this Mac (secrets & PII stripped before writing).").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }.padding(.horizontal, 18).padding(.vertical, 14)
-
-            Divider()
-
+        ActionSheetChrome(
+            title: "Data Recipes & Training Traces",
+            subtitle: "Build privacy-scrubbed fine-tuning JSONL on this Mac (secrets & PII stripped before writing).",
+            width: 560, minWidth: 320, minHeight: 440, height: 560,
+            onDismissRequest: { if !isBusy { onClose() } }
+        ) {
             ScrollViewReader { proxy in
             Form {
                 #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
@@ -53,27 +51,35 @@ struct LocalDataRecipeSheet: View {
                 let effBadge = ov?.badge ?? agentImportBadge
                 let effReport = ov?.report ?? report
                 Section("Dataset Format & Sources") {
-                    Picker("Format", selection: $format) {
-                        ForEach(FormatOption.allCases) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented)
+                    ViewThatFits(in: .horizontal) {
+                        LabeledContent("Format") {
+                            Picker("Format", selection: $format) {
+                                ForEach(FormatOption.allCases) { Text($0.rawValue).tag($0) }
+                            }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                        }
+                        Picker("Format", selection: $format) {
+                            ForEach(FormatOption.allCases) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.menu)
+                    }
                     if effConvCount > 0 {
                         LabeledContent("Conversations") {
-                            Text("\(effConvCount.formatted()) \(effConvCount == 1 ? "thread" : "threads") selected").foregroundStyle(.secondary)
+                            Text("\(effConvCount.formatted()) \(effConvCount == 1 ? "thread" : "threads") selected").foregroundStyle(.secondary).monospacedDigit()
                         }
                     }
                     LabeledContent("Local documents") {
                         HStack(spacing: 8) {
-                            Text(effFileCount == 0 ? "None added" : "\(effFileCount.formatted()) \(effFileCount == 1 ? "file" : "files")").foregroundStyle(.secondary)
-                            Button("Add Files…") { pickSourceFiles() }.controlSize(.small).fixedSize()
+                            Text(effFileCount == 0 ? "None added" : "\(effFileCount.formatted()) \(effFileCount == 1 ? "file" : "files")").foregroundStyle(.secondary).monospacedDigit()
+                            Button("Add Files…") { pickSourceFiles() }.controlSize(.small).fixedSize().disabled(isBusy)
                             if effFileCount > 0 {
-                                Button("Clear") { sourceFiles.removeAll() }.controlSize(.small).fixedSize()
+                                Button("Clear") { sourceFiles.removeAll() }.controlSize(.small).fixedSize().disabled(isBusy)
                             }
                         }
                     }
                     LabeledContent("Agent sessions") {
+                        let badgeLabel = effBadge ?? "Claude Code, Codex, Hermes, Pi"
                         HStack(spacing: 8) {
-                            Text(effBadge ?? "Claude Code, Codex, Hermes, Pi").font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            Button("Import & Scrub") { importAgentSessions() }.controlSize(.small).fixedSize()
+                            Text(badgeLabel).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(2).help(badgeLabel)
+                            Button(importingAgents ? "Importing…" : "Import & Scrub") { importAgentSessions() }.controlSize(.small).fixedSize().disabled(isBusy)
                                 .tip("Imports local coding sessions and scrubs secrets/PII with Privacy Shield before building JSONL.")
                         }
                     }
@@ -89,7 +95,7 @@ struct LocalDataRecipeSheet: View {
                 }
 
                 if let errorText {
-                    Section { Label(errorText, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red) }
+                    Section { Label(errorText, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
                 }
 
                 if let report = effReport {
@@ -98,21 +104,23 @@ struct LocalDataRecipeSheet: View {
                         if report.rowCount == 0 {
                             HStack(spacing: 8) {
                                 StatusPill("0 rows", .attention).fixedSize()
-                                Text("No trainable rows matched the selected sources.").font(.caption).foregroundStyle(.secondary)
+                                Text("No trainable rows matched the selected sources.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                         } else {
                             TMFlowLayout(spacing: 8) {
-                                StatusPill("\(report.rowCount.formatted()) \(report.rowCount == 1 ? "row" : "rows")", .ready).fixedSize()
-                                StatusPill("\(report.secretsRedactedCount.formatted()) \(report.secretsRedactedCount == 1 ? "secret" : "secrets") scrubbed", .ready).fixedSize()
-                                StatusPill("\(report.piiEntitiesMaskedCount.formatted()) PII masked", .ready).fixedSize()
+                                StatusPill("\(report.rowCount.formatted()) \(report.rowCount == 1 ? "row" : "rows")", .ready)
+                                StatusPill("\(report.secretsRedactedCount.formatted()) \(report.secretsRedactedCount == 1 ? "secret" : "secrets") scrubbed", .ready)
+                                StatusPill("\(report.piiEntitiesMaskedCount.formatted()) PII masked", .ready)
                                 if report.duplicateRowsDropped > 0 {
-                                    StatusPill("\(report.duplicateRowsDropped.formatted()) \(report.duplicateRowsDropped == 1 ? "dupe" : "dupes") dropped", .off).fixedSize()
+                                    StatusPill("\(report.duplicateRowsDropped.formatted()) \(report.duplicateRowsDropped == 1 ? "dupe" : "dupes") dropped", .off)
                                 }
                             }
                             Text("Tokens: \(report.totalTokens.formatted()) total · p50 \(report.p50Tokens.formatted()) · p95 \(report.p95Tokens.formatted())")
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            if let path = report.outputPath {
-                                Text("Saved owner-only (0600): \(path)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            if let path = report.outputPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+                                Text("Saved owner-only (0600): \(path)")
+                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
@@ -120,14 +128,33 @@ struct LocalDataRecipeSheet: View {
                                     Spacer()
                                     CopyButton("Copy Command", side: 20, text: report.mlxLoraCommand)
                                 }
-                                Text(report.mlxLoraCommand).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                Text(report.mlxLoraCommand).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         if !report.warnings.isEmpty {
-                            let shown = showAllWarnings ? report.warnings.prefix(50) : report.warnings.prefix(4)
-                            ForEach(shown) { w in Text("• \(w.source): \(w.detail)").font(.caption2).foregroundStyle(.orange) }
-                            if !showAllWarnings && report.warnings.count > 4 {
-                                Button("+\((report.warnings.count - 4).formatted()) more warnings") { showAllWarnings = true }.buttonStyle(.link).font(.caption2)
+                            let total = report.warnings.count
+                            let shownCount = min(warningsLimit, total)
+                            LazyVStack(alignment: .leading, spacing: 4) {
+                                ForEach(Array(report.warnings.prefix(warningsLimit).enumerated()), id: \.offset) { _, w in
+                                    let src = w.source.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    Text(src.isEmpty ? "• \(w.detail)" : "• \(src): \(w.detail)")
+                                        .font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            if total > 4 {
+                                HStack(spacing: 10) {
+                                    if total > warningsLimit {
+                                        let rem = total - warningsLimit
+                                        let step = min(20, rem)
+                                        Button("+\(step.formatted()) more \(step == 1 ? "warning" : "warnings") (\(rem.formatted()) left)") { warningsLimit += 20 }
+                                            .buttonStyle(.link).font(.caption2).monospacedDigit()
+                                    }
+                                    if warningsLimit > 4 {
+                                        Button("Show fewer") { warningsLimit = 4 }.buttonStyle(.link).font(.caption2)
+                                    }
+                                    Spacer(minLength: 0)
+                                    Text("Showing \(shownCount.formatted()) of \(total.formatted())").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }.id("dataset-report")
@@ -135,19 +162,21 @@ struct LocalDataRecipeSheet: View {
             }.formStyle(.grouped)
                 .onChange(of: report?.datasetSha256) { if report != nil { withAnimation { proxy.scrollTo("dataset-report", anchor: .bottom) } } }
             }
-
-            Divider()
-
-            HStack {
-                Button("Close", role: .cancel, action: onClose).keyboardShortcut(.cancelAction)
-                Spacer()
-                Button(building ? "Building…" : "Preview Stats") { runBuild(saveToDisk: false) }
-                    .disabled(building)
-                Button(building ? "Exporting…" : "Export JSONL…") { runBuild(saveToDisk: true) }
-                    .buttonStyle(.borderedProminent).disabled(building)
-            }.padding(.horizontal, 18).padding(.vertical, 12)
+        } footer: {
+            let closeBtn = Button("Close", role: .cancel) { if !isBusy { onClose() } }.keyboardShortcut(.cancelAction).disabled(isBusy).fixedSize()
+            let previewBtn = Button(buildingMode == .preview ? "Building…" : "Preview Stats") { runBuild(saveToDisk: false) }.disabled(isBusy).fixedSize()
+            let exportBtn = Button(buildingMode == .export ? "Exporting…" : "Export JSONL…") { runBuild(saveToDisk: true) }.buttonStyle(.cloakProminent).disabled(isBusy).fixedSize()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    closeBtn; Spacer(minLength: 8); previewBtn; exportBtn
+                }
+                VStack(alignment: .trailing, spacing: 8) {
+                    HStack(spacing: 8) { closeBtn; Spacer(minLength: 4); previewBtn }
+                    exportBtn
+                }
+            }
         }
-        .frame(minWidth: 520, idealWidth: 560, minHeight: 480, idealHeight: 560)
+        .modalEditingGuard(isBusy)
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         .environment(\.layoutDirection, BreakUIStore.shared.layoutDirection)
         #endif
@@ -161,13 +190,14 @@ struct LocalDataRecipeSheet: View {
     }
 
     private func runBuild(saveToDisk: Bool) {
+        guard !isBusy else { return }
         let targetPath: String?
         if saveToDisk {
             let save = NSSavePanel(); save.nameFieldStringValue = "cloak-\(format.wireValue)-dataset.jsonl"
             guard save.runModal() == .OK, let url = save.url else { return }
             targetPath = url.path
         } else { targetPath = nil }
-        building = true; errorText = nil
+        buildingMode = saveToDisk ? .export : .preview; errorText = nil; warningsLimit = 4
         let convs = initialConversations.map { c in
             RecipeConversationInputDTO(id: c.id.uuidString, title: c.title, systemPrompt: nil, turns: c.turns.map { RecipeTurnInputDTO(user: $0.original, assistant: $0.answer, thinking: $0.thinking) })
         } + importedAgentConvs
@@ -175,7 +205,7 @@ struct LocalDataRecipeSheet: View {
         let words = PrivacyShieldPolicy.parsePrivateTerms(settings.doorPrivateTerms)
         let ram = UInt64(max(MacHardwareProfile.current.memoryGiB, 8)) * 1_073_741_824, dataDir = Launch.layout.support.path
         Task { @MainActor in
-            defer { building = false }
+            defer { buildingMode = nil }
             do {
                 report = try await Task.detached(priority: .userInitiated) {
                     try CloakFFI.buildLocalDataRecipe(format: fmt, conversations: convs, sourceFiles: files, dataDir: dataDir, includeTaskmarketPlaybooks: playbooks, scrubSecrets: secrets, maskPII: pii, privateWords: words, includeThinking: thinking, hostRamBytes: ram, outputPath: targetPath)
@@ -185,10 +215,18 @@ struct LocalDataRecipeSheet: View {
     }
 
     private func importAgentSessions() {
+        guard !isBusy else { return }
+        importingAgents = true; errorText = nil
         let home = FileManager.default.homeDirectoryForCurrentUser.path, words = PrivacyShieldPolicy.parsePrivateTerms(settings.doorPrivateTerms), sec = scrubSecrets, pii = maskPII
-        Task.detached(priority: .userInitiated) {
-            guard let rep = try? CloakFFI.importExternalAgentSessions(homeDir: home, scrubSecrets: sec, maskPII: pii, privateWords: words) else { return }
-            await MainActor.run { importedAgentConvs = rep.conversations; agentImportBadge = Self.formatAgentImportBadge(threads: rep.conversations.count, secrets: rep.secretsRedacted, pii: rep.piiMasked) }
+        Task { @MainActor in
+            defer { importingAgents = false }
+            do {
+                let rep = try await Task.detached(priority: .userInitiated) {
+                    try CloakFFI.importExternalAgentSessions(homeDir: home, scrubSecrets: sec, maskPII: pii, privateWords: words)
+                }.value
+                importedAgentConvs = rep.conversations
+                agentImportBadge = Self.formatAgentImportBadge(threads: rep.conversations.count, secrets: rep.secretsRedacted, pii: rep.piiMasked)
+            } catch { errorText = error.localizedDescription }
         }
     }
 }

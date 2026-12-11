@@ -65,7 +65,11 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
         func stop() { task?.cancel(); player.stop(); engine.stop() }
     }
 
-    static let modelDownload = Launch.manifest.localVoice.map { ModelDownload(model: $0, manifest: Launch.manifest, layout: Launch.layout) }
+    static let modelDownload: ModelDownload? = Launch.manifest.localVoice.map {
+        let dl = ModelDownload(model: $0, manifest: Launch.manifest, layout: Launch.layout)
+        dl.policyProvider = { (AppSettings.standard.securityProfile.rawValue, AppSettings.standard.offlineSessionEnforced) }
+        return dl
+    }
     @ObservationIgnored private var supertonic: (model: Supertonic3Manager, style: Supertonic3VoiceStyle)?
     @ObservationIgnored private var supertonicIdleTask: Task<Void, Never>?
 

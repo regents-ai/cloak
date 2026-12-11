@@ -99,7 +99,7 @@ struct PermissionsView: View {
                 Spacer()
                 Button("Revoke", role: .destructive) { permissions.revoke(grantID: grant.id) }.controlSize(.small)
             }
-            if let purpose = grant.purpose { Text("Purpose: \(purpose)").font(.caption).foregroundStyle(.secondary) }
+            if let purpose = grant.purpose { Text("Purpose: \(purpose)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), alignment: .leading)], alignment: .leading, spacing: 6) {
                 ForEach(AgentPermissionScope.grantableContextScopes.filter { grant.scopes.contains($0) }) { StatusPill($0.title, .off, symbol: $0.symbol) }
             }
@@ -108,7 +108,8 @@ struct PermissionsView: View {
                 Text("Profile categories: \(cats.isEmpty ? "None" : cats)").font(.caption2).foregroundStyle(.secondary)
             }
             if grant.scopes.contains(.writeDrafts) {
-                Text("Draft output: \(grant.allowedOutputFolder.map { URL(filePath: $0).lastPathComponent } ?? "Private Inbox") (new files only)").font(.caption2).foregroundStyle(.secondary)
+                let outputLabel = grant.allowedOutputFolder.map { CloakByteFormat.folderLabel(for: $0, among: settings.localContextOptions.approvedFolders) } ?? "Private Inbox"
+                Text("Draft output: \(outputLabel) (new files only)").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).help(grant.allowedOutputFolder ?? "Private Inbox")
             }
             if let cap = grant.inferenceBudgetMicroUSD, let rem = grant.remainingInferenceBudgetMicroUSD {
                 StatusPill(rem > 0 ? "Budget: \(ArcUSDC(microUnits: rem).formattedUSD) of \(ArcUSDC(microUnits: cap).formattedUSD) left" : "Inference budget reached", rem > 0 ? .ready : .blocked, symbol: "creditcard")
@@ -168,15 +169,37 @@ private struct GrantPermissionSheet: View {
     @State private var purpose = ""
 
     private var selectedApp: AgentApp? { door.apps.first { $0.id == selectedAppID } ?? door.apps.first }
+    private var hasEdits: Bool {
+        !purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || selectedScopes != [.readLibraryFiles, .readAIProfile]
+            || selectedCategories != Set(AIProfileCategory.allCases)
+            || !selectedOutputFolder.isEmpty
+            || selectedInferenceBudgetMicroUSD != nil
+            || duration != .oneHour
+            || (selectedAppID != nil && selectedAppID != door.apps.first?.id)
+    }
 
     var body: some View {
-        ActionSheetChrome(title: "Grant Agent Access", width: 480, height: 480) {
+        ActionSheetChrome(title: "Grant Agent Access", width: 480, minHeight: 360, height: 480) {
             Form {
                 Section("Agent") {
-                    Picker("Connected app", selection: Binding(get: { selectedApp?.id ?? UUID() }, set: { selectedAppID = $0 })) {
-                        ForEach(door.apps) { Text($0.name).tag($0.id) }
+                    if door.apps.isEmpty {
+                        Text("Connect an app in Connected Apps first.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Picker("Connected app", selection: Binding<UUID?>(get: { selectedApp?.id }, set: { selectedAppID = $0 })) {
+                            ForEach(door.apps) { Text($0.name).tag(UUID?.some($0.id)) }
+                        }
                     }
-                    TextField("Purpose (optional)", text: $purpose, prompt: Text("e.g. Weekly contract review"))
+                    TextField("Purpose (optional)", text: Binding(
+                        get: { purpose },
+                        set: { purpose = $0.count > PermissionGrant.maxPurposeLength ? String($0.prefix(PermissionGrant.maxPurposeLength)) : $0 }
+                    ), prompt: Text("e.g. Weekly contract review"))
+                    if !purpose.isEmpty {
+                        Text("\(purpose.count.formatted()) / \(PermissionGrant.maxPurposeLength)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(purpose.count >= PermissionGrant.maxPurposeLength ? .orange : .secondary)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                     Picker("Duration", selection: $duration) {
                         Text("Allow for 1 hour").tag(PermissionDuration.oneHour)
                         Text("Allow until revoked").tag(PermissionDuration.untilRevoked)
@@ -184,13 +207,17 @@ private struct GrantPermissionSheet: View {
                 }
                 Section("Permissions") {
                     ForEach(AgentPermissionScope.grantableContextScopes) { scope in
-                        Toggle(scope.title, isOn: Binding(get: { selectedScopes.contains(scope) }, set: { if $0 { selectedScopes.insert(scope) } else { selectedScopes.remove(scope) } }))
+                        Toggle(isOn: Binding(get: { selectedScopes.contains(scope) }, set: { if $0 { selectedScopes.insert(scope) } else { selectedScopes.remove(scope) } })) {
+                            Text(scope.title).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 if selectedScopes.contains(.readAIProfile) {
                     Section("AI Profile Categories") {
                         ForEach(AIProfileCategory.allCases) { cat in
-                            Toggle(cat.title, isOn: Binding(get: { selectedCategories.contains(cat) }, set: { if $0 { selectedCategories.insert(cat) } else { selectedCategories.remove(cat) } }))
+                            Toggle(isOn: Binding(get: { selectedCategories.contains(cat) }, set: { if $0 { selectedCategories.insert(cat) } else { selectedCategories.remove(cat) } })) {
+                                Text(cat.title).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                 }
@@ -198,24 +225,28 @@ private struct GrantPermissionSheet: View {
                     Section("Draft Output") {
                         Picker("Write destination", selection: $selectedOutputFolder) {
                             Text("Private Inbox (safe default)").tag("")
-                            ForEach(approvedFolders, id: \.self) { Text("Folder: \(URL(filePath: $0).lastPathComponent)").tag($0) }
+                            ForEach(approvedFolders, id: \.self) { path in
+                                Text("Folder: \(CloakByteFormat.folderLabel(for: path, among: approvedFolders))").help(path).tag(path)
+                            }
                         }
-                        Text("Agents can create new Markdown drafts only and can never overwrite existing files or write credentials.").font(.caption2).foregroundStyle(.secondary)
+                        Text("Agents can create new Markdown drafts only and can never overwrite existing files or write credentials.")
+                            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Section("Inference Spend Cap") {
                     Picker("Temporary budget", selection: $selectedInferenceBudgetMicroUSD) {
                         Text("Use Connected Apps limits").tag(UInt64?.none)
                         ForEach([(250_000 as UInt64, "$0.25"), (500_000, "$0.50"), (1_000_000, "$1.00"), (2_000_000, "$2.00"), (5_000_000, "$5.00")], id: \.0) {
-                            Text("Up to \($0.1)").tag(UInt64?.some($0.0))
+                            Text("Up to \($0.1)").monospacedDigit().tag(UInt64?.some($0.0))
                         }
                     }
-                    Text("Tightens cloud inference spending for this app while this grant is active.").font(.caption2).foregroundStyle(.secondary)
+                    Text("Tightens cloud inference spending for this app while this grant is active.")
+                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }.formStyle(.grouped)
         } footer: {
             Spacer()
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).fixedSize()
             let grantDisabledReason: String? = selectedApp == nil ? "Connect an app first." : (selectedScopes.isEmpty ? "Select at least one permission above." : ((selectedScopes.contains(.readAIProfile) && selectedCategories.isEmpty) ? "Select at least one AI Profile category to share." : nil))
             Button("Grant Access") {
                 guard let app = selectedApp else { return }
@@ -224,8 +255,9 @@ private struct GrantPermissionSheet: View {
                     allowedOutputFolder: selectedOutputFolder.isEmpty ? nil : selectedOutputFolder,
                     inferenceBudgetMicroUSD: selectedInferenceBudgetMicroUSD, purpose: purpose, duration: duration)
                 dismiss()
-            }.buttonStyle(.cloakProminent).disabled(grantDisabledReason != nil).tip(grantDisabledReason ?? "Grant these scoped permissions.")
+            }.buttonStyle(.cloakProminent).disabled(grantDisabledReason != nil).tip(grantDisabledReason ?? "Grant these scoped permissions.").fixedSize()
         }
+        .modalEditingGuard(hasEdits)
         .onAppear { selectedAppID = door.apps.first?.id }
     }
 }

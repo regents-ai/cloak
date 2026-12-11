@@ -1157,7 +1157,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
         )}
       </Modal>
 
-      <Modal maxWidth="max-w-2xl" open={legalModalOpen} title="Taskmarket Combined Legal Terms" subtitle="Terms of Service · Privacy Policy · Risk Disclosure · Acceptable Use Policy (SHA-256 verified in-app)." onClose={() => !busy && setLegalModalOpen(false)}>
+      <Modal maxWidth="max-w-2xl" open={legalModalOpen} busy={busy} title="Taskmarket Combined Legal Terms" subtitle="Terms of Service · Privacy Policy · Risk Disclosure · Acceptable Use Policy (SHA-256 verified in-app)." onClose={() => !busy && setLegalModalOpen(false)}>
         <div data-testid="cloak-tm-legal-modal" className="space-y-3 text-[12.5px]">
           {error && <AlertBanner tone="err" title="Legal notice">{error}</AlertBanner>}
           {legalStatus || legalDoc ? (() => {
@@ -1205,7 +1205,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
 
       <SendToPrivateModal open={sendPrivSource !== null} initialSourceKind={sendPrivSource ?? "taskmarket"} torRunning={torRunning} securityProfile={state.securityProfile} onClose={() => setSendPrivSource(null)} onStartTor={onStartTor} onOpenGeneral={onOpenGeneral} onCompleted={() => onOpenFunds()} onAnnounce={onAnnounce} />
 
-      <Modal open={Boolean(recoveryCodeModal)} title="Save One-Time Account Recovery Code" subtitle="Taskmarket displays this recovery code ONLY ONCE. Save it offline before closing." onClose={() => { if (recoverySavedAck) setRecoveryCodeModal(null); }}>
+      <Modal open={Boolean(recoveryCodeModal)} busy={!recoverySavedAck} title="Save One-Time Account Recovery Code" subtitle="Taskmarket displays this recovery code ONLY ONCE. Save it offline before closing." onClose={() => { if (recoverySavedAck) setRecoveryCodeModal(null); }}>
         {recoveryCodeModal && (
           <div data-testid="cloak-tm-recovery-code-modal" className="space-y-3 text-[12.5px]">
             <AlertBanner tone="warn" title="One-time secret — cannot be recovered later"><p>Chain {recoveryCodeModal.chainId} withdrawal address set to <bdi dir="ltr" className="font-mono-cloak break-all">{recoveryCodeModal.address}</bdi>.</p></AlertBanner>
@@ -1216,7 +1216,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
         )}
       </Modal>
 
-      <Modal open={Boolean(liveReviewOp)} title="Concrete Action Approval" subtitle={liveReviewOp?.approvalSummary} onClose={() => !busy && setReviewOp(null)}
+      <Modal open={Boolean(liveReviewOp)} busy={busy} title="Concrete Action Approval" subtitle={liveReviewOp?.approvalSummary} onClose={() => !busy && setReviewOp(null)}
         footer={liveReviewOp ? (
           <div className="flex flex-wrap justify-end gap-2">
             <Btn disabled={busy} onClick={() => setReviewOp(null)}>Close</Btn>

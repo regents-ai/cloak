@@ -295,40 +295,91 @@ struct OrbioPane: View {
 
 struct OrbioReceiptSheet: View {
     let receipt: OrbioVerificationReceiptDTO; let onClose: () -> Void
-    private func detailRow<V: View>(_ title: String, @ViewBuilder value: () -> V) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(title).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: true, vertical: false)
-            Spacer(minLength: 8)
-            value().multilineTextAlignment(.trailing)
+    @State private var checksLimit = 20
+
+    private func detailRow(_ title: String, value: String, monospaced: Bool = false, lineLimit: Int = 2, selectable: Bool = false) -> some View {
+        let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = clean.isEmpty ? "—" : clean
+        let valueText = Text(shown)
+            .font(monospaced ? .callout.monospaced() : .callout)
+            .lineLimit(lineLimit)
+            .truncationMode(.middle)
+            .help(shown)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(title).font(.callout).foregroundStyle(.secondary).fixedSize()
+                Spacer(minLength: 8)
+                if selectable {
+                    valueText.textSelection(.enabled).multilineTextAlignment(.trailing).frame(minWidth: 120, alignment: .trailing)
+                } else {
+                    valueText.multilineTextAlignment(.trailing).frame(minWidth: 120, alignment: .trailing)
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if selectable {
+                    valueText.textSelection(.enabled).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    valueText.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Image(systemName: receipt.outcome == "evidenceVerified" ? "checkmark.shield.fill" : "exclamationmark.triangle.fill").foregroundStyle(receipt.outcome == "evidenceVerified" ? .green : .orange)
-                Text("Orbio Incognito Verification Details").font(.headline).lineLimit(2); Spacer(minLength: 8)
-                Button("Done", action: onClose).buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
-            }
+        let verified = receipt.outcome == "evidenceVerified"
+        let allChecks = receipt.attestationChecks + receipt.receiptChecks
+        ActionSheetChrome(
+            title: "Orbio Incognito Verification Details",
+            symbol: verified ? "checkmark.shield.fill" : "exclamationmark.triangle.fill",
+            symbolTint: verified ? .green : .orange,
+            width: 520, minWidth: 300, minHeight: 320, height: 480, maxHeight: 560,
+            onDismissRequest: onClose
+        ) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    detailRow("Serving provider") { Text(receipt.servingProvider).font(.callout).lineLimit(2).truncationMode(.middle) }
-                    detailRow("Protocol") { Text(receipt.protocolName).font(.callout) }
-                    detailRow("Model") { Text(receipt.model).font(.callout.monospaced()).textSelection(.enabled).lineLimit(2).truncationMode(.middle) }
-                    detailRow("Upstream evidence") { Text(receipt.scope.upstreamEvidence).font(.callout.monospaced()).textSelection(.enabled).lineLimit(3).truncationMode(.middle) }
-                    detailRow("Key source") { Text(receipt.scope.keySource).font(.callout.monospaced()).textSelection(.enabled).lineLimit(2).truncationMode(.middle) }
-                    detailRow("Compose pinned") { Text(receipt.scope.composePinned ? "Yes" : "No").font(.callout) }
-                    detailRow("Key custody appraised") { Text(receipt.scope.keyCustodyAppraised ? "Yes" : "No (honest scope)").font(.callout) }
-                    detailRow("Cost status") { Text(receipt.costStatus).font(.callout) }
-                    if let notice = receipt.chargeNotice { Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
-                    Text(receipt.scope.honestyNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    if !receipt.attestationChecks.isEmpty || !receipt.receiptChecks.isEmpty {
-                        Text("Attestation & receipt checks").font(.subheadline.weight(.semibold))
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(receipt.attestationChecks + receipt.receiptChecks, id: \.self) { Text("• \($0)").font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    detailRow("Serving provider", value: receipt.servingProvider, selectable: true)
+                    detailRow("Protocol", value: receipt.protocolName)
+                    detailRow("Model", value: receipt.model, monospaced: true, selectable: true)
+                    detailRow("Upstream evidence", value: receipt.scope.upstreamEvidence, monospaced: true, lineLimit: 3, selectable: true)
+                    detailRow("Key source", value: receipt.scope.keySource, monospaced: true, selectable: true)
+                    detailRow("Compose pinned", value: receipt.scope.composePinned ? "Yes" : "No")
+                    detailRow("Key custody appraised", value: receipt.scope.keyCustodyAppraised ? "Yes" : "No (honest scope)")
+                    detailRow("Cost status", value: receipt.costStatus)
+                    if let notice = receipt.chargeNotice?.trimmingCharacters(in: .whitespacesAndNewlines), !notice.isEmpty {
+                        Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                    let honesty = receipt.scope.honestyNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !honesty.isEmpty {
+                        Text(honesty).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                    Text(allChecks.isEmpty ? "Attestation & receipt checks" : "Attestation & receipt checks (\(allChecks.count.formatted()))")
+                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    if allChecks.isEmpty {
+                        Text("No verification checks recorded.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(allChecks.prefix(checksLimit).enumerated()), id: \.offset) { _, check in
+                                Text("• \(check)").font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        if allChecks.count > checksLimit {
+                            let rem = allChecks.count - checksLimit
+                            let step = min(50, rem)
+                            HStack(spacing: 10) {
+                                Button("Show \(step.formatted()) more (\(rem.formatted()) remaining)") { checksLimit += 50 }
+                                    .buttonStyle(.link).font(.caption).monospacedDigit()
+                                if checksLimit > 20 { Button("Show fewer") { checksLimit = 20 }.buttonStyle(.link).font(.caption) }
+                            }
+                        } else if allChecks.count > 20 && checksLimit > 20 {
+                            Button("Show fewer") { checksLimit = 20 }.buttonStyle(.link).font(.caption)
+                        }
+                    }
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(18).frame(minWidth: 300, idealWidth: 520, maxWidth: 640, maxHeight: 560)
+        } footer: {
+            Spacer()
+            Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.cancelAction).fixedSize()
+        }
     }
 }

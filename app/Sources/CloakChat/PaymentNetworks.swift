@@ -86,19 +86,37 @@ public struct ArcUSDC: Codable, Equatable, Hashable, Comparable, Sendable {
 
     public static func parseUSD(_ input: String) -> ArcUSDC? {
         var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.hasPrefix("$") { s.removeFirst() }
-        s = s.replacingOccurrences(of: ",", with: "")
+        if s.hasPrefix("$") { s.removeFirst(); s = s.trimmingCharacters(in: .whitespaces) }
         guard !s.isEmpty, !s.hasPrefix("-") else { return nil }
         let parts = s.split(separator: ".", maxSplits: 2, omittingEmptySubsequences: false)
         guard parts.count <= 2 else { return nil }
-        let wholeStr = parts[0].isEmpty ? "0" : String(parts[0]), fracStr = parts.count == 2 ? String(parts[1]) : ""
-        guard wholeStr.allSatisfy(\.isNumber), fracStr.allSatisfy(\.isNumber), fracStr.count <= 6,
+        let rawWhole = String(parts[0]), fracStr = parts.count == 2 ? String(parts[1]) : ""
+        let wholeStr: String
+        if rawWhole.contains(",") {
+            let groups = rawWhole.split(separator: ",", omittingEmptySubsequences: false)
+            guard groups.count >= 2, (1...3).contains(groups[0].count), groups[0].allSatisfy({ $0.isASCII && $0.isNumber }),
+                  groups.dropFirst().allSatisfy({ $0.count == 3 && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) else { return nil }
+            wholeStr = groups.joined()
+        } else {
+            wholeStr = rawWhole.isEmpty ? "0" : rawWhole
+        }
+        guard !(rawWhole.isEmpty && fracStr.isEmpty),
+              wholeStr.allSatisfy({ $0.isASCII && $0.isNumber }), fracStr.allSatisfy({ $0.isASCII && $0.isNumber }), fracStr.count <= 6,
               let whole = UInt64(wholeStr),
               let frac = UInt64(fracStr + String(repeating: "0", count: 6 - fracStr.count)) else { return nil }
         let (scaled, ov1) = whole.multipliedReportingOverflow(by: 1_000_000)
         guard !ov1 else { return nil }
         let (total, ov2) = scaled.addingReportingOverflow(frac)
         return ov2 ? nil : ArcUSDC(microUnits: total)
+    }
+
+    /// Plain numeric USD representation without currency symbol or commas, preserving up to 6 fractional digits.
+    public var plainUSDString: String {
+        let dollars = microUnits / 1_000_000, rem = microUnits % 1_000_000
+        if rem % 10_000 == 0 { return "\(dollars).\(String(format: "%02llu", rem / 10_000))" }
+        var frac = String(format: "%06llu", rem)
+        while frac.count > 2 && frac.last == "0" { frac.removeLast() }
+        return "\(dollars).\(frac)"
     }
 
     public var formattedUSD: String {

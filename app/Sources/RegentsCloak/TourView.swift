@@ -11,76 +11,87 @@ struct TourView: View {
     }
     let chat: Chat; let showConnectedApps: () -> Void; var showPhonePairing: () -> Void = {}
     @Environment(\.dismiss) private var dismiss; @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .caption) private var closeSide: CGFloat = 24
     @State private var track: Track?; @State private var step = 0; @State private var detectedTools: [DetectedCodingTool] = []
     private let totalSteps = 3
 
     var body: some View {
         Group { if let track { guidedTour(track) } else { landingView } }
-            .frame(width: track == nil ? 420 : 500)
+            .frame(minWidth: 320, idealWidth: track == nil ? 420 : 500, maxWidth: track == nil ? 420 : 500)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: track)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: step)
             .onExitCommand { dismiss() }
-            .onReceive(NotificationCenter.default.publisher(for: .cloakDismissActiveSheet)) { _ in dismiss() }
+            .dismissOnSheetRequest()
             .task { detectedTools = await Task.detached(priority: .utility) { CodingAgentQuickstart.detectFeaturedTools() }.value }
     }
 
     private var landingView: some View {
-        VStack(spacing: 22) {
-            HStack(alignment: .top) {
-                Spacer(minLength: 24)
-                VStack(spacing: 6) { Text("Welcome").font(.title.weight(.semibold)); Text("Private AI that runs on this Mac.").foregroundStyle(.secondary) }
-                Spacer(minLength: 0); closeButton
-            }
-            VStack(spacing: 10) {
-                Button { track = .getStarted; step = 0 } label: { Text("Get started").frame(maxWidth: .infinity) }
-                    .buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("cloak.tour.getStarted")
-                Button { track = .connectApps; step = 0 } label: { Text("Connect apps").frame(maxWidth: .infinity) }
-                    .accessibilityIdentifier("cloak.tour.connectApps")
-                Button { dismiss(); showPhonePairing() } label: { Label("Pair iPhone & Web (Optional)", systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity) }
-                    .accessibilityIdentifier("cloak.tour.pairPhone")
-            }.controlSize(.extraLarge)
-            if let caption { Text(caption).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true) }
-        }.padding(28)
+        ScrollView {
+            VStack(spacing: 22) {
+                HStack(alignment: .top) {
+                    Spacer(minLength: 24)
+                    VStack(spacing: 6) {
+                        Text("Welcome").font(.title.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                        Text("Private AI that runs on this Mac.").foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0); closeButton
+                }
+                VStack(spacing: 10) {
+                    Button { track = .getStarted; step = 0 } label: { Text("Get started").frame(maxWidth: .infinity) }
+                        .buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("cloak.tour.getStarted")
+                    Button { track = .connectApps; step = 0 } label: { Text("Connect apps").frame(maxWidth: .infinity) }
+                        .accessibilityIdentifier("cloak.tour.connectApps")
+                    Button { dismiss(); showPhonePairing() } label: { Label("Pair iPhone & Web (Optional)", systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity) }
+                        .accessibilityIdentifier("cloak.tour.pairPhone")
+                }.controlSize(.extraLarge)
+                if let caption { Text(caption).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true) }
+            }.padding(28)
+        }.frame(maxHeight: 520)
     }
 
     private func guidedTour(_ activeTrack: Track) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let backButton = Button("Back") { if step > 0 { step -= 1 } else { track = nil } }.fixedSize().accessibilityIdentifier("cloak.tour.back")
+        let dots = HStack(spacing: 6) {
+            ForEach(0..<totalSteps, id: \.self) { idx in
+                Button { step = idx } label: {
+                    Circle().fill(idx == step ? Color.accentColor : Color.primary.opacity(0.22)).frame(width: idx == step ? 8 : 6, height: idx == step ? 8 : 6).frame(width: 16, height: 16).contentShape(Circle())
+                }.buttonStyle(.plain).accessibilityLabel("Step \(idx + 1) of \(totalSteps)")
+            }
+        }
+        let nextButton = Group {
+            if step < totalSteps - 1 { Button("Next") { step += 1 }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).fixedSize().accessibilityIdentifier("cloak.tour.next") }
+            else { Button(activeTrack.finishTitle) { finish(activeTrack) }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).fixedSize().accessibilityIdentifier("cloak.tour.finish") }
+        }
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(activeTrack.eyebrow) · \(step + 1) OF \(totalSteps)").font(.caption2.weight(.semibold)).foregroundStyle(Color.accentColor).accessibilityIdentifier("cloak.tour.stepLabel")
-                    Text(stepHeader(activeTrack, step).title).font(.title3.weight(.semibold))
+                    Text("\(activeTrack.eyebrow) · \(step + 1) OF \(totalSteps)").font(.caption2.weight(.semibold)).monospacedDigit().foregroundStyle(Color.accentColor).accessibilityIdentifier("cloak.tour.stepLabel")
+                    Text(stepHeader(activeTrack, step).title).font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                     Text(stepHeader(activeTrack, step).subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8); closeButton
             }.padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 16)
             Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                switch (activeTrack, step) {
-                case (.getStarted, 0): getStartedStep1; case (.getStarted, 1): getStartedStep2; case (.getStarted, _): getStartedStep3
-                case (.connectApps, 0): connectAppsStep1; case (.connectApps, 1): connectAppsStep2; case (.connectApps, _): connectAppsStep3
-                }
-            }.padding(.horizontal, 24).padding(.vertical, 18).frame(minHeight: 248, alignment: .topLeading)
-            Divider()
-            HStack {
-                Button("Back") { if step > 0 { step -= 1 } else { track = nil } }.accessibilityIdentifier("cloak.tour.back")
-                Spacer()
-                HStack(spacing: 6) {
-                    ForEach(0..<totalSteps, id: \.self) { idx in
-                        Button { step = idx } label: {
-                            Circle().fill(idx == step ? Color.accentColor : Color.primary.opacity(0.22)).frame(width: idx == step ? 8 : 6, height: idx == step ? 8 : 6).frame(width: 16, height: 16).contentShape(Circle())
-                        }.buttonStyle(.plain).accessibilityLabel("Step \(idx + 1) of \(totalSteps)")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    switch (activeTrack, step) {
+                    case (.getStarted, 0): getStartedStep1; case (.getStarted, 1): getStartedStep2; case (.getStarted, _): getStartedStep3
+                    case (.connectApps, 0): connectAppsStep1; case (.connectApps, 1): connectAppsStep2; case (.connectApps, _): connectAppsStep3
                     }
-                }
-                Spacer()
-                if step < totalSteps - 1 { Button("Next") { step += 1 }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("cloak.tour.next") }
-                else { Button(activeTrack.finishTitle) { finish(activeTrack) }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("cloak.tour.finish") }
+                }.padding(.horizontal, 24).padding(.vertical, 18).frame(minHeight: 248, alignment: .topLeading)
+            }.frame(maxHeight: 460)
+            Divider()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { backButton; Spacer(minLength: 8); dots; Spacer(minLength: 8); nextButton }
+                VStack(spacing: 10) { dots.frame(maxWidth: .infinity); HStack(spacing: 8) { backButton; Spacer(minLength: 8); nextButton } }
+                VStack(spacing: 8) { dots.frame(maxWidth: .infinity); HStack { Spacer(minLength: 0); nextButton }; HStack { backButton; Spacer(minLength: 0) } }
             }.padding(.horizontal, 24).padding(.vertical, 14)
         }
     }
 
     private var closeButton: some View {
         Button { dismiss() } label: {
-            Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 24, height: 24).background(Color.primary.opacity(0.08), in: Circle())
+            Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: closeSide, height: closeSide).background(Color.primary.opacity(0.08), in: Circle())
         }.buttonStyle(.plain).accessibilityLabel("Close").accessibilityIdentifier("cloak.tour.close").keyboardShortcut(.cancelAction)
     }
 
@@ -110,7 +121,11 @@ struct TourView: View {
         let profileBinding = Binding<SecurityProfile>(get: { chat.settings.securityProfile }, set: { chat.settings.securityProfile = $0 })
         VStack(alignment: .leading, spacing: 8) {
             Text("Allowed connections").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            Picker("Allowed connections", selection: profileBinding) { ForEach(SecurityProfile.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+            let choices = ForEach(SecurityProfile.allCases) { Text($0.title).tag($0) }
+            ViewThatFits(in: .horizontal) {
+                Picker("Allowed connections", selection: profileBinding) { choices }.pickerStyle(.segmented).labelsHidden()
+                Picker("Allowed connections", selection: profileBinding) { choices }.pickerStyle(.menu).labelsHidden()
+            }
             Text(chat.settings.securityProfile.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(12).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         TourItemRow(symbol: "cloud", tint: .accentColor, title: "Private Cloud & zkAPI", detail: "Use hardware-attested TEE (NEAR AI), unlinkable ZK proofs over Tor (Anon Inference), or zero-retention providers.")
@@ -124,9 +139,11 @@ struct TourView: View {
     }
 
     @ViewBuilder private var connectAppsStep1: some View {
-        let port = chat.settings.doorPort, toolList = detectedTools.prefix(4).map(\.name).joined(separator: " · ")
+        let port = chat.settings.doorPort
+        let toolNames = detectedTools.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let toolList = toolNames.prefix(4).joined(separator: " · ")
         TourItemRow(symbol: "network.badge.shield.half.filled", tint: .accentColor, title: "Loopback Endpoint", badge: ("127.0.0.1:\(port)", .ready), detail: "Your coding agents talk only to Cloak on this Mac (http://127.0.0.1:\(port)/v1). Cloak enforces policy before forwarding.")
-        TourItemRow(symbol: "terminal", tint: .green, title: detectedTools.isEmpty ? "Works With Your Coding Tools" : "Detected on This Mac", detail: detectedTools.isEmpty ? "Supports Claude Code, Codex, OpenCode, Cursor, Goose, Grok Build, and any OpenAI/Anthropic-compatible CLI." : "\(toolList) — plus any OpenAI or Anthropic-compatible agent.")
+        TourItemRow(symbol: "terminal", tint: .green, title: toolNames.isEmpty ? "Works With Your Coding Tools" : "Detected on This Mac", detail: toolNames.isEmpty ? "Supports Claude Code, Codex, OpenCode, Cursor, Goose, Grok Build, and any OpenAI/Anthropic-compatible CLI." : "\(toolList) — plus any OpenAI or Anthropic-compatible agent.")
         TourItemRow(symbol: "laptopcomputer", tint: .secondary, title: "Local ($0) or Cloud Routing", detail: "Route connected apps to your local models for free, or forward to Private Cloud with Tor & firewall rules.")
     }
 
@@ -162,11 +179,19 @@ struct TourView: View {
 
 private struct TourItemRow: View {
     let symbol: String; var tint: Color = .secondary; let title: String; var badge: (String, Tone)? = nil; let detail: String
+    @ScaledMetric(relativeTo: .body) private var iconSide: CGFloat = 28
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(tint).frame(width: 28, height: 28).background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous)).accessibilityHidden(true)
+            Image(systemName: symbol).font(.body.weight(.semibold)).foregroundStyle(tint).frame(width: iconSide, height: iconSide).background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) { Text(title).font(.callout.weight(.semibold)); if let badge { StatusPill(badge.0, badge.1) } }
+                if let badge {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { Text(title).font(.callout.weight(.semibold)).fixedSize(horizontal: true, vertical: false); StatusPill(badge.0, badge.1).fixedSize() }
+                        VStack(alignment: .leading, spacing: 4) { Text(title).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true); StatusPill(badge.0, badge.1).fixedSize() }
+                    }
+                } else {
+                    Text(title).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                }
                 Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)

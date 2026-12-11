@@ -236,6 +236,10 @@ struct WindowNavigationTests {
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "anonCloud", torState: .on, torBps: 1024, directBps: 0, externalSockets: [torSock]).0 == .torActive)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "anonCloud", torState: .on, torBps: 1024, directBps: 64, externalSockets: [dirSock]).0 == .torOnlyDirectLeak)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 128, externalSockets: [dirSock]).0 == .directActive)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 512, externalSockets: [dirSock], p2pDownloadGrantActive: true).0 == .authorizedP2pTransfer)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 512, externalSockets: [dirSock], p2pSharingGrantActive: true).0 == .authorizedModelSharing)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "localOnly", torState: .off, torBps: 0, directBps: 512, externalSockets: [dirSock], provisioningActive: true, p2pDownloadGrantActive: true).0 == .localOnlyLeak)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 512, externalSockets: [dirSock], offlineSessionEnforced: true, p2pSharingGrantActive: true).0 == .offlineSessionLeak)
     }
 
     @Test("NetworkTrafficMonitor uses in-process NetworkStatistics without spawning nettop")
@@ -262,5 +266,103 @@ struct WindowNavigationTests {
                 #expect(!path.hasSuffix("/nettop"), "NetworkTrafficMonitor must never spawn /usr/bin/nettop")
             }
         }
+    }
+
+    @Test("Modal outside-click guard closes idle sheets, blocks while editing/IME/busy, and cleans up tokens")
+    func modalOutsideClickAndEditingGuardStateMachine() {
+        var guardState = CloakModalDismissGuardState()
+        let sheetID = 42
+        let parent = CloakModalDismissGuardState.Rect(x: 0, y: 0, width: 1080, height: 680)
+        let sheet = CloakModalDismissGuardState.Rect(x: 160, y: 80, width: 760, height: 520)
+
+        // Idle outside click on parent backdrop dismisses the top sheet.
+        #expect(CloakModalDismissGuardState.evaluateOutsideClick(
+            clickX: 40, clickY: 300, topSheetFrame: sheet, clickedWindowFrame: parent,
+            isAncestorOfTopSheet: true, isEligibleSwiftUISheet: true,
+            hasInteractiveChildPopover: false, isTopLeftTrafficLight: false,
+            isEditingOrBusy: guardState.isEditingOrBusy(sheetID: sheetID)
+        ) == .dismissTopSheet)
+
+        // Clicking inside the sheet, on a child popover, on traffic lights, or on a non-ancestor is ignored.
+        #expect(CloakModalDismissGuardState.evaluateOutsideClick(
+            clickX: 400, clickY: 300, topSheetFrame: sheet, clickedWindowFrame: parent,
+            isAncestorOfTopSheet: true, isEligibleSwiftUISheet: true,
+            hasInteractiveChildPopover: false, isTopLeftTrafficLight: false, isEditingOrBusy: false
+        ) == .ignore)
+        #expect(CloakModalDismissGuardState.evaluateOutsideClick(
+            clickX: 40, clickY: 300, topSheetFrame: sheet, clickedWindowFrame: parent,
+            isAncestorOfTopSheet: true, isEligibleSwiftUISheet: true,
+            hasInteractiveChildPopover: true, isTopLeftTrafficLight: false, isEditingOrBusy: false
+        ) == .ignore)
+        #expect(CloakModalDismissGuardState.evaluateOutsideClick(
+            clickX: 20, clickY: 660, topSheetFrame: sheet, clickedWindowFrame: parent,
+            isAncestorOfTopSheet: true, isEligibleSwiftUISheet: true,
+            hasInteractiveChildPopover: false, isTopLeftTrafficLight: true, isEditingOrBusy: false
+        ) == .ignore)
+
+        // Pre-filled baseline text does NOT block until actually edited; typing blocks; reverting unblocks.
+        guardState.recordBaselineIfNeeded(sheetID: sheetID, controlID: 101, value: "https://openface.co")
+        #expect(!guardState.isEditingOrBusy(sheetID: sheetID))
+        guardState.updateTextValue(sheetID: sheetID, controlID: 101, value: "https://custom.mirror")
+        #expect(guardState.isEditingOrBusy(sheetID: sheetID))
+        #expect(CloakModalDismissGuardState.evaluateOutsideClick(
+            clickX: 40, clickY: 300, topSheetFrame: sheet, clickedWindowFrame: parent,
+            isAncestorOfTopSheet: true, isEligibleSwiftUISheet: true,
+            hasInteractiveChildPopover: false, isTopLeftTrafficLight: false,
+            isEditingOrBusy: guardState.isEditingOrBusy(sheetID: sheetID)
+        ) == .blockedByEditing)
+        guardState.updateTextValue(sheetID: sheetID, controlID: 101, value: "https://openface.co")
+        #expect(!guardState.isEditingOrBusy(sheetID: sheetID))
+
+        // Explicit token locks (e.g. multiple subviews inside Funds) compose cleanly and release on disappear.
+        let tokA = UUID(), tokB = UUID()
+        guardState.setExplicitGuard(sheetID: sheetID, token: tokA, isEditing: true)
+        guardState.setExplicitGuard(sheetID: sheetID, token: tokB, isEditing: true)
+        guardState.removeExplicitGuard(sheetID: sheetID, token: tokA)
+        #expect(guardState.isEditingOrBusy(sheetID: sheetID))
+        guardState.removeExplicitGuard(sheetID: sheetID, token: tokB)
+        #expect(!guardState.isEditingOrBusy(sheetID: sheetID))
+
+        // Active IME composition blocks until cleared; clearSheet purges all state.
+        guardState.setIMEActive(sheetID: sheetID, active: true)
+        #expect(guardState.isEditingOrBusy(sheetID: sheetID))
+        guardState.clearSheet(sheetID)
+        #expect(!guardState.isEditingOrBusy(sheetID: sheetID))
+    }
+
+    @Test("Break-UI modal model contracts: live notes spacing, lossless USD parsing, diff cap, ETA rollup, zero-savings")
+    func breakUIModalModelRegressionContracts() throws {
+        // #1: live ProjectProfile note clamping preserves trailing space & newline; Save trims & enforces caps.
+        #expect(ProjectProfile.clampLength("Sam ", limit: ProjectProfile.localNotesLimit) == "Sam ")
+        #expect(ProjectProfile.clampLength("Line 1\n", limit: ProjectProfile.localNotesLimit) == "Line 1\n")
+        #expect(ProjectProfile.clampLength(String(repeating: "a", count: 2_000), limit: ProjectProfile.localNotesLimit).count == ProjectProfile.localNotesLimit)
+        let prof = ProjectProfile(name: String(repeating: "x", count: 300), doorModelOverride: String(repeating: "m", count: 300), localNotes: "  hello \n")
+        #expect(prof.name.count == ProjectProfile.nameLimit)
+        #expect(prof.doorModelOverride.count == ProjectProfile.doorModelOverrideLimit)
+        #expect(prof.localNotes == "hello")
+
+        // #2: ArcUSDC preserves sub-cent $0.005 without rounding to $0.01 and rejects European comma decimal "1,50".
+        #expect(ArcUSDC(microUnits: 5_000).plainUSDString == "0.005")
+        #expect(ArcUSDC(microUnits: 1_250_000).plainUSDString == "1.25")
+        #expect(ArcUSDC.parseUSD("1,50") == nil)
+        #expect(ArcUSDC.parseUSD("1,250.50")?.microUnits == 1_250_500_000)
+
+        // #53: WordDiff skips O(N*M) Myers diff above 2,000 words.
+        let huge = Array(repeating: "word", count: WordDiff.maxDiffWords + 1).joined(separator: " ")
+        let diff = WordDiff(original: huge, reworded: huge + " extra")
+        #expect(diff.tooLargeForDiff)
+        #expect(diff.removed.isEmpty && diff.added.isEmpty)
+
+        // #56: SurplusTurnReceipt omits "(-0%)" when list == buyer.
+        let equalReceipt = SurplusTurnReceipt(requestID: nil, servedBy: nil, providerFamily: nil, privacyLevel: nil, attempts: nil, routingDecisionMs: nil, buyerCostMicro: 1_000, listCostMicro: 1_000, adaptedParams: nil, paymentTxHash: nil, modelRequested: "m", timestamp: .now)
+        #expect(equalReceipt.savingsPercent == nil)
+
+        // #57: RelayBridgeQuote rolls seconds into minutes and hours.
+        func makeQuote(_ seconds: UInt64) throws -> RelayBridgeQuote {
+            let json = #"{"requestId":"r","originChainId":8453,"destinationChainId":1,"executionKind":"depositAddress","amountInAtomic":"0","amountInFormatted":"0","amountInSymbol":"USDC","amountInUsd":"0","amountOutFormatted":"0","amountOutSymbol":"USDC","amountOutUsd":"0","relayerFeeUsd":"0","gasFeeUsd":"0","timeEstimateSeconds":\#(seconds)}"#
+            return try JSONDecoder().decode(RelayBridgeQuote.self, from: Data(json.utf8))
+        }
+        #expect(try makeQuote(1_284).formattedETA == "~21 min")
+        #expect(try makeQuote(3_660).formattedETA == "~1 hr 1 min")
     }
 }

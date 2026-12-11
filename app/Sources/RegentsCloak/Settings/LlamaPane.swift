@@ -199,6 +199,7 @@ struct LlamaPane: View {
 
             if hardware.isM5OrNewer || hardware.canRunInkling2Small { smallQuantsSection(hardware: hardware, guidance: guidance) }
             LocalModelStudioSection(settings: settings, discovered: discovered, freeDiskBytes: freeDiskBytes)
+            ModelSharingSection(settings: settings)
             localServersSection(externalSelection: externalSelection)
 
             Section {
@@ -646,4 +647,514 @@ private struct NewMatrixModelRow: View {
         .background(Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.65), lineWidth: 1))
     }
+}
+
+private struct ModelShareStatusDTO: Decodable {
+    struct Posture: Decodable { let platform, sandboxMode, detail: String; let sandboxEnforced: Bool }
+    struct Caps: Decodable { let engineName, engineVersion: String; let disableUploadCompiled: Bool; let hybridV1V2Interop: Bool? }
+    struct Install: Decodable, Identifiable {
+        let installId, artifactId, groupId, runtimeViewDir: String
+        let repoId, licenseSpdx: String?; let totalBytes: UInt64
+        var id: String { installId }
+    }
+    struct Coord: Decodable { let policyEpoch: UInt64; let installs: [String: Install]? }
+    struct Transfer: Decodable, Identifiable {
+        let id, kind, repoId, infohashV1, phase: String; let installId, infohashV2, error: String?
+        let downloadedBytes, uploadedBytes, totalBytes, downloadSpeedBps, uploadSpeedBps: UInt64; let livePeers: Int
+    }
+    let posture: Posture; let capabilities: Caps; let coordinator: Coord; let liveTransfers: [Transfer]?; let workerBinaryAvailable: Bool?
+}
+private struct OpenFaceBrowseDTO: Decodable {
+    struct Stats: Decodable { let verified_repos, endangered_count, active_swarm_seeders: UInt64 }
+    struct Item: Decodable, Identifiable {
+        let repoId, repoType, revision, upstreamUrl, infohashV1, infohashV2, health, trustBadge, summary, torrentUrl: String
+        let license, seedingDenialReason: String?; let totalSizeBytes, seederCount, trackerSeeders: UInt64
+        let fileCount, locallyVerifiedWitnesses: Int; let formats, pickleWarningFiles: [String]; let hasTorrentBlob, seedingEligible: Bool
+        var id: String { "\(repoType):\(repoId)" }
+    }
+    let mirrorUrl, note: String; let total: UInt64; let stats: Stats?; let items: [Item]
+}
+private struct LocalTorrentInspectDTO: Decodable {
+    struct Tor: Decodable {
+        let name, infohashV1, rawInfoSha256, totalBytesDecimal, trustBadge: String
+        let infohashV2: String?; let isHybridV2: Bool?; let paddingFileCount: Int?; let fileCount: Int
+        let pickleWarningFiles: [String]?; let installPermitted: Bool
+    }
+    struct Mag: Decodable { let infohashV1, trustBadge, note: String; let infohashV2, displayName: String?; let isHybridV2: Bool? }
+    let kind: String; let torrent: Tor?; let magnet: Mag?
+}
+
+#if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+enum BreakUIFixtureMode: String, CaseIterable, Identifiable {
+    case live = "Live", worst = "Worst case", empty = "Empty", one = "One", many = "100+"
+    var id: Self { self }
+}
+#endif
+
+struct ModelSharingSection: View {
+    @Bindable var settings: AppSettings
+    @State private var expanded: Bool
+    @State private var status: ModelShareStatusDTO?
+    @State private var mirrorURL = "https://openface.co"
+    @State private var searchQuery = ""
+    @State private var healthFilter = "all"
+    @State private var safeOnly = true
+    @State private var browseResult: OpenFaceBrowseDTO?
+    @State private var browsing = false
+    @State private var browseSeq = 0
+    @State private var browseLimit = 8
+    @State private var installsLimit = 8
+    @State private var actionMessage: String?
+    @State private var actionError: String?
+    @State private var inspectInput = ""
+    @State private var inspectResult: LocalTorrentInspectDTO?
+    @State private var inspectError: String?
+    @State private var inspectSeq = 0
+    @State private var pendingP2PItem: OpenFaceBrowseDTO.Item?
+    @State private var pendingSeedInstallID: String?
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    @State private var breakUIMode: BreakUIFixtureMode
+    init(settings: AppSettings, initialExpanded: Bool = false, initialBreakUIMode: BreakUIFixtureMode = .live) {
+        self._settings = Bindable(wrappedValue: settings)
+        self._expanded = State(initialValue: initialExpanded)
+        self._breakUIMode = State(initialValue: initialBreakUIMode)
+    }
+    #else
+    init(settings: AppSettings) {
+        self._settings = Bindable(wrappedValue: settings)
+        self._expanded = State(initialValue: false)
+    }
+    #endif
+
+    private var p2pModeAllowed: Bool { settings.securityProfile == .privateCloud && !settings.offlineSessionEnforced }
+    private var httpsModeAllowed: Bool { !settings.offlineSessionEnforced && settings.securityProfile != .anonCloud }
+    private var activeStatus: ModelShareStatusDTO? {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        if breakUIMode != .live { return Self.syntheticStatus(mode: breakUIMode) }
+        #endif
+        return status
+    }
+    private var activeBrowse: OpenFaceBrowseDTO? {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        if breakUIMode != .live { return Self.syntheticBrowse(mode: breakUIMode) }
+        #endif
+        return browseResult
+    }
+    private var activeInspect: LocalTorrentInspectDTO? {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        if breakUIMode == .worst { return Self.syntheticWorstInspect() }
+        #endif
+        return inspectResult
+    }
+    private var hasActiveTransfers: Bool {
+        (status?.liveTransfers ?? []).contains { $0.phase == "downloading" || $0.phase == "verifying" || $0.phase == "seeding" }
+    }
+
+    private func fmtBytes(_ b: UInt64) -> String {
+        if b == 0 { return "0 B" }
+        return ByteCountFormatter.string(fromByteCount: Int64(min(b, UInt64(Int64.max))), countStyle: .file)
+    }
+    private func plural(_ n: UInt64, _ s: String, _ p: String) -> String { "\(n.formatted()) \(n == 1 ? s : p)" }
+    private func pluralInt(_ n: Int, _ s: String, _ p: String) -> String { "\(n.formatted()) \(n == 1 ? s : p)" }
+    private func friendlyKind(_ kind: String) -> String {
+        switch kind { case "download-https": "HTTPS"; case "download-p2p": "P2P · No-Upload"; case "seed": "P2P · Read-Only"; default: kind }
+    }
+
+    @ViewBuilder
+    private func openFaceItemRow(_ item: OpenFaceBrowseDTO.Item) -> some View {
+        let canP2P = p2pModeAllowed && (activeStatus?.posture.sandboxEnforced ?? false)
+        let extraFmts = max(0, item.formats.count - 4)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(item.repoId).font(.caption.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    .layoutPriority(1).help(item.repoId)
+                Spacer(minLength: 4)
+                Text(fmtBytes(item.totalSizeBytes)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                Button("HTTPS") { startDownload(item, useP2P: false, consented: false) }.controlSize(.mini).fixedSize().disabled(!httpsModeAllowed)
+                Button("P2P") { pendingP2PItem = item }.controlSize(.mini).fixedSize().disabled(!canP2P)
+                    .help(p2pModeAllowed ? "Join confined verified-first BitTorrent swarm (0 B upload until SHA-256)" : "Switch Security Profile to All modes to allow P2P")
+            }
+            TMFlowLayout(spacing: 6) {
+                StatusPill(item.health.capitalized, item.health == "endangered" ? .attention : .ready)
+                if !item.pickleWarningFiles.isEmpty { StatusPill("Caution: Pickle (\(item.pickleWarningFiles.count))", .attention) }
+                Text("License: \(item.license?.isEmpty == false ? item.license! : "Unspecified (download-only)")")
+                    .font(.caption2).foregroundStyle(item.seedingEligible ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                Text(plural(item.seederCount, "seeder", "seeders")).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                Text(item.locallyVerifiedWitnesses > 0 ? "OpenFace: \(pluralInt(item.locallyVerifiedWitnesses, "witness", "witnesses")) verified" : "Unattested (0 witnesses)")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(item.locallyVerifiedWitnesses > 0 ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                if !item.formats.isEmpty {
+                    Text(item.formats.prefix(4).joined(separator: ", ") + (extraFmts > 0 ? " +\(extraFmts)" : ""))
+                        .font(.caption2.monospaced()).foregroundStyle(.tertiary)
+                }
+            }
+        }.padding(6).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    @ViewBuilder
+    private var openFaceBrowserBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("OpenFace Catalog (Hybrid BitTorrent v1+v2 · Verified HTTPS / Opt-in P2P)").font(.caption.weight(.semibold))
+            HStack(spacing: 6) {
+                TextField("", text: $searchQuery, prompt: Text("Search OpenFace models (Qwen, Whisper, BGE…)"))
+                    .labelsHidden().textFieldStyle(.roundedBorder).font(.caption).multilineTextAlignment(.leading)
+                    .onSubmit { if httpsModeAllowed && !browsing { browseOpenFace() } }
+                Button(browsing ? "Loading…" : "Browse") { browseOpenFace() }.controlSize(.small).fixedSize().disabled(browsing || !httpsModeAllowed)
+            }
+            HStack(spacing: 8) {
+                Picker("", selection: $healthFilter) {
+                    Text("All health").tag("all"); Text("Endangered").tag("endangered"); Text("Vulnerable").tag("vulnerable")
+                }.labelsHidden().controlSize(.small).frame(width: 112)
+                Toggle("Safe only", isOn: $safeOnly).toggleStyle(.checkbox).controlSize(.small).fixedSize()
+                    .help("Hide repositories with legacy Python pickle files (.bin/.pt/.pkl)")
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 6) {
+                Text("Mirror:").font(.caption2).foregroundStyle(.secondary).fixedSize()
+                TextField("", text: $mirrorURL, prompt: Text("https://openface.co"))
+                    .labelsHidden().textFieldStyle(.roundedBorder).font(.caption2.monospaced()).multilineTextAlignment(.leading)
+                    .onSubmit { if httpsModeAllowed && !browsing { browseOpenFace() } }
+                if mirrorURL.trimmingCharacters(in: .whitespacesAndNewlines) != "https://openface.co" {
+                    Button("Reset") { mirrorURL = "https://openface.co" }.controlSize(.mini).fixedSize()
+                }
+            }
+            if let res = activeBrowse {
+                if let s = res.stats {
+                    Text("Swarm: \(plural(s.verified_repos, "verified repo", "verified repos")) · \(plural(s.active_swarm_seeders, "active seeder", "active seeders")) · \(s.endangered_count.formatted()) endangered (0–2 seeders)")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if res.items.isEmpty {
+                    let hint = (safeOnly || healthFilter != "all") ? " Try unchecking Safe or switching health to All." : ""
+                    Text("No verified OpenFace repositories matched\(searchQuery.trimmingCharacters(in: .whitespaces).isEmpty ? "" : " \"\(searchQuery.trimmingCharacters(in: .whitespaces))\"").\(hint)")
+                        .font(.caption).foregroundStyle(.secondary).padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                } else {
+                    let shown = min(browseLimit, res.items.count)
+                    let displayTotal = max(res.total, UInt64(res.items.count))
+                    ForEach(res.items.prefix(shown)) { item in openFaceItemRow(item) }
+                    HStack(spacing: 8) {
+                        Text("Showing \(shown.formatted()) of \(displayTotal.formatted()) verified \(displayTotal == 1 ? "repository" : "repositories")")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        Spacer()
+                        if res.items.count > shown {
+                            Button("Show more") { browseLimit += 12 }.buttonStyle(.borderless).font(.caption2)
+                        } else if browseLimit > 8 && res.items.count > 8 {
+                            Button("Show less") { browseLimit = 8 }.buttonStyle(.borderless).font(.caption2)
+                        }
+                    }
+                }
+                Text(res.note).font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var activeAndCommittedBlock: some View {
+        if let transfers = activeStatus?.liveTransfers, !transfers.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Active Downloads & Seeding").font(.caption.weight(.semibold))
+                ForEach(transfers.prefix(12)) { t in
+                    let active = t.phase == "downloading" || t.phase == "verifying" || t.phase == "seeding"
+                    let pct = t.totalBytes > 0 ? min(1.0, max(0.0, Double(t.downloadedBytes) / Double(t.totalBytes))) : 0.0
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(t.repoId).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle).help(t.repoId)
+                            Spacer(minLength: 4)
+                            Text(friendlyKind(t.kind)).font(.caption2).foregroundStyle(.secondary).fixedSize()
+                            StatusPill(t.phase.capitalized, (t.phase == "failed" || t.phase == "stopped") ? .off : (t.phase == "completed" ? .ready : .working)).fixedSize()
+                            if active { Button("Stop") { stopTransfer(id: t.id) }.controlSize(.mini).fixedSize() }
+                        }
+                        if t.kind != "seed" && t.totalBytes > 0 && (t.phase == "downloading" || t.phase == "verifying") {
+                            ProgressView(value: pct).controlSize(.mini)
+                        }
+                        Text("↓\(fmtBytes(t.downloadedBytes)) / \(fmtBytes(t.totalBytes)) · ↑\(fmtBytes(t.uploadedBytes)) · \(pluralInt(t.livePeers, "peer", "peers"))")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        if let err = t.error, !err.isEmpty {
+                            Text(err).font(.caption2).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.padding(6).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        }
+        if let installs = activeStatus?.coordinator.installs, !installs.isEmpty {
+            let canSeed = p2pModeAllowed && (activeStatus?.posture.sandboxEnforced ?? false)
+            let sorted = Array(installs.values).sorted(by: { $0.installId < $1.installId })
+            let shown = min(installsLimit, sorted.count)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Verified Local Bundles (\(pluralInt(sorted.count, "bundle", "bundles")) ready for opt-in seeding)").font(.caption.weight(.semibold))
+                ForEach(sorted.prefix(shown)) { inst in
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(inst.repoId ?? inst.installId).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle).help(inst.repoId ?? inst.installId)
+                            Text("\(inst.installId)\(inst.licenseSpdx.map { " · \($0)" } ?? "") · \(fmtBytes(inst.totalBytes))")
+                                .font(.caption2.monospaced()).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(inst.installId)
+                        }.layoutPriority(1)
+                        Spacer(minLength: 4)
+                        Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: inst.runtimeViewDir) } label: {
+                            Image(systemName: "folder")
+                        }.buttonStyle(.borderless).controlSize(.mini).help("Reveal verified runtime folder in Finder")
+                        Button("Seed (1 MiB/s)") { pendingSeedInstallID = inst.installId }.controlSize(.mini).fixedSize().disabled(!canSeed)
+                    }
+                }
+                if sorted.count > shown {
+                    Button("Show more bundles (\(sorted.count - shown) remaining)") { installsLimit += 12 }.buttonStyle(.borderless).font(.caption2)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        Section {
+            DisclosureGroup(isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: 10) {
+                    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+                    HStack(spacing: 6) {
+                        Text("Dev UI Test:").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        Picker("Fixture", selection: $breakUIMode) {
+                            ForEach(BreakUIFixtureMode.allCases) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().controlSize(.mini)
+                    }.padding(5).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                    #endif
+
+                    if let st = activeStatus {
+                        HStack(alignment: .top, spacing: 6) {
+                            TMFlowLayout(spacing: 6) {
+                                StatusPill(st.posture.sandboxEnforced ? "Confined (\(st.posture.sandboxMode))" : "P2P Disabled (Fail-Closed)", st.posture.sandboxEnforced ? .ready : .off)
+                                StatusPill("\(st.capabilities.engineName) \(st.capabilities.engineVersion) · No-Upload DL · Hybrid v1+v2", .ready)
+                            }
+                            Spacer(minLength: 4)
+                            if let live = st.liveTransfers, live.contains(where: { $0.phase == "downloading" || $0.phase == "seeding" || $0.phase == "verifying" }) {
+                                Button("Stop All") { stopTransfer(id: nil) }.controlSize(.mini).fixedSize().tint(.red)
+                            }
+                        }
+                        Text("OpenFace + ModelTorrent unified in one confined worker. HTTPS stays default (works offline-ready in Local-only & All modes). Public P2P downloads and seeding require All modes + explicit consent, expose your IP to swarm peers/trackers, disable upload until full SHA-256 passes, and cap seeding at 1 MiB/s.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Loading confined transfer worker posture…").font(.caption).foregroundStyle(.secondary)
+                    }
+
+                    openFaceBrowserBlock
+                    activeAndCommittedBlock
+
+                    if let msg = actionMessage { Text(msg).font(.caption).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
+                    if let err = actionError { Text(err).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+
+                    HStack(spacing: 6) {
+                        TextField("", text: $inspectInput, prompt: Text("Inspect local .torrent (v1 / OpenFace hybrid v2) or magnet: URI (offline)"))
+                            .labelsHidden().textFieldStyle(.roundedBorder).font(.caption).multilineTextAlignment(.leading)
+                            .onSubmit { if !inspectInput.trimmingCharacters(in: .whitespaces).isEmpty { runOfflineInspect() } }
+                        Button("Inspect") { runOfflineInspect() }.controlSize(.small).fixedSize().disabled(inspectInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    if let err = inspectError { Text(err).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                    if let res = activeInspect {
+                        VStack(alignment: .leading, spacing: 3) {
+                            if let t = res.torrent {
+                                let byteCount = UInt64(t.totalBytesDecimal)
+                                let sizeStr = byteCount.map { "\(fmtBytes($0)) (\($0.formatted()) bytes)" } ?? "\(t.totalBytesDecimal) B"
+                                Text("\(t.name) · \(pluralInt(t.fileCount, "file", "files")) · \(sizeStr) · \(t.isHybridV2 == true ? "Hybrid v1+v2" : "BitTorrent v1") · Inspect Only")
+                                    .font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                                Text("infohash_v1: \(t.infohashV1)").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                if let v2 = t.infohashV2 { Text("infohash_v2: \(v2)").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
+                                if let p = t.pickleWarningFiles, !p.isEmpty {
+                                    let head = p.prefix(3).joined(separator: ", ")
+                                    let extra = p.count > 3 ? " +\(p.count - 3) more" : ""
+                                    Text("Caution: contains \(pluralInt(p.count, "pickle file", "pickle files")) (\(head)\(extra))")
+                                        .font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).help(p.joined(separator: "\n"))
+                                }
+                            } else if let m = res.magnet {
+                                Text("\(m.displayName ?? "Magnet URI") · \(m.isHybridV2 == true ? "OpenFace Hybrid v1+v2" : "v1") · Inspect Only")
+                                    .font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                                Text("infohash_v1: \(m.infohashV1)").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                if let v2 = m.infohashV2 { Text("infohash_v2: \(v2)").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
+                                Text(m.note).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Link("https://openface.co", destination: URL(string: "https://openface.co")!).font(.caption2.monospaced()).multilineTextAlignment(.leading)
+                        Link("https://github.com/openface-ai/openface", destination: URL(string: "https://github.com/openface-ai/openface")!).font(.caption2.monospaced()).multilineTextAlignment(.leading)
+                        Link("https://github.com/TheFreeIntelligenceCompany/modeltorrent", destination: URL(string: "https://github.com/TheFreeIntelligenceCompany/modeltorrent")!).font(.caption2.monospaced()).multilineTextAlignment(.leading)
+                        Link("https://github.com/ikatson/rqbit", destination: URL(string: "https://github.com/ikatson/rqbit")!).font(.caption2.monospaced()).multilineTextAlignment(.leading)
+                    }
+                }.padding(.vertical, 4)
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Model Sharing (OpenFace + ModelTorrent)")
+                    Spacer()
+                    Text(p2pModeAllowed ? "HTTPS default · P2P opt-in" : "HTTPS / Offline Inspect")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        } header: { Text("Model Sharing — OpenFace & ModelTorrent") }
+        .onAppear { loadStatus() }
+        .onChange(of: expanded) { _, isOpen in if isOpen { loadStatus() } }
+        .onChange(of: p2pModeAllowed) { _, allowed in if !allowed { pendingP2PItem = nil; pendingSeedInstallID = nil } }
+        .task(id: "\(expanded):\(hasActiveTransfers)") {
+            guard expanded && hasActiveTransfers else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(1500))
+                if Task.isCancelled { break }
+                loadStatus()
+            }
+        }
+        .alert("Join Public BitTorrent Swarm?", isPresented: Binding(get: { pendingP2PItem != nil }, set: { if !$0 { pendingP2PItem = nil } })) {
+            Button("Cancel", role: .cancel) { pendingP2PItem = nil }
+            Button("Download via Confined P2P") {
+                if let item = pendingP2PItem { startDownload(item, useP2P: true, consented: true) }
+                pendingP2PItem = nil
+            }
+        } message: {
+            Text("Downloading \(pendingP2PItem?.repoId ?? "") over BitTorrent exposes your IP address to public trackers and peers. Cloak runs the worker inside OS confinement with model-payload upload disabled until every file passes full SHA-256 verification. Seeding stays OFF afterward unless you separately enable it.")
+        }
+        .alert("Start Read-Only Swarm Seeding?", isPresented: Binding(get: { pendingSeedInstallID != nil }, set: { if !$0 { pendingSeedInstallID = nil } })) {
+            Button("Cancel", role: .cancel) { pendingSeedInstallID = nil }
+            Button("Start Seeding (1 MiB/s Cap)") {
+                if let id = pendingSeedInstallID { startSeed(installID: id) }
+                pendingSeedInstallID = nil
+            }
+        } message: {
+            Text("Seeding serves already-verified public weights read-only from inside Cloak's confined worker, exposes your IP to public BitTorrent peers/trackers, is capped at 1 MiB/s by default, and stops within 2 seconds if you click Stop or switch out of All modes.")
+        }
+    }
+
+    private func loadStatus() {
+        let dir = Launch.layout.support.path
+        Task.detached(priority: .utility) {
+            struct Req: Encodable { let dataDir: String }
+            let res: ModelShareStatusDTO? = try? CloakFFI.invoke("models.share_status", params: Req(dataDir: dir))
+            await MainActor.run { status = res }
+        }
+    }
+
+    private func browseOpenFace() {
+        browseSeq += 1
+        let seq = browseSeq
+        browsing = true; actionError = nil; browseLimit = 8
+        let q = searchQuery, hf = healthFilter == "all" ? nil : healthFilter, m = mirrorURL, so = safeOnly
+        let prof = settings.securityProfile.rawValue, off = settings.offlineSessionEnforced
+        Task.detached(priority: .userInitiated) {
+            struct Req: Encodable { let mirrorUrl: String?; let query: String; let health: String?; let safeOnly: Bool; let limit: Int; let securityProfile: String; let offlineSessionEnforced: Bool }
+            do {
+                let res: OpenFaceBrowseDTO = try CloakFFI.invoke("models.openface_browse", params: Req(mirrorUrl: m, query: q, health: hf, safeOnly: so, limit: 25, securityProfile: prof, offlineSessionEnforced: off))
+                await MainActor.run { if seq == browseSeq { browseResult = res; browsing = false } }
+            } catch {
+                await MainActor.run { if seq == browseSeq { actionError = error.localizedDescription; browsing = false } }
+            }
+        }
+    }
+
+    private func startDownload(_ item: OpenFaceBrowseDTO.Item, useP2P: Bool, consented: Bool) {
+        actionError = nil; actionMessage = nil
+        let dir = Launch.layout.support.path, m = mirrorURL, prof = settings.securityProfile.rawValue, off = settings.offlineSessionEnforced
+        Task.detached(priority: .userInitiated) {
+            struct Req: Encodable { let dataDir, repoType, repoId, securityProfile: String; let mirrorUrl: String?; let useP2p, allowDht, offlineSessionEnforced, explicitP2pConsent: Bool }
+            do {
+                let _: ModelShareStatusDTO.Transfer = try CloakFFI.invoke("models.openface_download", params: Req(dataDir: dir, repoType: item.repoType, repoId: item.repoId, securityProfile: prof, mirrorUrl: m, useP2p: useP2P, allowDht: true, offlineSessionEnforced: off, explicitP2pConsent: consented))
+                await MainActor.run { actionMessage = "Started \(useP2P ? "confined P2P" : "verified HTTPS") download for \(item.repoId)."; loadStatus() }
+            } catch {
+                await MainActor.run { actionError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func startSeed(installID: String) {
+        actionError = nil; actionMessage = nil
+        let dir = Launch.layout.support.path, prof = settings.securityProfile.rawValue, off = settings.offlineSessionEnforced
+        Task.detached(priority: .userInitiated) {
+            struct Req: Encodable { let dataDir, installId, securityProfile: String; let uploadCapBps: UInt64; let allowDht, offlineSessionEnforced, explicitSeedConsent: Bool }
+            do {
+                let _: ModelShareStatusDTO.Transfer = try CloakFFI.invoke("models.share_start_seed", params: Req(dataDir: dir, installId: installID, securityProfile: prof, uploadCapBps: 1_048_576, allowDht: true, offlineSessionEnforced: off, explicitSeedConsent: true))
+                await MainActor.run { actionMessage = "Started read-only confined seeding for \(installID) (1 MiB/s cap)."; loadStatus() }
+            } catch {
+                await MainActor.run { actionError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func stopTransfer(id: String?) {
+        actionError = nil
+        let dir = Launch.layout.support.path
+        Task.detached(priority: .userInitiated) {
+            struct Req: Encodable { let dataDir: String; let id: String? }
+            struct Res: Decodable { let stopped: Int }
+            let _: Res? = try? CloakFFI.invoke("models.share_stop", params: Req(dataDir: dir, id: id))
+            await MainActor.run { actionMessage = "Stopped model sharing transfer(s)."; loadStatus() }
+        }
+    }
+
+    private func runOfflineInspect() {
+        inspectSeq += 1
+        let seq = inspectSeq
+        inspectError = nil; inspectResult = nil
+        let trimmed = inspectInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task.detached(priority: .userInitiated) {
+            struct Req: Encodable { let input: String }
+            do {
+                let res: LocalTorrentInspectDTO = try CloakFFI.invoke("models.inspect_local_torrent", params: Req(input: trimmed))
+                await MainActor.run { if seq == inspectSeq { inspectResult = res } }
+            } catch {
+                await MainActor.run { if seq == inspectSeq { inspectError = error.localizedDescription } }
+            }
+        }
+    }
+
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    private static func syntheticBrowse(mode: BreakUIFixtureMode) -> OpenFaceBrowseDTO {
+        let note = "Dev fixture (\(mode.rawValue)) — exercises worst-case /break-ui catalog values."
+        switch mode {
+        case .empty:
+            return OpenFaceBrowseDTO(mirrorUrl: "https://mirror.northwind-industries-holdings.example.test", note: note, total: 0, stats: .init(verified_repos: 0, endangered_count: 0, active_swarm_seeders: 0), items: [])
+        case .one:
+            return OpenFaceBrowseDTO(mirrorUrl: "https://openface.co", note: note, total: 1, stats: .init(verified_repos: 1, endangered_count: 1, active_swarm_seeders: 1), items: [
+                .init(repoId: "j/x", repoType: "model", revision: String(repeating: "a", count: 40), upstreamUrl: "https://huggingface.co/j/x", infohashV1: String(repeating: "1", count: 40), infohashV2: String(repeating: "2", count: 64), health: "endangered", trustBadge: "openFaceWitnessAttested", summary: "", torrentUrl: "https://openface.co/api/v1/torrents/2.torrent", license: "MIT", seedingDenialReason: nil, totalSizeBytes: 1, seederCount: 1, trackerSeeders: 1, fileCount: 1, locallyVerifiedWitnesses: 1, formats: ["gguf"], pickleWarningFiles: [], hasTorrentBlob: true, seedingEligible: true)
+            ])
+        case .worst:
+            return OpenFaceBrowseDTO(mirrorUrl: "https://mirror.northwind-industries-holdings.example.test", note: note, total: 1284, stats: .init(verified_repos: 1284, endangered_count: 1001, active_swarm_seeders: 12840), items: [
+                .init(repoId: "northwind-ai-research-collective/Qwen3.5-27B-Instruct-LongContext-GGUF-Q4_K_M-Verified-Rev12", repoType: "model", revision: String(repeating: "a", count: 40), upstreamUrl: "https://huggingface.co/example", infohashV1: String(repeating: "a", count: 40), infohashV2: String(repeating: "b", count: 64), health: "endangered", trustBadge: "openFaceWitnessAttested", summary: "", torrentUrl: "https://example.test/t.torrent", license: nil, seedingDenialReason: "missing", totalSizeBytes: 498_474_749_563, seederCount: 1284, trackerSeeders: 1284, fileCount: 72, locallyVerifiedWitnesses: 0, formats: ["gguf", "safetensors", "onnx", "parquet", "bin", "pt", "mlx"], pickleWarningFiles: ["pytorch_model-00001.bin", "pytorch_model-00002.bin", "weights/legacy_head.pt", "checkpoint_v2.ckpt"], hasTorrentBlob: true, seedingEligible: false),
+                .init(repoId: "Đặng-Thị-Ngọc-Hân/王秀英-نور-الهدى-model-<script>alert(1)</script>", repoType: "model", revision: String(repeating: "c", count: 40), upstreamUrl: "https://huggingface.co/example2", infohashV1: String(repeating: "c", count: 40), infohashV2: String(repeating: "d", count: 64), health: "immortal", trustBadge: "openFaceWitnessAttested", summary: "", torrentUrl: "https://example.test/t2.torrent", license: "Apache-2.0", seedingDenialReason: nil, totalSizeBytes: 0, seederCount: 1, trackerSeeders: 0, fileCount: 1, locallyVerifiedWitnesses: 1, formats: [], pickleWarningFiles: [], hasTorrentBlob: true, seedingEligible: true),
+            ])
+        case .many, .live:
+            let rev40 = String(repeating: "f", count: 40), h1 = String(repeating: "1", count: 40), h2 = String(repeating: "2", count: 64)
+            let items: [OpenFaceBrowseDTO.Item] = (1...120).map { i in
+                let num = String(format: "%03d", i)
+                let bytes = UInt64(i) * 512_000_000
+                return OpenFaceBrowseDTO.Item(
+                    repoId: "community-archive/open-model-variant-\(num)", repoType: "model", revision: rev40,
+                    upstreamUrl: "https://huggingface.co/example/\(i)", infohashV1: h1, infohashV2: h2,
+                    health: i % 3 == 0 ? "endangered" : "vulnerable", trustBadge: "openFaceWitnessAttested",
+                    summary: "", torrentUrl: "https://example.test/\(i).torrent", license: "Apache-2.0",
+                    seedingDenialReason: nil, totalSizeBytes: bytes, seederCount: UInt64(i), trackerSeeders: UInt64(i),
+                    fileCount: 4, locallyVerifiedWitnesses: 2, formats: ["gguf"], pickleWarningFiles: [],
+                    hasTorrentBlob: true, seedingEligible: true)
+            }
+            return OpenFaceBrowseDTO(mirrorUrl: "https://openface.co", note: note, total: 1284, stats: .init(verified_repos: 1284, endangered_count: 420, active_swarm_seeders: 5120), items: items)
+        }
+    }
+    private static func syntheticStatus(mode: BreakUIFixtureMode) -> ModelShareStatusDTO {
+        let count = mode == .empty ? 0 : (mode == .one ? 1 : (mode == .many ? 105 : 2))
+        let installs: [String: ModelShareStatusDTO.Install] = count == 0 ? [:] : Dictionary(uniqueKeysWithValues: (1...count).map { i in
+            let id = "inst-sha256-3d03cee88c0acbe4-\(String(format: "%04d", i))"
+            return (id, ModelShareStatusDTO.Install(installId: id, artifactId: "sha256:abc\(i)", groupId: "openface-snapshot", runtimeViewDir: "/tmp", repoId: i == 1 ? "northwind-ai-research-collective/Qwen3.5-27B-Instruct-LongContext-GGUF-Q4_K_M" : "Qwen/Qwen3-0.6B-FP8-\(i)", licenseSpdx: "Apache-2.0", totalBytes: 9_090_000_000))
+        })
+        let live: [ModelShareStatusDTO.Transfer] = mode == .worst ? [
+            .init(id: "t1", kind: "download-p2p", repoId: "northwind-ai-research-collective/Qwen3.5-27B-Instruct-LongContext-GGUF-Q4_K_M", infohashV1: String(repeating: "a", count: 40), phase: "downloading", installId: nil, infohashV2: String(repeating: "b", count: 64), error: nil, downloadedBytes: 14_200_000_000, uploadedBytes: 0, totalBytes: 31_780_000_000, downloadSpeedBps: 18_000_000, uploadSpeedBps: 0, livePeers: 1284),
+            .init(id: "t2", kind: "seed", repoId: "Qwen/Qwen3-0.6B-FP8", infohashV1: String(repeating: "c", count: 40), phase: "seeding", installId: "inst-1", infohashV2: nil, error: nil, downloadedBytes: 1_080_000_000, uploadedBytes: 842_000_000, totalBytes: 1_080_000_000, downloadSpeedBps: 0, uploadSpeedBps: 1_048_576, livePeers: 1),
+        ] : []
+        return ModelShareStatusDTO(
+            posture: .init(platform: "macos", sandboxMode: "macos-seatbelt", detail: "macOS Seatbelt SBPL profile active (dev fixture)", sandboxEnforced: true),
+            capabilities: .init(engineName: "librqbit", engineVersion: "9.1.0", disableUploadCompiled: true, hybridV1V2Interop: true),
+            coordinator: .init(policyEpoch: 4, installs: installs),
+            liveTransfers: live, workerBinaryAvailable: true
+        )
+    }
+    private static func syntheticWorstInspect() -> LocalTorrentInspectDTO {
+        LocalTorrentInspectDTO(kind: "torrent", torrent: .init(
+            name: "northwind-ai-research-collective--Qwen3.5-27B-Instruct-LongContext@3d03cee88c0a",
+            infohashV1: String(repeating: "a", count: 40), rawInfoSha256: String(repeating: "b", count: 64),
+            totalBytesDecimal: "498474749563", trustBadge: "unknownExternalInspectOnly",
+            infohashV2: String(repeating: "b", count: 64), isHybridV2: true, paddingFileCount: 18, fileCount: 72,
+            pickleWarningFiles: ["pytorch_model-00001-of-00012.bin", "pytorch_model-00002-of-00012.bin", "tokenizer/legacy_state.pkl", "adapter/extra_weights.pt", "head/classifier.ckpt"],
+            installPermitted: false
+        ), magnet: nil)
+    }
+    #endif
 }

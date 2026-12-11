@@ -19,7 +19,7 @@ paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 > PQ-Frames/LeanPCS prototypes remain dev-gated (`-DCLOAK_SHIELDED_WALLET_DEV`, `0` symbols
 > in production `Cloak.app`).
 
-## State-Machine Models (`Everystate TLA+` — 199 configs across 43 models + 13 Lean 4 theorems)
+## State-Machine Models (`Everystate TLA+` — 205 configs across 44 models + 13 Lean 4 theorems)
 
 | Model | Code mapped | Invariants & liveness checked | Planted-bug configs |
 | --- | --- | --- | --- |
@@ -50,7 +50,7 @@ paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 | `ZcashWalletLifecycle.tla` | `CloakChat/ZcashWalletEngine.swift`, `RegentsCloak/ZcashWallet.swift`, `windows/src-tauri/src/zcash_wallet.rs` | `SingleSqlcipherWorker`, `BroadcastErrorPreservesOutcomeUnknown`, `LockedNeverRevertsToReady` | `ZcashWalletUnsafeDualWorker`, `ZcashWalletUnsafeOutcomeDrop`, `ZcashWalletUnsafeLockRevert`, `EmergencyLockdownUnsafeZcashLeak` |
 | `ShieldedGrantLedger.tla` | `core/crates/cloak-core/src/spend_guard.rs`, `CloakDoor` | `NoBudgetOverspend`, `NoActiveReservationEvicted`, `CrashPreservesHoldAsOutcomeUnknown`, `HostGuardrailEnforcedBeforeReserve` | `ShieldedGrantUnsafeRaceOverspend`, `ShieldedGrantUnsafeEvictActive`, `ShieldedGrantUnsafeCrashDrop`, `ShieldedGrantUnsafeGuardBypass` |
 | `EphemeralAllocationAndAck.tla` | `wallet/engine/src/session.rs`, `PrivateWalletDepositBridge.swift` | `NoPhantomFundedVault`, `NoSubmitWithStaleRiskAck`, `CeremonyFailClosedAndGenMatch` | `EphemeralUnsafePhantomFunded`, `EphemeralUnsafeStaleRiskAck`, `EphemeralUnsafeFailOpenCeremony` |
-| Additional 15 runtime/provider/audit models | `RuntimePackLifecycle`, `WalletSessionCoordinator`, `PrivacyPoolsWorkerAndReconcile`, `WalletEnginePersistenceAndRetry`, `DarkbloomAndSglQoS`, `MemoryGovernorAndKvCache`, `ParallelDownloadLifecycle`, `OrbioOAuthAndPrivateText`, `OpenGradientOhttpAndX402`, `EmergencyLockdownPropagation`, `McpFirewallAndBudgetGrants`, `CircleGatewayAndTempoPersistence`, `MultiWindowHudAndHibernation`, `MacOsModelDownloadAndDirectSender`, `PhoneCompanionBrokerAndLock`, `ChatTurnAndDraftLifecycle` | Full safety invariants, temporal liveness, and planted-bug checks (see `formal/STATUS.md` & `formal/check.py` for the complete 43-model / 199-config inventory) | Checked on every `./formal/check.sh` run |
+| Additional 15 runtime/provider/audit models | `RuntimePackLifecycle`, `WalletSessionCoordinator`, `PrivacyPoolsWorkerAndReconcile`, `WalletEnginePersistenceAndRetry`, `DarkbloomAndSglQoS`, `MemoryGovernorAndKvCache`, `ParallelDownloadLifecycle`, `OrbioOAuthAndPrivateText`, `OpenGradientOhttpAndX402`, `EmergencyLockdownPropagation`, `McpFirewallAndBudgetGrants`, `CircleGatewayAndTempoPersistence`, `MultiWindowHudAndHibernation`, `MacOsModelDownloadAndDirectSender`, `PhoneCompanionBrokerAndLock`, `ChatTurnAndDraftLifecycle` | Full safety invariants, temporal liveness, and planted-bug checks (see `formal/STATUS.md` & `formal/check.py` for the complete 44-model / 205-config inventory) | Checked on every `./formal/check.sh` run |
 
 See [`formal/STATUS.md`](STATUS.md), [`formal/TRUST.md`](TRUST.md), and [`formal/CLAIMS.json`](CLAIMS.json) for the four-layer evidence breakdown, Trusted Computing Base assumptions, and machine-readable claim manifest.
 

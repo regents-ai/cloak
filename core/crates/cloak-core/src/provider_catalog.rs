@@ -15,10 +15,20 @@ use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
 
 pub const CATALOG_SIGN_DOMAIN: &[u8] = b"regents-cloak-catalog-v1\n";
 pub const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
-pub const CATALOG_SIGNING_PUBKEYS_ED25519: [[u8; 32]; 2] = [
-    [0x3b,0x6a,0x27,0xbc,0xce,0xb6,0xa4,0x2d,0x62,0xa3,0xa8,0xd0,0x2a,0x6f,0x0d,0x73,0x65,0x32,0x15,0x77,0x1d,0xe2,0x43,0xa6,0x3a,0xc0,0x48,0xa1,0x8b,0x59,0xda,0x29],
-    [0u8; 32],
+pub const CATALOG_TRUST_GENERATION: u32 = 2;
+/// Retired public key derived from the deterministic `[0u8; 32]` Ed25519 seed.
+/// Unconditionally rejected by production verifiers (`TR-03`).
+pub const RETIRED_ZERO_SEED_PUBKEY_ED25519: [u8; 32] = [
+    0x3b,0x6a,0x27,0xbc,0xce,0xb6,0xa4,0x2d,0x62,0xa3,0xa8,0xd0,0x2a,0x6f,0x0d,0x73,
+    0x65,0x32,0x15,0x77,0x1d,0xe2,0x43,0xa6,0x3a,0xc0,0x48,0xa1,0x8b,0x59,0xda,0x29,
 ];
+/// Compiled production catalog verification key slots.
+/// Fail-closed (`[0u8; 32]` = unprovisioned) until populated by an independently authenticated
+/// offline-root release bootstrap; never contains `RETIRED_ZERO_SEED_PUBKEY_ED25519`.
+pub const CATALOG_SIGNING_PUBKEYS_ED25519: [[u8; 32]; 2] = [[0u8; 32], [0u8; 32]];
+pub fn is_production_accepted_pubkey(pk: &[u8; 32]) -> bool {
+    !pk.iter().all(|&b| b == 0) && pk != &RETIRED_ZERO_SEED_PUBKEY_ED25519
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct CatalogPricing { pub input_usd_per_mtok: Option<f64>, pub output_usd_per_mtok: Option<f64>, #[serde(default)] pub cached_input_usd_per_mtok: Option<f64> }
@@ -81,7 +91,7 @@ pub fn verify_catalog_signature(canonical_json: &[u8], sig_bytes: &[u8], pubkeys
     if canonical_json.len() > MAX_CATALOG_BYTES || sig_bytes.len() != 64 { return Err(CatalogError::InvalidSignature); }
     let msg = catalog_signing_message(canonical_json);
     for pk in pubkeys {
-        if !pk.iter().all(|&b| b == 0) && UnparsedPublicKey::new(&ED25519, pk).verify(&msg, sig_bytes).is_ok() { return Ok(()); }
+        if is_production_accepted_pubkey(pk) && UnparsedPublicKey::new(&ED25519, pk).verify(&msg, sig_bytes).is_ok() { return Ok(()); }
     }
     Err(CatalogError::InvalidSignature)
 }
@@ -127,7 +137,12 @@ pub fn verify_catalog_bytes_at(
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredCatalogBundle { catalog_b64: String, sig_b64: String }
+struct StoredCatalogBundle {
+    #[serde(default)] trust_generation: u32,
+    #[serde(default)] min_revision: Option<String>,
+    catalog_b64: String,
+    sig_b64: String,
+}
 
 pub struct CatalogStore { cache_dir: PathBuf, pubkeys: [[u8; 32]; 2] }
 impl CatalogStore {
@@ -138,11 +153,21 @@ impl CatalogStore {
     pub fn require_remote_allowed(profile: SecurityProfile) -> Result<(), CatalogError> {
         Self::may_fetch_remote(profile).then_some(()).ok_or(CatalogError::ProfileBlocked(profile))
     }
-    fn paths(&self) -> (PathBuf, PathBuf) { (self.cache_dir.join("provider-catalog.v1.json"), self.cache_dir.join("provider-catalog.v1.sig")) }
     fn bundle_path(&self) -> PathBuf { self.cache_dir.join("provider-catalog.v1.bundle.json") }
-    fn min_revision_path(&self) -> PathBuf { self.cache_dir.join("provider-catalog.min-revision") }
+    fn min_revision_path(&self) -> PathBuf { self.cache_dir.join("provider-catalog.gen2.min-revision") }
     fn stored_min_revision(&self) -> Option<String> {
-        fs::read_to_string(self.min_revision_path()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        let from_floor = fs::read_to_string(self.min_revision_path()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let from_bundle = fs::read(self.bundle_path()).ok()
+            .and_then(|b| serde_json::from_slice::<StoredCatalogBundle>(&b).ok())
+            .filter(|b| b.trust_generation >= CATALOG_TRUST_GENERATION)
+            .and_then(|b| b.min_revision)
+            .filter(|s| !s.trim().is_empty());
+        match (from_floor, from_bundle) {
+            (Some(a), Some(b)) => Some(if compare_catalog_revisions(&a, &b) == Ordering::Greater { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
     fn effective_min_revision(&self, current_rev: &str) -> String {
         match self.stored_min_revision() {
@@ -150,18 +175,21 @@ impl CatalogStore {
             _ => current_rev.to_string(),
         }
     }
+    /// Loads the cached signed catalog ONLY if it belongs to `CATALOG_TRUST_GENERATION`,
+    /// passes signature/expiry/invariant verification, exceeds the bundled revision, AND is
+    /// not older than the persisted generation-2 anti-rollback floor (`TR-03`, `TR-04`).
     pub fn load_verified(&self) -> SignedCatalog {
         let bundled = SignedCatalog::bundled();
+        let saved_floor = self.stored_min_revision();
         if let Ok(bundle_raw) = fs::read(self.bundle_path())
             && let Ok(bundle) = serde_json::from_slice::<StoredCatalogBundle>(&bundle_raw)
+            && bundle.trust_generation >= CATALOG_TRUST_GENERATION
             && let (Ok(raw), Ok(sig)) = (B64.decode(bundle.catalog_b64.trim()), B64.decode(bundle.sig_b64.trim()))
             && let Ok(cached) = verify_catalog_bytes(&raw, &sig, &self.pubkeys, Some(&bundled.catalog_revision))
+            && saved_floor.as_deref().is_none_or(|f| compare_catalog_revisions(&cached.catalog_revision, f) != Ordering::Less)
         {
             return cached;
         }
-        let (jp, sp) = self.paths();
-        if let (Ok(raw), Ok(sig)) = (fs::read(jp), fs::read(sp))
-            && let Ok(cached) = verify_catalog_bytes(&raw, &sig, &self.pubkeys, Some(&bundled.catalog_revision)) { return cached; }
         bundled
     }
     pub fn verify_and_store(&self, canonical_json: &[u8], sig_bytes: &[u8]) -> Result<SignedCatalog, CatalogError> {
@@ -170,6 +198,8 @@ impl CatalogStore {
         let verified = verify_catalog_bytes(canonical_json, sig_bytes, &self.pubkeys, Some(&floor))?;
         make_owner_only_dir(&self.cache_dir).map_err(|e| CatalogError::Storage(e.to_string()))?;
         let bundle = StoredCatalogBundle {
+            trust_generation: CATALOG_TRUST_GENERATION,
+            min_revision: Some(verified.catalog_revision.clone()),
             catalog_b64: B64.encode(canonical_json),
             sig_b64: B64.encode(sig_bytes),
         };
@@ -223,5 +253,21 @@ mod tests {
         // Deleting the cached bundle does not lower the anti-rollback floor.
         fs::remove_file(store.bundle_path()).unwrap();
         assert!(matches!(store.verify_and_store(&r2b, r2s.as_ref()), Err(CatalogError::RevisionRollback { .. })));
+        // Read-path rollback check: placing an older signed bundle (r2 < floor r10) on disk is ignored on load_verified!
+        let stale_bundle = serde_json::to_vec(&StoredCatalogBundle {
+            trust_generation: CATALOG_TRUST_GENERATION,
+            min_revision: Some("2026-12-10.2".into()),
+            catalog_b64: B64.encode(&r2b),
+            sig_b64: B64.encode(r2s.as_ref()),
+        }).unwrap();
+        fs::write(store.bundle_path(), stale_bundle).unwrap();
+        assert_eq!(store.load_verified().catalog_revision, SignedCatalog::bundled().catalog_revision, "read path must enforce durable min-revision floor");
+        // Retired zero-seed Ed25519 key MUST be rejected unconditionally even with a valid signature (TR-03).
+        let zero_kp = Ed25519KeyPair::from_seed_unchecked(&[0u8; 32]).unwrap();
+        let mut zero_pk = [0u8; 32]; zero_pk.copy_from_slice(zero_kp.public_key().as_ref());
+        assert_eq!(zero_pk, RETIRED_ZERO_SEED_PUBKEY_ED25519);
+        assert!(!is_production_accepted_pubkey(&zero_pk));
+        let zero_sig = zero_kp.sign(&catalog_signing_message(&r10b));
+        assert_eq!(verify_catalog_signature(&r10b, zero_sig.as_ref(), &[zero_pk, [0u8; 32]]), Err(CatalogError::InvalidSignature));
     }
 }

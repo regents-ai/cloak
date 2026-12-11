@@ -36,13 +36,39 @@ struct VoiceTranscriptView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let rawTitle = source.note.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = rawTitle.isEmpty ? "Untitled Voice Note" : rawTitle
+        let trimmedQuote = source.quote?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTranscript = source.note.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 14) {
-            HStack { Text(source.note.title).font(.headline); Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
-            if let quote = source.quote {
-                Text("Source passage").font(.subheadline.weight(.semibold)); Text(quote).textSelection(.enabled); Divider()
+            HStack(spacing: 8) {
+                Text(displayTitle)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(displayTitle)
+                Spacer(minLength: 8)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).fixedSize().layoutPriority(1)
             }
-            Text("Transcript").font(.subheadline.weight(.semibold))
-            ScrollView { Text(source.note.transcript).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-        }.padding(20).frame(minWidth: 480, minHeight: 320)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let quote = trimmedQuote, !quote.isEmpty {
+                        Text("Source passage").font(.subheadline.weight(.semibold))
+                        Text(quote).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Divider()
+                    }
+                    Text("Transcript").font(.subheadline.weight(.semibold))
+                    if trimmedTranscript.isEmpty {
+                        Text("No transcript recorded.").foregroundStyle(.secondary)
+                    } else {
+                        Text(source.note.transcript).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 420, idealWidth: 560, minHeight: 320, idealHeight: 460)
+        .dismissOnSheetRequest()
     }
 }

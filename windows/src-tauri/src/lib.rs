@@ -1418,6 +1418,9 @@ async fn set_security_profile(profile: SecurityProfile, app: AppHandle, runtime:
     let updated = runtime.door_state.update_config(|c| { c.set_security_profile(profile); enforce_core_profile_invariants(c); });
     if !updated.security_profile().allows_near() { runtime.trust_state.clear_checks(); }
     runtime.save_config_and_sync(&updated)?;
+    let _ = cloak_model_share::runtime::global_share_runtime()
+        .sync_policy(&runtime.data_dir, updated.security_profile(), updated.offline_session_enforced)
+        .await;
     if !updated.security_profile().allows_any_cloud() {
         if let Some(sb) = app.try_state::<Arc<secrets_broker::SecretsBrokerManager>>() { sb.on_profile_changed(false); }
         if let Some(c) = app.try_state::<Arc<Control>>() { c.force_local_only().await; return Ok(runtime.snapshot()); }
@@ -1531,6 +1534,15 @@ async fn update_settings(patch: contract::AppSettingsPatch, app: AppHandle, runt
     })?;
     if notify_expiry { runtime.expiry_nudge.notify_one(); }
     if check_updates { tauri::async_runtime::spawn(look_for_update(app.clone())); }
+    if patch.offline_session_enforced.is_some() {
+        let cfg = runtime.door_state.config();
+        let data_dir = runtime.data_dir.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = cloak_model_share::runtime::global_share_runtime()
+                .sync_policy(&data_dir, cfg.security_profile(), cfg.offline_session_enforced)
+                .await;
+        });
+    }
     Ok(snap)
 }
 
@@ -2904,6 +2916,117 @@ tauri_sync_cmd!(start_openrouter_pkce(callback_port: u16) -> Result<Value, AppEr
 });
 
 #[tauri::command]
+fn get_model_share_status(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Value, AppError> {
+    let snap = cloak_model_share::runtime::global_share_runtime()
+        .snapshot(&runtime.data_dir)
+        .map_err(AppError::Storage)?;
+    serde_json::to_value(snap).map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+#[tauri::command]
+async fn browse_openface_catalog(
+    mirror_url: Option<String>,
+    query: Option<String>,
+    health: Option<String>,
+    max_size_bytes: Option<u64>,
+    safe_only: Option<bool>,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Value, AppError> {
+    let cfg = runtime.door_state.config();
+    let q = cloak_model_share::openface::OpenFaceBrowseQuery {
+        mirror_url,
+        query: query.unwrap_or_default(),
+        repo_type: Some("model".into()),
+        health,
+        sort_by: Some("seeders_desc".into()),
+        limit: Some(20),
+        offset: None,
+        max_size_bytes,
+        safe_only: safe_only.unwrap_or(false),
+    };
+    let res = cloak_model_share::openface::fetch_openface_browse(&q, cfg.security_profile(), cfg.offline_session_enforced)
+        .await
+        .map_err(|e| AppError::Runtime(e.to_string()))?;
+    serde_json::to_value(res).map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn start_openface_download(
+    mirror_url: Option<String>,
+    repo_type: Option<String>,
+    repo_id: String,
+    use_p2p: bool,
+    allow_dht: Option<bool>,
+    explicit_p2p_consent: bool,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Value, AppError> {
+    let cfg = runtime.door_state.config();
+    let st = cloak_model_share::runtime::global_share_runtime()
+        .start_openface_download(
+            runtime.data_dir.clone(),
+            mirror_url,
+            repo_type.unwrap_or_else(|| "model".into()),
+            repo_id,
+            use_p2p,
+            allow_dht.unwrap_or(true),
+            cfg.security_profile(),
+            cfg.offline_session_enforced,
+            explicit_p2p_consent,
+        )
+        .await
+        .map_err(AppError::Runtime)?;
+    serde_json::to_value(st).map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+#[tauri::command]
+async fn start_model_share_seed(
+    install_id: String,
+    upload_cap_bps: Option<u64>,
+    allow_dht: Option<bool>,
+    explicit_seed_consent: bool,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Value, AppError> {
+    let cfg = runtime.door_state.config();
+    let st = cloak_model_share::runtime::global_share_runtime()
+        .start_seed_for_install(
+            runtime.data_dir.clone(),
+            install_id,
+            upload_cap_bps,
+            allow_dht.unwrap_or(true),
+            cfg.security_profile(),
+            cfg.offline_session_enforced,
+            explicit_seed_consent,
+        )
+        .await
+        .map_err(AppError::Runtime)?;
+    serde_json::to_value(st).map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+#[tauri::command]
+async fn stop_model_share(id: Option<String>, runtime: State<'_, Arc<CloakRuntime>>) -> Result<Value, AppError> {
+    let stopped = cloak_model_share::runtime::global_share_runtime()
+        .stop_transfers(&runtime.data_dir, id.as_deref())
+        .await
+        .map_err(AppError::Runtime)?;
+    Ok(json!({ "stopped": stopped }))
+}
+
+#[tauri::command]
+fn inspect_local_torrent(input: String) -> Result<Value, AppError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() { return Err(AppError::InvalidInput("Enter a .torrent file path or magnet: URI.".into())); }
+    if trimmed.starts_with("magnet:") {
+        let mag = cloak_model_share::inspect_magnet_uri(trimmed, &[]).map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        Ok(json!({ "kind": "magnet", "magnet": mag }))
+    } else {
+        let bytes = fs::read(PathBuf::from(trimmed)).map_err(|e| AppError::Storage(format!("Could not read .torrent file: {e}")))?;
+        let tor = cloak_model_share::inspect_local_torrent_bytes(&bytes, &[]).map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        Ok(json!({ "kind": "torrent", "torrent": tor }))
+    }
+}
+
+#[tauri::command]
 async fn open_user_model_overrides(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<UserModelOverridesReport, AppError> {
     let rt = Arc::clone(&runtime);
     let path = tokio::task::spawn_blocking(move || rt.ensure_user_model_overrides_template()).await??;
@@ -2920,9 +3043,26 @@ async fn download_gguf_model(model_id: String, app: AppHandle, runtime: State<'_
     Ok(GgufModelStatusDto::from(&inspect_model_on_disk(&dir, spec)))
 }
 
+fn finalize_hf_artifact_install(
+    data_dir: &Path,
+    artifact: cloak_core::ModelArtifact,
+    outcome: &cloak_core::DownloadOutcome,
+) -> Result<cloak_core::PinnedArtifactStoreData, AppError> {
+    let mut store = cloak_core::PinnedArtifactStore::open(data_dir);
+    match outcome {
+        cloak_core::DownloadOutcome::CompletedVerified(receipt) => {
+            let prof = cloak_core::ExecutionProfile::default_for_artifact(&artifact, "built-in", format!("{:?}", cloak_core::detect_gpu_backend()).to_ascii_lowercase());
+            store.pin_verified_download(artifact, prof, receipt).map_err(|e| AppError::Storage(e.to_string()))?;
+            Ok(store.data)
+        }
+        cloak_core::DownloadOutcome::Paused(_) | cloak_core::DownloadOutcome::Cancelled => Ok(store.data),
+        cloak_core::DownloadOutcome::Failed { message, .. } => Err(AppError::Model(message.clone())),
+    }
+}
+
 #[tauri::command]
 async fn install_hf_model_artifact(
-    mut artifact: cloak_core::ModelArtifact,
+    artifact: cloak_core::ModelArtifact,
     files: Vec<ModelFileSpec>,
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
@@ -2930,28 +3070,22 @@ async fn install_hf_model_artifact(
     let cfg = runtime.door_state.config();
     cloak_core::check_provisioning_allowed(cfg.security_profile(), cfg.offline_session_enforced, "Hugging Face model download").map_err(AppError::SecurityProfileBlocked)?;
     if files.is_empty() { return Err(AppError::InvalidInput("Selected artifact has no verified downloadable file specs.".into())); }
-    run_download(&app, &runtime, &artifact.artifact_id, &artifact.display_name, &files, || 0).await?;
-    let target_dir = default_models_dir(&runtime.data_dir).join(&artifact.artifact_id);
-    artifact.local_dir = Some(target_dir.to_string_lossy().into_owned());
-    artifact.files_verified = true;
-    artifact.installed_at = Some(Utc::now());
-    artifact.badge_text = cloak_core::PINNED_VERIFIED_BADGE.into();
-    let mut store = cloak_core::PinnedArtifactStore::open(&runtime.data_dir);
-    let prof = cloak_core::ExecutionProfile::default_for_artifact(&artifact, "built-in", format!("{:?}", cloak_core::detect_gpu_backend()).to_ascii_lowercase());
-    store.pin_side_by_side(artifact, prof).map_err(|e| AppError::Storage(e.to_string()))?;
-    Ok(store.data)
+    let outcome = run_download(&app, &runtime, &artifact.artifact_id, &artifact.display_name, &files, || 0).await?;
+    finalize_hf_artifact_install(&runtime.data_dir, artifact, &outcome)
 }
 
 #[tauri::command]
 async fn download_unfiltered_adapter(model_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<UnfilteredAdapterDto, AppError> {
+    let cfg = runtime.door_state.config();
+    cloak_core::check_provisioning_allowed(cfg.security_profile(), cfg.offline_session_enforced, "Unfiltered adapter download").map_err(AppError::SecurityProfileBlocked)?;
     let spec = find_curated_model(model_id.trim(), None).map_err(logged("model", AppError::Model))?;
     let adapter = spec.unfiltered_lora.ok_or_else(|| AppError::InvalidInput(format!("{} has no Unfiltered adapter.", spec.display_name)))?;
     let dir = default_models_dir(&runtime.data_dir);
-    run_download(&app, &runtime, &adapter.id, "Unfiltered adapter", std::slice::from_ref(&adapter.file), || inspect_adapter_on_disk(&dir, adapter.clone()).downloaded_bytes).await?;
+    let _ = run_download(&app, &runtime, &adapter.id, "Unfiltered adapter", std::slice::from_ref(&adapter.file), || inspect_adapter_on_disk(&dir, adapter.clone()).downloaded_bytes).await?;
     Ok(UnfilteredAdapterDto::from(&inspect_adapter_on_disk(&dir, adapter)))
 }
 
-async fn run_download(app: &AppHandle, runtime: &CloakRuntime, id: &str, name: &str, files: &[ModelFileSpec], on_disk: impl Fn() -> u64) -> Result<(), AppError> {
+async fn run_download(app: &AppHandle, runtime: &CloakRuntime, id: &str, name: &str, files: &[ModelFileSpec], on_disk: impl Fn() -> u64) -> Result<cloak_core::DownloadOutcome, AppError> {
     let (models_dir, total_bytes) = (default_models_dir(&runtime.data_dir), files.iter().map(|f| f.size).sum::<u64>());
     let initial_file = files.iter().find(|f| f.is_weights_gguf()).or_else(|| files.first()).map_or_else(|| id.into(), |f| f.path.clone());
     struct SlotGuard<'a> { runtime: &'a CloakRuntime, id: String }
@@ -2966,7 +3100,7 @@ async fn run_download(app: &AppHandle, runtime: &CloakRuntime, id: &str, name: &
     emit(already, already as f64 / total_bytes.max(1) as f64 * 100.0, "downloading", format!("Starting download of {name}…"));
     let (app_p, name_p, throttle) = (app.clone(), name.to_string(), Arc::new(Mutex::new((Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now), -1.0_f64, usize::MAX))));
     let (cancel, reuse_roots) = (Arc::new(AtomicBool::new(false)), cloak_core::local_weight_search_roots(&models_dir));
-    let download = cloak_core::download_files_with_cancel(&models_dir, id, files, DEFAULT_HUGGINGFACE_BASE_URL, &reuse_roots, cloak_core::PARALLEL_DOWNLOAD_THRESHOLD_BYTES, Some(Arc::clone(&cancel)), move |p| {
+    let download = cloak_core::download_files_verified_with_cancel(&models_dir, id, files, DEFAULT_HUGGINGFACE_BASE_URL, &reuse_roots, cloak_core::PARALLEL_DOWNLOAD_THRESHOLD_BYTES, Some(Arc::clone(&cancel)), move |p| {
         if p.reused { session_log::note("model", format!("used {} already on this PC", p.file_path)); }
         let pct = ((p.overall_bytes_downloaded as f64) / (p.overall_total_bytes.max(1) as f64) * 100.0).clamp(0.0, 99.9);
         if throttle.lock().is_ok_and(|mut st| { let now = Instant::now(); if st.2 != p.file_index || (pct - st.1).abs() >= 1.0 || now.duration_since(st.0) >= Duration::from_millis(180) || p.file_bytes_downloaded >= p.file_total_bytes { *st = (now, pct, p.file_index); true } else { false } }) {
@@ -2981,11 +3115,17 @@ async fn run_download(app: &AppHandle, runtime: &CloakRuntime, id: &str, name: &
     match tokio::select! { r = &mut download => Ok(r), Ok(stop) = stop_rx => { cancel.store(true, Ordering::SeqCst); let _ = tokio::time::timeout(Duration::from_secs(2), &mut download).await; Err(stop) } } {
         Err(stop) => {
             if stop == DownloadStop::Cancel { let (dir, id_s) = (models_dir.clone(), id.to_string()); tokio::task::spawn_blocking(move || delete_model_files(&dir, &id_s)).await?.map_err(logged("model", AppError::Model))?; }
-            let (phase, msg, kept) = match stop { DownloadStop::Pause => ("paused", format!("Paused {name}"), on_disk()), DownloadStop::Cancel => ("cancelled", format!("Cancelled {name}"), 0) };
+            let (phase, msg, kept, outcome) = match stop {
+                DownloadStop::Pause => {
+                    let k = on_disk();
+                    ("paused", format!("Paused {name}"), k, cloak_core::DownloadOutcome::Paused(cloak_core::DownloadResumeToken { target_id: id.into(), retained_bytes: k }))
+                }
+                DownloadStop::Cancel => ("cancelled", format!("Cancelled {name}"), 0, cloak_core::DownloadOutcome::Cancelled),
+            };
             emit(kept, kept as f64 / total_bytes.max(1) as f64 * 100.0, phase, msg);
-            Ok(())
+            Ok(outcome)
         }
-        Ok(Ok(())) => { runtime.clear_model_stop(id); emit(total_bytes, 100.0, "complete", format!("SHA-256 verified · {name} ready to run locally")); Ok(()) }
+        Ok(Ok(receipt)) => { runtime.clear_model_stop(id); emit(total_bytes, 100.0, "complete", format!("SHA-256 verified · {name} ready to run locally")); Ok(cloak_core::DownloadOutcome::CompletedVerified(receipt)) }
         Ok(Err(err)) => { let msg = err.to_string(); emit(0, 0.0, "failed", msg.clone()); Err(AppError::Model(msg)) }
     }
 }
@@ -4009,7 +4149,13 @@ fn shutdown_app_resources(app: &AppHandle, cancel_imports: bool) {
     if let Some(z) = app.try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session_blocking(); }
     if let Some(o) = app.try_state::<offline_data::OfflineData>() { o.cancel_all(); }
     if cancel_imports && let Some(i) = app.try_state::<websites::ActiveImport>() { i.cancel_all(); }
-    if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() { rt.shutdown_subprocesses(); }
+    if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() {
+        let dir = rt.data_dir.clone();
+        tauri::async_runtime::block_on(async move {
+            let _ = cloak_model_share::runtime::global_share_runtime().stop_transfers(&dir, None).await;
+        });
+        rt.shutdown_subprocesses();
+    }
 }
 
 tauri_rt_cmd!(get_pinned_apps() -> Vec<PinnedApp>, |rt| Ok(pinned_apps(rt)));
@@ -4202,6 +4348,7 @@ pub fn run() {
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault, get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, resolve_model_matrix, refresh_model_matrix, toggle_pin_local_model, get_user_model_overrides, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
             list_pinned_model_artifacts, pin_model_artifact, remove_pinned_model_artifact, set_active_pinned_model_artifact, inspect_local_gguf, inspect_hf_gguf_repo, search_hf_gguf_repos, run_local_model_smoke_check, install_hf_model_artifact,
+            get_model_share_status, inspect_local_torrent, browse_openface_catalog, start_openface_download, start_model_share_seed, stop_model_share,
             get_platform_isolation_posture, run_local_model_extended_eval, compare_local_model_profiles, check_local_offline_readiness, export_model_recipe_bundle, import_model_recipe_bundle, build_owned_device_scope,
             download_gguf_model, pause_gguf_download, cancel_gguf_download, download_unfiltered_adapter, delete_gguf_model, started_commands, show_gguf_model,
             get_managed_llama_status, start_managed_llama, stop_managed_llama, get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,
@@ -4926,5 +5073,54 @@ mod tests {
         assert!(st.enqueue_or_emit_now("tripwire", EVENT_TRIPWIRE_PROMPT, json!({"id":"p4"})).is_none());
         st.clear_queued("tripwire");
         assert!(st.mark_ready_and_drain("tripwire").is_empty());
+    }
+
+    #[test]
+    fn pause_and_cancel_outcomes_never_verify_or_pin_hf_artifact() {
+        use sha2::{Digest, Sha256};
+        let (_tmp, rt) = test_rt("hf-typed-outcome");
+        let payload = b"verified-gguf-weights-payload".to_vec();
+        let sha = hex::encode(Sha256::digest(&payload));
+        let artifact = cloak_core::ModelArtifact {
+            artifact_id: "hf-demo-model-1234".into(),
+            display_name: "Demo HF GGUF".into(),
+            format: cloak_core::ArtifactFormat::Gguf,
+            provenance: cloak_core::ArtifactProvenance::HuggingFace {
+                repo_id: "org/demo".into(),
+                revision: "0123456789abcdef0123456789abcdef01234567".into(),
+                gated: false,
+                browser_url: "https://huggingface.co/org/demo".into(),
+            },
+            files: vec![cloak_core::ArtifactFileEntry { path: "demo.gguf".into(), size_bytes: Some(payload.len() as u64), sha256: Some(sha.clone()), role: "weights".into() }],
+            gguf_metadata: None,
+            mlx_metadata: None,
+            split_shard_count: 1,
+            has_mmproj_sibling: false,
+            compatibility: cloak_core::CompatibilityVerdict::Supported,
+            resource_estimate: cloak_core::estimate_gguf_memory_range(&[], None, 4096, "q8_0", "cpu", 1, 16 << 30, Some(100 << 30)),
+            local_dir: None,
+            files_verified: false,
+            distribution_trust: cloak_core::DistributionTrustStatus::LocalUnverifiedImport,
+            installed_at: None,
+            badge_text: "Not installed".into(),
+        };
+        // Pause MUST NOT mark files_verified or persist an installed artifact.
+        let paused = finalize_hf_artifact_install(&rt.data_dir, artifact.clone(), &cloak_core::DownloadOutcome::Paused(cloak_core::DownloadResumeToken { target_id: artifact.artifact_id.clone(), retained_bytes: 12 })).unwrap();
+        assert!(paused.artifacts.is_empty(), "Paused download must never persist an installed artifact");
+        // Cancel MUST NOT mark files_verified or persist an installed artifact.
+        let cancelled = finalize_hf_artifact_install(&rt.data_dir, artifact.clone(), &cloak_core::DownloadOutcome::Cancelled).unwrap();
+        assert!(cancelled.artifacts.is_empty(), "Cancelled download must never persist an installed artifact");
+        // Failed MUST return an error and persist nothing.
+        assert!(finalize_hf_artifact_install(&rt.data_dir, artifact.clone(), &cloak_core::DownloadOutcome::Failed { code: "HashMismatch".into(), message: "bad hash".into() }).is_err());
+        assert!(cloak_core::PinnedArtifactStore::open(&rt.data_dir).data.artifacts.is_empty());
+        // CompletedVerified with real trusted receipt commits cleanly.
+        let target_dir = default_models_dir(&rt.data_dir).join(&artifact.artifact_id);
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(target_dir.join("demo.gguf"), &payload).unwrap();
+        let spec = ModelFileSpec { path: "demo.gguf".into(), remote_path: "demo.gguf".into(), source_repo: "org/demo".into(), source_revision: "0123456789abcdef0123456789abcdef01234567".into(), size: payload.len() as u64, sha256: sha };
+        let receipt = cloak_core::verify_and_mint_install_receipt(&artifact.artifact_id, &target_dir, std::slice::from_ref(&spec)).unwrap();
+        let installed = finalize_hf_artifact_install(&rt.data_dir, artifact, &cloak_core::DownloadOutcome::CompletedVerified(receipt)).unwrap();
+        assert_eq!(installed.artifacts.len(), 1);
+        assert!(installed.artifacts[0].files_verified);
     }
 }

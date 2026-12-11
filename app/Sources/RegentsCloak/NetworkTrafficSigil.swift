@@ -21,6 +21,8 @@ struct NetworkTrafficSigil: View {
         case .offlineSessionLeak: ("exclamationmark.shield.fill", "Offline!", .red)
         case .torOnlyDirectLeak: ("exclamationmark.shield.fill", "Direct!", .red)
         case .authorizedProvisioning: ("arrow.down.circle.fill", "Download", .blue)
+        case .authorizedP2pTransfer: ("arrow.down.circle.fill", "P2P DL", .blue)
+        case .authorizedModelSharing: ("arrow.up.arrow.down.circle.fill", "Sharing", .teal)
         case .directActive: (snap.torState == .on ? "network.badge.shield.half.filled" : "network", snap.torState == .on ? "Tor+Dir" : "Direct", .orange)
         case .torActive: ("lock.shield.fill", "Tor", .green)
         case .quiet:
@@ -194,6 +196,8 @@ struct NetworkTrafficInspectorPopover: View {
                 ? "No external traffic observed from monitored Cloak processes during this interval (loopback excluded)."
                 : "Watching Cloak’s process tree — no external traffic observed right now."
         case .authorizedProvisioning: return "Authorized model or offline-data download in progress (permitted under Local only)."
+        case .authorizedP2pTransfer: return "Authorized peer-to-peer model download in progress (verified-first, upload disabled; All modes)."
+        case .authorizedModelSharing: return "Authorized public model sharing active under user grant and QoS budget (All modes)."
         case .torActive: return "External traffic is routed through Tor."
         case .directActive: return "Direct clearnet traffic active (permitted under All modes)."
         case .localOnlyLeak, .torOnlyDirectLeak, .offlineSessionLeak: return snapshot.anomalyMessage ?? "Policy mismatch detected."

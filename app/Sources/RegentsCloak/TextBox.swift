@@ -31,17 +31,19 @@ struct TextBox: View {
 
 private struct ReadOnlyTextBox: View {
     let text: String; let label: String; let marks: [NSRange]; let mark: TextBox.Mark; let maxHeight: CGFloat
+    @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @MainActor
     private enum AttributedCache {
-        private struct Key: Hashable { let text: String; let mark: TextBox.Mark; let ranges: [Int] }
+        private struct Key: Hashable { let text: String; let mark: TextBox.Mark; let ranges: [Int]; let fontSizeTenths: Int }
         private static var store: [Key: AttributedString] = [:]
-        static func attributed(text: String, marks: [NSRange], mark: TextBox.Mark) -> AttributedString {
+        static func attributed(text: String, marks: [NSRange], mark: TextBox.Mark, font: NSFont) -> AttributedString {
             var rangeInts: [Int] = []; rangeInts.reserveCapacity(marks.count * 2)
             for r in marks { rangeInts.append(r.location); rangeInts.append(r.length) }
-            let key = Key(text: text, mark: mark, ranges: rangeInts)
+            let key = Key(text: text, mark: mark, ranges: rangeInts, fontSizeTenths: Int((font.pointSize * 10).rounded()))
             if let hit = store[key] { return hit }
-            let ns = NSMutableAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.textColor])
+            let ns = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.textColor])
             let attrs = mark.attributes
             for range in marks where range.location >= 0 && NSMaxRange(range) <= ns.length { ns.addAttributes(attrs, range: range) }
             let built = AttributedString(ns)
@@ -50,19 +52,36 @@ private struct ReadOnlyTextBox: View {
         }
     }
 
-    var body: some View {
-        Group {
-            if text.count > 1200 { ScrollView { renderedText }.frame(maxHeight: maxHeight) } else { renderedText }
-        }.accessibilityLabel(label)
+    private var isLong: Bool {
+        if text.count > 1200 { return true }
+        var lines = 1
+        for ch in text where ch == "\n" { lines += 1; if lines > 12 { return true } }
+        return false
     }
 
-    private var renderedText: some View {
-        Group {
-            if marks.isEmpty { Text(text).font(.system(size: 13)).foregroundStyle(.primary) }
-            else { Text(AttributedCache.attributed(text: text, marks: marks, mark: mark)) }
+    var body: some View {
+        let _ = dynamicTypeSize
+        VStack(alignment: .leading, spacing: 6) {
+            Group {
+                if text.isEmpty {
+                    Text("(Empty message)").font(.callout).italic().foregroundStyle(.secondary)
+                } else if marks.isEmpty {
+                    Text(text).font(.callout).foregroundStyle(.primary)
+                } else {
+                    Text(AttributedCache.attributed(text: text, marks: marks, mark: mark, font: NSFont.preferredFont(forTextStyle: .callout)))
+                }
+            }
+            .lineLimit(isLong && !expanded ? 12 : nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            if isLong {
+                Button(expanded ? "Show less" : "Show full message") { expanded.toggle() }
+                    .buttonStyle(.link).font(.caption).fixedSize()
+            }
         }
-        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 7).padding(.vertical, 6).textSelection(.enabled)
+        .padding(.horizontal, 7).padding(.vertical, 6)
+        .accessibilityLabel(label)
     }
 }
 

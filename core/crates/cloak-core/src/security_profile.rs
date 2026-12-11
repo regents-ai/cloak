@@ -343,6 +343,8 @@ pub enum NetworkPolicyVerdict {
     TorActive,
     DirectActive,
     AuthorizedProvisioning,
+    AuthorizedP2pTransfer,
+    AuthorizedModelSharing,
     TorOnlyDirectLeak,
     LocalOnlyLeak,
     OfflineSessionLeak,
@@ -355,6 +357,8 @@ impl NetworkPolicyVerdict {
             Self::TorActive => "torActive",
             Self::DirectActive => "directActive",
             Self::AuthorizedProvisioning => "authorizedProvisioning",
+            Self::AuthorizedP2pTransfer => "authorizedP2pTransfer",
+            Self::AuthorizedModelSharing => "authorizedModelSharing",
             Self::TorOnlyDirectLeak => "torOnlyDirectLeak",
             Self::LocalOnlyLeak => "localOnlyLeak",
             Self::OfflineSessionLeak => "offlineSessionLeak",
@@ -363,6 +367,37 @@ impl NetworkPolicyVerdict {
 
     pub const fn is_anomaly(self) -> bool {
         matches!(self, Self::TorOnlyDirectLeak | Self::LocalOnlyLeak | Self::OfflineSessionLeak)
+    }
+}
+
+/// Authoritative model-transfer source classes governed by `AUTH-01`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelTransferSource { LocalImport, HttpsProvisioning, P2pDownload, P2pSeeding }
+
+/// Checks whether a model transfer or sharing action is permitted under the active `SecurityProfile`
+/// and `OfflineSession` override (`AUTH-01`).
+pub fn check_model_transfer_allowed(
+    profile: SecurityProfile,
+    offline_session_enforced: bool,
+    source: ModelTransferSource,
+    action: &str,
+) -> Result<(), String> {
+    match source {
+        ModelTransferSource::LocalImport => Ok(()),
+        ModelTransferSource::HttpsProvisioning => check_provisioning_allowed(profile, offline_session_enforced, action),
+        ModelTransferSource::P2pDownload | ModelTransferSource::P2pSeeding => {
+            if offline_session_enforced {
+                return Err(format!("{action} is blocked while Offline Session is enabled."));
+            }
+            if !matches!(profile, SecurityProfile::PrivateCloud) {
+                return Err(format!(
+                    "{action} uses public peer-to-peer networking and is only available when Allowed connections is set to All modes (blocked in '{}').",
+                    profile.short_title()
+                ));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -404,6 +439,30 @@ pub fn evaluate_network_policy_verdict(
     provisioning_active: bool,
     offline_session_enforced: bool,
 ) -> (NetworkPolicyVerdict, Option<String>) {
+    evaluate_network_policy_verdict_with_grants(
+        profile, tor_state, tor_bps, direct_bps, has_external_socket, has_direct_socket,
+        first_socket_label, first_direct_socket_label, provisioning_active, false, false, offline_session_enforced,
+    )
+}
+
+/// Evaluates observed process-tree traffic against inference profile, explicit active provisioning,
+/// coordinator-granted P2P download/seeding leases, and strict offline-session enforcement.
+/// P2P traffic is NEVER authorized under `LocalOnly`, `AnonCloud`, or `OfflineSession`.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_network_policy_verdict_with_grants(
+    profile: SecurityProfile,
+    tor_state: &str,
+    tor_bps: u64,
+    direct_bps: u64,
+    has_external_socket: bool,
+    has_direct_socket: bool,
+    first_socket_label: Option<&str>,
+    first_direct_socket_label: Option<&str>,
+    provisioning_active: bool,
+    p2p_download_grant_active: bool,
+    p2p_sharing_grant_active: bool,
+    offline_session_enforced: bool,
+) -> (NetworkPolicyVerdict, Option<String>) {
     let any_external = tor_bps > 0 || direct_bps > 0 || has_external_socket;
     let any_direct = direct_bps > 0 || has_direct_socket;
     let tor_active = tor_state == "on" || tor_bps > 0 || has_external_socket;
@@ -421,7 +480,9 @@ pub fn evaluate_network_policy_verdict(
     }
 
     match profile {
-        SecurityProfile::LocalOnly if any_external && provisioning_active => (NetworkPolicyVerdict::AuthorizedProvisioning, None),
+        SecurityProfile::LocalOnly if any_external && provisioning_active && !p2p_download_grant_active && !p2p_sharing_grant_active => {
+            (NetworkPolicyVerdict::AuthorizedProvisioning, None)
+        }
         SecurityProfile::LocalOnly if any_external => (
             NetworkPolicyVerdict::LocalOnlyLeak,
             Some(format!("Unexpected external network activity observed while Local Only is enabled ({target}).")),
@@ -435,12 +496,19 @@ pub fn evaluate_network_policy_verdict(
             if tor_active { NetworkPolicyVerdict::TorActive } else { NetworkPolicyVerdict::Quiet },
             None,
         ),
-        SecurityProfile::PrivateCloud => (
-            if any_direct { NetworkPolicyVerdict::DirectActive }
-            else if tor_active { NetworkPolicyVerdict::TorActive }
-            else { NetworkPolicyVerdict::Quiet },
-            None,
-        ),
+        SecurityProfile::PrivateCloud => {
+            if any_direct && p2p_sharing_grant_active {
+                (NetworkPolicyVerdict::AuthorizedModelSharing, None)
+            } else if any_direct && p2p_download_grant_active {
+                (NetworkPolicyVerdict::AuthorizedP2pTransfer, None)
+            } else if any_direct {
+                (NetworkPolicyVerdict::DirectActive, None)
+            } else if tor_active {
+                (NetworkPolicyVerdict::TorActive, None)
+            } else {
+                (NetworkPolicyVerdict::Quiet, None)
+            }
+        }
     }
 }
 
@@ -469,6 +537,19 @@ mod tests {
         assert!(check_provisioning_allowed(SecurityProfile::LocalOnly, true, "Hugging Face lookup").is_err());
         assert!(check_provisioning_allowed(SecurityProfile::PrivateCloud, true, "Hugging Face lookup").is_err());
         assert!(check_provisioning_allowed(SecurityProfile::AnonCloud, false, "Hugging Face lookup").is_err());
+        // AUTH-01 model transfer policy matrix
+        assert!(check_model_transfer_allowed(SecurityProfile::LocalOnly, true, ModelTransferSource::LocalImport, "Inspect").is_ok());
+        assert!(check_model_transfer_allowed(SecurityProfile::LocalOnly, false, ModelTransferSource::HttpsProvisioning, "Download").is_ok());
+        assert!(check_model_transfer_allowed(SecurityProfile::LocalOnly, false, ModelTransferSource::P2pDownload, "P2P").is_err());
+        assert!(check_model_transfer_allowed(SecurityProfile::AnonCloud, false, ModelTransferSource::P2pDownload, "P2P").is_err());
+        assert!(check_model_transfer_allowed(SecurityProfile::PrivateCloud, false, ModelTransferSource::P2pDownload, "P2P").is_ok());
+        assert!(check_model_transfer_allowed(SecurityProfile::PrivateCloud, true, ModelTransferSource::P2pDownload, "P2P").is_err());
+        assert!(check_model_transfer_allowed(SecurityProfile::PrivateCloud, true, ModelTransferSource::P2pSeeding, "Share").is_err());
+        // P2P telemetry verdicts are strictly PrivateCloud-only and NEVER AuthorizedProvisioning under LocalOnly
+        assert_eq!(evaluate_network_policy_verdict_with_grants(SecurityProfile::LocalOnly, "off", 0, 512, true, true, None, None, true, true, false, false).0, NetworkPolicyVerdict::LocalOnlyLeak);
+        assert_eq!(evaluate_network_policy_verdict_with_grants(SecurityProfile::PrivateCloud, "off", 0, 512, true, true, None, None, false, true, false, false).0, NetworkPolicyVerdict::AuthorizedP2pTransfer);
+        assert_eq!(evaluate_network_policy_verdict_with_grants(SecurityProfile::PrivateCloud, "off", 0, 512, true, true, None, None, false, false, true, false).0, NetworkPolicyVerdict::AuthorizedModelSharing);
+        assert_eq!(evaluate_network_policy_verdict_with_grants(SecurityProfile::PrivateCloud, "off", 0, 512, true, true, None, None, false, false, true, true).0, NetworkPolicyVerdict::OfflineSessionLeak);
     }
 
     #[test]

@@ -343,68 +343,94 @@ struct PhoneHandoffView: View {
     @State private var showingGuardianBackup = false
     @State private var note: String?
     @State private var copiedPairingLink = false
+    @State private var approvalsLimit = 50
     private var phone: PhoneHandoff { chat.phone }
+    private var peerDisplayName: String {
+        let trimmed = phone.state.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "iPhone" : trimmed
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("iPhone companion").font(.title2.bold())
-                if phone.working { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
+        ActionSheetChrome(title: "iPhone companion", symbol: "iphone", width: 540, minWidth: 320, minHeight: 360, height: 500, onDismissRequest: { if !phone.working { dismiss() } }) {
+            if phone.working { ProgressView().controlSize(.small) }
+        } content: {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if let snap = outgoing {
-                        Text("Send to \(phone.state.name ?? "iPhone")").font(.headline); transcript(snap)
-                        HStack {
-                            Button("Back") { outgoing = nil }
+                        Text("Send to \(peerDisplayName)").font(.headline).fixedSize(horizontal: false, vertical: true)
+                        transcript(snap)
+                        TMFlowLayout(spacing: 8) {
+                            Button("Back") { outgoing = nil }.fixedSize()
                             Button("Send reviewed chat") { action { try await phone.perform(.init("send", id: destinationID, transfer: snap)); outgoing = nil; note = "Waiting for your iPhone to receive this chat." } }
+                                .buttonStyle(.cloakProminent)
                                 .disabled(destinationID != phone.state.requestID || phone.state.name == nil)
+                                .fixedSize()
                         }
                     } else if let snap = selectedIncoming {
-                        Text("From \(phone.state.name ?? "iPhone")").font(.headline); transcript(snap)
-                        HStack {
-                            Button("Back") { selectedIncoming = nil }
+                        Text("From \(peerDisplayName)").font(.headline).fixedSize(horizontal: false, vertical: true)
+                        transcript(snap)
+                        TMFlowLayout(spacing: 8) {
+                            Button("Back") { selectedIncoming = nil }.fixedSize()
                             Button(snap.messages.last?.role == "user" ? "Answer on this Mac" : "Continue on this Mac") {
                                 action {
                                     guard destinationID == phone.state.requestID, phone.state.inbox?.contains(snap) == true else { throw PhoneHandoff.Failure("This chat is no longer waiting.") }
                                     try chat.continueOnMac(snap, answer: snap.messages.last?.role == "user"); try await phone.perform(.init("ack", id: snap.id.uuidString)); selectedIncoming = nil; dismiss()
                                 }
-                            }
+                            }.buttonStyle(.cloakProminent).fixedSize()
                         }
                     } else if let device = phone.state.name {
-                        HStack { Label(device, systemImage: "iphone"); Spacer(); if phone.bonjourActive { Label("LAN Bonjour active", systemImage: "wifi").font(.caption).foregroundStyle(.secondary) } }
+                        HStack(alignment: .top, spacing: 8) {
+                            Label { Text(device).lineLimit(1).truncationMode(.tail).help(device) } icon: { Image(systemName: "iphone") }
+                            Spacer(minLength: 8)
+                            if phone.bonjourActive { Label("LAN Bonjour active", systemImage: "wifi").font(.caption).foregroundStyle(.secondary).fixedSize() }
+                        }
                         companionSecuritySection
                         if let pair = phone.state.requestID {
                             Text("Share folders with iPhone").font(.headline)
                             let folders = PhoneHandoff.collections(chat.settings)
-                            if folders.isEmpty { Text("Choose a folder in Library first.").foregroundStyle(.secondary) }
+                            let allFolderPaths = folders.map(\.url.path)
+                            if folders.isEmpty { Text("Choose a folder in Library first.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                             ForEach(folders) { folder in
-                                Toggle(folder.name, isOn: Binding(get: { phone.state.sharedFolders?.contains(folder.id) == true }, set: { en in action { try await phone.share(folder, with: pair, enabled: en) } })).help(folder.url.path)
+                                let label = CloakByteFormat.folderLabel(for: folder.url.path, among: allFolderPaths)
+                                Toggle(isOn: Binding(get: { phone.state.sharedFolders?.contains(folder.id) == true }, set: { en in action { try await phone.share(folder, with: pair, enabled: en) } })) {
+                                    Text(label).lineLimit(1).truncationMode(.middle)
+                                }.help(folder.url.path)
                             }
                         }
                         if let selected = chat.selected, selected.isLlama, let complete = PhoneTranscript(reviewing: selected, compareLast: false) {
                             Button("Review chat to send") { destinationID = phone.state.requestID; outgoing = complete }
                             if let q = PhoneTranscript(reviewing: selected, compareLast: true) { Button("Compare last question on iPhone") { destinationID = phone.state.requestID; outgoing = q } }
                         }
-                        if phone.state.outbox > 0 { Text("Waiting for iPhone · \(phone.state.outbox)").font(.caption) }
-                        ForEach(phone.state.inbox ?? []) { snap in Button("Review received chat · \(snap.title)") { destinationID = phone.state.requestID; selectedIncoming = snap } }
+                        if phone.state.outbox > 0 { Text("Waiting for iPhone · \(phone.state.outbox.formatted())").font(.caption.monospacedDigit()) }
+                        ForEach(phone.state.inbox ?? []) { snap in
+                            let cleanTitle = snap.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let label = cleanTitle.isEmpty ? "Review received chat" : "Review received chat · \(cleanTitle)"
+                            Button { destinationID = phone.state.requestID; selectedIncoming = snap } label: {
+                                Text(label).lineLimit(1).truncationMode(.tail)
+                            }.help(label)
+                        }
                         comparisons
-                        Button("Disconnect iPhone", role: .destructive) { confirmDisconnect = true }
+                        Button("Disconnect iPhone", role: .destructive) { confirmDisconnect = true }.fixedSize()
                     } else if let pending = phone.state.pending, let id = phone.state.requestID {
-                        Text("Allow \(pending) to connect as your Cloak companion?")
-                        HStack { Button("Decline") { action { try await phone.perform(.init("revoke")) } }; Button("Allow iPhone") { action { try await phone.perform(.init("approve", id: id)) } } }
+                        Text("Allow \(pending) to connect as your Cloak companion?").fixedSize(horizontal: false, vertical: true)
+                        TMFlowLayout(spacing: 8) {
+                            Button("Decline") { action { try await phone.perform(.init("revoke")) } }.fixedSize()
+                            Button("Allow iPhone") { action { try await phone.perform(.init("approve", id: id)) } }.buttonStyle(.cloakProminent).fixedSize()
+                        }
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Connect Mac + iPhone + regents.sh").font(.headline)
-                            Text("1. Open Regents Mobile on your iPhone on the same Wi-Fi (or add your Mac’s Tailscale HTTPS address below for away-from-home access).").font(.callout).foregroundStyle(.secondary)
-                            Text("2. Click Create five-minute pairing QR below.").font(.callout).foregroundStyle(.secondary)
-                            Text("3. Tap Scan QR in Regents Mobile, then click Allow iPhone here.").font(.callout).foregroundStyle(.secondary)
+                            Text("Connect Mac + iPhone + regents.sh").font(.headline).fixedSize(horizontal: false, vertical: true)
+                            Text("1. Open Regents Mobile on your iPhone on the same Wi-Fi (or add your Mac’s Tailscale HTTPS address below for away-from-home access).").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text("2. Click Create five-minute pairing QR below.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text("3. Tap Scan QR in Regents Mobile, then click Allow iPhone here.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
-                        if let lan = phone.detectedLANOrigin { Label("LAN Bonjour ready · \(lan)", systemImage: "wifi").font(.caption).foregroundStyle(.secondary) }
-                        TextField("Optional Tailscale HTTPS address (https://mac.tailnet.ts.net:8443)", text: $origin)
-                        Button("Create five-minute pairing QR") { action { try await phone.invite(at: origin) } }.buttonStyle(.cloakProminent)
+                        if let lan = phone.detectedLANOrigin {
+                            Label { Text("LAN Bonjour ready · \(lan)").lineLimit(1).truncationMode(.middle).help(lan) } icon: { Image(systemName: "wifi") }
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        TextField("Tailscale HTTPS address", text: $origin, prompt: Text("Optional Tailscale HTTPS address (https://mac.tailnet.ts.net:8443)"))
+                            .labelsHidden().textFieldStyle(.roundedBorder)
+                        Button("Create five-minute pairing QR") { action { try await phone.invite(at: origin) } }.buttonStyle(.cloakProminent).fixedSize()
                         if let url = phone.invitation {
                             if let image = phone.qrImage {
                                 Image(nsImage: image).interpolation(.none).resizable().scaledToFit()
@@ -415,27 +441,30 @@ struct PhoneHandoffView: View {
                                 copiedPairingLink = true
                                 note = "Copied pairing link — paste in Regents Mobile."
                                 Task { try? await Task.sleep(for: .seconds(1.5)); copiedPairingLink = false }
-                            } label: { Label(copiedPairingLink ? "Copied Link" : "Copy pairing link", systemImage: copiedPairingLink ? "checkmark" : "doc.on.doc") }
+                            } label: { Label(copiedPairingLink ? "Copied Link" : "Copy pairing link", systemImage: copiedPairingLink ? "checkmark" : "doc.on.doc") }.fixedSize()
                         }
                         Divider().padding(.top, 4)
-                        HStack(spacing: 8) {
-                            Label("Also link regents.sh Web (optional)", systemImage: "globe").font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Regents Account…") { dismiss(); AppDelegate.current?.showSettings(on: .general) }.controlSize(.small)
+                        HStack(alignment: .top, spacing: 8) {
+                            Label("Also link regents.sh Web (optional)", systemImage: "globe").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("Regents Account…") { dismiss(); AppDelegate.current?.showSettings(on: .general) }.controlSize(.small).fixedSize()
                         }
                     }
-                    if let problem = phone.problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
-                    if let note { Text(note).font(.callout) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                    if let problem = phone.problem { InlineNoticeBanner(problem, tone: .blocked) }
+                    if let note { Text(note).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
             .disabled(phone.working)
+        } footer: {
+            Spacer(minLength: 0)
+            Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(phone.working).fixedSize()
         }
-        .padding(20).frame(minWidth: 480, idealWidth: 540, minHeight: 380, idealHeight: 500)
+        .modalEditingGuard(phone.working)
         .confirmationDialog("Disconnect this iPhone and remove waiting transfers?", isPresented: $confirmDisconnect) { Button("Disconnect", role: .destructive) { action { try await phone.perform(.init("revoke")) } } }
         .sheet(isPresented: $showingGuardianBackup) {
             WalletRecoverySheet(wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode) { sealedData, addresses in
-                do { try await phone.stageGuardianVault(encryptedVaultData: sealedData, walletAddresses: addresses); note = "Encrypted .cloakvault recovery envelope synced to iPhone Guardian." }
-                catch { phone.problem = error.localizedDescription }
+                try await phone.stageGuardianVault(encryptedVaultData: sealedData, walletAddresses: addresses)
+                note = "Encrypted .cloakvault recovery envelope synced to iPhone Guardian."
             }
         }
         .task { while !Task.isCancelled { await phone.refresh(); do { try await Task.sleep(for: .seconds(2)) } catch { return } } }
@@ -444,17 +473,30 @@ struct PhoneHandoffView: View {
     @ViewBuilder private var companionSecuritySection: some View {
         let synced = phone.state.hasGuardianBundle == true
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label(synced ? "iPhone Guardian backup synced" : "iPhone Guardian backup not synced", systemImage: synced ? "lock.shield.fill" : "lock.shield").font(.callout)
-                Spacer(); Button(synced ? "Update Guardian…" : "Sync .cloakvault…") { showingGuardianBackup = true }.controlSize(.small)
+            HStack(alignment: .top, spacing: 8) {
+                Label(synced ? "iPhone Guardian backup synced" : "iPhone Guardian backup not synced", systemImage: synced ? "lock.shield.fill" : "lock.shield")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button(synced ? "Update Guardian…" : "Sync .cloakvault…") { showingGuardianBackup = true }.controlSize(.small).fixedSize()
             }
             let pending = (phone.state.approvals ?? []).filter { $0.status == .pending }
             if !pending.isEmpty {
                 Text("Waiting for Face ID on iPhone").font(.headline)
-                ForEach(pending) { req in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) { Text(req.title).font(.callout.weight(.medium)); Text("\(req.formattedAmount) · \(req.reason)").font(.caption).foregroundStyle(.secondary) }
-                        Spacer(); Button("Cancel") { action { try await phone.cancelRemoteApproval(id: req.id) } }.controlSize(.small)
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(pending.prefix(approvalsLimit)) { req in
+                        let meta = [req.formattedAmount, req.reason].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " · ")
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(req.title).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                                if !meta.isEmpty { Text(meta).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                            }
+                            Spacer(minLength: 8)
+                            Button("Cancel") { action { try await phone.cancelRemoteApproval(id: req.id) } }.controlSize(.small).fixedSize()
+                        }
+                    }
+                    if pending.count > approvalsLimit {
+                        let rem = pending.count - approvalsLimit
+                        Button("Show \(min(50, rem).formatted()) more (\(rem.formatted()) remaining)") { approvalsLimit += 50 }.controlSize(.small).fixedSize()
                     }
                 }
             }
@@ -465,20 +507,21 @@ struct PhoneHandoffView: View {
         if let current = chat.selected {
             let thread = current.handoffThreadID ?? current.id, group = [current] + chat.conversations.filter { ($0.handoffThreadID ?? $0.id) == thread && $0.id != current.id }
             if let match = current.turns.reversed().first(where: { distinctAnswers(for: $0, in: group).count > 1 }) {
-                Text("Compare answers").font(.headline); Text(match.original)
+                Text("Compare answers").font(.headline)
+                Text(match.original).fixedSize(horizontal: false, vertical: true)
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 18) {
                         ForEach(distinctAnswers(for: match, in: group)) { c in
                             if let t = c.turns.first(where: { $0.id == match.id }), let answer = t.answer {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text(t.handoffSourceDevice.map { "Via " + $0 } ?? "This Mac").font(.caption.bold())
-                                    if let model = t.handoffModel { Text(model).font(.caption) }
-                                    Text(answer).textSelection(.enabled)
+                                    Text(t.handoffSourceDevice.map { "Via " + $0 } ?? "This Mac").font(.caption.bold()).lineLimit(1).truncationMode(.tail)
+                                    if let model = t.handoffModel, !model.isEmpty { Text(model).font(.caption).lineLimit(1).truncationMode(.middle).help(model) }
+                                    Text(answer).lineLimit(12).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                                     Button("Continue with this answer") {
                                         guard chat.draft.isEmpty, chat.localAttachments.isEmpty, !chat.voice.isListening else { phone.problem = "Finish your draft before switching branches."; return }
                                         chat.selection = c.id; dismiss()
-                                    }
-                                }.frame(width: 218, alignment: .leading)
+                                    }.fixedSize()
+                                }.frame(minWidth: 218, maxWidth: 300, alignment: .leading)
                             }
                         }
                     }
@@ -492,9 +535,16 @@ struct PhoneHandoffView: View {
         return conversations.filter { c in guard let t = c.turns.first(where: { $0.id == question.id }), let a = t.answer else { return false }; return seen.insert(PhoneTranscript.answerID(for: t, answer: a)).inserted }
     }
     @ViewBuilder private func transcript(_ snap: PhoneTranscript) -> some View {
-        Text(snap.title).font(.headline)
+        if !snap.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Text(snap.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+        }
         LazyVStack(alignment: .leading, spacing: 8) {
-            ForEach(snap.messages) { msg in VStack(alignment: .leading, spacing: 3) { Text(msg.role == "user" ? "You" : msg.model ?? "Assistant").font(.caption.bold()); Text(msg.text).textSelection(.enabled) } }
+            ForEach(snap.messages) { msg in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(msg.role == "user" ? "You" : msg.model ?? "Assistant").font(.caption.bold())
+                    Text(msg.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+            }
         }
     }
     private func action(_ operation: @escaping @MainActor () async throws -> Void) {

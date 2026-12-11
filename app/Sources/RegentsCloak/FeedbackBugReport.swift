@@ -91,6 +91,9 @@ struct FeedbackBugReportSheet: View {
     private var hasScreenAttached: Bool { attachments.contains(where: \.isCurrentScreen) }
     private var isSendingAny: Bool { sendingTarget != nil }
     private var trimmedFeedback: String { feedbackText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var exceedsDirectSendLimit: Bool {
+        attachments.count > FeedbackSubmitter.maxDirectImages || totalAttachmentBytes > FeedbackSubmitter.maxTotalImageBytes
+    }
 
     private var agentPrompt: String {
         let extra = trimmedFeedback.isEmpty ? "Ask me what I was doing, what happened and what I expected, and post exactly that." : "Include this feedback: \"\(trimmedFeedback)\"."
@@ -98,22 +101,25 @@ struct FeedbackBugReportSheet: View {
     }
 
     var body: some View {
-        ActionSheetChrome(title: "Feedback & Bug Report", subtitle: "Cloak \(Self.release) · Nothing leaves your Mac without your action.", symbol: "ladybug.fill", symbolTint: .orange, width: 650, height: 600) {
+        ActionSheetChrome(title: "Feedback & Bug Report", subtitle: "Cloak \(Self.release) · Nothing leaves your Mac without your action.", symbol: "ladybug.fill", symbolTint: .orange, width: 650, height: 600, onDismissRequest: onClose) {
             Button { NSWorkspace.shared.open(Self.xURL) } label: {
                 HStack(spacing: 5) { XBrandIcon(size: 12); Text("@regents_sh").font(.caption.weight(.medium)) }
                     .padding(.horizontal, 9).padding(.vertical, 5).background(Color.primary.opacity(0.08), in: Capsule())
             }
-            .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).accessibilityLabel("Follow Regents on X").tip("Open x.com/regents_sh")
+            .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).fixedSize().accessibilityLabel("Follow Regents on X").tip("Open x.com/regents_sh")
         } content: {
             Form { feedbackSection; bugReportSection }.formStyle(.grouped)
         } footer: {
             Button { NSWorkspace.shared.open(Self.xURL) } label: { HStack(spacing: 5) { XBrandIcon(size: 12); Text("x.com/regents_sh").font(.caption) }.padding(.horizontal, 6).padding(.vertical, 3) }
-                .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).foregroundStyle(.secondary).accessibilityLabel("Open x.com/regents_sh")
+                .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).foregroundStyle(.secondary).fixedSize().accessibilityLabel("Open x.com/regents_sh")
             Spacer(minLength: 8)
-            if let statusMessage { Text(statusMessage).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
+            if let statusMessage {
+                Text(statusMessage).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(statusMessage)
+            }
+            Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.cancelAction).fixedSize().layoutPriority(1)
         }
         .onAppear { if screenCapture == nil { screenCapture = initialScreenCapture } }
+        .modalEditingGuard(isSendingAny || !trimmedFeedback.isEmpty || !attachments.isEmpty)
         .sheet(isPresented: $showingDiagnostics) {
             if let app = AppDelegate.current { DiagnosticReportSheet(supervisor: Launch.supervisor, negotiatedCryptoSummary: app.nearMode.negotiatedCryptoSummary) }
         }
@@ -126,60 +132,102 @@ struct FeedbackBugReportSheet: View {
                     .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.primary.opacity(0.12), lineWidth: 1))
                 if feedbackText.isEmpty {
-                    Text("Share feedback, describe a bug, or suggest an improvement…").font(.body).foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.vertical, 10).allowsHitTesting(false)
+                    Text("Share feedback, describe a bug, or suggest an improvement…").font(.body).foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 11).padding(.vertical, 10).allowsHitTesting(false)
                 }
             }
-            HStack(spacing: 6) {
-                Button { pickImages() } label: { Label("Attach…", systemImage: "photo.badge.plus").fixedSize() }.controlSize(.small)
-                Text("\(formatBytes(totalAttachmentBytes)) / 10 MB").font(.caption.monospacedDigit()).fixedSize()
-                    .foregroundStyle(totalAttachmentBytes > FeedbackSubmitter.maxTotalImageBytes || attachments.count > FeedbackSubmitter.maxDirectImages ? .red : .secondary)
-                Spacer(minLength: 4)
-                Button {
-                    Clipboard.copy(trimmedFeedback); markCopied("text", "Copied feedback text")
-                } label: { Label(copiedKey == "text" ? "Copied" : "Copy Text", systemImage: copiedKey == "text" ? "checkmark" : "doc.on.doc").fixedSize() }
-                    .controlSize(.small).disabled(trimmedFeedback.isEmpty)
-                Button("Save Package…") { saveFeedbackPackage() }.controlSize(.small).fixedSize().disabled(trimmedFeedback.isEmpty && attachments.isEmpty)
-                Button("Email…") { openFeedbackEmail() }.controlSize(.small).fixedSize()
-                Button { Task { await submitFeedback(forScreen: nil) } } label: {
-                    if sendingTarget == "feedback" { HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Sending…") } }
-                    else { Label("Send", systemImage: "paperplane.fill").fixedSize() }
+            if feedbackText.count >= 6_000 {
+                HStack(spacing: 6) {
+                    Spacer(minLength: 0)
+                    Text(feedbackText.count > FeedbackSubmitter.maxMessageCharacters
+                        ? "\(feedbackText.count.formatted()) / \(FeedbackSubmitter.maxMessageCharacters.formatted()) chars (Direct Send trims at \(FeedbackSubmitter.maxMessageCharacters.formatted()))"
+                        : "\(feedbackText.count.formatted()) / \(FeedbackSubmitter.maxMessageCharacters.formatted()) chars")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(feedbackText.count > FeedbackSubmitter.maxMessageCharacters ? .orange : .secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.cloakProminent).controlSize(.small)
-                .disabled(isSendingAny || (trimmedFeedback.isEmpty && attachments.isEmpty)).accessibilityLabel("Send feedback to Regents")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    attachButton
+                    attachmentByteCounter
+                    Spacer(minLength: 4)
+                    feedbackPrimaryActions
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        attachButton
+                        attachmentByteCounter
+                        Spacer(minLength: 4)
+                    }
+                    TMFlowLayout(spacing: 6) {
+                        feedbackPrimaryActions
+                    }
+                }
+            }
+            if exceedsDirectSendLimit {
+                InlineNoticeBanner("Direct Send supports up to 4 images / 10 MB — use Save Package… for larger sets.", tone: .attention)
             }
             if let sendError {
-                HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption)
-                    Text(sendError).font(.caption).foregroundStyle(.orange)
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption).padding(.top, 2).accessibilityHidden(true)
+                    Text(sendError).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     Spacer(minLength: 4)
-                    if !detectedSecretKinds.isEmpty { Button("Scrub Secrets") { scrubFeedbackSecrets() }.controlSize(.mini) }
+                    if !detectedSecretKinds.isEmpty { Button("Scrub Secrets") { scrubFeedbackSecrets() }.controlSize(.mini).fixedSize().layoutPriority(1) }
                 }
             }
             if let receipt = sentReceipt {
                 Label("Sent to Regents (\(receipt.id))\(receipt.secretsRedacted ? " · secrets redacted" : "").", systemImage: "checkmark.circle.fill")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
-            if let attachmentError { Text(attachmentError).font(.caption).foregroundStyle(.orange) }
+            if let attachmentError { Text(attachmentError).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             if !attachments.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(attachments) { item in
                         HStack(spacing: 8) {
                             Image(nsImage: item.thumbnail).resizable().aspectRatio(contentMode: .fill).frame(width: 34, height: 24)
                                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(Color.primary.opacity(0.14), lineWidth: 0.5))
-                            Text(item.name).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                            Text(formatBytes(item.data.count)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(item.name).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle).help(item.name)
+                            Text(CloakByteFormat.string(item.data.count)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                             Spacer(minLength: 4)
                             Button { attachments.removeAll { $0.id == item.id }; attachmentError = nil } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                            }.buttonStyle(.plain).accessibilityLabel("Remove \(item.name)")
+                            }.buttonStyle(.plain).fixedSize().accessibilityLabel("Remove \(item.name)")
                         }
                     }
                 }
             }
         } header: { Text("Feedback") } footer: {
-            Text("Direct Send supports up to 4 images (4 MB each, 10 MB total) with EXIF metadata stripped before upload. Leave out keys, recovery phrases, and private chats.").font(.caption).foregroundStyle(.secondary)
+            Text("Direct Send supports up to 4 images (4 MB each, 10 MB total) with EXIF metadata stripped before upload. Leave out keys, recovery phrases, and private chats.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var attachButton: some View {
+        Button { pickImages() } label: { Label("Attach…", systemImage: "photo.badge.plus").fixedSize() }.controlSize(.small).fixedSize()
+    }
+
+    private var attachmentByteCounter: some View {
+        Text("\(CloakByteFormat.string(totalAttachmentBytes)) / 10 MB").font(.caption.monospacedDigit()).fixedSize()
+            .foregroundStyle(exceedsDirectSendLimit ? .red : .secondary)
+    }
+
+    @ViewBuilder private var feedbackPrimaryActions: some View {
+        Button {
+            Clipboard.copy(trimmedFeedback); markCopied("text", "Copied feedback text")
+        } label: { Label(copiedKey == "text" ? "Copied" : "Copy Text", systemImage: copiedKey == "text" ? "checkmark" : "doc.on.doc").fixedSize() }
+            .controlSize(.small).fixedSize().disabled(trimmedFeedback.isEmpty)
+        Button("Save Package…") { saveFeedbackPackage() }.controlSize(.small).fixedSize().disabled(trimmedFeedback.isEmpty && attachments.isEmpty)
+        Button("Email…") { openFeedbackEmail() }.controlSize(.small).fixedSize()
+        Button { Task { await submitFeedback(forScreen: nil) } } label: {
+            if sendingTarget == "feedback" { HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Sending…") }.fixedSize() }
+            else { Label("Send", systemImage: "paperplane.fill").fixedSize() }
+        }
+        .buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+        .disabled(isSendingAny || (trimmedFeedback.isEmpty && attachments.isEmpty) || exceedsDirectSendLimit)
+        .tip(exceedsDirectSendLimit ? "Direct Send supports up to 4 images / 10 MB — use Save Package… for larger sets." : "Send feedback directly to Regents.")
+        .accessibilityLabel("Send feedback to Regents")
     }
 
     private var bugReportSection: some View {
@@ -192,52 +240,89 @@ struct FeedbackBugReportSheet: View {
                             .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(Color.primary.opacity(0.16), lineWidth: 1))
                     } else { Image(systemName: "macwindow").font(.title3).foregroundStyle(.secondary).frame(width: 38, height: 38) }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Send current Cloak screen image").font(.callout.weight(.medium))
-                        Text(screenCapture.map { "Captured current Cloak window (\(formatBytes($0.pngData.count)))" } ?? "Capture the active Cloak window locally as a PNG.").font(.caption).foregroundStyle(.secondary)
+                        Text("Send current Cloak screen image").font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                        Text(screenCapture.map { "Captured current Cloak window (\(CloakByteFormat.string($0.pngData.count)))" } ?? "Capture the active Cloak window locally as a PNG.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 4)
                 }
-                HStack(spacing: 8) {
-                    if let shot = screenCapture {
-                        Button { Task { await submitFeedback(forScreen: shot) } } label: {
-                            if sendingTarget == "screen" { HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Sending…") } }
-                            else { Label("Send", systemImage: "paperplane.fill") }
-                        }
-                        .buttonStyle(.cloakProminent).controlSize(.small).disabled(isSendingAny).accessibilityLabel("Send current Cloak screen image")
-                        Button(hasScreenAttached ? "Attached ✓" : "Attach Image") { toggleAttachScreen(shot) }.controlSize(.small)
-                        Button(copiedKey == "screen" ? "Copied Image ✓" : "Copy Image") { copyScreenImage(shot) }.controlSize(.small)
-                        Button("Save PNG…") { savePNG(shot.pngData) }.controlSize(.small)
-                    } else {
-                        Button("Capture Screen") {
-                            if let shot = CloakWindowSnapshot.captureActiveWindow() { screenCapture = shot; attachmentError = nil; statusMessage = "Captured current Cloak screen" }
-                            else { attachmentError = "No visible Cloak window to capture — open Chat, Settings, or Library behind this sheet and try again." }
-                        }.controlSize(.small)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        screenActionButtons
+                        Spacer(minLength: 4)
+                        if AppDelegate.current != nil { diagnosticsButton }
                     }
-                    Spacer(minLength: 4)
-                    if AppDelegate.current != nil { Button("Diagnostics…") { showingDiagnostics = true }.controlSize(.small) }
+                    TMFlowLayout(spacing: 8) {
+                        screenActionButtons
+                        if AppDelegate.current != nil { diagnosticsButton }
+                    }
                 }
                 if let shotReceipt = screenshotSentReceipt {
-                    Label("Sent screen image (\(shotReceipt.id)).", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)
+                    Label("Sent screen image (\(shotReceipt.id)).", systemImage: "checkmark.circle.fill")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
             }.padding(.vertical, 2)
 
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Post on regents.sh/patchbay board").font(.callout.weight(.medium))
-                    Text("regents.sh/patchbay/cloak").font(.caption).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    patchbayLabels.frame(minWidth: 160, alignment: .leading)
+                    patchbayCopyURLButton
+                    Spacer(minLength: 4)
+                    patchbayTrailingButtons
                 }
-                Button {
-                    Clipboard.copy(Self.patchbayURLString); markCopied("url", "Copied Patchbay board URL")
-                } label: { Image(systemName: copiedKey == "url" ? "checkmark" : "doc.on.doc").font(.caption) }
-                    .buttonStyle(.cloakPush).controlSize(.small).accessibilityLabel("Copy Patchbay board URL").tip("Copy https://regents.sh/patchbay/cloak")
-                Spacer(minLength: 4)
-                Button {
-                    Clipboard.copy(agentPrompt); markCopied("agent", "Copied agent prompt for Patchbay")
-                } label: { Label(copiedKey == "agent" ? "Copied" : "Agent copy", systemImage: copiedKey == "agent" ? "checkmark" : "doc.on.doc") }
-                    .controlSize(.small).tip("Copy a prompt for your AI agent to post this on Patchbay")
-                Button("Open Board…") { NSWorkspace.shared.open(Self.patchbayURL) }.buttonStyle(.cloakProminent).controlSize(.small)
+                VStack(alignment: .leading, spacing: 8) {
+                    patchbayLabels
+                    TMFlowLayout(spacing: 8) {
+                        patchbayCopyURLButton
+                        patchbayTrailingButtons
+                    }
+                }
             }.padding(.vertical, 2)
         }
+    }
+
+    @ViewBuilder private var screenActionButtons: some View {
+        if let shot = screenCapture {
+            Button { Task { await submitFeedback(forScreen: shot) } } label: {
+                if sendingTarget == "screen" { HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Sending…") }.fixedSize() }
+                else { Label("Send", systemImage: "paperplane.fill").fixedSize() }
+            }
+            .buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(isSendingAny).accessibilityLabel("Send current Cloak screen image")
+            Button(hasScreenAttached ? "Attached ✓" : "Attach Image") { toggleAttachScreen(shot) }.controlSize(.small).fixedSize()
+            Button(copiedKey == "screen" ? "Copied Image ✓" : "Copy Image") { copyScreenImage(shot) }.controlSize(.small).fixedSize()
+            Button("Save PNG…") { savePNG(shot.pngData) }.controlSize(.small).fixedSize()
+        } else {
+            Button("Capture Screen") {
+                if let shot = CloakWindowSnapshot.captureActiveWindow() { screenCapture = shot; attachmentError = nil; statusMessage = "Captured current Cloak screen" }
+                else { attachmentError = "No visible Cloak window to capture — open Chat, Settings, or Library behind this sheet and try again." }
+            }.controlSize(.small).fixedSize()
+        }
+    }
+
+    private var diagnosticsButton: some View {
+        Button("Diagnostics…") { showingDiagnostics = true }.controlSize(.small).fixedSize()
+    }
+
+    private var patchbayLabels: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Post on regents.sh/patchbay board").font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            Text("regents.sh/patchbay/cloak").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var patchbayCopyURLButton: some View {
+        Button {
+            Clipboard.copy(Self.patchbayURLString); markCopied("url", "Copied Patchbay board URL")
+        } label: { Image(systemName: copiedKey == "url" ? "checkmark" : "doc.on.doc").font(.caption) }
+            .buttonStyle(.cloakPush).controlSize(.small).fixedSize().accessibilityLabel("Copy Patchbay board URL").tip("Copy https://regents.sh/patchbay/cloak")
+    }
+
+    @ViewBuilder private var patchbayTrailingButtons: some View {
+        Button {
+            Clipboard.copy(agentPrompt); markCopied("agent", "Copied agent prompt for Patchbay")
+        } label: { Label(copiedKey == "agent" ? "Copied" : "Agent copy", systemImage: copiedKey == "agent" ? "checkmark" : "doc.on.doc").fixedSize() }
+            .controlSize(.small).fixedSize().tip("Copy a prompt for your AI agent to post this on Patchbay")
+        Button("Open Board…") { NSWorkspace.shared.open(Self.patchbayURL) }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
     }
 
     private func toggleAttachScreen(_ shot: (image: NSImage, pngData: Data)) {
@@ -300,10 +385,13 @@ struct FeedbackBugReportSheet: View {
     private func submitFeedback(forScreen shot: (image: NSImage, pngData: Data)?) async {
         sendError = nil; detectedSecretKinds = []
         if shot != nil { screenshotSentReceipt = nil } else { sentReceipt = nil }
+        if shot == nil && exceedsDirectSendLimit {
+            sendError = "Direct Send supports up to 4 images / 10 MB — use Save Package… for larger sets."
+            return
+        }
         sendingTarget = shot != nil ? "screen" : "feedback"; defer { sendingTarget = nil }
         var payloads: [FeedbackAttachmentPayload] = shot.map { [FeedbackAttachmentPayload(filename: "cloak-\(Self.release)-screen.png", data: $0.pngData, isCurrentScreen: true)] } ?? []
         for item in attachments where shot == nil || !item.isCurrentScreen {
-            if payloads.count >= FeedbackSubmitter.maxDirectImages { break }
             payloads.append(FeedbackAttachmentPayload(filename: item.name, data: item.data, isCurrentScreen: item.isCurrentScreen))
         }
         let kind: FeedbackKind = shot != nil ? (trimmedFeedback.isEmpty ? .screenshot : .bugReport) : (hasScreenAttached ? .bugReport : .feedback)
@@ -323,8 +411,8 @@ struct FeedbackBugReportSheet: View {
     private func scrubFeedbackSecrets() {
         let (scrubbed, count) = PrivacyShield.scrubSecrets(in: feedbackText)
         feedbackText = scrubbed; detectedSecretKinds = []; sendError = nil
-        statusMessage = count > 0 ? "Scrubbed \(count) secret(s) — review and press Send" : "No secrets found"
+        statusMessage = count == 0
+            ? "No secrets found"
+            : (count == 1 ? "Scrubbed 1 secret — review and press Send" : "Scrubbed \(count.formatted()) secrets — review and press Send")
     }
-
-    private func formatBytes(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
 }

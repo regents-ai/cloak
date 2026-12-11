@@ -98,42 +98,72 @@ private struct RegentsAccountLinkSheet: View {
     }
     private static var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.0" }
 
+    private var expiryText: String {
+        remainingSeconds <= 0
+            ? "Expired · Single-use"
+            : "Expires in \(Duration.seconds(remainingSeconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))) · Single-use"
+    }
+
     var body: some View {
-        ActionSheetChrome(title: "Connect Regents Account", subtitle: "Scan with Regents iOS or approve in your browser using Privy.", width: 480) {
-            VStack(alignment: .leading, spacing: 14) {
-                if let pending {
-                    HStack(alignment: .top, spacing: 18) {
-                        if let qrCGImage {
-                            Image(qrCGImage, scale: 1, label: Text("QR code")).interpolation(.none).resizable().frame(width: 176, height: 176)
-                                .padding(10).background(Color.white, in: RoundedRectangle(cornerRadius: 12))
-                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+        ActionSheetChrome(
+            title: "Connect Regents Account",
+            subtitle: "Scan with Regents iOS or approve in your browser using Privy.",
+            width: 480, minWidth: 320, minHeight: 340, maxHeight: 560,
+            onDismissRequest: { pollTask?.cancel(); dismiss() }
+        ) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let pending {
+                        let qrView = Group {
+                            if let qrCGImage {
+                                Image(qrCGImage, scale: 1, label: Text("QR code")).interpolation(.none).resizable().frame(width: 176, height: 176)
+                                    .padding(10).background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+                            } else {
+                                Label("QR code unavailable — use Open in Browser.", systemImage: "qrcode")
+                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: 196, alignment: .leading).padding(12)
+                                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                            }
                         }
-                        VStack(alignment: .leading, spacing: 10) {
+                        let detailsView = VStack(alignment: .leading, spacing: 10) {
                             Text("Verification code").font(.caption).foregroundStyle(.secondary)
-                            Text(pending.shortCode).font(.title2.monospaced().weight(.semibold)).textSelection(.enabled)
-                            Text("Expires in \(max(0, remainingSeconds))s · Single-use").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(pending.shortCode).font(.title2.monospaced().weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75).textSelection(.enabled)
+                            Text(expiryText).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             Button { if liveProfile.allowsCloudIntegrations { NSWorkspace.shared.open(pending.qrUrl) } } label: { Label("Open in Browser", systemImage: "arrow.up.right.square") }
+                                .fixedSize()
                                 .disabled(!liveProfile.allowsCloudIntegrations)
-                            Text(statusText).font(.caption).foregroundStyle(.secondary)
+                            Text(statusText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: 18) {
+                                qrView
+                                detailsView.frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+                            }
+                            VStack(alignment: .leading, spacing: 14) {
+                                qrView
+                                detailsView.frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    } else if let errorText {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(errorText).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            Button("Try Again", action: startLinkFlow).controlSize(.small).fixedSize()
+                        }
+                    } else {
+                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text(statusText).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     }
-                } else if let errorText {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(errorText).font(.callout).foregroundStyle(.red)
-                        Button("Try Again", action: startLinkFlow).controlSize(.small)
+                    Divider()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Scopes: identity, paired iOS/Web device discovery, and read-only linked Privy wallet display.", systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Label("Never accesses Cloak Private Funds Wallet, zkAPI Sealed VM, or local Library keys. Pauses automatically outside All modes.", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
-                } else {
-                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(statusText).font(.callout).foregroundStyle(.secondary) }
-                }
-                Divider()
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Scopes: identity, paired iOS/Web device discovery, and read-only linked Privy wallet display.", systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
-                    Label("Never accesses Cloak Private Funds Wallet, zkAPI Sealed VM, or local Library keys. Pauses automatically outside All modes.", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary)
-                }
-            }.padding(18)
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            }
         } footer: {
-            Spacer(); Button("Close") { pollTask?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+            Spacer(); Button("Close") { pollTask?.cancel(); dismiss() }.keyboardShortcut(.cancelAction).fixedSize()
         }
+        .modalEditingGuard(pending != nil || (errorText == nil && pollTask != nil))
         .onAppear { liveProfile = profile; startLinkFlow() }
         .onChange(of: profile) { _, next in
             liveProfile = next
@@ -147,6 +177,7 @@ private struct RegentsAccountLinkSheet: View {
     private func startLinkFlow() {
         pollTask?.cancel(); pending = nil; qrCGImage = nil; errorText = nil; statusText = "Requesting single-use Privy QR link…"
         pollTask = Task {
+            defer { if !Task.isCancelled { pollTask = nil } }
             do {
                 guard liveProfile.allowsCloudIntegrations else { errorText = "Paused under \(liveProfile.title)."; return }
                 let client = try RegentsAccountClient()

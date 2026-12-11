@@ -66,7 +66,7 @@ export default function FeedbackBugReportModal({ open, version, currentScreenLab
   const busyAny = submitAct.busy || captureAct.busy;
 
   return (
-    <Modal open={open} onClose={onClose} title="Feedback & Bug Report" maxWidth="max-w-[580px]">
+    <Modal open={open} busy={busyAny} editing={Boolean(trimmed || attachments.length)} onClose={onClose} title="Feedback & Bug Report" maxWidth="max-w-[580px]">
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2 text-[12px] text-sec">
           <span className="inline-flex items-center gap-1.5"><Bug aria-hidden="true" className="h-3.5 w-3.5 text-warn" />Cloak v{version} · Nothing leaves your device without your action.</span>

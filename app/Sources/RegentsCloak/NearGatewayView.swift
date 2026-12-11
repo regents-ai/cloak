@@ -35,7 +35,7 @@ struct NearGatewayTabBar: View {
             if chat.nearMode.hasKey == false {
                 Button(action: showNearSettings) { Label("Add NEAR Key", systemImage: "key").font(.caption.weight(.medium)) }.buttonStyle(.cloakPush).controlSize(.small)
             }
-        }.padding(.horizontal, 16).padding(.top, 4).background(Color(nsColor: .windowBackgroundColor)).onAppear { chat.nearMode.traces.refresh() }
+        }.padding(.horizontal, 16).padding(.top, 4).background(Color(nsColor: .windowBackgroundColor)).onAppear { chat.nearMode.traces.refreshAsync() }
     }
 }
 
@@ -49,7 +49,7 @@ private struct NearGatewayTabItem: View {
                     Text(tab.title).font(.callout.weight(selected ? .semibold : .regular)).foregroundStyle(selected ? .primary : .secondary)
                     if let dotColor { Circle().fill(dotColor).frame(width: 7, height: 7).accessibilityHidden(true) }
                     if badgeCount > 0 {
-                        Text("\(badgeCount)").font(.caption2.weight(.semibold)).monospacedDigit().foregroundStyle(badgeHighlighted ? Color.accentColor : .secondary)
+                        Text(badgeCount.formatted()).font(.caption2.weight(.semibold)).monospacedDigit().foregroundStyle(badgeHighlighted ? Color.accentColor : .secondary)
                             .padding(.horizontal, 6).padding(.vertical, 1).background(badgeHighlighted ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08), in: Capsule())
                     }
                 }.padding(.horizontal, 12).padding(.top, 6)
@@ -62,30 +62,54 @@ private struct NearGatewayTabItem: View {
 
 struct NearGatewayTracesView: View {
     @Bindable var chat: Chat; let showNearSettings: () -> Void; let openChat: (UUID?) -> Void
-    @State private var confirmingDisable = false; @State private var copiedPath = false
+    @State private var confirmingDisable = false
+    @State private var displayLimit = 50
     private var traces: NearTraces { chat.nearMode.traces }
-    private var nearChats: [Conversation] { chat.conversations.filter { !chat.unsaved.contains($0.id) && !NearTraceExporter.eligibleTurns(in: $0).isEmpty } }
+    private var nearCandidates: [Conversation] {
+        chat.conversations.filter { $0.isNear && !$0.isAgent && !chat.unsaved.contains($0.id) && $0.turns.contains { $0.answer != nil } }
+    }
+    private var nearChats: [Conversation] {
+        nearCandidates.filter { conv in
+            if let est = traces.estimates[conv.id] { return est.eligibleTurns > 0 }
+            return true
+        }
+    }
     private var notExportedChats: [Conversation] { nearChats.filter { !traces.isExported($0.id) } }
     private var pendingExportChats: [Conversation] { nearChats.filter { !traces.isExported($0.id) || traces.hasNewTurns(for: $0) } }
-    private var notExportedBytes: Int { notExportedChats.reduce(0) { $0 + NearTraceExporter.estimatedBytes(for: $1) } }
+    private var notExportedBytes: Int { notExportedChats.reduce(0) { $0 + (traces.estimatedBytes(for: $1.id) ?? 0) } }
+    private var estimatesSignature: Int {
+        var hasher = Hasher()
+        for conv in nearCandidates {
+            hasher.combine(conv.id)
+            hasher.combine(conv.turns.count)
+            hasher.combine(conv.turns.last?.answer?.utf8.count ?? -1)
+            hasher.combine(conv.nearModel)
+        }
+        return hasher.finalize()
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 SectionGroup("Traces") {
-                    Toggle(isOn: Binding(
-                        get: { chat.settings.nearShareTraces },
-                        set: { on in if on { traces.setEnabled(true) } else if traces.exportedCount > 0 { confirmingDisable = true } else { traces.setEnabled(false) } }
-                    )) {
-                        VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text("Share traces").font(.callout.weight(.medium))
-                            Text("Opt-in per chat · never automatic").font(.caption).foregroundStyle(.secondary)
+                            Text("Opt-in per chat · never automatic").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
-                    }.toggleStyle(.switch).controlSize(.small)
-                } content: {
+                        Spacer(minLength: 8)
+                        Toggle("Share traces", isOn: Binding(
+                            get: { chat.settings.nearShareTraces },
+                            set: { on in if on { traces.setEnabled(true) } else if traces.exportedCount > 0 { confirmingDisable = true } else { traces.setEnabled(false) } }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .fixedSize()
+                    }
                     MetricHairlineStrip(items: [
-                        MetricStripItem("Exported", value: "\(traces.exportedCount)", detail: traces.exportedBytes > 0 ? formattedBytes(traces.exportedBytes) : "Waiting for Gateway"),
-                        MetricStripItem("Not exported", value: "\(notExportedChats.count)", detail: notExportedBytes > 0 ? formattedBytes(notExportedBytes) : "Ready to export"),
+                        MetricStripItem("Exported", value: traces.exportedCount.formatted(), detail: traces.exportedBytes > 0 ? CloakByteFormat.string(traces.exportedBytes) : "Waiting for Gateway"),
+                        MetricStripItem("Not exported", value: notExportedChats.count.formatted(), detail: notExportedBytes > 0 ? CloakByteFormat.string(notExportedBytes) : "Ready to export"),
                         MetricStripItem("Share traces", value: chat.settings.nearShareTraces ? "On" : "Off", detail: "Opt-in per chat"),
                     ])
                 }
@@ -104,12 +128,14 @@ struct NearGatewayTracesView: View {
                 }
             }.padding(20).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity, alignment: .center)
         }
-        .background(Color(nsColor: .windowBackgroundColor)).onAppear { traces.refresh() }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear { traces.refreshAsync() }
+        .task(id: estimatesSignature) { traces.refreshEstimates(for: nearCandidates) }
         .alert("Remove Traces", isPresented: $confirmingDisable) {
             Button("Remove Traces", role: .destructive) { traces.setEnabled(false, deleteFiles: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Deletes the \(traces.exportedCount) \(traces.exportedCount == 1 ? "copy" : "copies") in Cloak's Traces folder. Traces the NEAR AI Gateway app already sent stay with Trace Commons until you withdraw them there.")
+            Text("Deletes the \(traces.exportedCount.formatted()) \(traces.exportedCount == 1 ? "copy" : "copies") in Cloak's Traces folder. Traces the NEAR AI Gateway app already sent stay with Trace Commons until you withdraw them there.")
         }
     }
 
@@ -119,25 +145,47 @@ struct NearGatewayTracesView: View {
             InfoButton("Traces Folder", note: "The NEAR AI Gateway app removes secrets from each trace, shows a before and after review, and pays NEAR AI credit for uploads. Cloak itself uploads nothing.")
         } content: {
             Text("Add this folder under **Exported traces** in the NEAR AI Gateway app. You review each trace there before it uploads.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Button { traces.revealInFinder() } label: { Label("Show in Finder", systemImage: "folder") }.controlSize(.small)
-                Button {
-                    traces.copyFolderPath(); copiedPath = true
-                    Task { try? await Task.sleep(for: .seconds(1.5)); copiedPath = false }
-                } label: { Label(copiedPath ? "Copied Path" : "Copy Path", systemImage: copiedPath ? "checkmark" : "doc.on.doc") }
-                    .controlSize(.small).tip("Paste with ⇧⌘G inside NEAR AI Gateway's folder picker.")
-                Spacer(minLength: 0)
-                Button { traces.openGatewayAppOrWebsite() } label: {
-                    Label(installed ? "Open NEAR AI Gateway" : "Get NEAR AI Gateway", systemImage: installed ? "arrow.up.forward.app" : "arrow.up.right.square")
-                }.buttonStyle(.cloakProminent).controlSize(.small)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    handoffLeadingButtons
+                    Spacer(minLength: 8)
+                    handoffGatewayButton(installed: installed)
+                }
+                TMFlowLayout(spacing: 8) {
+                    handoffLeadingButtons
+                    handoffGatewayButton(installed: installed)
+                }
             }
         }
     }
 
+    @ViewBuilder private var handoffLeadingButtons: some View {
+        Button { traces.revealInFinder() } label: { Label("Show in Finder", systemImage: "folder").fixedSize() }.controlSize(.small).fixedSize()
+        CopyActionButton("Copy Path", copiedTitle: "Copied", copy: { traces.copyFolderPath() })
+            .controlSize(.small).fixedSize().tip("Paste with ⇧⌘G inside NEAR AI Gateway's folder picker.")
+    }
+
+    private func handoffGatewayButton(installed: Bool) -> some View {
+        Button { traces.openGatewayAppOrWebsite() } label: {
+            Label(installed ? "Open NEAR AI Gateway" : "Get NEAR AI Gateway", systemImage: installed ? "arrow.up.forward.app" : "arrow.up.right.square").fixedSize()
+        }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+    }
+
     private var chatsSection: some View {
         SectionGroup("Chats") {
-            if !pendingExportChats.isEmpty, chat.settings.nearShareTraces {
-                Button("Export All (\(pendingExportChats.count))") { pendingExportChats.forEach { traces.export($0) } }.controlSize(.small)
+            if traces.isExportingAll {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    if let p = traces.exportProgress {
+                        Text("Exporting \(p.done.formatted()) / \(p.total.formatted())…")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    } else {
+                        Text("Exporting…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.fixedSize()
+            } else if !pendingExportChats.isEmpty, chat.settings.nearShareTraces {
+                Button("Export All (\(pendingExportChats.count.formatted()))") { traces.exportAll(pendingExportChats) }
+                    .controlSize(.small).fixedSize()
             }
         } content: {
             if nearChats.isEmpty {
@@ -147,13 +195,33 @@ struct NearGatewayTracesView: View {
                     Button("Go to Chat") { openChat(nil) }.controlSize(.small).padding(.top, 2)
                 }.padding(.vertical, 6)
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     Divider()
-                    ForEach(nearChats) { conv in
-                        TraceChatRow(conversation: conv, exported: traces.file(for: conv.id), hasNewTurns: traces.hasNewTurns(for: conv),
-                            onOpen: { openChat(conv.id) }, onExport: { traces.export(conv) }, onRemove: { traces.remove(conv.id) })
+                    ForEach(nearChats.prefix(displayLimit)) { conv in
+                        TraceChatRow(
+                            conversation: conv,
+                            turnCount: traces.eligibleTurnCount(for: conv),
+                            estimatedBytes: traces.estimatedBytes(for: conv.id),
+                            exported: traces.file(for: conv.id),
+                            hasNewTurns: traces.hasNewTurns(for: conv),
+                            busy: traces.isExportingAll,
+                            onOpen: { openChat(conv.id) },
+                            onExport: { traces.export(conv) },
+                            onRemove: { traces.remove(conv.id) })
                         Divider()
                     }
+                }
+                if nearChats.count > displayLimit {
+                    let remaining = nearChats.count - displayLimit
+                    HStack(spacing: 10) {
+                        Text("Showing \(min(displayLimit, nearChats.count).formatted()) of \(nearChats.count.formatted())")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        Spacer(minLength: 8)
+                        Button("Show \(min(50, remaining).formatted()) more (\(remaining.formatted()) remaining)") {
+                            displayLimit += 50
+                        }.controlSize(.small).fixedSize()
+                    }
+                    .padding(.top, 8)
                 }
             }
         }
@@ -161,31 +229,67 @@ struct NearGatewayTracesView: View {
 }
 
 private struct TraceChatRow: View {
-    let conversation: Conversation; let exported: NearTraceExporter.ExportedFile?; let hasNewTurns: Bool
+    let conversation: Conversation; let turnCount: Int; let estimatedBytes: Int?
+    let exported: NearTraceExporter.ExportedFile?; let hasNewTurns: Bool; let busy: Bool
     let onOpen: () -> Void; let onExport: () -> Void; let onRemove: () -> Void; @State private var hovering = false
+
+    private var displayTitle: String {
+        let trimmed = conversation.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Untitled chat" : trimmed
+    }
+
+    private var metadataText: String {
+        var parts = ["\(turnCount.formatted()) \(turnCount == 1 ? "turn" : "turns")"]
+        if let t = conversation.tokens {
+            let total = t.input + t.output
+            parts.append(total == 1 ? "1 token" : "\(formattedTokenCount(total)) tokens")
+        }
+        if let bytes = exported?.bytes ?? estimatedBytes {
+            parts.append(CloakByteFormat.string(bytes))
+        }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
-        let count = NearTraceExporter.eligibleTurns(in: conversation).count
-        HStack(spacing: 12) {
-            Button(action: onOpen) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(conversation.title).font(.callout.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
-                        if exported != nil { StatusPill(hasNewTurns ? "Updated" : "Exported", hasNewTurns ? .attention : .ready) }
-                    }
-                    HStack(spacing: 6) {
-                        Text("\(count) \(count == 1 ? "turn" : "turns")")
-                        if let t = conversation.tokens { Text("· \(formattedTokenCount(t.input + t.output)) tokens").monospacedDigit() }
-                        Text("· \(formattedBytes(exported?.bytes ?? NearTraceExporter.estimatedBytes(for: conversation)))").monospacedDigit()
-                    }.font(.caption).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            HStack(spacing: 6) {
-                if exported != nil {
-                    if hasNewTurns { Button("Update", action: onExport).controlSize(.small) }
-                    Button("Remove", role: .destructive, action: onRemove).controlSize(.small)
-                } else { Button("Export Trace", action: onExport).controlSize(.small) }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                rowInfo.frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+                rowActions
             }
-        }.padding(.vertical, 9).padding(.horizontal, 6).background(hovering ? Color.primary.opacity(0.035) : .clear).onHover { hovering = $0 }
+            VStack(alignment: .leading, spacing: 8) {
+                rowInfo
+                HStack {
+                    Spacer(minLength: 0)
+                    rowActions
+                }
+            }
+        }
+        .padding(.vertical, 9).padding(.horizontal, 6)
+        .background(hovering ? Color.primary.opacity(0.035) : .clear)
+        .onHover { hovering = $0 }
+    }
+
+    private var rowInfo: some View {
+        Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(displayTitle).font(.callout.weight(.medium)).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail).help(displayTitle)
+                    if exported != nil { StatusPill(hasNewTurns ? "Updated" : "Exported", hasNewTurns ? .attention : .ready).fixedSize().layoutPriority(1) }
+                }
+                Text(metadataText).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private var rowActions: some View {
+        HStack(spacing: 6) {
+            if exported != nil {
+                if hasNewTurns { Button("Update", action: onExport).controlSize(.small).fixedSize().disabled(busy) }
+                Button("Remove", role: .destructive, action: onRemove).controlSize(.small).fixedSize().disabled(busy)
+            } else {
+                Button("Export Trace", action: onExport).controlSize(.small).fixedSize().disabled(busy)
+            }
+        }.fixedSize().layoutPriority(1)
     }
 }
 
@@ -206,14 +310,14 @@ struct NearGatewayInsightsView: View {
                     MetricHairlineStrip(items: [
                         MetricStripItem("Input tokens", value: formattedTokenCount(totalIn), detail: "Prompt tokens sent"),
                         MetricStripItem("Output tokens", value: formattedTokenCount(totalOut), detail: "Completion tokens"),
-                        MetricStripItem("Traces exported", value: "\(chat.nearMode.traces.exportedCount)", detail: "of \(nearChats.count) NEAR \(nearChats.count == 1 ? "chat" : "chats")"),
+                        MetricStripItem("Traces exported", value: chat.nearMode.traces.exportedCount.formatted(), detail: "of \(nearChats.count.formatted()) NEAR \(nearChats.count == 1 ? "chat" : "chats")"),
                     ])
                 }
                 sessionsSection
                 Divider()
                 gatewaySection
             }.padding(20).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity, alignment: .center)
-        }.background(Color(nsColor: .windowBackgroundColor)).onAppear { chat.nearMode.traces.refresh() }
+        }.background(Color(nsColor: .windowBackgroundColor)).onAppear { chat.nearMode.traces.refreshAsync() }
     }
 
     private var statusSection: some View {
@@ -235,7 +339,7 @@ struct NearGatewayInsightsView: View {
         } content: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 14) {
-                    Text("\(Text("Calls ").foregroundStyle(.secondary))\(Text("\(totalCalls)").fontWeight(.semibold))")
+                    Text("\(Text("Calls ").foregroundStyle(.secondary))\(Text(totalCalls.formatted()).fontWeight(.semibold))")
                     Text("\(Text("Model ").foregroundStyle(.secondary))\(Text(mode.selectedModel.name).fontWeight(.semibold))")
                     Text("\(Text("Route ").foregroundStyle(.secondary))\(Text(chat.settings.nearTor ? "Tor" : "Direct").fontWeight(.semibold))")
                 }.font(.callout).monospacedDigit()
@@ -287,7 +391,7 @@ struct NearGatewayInsightsView: View {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(conv.title).font(.callout.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
-                                    Text("\(turns) \(turns == 1 ? "call" : "calls") · \(conv.created.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                                    Text("\(turns.formatted()) \(turns == 1 ? "call" : "calls") · \(conv.created.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                                 }
                                 Spacer(minLength: 8)
                                 if chat.nearMode.traces.isExported(conv.id) {
@@ -319,14 +423,9 @@ struct NearGatewayInsightsView: View {
     }
 }
 
-private func formattedBytes(_ bytes: Int) -> String {
-    if bytes < 1024 { return "\(bytes) B" }
-    let kb = Double(bytes) / 1024
-    return kb < 1024 ? (kb >= 10 ? "\(Int(kb.rounded())) KB" : String(format: "%.1f KB", kb)) : String(format: "%.1f MB", kb / 1024)
-}
-
 private func formattedTokenCount(_ count: Int) -> String {
-    if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
-    if count >= 10_000 { return String(format: "%.1fk", Double(count) / 1_000) }
+    if count >= 10_000 {
+        return count.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)))
+    }
     return count.formatted()
 }

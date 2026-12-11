@@ -28,7 +28,7 @@ public struct CloudIncludedContext: Codable, Sendable, Equatable {
                 localContextExcludedNote: String = "Local files, USER.md, MEMORY.md, and approved folders are not included.") {
         self.priorTurnCount = priorTurnCount; self.projectName = projectName; self.privateTermsCount = privateTermsCount; self.localContextExcludedNote = localContextExcludedNote
     }
-    public var summary: String { priorTurnCount == 0 ? "Current message only (no earlier turns included)." : "Current message plus \(priorTurnCount) \(priorTurnCount == 1 ? "earlier turn" : "earlier turns") from this chat." }
+    public var summary: String { priorTurnCount == 0 ? "Current message only (no earlier turns included)." : "Current message plus \(priorTurnCount.formatted()) \(priorTurnCount == 1 ? "earlier turn" : "earlier turns") from this chat." }
 }
 
 public struct CloudUsageReceipt: Codable, Sendable, Equatable {
@@ -256,8 +256,8 @@ public struct SentCloudReceipt: Codable, Identifiable, Sendable, Equatable {
 
 public enum CloudRequestInspector {
     public static let explanation = "Cloak replaces selected or detected details before sending, then restores recognized placeholders in the reply you see."
-    public static func replacementSummary(count: Int) -> String { count == 0 ? "No personal details replaced" : (count == 1 ? "1 detail replaced" : "\(count) details replaced") }
-    public static func replacementPillLabel(count: Int) -> String { count == 1 ? "1 detail replaced · View" : "\(count) details replaced · View" }
+    public static func replacementSummary(count: Int) -> String { count == 0 ? "No personal details replaced" : (count == 1 ? "1 detail replaced" : "\(count.formatted()) details replaced") }
+    public static func replacementPillLabel(count: Int) -> String { count == 1 ? "1 detail replaced · View" : "\(count.formatted()) details replaced · View" }
     public static func secretBlockedMessage(kinds: [String]) -> String {
         let cleaned = kinds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard let first = cleaned.first else { return "Possible credential detected. Nothing sent." }

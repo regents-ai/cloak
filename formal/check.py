@@ -262,6 +262,12 @@ MODEL_CHECKS = [
     ("EphemeralAllocationAndAck", "EphemeralUnsafePhantomFunded", 12, "invariant", "NoPhantomFundedVault"),
     ("EphemeralAllocationAndAck", "EphemeralUnsafeStaleRiskAck", 12, "invariant", "NoSubmitWithStaleRiskAck"),
     ("EphemeralAllocationAndAck", "EphemeralUnsafeFailOpenCeremony", 12, "invariant", "CeremonyFailClosedAndGenMatch"),
+    ("ModelDistributionLifecycle", "ModelDistributionLifecycle", 0, "ok", None),
+    ("ModelDistributionLifecycle", "ModelDistributionUnsafeUnverifiedReceipt", 12, "invariant", "NoReceiptWithoutCompleteSha256"),
+    ("ModelDistributionLifecycle", "ModelDistributionUnsafeSeedWithoutGrant", 12, "invariant", "NoSeedWithoutCommittedPayloadAndGrant"),
+    ("ModelDistributionLifecycle", "ModelDistributionUnsafeGcLiveLease", 12, "invariant", "NoGcOfLiveLease"),
+    ("ModelDistributionLifecycle", "ModelDistributionUnsafeRevocationResurrection", 12, "invariant", "NoPermissionResurrectionAfterRevocation"),
+    ("ModelDistributionLifecycle", "ModelDistributionUnsafeDualStagingWriter", 12, "invariant", "SingleWriterPerStagingTarget"),
 ]
 
 CONFORM_CHECKS = [

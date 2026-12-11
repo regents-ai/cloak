@@ -299,26 +299,24 @@ private struct AIProfileCandidateRow: View {
     }
 }
 
+private struct ConversationSearchEntry: Sendable { let id: String; let haystack: String }
+
 struct ConversationImportSheet: View {
     let chat: Chat; let openModels: @MainActor () -> Void; let onImported: (Int, Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var pickingFile = false; @State private var dropTargeted = false
-    @State private var loaded: ConversationExportLoadResult?; @State private var sourceFileName = ""
-    @State private var searchQuery = ""; @State private var selectedIDs: Set<String> = []
+    @State private var loaded: ConversationExportLoadResult?; @State private var sourceFileName = ""; @State private var pendingFileName = ""
+    @State private var searchQuery = ""; @State private var searchIndex: [ConversationSearchEntry] = []; @State private var filteredConversations: [ImportedConversation] = []
+    @State private var selectedIDs: Set<String> = []
     @State private var loadingFile = false; @State private var analyzing = false
     @State private var progressText = ""; @State private var errorMessage = ""; @State private var work: Task<Void, Never>?
 
     private var settings: AppSettings { chat.settings }
-    private var filteredConversations: [ImportedConversation] {
-        guard let loaded else { return [] }
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return loaded.conversations }
-        return loaded.conversations.filter { $0.title.lowercased().contains(q) || $0.messages.contains { $0.text.lowercased().contains(q) } }
-    }
+    private var isBusy: Bool { loadingFile || analyzing }
 
     var body: some View {
-        ActionSheetChrome(title: "Import Conversations", width: 680, height: 540) {
-            Button("Close") { work?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+        ActionSheetChrome(title: "Import Conversations", width: 680, height: 540, onDismissRequest: { if !isBusy { work?.cancel(); dismiss() } }) {
+            Button("Close") { work?.cancel(); dismiss() }.keyboardShortcut(.cancelAction).disabled(isBusy).fixedSize()
         } content: {
             VStack(alignment: .leading, spacing: 12) {
                 WorkspaceModelNotice(chat: chat, externalMessage: "Select a built-in local model in Models so imported chats stay inside Cloak.") {
@@ -329,16 +327,32 @@ struct ConversationImportSheet: View {
             }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } footer: {
             if analyzing {
-                ProgressView().controlSize(.small); Text(progressText).font(.caption).foregroundStyle(.secondary); Spacer()
-                Button("Stop") { work?.cancel(); analyzing = false; progressText = "" }
+                ProgressView().controlSize(.small)
+                Text(progressText).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(progressText)
+                Spacer(minLength: 4)
+                Button("Stop") { work?.cancel(); analyzing = false; progressText = "" }.fixedSize()
             } else {
-                if loaded != nil { Button("Choose Another File…") { pickingFile = true } }
-                Spacer()
+                if loaded != nil { Button("Choose Another File…") { pickingFile = true }.disabled(loadingFile).fixedSize() }
+                Spacer(minLength: 4)
                 if let loaded {
-                    Button("Analyze \(selectedIDs.count) Selected") { analyzeSelected(in: loaded) }
-                        .buttonStyle(.cloakProminent).disabled(selectedIDs.isEmpty || !WorkspaceAnswer.isReady(chat: chat) || loadingFile)
+                    Button("Analyze \(selectedIDs.count.formatted()) Selected") { analyzeSelected(in: loaded) }
+                        .buttonStyle(.cloakProminent).disabled(selectedIDs.isEmpty || !WorkspaceAnswer.isReady(chat: chat) || loadingFile).fixedSize()
                 }
             }
+        }
+        .modalEditingGuard(isBusy)
+        .task(id: searchQuery) {
+            guard let loaded else { filteredConversations = []; return }
+            let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !q.isEmpty else { filteredConversations = loaded.conversations; return }
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let index = searchIndex
+            let matchedIDs = await Task.detached(priority: .userInitiated) {
+                Set(index.lazy.filter { $0.haystack.contains(q) }.map(\.id))
+            }.value
+            guard !Task.isCancelled else { return }
+            filteredConversations = loaded.conversations.filter { matchedIDs.contains($0.id) }
         }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.json, .zip], allowsMultipleSelection: false) { result in
             switch result {
@@ -351,13 +365,13 @@ struct ConversationImportSheet: View {
 
     private var dropZone: some View {
         VStack(spacing: 12) {
-            if loadingFile { ProgressView("Reading export on this Mac…") }
+            if loadingFile { ProgressView("Reading \(pendingFileName.isEmpty ? "export" : pendingFileName) on this Mac…") }
             else {
                 Image(systemName: "tray.and.arrow.down").font(.system(size: 32)).foregroundStyle(dropTargeted ? Color.accentColor : .secondary).accessibilityHidden(true)
                 Text("ChatGPT or Claude Export").font(.headline)
                 Text("Drop a ChatGPT or Claude conversations.json or export .zip here. Cloak parses it on this Mac, scrubs detected API keys, and stages candidate items for review.")
-                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
-                Button("Choose Export File…") { pickingFile = true }.buttonStyle(.cloakProminent)
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 460)
+                Button("Choose Export File…") { pickingFile = true }.buttonStyle(.cloakProminent).fixedSize()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
@@ -367,33 +381,67 @@ struct ConversationImportSheet: View {
     }
 
     private func loadedExportView(_ result: ConversationExportLoadResult) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("\(result.provider.label) · \(sourceFileName) · \(result.conversations.count) conversations").font(.callout.weight(.medium))
-                if result.totalSecretWarnings > 0 { StatusPill("\(result.totalSecretWarnings) with secrets", .attention) }
-                Spacer()
+        let countLabel = "\(result.conversations.count.formatted()) \(result.conversations.count == 1 ? "conversation" : "conversations")"
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text(result.provider.label).font(.callout.weight(.medium)).fixedSize()
+                if !sourceFileName.isEmpty {
+                    Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(sourceFileName).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle).help(sourceFileName)
+                }
+                Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
+                Text(countLabel).font(.callout.weight(.medium).monospacedDigit()).fixedSize()
+                if result.totalSecretWarnings > 0 { StatusPill("\(result.totalSecretWarnings.formatted()) with secrets", .attention).fixedSize() }
+                Spacer(minLength: 0)
             }
             HStack(spacing: 8) {
                 TextField("Filter conversations", text: $searchQuery).textFieldStyle(.roundedBorder)
-                Button("Top 5") { selectedIDs = Set(filteredConversations.prefix(5).map(\.id)) }.controlSize(.small)
-                Button("Select All") { selectedIDs = Set(filteredConversations.map(\.id)) }.controlSize(.small)
-                Button("Clear") { selectedIDs.removeAll() }.controlSize(.small)
-            }.disabled(analyzing)
-            List(filteredConversations) { conv in
-                HStack(alignment: .top, spacing: 8) {
-                    Toggle("", isOn: Binding(get: { selectedIDs.contains(conv.id) }, set: { if $0 { selectedIDs.insert(conv.id) } else { selectedIDs.remove(conv.id) } }))
-                        .labelsHidden().toggleStyle(.checkbox).disabled(analyzing)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(conv.title).font(.callout.weight(.medium)).lineLimit(1)
-                        HStack(spacing: 8) {
-                            Text("\(conv.userMessageCount) user \(conv.userMessageCount == 1 ? "message" : "messages")").font(.caption2).foregroundStyle(.secondary)
-                            if let date = conv.effectiveDate { Text(date.formatted(date: .abbreviated, time: .omitted)).font(.caption2).foregroundStyle(.secondary) }
-                            if conv.hasSecretWarnings { StatusPill("Redacts \(conv.secretKinds.first ?? "secret")", .attention) }
-                        }
+                Button("Top 5") { selectedIDs = Set(filteredConversations.prefix(5).map(\.id)) }.controlSize(.small).fixedSize()
+                Button("Select All") { selectedIDs = Set(filteredConversations.map(\.id)) }.controlSize(.small).fixedSize()
+                Button("Clear") { selectedIDs.removeAll() }.controlSize(.small).fixedSize()
+            }.disabled(isBusy)
+            if filteredConversations.isEmpty {
+                VStack(spacing: 8) {
+                    if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("No conversations match “\(searchQuery)”.").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        Button("Clear Filter") { searchQuery = "" }.controlSize(.small).fixedSize()
+                    } else {
+                        Text("No conversations found in this export.").font(.callout).foregroundStyle(.secondary)
                     }
-                    Spacer()
-                }.padding(.vertical, 2)
-            }.listStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).padding(16)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+            } else {
+                List(filteredConversations) { conv in
+                    HStack(alignment: .top, spacing: 8) {
+                        Toggle("", isOn: Binding(get: { selectedIDs.contains(conv.id) }, set: { if $0 { selectedIDs.insert(conv.id) } else { selectedIDs.remove(conv.id) } }))
+                            .labelsHidden().toggleStyle(.checkbox).accessibilityLabel("Select \(conv.title)").disabled(isBusy)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(conv.title).font(.callout.weight(.medium)).lineLimit(1).help(conv.title)
+                            HStack(spacing: 8) {
+                                Text("\(conv.userMessageCount.formatted()) user \(conv.userMessageCount == 1 ? "message" : "messages")").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                if let date = conv.effectiveDate { Text(date.formatted(date: .abbreviated, time: .omitted)).font(.caption2).foregroundStyle(.secondary) }
+                                if conv.hasSecretWarnings {
+                                    let first = conv.secretKinds.first ?? "secret", extra = conv.secretKinds.count - 1
+                                    StatusPill(extra > 0 ? "Redacts \(first) +\(extra.formatted())" : "Redacts \(first)", .attention)
+                                        .fixedSize().help(conv.secretKinds.joined(separator: ", "))
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }.padding(.vertical, 2)
+                }.listStyle(.bordered)
+            }
+        }
+        .overlay {
+            if loadingFile {
+                ZStack {
+                    Color(nsColor: .windowBackgroundColor).opacity(0.82)
+                    ProgressView("Reading \(pendingFileName.isEmpty ? "export" : pendingFileName) on this Mac…")
+                        .padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
         }
     }
 
@@ -407,16 +455,26 @@ struct ConversationImportSheet: View {
     }
 
     private func loadExport(from url: URL) {
-        errorMessage = ""; loadingFile = true; sourceFileName = url.lastPathComponent; work?.cancel()
+        let fileName = url.lastPathComponent
+        errorMessage = ""; loadingFile = true; pendingFileName = fileName; work?.cancel()
         work = Task {
-            let outcome = await Task.detached(priority: .userInitiated) {
-                Result { try ConversationExportImporter.load(from: url) { PrivacyShield.detectSecrets(in: $0).map(\.kind) } }
+            let outcome: Result<(ConversationExportLoadResult, [ConversationSearchEntry]), Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    let parsed = try ConversationExportImporter.load(from: url) { PrivacyShield.detectSecrets(in: $0).map(\.kind) }
+                    let index = parsed.conversations.map { conv in
+                        ConversationSearchEntry(id: conv.id, haystack: (conv.title + "\n" + conv.messages.map(\.text).joined(separator: "\n")).lowercased())
+                    }
+                    return (parsed, index)
+                }
             }.value
             guard !Task.isCancelled else { return }
-            loadingFile = false
+            loadingFile = false; pendingFileName = ""
             switch outcome {
-            case .success(let parsed): loaded = parsed; selectedIDs = Set(parsed.conversations.prefix(5).map(\.id))
-            case .failure(let error): loaded = nil; errorMessage = error.localizedDescription
+            case .success(let (parsed, index)):
+                sourceFileName = fileName; loaded = parsed; searchIndex = index; searchQuery = ""
+                filteredConversations = parsed.conversations; selectedIDs = Set(parsed.conversations.prefix(5).map(\.id))
+            case .failure(let error):
+                errorMessage = error.localizedDescription
             }
         }
     }
@@ -429,11 +487,13 @@ struct ConversationImportSheet: View {
             defer { if !Task.isCancelled { analyzing = false; progressText = "" } }
             var staged: [AIProfileItem] = []
             do {
+                let total = targets.count.formatted()
                 for (index, conv) in targets.enumerated() {
                     try Task.checkCancellation()
-                    progressText = "Analyzing \(index + 1) of \(targets.count): \(conv.title)"
+                    let current = (index + 1).formatted()
+                    progressText = "Analyzing \(current) of \(total): \(conv.title)"
                     let candidates = try await WorkspaceAnswer.extractProfileCandidates(from: conv, chat: chat) { stage in
-                        progressText = stage == .startingModel ? "Starting local model (\(index + 1) of \(targets.count))…" : "Analyzing \(index + 1) of \(targets.count): \(conv.title)"
+                        progressText = stage == .startingModel ? "Starting local model (\(current) of \(total))…" : "Analyzing \(current) of \(total): \(conv.title)"
                     }
                     staged.append(contentsOf: candidates)
                 }
@@ -459,36 +519,49 @@ private struct ExportIntelligenceSheet: View {
     @State private var passphrase = ""; @State private var confirmation = ""; @State private var working = false; @State private var errorMessage = ""
 
     private var canExport: Bool { format == .encrypted ? (passphrase.count >= 12 && passphrase == confirmation) : !selectedCategories.isEmpty }
+    private var selectedEnabledCount: Int { selectedCategories.reduce(0) { $0 + profile.approvedItems(in: $1).filter(\.isEnabled).count } }
 
     var body: some View {
-        FundActionSheet(title: "Export Profile", primaryTitle: "Export…", primaryDisabled: !canExport, busy: working, width: 520, onCancel: { dismiss() }, onPrimary: runExport) {
+        FundActionSheet(title: "Export Profile", primaryTitle: "Export…", primaryDisabled: !canExport, busy: working, width: 520, minHeight: 420, height: 470, maxHeight: 620, onCancel: { dismiss() }, onPrimary: runExport) {
             Section("Format") {
-                Picker("Export format", selection: $format) { ForEach(Format.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.radioGroup)
+                Picker("Export format", selection: $format) { ForEach(Format.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.radioGroup).labelsHidden()
             }
             if format != .encrypted {
                 Section("Categories") {
                     ForEach(AIProfileCategory.allCases) { cat in
                         let count = profile.approvedItems(in: cat).filter(\.isEnabled).count
-                        Toggle("\(cat.title) (\(count))", isOn: Binding(get: { selectedCategories.contains(cat) }, set: { if $0 { selectedCategories.insert(cat) } else { selectedCategories.remove(cat) } }))
+                        Toggle("\(cat.title) (\(count.formatted()))", isOn: Binding(get: { selectedCategories.contains(cat) }, set: { if $0 { selectedCategories.insert(cat) } else { selectedCategories.remove(cat) } }))
+                            .monospacedDigit()
+                    }
+                    if !selectedCategories.isEmpty && selectedEnabledCount == 0 {
+                        Text("Selected categories currently have 0 approved items to export.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     if format == .json { Toggle("Include source titles and quotes", isOn: $includeProvenance) }
                 }
             } else {
                 Section("Encrypted Backup") {
-                    Text("Bundles your AI Profile, Memory (USER.md & MEMORY.md), Projects, and Recipes into one password-encrypted .cloaklibrary archive.").font(.caption).foregroundStyle(.secondary)
+                    Text("Bundles your AI Profile, Memory (USER.md & MEMORY.md), Projects, and Recipes into one password-encrypted .cloaklibrary archive.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     let folders = settings.localContextOptions.approvedFolders
                     if !folders.isEmpty {
                         Picker("Optional document folder", selection: $includeFolder) {
                             Text("Profile only (no documents)").tag("")
-                            ForEach(folders, id: \.self) { Text(URL(filePath: $0).lastPathComponent).tag($0) }
-                        }
+                            ForEach(folders, id: \.self) { path in
+                                Text(CloakByteFormat.folderLabel(for: path, among: folders)).lineLimit(1).truncationMode(.middle).help(path).tag(path)
+                            }
+                        }.help(includeFolder.isEmpty ? "Optionally include one approved folder in the encrypted archive." : includeFolder)
                     }
-                    SecureField("Archive passphrase (12+ characters)", text: $passphrase)
-                    SecureField("Confirm passphrase", text: $confirmation)
+                    SecureField("Passphrase", text: $passphrase, prompt: Text("12+ characters"))
+                    SecureField("Confirm", text: $confirmation, prompt: Text("Re-enter passphrase"))
+                    if !passphrase.isEmpty && passphrase.count < 12 {
+                        Text("Use at least 12 characters (\((12 - passphrase.count).formatted()) more needed).").font(.caption.monospacedDigit()).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    } else if !confirmation.isEmpty && passphrase != confirmation {
+                        Text("Passphrases do not match.").font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
-            if !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundStyle(.red) }
-        }.frame(height: 470)
+            if !errorMessage.isEmpty { InlineNoticeBanner(errorMessage, tone: .blocked) }
+        }
+        .modalEditingGuard(working || !passphrase.isEmpty || !confirmation.isEmpty)
     }
 
     private func runExport() {

@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let supervisor = Launch.supervisor
     let downloads: [ModelDownload] = Launch.manifest.answerModels.map { model in
         let item = ModelDownload(model: model, manifest: Launch.manifest, layout: Launch.layout)
+        item.policyProvider = { (AppSettings.standard.securityProfile.rawValue, AppSettings.standard.offlineSessionEnforced) }
         if model.engine == .vmlx { item.onWillStart = { Launch.supervisor.runtimePacks.startDownload(.vmlx) } }
         return item
     }
@@ -26,7 +27,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var map: [String: ModelDownload] = [:]
         for model in Launch.manifest.answerModels {
             if let adapter = model.unfilteredLora, map[adapter.name] == nil {
-                map[adapter.name] = ModelDownload(adapter: adapter, manifest: Launch.manifest, layout: Launch.layout)
+                let dl = ModelDownload(adapter: adapter, manifest: Launch.manifest, layout: Launch.layout)
+                dl.policyProvider = { (AppSettings.standard.securityProfile.rawValue, AppSettings.standard.offlineSessionEnforced) }
+                map[adapter.name] = dl
             }
         }
         return map

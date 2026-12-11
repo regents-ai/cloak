@@ -106,30 +106,38 @@ struct UnifiedBalanceCard: View {
             .padding(.vertical, 4)
 
             ForEach(summary.chains) { chain in
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 6) {
-                            Text(chain.name).font(.callout.weight(.medium))
-                            Text(chain.assetLabel).font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let detail = chain.detailText {
-                            Text(detail).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                        }
+                let labelBlock = VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(chain.name).font(.callout.weight(.medium))
+                        Text(chain.assetLabel).font(.caption).foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 8)
-                    Text(chain.amountText)
-                        .font(.callout.monospacedDigit().weight(chain.hasBalance ? .semibold : .regular))
-                        .foregroundStyle(chain.hasBalance ? .primary : .secondary)
+                    if let detail = chain.detailText {
+                        Text(detail).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                let amountStyle = Text(chain.amountText)
+                    .font(.callout.monospacedDigit().weight(chain.hasBalance ? .semibold : .regular))
+                    .foregroundStyle(chain.hasBalance ? .primary : .secondary)
+                    .lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        labelBlock.frame(minWidth: 120, idealWidth: 160, maxWidth: .infinity, alignment: .leading)
+                        amountStyle.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        labelBlock
+                        amountStyle.minimumScaleFactor(0.8)
+                    }
                 }
                 .padding(.vertical, 1)
             }
 
             if summary.isLowBalance {
                 Label("Running low — consider topping up $5–$20 on your preferred chain.", systemImage: "exclamationmark.circle.fill")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             } else if summary.exceedsBetaGuidance {
                 Label("Beta reminder: keep cloud wallet balances small ($5–$20) and keep an encrypted .cloakvault backup.", systemImage: "shield.lefthalf.filled")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
     }
 }

@@ -14,75 +14,110 @@ enum ConcealedClipboard {
     }
 }
 
+/// Zero-safe byte-count formatting (avoids Foundation's "Zero KB" and UInt64->Int64 overflow).
+enum CloakByteFormat {
+    static func string(_ bytes: UInt64) -> String {
+        bytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file)
+    }
+    static func string(_ bytes: Int64) -> String {
+        bytes <= 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+    static func string(_ bytes: Int) -> String { string(Int64(bytes)) }
+
+    /// Returns folder display label disambiguated with parent directory when basenames collide.
+    static func folderLabel(for path: String, among allPaths: [String]) -> String {
+        let url = URL(fileURLWithPath: path)
+        let base = url.lastPathComponent
+        let collides = allPaths.filter { URL(fileURLWithPath: $0).lastPathComponent == base }.count > 1
+        let parent = url.deletingLastPathComponent().lastPathComponent
+        return (collides && !parent.isEmpty && parent != "/") ? "\(parent) / \(base)" : base
+    }
+}
+
 /// Standard sheet container with header, hairline dividers, content, and footer.
 struct ActionSheetChrome<HeaderTrailing: View, Content: View, Footer: View>: View {
     let title: String; var subtitle: String? = nil; var symbol: String? = nil; var symbolTint: Color = .accentColor
-    var width: CGFloat = 560; var minWidth: CGFloat? = nil; var height: CGFloat? = nil; var maxHeight: CGFloat? = nil
+    var width: CGFloat = 560; var minWidth: CGFloat? = nil; var minHeight: CGFloat? = nil; var height: CGFloat? = nil; var maxHeight: CGFloat? = nil
+    var onDismissRequest: (() -> Void)? = nil
     @ViewBuilder var headerTrailing: () -> HeaderTrailing; @ViewBuilder var content: () -> Content; @ViewBuilder var footer: () -> Footer
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
                 if let symbol { Image(systemName: symbol).font(.title2).foregroundStyle(symbolTint).accessibilityHidden(true) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.headline)
-                    if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                }; Spacer(minLength: 8); headerTrailing()
+                    Text(title).font(.headline).lineLimit(2).fixedSize(horizontal: false, vertical: true).help(title)
+                    if let subtitle, !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.frame(minWidth: 0, alignment: .leading)
+                Spacer(minLength: 8); headerTrailing().fixedSize()
             }.padding(.horizontal, 18).padding(.vertical, 14)
             Divider(); content(); Divider()
             HStack(spacing: 10) { footer() }.padding(.horizontal, 18).padding(.vertical, 12)
-        }.frame(minWidth: minWidth ?? width, idealWidth: width, maxWidth: width, minHeight: height, idealHeight: height).frame(maxHeight: maxHeight).buttonStyle(.cloakPush)
+        }
+        .frame(minWidth: minWidth ?? min(width, 320), idealWidth: width, maxWidth: width, minHeight: minHeight ?? height.map { min($0, 440) }, idealHeight: height)
+        .frame(maxHeight: maxHeight).buttonStyle(.cloakPush).dismissOnSheetRequest(onDismissRequest)
     }
 }
 
 extension ActionSheetChrome where HeaderTrailing == EmptyView {
-    init(title: String, subtitle: String? = nil, symbol: String? = nil, symbolTint: Color = .accentColor, width: CGFloat = 560, minWidth: CGFloat? = nil, height: CGFloat? = nil, maxHeight: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content, @ViewBuilder footer: @escaping () -> Footer) {
-        self.init(title: title, subtitle: subtitle, symbol: symbol, symbolTint: symbolTint, width: width, minWidth: minWidth, height: height, maxHeight: maxHeight, headerTrailing: { EmptyView() }, content: content, footer: footer)
+    init(title: String, subtitle: String? = nil, symbol: String? = nil, symbolTint: Color = .accentColor, width: CGFloat = 560, minWidth: CGFloat? = nil, minHeight: CGFloat? = nil, height: CGFloat? = nil, maxHeight: CGFloat? = nil, onDismissRequest: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content, @ViewBuilder footer: @escaping () -> Footer) {
+        self.init(title: title, subtitle: subtitle, symbol: symbol, symbolTint: symbolTint, width: width, minWidth: minWidth, minHeight: minHeight, height: height, maxHeight: maxHeight, onDismissRequest: onDismissRequest, headerTrailing: { EmptyView() }, content: content, footer: footer)
     }
 }
 
 /// Reusable modal sheet for funding, send, withdraw, and swap flows.
 struct FundActionSheet<Content: View, FooterLeading: View>: View {
     let title: String; var subtitle: String? = nil; var primaryTitle: String; var primaryDisabled = false; var busy = false
-    var width: CGFloat = 460; var cancelTitle = "Cancel"; let onCancel: () -> Void; let onPrimary: () -> Void
+    var width: CGFloat = 460; var minWidth: CGFloat? = nil; var minHeight: CGFloat? = nil; var height: CGFloat? = nil; var maxHeight: CGFloat? = nil
+    var cancelTitle = "Cancel"; let onCancel: () -> Void; let onPrimary: () -> Void
     @ViewBuilder var footerLeading: () -> FooterLeading; @ViewBuilder var content: () -> Content
     var body: some View {
-        ActionSheetChrome(title: title, subtitle: subtitle, width: width) { Form { content() }.formStyle(.grouped) } footer: {
+        ActionSheetChrome(title: title, subtitle: subtitle, width: width, minWidth: minWidth, minHeight: minHeight, height: height, maxHeight: maxHeight, onDismissRequest: { if !busy { onCancel() } }) {
+            Form { content() }.formStyle(.grouped)
+        } footer: {
             if busy { ProgressView().controlSize(.small) }
             footerLeading(); Spacer(minLength: 0)
-            Button(cancelTitle, action: onCancel).keyboardShortcut(.cancelAction)
-            Button(primaryTitle, action: onPrimary).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(primaryDisabled || busy)
-        }
+            Button(cancelTitle) { if !busy { onCancel() } }.keyboardShortcut(.cancelAction).disabled(busy).fixedSize()
+            Button(primaryTitle, action: onPrimary).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(primaryDisabled || busy).fixedSize()
+        }.modalEditingGuard(busy)
     }
 }
 
 extension FundActionSheet where FooterLeading == EmptyView {
-    init(title: String, subtitle: String? = nil, primaryTitle: String, primaryDisabled: Bool = false, busy: Bool = false, width: CGFloat = 460, cancelTitle: String = "Cancel", onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
-        self.init(title: title, subtitle: subtitle, primaryTitle: primaryTitle, primaryDisabled: primaryDisabled, busy: busy, width: width, cancelTitle: cancelTitle, onCancel: onCancel, onPrimary: onPrimary, footerLeading: { EmptyView() }, content: content)
+    init(title: String, subtitle: String? = nil, primaryTitle: String, primaryDisabled: Bool = false, busy: Bool = false, width: CGFloat = 460, minWidth: CGFloat? = nil, minHeight: CGFloat? = nil, height: CGFloat? = nil, maxHeight: CGFloat? = nil, cancelTitle: String = "Cancel", onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
+        self.init(title: title, subtitle: subtitle, primaryTitle: primaryTitle, primaryDisabled: primaryDisabled, busy: busy, width: width, minWidth: minWidth, minHeight: minHeight, height: height, maxHeight: maxHeight, cancelTitle: cancelTitle, onCancel: onCancel, onPrimary: onPrimary, footerLeading: { EmptyView() }, content: content)
     }
 }
 
 /// Confirmation sheet before opening an external URL in the user's default browser.
 struct ExternalBrowserConfirmSheet: View {
     let url: URL; let onConfirm: () -> Void; let onClose: () -> Void
+    @ScaledMetric(relativeTo: .caption) private var closeSide: CGFloat = 24
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "arrow.up.right.square").font(.title2).foregroundStyle(Color.accentColor).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Open \(url.absoluteString) in your default web browser?").font(.headline).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Open external link in your default browser?").font(.headline).fixedSize(horizontal: false, vertical: true)
                     Text("Your browser will connect directly outside Cloak.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+                }.frame(minWidth: 0, alignment: .leading)
                 Spacer(minLength: 8)
                 Button(action: onClose) {
-                    Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 24, height: 24).background(Color.primary.opacity(0.08), in: Circle())
-                }.buttonStyle(.plain).accessibilityLabel("Close").accessibilityIdentifier("cloak.externalLink.close").keyboardShortcut(.cancelAction)
+                    Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: closeSide, height: closeSide)
+                }.buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.12)).accessibilityLabel("Close").accessibilityIdentifier("cloak.externalLink.close").keyboardShortcut(.cancelAction)
             }
-            HStack {
+            ScrollView {
+                Text(url.absoluteString).font(.caption.monospaced()).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(minHeight: 28, maxHeight: 120).padding(10).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator))
+            HStack(spacing: 10) {
                 Button("") { onClose() }.keyboardShortcut("w", modifiers: .command).frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
-                Spacer()
-                Button("Yes") { onConfirm(); onClose() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("cloak.externalLink.yes")
+                Spacer(minLength: 0)
+                Button("Cancel", action: onClose).fixedSize()
+                Button("Open in Browser") { onConfirm(); onClose() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("cloak.externalLink.yes").fixedSize()
             }
-        }.padding(20).frame(width: 440).onExitCommand { onClose() }.onReceive(NotificationCenter.default.publisher(for: .cloakDismissActiveSheet)) { _ in onClose() }
+        }.padding(20).frame(minWidth: 300, idealWidth: 440, maxWidth: 480).onExitCommand { onClose() }.dismissOnSheetRequest(onClose)
     }
 }
 
@@ -138,9 +173,10 @@ extension SectionGroup where HeaderTrailing == EmptyView {
 /// Compact key-value row with optional monospaced formatting and trailing content.
 struct KeyValueRow<Trailing: View>: View {
     let label: String; let value: String; var monospaced = false; var labelWidth: CGFloat? = nil; @ViewBuilder var trailing: () -> Trailing
+    @ScaledMetric(relativeTo: .caption) private var captionScale: CGFloat = 100
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label).font(.caption).foregroundStyle(.secondary).frame(width: labelWidth, alignment: .leading)
+            Text(label).font(.caption).foregroundStyle(.secondary).frame(width: labelWidth.map { $0 * (captionScale / 100) }, alignment: .leading)
             Text(value).font(monospaced ? .system(.caption, design: .monospaced) : .caption).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             Spacer(minLength: 0); trailing()
         }
@@ -161,7 +197,7 @@ struct CopyableAddressRow: View {
     var body: some View {
         HStack(alignment: wrap ? .top : .firstTextBaseline, spacing: 8) {
             if let label { Text(label).font(.caption).foregroundStyle(.secondary).frame(width: labelWidth, alignment: .leading) }
-            Text(value).font(.system(.caption, design: .monospaced)).lineLimit(wrap ? nil : 1).truncationMode(.middle).fixedSize(horizontal: false, vertical: wrap).textSelection(.enabled)
+            Text(value).font(.system(.caption, design: .monospaced)).lineLimit(wrap ? nil : 1).truncationMode(.middle).fixedSize(horizontal: false, vertical: wrap).textSelection(.enabled).help(value)
             Spacer(minLength: 4)
             if let onCopy {
                 Button {
@@ -181,8 +217,8 @@ struct ProofBadgeRow<Trailing: View>: View {
     var body: some View {
         LabeledContent(label) {
             HStack(spacing: 6) {
-                if let badge { StatusPill(badge.text, badge.tone) }
-                if let detail { Text(detail).font(monospacedDetail ? .system(.caption, design: .monospaced) : .caption).foregroundStyle(monospacedDetail ? .primary : .secondary).lineLimit(monospacedDetail ? 1 : 2).truncationMode(.middle).textSelection(.enabled) }
+                if let badge { StatusPill(badge.text, badge.tone).fixedSize() }
+                if let detail { Text(detail).font(monospacedDetail ? .system(.caption, design: .monospaced) : .caption).foregroundStyle(monospacedDetail ? .primary : .secondary).lineLimit(monospacedDetail ? 1 : 2).truncationMode(.middle).textSelection(.enabled).help(detail) }
                 if let copyValue { CopyButton(copyTitle, side: 22, text: copyValue) }; trailing()
             }
         }
@@ -265,7 +301,7 @@ struct CodeSnippetBox: View {
     let title, code: String; var buttonTitle = "Copy"; var caption: String? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) { Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary); Spacer(); CopyActionButton(buttonTitle, text: code).controlSize(.small) }
+            HStack(spacing: 8) { Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary); Spacer(); CopyActionButton(buttonTitle, text: code).controlSize(.small).fixedSize() }
             Text(code).font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator))
             if let caption { Text(caption).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
@@ -348,8 +384,8 @@ struct CopyableMonoRow: View {
     var body: some View {
         LabeledContent(label) {
             HStack(spacing: 4) {
-                if let pill { StatusPill(pill.0, pill.1) }
-                Text(value).font(.caption.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle).frame(maxWidth: maxWidth, alignment: .trailing)
+                if let pill { StatusPill(pill.0, pill.1).fixedSize() }
+                Text(value).font(.caption.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle).frame(maxWidth: maxWidth, alignment: .trailing).help(value)
                 CopyButton(copyTitle, side: buttonSide, text: value).overhanging()
             }
         }

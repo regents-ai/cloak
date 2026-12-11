@@ -520,12 +520,12 @@ struct LocalModelStudioSection: View {
     private func startInstallAndPin(artifact: ModelArtifactDTO, specs: [ModelFileSpecDTO]) {
         guard downloadTaskID == nil, onlineAllowed else { return }
         errorText = nil; statusText = nil
-        let mdir = modelsDirPath, ddir = dataDirPath
+        let mdir = modelsDirPath, ddir = dataDirPath, secProfile = settings.securityProfile.rawValue, offlineEnf = settings.offlineSessionEnforced
         Launch.networkMonitor.beginProvisioning()
         Task.detached(priority: .userInitiated) {
             defer { Task { @MainActor in Launch.networkMonitor.endProvisioning() } }
             do {
-                let started = try CloakFFI.startCustomModelDownload(modelsDir: mdir, modelID: artifact.artifactId, files: specs)
+                let started = try CloakFFI.startCustomModelDownload(modelsDir: mdir, modelID: artifact.artifactId, files: specs, securityProfile: secProfile, offlineSessionEnforced: offlineEnf)
                 await MainActor.run { downloadTaskID = started.taskId }
                 while true {
                     try await Task.sleep(for: .milliseconds(400))

@@ -58,23 +58,33 @@ struct CrossRailBridgeSheet: View {
     }
 
     var body: some View {
-        ActionSheetChrome(title: "Bridge", subtitle: "Move funds between Arc USDC, Venice Base USDC, Boundless Tempo USDC.e, and Anon Inference ETH.", symbol: "arrow.left.arrow.right.circle.fill", width: 620, height: 640) {
+        ActionSheetChrome(title: "Bridge", subtitle: "Move funds between Arc USDC, Venice Base USDC, Boundless Tempo USDC.e, and Anon Inference ETH.", symbol: "arrow.left.arrow.right.circle.fill", width: 620, height: 640, onDismissRequest: onClose) {
             if settings.securityProfile != .privateCloud {
-                Form { Section { Label(CrossRailBridgePolicy.Violation.profileDisabled(settings.securityProfile).message, systemImage: settings.securityProfile.symbol).foregroundStyle(.orange) } }
-                    .formStyle(.grouped).scrollContentBackground(.hidden)
+                Form {
+                    Section {
+                        Label {
+                            Text(CrossRailBridgePolicy.Violation.profileDisabled(settings.securityProfile).message)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: settings.securityProfile.symbol)
+                        }
+                        .foregroundStyle(.orange)
+                    }
+                }
+                .formStyle(.grouped).scrollContentBackground(.hidden)
             } else {
                 Form {
                     if let c = journalCorruption {
                         Section {
                             VStack(alignment: .leading, spacing: 8) {
                                 InlineNoticeBanner("Cloak couldn't read your saved bridge history on this Mac (\(c.reason)). " + (c.quarantinedFile.map { "The unreadable file was kept as \($0.lastPathComponent). " } ?? "") + "The corrupt journal stays preserved on disk until you reset it.", title: "Bridge History Quarantined", tone: .attention)
-                                HStack(spacing: 8) {
-                                    if let backup = c.quarantinedFile { Button("Reveal Backup") { NSWorkspace.shared.activateFileViewerSelecting([backup]) }.controlSize(.small) }
+                                TMFlowLayout(spacing: 8) {
+                                    if let backup = c.quarantinedFile { Button("Reveal Backup") { NSWorkspace.shared.activateFileViewerSelecting([backup]) }.controlSize(.small).fixedSize() }
                                     Button("Reset Journal & Resume") {
                                         _ = journal.acknowledgeAndResetCorruptJournal()
                                         let loaded = journal.loadChecked(); records = loaded.records; journalCorruption = loaded.corruption
                                         if loaded.corruption != nil { errorMessage = "Couldn't reset the corrupt bridge journal on disk." }
-                                    }.controlSize(.small).buttonStyle(.cloakProminent)
+                                    }.controlSize(.small).buttonStyle(.cloakProminent).fixedSize()
                                 }
                             }
                         }
@@ -87,11 +97,12 @@ struct CrossRailBridgeSheet: View {
                 }.formStyle(.grouped).scrollContentBackground(.hidden)
             }
         } footer: {
-            Text("Powered by Relay.link · 1–5s settlement · Zero arbitrary calldata").font(.caption).foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-            Button("Done", action: onClose).keyboardShortcut(.cancelAction)
+            Text("Powered by Relay.link · 1–5s settlement · Zero arbitrary calldata").font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Done", action: onClose).keyboardShortcut(.cancelAction).fixedSize().layoutPriority(1)
         }
         .textSelection(.enabled)
+        .modalEditingGuard(quoting || executing || !customRecipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .onAppear {
             let loaded = journal.loadChecked(); records = loaded.records; journalCorruption = loaded.corruption
             pickBestInitialOrigin()
@@ -110,37 +121,73 @@ struct CrossRailBridgeSheet: View {
 
     private var routeSection: some View {
         Section("Route & Amount") {
-            HStack(spacing: 8) {
-                Picker("From", selection: $origin) { ForEach(BridgeAsset.allCases) { Text($0.displayName).tag($0) } }.frame(maxWidth: .infinity).disabled(executing)
-                Button { let prev = origin; origin = destination; destination = prev } label: { Label("Swap", systemImage: "arrow.left.arrow.right").labelStyle(.iconOnly) }
-                    .controlSize(.small).help("Swap source and destination rails").disabled(executing)
-                Picker("To", selection: $destination) { ForEach(BridgeAsset.allCases.filter { $0 != origin }) { Text($0.displayName).tag($0) } }.frame(maxWidth: .infinity).disabled(executing)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Picker("From", selection: $origin) { ForEach(BridgeAsset.allCases) { Text($0.displayName).tag($0) } }.fixedSize().disabled(executing)
+                    Button { let prev = origin; origin = destination; destination = prev } label: { Label("Swap", systemImage: "arrow.left.arrow.right").labelStyle(.iconOnly) }
+                        .controlSize(.small).fixedSize().help("Swap source and destination rails").disabled(executing)
+                    Picker("To", selection: $destination) { ForEach(BridgeAsset.allCases.filter { $0 != origin }) { Text($0.displayName).tag($0) } }.fixedSize().disabled(executing)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("From", selection: $origin) { ForEach(BridgeAsset.allCases) { Text($0.displayName).tag($0) } }.disabled(executing)
+                    HStack(spacing: 8) {
+                        Picker("To", selection: $destination) { ForEach(BridgeAsset.allCases.filter { $0 != origin }) { Text($0.displayName).tag($0) } }.disabled(executing)
+                        Button { let prev = origin; origin = destination; destination = prev } label: { Label("Swap", systemImage: "arrow.left.arrow.right").labelStyle(.iconOnly) }
+                            .controlSize(.small).fixedSize().layoutPriority(1).help("Swap source and destination rails").disabled(executing)
+                    }
+                }
             }
             LabeledContent("Available on \(origin.shortLabel)") {
-                HStack(spacing: 8) {
-                    Text(balanceLabel(for: origin)).font(.callout.monospacedDigit()).foregroundStyle(originAddress == nil ? Color.orange : .primary)
-                    if originAddress == nil { Text("(create wallet in its rail tab first)").font(.caption).foregroundStyle(.secondary) }
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(balanceLabel(for: origin)).font(.callout.monospacedDigit()).foregroundStyle(originAddress == nil ? Color.orange : .primary).fixedSize(horizontal: false, vertical: true)
+                    if originAddress == nil { Text("Create wallet in its rail tab first").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
             }
-            LabeledContent("Origin gas") { Text(origin.gasSummary).font(.caption).foregroundStyle(origin == .baseUSDC ? Color.green : .secondary) }
+            LabeledContent("Origin gas") {
+                Text(origin.gasSummary).font(.caption).foregroundStyle(origin == .baseUSDC ? Color.green : .secondary)
+                    .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+            }
             LabeledContent("Amount (\(origin.symbol))") {
-                HStack(spacing: 6) {
-                    ForEach(origin.defaultPresets, id: \.self) { p in
-                        Button(origin.isUSDStablecoin ? "$\(p)" : "\(p) ETH") { amountText = p }.controlSize(.small).buttonStyle(.cloakPush).tint(amountText == p ? .accentColor : nil).disabled(executing)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(origin.defaultPresets, id: \.self) { p in
+                            Button(origin.isUSDStablecoin ? "$\(p)" : "\(p) ETH") { amountText = p }.controlSize(.small).buttonStyle(.cloakPush).tint(amountText == p ? .accentColor : nil).fixedSize().disabled(executing)
+                        }
+                        TextField("Amount", text: $amountText, prompt: Text(origin.defaultPresets[0])).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospacedDigit()).frame(minWidth: 88, idealWidth: 108, maxWidth: 140).disabled(executing)
                     }
-                    TextField("Amount", text: $amountText, prompt: Text(origin.defaultPresets[0])).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospacedDigit()).frame(width: 82).disabled(executing)
+                    VStack(alignment: .trailing, spacing: 6) {
+                        TMFlowLayout(spacing: 6) {
+                            ForEach(origin.defaultPresets, id: \.self) { p in
+                                Button(origin.isUSDStablecoin ? "$\(p)" : "\(p) ETH") { amountText = p }.controlSize(.small).buttonStyle(.cloakPush).tint(amountText == p ? .accentColor : nil).fixedSize().disabled(executing)
+                            }
+                        }
+                        TextField("Amount", text: $amountText, prompt: Text(origin.defaultPresets[0])).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospacedDigit()).frame(minWidth: 96, idealWidth: 120, maxWidth: 180).disabled(executing)
+                    }
                 }
             }
-            Toggle("Send to a custom EVM address instead of my Cloak \(destination.shortLabel) wallet", isOn: $useCustomRecipient).font(.caption).disabled(executing)
+            Toggle(isOn: $useCustomRecipient) {
+                Text("Send to a custom EVM address instead of my Cloak \(destination.shortLabel) wallet")
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+            }.disabled(executing)
             if useCustomRecipient {
-                LabeledContent("Recipient (0x)") { TextField("0x…", text: $customRecipient).labelsHidden().font(.caption.monospaced()).textFieldStyle(.roundedBorder).disabled(executing) }
+                LabeledContent("Recipient (0x)") {
+                    TextField("Recipient address", text: $customRecipient, prompt: Text("0x…"))
+                        .labelsHidden().font(.caption.monospaced()).textFieldStyle(.roundedBorder).disabled(executing)
+                }
             } else {
                 LabeledContent("Destination wallet") {
-                    if let dest = address(for: destination) { Text(dest).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).frame(maxWidth: 260, alignment: .trailing) }
-                    else { Text("Create or open \(destination.shortLabel) wallet first, or enter a custom address").font(.caption).foregroundStyle(.orange) }
+                    if let dest = address(for: destination) {
+                        Text(dest).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: 260, alignment: .trailing).help(dest)
+                    } else {
+                        Text("Create or open \(destination.shortLabel) wallet first, or enter a custom address")
+                            .font(.caption).foregroundStyle(.orange).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
-            if let note = CrossRailBridgePolicy.circleAlternativeNote(from: origin, to: destination) { Text(note).font(.caption).foregroundStyle(.secondary) }
+            if let note = CrossRailBridgePolicy.circleAlternativeNote(from: origin, to: destination) {
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if zkAPIClearnetBlocked {
                 HStack(spacing: 8) {
                     Label("Bridging to or from Anon Inference (zkAPI ETH) requires Tor to be enabled so your zkAPI address is never exposed over clearnet.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -158,10 +205,13 @@ struct CrossRailBridgeSheet: View {
                                 : (originAddress == nil ? "Create your \(origin.shortLabel) wallet first."
                                     : (!ArcClient.isValidEVMAddress(effectiveRecipient) ? "Enter a valid 0x destination address or create the destination wallet."
                                         : (origin.parseAtomicAmount(amountText) == nil ? "Enter a valid amount greater than 0." : nil)))))))
-            HStack {
-                if quoting { ProgressView().controlSize(.small); Text("Fetching live Relay.link quote…").font(.callout).foregroundStyle(.secondary) }
-                Spacer()
-                Button(quoting ? "Quoting…" : "Get Live Quote") { startFetchQuote() }.buttonStyle(.cloakProminent).disabled(!canQuote)
+            HStack(spacing: 8) {
+                if quoting {
+                    ProgressView().controlSize(.small)
+                    Text("Fetching live Relay.link quote…").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button(quoting ? "Quoting…" : "Get Live Quote") { startFetchQuote() }.buttonStyle(.cloakProminent).fixedSize().layoutPriority(1).disabled(!canQuote)
                     .tip(quoteDisabledTip ?? "Fetch a live Relay.link bridge quote.")
             }
         }
@@ -175,7 +225,7 @@ struct CrossRailBridgeSheet: View {
             LabeledContent("Relay fee + gas") {
                 HStack(spacing: 6) {
                     Text(quote.formattedTotalFeeUSD).font(.callout.monospacedDigit())
-                    if quote.executionKind == .baseEip3009Permit { StatusPill("Gasless", .ready) }
+                    if quote.executionKind == .baseEip3009Permit { StatusPill("Gasless", .ready).fixedSize() }
                 }
             }
             if !boundParams.recipient.isEmpty { CopyableAddressRow("Recipient", value: boundParams.recipient, copyTitle: "Copy recipient address") }
@@ -184,11 +234,28 @@ struct CrossRailBridgeSheet: View {
                 Image(systemName: "eye").foregroundStyle(.orange).padding(.top, 1).accessibilityHidden(true)
                 Text(CrossRailBridgePolicy.privacyNotice(from: boundParams.origin, to: boundParams.destination)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(.vertical, 2)
-            HStack(spacing: 8) {
-                if executing { ProgressView().controlSize(.small); Text(boundParams.origin == .baseUSDC ? "Signing gasless EIP-3009 permit…" : "Signing & broadcasting on \(boundParams.origin.network.name)…").font(.callout).foregroundStyle(.secondary) }
-                Spacer()
-                Button("Discard") { invalidateQuote(clearError: false) }.disabled(executing)
-                Button(boundParams.origin == .ethereumETH ? "Quote in Anon Inference…" : "Confirm & Bridge") { Task { await executeBoundQuote() } }.buttonStyle(.cloakProminent).disabled(executing)
+            VStack(alignment: .leading, spacing: 8) {
+                if executing {
+                    HStack(alignment: .top, spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(boundParams.origin == .baseUSDC ? "Signing gasless EIP-3009 permit…" : "Signing & broadcasting on \(boundParams.origin.network.name)…")
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        Button("Discard") { invalidateQuote(clearError: false) }.fixedSize().layoutPriority(1).disabled(executing)
+                        Button(boundParams.origin == .ethereumETH ? "Quote in Anon Inference…" : "Confirm & Bridge") { Task { await executeBoundQuote() } }
+                            .buttonStyle(.cloakProminent).fixedSize().layoutPriority(1).disabled(executing)
+                    }
+                    VStack(alignment: .trailing, spacing: 6) {
+                        Button(boundParams.origin == .ethereumETH ? "Quote in Anon Inference…" : "Confirm & Bridge") { Task { await executeBoundQuote() } }
+                            .buttonStyle(.cloakProminent).fixedSize().disabled(executing)
+                        Button("Discard") { invalidateQuote(clearError: false) }.fixedSize().disabled(executing)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
         }
     }
@@ -198,24 +265,30 @@ struct CrossRailBridgeSheet: View {
             ForEach(records.prefix(6)) { r in
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(r.origin.shortLabel) → \(r.destination.shortLabel)").font(.callout.weight(.medium))
-                        Text("\(r.amountInDisplay) → \(r.amountOutDisplay) · fee \(r.feeUSD) · \(r.createdAt.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary)
+                        Text("\(r.origin.shortLabel) → \(r.destination.shortLabel)").font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                        Text("\(r.amountInDisplay) → \(r.amountOutDisplay) · fee \(r.feeUSD) · \(r.createdAt.formatted(.relative(presentation: .named)))")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 6)
-                    statusPill(r.status)
+                    statusPill(r.status).fixedSize().layoutPriority(1)
                     Button { Task { await refreshStatus(for: r.requestId) } } label: {
                         if checkingIDs.contains(r.requestId) { ProgressView().controlSize(.mini) } else { Text("Check") }
-                    }.controlSize(.small).disabled(checkingIDs.contains(r.requestId))
+                    }.controlSize(.small).fixedSize().layoutPriority(1).disabled(checkingIDs.contains(r.requestId))
                 }
             }
         }
     }
 
     private func statusPill(_ status: String) -> StatusPill {
-        switch status.lowercased() {
-        case "success": StatusPill("Success", .ready); case "failure", "failed": StatusPill("Failed", .blocked)
-        case "refund", "refunded": StatusPill("Refunded", .attention); case "awaiting_eth_confirm": StatusPill("To confirm", .attention)
-        default: StatusPill(status.capitalized, .working)
+        let cleaned = status.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch cleaned.lowercased() {
+        case "": return StatusPill("Pending", .working)
+        case "success": return StatusPill("Success", .ready)
+        case "failure", "failed": return StatusPill("Failed", .blocked)
+        case "refund", "refunded": return StatusPill("Refunded", .attention)
+        case "awaiting_eth_confirm": return StatusPill("To confirm", .attention)
+        case "submitted_unconfirmed": return StatusPill("Unconfirmed", .attention)
+        default: return StatusPill(cleaned.replacingOccurrences(of: "_", with: " ").capitalized, .working)
         }
     }
 

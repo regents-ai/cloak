@@ -52,7 +52,7 @@ struct RemoteHostsPane: View {
                 }
             }
         }
-        .sheet(isPresented: $addingHost) { AddRemoteHostSheet { host in var list = settings.remoteHosts; list.append(host); settings.remoteHosts = list } }
+        .sheet(isPresented: $addingHost) { AddRemoteHostSheet(existingHosts: settings.remoteHosts) { host in var list = settings.remoteHosts; list.append(host); settings.remoteHosts = list } }
         .sheet(isPresented: $showingPhonePairing) { if let chat = AppDelegate.current?.conversations { PhoneHandoffView(chat: chat).frame(minWidth: 480, minHeight: 440) } }
         .sheet(item: Binding(get: { confirmExternalURL.map { URLItem(url: $0) } }, set: { confirmExternalURL = $0?.url })) { item in
             ExternalBrowserConfirmSheet(url: item.url, onConfirm: { NSWorkspace.shared.open(item.url) }, onClose: { confirmExternalURL = nil })
@@ -112,23 +112,74 @@ struct RemoteHostsPane: View {
 private struct URLItem: Identifiable { let id = UUID(); let url: URL }
 
 private struct AddRemoteHostSheet: View {
+    private static let nameLimit = 120
+    private static let addressLimit = 512
+
+    let existingHosts: [RemoteHost]
     let onAdd: (RemoteHost) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""; @State private var kind: RemoteHost.Kind = .https; @State private var address = ""
+
+    private func clampedBinding(_ source: Binding<String>, limit: Int) -> Binding<String> {
+        Binding(get: { source.wrappedValue }, set: { source.wrappedValue = $0.count > limit ? String($0.prefix(limit)) : $0 })
+    }
+
+    private static func normalizedKey(for url: URL) -> String {
+        url.absoluteString.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private var cleanAddr: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var validationError: String? {
+        guard !cleanAddr.isEmpty else { return nil }
+        if cleanAddr.contains(where: \.isWhitespace) { return "Address cannot contain spaces." }
+        let candidate = RemoteHost(name: cleanName, address: cleanAddr, kind: kind)
+        guard let url = candidate.normalizedURL,
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
+            return kind == .ssh ? "Enter a valid SSH target (e.g. user@mac-studio.local)." : "Enter a valid \(kind.title) URL or host:port."
+        }
+        let expectedScheme = kind == .ssh ? "ssh" : kind.rawValue
+        if comps.scheme?.lowercased() != expectedScheme {
+            return "Address scheme must match \(kind.title) (or omit the scheme)."
+        }
+        let key = Self.normalizedKey(for: url)
+        if existingHosts.contains(where: { $0.normalizedURL.map(Self.normalizedKey(for:)) == key }) {
+            return "This host address is already added."
+        }
+        return nil
+    }
+
     var body: some View {
-        ActionSheetChrome(title: "Add Remote Host", subtitle: "Connect to a Mac Studio, Linux GPU box, or SSH-tunneled server.", width: 440) {
+        ActionSheetChrome(title: "Add Remote Host", subtitle: "Connect to a Mac Studio, Linux GPU box, or SSH-tunneled server.", width: 440, minWidth: 320, minHeight: 220, height: 260, maxHeight: 380) {
             Form {
-                TextField("Label", text: $name, prompt: Text("Mac Studio"))
-                Picker("Protocol", selection: $kind) { ForEach(RemoteHost.Kind.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
-                TextField("Address", text: $address, prompt: Text(kind == .ssh ? "user@mac-studio.local" : (kind == .http ? "http://127.0.0.1:11434" : "https://studio.tailnet.ts.net:11434")))
+                TextField("Label", text: clampedBinding($name, limit: Self.nameLimit), prompt: Text("Mac Studio"))
+                ViewThatFits(in: .horizontal) {
+                    LabeledContent("Protocol") {
+                        Picker("Protocol", selection: $kind) { ForEach(RemoteHost.Kind.allCases) { Text($0.title).tag($0) } }
+                            .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    }
+                    Picker("Protocol", selection: $kind) { ForEach(RemoteHost.Kind.allCases) { Text($0.title).tag($0) } }
+                        .pickerStyle(.menu)
+                }
+                LabeledContent("Address") {
+                    TextField("Address", text: clampedBinding($address, limit: Self.addressLimit), prompt: Text(kind == .ssh ? "user@mac-studio.local" : (kind == .http ? "http://127.0.0.1:11434" : "https://studio.tailnet.ts.net:11434")))
+                        .labelsHidden().font(.callout.monospaced())
+                }
+                if let err = validationError {
+                    Text(err).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
             }.formStyle(.grouped).scrollContentBackground(.hidden)
         } footer: {
-            Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).fixedSize()
             Button("Add Host") {
-                let cleanAddr = address.trimmingCharacters(in: .whitespacesAndNewlines), cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                onAdd(RemoteHost(name: cleanName.isEmpty ? cleanAddr : cleanName, address: cleanAddr, kind: kind)); dismiss()
-            }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                guard !cleanAddr.isEmpty, validationError == nil else { return }
+                let finalName = String((cleanName.isEmpty ? cleanAddr : cleanName).prefix(Self.nameLimit))
+                onAdd(RemoteHost(name: finalName, address: cleanAddr, kind: kind)); dismiss()
+            }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(cleanAddr.isEmpty || validationError != nil).fixedSize()
         }
+        .modalEditingGuard(!cleanName.isEmpty || !cleanAddr.isEmpty || kind != .https)
     }
 }
 
@@ -231,18 +282,24 @@ struct InterfacePane: View {
 private struct CustomizeSidebarSheet: View {
     @Bindable var settings: AppSettings; @Environment(\.dismiss) private var dismiss
     var body: some View {
-        ActionSheetChrome(title: "Customize Sidebar", subtitle: "Hide workspaces you don't use to keep Cloak's left rail uncluttered.", width: 420) {
+        ActionSheetChrome(title: "Customize Sidebar", subtitle: "Hide workspaces you don't use to keep Cloak's left rail uncluttered.", width: 420, minWidth: 300, minHeight: 280, height: 340, maxHeight: 520) {
             Form {
                 ForEach(CloakSphere.allCases) { sphere in
                     Toggle(isOn: Binding(get: { settings.isSphereVisible(sphere) }, set: { settings.setSphereVisible(sphere, visible: $0) })) {
-                        Label(sphere.fullTitle, systemImage: sphere.symbol)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Label(sphere.fullTitle, systemImage: sphere.symbol).fixedSize(horizontal: false, vertical: true)
+                            if sphere == .chat {
+                                Text("Always shown").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }.toggleStyle(.switch).disabled(sphere == .chat)
                 }
             }.formStyle(.grouped).scrollContentBackground(.hidden)
         } footer: {
-            Button("Show All") { settings.hiddenSpheres = [] }.controlSize(.small).disabled(settings.hiddenSpheres.isEmpty); Spacer()
-            Button("Done") { dismiss() }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
+            Button("Show All") { settings.hiddenSpheres = [] }.controlSize(.small).fixedSize().disabled(settings.hiddenSpheres.isEmpty); Spacer()
+            Button("Done") { dismiss() }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).fixedSize()
         }
+        .onExitCommand { dismiss() }
     }
 }
 

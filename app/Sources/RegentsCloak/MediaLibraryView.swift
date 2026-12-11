@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CloakChat
+import Observation
 import SwiftUI
 
 struct MediaLibraryView: View {
@@ -63,32 +64,133 @@ struct MediaLibraryView: View {
     }
 }
 
+private final class MediaAudioDelegate: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
+    private weak var owner: MediaAudioController?
+    init(owner: MediaAudioController) { self.owner = owner }
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let owner = self.owner
+        Task { @MainActor in owner?.handleFinished() }
+    }
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+        let owner = self.owner
+        Task { @MainActor in owner?.handleFinished() }
+    }
+}
+
+@MainActor
+@Observable
+private final class MediaAudioController {
+    private var player: AVAudioPlayer?
+    private var delegate: MediaAudioDelegate?
+    private(set) var hasPlayer = false
+    private(set) var isPlaying = false
+    private(set) var duration: TimeInterval = 0
+
+    func load(_ data: Data) throws {
+        reset()
+        let p = try AVAudioPlayer(data: data)
+        let d = MediaAudioDelegate(owner: self)
+        p.delegate = d
+        delegate = d
+        player = p
+        duration = p.duration
+        hasPlayer = true
+    }
+
+    func playFromStart() {
+        guard let player else { return }
+        player.currentTime = 0
+        isPlaying = player.play()
+    }
+
+    func stop() {
+        player?.stop()
+        isPlaying = false
+    }
+
+    func reset() {
+        player?.stop()
+        player?.delegate = nil
+        player = nil
+        delegate = nil
+        hasPlayer = false
+        isPlaying = false
+        duration = 0
+    }
+
+    func handleFinished() {
+        isPlaying = false
+    }
+}
+
 private struct MediaSourceView: View {
     let hit: LocalMediaMatch; let folder: URL
     @Environment(\.dismiss) private var dismiss
-    @State private var picture: NSImage?; @State private var player: AVAudioPlayer?; @State private var isPlaying = false; @State private var error = ""
+    @State private var picture: NSImage?
+    @State private var audio = MediaAudioController()
+    @State private var error = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack { Text(hit.relativePath).font(.headline).textSelection(.enabled); Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
-            if let picture { Image(nsImage: picture).resizable().scaledToFit().accessibilityLabel("Original screenshot") }
-            else if let player {
-                Text("Original recording · \(player.duration.formatted(.number.precision(.fractionLength(1)))) seconds")
-                HStack {
-                    Button(isPlaying ? "Restart" : "Play recording") { player.currentTime = 0; isPlaying = player.play() }
-                    Button("Stop") { player.stop(); isPlaying = false }.disabled(!isPlaying)
+            HStack(spacing: 8) {
+                Text(hit.relativePath)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(hit.relativePath)
+                    .textSelection(.enabled)
+                Spacer(minLength: 8)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).fixedSize().layoutPriority(1)
+            }
+            if let picture {
+                Image(nsImage: picture)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+                    .accessibilityLabel("Original screenshot")
+            } else if audio.hasPlayer {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Original recording · \(audio.duration.formatted(.number.precision(.fractionLength(1)))) seconds")
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button(audio.isPlaying ? "Restart" : "Play recording") { audio.playFromStart() }.fixedSize()
+                        Button("Stop") { audio.stop() }.fixedSize().disabled(!audio.isPlaying)
+                    }
+                    Spacer(minLength: 0)
                 }
-            } else if !error.isEmpty { Text(error).foregroundStyle(.secondary) }
-        }.padding().frame(minWidth: 420, minHeight: 180)
-        .task {
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if !error.isEmpty {
+                Text(error)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                ProgressView("Loading…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding()
+        .frame(minWidth: 420, idealWidth: 640, maxWidth: 960, minHeight: 240, idealHeight: 520, maxHeight: 760)
+        .dismissOnSheetRequest()
+        .task(id: hit.id) {
+            picture = nil; audio.reset(); error = ""
+            let target = hit, root = folder
             do {
-                let bytes = try await Task.detached { try hit.sourceBytes(in: folder) }.value
+                let bytes = try await Task.detached { try target.sourceBytes(in: root) }.value
                 try Task.checkCancellation()
-                if hit.url.pathExtension.lowercased() == "wav" { player = try AVAudioPlayer(data: bytes) }
+                if target.url.pathExtension.lowercased() == "wav" { try audio.load(bytes) }
                 else if let img = NSImage(data: bytes) { picture = img }
                 else { throw CocoaError(.fileReadCorruptFile) }
-            } catch { self.error = error.localizedDescription }
+            } catch is CancellationError { return }
+            catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+            }
         }
-        .onDisappear { player?.stop() }
+        .onDisappear { audio.stop() }
     }
 }

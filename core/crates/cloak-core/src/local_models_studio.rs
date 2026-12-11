@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet}; use std::fs::{self, File}; use std::io::{self, Read, Seek, SeekFrom}; use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant}; use chrono::{DateTime, Utc}; use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_RANGE, ETAG, RANGE}; use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256}; use thiserror::Error; use uuid::Uuid; use crate::gguf::{GgufError, GgufMetadata, parse_gguf_header_path, parse_gguf_header_reader};
-use crate::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelFileSpec, detect_gpu_backend, detect_system_memory_gib};
+use crate::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelFileSpec, VerifiedInstallReceipt, detect_gpu_backend, detect_system_memory_gib};
 use crate::security_profile::{SecurityProfile, check_provisioning_allowed}; use crate::storage; pub const INITIAL_RANGE_BYTES: u64 = 64 * 1024;
 pub const FOLLOWUP_RANGE_BYTES: u64 = 256 * 1024; pub const MAX_REMOTE_RANGE_REQUESTS: usize = 8; pub const MAX_REMOTE_INSPECT_BYTES: u64 = 2 * 1024 * 1024;
 pub const REMOTE_INSPECT_TIMEOUT_SECS: u64 = 10; pub const DEFAULT_SMOKE_TIMEOUT_SECS: u64 = 30;
@@ -125,10 +125,17 @@ impl CompatibilityVerdict {
     #[serde(default)] pub architectures: Vec<String>, pub max_position_embeddings: Option<u32>, pub hidden_size: Option<u32>, pub num_hidden_layers: Option<u32>,
     pub num_key_value_heads: Option<u32>, pub quantization_bits: Option<u32>, pub quantization_group_size: Option<u32>, pub shard_count: u32, pub has_tokenizer: bool,
     pub has_chat_template: bool, pub has_vision_config: bool, pub has_vision_processor: bool, pub requires_vlm_factory: bool, }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum DistributionTrustStatus { #[default] LocalUnverifiedImport, CuratedVerified, UnknownExternalInspectOnly }
+pub fn all_required_files_hashed(files: &[ArtifactFileEntry]) -> bool {
+    !files.is_empty() && files.iter().all(|f| f.size_bytes.is_some()
+        && f.sha256.as_deref().is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())))
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ModelArtifact { pub artifact_id: String, pub display_name: String,
     pub format: ArtifactFormat, pub provenance: ArtifactProvenance, pub files: Vec<ArtifactFileEntry>, pub gguf_metadata: Option<GgufMetadata>,
     #[serde(default)] pub mlx_metadata: Option<MlxSnapshotMetadata>, pub split_shard_count: u32, pub has_mmproj_sibling: bool, pub compatibility: CompatibilityVerdict,
-    pub resource_estimate: EstimatedMemoryRange, pub local_dir: Option<String>, pub files_verified: bool, pub installed_at: Option<DateTime<Utc>>, pub badge_text: String, }
+    pub resource_estimate: EstimatedMemoryRange, pub local_dir: Option<String>, pub files_verified: bool, #[serde(default)] pub distribution_trust: DistributionTrustStatus,
+    pub installed_at: Option<DateTime<Utc>>, pub badge_text: String, }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ExecutionProfile { pub profile_id: String, pub artifact_id: String,
     pub engine_name: String, pub engine_build: String, pub backend: String, pub context_length: u32, pub kv_cache_type_k: String, pub kv_cache_type_v: String,
     pub gpu_offload_layers: Option<i32>, pub parallel_slots: u32, #[serde(default)] pub adapter_paths: Vec<String>, pub speculative_draft_id: Option<String>,
@@ -180,6 +187,23 @@ impl PinnedArtifactStore {
         } else { if self.data.artifacts.len() >= 200 { return Err(StudioError::InvalidRef("maximum of 200 pinned models reached".into())); } self.data.artifacts.push(artifact.clone()); false };
         if let Some(pslot) = self.data.profiles.iter_mut().find(|p| p.profile_id == profile.profile_id) { *pslot = profile; } else { self.data.profiles.push(profile); }
         if self.data.active_artifact_id.is_none() { self.data.active_artifact_id = Some(artifact.artifact_id); } self.save()?; Ok(!replaced_same) }
+    /// Commits a downloaded artifact ONLY with a trusted `VerifiedInstallReceipt` minted by `cloak-core`.
+    pub fn pin_verified_download(&mut self, mut artifact: ModelArtifact, profile: ExecutionProfile, receipt: &VerifiedInstallReceipt) -> Result<bool, StudioError> {
+        if receipt.target_id != artifact.artifact_id || receipt.files.is_empty() {
+            return Err(StudioError::InvalidRef("install receipt does not match artifact".into()));
+        }
+        artifact.local_dir = Some(receipt.target_dir.to_string_lossy().into_owned());
+        artifact.files_verified = true;
+        artifact.installed_at = Some(receipt.verified_at);
+        artifact.badge_text = PINNED_VERIFIED_BADGE.into();
+        for vf in &receipt.files {
+            if let Some(entry) = artifact.files.iter_mut().find(|f| f.path == vf.path) {
+                entry.size_bytes = Some(vf.size_bytes);
+                entry.sha256 = Some(vf.sha256.clone());
+            }
+        }
+        self.pin_side_by_side(artifact, profile)
+    }
     pub fn remove_artifact(&mut self, artifact_id: &str) -> Result<bool, StudioError> { let before = self.data.artifacts.len();
         self.data.artifacts.retain(|a| a.artifact_id != artifact_id); self.data.profiles.retain(|p| p.artifact_id != artifact_id);
         self.data.evaluations.retain(|e| e.artifact_id != artifact_id); if self.data.active_artifact_id.as_deref() == Some(artifact_id) {
@@ -247,19 +271,28 @@ pub fn inspect_local_gguf_file(path: &Path, host_ram_bytes: u64, host_free_disk_
     let digest = sha256_file_streaming(path)?; let parent = path.parent(); let mut files = Vec::new(); let mut split_shard_count = 1u32;
     if let Some((prefix, _idx, total)) = detect_split_gguf_shard(fname) { split_shard_count = total; if let Some(dir) = parent { for shard_i in 1..=total {
                 let shard_name = format!("{prefix}-{shard_i:05}-of-{total:05}.gguf"); let shard_path = dir.join(&shard_name);
-                let sz = fs::metadata(&shard_path).ok().map(|m| m.len()); let sha = if shard_name == fname { Some(digest.clone()) } else { None };
+                let sym = fs::symlink_metadata(&shard_path).ok().filter(|m| m.file_type().is_file());
+                let sz = sym.as_ref().map(|m| m.len());
+                let sha = if shard_name == fname { Some(digest.clone()) } else if sym.is_some() { sha256_file_streaming(&shard_path).ok() } else { None };
                 files.push(ArtifactFileEntry { path: shard_name, size_bytes: sz, sha256: sha, role: "shard".into() }); } } } else {
         files.push(ArtifactFileEntry { path: fname.into(), size_bytes: Some(file_size), sha256: Some(digest.clone()), role: "weights".into() }); }
     let mut has_mmproj_sibling = false; if let Some(dir) = parent && let Ok(entries) = fs::read_dir(dir) { for e in entries.flatten() {
             let n = e.file_name().to_string_lossy().to_string(); if n.to_ascii_lowercase().contains("mmproj") && n.to_ascii_lowercase().ends_with(".gguf") {
-                has_mmproj_sibling = true; files.push(ArtifactFileEntry { path: n, size_bytes: e.metadata().ok().map(|m| m.len()), sha256: None, role: "mmproj".into() }); break; }
+                let ep = e.path(); let sym = fs::symlink_metadata(&ep).ok().filter(|m| m.file_type().is_file());
+                if let Some(meta_mm) = sym {
+                    has_mmproj_sibling = true;
+                    files.push(ArtifactFileEntry { path: n, size_bytes: Some(meta_mm.len()), sha256: sha256_file_streaming(&ep).ok(), role: "mmproj".into() });
+                    break;
+                } }
         } } let default_ctx = meta.context_length.unwrap_or(8_192).clamp(2_048, 32_768); let backend = format!("{:?}", detect_gpu_backend()).to_ascii_lowercase();
     let resource_estimate = estimate_gguf_memory_range(&files, Some(&meta), default_ctx, "q8_0", &backend, 1, host_ram_bytes, host_free_disk_bytes,);
     let display_name = meta.name.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| fname.trim_end_matches(".gguf").trim_end_matches(".GGUF").to_string());
+    let complete_verified = all_required_files_hashed(&files) && files.iter().filter(|f| f.role == "shard" || f.role == "weights").count() == split_shard_count as usize;
+    let badge_text = if complete_verified { PINNED_VERIFIED_BADGE.into() } else { "Incomplete local GGUF — missing or unverified sibling file(s)".into() };
     let artifact_id = format!("local-gguf-{}", &digest[..16]); Ok(ModelArtifact { artifact_id, display_name, format: ArtifactFormat::Gguf,
         provenance: ArtifactProvenance::LocalFile { path: path.to_string_lossy().into_owned() }, files, gguf_metadata: Some(meta), mlx_metadata: None, split_shard_count,
-        has_mmproj_sibling, compatibility, resource_estimate, local_dir: parent.map(|p| p.to_string_lossy().into_owned()), files_verified: true, installed_at: Some(Utc::now()),
-        badge_text: PINNED_VERIFIED_BADGE.into(), }) }
+        has_mmproj_sibling, compatibility, resource_estimate, local_dir: parent.map(|p| p.to_string_lossy().into_owned()), files_verified: complete_verified,
+        distribution_trust: DistributionTrustStatus::LocalUnverifiedImport, installed_at: Some(Utc::now()), badge_text, }) }
 // ---- Hugging Face Repo Reference Normalization, Inspection, & Basic Search ----
 pub fn normalize_hf_repo_id(input: &str) -> Result<String, StudioError> { let trimmed = input.trim();
     if trimmed.is_empty() { return Err(StudioError::InvalidRef("repository reference is empty".into())); }
@@ -356,7 +389,8 @@ pub async fn inspect_hf_gguf_repo(repo_ref: &str, preferred_file: Option<&str>, 
         .unwrap_or_else(|| format!("{} ({})", repo_id.split('/').next_back().unwrap_or(&repo_id), selected.quant_label)); let artifact = ModelArtifact { artifact_id, display_name,
         format: ArtifactFormat::Gguf, provenance: ArtifactProvenance::HuggingFace { repo_id: repo_id.clone(), revision: commit_sha.clone(), gated, browser_url: browser_url.clone(),
         }, files: selected.files.clone(), gguf_metadata: gguf_meta, mlx_metadata: None, split_shard_count: selected.split_shard_count,
-        has_mmproj_sibling: selected.has_mmproj_sibling, compatibility: compatibility.clone(), resource_estimate, local_dir: None, files_verified: false, installed_at: None,
+        has_mmproj_sibling: selected.has_mmproj_sibling, compatibility: compatibility.clone(), resource_estimate, local_dir: None, files_verified: false,
+        distribution_trust: DistributionTrustStatus::LocalUnverifiedImport, installed_at: None,
         badge_text: format!("Pinned commit {} · Not yet installed", &commit_sha[..commit_sha.len().min(10)]), }; Ok(HfRepoInspection { repo_id, commit_sha, browser_url, gated,
         gated_notice: gated.then(|| HF_GATED_NOTICE.into()), license, candidates, selected_candidate_id: Some(selected.id), selected_artifact: Some(artifact),
         inspect_stats: Some(stats), compatibility, privacy_notice: HF_PRIVACY_NOTICE.into(), }) }
@@ -482,9 +516,11 @@ pub fn inspect_local_mlx_dir(dir: &Path, is_apple_silicon: bool, host_ram_bytes:
         return Err(StudioError::InvalidRef("directory does not contain config.json (not an MLX snapshot)".into())); } let cfg_bytes = fs::read(&config_path)?;
     if cfg_bytes.len() > MAX_MLX_CONFIG_BYTES { return Err(StudioError::InvalidRef("config.json exceeds bounded inspection limit (256 KiB)".into())); }
     let mut meta = parse_mlx_config_json(&cfg_bytes)?; let cfg_sha = hex::encode(Sha256::digest(&cfg_bytes)); let mut present_names = BTreeSet::new(); let mut files = Vec::new();
-    let mut shard_count = 0u32; for entry in fs::read_dir(dir)? { let entry = entry?; if !entry.path().is_file() { continue; }
+    let mut shard_count = 0u32; for entry in fs::read_dir(dir)? { let entry = entry?;
+        let ep = entry.path(); let Ok(sym) = fs::symlink_metadata(&ep) else { continue }; if !sym.file_type().is_file() { continue; }
         let name = entry.file_name().to_string_lossy().to_string(); if let Some(role) = is_mlx_support_file(&name) { present_names.insert(name.clone());
-            if role == "weights" { shard_count += 1; } let sz = entry.metadata().ok().map(|m| m.len()); let sha = if name == "config.json" { Some(cfg_sha.clone()) } else { None };
+            if role == "weights" { shard_count += 1; } let sz = Some(sym.len());
+            let sha = if name == "config.json" { Some(cfg_sha.clone()) } else { None };
             files.push(ArtifactFileEntry { path: name, size_bytes: sz, sha256: sha, role: role.into() }); } } files.sort_by(|a, b| a.path.cmp(&b.path));
     meta.shard_count = shard_count; meta.has_tokenizer = present_names.contains("tokenizer.json") || present_names.contains("tokenizer_config.json");
     meta.has_chat_template = present_names.contains("chat_template.jinja") || present_names.contains("chat_template.json") || present_names.contains("tokenizer_config.json");
@@ -495,10 +531,15 @@ pub fn inspect_local_mlx_dir(dir: &Path, is_apple_silicon: bool, host_ram_bytes:
     let resource_estimate = estimate_mlx_memory_range(&files, Some(&meta), ctx, 1, host_ram_bytes, host_free_disk_bytes);
     let folder_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("mlx-snapshot").to_string(); let mut id_h = Sha256::new();
     id_h.update(format!("{}|{}|{}", dir.display(), cfg_sha, shard_count).as_bytes()); let artifact_id = format!("local-mlx-{}", &hex::encode(id_h.finalize())[..16]);
+    // Local MLX inspection hashes config.json only; do NOT claim files_verified until every shard is hashed.
+    let files_verified = missing_shards.is_empty() && shard_count > 0 && all_required_files_hashed(&files);
+    let badge_text = if files_verified { PINNED_VERIFIED_BADGE.into() } else if !missing_shards.is_empty() {
+        format!("Incomplete local MLX snapshot — {} missing shard(s)", missing_shards.len())
+    } else { "Local MLX snapshot inspected · Full shard SHA-256 not yet verified".into() };
     Ok(ModelArtifact { artifact_id, display_name: folder_name, format: ArtifactFormat::MlxSnapshot,
         provenance: ArtifactProvenance::LocalFile { path: dir.to_string_lossy().into_owned() }, files, gguf_metadata: None, mlx_metadata: Some(meta),
         split_shard_count: shard_count.max(1), has_mmproj_sibling: false, compatibility, resource_estimate, local_dir: Some(dir.to_string_lossy().into_owned()),
-        files_verified: missing_shards.is_empty() && shard_count > 0, installed_at: Some(Utc::now()), badge_text: PINNED_VERIFIED_BADGE.into(), }) }
+        files_verified, distribution_trust: DistributionTrustStatus::LocalUnverifiedImport, installed_at: Some(Utc::now()), badge_text, }) }
 async fn fetch_bounded_small_file(client: &reqwest::Client, url: &str, bearer_token: Option<&str>, max_bytes: usize,) -> Result<Vec<u8>, StudioError> {
     let mut req = client.get(url); if let Some(tok) = bearer_token.filter(|s| !s.trim().is_empty()) { req = req.header(AUTHORIZATION, format!("Bearer {}", tok.trim())); }
     let mut resp = req.send().await.map_err(|e| StudioError::Network(e.to_string()))?; if !resp.status().is_success() {
@@ -554,7 +595,8 @@ pub async fn inspect_hf_mlx_repo(repo_ref: &str, config: &HfInspectConfig,) -> R
         artifact_id, display_name, format: ArtifactFormat::MlxSnapshot,
         provenance: ArtifactProvenance::HuggingFace { repo_id: repo_id.clone(), revision: commit_sha.clone(), gated, browser_url: browser_url.clone() },
         files, gguf_metadata: None, mlx_metadata: Some(meta.clone()), split_shard_count: shard_count, has_mmproj_sibling: false,
-        compatibility: compatibility.clone(), resource_estimate, local_dir: None, files_verified: false, installed_at: None,
+        compatibility: compatibility.clone(), resource_estimate, local_dir: None, files_verified: false,
+        distribution_trust: DistributionTrustStatus::LocalUnverifiedImport, installed_at: None,
         badge_text: format!("Pinned MLX commit {} · Not yet installed", &commit_sha[..commit_sha.len().min(10)]), }; Ok(HfMlxInspection {
         repo_id, commit_sha, browser_url, gated, gated_notice: gated.then(|| HF_GATED_NOTICE.into()), license,
         mlx_metadata: Some(meta), artifact: Some(artifact), download_specs, missing_indexed_shards, compatibility, privacy_notice: HF_PRIVACY_NOTICE.into(), }) }
@@ -617,7 +659,13 @@ mod tests { use super::*; use axum::{Router, http::{HeaderMap, StatusCode, Uri},
         let gguf_path = tmp.path().join("demo-q4_k_m.gguf"); fs::write(&gguf_path, build_test_gguf("qwen3", 0)).unwrap();
         fs::write(tmp.path().join("mmproj-demo-f16.gguf"), b"fake-mmproj").unwrap();
         let art1 = inspect_local_gguf_file(&gguf_path, 32 * 1_073_741_824, Some(100 * 1_073_741_824)).unwrap(); assert_eq!(art1.compatibility, CompatibilityVerdict::Supported);
-        assert!(art1.files_verified && art1.has_mmproj_sibling); assert_eq!(art1.badge_text, PINNED_VERIFIED_BADGE);
+        assert!(art1.files_verified && art1.has_mmproj_sibling && all_required_files_hashed(&art1.files)); assert_eq!(art1.badge_text, PINNED_VERIFIED_BADGE);
+        assert_eq!(art1.distribution_trust, DistributionTrustStatus::LocalUnverifiedImport);
+        // Incomplete split GGUF (shard 2 missing) MUST NOT mark files_verified = true!
+        let split_dir = tmp.path().join("split"); fs::create_dir_all(&split_dir).unwrap();
+        let s1 = split_dir.join("demo-Q4_K_M-00001-of-00002.gguf"); fs::write(&s1, build_test_gguf("qwen3", 0)).unwrap();
+        let partial_split = inspect_local_gguf_file(&s1, 32 * 1_073_741_824, None).unwrap();
+        assert!(!partial_split.files_verified, "missing sibling shard must not set files_verified = true");
         assert_eq!(art1.resource_estimate.performance_status, "Not measured on this device"); assert!(art1.resource_estimate.min_ram_bytes < art1.resource_estimate.max_ram_bytes);
         // Pin two distinct artifacts side-by-side without overwriting
         let mut store = PinnedArtifactStore::open(tmp.path()); let p1 = ExecutionProfile::default_for_artifact(&art1, "b5200", "metal");

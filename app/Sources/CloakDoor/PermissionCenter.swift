@@ -36,6 +36,7 @@ public enum PermissionDuration: String, CaseIterable, Codable, Equatable, Hashab
 }
 
 public struct PermissionGrant: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public static let maxPurposeLength = 200
     public let id, appID: UUID; public let appName: String
     public var scopes: Set<AgentPermissionScope>; public var allowedProfileCategories: Set<AIProfileCategory>
     public var allowedFolders: [String]; public var allowedOutputFolder: String?
@@ -57,7 +58,7 @@ public struct PermissionGrant: Identifiable, Codable, Equatable, Hashable, Senda
         let out = allowedOutputFolder.map(LocalFolderRAGIndex.canonicalPath)
         self.allowedOutputFolder = (out?.isEmpty == false) ? out : nil
         self.inferenceBudgetMicroUSD = inferenceBudgetMicroUSD; self.inferenceSpentMicroUSD = inferenceSpentMicroUSD
-        let p = purpose?.trimmingCharacters(in: .whitespacesAndNewlines); self.purpose = (p?.isEmpty == false) ? p : nil
+        self.purpose = Self.clampedPurpose(purpose)
         self.duration = duration; self.createdAt = createdAt; self.revokedAt = revokedAt
         switch duration {
         case .once: self.expiresAt = expiresAt ?? createdAt.addingTimeInterval(300); self.remainingUses = remainingUses ?? 1
@@ -75,9 +76,16 @@ public struct PermissionGrant: Identifiable, Codable, Equatable, Hashable, Senda
         allowedOutputFolder = try c.decodeIfPresent(String.self, forKey: .allowedOutputFolder)
         inferenceBudgetMicroUSD = try c.decodeIfPresent(UInt64.self, forKey: .inferenceBudgetMicroUSD)
         inferenceSpentMicroUSD = try c.decodeIfPresent(UInt64.self, forKey: .inferenceSpentMicroUSD) ?? 0
-        purpose = try c.decodeIfPresent(String.self, forKey: .purpose); duration = try c.decode(PermissionDuration.self, forKey: .duration)
+        purpose = Self.clampedPurpose(try c.decodeIfPresent(String.self, forKey: .purpose)); duration = try c.decode(PermissionDuration.self, forKey: .duration)
         createdAt = try c.decode(Date.self, forKey: .createdAt); expiresAt = try c.decodeIfPresent(Date.self, forKey: .expiresAt)
         remainingUses = try c.decodeIfPresent(Int.self, forKey: .remainingUses); revokedAt = try c.decodeIfPresent(Date.self, forKey: .revokedAt)
+    }
+
+    public static func clampedPurpose(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let c = raw.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !c.isEmpty else { return nil }
+        return c.count > maxPurposeLength ? String(c.prefix(maxPurposeLength)) : c
     }
 
     public var remainingInferenceBudgetMicroUSD: UInt64? { inferenceBudgetMicroUSD.map { $0 > inferenceSpentMicroUSD ? ($0 - inferenceSpentMicroUSD) : 0 } }

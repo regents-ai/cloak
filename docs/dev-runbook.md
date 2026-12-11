@@ -4,7 +4,7 @@ This runbook covers the repository layout, build/test commands, quality/memory/f
 
 - Product overview & user guide: [README.md](../README.md)
 - Full `v0.10.6 Beta` architecture map: [docs/tech-stack.md](tech-stack.md)
-- Formal verification (`43` TLA+ models / `199` configs + `6` Z3 checks + `13` Lean 4 theorems): [formal/README.md](../formal/README.md)
+- Formal verification (`44` TLA+ models / `205` configs + `6` Z3 checks + `13` Lean 4 theorems): [formal/README.md](../formal/README.md)
 - Windows & Linux parity contract: [docs/windows-plan.md](windows-plan.md)
 - Product specification & gates: [docs/spec-v0.4.md](spec-v0.4.md) · [docs/plan.md](plan.md)
 - Release checklist & history: [docs/release.md](release.md)
@@ -24,7 +24,7 @@ This runbook covers the repository layout, build/test commands, quality/memory/f
 | `llama-worker/` | Native Metal `llama.cpp` worker (`cloak-rewriter-llama`, `mmap` + `q8_0` KV, macOS 15 BF16 guard) |
 | `nano-worker/` | Sandboxed `nanoattention` Zig+Metal speculative decoding worker (`cloak-worker-nano`) |
 | `rewriter-kit/` | Shared binary framed IPC protocol (`Frames`), multi-turn `Conversation`, and `<think>` `Reply` parser |
-| `formal/` | **43 Everystate TLA+ models (199 configs)**, JSONL conformance traces, **13 Lean 4 `CloakPPv2` theorems**, and **6 OpenShell Z3 containment checks** (`./formal/check.sh`) |
+| `formal/` | **44 Everystate TLA+ models (205 configs)**, JSONL conformance traces, **13 Lean 4 `CloakPPv2` theorems**, and **6 OpenShell Z3 containment checks** (`./formal/check.sh`) |
 | `reference/` | Pinned upstream sources (`sources.json`), model pins (`models.json`), `rewriter-contract.md`, `near-pins.json`, Pi sandbox wrapper, holdout fixtures |
 | `scripts/` | Build, gate, and staging scripts (`check_budgets.py`, `bench_memory.py`, `check_release_readiness.py`, `verify_prod_exclusion.py`, `build_cloak_ffi.sh`, `scripts/linux/*`, Stage 1–4 scripts) |
 | `tests/` | Functional host/guest isolation checks (`uv run --with pytest`) |
@@ -33,9 +33,9 @@ This runbook covers the repository layout, build/test commands, quality/memory/f
 ## Mandatory Gates (Run Before Pushing to `main`)
 
 ```bash
-python3 scripts/check_budgets.py          # BUDGET_GATE_OK (<= 254,000 total / <= 215,000 prod LOC; 43 TLA+ / 199 configs)
+python3 scripts/check_budgets.py          # BUDGET_GATE_OK (<= 254,000 total / <= 215,000 prod LOC; 44 TLA+ / 205 configs)
 python3 scripts/bench_memory.py --smoke   # 9/9 [OK] (incl. 2048 MiB VM boot / 512 MiB idle balloon floor)
-./formal/check.sh --require-prover        # EVERYSTATE_CLOAK_FORMAL_PASSED (43 TLA+ models / 199 configs + 6 Z3 checks)
+./formal/check.sh --require-prover        # EVERYSTATE_CLOAK_FORMAL_PASSED (44 TLA+ models / 205 configs + 6 Z3 checks)
 python3 scripts/check_release_readiness.py --ci  # CHANGELOG, release-notes & docs/formal count parity
 ```
 

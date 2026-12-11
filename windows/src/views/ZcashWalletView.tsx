@@ -201,7 +201,7 @@ export function ZcashWalletView({ platform: _p, onOpenPrivateCloud, onStartTor, 
       <Modal open={modal === "create" && createdSeed !== null} onClose={() => { setModal(null); setCreatedSeed(null); }} title="Back up your 24-word Zcash seed" subtitle="Write down all 24 words and your birthday height. Separate from EVM 12-word phrases and .cloakvault v1 exports.">
         {createdSeed && <div className="space-y-3 text-[0.8125rem]"><ZcashSeedGrid phrase={createdSeed.mnemonic24} /><p className="text-sec tabular-nums">Birthday height: {formatInt(createdSeed.birthdayHeight)} · Quantum-safe key (QSK): {createdSeed.useQsk ? "Enabled" : "Off"}</p><div className="flex flex-wrap items-center justify-between gap-2"><button type="button" disabled={op.isBusy("copy")} className="cloak-btn-secondary text-xs" onClick={() => copyZcash(createdSeed.mnemonic24, true, "Zcash seed")}>Copy (clears in 30s)</button><button type="button" className="cloak-btn-primary" onClick={() => { setModal(null); setCreatedSeed(null); }}>I wrote down all 24 words</button></div></div>}
       </Modal>
-      <Modal open={modal === "restore"} onClose={() => { if (!op.isBusy("restore")) closeModal(); }} title="Restore 24-word Zcash Wallet" subtitle="12-word EVM Private Funds phrases are never valid for Zcash.">
+      <Modal open={modal === "restore"} busy={op.isBusy("restore")} onClose={() => { if (!op.isBusy("restore")) closeModal(); }} title="Restore 24-word Zcash Wallet" subtitle="12-word EVM Private Funds phrases are never valid for Zcash.">
         <div className="space-y-3">
           <TechnicalErrorBanner error={op.error} />
           <FormRow label={`24-word BIP-39 Zcash seed (${restoreWords} / 24 words)`} actions={<button type="button" className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-sec hover:text-ink cursor-pointer" onClick={() => setShowRestorePhrase((v) => !v)}>{showRestorePhrase ? <EyeOff aria-hidden="true" className="h-3 w-3" /> : <Eye aria-hidden="true" className="h-3 w-3" />}{showRestorePhrase ? "Hide" : "Show"}</button>}>
@@ -213,7 +213,7 @@ export function ZcashWalletView({ platform: _p, onOpenPrivateCloud, onStartTor, 
           <ConfirmActionBar confirmLabel="Restore Zcash Wallet" busy={op.isBusy("restore")} disabled={restoreWords !== 24 || !birthdayCheck.ok} onCancel={() => { if (!op.isBusy("restore")) closeModal(); }} onConfirm={() => { if (!birthdayCheck.ok) return; runStatus("restore", () => zcashRpc<ZcashStatusDto>("restore", { mnemonic24: restoreForm.phrase, birthdayHeight: birthdayCheck.value, bip39Passphrase: restoreForm.bip39Pass || undefined, unlockPassphrase: unlockPass || undefined }), () => { setRestoreForm({ phrase: "", birthday: "", bip39Pass: "" }); setShowRestorePhrase(false); closeModal(); onAnnounce("Zcash wallet restored"); }); }} />
         </div>
       </Modal>
-      <Modal open={modal === "send"} onClose={() => { if (!sending && !preparing) { closeModal(); setReview(null); } }} title={review ? "Review Exact Zcash Send" : "Send Zcash (ZEC)"} subtitle={review ? "Verify every field before owner confirmation." : `Available: ${formatZatoshis(status.balances?.availableZatoshis)} · Route: ${tBadge.label}`}>
+      <Modal open={modal === "send"} busy={sending || preparing} editing={Boolean(review)} onClose={() => { if (!sending && !preparing) { closeModal(); setReview(null); } }} title={review ? "Review Exact Zcash Send" : "Send Zcash (ZEC)"} subtitle={review ? "Verify every field before owner confirmation." : `Available: ${formatZatoshis(status.balances?.availableZatoshis)} · Route: ${tBadge.label}`}>
         <div className="space-y-3 text-[0.8125rem]">
           <TechnicalErrorBanner error={op.error} />
           {review ? <>
@@ -231,7 +231,7 @@ export function ZcashWalletView({ platform: _p, onOpenPrivateCloud, onStartTor, 
           </>}
         </div>
       </Modal>
-      <Modal open={modal === "endpoint"} onClose={() => { if (!op.isBusy("endpoint")) closeModal(); }} title="Zcash lightwalletd / Zaino Server" subtitle="Single-endpoint isolation: :443, :9067, or validated custom TLS port ≥1024.">
+      <Modal open={modal === "endpoint"} busy={op.isBusy("endpoint")} onClose={() => { if (!op.isBusy("endpoint")) closeModal(); }} title="Zcash lightwalletd / Zaino Server" subtitle="Single-endpoint isolation: :443, :9067, or validated custom TLS port ≥1024.">
         <div className="space-y-3">
           <TechnicalErrorBanner error={op.error} />
           <div className="flex flex-wrap gap-2 text-xs">
@@ -248,7 +248,7 @@ export function ZcashWalletView({ platform: _p, onOpenPrivateCloud, onStartTor, 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1"><span className="text-[0.71875rem] text-sec">Full guide: <code>docs/zcash-wallet.md</code></span><button type="button" className="cloak-btn-primary" onClick={closeModal}>Done</button></div>
         </div>
       </Modal>
-      <Modal open={modal === "forget"} onClose={() => { if (!op.isBusy("forget")) closeModal(); }} title="Forget Zcash Wallet?" maxWidth="max-w-md">
+      <Modal open={modal === "forget"} busy={op.isBusy("forget")} onClose={() => { if (!op.isBusy("forget")) closeModal(); }} title="Forget Zcash Wallet?" maxWidth="max-w-md">
         <div className="space-y-4 text-[0.8125rem]"><TechnicalErrorBanner error={op.error} /><p className="text-sec">Removes the local Zcash SQLCipher database and sealed seed/DB key for {status.network}. EVM wallets are unaffected.</p><div className="flex flex-wrap justify-end gap-2"><button type="button" disabled={op.isBusy("forget")} className="cloak-btn-secondary" onClick={closeModal}>Cancel</button><HoldToConfirmButton disabled={txLocked} className="cloak-btn-danger" onConfirm={() => runStatus("forget", () => zcashRpc<ZcashStatusDto>("forget"), () => { closeModal(); setRevealedSeed(null); clearSensitiveClipboard(); })} holdingLabel="Keep holding…">Hold to Forget Zcash</HoldToConfirmButton></div></div>
       </Modal>
     </div>

@@ -28,6 +28,9 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
     public var doorModelOverride, localNotes: String
     public var createdAt, updatedAt: Date
 
+    public static let nameLimit = 120
+    public static let doorModelOverrideLimit = 160
+    public static let privateTermsLimit = 4_000
     public static let localNotesLimit = 1_500
 
     public init(
@@ -35,10 +38,10 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
         route: RoutePreference = .keepCurrent, doorModelOverride: String = "", localNotes: String = "",
         createdAt: Date = .now, updatedAt: Date = .now
     ) {
-        self.id = id; self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = id; self.name = Self.trimmedClamped(name, limit: Self.nameLimit)
         self.approvedFolders = Self.deduplicatedPaths(approvedFolders)
-        self.privateTerms = privateTerms.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.route = route; self.doorModelOverride = doorModelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.privateTerms = Self.trimmedClamped(privateTerms, limit: Self.privateTermsLimit)
+        self.route = route; self.doorModelOverride = Self.trimmedClamped(doorModelOverride, limit: Self.doorModelOverrideLimit)
         self.localNotes = Self.clampedNotes(localNotes); self.createdAt = createdAt; self.updatedAt = updatedAt
     }
 
@@ -55,16 +58,23 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
     public var summaryParts: [String] {
         var parts: [String] = []
         if route != .keepCurrent { parts.append(route.shortTitle) }
-        if !approvedFolders.isEmpty { parts.append(approvedFolders.count == 1 ? "1 folder" : "\(approvedFolders.count) folders") }
+        if !approvedFolders.isEmpty { parts.append(approvedFolders.count == 1 ? "1 folder" : "\(approvedFolders.count.formatted()) folders") }
         let terms = parsedPrivateTerms.count
-        if terms > 0 { parts.append(terms == 1 ? "1 shielded term" : "\(terms) shielded terms") }
+        if terms > 0 { parts.append(terms == 1 ? "1 shielded term" : "\(terms.formatted()) shielded terms") }
         if !localNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append("Local notes") }
         return parts
     }
 
+    public static func clampLength(_ text: String, limit: Int) -> String {
+        text.count > limit ? String(text.prefix(limit)) : text
+    }
+
+    public static func trimmedClamped(_ text: String, limit: Int) -> String {
+        clampLength(text.trimmingCharacters(in: .whitespacesAndNewlines), limit: limit)
+    }
+
     public static func clampedNotes(_ text: String) -> String {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.count > localNotesLimit ? String(t.prefix(localNotesLimit)) : t
+        trimmedClamped(text, limit: localNotesLimit)
     }
 
     public static func deduplicatedPaths(_ paths: [String]) -> [String] {

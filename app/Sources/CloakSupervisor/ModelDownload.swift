@@ -25,6 +25,7 @@ public final class ModelDownload {
     public let model: Manifest.Model; public let rewords: Bool; public let fits: Bool; public let total: Int; public let hosts: [String]
     static let diskSpare = 1 << 30
     @ObservationIgnored public var onWillStart: (@MainActor () -> Void)?
+    @ObservationIgnored public var policyProvider: (@MainActor () -> (profileRaw: String, offlineSessionEnforced: Bool))?
     @ObservationIgnored var fetchOverride: (@MainActor (Manifest.Model.File) async throws -> Void)?
     @ObservationIgnored private let files: [Manifest.Model.File]; @ObservationIgnored private let folder: URL
     private static let waits: [Duration] = [.seconds(2), .seconds(4), .seconds(8)]; private static let speedWindow = Duration.seconds(5)
@@ -201,16 +202,18 @@ public final class ModelDownload {
 
     private func fetchViaFFI(_ file: Manifest.Model.File) async throws {
         struct FFile: Encodable { let path, remotePath, sourceRepo, sourceRevision, sha256: String; let size: UInt64 }
-        struct SReq: Encodable { let modelsDir, modelId: String; let files: [FFile]; let baseUrl: String; let reuseRoots: [String] }
+        struct SReq: Encodable { let modelsDir, modelId: String; let files: [FFile]; let baseUrl: String; let reuseRoots: [String]; let securityProfile: String?; let offlineSessionEnforced: Bool }
         struct TReq: Encodable { let taskId: String }; struct SRes: Decodable { let taskId: String }
         struct PRes: Decodable { struct P: Decodable { let fileBytesDownloaded: UInt64 }; let status: String; let progress: P?; let error: String? }
         let p = Self.parseHFFileURL(file.url, fallbackPath: file.path)
+        let pol = policyProvider?()
         let startRes: SRes
         do {
             startRes = try CloakFFI.invoke("models.download_start", params: SReq(
                 modelsDir: folder.deletingLastPathComponent().path, modelId: model.name,
                 files: [FFile(path: file.path, remotePath: p.remotePath, sourceRepo: p.repo, sourceRevision: p.revision, sha256: file.sha256, size: UInt64(max(0, file.size)))],
-                baseUrl: p.baseURL, reuseRoots: LocalWeightCacheReuse.defaultSearchRoots().map(\.path)))
+                baseUrl: p.baseURL, reuseRoots: LocalWeightCacheReuse.defaultSearchRoots().map(\.path),
+                securityProfile: pol?.profileRaw, offlineSessionEnforced: pol?.offlineSessionEnforced ?? false))
         } catch { throw Fault.problem(.other(error.localizedDescription)) }
         let tid = startRes.taskId
         activeTaskID = tid

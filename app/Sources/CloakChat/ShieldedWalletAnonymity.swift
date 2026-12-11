@@ -396,7 +396,8 @@ public enum ShieldedPoolAdvisor {
         let totalNeeded = legs.count + extraLegs
         let schedStr = ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: scheduled).stringValue, maxFractionDigits: dp)
         let remStr = ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: rem).stringValue, maxFractionDigits: dp)
-        let truncNote = extraLegs > 0 ? "Showing first \(legs.count) legs (\(schedStr) \(sym)) of \(totalNeeded.formatted()) total legs (~\((totalNeeded + 7) / 8) cycles). Repeat across spaced cycles instead of leaving \(remStr) \(sym) unshielded." : nil
+        let cycles = (totalNeeded + 7) / 8
+        let truncNote = extraLegs > 0 ? "Showing first \(legs.count) legs (\(schedStr) \(sym)) of \(totalNeeded.formatted()) total legs (~\(cycles.formatted()) cycles). Repeat across spaced cycles instead of leaving \(remStr) \(sym) unshielded." : nil
         return OfflinePrivacySchedule(tokenSymbol: sym, legs: legs, remainderText: tailRem > eps ? "\(ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: tailRem).stringValue, maxFractionDigits: dp)) \(sym)" : nil, totalWaitHours: totalWait, totalLegsNeeded: totalNeeded, truncatedCyclesNote: truncNote)
     }
 
