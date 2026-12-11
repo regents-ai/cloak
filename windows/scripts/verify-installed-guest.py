@@ -55,35 +55,15 @@ def skip_tour(window, first_screen_button):
     raise RuntimeError("Cloak's first screen did not appear")
 
 
-def open_cloud_provider(window, name, ready_pattern):
-    """Opens a Cloud AI provider from the grouped provider dropdown."""
+def open_cloud_provider(window, name):
+    """Picks a Cloud AI provider as a keyboard user does: focus the dropdown and type the start of its name.
+
+    Typed keys reach the page as real key presses, so the app hears the change on every Windows release.
+    Every provider's first word is unique in the list.
+    """
     from pywinauto import keyboard
-    picker = control(window, "ComboBox", "Cloud AI provider", timeout=60)
-    picker.set_focus()
-    try:
-        picker.select(name)
-        status_text(window, ready_pattern, 20)
-        return
-    except Exception:
-        pass
-    try:
-        if picker.selected_text() == name:
-            return
-    except Exception:
-        pass
-    picker.set_focus()
-    keyboard.send_keys("{DOWN}")
-    try:
-        status_text(window, ready_pattern, 15)
-        return
-    except Exception:
-        pass
-    picker.set_focus()
-    keyboard.send_keys("%{DOWN}")
-    try:
-        control(window, "ListItem", name, timeout=5).invoke()
-    except Exception:
-        keyboard.send_keys("{DOWN}{ENTER}")
+    control(window, "ComboBox", "Cloud AI provider", timeout=60).set_focus()
+    keyboard.send_keys(name.split()[0].lower(), pause=0.05, vk_packet=False)
 
 
 def status_text(window, pattern, timeout):
@@ -139,7 +119,7 @@ def verify(executable, output):
             raise RuntimeError("The welcome tour did not open on the first launch")
         button(window, "Cloud AI").invoke()
         stopped_pattern = re.escape(STOPPED)
-        open_cloud_provider(window, "Anon Inference", stopped_pattern)
+        open_cloud_provider(window, "Anon Inference")
         status_text(window, stopped_pattern, 60)
         start = button(window, "Start Sealed VM")
         receipt["startClickedAtUtc"] = utc_now()

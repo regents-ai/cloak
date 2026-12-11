@@ -166,6 +166,8 @@ module.exports = { openArchive, sourceFiles, checkSourceHashes, treeHashes, chec
 
 async function qualifyRecipePolicy(page, record) {
   const button = name => page.getByRole("button", {name, exact:true});
+  // The Settings page can show its own "Settings" link, so the rail button is found by its place.
+  const openSettings = () => page.locator("aside[aria-label='Primary navigation']").getByRole("button", {name:"Settings", exact:true}).click();
   const brief = "Find annual renewal dates for example@example.test.";
   const review = () => button("Review outgoing message").click();
   async function openBrief() {
@@ -178,7 +180,7 @@ async function qualifyRecipePolicy(page, record) {
     await page.getByLabel("Recipe brief", { exact: true }).fill(brief);
   }
   for (const mode of ["Local PC only", "zkAPI only"]) {
-    await button("Settings").click();
+    await openSettings();
     await page.getByRole("radio", {name:mode, exact:true}).click();
     await openBrief();
     await review();
@@ -186,7 +188,7 @@ async function qualifyRecipePolicy(page, record) {
     assert.equal(await button("Send reviewed message").count(),0);
   }
   record("Both restricted privacy modes blocked cloud recipe drafting before send");
-  await button("Settings").click();
+  await openSettings();
   await page.getByRole("radio", {name:"Cloud allowed",exact:true}).click();
   await button("Connected Apps").click();
   await page.getByLabel("Default route for Connected Apps").selectOption("local");
