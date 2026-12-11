@@ -13,8 +13,8 @@
 
 ![Regents Cloak](docs/media/cloak-hero.jpg)
 
-> **Release & audit status (`0.10.7 Beta`, build `743`):**
-> - **macOS (`0.10.7-743` — live):** Signed, Apple-notarized, and stapled `.dmg` (~95 MB base download with 5 Apple-notarized/SHA-256-pinned on-demand runtime packs including Zcash Testnet Beta) published on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), Sparkle auto-update (`appcast.xml` with LZMA deltas), and Homebrew.
+> **Release & audit status (`0.10.8 Beta`, build `774`):**
+> - **macOS (`0.10.8-774` — live):** Signed, Apple-notarized, and stapled `.dmg` (~95 MB base download with 5 Apple-notarized/SHA-256-pinned on-demand runtime packs including Zcash Testnet Beta) published on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), Sparkle auto-update (`appcast.xml` with LZMA deltas), and Homebrew.
 > - **Windows & Linux (`0.10.7 Beta` — prerelease track):** Shared Rust core + Tauri v2 shells (`windows/`), Windows Hyper-V `amd64` guest (`windows-0.10.7-beta.1`), and Linux `.deb`/`.rpm`/`.AppImage` (`linux-0.10.7-beta.1`, `glibc <= 2.39`, `bubblewrap`/Landlock, `systemd --user`) publish in lockstep with macOS without displacing the macOS `Latest` Sparkle feed.
 > - **Security & beta notice:** Regents Cloak is **beta software** and has not yet undergone an independent third-party security audit. Formal verification (`formal/`) runs **44 Everystate TLA+ models (205 configs)**, **6 decisive OpenShell Z3 containment checks**, and **13 Lean 4 `CloakPPv2` theorems (`0` `sorryAx`)** during development/CI (not at runtime and not a substitute for an external audit). Keep wallet balances small, back up or withdraw funds before wiping your machine, and read [Wallet Security, Recovery & 30-Day zkAPI Limit](docs/wallet-security.md) ([web copy](https://regents.sh/docs/cloak/wallets)).
 
@@ -28,7 +28,7 @@
 brew install --cask regents-ai/tap/regents-cloak
 ```
 
-**Or download the DMG directly:** grab `Regents-Cloak-0.10.7-743.dmg` (~95 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
+**Or download the DMG directly:** grab `Regents-Cloak-0.10.8-774.dmg` (~95 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
 
 **Five SHA-256-pinned on-demand runtime packs** (4 core + Apple-notarized **Zcash Testnet Beta**) download only when needed — with full clickable GitHub source URLs shown inline — and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
 
