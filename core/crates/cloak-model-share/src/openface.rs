@@ -84,8 +84,43 @@ pub struct OpenFaceSecurityAudit {
     pub has_pickle_files: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pickle_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_python_code: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub python_files: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+}
+
+impl OpenFaceSecurityAudit {
+    /// Audits a locally packed file set by upstream `AuditSecurity`'s rule (`pkg/manifest/manifest.go`,
+    /// openface-ai/openface @ 288572384da8): pickle files (`audit_pickle_paths`) and Python code
+    /// (`.py`, `.pyc`, `.pyo`), extensions compared case-insensitively, both lists sorted.
+    pub fn for_local_paths<'a>(paths: impl IntoIterator<Item = &'a str> + Clone) -> Self {
+        let pickle_files = audit_pickle_paths(paths.clone());
+        let mut python_files: Vec<String> = paths.into_iter()
+            .filter(|p| {
+                let lower = p.to_ascii_lowercase();
+                [".py", ".pyc", ".pyo"].iter().any(|ext| lower.ends_with(ext))
+            })
+            .map(str::to_string)
+            .collect();
+        python_files.sort();
+        let status = match (pickle_files.is_empty(), python_files.is_empty()) {
+            (false, false) => "caution_pickle_and_code",
+            (false, true) => "caution_pickle",
+            (true, false) => "caution_python_code",
+            (true, true) => "safe",
+        };
+        Self {
+            status: status.into(),
+            has_pickle_files: !pickle_files.is_empty(),
+            pickle_files,
+            has_python_code: !python_files.is_empty(),
+            python_files,
+            notes: "Local audit".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +173,7 @@ pub struct OpenFaceManifest {
 }
 
 fn is_zero_i64(v: &i64) -> bool { *v == 0 }
+fn is_false(v: &bool) -> bool { !*v }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenFaceCatalogEntry {
@@ -181,8 +217,10 @@ pub struct OpenFaceAuditedItem {
     pub tracker_leechers: u64,
     pub health: String,
     pub has_torrent_blob: bool,
-    /// Independently verified local Ed25519 witness signature count (never trusts remote count).
+    /// Approved witnesses whose Ed25519 signature verified locally (never trusts the mirror's count).
     pub locally_verified_witnesses: usize,
+    /// Unique keys with a locally valid Ed25519 signature, approved as witnesses or not.
+    pub valid_signature_count: usize,
     pub trust_badge: TrustBadge,
     pub pickle_warning_files: Vec<String>,
     pub seeding_eligible: bool,
@@ -245,15 +283,18 @@ pub fn validate_openface_mirror_url(raw: Option<&str>) -> Result<String, OpenFac
     Ok(trimmed.trim_end_matches('/').to_string())
 }
 
-/// Reproduces Go `json.Marshal` HTML escaping (`<`, `>`, `&` -> `\u003c`, `\u003e`, `\u0026`)
-/// used by `openface/pkg/manifest/manifest.go::CanonicalDigest()`.
-fn go_html_escape_json(raw: &str) -> String {
+/// Applies the escaping Go `json.Marshal` adds over serde_json output (`<`, `>`, `&`, U+2028 and
+/// U+2029 -> `\u003c`, `\u003e`, `\u0026`, `\u2028`, `\u2029`), as signed by
+/// `openface/pkg/manifest/manifest.go::CanonicalDigest()`.
+fn go_json_marshal_escape(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 32);
     for ch in raw.chars() {
         match ch {
             '<' => out.push_str("\\u003c"),
             '>' => out.push_str("\\u003e"),
             '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
             c => out.push(c),
         }
     }
@@ -329,7 +370,7 @@ pub fn canonical_openface_manifest_digest(manifest: &OpenFaceManifest) -> Result
         created_at: truncated_ts,
     };
     let json = serde_json::to_string(&payload).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-    let escaped = go_html_escape_json(&json);
+    let escaped = go_json_marshal_escape(&json);
     let digest = Sha256::digest(escaped.as_bytes());
     let mut out = [0u8; 32];
     out.copy_from_slice(&digest);
@@ -347,21 +388,55 @@ pub fn verify_openface_attestation(manifest: &OpenFaceManifest, att: &OpenFaceAt
     UnparsedPublicKey::new(&ED25519, &pub_bytes).verify(&digest, &sig_bytes).is_ok()
 }
 
-/// Counts unique Ed25519 witness public keys with valid signatures over `manifest`.
-pub fn verified_openface_witness_count(manifest: &OpenFaceManifest) -> usize {
-    let mut seen = std::collections::BTreeSet::new();
+/// Upstream `DefaultTrustedWitnessKeys` (`pkg/manifest/witness.go`, openface-ai/openface @
+/// 288572384da83aba39640b539aba6b6def189008), trusted only for the official gateway.
+const OFFICIAL_OPENFACE_WITNESS_KEYS: &[&str] = &[
+    // openface-epyc-datasets (primary witness)
+    "1040fc46439a75614f4efeda20008ee3774a859080b1646e64fa0580fd636e71",
+    // openface-witness-1 (Helsinki witness)
+    "61c4c7ba48d414f6a3b191271d2e08e8ab2bfb9a7b22bc3e12c047838c0c0837",
+];
+
+/// Witness keys approved for `mirror_url`: the pinned upstream keys when it is the official
+/// `https://` gateway (`openface.co` or a subdomain, upstream `IsOfficialGatewayURL`), else none.
+pub fn approved_openface_witness_keys(mirror_url: &str) -> &'static [&'static str] {
+    let official = Url::parse(mirror_url.trim()).is_ok_and(|u| {
+        u.scheme() == "https" && u.host_str().is_some_and(|host| {
+            let host = host.to_ascii_lowercase();
+            host == "openface.co" || host.ends_with(".openface.co")
+        })
+    });
+    if official { OFFICIAL_OPENFACE_WITNESS_KEYS } else { &[] }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OpenFaceWitnessCounts {
+    /// Unique keys whose Ed25519 signature over the canonical digest verified.
+    pub valid_signatures: usize,
+    /// Those of `valid_signatures` whose key is an approved witness.
+    pub trusted_witnesses: usize,
+}
+
+/// Counts unique valid signers over `manifest` and how many are in `approved_keys`. A manifest of
+/// any other schema version never verifies.
+pub fn count_openface_witnesses(manifest: &OpenFaceManifest, approved_keys: &[&str]) -> OpenFaceWitnessCounts {
+    if manifest.schema_version != OPENFACE_SCHEMA_VERSION { return OpenFaceWitnessCounts::default(); }
+    let mut valid = std::collections::BTreeSet::new();
     for att in &manifest.attestations {
-        let key = att.public_key_hex.to_ascii_lowercase();
-        if !seen.contains(&key) && verify_openface_attestation(manifest, att) {
-            seen.insert(key);
+        let key = att.public_key_hex.trim().to_ascii_lowercase();
+        if !valid.contains(&key) && verify_openface_attestation(manifest, att) {
+            valid.insert(key);
         }
     }
-    seen.len()
+    let trusted_witnesses = valid.iter()
+        .filter(|key| approved_keys.iter().any(|approved| approved.trim().eq_ignore_ascii_case(key)))
+        .count();
+    OpenFaceWitnessCounts { valid_signatures: valid.len(), trusted_witnesses }
 }
 
 pub fn audit_openface_entry(mirror_url: &str, entry: &OpenFaceCatalogEntry) -> OpenFaceAuditedItem {
     let m = &entry.manifest;
-    let locally_verified_witnesses = verified_openface_witness_count(m);
+    let witnesses = count_openface_witnesses(m, approved_openface_witness_keys(mirror_url));
     let pickle_warning_files = audit_pickle_paths(m.files.iter().map(|f| f.path.as_str()));
     let raw_lic = m.license.trim();
     let license = (!raw_lic.is_empty()).then(|| raw_lic.to_string());
@@ -381,7 +456,7 @@ pub fn audit_openface_entry(mirror_url: &str, entry: &OpenFaceCatalogEntry) -> O
         .collect();
     fmts.sort();
     fmts.dedup();
-    let trust_badge = if locally_verified_witnesses > 0 {
+    let trust_badge = if witnesses.trusted_witnesses > 0 {
         TrustBadge::OpenFaceWitnessAttested
     } else {
         TrustBadge::UnknownExternalInspectOnly
@@ -404,7 +479,8 @@ pub fn audit_openface_entry(mirror_url: &str, entry: &OpenFaceCatalogEntry) -> O
         tracker_leechers: entry.tracker_leechers,
         health: entry.health.clone(),
         has_torrent_blob: entry.has_torrent_blob,
-        locally_verified_witnesses,
+        locally_verified_witnesses: witnesses.trusted_witnesses,
+        valid_signature_count: witnesses.valid_signatures,
         trust_badge,
         pickle_warning_files,
         seeding_eligible,
@@ -460,7 +536,7 @@ pub async fn fetch_openface_browse(
     let mut url = Url::parse(&format!("{mirror}/api/v1/repos")).map_err(|e| OpenFaceError::InvalidMirror(e.to_string()))?;
     {
         let mut qp = url.query_pairs_mut();
-        qp.append_pair("verified_only", "true");
+        qp.append_pair("verified", "true");
         let rtype = query.repo_type.as_deref().unwrap_or("model");
         if !rtype.is_empty() && rtype != "all" { qp.append_pair("type", rtype); }
         if !query.query.trim().is_empty() { qp.append_pair("q", query.query.trim()); }
@@ -813,6 +889,18 @@ fn encode_file_tree(out: &mut Vec<u8>, map: &BTreeMap<String, FileTreeNode>) {
     out.push(b'e');
 }
 
+/// BEP-47 pad length after each file of `sizes` (pack order), mirroring upstream `pkg/torrentpack/pack.go`
+/// (openface-ai/openface @ 288572384da8): a file off the piece boundary is padded only when a later
+/// file is non-empty. Zero-length files are never padded. A padded file's final v1 piece is zero-filled.
+fn bep47_pad_lengths(sizes: &[u64], piece_length: u64) -> Vec<u64> {
+    let last_non_empty = sizes.iter().rposition(|&size| size > 0);
+    sizes.iter().enumerate().map(|(idx, &size)| {
+        let has_later_non_empty = last_non_empty.is_some_and(|last| idx < last);
+        let rem = size % piece_length;
+        if has_later_non_empty && rem != 0 { piece_length - rem } else { 0 }
+    }).collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct PackedOpenFaceHybrid {
     pub name: String,
@@ -849,13 +937,11 @@ pub fn pack_openface_hybrid_bytes(
     let mut v1_pieces = Vec::new();
     let mut v1_files_enc = vec![b'l'];
     let mut out_files = Vec::with_capacity(sorted.len());
+    let sizes: Vec<u64> = sorted.iter().map(|(_, d)| d.len() as u64).collect();
 
-    for (idx, (rel, data)) in sorted.iter().enumerate() {
+    for ((rel, data), pad_len) in sorted.iter().zip(bep47_pad_lengths(&sizes, piece_length)) {
         validate_safe_relative_path(rel).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-        let is_last = idx + 1 == sorted.len();
         let len = data.len() as u64;
-        let rem = len % piece_length;
-        let pad_len = if !is_last && len > 0 && rem != 0 { piece_length - rem } else { 0 };
         let FileHashOutput { sha256_hex, pieces_root: root, piece_layer: layer, v1_pieces: f_v1 } = hash_file_bep52_and_v1(data, piece_length, pad_len > 0);
         v1_pieces.extend_from_slice(&f_v1);
         if let (Some(r), Some(l)) = (root, layer) { piece_layers.insert(r, l); }
@@ -1053,13 +1139,15 @@ pub fn pack_openface_hybrid_files(
     let mut v1_files_enc = vec![b'l'];
     let mut out_files = Vec::with_capacity(sorted.len());
     let mut actual_total: u64 = 0;
+    let sizes: Vec<u64> = sorted.iter()
+        .map(|(_, path, _)| fs::metadata(path).map(|m| m.len()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| OpenFaceError::Io(e.to_string()))?;
+    let pad_lens = bep47_pad_lengths(&sizes, piece_length);
 
     for (idx, (rel, path, _)) in sorted.iter().enumerate() {
         validate_safe_relative_path(rel).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-        let is_last = idx + 1 == sorted.len();
-        let meta_len = fs::metadata(path).map_err(|e| OpenFaceError::Io(e.to_string()))?.len();
-        let rem = meta_len % piece_length;
-        let pad_len = if !is_last && meta_len > 0 && rem != 0 { piece_length - rem } else { 0 };
+        let (meta_len, pad_len) = (sizes[idx], pad_lens[idx]);
         let (len, FileHashOutput { sha256_hex, pieces_root: root, piece_layer: layer, v1_pieces: f_v1 }) =
             hash_file_streaming(path, piece_length, pad_len > 0)?;
         if len != meta_len {
@@ -1157,8 +1245,21 @@ pub fn pack_openface_hybrid_files(
     })
 }
 
-/// Collects regular file paths and sizes from a local model directory safely (zero bulk RAM reads, `SM-10`;
-/// skips `.git`, `.DS_Store`, `.huggingface`, and OpenFace/ModelTorrent sidecar files).
+/// Mirrors upstream `shouldExcludePath` (`pkg/torrentpack/pack.go`, openface-ai/openface @ 288572384da8)
+/// for `norm_path`, relative to the packed directory with `/` separators: the root `.git`, `.huggingface`
+/// and `.no_exist` trees, plus any entry whose name is a listed name or ends with a listed suffix.
+fn should_exclude_from_pack(norm_path: &str) -> bool {
+    const ROOT_DIRS: [&str; 3] = [".git", ".huggingface", ".no_exist"];
+    const NAMES: [&str; 3] = [".DS_Store", "Thumbs.db", "openface.manifest.v1.json"];
+    const SUFFIXES: [&str; 6] = [".tmp", ".part", ".incomplete", ".lock", ".metadata", ".openface.torrent"];
+    let base = norm_path.rsplit_once('/').map_or(norm_path, |(_, name)| name);
+    ROOT_DIRS.iter().any(|dir| norm_path.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+        || NAMES.contains(&base)
+        || SUFFIXES.iter().any(|suffix| base.ends_with(suffix))
+}
+
+/// Collects regular file paths and sizes from a local model directory safely (zero bulk RAM reads, `SM-10`),
+/// skipping exactly what upstream excludes (`should_exclude_from_pack`).
 pub fn collect_local_dir_for_packing(dir: &Path) -> Result<Vec<(String, PathBuf, u64)>, OpenFaceError> {
     let mut out = Vec::new();
     let mut visited = std::collections::BTreeSet::new();
@@ -1172,13 +1273,7 @@ pub fn collect_local_dir_for_packing(dir: &Path) -> Result<Vec<(String, PathBuf,
             let path = ent.path();
             let rel = path.strip_prefix(root).map_err(|e| OpenFaceError::Io(e.to_string()))?
                 .to_string_lossy().replace('\\', "/");
-            if rel.starts_with(".git/") || rel == ".git" || rel.starts_with(".huggingface/")
-                || rel.ends_with(".DS_Store") || rel.ends_with(".tmp") || rel.ends_with(".part")
-                || rel == "openface.manifest.v1.json" || rel.ends_with(".openface.torrent")
-                || rel == "modeltorrent.json"
-            {
-                continue;
-            }
+            if should_exclude_from_pack(&rel) { continue; }
             let meta = fs::metadata(&path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
             if meta.is_dir() {
                 walk(root, &path, visited, out)?;
@@ -1230,28 +1325,153 @@ mod tests {
       "created_at":"2026-12-11T05:39:01Z"
     }"#;
 
+    fn catalog_entry(manifest: OpenFaceManifest) -> OpenFaceCatalogEntry {
+        OpenFaceCatalogEntry {
+            manifest, seeder_count: 3, tracker_seeders: 3, tracker_leechers: 0,
+            health: "vulnerable".into(), verified_witnesses: 1, has_torrent_blob: true,
+        }
+    }
+
     #[test]
     fn verifies_real_openface_ed25519_witness_signature_and_rejects_tamper() {
         let mut manifest: OpenFaceManifest = serde_json::from_str(LIVE_MIRAGE_MANIFEST_JSON).unwrap();
-        assert_eq!(verified_openface_witness_count(&manifest), 1, "must match Go OpenFace CanonicalDigest byte-for-byte");
-        let entry = OpenFaceCatalogEntry {
-            manifest: manifest.clone(), seeder_count: 3, tracker_seeders: 3, tracker_leechers: 0,
-            health: "vulnerable".into(), verified_witnesses: 1, has_torrent_blob: true,
-        };
+        let official = approved_openface_witness_keys(DEFAULT_OPENFACE_MIRROR);
+        assert_eq!(
+            count_openface_witnesses(&manifest, official),
+            OpenFaceWitnessCounts { valid_signatures: 1, trusted_witnesses: 1 },
+            "must match Go OpenFace CanonicalDigest byte-for-byte"
+        );
+        let entry = catalog_entry(manifest.clone());
         let audited = audit_openface_entry(DEFAULT_OPENFACE_MIRROR, &entry);
+        assert_eq!((audited.valid_signature_count, audited.locally_verified_witnesses), (1, 1));
         assert_eq!(audited.trust_badge, TrustBadge::OpenFaceWitnessAttested);
         assert!(audited.seeding_eligible);
         assert!(audited.pickle_warning_files.is_empty());
 
         // Tampering any signed field invalidates Ed25519 verification immediately.
         manifest.total_size_bytes += 1;
-        assert_eq!(verified_openface_witness_count(&manifest), 0);
+        assert_eq!(count_openface_witnesses(&manifest, official), OpenFaceWitnessCounts::default());
 
         // License `other` fails closed for seeding.
         let mut restricted = entry.clone();
         restricted.manifest.license = "other".into();
         let restricted_audit = audit_openface_entry(DEFAULT_OPENFACE_MIRROR, &restricted);
         assert!(!restricted_audit.seeding_eligible);
+    }
+
+    #[test]
+    fn genuine_witness_is_not_trusted_through_a_non_official_mirror() {
+        let manifest: OpenFaceManifest = serde_json::from_str(LIVE_MIRAGE_MANIFEST_JSON).unwrap();
+        let audited = audit_openface_entry("https://mirror.example.org", &catalog_entry(manifest));
+        assert_eq!((audited.valid_signature_count, audited.locally_verified_witnesses), (1, 0));
+        assert_eq!(audited.trust_badge, TrustBadge::UnknownExternalInspectOnly);
+
+        assert_eq!(approved_openface_witness_keys("https://mirror.OpenFace.co/"), OFFICIAL_OPENFACE_WITNESS_KEYS);
+        for other in ["http://openface.co", "https://openface.co.example.org", "https://notopenface.co", "openface.co"] {
+            assert!(approved_openface_witness_keys(other).is_empty(), "{other}");
+        }
+    }
+
+    #[test]
+    fn signature_by_an_unapproved_key_never_attests() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let key = Ed25519KeyPair::from_seed_unchecked(&[7u8; 32]).unwrap();
+        let sign = |mut manifest: OpenFaceManifest| {
+            let digest = canonical_openface_manifest_digest(&manifest).unwrap();
+            manifest.attestations = vec![OpenFaceAttestation {
+                witness_id: "openface-epyc-datasets".into(),
+                public_key_hex: hex::encode(key.public_key().as_ref()),
+                signature_hex: hex::encode(key.sign(&digest).as_ref()),
+                signed_at: manifest.created_at,
+            }];
+            manifest
+        };
+        let forged = sign(serde_json::from_str(LIVE_MIRAGE_MANIFEST_JSON).unwrap());
+        let audited = audit_openface_entry(DEFAULT_OPENFACE_MIRROR, &catalog_entry(forged.clone()));
+        assert_eq!((audited.valid_signature_count, audited.locally_verified_witnesses), (1, 0));
+        assert_eq!(audited.trust_badge, TrustBadge::UnknownExternalInspectOnly);
+
+        // A validly signed manifest of an unknown schema version counts nothing at all.
+        let other_schema = sign(OpenFaceManifest { schema_version: "openface.manifest.v2".into(), ..forged });
+        assert_eq!(count_openface_witnesses(&other_schema, &[]), OpenFaceWitnessCounts::default());
+    }
+
+    #[test]
+    fn security_audit_statuses_and_python_fields_are_signed_in_upstream_order() {
+        let cases: [(&[&str], &str); 4] = [
+            (&["config.json", "model.safetensors"], "safe"),
+            (&["w.BIN", "a.pt"], "caution_pickle"),
+            (&["tok.py", "B.PYC"], "caution_python_code"),
+            (&["src/x.pyo", "model.bin", "a.Py"], "caution_pickle_and_code"),
+        ];
+        let audits = cases.map(|(paths, status)| {
+            let audit = OpenFaceSecurityAudit::for_local_paths(paths.iter().copied());
+            assert_eq!(audit.status, status);
+            assert_eq!(audit.has_pickle_files, !audit.pickle_files.is_empty());
+            assert_eq!(audit.has_python_code, !audit.python_files.is_empty());
+            audit
+        });
+        assert_eq!(audits[1].pickle_files, ["a.pt", "w.BIN"]);
+        assert_eq!(audits[2].python_files, ["B.PYC", "tok.py"]);
+
+        let both = &audits[3];
+        let json = serde_json::to_string(both).unwrap();
+        assert_eq!(json, r#"{"status":"caution_pickle_and_code","has_pickle_files":true,"pickle_files":["model.bin"],"has_python_code":true,"python_files":["a.Py","src/x.pyo"],"notes":"Local audit"}"#);
+        assert_eq!(&serde_json::from_str::<OpenFaceSecurityAudit>(&json).unwrap(), both);
+        assert!(!serde_json::to_string(&audits[1]).unwrap().contains("python"));
+
+        let mut manifest: OpenFaceManifest = serde_json::from_str(LIVE_MIRAGE_MANIFEST_JSON).unwrap();
+        manifest.security = both.clone();
+        let with_code = canonical_openface_manifest_digest(&manifest).unwrap();
+        manifest.security = OpenFaceSecurityAudit { has_python_code: false, python_files: vec![], ..both.clone() };
+        assert_ne!(canonical_openface_manifest_digest(&manifest).unwrap(), with_code);
+    }
+
+    #[test]
+    fn canonical_digest_escapes_like_go_json_marshal() {
+        let manifest: OpenFaceManifest = serde_json::from_str(r#"{"schema_version":"openface.manifest.v1","repo_id":"o/m","repo_type":"model","revision":"r","tier":2,"tags":["a<b>&c\u2028d\u2029e\"é"],"summary":"dropped","total_size_bytes":1,"piece_length":16384,"infohash_v1":"1","infohash_v2":"2","magnet_uri":"m","files":[{"path":"a.bin","size_bytes":1,"sha256":"00","pieces_root":"11","format":"bin"}],"security":{"status":"safe","has_pickle_files":false},"created_at":"2026-12-11T05:39:01.5Z"}"#).unwrap();
+        let expected = r#"{"schema_version":"openface.manifest.v1","repo_id":"o/m","repo_type":"model","revision":"r","tier":0,"tags":["a\u003cb\u003e\u0026c\u2028d\u2029e\"é"],"total_size_bytes":1,"piece_length":16384,"infohash_v1":"1","infohash_v2":"2","magnet_uri":"m","files":[{"path":"a.bin","size_bytes":1,"sha256":"00","pieces_root":"11","format":"bin"}],"security":{"status":"safe","has_pickle_files":false},"created_at":"2026-12-11T05:39:01Z"}"#;
+        assert_eq!(canonical_openface_manifest_digest(&manifest).unwrap(), <[u8; 32]>::from(Sha256::digest(expected.as_bytes())));
+    }
+
+    #[test]
+    fn packers_pad_only_before_a_later_non_empty_file_and_agree() {
+        let a: Vec<u8> = (0..20_000usize).map(|i| (i % 251) as u8 + 1).collect();
+        let z: Vec<u8> = (0..5_000usize).map(|i| (i % 13) as u8 + 1).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let sets = [
+            (vec![("a.bin", &a[..]), ("z.empty", &[][..])], 0),
+            (vec![("a.bin", &a[..]), ("m.empty", &[][..]), ("z.bin", &z[..])], 1),
+        ];
+        for (set, pads) in sets {
+            let bytes = pack_openface_hybrid_bytes("demo", &set, Some(16_384), &[], &[]).unwrap();
+            let parsed = parse_v1_torrent_bytes(&bytes.torrent_bytes).unwrap();
+            assert_eq!((parsed.padding_file_count, parsed.real_files().len()), (pads, set.len()));
+            let entries: Vec<(String, PathBuf, u64)> = set.iter().map(|(rel, data)| {
+                let path = dir.path().join(rel);
+                fs::write(&path, data).unwrap();
+                (rel.to_string(), path, data.len() as u64)
+            }).collect();
+            let streamed = pack_openface_hybrid_files("demo", &entries, Some(16_384), &[], &[]).unwrap();
+            assert_eq!((streamed.infohash_v1, streamed.infohash_v2), (bytes.infohash_v1, bytes.infohash_v2));
+        }
+    }
+
+    #[test]
+    fn local_dir_collection_excludes_exactly_upstream_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let excluded = [
+            ".git/HEAD", ".huggingface/x", ".no_exist/x", ".DS_Store", "sub/Thumbs.db", "a.lock", "b.metadata",
+            "c.incomplete", "d.tmp", "e.part", "f.openface.torrent", "sub/openface.manifest.v1.json",
+        ];
+        let kept = ["config.json", "model.safetensors", "modeltorrent.json", "notes.DS_Store", "sub/.git/config", "sub/w.bin"];
+        for rel in excluded.iter().chain(&kept) {
+            let path = dir.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, rel).unwrap();
+        }
+        let collected: Vec<String> = collect_local_dir_for_packing(dir.path()).unwrap().into_iter().map(|(rel, _, _)| rel).collect();
+        assert_eq!(collected, kept);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
