@@ -19,7 +19,7 @@ Start Regent work with the workspace workflow skill when present. Load the relev
 
 Interface copy also follows `better-writing`, `better-accessibility`, and `apple-design`.
 
-## Current Architecture (`0.10.6 Beta`)
+## Current Architecture (`0.10.7 Beta`)
 
 - **macOS native app (`app/`, `host/`, `vmlx-worker/`, `llama-worker/`, `nano-worker/`, `rewriter-kit/`):** SwiftUI + AppKit menu-bar app (Rex-style 10-pane Settings with Tor in General and round menu-bar onion toggle, 6-tag mode-first Cloud privacy taxonomy across 13 providers, full clickable download source URLs, native Secrets & SSH Broker via `nearai/op-broker`, Private Data Mask, Local Work Darkbloom + Taskmarket Waves 1–3), `Virtualization.framework` NIC-less Linux arm64 microVM (`2048 MiB` demand-paged boot RAM / `512 MiB` idle virtio-balloon floor), 3 sandboxed local inference workers, and slim `.dmg` + 5 SHA-256-pinned on-demand runtime packs (`vmlx`, `linux_vm`, Apple-notarized `anon_funds_ppv2`, Apple-notarized `anon_funds_zcash`, and Apple-notarized `orbio_incognito`).
 - **Shared Rust core (`core/crates/{cloak-core,cloak-door,cloak-cli,cloak-ffi}`):** Single source of truth for `PrivacyShield` (Private Data Mask + 3-layer Two-Way Disclosure Firewall), `Firewall`, `MCPFirewall`, `Vault`, `RAG`, `SpendGuard`, `ShieldedGrantLedger`, `SecretsBroker`, `Taskmarket`, `siwa_identity` (native SIWA identity, pairing & grant-controlled typed signing), `sidecar_integrity` (SHA-256 manifest + Windows Authenticode verification), OS keyring `SecretStore` (macOS Keychain / Linux Secret Service / Windows DPAPI), `MemoryGovernor`, `SecurityProfile`, Anthropic/OpenAI/Responses/Decisions/Embeddings translation, `RegentsAccount`, Hyper-V/Firecracker VM helpers, and `libcloak_ffi.a` linked by macOS.

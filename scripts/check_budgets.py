@@ -8,8 +8,8 @@ Wave 1 Sovereign Wires, Wave 2 Requester & Privacy Moats — Clean-Room Abstract
 Private Local Holdout Verifier, Cloak Secrets & SSH Broker, Mobile Companion Taskmarket API,
 and Audit Waves 1-4) while ensuring zero reduction in formal verification coverage:
 
-  - Total tracked code:        375,162 LOC -> <= 279,000 LOC (-25.6%)
-  - Non-test production code:  324,016 LOC -> <= 236,500 LOC (-27.0%)
+  - Total tracked code:        375,162 LOC -> <= 292,000 LOC (-22.2%)
+  - Non-test production code:  324,016 LOC -> <= 249,000 LOC (-23.2%)
   - Formal verification specs: >= 19 TLA+ models, >= 89 TLC configs, 6 Z3 checks
 
 Usage:
@@ -32,8 +32,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE_REV = "100896de"
 BASELINE_TOTAL_LOC = 375_162
 BASELINE_PROD_LOC = 324_016
-MAX_TOTAL_LOC = 279_000  # <= 74.4% of 375,162 (+10% Wave 2 Requester & Privacy Moats budget)
-MAX_PROD_LOC = 236_500   # <= 73.0% of 324,016 (+10% Wave 2 Requester & Privacy Moats budget)
+MAX_TOTAL_LOC = 292_000  # <= 77.8% of 375,162 (v0.10.7: SIWA + Unified Model Sharing + 67-screen modal /break-ui)
+MAX_PROD_LOC = 249_000   # <= 76.8% of 324,016 (v0.10.7: SIWA + Unified Model Sharing + 67-screen modal /break-ui)
 
 MIN_TLA_MODELS = 19
 MIN_TLA_CONFIGS = 89

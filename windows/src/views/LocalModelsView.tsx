@@ -75,7 +75,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
         for (const u of await cloakIpc.checkLocalModelUpdates()) if (u.updateAvailable) map[u.modelId] = u;
         setUpdates(map);
         const c = Object.keys(map).length;
-        const text = c ? `Updates available (${c})` : "You're up to date · v0.10.6";
+        const text = c ? `Updates available (${c})` : "You're up to date · v0.10.7";
         setUpdateState({ kind: c ? "updates" : "upToDate", text });
         if (announceResult) onAnnounce(c ? `${plural(c, "model update", "model updates")} available` : "All installed models match upstream SHA-256.");
       } catch (err) {

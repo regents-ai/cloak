@@ -1,5 +1,5 @@
-Cloak 0.10.6 Beta for Mac
+Cloak 0.10.7 Beta for Mac
 
-- Hardened sidecar SHA-256 checks, zeroized IPC auth, Touch ID wallet signing, OS keyring storage, and SHA-pinned CI.
-- Added Cloak native SIWA identity, pairing, and grant-controlled typed signing plus strict Zcash pack creation guard.
-- Shipped 5 UX wins: auto-vMLX + Chat, live Cloud Test, inline PPv2 pack/ZEC faucet, Work P&L shield, and Update All.
+- Added unified OpenFace & ModelTorrent Model Sharing with a Seatbelt-confined worker, TUF trust, and Local UI.
+- Added outside-click modal close with editing/busy guards, always-open Chat drawer, and upgraded Cloud picker.
+- Fixed 97 modal UI/state bugs across 67 Mac sheets plus SIWA grant locking and anchored runtime-pack updates.
