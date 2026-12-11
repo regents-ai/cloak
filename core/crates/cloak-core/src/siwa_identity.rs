@@ -49,7 +49,7 @@ use zeroize::Zeroizing;
 use crate::security_profile::SecurityProfile;
 use crate::storage::{
     SecretBacking, SecretStore, StorageError, append_owner_only_line, make_owner_only_dir,
-    write_owner_only_atomically,
+    with_file_lock, write_owner_only_atomically,
 };
 use crate::task_grant::GrantCaller;
 
@@ -521,6 +521,21 @@ impl SiwaIdentityManager {
         Ok(())
     }
 
+    /// Serializes read-modify-write updates to `siwa/state.json` across both
+    /// in-process async tasks and concurrent OS processes (`cloak siwa exec`).
+    fn mutate_state<T>(
+        &self,
+        f: impl FnOnce(&mut SiwaPersistedState) -> Result<T, SiwaError>,
+    ) -> Result<T, SiwaError> {
+        let state_path = self.state_path();
+        with_file_lock::<T, SiwaError>(&state_path, || {
+            let mut state = self.load_state()?;
+            let out = f(&mut state)?;
+            self.save_state(&state)?;
+            Ok(out)
+        })
+    }
+
     fn append_audit(&self, entry: &SiwaSigningAuditEntry) {
         if let Ok(line) = serde_json::to_vec(entry) {
             let _ = append_owner_only_line(&self.audit_path(), &line);
@@ -579,9 +594,10 @@ impl SiwaIdentityManager {
             updated_at: now,
         };
 
-        let mut state = self.load_state()?;
-        state.agents.push(record.clone());
-        self.save_state(&state)?;
+        self.mutate_state(|state| {
+            state.agents.push(record.clone());
+            Ok(())
+        })?;
         Ok(record)
     }
 
@@ -597,73 +613,74 @@ impl SiwaIdentityManager {
             .ok_or(SiwaError::AgentNotFound(agent_id))
     }
 
-    /// Pauses local signing for this agent on this device (does not revoke remote grants).
+    /// Pauses local signing for this agent on this device and purges any cached
+    /// SIWA receipts for it (does not revoke remote grants).
     pub fn pause_identity(&self, agent_id: Uuid) -> Result<SiwaAgentRecord, SiwaError> {
-        let mut state = self.load_state()?;
-        let agent = state
-            .agents
-            .iter_mut()
-            .find(|a| a.agent_id == agent_id)
-            .ok_or(SiwaError::AgentNotFound(agent_id))?;
-        if agent.status == SiwaAgentStatus::Revoked {
-            return Err(SiwaError::ActionRefused {
-                code: "agent_revoked".into(),
-                reason: "Cannot pause a permanently revoked agent identity.".into(),
-            });
-        }
-        agent.status = SiwaAgentStatus::Paused;
-        agent.updated_at = Utc::now();
-        let out = agent.clone();
-        self.save_state(&state)?;
-        Ok(out)
+        self.mutate_state(|state| {
+            let agent = state
+                .agents
+                .iter_mut()
+                .find(|a| a.agent_id == agent_id)
+                .ok_or(SiwaError::AgentNotFound(agent_id))?;
+            if agent.status == SiwaAgentStatus::Revoked {
+                return Err(SiwaError::ActionRefused {
+                    code: "agent_revoked".into(),
+                    reason: "Cannot pause a permanently revoked agent identity.".into(),
+                });
+            }
+            agent.status = SiwaAgentStatus::Paused;
+            agent.updated_at = Utc::now();
+            let out = agent.clone();
+            state.receipts.retain(|r| r.agent_id != agent_id);
+            Ok(out)
+        })
     }
 
     pub fn resume_identity(&self, agent_id: Uuid) -> Result<SiwaAgentRecord, SiwaError> {
-        let mut state = self.load_state()?;
-        let agent = state
-            .agents
-            .iter_mut()
-            .find(|a| a.agent_id == agent_id)
-            .ok_or(SiwaError::AgentNotFound(agent_id))?;
-        if agent.status == SiwaAgentStatus::Revoked {
-            return Err(SiwaError::ActionRefused {
-                code: "agent_revoked".into(),
-                reason: "Cannot resume a permanently revoked agent identity.".into(),
-            });
-        }
-        agent.status = SiwaAgentStatus::Active;
-        agent.updated_at = Utc::now();
-        let out = agent.clone();
-        self.save_state(&state)?;
-        Ok(out)
+        self.mutate_state(|state| {
+            let agent = state
+                .agents
+                .iter_mut()
+                .find(|a| a.agent_id == agent_id)
+                .ok_or(SiwaError::AgentNotFound(agent_id))?;
+            if agent.status == SiwaAgentStatus::Revoked {
+                return Err(SiwaError::ActionRefused {
+                    code: "agent_revoked".into(),
+                    reason: "Cannot resume a permanently revoked agent identity.".into(),
+                });
+            }
+            agent.status = SiwaAgentStatus::Active;
+            agent.updated_at = Utc::now();
+            Ok(agent.clone())
+        })
     }
 
     /// Permanently revokes the local signing key (erases sealed key material,
     /// revokes active local grants, and drops cached receipts).
     pub fn revoke_identity(&self, agent_id: Uuid) -> Result<SiwaAgentRecord, SiwaError> {
-        let mut state = self.load_state()?;
-        let now = Utc::now();
-        let agent = state
-            .agents
-            .iter_mut()
-            .find(|a| a.agent_id == agent_id)
-            .ok_or(SiwaError::AgentNotFound(agent_id))?;
-        agent.status = SiwaAgentStatus::Revoked;
-        agent.updated_at = now;
-        let out = agent.clone();
+        self.mutate_state(|state| {
+            let now = Utc::now();
+            let agent = state
+                .agents
+                .iter_mut()
+                .find(|a| a.agent_id == agent_id)
+                .ok_or(SiwaError::AgentNotFound(agent_id))?;
+            agent.status = SiwaAgentStatus::Revoked;
+            agent.updated_at = now;
+            let out = agent.clone();
 
-        for grant in &mut state.grants {
-            if grant.agent_id == agent_id && grant.revoked_at.is_none() {
-                grant.revoked_at = Some(now);
+            for grant in &mut state.grants {
+                if grant.agent_id == agent_id && grant.revoked_at.is_none() {
+                    grant.revoked_at = Some(now);
+                }
             }
-        }
-        state.receipts.retain(|r| r.agent_id != agent_id);
-        let key_path = self.key_path(agent_id);
-        if key_path.exists() {
-            let _ = fs::remove_file(&key_path);
-        }
-        self.save_state(&state)?;
-        Ok(out)
+            state.receipts.retain(|r| r.agent_id != agent_id);
+            let key_path = self.key_path(agent_id);
+            if key_path.exists() {
+                let _ = fs::remove_file(&key_path);
+            }
+            Ok(out)
+        })
     }
 
     /// Issues a bounded [`SiwaActionGrant`] allowing `caller` to execute ONLY
@@ -686,45 +703,46 @@ impl SiwaIdentityManager {
                 reason: "A SIWA action grant must allow at least one typed action.".into(),
             });
         }
-        let mut state = self.load_state()?;
-        let agent = state
-            .agents
-            .iter()
-            .find(|a| a.agent_id == agent_id)
-            .ok_or(SiwaError::AgentNotFound(agent_id))?;
-        if agent.status == SiwaAgentStatus::Revoked {
-            return Err(SiwaError::ActionRefused {
-                code: "agent_revoked".into(),
-                reason: "Cannot grant actions to a revoked agent identity.".into(),
-            });
-        }
+        let service_audience = service_audience.into();
+        self.mutate_state(|state| {
+            let agent = state
+                .agents
+                .iter()
+                .find(|a| a.agent_id == agent_id)
+                .ok_or(SiwaError::AgentNotFound(agent_id))?;
+            if agent.status == SiwaAgentStatus::Revoked {
+                return Err(SiwaError::ActionRefused {
+                    code: "agent_revoked".into(),
+                    reason: "Cannot grant actions to a revoked agent identity.".into(),
+                });
+            }
 
-        let now = Utc::now();
-        let origins = if allowed_origins.is_empty() {
-            vec![normalize_origin(&self.endpoints.regents_url)]
-        } else {
-            allowed_origins
-                .into_iter()
-                .map(|o| normalize_origin(&o))
-                .collect()
-        };
-        let grant = SiwaActionGrant {
-            grant_id: Uuid::new_v4(),
-            agent_id,
-            authenticated_caller: caller,
-            service_audience: service_audience.into(),
-            allowed_origins: origins,
-            allowed_actions,
-            max_calls: max_calls.max(1),
-            used_calls: 0,
-            task_label,
-            created_at: now,
-            expires_at: ttl_minutes.map(|m| now + chrono::Duration::minutes(m as i64)),
-            revoked_at: None,
-        };
-        state.grants.push(grant.clone());
-        self.save_state(&state)?;
-        Ok(grant)
+            let now = Utc::now();
+            let origins = if allowed_origins.is_empty() {
+                vec![normalize_origin(&self.endpoints.regents_url)]
+            } else {
+                allowed_origins
+                    .into_iter()
+                    .map(|o| normalize_origin(&o))
+                    .collect()
+            };
+            let grant = SiwaActionGrant {
+                grant_id: Uuid::new_v4(),
+                agent_id,
+                authenticated_caller: caller,
+                service_audience,
+                allowed_origins: origins,
+                allowed_actions,
+                max_calls: max_calls.max(1),
+                used_calls: 0,
+                task_label,
+                created_at: now,
+                expires_at: ttl_minutes.map(|m| now + chrono::Duration::minutes(m as i64)),
+                revoked_at: None,
+            };
+            state.grants.push(grant.clone());
+            Ok(grant)
+        })
     }
 
     pub fn list_grants(&self, agent_id: Option<Uuid>) -> Result<Vec<SiwaActionGrant>, SiwaError> {
@@ -740,16 +758,15 @@ impl SiwaIdentityManager {
     }
 
     pub fn revoke_grant(&self, grant_id: Uuid) -> Result<SiwaActionGrant, SiwaError> {
-        let mut state = self.load_state()?;
-        let grant = state
-            .grants
-            .iter_mut()
-            .find(|g| g.grant_id == grant_id)
-            .ok_or(SiwaError::GrantNotFound(grant_id))?;
-        grant.revoked_at = Some(Utc::now());
-        let out = grant.clone();
-        self.save_state(&state)?;
-        Ok(out)
+        self.mutate_state(|state| {
+            let grant = state
+                .grants
+                .iter_mut()
+                .find(|g| g.grant_id == grant_id)
+                .ok_or(SiwaError::GrantNotFound(grant_id))?;
+            grant.revoked_at = Some(Utc::now());
+            Ok(grant.clone())
+        })
     }
 
     pub fn read_audit_log(&self, limit: usize) -> Result<Vec<SiwaSigningAuditEntry>, SiwaError> {
@@ -861,19 +878,19 @@ impl SiwaIdentityManager {
             paired_at: now,
         };
 
-        let mut state = self.load_state()?;
-        let stored = state
-            .agents
-            .iter_mut()
-            .find(|a| a.agent_id == agent_id)
-            .ok_or(SiwaError::AgentNotFound(agent_id))?;
-        stored
-            .pairings
-            .retain(|p| p.audience != pairing.audience || p.service_origin != pairing.service_origin);
-        stored.pairings.push(pairing);
-        stored.updated_at = now;
-        let updated = stored.clone();
-        self.save_state(&state)?;
+        let updated = self.mutate_state(|state| {
+            let stored = state
+                .agents
+                .iter_mut()
+                .find(|a| a.agent_id == agent_id)
+                .ok_or(SiwaError::AgentNotFound(agent_id))?;
+            stored
+                .pairings
+                .retain(|p| p.audience != pairing.audience || p.service_origin != pairing.service_origin);
+            stored.pairings.push(pairing);
+            stored.updated_at = now;
+            Ok(stored.clone())
+        })?;
 
         self.append_audit(&SiwaSigningAuditEntry {
             entry_id: Uuid::new_v4(),
@@ -912,67 +929,10 @@ impl SiwaIdentityManager {
         profile: SecurityProfile,
     ) -> Result<SiwaActionExecutionResult, SiwaError> {
         let now = Utc::now();
-        let state = self.load_state()?;
-        let agent = state
-            .agents
-            .iter()
-            .find(|a| a.agent_id == agent_id)
-            .cloned()
-            .ok_or(SiwaError::AgentNotFound(agent_id))?;
-        let grant = state
-            .grants
-            .iter()
-            .find(|g| g.grant_id == grant_id)
-            .cloned()
-            .ok_or(SiwaError::GrantNotFound(grant_id))?;
-
         let authority = extract_authority(&self.endpoints.regents_url)?;
 
-        // 1. Privacy profile gate (8C)
-        if let Err(SiwaError::ProfileBlocked(reason)) = enforce_network_profile(profile) {
-            self.append_audit(&SiwaSigningAuditEntry {
-                entry_id: Uuid::new_v4(),
-                recorded_at: now,
-                agent_id: agent.agent_id,
-                subject: agent.subject.clone(),
-                grant_id: Some(grant_id),
-                caller,
-                action: action.as_str().into(),
-                method: action.http_method().into(),
-                path: action.http_path().into(),
-                authority,
-                decision: "denied".into(),
-                refusal_code: Some("profile_blocked".into()),
-                http_status: None,
-                summary: reason.clone(),
-            });
-            return Err(SiwaError::ProfileBlocked(reason));
-        }
-
-        // 2. Grant & agent-lifecycle evaluation
-        if let SiwaGrantDecision::Denied { code, reason } =
-            grant.evaluate(&agent, caller, action, &self.endpoints.regents_url, now)
-        {
-            self.append_audit(&SiwaSigningAuditEntry {
-                entry_id: Uuid::new_v4(),
-                recorded_at: now,
-                agent_id: agent.agent_id,
-                subject: agent.subject.clone(),
-                grant_id: Some(grant_id),
-                caller,
-                action: action.as_str().into(),
-                method: action.http_method().into(),
-                path: action.http_path().into(),
-                authority,
-                decision: "denied".into(),
-                refusal_code: Some(code.clone()),
-                http_status: None,
-                summary: reason.clone(),
-            });
-            return Err(SiwaError::ActionRefused { code, reason });
-        }
-
-        // 3. Construct & RFC 9421 sign the exact typed HTTP request
+        // Serialize request body before reserving a grant slot so serialization
+        // failures never burn a call.
         let body_bytes = match body {
             Some(v) if action.http_method() != "GET" => Some(
                 serde_json::to_vec(v)
@@ -981,24 +941,111 @@ impl SiwaIdentityManager {
             _ => None,
         };
 
-        let (status, response_body) = self
-            .send_signed_service_request(&agent, action, body_bytes.as_deref())
-            .await?;
+        // 1 & 2. Atomically evaluate privacy profile + agent lifecycle + grant
+        // and reserve the call slot (`used_calls += 1`) under the state lock
+        // BEFORE sending any signed HTTP request. This prevents TOCTOU races
+        // across concurrent tasks/processes on `max_calls` grants and ensures
+        // a mid-flight network timeout never grants an uncounted retry.
+        let (agent, remaining_calls) = self.mutate_state(|state| {
+            let agent = state
+                .agents
+                .iter()
+                .find(|a| a.agent_id == agent_id)
+                .cloned()
+                .ok_or(SiwaError::AgentNotFound(agent_id))?;
+            let grant_idx = state
+                .grants
+                .iter()
+                .position(|g| g.grant_id == grant_id)
+                .ok_or(SiwaError::GrantNotFound(grant_id))?;
 
-        // 4. Increment grant usage & record secret-free audit entry
-        let mut next_state = self.load_state()?;
-        let remaining_calls = if let Some(g) = next_state
-            .grants
-            .iter_mut()
-            .find(|g| g.grant_id == grant_id)
-        {
+            // 1. Privacy profile gate (8C)
+            if let Err(SiwaError::ProfileBlocked(reason)) = enforce_network_profile(profile) {
+                self.append_audit(&SiwaSigningAuditEntry {
+                    entry_id: Uuid::new_v4(),
+                    recorded_at: now,
+                    agent_id: agent.agent_id,
+                    subject: agent.subject.clone(),
+                    grant_id: Some(grant_id),
+                    caller,
+                    action: action.as_str().into(),
+                    method: action.http_method().into(),
+                    path: action.http_path().into(),
+                    authority: authority.clone(),
+                    decision: "denied".into(),
+                    refusal_code: Some("profile_blocked".into()),
+                    http_status: None,
+                    summary: reason.clone(),
+                });
+                return Err(SiwaError::ProfileBlocked(reason));
+            }
+
+            // 2. Grant & agent-lifecycle evaluation
+            if let SiwaGrantDecision::Denied { code, reason } = state.grants[grant_idx].evaluate(
+                &agent,
+                caller,
+                action,
+                &self.endpoints.regents_url,
+                now,
+            ) {
+                self.append_audit(&SiwaSigningAuditEntry {
+                    entry_id: Uuid::new_v4(),
+                    recorded_at: now,
+                    agent_id: agent.agent_id,
+                    subject: agent.subject.clone(),
+                    grant_id: Some(grant_id),
+                    caller,
+                    action: action.as_str().into(),
+                    method: action.http_method().into(),
+                    path: action.http_path().into(),
+                    authority: authority.clone(),
+                    decision: "denied".into(),
+                    refusal_code: Some(code.clone()),
+                    http_status: None,
+                    summary: reason.clone(),
+                });
+                return Err(SiwaError::ActionRefused { code, reason });
+            }
+
+            let g = &mut state.grants[grant_idx];
             g.used_calls = g.used_calls.saturating_add(1);
-            g.max_calls.saturating_sub(g.used_calls)
-        } else {
-            0
-        };
-        self.save_state(&next_state)?;
+            let remaining = g.max_calls.saturating_sub(g.used_calls);
+            Ok((agent, remaining))
+        })?;
 
+        // 3. Construct, RFC 9421 sign, and send the exact typed HTTP request.
+        // Always record an audit entry even if transport fails/times out so the
+        // reserved call slot is never invisible in the audit log.
+        let (status, response_body) = match self
+            .send_signed_service_request(&agent, action, body_bytes.as_deref())
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                self.append_audit(&SiwaSigningAuditEntry {
+                    entry_id: Uuid::new_v4(),
+                    recorded_at: Utc::now(),
+                    agent_id: agent.agent_id,
+                    subject: agent.subject.clone(),
+                    grant_id: Some(grant_id),
+                    caller,
+                    action: action.as_str().into(),
+                    method: action.http_method().into(),
+                    path: action.http_path().into(),
+                    authority,
+                    decision: "error".into(),
+                    refusal_code: Some("transport_error".into()),
+                    http_status: None,
+                    summary: format!(
+                        "{} -> transport error after call slot reserved: {err}",
+                        action.summary()
+                    ),
+                });
+                return Err(err);
+            }
+        };
+
+        // 4. Record secret-free success audit entry
         let url = format!(
             "{}{}",
             self.endpoints.regents_url.trim_end_matches('/'),
@@ -1162,12 +1209,15 @@ impl SiwaIdentityManager {
             expires_at,
         };
 
-        let mut next_state = self.load_state()?;
-        next_state.receipts.retain(|r| {
-            !(r.agent_id == agent.agent_id && r.audience == audience && r.chain_id == agent.chain_id)
-        });
-        next_state.receipts.push(cached.clone());
-        self.save_state(&next_state)?;
+        self.mutate_state(|next_state| {
+            next_state.receipts.retain(|r| {
+                !(r.agent_id == agent.agent_id
+                    && r.audience == audience
+                    && r.chain_id == agent.chain_id)
+            });
+            next_state.receipts.push(cached.clone());
+            Ok(())
+        })?;
         Ok(cached)
     }
 
@@ -1774,5 +1824,167 @@ mod tests {
         assert_eq!(audit[1].refusal_code.as_deref(), Some("caller_mismatch"));
         assert_eq!(audit[2].refusal_code.as_deref(), Some("action_not_permitted"));
         assert_eq!(audit[3].decision, "allowed");
+
+        // Pausing the agent also purges cached SIWA receipts from persisted state.
+        let state_after_pause = mgr.load_state().unwrap();
+        assert!(
+            state_after_pause
+                .receipts
+                .iter()
+                .all(|r| r.agent_id != agent.agent_id),
+            "cached receipts must be evicted when pausing an agent"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_typed_action_serializes_max_calls_and_audits_transport_errors() {
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let me_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&me_hits);
+
+        async fn handle_nonce() -> Json<Value> {
+            Json(json!({
+                "data": { "nonce": "race-nonce-1", "message": "Sign in to Regents\nNonce: race-nonce-1" }
+            }))
+        }
+        async fn handle_verify() -> Json<Value> {
+            Json(json!({
+                "data": {
+                    "receipt": "race-receipt-tok",
+                    "keyId": "0xracekey",
+                    "receiptExpiresAt": (Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+                }
+            }))
+        }
+        async fn handle_slow_me(State(hits): State<Arc<AtomicUsize>>) -> (StatusCode, Json<Value>) {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            hits.fetch_add(1, Ordering::SeqCst);
+            (StatusCode::OK, Json(json!({ "ok": true })))
+        }
+
+        let app = Router::new()
+            .route("/api/shared/siwa/wallet/nonce", post(handle_nonce))
+            .route("/api/shared/siwa/wallet/verify", post(handle_verify))
+            .route("/api/agents/v1/me", get(handle_slow_me))
+            .with_state(hits_clone);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://{addr}");
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(SiwaIdentityManager::with_local_key_store(
+            dir.path(),
+            SiwaEndpointConfig {
+                broker_url: base_url.clone(),
+                regents_url: base_url.clone(),
+                allow_loopback_http: true,
+            },
+        ));
+        let agent = mgr.create_identity("Concurrent Tester", Some(8453)).unwrap();
+        let caller = GrantCaller::App(Uuid::new_v4());
+        let grant = mgr
+            .create_action_grant(
+                agent.agent_id,
+                caller,
+                "regents",
+                vec![base_url.clone()],
+                vec![SiwaServiceAction::RegentsCheckIn],
+                1,
+                Some(30),
+                Some("single-shot".into()),
+            )
+            .unwrap();
+
+        // Fire two concurrent executions against a max_calls=1 grant.
+        let m1 = Arc::clone(&mgr);
+        let m2 = Arc::clone(&mgr);
+        let (r1, r2) = tokio::join!(
+            m1.execute_typed_action(
+                agent.agent_id,
+                grant.grant_id,
+                caller,
+                SiwaServiceAction::RegentsCheckIn,
+                None,
+                SecurityProfile::PrivateCloud,
+            ),
+            m2.execute_typed_action(
+                agent.agent_id,
+                grant.grant_id,
+                caller,
+                SiwaServiceAction::RegentsCheckIn,
+                None,
+                SecurityProfile::PrivateCloud,
+            ),
+        );
+
+        let oks = [r1.is_ok(), r2.is_ok()].into_iter().filter(|b| *b).count();
+        assert_eq!(oks, 1, "exactly one call may succeed on max_calls=1");
+        let err = r1.err().or_else(|| r2.err()).unwrap();
+        assert!(
+            matches!(err, SiwaError::ActionRefused { ref code, .. } if code == "max_calls_exceeded"),
+            "second concurrent call must fail with max_calls_exceeded, got {err:?}"
+        );
+        assert_eq!(me_hits.load(Ordering::SeqCst), 1);
+
+        // Transport error after call reservation still consumes the call slot AND writes an audit entry.
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+        let dead_url = format!("http://{dead_addr}");
+        let dead_dir = tempfile::tempdir().unwrap();
+        let dead_mgr = SiwaIdentityManager::with_local_key_store(
+            dead_dir.path(),
+            SiwaEndpointConfig {
+                broker_url: dead_url.clone(),
+                regents_url: dead_url.clone(),
+                allow_loopback_http: true,
+            },
+        );
+        let dead_agent = dead_mgr.create_identity("Timeout Tester", Some(8453)).unwrap();
+        let dead_grant = dead_mgr
+            .create_action_grant(
+                dead_agent.agent_id,
+                caller,
+                "regents",
+                vec![dead_url.clone()],
+                vec![SiwaServiceAction::RegentsCheckIn],
+                1,
+                Some(30),
+                None,
+            )
+            .unwrap();
+        let net_err = dead_mgr
+            .execute_typed_action(
+                dead_agent.agent_id,
+                dead_grant.grant_id,
+                caller,
+                SiwaServiceAction::RegentsCheckIn,
+                None,
+                SecurityProfile::PrivateCloud,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(net_err, SiwaError::Network(_, _)));
+
+        // Call slot stayed consumed (cannot silently retry past max_calls=1).
+        let grants = dead_mgr.list_grants(Some(dead_agent.agent_id)).unwrap();
+        assert_eq!(grants[0].used_calls, 1);
+
+        // Audit log recorded the transport error.
+        let audit = dead_mgr.read_audit_log(10).unwrap();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].decision, "error");
+        assert_eq!(audit[0].refusal_code.as_deref(), Some("transport_error"));
     }
 }
