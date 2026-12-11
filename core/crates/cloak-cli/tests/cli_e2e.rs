@@ -211,3 +211,61 @@ fn binary_homebase_profile_inbox_permissions_and_demo_firewall_end_to_end() {
     assert!(!run(bin, &["permissions", "--data-dir", d, "grant", "--app-id", app_id, "--app-name", "Claude Code", "--scope", "read_financial_info", "--json"]).status.success());
     assert!(run(bin, &["permissions", "--data-dir", d, "revoke", granted["id"].as_str().unwrap(), "--json"]).status.success());
 }
+
+#[test]
+fn binary_siwa_identity_grant_and_refusal_end_to_end() {
+    let (bin, dir) = (env!("CARGO_BIN_EXE_cloak"), tempfile::tempdir().unwrap());
+    let data_dir = dir.path().join("cloak-siwa-data");
+    let d = data_dir.to_str().unwrap();
+
+    // 1. Offline native SIWA identity creation
+    let created = run_ok_json(bin, &["siwa", "--data-dir", d, "create", "Review Bot", "--json"], "siwa create");
+    let agent_id = created["agentId"].as_str().unwrap().to_string();
+    assert!(created["subject"].as_str().unwrap().starts_with("eip155:8453:0x"));
+    assert_eq!(created["custody"], "localSealedVault");
+    assert_eq!(created["status"], "active");
+
+    // 2. List shows created identity
+    let listed = run_ok_json(bin, &["siwa", "--data-dir", d, "list", "--json"], "siwa list");
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    // 3. Issue a read-only check-in grant
+    let grant = run_ok_json(
+        bin,
+        &["siwa", "--data-dir", d, "grant", &agent_id, "--actions", "regents_check_in", "--max-calls", "3", "--json"],
+        "siwa grant",
+    );
+    let grant_id = grant["grantId"].as_str().unwrap().to_string();
+
+    // 4. Executing an action OUTSIDE the grant visibly fails closed (and logs refusal to audit)
+    let refused = run(
+        bin,
+        &["siwa", "--data-dir", d, "exec", &agent_id, "--grant", &grant_id, "--action", "regents_publish_proposal", "--json"],
+    );
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("action_not_permitted"), "expected action_not_permitted in stderr, got: {stderr}");
+
+    // 5. Executing in localOnly profile fails closed (8C)
+    let prof_refused = run(
+        bin,
+        &["siwa", "--data-dir", d, "exec", &agent_id, "--grant", &grant_id, "--action", "regents_check_in", "--profile", "localOnly", "--json"],
+    );
+    assert!(!prof_refused.status.success());
+    assert!(String::from_utf8_lossy(&prof_refused.stderr).contains("Local only"));
+
+    // 6. Audit log recorded both refusals cleanly without leaking secrets
+    let audit = run_ok_json(bin, &["siwa", "--data-dir", d, "audit", "--limit", "10", "--json"], "siwa audit");
+    let entries = audit.as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["refusalCode"], "profile_blocked");
+    assert_eq!(entries[1]["refusalCode"], "action_not_permitted");
+
+    // 7. Pause -> Resume -> Revoke lifecycle
+    let paused = run_ok_json(bin, &["siwa", "--data-dir", d, "pause", &agent_id, "--json"], "siwa pause");
+    assert_eq!(paused["status"], "paused");
+    let resumed = run_ok_json(bin, &["siwa", "--data-dir", d, "resume", &agent_id, "--json"], "siwa resume");
+    assert_eq!(resumed["status"], "active");
+    let revoked = run_ok_json(bin, &["siwa", "--data-dir", d, "revoke", &agent_id, "--json"], "siwa revoke");
+    assert_eq!(revoked["status"], "revoked");
+}

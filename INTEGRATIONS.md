@@ -235,12 +235,14 @@ These candidates serve the shielded balance in the Mac dev app. The [research pl
 
 ### SIWA
 - **ID:** `siwa`
-- **Status:** Planned
-- **User benefit:** Let a user authorize a local agent for a specific Regents service with an understandable identity and permission scope.
-- **Cloak baseline:** Cross-product integration direction; Cloak pairing and scoped SIWA signing are not yet implemented.
-- **Primary sources:** [SIWA](https://regents.sh/siwa), [Regents agent guide](https://regents.sh/agents.md).
-- **Watch for:** Pairing, scoped delegation, recovery, supported signer types, and fewer setup steps for existing Regents workflows.
-- **Boundary:** Keep service identity separate from inference requests. Verify audience, issuer, scope, expiry, and chain context; documentation alone does not authorize identity or permission changes.
+- **Status:** Active *(Steps 1–2 implemented in `cloak-core` + `cloak-cli`; macOS desktop UI wiring and WAG federation remain planned)*
+- **User benefit:** Let a user create a dedicated SIWA agent identity sealed in Cloak, pair it with their Regents account, and authorize scoped typed Regents actions with visible refusals outside the grant.
+- **Cloak baseline:**
+  - **Implemented & unit/mock-HTTP tested (`core/crates/cloak-core/src/siwa_identity.rs`, `core/crates/cloak-cli/src/main.rs` `cloak siwa`):** Native offline secp256k1 identity creation sealed via `SecretStore` (stable internal `agent_id: Uuid` separate from signing address, explicit `SiwaCustodyKind` + `SecretBacking` labels), live SIWA broker nonce/verify + RFC 9421 v2 signing + Regents owner pairing (`POST /api/agents/v1/pair`, labeled `"Paired with a Regents account"`), privacy-profile fail-closed enforcement (`LocalOnly` and `AnonCloud` block outbound SIWA identity traffic while allowing offline keygen), typed [`SiwaServiceAction`] execution under [`SiwaActionGrant`] bound to [`GrantCaller`] (never raw "sign any bytes"), local pause/resume/revoke lifecycle, and secret-free JSONL signing audit log (`siwa/audit.jsonl`).
+  - **Not yet implemented / unavailable:** Native Swift desktop Settings/Agents approval sheet UI, Secure Enclave ML-DSA-65 enrollment, live-verified Regents pairing round-trip against production, and WAG workload federation.
+- **Primary sources:** [SIWA](https://regents.sh/siwa), [SIWA Security Model](https://regents.sh/siwa/security), [Regents agent guide](https://regents.sh/agents.md).
+- **Watch for:** Pairing UX, macOS Secure Enclave ML-DSA-65 interop, scoped delegation, recovery, and WAG issuer interoperability.
+- **Boundary:** Keep service identity separate from inference requests. Verify audience, issuer, scope, expiry, and chain context; never expose arbitrary byte signing to agents; documentation alone does not authorize identity or permission changes.
 
 ### Keyfleet
 - **ID:** `keyfleet`

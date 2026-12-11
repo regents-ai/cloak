@@ -68,6 +68,7 @@ pub mod scrub_engine;
 pub mod secrets_broker;
 pub mod security_profile;
 pub mod sidecar_integrity;
+pub mod siwa_identity;
 pub mod spend_guard;
 pub mod state;
 pub mod storage;
@@ -485,6 +486,14 @@ pub use taskmarket::{
     taskmarket_agent_config_snippet, taskmarket_mcp_tool_definitions,
     validate_actor_payment_match, validate_network_gate, validate_network_gate_with_unix,
     verify_approval_freshness, verify_withdrawal_destination,
+};
+pub use siwa_identity::{
+    DEFAULT_REGENTS_SERVICE_URL, DEFAULT_REQUEST_LIFETIME_SECS, DEFAULT_SIWA_AUDIENCE,
+    DEFAULT_SIWA_BROKER_URL, DEFAULT_SIWA_CHAIN_ID, SiwaActionExecutionResult, SiwaActionGrant,
+    SiwaAgentRecord, SiwaAgentStatus, SiwaCustodyKind, SiwaEndpointConfig, SiwaError,
+    SiwaGrantDecision, SiwaIdentityManager, SiwaPairingRecord, SiwaServiceAction,
+    SiwaSigningAuditEntry, build_rfc9421_signed_headers, derive_eip55_address as derive_siwa_eip55_address,
+    eip191_digest, enforce_network_profile, recover_eip191_address, sign_eip191,
 };
 pub use tor::{
     CoverConfig, CoverTrafficPolicy, DEFAULT_BOOTSTRAP_TIMEOUT, TorBootstrapProgress, TorError,

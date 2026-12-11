@@ -15,7 +15,8 @@ use cloak_core::{
     MCPFirewallEngine, MCPFirewallPolicy, OpKind, PINNED_TAURI_UPDATER_PUBKEY, PermissionCenter,
     PermissionDuration, PlatformKind, PrepareOpRequest, PrimeModelProfile, PrivacyShieldPolicy,
     PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck, RegentsAccountManager, ScrubEngine,
-    ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy, TaskCheckSpec,
+    ScrubSecretHit, SecretStore, SecurityProfile, SiwaEndpointConfig, SiwaIdentityManager,
+    SiwaServiceAction, SpendLedger, SpendPolicy, TaskCheckSpec, GrantCaller,
     TaskFilter, TaskmarketController, autofit_context_tokens, check_hyperv_preflight,
     check_model_updates, constant_time_eq, control, default_models_dir,
     default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend,
@@ -106,6 +107,8 @@ enum Commands {
     Demo { #[command(subcommand)] action: DemoAction },
     /// Interact with Cloak's supervised Taskmarket engine (JSON-first for agents & power users).
     Taskmarket { #[arg(long)] data_dir: Option<PathBuf>, #[command(subcommand)] action: TaskmarketAction },
+    /// Manage native Cloak SIWA agent identities, Regents pairing, and grant-controlled typed signing.
+    Siwa { #[arg(long)] data_dir: Option<PathBuf>, #[command(subcommand)] action: SiwaAction },
 }
 
 #[derive(Debug, Args)]
@@ -403,6 +406,7 @@ fn main() -> ExitCode {
         Commands::Permissions { data_dir: d, action } => run_cli(|| run_permissions(d, action)),
         Commands::Demo { action } => run_demo(action),
         Commands::Taskmarket { data_dir: d, action } => run_cli(|| run_taskmarket(d, action)),
+        Commands::Siwa { data_dir: d, action } => run_cli(|| run_siwa(d, action)),
     }
 }
 
@@ -1660,6 +1664,196 @@ fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
     }
 }
 
+#[derive(Debug, Subcommand)]
+enum SiwaAction {
+    /// Create a dedicated local SIWA secp256k1 identity sealed in Cloak (works offline).
+    Create {
+        name: String,
+        #[arg(long, default_value_t = cloak_core::DEFAULT_SIWA_CHAIN_ID)]
+        chain_id: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List Cloak-managed SIWA agent identities and custody labels.
+    List { #[arg(long)] json: bool },
+    /// Pause local signing for an agent identity on this device.
+    Pause { agent_id: String, #[arg(long)] json: bool },
+    /// Resume local signing for a paused agent identity.
+    Resume { agent_id: String, #[arg(long)] json: bool },
+    /// Permanently revoke a local SIWA agent identity and erase its sealed key.
+    Revoke { agent_id: String, #[arg(long)] json: bool },
+    /// Pair a Cloak SIWA agent with your Regents account using a one-time pairing code (All modes only).
+    Pair {
+        agent_id: String,
+        #[arg(long)]
+        code: String,
+        #[arg(long, default_value = "privateCloud")]
+        profile: String,
+        #[arg(long, default_value = cloak_core::DEFAULT_SIWA_BROKER_URL)]
+        broker_url: String,
+        #[arg(long, default_value = cloak_core::DEFAULT_REGENTS_SERVICE_URL)]
+        regents_url: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Issue a scoped Cloak action grant restricting an agent caller to typed Regents actions.
+    Grant {
+        agent_id: String,
+        /// Comma-separated typed actions (e.g. regents_check_in,regents_list_assignments).
+        #[arg(long)]
+        actions: String,
+        #[arg(long)]
+        caller_app: Option<String>,
+        #[arg(long, default_value_t = 25)]
+        max_calls: u32,
+        #[arg(long, default_value_t = 60)]
+        ttl_minutes: u64,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, default_value = cloak_core::DEFAULT_REGENTS_SERVICE_URL)]
+        origin: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Execute a typed SIWA service action enforced by a Cloak grant (refuses operations outside the grant).
+    Exec {
+        agent_id: String,
+        #[arg(long)]
+        grant: String,
+        #[arg(long)]
+        action: String,
+        #[arg(long)]
+        caller_app: Option<String>,
+        #[arg(long)]
+        body_json: Option<String>,
+        #[arg(long, default_value = "privateCloud")]
+        profile: String,
+        #[arg(long, default_value = cloak_core::DEFAULT_SIWA_BROKER_URL)]
+        broker_url: String,
+        #[arg(long, default_value = cloak_core::DEFAULT_REGENTS_SERVICE_URL)]
+        regents_url: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read secret-free SIWA signing & refusal audit entries.
+    Audit {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn parse_grant_caller(caller_app: Option<String>) -> Result<GrantCaller, CliErr> {
+    match caller_app {
+        Some(raw) => Ok(GrantCaller::App(parse_uuid_arg(&raw, "caller-app ")?)),
+        None => Ok(GrantCaller::NativeChat),
+    }
+}
+
+fn run_siwa(dir: Option<PathBuf>, action: SiwaAction) -> CliRes {
+    let base = data_dir(dir);
+    let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build().ctx("cloak siwa runtime");
+    let mgr_for = |broker_url: String, regents_url: String| {
+        SiwaIdentityManager::open(
+            &base,
+            SiwaEndpointConfig { broker_url, regents_url, allow_loopback_http: false },
+        )
+    };
+    let default_mgr = || SiwaIdentityManager::open(&base, SiwaEndpointConfig::default());
+
+    match action {
+        SiwaAction::Create { name, chain_id, json } => {
+            let rec = default_mgr().create_identity(name, Some(chain_id)).ctx("cloak siwa create")?;
+            Ok(emit_json_or(json, &rec, |r| {
+                println!("Created SIWA identity {} ({})", r.name, r.agent_id);
+                println!("  Subject: {}", r.subject);
+                println!("  Custody: {}", r.custody_label);
+            }))
+        }
+        SiwaAction::List { json } => {
+            let list = default_mgr().list_identities().ctx("cloak siwa list")?;
+            Ok(emit_json_or(json, &list, |items| {
+                if items.is_empty() {
+                    println!("No Cloak SIWA agent identities created yet.");
+                }
+                for a in items {
+                    println!("{}  {}  [{:?}]  {}", a.agent_id, a.subject, a.status, a.name);
+                    println!("  Custody: {}", a.custody_label);
+                }
+            }))
+        }
+        SiwaAction::Pause { agent_id, json } => {
+            let id = parse_uuid_arg(&agent_id, "agent ")?;
+            let rec = default_mgr().pause_identity(id).ctx("cloak siwa pause")?;
+            Ok(emit_json_or(json, &rec, |r| println!("Paused local SIWA signing for {} ({})", r.name, r.agent_id)))
+        }
+        SiwaAction::Resume { agent_id, json } => {
+            let id = parse_uuid_arg(&agent_id, "agent ")?;
+            let rec = default_mgr().resume_identity(id).ctx("cloak siwa resume")?;
+            Ok(emit_json_or(json, &rec, |r| println!("Resumed local SIWA signing for {} ({})", r.name, r.agent_id)))
+        }
+        SiwaAction::Revoke { agent_id, json } => {
+            let id = parse_uuid_arg(&agent_id, "agent ")?;
+            let rec = default_mgr().revoke_identity(id).ctx("cloak siwa revoke")?;
+            Ok(emit_json_or(json, &rec, |r| println!("Revoked SIWA identity {} ({}) and erased local key", r.name, r.agent_id)))
+        }
+        SiwaAction::Pair { agent_id, code, profile, broker_url, regents_url, json } => {
+            let id = parse_uuid_arg(&agent_id, "agent ")?;
+            let prof = parse_profile(&profile).ok_or_else(|| CliErr::fail(format!("Invalid --profile '{profile}'")))?;
+            let mgr = mgr_for(broker_url, regents_url);
+            let rec = rt()?.block_on(mgr.pair_with_regents(id, &code, prof)).ctx("cloak siwa pair")?;
+            Ok(emit_json_or(json, &rec, |r| println!("Paired {} ({}) with Regents account", r.name, r.subject)))
+        }
+        SiwaAction::Grant { agent_id, actions, caller_app, max_calls, ttl_minutes, task, origin, json } => {
+            let id = parse_uuid_arg(&agent_id, "agent ")?;
+            let caller = parse_grant_caller(caller_app)?;
+            let mut parsed = Vec::new();
+            for part in actions.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let act = SiwaServiceAction::parse(part)
+                    .ok_or_else(|| CliErr::fail(format!("Unknown typed SIWA action '{part}'")))?;
+                parsed.push(act);
+            }
+            let grant = default_mgr()
+                .create_action_grant(id, caller, cloak_core::DEFAULT_SIWA_AUDIENCE, vec![origin], parsed, max_calls, Some(ttl_minutes), task)
+                .ctx("cloak siwa grant")?;
+            Ok(emit_json_or(json, &grant, |g| {
+                println!("Issued SIWA action grant {} (max_calls={}, actions={:?})", g.grant_id, g.max_calls, g.allowed_actions);
+            }))
+        }
+        SiwaAction::Exec { agent_id, grant, action, caller_app, body_json, profile, broker_url, regents_url, json } => {
+            let aid = parse_uuid_arg(&agent_id, "agent ")?;
+            let gid = parse_uuid_arg(&grant, "grant ")?;
+            let caller = parse_grant_caller(caller_app)?;
+            let act = SiwaServiceAction::parse(&action)
+                .ok_or_else(|| CliErr::fail(format!("Unknown typed SIWA action '{action}'")))?;
+            let prof = parse_profile(&profile).ok_or_else(|| CliErr::fail(format!("Invalid --profile '{profile}'")))?;
+            let body: Option<serde_json::Value> = match body_json {
+                Some(raw) => Some(serde_json::from_str(&raw).map_err(|e| CliErr::fail(format!("Invalid --body-json: {e}")))?),
+                None => None,
+            };
+            let mgr = mgr_for(broker_url, regents_url);
+            let res = rt()?
+                .block_on(mgr.execute_typed_action(aid, gid, caller, act, body.as_ref(), prof))
+                .ctx("cloak siwa exec")?;
+            Ok(emit_json_or(json, &res, |r| {
+                println!("Executed {} ({} {}) -> HTTP {} (remaining calls: {})", r.action.as_str(), r.method, r.url, r.http_status, r.remaining_calls);
+            }))
+        }
+        SiwaAction::Audit { limit, json } => {
+            let entries = default_mgr().read_audit_log(limit).ctx("cloak siwa audit")?;
+            Ok(emit_json_or(json, &entries, |items| {
+                if items.is_empty() {
+                    println!("No SIWA audit entries recorded yet.");
+                }
+                for e in items {
+                    println!("[{}] {}  {}  decision={}  {}", e.recorded_at.to_rfc3339(), e.action, e.subject, e.decision, e.summary);
+                }
+            }))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1707,6 +1901,11 @@ mod tests {
             &["cloak", "taskmarket", "wallet", "status"], &["cloak", "taskmarket", "wallet", "create"],
             &["cloak", "taskmarket", "submissions", "tm-1"], &["cloak", "taskmarket", "submissions", "tm-1", "--manifest", "sub-1"],
             &["cloak", "taskmarket", "op-status", "00000000-0000-0000-0000-000000000001"], &["cloak", "taskmarket", "legal-status"], &["cloak", "taskmarket", "agent-config"],
+            &["cloak", "siwa", "create", "Project Assistant", "--json"],
+            &["cloak", "siwa", "list", "--json"],
+            &["cloak", "siwa", "grant", "00000000-0000-0000-0000-000000000001", "--actions", "regents_check_in", "--max-calls", "5", "--json"],
+            &["cloak", "siwa", "exec", "00000000-0000-0000-0000-000000000001", "--grant", "00000000-0000-0000-0000-000000000002", "--action", "regents_check_in", "--json"],
+            &["cloak", "siwa", "audit", "--limit", "10", "--json"],
         ];
         for argv in cases { Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {argv:?}: {e}")); }
     }
