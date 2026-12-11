@@ -250,7 +250,8 @@ struct WindowNavigationTests {
             NetworkTrafficMonitor.PolicyInput(profileRaw: "localOnly", cloudTorRunning: false, cloudTorStarting: false, walletTorRunning: false, walletTorStarting: false, knownTorPIDs: [])
         }
         defer { monitor.stop() }
-        try await Task.sleep(for: .milliseconds(1_250))
+        // The first sample lands a second after start; on a busy Mac it can take several more.
+        for _ in 0..<200 where !monitor.snapshot.watcherActive { try await Task.sleep(for: .milliseconds(100)) }
         #expect(monitor.snapshot.watcherActive)
         #expect(monitor.snapshot.backend.contains("in-process"))
         #expect(!monitor.snapshot.backend.contains("nettop"))
