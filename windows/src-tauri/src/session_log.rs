@@ -11,7 +11,6 @@ static LINES: Mutex<VecDeque<Line>> = Mutex::new(VecDeque::new());
 
 pub fn note(part: &'static str, message: impl Into<String>) {
     let message = message.into();
-    eprintln!("Regents Cloak: {part}: {message}");
     let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
     if lines.len() == MAX_LINES { lines.pop_front(); }
     lines.push_back(Line { at: Local::now(), part, message });
