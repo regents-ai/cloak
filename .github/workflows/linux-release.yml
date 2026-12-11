@@ -90,9 +90,10 @@ jobs:
             if [[ ! -f "${OUT_APPIMAGE}" ]]; then mv -f ./*.AppImage "${OUT_APPIMAGE}"; fi
           fi
           find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
-          # Every package must carry the confined peer-to-peer transfer helper.
-          [[ "$(dpkg -c src-tauri/target/release/bundle/deb/*.deb | grep -c ' \./usr/bin/cloak-share-worker$')" -eq 1 ]]
-          [[ "$(rpm -qlp src-tauri/target/release/bundle/rpm/*.rpm | grep -cx '/usr/bin/cloak-share-worker')" -eq 1 ]]
+          # The .deb is installed and checked in the next step. The .rpm is not installed by this job,
+          # so its file list is the proof that it carries the confined peer-to-peer transfer helper.
+          rpm -qlp src-tauri/target/release/bundle/rpm/*.rpm
+          rpm -qlp src-tauri/target/release/bundle/rpm/*.rpm | grep -x '/usr/bin/cloak-share-worker'
       - name: Install .deb and run real-Linux runtime verification (glibc <= 2.39, D-Bus, keyring, AppArmor, kill -9)
         run: |
           DEB_FILE="$(ls windows/src-tauri/target/release/bundle/deb/*.deb | head -n 1)"
