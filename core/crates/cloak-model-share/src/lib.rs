@@ -1,0 +1,27 @@
+//! Regents Cloak ModelTorrent-compatible distribution contracts, TUF trust verifier,
+//! isolated transfer worker transport, and crash-safe model coordinator (PRD v0.2).
+
+pub mod bencode;
+pub mod contracts;
+pub mod jcs;
+pub mod tuf_trust;
+
+pub use bencode::{
+    MAX_METAINFO_BYTES, MAX_PATH_COMPONENTS, MAX_PATH_UTF8_BYTES, MAX_TORRENT_FILES,
+    BencodeError, ParsedTorrentV1, TorrentFileInfo, build_v1_torrent_bytes, parse_v1_torrent_bytes,
+    sha1_hex, validate_safe_relative_path,
+};
+pub use contracts::{
+    ArtifactContentV1, ArtifactFilePin, ArtifactSourcePin, AuthContext, ContractError,
+    DiscoveryPolicy, LocalMagnetInspection, LocalTorrentInspection, ModelTorrentCompatFile,
+    ModelTorrentCompatManifest, OriginPolicy, RedistributionRightsDecision, RedistributionScope,
+    RuntimeGroupSpec, RuntimeQualificationRecord, TorrentPathMappingEntry, TransportBindingV1,
+    TrustBadge, derive_trust_badge, inspect_local_torrent_bytes, inspect_magnet_uri,
+    validate_binding_against_torrent,
+};
+pub use jcs::{JcsError, canonical_jcs_bytes, canonical_jcs_string, parse_strict_json_no_dups, parse_uint64_decimal, sha256_prefixed_jcs};
+pub use tuf_trust::{
+    MetadataVerifier, RevocationPolicyV1, TufError, TufKey, TufMetadataStore, TufRoleSpec,
+    TufRootMetadata, TufSignedEnvelope, TufSnapshotMetadata, TufTargetHash, TufTargetsMetadata,
+    TufTimestampMetadata, TufVerifiedTarget,
+};

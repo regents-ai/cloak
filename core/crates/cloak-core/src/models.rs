@@ -45,9 +45,10 @@ impl ModelFileSpec {
 pub struct VerifiedFileRecord { pub path: String, pub size_bytes: u64, pub sha256: String }
 /// Authoritative proof that every required file in an installation passed complete size + SHA-256
 /// verification on disk. Non-deserializable and sealed so callers/workers cannot fabricate receipts.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)] #[serde(rename_all = "camelCase")]
 pub struct VerifiedInstallReceipt { pub receipt_id: String, pub target_id: String, pub target_dir: PathBuf, pub files: Vec<VerifiedFileRecord>,
-    pub total_bytes: u64, pub verified_at: chrono::DateTime<chrono::Utc>, pub verifier_version: String, #[serde(skip)] _sealed: () }
+    pub total_bytes: u64, pub verified_at: chrono::DateTime<chrono::Utc>, pub verifier_version: String }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct DownloadResumeToken { pub target_id: String, pub retained_bytes: u64 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)] #[serde(tag = "outcome", rename_all = "camelCase")]
@@ -168,7 +169,7 @@ pub fn verify_and_mint_install_receipt(target_id: &str, target_dir: &Path, files
         verified_files.push(VerifiedFileRecord { path: file.path.clone(), size_bytes: actual_size, sha256: file.sha256.trim().to_ascii_lowercase() });
     }
     Ok(VerifiedInstallReceipt { receipt_id: format!("rcpt-{}", uuid::Uuid::new_v4()), target_id: target_id.into(),
-        target_dir: target_dir.to_path_buf(), files: verified_files, total_bytes, verified_at: chrono::Utc::now(), verifier_version: "cloak-core-v1".into(), _sealed: () })
+        target_dir: target_dir.to_path_buf(), files: verified_files, total_bytes, verified_at: chrono::Utc::now(), verifier_version: "cloak-core-v1".into() })
 }
 pub fn verify_installed_model(models_dir: &Path, spec: &CatalogModelSpec) -> Result<(), ModelError> { verify_all_files(&installed_model_dir(models_dir, spec), &spec.files) }
 fn adapter_path(models_dir: &Path, spec: &AdapterSpec) -> PathBuf { models_dir.join(&spec.id).join(&spec.file.path) }

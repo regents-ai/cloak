@@ -2,15 +2,17 @@
 //!
 //! Enforces the hard invariant `Recommended ⊆ Allowed`, Ed25519 signature verification with
 //! monotonic anti-rollback revisions (matching `provider_catalog.rs`), and live disk/RAM/VRAM fit.
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use chrono::{DateTime, Utc};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use crate::models::{GpuBackend, detect_gpu_backend, detect_linux_vram_bytes, detect_system_memory_gib};
-use crate::provider_catalog::CATALOG_SIGNING_PUBKEYS_ED25519;
+use crate::provider_catalog::{CATALOG_SIGNING_PUBKEYS_ED25519, CATALOG_TRUST_GENERATION, compare_catalog_revisions, is_production_accepted_pubkey};
 use crate::security_profile::SecurityProfile;
 use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
 pub const MODEL_MATRIX_SIGN_DOMAIN: &[u8] = b"regents-cloak-model-matrix-v1\n";
@@ -93,40 +95,106 @@ pub fn verify_signed_matrix_bytes<T: for<'de> Deserialize<'de>>(canonical_json: 
     };
     if sig.len() != 64 { return Err("invalid signature length".into()); }
     let msg = [MODEL_MATRIX_SIGN_DOMAIN, canonical_json].concat();
-    let ok = pubkeys.iter().any(|pk| !pk.iter().all(|&b| b == 0) && UnparsedPublicKey::new(&ED25519, pk).verify(&msg, &sig).is_ok());
+    let ok = pubkeys.iter().any(|pk| is_production_accepted_pubkey(pk) && UnparsedPublicKey::new(&ED25519, pk).verify(&msg, &sig).is_ok());
     if !ok { return Err("Ed25519 matrix signature verification failed".into()); }
     serde_json::from_slice(canonical_json).map_err(|e| format!("invalid matrix JSON: {e}")) }
+fn check_matrix_freshness(expires_at: &str, now: DateTime<Utc>) -> Result<(), String> {
+    let exp = DateTime::parse_from_rfc3339(expires_at.trim())
+        .map_err(|_| format!("invalid matrix expiresAt timestamp '{expires_at}'"))?
+        .with_timezone(&Utc);
+    if exp <= now { return Err(format!("model matrix expired at '{expires_at}'")); }
+    Ok(())
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredModelMatrixBundle {
+    #[serde(default)] trust_generation: u32,
+    #[serde(default)] min_revision: Option<String>,
+    allowed_b64: String,
+    allowed_sig_b64: String,
+    recommended_b64: String,
+    recommended_sig_b64: String,
+}
 pub struct ModelMatrixStore { dir: PathBuf, pubkeys: [[u8; 32]; 2] }
 impl ModelMatrixStore {
     pub fn new(data_dir: &Path) -> Self { Self { dir: data_dir.join("catalog"), pubkeys: CATALOG_SIGNING_PUBKEYS_ED25519 } }
     pub fn with_pubkeys(data_dir: &Path, pubkeys: [[u8; 32]; 2]) -> Self { Self { dir: data_dir.join("catalog"), pubkeys } }
+    fn bundle_path(&self) -> PathBuf { self.dir.join("model-matrix.v1.bundle.json") }
+    fn min_revision_path(&self) -> PathBuf { self.dir.join("model-matrix.gen2.min-revision") }
+    fn stored_min_revision(&self) -> Option<String> {
+        let from_floor = fs::read_to_string(self.min_revision_path()).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let from_bundle = fs::read(self.bundle_path()).ok()
+            .and_then(|b| serde_json::from_slice::<StoredModelMatrixBundle>(&b).ok())
+            .filter(|b| b.trust_generation >= CATALOG_TRUST_GENERATION)
+            .and_then(|b| b.min_revision)
+            .filter(|s| !s.trim().is_empty());
+        match (from_floor, from_bundle) {
+            (Some(a), Some(b)) => Some(if compare_catalog_revisions(&a, &b) == Ordering::Greater { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+    fn effective_min_revision(&self, current_rev: &str) -> String {
+        match self.stored_min_revision() {
+            Some(saved) if compare_catalog_revisions(&saved, current_rev) == Ordering::Greater => saved,
+            _ => current_rev.to_string(),
+        }
+    }
     pub fn bundled() -> (AllowedModelMatrix, RecommendedModelMatrix) {
         let a: AllowedModelMatrix = serde_json::from_str(BUNDLED_ALLOWED_MATRIX_JSON).expect("bundled allowed matrix valid");
         let r: RecommendedModelMatrix = serde_json::from_str(BUNDLED_RECOMMENDED_MATRIX_JSON).expect("bundled recommended matrix valid");
         (a, r) }
-    pub fn load_verified(&self) -> (AllowedModelMatrix, RecommendedModelMatrix) { let bundled = Self::bundled();
-        let (ap, asig) = (self.dir.join("model-matrix-allowed.v1.json"), self.dir.join("model-matrix-allowed.v1.sig"));
-        let (rp, rsig) = (self.dir.join("model-matrix-recommended.v1.json"), self.dir.join("model-matrix-recommended.v1.sig"));
-        if let (Ok(ab), Ok(asb), Ok(rb), Ok(rsb)) = (fs::read(ap), fs::read(asig), fs::read(rp), fs::read(rsig))
-            && let (Ok(a), Ok(r)) = (verify_signed_matrix_bytes::<AllowedModelMatrix>(&ab, &asb, &self.pubkeys),
-                verify_signed_matrix_bytes::<RecommendedModelMatrix>(&rb, &rsb, &self.pubkeys),)
-            && a.matrix_revision.as_str() > bundled.0.matrix_revision.as_str()
+    /// Loads verified matrix pair from the single atomic generation-2 bundle, enforcing numeric
+    /// revision comparison, freshness, pair invariants, and the durable anti-rollback floor (`TR-04`).
+    pub fn load_verified(&self) -> (AllowedModelMatrix, RecommendedModelMatrix) { self.load_verified_at(Utc::now()) }
+    pub fn load_verified_at(&self, now: DateTime<Utc>) -> (AllowedModelMatrix, RecommendedModelMatrix) {
+        let bundled = Self::bundled();
+        let saved_floor = self.stored_min_revision();
+        if let Ok(raw) = fs::read(self.bundle_path())
+            && let Ok(bundle) = serde_json::from_slice::<StoredModelMatrixBundle>(&raw)
+            && bundle.trust_generation >= CATALOG_TRUST_GENERATION
+            && let (Ok(ab), Ok(asb), Ok(rb), Ok(rsb)) = (
+                B64.decode(bundle.allowed_b64.trim()), B64.decode(bundle.allowed_sig_b64.trim()),
+                B64.decode(bundle.recommended_b64.trim()), B64.decode(bundle.recommended_sig_b64.trim()),
+            )
+            && let (Ok(a), Ok(r)) = (
+                verify_signed_matrix_bytes::<AllowedModelMatrix>(&ab, &asb, &self.pubkeys),
+                verify_signed_matrix_bytes::<RecommendedModelMatrix>(&rb, &rsb, &self.pubkeys),
+            )
+            && check_matrix_freshness(&a.expires_at, now).is_ok()
+            && check_matrix_freshness(&r.expires_at, now).is_ok()
+            && compare_catalog_revisions(&a.matrix_revision, &bundled.0.matrix_revision) == Ordering::Greater
+            && saved_floor.as_deref().is_none_or(|f| compare_catalog_revisions(&a.matrix_revision, f) != Ordering::Less)
             && r.matrix_revision == a.matrix_revision
             && validate_matrix_pair(&a, &r).is_ok()
         { return (a, r); }
         bundled }
     pub fn verify_and_store(&self, allowed_json: &[u8], allowed_sig: &[u8], rec_json: &[u8], rec_sig: &[u8],
-    ) -> Result<(AllowedModelMatrix, RecommendedModelMatrix), String> { let (cur_a, _) = self.load_verified();
+    ) -> Result<(AllowedModelMatrix, RecommendedModelMatrix), String> { self.verify_and_store_at(allowed_json, allowed_sig, rec_json, rec_sig, Utc::now()) }
+    pub fn verify_and_store_at(&self, allowed_json: &[u8], allowed_sig: &[u8], rec_json: &[u8], rec_sig: &[u8], now: DateTime<Utc>,
+    ) -> Result<(AllowedModelMatrix, RecommendedModelMatrix), String> { let (cur_a, _) = self.load_verified_at(now);
+        let floor = self.effective_min_revision(&cur_a.matrix_revision);
         let a: AllowedModelMatrix = verify_signed_matrix_bytes(allowed_json, allowed_sig, &self.pubkeys)?;
         let r: RecommendedModelMatrix = verify_signed_matrix_bytes(rec_json, rec_sig, &self.pubkeys)?;
+        check_matrix_freshness(&a.expires_at, now)?;
+        check_matrix_freshness(&r.expires_at, now)?;
         if a.matrix_revision != r.matrix_revision { return Err("allowed/recommended matrixRevision mismatch".into()); }
-        if a.matrix_revision.as_str() <= cur_a.matrix_revision.as_str() {
-            return Err(format!("matrix rollback rejected: '{}' <= '{}'", a.matrix_revision, cur_a.matrix_revision)); }
+        if compare_catalog_revisions(&a.matrix_revision, &floor) != Ordering::Greater {
+            return Err(format!("matrix rollback rejected: '{}' <= '{}'", a.matrix_revision, floor)); }
         validate_matrix_pair(&a, &r)?; make_owner_only_dir(&self.dir).map_err(|e| e.to_string())?;
-        write_owner_only_atomically(&self.dir.join("model-matrix-allowed.v1.json"), allowed_json).map_err(|e| e.to_string())?;
-        write_owner_only_atomically(&self.dir.join("model-matrix-allowed.v1.sig"), allowed_sig).map_err(|e| e.to_string())?;
-        write_owner_only_atomically(&self.dir.join("model-matrix-recommended.v1.json"), rec_json).map_err(|e| e.to_string())?;
-        write_owner_only_atomically(&self.dir.join("model-matrix-recommended.v1.sig"), rec_sig).map_err(|e| e.to_string())?; Ok((a, r)) } }
+        let bundle = StoredModelMatrixBundle {
+            trust_generation: CATALOG_TRUST_GENERATION,
+            min_revision: Some(a.matrix_revision.clone()),
+            allowed_b64: B64.encode(allowed_json),
+            allowed_sig_b64: B64.encode(allowed_sig),
+            recommended_b64: B64.encode(rec_json),
+            recommended_sig_b64: B64.encode(rec_sig),
+        };
+        let bundle_bytes = serde_json::to_vec(&bundle).map_err(|e| e.to_string())?;
+        write_owner_only_atomically(&self.bundle_path(), &bundle_bytes).map_err(|e| e.to_string())?;
+        write_owner_only_atomically(&self.min_revision_path(), a.matrix_revision.as_bytes()).map_err(|e| e.to_string())?;
+        Ok((a, r)) } }
 pub fn resolve_machine_model_matrix(allowed: &AllowedModelMatrix, recommended: &RecommendedModelMatrix, query: &MachineSpecQuery,
 ) -> MachineMatrixResolution { let plat = query.platform.trim().to_ascii_lowercase();
     let backend = query.backend.as_deref().unwrap_or(if plat == "macos" || plat == "ios" { "metal" } else if plat == "android" { "litert" } else { "cpu" }).to_ascii_lowercase();
@@ -217,7 +285,29 @@ mod tests { use super::*;
         let sig_a = kp.sign(&[MODEL_MATRIX_SIGN_DOMAIN, &ab].concat()); let sig_r = kp.sign(&[MODEL_MATRIX_SIGN_DOMAIN, &rb].concat());
         let (la, _) = store.verify_and_store(&ab, sig_a.as_ref(), &rb, sig_r.as_ref()).expect("valid signed update");
         assert_eq!(la.matrix_revision, "2026-12-10.02");
-        assert!(store.verify_and_store(&ab, sig_a.as_ref(), &rb, sig_r.as_ref()).is_err(), "replay/rollback must fail"); }
+        assert!(store.verify_and_store(&ab, sig_a.as_ref(), &rb, sig_r.as_ref()).is_err(), "replay/rollback must fail");
+        // Numeric revision ordering: .10 > .02, AND expiry enforcement, AND retired zero-seed key rejection.
+        let (mut a10, mut r10) = ModelMatrixStore::bundled();
+        a10.matrix_revision = "2026-12-10.10".into(); r10.matrix_revision = "2026-12-10.10".into(); r10.allowed_matrix_revision = "2026-12-10.10".into();
+        let (a10b, r10b) = (serde_json::to_vec(&a10).unwrap(), serde_json::to_vec(&r10).unwrap());
+        let (sa10, sr10) = (kp.sign(&[MODEL_MATRIX_SIGN_DOMAIN, &a10b].concat()), kp.sign(&[MODEL_MATRIX_SIGN_DOMAIN, &r10b].concat()));
+        assert_eq!(store.verify_and_store(&a10b, sa10.as_ref(), &r10b, sr10.as_ref()).unwrap().0.matrix_revision, "2026-12-10.10");
+        assert_eq!(store.load_verified().0.matrix_revision, "2026-12-10.10");
+        // Expired matrix rejected even with valid signature.
+        let (mut aex, mut rex) = ModelMatrixStore::bundled();
+        aex.matrix_revision = "2026-12-10.11".into(); aex.expires_at = "2020-01-01T00:00:00Z".into();
+        rex.matrix_revision = "2026-12-10.11".into(); rex.allowed_matrix_revision = "2026-12-10.11".into();
+        let (aexb, rexb) = (serde_json::to_vec(&aex).unwrap(), serde_json::to_vec(&rex).unwrap());
+        let (saex, srex) = (kp.sign(&[MODEL_MATRIX_SIGN_DOMAIN, &aexb].concat()), kp.sign(&[MODEL_MATRIX_SIGN_DOMAIN, &rexb].concat()));
+        assert!(store.verify_and_store(&aexb, saex.as_ref(), &rexb, srex.as_ref()).is_err(), "expired matrix must fail");
+        // Deleting atomic bundle still preserves durable floor against rollback.
+        fs::remove_file(store.bundle_path()).unwrap();
+        assert!(store.verify_and_store(&ab, sig_a.as_ref(), &rb, sig_r.as_ref()).is_err(), "durable floor must block rollback after bundle delete");
+        // Retired zero-seed pubkey rejected unconditionally.
+        let zkp = Ed25519KeyPair::from_seed_unchecked(&[0u8; 32]).unwrap();
+        let mut zpk = [0u8; 32]; zpk.copy_from_slice(zkp.public_key().as_ref());
+        let zsig = zkp.sign(&[MODEL_MATRIX_SIGN_DOMAIN, &a10b].concat());
+        assert!(verify_signed_matrix_bytes::<AllowedModelMatrix>(&a10b, zsig.as_ref(), &[zpk, [0u8; 32]]).is_err()); }
     #[tokio::test] async fn refresh_model_matrix_ota_gates_offline_and_detects_new_models() {
         let tmp = tempfile::tempdir().unwrap(); let store = ModelMatrixStore::new(tmp.path());
         let q = MachineSpecQuery { platform: "macos".into(), ram_gib: 48, vram_gib: None, backend: Some("metal".into()), chip_tier: 2, free_disk_gib: Some(200) };

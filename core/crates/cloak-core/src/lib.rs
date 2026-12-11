@@ -353,9 +353,11 @@ pub use cloud_usage::{
     format_cloud_activity_json,
 };
 pub use provider_catalog::{
-    CATALOG_SIGNING_PUBKEYS_ED25519, CATALOG_SIGN_DOMAIN, CatalogError, CatalogModelEntry,
-    CatalogPricing, CatalogStore, MAX_CATALOG_BYTES, SignedCatalog, catalog_signing_message,
-    verify_catalog_bytes, verify_catalog_signature,
+    CATALOG_SIGNING_PUBKEYS_ED25519, CATALOG_SIGN_DOMAIN, CATALOG_TRUST_GENERATION, CatalogError,
+    CatalogModelEntry, CatalogPricing, CatalogStore, MAX_CATALOG_BYTES,
+    RETIRED_ZERO_SEED_PUBKEY_ED25519, SignedCatalog, catalog_signing_message,
+    compare_catalog_revisions, is_production_accepted_pubkey, verify_catalog_bytes,
+    verify_catalog_signature,
 };
 pub use provider_registry::{
     AccountLinkage, BUNDLED_PROVIDER_CATALOG_JSON, BundledPrivacyTaxonomy, COMPILED_ALLOWED_ORIGINS,
