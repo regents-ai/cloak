@@ -3,6 +3,7 @@
 
 pub mod bencode;
 pub mod contracts;
+pub mod coordinator;
 pub mod jcs;
 pub mod sandbox;
 pub mod transport;
@@ -21,6 +22,12 @@ pub use contracts::{
     RuntimeGroupSpec, RuntimeQualificationRecord, TorrentPathMappingEntry, TransportBindingV1,
     TrustBadge, derive_trust_badge, inspect_local_torrent_bytes, inspect_magnet_uri,
     validate_binding_against_torrent,
+};
+pub use coordinator::{
+    ActiveShareRecord, ArtifactLease, ArtifactState, CommittedInstallRecord, CoordinatorError,
+    CoordinatorEvent, CoordinatorJournal, CrashPoint, InstallPlan, InstallTransactionIntent,
+    LeaseKind, ModelDistributionCoordinator, RuntimeState, SharingState, TransferJobPhase,
+    TransferJobRecord, TxStage,
 };
 pub use jcs::{JcsError, canonical_jcs_bytes, canonical_jcs_string, parse_strict_json_no_dups, parse_uint64_decimal, sha256_prefixed_jcs};
 pub use sandbox::{SandboxConfig, WorkerSandboxPosture, build_macos_seatbelt_profile, probe_worker_sandbox_posture};
