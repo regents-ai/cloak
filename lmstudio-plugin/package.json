@@ -1,0 +1,19 @@
+{
+  "name": "lms-plugin-cloak",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chat with Cloak from LM Studio's model picker.",
+  "license": "MIT",
+  "scripts": {
+    "dev": "lms dev",
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@lmstudio/sdk": "2.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "7.0.2"
+  }
+}

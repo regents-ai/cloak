@@ -13,8 +13,8 @@
 
 ![Regents Cloak](docs/media/cloak-hero.jpg)
 
-> **Release & audit status (`0.10.7 Beta`, build `743`):**
-> - **macOS (`0.10.7-743` — live):** Signed, Apple-notarized, and stapled `.dmg` (~95 MB base download with 5 Apple-notarized/SHA-256-pinned on-demand runtime packs including Zcash Testnet Beta) published on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), Sparkle auto-update (`appcast.xml` with LZMA deltas), and Homebrew.
+> **Release & audit status (`0.10.8 Beta`, build `774`):**
+> - **macOS (`0.10.8-774` — live):** Signed, Apple-notarized, and stapled `.dmg` (~95 MB base download with 5 Apple-notarized/SHA-256-pinned on-demand runtime packs including Zcash Testnet Beta) published on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), Sparkle auto-update (`appcast.xml` with LZMA deltas), and Homebrew.
 > - **Windows & Linux (`0.10.7 Beta` — prerelease track):** Shared Rust core + Tauri v2 shells (`windows/`), Windows Hyper-V `amd64` guest (`windows-0.10.7-beta.1`), and Linux `.deb`/`.rpm`/`.AppImage` (`linux-0.10.7-beta.1`, `glibc <= 2.39`, `bubblewrap`/Landlock, `systemd --user`) publish in lockstep with macOS without displacing the macOS `Latest` Sparkle feed.
 > - **Security & beta notice:** Regents Cloak is **beta software** and has not yet undergone an independent third-party security audit. Formal verification (`formal/`) runs **44 Everystate TLA+ models (205 configs)**, **6 decisive OpenShell Z3 containment checks**, and **13 Lean 4 `CloakPPv2` theorems (`0` `sorryAx`)** during development/CI (not at runtime and not a substitute for an external audit). Keep wallet balances small, back up or withdraw funds before wiping your machine, and read [Wallet Security, Recovery & 30-Day zkAPI Limit](docs/wallet-security.md) ([web copy](https://regents.sh/docs/cloak/wallets)).
 
@@ -28,7 +28,7 @@
 brew install --cask regents-ai/tap/regents-cloak
 ```
 
-**Or download the DMG directly:** grab `Regents-Cloak-0.10.7-743.dmg` (~95 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
+**Or download the DMG directly:** grab `Regents-Cloak-0.10.8-774.dmg` (~95 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
 
 **Five SHA-256-pinned on-demand runtime packs** (4 core + Apple-notarized **Zcash Testnet Beta**) download only when needed — with full clickable GitHub source URLs shown inline — and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
 
@@ -148,6 +148,10 @@ curl http://127.0.0.1:8742/v1/chat/completions \
 **Cloak Incognito endpoints & bounds:** max request body **`8 MiB`** (`HTTP 413`), max **`4,096` messages**, buffered SSE streaming (`stream: true`), `GET /v1/models`, `POST /v1/messages`, `POST /v1/messages/count_tokens`, `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/embeddings`, `POST /v1/decisions`, `POST /v1/systemone`, and authenticated Local Context API (`/v1/context/*` & `/v1/context/mcp`).
 
 > **Privacy boundary:** the **Firewall** (`PrivacyShield` in shared Rust `cloak-core`/`cloak-ffi`) runs pre-send secret blocking + reversible alias masking + opt-in on-device `NewmeanPII` neural PII (**Smart masking**, 12.1 MB, SHA-256 verified; skipped on **Local**; fail-closed `503 neural_pii_unavailable` by default on cloud routes unless **Use basic checks** is selected, which tags responses `X-Cloak-Privacy-Mode: degraded-regex-only`). Local prompt rewriting paraphrases `role == "user"` prose on Tor cloud rails and is skipped on **Local** and **NEAR AI**. **Local Access** stays strictly in Local chat unless explicitly granted via the Personal Permission Center.
+
+## LM Studio Add-on
+
+The add-on in [`lmstudio-plugin/`](lmstudio-plugin/README.md) puts Cloak in LM Studio's model picker and sends each LM Studio chat to Cloak Incognito on the same computer with a Connected Apps key, so the Firewall, the app's Rules and spending limits apply. Text only; checked against stand-ins, not yet inside the LM Studio app, and not listed on LM Studio's Hub. Setup and settings: [lmstudio-plugin/README.md](lmstudio-plugin/README.md).
 
 ## Build from source
 
