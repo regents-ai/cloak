@@ -201,6 +201,9 @@ struct TMBriefSafety: Codable, Sendable { let flagged: Bool; let riskLevel: Stri
 struct TMEligibility: Codable, Sendable { let eligible: Bool; let reasons: [String] }
 struct TMSettlement: Codable, Sendable { let requester, requesterDisplayName, requesterActorType, rejectOutcome, escrowTxHash: String?; let evaluator, reviewDeadline, decisionDeadline: String?; let reviewWindowSecs, decisionWindowSecs, maxRevisions, rejectFeeBps, releaseGraceBps: UInt64?; let releaseAllowed: Bool?; let webUrl: String }
 struct TMRichTaskSummary: Codable, Identifiable, Sendable {
+    var network: TaskmarketNetwork? { chainId.flatMap(TaskmarketNetwork.init(rawValue:)) }
+    var displayTitle: String { TaskmarketHelpers.nonEmpty(title) ?? TaskmarketHelpers.nonEmpty(referenceCode ?? "") ?? id }
+    var isOpenClaim: Bool { mode == "claim" && status == "open" && claimedBy == nil && (expiryRemainingSecs.map { $0 > 0 } ?? true) }
     let id: String; let referenceCode, category, mode, status, phase, claimedBy: String?; let title, descriptionPreview: String; let chainId: UInt64?; let tags: [String]; let rewardMicroUsd, netRewardMicroUsd, platformFeeBps, evaluatorFeeBps: UInt64; let netRewardUnknown: Bool?; let estimatedWorkerUsdBonus, estimatedWorkerDreamsBonus: UInt64
     let hasSponsoredRewards: Bool; let submissionCount, pitchCount, auctionBidCount, awardCount: UInt64; let currentAuctionPrice: UInt64?; let submissionWindowOpen: Bool; let expiryRemainingSecs: Int64?; let eligibility: TMEligibility; let settlement: TMSettlement; let briefSafety: TMBriefSafety
 }
@@ -321,7 +324,7 @@ enum TaskmarketHelpers {
     }
     static func settlementSummaryText(_ s: TMSettlement) -> String {
         var parts: [String] = []
-        if let n = s.requesterDisplayName ?? s.requester { parts.append("Req: \(n.prefix(18))") }
+        if let n = nonEmpty(s.requesterDisplayName ?? "") ?? nonEmpty(s.requester ?? "") { parts.append("Req: \(n)") }
         if let rw = s.reviewWindowSecs, rw > 0 { parts.append("Review: \(formatReviewWindow(rw))") }
         if let mr = s.maxRevisions { parts.append("Rev: \(formatCount(mr))") }
         if let rel = s.releaseAllowed { parts.append(rel ? "Release OK" : "No release") }

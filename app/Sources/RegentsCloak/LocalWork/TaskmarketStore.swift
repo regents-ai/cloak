@@ -19,12 +19,23 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     var torPortText = ""; var showImportWallet = false; var showSwitchWallet = false; var importKeyHex = ""; var cliPathText = ""; var cliWalletDirText = ""; var disclosureRuleText = ""; var existingCloakBaseWallets: [ExistingCloakBaseWallet] = []
     var advisoryReview: CloakFFI.AdvisoryDisclosureReviewDTO?; var advisoryReviewOpID: String?; var advisoryReviewLoading = false
     var allDetectedTools: [DetectedCodingTool] = []; var mcpTools: [DetectedCodingTool] = []; var wiredMcpToolIDs: Set<String> = []; var wiringMcpToolID: String?
-    private var autoBrowsedKey: String?
     // Grants & withdrawal pin inputs
     var feeCapUSD = "0.50"; var grantCategoriesText = "data-cleaning, json-extraction, csv-normalization, text-summary"; var grantExpiryPreset: TaskmarketGrantExpiryPreset = .h24; var grantExpiryHours = "24"; var pinAddressText = ""; var pinVerifyNote: String?; var withdrawAmountUSD = "1.00"; var legalHumanConfirmed = false; var recoverySavedAcknowledged = false
     // Browse & recommendations
-    var browseModeFilter = ""; var browseSearchQuery = ""; var browseTasks: [TMRichTaskSummary] = []; var browseRawById: [String: String] = [:]; var browsedFilter: TMBrowseFilter?; var recommendations: [String: TMModelRec] = [:]
-    var highlightedTasks: [TMRichTaskSummary] = []; var highlightedRawById: [String: String] = [:]; var highlightedError: String?; var loadingHighlighted = false
+    var browseModeFilter = "" { didSet { cancelBrief() } }
+    var browseSearchQuery = "" { didSet { cancelBrief() } }
+    var browseTasks: [TMRichTaskSummary] = []; var browseRawById: [String: String] = [:]; var browsedFilter: TMBrowseFilter?; var recommendations: [String: TMModelRec] = [:]
+    var highlightedTasks: [TMRichTaskSummary] = []; var highlightedRawById: [String: String] = [:]; var highlightedError: String?
+    // A page link opens a brief. Only submitted text belongs to the live list.
+    private var submittedQuery = ""
+    private var browseRequest: UUID?
+    private var highlightRequest: UUID?
+    private var detailRequest: UUID?
+    var loadingBrowse: Bool { browseRequest != nil }
+    var loadingHighlighted: Bool { highlightRequest != nil }
+    var loadingDetail: Bool { detailRequest != nil }
+    var browseError: String?
+    var detailError: String?
     // Post task draft + Wave 2 Clean-Room & Private Holdout state
     var postDescription = ""; var postRewardUSD = "1.00"; var postFeeUSD = "0.05"; var postDurationHours = "24"; var postTags = "data-cleaning, json-extraction"; var postChain: TaskmarketNetwork = .base; var postMode = "claim"; var postTermsPreset: TaskmarketTermsPreset = .standard
     var cleanRoomAliasText = ""; var cleanRoomStripComments = true; var cleanRoomOriginalBackup: String?; var cleanRoomResult: TMCleanRoomAbstractResult?
@@ -62,15 +73,14 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     var agentMcpEndpoint: String { "http://127.0.0.1:\(settings.doorPort)/v1/context/mcp" }
     var agentMcpConfigJSON: String { "{\n  \"mcpServers\": {\n    \"cloak-taskmarket\": {\n      \"type\": \"http\",\n      \"url\": \"\(agentMcpEndpoint)\",\n      \"headers\": { \"Authorization\": \"Bearer <YOUR_CLOAK_APP_KEY>\" }\n    }\n  }\n}" }
     var agentCliQuickstart: String { "cloak taskmarket status\ncloak taskmarket browse\ncloak taskmarket workspace --task-id <TASK_ID>\ncloak taskmarket stage --task-id <TASK_ID> --file ./out.csv\ncloak taskmarket propose --kind submitWork --task-id <TASK_ID> --artifact-id <ARTIFACT_ID>" }
-    func syncProfileAndLoad() async {
+    func syncProfileAndLoad(refresh: Bool = false) async {
         let dir = dataDir, profile = settings.securityProfile.rawValue, port = UInt16(torPortText.trimmingCharacters(in: .whitespaces)), torUnix = supervisor.torSocket
         await runFFI { struct P: Encodable { let dataDir, securityProfile: String; let torSocksPort: UInt16?; let torSocksUnixPath: String? }; return try CloakFFI.invoke("taskmarket.update_config", params: P(dataDir: dir, securityProfile: profile, torSocksPort: port, torSocksUnixPath: torUnix)) as TMSnapshot } onSuccess: { s in
             applySnapshot(s); await discoverExistingCloakBaseWallets(); await refreshMcpHarnesses()
             if s.networkGate.allowed {
                 if walletAddr != nil { await refreshWalletBalance() }
-                await loadLegalStatusQuietly(); await loadHighlightedTasks()
-                let key = "\(s.config.chainId)-\(s.config.securityProfile)"
-                if s.config.enabled && browseTasks.isEmpty && autoBrowsedKey != key { autoBrowsedKey = key; await browsePublicTasks() }
+                await loadLegalStatusQuietly()
+                await refreshEarn(on: s.config.chainId, browse: s.config.enabled && (refresh || browsedFilter == nil))
             }
             maybePresentFirstTimeTour()
         }
@@ -119,11 +129,13 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     }
     func setBaseSepoliaTesting(_ enabled: Bool) async { await switchNetwork(to: enabled ? .baseSepolia : .base) }
     func switchNetwork(to network: TaskmarketNetwork) async {
+        invalidateEarnReads()
         guard await patchConfig(chainId: network.rawValue) else { return }
         postChain = network
         guard snap?.networkGate.allowed == true else { return }
         if walletAddr != nil { await refreshWalletBalance() }
-        await loadLegalStatusQuietly(); await browsePublicTasks()
+        await loadLegalStatusQuietly()
+        await refreshEarn(on: network.rawValue, browse: true)
     }
     func discoverExistingCloakBaseWallets() async {
         var found: [ExistingCloakBaseWallet] = []; var seen = Set<String>()
@@ -156,7 +168,8 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         return ok
     }
     private func applySnapshot(_ s: TMSnapshot) {
-        let prevChain = snap?.config.chainId, prevProfile = snap?.config.securityProfile; snap = s
+        let prevChain = snap?.config.chainId, prevProfile = snap?.config.securityProfile, wasAllowed = snap?.networkGate.allowed
+        snap = s
         if let p = s.config.torSocksPort { torPortText = String(p) }
         cliPathText = s.config.bundledCliPath ?? ""; cliWalletDirText = s.config.bundledCliWalletDir ?? ""
         let incomingRule = s.config.disclosureReviewRule ?? ""
@@ -178,9 +191,14 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         } else {
             grantExpiryPreset = .never; grantExpiryHours = "24"
         }
-        // Reset pin text & stale chain/profile-bound browse lists when chain or profile changes.
-        if prevChain != s.config.chainId || prevProfile != s.config.securityProfile {
-            if prevChain != nil || prevProfile != nil { browseTasks = []; browseRawById = [:]; browsedFilter = nil; recommendations = [:]; actionQueue = [] }
+        let contextChanged = prevChain != s.config.chainId || prevProfile != s.config.securityProfile
+        if contextChanged || wasAllowed != s.networkGate.allowed {
+            invalidateEarnReads()
+            clearBrowse()
+            highlightedTasks = []; highlightedRawById = [:]; highlightedError = nil; actionQueue = []
+            if !s.networkGate.allowed, case .inspector = activeSheet { activeSheet = nil }
+        }
+        if contextChanged {
             pinAddressText = s.config.withdrawalPins[String(s.config.chainId)]?.pinnedAddress ?? ""; pinVerifyNote = nil
         }
     }
@@ -261,42 +279,74 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         await runFFI { struct P: Encodable { let dataDir: String; let allowedCategories: [String]?; let rollingFeeAllowanceMicroUsd: UInt64?; let expiresAt: String??; let maxActiveCommitments: Int? }; return try CloakFFI.invoke("taskmarket.update_grant", params: P(dataDir: dir, allowedCategories: allowedCategories, rollingFeeAllowanceMicroUsd: feeMicro, expiresAt: expiryParam, maxActiveCommitments: maxCommitments)) as TMSnapshot } onSuccess: { applySnapshot($0); notice = "Updated Taskmarket device grant." }
     }
     // MARK: - Browse, Inspect, Submissions, Post & Stage
+    private func refreshEarn(on chainID: UInt64, browse: Bool) async {
+        var current: Bool { !Task.isCancelled && activeChainID == chainID && snap?.networkGate.allowed == true }
+        if current && browse && !loadingBrowse { await browsePublicTasks() }
+        if current && !loadingHighlighted { await loadHighlightedTasks() }
+    }
+    func cancelBrief() {
+        detailRequest = nil; detailError = nil
+    }
+    // The synchronous bridge may finish after the view or its network has changed.
+    func invalidateEarnReads() {
+        browseRequest = nil; highlightRequest = nil; cancelBrief()
+    }
+    private func clearBrowse() {
+        browseTasks = []; browseRawById = [:]; recommendations = [:]; browsedFilter = nil; browseError = nil
+    }
     func browsePublicTasks() async {
-        let dir = dataDir, cid = activeChainID, mode = browseModeFilter, query = browseSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines), ram = hostRamGiB, installed = installedModelIDs
+        let request = UUID()
+        browseRequest = request
+        defer { if browseRequest == request { browseRequest = nil } }
+        clearBrowse()
+        let dir = dataDir, cid = activeChainID, mode = browseModeFilter, query = submittedQuery, ram = hostRamGiB, installed = installedModelIDs
         let modePart = mode.isEmpty ? "" : ",\"mode\":\(TaskmarketHelpers.jsonString(mode))"
         let queryPart = query.isEmpty ? "" : ",\"q\":\(TaskmarketHelpers.jsonString(query))"
         let raw = "{\"dataDir\":\(TaskmarketHelpers.jsonString(dir)),\"filter\":{\"chainId\":\(cid),\"status\":\"open\"\(modePart)\(queryPart),\"limit\":50}}"
-        await runFFI { () -> ([TMRichTaskSummary], [String: String], [String: TMModelRec]) in
-            let data = try CloakFFI.invokeRawJSONData("taskmarket.browse_tasks", rawParamsJSON: raw)
-            struct BrowseOut: Decodable { let tasks: [TMRichTaskSummary] }
-            let decoded = try JSONDecoder().decode(BrowseOut.self, from: data); var rawMap: [String: String] = [:]
-            if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                let rawRoot = root["raw"]; let rawList = (rawRoot as? [[String: Any]])
-                    ?? ((rawRoot as? [String: Any])?["tasks"] as? [[String: Any]])
-                    ?? ((rawRoot as? [String: Any])?["data"] as? [[String: Any]])
-                    ?? ((rawRoot as? [String: Any])?["items"] as? [[String: Any]]) ?? []
-                rawMap = Self.rawTaskJSONByID(rawList)
+        do {
+            let (tasks, rawMap, recs) = try await ffi.run { () -> ([TMRichTaskSummary], [String: String], [String: TMModelRec]) in
+                let data = try CloakFFI.invokeRawJSONData("taskmarket.browse_tasks", rawParamsJSON: raw)
+                struct BrowseOut: Decodable { let tasks: [TMRichTaskSummary] }
+                let decoded = try JSONDecoder().decode(BrowseOut.self, from: data); var rawMap: [String: String] = [:]
+                if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let rawRoot = root["raw"]; let rawList = (rawRoot as? [[String: Any]])
+                        ?? ((rawRoot as? [String: Any])?["tasks"] as? [[String: Any]])
+                        ?? ((rawRoot as? [String: Any])?["data"] as? [[String: Any]])
+                        ?? ((rawRoot as? [String: Any])?["items"] as? [[String: Any]]) ?? []
+                    rawMap = Self.rawTaskJSONByID(rawList)
+                }
+                struct RecP: Encodable { let dataDir: String; let rawTask: CloakFFIRawValue; let hostRamGib: UInt64; let installedModels: [String] }
+                var recs: [String: TMModelRec] = [:]
+                for t in decoded.tasks.prefix(12) {
+                    if Task.isCancelled { break }
+                    let rj = rawMap[t.id] ?? ((try? String(data: JSONEncoder().encode(t), encoding: .utf8)) ?? "{}")
+                    if let r: TMModelRec = try? CloakFFI.invoke("taskmarket.recommend_model", params: RecP(dataDir: dir, rawTask: CloakFFIRawValue(rj), hostRamGib: ram, installedModels: installed)) { recs[t.id] = r }
+                }
+                return (decoded.tasks, rawMap, recs)
             }
-            struct RecP: Encodable { let dataDir: String; let rawTask: CloakFFIRawValue; let hostRamGib: UInt64; let installedModels: [String] }
-            var recs: [String: TMModelRec] = [:]
-            for t in decoded.tasks.prefix(12) {
-                if Task.isCancelled { break }
-                let rj = rawMap[t.id] ?? ((try? String(data: JSONEncoder().encode(t), encoding: .utf8)) ?? "{}")
-                if let r: TMModelRec = try? CloakFFI.invoke("taskmarket.recommend_model", params: RecP(dataDir: dir, rawTask: CloakFFIRawValue(rj), hostRamGib: ram, installedModels: installed)) { recs[t.id] = r }
+            if browseRequest == request && !Task.isCancelled && mode == browseModeFilter {
+                browseTasks = tasks; browseRawById = rawMap; recommendations = recs; browsedFilter = TMBrowseFilter(mode: mode, query: query)
             }
-            return (decoded.tasks, rawMap, recs)
-        } onSuccess: { tasks, rawMap, recs in
-            browseTasks = tasks; browseRawById = rawMap; recommendations = recs; browsedFilter = TMBrowseFilter(mode: mode, query: query)
+        } catch {
+            if browseRequest == request && !Task.isCancelled { browseError = error.localizedDescription }
         }
     }
     /// Opens a pasted Taskmarket task link directly; any other text searches open tasks on the active network.
     func searchTasks() async {
         let query = browseSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if query.contains("/tasks/") { await inspectTaskLink(query) } else { await browsePublicTasks() }
+        if query.contains("/tasks/") {
+            await inspectTaskLink(query)
+        } else {
+            cancelBrief()
+            submittedQuery = query
+            await browsePublicTasks()
+        }
     }
     func loadHighlightedTasks() async {
-        guard !loadingHighlighted else { return }
-        loadingHighlighted = true; highlightedError = nil; defer { loadingHighlighted = false }
+        let request = UUID()
+        highlightRequest = request
+        highlightedTasks = []; highlightedRawById = [:]; highlightedError = nil
+        defer { if highlightRequest == request { highlightRequest = nil } }
         let req = "{\"dataDir\":\(TaskmarketHelpers.jsonString(dataDir))}"
         do {
             let (tasks, rawMap) = try await ffi.run { () -> ([TMRichTaskSummary], [String: String]) in
@@ -305,17 +355,15 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
                 let rawList = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["raw"] as? [[String: Any]] ?? []
                 return (try JSONDecoder().decode(Out.self, from: data).tasks, Self.rawTaskJSONByID(rawList))
             }
-            highlightedTasks = tasks; highlightedRawById = rawMap
-        } catch is CancellationError {
-            return
+            if highlightRequest == request && !Task.isCancelled { highlightedTasks = tasks; highlightedRawById = rawMap }
         } catch {
-            highlightedError = error.localizedDescription
+            if highlightRequest == request && !Task.isCancelled { highlightedError = error.localizedDescription }
         }
     }
     nonisolated private static func rawTaskJSONByID(_ list: [[String: Any]]) -> [String: String] {
         var out: [String: String] = [:]
         for item in list {
-            if let id = item["id"] as? String, let jd = try? JSONSerialization.data(withJSONObject: item, options: [.prettyPrinted, .sortedKeys]), let js = String(data: jd, encoding: .utf8) { out[id] = js }
+            if let id = (item["id"] ?? item["taskId"] ?? item["task_id"]) as? String, let jd = try? JSONSerialization.data(withJSONObject: item, options: [.prettyPrinted, .sortedKeys]), let js = String(data: jd, encoding: .utf8) { out[id] = js }
         }
         return out
     }
@@ -323,15 +371,26 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     /// Reads a task from its Taskmarket page link, through the API serving that page (it may be on another network).
     func inspectTaskLink(_ link: String) async { await inspect(op: "taskmarket.get_task_link", key: "link", value: link) }
     private func inspect(op: String, key: String, value: String) async {
+        let request = UUID()
+        detailRequest = request; detailError = nil
+        defer { if detailRequest == request { detailRequest = nil } }
         let dir = dataDir, ram = hostRamGiB, installed = installedModelIDs; let req = "{\"dataDir\":\(TaskmarketHelpers.jsonString(dir)),\"\(key)\":\(TaskmarketHelpers.jsonString(value))}"
-        await runFFI { () -> TMInspectState in
-            let data = try CloakFFI.invokeRawJSONData(op, rawParamsJSON: req); let detail = try JSONDecoder().decode(TMRichTaskDetail.self, from: data)
-            let pretty = (try? JSONSerialization.jsonObject(with: data)).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.prettyPrinted, .sortedKeys]) }.flatMap { String(data: $0, encoding: .utf8) } ?? String(decoding: data, as: UTF8.self)
-            struct RecP: Encodable { let dataDir: String; let rawTask: CloakFFIRawValue; let hostRamGib: UInt64; let installedModels: [String] }
-            let rec: TMModelRec? = try? CloakFFI.invoke("taskmarket.recommend_model", params: RecP(dataDir: dir, rawTask: CloakFFIRawValue(pretty), hostRamGib: ram, installedModels: installed))
-            struct MatchP: Encodable { let dataDir, category: String; let tags: [String]; let limit: Int }
-            let matched: TMMatchPlaybookRes? = try? CloakFFI.invoke("taskmarket.match_playbook", params: MatchP(dataDir: dir, category: detail.summary.category ?? "general", tags: detail.summary.tags, limit: 3)); return TMInspectState(detail: detail, rawJSON: pretty, recommendation: rec, playbookMatches: matched?.matches ?? [])
-        } onSuccess: { activeSheet = .inspector($0) }
+        do {
+            let result = try await ffi.run { () -> TMInspectState in
+                let data = try CloakFFI.invokeRawJSONData(op, rawParamsJSON: req); let detail = try JSONDecoder().decode(TMRichTaskDetail.self, from: data)
+                let pretty = (try? JSONSerialization.jsonObject(with: data)).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.prettyPrinted, .sortedKeys]) }.flatMap { String(data: $0, encoding: .utf8) } ?? String(decoding: data, as: UTF8.self)
+                struct RecP: Encodable { let dataDir: String; let rawTask: CloakFFIRawValue; let hostRamGib: UInt64; let installedModels: [String] }
+                let rec: TMModelRec? = try? CloakFFI.invoke("taskmarket.recommend_model", params: RecP(dataDir: dir, rawTask: CloakFFIRawValue(pretty), hostRamGib: ram, installedModels: installed))
+                struct MatchP: Encodable { let dataDir, category: String; let tags: [String]; let limit: Int }
+                let matched: TMMatchPlaybookRes? = try? CloakFFI.invoke("taskmarket.match_playbook", params: MatchP(dataDir: dir, category: detail.summary.category ?? "general", tags: detail.summary.tags, limit: 3)); return TMInspectState(detail: detail, rawJSON: pretty, recommendation: rec, playbookMatches: matched?.matches ?? [])
+            }
+            if detailRequest == request && !Task.isCancelled && activeSheet == nil {
+                if key == "link", browseSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == value { browseSearchQuery = submittedQuery }
+                activeSheet = .inspector(result)
+            }
+        } catch {
+            if detailRequest == request && !Task.isCancelled { detailError = error.localizedDescription }
+        }
     }
     var preferredHarnessTool: DetectedCodingTool? {
         guard let want = snap?.config.defaultAgentHarness?.trimmingCharacters(in: .whitespacesAndNewlines), !want.isEmpty else { return nil }

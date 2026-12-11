@@ -132,9 +132,13 @@ struct TaskmarketView: View {
             }
             .formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent).textSelection(.enabled)
         }
-        .task { await store.syncProfileAndLoad() }
-        .onChange(of: settings.securityProfile) { _, _ in Task { await store.syncProfileAndLoad() } }
-        .onChange(of: supervisor.torSocket) { _, _ in Task { await store.syncProfileAndLoad() } }
+        .task(id: [settings.securityProfile.rawValue, supervisor.torSocket ?? ""]) {
+            store.invalidateEarnReads()
+            await store.syncProfileAndLoad()
+        }
+        .onDisappear { store.invalidateEarnReads() }
+        .onChange(of: store.selectedSubTab) { _, _ in store.cancelBrief() }
+        .onChange(of: store.activeSheet?.id) { _, _ in store.cancelBrief() }
         .onReceive(NotificationCenter.default.publisher(for: .cloakTaskmarketProposalQueued)) { _ in Task { await store.syncProfileAndLoad() } }
         .sheet(item: $store.activeSheet) { sheet in
             switch sheet {
@@ -175,7 +179,7 @@ struct TaskmarketView: View {
                     else if !enabled { Button("Enable Taskmarket") { Task { await store.patchConfig(enabled: true) } }.buttonStyle(.cloakProminent).controlSize(.small) }
                     else if store.legalNeedsAction && gateOpen { Button("Accept Legal…") { store.openLegalConsent() }.buttonStyle(.cloakProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.legalButton") }
                     else { Button(paused ? "Resume Earning" : "Pause Earning") { Task { await store.patchConfig(paused: !paused) } }.buttonStyle(.cloakPush).controlSize(.small) }
-                    Button { Task { await store.syncProfileAndLoad() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.cloakPush).controlSize(.small).accessibilityLabel("Refresh Taskmarket").tip("Refresh Taskmarket").accessibilityIdentifier("cloak.taskmarket.refresh")
+                    Button { Task { await store.syncProfileAndLoad(refresh: true) } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.cloakPush).controlSize(.small).accessibilityLabel("Refresh Taskmarket").tip("Refresh Taskmarket").accessibilityIdentifier("cloak.taskmarket.refresh")
                 }
             }
             Picker("Section", selection: $store.selectedSubTab) { ForEach(TaskmarketSubTab.allCases) { Text(tabLabel($0)).tag($0) } }
@@ -322,14 +326,29 @@ struct TaskmarketView: View {
         }
         highlightedSection
         Section("Live Tasks") {
-            HStack(alignment: .center, spacing: 12) {
-                Picker("Mode", selection: $store.browseModeFilter) { Text("All").tag(""); Text("Claim").tag("claim") }.pickerStyle(.segmented).labelsHidden().frame(width: 120)
-                TextField("", text: $store.browseSearchQuery, prompt: Text("Search or paste a task link")).labelsHidden().textFieldStyle(.roundedBorder).frame(minWidth: 180, maxWidth: .infinity).onSubmit { browseLimit = 50; Task { await store.searchTasks() } }
-                Button("Search") { browseLimit = 50; Task { await store.searchTasks() } }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize().accessibilityIdentifier("cloak.taskmarket.browseButton")
-                Button("Action Queue") { actionQueueLimit = 50; Task { await store.loadActionQueue() } }.buttonStyle(.cloakPush).controlSize(.small).fixedSize().disabled(!store.vaultWalletSealed)
+            let mode = Picker("Mode", selection: $store.browseModeFilter) { Text("All").tag(""); Text("Claim").tag("claim") }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            let field = TextField("Search tasks", text: $store.browseSearchQuery, prompt: Text("Search or paste a task link"))
+                .labelsHidden().textFieldStyle(.roundedBorder).frame(minWidth: 140, idealWidth: 180, maxWidth: .infinity).onSubmit { search() }
+            let submit = Button("Search", action: search).buttonStyle(.cloakProminent).controlSize(.small).fixedSize().accessibilityIdentifier("cloak.taskmarket.browseButton")
+            let queue = Button("Action Queue") { actionQueueLimit = 50; Task { await store.loadActionQueue() } }.buttonStyle(.cloakPush).controlSize(.small).fixedSize().disabled(!store.vaultWalletSealed)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { mode; field; submit; queue }
+                VStack { HStack { mode; Spacer(); queue }; HStack { field; submit } }
+            }
+            .disabled(store.snap?.networkGate.allowed != true)
+            .onChange(of: store.browseModeFilter) { _, _ in
+                browseLimit = 50
+                Task { await store.browsePublicTasks() }
             }
             if !store.actionQueue.isEmpty { actionQueueBox }
-            if store.browseTasks.isEmpty { Text(browseEmptyText).font(.caption).foregroundStyle(.secondary) }
+            if store.loadingDetail { ProgressView("Opening brief…").controlSize(.small) }
+            if let error = store.detailError { InlineNoticeBanner(error, tone: .blocked) }
+            if store.loadingBrowse { ProgressView("Loading tasks…").controlSize(.small) }
+            else if let error = store.browseError {
+                InlineNoticeBanner(text: error, tone: .blocked) { Button("Retry") { Task { await store.browsePublicTasks() } } }
+            }
+            else if store.browseTasks.isEmpty && store.snap?.networkGate.allowed == true { Text(browseEmptyText).font(.caption).foregroundStyle(.secondary) }
             else {
                 ForEach(store.browseTasks.prefix(browseLimit)) { richTaskCard($0, rawJSON: store.browseRawById[$0.id]) }
                 if store.browseTasks.count > browseLimit { Button("Show \(TaskmarketHelpers.formatCount(min(50, store.browseTasks.count - browseLimit))) more (\(TaskmarketHelpers.formatCount(store.browseTasks.count - browseLimit)) remaining)") { browseLimit += 50 }.buttonStyle(.cloakPush).controlSize(.small) }
@@ -690,19 +709,22 @@ struct TaskmarketView: View {
             }
         }
     }
+    private func search() {
+        browseLimit = 50
+        Task { await store.searchTasks() }
+    }
     private var browseEmptyText: String {
         guard let f = store.browsedFilter else { return "Search to see open tasks." }
         let network = TaskmarketNetwork(rawValue: store.activeChainID)?.name ?? "this network"
         return "No open \(f.mode == "claim" ? "claim " : "")tasks on \(network)\(f.query.isEmpty ? "" : " match “\(f.query)”")."
     }
-    /// The task's network when it differs from the active one: work there needs a switch first.
-    private func otherNetwork(_ chainID: UInt64?) -> TaskmarketNetwork? { chainID.flatMap(TaskmarketNetwork.init(rawValue:)).flatMap { $0.rawValue == store.activeChainID ? nil : $0 } }
     private func richTaskCard(_ t: TMRichTaskSummary, rawJSON: String?) -> some View {
-        let rec = store.recommendations[t.id], elsewhere = otherNetwork(t.chainId)
+        let rec = t.chainId == store.activeChainID ? store.recommendations[t.id] : nil
         return VStack(alignment: .leading, spacing: 6) {
             TMFlowLayout(spacing: 6) {
-                Text(t.title).font(.callout.weight(.semibold))
-                if let elsewhere { StatusPill(elsewhere.name, elsewhere.isTestnet ? .attention : .working) }
+                Text(t.displayTitle).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                if let mode = t.mode { StatusPill(mode.capitalized, .off) }
+                if let network = t.network, network.rawValue != store.activeChainID { StatusPill(network.name, network.isTestnet ? .attention : .working) }
                 if let status = t.status, status != "open" { StatusPill(status.capitalized, .off) }
                 StatusPill(t.netRewardUnknown == true ? "Auction (TBD)" : "Net \(TaskmarketHelpers.formatMicro(t.netRewardMicroUsd))", .ready, symbol: "dollarsign.circle")
                 if t.estimatedWorkerUsdBonus > 0 { StatusPill("+\(TaskmarketHelpers.formatMicro(t.estimatedWorkerUsdBonus)) Bonus", .working) }
@@ -710,10 +732,10 @@ struct TaskmarketView: View {
                 StatusPill(t.eligibility.eligible ? "Eligible" : "Ineligible", t.eligibility.eligible ? .ready : .blocked)
                 if t.briefSafety.flagged { StatusPill("Prompt Risk: \(t.briefSafety.riskLevel)", .blocked, symbol: "exclamationmark.shield.fill") }
             }
-            HStack(spacing: 6) {
+            TMFlowLayout(spacing: 6) {
                 Text("\(t.referenceCode ?? t.id) · \(t.category ?? "general") · \(TaskmarketHelpers.formatCompactCount(t.submissionCount)) \(t.submissionCount == 1 ? "sub" : "subs")\(t.expiryRemainingSecs.map { " · \(TaskmarketHelpers.formatExpiry($0))" } ?? "")").font(.caption).foregroundStyle(.secondary)
                 let terms = TaskmarketHelpers.settlementSummaryText(t.settlement)
-                if !terms.isEmpty { Text("· \(terms)").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if !terms.isEmpty { Text(terms).font(.caption).foregroundStyle(.secondary) }
             }
             if !t.eligibility.eligible && !t.eligibility.reasons.isEmpty { Text("Blocked: \(t.eligibility.reasons.joined(separator: "; "))").font(.caption2).foregroundStyle(.orange) }
             if let rec {
@@ -723,18 +745,22 @@ struct TaskmarketView: View {
                 }
             }
             TMFlowLayout(spacing: 6) {
-                if let elsewhere {
-                    Button("Switch to \(elsewhere.name)") { Task { await store.switchNetwork(to: elsewhere) } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(store.isBusy).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).switchNetwork")
+                if t.network == nil {
+                    Text("Task network unavailable").font(.caption).foregroundStyle(.secondary)
+                    Button("Inspect Brief") { Task { await store.inspectTaskLink(t.settlement.webUrl) } }.buttonStyle(.cloakPush).controlSize(.small)
+                } else if let elsewhere = t.network, elsewhere.rawValue != store.activeChainID {
+                    Button("Switch to \(elsewhere.name)") { Task { await store.switchNetwork(to: elsewhere) } }.buttonStyle(.cloakProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).switchNetwork")
                     Button("Inspect Brief") { Task { await store.inspectTaskLink(t.settlement.webUrl) } }.buttonStyle(.cloakPush).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).inspect")
                 } else {
                     Button("Work in \(store.preferredHarnessTool?.name ?? "Isolated Chat")") { Task { await store.workInPreferredHarness(taskID: t.id, rawJSON: rawJSON) } }.buttonStyle(.cloakProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).workChat")
                     workInAgentMenu(taskID: t.id, rawJSON: rawJSON)
                     Button("Inspect Brief") { Task { await store.inspectTask(t.id) } }.buttonStyle(.cloakPush).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).inspect")
-                    if t.mode == "claim" { Button("Prepare Claim") { store.manualAction = .claimTask; store.actionTaskID = t.id; Task { await store.prepareOp(kind: "claimTask", taskID: t.id, worker: store.walletAddr, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.actionFeeUSD)) } }.buttonStyle(.cloakPush).controlSize(.small).disabled(!t.eligibility.eligible).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).claim") }
+                    if t.isOpenClaim { Button("Prepare Claim") { store.manualAction = .claimTask; store.actionTaskID = t.id; Task { await store.prepareOp(kind: "claimTask", taskID: t.id, worker: store.walletAddr, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.actionFeeUSD)) } }.buttonStyle(.cloakPush).controlSize(.small).disabled(!t.eligibility.eligible).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).claim") }
                     Button("Review Submissions") { submissionsLimit = 50; store.openReviewSubmissions(taskID: t.id, rewardMicro: t.rewardMicroUsd) }.buttonStyle(.cloakPush).controlSize(.small)
                 }
-                if let url = TaskmarketHelpers.safeHttpsURL(t.settlement.webUrl) { Button("taskmarket.dev") { NSWorkspace.shared.open(url) }.buttonStyle(.cloakPush).controlSize(.small) }
+                if let url = TaskmarketHelpers.safeHttpsURL(t.settlement.webUrl), let host = url.host { Button(host) { NSWorkspace.shared.open(url) }.buttonStyle(.cloakPush).controlSize(.small) }
             }
+            .disabled(store.isBusy)
         }
         .padding(.vertical, 4).accessibilityElement(children: .contain).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).card")
     }
@@ -926,7 +952,7 @@ struct TaskmarketView: View {
         let subtitle = [refText, rewardText, s.mode, s.status]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }.joined(separator: " · ")
-        return ActionSheetChrome(title: s.title, subtitle: subtitle, symbol: "doc.text.magnifyingglass", width: 720, minHeight: 420, height: 600, onDismissRequest: { if !store.isBusy { store.activeSheet = nil } }) {
+        return ActionSheetChrome(title: s.displayTitle, subtitle: subtitle, symbol: "doc.text.magnifyingglass", width: 720, minHeight: 420, height: 600, onDismissRequest: { if !store.isBusy { store.activeSheet = nil } }) {
             HStack(spacing: 8) {
                 StatusPill(s.eligibility.eligible ? "Eligible" : "Ineligible", s.eligibility.eligible ? .ready : .blocked).fixedSize()
                 Button("Close") { store.activeSheet = nil }.controlSize(.small).keyboardShortcut(.cancelAction).disabled(store.isBusy).fixedSize()
@@ -935,6 +961,9 @@ struct TaskmarketView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     sheetErrorBanner
+                    if !s.eligibility.eligible && !s.eligibility.reasons.isEmpty {
+                        Text(s.eligibility.reasons.joined(separator: "; ")).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
                     if s.briefSafety.flagged {
                         VStack(alignment: .leading, spacing: 4) {
                             Label("Prompt-Injection Risk (\(s.briefSafety.riskLevel.uppercased()))", systemImage: "exclamationmark.shield.fill")
@@ -998,7 +1027,9 @@ struct TaskmarketView: View {
         } footer: {
             TMFlowLayout(spacing: 8) {
                 if store.isBusy { ProgressView().controlSize(.small) }
-                if let elsewhere = otherNetwork(s.chainId) {
+                if s.network == nil {
+                    Text("Task network unavailable").font(.caption).foregroundStyle(.secondary)
+                } else if let elsewhere = s.network, elsewhere.rawValue != store.activeChainID {
                     Button("Switch to \(elsewhere.name)") { Task { await store.switchNetwork(to: elsewhere) } }
                         .buttonStyle(.cloakProminent).disabled(store.isBusy).fixedSize().accessibilityIdentifier("cloak.taskmarket.inspector.switchNetwork")
                     Text("Runs on \(elsewhere.name)").font(.caption).foregroundStyle(.secondary).fixedSize()
@@ -1006,7 +1037,7 @@ struct TaskmarketView: View {
                     Button("Work in \(store.preferredHarnessTool?.name ?? "Isolated Cloak Chat")") { Task { await store.workInPreferredHarness(taskID: s.id, rawJSON: state.rawJSON) } }
                         .buttonStyle(.cloakProminent).disabled(store.isBusy).fixedSize().accessibilityIdentifier("cloak.taskmarket.inspector.workChat")
                     workInAgentMenu(taskID: s.id, rawJSON: state.rawJSON).disabled(store.isBusy)
-                    if s.mode == "claim" {
+                    if s.isOpenClaim {
                         Button("Prepare Claim") { Task { await store.prepareOp(kind: "claimTask", taskID: s.id, worker: store.walletAddr, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.actionFeeUSD)) } }
                             .buttonStyle(.cloakPush).disabled(!s.eligibility.eligible || store.isBusy).fixedSize().accessibilityIdentifier("cloak.taskmarket.inspector.claim")
                     }
@@ -1015,8 +1046,8 @@ struct TaskmarketView: View {
                 }
                 Button("Copy Task JSON") { store.copyToPasteboard(state.rawJSON, label: "Copied full task JSON.") }
                     .buttonStyle(.cloakPush).fixedSize().accessibilityIdentifier("cloak.taskmarket.inspector.copyJson")
-                if let url = TaskmarketHelpers.safeHttpsURL(s.settlement.webUrl) {
-                    Button("Open on taskmarket.dev") { NSWorkspace.shared.open(url) }.buttonStyle(.cloakPush).fixedSize()
+                if let url = TaskmarketHelpers.safeHttpsURL(s.settlement.webUrl), let host = url.host {
+                    Button("Open on \(host)") { NSWorkspace.shared.open(url) }.buttonStyle(.cloakPush).fixedSize()
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
