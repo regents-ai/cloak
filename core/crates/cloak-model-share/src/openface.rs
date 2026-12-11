@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -414,12 +414,31 @@ pub fn audit_openface_entry(mirror_url: &str, entry: &OpenFaceCatalogEntry) -> O
     }
 }
 
+const MAX_OPENFACE_JSON_BYTES: usize = 8 * 1024 * 1024;
+const MAX_OPENFACE_TORRENT_BYTES: usize = crate::bencode::MAX_METAINFO_BYTES;
+
 fn http_client() -> Result<reqwest::Client, OpenFaceError> {
+    // Disallow automatic HTTP redirects to prevent custom-mirror SSRF into localhost/LAN (`SM-14`).
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent("RegentsCloak-OpenFace/0.10")
         .build()
         .map_err(|e| OpenFaceError::Network(e.to_string()))
+}
+
+async fn read_bounded_bytes(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, OpenFaceError> {
+    if let Some(len) = resp.content_length() && len > max_bytes as u64 {
+        return Err(OpenFaceError::InvalidPayload(format!("response exceeded {max_bytes}-byte cap")));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| OpenFaceError::Network(e.to_string()))? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(OpenFaceError::InvalidPayload(format!("response exceeded {max_bytes}-byte cap")));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// Searches and locally audits an OpenFace catalog mirror (policy-gated under `HttpsOrigin`).
@@ -434,7 +453,7 @@ pub async fn fetch_openface_browse(
     let client = http_client()?;
 
     let stats: Option<OpenFaceStats> = match client.get(format!("{mirror}/api/v1/stats")).send().await {
-        Ok(r) if r.status().is_success() => r.json().await.ok(),
+        Ok(r) if r.status().is_success() => read_bounded_bytes(r, 1024 * 1024).await.ok().and_then(|b| serde_json::from_slice(&b).ok()),
         _ => None,
     };
 
@@ -457,7 +476,8 @@ pub async fn fetch_openface_browse(
     if !resp.status().is_success() {
         return Err(OpenFaceError::Network(format!("mirror returned HTTP {}", resp.status())));
     }
-    let page: OpenFaceSearchPage = resp.json().await.map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
+    let body = read_bounded_bytes(resp, MAX_OPENFACE_JSON_BYTES).await?;
+    let page: OpenFaceSearchPage = serde_json::from_slice(&body).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
     let mut items: Vec<OpenFaceAuditedItem> = page.items.iter().map(|e| audit_openface_entry(&mirror, e)).collect();
     if let Some(max_b) = query.max_size_bytes {
         items.retain(|i| i.total_size_bytes <= max_b);
@@ -498,20 +518,21 @@ pub async fn fetch_openface_verified_package(
     if !resp.status().is_success() {
         return Err(OpenFaceError::Network(format!("OpenFace repo lookup failed (HTTP {})", resp.status())));
     }
-    let entry: OpenFaceCatalogEntry = resp.json().await.map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
+    let entry_bytes = read_bounded_bytes(resp, MAX_OPENFACE_JSON_BYTES).await?;
+    let entry: OpenFaceCatalogEntry = serde_json::from_slice(&entry_bytes).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
     if entry.manifest.schema_version != OPENFACE_SCHEMA_VERSION {
         return Err(OpenFaceError::InvalidPayload(format!("unexpected schema '{}'", entry.manifest.schema_version)));
     }
-    if !entry.has_torrent_blob || entry.manifest.infohash_v2.len() != 64 {
-        return Err(OpenFaceError::VerificationFailed("repo does not have a verified canonical .torrent blob yet".into()));
+    if !entry.has_torrent_blob || entry.manifest.infohash_v2.len() != 64 || !entry.manifest.infohash_v2.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(OpenFaceError::VerificationFailed("repo does not have a valid 64-hex canonical .torrent blob yet".into()));
     }
 
-    let turl = format!("{mirror}/api/v1/torrents/{}.torrent", entry.manifest.infohash_v2);
+    let turl = format!("{mirror}/api/v1/torrents/{}.torrent", entry.manifest.infohash_v2.to_ascii_lowercase());
     let tresp = client.get(&turl).send().await.map_err(|e| OpenFaceError::Network(e.to_string()))?;
     if !tresp.status().is_success() {
         return Err(OpenFaceError::Network(format!("OpenFace torrent download failed (HTTP {})", tresp.status())));
     }
-    let tbytes = tresp.bytes().await.map_err(|e| OpenFaceError::Network(e.to_string()))?.to_vec();
+    let tbytes = read_bounded_bytes(tresp, MAX_OPENFACE_TORRENT_BYTES).await?;
     build_verified_package_from_parts(&mirror, entry, tbytes)
 }
 
@@ -930,12 +951,220 @@ pub fn pack_openface_hybrid_bytes(
     })
 }
 
-/// Collects regular files from a local model directory safely (skipping `.git`, `.DS_Store`,
-/// `.huggingface`, and OpenFace sidecar files) for canonical OpenFace hybrid packing.
-pub fn collect_local_dir_for_packing(dir: &Path, max_total_bytes: u64) -> Result<Vec<(String, Vec<u8>)>, OpenFaceError> {
+/// Streaming single-pass BEP-52 Merkle + SHA-256 + Hybrid v1 SHA-1 file hasher (`O(numPieces)` RAM, `SM-10`).
+fn hash_file_streaming(path: &Path, piece_length: u64, pad_final_piece: bool) -> Result<(u64, FileHashOutput), OpenFaceError> {
+    let mut file = fs::File::open(path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
+    let pl = piece_length as usize;
+    let blocks_per_piece = pl / BEP52_BLOCK_SIZE;
+    let zero = [0u8; 32];
+
+    let mut file_sha = Sha256::new();
+    let mut total_bytes: u64 = 0;
+    let mut piece_buf = Vec::with_capacity(pl.min(1024 * 1024));
+    let mut piece_hashes: Vec<[u8; 32]> = Vec::new();
+    let mut single_piece_leaves: Vec<[u8; 32]> = Vec::new();
+    let mut v1_pieces = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+
+    loop {
+        let n = file.read(&mut chunk).map_err(|e| OpenFaceError::Io(e.to_string()))?;
+        if n == 0 { break; }
+        let mut slice = &chunk[..n];
+        file_sha.update(slice);
+        total_bytes = total_bytes.saturating_add(n as u64);
+        while !slice.is_empty() {
+            let need = pl - piece_buf.len();
+            let take = slice.len().min(need);
+            piece_buf.extend_from_slice(&slice[..take]);
+            slice = &slice[take..];
+            if piece_buf.len() == pl {
+                let leaves: Vec<[u8; 32]> = piece_buf.chunks(BEP52_BLOCK_SIZE).map(|b| Sha256::digest(b).into()).collect();
+                piece_hashes.push(fold_balanced_merkle(&leaves, zero));
+                v1_pieces.extend_from_slice(&hex::decode(sha1_hex(&piece_buf)).expect("valid sha1"));
+                piece_buf.clear();
+            }
+        }
+    }
+
+    if !piece_buf.is_empty() {
+        let mut leaves: Vec<[u8; 32]> = piece_buf.chunks(BEP52_BLOCK_SIZE).map(|b| Sha256::digest(b).into()).collect();
+        if total_bytes <= piece_length {
+            single_piece_leaves = leaves;
+        } else {
+            leaves.resize(blocks_per_piece, zero);
+            piece_hashes.push(fold_balanced_merkle(&leaves, zero));
+        }
+        if pad_final_piece && piece_buf.len() < pl {
+            piece_buf.resize(pl, 0);
+        }
+        v1_pieces.extend_from_slice(&hex::decode(sha1_hex(&piece_buf)).expect("valid sha1"));
+    }
+
+    let (pieces_root, piece_layer) = if total_bytes == 0 {
+        (None, None)
+    } else if total_bytes <= piece_length {
+        if piece_hashes.len() == 1 {
+            (Some(piece_hashes[0]), None)
+        } else {
+            (Some(fold_balanced_merkle(&single_piece_leaves, zero)), None)
+        }
+    } else {
+        let mut layer_bytes = Vec::with_capacity(piece_hashes.len() * 32);
+        for ph in &piece_hashes { layer_bytes.extend_from_slice(ph); }
+        let mut piece_pad = zero;
+        let mut stride = 1usize;
+        while stride < blocks_per_piece {
+            piece_pad = sha256_pair(piece_pad, piece_pad);
+            stride <<= 1;
+        }
+        (Some(fold_balanced_merkle(&piece_hashes, piece_pad)), Some(layer_bytes))
+    };
+
+    Ok((total_bytes, FileHashOutput {
+        sha256_hex: hex::encode(file_sha.finalize()),
+        pieces_root,
+        piece_layer,
+        v1_pieces,
+    }))
+}
+
+/// Streams files from disk in fixed RAM (`<= 16 MiB` buffer) to build a deterministic OpenFace
+/// Spec v1 Hybrid BitTorrent v1+v2 `.torrent` (`SM-10`).
+pub fn pack_openface_hybrid_files(
+    name: &str,
+    entries: &[(String, PathBuf, u64)],
+    piece_length_override: Option<u64>,
+    trackers: &[String],
+    webseeds: &[String],
+) -> Result<PackedOpenFaceHybrid, OpenFaceError> {
+    validate_safe_relative_path(name).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
+    if entries.is_empty() { return Err(OpenFaceError::InvalidPayload("cannot pack empty file set".into())); }
+    let mut sorted: Vec<&(String, PathBuf, u64)> = entries.iter().collect();
+    sorted.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let total_bytes: u64 = sorted.iter().map(|(_, _, len)| *len).sum();
+    let piece_length = piece_length_override.unwrap_or_else(|| canonical_openface_piece_length(total_bytes));
+    if piece_length < BEP52_BLOCK_SIZE as u64 || !piece_length.is_power_of_two() {
+        return Err(OpenFaceError::InvalidPayload("piece_length must be a power of 2 >= 16384".into()));
+    }
+
+    let mut file_tree: BTreeMap<String, FileTreeNode> = BTreeMap::new();
+    let mut piece_layers: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
+    let mut v1_pieces = Vec::new();
+    let mut v1_files_enc = vec![b'l'];
+    let mut out_files = Vec::with_capacity(sorted.len());
+    let mut actual_total: u64 = 0;
+
+    for (idx, (rel, path, _)) in sorted.iter().enumerate() {
+        validate_safe_relative_path(rel).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
+        let is_last = idx + 1 == sorted.len();
+        let meta_len = fs::metadata(path).map_err(|e| OpenFaceError::Io(e.to_string()))?.len();
+        let rem = meta_len % piece_length;
+        let pad_len = if !is_last && meta_len > 0 && rem != 0 { piece_length - rem } else { 0 };
+        let (len, FileHashOutput { sha256_hex, pieces_root: root, piece_layer: layer, v1_pieces: f_v1 }) =
+            hash_file_streaming(path, piece_length, pad_len > 0)?;
+        if len != meta_len {
+            return Err(OpenFaceError::InvalidPayload(format!("file '{rel}' changed size during packing")));
+        }
+        actual_total = actual_total.saturating_add(len);
+        v1_pieces.extend_from_slice(&f_v1);
+        if let (Some(r), Some(l)) = (root, layer) { piece_layers.insert(r, l); }
+        let segs: Vec<&str> = rel.split('/').collect();
+        insert_file_tree(&mut file_tree, &segs, len, root);
+
+        v1_files_enc.push(b'd');
+        benc_bytes(&mut v1_files_enc, b"length"); benc_int(&mut v1_files_enc, len);
+        benc_bytes(&mut v1_files_enc, b"path"); v1_files_enc.push(b'l');
+        for seg in &segs { benc_bytes(&mut v1_files_enc, seg.as_bytes()); }
+        v1_files_enc.push(b'e'); v1_files_enc.push(b'e');
+
+        if pad_len > 0 {
+            let pad_name = pad_len.to_string();
+            v1_files_enc.push(b'd');
+            benc_bytes(&mut v1_files_enc, b"attr"); benc_bytes(&mut v1_files_enc, b"p");
+            benc_bytes(&mut v1_files_enc, b"length"); benc_int(&mut v1_files_enc, pad_len);
+            benc_bytes(&mut v1_files_enc, b"path"); v1_files_enc.push(b'l');
+            benc_bytes(&mut v1_files_enc, b".pad"); benc_bytes(&mut v1_files_enc, pad_name.as_bytes());
+            v1_files_enc.push(b'e'); v1_files_enc.push(b'e');
+        }
+
+        let fmt = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("raw").to_ascii_lowercase();
+        out_files.push(OpenFaceFileEntry {
+            path: rel.clone(),
+            size_bytes: len,
+            sha256: sha256_hex,
+            pieces_root: root.map(hex::encode).unwrap_or_default(),
+            format: fmt,
+        });
+    }
+    v1_files_enc.push(b'e');
+
+    let mut info_enc = vec![b'd'];
+    benc_bytes(&mut info_enc, b"file tree"); encode_file_tree(&mut info_enc, &file_tree);
+    benc_bytes(&mut info_enc, b"files"); info_enc.extend_from_slice(&v1_files_enc);
+    benc_bytes(&mut info_enc, b"meta version"); benc_int(&mut info_enc, 2);
+    benc_bytes(&mut info_enc, b"name"); benc_bytes(&mut info_enc, name.as_bytes());
+    benc_bytes(&mut info_enc, b"piece length"); benc_int(&mut info_enc, piece_length);
+    benc_bytes(&mut info_enc, b"pieces"); benc_bytes(&mut info_enc, &v1_pieces);
+    info_enc.push(b'e');
+
+    let infohash_v1 = sha1_hex(&info_enc);
+    let infohash_v2 = hex::encode(Sha256::digest(&info_enc));
+
+    let mut root_map: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    if let Some(first) = trackers.first() {
+        let mut v = Vec::new(); benc_bytes(&mut v, first.as_bytes()); root_map.insert(b"announce".to_vec(), v);
+    }
+    if !trackers.is_empty() {
+        let mut al = vec![b'l'];
+        for t in trackers { al.push(b'l'); benc_bytes(&mut al, t.as_bytes()); al.push(b'e'); }
+        al.push(b'e');
+        root_map.insert(b"announce-list".to_vec(), al);
+    }
+    let mut cb = Vec::new(); benc_bytes(&mut cb, b"RegentsCloak-OpenFace/0.10");
+    root_map.insert(b"created by".to_vec(), cb);
+    root_map.insert(b"info".to_vec(), info_enc);
+    let mut pl_dict = vec![b'd'];
+    for (root_h, layer) in piece_layers {
+        benc_bytes(&mut pl_dict, &root_h);
+        benc_bytes(&mut pl_dict, &layer);
+    }
+    pl_dict.push(b'e');
+    root_map.insert(b"piece layers".to_vec(), pl_dict);
+    if !webseeds.is_empty() {
+        let mut ws = vec![b'l'];
+        for u in webseeds { benc_bytes(&mut ws, u.as_bytes()); }
+        ws.push(b'e');
+        root_map.insert(b"url-list".to_vec(), ws);
+    }
+
+    let mut torrent_bytes = vec![b'd'];
+    for (k, v) in root_map { benc_bytes(&mut torrent_bytes, &k); torrent_bytes.extend_from_slice(&v); }
+    torrent_bytes.push(b'e');
+
+    let mut magnet = format!("magnet:?xt=urn:btmh:1220{infohash_v2}&xt=urn:btih:{infohash_v1}&dn={name}");
+    for t in trackers { magnet.push_str("&tr="); magnet.push_str(t); }
+    for w in webseeds { magnet.push_str("&ws="); magnet.push_str(w); }
+
+    Ok(PackedOpenFaceHybrid {
+        name: name.to_string(),
+        piece_length,
+        total_bytes: actual_total,
+        infohash_v1,
+        infohash_v2,
+        magnet_uri: magnet,
+        torrent_bytes,
+        files: out_files,
+    })
+}
+
+/// Collects regular file paths and sizes from a local model directory safely (zero bulk RAM reads, `SM-10`;
+/// skips `.git`, `.DS_Store`, `.huggingface`, and OpenFace/ModelTorrent sidecar files).
+pub fn collect_local_dir_for_packing(dir: &Path) -> Result<Vec<(String, PathBuf, u64)>, OpenFaceError> {
     let mut out = Vec::new();
-    let mut running = 0u64;
-    fn walk(root: &Path, cur: &Path, max_b: u64, running: &mut u64, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), OpenFaceError> {
+    let mut visited = std::collections::BTreeSet::new();
+    fn walk(root: &Path, cur: &Path, visited: &mut std::collections::BTreeSet<PathBuf>, out: &mut Vec<(String, PathBuf, u64)>) -> Result<(), OpenFaceError> {
+        let canon = fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
+        if !visited.insert(canon) { return Ok(()); }
         let mut entries: Vec<_> = fs::read_dir(cur).map_err(|e| OpenFaceError::Io(e.to_string()))?
             .collect::<Result<_, _>>().map_err(|e| OpenFaceError::Io(e.to_string()))?;
         entries.sort_by_key(|e| e.file_name());
@@ -952,22 +1181,15 @@ pub fn collect_local_dir_for_packing(dir: &Path, max_total_bytes: u64) -> Result
             }
             let meta = fs::metadata(&path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
             if meta.is_dir() {
-                walk(root, &path, max_b, running, out)?;
+                walk(root, &path, visited, out)?;
             } else if meta.is_file() {
                 validate_safe_relative_path(&rel).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-                *running = running.saturating_add(meta.len());
-                if *running > max_b {
-                    return Err(OpenFaceError::InvalidPayload(format!("directory exceeds in-memory pack cap ({max_b} bytes)")));
-                }
-                let mut f = fs::File::open(&path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
-                let mut buf = Vec::with_capacity(meta.len() as usize);
-                f.read_to_end(&mut buf).map_err(|e| OpenFaceError::Io(e.to_string()))?;
-                out.push((rel, buf));
+                out.push((rel, path, meta.len()));
             }
         }
         Ok(())
     }
-    walk(dir, dir, max_total_bytes, &mut running, &mut out)?;
+    walk(dir, dir, &mut visited, &mut out)?;
     out.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     Ok(out)
 }

@@ -389,6 +389,7 @@ enum BreakUISnapshotRunner {
         let out = URL(filePath: outDir); try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let s = BreakUIStore.shared, pm = s.mode, pd = s.direction; defer { s.mode = pm; s.direction = pd }
         if CommandLine.arguments.contains("--only-zcash") { runZcashBreakUISnapshots(out: out, store: s); return }
+        if CommandLine.arguments.contains("--only-model-share") { runModelShareBreakUISnapshots(out: out, set: AppSettings.standard); return }
         let chat = app.conversations, set = AppSettings.standard
         var conv = Conversation(turns: [Turn(original: "Audit Qwen3.8 quant fit with @benachrichtigungseinstellungen-aleksandra-wisniewska-kowalczyk", reworded: nil, answer: "Verified.")]); conv.llama = true
         chat.conversations.insert(conv, at: 0); chat.selection = conv.id; chat.kind = .llama
@@ -510,6 +511,24 @@ enum BreakUISnapshotRunner {
         snap("14_cloud_gallery_anonnet_960", out, w: 960, h: 660, WalletsPane(wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: set, nearMode: chat.nearMode, supervisor: Launch.supervisor, download: app.download, showFunds: {}, showGeneral: {}, showStatus: {}, openCloudProvider: { _ in }, previewHoveredProvider: .openGradient, previewSelectedTypes: [.anonNet], previewBypassTerms: true))
         runCloudBreakUISnapshots(out: out, app: app, set: set, store: s)
         runZcashBreakUISnapshots(out: out, store: s)
+        runModelShareBreakUISnapshots(out: out, set: set)
+    }
+
+    private static func runModelShareBreakUISnapshots(out: URL, set: AppSettings) {
+        let prevProf = set.securityProfile, prevOff = set.offlineSessionEnforced
+        defer { set.securityProfile = prevProf; set.offlineSessionEnforced = prevOff }
+        set.securityProfile = .privateCloud; set.offlineSessionEnforced = false
+        let mk = { (m: BreakUIFixtureMode) in Form { ModelSharingSection(settings: set, initialExpanded: true, initialBreakUIMode: m) }.formStyle(.grouped) }
+        snap("17_model_share_worst_680", out, w: 680, h: 1220, mk(.worst))
+        snap("17_model_share_worst_360", out, w: 360, h: 1460, mk(.worst))
+        snap("17_model_share_worst_xxl_680", out, w: 680, h: 1520, ts: .accessibility3, mk(.worst))
+        snap("17_model_share_worst_rtl_680", out, w: 680, h: 1220, dir: .rightToLeft, mk(.worst))
+        snap("17_model_share_worst_light_680", out, w: 680, h: 1220, scheme: .light, mk(.worst))
+        snap("17_model_share_empty_680", out, w: 680, h: 620, mk(.empty))
+        snap("17_model_share_one_680", out, w: 680, h: 780, mk(.one))
+        let t0 = Date()
+        snap("17_model_share_100plus_680", out, w: 680, h: 1220, mk(.many))
+        try? "model_share_100plus_ms=\(Int(Date().timeIntervalSince(t0) * 1000))\n".write(to: out.appending(path: "model_share_timings.txt"), atomically: true, encoding: .utf8)
     }
 
     private static func runZcashBreakUISnapshots(out: URL, store s: BreakUIStore) {

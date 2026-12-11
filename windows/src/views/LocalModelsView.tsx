@@ -597,16 +597,30 @@ function ModelSharingPanel({ securityProfile, offlineSessionEnforced }: { securi
   const [open, setOpen] = useState(false), [status, setStatus] = useState<ModelShareStatusDto | null>(null);
   const [mirrorUrl, setMirrorUrl] = useState("https://openface.co"), [query, setQuery] = useState(""), [health, setHealth] = useState("all"), [safeOnly, setSafeOnly] = useState(true);
   const [browse, setBrowse] = useState<OpenFaceBrowseResponseDto | null>(null), [browsing, setBrowsing] = useState(false);
+  const [browseLimit, setBrowseLimit] = useState(8), [installsLimit, setInstallsLimit] = useState(8);
   const [msg, setMsg] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
   const [input, setInput] = useState(""), [result, setResult] = useState<LocalTorrentInspectDto | null>(null);
+  const [pendingP2p, setPendingP2p] = useState<OpenFaceAuditedItemDto | null>(null);
+  const [pendingSeedId, setPendingSeedId] = useState<string | null>(null);
+  const browseSeqRef = useRef(0), inspectSeqRef = useRef(0);
   const p2pAllowed = securityProfile === "privateCloud" && !offlineSessionEnforced && Boolean(status?.posture.sandboxEnforced);
   const httpsAllowed = !offlineSessionEnforced && securityProfile !== "anonCloud";
-  const refreshStatus = () => { void cloakIpc.getModelShareStatus().then(setStatus, () => undefined); };
-  useEffect(() => { if (open) refreshStatus(); }, [open]);
+  const refreshStatus = useCallback(() => { void cloakIpc.getModelShareStatus().then(setStatus, () => undefined); }, []);
+  const live = status?.liveTransfers ?? [];
+  const hasActive = live.some((t) => t.phase === "downloading" || t.phase === "verifying" || t.phase === "seeding");
+  useEffect(() => { if (open) refreshStatus(); }, [open, refreshStatus]);
+  useEffect(() => { if (!p2pAllowed) { setPendingP2p(null); setPendingSeedId(null); } }, [p2pAllowed]);
+  useEffect(() => {
+    if (!open || !hasActive) return;
+    const t = window.setInterval(refreshStatus, 1500);
+    return () => window.clearInterval(t);
+  }, [open, hasActive, refreshStatus]);
+
   const runBrowse = () => {
-    setBrowsing(true); setErr(null);
+    const seq = ++browseSeqRef.current;
+    setBrowsing(true); setErr(null); setBrowseLimit(8);
     void cloakIpc.browseOpenFaceCatalog({ mirrorUrl, query, health: health === "all" ? null : health, safeOnly })
-      .then((r) => { setBrowse(r); setBrowsing(false); }, (e) => { setErr(errText(e)); setBrowsing(false); });
+      .then((r) => { if (browseSeqRef.current === seq) { setBrowse(r); setBrowsing(false); } }, (e) => { if (browseSeqRef.current === seq) { setErr(errText(e)); setBrowsing(false); } });
   };
   const startDl = (item: OpenFaceAuditedItemDto, useP2p: boolean) => {
     setErr(null); setMsg(null);
@@ -619,122 +633,162 @@ function ModelSharingPanel({ securityProfile, offlineSessionEnforced }: { securi
       .then(() => { setMsg(`Started read-only confined seeding for ${installId} (1 MiB/s cap).`); refreshStatus(); }, (e) => setErr(errText(e)));
   };
   const stopAll = (id?: string) => {
+    setErr(null);
     void cloakIpc.stopModelShare(id ?? null).then(() => { setMsg("Stopped active model sharing transfer(s)."); refreshStatus(); }, (e) => setErr(errText(e)));
   };
   const inspect = () => {
     const t = input.trim(); if (!t) return;
+    const seq = ++inspectSeqRef.current;
     setErr(null); setResult(null);
-    void cloakIpc.inspectLocalTorrent(t).then(setResult, (e) => setErr(errText(e)));
+    void cloakIpc.inspectLocalTorrent(t).then((r) => { if (inspectSeqRef.current === seq) setResult(r); }, (e) => { if (inspectSeqRef.current === seq) setErr(errText(e)); });
   };
-  const installs = Object.values(status?.coordinator.installs ?? {});
-  const live = status?.liveTransfers ?? [];
+  const installs = Object.values(status?.coordinator.installs ?? {}).sort((a, b) => a.installId.localeCompare(b.installId));
+  const friendlyKind = (k: string) => k === "download-https" ? "HTTPS" : k === "download-p2p" ? "P2P · No-Upload" : k === "seed" ? "Seeding" : k;
   return (
-    <Disclosure title="Model Sharing — OpenFace & ModelTorrent" subtitle={p2pAllowed ? "HTTPS default · P2P & seeding opt-in (verified-first)" : "HTTPS / Offline inspect · P2P requires confined All modes"} open={open} onToggle={() => setOpen((v) => !v)}>
-      <div className="space-y-3 text-[12px]">
-        {status && (
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <StatusPill tone={status.posture.sandboxEnforced ? "green" : "amber"}>{status.posture.sandboxEnforced ? `Confined (${status.posture.sandboxMode})` : `P2P Disabled Fail-Closed (${status.posture.sandboxMode})`}</StatusPill>
-              <StatusPill tone="neutral">{status.capabilities.engineName} {status.capabilities.engineVersion} · No-Upload DL · Hybrid v1+v2</StatusPill>
-            </div>
-            {live.some((t) => t.phase === "downloading" || t.phase === "seeding") && (
-              <button type="button" onClick={() => stopAll()} className="cloak-btn-secondary text-err">Stop All</button>
-            )}
-          </div>
-        )}
-        <p className="text-[11.5px] text-sec">{status?.posture.detail ?? "OpenFace + ModelTorrent unified behind one confined worker. HTTPS stays default; P2P downloads and seeding require All modes, disclose IP exposure, disable upload until full SHA-256 passes, and cap seeding at 1 MiB/s."}</p>
-        <div className="space-y-2 border-t border-hairline pt-2.5">
-          <div className="flex flex-wrap gap-1.5">
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search OpenFace models (Qwen, Whisper, BGE)…" className="cloak-input min-w-0 flex-1" />
-            <select value={health} onChange={(e) => setHealth(e.target.value)} className="cloak-input w-28">
-              <option value="all">All health</option><option value="endangered">Endangered</option><option value="vulnerable">Vulnerable</option>
-            </select>
-            <label className="inline-flex items-center gap-1 text-[11.5px] text-sec"><input type="checkbox" checked={safeOnly} onChange={(e) => setSafeOnly(e.target.checked)} />Safe only</label>
-            <button type="button" disabled={browsing || !httpsAllowed} onClick={runBrowse} className="cloak-btn-secondary shrink-0">{browsing ? "Loading…" : "Browse OpenFace"}</button>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-muted">Mirror:</span>
-            <input value={mirrorUrl} onChange={(e) => setMirrorUrl(e.target.value)} className="cloak-input font-mono-cloak text-[11px] min-w-0 flex-1" />
-          </div>
-          {browse && (
-            <div className="space-y-1.5">
-              {browse.stats && <p className="text-[11px] text-muted">Swarm: {browse.stats.verified_repos} verified repos · {browse.stats.active_swarm_seeders} active seeders · {browse.stats.endangered_count} endangered</p>}
-              {browse.items.slice(0, 8).map((item) => (
-                <SubtlePanel key={`${item.repoType}:${item.repoId}`} className="p-2.5 space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      <span className="font-semibold truncate">{item.repoId}</span>
-                      <span className="text-[11px] tabular-nums text-muted">{formatBytes(item.totalSizeBytes)}</span>
-                      <StatusPill tone={item.health === "endangered" ? "amber" : "green"}>{item.health}</StatusPill>
-                      {item.pickleWarningFiles.length > 0 && <StatusPill tone="amber">Caution: Pickle</StatusPill>}
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button type="button" disabled={!httpsAllowed} onClick={() => startDl(item, false)} className="cloak-btn-secondary text-[11px]">HTTPS</button>
-                      <button type="button" disabled={!p2pAllowed} onClick={() => startDl(item, true)} className="cloak-btn-secondary text-[11px]" title={p2pAllowed ? "Join confined verified-first swarm (0 B upload until SHA-256)" : "Requires All modes + OS worker confinement"}>P2P</button>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-muted">License: {item.license ?? "missing"} ({item.seedingEligible ? "seed-eligible" : "download-only"}) · Seeders: {item.seederCount} · OpenFace Witnesses: {item.locallyVerifiedWitnesses} verified</p>
-                </SubtlePanel>
-              ))}
-              <p className="text-[11px] text-muted">{browse.note}</p>
+    <>
+      <Disclosure title="Model Sharing — OpenFace & ModelTorrent" subtitle={p2pAllowed ? "HTTPS default · P2P & seeding opt-in (verified-first)" : "HTTPS / Offline inspect · P2P requires confined All modes"} open={open} onToggle={() => setOpen((v) => !v)}>
+        <div className="space-y-3 text-[12px]">
+          {status && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StatusPill tone={status.posture.sandboxEnforced ? "green" : "amber"}>{status.posture.sandboxEnforced ? `Confined (${status.posture.sandboxMode})` : `P2P Disabled Fail-Closed (${status.posture.sandboxMode})`}</StatusPill>
+                <StatusPill tone="neutral">{status.capabilities.engineName} {status.capabilities.engineVersion} · No-Upload DL · Hybrid v1+v2</StatusPill>
+              </div>
+              {hasActive && <button type="button" onClick={() => stopAll()} className="cloak-btn-secondary shrink-0 text-err">Stop All</button>}
             </div>
           )}
-        </div>
-        {live.length > 0 && (
-          <div className="space-y-1 border-t border-hairline pt-2">
-            <p className="font-semibold text-[11.5px]">Active Downloads & Seeding</p>
-            {live.map((t) => (
-              <SubtlePanel key={t.id} className="p-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <span><strong>{t.repoId}</strong> ({t.kind}) · {t.phase} · ↓{formatBytes(t.downloadedBytes)} ↑{formatBytes(t.uploadedBytes)} · {t.livePeers} peer(s)</span>
-                {(t.phase === "downloading" || t.phase === "seeding") && <button type="button" onClick={() => stopAll(t.id)} className="cloak-btn-secondary text-[11px]">Stop</button>}
-              </SubtlePanel>
-            ))}
+          <p className="text-[11.5px] text-sec">{status?.posture.detail ?? "OpenFace + ModelTorrent unified behind one confined worker. HTTPS stays default; P2P downloads and seeding require All modes, disclose IP exposure, disable upload until full SHA-256 passes, and cap seeding at 1 MiB/s."}</p>
+          <div className="space-y-2 border-t border-hairline pt-2.5">
+            <form className="flex flex-wrap gap-1.5" onSubmit={(e) => { e.preventDefault(); if (httpsAllowed && !browsing) runBrowse(); }}>
+              <input value={query} onChange={(e) => setQuery(e.target.value)} maxLength={160} placeholder="Search OpenFace models (Qwen, Whisper, BGE)…" className="cloak-input min-w-0 flex-1" />
+              <select value={health} onChange={(e) => setHealth(e.target.value)} className="cloak-input w-28 shrink-0">
+                <option value="all">All health</option><option value="endangered">Endangered</option><option value="vulnerable">Vulnerable</option>
+              </select>
+              <label className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-sec"><input type="checkbox" checked={safeOnly} onChange={(e) => setSafeOnly(e.target.checked)} />Safe only</label>
+              <button type="submit" disabled={browsing || !httpsAllowed} className="cloak-btn-secondary shrink-0">{browsing ? "Loading…" : "Browse OpenFace"}</button>
+            </form>
+            <div className="flex items-center gap-1.5">
+              <span className="shrink-0 text-[11px] text-muted">Mirror:</span>
+              <input value={mirrorUrl} onChange={(e) => setMirrorUrl(e.target.value)} maxLength={256} className="cloak-input font-mono-cloak text-[11px] min-w-0 flex-1" />
+              {mirrorUrl.trim() !== "https://openface.co" && <button type="button" onClick={() => setMirrorUrl("https://openface.co")} className="cloak-btn-secondary shrink-0 text-[11px]">Reset</button>}
+            </div>
+            {browse && (
+              <div className="space-y-1.5">
+                {browse.stats && <p className="text-[11px] tabular-nums text-muted">Swarm: {plural(browse.stats.verified_repos, "verified repo", "verified repos")} · {plural(browse.stats.active_swarm_seeders, "active seeder", "active seeders")} · {formatInt(browse.stats.endangered_count)} endangered</p>}
+                {browse.items.length === 0 ? (
+                  <SubtlePanel className="p-2.5 text-[11.5px] text-sec">No verified OpenFace repositories matched{query.trim() ? ` "${query.trim()}"` : ""}.{(safeOnly || health !== "all") ? " Try unchecking Safe only or setting health to All." : ""}</SubtlePanel>
+                ) : (
+                  <>
+                    {browse.items.slice(0, browseLimit).map((item) => {
+                      const extraFmts = Math.max(0, item.formats.length - 4);
+                      return (
+                        <SubtlePanel key={`${item.repoType}:${item.repoId}`} className="p-2.5 space-y-1">
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <span className="font-semibold min-w-0 flex-1 truncate" title={item.repoId}>{item.repoId}</span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <span className="text-[11px] tabular-nums text-muted">{formatBytes(item.totalSizeBytes)}</span>
+                              <button type="button" disabled={!httpsAllowed} onClick={() => startDl(item, false)} className="cloak-btn-secondary text-[11px]">HTTPS</button>
+                              <button type="button" disabled={!p2pAllowed} onClick={() => setPendingP2p(item)} className="cloak-btn-secondary text-[11px]" title={p2pAllowed ? "Join confined verified-first swarm (0 B upload until SHA-256)" : "Requires All modes + OS worker confinement"}>P2P</button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted tabular-nums">
+                            <StatusPill tone={item.health === "endangered" ? "amber" : "green"}>{item.health}</StatusPill>
+                            {item.pickleWarningFiles.length > 0 && <StatusPill tone="amber">Caution: Pickle ({item.pickleWarningFiles.length})</StatusPill>}
+                            <span>License: {item.license || "Unspecified"} ({item.seedingEligible ? "seed-eligible" : "download-only"})</span>
+                            <span>· {plural(item.seederCount, "seeder", "seeders")}</span>
+                            <span>· {item.locallyVerifiedWitnesses > 0 ? `OpenFace: ${plural(item.locallyVerifiedWitnesses, "witness", "witnesses")} verified` : "Unattested (0 witnesses)"}</span>
+                            {item.formats.length > 0 && <span className="font-mono-cloak">· {item.formats.slice(0, 4).join(", ")}{extraFmts > 0 ? ` +${extraFmts}` : ""}</span>}
+                          </div>
+                        </SubtlePanel>
+                      );
+                    })}
+                    <ShowMoreFooter shown={Math.min(browseLimit, browse.items.length)} total={Math.max(browse.total, browse.items.length)} onMore={() => setBrowseLimit((n) => n + 12)} />
+                  </>
+                )}
+                <p className="text-[11px] text-muted">{browse.note}</p>
+              </div>
+            )}
           </div>
-        )}
-        {installs.length > 0 && (
-          <div className="space-y-1 border-t border-hairline pt-2">
-            <p className="font-semibold text-[11.5px]">Verified Local Bundles (Opt-In Seeding)</p>
-            {installs.map((inst) => (
-              <SubtlePanel key={inst.installId} className="p-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <span className="font-mono-cloak truncate">{inst.installId} · {formatBytes(inst.totalBytes)}</span>
-                <button type="button" disabled={!p2pAllowed} onClick={() => startSeed(inst.installId)} className="cloak-btn-secondary text-[11px]">Seed (1 MiB/s)</button>
-              </SubtlePanel>
-            ))}
+          {live.length > 0 && (
+            <div className="space-y-1.5 border-t border-hairline pt-2">
+              <p className="font-semibold text-[11.5px]">Active Downloads & Seeding</p>
+              {live.slice(0, 12).map((t) => {
+                const active = t.phase === "downloading" || t.phase === "verifying" || t.phase === "seeding";
+                const pct = t.totalBytes > 0 ? Math.min(100, Math.max(0, (t.downloadedBytes / t.totalBytes) * 100)) : 0;
+                return (
+                  <SubtlePanel key={t.id} className="p-2 space-y-1 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <strong className="min-w-0 truncate" title={t.repoId}>{t.repoId}</strong>
+                        <span className="shrink-0 text-muted">{friendlyKind(t.kind)}</span>
+                        <StatusPill tone={t.phase === "failed" ? "amber" : t.phase === "completed" ? "green" : "neutral"}>{t.phase}</StatusPill>
+                      </div>
+                      {active && <button type="button" onClick={() => stopAll(t.id)} className="cloak-btn-secondary shrink-0 text-[11px]">Stop</button>}
+                    </div>
+                    {t.kind !== "seed" && t.totalBytes > 0 && (t.phase === "downloading" || t.phase === "verifying") && <ProgressBar percent={pct} label={t.repoId} tone="ok" />}
+                    <p className="tabular-nums text-muted">↓{formatBytes(t.downloadedBytes)} / {formatBytes(t.totalBytes)} · ↑{formatBytes(t.uploadedBytes)} · {plural(t.livePeers, "peer", "peers")}</p>
+                    {t.error && <p className="text-err [overflow-wrap:anywhere]">{t.error}</p>}
+                  </SubtlePanel>
+                );
+              })}
+            </div>
+          )}
+          {installs.length > 0 && (
+            <div className="space-y-1 border-t border-hairline pt-2">
+              <p className="font-semibold text-[11.5px]">Verified Local Bundles ({plural(installs.length, "bundle", "bundles")} ready for opt-in seeding)</p>
+              {installs.slice(0, installsLimit).map((inst) => (
+                <SubtlePanel key={inst.installId} className="p-2 flex items-center justify-between gap-2 text-[11px] min-w-0">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold truncate" title={inst.repoId ?? inst.installId}>{inst.repoId ?? inst.installId}</p>
+                    <p className="font-mono-cloak text-muted truncate tabular-nums" title={inst.installId}>{inst.installId}{inst.licenseSpdx ? ` · ${inst.licenseSpdx}` : ""} · {formatBytes(inst.totalBytes)}</p>
+                  </div>
+                  <button type="button" disabled={!p2pAllowed} onClick={() => setPendingSeedId(inst.installId)} className="cloak-btn-secondary shrink-0 text-[11px]">Seed (1 MiB/s)</button>
+                </SubtlePanel>
+              ))}
+              {installs.length > installsLimit && <ShowMoreFooter shown={installsLimit} total={installs.length} onMore={() => setInstallsLimit((n) => n + 12)} />}
+            </div>
+          )}
+          {msg && <p className="text-[11.5px] text-ok [overflow-wrap:anywhere]">{msg}</p>}
+          {err && <p role="alert" className="text-[11.5px] text-err [overflow-wrap:anywhere]">{err}</p>}
+          <form className="flex gap-1.5 border-t border-hairline pt-2.5" onSubmit={(e) => { e.preventDefault(); inspect(); }}>
+            <input value={input} onChange={(e) => setInput(e.target.value)} maxLength={2048} placeholder="Local .torrent (v1 or OpenFace hybrid v2) or magnet: URI (100% offline, zero sockets)…" className="cloak-input font-mono-cloak min-w-0 flex-1" />
+            <button type="submit" disabled={!input.trim()} className="cloak-btn-secondary shrink-0">Inspect</button>
+          </form>
+          {result && (
+            <SubtlePanel className="p-2.5 space-y-1 text-[11.5px]">
+              {result.torrent ? (() => {
+                const b = Number(result.torrent.totalBytesDecimal);
+                const sizeText = Number.isFinite(b) && b >= 0 ? `${formatBytes(b)} (${b.toLocaleString()} bytes)` : `${result.torrent.totalBytesDecimal} B`;
+                const p = result.torrent.pickleWarningFiles ?? [];
+                return (
+                  <>
+                    <p className="font-semibold [overflow-wrap:anywhere]">{result.torrent.name} · {plural(result.torrent.fileCount, "file", "files")} · {sizeText} · {result.torrent.isHybridV2 ? "Hybrid v1+v2" : "v1"} · Inspect Only</p>
+                    <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v1: {result.torrent.infohashV1}</p>
+                    {result.torrent.infohashV2 && <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v2: {result.torrent.infohashV2}</p>}
+                    {p.length > 0 && <p className="text-[11px] text-warn [overflow-wrap:anywhere]" title={p.join("\n")}>Caution: {plural(p.length, "pickle file", "pickle files")} ({p.slice(0, 3).join(", ")}{p.length > 3 ? ` +${p.length - 3} more` : ""})</p>}
+                  </>
+                );
+              })() : result.magnet ? (
+                <>
+                  <p className="font-semibold [overflow-wrap:anywhere]">{result.magnet.displayName ?? "Magnet URI"} · {result.magnet.isHybridV2 ? "OpenFace Hybrid v1+v2" : "v1"} · Inspect Only</p>
+                  <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v1: {result.magnet.infohashV1}</p>
+                  {result.magnet.infohashV2 && <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v2: {result.magnet.infohashV2}</p>}
+                  <p className="text-[11px] text-sec">{result.magnet.note}</p>
+                </>
+              ) : null}
+            </SubtlePanel>
+          )}
+          <div className="flex flex-wrap gap-3 text-[11px] font-mono-cloak text-muted">
+            <a href="https://openface.co" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://openface.co</a>
+            <a href="https://github.com/openface-ai/openface" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/openface-ai/openface</a>
+            <a href="https://github.com/TheFreeIntelligenceCompany/modeltorrent" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/TheFreeIntelligenceCompany/modeltorrent</a>
+            <a href="https://github.com/ikatson/rqbit" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/ikatson/rqbit</a>
           </div>
-        )}
-        {msg && <p className="text-[11.5px] text-ok">{msg}</p>}
-        {err && <p role="alert" className="text-[11.5px] text-err">{err}</p>}
-        <div className="flex gap-1.5 border-t border-hairline pt-2.5">
-          <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Local .torrent (v1 or OpenFace hybrid v2) or magnet: URI (100% offline, zero sockets)…" className="cloak-input font-mono-cloak min-w-0 flex-1" />
-          <button type="button" disabled={!input.trim()} onClick={inspect} className="cloak-btn-secondary shrink-0">Inspect</button>
         </div>
-        {result && (
-          <SubtlePanel className="p-2.5 space-y-1 text-[11.5px]">
-            {result.torrent ? (
-              <>
-                <p className="font-semibold">{result.torrent.name} · {result.torrent.fileCount} file(s) · {result.torrent.totalBytesDecimal} B · {result.torrent.isHybridV2 ? "Hybrid v1+v2" : "v1"} · Inspect Only</p>
-                <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v1: {result.torrent.infohashV1}</p>
-                {result.torrent.infohashV2 && <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v2: {result.torrent.infohashV2}</p>}
-                {result.torrent.pickleWarningFiles && result.torrent.pickleWarningFiles.length > 0 && <p className="text-[11px] text-warn">Caution: pickle files ({result.torrent.pickleWarningFiles.join(", ")})</p>}
-              </>
-            ) : result.magnet ? (
-              <>
-                <p className="font-semibold">{result.magnet.displayName ?? "Magnet URI"} · {result.magnet.isHybridV2 ? "OpenFace Hybrid v1+v2" : "v1"} · Inspect Only</p>
-                <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v1: {result.magnet.infohashV1}</p>
-                {result.magnet.infohashV2 && <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v2: {result.magnet.infohashV2}</p>}
-                <p className="text-[11px] text-sec">{result.magnet.note}</p>
-              </>
-            ) : null}
-          </SubtlePanel>
-        )}
-        <div className="flex flex-wrap gap-3 text-[11px] font-mono-cloak text-muted">
-          <a href="https://openface.co" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://openface.co</a>
-          <a href="https://github.com/openface-ai/openface" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/openface-ai/openface</a>
-          <a href="https://github.com/TheFreeIntelligenceCompany/modeltorrent" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/TheFreeIntelligenceCompany/modeltorrent</a>
-          <a href="https://github.com/ikatson/rqbit" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/ikatson/rqbit</a>
-        </div>
-      </div>
-    </Disclosure>
+      </Disclosure>
+      <ConfirmModal open={pendingP2p !== null} title="Join Public BitTorrent Swarm?" confirmLabel="Download via Confined P2P" onClose={() => setPendingP2p(null)} onConfirm={() => { if (pendingP2p) startDl(pendingP2p, true); setPendingP2p(null); }} body={<p className="text-[12.5px] text-sec">Downloading <strong>{pendingP2p?.repoId}</strong> over BitTorrent exposes your IP address to public trackers and peers. Cloak runs the worker inside OS confinement with model-payload upload disabled until every file passes full SHA-256 verification. Seeding stays OFF afterward unless you separately enable it.</p>} />
+      <ConfirmModal open={pendingSeedId !== null} title="Start Read-Only Swarm Seeding?" confirmLabel="Start Seeding (1 MiB/s Cap)" onClose={() => setPendingSeedId(null)} onConfirm={() => { if (pendingSeedId) startSeed(pendingSeedId); setPendingSeedId(null); }} body={<p className="text-[12.5px] text-sec">Seeding serves already-verified public weights read-only from inside Cloak&apos;s confined worker, exposes your IP to public BitTorrent peers/trackers, is capped at 1 MiB/s by default, and stops within 2 seconds if you click Stop or switch out of All modes.</p>} />
+    </>
   );
 }
 

@@ -773,6 +773,11 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
                 .map_err(|e| FfiError::new("share_status_error", e))?;
             val(snap)
         }
+        "models.share_telemetry_flags" => {
+            let (https_active, p2p_download_active, p2p_seed_active) =
+                cloak_model_share::runtime::global_share_runtime().telemetry_flags();
+            Ok(json!({ "httpsActive": https_active, "p2pDownloadActive": p2p_download_active, "p2pSeedActive": p2p_seed_active }))
+        }
         "models.share_sync_policy" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
             let dir = p.data_dir.unwrap_or_else(default_data_dir);

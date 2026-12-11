@@ -95,6 +95,36 @@ pub fn verify_unix_peer_uid(stream: &tokio::net::UnixStream) -> Result<(), Worke
     Ok(())
 }
 
+/// Returns a short, owner-only `0700` IPC socket directory guaranteed to stay well under
+/// macOS's 104-byte `sockaddr_un.sun_path` limit (`SM-11`), rejecting symlinks and foreign owners.
+pub fn owner_only_ipc_runtime_dir() -> Result<PathBuf, WorkerIpcError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = unsafe { libc::geteuid() };
+        let candidate = std::env::temp_dir().join(format!("cloak-sh-{uid}"));
+        let dir = if candidate.to_string_lossy().len() <= 72 {
+            candidate
+        } else {
+            PathBuf::from(format!("/tmp/cloak-sh-{uid}"))
+        };
+        if let Ok(meta) = std::fs::symlink_metadata(&dir) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(WorkerIpcError::Launch(format!("refusing unsafe IPC runtime dir '{}'", dir.display())));
+            }
+            if meta.uid() != uid {
+                return Err(WorkerIpcError::AuthFailed(format!("IPC runtime dir '{}' owned by UID {} != {uid}", dir.display(), meta.uid())));
+            }
+        }
+        cloak_core::storage::make_owner_only_dir(&dir).map_err(|e| WorkerIpcError::Launch(e.to_string()))?;
+        Ok(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        Err(WorkerIpcError::SandboxUnavailable("Windows AppContainer worker IPC pending qualification".into()))
+    }
+}
+
 /// Launches `cloak-share-worker` under OS confinement and completes the authenticated IPC handshake.
 /// Fails closed if OS confinement is unavailable (ZERO unsandboxed fallback, PRD §5.2).
 pub async fn launch_confined_worker(cfg: WorkerLaunchConfig) -> Result<WorkerClientHandle, WorkerIpcError> {
@@ -102,36 +132,43 @@ pub async fn launch_confined_worker(cfg: WorkerLaunchConfig) -> Result<WorkerCli
     if !posture.p2p_allowed() {
         return Err(WorkerIpcError::SandboxUnavailable(posture.detail));
     }
-    cloak_core::storage::make_owner_only_dir(&cfg.runtime_dir)
-        .map_err(|e| WorkerIpcError::Launch(e.to_string()))?;
+    let worker_bin = std::fs::canonicalize(&cfg.worker_bin).unwrap_or_else(|_| cfg.worker_bin.clone());
+    // Ensure Unix domain socket path stays strictly below macOS 104-byte `SUN_LEN` (`SM-11`).
+    let runtime_dir = if cfg.runtime_dir.to_string_lossy().len() + 24 > 96 {
+        owner_only_ipc_runtime_dir()?
+    } else {
+        cloak_core::storage::make_owner_only_dir(&cfg.runtime_dir)
+            .map_err(|e| WorkerIpcError::Launch(e.to_string()))?;
+        cfg.runtime_dir.clone()
+    };
 
     let nonce = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
-    let sock_name = format!("share-{}.sock", &nonce[..16]);
-    let socket_path = cfg.runtime_dir.join(sock_name);
+    let sock_name = format!("s-{}.sock", &nonce[..10]);
+    let socket_path = runtime_dir.join(sock_name);
     let _ = std::fs::remove_file(&socket_path);
 
     let sandbox_cfg = SandboxConfig {
         writable_staging_dir: cfg.writable_staging_dir.clone(),
         readonly_seed_dir: cfg.readonly_seed_dir.clone(),
         ipc_socket_path: socket_path.clone(),
-        worker_exe_path: cfg.worker_bin.clone(),
+        worker_exe_path: worker_bin.clone(),
     };
 
     let (mut cmd, sbpl_profile_path) = {
         #[cfg(target_os = "macos")]
         {
             let profile = build_macos_seatbelt_profile(&sandbox_cfg);
-            let ppath = cfg.runtime_dir.join(format!("share-{}.sb", &nonce[..16]));
+            let ppath = runtime_dir.join(format!("s-{}.sb", &nonce[..10]));
             cloak_core::storage::write_owner_only_atomically(&ppath, profile.as_bytes())
                 .map_err(|e| WorkerIpcError::Launch(e.to_string()))?;
             let mut c = Command::new("/usr/bin/sandbox-exec");
-            c.arg("-f").arg(&ppath).arg(&cfg.worker_bin);
+            c.arg("-f").arg(&ppath).arg(&worker_bin);
             (c, Some(ppath))
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = &sandbox_cfg;
-            (Command::new(&cfg.worker_bin), None::<PathBuf>)
+            (Command::new(&worker_bin), None::<PathBuf>)
         }
     };
 

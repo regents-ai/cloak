@@ -1418,6 +1418,9 @@ async fn set_security_profile(profile: SecurityProfile, app: AppHandle, runtime:
     let updated = runtime.door_state.update_config(|c| { c.set_security_profile(profile); enforce_core_profile_invariants(c); });
     if !updated.security_profile().allows_near() { runtime.trust_state.clear_checks(); }
     runtime.save_config_and_sync(&updated)?;
+    let _ = cloak_model_share::runtime::global_share_runtime()
+        .sync_policy(&runtime.data_dir, updated.security_profile(), updated.offline_session_enforced)
+        .await;
     if !updated.security_profile().allows_any_cloud() {
         if let Some(sb) = app.try_state::<Arc<secrets_broker::SecretsBrokerManager>>() { sb.on_profile_changed(false); }
         if let Some(c) = app.try_state::<Arc<Control>>() { c.force_local_only().await; return Ok(runtime.snapshot()); }
@@ -1531,6 +1534,15 @@ async fn update_settings(patch: contract::AppSettingsPatch, app: AppHandle, runt
     })?;
     if notify_expiry { runtime.expiry_nudge.notify_one(); }
     if check_updates { tauri::async_runtime::spawn(look_for_update(app.clone())); }
+    if patch.offline_session_enforced.is_some() {
+        let cfg = runtime.door_state.config();
+        let data_dir = runtime.data_dir.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = cloak_model_share::runtime::global_share_runtime()
+                .sync_policy(&data_dir, cfg.security_profile(), cfg.offline_session_enforced)
+                .await;
+        });
+    }
     Ok(snap)
 }
 
@@ -4137,7 +4149,13 @@ fn shutdown_app_resources(app: &AppHandle, cancel_imports: bool) {
     if let Some(z) = app.try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session_blocking(); }
     if let Some(o) = app.try_state::<offline_data::OfflineData>() { o.cancel_all(); }
     if cancel_imports && let Some(i) = app.try_state::<websites::ActiveImport>() { i.cancel_all(); }
-    if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() { rt.shutdown_subprocesses(); }
+    if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() {
+        let dir = rt.data_dir.clone();
+        tauri::async_runtime::block_on(async move {
+            let _ = cloak_model_share::runtime::global_share_runtime().stop_transfers(&dir, None).await;
+        });
+        rt.shutdown_subprocesses();
+    }
 }
 
 tauri_rt_cmd!(get_pinned_apps() -> Vec<PinnedApp>, |rt| Ok(pinned_apps(rt)));

@@ -129,6 +129,10 @@ pub struct CommittedInstallRecord {
     pub artifact_id: String,
     pub group_id: String,
     pub binding_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_spdx: Option<String>,
     pub payload_dir: PathBuf,
     pub runtime_view_dir: PathBuf,
     pub metainfo_path: PathBuf,
@@ -722,9 +726,11 @@ impl ModelDistributionCoordinator {
 
         // Step 5: Atomic final receipt & InstallPin lease commit!
         let now = Utc::now();
+        let repo_id = artifact.immutable_sources.first().map(|s| s.repo_id.clone());
         let receipt = CommittedInstallRecord {
             install_id: install_id.clone(), tx_id: tx_id.clone(), artifact_id: job.artifact_id.clone(),
-            group_id: job.group_id.clone(), binding_id: job.binding_id.clone(), payload_dir, runtime_view_dir,
+            group_id: job.group_id.clone(), binding_id: job.binding_id.clone(),
+            repo_id, license_spdx: None, payload_dir, runtime_view_dir,
             metainfo_path, files: verified_files, total_bytes, runtime_state: RuntimeState::Stopped,
             verified_at: now, verifier_version: "cloak-model-share-v1".into(),
         };
@@ -765,6 +771,31 @@ impl ModelDistributionCoordinator {
     pub fn release_runtime_lease(&mut self, install_id: &str) -> Result<(), CoordinatorError> {
         if let Some(inst) = self.journal.installs.get_mut(install_id) { inst.runtime_state = RuntimeState::Stopped; }
         self.journal.leases.remove(&format!("lease-rt-{install_id}"));
+        self.persist()
+    }
+
+    /// Updates human-readable metadata (`repo_id`, `license_spdx`) on a committed install (`B6`).
+    pub fn set_install_metadata(&mut self, install_id: &str, repo_id: Option<String>, license_spdx: Option<String>) -> Result<(), CoordinatorError> {
+        let inst = self.journal.installs.get_mut(install_id).ok_or_else(|| CoordinatorError::NotFound(install_id.into()))?;
+        if repo_id.is_some() { inst.repo_id = repo_id; }
+        if license_spdx.is_some() { inst.license_spdx = license_spdx; }
+        self.persist()
+    }
+
+    /// Acquires an `ActiveSeed` lease in the coordinator journal so GC never deletes an actively seeded payload (`SM-04`).
+    pub fn acquire_seed_lease(&mut self, share_id: &str, install_id: &str) -> Result<(), CoordinatorError> {
+        let inst = self.journal.installs.get(install_id).ok_or_else(|| CoordinatorError::NotFound(install_id.into()))?;
+        let lease_id = format!("lease-seed-{share_id}");
+        self.journal.leases.insert(lease_id.clone(), ArtifactLease {
+            lease_id, owner_boot_session_id: self.boot_session_id.clone(), owner_pid: std::process::id(),
+            kind: LeaseKind::ActiveSeed, artifact_id: inst.artifact_id.clone(), group_id: inst.group_id.clone(),
+            install_id: Some(install_id.into()), created_at: Utc::now(),
+        });
+        self.persist()
+    }
+
+    pub fn release_seed_lease(&mut self, share_id: &str) -> Result<(), CoordinatorError> {
+        self.journal.leases.remove(&format!("lease-seed-{share_id}"));
         self.persist()
     }
 

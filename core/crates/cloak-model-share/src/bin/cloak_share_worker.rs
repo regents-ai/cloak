@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use clap_free_args::Args;
 use cloak_model_share::sandbox::probe_worker_sandbox_posture;
-use cloak_model_share::transport::{RqbitTransport, TorrentSessionHandle};
+use cloak_model_share::transport::{RqbitTransport, TorrentSessionHandle, TransferMode};
 use cloak_model_share::worker_ipc::{WorkerIpcRequest, WorkerIpcResponse};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -153,13 +153,27 @@ async fn main() -> ExitCode {
                     } else if active_session.is_some() {
                         (WorkerIpcResponse::Error { code: "already_active".into(), message: "session already running".into() }, false)
                     } else {
-                        match RqbitTransport::start_session(spec).await {
-                            Ok(h) => {
-                                let stats = h.stats();
-                                active_session = Some(h);
-                                (WorkerIpcResponse::SessionStarted { stats }, false)
+                        // Defense-in-depth (`SM-13`): verify requested transfer mode & target_dir match launched confinement args.
+                        let allowed_dir = match spec.mode {
+                            TransferMode::DownloadNoUpload => args.staging_dir.as_deref(),
+                            TransferMode::ReadOnlySeed => args.seed_dir.as_deref(),
+                        };
+                        let target_ok = allowed_dir.is_some_and(|d| {
+                            let dc = std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
+                            let tc = std::fs::canonicalize(&spec.target_dir).unwrap_or_else(|_| spec.target_dir.clone());
+                            dc == tc
+                        });
+                        if !target_ok {
+                            (WorkerIpcResponse::Error { code: "mode_mismatch".into(), message: "session mode/target_dir does not match confined worker launch scope".into() }, false)
+                        } else {
+                            match RqbitTransport::start_session(spec).await {
+                                Ok(h) => {
+                                    let stats = h.stats();
+                                    active_session = Some(h);
+                                    (WorkerIpcResponse::SessionStarted { stats }, false)
+                                }
+                                Err(e) => (WorkerIpcResponse::Error { code: "transport_error".into(), message: e.to_string() }, false),
                             }
-                            Err(e) => (WorkerIpcResponse::Error { code: "transport_error".into(), message: e.to_string() }, false),
                         }
                     }
                 }

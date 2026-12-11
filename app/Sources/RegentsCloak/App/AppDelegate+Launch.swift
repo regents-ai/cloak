@@ -5,6 +5,7 @@ import CloakControl
 import CloakDarkbloom
 #endif
 import CloakDoor
+import CloakFFI
 import CloakSupervisor
 import os
 import SwiftUI
@@ -97,6 +98,8 @@ extension AppDelegate {
             let modelDownloading = (self?.downloads.contains(where: \.isUnderWay) ?? false)
                 || (self?.adapterDownloads.values.contains(where: \.isUnderWay) ?? false)
                 || !OfflineDataManager.shared.activeDownloads.isEmpty
+            struct ShareFlags: Decodable { let httpsActive, p2pDownloadActive, p2pSeedActive: Bool }
+            let sf: ShareFlags? = try? CloakFFI.invoke("models.share_telemetry_flags")
             return NetworkTrafficMonitor.PolicyInput(
                 profileRaw: AppSettings.standard.securityProfile.rawValue,
                 cloudTorRunning: sup.torSocket != nil,
@@ -104,8 +107,10 @@ extension AppDelegate {
                 walletTorRunning: wallet.torPosture == .connected,
                 walletTorStarting: wallet.torPosture == .bootstrapping,
                 knownTorPIDs: torPIDs,
-                provisioningActive: modelDownloading,
-                offlineSessionEnforced: AppSettings.standard.offlineSessionEnforced
+                provisioningActive: modelDownloading || (sf?.httpsActive ?? false),
+                offlineSessionEnforced: AppSettings.standard.offlineSessionEnforced,
+                p2pDownloadGrantActive: sf?.p2pDownloadActive ?? false,
+                p2pSharingGrantActive: sf?.p2pSeedActive ?? false
             )
         }
         if PerfBench.isActive { PerfBench.menuBarReadyMs = Speed.millisecondsSinceLaunch() }
@@ -265,6 +270,19 @@ extension AppDelegate {
                 }
             }
         }
+        Task {
+            struct PolicyPair: Equatable { let profileRaw: String; let offline: Bool }
+            let dir = Launch.layout.support.path
+            for await pair in Observations({ PolicyPair(profileRaw: AppSettings.standard.securityProfile.rawValue, offline: AppSettings.standard.offlineSessionEnforced) }) {
+                Task.detached(priority: .userInitiated) {
+                    struct MReq: Encodable { let securityProfile: String; let offlineSessionEnforced: Bool }
+                    struct SReq: Encodable { let dataDir, securityProfile: String; let offlineSessionEnforced: Bool }
+                    struct Ignored: Decodable {}
+                    let _: Ignored? = try? CloakFFI.invoke("models.sync_policy", params: MReq(securityProfile: pair.profileRaw, offlineSessionEnforced: pair.offline))
+                    let _: Ignored? = try? CloakFFI.invoke("models.share_sync_policy", params: SReq(dataDir: dir, securityProfile: pair.profileRaw, offlineSessionEnforced: pair.offline))
+                }
+            }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self, supervisor] _ in
             MainActor.assumeIsolated { self?.madeChat?.voice.stopAll(); _ = supervisor.send(.sleep) }
         }
@@ -323,6 +341,12 @@ extension AppDelegate {
                 #if DARKBLOOM
                 await darkbloomToStop?.stopNetworkServingForQuit()
                 #endif
+                let shareDir = Launch.layout.support.path
+                await Task.detached(priority: .userInitiated) {
+                    struct StopReq: Encodable { let dataDir: String; let id: String? }
+                    struct Ignored: Decodable {}
+                    let _: Ignored? = try? CloakFFI.invoke("models.share_stop", params: StopReq(dataDir: shareDir, id: nil))
+                }.value
                 await pendingDoor?.value
                 await door.close()
                 logger.notice("quit")

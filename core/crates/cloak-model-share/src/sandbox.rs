@@ -48,8 +48,10 @@ fn sbpl_escape(path: &Path) -> String {
 pub fn build_macos_seatbelt_profile(cfg: &SandboxConfig) -> String {
     let sock_dir = cfg.ipc_socket_path.parent().unwrap_or_else(|| Path::new("/tmp"));
     let exe_esc = sbpl_escape(&cfg.worker_exe_path);
-    let sock_esc = sbpl_escape(&cfg.ipc_socket_path);
-    let sock_dir_esc = sbpl_escape(sock_dir);
+    let sock_dir_canon = std::fs::canonicalize(sock_dir).unwrap_or_else(|_| sock_dir.to_path_buf());
+    let sock_canon = cfg.ipc_socket_path.file_name().map(|n| sock_dir_canon.join(n)).unwrap_or_else(|| cfg.ipc_socket_path.clone());
+    let sock_esc = sock_canon.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let sock_dir_esc = sock_dir_canon.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
 
     let mut rules = String::from("(version 1)\n(deny default)\n(import \"system.sb\")\n");
     rules.push_str(&format!("(allow process-exec (literal \"{exe_esc}\"))\n"));

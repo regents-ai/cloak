@@ -505,7 +505,7 @@ export interface LiveModelShareTransferDto {
   error: string | null; updatedAt: string;
 }
 export interface CommittedShareInstallDto {
-  installId: string; artifactId: string; groupId: string; totalBytes: number; runtimeViewDir: string;
+  installId: string; artifactId: string; groupId: string; repoId?: string | null; licenseSpdx?: string | null; totalBytes: number; runtimeViewDir: string;
 }
 export interface ModelShareStatusDto {
   posture: { platform: string; sandboxMode: string; sandboxEnforced: boolean; parentDeathWired: boolean; detail: string };

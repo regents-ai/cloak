@@ -102,6 +102,24 @@ pub fn is_prohibited_public_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Validates a tracker URL against SSRF / LAN / loopback targets in public mode (`SM-13`).
+pub fn validate_public_tracker_url(raw: &str) -> Result<(), TransportError> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|e| TransportError::ProhibitedPeerAddress(format!("invalid tracker URL '{raw}': {e}")))?;
+    match parsed.scheme() {
+        "http" | "https" | "udp" => {}
+        other => return Err(TransportError::ProhibitedPeerAddress(format!("unsupported tracker scheme '{other}' in '{raw}'"))),
+    }
+    let host = parsed.host_str().ok_or_else(|| TransportError::ProhibitedPeerAddress(format!("missing tracker host in '{raw}'")))?;
+    let clean_host = host.trim_start_matches('[').trim_end_matches(']');
+    if clean_host.eq_ignore_ascii_case("localhost") || clean_host.to_ascii_lowercase().ends_with(".local") || clean_host.to_ascii_lowercase().ends_with(".internal") {
+        return Err(TransportError::ProhibitedPeerAddress(raw.to_string()));
+    }
+    if let Ok(ip) = clean_host.parse::<IpAddr>() && is_prohibited_public_ip(ip) {
+        return Err(TransportError::ProhibitedPeerAddress(raw.to_string()));
+    }
+    Ok(())
+}
+
 pub struct TorrentSessionHandle {
     session: Arc<Session>,
     handle: Arc<ManagedTorrent>,
@@ -177,6 +195,14 @@ impl RqbitTransport {
             for peer in &spec.initial_peers {
                 if is_prohibited_public_ip(peer.ip()) {
                     return Err(TransportError::ProhibitedPeerAddress(peer.to_string()));
+                }
+            }
+            for tracker in &spec.approved_trackers {
+                validate_public_tracker_url(tracker)?;
+            }
+            if !spec.approved_trackers.is_empty() {
+                for embedded in &parsed.announce_urls {
+                    validate_public_tracker_url(embedded)?;
                 }
             }
         }
@@ -264,6 +290,10 @@ mod tests {
         assert!(is_prohibited_public_ip("169.254.1.1".parse().unwrap()));
         assert!(is_prohibited_public_ip("fd00::1".parse().unwrap()));
         assert!(!is_prohibited_public_ip("93.184.216.34".parse().unwrap()));
+        assert!(validate_public_tracker_url("http://127.0.0.1:6969/announce").is_err());
+        assert!(validate_public_tracker_url("http://169.254.169.254/latest/meta-data").is_err());
+        assert!(validate_public_tracker_url("udp://localhost:1337/announce").is_err());
+        assert!(validate_public_tracker_url("udp://tracker.opentrackr.org:1337/announce").is_ok());
     }
 
     /// Real `librqbit = 9.1.0` loopback end-to-end test proving:

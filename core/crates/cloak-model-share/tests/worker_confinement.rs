@@ -14,9 +14,12 @@ async fn sandboxed_worker_blocks_canary_read_committed_write_and_stops_within_2s
         return;
     }
 
-    let worker_bin = PathBuf::from(env!("CARGO_BIN_EXE_cloak-share-worker"));
+    let worker_bin = std::env::var_os("CLOAK_SHARE_WORKER_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_cloak-share-worker")));
     let tmp = tempfile::tempdir().unwrap();
-    let runtime_dir = tmp.path().join("run");
+    // Simulate a real macOS >104-byte Application Support path (`SM-11`) to prove short IPC fallback.
+    let runtime_dir = tmp.path().join("Library/Application Support/Regents Cloak Dev C/model-share/state/ipc/extra-long-segment");
     let staging_dir = tmp.path().join("staging");
     let committed_dir = tmp.path().join("committed");
     let canary_dir = tmp.path().join("vault-secret");
