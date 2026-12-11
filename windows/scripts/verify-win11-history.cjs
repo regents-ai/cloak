@@ -220,7 +220,10 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await user().getByText(followUp, { exact: true }).waitFor();
     assert.equal(await user().count(), 2);
     assert.equal(await replies().count(), 2);
-    assert.equal(await replies().first().locator(".answer-text").first().innerText(), answer);
+    // On a slow PC the reply's frame is drawn before its words.
+    const restored = replies().first().locator(".answer-text").first();
+    for (let attempt = 0; attempt < 40 && await restored.innerText() !== answer; attempt++) await pause(250);
+    assert.equal(await restored.innerText(), answer);
     proof.restoredReplySha256 = createHash("sha256").update(answer).digest("hex");
     await getPage().screenshot({ path: path.join(proofDir, "history-restored.png") });
     proof.checks.push("Both saved chats return after restarting, with both turns and the exact first reply. The unsaved chat stays gone.");

@@ -236,7 +236,7 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
       true,
       "Supertonic 3 switch must remain disabled until the voice bundle is downloaded"
     );
-    await button("Download 398.7 MB").waitFor();
+    await button("Download 380.2 MB").waitFor();
     summary.offlineVoiceStatus = offlineVoice;
     summary.screensWalked.push("Settings (Preferences + Supertonic 3 opt-in + no dev preview)");
 
