@@ -59,7 +59,14 @@ public struct RelayBridgeQuote: Codable, Equatable, Sendable {
     public var totalFeeUSD: Decimal { max(0, Self.dec(relayerFeeUsd)) + max(0, Self.dec(gasFeeUsd)) }
     public var inputUSD: Decimal { Self.dec(amountInUsd) }
     public var outputAmountDecimal: Decimal { Self.dec(amountOutFormatted) }
-    public var formattedETA: String { timeEstimateSeconds <= 1 ? "~1 sec" : "~\(timeEstimateSeconds) sec" }
+    public var formattedETA: String {
+        if timeEstimateSeconds <= 1 { return "~1 sec" }
+        if timeEstimateSeconds < 60 { return "~\(timeEstimateSeconds.formatted()) sec" }
+        let totalMins = timeEstimateSeconds / 60 + (timeEstimateSeconds % 60 >= 30 ? 1 : 0)
+        if totalMins < 60 { return "~\(totalMins.formatted()) min" }
+        let hours = totalMins / 60, remMins = totalMins % 60
+        return remMins == 0 ? "~\(hours.formatted()) hr" : "~\(hours.formatted()) hr \(remMins.formatted()) min"
+    }
     public var formattedTotalFeeUSD: String { let n = NSDecimalNumber(decimal: totalFeeUSD).doubleValue; return String(format: (n < 0.01 && n > 0) ? "$%.4f" : "$%.2f", n) }
     private static func dec(_ s: String) -> Decimal { Decimal(string: s, locale: Locale(identifier: "en_US_POSIX")) ?? 0 }
 }

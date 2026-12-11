@@ -90,55 +90,87 @@ struct CardOnRampSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var amountText: String; @State private var paymentMethod: CardOnRamp.PaymentMethod = .stripeLink
     @State private var loading = false; @State private var openedBrowser = false; @State private var errorMessage: String?
+    @State private var checkoutTask: Task<Void, Never>?
 
     init(target: CardOnRamp.Target, onRefresh: @escaping () -> Void) {
         self.target = target; self.onRefresh = onRefresh; _amountText = State(initialValue: String(target.defaultAmount))
     }
 
     var body: some View {
-        ActionSheetChrome(title: target.title, subtitle: target.subtitle, symbol: "creditcard.fill", width: 480) {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Pay with").font(.subheadline.weight(.semibold))
-                    Picker("Payment Method", selection: $paymentMethod) { ForEach(CardOnRamp.PaymentMethod.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden()
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Amount").font(.subheadline.weight(.semibold))
-                    HStack(spacing: 8) {
-                        ForEach([5, 10, 25, 50], id: \.self) { p in
-                            Button("$\(p)") { amountText = String(p); errorMessage = nil }.buttonStyle(.cloakPush).tint(amountText == String(p) ? .accentColor : nil)
-                        }
-                        HStack(spacing: 4) { Text("$").foregroundStyle(.secondary); TextField("Amount", text: $amountText).labelsHidden().frame(width: 64) }
+        ActionSheetChrome(title: target.title, subtitle: target.subtitle, symbol: "creditcard.fill", width: 480, minHeight: 360, height: 470, maxHeight: 640, onDismissRequest: { if !loading { dismiss() } }) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Pay with").font(.subheadline.weight(.semibold))
+                        ViewThatFits(in: .horizontal) {
+                            paymentPicker.pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: true, vertical: false)
+                            paymentPicker.pickerStyle(.menu).labelsHidden()
+                        }.disabled(loading)
                     }
-                }
-                CopyableAddressRow("Your wallet", value: target.address)
-                let isEth = target.network == "ethereum"
-                InlineNoticeBanner(
-                    isEth ? "Warning: Card checkout connects directly in your default browser (not over Tor) and requires external KYC, which links your identity to this Ethereum funding address. For maximum anonymity, fund this wallet directly from a separate source instead."
-                          : "Stripe Link & Apple Pay checkout connects directly in your default browser (not through Tor) and requires external KYC to deliver \(target.asset) straight to this Mac's self-custodial wallet. Regents never custodies your keys, and your AI prompts stay separate.",
-                    tone: isEth ? .attention : .off, symbol: isEth ? "exclamationmark.triangle.fill" : "lock.shield")
-                if let errorMessage { InlineNoticeBanner(errorMessage, tone: .attention) }
-                if openedBrowser { InlineNoticeBanner("Checkout opened in your browser. Once it finishes, click Check Balance.", tone: .ready) }
-            }.padding(18)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Amount").font(.subheadline.weight(.semibold))
+                        TMFlowLayout(spacing: 8) {
+                            ForEach([5, 10, 25, 50], id: \.self) { p in
+                                Button("$\(p)") { amountText = String(p); errorMessage = nil }
+                                    .buttonStyle(.cloakPush).tint(amountText == String(p) ? .accentColor : nil)
+                                    .monospacedDigit().disabled(loading).fixedSize()
+                            }
+                            HStack(spacing: 4) {
+                                Text("$").foregroundStyle(.secondary)
+                                TextField("Amount", text: $amountText, prompt: Text("10"))
+                                    .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                                    .frame(minWidth: 72, maxWidth: 104).disabled(loading)
+                            }
+                        }
+                    }
+                    CopyableAddressRow("Your wallet", value: target.address)
+                    let isEth = target.network == "ethereum"
+                    InlineNoticeBanner(
+                        isEth ? "Warning: Card checkout connects directly in your default browser (not over Tor) and requires external KYC, which links your identity to this Ethereum funding address. For maximum anonymity, fund this wallet directly from a separate source instead."
+                              : "Stripe Link & Apple Pay checkout connects directly in your default browser (not through Tor) and requires external KYC to deliver \(target.asset) straight to this Mac's self-custodial wallet. Regents never custodies your keys, and your AI prompts stay separate.",
+                        tone: isEth ? .attention : .off, symbol: isEth ? "exclamationmark.triangle.fill" : "lock.shield")
+                    if let errorMessage { InlineNoticeBanner(errorMessage, tone: .attention) }
+                    if openedBrowser { InlineNoticeBanner("Checkout opened in your browser. Once it finishes, click Check Balance.", tone: .ready) }
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            }
         } footer: {
-            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction); Spacer()
+            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(loading).fixedSize(); Spacer(minLength: 0)
             if openedBrowser {
-                Button("Check Balance") { onRefresh(); dismiss() }.buttonStyle(.cloakProminent)
+                Button("Check Balance") { onRefresh(); dismiss() }.buttonStyle(.cloakProminent).fixedSize()
             } else {
                 Button(action: startCheckout) {
-                    if loading { ProgressView().controlSize(.small) } else { Label("Continue with \(paymentMethod.title)", systemImage: "arrow.up.right") }
-                }.buttonStyle(.cloakProminent).disabled(loading)
+                    HStack(spacing: 6) {
+                        if loading { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "arrow.up.right").accessibilityHidden(true) }
+                        Text(loading ? "Opening \(paymentMethod.title)…" : "Continue with \(paymentMethod.title)")
+                    }
+                }.buttonStyle(.cloakProminent).disabled(loading).fixedSize()
             }
-        }.fixedSize(horizontal: false, vertical: true)
+        }
+        .modalEditingGuard(loading)
+        .onDisappear { checkoutTask?.cancel(); checkoutTask = nil }
+    }
+
+    private var paymentPicker: some View {
+        Picker("Payment Method", selection: $paymentMethod) { ForEach(CardOnRamp.PaymentMethod.allCases) { Text($0.title).tag($0) } }
     }
 
     private func startCheckout() {
+        guard !loading else { return }
         guard let amount = Int(amountText.trimmingCharacters(in: .whitespaces)), (5...500).contains(amount) else { errorMessage = CardOnRamp.Failure.invalidAmount.errorDescription; return }
         loading = true; errorMessage = nil
-        Task {
-            do { NSWorkspace.shared.open(try await CardOnRamp.checkoutURL(for: target, amountUSD: amount, preferredMethod: paymentMethod)); openedBrowser = true }
-            catch { errorMessage = error.localizedDescription }
-            loading = false
+        checkoutTask?.cancel()
+        checkoutTask = Task {
+            defer { loading = false; checkoutTask = nil }
+            do {
+                let url = try await CardOnRamp.checkoutURL(for: target, amountUSD: amount, preferredMethod: paymentMethod)
+                guard !Task.isCancelled else { return }
+                NSWorkspace.shared.open(url)
+                openedBrowser = true
+            } catch {
+                guard !Task.isCancelled else { return }
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

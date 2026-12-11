@@ -8,7 +8,7 @@ struct ArcFundsSections: View {
     @State private var gatewayDepositText = "5"; @State private var sendRecipient = ""; @State private var sendAmountText = "1"
     @State private var recoveryBurnTxHash = ""; @State private var showRecoveryInput = false
     @State private var confirmingAction: PendingAction?; @State private var mintGasWallet: ArcMode.MintGasWallet = .veniceBase
-    @State private var clearingBurnTxHash: String?; @State private var refreshedAt: Date?; @State private var showExistingWallet = false
+    @State private var clearingBurnTxHash: String?; @State private var refreshedAt: Date?; @State private var showExistingWallet = false; @State private var burnsLimit = 50
 
     private enum BridgeRail: String, CaseIterable, Identifiable {
         case gateway, cctpV2
@@ -108,7 +108,7 @@ struct ArcFundsSections: View {
                 LabeledContent("Network") {
                     HStack(spacing: 6) {
                         Text("Arc Mainnet · chainID 5042 · Circle domain 26").font(.callout)
-                        if let block = arc.status?.blockNumber { Text("#\(block)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                        if let block = arc.status?.blockNumber { Text("#\(block.formatted())").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                     }
                 }
                 LabeledContent("Balance") {
@@ -118,7 +118,7 @@ struct ArcFundsSections: View {
                             if st.nativeUSDC != st.erc20USDC { Text("Native 18-dec: \(st.nativeUSDC.formattedUSD)").font(.caption2).foregroundStyle(.secondary).monospacedDigit() }
                         }
                     } else if arc.reading { ProgressView().controlSize(.small) }
-                    else { Button("Check Balance") { Task { await arc.refresh() } }.controlSize(.small) }
+                    else { Button("Check Balance") { Task { await arc.refresh() } }.controlSize(.small).fixedSize() }
                 }
                 LabeledContent("Gateway") {
                     if let st = arc.status {
@@ -131,20 +131,22 @@ struct ArcFundsSections: View {
                         } else {
                             VStack(alignment: .trailing, spacing: 2) {
                                 Text("Unavailable").foregroundStyle(.orange)
-                                if let err = st.gatewayError, !err.isEmpty { Text(err).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
+                                if let err = st.gatewayError, !err.isEmpty { Text(err).font(.caption2).foregroundStyle(.secondary).lineLimit(2).help(err) }
                             }
                         }
                     } else { Text("—").foregroundStyle(.secondary) }
                 }
-                HStack(spacing: 8) {
-                    ExportPrivateKeyButton(title: "Arc Wallet", address: address, loadKey: { try ArcWalletKeychain.key() })
-                    Spacer()
+                let refreshTrailing = HStack(spacing: 8) {
                     if let refreshedAt, !arc.reading {
-                        Text("Updated \(refreshedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("Updated \(refreshedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                     }
                     if arc.reading { ProgressView().controlSize(.mini) }
                     Button { Task { await arc.refresh(); refreshedAt = .now } } label: { Label(arc.reading ? "Refreshing…" : "Refresh Arc", systemImage: "arrow.clockwise") }
-                        .controlSize(.small).disabled(arc.working || arc.reading)
+                        .controlSize(.small).fixedSize().disabled(arc.working || arc.reading)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { ExportPrivateKeyButton(title: "Arc Wallet", address: address, loadKey: { try ArcWalletKeychain.key() }); Spacer(minLength: 8); refreshTrailing }
+                    VStack(alignment: .leading, spacing: 8) { ExportPrivateKeyButton(title: "Arc Wallet", address: address, loadKey: { try ArcWalletKeychain.key() }); HStack { Spacer(minLength: 0); refreshTrailing } }
                 }
             } header: {
                 HStack(spacing: 2) { Text("Arc Wallet"); InfoButton("Arc Wallet", note: "Arc's native USDC uses 18 decimals. The ERC-20 USDC at 0x3600…0000 uses 6.") }
@@ -157,111 +159,152 @@ struct ArcFundsSections: View {
 
     private var bridgeSection: some View {
         Section {
-            Picker("Protocol", selection: $bridgeProtocol) { ForEach(BridgeRail.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
+            let railChoices = ForEach(BridgeRail.allCases) { Text($0.title).tag($0) }
+            ViewThatFits(in: .horizontal) {
+                Picker("Protocol", selection: $bridgeProtocol) { railChoices }.pickerStyle(.segmented)
+                Picker("Protocol", selection: $bridgeProtocol) { railChoices }.pickerStyle(.menu)
+            }
             if bridgeProtocol == .gateway {
-                HStack(spacing: 8) {
-                    Text("Deposit to Gateway"); Spacer(); Text("$").foregroundStyle(.secondary)
-                    TextField("Amount", text: $gatewayDepositText).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(width: 80)
+                let depositControls = HStack(spacing: 6) {
+                    Text("$").foregroundStyle(.secondary)
+                    TextField("Gateway deposit amount", text: $gatewayDepositText, prompt: Text("5")).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospacedDigit()).frame(minWidth: 80, maxWidth: 120)
                     Button(arc.activeAction == .depositingGateway ? "Depositing…" : "Deposit") {
                         if let p = ArcUSDC.parseUSD(gatewayDepositText), p.microUnits > 0 { confirmingAction = .depositGateway(p) }
-                    }.controlSize(.small).disabled(arc.working || (ArcUSDC.parseUSD(gatewayDepositText)?.microUnits ?? 0) == 0)
+                    }.controlSize(.small).fixedSize().disabled(arc.working || (ArcUSDC.parseUSD(gatewayDepositText)?.microUnits ?? 0) == 0)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { Text("Deposit to Gateway").fixedSize(); Spacer(minLength: 8); depositControls }
+                    VStack(alignment: .leading, spacing: 6) { Text("Deposit to Gateway"); HStack { Spacer(minLength: 0); depositControls } }
                 }
             }
-            LabeledContent("Base Recipient") {
-                HStack(spacing: 6) {
-                    TextField("0x… Base address", text: $bridgeRecipient).labelsHidden().textFieldStyle(.roundedBorder).font(.caption.monospaced()).frame(maxWidth: 230)
-                    if let veniceAddress, bridgeRecipient.lowercased() != veniceAddress.lowercased() { Button("Use Venice Wallet") { bridgeRecipient = veniceAddress }.controlSize(.small) }
+            let recipientField = TextField("Base recipient address", text: $bridgeRecipient, prompt: Text("0x… Base address")).labelsHidden().textFieldStyle(.roundedBorder).font(.caption.monospaced())
+            let useVeniceBtn = Group {
+                if let veniceAddress, bridgeRecipient.lowercased() != veniceAddress.lowercased() {
+                    Button("Use Venice Wallet") { bridgeRecipient = veniceAddress }.controlSize(.small).fixedSize()
                 }
             }
-            HStack(spacing: 8) {
-                Text("Bridge Arc → Base"); Spacer(); Text("$").foregroundStyle(.secondary)
-                TextField("Amount", text: $bridgeAmountText).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(width: 80)
-                let label = arc.activeAction == .estimatingGateway ? "Quoting Fee…" : ((arc.activeAction == .bridgingGateway || arc.activeAction == .bridgingCCTP) ? "Signing…" : (bridgeProtocol == .gateway ? "Bridge (Gateway)" : "Burn (CCTP V2)"))
-                let bridgeDisabledTip: String? = arc.working ? "Another Arc operation is already running." : (!ArcClient.isValidEVMAddress(bridgeRecipient) ? "Enter a valid 0x Base recipient address." : ((ArcUSDC.parseUSD(bridgeAmountText)?.microUnits ?? 0) == 0 ? "Enter a USDC amount greater than 0." : nil))
+            ViewThatFits(in: .horizontal) {
+                LabeledContent("Base Recipient") { HStack(spacing: 6) { recipientField.frame(minWidth: 140, maxWidth: 230); useVeniceBtn } }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Base Recipient")
+                    HStack(spacing: 6) { recipientField; useVeniceBtn }
+                }
+            }
+            let label = arc.activeAction == .estimatingGateway ? "Quoting Fee…" : ((arc.activeAction == .bridgingGateway || arc.activeAction == .bridgingCCTP) ? "Signing…" : (bridgeProtocol == .gateway ? "Bridge (Gateway)" : "Burn (CCTP V2)"))
+            let bridgeDisabledTip: String? = arc.working ? "Another Arc operation is already running." : (!ArcClient.isValidEVMAddress(bridgeRecipient) ? "Enter a valid 0x Base recipient address." : ((ArcUSDC.parseUSD(bridgeAmountText)?.microUnits ?? 0) == 0 ? "Enter a USDC amount greater than 0." : nil))
+            let bridgeControls = HStack(spacing: 6) {
+                Text("$").foregroundStyle(.secondary)
+                TextField("Bridge amount", text: $bridgeAmountText, prompt: Text("5")).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospacedDigit()).frame(minWidth: 80, maxWidth: 120)
                 Button(label) {
                     guard let p = ArcUSDC.parseUSD(bridgeAmountText), p.microUnits > 0 else { return }
                     let dest = bridgeRecipient.trimmingCharacters(in: .whitespacesAndNewlines); guard ArcClient.isValidEVMAddress(dest) else { return }
                     if bridgeProtocol == .gateway {
                         Task { let q = await arc.estimateGatewayBridge(recipient: dest, amount: p); if arc.stop == nil { confirmingAction = .bridgeGateway(recipient: dest, amount: p, estimate: q) } }
                     } else { confirmingAction = .bridgeCCTP(recipient: dest, amount: p) }
-                }.buttonStyle(.cloakProminent).controlSize(.small).disabled(arc.working || !ArcClient.isValidEVMAddress(bridgeRecipient) || (ArcUSDC.parseUSD(bridgeAmountText)?.microUnits ?? 0) == 0)
+                }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(arc.working || !ArcClient.isValidEVMAddress(bridgeRecipient) || (ArcUSDC.parseUSD(bridgeAmountText)?.microUnits ?? 0) == 0)
                     .tip(bridgeDisabledTip ?? "Bridge USDC from Arc Mainnet to Base.")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { Text("Bridge Arc → Base").fixedSize(); Spacer(minLength: 8); bridgeControls }
+                VStack(alignment: .leading, spacing: 6) { Text("Bridge Arc → Base"); HStack { Spacer(minLength: 0); bridgeControls } }
             }
             if let c = arc.journalCorruption {
                 VStack(alignment: .leading, spacing: 8) {
                     InlineNoticeBanner("Cloak couldn't read your saved Arc bridge journal (\(c.reason)). " + (c.quarantinedFile.map { "The unreadable file was kept as \($0.lastPathComponent). " } ?? "") + "New CCTP burns stay blocked until you reset the journal.", title: "Arc Bridge Journal Quarantined", tone: .attention)
-                    HStack(spacing: 8) {
-                        if let b = c.quarantinedFile { Button("Reveal Backup") { NSWorkspace.shared.activateFileViewerSelecting([b]) }.controlSize(.small) }
-                        Button("Reset Journal & Resume") { arc.acknowledgeAndResetCorruptJournal() }.controlSize(.small).buttonStyle(.cloakProminent)
+                    TMFlowLayout(spacing: 8) {
+                        if let b = c.quarantinedFile { Button("Reveal Backup") { NSWorkspace.shared.activateFileViewerSelecting([b]) }.controlSize(.small).fixedSize() }
+                        Button("Reset Journal & Resume") { arc.acknowledgeAndResetCorruptJournal() }.controlSize(.small).buttonStyle(.cloakProminent).fixedSize()
                     }
                 }
             }
             if !arc.queuedCCTPBurns.isEmpty {
+                let shownBurns = Array(arc.queuedCCTPBurns.prefix(burnsLimit)), remBurns = arc.queuedCCTPBurns.count - shownBurns.count
+                let burnsTitle = Text("Pending CCTP V2 Burns (\(arc.queuedCCTPBurns.count.formatted()))").font(.caption.weight(.semibold)).monospacedDigit()
+                let gasPicker = Picker("Base mint gas wallet", selection: $mintGasWallet) { ForEach(ArcMode.MintGasWallet.allCases) { Text($0.title).tag($0) } }
+                    .labelsHidden().controlSize(.small).frame(minWidth: 140, maxWidth: 200)
+                    .help("Choose which local wallet pays Base ETH gas for MessageTransmitterV2.receiveMessage (USDC always mints to the burn's recipient).")
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Text("Pending CCTP V2 Burns (\(arc.queuedCCTPBurns.count))").font(.caption.weight(.semibold)); Spacer()
-                        Picker("Base mint gas wallet", selection: $mintGasWallet) { ForEach(ArcMode.MintGasWallet.allCases) { Text($0.title).tag($0) } }
-                            .labelsHidden().controlSize(.small).frame(maxWidth: 180)
-                            .help("Choose which local wallet pays Base ETH gas for MessageTransmitterV2.receiveMessage (USDC always mints to the burn's recipient).")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { burnsTitle.fixedSize(); Spacer(minLength: 8); gasPicker }
+                        VStack(alignment: .leading, spacing: 6) { burnsTitle; gasPicker }
                     }
-                    ForEach(arc.queuedCCTPBurns, id: \.burnTxHash) { rec in
-                        let att = arc.attestation(for: rec.burnTxHash)
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Burn: \(rec.amount.microUnits > 0 ? "\(rec.amount.formattedUSD) " : "")USDC → Base").font(.caption.weight(.medium)); Spacer()
-                                Button("Clear") { clearingBurnTxHash = rec.burnTxHash }.buttonStyle(.borderless).font(.caption2).foregroundStyle(.secondary)
-                            }
-                            Text(rec.burnTxHash).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                            HStack(spacing: 8) {
-                                Button(arc.activeAction == .pollingAttestation ? "Checking IRIS…" : "Check IRIS v2 Attestation") { Task { await arc.pollCCTPAttestation(for: rec.burnTxHash) } }.controlSize(.small).disabled(arc.working)
-                                if att?.isReady == true {
-                                    Button(arc.activeAction == .mintingCCTP ? "Minting…" : "Complete Base Mint") { Task { await arc.completeCCTPMint(for: rec.burnTxHash, gasWallet: mintGasWallet) } }
-                                        .buttonStyle(.cloakProminent).controlSize(.small).disabled(arc.working)
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(shownBurns, id: \.burnTxHash) { rec in
+                            let att = arc.attestation(for: rec.burnTxHash)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Burn: \(rec.amount.microUnits > 0 ? "\(rec.amount.formattedUSD) " : "")USDC → Base").font(.caption.weight(.medium)).monospacedDigit(); Spacer()
+                                    Button("Clear") { clearingBurnTxHash = rec.burnTxHash }.buttonStyle(.borderless).font(.caption2).foregroundStyle(.secondary).fixedSize()
                                 }
-                            }
-                        }.padding(8).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                                HStack(spacing: 6) {
+                                    Text(rec.burnTxHash).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(rec.burnTxHash)
+                                    Spacer(minLength: 4)
+                                    CopyButton("Copy burn tx hash", side: 20, text: rec.burnTxHash)
+                                }
+                                TMFlowLayout(spacing: 8) {
+                                    Button(arc.activeAction == .pollingAttestation ? "Checking IRIS…" : "Check IRIS v2 Attestation") { Task { await arc.pollCCTPAttestation(for: rec.burnTxHash) } }.controlSize(.small).fixedSize().disabled(arc.working)
+                                    if att?.isReady == true {
+                                        Button(arc.activeAction == .mintingCCTP ? "Minting…" : "Complete Base Mint") { Task { await arc.completeCCTPMint(for: rec.burnTxHash, gasWallet: mintGasWallet) } }
+                                            .buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(arc.working)
+                                    }
+                                }
+                            }.padding(8).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                    if remBurns > 0 {
+                        Button("Show \(min(50, remBurns)) more (\(remBurns.formatted()) remaining)") { burnsLimit += 50 }
+                            .buttonStyle(.cloakPush).controlSize(.small).frame(maxWidth: .infinity)
                     }
                 }.padding(.vertical, 4)
             }
             ForEach(arc.recentGatewayTransfers.prefix(3)) { rec in
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Gateway \(rec.amount.formattedUSD) USDC → Base · \(rec.status.capitalized)").font(.caption.weight(.medium))
-                        Text(rec.mintTxHash ?? rec.transferId).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                let refHash = rec.mintTxHash ?? rec.transferId
+                let infoBlock = VStack(alignment: .leading, spacing: 2) {
+                    Text("Gateway \(rec.amount.formattedUSD) USDC → Base · \(rec.status.capitalized)").font(.caption.weight(.medium)).monospacedDigit()
+                    HStack(spacing: 6) {
+                        Text(refHash).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(refHash)
+                        CopyButton("Copy transfer hash", side: 20, text: refHash)
                     }
-                    Spacer()
-                    Button(arc.activeAction == .checkingGatewayStatus ? "Checking…" : "Check Status") { Task { await arc.checkGatewayTransferStatus(transferId: rec.transferId) } }.controlSize(.small).disabled(arc.working)
+                }
+                let statusBtn = Button(arc.activeAction == .checkingGatewayStatus ? "Checking…" : "Check Status") { Task { await arc.checkGatewayTransferStatus(transferId: rec.transferId) } }.controlSize(.small).fixedSize().disabled(arc.working)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { infoBlock.frame(minWidth: 140, idealWidth: 200, maxWidth: .infinity, alignment: .leading); statusBtn }
+                    VStack(alignment: .leading, spacing: 6) { infoBlock; HStack { Spacer(minLength: 0); statusBtn } }
                 }
             }
             if bridgeProtocol == .cctpV2 {
                 DisclosureGroup("Resume Burn", isExpanded: $showRecoveryInput) {
                     HStack(spacing: 6) {
-                        TextField("0x… 66-char Arc burn txHash", text: $recoveryBurnTxHash).labelsHidden().textFieldStyle(.roundedBorder).font(.caption.monospaced())
-                        Button("Check IRIS") { Task { await arc.recoverCCTPBurn(txHash: recoveryBurnTxHash) } }.controlSize(.small)
+                        TextField("Arc burn transaction hash", text: $recoveryBurnTxHash, prompt: Text("0x… 66-char Arc burn txHash")).labelsHidden().textFieldStyle(.roundedBorder).font(.caption.monospaced())
+                        Button("Check IRIS") { Task { await arc.recoverCCTPBurn(txHash: recoveryBurnTxHash) } }.controlSize(.small).fixedSize()
                             .disabled(arc.working || !ArcClient.isValidTxHash(recoveryBurnTxHash))
                             .tip(!ArcClient.isValidTxHash(recoveryBurnTxHash) ? "Paste a valid 66-character 0x Arc burn transaction hash." : "Query Circle IRIS v2 attestation for this burn.")
                     }.padding(.top, 4)
                 }.font(.caption).foregroundStyle(.secondary)
             }
         } header: { Text("Circle Bridge") } footer: {
-            let feeNote = arc.status?.cctpArcToBaseFastFeeBps.map { "Fast bridge fee to Base right now: \($0) bps." } ?? "Circle settles Arc deposits in about 0.5 s and sends the USDC to Base."
+            let feeNote = arc.status?.cctpArcToBaseFastFeeBps.map { "Fast bridge fee to Base right now: \($0.formatted()) bps." } ?? "Circle settles Arc deposits in about 0.5 s and sends the USDC to Base."
             Text("\(feeNote) Leave a little Arc USDC for gas (about $0.01). Private Cloud can't pay on Arc yet, so bridge Arc USDC to your Venice Wallet to pay per prompt.").foregroundStyle(.secondary)
         }
     }
 
     private var transferSection: some View {
         Section("Transfer") {
-            LabeledContent("Recipient") { TextField("0x… Arc address", text: $sendRecipient).labelsHidden().textFieldStyle(.roundedBorder).font(.caption.monospaced()).frame(maxWidth: 260) }
-            HStack(spacing: 8) {
-                Text("Send Arc USDC"); Spacer(); Text("$").foregroundStyle(.secondary)
-                TextField("Amount", text: $sendAmountText).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(width: 80)
-                let sendDisabledTip: String? = arc.working ? "Another Arc operation is already running." : (!ArcClient.isValidEVMAddress(sendRecipient) ? "Enter a valid 0x Arc recipient address." : ((ArcUSDC.parseUSD(sendAmountText)?.microUnits ?? 0) == 0 ? "Enter an amount greater than 0." : nil))
+            LabeledContent("Recipient") { TextField("Arc recipient address", text: $sendRecipient, prompt: Text("0x… Arc address")).labelsHidden().textFieldStyle(.roundedBorder).font(.caption.monospaced()).frame(maxWidth: 260) }
+            let sendDisabledTip: String? = arc.working ? "Another Arc operation is already running." : (!ArcClient.isValidEVMAddress(sendRecipient) ? "Enter a valid 0x Arc recipient address." : ((ArcUSDC.parseUSD(sendAmountText)?.microUnits ?? 0) == 0 ? "Enter an amount greater than 0." : nil))
+            let sendControls = HStack(spacing: 6) {
+                Text("$").foregroundStyle(.secondary)
+                TextField("Send amount", text: $sendAmountText, prompt: Text("1")).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospacedDigit()).frame(minWidth: 80, maxWidth: 120)
                 Button(arc.activeAction == .transferring ? "Sending…" : "Send") {
                     guard let p = ArcUSDC.parseUSD(sendAmountText), p.microUnits > 0 else { return }
                     let dest = sendRecipient.trimmingCharacters(in: .whitespacesAndNewlines); guard ArcClient.isValidEVMAddress(dest) else { return }
                     confirmingAction = .sendArc(recipient: dest, amount: p)
-                }.controlSize(.small).disabled(arc.working || !ArcClient.isValidEVMAddress(sendRecipient) || (ArcUSDC.parseUSD(sendAmountText)?.microUnits ?? 0) == 0)
+                }.controlSize(.small).fixedSize().disabled(arc.working || !ArcClient.isValidEVMAddress(sendRecipient) || (ArcUSDC.parseUSD(sendAmountText)?.microUnits ?? 0) == 0)
                     .tip(sendDisabledTip ?? "Send ERC-20 USDC on Arc Mainnet.")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { Text("Send Arc USDC").fixedSize(); Spacer(minLength: 8); sendControls }
+                VStack(alignment: .leading, spacing: 6) { Text("Send Arc USDC"); HStack { Spacer(minLength: 0); sendControls } }
             }
         }
     }

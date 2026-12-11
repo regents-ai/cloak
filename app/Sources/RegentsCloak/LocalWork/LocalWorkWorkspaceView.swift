@@ -62,6 +62,7 @@ struct TaskmarketView: View {
     @State private var store: TaskmarketStore
     @State private var showAllInterrupted = false; @State private var showAdvanced = false; @State private var recoveryCopied = false; @State private var overlapConfirmedOpID: String?
     @State private var browseLimit = 50; @State private var artifactLimit = 50; @State private var leaderboardLimit = 50; @State private var opsLimit = 50; @State private var actionQueueLimit = 50; @State private var eventsLimit = 50; @State private var submissionsLimit = 50
+    @State private var inspectorChecksLimit = 50; @State private var manifestArtifactsLimit = 50; @State private var holdoutResultsLimit = 50; @State private var diffChangesLimit = 50; @State private var advisoryConcernsLimit = 50; @State private var hasLoadedSubmissions = false
     init(settings: AppSettings, supervisor: Supervisor) { self.settings = settings; self.supervisor = supervisor; self._store = State(initialValue: TaskmarketStore(settings: settings, supervisor: supervisor)) }
     var body: some View {
         @Bindable var store = store
@@ -829,249 +830,594 @@ struct TaskmarketView: View {
             }
         }
     }
-    private func labeledInput(_ title: String, text: Binding<String>, placeholder: String? = nil, width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 4) { Text(title).font(.caption2).foregroundStyle(.secondary); TextField("", text: text, prompt: Text(placeholder ?? title)).labelsHidden().textFieldStyle(.roundedBorder).frame(width: width) }
+    private func labeledInput(_ title: String, text: Binding<String>, placeholder: String? = nil, width: CGFloat, maxWidth: CGFloat? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            TextField(title, text: text, prompt: Text(placeholder ?? title))
+                .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                .frame(minWidth: min(width, 72), idealWidth: width, maxWidth: maxWidth ?? width)
+        }
+    }
+    @ViewBuilder private var sheetErrorBanner: some View {
+        if let err = store.errorText, !err.isEmpty { InlineNoticeBanner(err, tone: .blocked) }
     }
     private func taskInspectorSheet(_ state: TMInspectState) -> some View {
         let d = state.detail, s = d.summary
-        return VStack(alignment: .leading, spacing: 12) {
+        let rewardText = s.netRewardUnknown == true ? "Auction (TBD)" : "Net \(TaskmarketHelpers.formatMicro(s.netRewardMicroUsd))"
+        let refText = (s.referenceCode?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? s.id
+        let subtitle = [refText, rewardText, s.mode, s.status]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        return ActionSheetChrome(title: s.title, subtitle: subtitle, symbol: "doc.text.magnifyingglass", width: 720, minHeight: 420, height: 600, onDismissRequest: { if !store.isBusy { store.activeSheet = nil } }) {
             HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) { Text(s.title).font(.title3.weight(.semibold)); Text("\(s.referenceCode ?? s.id) · Net \(TaskmarketHelpers.formatMicro(s.netRewardMicroUsd)) · \(s.mode ?? "claim") · \(s.status ?? "open")").font(.caption).foregroundStyle(.secondary) }
-                Spacer(); StatusPill(s.eligibility.eligible ? "Eligible" : "Ineligible", s.eligibility.eligible ? .ready : .blocked); Button("Close") { store.activeSheet = nil }.buttonStyle(.cloakPush).controlSize(.small)
+                StatusPill(s.eligibility.eligible ? "Eligible" : "Ineligible", s.eligibility.eligible ? .ready : .blocked).fixedSize()
+                Button("Close") { store.activeSheet = nil }.controlSize(.small).keyboardShortcut(.cancelAction).disabled(store.isBusy).fixedSize()
             }
+        } content: {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if s.briefSafety.flagged { VStack(alignment: .leading, spacing: 4) { Label("Prompt-Injection Risk (\(s.briefSafety.riskLevel.uppercased()))", systemImage: "exclamationmark.shield.fill").font(.callout.weight(.semibold)).foregroundStyle(.red); Text(s.briefSafety.reasons.joined(separator: " • ")).font(.caption).foregroundStyle(.red) }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8)) }
+                    sheetErrorBanner
+                    if s.briefSafety.flagged {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("Prompt-Injection Risk (\(s.briefSafety.riskLevel.uppercased()))", systemImage: "exclamationmark.shield.fill")
+                                .font(.callout.weight(.semibold)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                            if !s.briefSafety.reasons.isEmpty {
+                                Text(s.briefSafety.reasons.joined(separator: " • ")).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    }
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack { Label("UNTRUSTED EXTERNAL TASK BRIEF", systemImage: "shield.lefthalf.filled").font(.caption.weight(.bold)).foregroundStyle(.orange); Spacer(); Text("Data only — never grants wallet or shell authority").font(.caption2).foregroundStyle(.secondary) }
-                        Text(d.description.isEmpty ? "(No description provided)" : d.description).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                        if let fb = d.feedback, !fb.isEmpty { Divider(); Text("Feedback: \(fb)").font(.caption).foregroundStyle(.secondary) }
+                        TMFlowLayout(spacing: 8) {
+                            Label("UNTRUSTED EXTERNAL TASK BRIEF", systemImage: "shield.lefthalf.filled").font(.caption.weight(.bold)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            Text("Data only — never grants wallet or shell authority").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text(d.description.isEmpty ? "(No description provided)" : d.description).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        if let fb = d.feedback, !fb.isEmpty { Divider(); Text("Feedback: \(fb)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     }.padding(10).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(s.briefSafety.flagged ? Color.red.opacity(0.6) : Color.orange.opacity(0.5), lineWidth: 1.5))
-                    GroupBox("Settlement & Checks") { VStack(alignment: .leading, spacing: 4) { Text(TaskmarketHelpers.settlementSummaryText(s.settlement).isEmpty ? "Standard Taskmarket settlement terms" : TaskmarketHelpers.settlementSummaryText(s.settlement)).font(.caption); if let ev = s.settlement.evaluator { Label("Evaluator task (\(ev)) — direct accept disabled.", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }; ForEach(d.checks) { chk in Text("• \(chk.summaryLine)").font(.caption).foregroundStyle(chk.kind == "commandCheck" ? .orange : .primary) }; if !d.pendingActions.isEmpty { TMFlowLayout(spacing: 6) { ForEach(d.pendingActions, id: \.self) { StatusPill($0, $0 == "unknown" ? .off : .working) } } } }.frame(maxWidth: .infinity, alignment: .leading).padding(4) }
-                    if let rec = state.recommendation { GroupBox("Recommended Local Model") { VStack(alignment: .leading, spacing: 4) { TMFlowLayout(spacing: 6) { Text(rec.modelId).font(.callout.weight(.semibold)); if let adp = rec.adapterId { StatusPill("LoRA: \(adp)", .working) }; StatusPill(rec.installed ? "Installed" : "Not Installed", rec.installed ? .ready : .attention) }; Text("\(rec.rationale) · Est. \(TaskmarketHelpers.formatCount(rec.estimatedLatencySecs))s · $0 local").font(.caption).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading).padding(4) } }
-                }
+                    GroupBox("Settlement & Checks") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            let summary = TaskmarketHelpers.settlementSummaryText(s.settlement)
+                            Text(summary.isEmpty ? "Standard Taskmarket settlement terms" : summary).font(.caption).fixedSize(horizontal: false, vertical: true)
+                            if let ev = s.settlement.evaluator?.trimmingCharacters(in: .whitespacesAndNewlines), !ev.isEmpty {
+                                Label("Evaluator task (\(ev)) — direct accept disabled.", systemImage: "exclamationmark.triangle")
+                                    .font(.caption).foregroundStyle(.orange).lineLimit(2).truncationMode(.middle).help(ev)
+                            }
+                            if !d.checks.isEmpty {
+                                LazyVStack(alignment: .leading, spacing: 4) {
+                                    ForEach(Array(d.checks.prefix(inspectorChecksLimit).enumerated()), id: \.offset) { _, chk in
+                                        Text("• \(chk.summaryLine)").font(.caption.monospacedDigit()).foregroundStyle(chk.kind == "commandCheck" ? .orange : .primary).fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    if d.checks.count > inspectorChecksLimit {
+                                        let rem = d.checks.count - inspectorChecksLimit
+                                        Button("Show \(TaskmarketHelpers.formatCount(min(50, rem))) more checks (\(TaskmarketHelpers.formatCount(rem)) remaining)") { inspectorChecksLimit += 50 }
+                                            .buttonStyle(.cloakPush).controlSize(.small).fixedSize()
+                                    }
+                                }
+                            }
+                            if !d.pendingActions.isEmpty {
+                                TMFlowLayout(spacing: 6) {
+                                    ForEach(Array(d.pendingActions.enumerated()), id: \.offset) { _, act in StatusPill(act, act == "unknown" ? .off : .working) }
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+                    }
+                    if let rec = state.recommendation {
+                        let recMeta = [rec.rationale.trimmingCharacters(in: .whitespacesAndNewlines), "Est. \(TaskmarketHelpers.formatCount(rec.estimatedLatencySecs))s", "$0 local"]
+                            .filter { !$0.isEmpty }.joined(separator: " · ")
+                        GroupBox("Recommended Local Model") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                TMFlowLayout(spacing: 6) {
+                                    Text(rec.modelId).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(rec.modelId)
+                                    if let adp = rec.adapterId, !adp.isEmpty { StatusPill("LoRA: \(adp)", .working) }
+                                    StatusPill(rec.installed ? "Installed" : "Not Installed", rec.installed ? .ready : .attention)
+                                }
+                                Text(recMeta).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+                        }
+                    }
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
-            Divider()
+        } footer: {
             TMFlowLayout(spacing: 8) {
-                Button("Work in \(store.preferredHarnessTool?.name ?? "Isolated Cloak Chat")") { Task { await store.workInPreferredHarness(taskID: s.id, rawJSON: state.rawJSON) } }.buttonStyle(.cloakProminent).accessibilityIdentifier("cloak.taskmarket.inspector.workChat")
-                workInAgentMenu(taskID: s.id, rawJSON: state.rawJSON)
-                Button("Prepare Claim") { Task { await store.prepareOp(kind: "claimTask", taskID: s.id, worker: store.walletAddr, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.actionFeeUSD)) } }.buttonStyle(.cloakPush).disabled(!s.eligibility.eligible).accessibilityIdentifier("cloak.taskmarket.inspector.claim")
-                Button("Review Submissions") { submissionsLimit = 50; store.openReviewSubmissions(taskID: s.id, rewardMicro: s.rewardMicroUsd) }.buttonStyle(.cloakPush)
-                Button("Copy Task JSON") { store.copyToPasteboard(state.rawJSON, label: "Copied full task JSON.") }.buttonStyle(.cloakPush).accessibilityIdentifier("cloak.taskmarket.inspector.copyJson")
-                if let url = TaskmarketHelpers.safeHttpsURL(s.settlement.webUrl) { Button("Open on taskmarket.dev") { NSWorkspace.shared.open(url) }.buttonStyle(.cloakPush) }
-            }
-        }.padding(20).frame(minWidth: 660, idealWidth: 720, minHeight: 520, idealHeight: 600)
+                if store.isBusy { ProgressView().controlSize(.small) }
+                Button("Work in \(store.preferredHarnessTool?.name ?? "Isolated Cloak Chat")") { Task { await store.workInPreferredHarness(taskID: s.id, rawJSON: state.rawJSON) } }
+                    .buttonStyle(.cloakProminent).disabled(store.isBusy).fixedSize().accessibilityIdentifier("cloak.taskmarket.inspector.workChat")
+                workInAgentMenu(taskID: s.id, rawJSON: state.rawJSON).disabled(store.isBusy)
+                Button("Prepare Claim") { Task { await store.prepareOp(kind: "claimTask", taskID: s.id, worker: store.walletAddr, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.actionFeeUSD)) } }
+                    .buttonStyle(.cloakPush).disabled(!s.eligibility.eligible || store.isBusy).fixedSize().accessibilityIdentifier("cloak.taskmarket.inspector.claim")
+                Button("Review Submissions") { submissionsLimit = 50; store.openReviewSubmissions(taskID: s.id, rewardMicro: s.rewardMicroUsd) }
+                    .buttonStyle(.cloakPush).disabled(store.isBusy).fixedSize()
+                Button("Copy Task JSON") { store.copyToPasteboard(state.rawJSON, label: "Copied full task JSON.") }
+                    .buttonStyle(.cloakPush).fixedSize().accessibilityIdentifier("cloak.taskmarket.inspector.copyJson")
+                if let url = TaskmarketHelpers.safeHttpsURL(s.settlement.webUrl) {
+                    Button("Open on taskmarket.dev") { NSWorkspace.shared.open(url) }.buttonStyle(.cloakPush).fixedSize()
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .modalEditingGuard(store.isBusy)
+        .onAppear { inspectorChecksLimit = 50 }
     }
     private var postTaskSheet: some View {
         @Bindable var store = store
         let rewardMicro = TaskmarketHelpers.parseMicro(store.postRewardUSD), durSecs = TaskmarketHelpers.parseDurationSeconds(store.postDurationHours)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack { Text("Post a Taskmarket Task").font(.title3.weight(.semibold)); Spacer(); Button("Close") { store.activeSheet = nil }.buttonStyle(.cloakPush).controlSize(.small) }
+        let hasDraft = !store.postDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let postDisabledReason: String? = store.isBusy ? "Preparing task…"
+            : (!hasDraft ? "Enter a task description first."
+            : (rewardMicro == 0 ? "Enter a reward amount greater than $0."
+            : (durSecs == nil ? "Enter a valid positive duration in hours." : nil)))
+        return ActionSheetChrome(title: "Post a Taskmarket Task", symbol: "paperplane.fill", width: 660, minHeight: 360, height: 480, onDismissRequest: { if !store.isBusy && !hasDraft { store.activeSheet = nil } }) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) { Text("Description & acceptance criteria").font(.caption2).foregroundStyle(.secondary); TextEditor(text: $store.postDescription).font(.callout).frame(minHeight: 96).overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25))) }
-                    TMFlowLayout(spacing: 10) { labeledInput("Reward (\(store.postChain.stableSymbol))", text: $store.postRewardUSD, width: 110); labeledInput("Fee Ceiling", text: $store.postFeeUSD, width: 95); labeledInput("Duration (hrs)", text: $store.postDurationHours, width: 95) }
-                    LabeledContent("Tags") { TextField("data-cleaning, json-extraction", text: $store.postTags).textFieldStyle(.roundedBorder) }
-                    TMFlowLayout(spacing: 12) { Picker("Chain", selection: $store.postChain) { ForEach(TaskmarketNetwork.allCases) { Text($0.displayLabel).tag($0) } }.labelsHidden(); Picker("Mode", selection: $store.postMode) { Text("claim").tag("claim"); Text("bounty").tag("bounty") }.labelsHidden(); Picker("Terms", selection: $store.postTermsPreset) { ForEach(TaskmarketTermsPreset.allCases) { Text($0.rawValue).tag($0) } }.labelsHidden() }
-                }
-            }; Divider()
-            HStack { Button("Cancel") { store.activeSheet = nil }.buttonStyle(.cloakPush); Spacer(); Button("Prepare & Review Approval…") { Task { await store.submitPostTaskDraft() } }.buttonStyle(.cloakProminent).disabled(store.postDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || rewardMicro == 0 || durSecs == nil || store.isBusy) }
-        }.padding(20).frame(minWidth: 620, idealWidth: 660, minHeight: 420, idealHeight: 480).accessibilityElement(children: .contain).accessibilityIdentifier("cloak.taskmarket.postTask")
+                VStack(alignment: .leading, spacing: 12) {
+                    sheetErrorBanner
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Description & acceptance criteria").font(.caption2).foregroundStyle(.secondary)
+                        TextEditor(text: $store.postDescription).font(.callout).frame(minHeight: 96, maxHeight: 200)
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+                            .accessibilityLabel("Task description and acceptance criteria")
+                    }
+                    TMFlowLayout(spacing: 10) {
+                        labeledInput("Reward (\(store.postChain.stableSymbol))", text: $store.postRewardUSD, placeholder: "1.00", width: 110)
+                        labeledInput("Fee Ceiling", text: $store.postFeeUSD, placeholder: "0.05", width: 95)
+                        labeledInput("Duration (hrs)", text: $store.postDurationHours, placeholder: "24", width: 95)
+                    }
+                    LabeledContent("Tags") {
+                        TextField("Tags", text: $store.postTags, prompt: Text("data-cleaning, json-extraction"))
+                            .labelsHidden().textFieldStyle(.roundedBorder)
+                    }
+                    TMFlowLayout(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Chain").font(.caption2).foregroundStyle(.secondary)
+                            Picker("Chain", selection: $store.postChain) { ForEach(TaskmarketNetwork.allCases) { Text($0.displayLabel).tag($0) } }.labelsHidden()
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Mode").font(.caption2).foregroundStyle(.secondary)
+                            Picker("Mode", selection: $store.postMode) { Text("claim").tag("claim"); Text("bounty").tag("bounty") }.labelsHidden()
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Terms").font(.caption2).foregroundStyle(.secondary)
+                            Picker("Terms", selection: $store.postTermsPreset) { ForEach(TaskmarketTermsPreset.allCases) { Text($0.rawValue).tag($0) } }.labelsHidden()
+                        }
+                    }
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } footer: {
+            Button("Cancel") { store.activeSheet = nil }.keyboardShortcut(.cancelAction).disabled(store.isBusy).fixedSize()
+            if store.isBusy { ProgressView().controlSize(.small) }
+            Spacer(minLength: 0)
+            Button("Prepare & Review Approval…") { Task { await store.submitPostTaskDraft() } }
+                .buttonStyle(.cloakProminent).disabled(postDisabledReason != nil).tip(postDisabledReason ?? "Prepare task draft for review and approval.").fixedSize()
+        }
+        .modalEditingGuard(store.isBusy || hasDraft)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("cloak.taskmarket.postTask")
     }
     private var reviewSubmissionsSheet: some View {
         @Bindable var store = store
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) { Text("Review Submissions & Settle").font(.title3.weight(.semibold)); Spacer(); Button("Close") { store.activeSheet = nil }.buttonStyle(.cloakPush).controlSize(.small) }
-            HStack(spacing: 8) { TextField("Task ID", text: $store.reviewTaskID).textFieldStyle(.roundedBorder); Button("Load Submissions") { submissionsLimit = 50; Task { await store.loadSubmissions() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(store.reviewTaskID.trimmingCharacters(in: .whitespaces).isEmpty) }
-            if store.reviewSubmissions.isEmpty { Text("No submissions loaded yet.").font(.caption).foregroundStyle(.secondary) } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(store.reviewSubmissions.prefix(submissionsLimit)) { sub in
-                            let sel = store.selectedSubmission?.id == sub.id
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) { TMFlowLayout(spacing: 6) { Text("Submission \(sub.submissionId ?? "(unknown)") · \(sub.status ?? "submitted")").font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle); if sub.rejected { StatusPill("Rejected", .blocked) } }; Text("Worker: \(sub.workerAddress ?? "(unknown)") · \(TaskmarketHelpers.formatCount(sub.artifactCount ?? 0)) artifacts").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
-                                Spacer(); Button(sel ? "Reload Manifest" : "Inspect Manifest") { store.selectedSubmission = sub; if let sid = sub.submissionId { Task { await store.loadSubmissionManifest(taskID: store.reviewTaskID, submissionID: sid) } } }.buttonStyle(.cloakPush).controlSize(.small).fixedSize()
-                            }.padding(8).background(sel ? Color.accentColor.opacity(0.1) : Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-                        }
-                        if store.reviewSubmissions.count > submissionsLimit { Button("Show \(TaskmarketHelpers.formatCount(min(50, store.reviewSubmissions.count - submissionsLimit))) more") { submissionsLimit += 50 }.buttonStyle(.cloakPush).controlSize(.small) }
-                        if let sub = store.selectedSubmission {
-                            GroupBox("Submission Manifest & Payment Scope (\(sub.submissionId ?? ""))") {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("Payment scope: Pay this worker for this task. Reviewed submission ID & hashes are recorded as evidence.").font(.caption).foregroundStyle(.secondary)
-                                    if let man = store.reviewedManifest, man.submissionId == sub.submissionId {
-                                        TMFlowLayout(spacing: 6) { if man.commitmentVerified == true { StatusPill("Chain Commitment Verified (\(man.hashFunction ?? "keccak256"))", .ready, symbol: "checkmark.seal.fill") }; StatusPill(man.allArtifactsHaveSha256 ? "All Artifacts SHA-256 Verified" : "Unverified / Missing SHA-256", man.allArtifactsHaveSha256 ? .ready : .attention, symbol: "checkmark.shield") }
-                                        ForEach(man.artifacts) { art in TMFlowLayout(spacing: 6) { Text(art.fileName ?? art.key ?? "artifact").font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle); if let bytes = art.sizeBytes { Text("(\(TaskmarketHelpers.formatCount(bytes)) B)").font(.caption2).foregroundStyle(.secondary) }; Text(art.sha256.map { "sha256 \($0.prefix(16))…" } ?? "no sha256").font(.caption2.monospaced()).foregroundStyle(.secondary); StatusPill(art.hasSha256 ? "SHA-256 OK" : "Missing", art.hasSha256 ? .ready : .blocked) } }
+        let hasFeedback = !store.reviewFeedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return ActionSheetChrome(title: "Review Submissions & Settle", symbol: "checkmark.rectangle.stack", width: 740, minHeight: 400, height: 560, onDismissRequest: { if !store.isBusy && !hasFeedback { store.activeSheet = nil } }) {
+            VStack(alignment: .leading, spacing: 12) {
+                sheetErrorBanner
+                HStack(spacing: 8) {
+                    TextField("Task ID", text: $store.reviewTaskID, prompt: Text("Task ID")).labelsHidden().textFieldStyle(.roundedBorder)
+                    Button("Load Submissions") {
+                        submissionsLimit = 50; manifestArtifactsLimit = 50; holdoutResultsLimit = 50; diffChangesLimit = 50; hasLoadedSubmissions = false
+                        Task { await store.loadSubmissions(); hasLoadedSubmissions = true }
+                    }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+                        .disabled(store.reviewTaskID.trimmingCharacters(in: .whitespaces).isEmpty || store.isBusy)
+                }
+                if store.reviewSubmissions.isEmpty {
+                    if store.isBusy {
+                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading submissions over Tor…").font(.caption).foregroundStyle(.secondary) }
+                    } else {
+                        Text(hasLoadedSubmissions ? "No submissions for this task." : "Enter a Task ID and click Load Submissions.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(store.reviewSubmissions.prefix(submissionsLimit)) { sub in
+                                let sel = store.selectedSubmission?.id == sub.id
+                                let sidClean = sub.submissionId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let sidLabel = (sidClean?.isEmpty == false) ? sidClean! : nil
+                                let statusClean = sub.status?.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let statusLabel = (statusClean?.isEmpty == false) ? statusClean! : nil
+                                let heading = [sidLabel.map { "Submission \($0)" } ?? "Submission", statusLabel].compactMap { $0 }.joined(separator: " · ")
+                                let workerClean = sub.workerAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let workerLabel = (workerClean?.isEmpty == false) ? workerClean! : "(unknown)"
+                                let artCount = sub.artifactCount ?? 0
+                                HStack(alignment: .top, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        TMFlowLayout(spacing: 6) {
+                                            Text(heading).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(sidLabel ?? heading)
+                                            if sub.rejected { StatusPill("Rejected", .blocked) }
+                                        }
+                                        Text("Worker: \(workerLabel) · \(TaskmarketHelpers.formatCount(artCount)) \(artCount == 1 ? "artifact" : "artifacts")")
+                                            .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(workerLabel)
                                     }
-                                    if let sid = sub.submissionId, !sid.isEmpty {
-                                        TMFlowLayout(spacing: 8) {
-                                            Button("Quarantined Inspect & Holdout Grade") { Task { await store.inspectSubmissionQuarantined(taskID: store.reviewTaskID, submissionID: sid) } }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy)
-                                            let hasCleanRoom = (store.snap?.cleanRooms ?? []).contains(where: { $0.taskId == store.reviewTaskID || $0.cleanRoomId == store.reviewTaskID })
-                                            if hasCleanRoom {
-                                                Button("Pick Project Folder…") { store.pickReintegrationProjectFolder() }.buttonStyle(.cloakPush).controlSize(.small)
-                                                Button("De-Abstract & Stage Diff") { Task { await store.deabstractReviewedSubmission(taskID: store.reviewTaskID, submissionID: sid) } }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy)
+                                    Spacer(minLength: 8)
+                                    Button(sel ? "Reload Manifest" : "Inspect Manifest") {
+                                        manifestArtifactsLimit = 50; holdoutResultsLimit = 50; diffChangesLimit = 50
+                                        store.selectedSubmission = sub
+                                        if let sid = sidLabel { Task { await store.loadSubmissionManifest(taskID: store.reviewTaskID, submissionID: sid) } }
+                                    }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy).fixedSize()
+                                }.padding(8).background(sel ? Color.accentColor.opacity(0.1) : Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            if store.reviewSubmissions.count > submissionsLimit {
+                                let rem = store.reviewSubmissions.count - submissionsLimit
+                                Button("Show \(TaskmarketHelpers.formatCount(min(50, rem))) more (\(TaskmarketHelpers.formatCount(rem)) remaining)") { submissionsLimit += 50 }
+                                    .buttonStyle(.cloakPush).controlSize(.small).fixedSize()
+                            }
+                            if let sub = store.selectedSubmission {
+                                let selSidClean = sub.submissionId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let selSid = (selSidClean?.isEmpty == false) ? selSidClean : nil
+                                GroupBox(selSid.map { "Submission Manifest & Payment Scope (\($0))" } ?? "Submission Manifest & Payment Scope") {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("Payment scope: Pay this worker for this task. Reviewed submission ID & hashes are recorded as evidence.")
+                                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                        if let man = store.reviewedManifest, man.submissionId == sub.submissionId {
+                                            TMFlowLayout(spacing: 6) {
+                                                if man.commitmentVerified == true {
+                                                    let hf = (man.hashFunction?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "keccak256"
+                                                    StatusPill("Chain Commitment Verified (\(hf))", .ready, symbol: "checkmark.seal.fill")
+                                                }
+                                                StatusPill(man.allArtifactsHaveSha256 ? "All Artifacts SHA-256 Verified" : "Unverified / Missing SHA-256", man.allArtifactsHaveSha256 ? .ready : .attention, symbol: "checkmark.shield")
+                                            }
+                                            LazyVStack(alignment: .leading, spacing: 6) {
+                                                ForEach(Array(man.artifacts.prefix(manifestArtifactsLimit).enumerated()), id: \.offset) { _, art in
+                                                    let artName = art.fileName ?? art.key ?? "artifact"
+                                                    TMFlowLayout(spacing: 6) {
+                                                        Text(artName).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle).help(artName)
+                                                        if let bytes = art.sizeBytes { Text("(\(TaskmarketHelpers.formatCount(bytes)) B)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
+                                                        if let sha = art.sha256, !sha.isEmpty {
+                                                            Text("sha256 \(sha.prefix(16))…").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).help(sha)
+                                                        } else {
+                                                            Text("no sha256").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                                        }
+                                                        StatusPill(art.hasSha256 ? "SHA-256 OK" : "Missing", art.hasSha256 ? .ready : .blocked)
+                                                    }
+                                                }
+                                                if man.artifacts.count > manifestArtifactsLimit {
+                                                    let rem = man.artifacts.count - manifestArtifactsLimit
+                                                    Button("Show \(TaskmarketHelpers.formatCount(min(50, rem))) more artifacts (\(TaskmarketHelpers.formatCount(rem)) remaining)") { manifestArtifactsLimit += 50 }
+                                                        .buttonStyle(.cloakPush).controlSize(.small).fixedSize()
+                                                }
                                             }
                                         }
-                                        if let q = store.quarantinedReport, q.submissionId == sid {
-                                            VStack(alignment: .leading, spacing: 6) {
-                                                TMFlowLayout(spacing: 6) {
-                                                    StatusPill(q.allChecksPassed ? "Public Checks Passed" : "Public Checks Failed", q.allChecksPassed ? .ready : .blocked)
+                                        if let sid = selSid {
+                                            TMFlowLayout(spacing: 8) {
+                                                Button("Quarantined Inspect & Holdout Grade") { holdoutResultsLimit = 50; Task { await store.inspectSubmissionQuarantined(taskID: store.reviewTaskID, submissionID: sid) } }
+                                                    .buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy).fixedSize()
+                                                let hasCleanRoom = (store.snap?.cleanRooms ?? []).contains(where: { $0.taskId == store.reviewTaskID || $0.cleanRoomId == store.reviewTaskID })
+                                                if hasCleanRoom {
+                                                    Button("Pick Project Folder…") { store.pickReintegrationProjectFolder() }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy).fixedSize()
+                                                    Button("De-Abstract & Stage Diff") { diffChangesLimit = 50; Task { await store.deabstractReviewedSubmission(taskID: store.reviewTaskID, submissionID: sid) } }
+                                                        .buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy).fixedSize()
+                                                }
+                                            }
+                                            if let q = store.quarantinedReport, q.submissionId == sid {
+                                                VStack(alignment: .leading, spacing: 6) {
+                                                    TMFlowLayout(spacing: 6) {
+                                                        StatusPill(q.allChecksPassed ? "Public Checks Passed" : "Public Checks Failed", q.allChecksPassed ? .ready : .blocked)
+                                                        if let hr = q.holdoutReport {
+                                                            StatusPill("Private Holdout: \(TaskmarketHelpers.formatCount(hr.passedCount))/\(TaskmarketHelpers.formatCount(hr.totalCount)) (\(hr.scorePct)%)", hr.passed ? .ready : .blocked, symbol: "lock.shield")
+                                                        } else {
+                                                            StatusPill("No Private Holdout Bound", .off)
+                                                        }
+                                                        StatusPill("Injection Safety: \(q.safetyRiskLevel.uppercased())", q.safetyRiskLevel == "low" ? .ready : (q.safetyRiskLevel == "high" ? .blocked : .attention))
+                                                    }
                                                     if let hr = q.holdoutReport {
-                                                        StatusPill("Private Holdout: \(hr.passedCount)/\(hr.totalCount) (\(hr.scorePct)%)", hr.passed ? .ready : .blocked, symbol: "lock.shield")
-                                                    } else {
-                                                        StatusPill("No Private Holdout Bound", .off)
-                                                    }
-                                                    StatusPill("Injection Safety: \(q.safetyRiskLevel.uppercased())", q.safetyRiskLevel == "low" ? .ready : (q.safetyRiskLevel == "high" ? .blocked : .attention))
-                                                }
-                                                if let hr = q.holdoutReport {
-                                                    Text(hr.executionBoundary).font(.caption2).foregroundStyle(.secondary)
-                                                    ForEach(hr.results) { r in
-                                                        Text("• [\(r.status.uppercased())] \(r.label): \(r.detail)").font(.caption2).foregroundStyle(r.status == "passed" ? .green : (r.status == "unsupported" ? .orange : .red))
-                                                    }
-                                                }
-                                                if !q.safetyReasons.isEmpty { Text("Safety alerts: \(q.safetyReasons.joined(separator: "; "))").font(.caption2).foregroundStyle(.red) }
-                                            }.padding(8).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
-                                        }
-                                        if let deabs = store.deabstractResult {
-                                            VStack(alignment: .leading, spacing: 6) {
-                                                TMFlowLayout(spacing: 6) {
-                                                    StatusPill("De-Abstracted: \(deabs.totalRestored) term(s) restored", .ready, symbol: "arrow.uturn.backward")
-                                                    if let m = deabs.stagedDiffManifest {
-                                                        StatusPill("Staged Diff: \(m.changes.count) file(s) · sha256 \(m.manifestSha256.prefix(10))…", .working)
-                                                        Button("Apply Staged Diff to Project") { Task { await store.applyCleanRoomReintegration() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(store.isBusy)
-                                                    }
-                                                }
-                                                if let m = deabs.stagedDiffManifest {
-                                                    ForEach(m.changes) { ch in
-                                                        VStack(alignment: .leading, spacing: 2) {
-                                                            Text("\(ch.kind.uppercased()): \(ch.relativePath)").font(.caption2.weight(.semibold))
-                                                            Text(ch.previewDiff).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(8)
+                                                        Text(hr.executionBoundary).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                                        LazyVStack(alignment: .leading, spacing: 4) {
+                                                            ForEach(Array(hr.results.prefix(holdoutResultsLimit).enumerated()), id: \.offset) { _, r in
+                                                                Text("• [\(r.status.uppercased())] \(r.label): \(r.detail)")
+                                                                    .font(.caption2).foregroundStyle(r.status == "passed" ? .green : (r.status == "unsupported" ? .orange : .red))
+                                                                    .fixedSize(horizontal: false, vertical: true)
+                                                            }
+                                                            if hr.results.count > holdoutResultsLimit {
+                                                                let rem = hr.results.count - holdoutResultsLimit
+                                                                Button("Show \(TaskmarketHelpers.formatCount(min(50, rem))) more checks (\(TaskmarketHelpers.formatCount(rem)) remaining)") { holdoutResultsLimit += 50 }
+                                                                    .buttonStyle(.cloakPush).controlSize(.small).fixedSize()
+                                                            }
                                                         }
                                                     }
-                                                }
-                                                if let applied = store.reintegrationOutcome {
-                                                    Text("Applied cleanly (drift verified): \(applied.appliedPaths.joined(separator: ", "))").font(.caption2).foregroundStyle(.green)
-                                                }
-                                            }.padding(8).background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                                                    if !q.safetyReasons.isEmpty { Text("Safety alerts: \(q.safetyReasons.joined(separator: "; "))").font(.caption2).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                                                }.padding(8).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                                            }
+                                            if let deabs = store.deabstractResult {
+                                                VStack(alignment: .leading, spacing: 6) {
+                                                    TMFlowLayout(spacing: 6) {
+                                                        StatusPill("De-Abstracted: \(TaskmarketHelpers.formatCount(deabs.totalRestored)) \(deabs.totalRestored == 1 ? "term" : "terms") restored", .ready, symbol: "arrow.uturn.backward")
+                                                        if let m = deabs.stagedDiffManifest {
+                                                            StatusPill("Staged Diff: \(TaskmarketHelpers.formatCount(m.changes.count)) \(m.changes.count == 1 ? "file" : "files") · sha256 \(m.manifestSha256.prefix(10))…", .working)
+                                                                .help(m.manifestSha256)
+                                                            Button("Apply Staged Diff to Project") { Task { await store.applyCleanRoomReintegration() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(store.isBusy).fixedSize()
+                                                        }
+                                                    }
+                                                    if let m = deabs.stagedDiffManifest {
+                                                        LazyVStack(alignment: .leading, spacing: 6) {
+                                                            ForEach(Array(m.changes.prefix(diffChangesLimit).enumerated()), id: \.offset) { _, ch in
+                                                                VStack(alignment: .leading, spacing: 2) {
+                                                                    Text("\(ch.kind.uppercased()): \(ch.relativePath)").font(.caption2.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(ch.relativePath)
+                                                                    Text(ch.previewDiff).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(8)
+                                                                }
+                                                            }
+                                                            if m.changes.count > diffChangesLimit {
+                                                                let rem = m.changes.count - diffChangesLimit
+                                                                Button("Show \(TaskmarketHelpers.formatCount(min(50, rem))) more files (\(TaskmarketHelpers.formatCount(rem)) remaining)") { diffChangesLimit += 50 }
+                                                                    .buttonStyle(.cloakPush).controlSize(.small).fixedSize()
+                                                            }
+                                                        }
+                                                    }
+                                                    if let applied = store.reintegrationOutcome {
+                                                        Text("Applied cleanly (drift verified): \(applied.appliedPaths.joined(separator: ", "))").font(.caption2).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true)
+                                                    }
+                                                }.padding(8).background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                                            }
                                         }
-                                    }
-                                    Divider(); TMFlowLayout(spacing: 8) { labeledInput("Escrow USD", text: $store.reviewEscrowUSD, width: 92); labeledInput("Fee USD", text: $store.reviewFeeUSD, width: 82); labeledInput("Revision / rejection feedback", text: $store.reviewFeedback, width: 260) }
-                                    TMFlowLayout(spacing: 8) {
-                                        let w = sub.workerAddress ?? "", sid = sub.submissionId ?? ""
-                                        Button("Pay This Worker for This Task") { Task { await store.prepareOp(kind: "acceptSubmission", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"worker\":\(TaskmarketHelpers.jsonString(w)),\"submissionId\":\(TaskmarketHelpers.jsonString(sid))}", escrowMicro: TaskmarketHelpers.parseMicro(store.reviewEscrowUSD), feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }.buttonStyle(.cloakProminent).disabled(w.isEmpty || sid.isEmpty || sub.rejected)
-                                        Button("Request Revision") { Task { await store.prepareOp(kind: "requestRevision", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"feedback\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }.buttonStyle(.cloakPush).disabled(sid.isEmpty || sub.rejected)
-                                        Button("Reject Delivery (Claim)") { Task { await store.prepareOp(kind: "rejectDelivery", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"reason\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }.buttonStyle(.cloakPush).tint(.red).disabled(sid.isEmpty || sub.rejected)
-                                        Button("Reject Entry (Bounty)") { Task { await store.prepareOp(kind: "rejectSubmission", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"worker\":\(TaskmarketHelpers.jsonString(w)),\"reason\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }.buttonStyle(.cloakPush).tint(.red).disabled(w.isEmpty || sub.rejected)
-                                    }
-                                }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+                                        Divider()
+                                        TMFlowLayout(spacing: 8) {
+                                            labeledInput("Escrow USD", text: $store.reviewEscrowUSD, placeholder: "1.00", width: 92)
+                                            labeledInput("Fee USD", text: $store.reviewFeeUSD, placeholder: "0.05", width: 82)
+                                            labeledInput("Revision / rejection feedback", text: $store.reviewFeedback, width: 240, maxWidth: 360)
+                                        }
+                                        TMFlowLayout(spacing: 8) {
+                                            let w = sub.workerAddress ?? "", sid = selSid ?? ""
+                                            Button("Pay This Worker for This Task") { Task { await store.prepareOp(kind: "acceptSubmission", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"worker\":\(TaskmarketHelpers.jsonString(w)),\"submissionId\":\(TaskmarketHelpers.jsonString(sid))}", escrowMicro: TaskmarketHelpers.parseMicro(store.reviewEscrowUSD), feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
+                                                .buttonStyle(.cloakProminent).disabled(w.isEmpty || sid.isEmpty || sub.rejected || store.isBusy).fixedSize()
+                                            Button("Request Revision") { Task { await store.prepareOp(kind: "requestRevision", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"feedback\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
+                                                .buttonStyle(.cloakPush).disabled(sid.isEmpty || sub.rejected || store.isBusy).fixedSize()
+                                            Button("Reject Delivery (Claim)") { Task { await store.prepareOp(kind: "rejectDelivery", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"reason\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
+                                                .buttonStyle(.cloakPush).tint(.red).disabled(sid.isEmpty || sub.rejected || store.isBusy).fixedSize()
+                                            Button("Reject Entry (Bounty)") { Task { await store.prepareOp(kind: "rejectSubmission", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"worker\":\(TaskmarketHelpers.jsonString(w)),\"reason\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
+                                                .buttonStyle(.cloakPush).tint(.red).disabled(w.isEmpty || sub.rejected || store.isBusy).fixedSize()
+                                        }
+                                    }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+                                }
                             }
                         }
                     }
                 }
-            }
+            }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } footer: {
+            if store.isBusy { ProgressView().controlSize(.small) }
             Spacer(minLength: 0)
-        }.padding(20).frame(minWidth: 680, idealWidth: 740, minHeight: 460, idealHeight: 540).accessibilityElement(children: .contain).accessibilityIdentifier("cloak.taskmarket.reviewSubmissions")
+            Button("Close") { store.activeSheet = nil }.keyboardShortcut(.cancelAction).disabled(store.isBusy).fixedSize()
+        }
+        .modalEditingGuard(store.isBusy || hasFeedback)
+        .onChange(of: store.isBusy) { old, new in if old && !new { hasLoadedSubmissions = true } }
+        .onChange(of: store.reviewTaskID) { _, _ in hasLoadedSubmissions = false }
+        .onDisappear { hasLoadedSubmissions = false }
+        .accessibilityElement(children: .contain).accessibilityIdentifier("cloak.taskmarket.reviewSubmissions")
     }
     private var legalConsentSheet: some View {
         @Bindable var store = store
         let isDraft = (store.combinedLegalDoc?.isDraftNotRequired == true) || (store.legalStatus?.isDraftNotRequired == true), accepted = store.legalAccepted
-        return ActionSheetChrome(title: "Taskmarket Legal Terms", subtitle: "Combined Terms of Service, Privacy Policy, Risk Disclosure & Acceptable Use Policy", symbol: "doc.text.fill", width: 640, height: 600) {
-            CombinedLegalTosView(store: store, showAcceptControls: !accepted).padding(20)
+        let signReason: String? = store.isBusy ? "Signing legal terms…"
+            : (!store.vaultWalletSealed ? "Create or seal a Taskmarket wallet first."
+            : (!store.legalHumanConfirmed ? "Check the agreement box above first." : nil))
+        return ActionSheetChrome(title: "Taskmarket Legal Terms", subtitle: "Combined Terms of Service, Privacy Policy, Risk Disclosure & Acceptable Use Policy", symbol: "doc.text.fill", width: 640, minHeight: 420, height: 600, onDismissRequest: { if !store.isBusy { store.activeSheet = nil } }) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    sheetErrorBanner
+                    CombinedLegalTosView(store: store, showAcceptControls: !accepted)
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }
         } footer: {
-            Button("Close") { store.activeSheet = nil }.keyboardShortcut(.cancelAction); Spacer()
-            if !accepted && !isDraft && store.legalStatus?.isAcceptanceAvailable == true { Button("Sign & Accept Terms") { Task { await store.acceptLegalBundle() } }.buttonStyle(.cloakProminent).disabled(!store.legalHumanConfirmed || !store.vaultWalletSealed || store.isBusy) }
+            Button("Close") { store.activeSheet = nil }.keyboardShortcut(.cancelAction).disabled(store.isBusy).fixedSize()
+            if store.isBusy { ProgressView().controlSize(.small) }
+            Spacer(minLength: 0)
+            if !accepted && !isDraft && store.legalStatus?.isAcceptanceAvailable == true {
+                Button("Sign & Accept Terms") { Task { await store.acceptLegalBundle() } }
+                    .buttonStyle(.cloakProminent).disabled(signReason != nil).tip(signReason ?? "Sign and accept Taskmarket legal terms.").fixedSize()
+            }
         }
+        .modalEditingGuard(store.isBusy)
     }
     private func recoveryCodeSheet(_ info: TMRecoveryCodeInfo) -> some View {
         @Bindable var store = store
-        return VStack(alignment: .leading, spacing: 14) {
-            Label("Save One-Time Account Recovery Code", systemImage: "key.fill").font(.title3.weight(.semibold)).foregroundStyle(.orange)
-            Text("Taskmarket displays this recovery code ONLY ONCE. Chain \(info.chainID) withdrawal address is now set to \(info.address).").font(.callout).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) { Text(info.code).font(.title3.monospaced().weight(.bold)).textSelection(.enabled); Spacer(); Button(recoveryCopied ? "Copied (60s clear)" : "Copy (60s clear)") { ConcealedClipboard.copy(info.code, clearAfter: 60); recoveryCopied = true; Task { try? await Task.sleep(for: .seconds(2)); recoveryCopied = false } }.buttonStyle(.cloakPush).controlSize(.small) }.padding(10).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-            Toggle("I have safely stored this one-time recovery code offline.", isOn: $store.recoverySavedAcknowledged).toggleStyle(.checkbox); Spacer()
-            HStack { Spacer(); Button("Done") { store.activeSheet = nil }.buttonStyle(.cloakProminent).disabled(!store.recoverySavedAcknowledged) }
-        }.padding(20).frame(minWidth: 520, idealWidth: 580, minHeight: 280).dismissOnSheetRequest().modalEditingGuard(!store.recoverySavedAcknowledged)
+        let cleanAddr = info.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let addrNote = cleanAddr.isEmpty
+            ? "Taskmarket displays this recovery code ONLY ONCE for chain \(info.chainID)."
+            : "Taskmarket displays this recovery code ONLY ONCE. Chain \(info.chainID) withdrawal address is now set to \(cleanAddr)."
+        let copyBtn = Button(recoveryCopied ? "Copied (60s clear)" : "Copy (60s clear)") {
+            ConcealedClipboard.copy(info.code, clearAfter: 60); recoveryCopied = true
+            Task { try? await Task.sleep(for: .seconds(2)); recoveryCopied = false }
+        }.buttonStyle(.cloakPush).controlSize(.small).fixedSize()
+        let codeText = Text(info.code).font(.title3.monospaced().weight(.bold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        return ActionSheetChrome(title: "Save One-Time Account Recovery Code", symbol: "key.fill", symbolTint: .orange, width: 580, minHeight: 280, height: 340, onDismissRequest: { if store.recoverySavedAcknowledged { store.activeSheet = nil } }) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(addrNote).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 10) { codeText; Spacer(minLength: 8); copyBtn }
+                        VStack(alignment: .leading, spacing: 8) { codeText; copyBtn }
+                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                    Toggle(isOn: $store.recoverySavedAcknowledged) {
+                        Text("I have safely stored this one-time recovery code offline.").fixedSize(horizontal: false, vertical: true)
+                    }.toggleStyle(.checkbox)
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } footer: {
+            Spacer(minLength: 0)
+            Button("Done") { store.activeSheet = nil }.buttonStyle(.cloakProminent).disabled(!store.recoverySavedAcknowledged)
+                .tip(store.recoverySavedAcknowledged ? "Close" : "Confirm you saved the recovery code offline first.").fixedSize()
+        }
+        .modalEditingGuard(!store.recoverySavedAcknowledged)
     }
     private var withdrawSheet: some View {
         @Bindable var store = store
         let net = TaskmarketNetwork(rawValue: store.activeChainID) ?? .base, amt = TaskmarketHelpers.parseMicro(store.withdrawAmountUSD)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack { Text("Withdraw to Pinned Address").font(.title3.weight(.semibold)); Spacer(); Button("Close") { store.activeSheet = nil }.buttonStyle(.cloakPush).controlSize(.small) }
-            Text("Chain: \(net.displayLabel). Cloak re-verifies your server withdrawal address against your local pin before signing.").font(.caption).foregroundStyle(.secondary)
-            if let pin = store.activePin { LabeledContent("Pinned Destination", value: pin.pinnedAddress).font(.caption.monospaced()) }
-            LabeledContent("Amount (\(net.stableSymbol))") { TextField("", text: $store.withdrawAmountUSD, prompt: Text("1.00")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 120) }; Spacer()
-            HStack { Button("Cancel") { store.activeSheet = nil }.buttonStyle(.cloakPush); Spacer(); Button("Prepare Withdrawal…") { Task { await store.prepareOp(kind: "withdraw", taskID: nil, worker: nil, artifactID: nil, bodyJSON: "{\"amount\":\"\(amt)\"}", escrowMicro: amt, feeMicro: 0) } }.buttonStyle(.cloakProminent).disabled(amt == 0 || store.activePin == nil || !store.vaultWalletSealed) }
-        }.padding(20).frame(minWidth: 460, minHeight: 240)
+        let wdReason: String? = store.isBusy ? "Preparing withdrawal…"
+            : (!store.vaultWalletSealed ? "Create or seal a Taskmarket wallet first."
+            : (store.activePin == nil ? "Pin a withdrawal address for \(net.badgeLabel) in Wallet & Settings first."
+            : (amt == 0 ? "Enter an amount greater than $0." : nil)))
+        return ActionSheetChrome(title: "Withdraw to Pinned Address", symbol: "arrow.up.right.circle.fill", width: 480, minHeight: 240, height: 320, onDismissRequest: { if !store.isBusy { store.activeSheet = nil } }) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    sheetErrorBanner
+                    Text("Chain: \(net.displayLabel). Cloak re-verifies your server withdrawal address against your local pin before signing.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let pin = store.activePin {
+                        CopyableAddressRow("Pinned Destination", value: pin.pinnedAddress, wrap: true)
+                    } else {
+                        InlineNoticeBanner("Pin a withdrawal address for \(net.badgeLabel) in Wallet & Settings before withdrawing.", tone: .attention)
+                    }
+                    LabeledContent("Amount (\(net.stableSymbol))") {
+                        TextField("Withdrawal amount", text: $store.withdrawAmountUSD, prompt: Text("1.00"))
+                            .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                            .frame(minWidth: 96, idealWidth: 120, maxWidth: 140)
+                    }
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } footer: {
+            Button("Cancel") { store.activeSheet = nil }.keyboardShortcut(.cancelAction).disabled(store.isBusy).fixedSize()
+            if store.isBusy { ProgressView().controlSize(.small) }
+            Spacer(minLength: 0)
+            Button("Prepare Withdrawal…") {
+                Task { await store.prepareOp(kind: "withdraw", taskID: nil, worker: nil, artifactID: nil, bodyJSON: "{\"amount\":\"\(amt)\"}", escrowMicro: amt, feeMicro: 0) }
+            }.buttonStyle(.cloakProminent).disabled(wdReason != nil).tip(wdReason ?? "Prepare withdrawal to pinned address.").fixedSize()
+        }
+        .modalEditingGuard(store.isBusy)
     }
     private func approvalSheet(_ op: TMOp) -> some View {
         let linkedArt = op.artifactId.flatMap { aid in store.snap?.artifacts.first(where: { $0.artifactId == aid }) }, blockedByLeak = (linkedArt?.leakScan.secretCount ?? 0) > 0, blockedByChecks = linkedArt.map { !$0.checkReport.passed } ?? false, needsBio = (store.snap?.config.requireBiometricOnFinancialOps ?? true) && TaskmarketHelpers.isFinancial(op.kind)
         let hasOverlap = !(linkedArt?.leakScan.corpusOverlapHits ?? []).isEmpty, needsOverlapAck = hasOverlap && overlapConfirmedOpID != op.opId
         let budget = op.taskId.flatMap { store.snap?.taskBudgets?[$0] }
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("Approve Taskmarket Action").font(.title3.weight(.semibold)); Text(op.exactEffect).font(.headline).fixedSize(horizontal: false, vertical: true); Divider()
+        let busyOrReviewing = store.isBusy || store.advisoryReviewLoading
+        return ActionSheetChrome(title: "Approve Taskmarket Action", symbol: "checkmark.shield.fill", width: 620, minHeight: 360, height: 500, onDismissRequest: { if !busyOrReviewing { store.activeSheet = nil } }) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
+                    sheetErrorBanner
+                    Text(op.exactEffect).font(.headline).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Divider()
                     if op.kind == "createTask" {
                         VStack(alignment: .leading, spacing: 4) {
-                            Label("PUBLIC TASK — Visible to anyone on Taskmarket", systemImage: "globe").font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                            Label("PUBLIC TASK — Visible to anyone on Taskmarket", systemImage: "globe").font(.callout.weight(.semibold)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                             Text("Review the description below before signing. Cloak checks for secrets, PII, private words, and verbatim overlap with private docs, but cannot automatically judge high-level trade secrets or strategy.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             if let desc = op.createTaskDescriptionPreview {
-                                Text(desc).font(.caption).textSelection(.enabled).padding(6).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                                Text(desc).font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(6).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
                             }
                         }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    LabeledContent("Summary", value: op.approvalSummary); if let by = op.proposedBy { LabeledContent("Proposed By Agent", value: by) }
-                    if let scope = op.acceptanceScope { LabeledContent("Acceptance Scope", value: scope == "workerTask" ? "Worker + task payment (submission ID recorded as evidence)" : scope) }
-                    if let tid = op.taskId { LabeledContent("Task ID", value: tid) }; if let w = op.workerAddress { LabeledContent("Worker", value: w).font(.caption.monospaced()) }; if let sid = op.submissionId { LabeledContent("Reviewed Submission ID", value: sid).font(.caption.monospaced()) }
-                    LabeledContent("Escrow / Fee / Max", value: "\(TaskmarketHelpers.formatMicro(op.escrowMicroUsd)) · \(TaskmarketHelpers.formatMicro(op.feeCeilingMicroUsd)) · \(TaskmarketHelpers.formatMicro(op.approvedMaxMicroUsd))")
+                    LabeledContent("Summary") { Text(op.approvalSummary).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.trailing) }
+                    if let by = op.proposedBy, !by.isEmpty { LabeledContent("Proposed By Agent") { Text(by).fixedSize(horizontal: false, vertical: true) } }
+                    if let scope = op.acceptanceScope, !scope.isEmpty {
+                        LabeledContent("Acceptance Scope") {
+                            Text(scope == "workerTask" ? "Worker + task payment (submission ID recorded as evidence)" : scope).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.trailing)
+                        }
+                    }
+                    if let tid = op.taskId, !tid.isEmpty {
+                        LabeledContent("Task ID") { Text(tid).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(tid) }
+                    }
+                    if let w = op.workerAddress, !w.isEmpty { CopyableAddressRow("Worker", value: w, wrap: true) }
+                    if let sid = op.submissionId, !sid.isEmpty {
+                        LabeledContent("Reviewed Submission ID") { Text(sid).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(sid) }
+                    }
+                    LabeledContent("Escrow / Fee / Max") {
+                        Text("\(TaskmarketHelpers.formatMicro(op.escrowMicroUsd)) · \(TaskmarketHelpers.formatMicro(op.feeCeilingMicroUsd)) · \(TaskmarketHelpers.formatMicro(op.approvedMaxMicroUsd))")
+                            .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    }
                     if op.kind == "submitWork", let b = budget, (b.rewardMicroUsd > 0 || b.spentCloudMicroUsd > 0) {
                         let projNet = Int64(b.rewardMicroUsd) - Int64(b.spentCloudMicroUsd) - Int64(op.feeCeilingMicroUsd)
-                        LabeledContent("Margin Summary", value: "Reward \(TaskmarketHelpers.formatMicro(b.rewardMicroUsd)) − Cloud \(TaskmarketHelpers.formatMicro(b.spentCloudMicroUsd)) − Fee \(TaskmarketHelpers.formatMicro(op.feeCeilingMicroUsd)) = \(TaskmarketHelpers.formatSignedMicro(projNet))").font(.caption.monospacedDigit())
+                        LabeledContent("Margin Summary") {
+                            Text("Reward \(TaskmarketHelpers.formatMicro(b.rewardMicroUsd)) − Cloud \(TaskmarketHelpers.formatMicro(b.spentCloudMicroUsd)) − Fee \(TaskmarketHelpers.formatMicro(op.feeCeilingMicroUsd)) = \(TaskmarketHelpers.formatSignedMicro(projNet))")
+                                .font(.caption.monospacedDigit()).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.trailing)
+                        }
                     }
-                    if let exp = op.approvalExpiresAt { LabeledContent("Approval Expires", value: TaskmarketHelpers.formatIsoShort(exp)).font(.caption) }
-                    if op.errorClass != nil || (op.financialCertainty != nil && op.financialCertainty != "noneSent") { TMFlowLayout(spacing: 6) { if let cert = op.financialCertainty, cert != "noneSent" { StatusPill("Certainty: \(cert)", cert == "confirmed" || cert == "refunded" ? .ready : .attention) }; if let ec = op.errorClass { StatusPill(ec, .blocked) } } }
-                    if !store.vaultWalletSealed { Label("Create a dedicated vault wallet before executing.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
-                    if needsBio { Label("Touch ID or macOS password authentication will be requested before approving.", systemImage: "touchid").font(.caption).foregroundStyle(.blue) }
+                    if let exp = op.approvalExpiresAt, !exp.isEmpty {
+                        LabeledContent("Approval Expires") { Text(TaskmarketHelpers.formatIsoShort(exp)).font(.caption.monospacedDigit()) }
+                    }
+                    if op.errorClass != nil || (op.financialCertainty != nil && op.financialCertainty != "noneSent") {
+                        TMFlowLayout(spacing: 6) {
+                            if let cert = op.financialCertainty, cert != "noneSent" { StatusPill("Certainty: \(cert)", cert == "confirmed" || cert == "refunded" ? .ready : .attention) }
+                            if let ec = op.errorClass { StatusPill(ec, .blocked) }
+                        }
+                    }
+                    if !store.vaultWalletSealed { Label("Create a dedicated vault wallet before executing.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+                    if needsBio { Label("Touch ID or macOS password authentication will be requested before approving.", systemImage: "touchid").font(.caption).foregroundStyle(.blue).fixedSize(horizontal: false, vertical: true) }
                     if let art = linkedArt {
-                        Text("Frozen SHA-256: \(art.frozenSha256)").font(.caption2.monospaced()).textSelection(.enabled)
+                        CopyableAddressRow("Frozen SHA-256", value: art.frozenSha256, wrap: true)
                         TMFlowLayout(spacing: 6) {
                             StatusPill(art.checkReport.passed ? "Checks Passed" : "Checks Failed", art.checkReport.passed ? .ready : .blocked)
                             leakBadge(art.leakScan)
-                            if let ms = art.metadataScrubbed, ms.scrubbed { StatusPill("Metadata Scrubbed: \(ms.removedFields.joined(separator: ", "))", .ready) }
-                            else if let w = art.metadataScrubbed?.warning, !w.isEmpty { StatusPill(w, .attention) }
+                            if let ms = art.metadataScrubbed, ms.scrubbed {
+                                let fields = ms.removedFields.joined(separator: ", ")
+                                let title = ms.removedFields.isEmpty ? "Metadata Scrubbed" : "Metadata Scrubbed (\(TaskmarketHelpers.formatCount(ms.removedFields.count)))"
+                                StatusPill(title, .ready).help(fields.isEmpty ? "Metadata scrubbed" : "Removed fields: \(fields)")
+                            } else if let w = art.metadataScrubbed?.warning, !w.isEmpty {
+                                StatusPill("Metadata Warning", .attention).help(w)
+                            }
                         }
-                        if blockedByLeak { Label("Blocked by Private Data Mask: \(art.leakScan.findings.joined(separator: ", "))", systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(.red) }
-                        else if art.leakScan.isBinaryUnscanned { Label("Binary artifact was NOT text-scanned — inspect manually before approving.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
-                        if let terms = art.leakScan.privateTermHits, !terms.isEmpty { Label("Private words matched: \(terms.joined(separator: ", "))", systemImage: "eye.trianglebadge.exclamationmark").font(.caption).foregroundStyle(.orange) }
+                        if let ms = art.metadataScrubbed, !ms.scrubbed, let w = ms.warning, !w.isEmpty {
+                            Label(w, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if blockedByLeak { Label("Blocked by Private Data Mask: \(art.leakScan.findings.joined(separator: ", "))", systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                        else if art.leakScan.isBinaryUnscanned { Label("Binary artifact was NOT text-scanned — inspect manually before approving.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+                        if let terms = art.leakScan.privateTermHits, !terms.isEmpty { Label("Private words matched: \(terms.joined(separator: ", "))", systemImage: "eye.trianglebadge.exclamationmark").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                         if let hits = art.leakScan.corpusOverlapHits, !hits.isEmpty {
-                            Label("Verbatim overlap with private docs: \(hits.map { "\($0.sourceLabel) (\($0.matchedWords)w)" }.joined(separator: ", "))", systemImage: "doc.text.magnifyingglass").font(.caption).foregroundStyle(.orange)
-                            Toggle("I reviewed the private-doc overlap above and confirm this deliverable is safe to publish.", isOn: Binding(get: { overlapConfirmedOpID == op.opId }, set: { overlapConfirmedOpID = $0 ? op.opId : nil })).toggleStyle(.checkbox).font(.caption)
+                            let overlapDesc = hits.map { "\($0.sourceLabel) (\(TaskmarketHelpers.formatCount($0.matchedWords)) \($0.matchedWords == 1 ? "word" : "words"))" }.joined(separator: ", ")
+                            Label("Verbatim overlap with private docs: \(overlapDesc)", systemImage: "doc.text.magnifyingglass").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            Toggle(isOn: Binding(get: { overlapConfirmedOpID == op.opId }, set: { overlapConfirmedOpID = $0 ? op.opId : nil })) {
+                                Text("I reviewed the private-doc overlap above and confirm this deliverable is safe to publish.").font(.caption).fixedSize(horizontal: false, vertical: true)
+                            }.toggleStyle(.checkbox)
                         }
                         if let disc = art.leakScan.advisoryDisclaimer, !disc.isEmpty { Text(disc).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     }
                     if op.kind == "createTask" || linkedArt != nil {
-                        HStack(spacing: 8) {
+                        TMFlowLayout(spacing: 8) {
                             Button(store.advisoryReviewLoading ? "Running Local Review…" : "Run Local Disclosure Review ($0)") {
+                                advisoryConcernsLimit = 50
                                 Task { await store.runAdvisoryDisclosureReview(for: op, linkedArtifact: linkedArt) }
-                            }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.advisoryReviewLoading)
-                            Text("Loopback local model only · never cloud").font(.caption2).foregroundStyle(.secondary)
+                            }.buttonStyle(.cloakPush).controlSize(.small).disabled(busyOrReviewing).fixedSize()
+                            Text("Loopback local model only · never cloud").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         if store.advisoryReviewOpID == op.opId, let rev = store.advisoryReview {
                             VStack(alignment: .leading, spacing: 4) {
-                                Label(rev.flagged ? "Advisory Local Reviewer Flagged Concerns (\(rev.modelId))" : "Advisory Local Reviewer Spotted No Rule Violations (\(rev.modelId))", systemImage: rev.flagged ? "exclamationmark.bubble.fill" : "checkmark.bubble.fill").font(.caption.weight(.semibold)).foregroundStyle(rev.flagged ? .orange : .green)
+                                Label(rev.flagged ? "Advisory Local Reviewer Flagged Concerns (\(rev.modelId))" : "Advisory Local Reviewer Spotted No Rule Violations (\(rev.modelId))", systemImage: rev.flagged ? "exclamationmark.bubble.fill" : "checkmark.bubble.fill")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(rev.flagged ? .orange : .green).fixedSize(horizontal: false, vertical: true)
                                 Text(rev.summary).font(.caption).fixedSize(horizontal: false, vertical: true)
-                                ForEach(rev.concerns, id: \.self) { c in Text("• \(c)").font(.caption2).foregroundStyle(.orange) }
+                                if !rev.concerns.isEmpty {
+                                    LazyVStack(alignment: .leading, spacing: 3) {
+                                        ForEach(Array(rev.concerns.prefix(advisoryConcernsLimit).enumerated()), id: \.offset) { _, c in
+                                            Text("• \(c)").font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        if rev.concerns.count > advisoryConcernsLimit {
+                                            let rem = rev.concerns.count - advisoryConcernsLimit
+                                            Button("Show \(TaskmarketHelpers.formatCount(min(50, rem))) more concerns (\(TaskmarketHelpers.formatCount(rem)) remaining)") { advisoryConcernsLimit += 50 }
+                                                .buttonStyle(.cloakPush).controlSize(.small).fixedSize()
+                                        }
+                                    }
+                                }
                                 Text(rev.advisoryDisclaimer).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background((rev.flagged ? Color.orange : Color.green).opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
-                }
-            }; Divider()
-            HStack {
-                Button("Cancel") { store.activeSheet = nil }.buttonStyle(.cloakPush); Spacer()
-                Button("Approve Only") { Task { _ = await store.approveOp(op, executeAfter: false) } }.buttonStyle(.cloakPush).disabled(blockedByLeak || blockedByChecks || needsOverlapAck || op.phase != "prepared").accessibilityIdentifier("cloak.taskmarket.approval.approveOnly")
-                Button("Approve & Execute") { Task { _ = await store.approveOp(op, executeAfter: true) } }.buttonStyle(.cloakProminent).disabled(blockedByLeak || blockedByChecks || needsOverlapAck || !store.vaultWalletSealed || op.phase != "prepared").accessibilityIdentifier("cloak.taskmarket.approval.approveExecute")
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(20).frame(minWidth: 540, idealWidth: 600, minHeight: 380, idealHeight: 460)
+        } footer: {
+            let cancelBtn = Button("Cancel") { store.activeSheet = nil }.buttonStyle(.cloakPush).keyboardShortcut(.cancelAction).disabled(busyOrReviewing).fixedSize()
+            let approveOnlyBtn = Button("Approve Only") { Task { _ = await store.approveOp(op, executeAfter: false) } }
+                .buttonStyle(.cloakPush).disabled(blockedByLeak || blockedByChecks || needsOverlapAck || op.phase != "prepared" || store.isBusy).fixedSize().accessibilityIdentifier("cloak.taskmarket.approval.approveOnly")
+            let approveExecBtn = Button("Approve & Execute") { Task { _ = await store.approveOp(op, executeAfter: true) } }
+                .buttonStyle(.cloakProminent).disabled(blockedByLeak || blockedByChecks || needsOverlapAck || !store.vaultWalletSealed || op.phase != "prepared" || store.isBusy).fixedSize().accessibilityIdentifier("cloak.taskmarket.approval.approveExecute")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    cancelBtn
+                    if busyOrReviewing { ProgressView().controlSize(.small) }
+                    Spacer(minLength: 4)
+                    approveOnlyBtn
+                    approveExecBtn
+                }
+                TMFlowLayout(spacing: 8) {
+                    cancelBtn
+                    if busyOrReviewing { ProgressView().controlSize(.small) }
+                    approveOnlyBtn
+                    approveExecBtn
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .modalEditingGuard(busyOrReviewing)
+        .onAppear { advisoryConcernsLimit = 50 }
     }
     // MARK: - Badge Helpers
     private func workInAgentMenu(taskID: String, rawJSON: String?) -> some View {
@@ -1088,9 +1434,9 @@ struct TaskmarketView: View {
         }.controlSize(.small).fixedSize()
     }
     private func leakBadge(_ scan: TMLeakScan) -> some View {
-        if scan.secretCount > 0 { return StatusPill("Blocked: \(scan.secretCount) \(scan.secretCount == 1 ? "secret" : "secrets")", .blocked, symbol: "exclamationmark.shield.fill") }
+        if scan.secretCount > 0 { return StatusPill("Blocked: \(TaskmarketHelpers.formatCount(scan.secretCount)) \(scan.secretCount == 1 ? "secret" : "secrets")", .blocked, symbol: "exclamationmark.shield.fill") }
         if scan.isBinaryUnscanned { return StatusPill("Binary (Unscanned)", .attention, symbol: "doc.questionmark") }
-        if scan.piiCount > 0 { return StatusPill("PII Warning (\(scan.piiCount))", .attention, symbol: "eye.trianglebadge.exclamationmark") }
+        if scan.piiCount > 0 { return StatusPill("PII Warning (\(TaskmarketHelpers.formatCount(scan.piiCount)))", .attention, symbol: "eye.trianglebadge.exclamationmark") }
         return StatusPill("Leak Scan Clean", .ready, symbol: "checkmark.shield.fill")
     }
     private func phaseTone(_ p: String) -> Tone {

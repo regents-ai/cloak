@@ -94,19 +94,30 @@ struct RequestRow: View {
 struct RequestTexts: View {
     let request: AgentRequest; let sender: String; @Environment(\.dismiss) private var dismiss
     private var went: Bool { switch request.stage { case .stopped, .left(paid: false): false; case .rewording, .sending, .answered, .left(paid: true): true } }
+    private var emptyMessageCopy: String {
+        switch request.stage {
+        case .stopped, .left(paid: false), .rewording, .sending:
+            "No message text was captured for this request."
+        case .answered, .left(paid: true):
+            "No message text available. Cloak keeps the texts of the latest \(Door.latest.formatted()) requests only."
+        }
+    }
     var body: some View {
         let when = request.started.formatted(date: .abbreviated, time: .shortened)
-        ActionSheetChrome(title: sender, subtitle: (request.destination ?? request.model).map { "\($0) · \(when)" } ?? when, width: 500, maxHeight: 540) {
+        let target = [request.destination, request.model]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        ActionSheetChrome(title: sender, subtitle: target.map { "\($0) · \(when)" } ?? when, width: 500, minHeight: 300, height: 440, maxHeight: 540, onDismissRequest: { dismiss() }) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if case .stopped(let reason) = request.stage { InlineNoticeBanner(reason, title: "Stopped before sending", tone: request.blockedSecret != nil ? .blocked : .attention) }
-                    if request.messages.isEmpty { Text("Cloak keeps the texts of the latest \(Door.latest) requests only.").foregroundStyle(.secondary) }
+                    if request.messages.isEmpty { Text(emptyMessageCopy).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     ForEach(Array(request.messages.enumerated().reversed()), id: \.offset) { idx, message in
                         if idx < request.messages.count - 1 { Divider() }; MessageTexts(message: message, went: went)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
             }
-        } footer: { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }.onExitCommand { dismiss() }
+        } footer: { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).fixedSize() }.onExitCommand { dismiss() }
     }
 }
 
@@ -120,8 +131,14 @@ private struct MessageTexts: View {
                 Text(went ? "Sent as written" : "Not reworded").font(.callout).foregroundStyle(.secondary)
             } else {
                 let diff = WordDiff(original: message.written, reworded: message.sent)
-                Pane(title: "Written", count: diff.removed.count, mark: .removed) { TextBox(text: .constant(message.written), label: "Written", editable: false, marks: diff.removed, mark: .removed) }
-                Pane(title: sent, count: diff.added.count, mark: .added) { TextBox(text: .constant(message.sent), label: sent, editable: false, marks: diff.added, mark: .added) }
+                if diff.tooLargeForDiff {
+                    Pane(title: "Written", count: nil, mark: .removed) { TextBox(text: .constant(message.written), label: "Written", editable: false) }
+                    Pane(title: sent, count: nil, mark: .added) { TextBox(text: .constant(message.sent), label: sent, editable: false) }
+                    Text("Too long for word-by-word highlight (showing full text).").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Pane(title: "Written", count: diff.removed.count, mark: .removed) { TextBox(text: .constant(message.written), label: "Written", editable: false, marks: diff.removed, mark: .removed) }
+                    Pane(title: sent, count: diff.added.count, mark: .added) { TextBox(text: .constant(message.sent), label: sent, editable: false, marks: diff.added, mark: .added) }
+                }
             }
         }.accessibilityElement(children: .contain)
     }

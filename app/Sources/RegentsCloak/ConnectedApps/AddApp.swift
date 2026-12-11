@@ -63,7 +63,7 @@ struct AddApp: View {
             switch step {
             case .kept(let name, let pass):
                 let guide = preset.snippet(door: door, pass: pass)
-                Text(name).font(.headline)
+                Text(name).font(.headline).lineLimit(2).fixedSize(horizontal: false, vertical: true).help(name)
                 labeledCopy("API Key", text: pass)
                 labeledCopy("OpenAI URL", text: door.address)
                 VStack(alignment: .leading, spacing: 8) {
@@ -125,7 +125,14 @@ struct AddApp: View {
     }
 
     private var field: some View {
-        TextField("Name", text: $name).textFieldStyle(.roundedBorder).accessibilityLabel("App name").onSubmit(add)
+        VStack(alignment: .leading, spacing: 4) {
+            TextField("Name", text: $name).textFieldStyle(.roundedBorder).accessibilityLabel("App name").onSubmit(add)
+                .onChange(of: name) { _, v in if v.count > AgentApp.maxNameLength { name = String(v.prefix(AgentApp.maxNameLength)) } }
+            if name.count >= AgentApp.maxNameLength - 15 {
+                Text("\(name.count.formatted()) / \(AgentApp.maxNameLength.formatted()) characters")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func contextMCPSnippet(pass: String) -> String {
@@ -145,7 +152,7 @@ struct AddApp: View {
     }
 
     private func add() {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(AgentApp.maxNameLength))
         guard case .naming = step, !trimmed.isEmpty else { return }
         preset = ClientPreset.inferred(from: trimmed)
         step = .keeping

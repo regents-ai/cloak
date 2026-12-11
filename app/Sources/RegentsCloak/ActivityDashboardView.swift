@@ -120,63 +120,124 @@ struct FirewallTestSheet: View {
     let settings: AppSettings; let onOpenFirewallSettings: () -> Void; let onClose: () -> Void
     @State private var inputText = SecretFirewallDemo.SamplePreset.stripeAndAWS.text; @State private var useActivePolicy = true
     @State private var report: SecretFirewallDemoReport?; @State private var runCount = 0; @State private var running = false; @State private var flashResult = false
+    @State private var showFullOutbound = false; @State private var showFullRestored = false; @State private var testTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var isEmptyInput: Bool { inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     var body: some View {
-        ActionSheetChrome(title: "Firewall Test", subtitle: "Runs locally in memory on this Mac — 0 bytes ever leave the network.", symbol: "shield.lefthalf.filled", symbolTint: .accentColor, width: 560) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    StatusPill(settings.firewallLevel.title, .off)
-                    StatusPill(settings.doorBlockSecrets ? "Block secrets: On" : "Block secrets: Off", settings.doorBlockSecrets ? .ready : .blocked)
-                    StatusPill(settings.doorMaskEntities ? "Mask details: On" : "Mask details: Off", settings.doorMaskEntities ? .ready : .attention)
-                    Spacer(minLength: 4)
-                    Button("Firewall Settings…", action: onOpenFirewallSettings).controlSize(.small).tip("Change secret blocking, masking, and private words in Settings → Connected Apps.")
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text("Test payload").font(.caption.weight(.semibold)).foregroundStyle(.secondary); Spacer()
-                        ForEach(SecretFirewallDemo.SamplePreset.allCases) { p in Button(p.rawValue) { inputText = p.text; runTest() }.buttonStyle(.cloakPush).controlSize(.mini) }
+        ActionSheetChrome(title: "Firewall Test", subtitle: "Runs locally in memory on this Mac — 0 bytes ever leave the network.", symbol: "shield.lefthalf.filled", symbolTint: .accentColor, width: 560, minHeight: 400, height: 540, maxHeight: 640, onDismissRequest: onClose) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            StatusPill(settings.firewallLevel.title, .off).fixedSize()
+                            StatusPill(settings.doorBlockSecrets ? "Block secrets: On" : "Block secrets: Off", settings.doorBlockSecrets ? .ready : .blocked).fixedSize()
+                            StatusPill(settings.doorMaskEntities ? "Mask details: On" : "Mask details: Off", settings.doorMaskEntities ? .ready : .attention).fixedSize()
+                            Spacer(minLength: 4)
+                            Button("Firewall Settings…", action: onOpenFirewallSettings).controlSize(.small).fixedSize().tip("Change secret blocking, masking, and private words in Settings → Connected Apps.")
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            TMFlowLayout(spacing: 6) {
+                                StatusPill(settings.firewallLevel.title, .off)
+                                StatusPill(settings.doorBlockSecrets ? "Block secrets: On" : "Block secrets: Off", settings.doorBlockSecrets ? .ready : .blocked)
+                                StatusPill(settings.doorMaskEntities ? "Mask details: On" : "Mask details: Off", settings.doorMaskEntities ? .ready : .attention)
+                            }
+                            Button("Firewall Settings…", action: onOpenFirewallSettings).controlSize(.small).fixedSize().tip("Change secret blocking, masking, and private words in Settings → Connected Apps.")
+                        }
                     }
-                    TextEditor(text: $inputText).font(.caption.monospaced()).frame(minHeight: 58, maxHeight: 84).padding(6)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
-                    Toggle("Test against my live Firewall Rules (uncheck to preview default strict rules)", isOn: $useActivePolicy).font(.caption).toggleStyle(.checkbox).onChange(of: useActivePolicy) { _, _ in runTest() }
-                }
-                Divider()
-                if let report {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .top, spacing: 8) {
-                            let blockPill: (String, Tone) = report.secretBlocked ? ("Blocked · 0 B sent", .ready) : (report.detectedSecretKinds.isEmpty ? ("No secret found", .off) : ("Not blocked", .blocked))
-                            StatusPill(blockPill.0, blockPill.1)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Secret check").font(.callout.weight(.medium))
-                                Text(report.detectedSecretKinds.isEmpty ? report.secretBlockMessage : "Detected: \(report.detectedSecretKinds.joined(separator: ", ")) — \(report.secretBlockMessage)")
-                                    .font(.caption).foregroundStyle(report.secretBlocked || report.detectedSecretKinds.isEmpty ? Color.secondary : .orange).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                Text("Test payload").font(.caption.weight(.semibold)).foregroundStyle(.secondary).fixedSize(); Spacer(minLength: 4)
+                                ForEach(SecretFirewallDemo.SamplePreset.allCases) { p in Button(p.rawValue) { inputText = p.text; runTest() }.buttonStyle(.cloakPush).controlSize(.mini).fixedSize() }
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Test payload").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                TMFlowLayout(spacing: 6) {
+                                    ForEach(SecretFirewallDemo.SamplePreset.allCases) { p in Button(p.rawValue) { inputText = p.text; runTest() }.buttonStyle(.cloakPush).controlSize(.mini) }
+                                }
                             }
                         }
-                        Divider()
-                        HStack(alignment: .top, spacing: 8) {
-                            StatusPill("\(report.maskedEntityCount) masked", report.maskedEntityCount > 0 ? .ready : .off)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Masking & restore").font(.callout.weight(.medium))
-                                Text("Outbound: \(report.maskedOutboundPrompt)").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                                Text("Restored: \(report.restoredLocalReply)").font(.caption).foregroundStyle(.primary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        TextEditor(text: $inputText).font(.caption.monospaced()).frame(minHeight: 58, maxHeight: 84).padding(6)
+                            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+                        Toggle(isOn: $useActivePolicy) {
+                            Text("Test against my live Firewall Rules (uncheck to preview default strict rules)").font(.caption).fixedSize(horizontal: false, vertical: true)
+                        }.toggleStyle(.checkbox).onChange(of: useActivePolicy) { _, _ in if !isEmptyInput { runTest() } }
+                    }
+                    Divider()
+                    if isEmptyInput {
+                        InlineNoticeBanner("Enter text or pick a sample preset above to test.", tone: .off, symbol: "text.cursor")
+                    } else if let report {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .top, spacing: 8) {
+                                let blockPill: (String, Tone) = report.secretBlocked ? ("Blocked · 0 B sent", .ready) : (report.detectedSecretKinds.isEmpty ? ("No secret found", .off) : ("Not blocked", .blocked))
+                                StatusPill(blockPill.0, blockPill.1).fixedSize()
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Secret check").font(.callout.weight(.medium))
+                                    Text(report.detectedSecretKinds.isEmpty ? report.secretBlockMessage : "Detected: \(report.detectedSecretKinds.joined(separator: ", ")) — \(report.secretBlockMessage)")
+                                        .font(.caption).foregroundStyle(report.secretBlocked || report.detectedSecretKinds.isEmpty ? Color.secondary : .orange).fixedSize(horizontal: false, vertical: true)
+                                }
                             }
-                        }
-                    }.padding(10).background(Color.accentColor.opacity(flashResult ? 0.12 : 0.0), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(flashResult ? 0.55 : 0.0), lineWidth: 1))
-                }
-            }.padding(18)
+                            Divider()
+                            HStack(alignment: .top, spacing: 8) {
+                                StatusPill("\(report.maskedEntityCount.formatted()) masked", report.maskedEntityCount > 0 ? .ready : .off).fixedSize()
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Masking & restore").font(.callout.weight(.medium))
+                                    clampedOutput(prefix: "Outbound: ", text: report.maskedOutboundPrompt, monospaced: true, expanded: $showFullOutbound)
+                                    clampedOutput(prefix: "Restored: ", text: report.restoredLocalReply, monospaced: false, expanded: $showFullRestored)
+                                }
+                            }
+                        }.padding(10).background(Color.accentColor.opacity(flashResult ? 0.12 : 0.0), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(flashResult ? 0.55 : 0.0), lineWidth: 1))
+                    } else {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Running local firewall check…").font(.caption).foregroundStyle(.secondary)
+                        }.padding(10)
+                    }
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            }
         } footer: {
             Button { runTest() } label: { HStack(spacing: 5) { if running { ProgressView().controlSize(.mini) }; Text(running ? "Testing…" : (runCount == 0 ? "Run Test" : "Run Again")) } }
-                .disabled(running).tip("Re-runs Cloak's local secret detector and PII masker on the text above. Edit the text or toggle rules above to compare results.")
-            if let report, runCount > 0 { Text("Run #\(runCount) · \(report.ranAt.formatted(date: .omitted, time: .standard)) · \(report.durationMs) ms").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-            Spacer(); Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
-        }.onAppear { if report == nil { runTest() } }.onExitCommand(perform: onClose)
+                .disabled(running || isEmptyInput).fixedSize()
+                .tip(isEmptyInput ? "Enter text or pick a sample preset above." : "Re-runs Cloak's local secret detector and PII masker on the text above. Edit the text or toggle rules above to compare results.")
+            if let report, runCount > 0, !isEmptyInput {
+                Text("Run #\(runCount.formatted()) · \(report.ranAt.formatted(date: .omitted, time: .standard)) · \(report.durationMs.formatted()) ms")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            }
+            Spacer(minLength: 4)
+            Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).fixedSize()
+        }.onAppear { if report == nil && !isEmptyInput { runTest() } }.onDisappear { testTask?.cancel() }.onExitCommand(perform: onClose)
     }
+
+    @ViewBuilder
+    private func clampedOutput(prefix: String, text: String, monospaced: Bool, expanded: Binding<Bool>) -> some View {
+        let isLong = text.count > 480 || text.prefix(480).filter({ $0 == "\n" }).count >= 6
+        VStack(alignment: .leading, spacing: 2) {
+            Text(prefix + text)
+                .font(monospaced ? .caption.monospaced() : .caption)
+                .foregroundStyle(monospaced ? Color.secondary : Color.primary)
+                .lineLimit(isLong && !expanded.wrappedValue ? 6 : nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if isLong {
+                Button(expanded.wrappedValue ? "Show less" : "Show full text") { expanded.wrappedValue.toggle() }
+                    .buttonStyle(.link).font(.caption2).fixedSize()
+            }
+        }
+    }
+
     private func runTest() {
-        guard !running else { return }; running = true; let text = inputText, policy: PrivacyShieldPolicy? = useActivePolicy ? settings.doorPrivacyPolicy : nil
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(150)); report = SecretFirewallDemo.run(input: text, policy: policy); runCount += 1; running = false
+        guard !running, !isEmptyInput else { return }
+        running = true; showFullOutbound = false; showFullRestored = false
+        let text = inputText, policy: PrivacyShieldPolicy? = useActivePolicy ? settings.doorPrivacyPolicy : nil
+        testTask?.cancel()
+        testTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { running = false; return }
+            report = SecretFirewallDemo.run(input: text, policy: policy); runCount += 1; running = false
             withAnimation(reduceMotion ? nil : Motion.quick) { flashResult = true }
             try? await Task.sleep(for: .milliseconds(360))
+            guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.4)) { flashResult = false }
         }
     }

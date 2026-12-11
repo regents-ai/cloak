@@ -290,4 +290,40 @@ struct WindowNavigationTests {
         guardState.clearSheet(sheetID)
         #expect(!guardState.isEditingOrBusy(sheetID: sheetID))
     }
+
+    @Test("Break-UI modal model contracts: live notes spacing, lossless USD parsing, diff cap, ETA rollup, zero-savings")
+    func breakUIModalModelRegressionContracts() throws {
+        // #1: live ProjectProfile note clamping preserves trailing space & newline; Save trims & enforces caps.
+        #expect(ProjectProfile.clampLength("Sam ", limit: ProjectProfile.localNotesLimit) == "Sam ")
+        #expect(ProjectProfile.clampLength("Line 1\n", limit: ProjectProfile.localNotesLimit) == "Line 1\n")
+        #expect(ProjectProfile.clampLength(String(repeating: "a", count: 2_000), limit: ProjectProfile.localNotesLimit).count == ProjectProfile.localNotesLimit)
+        let prof = ProjectProfile(name: String(repeating: "x", count: 300), doorModelOverride: String(repeating: "m", count: 300), localNotes: "  hello \n")
+        #expect(prof.name.count == ProjectProfile.nameLimit)
+        #expect(prof.doorModelOverride.count == ProjectProfile.doorModelOverrideLimit)
+        #expect(prof.localNotes == "hello")
+
+        // #2: ArcUSDC preserves sub-cent $0.005 without rounding to $0.01 and rejects European comma decimal "1,50".
+        #expect(ArcUSDC(microUnits: 5_000).plainUSDString == "0.005")
+        #expect(ArcUSDC(microUnits: 1_250_000).plainUSDString == "1.25")
+        #expect(ArcUSDC.parseUSD("1,50") == nil)
+        #expect(ArcUSDC.parseUSD("1,250.50")?.microUnits == 1_250_500_000)
+
+        // #53: WordDiff skips O(N*M) Myers diff above 2,000 words.
+        let huge = Array(repeating: "word", count: WordDiff.maxDiffWords + 1).joined(separator: " ")
+        let diff = WordDiff(original: huge, reworded: huge + " extra")
+        #expect(diff.tooLargeForDiff)
+        #expect(diff.removed.isEmpty && diff.added.isEmpty)
+
+        // #56: SurplusTurnReceipt omits "(-0%)" when list == buyer.
+        let equalReceipt = SurplusTurnReceipt(requestID: nil, servedBy: nil, providerFamily: nil, privacyLevel: nil, attempts: nil, routingDecisionMs: nil, buyerCostMicro: 1_000, listCostMicro: 1_000, adaptedParams: nil, paymentTxHash: nil, modelRequested: "m", timestamp: .now)
+        #expect(equalReceipt.savingsPercent == nil)
+
+        // #57: RelayBridgeQuote rolls seconds into minutes and hours.
+        func makeQuote(_ seconds: UInt64) throws -> RelayBridgeQuote {
+            let json = #"{"requestId":"r","originChainId":8453,"destinationChainId":1,"executionKind":"depositAddress","amountInAtomic":"0","amountInFormatted":"0","amountInSymbol":"USDC","amountInUsd":"0","amountOutFormatted":"0","amountOutSymbol":"USDC","amountOutUsd":"0","relayerFeeUsd":"0","gasFeeUsd":"0","timeEstimateSeconds":\#(seconds)}"#
+            return try JSONDecoder().decode(RelayBridgeQuote.self, from: Data(json.utf8))
+        }
+        #expect(try makeQuote(1_284).formattedETA == "~21 min")
+        #expect(try makeQuote(3_660).formattedETA == "~1 hr 1 min")
+    }
 }

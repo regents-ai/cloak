@@ -196,12 +196,13 @@ public enum ShieldedActivityExporter {
         return lines.joined(separator: "\r\n") + "\r\n"
     }
 
-    public static func exportPlainText(_ entries: [ShieldedActivityEntry], mode: ActivityRedactionMode = .redacted, chainId: UInt64? = nil, exportedAtUnix: Int64? = nil) -> String {
+    public static func exportPlainText(_ entries: [ShieldedActivityEntry], mode: ActivityRedactionMode = .redacted, chainId: UInt64? = nil, exportedAtUnix: Int64? = nil, totalEntryCount: Int? = nil) -> String {
         let sorted = sortDeterministically(entries)
+        let displayCount = totalEntryCount ?? sorted.count
         var lines = ["Regents Cloak — Shielded Wallet Activity Receipt", "Redaction: \(mode == .redacted ? "Redacted (0zk/0x identifiers shortened)" : "Full (unredacted — sensitive)")"]
         if let chainId { lines.append("Chain ID: \(chainId)") }
         if let exportedAtUnix { lines.append("Exported: \(formatISO8601UTC(exportedAtUnix))") }
-        lines.append("Entries: \(sorted.count)"); lines.append(String(repeating: "─", count: 56))
+        lines.append("Entries: \(displayCount.formatted())"); lines.append(String(repeating: "─", count: 56))
         if sorted.isEmpty { lines.append("No shielded activity recorded.") } else {
             for e in sorted {
                 let (cp, tx) = redactedFields(e, mode: mode)
@@ -212,6 +213,19 @@ public enum ShieldedActivityExporter {
             }
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    public static func topDeterministically(_ entries: [ShieldedActivityEntry], limit: Int) -> [ShieldedActivityEntry] {
+        guard limit > 0, !entries.isEmpty else { return [] }
+        if entries.count <= limit { return sortDeterministically(entries) }
+        var top: [ShieldedActivityEntry] = []
+        top.reserveCapacity(limit + 1)
+        for e in entries {
+            let idx = top.firstIndex { e.timestampUnix != $0.timestampUnix ? e.timestampUnix > $0.timestampUnix : e.id < $0.id }
+            if let idx { top.insert(e, at: idx); if top.count > limit { top.removeLast() } }
+            else if top.count < limit { top.append(e) }
+        }
+        return top
     }
 
     public static func safeCSVCell(_ value: String) -> String { rfc4180Cell(neutralizeFormulaInjection(value)) }

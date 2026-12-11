@@ -85,7 +85,7 @@ struct LocalAccessPane: View {
                     HStack(spacing: 8) {
                         if isReindexingRAG { StatusPill("Indexing", .working) }
                         else {
-                            Text("Index: \(ragStats.fileCount) files · \(ByteCountFormatter.string(fromByteCount: ragStats.databaseBytes, countStyle: .file))")
+                            Text("Index: \(ragStats.fileCount.formatted()) \(ragStats.fileCount == 1 ? "file" : "files") · \(CloakByteFormat.string(ragStats.databaseBytes))")
                                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         }
                         Spacer()
@@ -224,17 +224,29 @@ struct LocalAccessPane: View {
 
 struct ApprovedFoldersRows: View {
     @Binding var folders: [String]; let emptyText: String
+    @State private var shownLimit = 20
     var body: some View {
         if folders.isEmpty {
-            Text(emptyText).font(.caption).foregroundStyle(.secondary)
+            Text(emptyText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } else {
-            ForEach(folders, id: \.self) { path in
+            ForEach(Array(folders.prefix(shownLimit).enumerated()), id: \.offset) { _, path in
                 HStack(spacing: 8) {
                     Image(systemName: "folder").foregroundStyle(.secondary).accessibilityHidden(true)
-                    Text(abbreviateHomePath(path)).font(.callout).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Button("Remove", role: .destructive) { folders.removeAll { $0 == path } }.controlSize(.small)
+                    Text(abbreviateHomePath(path)).font(.callout).lineLimit(1).truncationMode(.middle).help(path)
+                    Spacer(minLength: 8)
+                    Button("Remove", role: .destructive) { folders.removeAll { $0 == path } }.controlSize(.small).fixedSize()
                 }
+            }
+            if folders.count > shownLimit {
+                let rem = folders.count - shownLimit
+                let step = min(20, rem)
+                HStack(spacing: 10) {
+                    Button("Show \(step.formatted()) more (\(rem.formatted()) left)") { shownLimit += 20 }
+                        .buttonStyle(.link).font(.caption).monospacedDigit()
+                    if shownLimit > 20 { Button("Show fewer") { shownLimit = 20 }.buttonStyle(.link).font(.caption) }
+                }
+            } else if folders.count > 20 && shownLimit > 20 {
+                Button("Show fewer") { shownLimit = 20 }.buttonStyle(.link).font(.caption)
             }
         }
     }

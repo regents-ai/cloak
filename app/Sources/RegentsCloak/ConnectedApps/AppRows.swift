@@ -147,55 +147,90 @@ struct AppRow: View {
 }
 
 struct AppPolicySheet: View {
+    private static let presetThinkingBudgets = [-1, 0, 512, 2048, 8192]
     let app: AgentApp; let door: Door; let settings: AppSettings; let spendSummary: AppSpendSummary; let onClose: () -> Void
+    private let initialProjectID: UUID?
     @State private var localOnlyEdit: Bool?; @State private var leanLocalMode: Bool; @State private var thinkingBudget: Int; @State private var repetitionGuard: Bool
     @State private var selectedRoute: Door.MacRoute?; @State private var modelOverride: String; @State private var allowedAlternatives: Set<Door.MacRoute>
     @State private var dailyLimitUSD: String; @State private var monthlyLimitUSD: String; @State private var perRequestLimitUSD: String
-    @State private var projectID: UUID?; @State private var isPaused: Bool
+    @State private var projectID: UUID?; @State private var isPaused: Bool; @State private var saveError: String?
 
     init(app: AgentApp, door: Door, settings: AppSettings, spendSummary: AppSpendSummary, onClose: @escaping () -> Void) {
         self.app = app; self.door = door; self.settings = settings; self.spendSummary = spendSummary; self.onClose = onClose
+        let validProjectID = app.policy.projectID.flatMap { id in settings.projectProfiles.contains(where: { $0.id == id }) ? id : nil }
+        self.initialProjectID = validProjectID
         _selectedRoute = State(initialValue: app.policy.route); _leanLocalMode = State(initialValue: app.policy.leanLocalMode)
         _thinkingBudget = State(initialValue: app.policy.thinkingBudgetTokens ?? -1); _repetitionGuard = State(initialValue: app.policy.repetitionGuardEnabled)
         _modelOverride = State(initialValue: app.policy.modelOverride ?? ""); _allowedAlternatives = State(initialValue: Set(app.policy.allowedAlternatives))
-        _dailyLimitUSD = State(initialValue: app.policy.dailyLimitMicroUSD.map(Self.plainUSDString) ?? "")
-        _monthlyLimitUSD = State(initialValue: app.policy.monthlyLimitMicroUSD.map(Self.plainUSDString) ?? "")
-        _perRequestLimitUSD = State(initialValue: app.policy.perRequestLimitMicroUSD.map(Self.plainUSDString) ?? "")
-        _projectID = State(initialValue: app.policy.projectID); _isPaused = State(initialValue: app.policy.isPaused)
+        _dailyLimitUSD = State(initialValue: app.policy.dailyLimitMicroUSD.map { ArcUSDC(microUnits: $0).plainUSDString } ?? "")
+        _monthlyLimitUSD = State(initialValue: app.policy.monthlyLimitMicroUSD.map { ArcUSDC(microUnits: $0).plainUSDString } ?? "")
+        _perRequestLimitUSD = State(initialValue: app.policy.perRequestLimitMicroUSD.map { ArcUSDC(microUnits: $0).plainUSDString } ?? "")
+        _projectID = State(initialValue: validProjectID); _isPaused = State(initialValue: app.policy.isPaused)
     }
 
-    private static func plainUSDString(_ microUSD: UInt64) -> String { String(format: "%.2f", Double(microUSD) / 1_000_000.0) }
     private static func parseLimit(_ raw: String) -> UInt64? { let t = raw.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? nil : ArcUSDC.parseUSD(t)?.microUnits }
     private static func isValidLimit(_ raw: String) -> Bool { raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parseLimit(raw) != nil }
+    private static func periodAmountLine(spent: UInt64, limit: UInt64?, pending: UInt64) -> String {
+        let base = ArcUSDC(microUnits: spent).formattedUSD + (limit.map { " of \(ArcUSDC(microUnits: $0).formattedUSD)" } ?? "")
+        return pending > 0 ? "\(base) · \(ArcUSDC(microUnits: pending).formattedUSD) pending" : base
+    }
+    private var isLocalOnly: Bool { localOnlyEdit ?? app.policy.localOnly }
     private var allowedRoutes: [Door.MacRoute] { Door.MacRoute.allCases.filter { AppSettings.doorRouteRefusal(for: $0, in: .standard) == nil } }
     private var effectiveRoute: Door.MacRoute { selectedRoute ?? settings.doorPayment.macRoute }
+    private var orderedAlternatives: [Door.MacRoute] { Door.MacRoute.allCases.filter { allowedAlternatives.contains($0) && $0 != effectiveRoute } }
     private var parsedDaily: UInt64? { Self.parseLimit(dailyLimitUSD) }; private var parsedMonthly: UInt64? { Self.parseLimit(monthlyLimitUSD) }
     private var parsedPerRequest: UInt64? { Self.parseLimit(perRequestLimitUSD) }
     private var limitsValid: Bool { Self.isValidLimit(dailyLimitUSD) && Self.isValidLimit(monthlyLimitUSD) && Self.isValidLimit(perRequestLimitUSD) }
+    private var hasUnsavedChanges: Bool {
+        let origDaily = app.policy.dailyLimitMicroUSD.map { ArcUSDC(microUnits: $0).plainUSDString } ?? ""
+        let origMonthly = app.policy.monthlyLimitMicroUSD.map { ArcUSDC(microUnits: $0).plainUSDString } ?? ""
+        let origPerReq = app.policy.perRequestLimitMicroUSD.map { ArcUSDC(microUnits: $0).plainUSDString } ?? ""
+        let origAlts = Door.MacRoute.allCases.filter { app.policy.allowedAlternatives.contains($0) && $0 != effectiveRoute }
+        return isLocalOnly != app.policy.localOnly
+            || leanLocalMode != app.policy.leanLocalMode
+            || thinkingBudget != (app.policy.thinkingBudgetTokens ?? -1)
+            || repetitionGuard != app.policy.repetitionGuardEnabled
+            || selectedRoute != app.policy.route
+            || modelOverride.trimmingCharacters(in: .whitespacesAndNewlines) != (app.policy.modelOverride ?? "")
+            || orderedAlternatives != origAlts
+            || dailyLimitUSD != origDaily || monthlyLimitUSD != origMonthly || perRequestLimitUSD != origPerReq
+            || projectID != initialProjectID || isPaused != app.policy.isPaused
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) { Text(app.name).font(.headline); Text("Rules for requests this app sends through Cloak.").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(app.name).font(.headline).lineLimit(2).fixedSize(horizontal: false, vertical: true).help(app.name)
+                    Text("Rules for requests this app sends through Cloak.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
             }.padding(.horizontal, 18).padding(.vertical, 14)
             Divider()
+            if let saveError {
+                InlineNoticeBanner(saveError, tone: .blocked) { self.saveError = nil }
+                    .padding(.horizontal, 18).padding(.top, 12)
+            }
             Form {
                 Section("Destination") {
-                    Toggle("Only use Local", isOn: Binding(get: { localOnlyEdit ?? app.policy.localOnly }, set: { localOnlyEdit = $0 })).tip("Forces this app to stay strictly on local models and never touch cloud routes.")
+                    Toggle("Only use Local", isOn: Binding(get: { isLocalOnly }, set: { localOnlyEdit = $0 })).tip("Forces this app to stay strictly on local models and never touch cloud routes.")
                     Toggle("Lean local tools", isOn: $leanLocalMode).tip("Trims bloated tool catalogs to core coding tools (Bash, Read, Edit, Write, Glob/Grep & Context MCP) on local routes.")
-                    Picker("Thinking budget", selection: $thinkingBudget) { Text("Auto").tag(-1); Text("Off").tag(0); Text("512 tok").tag(512); Text("2K tok").tag(2048); Text("8K tok").tag(8192) }.tip("Caps reasoning tokens on local routes (or override per request with X-Cloak-Thinking-Budget).")
+                    Picker("Thinking budget", selection: $thinkingBudget) {
+                        Text("Auto").tag(-1); Text("Off").tag(0); Text("512 tok").tag(512); Text("2K tok").tag(2048); Text("8K tok").tag(8192)
+                        if !Self.presetThinkingBudgets.contains(thinkingBudget) { Text("Custom (\(thinkingBudget.formatted()) tok)").tag(thinkingBudget) }
+                    }.tip("Caps reasoning tokens on local routes (or override per request with X-Cloak-Thinking-Budget).")
                     Toggle("Repetition guard", isOn: $repetitionGuard).tip("Detects and cuts degenerate repetition loops on local completions before returning to the app.")
                     Picker("Run with", selection: $selectedRoute) {
                         Text("Default for all apps (\(settings.doorPayment.shortTitle))").tag(Door.MacRoute?.none); Divider()
                         ForEach(allowedRoutes) { Text($0.title).tag(Door.MacRoute?.some($0)) }
-                    }
+                        if let selectedRoute, !allowedRoutes.contains(selectedRoute) { Text("\(selectedRoute.title) (unavailable)").tag(Door.MacRoute?.some(selectedRoute)) }
+                    }.disabled(isLocalOnly).opacity(isLocalOnly ? 0.55 : 1)
                     LabeledContent("Model override") { TextField("Model override", text: $modelOverride, prompt: Text("Auto (app's choice or default)")).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 240) }
                     let candidateAlts = allowedRoutes.filter { $0 != effectiveRoute }
                     if !candidateAlts.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Backup routes").font(.callout)
-                            Text("Used only if the main route is down before sending. Never gets past secret blocks or spending limits.").font(.caption).foregroundStyle(.secondary)
+                            Text("Used only if the main route is down before sending. Never gets past secret blocks or spending limits.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             TMFlowLayout(spacing: 6) {
                                 ForEach(candidateAlts) { alt in
                                     let on = allowedAlternatives.contains(alt)
@@ -207,45 +242,76 @@ struct AppPolicySheet: View {
                                     }.buttonStyle(.plain).fixedSize().accessibilityAddTraits(on ? .isSelected : [])
                                 }
                             }
-                        }
+                        }.disabled(isLocalOnly).opacity(isLocalOnly ? 0.55 : 1)
+                    }
+                    if isLocalOnly {
+                        Text("Disabled while Only use Local is on.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Section("Spending Limits") {
-                    LabeledContent("Today") { Text(SpendSnapshot.formatTodayLine(spentMicroUSD: spendSummary.spentTodayMicroUSD, limitMicroUSD: parsedDaily, pendingMicroUSD: spendSummary.reservedMicroUSD)).font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
-                    LabeledContent("This month") { Text(SpendSnapshot.formatMonthLine(spentMicroUSD: spendSummary.spentThisMonthMicroUSD, limitMicroUSD: parsedMonthly, pendingMicroUSD: spendSummary.reservedThisMonthMicroUSD)).font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
-                    limitField("Daily limit", label: "Daily limit", text: $dailyLimitUSD); limitField("Monthly limit", label: "Monthly limit", text: $monthlyLimitUSD); limitField("Per request", label: "Per-request limit", text: $perRequestLimitUSD)
-                    Text("Always applies to cloud routes paid from a wallet (Venice on Base, Boundless on Tempo, Anon Inference). Local is free; NEAR AI bills your NEAR AI key.").font(.caption).foregroundStyle(.secondary)
+                    LabeledContent("Today") { Text(Self.periodAmountLine(spent: spendSummary.spentTodayMicroUSD, limit: parsedDaily, pending: spendSummary.reservedMicroUSD)).font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
+                    LabeledContent("This month") { Text(Self.periodAmountLine(spent: spendSummary.spentThisMonthMicroUSD, limit: parsedMonthly, pending: spendSummary.reservedThisMonthMicroUSD)).font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
+                    Group {
+                        limitField("Daily limit", label: "Daily limit", text: $dailyLimitUSD)
+                        limitField("Monthly limit", label: "Monthly limit", text: $monthlyLimitUSD)
+                        limitField("Per request", label: "Per-request limit", text: $perRequestLimitUSD)
+                    }.disabled(isLocalOnly).opacity(isLocalOnly ? 0.55 : 1)
+                    Text(isLocalOnly
+                         ? "Disabled while Only use Local is on."
+                         : "Always applies to cloud routes paid from a wallet (Venice on Base, Boundless on Tempo, Anon Inference). Local is free; NEAR AI bills your NEAR AI key.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Section("Options") {
                     Picker("Project", selection: $projectID) { Text("Active project").tag(UUID?.none); ForEach(settings.projectProfiles) { Text($0.name).tag(UUID?.some($0.id)) } }
                     Toggle(isOn: $isPaused) {
-                        VStack(alignment: .leading, spacing: 2) { Text("Pause app"); Text("Blocks new requests from \(app.name) and cancels queued ones. Other apps and Local chat keep working.").font(.caption).foregroundStyle(.secondary) }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Pause app")
+                            Text("Blocks new requests from \(app.name) and cancels queued ones. Other apps and Local chat keep working.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }.formStyle(.grouped)
             Divider()
             HStack {
-                Button("Cancel", role: .cancel, action: onClose).keyboardShortcut(.cancelAction); Spacer()
+                Button("Cancel", role: .cancel, action: onClose).keyboardShortcut(.cancelAction).fixedSize(); Spacer()
                 Button("Save") {
-                    let orderedAlts = Door.MacRoute.allCases.filter { allowedAlternatives.contains($0) && $0 != effectiveRoute }
-                    door.updateAppPolicy(app.id) { policy in
+                    saveError = nil
+                    let orderedAlts = orderedAlternatives
+                    let saved = door.updateAppPolicy(app.id) { policy in
                         if let localOnlyEdit { policy.localOnly = localOnlyEdit }
                         policy.leanLocalMode = leanLocalMode; policy.thinkingBudgetTokens = thinkingBudget < 0 ? nil : thinkingBudget; policy.repetitionGuardEnabled = repetitionGuard
                         policy.route = selectedRoute; policy.modelOverride = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines); policy.allowedAlternatives = orderedAlts
                         policy.dailyLimitMicroUSD = parsedDaily; policy.monthlyLimitMicroUSD = parsedMonthly; policy.perRequestLimitMicroUSD = parsedPerRequest
                         policy.projectID = projectID; policy.isPaused = isPaused
                     }
+                    guard saved else { saveError = door.problem ?? "Could not save rules."; return }
                     onClose()
-                }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(!limitsValid)
+                }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(!limitsValid).fixedSize()
                     .tip(!limitsValid ? "Enter valid USD dollar amounts (e.g. 5.00) or leave blank for global limits." : "Save per-app route and spending policy.")
             }.padding(.horizontal, 18).padding(.vertical, 12)
-        }.frame(minWidth: 480, idealWidth: 520, minHeight: 500, idealHeight: 580)
+        }
+        .frame(minWidth: 340, idealWidth: 520, minHeight: 440, idealHeight: 580)
+        .dismissOnSheetRequest(onClose)
+        .modalEditingGuard(hasUnsavedChanges)
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         .environment(\.layoutDirection, BreakUIStore.shared.layoutDirection)
         #endif
     }
 
     private func limitField(_ title: String, label: String, text: Binding<String>) -> some View {
-        LabeledContent(title) { HStack(spacing: 4) { Text("$").foregroundStyle(.secondary); TextField(label, text: text, prompt: Text("Same as global")).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(width: 120) } }
+        let valid = Self.isValidLimit(text.wrappedValue)
+        return VStack(alignment: .leading, spacing: 3) {
+            LabeledContent(title) {
+                HStack(spacing: 4) {
+                    Text("$").foregroundStyle(.secondary)
+                    TextField(label, text: text, prompt: Text("Same as global")).labelsHidden().textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced()).frame(minWidth: 120, maxWidth: 180)
+                }
+            }
+            if !valid {
+                Text("Enter a valid USD amount using a decimal point (e.g. 5.00), or leave blank.")
+                    .font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }

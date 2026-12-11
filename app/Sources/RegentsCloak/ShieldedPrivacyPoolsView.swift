@@ -36,10 +36,16 @@ struct ShieldedAnonFundsTermsGateView: View {
                 if !readOnly {
                     Section("Sign Locally") {
                         toggles
-                        HStack(spacing: 10) {
-                            Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Sign & Continue") { onAccept?() }.buttonStyle(.cloakProminent).disabled(!canSign)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) {
+                                Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary).fixedSize()
+                                Spacer(minLength: 8)
+                                Button("Sign & Continue") { onAccept?() }.buttonStyle(.cloakProminent).disabled(!canSign).fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                HStack { Spacer(minLength: 0); Button("Sign & Continue") { onAccept?() }.buttonStyle(.cloakProminent).disabled(!canSign).fixedSize() }
+                            }
                         }
                     }
                 }
@@ -52,41 +58,58 @@ struct ShieldedAnonFundsTermsGateView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         Label("Beta Warning & Terms", systemImage: "exclamationmark.triangle").font(.subheadline.weight(.semibold))
                         bulletList
+                        if !readOnly {
+                            Divider().padding(.vertical, 2)
+                            VStack(alignment: .leading, spacing: 10) { toggles }
+                        }
                     }.padding(.horizontal, 22).padding(.vertical, 16)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).textSelection(.enabled)
                 Divider()
                 if readOnly {
-                    HStack {
-                        Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Done") { onClose?() }.keyboardShortcut(.defaultAction)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary).fixedSize()
+                            Spacer(minLength: 8)
+                            Button("Done") { onClose?() }.keyboardShortcut(.cancelAction).fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            HStack { Spacer(minLength: 0); Button("Done") { onClose?() }.keyboardShortcut(.cancelAction).fixedSize() }
+                        }
                     }.padding(.horizontal, 22).padding(.vertical, 14)
                 } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        toggles
+                    ViewThatFits(in: .horizontal) {
                         HStack(spacing: 10) {
-                            Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            if let onClose { Button("Cancel", action: onClose).keyboardShortcut(.cancelAction) }
-                            Button("Sign & Continue") { onAccept?() }.buttonStyle(.cloakProminent).disabled(!canSign).keyboardShortcut(.defaultAction)
-                        }.padding(.top, 4)
+                            Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary).fixedSize()
+                            Spacer(minLength: 8)
+                            if let onClose { Button("Cancel", action: onClose).keyboardShortcut(.cancelAction).fixedSize() }
+                            Button("Sign & Continue") { onAccept?() }.buttonStyle(.cloakProminent).disabled(!canSign).keyboardShortcut(.defaultAction).fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Stored on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 10) {
+                                Spacer(minLength: 0)
+                                if let onClose { Button("Cancel", action: onClose).keyboardShortcut(.cancelAction).fixedSize() }
+                                Button("Sign & Continue") { onAccept?() }.buttonStyle(.cloakProminent).disabled(!canSign).keyboardShortcut(.defaultAction).fixedSize()
+                            }
+                        }
                     }.padding(.horizontal, 22).padding(.vertical, 14)
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity).onExitCommand { if readOnly { onClose?() } }
         }
     }
 
     private var headerRow: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "exclamationmark.shield").font(.title2).foregroundStyle(.orange).accessibilityHidden(true)
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.shield").font(.title2).foregroundStyle(.orange).padding(.top, 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text("Cloak Private Funds Wallet Beta Terms").font(.headline)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Cloak Private Funds Wallet Beta Terms").font(.headline).fixedSize(horizontal: false, vertical: true)
                     ShieldedWalletPill(words: "Beta", color: .orange)
                 }
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
     }
 
@@ -343,7 +366,7 @@ struct ShieldedPrivacyPoolsTabView: View {
     }
 
     @ViewBuilder private func runtimePackBanner(pack: Manifest.RuntimePack, state: RuntimePackManager.PackState, manager: RuntimePackManager) -> some View {
-        let sizeText = ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file)
+        let sizeText = CloakByteFormat.string(pack.archiveSize)
         let isStale: Bool = if case .stalePin = state { true } else { false }
         let isReadyPendingEngine = state.isReady
         let waitingReason: String = wallet.syncs > 0
@@ -385,7 +408,7 @@ struct ShieldedPrivacyPoolsTabView: View {
             if case .downloading(let done, let total) = state, total > 0 {
                 HStack(spacing: 8) {
                     ProgressView(value: Double(done), total: Double(total)).controlSize(.small).accessibilityLabel("Download")
-                    Text("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("\(CloakByteFormat.string(done)) / \(CloakByteFormat.string(total))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 }
             } else if case .extracting = state {
                 HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Verifying SHA-256 and unpacking…").font(.caption).foregroundStyle(.secondary) }
@@ -484,6 +507,7 @@ private struct PrivacyPoolsOperationSheet: View {
     @State private var amountText = ""
     @State private var recipient = ""
     @State private var resolvedEnsNote: String?
+    @State private var ephemeralRecipientAddress: String?
     @State private var ragequitAck = false
     @State private var privacyRiskAck = false
     @State private var allocatingFresh = false
@@ -513,148 +537,184 @@ private struct PrivacyPoolsOperationSheet: View {
     }
 
     var body: some View {
-        ActionSheetChrome(title: "Privacy Pools · \(kind.title)", width: 520) {
-            VStack(alignment: .leading, spacing: 14) {
-                if let executed {
-                    Label("Submitted via isolated Tor circuit", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.headline)
-                    LabeledContent("Transaction") { ShieldedWalletAddress(address: executed.txHash, sensitive: false) }
-                    LabeledContent("Status") { Text(PrivacyPoolsStatusLabel.display(executed.status)).foregroundStyle(.secondary) }
-                    LabeledContent("Tor circuit scope") { Text(executed.torCircuitScope).font(.caption.monospaced()).foregroundStyle(.secondary) }
-                } else if let plan {
-                    LabeledContent("Route") { Text(plan.routeLabel) }
-                    LabeledContent("Amount") { Text("\(plan.amountDecimal) \(plan.assetSymbol)").monospacedDigit() }
-                    if let r = plan.recipient, !r.isEmpty { LabeledContent("Recipient") { ShieldedWalletAddress(address: r, sensitive: false) } }
-                    if let ens = resolvedEnsNote { LabeledContent("Resolved ENS") { Text(ens).font(.caption).foregroundStyle(.secondary) } }
-                    LabeledContent("Pinned processor") { ShieldedWalletAddress(address: plan.processorAddress, sensitive: false) }
-                    LabeledContent("Estimated fee") { Text("\(plan.feeDecimal) \(plan.feeSymbol)").monospacedDigit().foregroundStyle(.secondary) }
-                    LabeledContent("Plan fingerprint") { Text(ShieldedWalletAddress.short(plan.planSha256)).font(.caption.monospaced()).foregroundStyle(.secondary).tip(plan.planSha256) }
-                    LabeledContent("Tor scope") { Text(plan.torCircuitScope).font(.caption.monospaced()).foregroundStyle(.secondary) }
-                    let rem = max(0, plan.expiresAtUnix - nowUnix)
-                    LabeledContent("Expires") {
-                        Text(rem == 0 ? "Expired — refresh quote below" : (rem >= 60 ? "In \(rem / 60)m \(rem % 60)s" : "In \(rem)s"))
-                            .monospacedDigit().foregroundStyle(rem == 0 ? .red : .secondary)
-                    }
-                    Text(plan.privacyImpactSummary).font(.caption).foregroundStyle(plan.requiresRagequitAck ? .orange : .secondary).fixedSize(horizontal: false, vertical: true)
-                    if plan.requiresRagequitAck {
-                        Toggle("I understand Ragequit publicly links this exit to my original deposit address.", isOn: $ragequitAck).toggleStyle(.checkbox).font(.callout)
-                    }
-                    if executing {
-                        let stepText: String = switch step {
-                        case .sending: "Broadcasting over fresh Tor circuit…"
-                        case .confirming: "Waiting for on-chain confirmation…"
-                        default: "Generating local Groth16 proof…"
+        ActionSheetChrome(title: "Privacy Pools · \(kind.title)", width: 520, minWidth: 340, onDismissRequest: { if !executing && !preparing && !allocatingFresh { dismiss() } }) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let executed {
+                        Label("Submitted via isolated Tor circuit", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.headline)
+                        LabeledContent("Transaction") { ShieldedWalletAddress(address: executed.txHash, sensitive: false) }
+                        LabeledContent("Status") { Text(PrivacyPoolsStatusLabel.display(executed.status)).foregroundStyle(.secondary) }
+                        LabeledContent("Tor circuit scope") { Text(executed.torCircuitScope).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(executed.torCircuitScope) }
+                    } else if let plan {
+                        LabeledContent("Route") { Text(plan.routeLabel).lineLimit(1).truncationMode(.middle).help(plan.routeLabel) }
+                        LabeledContent("Amount") { Text("\(ShieldedDecimalParser.formattedDisplay(plan.amountDecimal)) \(plan.assetSymbol)").monospacedDigit() }
+                        if let r = plan.recipient, !r.isEmpty { LabeledContent("Recipient") { ShieldedWalletAddress(address: r, sensitive: false, wrappedFull: true) } }
+                        if let ens = resolvedEnsNote { LabeledContent("Resolved ENS") { Text(ens).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(ens) } }
+                        LabeledContent("Pinned processor") { ShieldedWalletAddress(address: plan.processorAddress, sensitive: false) }
+                        LabeledContent("Estimated fee") { Text("\(ShieldedDecimalParser.formattedDisplay(plan.feeDecimal)) \(plan.feeSymbol)").monospacedDigit().foregroundStyle(.secondary) }
+                        LabeledContent("Plan fingerprint") { Text(ShieldedWalletAddress.short(plan.planSha256)).font(.caption.monospaced()).foregroundStyle(.secondary).tip(plan.planSha256) }
+                        LabeledContent("Tor scope") { Text(plan.torCircuitScope).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(plan.torCircuitScope) }
+                        let rem = max(0, plan.expiresAtUnix - nowUnix)
+                        let remText = Self.formatExpiry(rem)
+                        LabeledContent("Expires") {
+                            Text(remText)
+                                .monospacedDigit().foregroundStyle(rem == 0 ? .red : .secondary)
                         }
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(stepText).font(.callout).foregroundStyle(.secondary)
+                        Text(plan.privacyImpactSummary).font(.caption).foregroundStyle(plan.requiresRagequitAck ? .orange : .secondary).fixedSize(horizontal: false, vertical: true)
+                        if plan.requiresRagequitAck {
+                            Toggle(isOn: $ragequitAck) {
+                                Text("I understand Ragequit publicly links this exit to my original deposit address.")
+                                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                            }.toggleStyle(.checkbox).disabled(executing)
                         }
-                    }
-                } else {
-                    if kind != .ragequitPublicExit {
-                        let sym = selectedRoute?.displaySymbol ?? "ETH"
-                        LabeledContent("Asset route") {
-                            Picker("Asset route", selection: $selectedRouteId) { ForEach(state.routes) { Text($0.routeTitle).tag($0.id) } }
-                                .pickerStyle(.menu).labelsHidden().fixedSize().disabled(presetNote != nil)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Amount (\(sym))").font(.caption).foregroundStyle(.secondary)
+                        if executing {
+                            let stepText: String = switch step {
+                            case .sending: "Broadcasting over fresh Tor circuit…"
+                            case .confirming: "Waiting for on-chain confirmation…"
+                            default: "Generating local Groth16 proof…"
+                            }
                             HStack(spacing: 8) {
-                                TextField("", text: $amountText, prompt: Text(sym == "ETH" ? "0.01" : "5.00")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder)
-                                if kind != .deposit, let noteAmt = presetNote?.amountDecimal ?? state.spendableByAsset[sym] {
-                                    Button("Note") { amountText = noteAmt }.controlSize(.small).tip("Fill available balance (relayer fee is deducted from the note).")
+                                ProgressView().controlSize(.small)
+                                Text(stepText).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    } else {
+                        if kind != .ragequitPublicExit {
+                            if state.routes.isEmpty {
+                                Label("No asset routes are available for Privacy Pools v2 on \(wallet.network.title).", systemImage: "exclamationmark.triangle")
+                                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                let sym = selectedRoute?.displaySymbol ?? "ETH"
+                                LabeledContent("Asset route") {
+                                    Picker("Asset route", selection: $selectedRouteId) { ForEach(state.routes) { Text($0.routeTitle).tag($0.id) } }
+                                        .pickerStyle(.menu).labelsHidden().fixedSize().disabled(presetNote != nil || preparing)
                                 }
-                            }
-                        }
-                        if kind == .deposit {
-                            if let pub = publicBalanceText(for: sym) {
-                                Text("Public balance: \(pub)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            if state.keystoreRegistered == false {
-                                Text("First deposit automatically registers your on-chain Keystore auth policy & viewing key.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }
-                        } else if let note = presetNote {
-                            Text("Spending note \(note.commitmentPrefix) (\(note.amountDecimal) \(note.assetSymbol); relayer fee deducted from note).").font(.caption).foregroundStyle(.secondary)
-                        } else if let spend = state.spendableByAsset[sym] {
-                            Text("Spendable: \(spend) \(sym) (relayer fee deducted from selected note).").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                        }
-                    } else if let note = activeRagequitNote {
-                        if eligibleRagequitNotes.count > 1 {
-                            Picker("Note to exit", selection: $selectedNoteCommitment) {
-                                ForEach(eligibleRagequitNotes) { n in Text("\(n.amountDecimal) \(n.assetSymbol) (\(n.commitmentPrefix)) · \(n.status.label)").tag(n.commitment) }
-                            }
-                        } else {
-                            Text("Exiting note \(note.amountDecimal) \(note.assetSymbol) (\(note.commitmentPrefix)).").font(.callout)
-                        }
-                        Text(PrivacyPoolsDisclosure.ragequitPrivacyWarning).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if kind == .relayedWithdraw || kind == .privateTransfer {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Destination address").font(.caption).foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                TextField("", text: $recipient, prompt: Text("0x… or name.eth")).labelsHidden().font(.callout.monospaced()).textFieldStyle(.roundedBorder)
-                                if kind == .relayedWithdraw {
-                                    Button(allocatingFresh ? "Deriving…" : "Fresh address") {
-                                        allocatingFresh = true
-                                        Task {
-                                            defer { allocatingFresh = false }
-                                            do { let eph = try await wallet.allocateEphemeralRecipient(purpose: "ppv2_withdraw"); recipient = eph.address; resolvedEnsNote = "One-time ephemeral #\(eph.addressIndex)" }
-                                            catch { errorMessage = ShieldedWallet.message(for: error) }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Amount (\(sym))").font(.caption).foregroundStyle(.secondary)
+                                    HStack(spacing: 8) {
+                                        TextField("", text: $amountText, prompt: Text(sym == "ETH" ? "0.01" : "5.00")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder).disabled(preparing)
+                                        if kind != .deposit, let noteAmt = presetNote?.amountDecimal ?? state.spendableByAsset[sym] {
+                                            Button("Note") { amountText = noteAmt }.controlSize(.small).fixedSize().disabled(preparing).tip("Fill available balance (relayer fee is deducted from the note).")
                                         }
-                                    }.controlSize(.small).disabled(allocatingFresh).tip("Derive a never-reused one-time ephemeral address disjoint from your deposit EOA.")
+                                    }
+                                }
+                                if kind == .deposit {
+                                    if let pub = publicBalanceText(for: sym) {
+                                        Text("Public balance: \(pub)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                    }
+                                    if state.keystoreRegistered == false {
+                                        Text("First deposit automatically registers your on-chain Keystore auth policy & viewing key.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } else if let note = presetNote {
+                                    Text("Spending note \(note.commitmentPrefix) (\(ShieldedDecimalParser.formattedDisplay(note.amountDecimal)) \(note.assetSymbol); relayer fee deducted from note).")
+                                        .font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                } else if let spend = state.spendableByAsset[sym] {
+                                    Text("Spendable: \(ShieldedDecimalParser.formattedDisplay(spend)) \(sym) (relayer fee deducted from selected note).")
+                                        .font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
+                        } else if let note = activeRagequitNote {
+                            if eligibleRagequitNotes.count > 1 {
+                                let visibleNotes: [PrivacyPoolsNoteView] = {
+                                    var list = Array(eligibleRagequitNotes.prefix(50))
+                                    if !list.contains(where: { $0.commitment == note.commitment }) { list.append(note) }
+                                    return list
+                                }()
+                                Picker("Note to exit", selection: $selectedNoteCommitment) {
+                                    ForEach(visibleNotes) { n in Text("\(ShieldedDecimalParser.formattedDisplay(n.amountDecimal)) \(n.assetSymbol) (\(n.commitmentPrefix)) · \(n.status.label)").tag(n.commitment) }
+                                }.disabled(preparing)
+                            } else {
+                                Text("Exiting note \(ShieldedDecimalParser.formattedDisplay(note.amountDecimal)) \(note.assetSymbol) (\(note.commitmentPrefix)).")
+                                    .font(.callout).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                            }
+                            Text(PrivacyPoolsDisclosure.ragequitPrivacyWarning).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Label("No eligible notes are available for public Ragequit exit on \(wallet.network.title).", systemImage: "info.circle")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
-                        let sym = selectedRoute?.displaySymbol ?? "ETH"
-                        if let pendingAmt = state.pendingByAsset[sym], !pendingAmt.isEmpty {
-                            Label("ASP screening pending: \(pendingAmt) \(sym) (not spendable until Sync ASP clears; Ragequit remains available).", systemImage: "clock")
-                                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        let hasOperationalTarget = kind == .ragequitPublicExit ? (activeRagequitNote != nil) : !state.routes.isEmpty
+                        if hasOperationalTarget, kind == .relayedWithdraw || kind == .privateTransfer {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Destination address").font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    TextField("", text: $recipient, prompt: Text("0x… or name.eth")).labelsHidden().font(.callout.monospaced()).textFieldStyle(.roundedBorder).disabled(preparing || allocatingFresh)
+                                    if kind == .relayedWithdraw {
+                                        Button(allocatingFresh ? "Deriving…" : "Fresh address") {
+                                            allocatingFresh = true
+                                            Task {
+                                                defer { allocatingFresh = false }
+                                                do {
+                                                    let eph = try await wallet.allocateEphemeralRecipient(purpose: "ppv2_withdraw")
+                                                    ephemeralRecipientAddress = eph.address
+                                                    recipient = eph.address
+                                                    resolvedEnsNote = "One-time ephemeral #\(eph.addressIndex.formatted())"
+                                                } catch { errorMessage = ShieldedWallet.message(for: error) }
+                                            }
+                                        }.controlSize(.small).fixedSize().disabled(allocatingFresh || preparing).tip("Derive a never-reused one-time ephemeral address disjoint from your deposit EOA.")
+                                    }
+                                }
+                            }
+                            let sym = selectedRoute?.displaySymbol ?? "ETH"
+                            if let pendingAmt = state.pendingByAsset[sym], !pendingAmt.isEmpty {
+                                Label("ASP screening pending: \(ShieldedDecimalParser.formattedDisplay(pendingAmt)) \(sym) (not spendable until Sync ASP clears; Ragequit remains available).", systemImage: "clock")
+                                    .font(.caption).monospacedDigit().foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        if hasOperationalTarget {
+                            let report = currentPrivacyReport
+                            ShieldedPrivacyChecksCard(report: report, onSelectAmount: (kind == .ragequitPublicExit || preparing) ? nil : { amountText = $0 })
+                            if report.requiresExplicitAck && kind != .ragequitPublicExit {
+                                Toggle(isOn: $privacyRiskAck) {
+                                    Text("I understand this exit has high on-chain linkability risk and still want to proceed.")
+                                        .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                                }.toggleStyle(.checkbox).disabled(preparing)
+                            }
                         }
                     }
-                    let report = currentPrivacyReport
-                    ShieldedPrivacyChecksCard(report: report, onSelectAmount: kind == .ragequitPublicExit ? nil : { amountText = $0 })
-                    if report.requiresExplicitAck && kind != .ragequitPublicExit {
-                        Toggle("I understand this exit has high on-chain linkability risk and still want to proceed.", isOn: $privacyRiskAck)
-                            .font(.caption).foregroundStyle(.orange).toggleStyle(.checkbox)
-                    }
-                }
-                if let errorMessage { ShieldedWalletProblemText(message: errorMessage) }
-            }.padding(20)
+                    if let errorMessage { ShieldedWalletProblemText(message: errorMessage) }
+                }.padding(20)
+            }.frame(maxHeight: 520)
         } footer: {
             if let _ = executed {
-                Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).fixedSize()
             } else if let plan {
                 let isExpired = nowUnix >= plan.expiresAtUnix
-                Button("Back") { self.plan = nil; ragequitAck = false; errorMessage = nil }.disabled(executing || preparing)
+                Button("Back") { self.plan = nil; ragequitAck = false; errorMessage = nil }.disabled(executing || preparing).fixedSize()
                 Spacer()
-                Button("Cancel") { dismiss() }.disabled(executing || preparing)
+                Button("Cancel") { dismiss() }.disabled(executing || preparing).fixedSize()
                 if isExpired {
                     Button(preparing ? "Refreshing…" : "Refresh quote") { Task { await runPrepare() } }
-                        .buttonStyle(.cloakProminent).disabled(!wallet.online || preparing)
+                        .buttonStyle(.cloakProminent).disabled(!wallet.online || preparing).fixedSize()
                 } else {
                     Button(kind == .ragequitPublicExit ? "Confirm Ragequit" : "Confirm & Send") { Task { await runExecute(plan) } }
                         .buttonStyle(.cloakProminent).tint(kind == .ragequitPublicExit ? .red : .accentColor)
-                        .disabled(!wallet.online || executing || (plan.requiresRagequitAck && !ragequitAck))
+                        .disabled(!wallet.online || executing || (plan.requiresRagequitAck && !ragequitAck)).fixedSize()
                 }
             } else {
                 if preparing {
                     ProgressView().controlSize(.small)
-                    Text("Fetching quote over isolated Tor circuit…").font(.caption).foregroundStyle(.secondary)
+                    Text("Fetching quote over isolated Tor circuit…").font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
                 }
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(preparing)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(preparing || allocatingFresh).fixedSize()
                 Button(preparing ? "Quoting…" : "Review quote") { Task { await runPrepare() } }
-                    .buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
+                    .buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).fixedSize()
                     .disabled(!wallet.online || preparing || allocatingFresh
+                        || (kind == .ragequitPublicExit && activeRagequitNote == nil)
+                        || (kind != .ragequitPublicExit && selectedRoute == nil)
                         || (kind != .ragequitPublicExit && amountText.trimmingCharacters(in: .whitespaces).isEmpty)
                         || ((kind == .relayedWithdraw || kind == .privateTransfer) && recipient.trimmingCharacters(in: .whitespaces).isEmpty)
                         || (kind != .ragequitPublicExit && currentPrivacyReport.requiresExplicitAck && !privacyRiskAck))
             }
         }
-        .modalEditingGuard(executing || preparing)
+        .modalEditingGuard(executing || preparing || allocatingFresh)
         .onChange(of: wallet.network) { plan = nil; ragequitAck = false; privacyRiskAck = false; if !executing { dismiss() } }
         .onChange(of: selectedRouteId) { errorMessage = nil; privacyRiskAck = false }
         .onChange(of: amountText) { privacyRiskAck = false }
-        .onChange(of: recipient) { privacyRiskAck = false; if !allocatingFresh { resolvedEnsNote = nil } }
+        .onChange(of: recipient) {
+            privacyRiskAck = false
+            if recipient != ephemeralRecipientAddress { resolvedEnsNote = nil; ephemeralRecipientAddress = nil }
+        }
         .task { await CloakFundedWalletsStore.shared.ensureLocalPersonaAddressesLoaded() }
         .task(id: plan?.opId) {
             guard plan != nil else { return }
@@ -678,8 +738,14 @@ private struct PrivacyPoolsOperationSheet: View {
         }
     }
 
+    private static func formatExpiry(_ rem: Int64) -> String {
+        if rem == 0 { return "Expired — refresh quote below" }
+        if rem >= 3600 { return "In \(NoteLockReason.formatCountdown(rem))" }
+        return rem >= 60 ? "In \(rem / 60)m \(rem % 60)s" : "In \(rem)s"
+    }
+
     private func runPrepare() async {
-        errorMessage = nil; resolvedEnsNote = nil; preparing = true; defer { preparing = false }
+        errorMessage = nil; preparing = true; defer { preparing = false }
         let note = kind == .ragequitPublicExit ? activeRagequitNote : presetNote
         let sym = kind == .ragequitPublicExit ? (note?.assetSymbol ?? "ETH") : (selectedRoute?.displaySymbol ?? "ETH")
         let amt = kind == .ragequitPublicExit ? (note?.amountDecimal ?? "0") : amountText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -687,6 +753,7 @@ private struct PrivacyPoolsOperationSheet: View {
         if kind == .relayedWithdraw || kind == .privateTransfer {
             let raw = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
             if raw.lowercased().hasSuffix(".eth") {
+                resolvedEnsNote = nil
                 do {
                     let rec = try await wallet.resolveEnsOverTor(name: raw)
                     guard let addr = rec.address, case .valid(let cc) = ShieldedEIP55.validate(addr) else {
@@ -695,12 +762,15 @@ private struct PrivacyPoolsOperationSheet: View {
                     resolvedRecipient = cc; resolvedEnsNote = raw
                 } catch { errorMessage = ShieldedWallet.message(for: error) ?? "Could not resolve ENS name over Tor."; return }
             } else {
+                if raw != ephemeralRecipientAddress { resolvedEnsNote = nil }
                 switch ShieldedEIP55.validate(raw) {
                 case .valid(let checksummed): resolvedRecipient = checksummed
                 case .invalidChecksum: errorMessage = ShieldedWalletProblem.invalidChecksum.message; return
                 case .invalidFormat: errorMessage = "Enter a valid 0x Ethereum address or .eth name."; return
                 }
             }
+        } else {
+            resolvedEnsNote = nil
         }
         let req = PrivacyPoolsPrepareRequest(
             kind: kind, assetSymbol: sym, amountDecimal: amt, recipient: resolvedRecipient,
@@ -744,23 +814,48 @@ struct ShieldedPPv2CloudWorkFunderView: View {
         Form {
             ShieldedNetworkSection(wallet: wallet)
             Section("Live Privacy Pools v2 → Cloud & Work Funding") {
-                Picker("Destination", selection: $target) { ForEach(targetsForNetwork) { Text($0.title).tag($0) } }.pickerStyle(.menu)
+                Picker("Destination", selection: $target) { ForEach(targetsForNetwork) { Text($0.title).tag($0) } }.pickerStyle(.menu).disabled(busy)
                 Text(target.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                TMFlowLayout(spacing: 6) { ForEach(target.presets, id: \.self) { p in Button("\(p) \(target.asset)") { amount = p; clearQuote() }.controlSize(.small).buttonStyle(amount == p ? .cloakProminent : .cloakPush) } }
-                LabeledContent("Amount (\(target.asset))") { TextField("", text: $amount, prompt: Text(target.presets[0])).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit().frame(minWidth: 110, maxWidth: 180).onChange(of: amount) { clearQuote() } }
-                if let eph = ephemeral { LabeledContent("Fresh one-time EOA (#\(eph.addressIndex))") { ShieldedWalletAddress(address: eph.address, sensitive: false) } }
+                TMFlowLayout(spacing: 6) { ForEach(target.presets, id: \.self) { p in Button("\(p) \(target.asset)") { amount = p; clearQuote() }.controlSize(.small).buttonStyle(amount == p ? .cloakProminent : .cloakPush).disabled(busy) } }
+                LabeledContent("Amount (\(target.asset))") { TextField("", text: $amount, prompt: Text(target.presets[0])).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit().frame(minWidth: 110, maxWidth: 180).disabled(busy).onChange(of: amount) { clearQuote() } }
+                if let eph = ephemeral { LabeledContent("Fresh one-time EOA (#\(eph.addressIndex.formatted()))") { ShieldedWalletAddress(address: eph.address, sensitive: false) } }
                 if let p2 = phase2Plan { Label("Phase 2 x402 verified (\(ShieldedWalletAddress.short(p2.planSha256))) · Zero ETH on ephemeral EOA", systemImage: "checkmark.shield").font(.caption).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true).tip(p2.honestScopeNote) }
                 if let plan = prepared {
                     let rem = max(0, plan.expiresAtUnix - nowUnix)
-                    LabeledContent("Quote expires") { Text(rem == 0 ? "Expired — click Back to refresh" : (rem >= 60 ? "In \(rem / 60)m \(rem % 60)s" : "In \(rem)s")).monospacedDigit().foregroundStyle(rem == 0 ? .red : .secondary) }
+                    let remText: String = rem == 0 ? "Expired — click Back to refresh"
+                        : (rem >= 3600 ? "In \(NoteLockReason.formatCountdown(rem))"
+                            : (rem >= 60 ? "In \(rem / 60)m \(rem % 60)s" : "In \(rem)s"))
+                    LabeledContent("Quote expires") { Text(remText).monospacedDigit().foregroundStyle(rem == 0 ? .red : .secondary) }
                 }
-                ShieldedPrivacyChecksCard(report: liveReport) { amount = $0; clearQuote() }
-                if liveReport.requiresExplicitAck { Toggle("I understand this exit has high linkability risk and still want to proceed.", isOn: $riskAck).font(.caption).foregroundStyle(.orange).toggleStyle(.checkbox) }
+                ShieldedPrivacyChecksCard(report: liveReport, onSelectAmount: busy ? nil : { amount = $0; clearQuote() })
+                if liveReport.requiresExplicitAck {
+                    Toggle(isOn: $riskAck) {
+                        Text("I understand this exit has high linkability risk and still want to proceed.")
+                            .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }.toggleStyle(.checkbox).disabled(busy)
+                }
                 if let errorMsg { ShieldedWalletProblemText(message: errorMsg) }
-                if let ex = executed { Label("Funded over isolated Tor circuit · tx \(ShieldedWalletAddress.short(ex.txHash))", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
+                if let ex = executed {
+                    TMFlowLayout(spacing: 6, lineSpacing: 4) {
+                        Label("Funded over isolated Tor circuit", systemImage: "checkmark.circle.fill")
+                            .font(.callout).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 4) {
+                            Text("tx").font(.caption).foregroundStyle(.secondary).fixedSize()
+                            ShieldedWalletAddress(address: ex.txHash, sensitive: false, copyLabel: "Copy transaction hash").fixedSize()
+                        }
+                    }
+                }
+                ShieldedWalletOfflineNote(wallet: wallet).font(.caption).foregroundStyle(.secondary)
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { funderActions }
-                    VStack(alignment: .trailing, spacing: 6) { funderActions }.frame(maxWidth: .infinity, alignment: .trailing)
+                    HStack(spacing: 8) {
+                        if busy { ProgressView().controlSize(.small) }
+                        Spacer(minLength: 0)
+                        funderActionButtons
+                    }
+                    VStack(alignment: .trailing, spacing: 6) {
+                        if busy { ProgressView().controlSize(.small) }
+                        funderActionButtons
+                    }.frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             Section("Offline Split & Delay Planner (Zero-Network)") {
@@ -771,9 +866,17 @@ struct ShieldedPPv2CloudWorkFunderView: View {
                 if let plannerError { Text(plannerError).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                 if let s = schedule {
                     ForEach(s.legs) { leg in
+                        let formattedAmt = ShieldedDecimalParser.formattedDisplay(leg.amount)
                         ViewThatFits(in: .horizontal) {
-                            HStack { Text("Leg \(leg.id): \(leg.amount) \(s.tokenSymbol)").font(.caption.monospacedDigit().weight(.medium)).fixedSize(); Spacer(minLength: 8); Text(leg.note).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
-                            VStack(alignment: .leading, spacing: 2) { Text("Leg \(leg.id): \(leg.amount) \(s.tokenSymbol)").font(.caption.monospacedDigit().weight(.medium)); Text(leg.note).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                            HStack(spacing: 8) {
+                                Text("Leg \(leg.id): \(formattedAmt) \(s.tokenSymbol)").font(.caption.monospacedDigit().weight(.medium)).fixedSize()
+                                Spacer(minLength: 8)
+                                Text(leg.note).font(.caption2).foregroundStyle(.secondary).fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Leg \(leg.id): \(formattedAmt) \(s.tokenSymbol)").font(.caption.monospacedDigit().weight(.medium))
+                                Text(leg.note).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                     if let cyc = s.truncatedCyclesNote { Text(cyc).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
@@ -787,15 +890,13 @@ struct ShieldedPPv2CloudWorkFunderView: View {
         .onChange(of: target) { ephemeral = nil; amount = target.presets[min(1, target.presets.count - 1)]; clearQuote() }
         .task(id: prepared?.opId) { guard prepared != nil else { return }; while !Task.isCancelled { nowUnix = Int64(Date().timeIntervalSince1970); try? await Task.sleep(for: .seconds(1)) } }
     }
-    @ViewBuilder private var funderActions: some View {
-        if busy { ProgressView().controlSize(.small) }
-        Spacer(minLength: 0)
+    @ViewBuilder private var funderActionButtons: some View {
         if let plan = prepared {
             let expired = nowUnix >= plan.expiresAtUnix
-            Button("Back") { prepared = nil; phase2Plan = nil; errorMsg = nil }.disabled(busy)
-            Button("Confirm & Fund with Touch ID") { Task { await runExecute(plan) } }.buttonStyle(.cloakProminent).disabled(!wallet.online || wallet.isTransportOffline || busy || expired)
+            Button("Back") { prepared = nil; phase2Plan = nil; errorMsg = nil }.disabled(busy).fixedSize()
+            Button("Confirm & Fund with Touch ID") { Task { await runExecute(plan) } }.buttonStyle(.cloakProminent).disabled(!wallet.online || wallet.isTransportOffline || busy || expired).fixedSize()
         } else {
-            Button("Prepare Private Funding") { Task { await runPrepare() } }.buttonStyle(.cloakProminent).disabled(!wallet.online || wallet.isTransportOffline || busy || (liveReport.requiresExplicitAck && !riskAck))
+            Button("Prepare Private Funding") { Task { await runPrepare() } }.buttonStyle(.cloakProminent).disabled(!wallet.online || wallet.isTransportOffline || busy || (liveReport.requiresExplicitAck && !riskAck)).fixedSize()
         }
     }
     private func applyInitialTarget() {
@@ -841,7 +942,12 @@ struct ShieldedPPv2CloudWorkFunderView: View {
     }
     private func runExecute(_ plan: PrivacyPoolsPreparedPlan) async {
         guard nowUnix < plan.expiresAtUnix else { errorMsg = "Quote expired — click Back to refresh."; return }
-        busy = true; errorMsg = nil; defer { busy = false }
-        do { executed = try await wallet.executePrivacyPools(plan, explicitRagequitAck: false); prepared = nil; ephemeral = nil } catch { errorMsg = ShieldedWallet.message(for: error) }
+        let gen = prepareGen
+        busy = true; errorMsg = nil; defer { if prepareGen == gen { busy = false } }
+        do {
+            let reply = try await wallet.executePrivacyPools(plan, explicitRagequitAck: false)
+            guard prepareGen == gen else { return }
+            executed = reply; prepared = nil; ephemeral = nil
+        } catch { if prepareGen == gen { errorMsg = ShieldedWallet.message(for: error) } }
     }
 }

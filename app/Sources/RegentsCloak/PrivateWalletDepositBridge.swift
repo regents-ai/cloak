@@ -11,12 +11,17 @@ import SwiftUI
 struct CloakFundedSourceWallet: Identifiable, Equatable, Sendable {
     enum SourceKind: String, Sendable { case taskmarket, darkbloom, venice, surplus, openGradient }
     let id: String; let kind: SourceKind; let category, label: String; let address: String?; let stableMicroUsd: UInt64; let nativeWei: String
-    var hasNonZeroBalance: Bool { stableMicroUsd > 0 || (nativeWei != "0" && !nativeWei.isEmpty) }
-    var hasBaseEthGas: Bool { (Double(nativeWei) ?? 0) >= 100_000_000_000_000 }
+    var hasNonZeroNativeWei: Bool {
+        let clean = nativeWei.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.allSatisfy(\.isASCII), clean.allSatisfy(\.isNumber) else { return false }
+        return clean.contains { $0 != "0" }
+    }
+    var hasNonZeroBalance: Bool { stableMicroUsd > 0 || hasNonZeroNativeWei }
+    var hasBaseEthGas: Bool { hasNonZeroNativeWei && (Double(nativeWei.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) >= 100_000_000_000_000 }
     var balanceSummary: String {
         var parts: [String] = []
         if stableMicroUsd > 0 { parts.append("\(TaskmarketHelpers.formatMicro(stableMicroUsd)) \(kind == .darkbloom ? "USD" : "USDC")") }
-        if nativeWei != "0" && !nativeWei.isEmpty { parts.append("\(VeniceBaseTokens.format18Decimal(nativeWei, maxFractionDigits: 5)) ETH") }
+        if hasNonZeroNativeWei { parts.append("\(VeniceBaseTokens.format18Decimal(nativeWei, maxFractionDigits: 5)) ETH") }
         return parts.isEmpty ? "$0.00" : parts.joined(separator: " · ")
     }
 }
@@ -76,7 +81,8 @@ struct SendToPrivateWalletSheet: View {
     let supervisor: Supervisor = Launch.supervisor
     @State private var rail: PrivateDepositRailChoice = PrivateDepositRailChoice.saved; @State private var selectedSourceID = ""; @State private var asset = "USDC"; @State private var amountText = ""; @State private var useGaslessEthPPv2 = false
     @State private var busy = false; @State private var statusMessage: String?; @State private var errorMessage: String?; @State private var completedTxRef: String?; @State private var completedShield: ShieldedWallet.PendingShieldDeposit?
-    @State private var freshDarkbloomDest: String?; @State private var allocatingDarkbloom = false; @State private var sweepingVaultIndex: UInt32?
+    @State private var freshDarkbloomDest: String?; @State private var allocatingDarkbloom = false; @State private var sweepingVaultIndex: UInt32?; @State private var vaultsLimit = 4
+    private var isBusyAction: Bool { busy || allocatingDarkbloom || sweepingVaultIndex != nil }
 
     private var selectableSources: [CloakFundedSourceWallet] {
         var list = fundedStore.allSources
@@ -99,15 +105,23 @@ struct SendToPrivateWalletSheet: View {
     }
 
     var body: some View {
-        ActionSheetChrome(title: "Deposit into Private Funds", subtitle: "2-step deposit over Tor: Step 1 transfers publicly to staging, Step 2 shields into the pool.", symbol: "lock.shield.fill", width: 600, minWidth: 320, height: 730) {
+        ActionSheetChrome(title: "Deposit into Private Funds", subtitle: "2-step deposit over Tor: Step 1 transfers publicly to staging, Step 2 shields into the pool.", symbol: "lock.shield.fill", width: 600, minWidth: 320, minHeight: 460, height: 680, maxHeight: 740, onDismissRequest: { if !isBusyAction { close() } }) {
             Form {
                 Section("2-Step Deposit Progress") {
                     let step1Done = completedTxRef != nil
+                    let step1Label = Label(step1Done ? "Step 1 of 2 · Public transfer ✓" : "Step 1 of 2 · Public transfer", systemImage: step1Done ? "checkmark.circle.fill" : "1.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(step1Done ? .green : .accentColor)
+                    let step2Label = Label("Step 2 of 2 · Shield into pool (required)", systemImage: "2.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(step1Done ? .orange : .secondary)
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Label(step1Done ? "Step 1 of 2 · Public transfer ✓" : "Step 1 of 2 · Public transfer", systemImage: step1Done ? "checkmark.circle.fill" : "1.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(step1Done ? .green : .accentColor)
-                            Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.secondary)
-                            Label("Step 2 of 2 · Shield into pool (required)", systemImage: "2.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(step1Done ? .orange : .secondary)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                step1Label.fixedSize()
+                                Image(systemName: "arrow.forward").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+                                step2Label.fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                step1Label.fixedSize(horizontal: false, vertical: true)
+                                step2Label.fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Label(step1Done ? "Step 1 complete — NOT private yet! Funds are sitting on your public 0x staging address. Complete Step 2 below to shield into \(rail.shortTitle)." : (activeSource?.kind == .darkbloom ? "Not private after Step 1: withdrawing from console.darkbloom.dev to a fresh 0x staging address is public on-chain. Complete Step 2 (Shield into pool) for privacy." : "Not private after Step 1: moving funds to your Private Funds 0x staging address is public on-chain. Complete Step 2 (Shield into pool) for privacy."), systemImage: step1Done ? "exclamationmark.triangle.fill" : "info.circle.fill").font(.caption).foregroundStyle(step1Done ? .orange : .secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(.vertical, 2)
@@ -130,15 +144,33 @@ struct SendToPrivateWalletSheet: View {
                     if let dest = privateDest { LabeledContent("Staging 0x address (Step 1 · public)") { ShieldedWalletAddress(address: dest, sensitive: false, copyLabel: "Copy staging address") } }
                 }
                 Section("Source Wallet & Amount") {
-                    if !selectableSources.isEmpty { LabeledContent("From") { HStack(spacing: 8) { Picker("From", selection: $selectedSourceID) { ForEach(selectableSources) { w in Text("\(w.label) (\(w.balanceSummary))").tag(w.id) } }.pickerStyle(.menu).labelsHidden(); if fundedStore.isScanning { ProgressView().controlSize(.small) } else { Button { Task { await fundedStore.refresh() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).help("Refresh balances over Tor") } } } }
+                    if !selectableSources.isEmpty { LabeledContent("From") { HStack(spacing: 8) { Picker("From", selection: $selectedSourceID) { ForEach(selectableSources) { w in Text("\(w.label) (\(w.balanceSummary))").tag(w.id) } }.pickerStyle(.menu).labelsHidden(); if fundedStore.isScanning { ProgressView().controlSize(.small) } else { Button { Task { await fundedStore.refresh() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).fixedSize().help("Refresh balances over Tor").accessibilityLabel("Refresh balances over Tor") } } } }
                     if activeSource?.kind == .darkbloom { darkbloomGuideRow }
                     else if let src = activeSource {
                         if let addr = src.address { LabeledContent("Source address") { ShieldedWalletAddress(address: addr, sensitive: false) } }
-                        LabeledContent("Available") { Text(src.balanceSummary).font(.callout.weight(.semibold)).monospacedDigit() }
-                        if rail == .privacyPoolsV2 { LabeledContent("Asset") { Picker("Asset", selection: $asset) { Text("Base USDC").tag("USDC"); Text("Base ETH").tag("ETH") }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 210) } }
+                        LabeledContent("Available") { Text(src.balanceSummary).font(.callout.weight(.semibold)).monospacedDigit().multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true) }
+                        if rail == .privacyPoolsV2 {
+                            LabeledContent("Asset") {
+                                ViewThatFits(in: .horizontal) {
+                                    Picker("Asset", selection: $asset) { Text("Base USDC").tag("USDC"); Text("Base ETH").tag("ETH") }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                                    Picker("Asset", selection: $asset) { Text("Base USDC").tag("USDC"); Text("Base ETH").tag("ETH") }.pickerStyle(.menu).labelsHidden().fixedSize()
+                                }
+                            }
+                        }
                         else { LabeledContent("Bridge route") { Text("Base USDC → Ethereum ETH (gasless EIP-3009 over Tor)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
-                        if needsGaslessFallback { Toggle(isOn: $useGaslessEthPPv2) { VStack(alignment: .leading, spacing: 2) { Text("Gasless Tor Permit ($0 Base ETH needed)").font(.callout.weight(.medium)); Text("\(src.label) has 0 Base ETH for L2 gas. Cross-wallet gas sponsoring is disabled to keep Work and Cloud addresses unlinkable — bridge gaslessly via EIP-3009 over Tor instead.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }.toggleStyle(.switch) }
-                        LabeledContent("Amount (\(rail == .railgun ? "USDC" : asset))") { HStack(spacing: 6) { TextField("", text: $amountText, prompt: Text(asset == "ETH" && rail == .privacyPoolsV2 ? "0.05" : "10.00")).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit().frame(minWidth: 96, maxWidth: 150); Button("50%") { fillFraction(0.5, from: src) }.controlSize(.small); Button("Max") { fillFraction(1.0, from: src) }.controlSize(.small) } }
+                        if needsGaslessFallback { Toggle(isOn: $useGaslessEthPPv2) { VStack(alignment: .leading, spacing: 2) { Text("Gasless Tor Permit ($0 Base ETH needed)").font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true); Text("\(src.label) has 0 Base ETH for L2 gas. Cross-wallet gas sponsoring is disabled to keep Work and Cloud addresses unlinkable — bridge gaslessly via EIP-3009 over Tor instead.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }.toggleStyle(.switch) }
+                        let hasSelectedBalance = (rail == .privacyPoolsV2 && asset == "ETH") ? src.hasNonZeroNativeWei : (src.stableMicroUsd > 0)
+                        let amountField = TextField("Amount", text: $amountText, prompt: Text(asset == "ETH" && rail == .privacyPoolsV2 ? "0.05" : "10.00")).labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit().disabled(busy)
+                        let presetButtons = HStack(spacing: 6) {
+                            Button("50%") { fillFraction(0.5, from: src) }.controlSize(.small).fixedSize().disabled(!hasSelectedBalance || busy)
+                            Button("Max") { fillFraction(1.0, from: src) }.controlSize(.small).fixedSize().disabled(!hasSelectedBalance || busy)
+                        }
+                        LabeledContent("Amount (\(rail == .railgun ? "USDC" : asset))") {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 6) { amountField.frame(minWidth: 96, maxWidth: 150); presetButtons }
+                                VStack(alignment: .trailing, spacing: 6) { amountField.frame(minWidth: 96); presetButtons }
+                            }
+                        }
                         if let hint = privacyBucketHint {
                             let sym = rail == .privacyPoolsV2 && asset == "ETH" ? "ETH" : "USDC"
                             ViewThatFits(in: .horizontal) {
@@ -146,19 +178,40 @@ struct SendToPrivateWalletSheet: View {
                                 VStack(alignment: .leading, spacing: 5) { Label("Unique amount reduces anonymity set.", systemImage: "eye.trianglebadge.exclamationmark").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true); Button("Snap to \(hint.suggestedAmount) \(sym)") { amountText = hint.suggestedAmount }.buttonStyle(.cloakPush).controlSize(.mini).fixedSize() }
                             }
                         }
-                    } else { Text("Create or fund a Work or Cloud Base wallet first.").font(.caption).foregroundStyle(.secondary) }
+                    } else { Text("Create or fund a Work or Cloud Base wallet first.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
                 if let statusMessage { Section { Label(statusMessage, systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) } }
                 if let errorMessage { Section { Label(errorMessage, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) } }
                 if let tx = completedTxRef { Section("Step 2 of 2 — Shield into \(rail.shortTitle) (Required for Privacy)") { LabeledContent("Step 1 Transfer / Intent") { ShieldedWalletAddress(address: tx, sensitive: false) }; Button { closeAndOpenPrivate(prefill: completedShield) } label: { Label("Step 2: Open Private Funds & Shield Now", systemImage: "lock.shield.fill") }.buttonStyle(.cloakProminent) } }
             }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
         } footer: {
-            if busy { ProgressView().controlSize(.small); Text("Submitting Step 1 over Tor…").font(.caption).foregroundStyle(.secondary) }
-            Spacer(); Button("Close") { close() }.keyboardShortcut(.cancelAction).disabled(busy)
-            if activeSource?.kind != .darkbloom && completedTxRef == nil { Button(willUseRelayPermit ? "Step 1: Bridge to Staging (Tor · $0 ETH)" : "Step 1: Transfer to Staging (Tor)") { Task { await executeTransfer() } }.buttonStyle(.cloakProminent).disabled(!guardsReady || activeSource == nil || amountText.trimmingCharacters(in: .whitespaces).isEmpty || busy) }
+            let showPrimary = activeSource?.kind != .darkbloom && completedTxRef == nil
+            let primaryDisabled = !guardsReady || activeSource == nil || amountText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy
+            let closeBtn = Button("Close") { if !isBusyAction { close() } }.keyboardShortcut(.cancelAction).disabled(isBusyAction).fixedSize()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    if busy { ProgressView().controlSize(.small); Text("Submitting Step 1 over Tor…").font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize() }
+                    Spacer(minLength: 4)
+                    closeBtn
+                    if showPrimary { Button(willUseRelayPermit ? "Step 1: Bridge to Staging (Tor · $0 ETH)" : "Step 1: Transfer to Staging (Tor)") { Task { await executeTransfer() } }.buttonStyle(.cloakProminent).disabled(primaryDisabled).fixedSize() }
+                }
+                HStack(spacing: 8) {
+                    if busy { ProgressView().controlSize(.small) }
+                    Spacer(minLength: 4)
+                    closeBtn
+                    if showPrimary { Button(willUseRelayPermit ? "Step 1: Bridge (Tor)" : "Step 1: Transfer (Tor)") { Task { await executeTransfer() } }.buttonStyle(.cloakProminent).disabled(primaryDisabled).fixedSize() }
+                }
+                VStack(alignment: .trailing, spacing: 8) {
+                    if busy { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Submitting Step 1 over Tor…").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }.frame(maxWidth: .infinity, alignment: .leading) }
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0); closeBtn
+                        if showPrimary { Button(willUseRelayPermit ? "Bridge (Tor)" : "Transfer (Tor)") { Task { await executeTransfer() } }.buttonStyle(.cloakProminent).disabled(primaryDisabled).fixedSize() }
+                    }
+                }
+            }
         }
         .onChange(of: rail) { _, next in PrivateDepositRailChoice.saved = next; if next == .railgun { asset = "USDC" }; errorMessage = nil }
-        .modalEditingGuard(busy || allocatingDarkbloom || !amountText.trimmingCharacters(in: .whitespaces).isEmpty)
+        .modalEditingGuard(isBusyAction || !amountText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .onChange(of: needsGaslessFallback, initial: true) { _, need in if need { useGaslessEthPPv2 = true } }
         .task { if settings.anonFundsTermsAccepted { shielded.setPaneVisible(true) }; await fundedStore.refresh(); if selectedSourceID.isEmpty, let match = selectableSources.first(where: { $0.kind == initialSourceKind }) ?? selectableSources.first { selectedSourceID = match.id }; if needsGaslessFallback { useGaslessEthPPv2 = true }; if guardsReady { _ = try? await shielded.loadEphemeralVaults() } }
     }
@@ -179,19 +232,47 @@ struct SendToPrivateWalletSheet: View {
                 Button("Step 2: Open Private Funds…") { closeAndOpenPrivate(prefill: .init(rail: rail, network: rail == .privacyPoolsV2 ? .base : .ethereum, symbol: "USDC", amount: "")) }.controlSize(.small).disabled(!guardsReady)
             }
             if !darkbloomVaults.isEmpty {
-                Divider(); Text("Darkbloom Staging Addresses (Step 2 Direct Shield)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(darkbloomVaults.prefix(4)) { v in
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) { HStack(spacing: 6) { Text("Vault #\(v.addressIndex)").font(.caption.weight(.semibold)); ShieldedWalletAddress(address: v.ephemeralAddress, sensitive: false) }; Text("\(ShieldedDecimalParser.formattedDisplay(v.liveUsdcDecimal)) USDC · \(ShieldedDecimalParser.formattedDisplay(v.liveEthDecimal)) ETH").font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
-                        Spacer()
-                        if sweepingVaultIndex == v.addressIndex { ProgressView().controlSize(.small) }
-                        else if v.hasRecoverableBalance {
-                            Button("Step 2: Shield into \(rail == .privacyPoolsV2 ? "PPv2" : "0zk")") {
-                                sweepingVaultIndex = v.addressIndex; errorMessage = nil; statusMessage = nil; let net: ShieldedWalletNetwork = rail == .privacyPoolsV2 ? .base : .ethereum
-                                Task { defer { sweepingVaultIndex = nil }; do { if shielded.network != net { shielded.network = net; try? await Task.sleep(for: .milliseconds(350)) }; let r = try await shielded.sweepEphemeralVault(addressIndex: v.addressIndex); completedTxRef = r.txHash; statusMessage = "Step 2 complete: shielded \(ShieldedDecimalParser.formattedDisplay(r.sweptAmountDecimal)) \(r.sweptTokenSymbol) from Vault #\(v.addressIndex) directly into \(r.isPrivacyPoolsV2 ? "Privacy Pools v2" : "RAILGUN 0zk") over Tor." } catch { errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription } }
-                            }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!guardsReady || sweepingVaultIndex != nil)
-                        } else { Text("Awaiting payout").font(.caption2).foregroundStyle(.tertiary) }
-                    }.padding(8).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Divider(); Text("Darkbloom Staging Addresses (Step 2 Direct Shield)").font(.caption.weight(.semibold)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(darkbloomVaults.prefix(vaultsLimit)) { v in
+                        let balancesText = "\(ShieldedDecimalParser.formattedDisplay(v.liveUsdcDecimal)) USDC · \(ShieldedDecimalParser.formattedDisplay(v.liveEthDecimal)) ETH"
+                        let vaultAction = Group {
+                            if sweepingVaultIndex == v.addressIndex { ProgressView().controlSize(.small) }
+                            else if v.hasRecoverableBalance {
+                                Button("Step 2: Shield into \(rail == .privacyPoolsV2 ? "PPv2" : "0zk")") {
+                                    sweepingVaultIndex = v.addressIndex; errorMessage = nil; statusMessage = nil; let net: ShieldedWalletNetwork = rail == .privacyPoolsV2 ? .base : .ethereum
+                                    Task { defer { sweepingVaultIndex = nil }; do { if shielded.network != net { shielded.network = net; try? await Task.sleep(for: .milliseconds(350)) }; let r = try await shielded.sweepEphemeralVault(addressIndex: v.addressIndex); completedTxRef = r.txHash; statusMessage = "Step 2 complete: shielded \(ShieldedDecimalParser.formattedDisplay(r.sweptAmountDecimal)) \(r.sweptTokenSymbol) from Vault #\(v.addressIndex.formatted()) directly into \(r.isPrivacyPoolsV2 ? "Privacy Pools v2" : "RAILGUN 0zk") over Tor." } catch { errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription } }
+                                }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(!guardsReady || sweepingVaultIndex != nil)
+                            } else { Text("Awaiting payout").font(.caption2).foregroundStyle(.tertiary).fixedSize() }
+                        }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text("Vault #\(v.addressIndex.formatted())").font(.caption.weight(.semibold)).monospacedDigit().fixedSize()
+                                        ShieldedWalletAddress(address: v.ephemeralAddress, sensitive: false).fixedSize()
+                                    }
+                                    Text(balancesText).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                                }
+                                Spacer(minLength: 8); vaultAction
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text("Vault #\(v.addressIndex.formatted())").font(.caption.weight(.semibold)).monospacedDigit().fixedSize()
+                                        ShieldedWalletAddress(address: v.ephemeralAddress, sensitive: false)
+                                    }
+                                    Text(balancesText).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                                HStack { Spacer(minLength: 0); vaultAction }
+                            }
+                        }.padding(8).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                }
+                if darkbloomVaults.count > vaultsLimit {
+                    let rem = darkbloomVaults.count - vaultsLimit
+                    Button("Show \(min(10, rem).formatted()) more (\(rem.formatted()) left)") { vaultsLimit += 10 }
+                        .buttonStyle(.link).font(.caption).monospacedDigit()
                 }
             }
         }
@@ -203,7 +284,7 @@ struct SendToPrivateWalletSheet: View {
         }
     }
     private func fillFraction(_ fraction: Double, from src: CloakFundedSourceWallet) {
-        if rail == .privacyPoolsV2 && asset == "ETH" { if let wei = Double(src.nativeWei), wei > 0 { amountText = String(format: "%.6f", (wei / 1e18) * fraction) } }
+        if rail == .privacyPoolsV2 && asset == "ETH" { if let wei = Double(src.nativeWei.trimmingCharacters(in: .whitespacesAndNewlines)), wei > 0 { amountText = String(format: "%.6f", (wei / 1e18) * fraction) } }
         else if src.stableMicroUsd > 0 { amountText = String(format: "%.2f", Double(src.stableMicroUsd) * fraction / 1_000_000.0) }
     }
     nonisolated private static func loadSourceKeyHex(_ kind: CloakFundedSourceWallet.SourceKind) throws -> String? {
@@ -237,7 +318,15 @@ struct SendToPrivateWalletSheet: View {
         }
     }
     private func parseAtomic(_ raw: String, decimals: Int) -> String? {
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "$", with: ""), parts = s.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "$", with: "")
+        if let lastComma = s.lastIndex(of: ","), let lastDot = s.lastIndex(of: ".") {
+            s = lastComma > lastDot ? s.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".") : s.replacingOccurrences(of: ",", with: "")
+        } else if s.contains(",") {
+            let parts = s.split(separator: ",", omittingEmptySubsequences: false)
+            let isGrouping = parts.count >= 2 && (1...3).contains(parts[0].count) && parts[0] != "0" && parts.dropFirst().allSatisfy { $0.count == 3 }
+            s = isGrouping ? s.replacingOccurrences(of: ",", with: "") : (parts.count == 2 ? s.replacingOccurrences(of: ",", with: ".") : s)
+        }
+        let parts = s.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
         guard let whole = parts.first, !whole.isEmpty || (parts.count == 2 && !parts[1].isEmpty), whole.allSatisfy(\.isNumber) else { return nil }
         let frac = parts.count == 2 ? String(parts[1]) : ""; guard frac.count <= decimals, frac.allSatisfy(\.isNumber) else { return nil }
         let stripped = String(((whole.isEmpty ? "0" : String(whole)) + frac.padding(toLength: decimals, withPad: "0", startingAt: 0)).drop { $0 == "0" }); return stripped.isEmpty ? nil : stripped

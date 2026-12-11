@@ -48,7 +48,7 @@ struct StatusPill: View {
             if let shown = symbol ?? (withoutColor ? tone.symbol : nil) {
                 Image(systemName: shown).imageScale(.small).accessibilityHidden(true)
             }
-            Text(text).lineLimit(1).truncationMode(.tail)
+            Text(text).monospacedDigit().lineLimit(1).truncationMode(.tail)
         }
         .font(.caption.weight(.medium))
         .foregroundStyle(tone.ink(in: scheme))

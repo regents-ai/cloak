@@ -154,7 +154,7 @@ struct TMWalletStatus: Codable, Sendable {
 struct TMConfig: Codable, Sendable { let enabled, paused, requireTor, requireBiometricOnFinancialOps: Bool; let workerPaused, agentRequesterEnabled: Bool?; let maxAgentProposedEscrowMicroUsd: UInt64?; let workerMarginCapBps: UInt16?; let disclosureReviewRule, defaultAgentHarness: String?; let adapter, baseUrl, securityProfile, computePolicy: String; let chainId: UInt64; let torSocksPort: UInt16?; let torSocksUnixPath: String?; let wallet: TMWallet; let grant: TMGrant; let withdrawalPins: [String: TMPin]; let bundledCliPath, bundledCliWalletDir: String? }
 struct TMSubmissionSummary: Codable, Identifiable, Sendable { let submissionId, workerAddress, status, rejectedAt, submittedAt: String?; let isRejected: Bool?; let artifactCount: Int?; var id: String { submissionId ?? "\(workerAddress ?? "sub")-\(submittedAt ?? "")" }; var rejected: Bool { isRejected == true || rejectedAt != nil || status == "rejected" } }
 struct TMSubmissionsRes: Codable, Sendable { let taskId: String; let count: Int; let submissions: [TMSubmissionSummary] }
-struct TMManifestArtifact: Codable, Identifiable, Sendable { let key, fileName, mimeType, role, kind, sha256, keccak256: String?; let sizeBytes: UInt64?; let hasSha256: Bool; var id: String { key ?? fileName ?? sha256 ?? "art" } }
+struct TMManifestArtifact: Codable, Identifiable, Sendable { let key, fileName, mimeType, role, kind, sha256, keccak256: String?; let sizeBytes: UInt64?; let hasSha256: Bool; var id: String { "\(key ?? "")|\(fileName ?? "")|\(sha256 ?? "")|\(sizeBytes ?? 0)" } }
 struct TMSubmissionManifest: Codable, Sendable { let taskId, submissionId: String; let artifacts: [TMManifestArtifact]; let allArtifactsHaveSha256: Bool; let deliverableHash, computedManifestHash, hashFunction, submitTxHash, verificationLevel: String?; let commitmentVerified: Bool? }
 struct TMWallet: Codable, Sendable { let walletAddress: String?; let singleAuthoritativeComputer, dedicatedTaskmarketWallet: Bool }
 struct TMGrant: Codable, Sendable { let allowedCategories: [String]; let rollingFeeAllowanceMicroUsd, feeSpentMicroUsd: UInt64; let expiresAt: String?; let maxActiveCommitments: Int; let autoPublishArtifacts: Bool? }
@@ -206,7 +206,7 @@ struct TMTaskCheckSpec: Codable, Identifiable, Sendable {
     var summaryLine: String {
         switch kind {
         case "jsonRequiredKeys": "JSON required keys: \((keys ?? []).joined(separator: ", "))"; case "csvNormalized": "Normalized CSV (\((expectedHeaders ?? []).joined(separator: ", ")))"
-        case "rowCountRange": "Rows: \(minRows ?? 0)...\(maxRows ?? 0)"; case "fileSizeBounds": "File size: \(minBytes ?? 0)...\(maxBytes ?? 0) B"; case "commandCheck": "Command (blocked — no host shell): \(command ?? "")"
+        case "rowCountRange": "Rows: \(TaskmarketHelpers.formatCount(minRows ?? 0))...\(TaskmarketHelpers.formatCount(maxRows ?? 0))"; case "fileSizeBounds": "File size: \(TaskmarketHelpers.formatCount(minBytes ?? 0))...\(TaskmarketHelpers.formatCount(maxBytes ?? 0)) B"; case "commandCheck": "Command (blocked — no host shell): \(command ?? "")"
         default: kind
         }
     }

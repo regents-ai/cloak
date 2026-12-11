@@ -99,7 +99,7 @@ struct WalletView: View {
                     Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
                 }
             } else if !settings.walletTermsAccepted {
-                WalletTermsGateView(settings: settings, onCancel: { dismiss() }).frame(width: 680, height: 620)
+                WalletTermsGateView(settings: settings, onCancel: { dismiss() }).frame(minWidth: 320, idealWidth: 640, maxWidth: 680, minHeight: 420, idealHeight: 580)
             } else {
                 fundsContent(running: running, tokenReady: tokenReady, visibleTabs: visibleTabs)
             }
@@ -111,20 +111,26 @@ struct WalletView: View {
                     supervisor: wallet.supervisor, settings: settings, wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
                     openZkAPITab: { activeSheet = nil; tab = .zkapi }, onClose: { activeSheet = nil })
             case .terms:
-                WalletTermsGateView(settings: settings, readOnly: true) { activeSheet = nil }.frame(width: 640, height: 580)
+                WalletTermsGateView(settings: settings, readOnly: true) { activeSheet = nil }.frame(minWidth: 320, idealWidth: 640, maxWidth: 680, minHeight: 420, idealHeight: 580)
             case .recovery:
                 WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode)
             }
         }
         .dismissOnSheetRequest()
-        .modalEditingGuard(wallet.presence == .creating || payer.review != nil)
+        .modalEditingGuard(
+            wallet.presence == .creating || wallet.mutating
+            || veniceMode.presence == .creating || veniceMode.adding
+            || surplusMode.presence == .creating || surplusMode.approvingPermit2
+            || arcMode.presence == .creating || arcMode.working
+            || payer.review != nil || payer.withdrawalPreview != nil || payer.activity != nil
+        )
     }
 
     private func fundsContent(running: Bool, tokenReady: Bool, visibleTabs: [FundsTab]) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 10) {
                 HStack(spacing: 12) {
-                    HStack(spacing: 6) { Text("Funds").font(.headline).fixedSize(); StatusPill("Beta", .attention) }.fixedSize()
+                    HStack(spacing: 6) { Text("Funds").font(.headline).fixedSize(); StatusPill("Beta", .attention).fixedSize() }.fixedSize()
                     Spacer(minLength: 10)
                     if visibleTabs.count == 1, let only = visibleTabs.first { Text(only.title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary) }
                     WhyCryptoButton(tab: tab)
@@ -151,7 +157,7 @@ struct WalletView: View {
             Divider()
             footerBar(running: running, tokenReady: tokenReady)
         }
-        .frame(width: 760).frame(maxHeight: 660).textSelection(.enabled)
+        .frame(minWidth: 360, idealWidth: 760, maxWidth: 760).frame(maxHeight: 660).textSelection(.enabled)
         .onChange(of: kind) { _, next in tab = FundsTab(kind: next, payProvider: settings.payProvider, profile: settings.securityProfile) }
         .onChange(of: settings.securityProfile) { _, p in
             let allowed = FundsTab.visibleTabs(for: p)
@@ -177,29 +183,35 @@ struct WalletView: View {
             let activity30d = CloudSpendAnalytics.summarize(conversations: conversations, spendReceipts: spendReceipts, timeframe: .thirtyDays)
             if activity30d.totalRequests > 0 {
                 Section("30-day usage") {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(overviewActivityHeadline(activity30d)).font(.callout.weight(.medium)).monospacedDigit()
-                            Text("\(activity30d.totalRequests.formatted()) \(activity30d.totalRequests == 1 ? "request" : "requests") across Chat and External Apps").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                        Spacer(minLength: 8)
-                        if activity30d.unresolvedCount > 0 { StatusPill("\(activity30d.unresolvedCount) unknown", .attention) }
-                        Button("View Activity") { tab = .activity }.controlSize(.small)
+                    let info = VStack(alignment: .leading, spacing: 2) {
+                        Text(overviewActivityHeadline(activity30d)).font(.callout.weight(.medium)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                        Text("\(activity30d.totalRequests.formatted()) \(activity30d.totalRequests == 1 ? "request" : "requests") across Chat and External Apps").font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    }
+                    let actions = HStack(spacing: 8) {
+                        if activity30d.unresolvedCount > 0 { StatusPill("\(activity30d.unresolvedCount.formatted()) unknown", .attention).fixedSize() }
+                        Button("View Activity") { tab = .activity }.controlSize(.small).fixedSize()
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { info.frame(minWidth: 160, idealWidth: 220, maxWidth: .infinity, alignment: .leading); actions }
+                        VStack(alignment: .leading, spacing: 8) { info; HStack { Spacer(minLength: 0); actions } }
                     }.padding(.vertical, 2)
                 }
             }
             Section {
                 ForEach(unified.providers) { row in
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(row.name).font(.callout.weight(.medium))
-                            Text(row.privacyTag).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 8)
-                        StatusPill(row.statusText, row.isReady ? .ready : .off)
+                    let info = VStack(alignment: .leading, spacing: 2) {
+                        Text(row.name).font(.callout.weight(.medium))
+                        Text(row.privacyTag).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    let actions = HStack(spacing: 8) {
+                        StatusPill(row.statusText, row.isReady ? .ready : .off).fixedSize()
                         Button("Manage") {
                             tab = switch row.id { case .boundless: .boundless; case .near: .near; case .surplus: .surplus; case .venice: .venice; case .zkapi: .zkapi }
-                        }.controlSize(.small)
+                        }.controlSize(.small).fixedSize()
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { info.frame(minWidth: 140, idealWidth: 200, maxWidth: .infinity, alignment: .leading); actions }
+                        VStack(alignment: .leading, spacing: 6) { info; HStack { Spacer(minLength: 0); actions } }
                     }.padding(.vertical, 2)
                 }
             } header: { Text("Providers") } footer: { Text("Each is self-custodial or uses your own key. Back up all wallets with Encrypted Backup.") }
@@ -235,21 +247,29 @@ struct WalletView: View {
         case .arcBridge: arcMode.presence.address != nil
         case .near, .activity: false
         }
-        return HStack(spacing: 10) {
+        let statusView = HStack(spacing: 6) {
             if busy { ProgressView().controlSize(.small) }
             else if let lastRefreshedAt {
-                Text("Updated \(lastRefreshedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                Text("Updated \(lastRefreshedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
             }
-            Spacer()
-            Button { activeSheet = .recovery } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
-                .controlSize(.small).tip("Back up or restore your wallet keys with a password.")
-            Button("Terms & Privacy") { activeSheet = .terms }.buttonStyle(.link).font(.callout)
+        }
+        let backupBtn = Button { activeSheet = .recovery } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
+            .controlSize(.small).fixedSize().tip("Back up or restore your wallet keys with a password.")
+        let termsBtn = Button("Terms & Privacy") { activeSheet = .terms }.buttonStyle(.link).font(.callout).fixedSize()
+        let primaryActions = HStack(spacing: 10) {
             if canRefresh {
                 SymbolButton(tab == .overview ? "Refresh All" : "Refresh", symbol: "arrow.clockwise") {
                     Task { await refreshActiveTab(running: running, tokenReady: tokenReady, ensureLoaded: false) }
-                }.disabled(busy)
+                }.disabled(busy).fixedSize()
             }
-            Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).fixedSize()
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { statusView.fixedSize(horizontal: true, vertical: false); Spacer(minLength: 8); backupBtn; termsBtn; primaryActions }
+            VStack(alignment: .leading, spacing: 8) {
+                TMFlowLayout(spacing: 10) { statusView; backupBtn; termsBtn }
+                HStack(spacing: 10) { Spacer(minLength: 0); primaryActions }
+            }
         }.padding(.horizontal, 20).padding(.vertical, 16)
     }
 
@@ -286,15 +306,17 @@ struct WalletView: View {
         if s.accountCreditsUSDMicroUSD > 0 { parts.append("\(ArcUSDC(microUnits: s.accountCreditsUSDMicroUSD).formattedUSD) credits") }
         if s.walletStablecoinMicroUSD > 0 { parts.append("\(ArcUSDC(microUnits: s.walletStablecoinMicroUSD).formattedUSD) wallet") }
         if s.ethSpentGwei > 0 { parts.append(UnifiedBalanceSummary.formatETH(gwei: s.ethSpentGwei)) }
-        if parts.isEmpty { return s.unresolvedCount > 0 ? "\(s.unresolvedCount) unresolved \(s.unresolvedCount == 1 ? "request" : "requests")" : "Activity recorded" }
+        if parts.isEmpty { return s.unresolvedCount > 0 ? "\(s.unresolvedCount.formatted()) unresolved \(s.unresolvedCount == 1 ? "request" : "requests")" : "Activity recorded" }
         return parts.joined(separator: " · ")
     }
 }
 
 private struct FundsTabBar: View {
+    private struct ScrollEdges: Equatable { var leading = false; var trailing = false }
     let tabs: [WalletView.FundsTab]; @Binding var selection: WalletView.FundsTab; let activityUnresolvedCount: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    @State private var scrollEdges = ScrollEdges()
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
@@ -304,7 +326,22 @@ private struct FundsTabBar: View {
                     }.fixedSize(horizontal: true, vertical: false)
                 }
             }.padding(3)
-        }.background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .onScrollGeometryChange(for: ScrollEdges.self) { geo in
+            let overflows = geo.contentSize.width > geo.containerSize.width + 2
+            return ScrollEdges(
+                leading: overflows && geo.visibleRect.minX > 2,
+                trailing: overflows && geo.visibleRect.maxX < geo.contentSize.width - 2
+            )
+        } action: { _, next in scrollEdges = next }
+        .mask {
+            HStack(spacing: 0) {
+                if scrollEdges.leading { LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 18) }
+                Color.black
+                if scrollEdges.trailing { LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 24) }
+            }
+        }
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }
 
@@ -317,7 +354,7 @@ private struct FundsTabPill: View {
             HStack(spacing: 4) {
                 Text(title).font(.callout.weight(selected ? .semibold : .regular)).foregroundStyle(selected ? .primary : .secondary).lineLimit(1)
                 if badgeCount > 0 {
-                    Text("\(badgeCount)").font(.caption2.weight(.semibold)).monospacedDigit().foregroundStyle(.orange)
+                    Text(badgeCount > 999 ? "999+" : badgeCount.formatted()).font(.caption2.weight(.semibold)).monospacedDigit().foregroundStyle(.orange)
                         .padding(.horizontal, 5).padding(.vertical, 1).background(Color.orange.opacity(0.16), in: Capsule())
                 }
             }.padding(.horizontal, 10).padding(.vertical, 4)
@@ -359,71 +396,89 @@ struct ExistingWalletSheet: View {
     let onImportHex: (String) async throws -> Void; let onImportData: (Data) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var found: [(slot: String, address: String, loadKey: @Sendable () throws -> Data)] = []
+    @State private var loadingFound = true
     @State private var hexInput = ""; @State private var busy = false; @State private var errorMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack { Text("Use Existing Wallet for \(targetName)").font(.headline); Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
-            if !found.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Reuse a Cloak EVM Wallet").font(.subheadline.weight(.medium))
-                    Text("Copies the key into \(targetName)'s Keychain slot offline. Note: reusing an address links on-chain activity across providers.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    ForEach(found, id: \.slot) { item in
+            HStack(spacing: 8) {
+                Text("Use Existing Wallet for \(targetName)").font(.headline).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy).fixedSize()
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if loadingFound {
                         HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(item.slot).font(.callout.weight(.medium))
-                                Text(item.address).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            ProgressView().controlSize(.mini)
+                            Text("Checking Cloak wallets…").font(.caption).foregroundStyle(.secondary)
+                        }.padding(.vertical, 4)
+                        Divider()
+                    } else if !found.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Reuse a Cloak EVM Wallet").font(.subheadline.weight(.medium))
+                            Text("Copies the key into \(targetName)'s Keychain slot offline. Note: reusing an address links on-chain activity across providers.")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            ForEach(found, id: \.slot) { item in
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(item.slot).font(.callout.weight(.medium))
+                                        Text(item.address).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(item.address)
+                                    }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                                    Button("Use") {
+                                        busy = true; errorMessage = nil
+                                        Task {
+                                            defer { busy = false }
+                                            do {
+                                                var data = try await Task.detached(priority: .userInitiated) { try item.loadKey() }.value
+                                                defer { Places.zeroize(&data) }
+                                                try await onImportData(data); dismiss()
+                                            } catch { errorMessage = error.localizedDescription }
+                                        }
+                                    }.controlSize(.small).fixedSize().disabled(busy)
+                                }.padding(.vertical, 3)
                             }
-                            Spacer()
-                            Button("Use") {
-                                busy = true; errorMessage = nil
+                        }
+                        Divider()
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Import EVM Private Key").font(.subheadline.weight(.medium))
+                        Text("Paste a 64-character hex private key (with or without 0x). Derived and stored 100% offline in macOS Keychain.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 8) {
+                            SecureField("EVM private key", text: $hexInput, prompt: Text("0x… 64-hex private key")).labelsHidden().accessibilityLabel("EVM private key").textFieldStyle(.roundedBorder).disabled(busy)
+                            Button(busy ? "Importing…" : "Import") {
+                                busy = true; errorMessage = nil; let raw = hexInput
                                 Task {
                                     defer { busy = false }
-                                    do {
-                                        var data = try await Task.detached(priority: .userInitiated) { try item.loadKey() }.value
-                                        defer { Places.zeroize(&data) }
-                                        try await onImportData(data); dismiss()
-                                    } catch { errorMessage = error.localizedDescription }
+                                    do { try await onImportHex(raw); hexInput = ""; dismiss() }
+                                    catch { errorMessage = error.localizedDescription }
                                 }
-                            }.controlSize(.small).disabled(busy)
-                        }.padding(.vertical, 3)
-                    }
-                }
-                Divider()
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Import EVM Private Key").font(.subheadline.weight(.medium))
-                Text("Paste a 64-character hex private key (with or without 0x). Derived and stored 100% offline in macOS Keychain.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    SecureField("0x… 64-hex private key", text: $hexInput, prompt: Text("0x… 64-hex private key")).textFieldStyle(.roundedBorder).disabled(busy)
-                    Button(busy ? "Importing…" : "Import") {
-                        busy = true; errorMessage = nil; let raw = hexInput
-                        Task {
-                            defer { busy = false }
-                            do { try await onImportHex(raw); hexInput = ""; dismiss() }
-                            catch { errorMessage = error.localizedDescription }
+                            }.buttonStyle(.cloakProminent).fixedSize().disabled(busy || hexInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
-                    }.buttonStyle(.cloakProminent).disabled(busy || hexInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                 }
+            }.frame(maxHeight: 420)
+        }.padding(18).frame(minWidth: 320, idealWidth: 470, maxWidth: 470)
+            .dismissOnSheetRequest { if !busy { dismiss() } }
+            .modalEditingGuard(busy || !hexInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .onDisappear { hexInput = "" }
+            .task {
+                let candidates: [(String, () async throws -> String?, @Sendable () throws -> Data)] = [
+                    ("Boundless", { try await WalletKeychain.address() }, { try WalletKeychain.key() }),
+                    ("Venice", { try await VeniceWalletKeychain.address() }, { try VeniceWalletKeychain.key() }),
+                    ("Surplus", { try await SurplusWalletKeychain.address() }, { try SurplusWalletKeychain.key() }),
+                    ("Arc", { try await ArcWalletKeychain.address() }, { try ArcWalletKeychain.key() }),
+                    ("OpenGradient", { try await OpenGradientWalletKeychain.address() }, { try OpenGradientWalletKeychain.key() }),
+                    ("Taskmarket", { try await TaskmarketWalletKeychain.address() }, { try TaskmarketWalletKeychain.key() }),
+                ]
+                var results: [(slot: String, address: String, loadKey: @Sendable () throws -> Data)] = []
+                for (slot, addrFn, keyFn) in candidates where slot != excludeSlot {
+                    if let addr = try? await addrFn() { results.append((slot, addr, keyFn)) }
+                }
+                found = results; loadingFound = false
             }
-            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-        }.padding(18).frame(width: 470).dismissOnSheetRequest().modalEditingGuard(busy || !hexInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).task {
-            let candidates: [(String, () async throws -> String?, @Sendable () throws -> Data)] = [
-                ("Boundless", { try await WalletKeychain.address() }, { try WalletKeychain.key() }),
-                ("Venice", { try await VeniceWalletKeychain.address() }, { try VeniceWalletKeychain.key() }),
-                ("Surplus", { try await SurplusWalletKeychain.address() }, { try SurplusWalletKeychain.key() }),
-                ("Arc", { try await ArcWalletKeychain.address() }, { try ArcWalletKeychain.key() }),
-                ("OpenGradient", { try await OpenGradientWalletKeychain.address() }, { try OpenGradientWalletKeychain.key() }),
-                ("Taskmarket", { try await TaskmarketWalletKeychain.address() }, { try TaskmarketWalletKeychain.key() }),
-            ]
-            var results: [(slot: String, address: String, loadKey: @Sendable () throws -> Data)] = []
-            for (slot, addrFn, keyFn) in candidates where slot != excludeSlot {
-                if let addr = try? await addrFn() { results.append((slot, addr, keyFn)) }
-            }
-            found = results
-        }
     }
 }
 
@@ -432,7 +487,7 @@ struct WalletAddressRow: View {
     var body: some View {
         LabeledContent("Address") {
             HStack(spacing: 4) {
-                Text(address).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                Text(address).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(address)
                 CopyButton(text: address); CodeButton(address: address, only: qrWarning)
             }
         }
@@ -484,13 +539,13 @@ struct StartupProgressView: View {
                         else { Image(systemName: "circle").font(.callout).foregroundStyle(.tertiary) }
                     }.frame(width: markSide, height: markSide).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(stepLabel(step, cover: cover)).font(.callout).fontWeight(isActive ? .medium : .regular)
-                            .foregroundStyle(isActive ? .primary : (isDone ? .secondary : .tertiary)).lineLimit(2)
+                        Text(stepLabel(step, cover: cover)).font(.callout).fontWeight(isActive ? .medium : .regular).monospacedDigit()
+                            .foregroundStyle(isActive ? .primary : (isDone ? .secondary : .tertiary)).fixedSize(horizontal: false, vertical: true)
                             .accessibilityValue(isDone ? "Done" : (isActive ? "In progress" : ""))
                         if isActive && step == .checking, case .downloading(let done, let total) = supervisor.runtimePacks.state(for: .linuxVM), total > 0 {
                             HStack(spacing: 8) {
-                                ProgressView(value: Double(done), total: Double(total)).controlSize(.small).accessibilityLabel("Download")
-                                Button("Cancel") { supervisor.send(.stop) }.buttonStyle(.borderless).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                                ProgressView(value: Double(min(max(0, done), total)), total: Double(total)).controlSize(.small).accessibilityLabel("Download")
+                                Button("Cancel") { supervisor.send(.stop) }.buttonStyle(.borderless).font(.caption2.weight(.medium)).foregroundStyle(.secondary).fixedSize()
                             }
                             if let pack = supervisor.manifest.pack(.linuxVM) { DownloadSourceLink(url: pack.archiveURL) }
                         }
@@ -503,7 +558,7 @@ struct StartupProgressView: View {
         if step == .checking {
             switch supervisor.runtimePacks.state(for: .linuxVM) {
             case .downloading(let d, let t):
-                return "Downloading the sandbox (\(ByteCountFormatter.string(fromByteCount: d, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: t, countStyle: .file)))…"
+                return "Downloading the sandbox (\(CloakByteFormat.string(d)) / \(CloakByteFormat.string(t)))…"
             case .extracting: return "Checking the sandbox…"
             default: break
             }
@@ -667,28 +722,34 @@ struct VeniceFundsSections: View {
                 else { Unread(running: running, what: "Venice credit") }
             }
             if running {
-                LabeledContent("Add Credit") {
-                    HStack(spacing: 6) {
-                        ForEach(["5", "10", "20"], id: \.self) { p in
-                            Button("$\(p)") { topUpText = p; topUpError = nil }.controlSize(.small).buttonStyle(.cloakPush).tint(topUpText == p ? .accentColor : nil)
-                        }
-                        Text("$").foregroundStyle(.secondary)
-                        TextField("Amount", text: $topUpText, prompt: Text("5")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospacedDigit())
-                            .accessibilityLabel("Top-up amount in US dollars").frame(minWidth: 68, maxWidth: 100).onChange(of: topUpText) { topUpError = nil }
-                        Button(venice.adding ? "Topping Up…" : "Top Up") { prepareTopUp() }
-                            .disabled(venice.adding || venice.topUpUncertain)
-                            .confirmationDialog(pendingTopUp.map { "Top Up \($0.dollars.formatted(.currency(code: "USD"))) to Venice Credit?" } ?? "Top Up Venice Credit?",
-                                isPresented: Binding(get: { pendingTopUp != nil }, set: { if !$0 { pendingTopUp = nil } }), titleVisibility: .visible) {
-                                if let amount = pendingTopUp { Button("Top Up \(amount.dollars.formatted(.currency(code: "USD")))") { pendingTopUp = nil; Task { await venice.topUp(amount) } } }
-                                Button("Cancel", role: .cancel) { pendingTopUp = nil }
-                            } message: { Text("Signs a gasless Base USDC transfer to Venice Credit. Top-ups are irreversible and non-refundable.") }
+                let presetButtons = ForEach(["5", "10", "20"], id: \.self) { p in
+                    Button("$\(p)") { topUpText = p; topUpError = nil }.controlSize(.small).buttonStyle(.cloakPush).fixedSize().tint(topUpText == p ? .accentColor : nil)
+                }
+                let amountAndSubmit = HStack(spacing: 6) {
+                    Text("$").foregroundStyle(.secondary)
+                    TextField("Amount", text: $topUpText, prompt: Text("5")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospacedDigit())
+                        .accessibilityLabel("Top-up amount in US dollars").frame(minWidth: 68, maxWidth: 100).onChange(of: topUpText) { topUpError = nil }
+                    Button(venice.adding ? "Topping Up…" : "Top Up") { prepareTopUp() }
+                        .fixedSize().disabled(venice.adding || venice.topUpUncertain)
+                }
+                ViewThatFits(in: .horizontal) {
+                    LabeledContent("Add Credit") { HStack(spacing: 6) { presetButtons; amountAndSubmit } }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Add Credit")
+                        TMFlowLayout(spacing: 6) { presetButtons }
+                        HStack { Spacer(minLength: 0); amountAndSubmit }
                     }
                 }
-                if let least = venice.terms?.least { Text("Minimum top-up: \(least.dollars.formatted(.currency(code: "USD"))) USDC on Base.").font(.caption).foregroundStyle(.secondary) }
+                .confirmationDialog(pendingTopUp.map { "Top Up \($0.dollars.formatted(.currency(code: "USD"))) to Venice Credit?" } ?? "Top Up Venice Credit?",
+                    isPresented: Binding(get: { pendingTopUp != nil }, set: { if !$0 { pendingTopUp = nil } }), titleVisibility: .visible) {
+                    if let amount = pendingTopUp { Button("Top Up \(amount.dollars.formatted(.currency(code: "USD")))") { pendingTopUp = nil; Task { await venice.topUp(amount) } } }
+                    Button("Cancel", role: .cancel) { pendingTopUp = nil }
+                } message: { Text("Signs a gasless Base USDC transfer to Venice Credit. Top-ups are irreversible and non-refundable.") }
+                if let least = venice.terms?.least { Text("Minimum top-up: \(least.dollars.formatted(.currency(code: "USD"))) USDC on Base.").font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 Text("Beta: Base USDC top-ups are irreversible on-chain transfers. Move only what you expect to spend.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if let topUpError { Text(topUpError).font(.caption).foregroundStyle(.red) }
-                if let added = venice.added { Label("Added \(added.credited.formatted(.currency(code: "USD"))) credit.", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-                else if let settled = venice.topUpSettledNotice { Label(settled, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+                if let topUpError { Text(topUpError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                if let added = venice.added { Label("Added \(added.credited.formatted(.currency(code: "USD"))) credit.", systemImage: "checkmark.circle.fill").monospacedDigit().foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
+                else if let settled = venice.topUpSettledNotice { Label(settled, systemImage: "checkmark.circle.fill").foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
                 if let pending = venice.uncertainTopUp {
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
                         let rem = max(1, Int(pending.expiresAt.timeIntervalSince(ctx.date).rounded(.up)))
@@ -699,10 +760,14 @@ struct VeniceFundsSections: View {
                         } else {
                             "Top-up was submitted over Tor and may still settle on Base. Verify live balances before trying again."
                         }
-                        HStack(alignment: .top, spacing: 8) {
-                            Label(message, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.callout).fixedSize(horizontal: false, vertical: true)
-                            if running { Spacer(minLength: 4); Button(venice.working > 0 ? "Verifying…" : "Verify Balances") { Task { await venice.refreshBalances() } }.controlSize(.small).disabled(venice.working > 0) }
-                        }
+                        let msgView = Label(message, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.callout).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                        if running {
+                            let verifyBtn = Button(venice.working > 0 ? "Verifying…" : "Verify Balances") { Task { await venice.refreshBalances() } }.controlSize(.small).fixedSize().disabled(venice.working > 0)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .top, spacing: 8) { msgView.frame(minWidth: 160, idealWidth: 240, maxWidth: .infinity, alignment: .leading); verifyBtn }
+                                VStack(alignment: .leading, spacing: 6) { msgView; HStack { Spacer(minLength: 0); verifyBtn } }
+                            }
+                        } else { msgView }
                     }
                 } else if let stop = venice.topUpStop {
                     Label("\(stop.kind.title): \(stop.kind.words)", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -717,8 +782,8 @@ struct VeniceFundsSections: View {
             if venice.hasKey == true {
                 LabeledContent("Inference API Key") {
                     HStack(spacing: 8) {
-                        StatusPill("Saved", .ready)
-                        Button("Remove", role: .destructive) { confirmingRemoveKey = true }.disabled(keyBusy)
+                        StatusPill("Saved", .ready).fixedSize()
+                        Button("Remove", role: .destructive) { confirmingRemoveKey = true }.fixedSize().disabled(keyBusy)
                     }
                 }
                 .confirmationDialog("Remove Venice API Key?", isPresented: $confirmingRemoveKey) {
@@ -744,7 +809,7 @@ struct VeniceFundsSections: View {
                         Text("2. Create an Inference API key (not an Admin key) on venice.ai/settings/api.")
                         Text("3. Optional: set a $0 USD spending limit on that key to keep spending on DIEM credits only.")
                     }.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 14) {
+                    TMFlowLayout(spacing: 12) {
                         Link("Manage staking", destination: VeniceAccountLinks.staking)
                         Link("Create Inference key", destination: VeniceAccountLinks.apiKeys)
                         Link("DIEM calculator", destination: VeniceAccountLinks.diemCalculator)
@@ -759,7 +824,7 @@ struct VeniceFundsSections: View {
                             do { try await venice.saveKey(trimmed); apiKeyInput = "" } catch { keyError = "Couldn't save key to Keychain." }
                             keyBusy = false
                         }
-                    }.buttonStyle(.cloakProminent).disabled(keyBusy || apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }.buttonStyle(.cloakProminent).fixedSize().disabled(keyBusy || apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             if let keyError { Text(keyError).font(.caption).foregroundStyle(.red) }
@@ -855,21 +920,21 @@ struct NearPayment: View {
         Section {
             LabeledContent("Key") {
                 HStack(spacing: 6) {
-                    StatusPill(key.word, key.tone)
+                    StatusPill(key.word, key.tone).fixedSize()
                     if reading { ProgressView().controlSize(.mini) }
                     else if unread { SymbolButton("Try Again", symbol: "arrow.clockwise") { Task { await read() } }.overhanging() }
-                    if mode.hasKey == false { Button("Set Up Key…", action: openSettings).controlSize(.small) }
+                    if mode.hasKey == false { Button("Set Up Key…", action: openSettings).controlSize(.small).fixedSize() }
                     else { SymbolButton("Open Settings", symbol: "gearshape", action: openSettings).overhanging() }
                 }
             }
-            LabeledContent { Text(mode.selectedModel.name).foregroundStyle(.secondary) } label: {
+            LabeledContent { Text(mode.selectedModel.name).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(mode.selectedModel.name) } label: {
                 HStack(spacing: 2) {
                     Text("Model")
                     InfoButton("About Model", note: "Hardware attestation verifies the enclave server and its Ed25519 key, not the model weights. Switch NEAR AI models in NEAR AI settings or the Chat Run on menu.")
                 }
             }
             if let tokens {
-                LabeledContent("Tokens", value: String(localized: "\(tokens.input) in, \(tokens.output) out"))
+                LabeledContent("Tokens") { Text(String(localized: "\(tokens.input) in, \(tokens.output) out")).monospacedDigit() }
                 if let inR = mode.selectedModel.inputPricePerMillion, let outR = mode.selectedModel.outputPricePerMillion,
                    let micro = CloudUsageReceipt.forNearCompletion(promptTokens: tokens.input, answerTokens: tokens.output, inputPerMillionUSD: Decimal(inR), outputPerMillionUSD: Decimal(outR)).computeValueMicroUSD {
                     LabeledContent("Estimated Usage") { Text("~\(ArcUSDC(microUnits: micro).formattedUSD) (account)").monospacedDigit().foregroundStyle(.secondary) }
@@ -892,7 +957,7 @@ struct NearPayment: View {
 
 private struct Account: View {
     let wallet: Wallet; let address: String; let running: Bool
-    @State private var onRampTarget: CardOnRamp.Target?
+    @State private var onRampTarget: CardOnRamp.Target?; @State private var ownersLimit = 50
     private static let only = "Send USDC.e on Tempo only — other assets can't be recovered."
     var body: some View {
         Section {
@@ -903,22 +968,30 @@ private struct Account: View {
                 if let cfg = look.accountConfig, cfg.rootKeyRetired {
                     VStack(alignment: .leading, spacing: 4) {
                         Label("Original Tempo key retired (T14 configurable account)", systemImage: "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor).font(.caption.weight(.medium))
+                            .symbolRenderingMode(.multicolor).font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                         Text("This address was upgraded on Tempo T14 (\(cfg.commitment.prefix(12))…). Direct single-key sends, bridges, and new channels are disabled; existing pre-upgrade channel deposits can still settle or close.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         if let owners = cfg.owners, !owners.isEmpty {
                             let hdr = [cfg.version.map { "v\($0)" }, cfg.threshold.map { "threshold \($0)" }].compactMap { $0 }.joined(separator: " · ")
+                            let shown = Array(owners.prefix(ownersLimit)), rem = owners.count - shown.count
                             Text("Active on-chain approvers\(hdr.isEmpty ? "" : " (\(hdr))"):").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                            ForEach(owners) { o in
-                                Text("\(o.owner) (weight \(o.weight))").font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            LazyVStack(alignment: .leading, spacing: 3) {
+                                ForEach(shown) { o in
+                                    let line = "\(o.owner) (weight \(o.weight.formatted()))"
+                                    Text(line).font(.caption2.monospaced()).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(line)
+                                }
+                            }
+                            if rem > 0 {
+                                Button("Show \(min(50, rem)) more (\(rem.formatted()) remaining)") { ownersLimit += 50 }
+                                    .buttonStyle(.cloakPush).controlSize(.small)
                             }
                         }
                     }.padding(.vertical, 2)
                 }
                 if look.providerUnreachable == true {
-                    Label("Boundless API is unreachable over Tor. On-chain Tempo balance and emergency Withdraw are still available below.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.caption)
+                    Label("Boundless API is unreachable over Tor. On-chain Tempo balance and emergency Withdraw are still available below.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.caption).fixedSize(horizontal: false, vertical: true)
                 } else if !look.setup {
-                    Label("The provider no longer names USDC.e on Tempo. Don't add funds.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                    Label("The provider no longer names USDC.e on Tempo. Don't add funds.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).fixedSize(horizontal: false, vertical: true)
                 }
                 LabeledContent("Balance") {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -928,7 +1001,7 @@ private struct Account: View {
                         }
                     }
                 }
-                if wallet.lacksFunds { Text("Add at least \(look.least.text) plus a small buffer (e.g. 1.05 USDC.e) — Tempo uses USDC.e for gas fees.").foregroundStyle(.secondary).font(.caption) }
+                if wallet.lacksFunds { Text("Add at least \(look.least.text) plus a small buffer (e.g. 1.05 USDC.e) — Tempo uses USDC.e for gas fees.").foregroundStyle(.secondary).font(.caption).fixedSize(horizontal: false, vertical: true) }
             } else { LabeledContent("Balance") { Unread(running: running, what: "wallet balance") } }
             HStack(spacing: 8) {
                 ExportPrivateKeyButton(title: "Boundless Wallet", address: address, loadKey: { try WalletKeychain.key() })
@@ -948,7 +1021,7 @@ struct BetaWalletNotice: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).padding(.top, 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) { Text("Wallet Notice").font(.callout.weight(.semibold)); StatusPill("Beta", .attention) }
+                HStack(spacing: 6) { Text("Wallet Notice").font(.callout.weight(.semibold)); StatusPill("Beta", .attention).fixedSize() }
                 Text(includeZkAPILimit
                     ? "\(Self.versionLabel) is beta software and has not been independently audited. Keep balances small, back up or withdraw funds before wiping your Mac, and note the 30-day protocol limit on untouched Anon Inference deposits. [Wallet security & recovery guide](https://regents.sh/docs/cloak/wallets)."
                     : "\(Self.versionLabel) is beta software and has not been independently audited. Keep balances small — wallet keys stay on this Mac only (never synced to iCloud), so wiping or losing this Mac without a backup permanently loses funds. [Wallet security & recovery guide](https://regents.sh/docs/cloak/wallets).")
@@ -976,18 +1049,18 @@ struct ExportPrivateKeyButton: View {
                 Text("Anyone with this key can spend funds at \(address). Store it in a password manager or offline backup — never share it or paste it into any chat.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let hex = revealedHex {
-                    Text(hex).font(.system(.caption, design: .monospaced)).textSelection(.enabled).padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(hex).font(.system(.caption, design: .monospaced)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(8).frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
                 }
                 HStack {
                     Button {
                         if let hex = revealedHex { ConcealedClipboard.copy(hex, clearAfter: 60); copied = true }
                     } label: { Label(copied ? "Copied (clears in 60s)" : "Copy Private Key", systemImage: copied ? "checkmark" : "doc.on.doc") }
-                        .buttonStyle(.cloakProminent).controlSize(.small)
+                        .buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
                     Spacer()
-                    Button("Hide") { revealedHex = nil; copied = false }.controlSize(.small)
+                    Button("Hide") { revealedHex = nil; copied = false }.controlSize(.small).fixedSize()
                 }
-            }.padding(14).frame(width: 390)
+            }.padding(14).frame(minWidth: 300, idealWidth: 390, maxWidth: 420)
         }
         .onDisappear { revealedHex = nil; copied = false }
     }
@@ -1051,7 +1124,7 @@ private struct Holding: View {
         let look = wallet.look, deposit = look?.deposit.flatMap { $0.gone == true ? nil : $0 }, none = look != nil && deposit == nil
         Section {
             LabeledContent("Amount") {
-                if let deposit { Text("\(deposit.deposit.text), \(deposit.spent.text) spent") }
+                if let deposit { Text("\(deposit.deposit.text), \(deposit.spent.text) spent").monospacedDigit() }
                 else if none { Text("None") } else { Unread(running: running, what: "deposit") }
             }
             if running { ending(deposit, unread: look == nil, none: none) }
@@ -1070,10 +1143,10 @@ private struct Holding: View {
                 else if waiting, let wait { Text("Ready at \(wait.formatted(date: .omitted, time: .shortened)).").foregroundStyle(.secondary) }
                 Spacer()
                 Button(wallet.mutation == .closing ? "Closing…" : "Close") { Task { await wallet.close() } }
-                    .disabled(unread || none || providerDown || wallet.mutating)
+                    .fixedSize().disabled(unread || none || providerDown || wallet.mutating)
                     .tip(providerDown ? "Boundless API is unreachable over Tor. Use Withdraw instead." : "Refunds what's unspent.").accessibilityHint("Refunds what's unspent.")
                 Button(wallet.mutation == .withdrawing ? "Submitting…" : "Withdraw") { Task { await wallet.withdraw() } }
-                    .disabled(unread || none || waiting || wallet.mutating).tip(withdraw).accessibilityHint(withdraw)
+                    .fixedSize().disabled(unread || none || waiting || wallet.mutating).tip(withdraw).accessibilityHint(withdraw)
             }
         }
     }

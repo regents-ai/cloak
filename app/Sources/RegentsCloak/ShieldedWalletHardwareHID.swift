@@ -95,36 +95,46 @@ struct ShieldedWalletHardwareSheet: View {
     }
 
     var body: some View {
-        ActionSheetChrome(title: "USB Hardware-Derived Custody", symbol: "cable.connector", width: 560, height: 620) {
+        ActionSheetChrome(title: "USB Hardware-Derived Custody", symbol: "cable.connector", width: 560, minWidth: 340, height: 620, onDismissRequest: { if !isDeriving { dismiss() } }) {
             HStack(spacing: 6) {
-                ShieldedWalletPill(words: "USB Only", color: .green)
-                ShieldedWalletPill(words: "Bluetooth Blocked", color: .red)
-                ShieldedWalletPill(words: ShieldedSecureEnclaveWrapper.isHardwareSecureEnclaveAvailable ? "Secure Enclave Wrap" : "Touch ID Keychain", color: .blue)
                 if isScanning { ProgressView().controlSize(.mini) }
-                Button(isScanning ? "Scanning…" : "Rescan USB") { Task { await refreshDevices() } }.controlSize(.small).disabled(isScanning)
+                Button(isScanning ? "Scanning…" : "Rescan USB") { Task { await refreshDevices() } }.controlSize(.small).disabled(isScanning || isDeriving).fixedSize()
                     .tip(lastScannedAt.map { "Last scanned \($0.formatted(date: .omitted, time: .standard)). Click to rescan USB HID." } ?? "Scan directly connected USB Ledger or Trezor hardware wallets.")
             }
         } content: {
             Form {
                 Section("Important Custody Disclosure") {
                     VStack(alignment: .leading, spacing: 8) {
+                        TMFlowLayout(spacing: 6) {
+                            ShieldedWalletPill(words: "USB Only", color: .green, flexible: true)
+                            ShieldedWalletPill(words: "Bluetooth Blocked", color: .red, flexible: true)
+                            ShieldedWalletPill(words: ShieldedSecureEnclaveWrapper.isHardwareSecureEnclaveAvailable ? "Secure Enclave Wrap" : "Touch ID Keychain", color: .blue, flexible: true)
+                        }
                         Label("Hardware-Derived Software Custody (Not On-Device 0zk Signing)", systemImage: "exclamationmark.shield.fill")
-                            .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                            .font(.callout.weight(.semibold)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                         Text(ShieldedHardwareDisclosure.detailedNotice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Toggle("I understand derived 0zk spending keys are stored encrypted on this Mac (not signed on-device).", isOn: $disclosureAcknowledged).toggleStyle(.checkbox)
+                        Toggle(isOn: $disclosureAcknowledged) {
+                            Text("I understand derived 0zk spending keys are stored encrypted on this Mac (not signed on-device).").fixedSize(horizontal: false, vertical: true)
+                        }.toggleStyle(.checkbox).disabled(isDeriving)
                     }.padding(.vertical, 2)
                 }
 
                 Section("USB Device & Version Check") {
                     if !usbDevices.isEmpty {
                         ForEach(usbDevices) { dev in
-                            HStack(spacing: 8) {
-                                Image(systemName: dev.versionAllowed ? "checkmark.circle.fill" : "xmark.shield.fill").foregroundStyle(dev.versionAllowed ? .green : .red)
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: dev.versionAllowed ? "checkmark.circle.fill" : "xmark.shield.fill")
+                                    .foregroundStyle(dev.versionAllowed ? .green : .red).padding(.top, 2).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(dev.displayName) · \(dev.transport)").font(.callout.weight(.medium))
-                                    Text(dev.blockReason ?? "Firmware \(dev.firmwareVersion)\(dev.appVersion.map { " · Eth App \($0)" } ?? "")").font(.caption).foregroundStyle(.secondary)
+                                    let transportLabel = Self.formattedTransport(dev.transport)
+                                    let headerText = [dev.displayName, transportLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+                                    Text(headerText).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                                    let detailText = Self.deviceDetailText(for: dev)
+                                    if !detailText.isEmpty {
+                                        Text(detailText).font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    }
                                 }
-                                Spacer()
+                                Spacer(minLength: 4)
                             }
                         }
                     } else {
@@ -133,30 +143,46 @@ struct ShieldedWalletHardwareSheet: View {
                     }
                     Picker("Hardware vendor", selection: $vendor) {
                         Text("Ledger (USB HID)").tag("ledger"); Text("Trezor (USB HID)").tag("trezor")
-                    }.onChange(of: vendor) {
+                    }.disabled(isDeriving).onChange(of: vendor) {
                         if let v = usbDevices.first(where: { $0.versionAllowed && $0.transport == "usb_hid" && $0.firmwareVersion != "unverified" && $0.vendor.caseInsensitiveCompare(vendor) == .orderedSame }) {
                             model = v.model; firmwareVersion = v.firmwareVersion; appVersion = v.appVersion ?? ""
                         } else {
                             model = vendor == "ledger" ? "nano_x" : "trezor_safe_3"; firmwareVersion = ""; appVersion = ""
                         }
                     }
-                    Picker("Device model", selection: $model) { ForEach(availableModels, id: \.id) { Text($0.title).tag($0.id) } }
-                    TextField("Firmware version", text: $firmwareVersion, prompt: Text(vendor == "ledger" ? "e.g. 2.2.4" : "e.g. 2.8.0")).monospacedDigit()
-                    if vendor == "ledger" { TextField("Ethereum App version", text: $appVersion, prompt: Text("e.g. 1.12.0")).monospacedDigit() }
+                    Picker("Device model", selection: $model) { ForEach(availableModels, id: \.id) { Text($0.title).tag($0.id) } }.disabled(isDeriving)
+                    TextField("Firmware version", text: $firmwareVersion, prompt: Text(vendor == "ledger" ? "e.g. 2.2.4" : "e.g. 2.8.0")).monospacedDigit().disabled(isDeriving)
+                    if vendor == "ledger" { TextField("Ethereum App version", text: $appVersion, prompt: Text("e.g. 1.12.0")).monospacedDigit().disabled(isDeriving) }
                     if let reason = policyDecision.blockReason { ShieldedWalletProblemText(message: reason) }
-                    else if matchedVerifiedDevice != nil { Label("Device version verified against Cloak minimum safe allowlist.", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(.green) }
+                    else if matchedVerifiedDevice != nil { Label("Device version verified against Cloak minimum safe allowlist.", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
                     else { Label("Unverified (not queried from device) — manually entered version meets minimum allowlist. Confirm on your device screen.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                 }
 
                 Section {
                     LabeledContent("Path") { Text(ShieldedHardwareDisclosure.derivationPath(accountIndex: accountIndex)).font(.caption.monospaced()) }
-                    HStack(alignment: .top) {
-                        Text(challengeText).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                        Spacer()
-                        ShieldedCopyButton(text: challengeText, sensitive: false, label: "Copy")
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(challengeText).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 6)
+                        ShieldedCopyButton(text: challengeText, sensitive: false, label: "Copy").fixedSize()
                     }
-                    TextField("USB device Ethereum address", text: $deviceAddress, prompt: Text("0x… (EIP-55)")).monospaced()
-                    SecureField("USB personal_sign signature", text: $signatureHex, prompt: Text("0x… (65-byte ECDSA)")).monospaced().privacySensitive()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("USB device Ethereum address").font(.caption).foregroundStyle(.secondary)
+                        TextField("", text: $deviceAddress, prompt: Text("0x… (EIP-55)"))
+                            .labelsHidden().font(.callout.monospaced()).textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("USB device Ethereum address").disabled(isDeriving)
+                            .onChange(of: deviceAddress) { _, next in
+                                if next.count > 42 { deviceAddress = String(next.trimmingCharacters(in: .whitespacesAndNewlines).prefix(42)) }
+                            }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("USB personal_sign signature").font(.caption).foregroundStyle(.secondary)
+                        SecureField("", text: $signatureHex, prompt: Text("0x… (65-byte ECDSA)"))
+                            .labelsHidden().font(.callout.monospaced()).textFieldStyle(.roundedBorder)
+                            .privacySensitive().accessibilityLabel("USB personal_sign signature").disabled(isDeriving)
+                            .onChange(of: signatureHex) { _, next in
+                                if next.count > 132 { signatureHex = String(next.trimmingCharacters(in: .whitespacesAndNewlines).prefix(132)) }
+                            }
+                    }
                 } header: { Text("One-Time USB Signature Challenge") } footer: {
                     Text("Minimum versions enforced fail-closed: Ledger Eth App >= \(ShieldedHardwarePolicy.minLedgerEthereumApp.description), Nano X >= \(ShieldedHardwarePolicy.minLedgerNanoX.description), Trezor Safe 3/5 >= \(ShieldedHardwarePolicy.minTrezorSafe3.description).")
                 }
@@ -164,12 +190,6 @@ struct ShieldedWalletHardwareSheet: View {
                 if let errorMessage { Section { ShieldedWalletProblemText(message: errorMessage) } }
             }.formStyle(.grouped)
         } footer: {
-            if isDeriving {
-                ProgressView().controlSize(.small)
-                Text("Verifying signature & deriving 0zk wallet…").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(isDeriving)
             let missingAddr = deviceAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let missingSig = signatureHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let deriveDisabledReason: String? = isDeriving ? "Deriving wallet…"
@@ -177,10 +197,55 @@ struct ShieldedWalletHardwareSheet: View {
                     : (!policyDecision.isAllowed ? (policyDecision.blockReason ?? "Hardware firmware/app version below minimum safe version.")
                         : (missingAddr ? "Enter your USB device's 0x Ethereum address."
                             : (missingSig ? "Paste the 65-byte USB personal_sign signature." : nil))))
-            Button("Verify & Derive 0zk Wallet", action: deriveAndSave).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
-                .disabled(deriveDisabledReason != nil)
+            let cancelBtn = Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(isDeriving).fixedSize()
+            let deriveBtn = Button("Verify & Derive 0zk Wallet", action: deriveAndSave).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
+                .disabled(deriveDisabledReason != nil).fixedSize()
                 .tip(deriveDisabledReason ?? "Verify the USB hardware signature and derive your local 0zk wallet.")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    if isDeriving {
+                        ProgressView().controlSize(.small)
+                        Text("Deriving 0zk wallet…").font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85).fixedSize()
+                    }
+                    Spacer(minLength: 4)
+                    cancelBtn
+                    deriveBtn
+                }
+                VStack(alignment: .trailing, spacing: 6) {
+                    if isDeriving {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Deriving 0zk wallet…").font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    HStack(spacing: 8) { Spacer(minLength: 0); cancelBtn; deriveBtn }
+                }
+                VStack(alignment: .trailing, spacing: 6) {
+                    if isDeriving {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Deriving 0zk wallet…").font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
+                        }
+                    }
+                    cancelBtn
+                    deriveBtn
+                }.frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }.modalEditingGuard(isDeriving).task { await refreshDevices() }
+    }
+
+    private static func formattedTransport(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return trimmed.lowercased() == "usb_hid" ? "USB HID" : trimmed
+    }
+
+    private static func deviceDetailText(for dev: HardwareDeviceInfo) -> String {
+        if let reason = dev.blockReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty { return reason }
+        let fw = dev.firmwareVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let app = dev.appVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return [fw.isEmpty ? nil : "Firmware \(fw)", app.isEmpty ? nil : "Eth App \(app)"].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func refreshDevices() async {

@@ -10,6 +10,7 @@ enum VeniceAccountLinks {
 struct VeniceAccountCreditSection: View {
     let venice: VeniceMode; let running: Bool; var compact = false; var activeModelID: String? = nil; var onManage: (() -> Void)? = nil; var embeddedInForm = true
     @State private var showAllRateLimits = false; @State private var showOnChainHoldings = false; @State private var watchAddressInput = ""
+    @State private var rateLimitsLimit = 50
 
     var body: some View {
         TimelineView(.everyMinute) { ctx in
@@ -103,15 +104,22 @@ struct VeniceAccountCreditSection: View {
                     infoRow("Model rate limit") { Text(s).font(.callout).monospacedDigit().foregroundStyle(.secondary) }
                 }
                 if !compact, let limits = account?.rateLimits, !limits.isEmpty {
-                    DisclosureGroup("Model rate limits (\(limits.count))", isExpanded: $showAllRateLimits) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(limits.sorted { $0.model < $1.model }, id: \.model) { e in
+                    let sortedLimits = limits.sorted { $0.model < $1.model }
+                    let shown = Array(sortedLimits.prefix(rateLimitsLimit)), rem = sortedLimits.count - shown.count
+                    DisclosureGroup("Model rate limits (\(limits.count.formatted()))", isExpanded: $showAllRateLimits) {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(shown, id: \.model) { e in
                                 if let t = Self.formatRateLimit(e) {
                                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Text(e.model).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle); Spacer(minLength: 8)
-                                        Text(t).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                        Text(e.model).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).help(e.model)
+                                        Spacer(minLength: 8)
+                                        Text(t).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: true, vertical: false)
                                     }
                                 }
+                            }
+                            if rem > 0 {
+                                Button("Show \(min(50, rem)) more (\(rem.formatted()) remaining)") { rateLimitsLimit += 50 }
+                                    .buttonStyle(.cloakPush).controlSize(.small).frame(maxWidth: .infinity)
                             }
                         }.padding(.top, 4)
                     }.font(.callout)
@@ -133,11 +141,11 @@ struct VeniceAccountCreditSection: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Read-only Base Mainnet balances for any staking address — separate from Venice API daily DIEM credits and Base USDC x402 credit.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
-                    TextField("Base address (0x…)", text: $watchAddressInput).font(.caption.monospaced()).textFieldStyle(.roundedBorder).accessibilityLabel("Base staking watch address")
+                    TextField("Base address (0x…)", text: $watchAddressInput, prompt: Text("Base address (0x…)")).labelsHidden().font(.caption.monospaced()).textFieldStyle(.roundedBorder).accessibilityLabel("Base staking watch address")
                     Button("Check") {
                         let t = watchAddressInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         venice.settings.veniceStakingWatchAddress = t; Task { await venice.refreshOnChainHoldings(address: t) }
-                    }.controlSize(.small).disabled(venice.checkingHoldings || watchAddressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }.controlSize(.small).fixedSize().disabled(venice.checkingHoldings || watchAddressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if let local = venice.presence.address, watchAddressInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != local.lowercased() {
                     Button("Use Cloak Venice Base wallet") {
@@ -148,9 +156,9 @@ struct VeniceAccountCreditSection: View {
                     HStack(spacing: 6) { ProgressView().controlSize(.mini); Text(venice.settings.tokenTor ? "Reading Base balances over Tor…" : "Reading Base balances…").font(.caption).foregroundStyle(.secondary) }
                 } else if let h = venice.onChainHoldings {
                     VStack(alignment: .leading, spacing: 4) {
-                        KeyValueRow("VVV (liquid)", value: "\(h.formattedVVV) VVV")
-                        KeyValueRow("sVVV (staked VVV)", value: "\(h.formattedSVVV) sVVV")
-                        KeyValueRow("DIEM (liquid token)", value: "\(h.formattedDIEM) DIEM")
+                        KeyValueRow("VVV (liquid)", value: "\(h.formattedVVV) VVV").monospacedDigit()
+                        KeyValueRow("sVVV (staked VVV)", value: "\(h.formattedSVVV) sVVV").monospacedDigit()
+                        KeyValueRow("DIEM (liquid token)", value: "\(h.formattedDIEM) DIEM").monospacedDigit()
                         Text("Base Mainnet · \(h.viaTor ? "Tor" : "Direct") · \(Self.freshnessText(checkedAt: h.checkedAt, now: now))").font(.caption2).foregroundStyle(.tertiary)
                     }.padding(.top, 2)
                 }

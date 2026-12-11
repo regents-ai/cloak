@@ -22,7 +22,7 @@ struct CloudActivityView: View {
         let current = summary
         Section {
             let timeframePicker = Picker("Timeframe", selection: $timeframe) { ForEach(CloudSpendAnalytics.Timeframe.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden()
-            let providerPicker = Picker("Provider", selection: $provider) { ForEach(CloudSpendAnalytics.ProviderFilter.allCases) { Text($0.title).tag($0) } }.labelsHidden().frame(maxWidth: 150)
+            let providerPicker = Picker("Provider", selection: $provider) { ForEach(CloudSpendAnalytics.ProviderFilter.allCases) { Text($0.title).tag($0) } }.labelsHidden().frame(minWidth: 140, idealWidth: 160, maxWidth: 220)
             let exportMenu = Menu {
                 Button { exportReport(current, csv: true) } label: { Label("Export CSV…", systemImage: "tablecells") }
                 Button { exportReport(current, csv: false) } label: { Label("Export JSON…", systemImage: "curlybraces") }
@@ -46,11 +46,11 @@ struct CloudActivityView: View {
                 HStack(spacing: 10) {
                     Text(summaryFootnote(for: current)).font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 6)
-                    if current.unresolvedCount > 0 { StatusPill("\(current.unresolvedCount.formatted()) unresolved", .attention).help("Interrupted or unpriced replies where exact provider cost could not be established.") }
+                    if current.unresolvedCount > 0 { StatusPill("\(current.unresolvedCount.formatted()) unresolved", .attention).fixedSize().help("Interrupted or unpriced replies where exact provider cost could not be established.") }
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(summaryFootnote(for: current)).font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-                    if current.unresolvedCount > 0 { StatusPill("\(current.unresolvedCount.formatted()) unresolved", .attention).help("Interrupted or unpriced replies where exact provider cost could not be established.") }
+                    if current.unresolvedCount > 0 { StatusPill("\(current.unresolvedCount.formatted()) unresolved", .attention).fixedSize().help("Interrupted or unpriced replies where exact provider cost could not be established.") }
                 }
             }
         } header: {
@@ -72,14 +72,14 @@ struct CloudActivityView: View {
                             Text(row.primaryUsageText).font(.callout.weight(.medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
                         }
                         GeometryReader { geo in
-                            let f = max(row.shareOfCompute, row.requestCount > 0 ? 0.04 : 0)
+                            let f = min(1.0, max(row.shareOfCompute, row.requestCount > 0 ? 0.04 : 0))
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.primary.opacity(0.08))
                                 Capsule().fill(tint(for: row.id).opacity(0.85)).frame(width: max(4, geo.size.width * f))
                             }
                         }.frame(height: 5).accessibilityHidden(true)
                         HStack(spacing: 8) {
-                            Text(accountingDetail(for: row)).font(.caption2).foregroundStyle(.secondary).lineLimit(1); Spacer(minLength: 6)
+                            Text(accountingDetail(for: row)).font(.caption2).monospacedDigit().foregroundStyle(.secondary).lineLimit(1); Spacer(minLength: 6)
                             if row.totalComputeMicroUSD > 0 { Text("Compute value \(ArcUSDC(microUnits: row.totalComputeMicroUSD).formattedUSD)").font(.caption2).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8) }
                         }
                     }.padding(.vertical, 3)
@@ -100,7 +100,7 @@ struct CloudActivityView: View {
                         providerIcon(for: ev.providerID, size: 16).padding(.top, 2)
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
-                                Text(ev.providerName).font(.callout.weight(.medium)).lineLimit(1)
+                                Text(ev.providerName).font(.callout.weight(.medium)).lineLimit(1).layoutPriority(1)
                                 Text(ev.source.label).font(.caption2.weight(.medium)).foregroundStyle(.secondary).fixedSize(horizontal: true, vertical: false).padding(.horizontal, 6).padding(.vertical, 1).background(Color.primary.opacity(0.06), in: Capsule())
                                 if ev.source == .connectedApp && !ev.serviceLabel.isEmpty { Text(ev.serviceLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
                             }
@@ -115,12 +115,12 @@ struct CloudActivityView: View {
                         }.fixedSize(horizontal: true, vertical: false)
                     }.padding(.vertical, 2).help(ev.note ?? ev.railLabel)
                 }
-                if current.events.count > 60 { Text("Showing latest 60 of \(current.events.count) events. Export CSV or JSON for the complete list.").font(.caption).foregroundStyle(.secondary) }
+                if current.events.count > 60 { Text("Showing latest 60 of \(current.events.count.formatted()) events. Export CSV or JSON for the complete list.").font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
         } header: {
             HStack {
                 Text("Recent activity"); Spacer()
-                if !current.events.isEmpty { Text("\(current.events.count) \(current.events.count == 1 ? "entry" : "entries")").font(.caption).foregroundStyle(.secondary).monospacedDigit().textCase(nil) }
+                if !current.events.isEmpty { Text("\(current.events.count.formatted()) \(current.events.count == 1 ? "entry" : "entries")").font(.caption).foregroundStyle(.secondary).monospacedDigit().textCase(nil) }
             }
         } footer: {
             Text("Activity exports contain only timestamps, provider rails, token counts, and credit totals — never prompts, replies, chat titles, or keys. Saved with owner-only (0600) permissions.").foregroundStyle(.secondary)
@@ -136,7 +136,7 @@ struct CloudActivityView: View {
             guard await panel.presentAsync() == .OK, let url = panel.url else { return }
             do {
                 if csv { try CloudSpendAnalytics.saveCSVOwnerOnly(summary: s, to: url) } else { try CloudSpendAnalytics.saveJSONOwnerOnly(summary: s, to: url) }
-                exportFailed = false; exportStatus = "Exported \(s.events.count) entries to \(url.lastPathComponent)."
+                exportFailed = false; exportStatus = "Exported \(s.events.count.formatted()) \(s.events.count == 1 ? "entry" : "entries") to \(url.lastPathComponent)."
             } catch { exportFailed = true; exportStatus = "Export failed: \(error.localizedDescription)" }
         }
     }
@@ -145,11 +145,14 @@ struct CloudActivityView: View {
         var bits = ["\(s.totalRequests.formatted()) \(s.totalRequests == 1 ? "request" : "requests")"]
         if s.chatRequestCount > 0 || s.connectedAppRequestCount > 0 { bits.append("\(s.chatRequestCount.formatted()) chat · \(s.connectedAppRequestCount.formatted()) \(s.connectedAppRequestCount == 1 ? "external app" : "external apps")") }
         if s.totalComputeMicroUSD > 0 { bits.append("Total compute \(ArcUSDC(microUnits: s.totalComputeMicroUSD).formattedUSD)") }
-        if s.totalInputTokens > 0 || s.totalOutputTokens > 0 { bits.append("\((s.totalInputTokens + s.totalOutputTokens).formatted(.number)) tokens") }
+        if s.totalInputTokens > 0 || s.totalOutputTokens > 0 {
+            let totalTokens = s.totalInputTokens + s.totalOutputTokens
+            bits.append("\(totalTokens.formatted(.number)) \(totalTokens == 1 ? "token" : "tokens")")
+        }
         return bits.joined(separator: " · ")
     }
     private func accountingDetail(for r: CloudSpendAnalytics.ProviderBreakdown) -> String {
-        let p = [r.reportedCount > 0 ? "\(r.reportedCount) reported" : nil, r.estimatedCount > 0 ? "\(r.estimatedCount) estimated" : nil, r.unresolvedCount > 0 ? "\(r.unresolvedCount) unresolved" : nil].compactMap { $0 }
+        let p = [r.reportedCount > 0 ? "\(r.reportedCount.formatted()) reported" : nil, r.estimatedCount > 0 ? "\(r.estimatedCount.formatted()) estimated" : nil, r.unresolvedCount > 0 ? "\(r.unresolvedCount.formatted()) unresolved" : nil].compactMap { $0 }
         return p.isEmpty ? "Pending or released" : p.joined(separator: " · ")
     }
     @ViewBuilder

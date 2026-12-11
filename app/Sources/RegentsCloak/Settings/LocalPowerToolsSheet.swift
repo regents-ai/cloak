@@ -47,59 +47,92 @@ struct LocalPowerToolsSheet: View {
     private var effSpecReport: SpeculativeQualificationReportDTO? { specReport }; private var effDiscovered: [DiscoveredLocalModel] { discovered }
     #endif
 
+    private var isCloseBlocked: Bool { busy || loraRunning }
+    private var hasRoutineDraft: Bool {
+        !newRoutineTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !newRoutinePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Local AI Tools").font(.headline)
-                Spacer()
-                Picker("Tool", selection: $tab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-            }.padding(.horizontal, 18).padding(.vertical, 12)
-            Divider()
-            Form {
-                switch tab {
-                case .adopt: adoptTab
-                case .lora: loraTab
-                case .draft: draftTab
-                case .routines: routinesTab
+        ActionSheetChrome(
+            title: "Local AI Tools",
+            width: 560, minWidth: 320, minHeight: 440, height: 520,
+            onDismissRequest: { if !isCloseBlocked { onClose() } }
+        ) {
+            VStack(spacing: 0) {
+                ViewThatFits(in: .horizontal) {
+                    Picker("Tool", selection: $tab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }
+                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    Picker("Tool", selection: $tab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }
+                        .pickerStyle(.menu)
                 }
-                if let errorText { Section { Label(errorText, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red) } }
-                if let statusText { Section { Text(statusText).font(.caption).foregroundStyle(.secondary) } }
-            }.formStyle(.grouped)
-            Divider()
-            HStack {
-                Text("Agent-drivable via Cloak Context MCP").font(.caption2).foregroundStyle(.tertiary)
-                    .tip("Hermes, Claude Code, Codex, and Pi can invoke these tools via POST /v1/context/mcp.")
-                Spacer()
-                Button("Done", action: onClose).keyboardShortcut(.cancelAction)
-            }.padding(.horizontal, 18).padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 18).padding(.vertical, 8)
+                Divider()
+                Form {
+                    switch tab {
+                    case .adopt: adoptTab
+                    case .lora: loraTab
+                    case .draft: draftTab
+                    case .routines: routinesTab
+                    }
+                    if let errorText { Section { Label(errorText, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) } }
+                    if let statusText { Section { Text(statusText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
+                }.formStyle(.grouped)
+            }
+        } footer: {
+            let doneBtn = Button("Done") { if !isCloseBlocked { onClose() } }
+                .keyboardShortcut(.cancelAction).disabled(isCloseBlocked).fixedSize()
+                .help(loraRunning ? "Stop the active LoRA run before closing." : "Close Local AI Tools")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    Text("Agent-drivable via Cloak Context MCP").font(.caption2).foregroundStyle(.tertiary).fixedSize()
+                        .tip("Hermes, Claude Code, Codex, and Pi can invoke these tools via POST /v1/context/mcp.")
+                    Spacer(minLength: 8)
+                    doneBtn
+                }
+                HStack(spacing: 8) {
+                    Text("Cloak Context MCP").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                        .tip("Hermes, Claude Code, Codex, and Pi can invoke these tools via POST /v1/context/mcp.")
+                    Spacer(minLength: 4)
+                    doneBtn
+                }
+            }
         }
-        .frame(minWidth: 520, idealWidth: 560, minHeight: 460, idealHeight: 520)
+        .modalEditingGuard(isCloseBlocked || hasRoutineDraft)
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         .environment(\.layoutDirection, BreakUIStore.shared.layoutDirection)
         #endif
-        .onAppear { tab = initialTab; scanAdoptables(); loadRoutines() }
+        .onAppear {
+            tab = initialTab
+            #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+            if BreakUIStore.shared.powerToolsOverlay != nil { return }
+            #endif
+            scanAdoptables(); loadRoutines()
+        }
+        .onDisappear { if loraRunning, let proc = loraProc, proc.isRunning { proc.terminate(); loraRunning = false } }
     }
 
     @ViewBuilder private var adoptTab: some View {
         Section {
             HStack {
-                Text(effAdoptables.isEmpty ? "Existing local weights" : "Existing local weights (\(effAdoptables.count.formatted()))").font(.callout.weight(.medium))
+                Text(effAdoptables.isEmpty ? "Existing local weights" : "Existing local weights (\(effAdoptables.count.formatted()))").font(.callout.weight(.medium)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button(busy ? "Scanning…" : "Rescan") { scanAdoptables() }.controlSize(.small).fixedSize().disabled(busy)
                     .tip("Scans Ollama, LM Studio, Hugging Face cache, and Jan for GGUF/MLX weights to pin with zero duplicate bytes.")
             }
             if effAdoptables.isEmpty {
-                Text("No unpinned weights found in Ollama, LM Studio, HF cache, or Jan.").font(.caption).foregroundStyle(.secondary)
+                Text("No unpinned weights found in Ollama, LM Studio, HF cache, or Jan.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 ForEach(effAdoptables.prefix(adoptLimit)) { item in
+                    let metaParts = [item.source.trimmingCharacters(in: .whitespacesAndNewlines), item.format.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), CloakByteFormat.string(item.sizeBytes)].filter { !$0.isEmpty }
                     HStack(spacing: 8) {
                         Circle().fill(item.fitsRam ? Color.green : Color.orange).frame(width: 7, height: 7)
                             .tip(item.fitsRam ? "Fits this Mac's RAM" : "May exceed comfortable RAM")
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.displayName).font(.callout).lineLimit(1).truncationMode(.middle)
-                            Text("\(item.source) · \(item.format.uppercased()) · \(ByteCountFormatter.string(fromByteCount: Int64(item.sizeBytes), countStyle: .file))")
-                                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                            Text(metaParts.joined(separator: " · "))
+                                .font(.caption2).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).truncationMode(.middle)
                         }.tip("\(item.displayName)\n\(item.path)")
                         Spacer(minLength: 6)
                         if item.alreadyPinned { StatusPill("Pinned", .ready).fixedSize() }
@@ -107,7 +140,8 @@ struct LocalPowerToolsSheet: View {
                     }
                 }
                 if effAdoptables.count > adoptLimit {
-                    Button("+\((effAdoptables.count - adoptLimit).formatted()) more local weights") { adoptLimit += 24 }.buttonStyle(.link).font(.caption)
+                    let rem = effAdoptables.count - adoptLimit
+                    Button("+\(rem.formatted()) more local \(rem == 1 ? "weight" : "weights")") { adoptLimit += 24 }.buttonStyle(.link).font(.caption).monospacedDigit()
                 }
             }
         }
@@ -115,32 +149,37 @@ struct LocalPowerToolsSheet: View {
 
     @ViewBuilder private var loraTab: some View {
         Section {
-            TextField("Base MLX model", text: $loraBase).textFieldStyle(.roundedBorder)
-            HStack(spacing: 6) {
-                TextField("Scrubbed JSONL folder", text: $loraDataDir).textFieldStyle(.roundedBorder)
-                Button("Choose…") { pickFolder { loraDataDir = $0 } }.controlSize(.small)
+            TextField("Base MLX model", text: $loraBase, prompt: Text("mlx-community/Qwen3.5-4B-MLX-4bit")).textFieldStyle(.roundedBorder)
+            LabeledContent("Scrubbed JSONL folder") {
+                HStack(spacing: 6) {
+                    TextField("Scrubbed JSONL folder", text: $loraDataDir, prompt: Text("/path/to/jsonl")).labelsHidden().textFieldStyle(.roundedBorder)
+                    Button("Choose…") { pickFolder { loraDataDir = $0 } }.controlSize(.small).fixedSize().disabled(loraRunning)
+                }
             }
-            Stepper("Iterations: \(loraIters)", value: $loraIters, in: 20...1000, step: 20)
+            Stepper("Iterations: \(loraIters.formatted())", value: $loraIters, in: 20...1000, step: 20).monospacedDigit()
                 .tip("Trains via supervised mlx_lm.lora with gradient checkpointing; pauses automatically under high thermal pressure.")
-            HStack {
-                let thermal = ProcessInfo.processInfo.thermalState
-                StatusPill(thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? "Thermal Pause" : "Thermal OK",
-                           thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? .attention : .ready)
-                    .tip("Respects macOS thermal state so your Mac stays responsive.")
-                Spacer()
-                if loraRunning { Button("Stop") { loraProc?.terminate(); loraRunning = false }.controlSize(.small) }
+            let thermal = ProcessInfo.processInfo.thermalState
+            let thermalPill = StatusPill(thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? "Thermal Pause" : "Thermal OK",
+                                         thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? .attention : .ready)
+                .fixedSize().tip("Respects macOS thermal state so your Mac stays responsive.")
+            let trainAction = Group {
+                if loraRunning { Button("Stop") { loraProc?.terminate(); loraRunning = false }.controlSize(.small).fixedSize() }
                 else {
-                    Button("Train on This Mac") { startLoraRun() }.buttonStyle(.borderedProminent).controlSize(.small)
-                        .disabled(loraDataDir.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Train on This Mac") { startLoraRun() }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+                        .disabled(busy || loraDataDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .tip("Requires python3 with mlx_lm installed. Always use Privacy-Shield-scrubbed JSONL from Data Recipes.")
                 }
             }
-            if !effLoraMetrics.isEmpty {
-                let latest = effLoraMetrics.last!, total = max(loraIters, Int(latest.iter))
-                HStack(spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { thermalPill; Spacer(minLength: 8); trainAction }
+                VStack(alignment: .leading, spacing: 6) { thermalPill; HStack { Spacer(minLength: 0); trainAction } }
+            }
+            if let latest = effLoraMetrics.last {
+                let total = max(loraIters, Int(latest.iter))
+                TMFlowLayout(spacing: 10) {
                     Text("Iter \(latest.iter.formatted())/\(total.formatted())").font(.caption.monospacedDigit())
-                    if let l = latest.trainLoss { Text("Loss \(l.formatted(.number.precision(.fractionLength(3))))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                    if let eta = latest.etaSeconds { Text("ETA \(Duration.seconds(eta).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated)))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                    if let l = latest.trainLoss, l.isFinite { Text("Loss \(l.formatted(.number.precision(.fractionLength(3))))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                    if let eta = latest.etaSeconds { Text("ETA \(Duration.seconds(eta).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .abbreviated)))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 }
             }
         }
@@ -149,22 +188,26 @@ struct LocalPowerToolsSheet: View {
     @ViewBuilder private var draftTab: some View {
         Section {
             if let target = effDiscovered.first {
-                LabeledContent("Target server") { Text(target.modelID).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                LabeledContent("Target server") {
+                    Text(target.modelID).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).help(target.modelID).textSelection(.enabled)
+                }
                 TextField("Draft model ID", text: $draftModelID, prompt: Text("e.g. qwen3-0.6b-draft")).textFieldStyle(.roundedBorder)
                 HStack {
                     Spacer()
-                    Button(busy ? "Benchmarking…" : "Qualify A/B Speed") { runSpecQualify(target) }.buttonStyle(.borderedProminent).controlSize(.small)
-                        .disabled(busy || draftModelID.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button(busy ? "Benchmarking…" : "Qualify A/B Speed") { runSpecQualify(target) }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+                        .disabled(busy || draftModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .tip("Measures baseline vs. draft tok/s on this Mac and only keeps speculative decoding enabled if speedup ≥ 1.05×.")
                 }
                 if let r = effSpecReport {
+                    let ratioText = r.speedupRatio.isFinite ? " (\(r.speedupRatio.formatted(.number.precision(.fractionLength(2))))x)" : ""
                     HStack(alignment: .top, spacing: 8) {
-                        StatusPill(r.keepEnabled ? "Enabled (\(r.speedupRatio.formatted(.number.precision(.fractionLength(2))))x)" : "Auto-Disabled", r.keepEnabled ? .ready : .off).fixedSize()
-                        Text(r.summary).font(.caption).foregroundStyle(.secondary)
+                        StatusPill(r.keepEnabled ? "Enabled\(ratioText)" : "Auto-Disabled", r.keepEnabled ? .ready : .off).fixedSize()
+                        Text(r.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             } else {
-                Text("Start a local model server to run A/B speculative qualification.").font(.caption).foregroundStyle(.secondary)
+                Text("Start a local model server to run A/B speculative qualification.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -179,13 +222,28 @@ struct LocalPowerToolsSheet: View {
 
     @ViewBuilder private var routinesTab: some View {
         Section {
-            HStack(spacing: 6) {
-                TextField("Title", text: $newRoutineTitle).textFieldStyle(.roundedBorder)
-                TextField("Cron", text: $newRoutineCron).textFieldStyle(.roundedBorder).frame(width: 95).font(.caption.monospaced())
+            let titleField = TextField("Routine title", text: $newRoutineTitle, prompt: Text("Title (e.g. Morning Brief)")).labelsHidden().textFieldStyle(.roundedBorder)
+            let cronField = TextField("Cron schedule", text: $newRoutineCron, prompt: Text("0 8 * * *")).labelsHidden().textFieldStyle(.roundedBorder).font(.caption.monospaced())
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    titleField.frame(minWidth: 150)
+                    cronField.frame(minWidth: 115, maxWidth: 150)
+                }
+                VStack(alignment: .leading, spacing: 6) { titleField; cronField }
             }
-            TextField("Prompt", text: $newRoutinePrompt).textFieldStyle(.roundedBorder)
-            let trimTitle = newRoutineTitle.trimmingCharacters(in: .whitespaces), trimPrompt = newRoutinePrompt.trimmingCharacters(in: .whitespaces)
-            let canAdd = !trimTitle.isEmpty && trimTitle.count <= 120 && !trimPrompt.isEmpty && trimPrompt.count <= 8000 && Self.isValidCron(newRoutineCron)
+            TextField("Prompt", text: $newRoutinePrompt, prompt: Text("What this routine should check or summarize…"), axis: .vertical)
+                .lineLimit(2...5).textFieldStyle(.roundedBorder)
+            let trimTitle = newRoutineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimPrompt = newRoutinePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cronValid = Self.isValidCron(newRoutineCron)
+            let canAdd = !busy && !trimTitle.isEmpty && trimTitle.count <= 120 && !trimPrompt.isEmpty && trimPrompt.count <= 8000 && cronValid
+            if !newRoutineCron.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !cronValid {
+                Text("Cron must have 5 fields (minute hour day month weekday), e.g. 0 8 * * *.").font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if trimTitle.count > 120 {
+                Text("Title must be 120 characters or fewer (\(trimTitle.count.formatted()) / 120).").font(.caption2).foregroundStyle(.orange).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            } else if trimPrompt.count > 8000 {
+                Text("Prompt must be 8,000 characters or fewer (\(trimPrompt.count.formatted()) / 8,000).").font(.caption2).foregroundStyle(.orange).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Toggle("Allow redacted web", isOn: $newRoutineWeb)
                     .tip("Disabled in Local Only mode. In Anon Only, scrubs PII/secrets and routes over Tor.")
@@ -194,32 +252,51 @@ struct LocalPowerToolsSheet: View {
                     .tip("Requires title (≤120 chars), 5-field cron (e.g. 0 8 * * *), and prompt (≤8,000 chars).")
             }
             if effRoutines.isEmpty {
-                Text("No scheduled routines yet. Add a title, 5-field cron schedule, and prompt above.").font(.caption).foregroundStyle(.secondary)
+                Text("No scheduled routines yet. Add a title, 5-field cron schedule, and prompt above.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                let q = routineFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let visible = q.isEmpty ? effRoutines : effRoutines.filter { $0.title.lowercased().contains(q) }
+                let q = routineFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+                let qLower = q.lowercased()
+                let visible = qLower.isEmpty ? effRoutines : effRoutines.filter { $0.title.lowercased().contains(qLower) }
                 if effRoutines.count > 20 {
-                    TextField("", text: $routineFilter, prompt: Text("Filter \(effRoutines.count.formatted()) routines…"))
+                    TextField("Filter routines", text: $routineFilter, prompt: Text("Filter \(effRoutines.count.formatted()) routines…"))
                         .labelsHidden().textFieldStyle(.roundedBorder).controlSize(.small)
                 }
-                ForEach(visible.prefix(routinesLimit)) { r in
-                    HStack(alignment: .top, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(r.title).font(.callout.weight(.medium)).lineLimit(2).tip("\(r.title)\n\(r.prompt)")
-                            Text("\(r.scheduleCron) · \(r.allowWebResearch ? "Redacted web" : "Offline")").font(.caption2).foregroundStyle(.secondary)
+                if visible.isEmpty {
+                    Text("No routines match “\(q)”.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(visible.prefix(routinesLimit)) { r in
+                        let cron = r.scheduleCron.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let modeStr = r.allowWebResearch ? "Redacted web" : "Offline"
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(r.title).font(.callout.weight(.medium)).lineLimit(2).tip("\(r.title)\n\(r.prompt)")
+                                HStack(spacing: 4) {
+                                    if !cron.isEmpty {
+                                        Text(cron).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                        Text("·").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Text(modeStr).font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 6)
+                            Button("Plan") { previewRoutine(r.id) }.controlSize(.mini).fixedSize().disabled(busy).tip("Dry-run SecurityProfile & Privacy Shield query redaction.")
+                            Button(role: .destructive) { removeRoutine(r.id) } label: { Image(systemName: "trash") }
+                                .buttonStyle(.borderless).controlSize(.mini).fixedSize().disabled(busy)
+                                .accessibilityLabel("Delete \(r.title)").help("Delete routine")
                         }
-                        Spacer(minLength: 6)
-                        Button("Plan") { previewRoutine(r.id) }.controlSize(.mini).fixedSize().tip("Dry-run SecurityProfile & Privacy Shield query redaction.")
-                        Button(role: .destructive) { removeRoutine(r.id) } label: { Image(systemName: "trash") }.buttonStyle(.borderless).controlSize(.mini).fixedSize()
                     }
-                }
-                if visible.count > routinesLimit {
-                    Button("Show more (\((visible.count - routinesLimit).formatted()) remaining)") { routinesLimit += 20 }.buttonStyle(.link).font(.caption)
+                    if visible.count > routinesLimit {
+                        Button("Show more (\((visible.count - routinesLimit).formatted()) remaining)") { routinesLimit += 20 }.buttonStyle(.link).font(.caption).monospacedDigit()
+                    }
                 }
             }
             if let p = effLastPlan {
-                Text("\(Self.routineModeLabel(p.networkMode)) · \(p.redactedEntities.formatted()) \(p.redactedEntities == 1 ? "item" : "items") redacted — \(p.note)")
-                    .font(.caption2).foregroundStyle(.secondary)
+                let mode = Self.routineModeLabel(p.networkMode).trimmingCharacters(in: .whitespacesAndNewlines)
+                let countPart = "\(p.redactedEntities.formatted()) \(p.redactedEntities == 1 ? "item" : "items") redacted"
+                let prefix = mode.isEmpty ? countPart : "\(mode) · \(countPart)"
+                let note = p.note.trimmingCharacters(in: .whitespacesAndNewlines)
+                Text(note.isEmpty ? prefix : "\(prefix) — \(note)")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -248,12 +325,12 @@ struct LocalPowerToolsSheet: View {
             for line in chunk.split(separator: "\n") {
                 if let pt = try? CloakFFI.parseLoraMetricLine(String(line), totalIters: total, step1StartedMs: step1Ms.withLock { $0 }, nowMs: now) {
                     if pt.iter == 1 { step1Ms.withLock { if $0 == nil { $0 = now } } }
-                    Task { @MainActor in loraMetrics.append(pt) }
+                    Task { @MainActor in loraMetrics = [pt] }
                 }
             }
         }
-        p.terminationHandler = { proc in pipe.fileHandleForReading.readabilityHandler = nil; Task { @MainActor in loraRunning = false; statusText = proc.terminationStatus == 0 ? "LoRA finished: \(outDir)" : "LoRA exited (\(proc.terminationStatus))." } }
-        do { try p.run() } catch { loraRunning = false; errorText = error.localizedDescription }
+        p.terminationHandler = { proc in pipe.fileHandleForReading.readabilityHandler = nil; Task { @MainActor in loraRunning = false; loraProc = nil; statusText = proc.terminationStatus == 0 ? "LoRA finished: \(outDir)" : "LoRA exited (\(proc.terminationStatus))." } }
+        do { try p.run() } catch { loraRunning = false; loraProc = nil; errorText = error.localizedDescription }
     }
     private func runSpecQualify(_ target: DiscoveredLocalModel) {
         busy = true; errorText = nil; let base = target.baseURL.absoluteString, m = target.modelID, d = draftModelID
@@ -262,16 +339,65 @@ struct LocalPowerToolsSheet: View {
             catch { await MainActor.run { errorText = error.localizedDescription; busy = false } }
         }
     }
-    private func callRoutinesMCP(_ args: [String: Any]) -> Data? {
-        guard let raw = try? JSONSerialization.data(withJSONObject: args) else { return nil }
-        return try? CloakFFI.localAIMcpDispatch(dataDir: dataDir, homeDir: homeDir, name: "cloak_routines_manage", argumentsJSON: raw, profile: settings.securityProfile.rawValue)
+    private func dispatchRoutinesMCP(_ args: [String: Any]) async -> Result<Data, Error> {
+        let raw: Data
+        do { raw = try JSONSerialization.data(withJSONObject: args) }
+        catch { return .failure(error) }
+        let d = dataDir, h = homeDir, profile = settings.securityProfile.rawValue
+        return await Task.detached(priority: .userInitiated) {
+            Result { try CloakFFI.localAIMcpDispatch(dataDir: d, homeDir: h, name: "cloak_routines_manage", argumentsJSON: raw, profile: profile) }
+        }.value
     }
-    private func loadRoutines() { if let d = callRoutinesMCP(["action": "list"]), let list = try? JSONDecoder().decode([LocalRoutineSpecDTO].self, from: d) { routines = list } }
+    private func loadRoutines() {
+        Task { @MainActor in
+            if case .success(let d) = await dispatchRoutinesMCP(["action": "list"]),
+               let list = try? JSONDecoder().decode([LocalRoutineSpecDTO].self, from: d) { routines = list }
+        }
+    }
     private func addRoutine() {
-        let r: [String: Any] = ["id": UUID().uuidString, "title": newRoutineTitle, "scheduleCron": newRoutineCron, "prompt": newRoutinePrompt, "allowWebResearch": newRoutineWeb, "enabled": true]
-        _ = callRoutinesMCP(["action": "upsert", "routine": r]); newRoutineTitle = ""; newRoutinePrompt = ""; loadRoutines()
+        let title = newRoutineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cron = newRoutineCron.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = newRoutinePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let web = newRoutineWeb
+        busy = true; errorText = nil; statusText = nil
+        Task { @MainActor in
+            defer { busy = false }
+            let r: [String: Any] = ["id": UUID().uuidString, "title": title, "scheduleCron": cron, "prompt": prompt, "allowWebResearch": web, "enabled": true]
+            switch await dispatchRoutinesMCP(["action": "upsert", "routine": r]) {
+            case .success:
+                newRoutineTitle = ""; newRoutinePrompt = ""
+                if case .success(let d) = await dispatchRoutinesMCP(["action": "list"]),
+                   let list = try? JSONDecoder().decode([LocalRoutineSpecDTO].self, from: d) { routines = list }
+            case .failure(let err):
+                errorText = err.localizedDescription
+            }
+        }
     }
-    private func removeRoutine(_ id: String) { _ = callRoutinesMCP(["action": "remove", "id": id]); loadRoutines() }
-    private func previewRoutine(_ id: String) { if let d = callRoutinesMCP(["action": "plan", "id": id]), let p = try? JSONDecoder().decode(RoutineExecutionPlanDTO.self, from: d) { lastPlan = p } }
+    private func removeRoutine(_ id: String) {
+        busy = true; errorText = nil
+        Task { @MainActor in
+            defer { busy = false }
+            switch await dispatchRoutinesMCP(["action": "remove", "id": id]) {
+            case .success:
+                if case .success(let d) = await dispatchRoutinesMCP(["action": "list"]),
+                   let list = try? JSONDecoder().decode([LocalRoutineSpecDTO].self, from: d) { routines = list }
+            case .failure(let err):
+                errorText = err.localizedDescription
+            }
+        }
+    }
+    private func previewRoutine(_ id: String) {
+        busy = true; errorText = nil
+        Task { @MainActor in
+            defer { busy = false }
+            switch await dispatchRoutinesMCP(["action": "plan", "id": id]) {
+            case .success(let d):
+                do { lastPlan = try JSONDecoder().decode(RoutineExecutionPlanDTO.self, from: d) }
+                catch { errorText = error.localizedDescription }
+            case .failure(let err):
+                errorText = err.localizedDescription
+            }
+        }
+    }
     private func pickFolder(_ done: (String) -> Void) { let p = NSOpenPanel(); p.canChooseFiles = false; p.canChooseDirectories = true; if p.runModal() == .OK, let u = p.url { done(u.path) } }
 }

@@ -165,9 +165,9 @@ private struct WalletForm: View {
                         Divider()
                         HStack(spacing: 10) {
                             let n = wallet.ephemeralVaults.count
-                            if let err = ephemeralVaultsError { Label(err, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).lineLimit(1) }
-                            else { Text(n == 0 ? "Ephemeral vaults" : "\(n) ephemeral \(n == 1 ? "vault" : "vaults")").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
-                            Spacer(); Button("Manage…") { activeSheet = .ephemeralVaults }.controlSize(.small)
+                            if let err = ephemeralVaultsError { Label(err, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail).help(err) }
+                            else { Text(n == 0 ? "Ephemeral vaults" : "\(n.formatted()) ephemeral \(n == 1 ? "vault" : "vaults")").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+                            Spacer(); Button("Manage…") { activeSheet = .ephemeralVaults }.controlSize(.small).fixedSize()
                         }.padding(.leading, 20).padding(.trailing, 56).padding(.vertical, 10).background(.bar)
                     }.task { do { _ = try await wallet.loadEphemeralVaults(); ephemeralVaultsError = nil } catch { ephemeralVaultsError = "Couldn't read ephemeral vaults: \(error.localizedDescription)" } }
                 } else { viewOnlyUnavailableForm(feature: "Private AI funding") }
@@ -189,12 +189,29 @@ private struct WalletForm: View {
             case .action(_, let kind, let tokenSymbol, let amount): ShieldedWalletActionSheet(wallet: wallet, opened: opened, kind: kind, initialTokenSymbol: tokenSymbol, initialAmount: amount)
             case .nodes: PrivacyNodesSheet(wallet: wallet)
             case .audit: ShieldedPrivacyAuditSheet(wallet: wallet)
-            case .terms: ShieldedAnonFundsTermsGateView(readOnly: true, acceptedAt: termsAcceptedAt, onClose: { activeSheet = nil }).frame(width: 600, height: 520)
-            case .ephemeralVaults: ActionSheetChrome(title: "Ephemeral vaults", width: 580, height: 480) { ScrollView { ShieldedEphemeralVaultsRecoveryView(wallet: wallet).padding(20) } } footer: { Spacer(); Button("Done") { activeSheet = nil }.keyboardShortcut(.defaultAction) }
+            case .terms:
+                ShieldedAnonFundsTermsGateView(readOnly: true, acceptedAt: termsAcceptedAt, onClose: { activeSheet = nil })
+                    .frame(minWidth: 320, idealWidth: 600, minHeight: 360, idealHeight: 520)
+                    .dismissOnSheetRequest { activeSheet = nil }
+            case .ephemeralVaults: EphemeralVaultsSheet(wallet: wallet) { activeSheet = nil }
             case .recoveryPhrase(let phrase):
-                ActionSheetChrome(title: "Recovery phrase", width: 480) {
-                    VStack(alignment: .leading, spacing: 12) { PhraseGrid(words: phrase.split(whereSeparator: \.isWhitespace).map(String.init)); Text("Copied secrets clear automatically after 30 seconds, or immediately when you close this window or sleep your Mac.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }.padding(20)
-                } footer: { ShieldedCopyButton(text: phrase, sensitive: true, label: "Copy phrase"); Spacer(); Button("Done") { ShieldedWalletClipboard.shared.clearNowIfOwned(); activeSheet = nil }.keyboardShortcut(.defaultAction) }
+                let words = phrase.split(whereSeparator: \.isWhitespace).map(String.init)
+                ActionSheetChrome(title: "Recovery phrase", width: 480, minWidth: 320, onDismissRequest: { ShieldedWalletClipboard.shared.clearNowIfOwned(); activeSheet = nil }) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if words.isEmpty {
+                                ShieldedWalletProblemText(message: "Recovery phrase could not be loaded. Unlock your wallet and try again.")
+                            } else {
+                                PhraseGrid(words: words)
+                            }
+                            Text("Copied secrets clear automatically after 30 seconds, or immediately when you close this window or sleep your Mac.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }.padding(20)
+                    }.frame(maxHeight: 440)
+                } footer: {
+                    ShieldedCopyButton(text: phrase, sensitive: true, label: "Copy phrase").disabled(words.isEmpty).fixedSize()
+                    Spacer()
+                    Button("Done") { ShieldedWalletClipboard.shared.clearNowIfOwned(); activeSheet = nil }.keyboardShortcut(.defaultAction).fixedSize()
+                }.onDisappear { ShieldedWalletClipboard.shared.clearNowIfOwned() }
             }
         }
     }
@@ -316,24 +333,148 @@ private struct PrivacyAndNodesSection: View {
         }
     }
 }
+private struct EphemeralVaultsSheet: View {
+    let wallet: ShieldedWallet; let onClose: () -> Void
+    @State private var isSweeping = false
+    var body: some View {
+        ActionSheetChrome(title: "Ephemeral vaults", width: 580, minWidth: 340, height: 480, onDismissRequest: { if !isSweeping { onClose() } }) {
+            ScrollView { ShieldedEphemeralVaultsRecoveryView(wallet: wallet, isSweeping: $isSweeping).padding(20) }
+        } footer: {
+            if isSweeping {
+                ProgressView().controlSize(.small)
+                Text("Re-shielding…").font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
+            Spacer()
+            Button("Done") { onClose() }.keyboardShortcut(.defaultAction).disabled(isSweeping).fixedSize()
+        }.modalEditingGuard(isSweeping)
+    }
+}
 private struct PrivacyNodesSheet: View {
+    private struct Snapshot: Equatable {
+        let rpcs, broadcasterURL, broadcasterAddress, fallbacks, contract7702, builderRPC: String
+        let requirePrewarmed: Bool
+    }
     @Bindable var wallet: ShieldedWallet; @Environment(\.dismiss) private var dismiss
     @State private var rpcsText = ""; @State private var broadcasterURL = ""; @State private var broadcasterAddress = ""; @State private var fallbackBroadcastersText = ""; @State private var contract7702 = ""; @State private var builderRPC = ""; @State private var requirePrewarmed = false; @State private var show7702 = false
+    @State private var initialSnapshot: Snapshot?; @State private var validationError: String?
+
+    private var currentSnapshot: Snapshot {
+        Snapshot(rpcs: rpcsText, broadcasterURL: broadcasterURL, broadcasterAddress: broadcasterAddress, fallbacks: fallbackBroadcastersText, contract7702: contract7702, builderRPC: builderRPC, requirePrewarmed: requirePrewarmed)
+    }
+    private var isDirty: Bool { initialSnapshot.map { $0 != currentSnapshot } ?? false }
+
     var body: some View {
-        FundActionSheet(title: "Privacy & Node Endpoints", primaryTitle: "Save", width: 540, onCancel: { dismiss() }) {
-            wallet.updatePrivacyNodes(customRPCs: rpcsText, broadcasterURL: wallet.network != .testChain ? broadcasterURL.trimmingCharacters(in: .whitespacesAndNewlines) : nil, broadcasterAddress: wallet.network != .testChain ? broadcasterAddress.trimmingCharacters(in: .whitespacesAndNewlines) : nil, fallbackBroadcasters: fallbackBroadcastersText, contract7702: contract7702.trimmingCharacters(in: .whitespacesAndNewlines), builderRPC: builderRPC.trimmingCharacters(in: .whitespacesAndNewlines), requirePrewarmed: requirePrewarmed)
-            dismiss()
-        } content: {
-            Section { TextEditor(text: $rpcsText).font(.system(.caption, design: .monospaced)).frame(height: 64); Toggle("Require pre-warmed circuits before proving", isOn: $requirePrewarmed) } header: { Text("\(wallet.network.title) HTTPS RPCs (one per line)") } footer: { Text("Configure 2 or more independent HTTPS RPCs to require quorum agreement on critical chain reads. Leave empty to use the default endpoint.") }
+        let isTestChain = wallet.network == .testChain
+        FundActionSheet(title: "Privacy & Node Endpoints", primaryTitle: "Save", width: 540, minWidth: 340, minHeight: 440, height: 600, onCancel: { dismiss() }, onPrimary: save) {
+            if let validationError { Section { ShieldedWalletProblemText(message: validationError) } }
             Section {
-                TextField("Broadcaster HTTPS URL", text: $broadcasterURL, prompt: Text("https://…")); TextField("Broadcaster 0zk address", text: $broadcasterAddress, prompt: Text("0zk…"))
-                VStack(alignment: .leading, spacing: 4) { Text(verbatim: "Fallback broadcasters (optional · https://url | 0zk… per line)").font(.caption).foregroundStyle(.secondary); TextEditor(text: $fallbackBroadcastersText).font(.system(.caption, design: .monospaced)).frame(height: 52) }
+                TextEditor(text: $rpcsText).font(.system(.caption, design: .monospaced)).frame(minHeight: 64)
+                Toggle(isOn: $requirePrewarmed) {
+                    Text("Require pre-warmed circuits before proving").fixedSize(horizontal: false, vertical: true)
+                }
+            } header: { Text("\(wallet.network.title) HTTPS RPCs (one per line)") } footer: { Text("Configure 2 or more independent HTTPS RPCs to require quorum agreement on critical chain reads. Leave empty to use the default endpoint.") }
+            Section {
+                TextField("Broadcaster HTTPS URL", text: $broadcasterURL, prompt: Text("https://…")).monospaced().disabled(isTestChain)
+                TextField("Broadcaster 0zk address", text: $broadcasterAddress, prompt: Text("0zk…")).monospaced().disabled(isTestChain)
+                if isTestChain {
+                    Text("Local Test Chain manages its own local broadcaster automatically.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: "Fallback broadcasters (optional · https://url | 0zk… per line)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    TextEditor(text: $fallbackBroadcastersText).font(.system(.caption, design: .monospaced)).frame(minHeight: 52)
+                }
             } header: { Text("Pinned Public Broadcaster & Failover") } footer: { Text("Only the primary and fallback broadcaster URLs you pin are allowlisted in the Tor tunnel. On network failure, Cloak checks on-chain nullifiers before automatically failing over with shared-nullifier mutual exclusion.") }
-            Section { DisclosureGroup("Sponsored EIP-7702 (Experimental)", isExpanded: $show7702) { TextField("RelayAdapt7702 contract", text: $contract7702, prompt: Text("0x…")); TextField("Builder RPC HTTPS URL", text: $builderRPC, prompt: Text("https://…")) } }
-        }.frame(minHeight: 540, idealHeight: 600).onAppear {
-            rpcsText = wallet.customRPCsText; broadcasterURL = wallet.configuredBroadcasterURL; broadcasterAddress = wallet.configuredBroadcasterAddress
-            fallbackBroadcastersText = wallet.configuredFallbackBroadcastersText; contract7702 = wallet.configured7702Contract; builderRPC = wallet.configured7702BuilderRPC; requirePrewarmed = wallet.requirePrewarmedArtifacts; show7702 = !contract7702.isEmpty || !builderRPC.isEmpty
+            Section {
+                DisclosureGroup("Sponsored EIP-7702 (Experimental)", isExpanded: $show7702) {
+                    TextField("RelayAdapt7702 contract", text: $contract7702, prompt: Text("0x…")).monospaced()
+                    TextField("Builder RPC HTTPS URL", text: $builderRPC, prompt: Text("https://…")).monospaced()
+                }
+            }
         }
+        .modalEditingGuard(isDirty)
+        .onChange(of: currentSnapshot) { validationError = nil }
+        .onAppear {
+            let snap = Snapshot(
+                rpcs: wallet.customRPCsText,
+                broadcasterURL: wallet.configuredBroadcasterURL,
+                broadcasterAddress: wallet.configuredBroadcasterAddress,
+                fallbacks: wallet.configuredFallbackBroadcastersText,
+                contract7702: wallet.configured7702Contract,
+                builderRPC: wallet.configured7702BuilderRPC,
+                requirePrewarmed: wallet.requirePrewarmedArtifacts
+            )
+            rpcsText = snap.rpcs; broadcasterURL = snap.broadcasterURL; broadcasterAddress = snap.broadcasterAddress
+            fallbackBroadcastersText = snap.fallbacks; contract7702 = snap.contract7702; builderRPC = snap.builderRPC
+            requirePrewarmed = snap.requirePrewarmed; show7702 = !snap.contract7702.isEmpty || !snap.builderRPC.isEmpty
+            initialSnapshot = snap
+        }
+    }
+
+    private static func isValidHTTPSURL(_ raw: String, allowLocalTestHTTP: Bool = false) -> Bool {
+        guard raw.count <= 512, let c = URLComponents(string: raw), let scheme = c.scheme?.lowercased(), let host = c.host, !host.isEmpty else { return false }
+        return scheme == "https" || (allowLocalTestHTTP && scheme == "http" && host == "127.0.0.1")
+    }
+
+    private static func isValid0zkAddress(_ raw: String) -> Bool {
+        raw.hasPrefix("0zk") && raw.count >= 12 && raw.count <= 512 && !raw.contains(where: \.isWhitespace)
+    }
+
+    private func save() {
+        validationError = nil
+        let isTestChain = wallet.network == .testChain
+        guard rpcsText.count <= 8192 else { validationError = "Custom RPC list is too long (maximum 8,192 characters)."; return }
+        for raw in rpcsText.components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: ","))) {
+            let entry = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !entry.isEmpty else { continue }
+            guard Self.isValidHTTPSURL(entry) else {
+                validationError = "Invalid RPC URL “\(entry.prefix(60))”. Enter full https:// endpoints, one per line."
+                return
+            }
+        }
+        let bURL = broadcasterURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bAddr = broadcasterAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isTestChain {
+            if bURL.isEmpty != bAddr.isEmpty {
+                validationError = "Enter both a Broadcaster HTTPS URL and its 0zk address, or leave both empty."; return
+            }
+            if !bURL.isEmpty {
+                guard Self.isValidHTTPSURL(bURL) else { validationError = "Broadcaster URL must be a valid https:// URL (max 512 characters)."; return }
+                guard Self.isValid0zkAddress(bAddr) else { validationError = "Broadcaster address must be a valid 0zk… address."; return }
+            }
+        }
+        guard fallbackBroadcastersText.count <= 8192 else { validationError = "Fallback broadcasters list is too long (maximum 8,192 characters)."; return }
+        for (idx, raw) in fallbackBroadcastersText.components(separatedBy: .newlines).enumerated() {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let parts = line.split(separator: "|", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard parts.count == 2, Self.isValidHTTPSURL(parts[0], allowLocalTestHTTP: isTestChain), Self.isValid0zkAddress(parts[1]) else {
+                validationError = "Invalid fallback broadcaster on line \(idx + 1). Use: https://url | 0zk…"
+                return
+            }
+        }
+        let rawContract = contract7702.trimmingCharacters(in: .whitespacesAndNewlines)
+        var normalizedContract = ""
+        if !rawContract.isEmpty {
+            switch ShieldedEIP55.validate(rawContract) {
+            case .valid(let checksummed): normalizedContract = checksummed
+            case .invalidChecksum: validationError = ShieldedWalletProblem.invalidChecksum.message; return
+            case .invalidFormat: validationError = "RelayAdapt7702 contract must be a valid 0x Ethereum address."; return
+            }
+        }
+        let bRPC = builderRPC.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !bRPC.isEmpty && !Self.isValidHTTPSURL(bRPC) {
+            validationError = "Builder RPC must be a valid https:// URL (max 512 characters)."; return
+        }
+        wallet.updatePrivacyNodes(
+            customRPCs: rpcsText,
+            broadcasterURL: isTestChain ? nil : bURL,
+            broadcasterAddress: isTestChain ? nil : bAddr,
+            fallbackBroadcasters: fallbackBroadcastersText,
+            contract7702: normalizedContract,
+            builderRPC: bRPC,
+            requirePrewarmed: requirePrewarmed
+        )
+        dismiss()
     }
 }
 private struct PrivateRow: View {
@@ -443,18 +584,26 @@ private struct AddWallet: View {
     @State private var kind = Kind.phrase; @State private var secret = ""; @State private var problem: String?; @State private var adding = false
     private enum Kind { case phrase, viewingKey }
     var body: some View {
-        ActionSheetChrome(title: "Add wallet", width: 440) {
-            VStack(alignment: .leading, spacing: 12) {
-                Picker("Kind", selection: $kind) { Text("Phrase").tag(Kind.phrase); Text("Viewing key").tag(Kind.viewingKey) }.pickerStyle(.segmented).labelsHidden()
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(kind == .phrase ? "12-word recovery phrase" : "Viewing key (read-only)").font(.caption).foregroundStyle(.secondary)
-                    SecureField("", text: $secret, prompt: Text(kind == .phrase ? "word1 word2 …" : "0zk…")).labelsHidden().textFieldStyle(.roundedBorder).privacySensitive()
-                }
-                if let problem { ShieldedWalletProblemText(message: problem) }
-            }.padding(20)
+        ActionSheetChrome(title: "Add wallet", width: 440, minWidth: 320, onDismissRequest: { if !adding { dismiss() } }) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Picker("Kind", selection: $kind) { Text("Phrase").tag(Kind.phrase); Text("Viewing key").tag(Kind.viewingKey) }.pickerStyle(.segmented).labelsHidden().disabled(adding)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(kind == .phrase ? "12-word recovery phrase" : "Viewing key (read-only)").font(.caption).foregroundStyle(.secondary)
+                        SecureField("", text: $secret, prompt: Text(kind == .phrase ? "word1 word2 …" : "0zk…"))
+                            .labelsHidden().textFieldStyle(.roundedBorder)
+                            .font(kind == .viewingKey ? .system(.body, design: .monospaced) : .body)
+                            .privacySensitive().disabled(adding)
+                            .accessibilityLabel(kind == .phrase ? "12-word recovery phrase" : "Viewing key")
+                    }
+                    if let problem { ShieldedWalletProblemText(message: problem) }
+                }.padding(20)
+            }.frame(maxHeight: 380)
         } footer: {
-            if adding { ProgressView().controlSize(.small) }; Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(adding)
-            Button("Add", action: add).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(secret.isEmpty || adding)
+            if adding { ProgressView().controlSize(.small) }; Spacer()
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(adding).fixedSize()
+            Button("Add", action: add).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
+                .disabled(secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || adding).fixedSize()
         }.modalEditingGuard(adding).onChange(of: kind) { secret = ""; problem = nil }
     }
     private func add() {
@@ -464,14 +613,24 @@ private struct AddWallet: View {
 }
 private struct PhraseGrid: View {
     let words: [String]
+    @ScaledMetric(relativeTo: .body) private var indexWidth: CGFloat = 22
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 10) {
-            ForEach(0..<(words.count + 2) / 3, id: \.self) { row in GridRow { ForEach(row * 3..<min(row * 3 + 3, words.count), id: \.self) { i in HStack(spacing: 8) { Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 18, alignment: .trailing); Text(words[i]).monospaced() } } } }
-        }.privacySensitive().padding(.vertical, 6)
+        if words.isEmpty {
+            Text("No recovery phrase words available.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 12)], alignment: .leading, spacing: 10) {
+                ForEach(Array(words.enumerated()), id: \.offset) { i, word in
+                    HStack(spacing: 6) {
+                        Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(minWidth: indexWidth, alignment: .trailing)
+                        Text(word).monospaced().lineLimit(1).minimumScaleFactor(0.85)
+                    }
+                }
+            }.privacySensitive().padding(.vertical, 6)
+        }
     }
 }
 private struct ProblemText: View { let wallet: ShieldedWallet; let place: ShieldedWallet.Place; var body: some View { if let p = wallet.problem, p.place == place { ShieldedWalletProblemText(message: p.message) } } }
-struct ShieldedWalletOfflineNote: View { let wallet: ShieldedWallet; var body: some View { if !wallet.online { Text("Local only blocks all network access. Choose Anon only (Tor) or All modes in Settings to sync.") } } }
+struct ShieldedWalletOfflineNote: View { let wallet: ShieldedWallet; var body: some View { if !wallet.online { Text("Local only blocks all network access. Choose Anon only (Tor) or All modes in Settings to sync.").fixedSize(horizontal: false, vertical: true) } } }
 struct ShieldedWalletProblemText: View {
     let message: String; @State private var showDetails = false
     private var isLong: Bool { message.count > 140 || message.contains("\n") }

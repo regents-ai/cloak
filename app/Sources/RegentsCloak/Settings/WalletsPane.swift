@@ -88,7 +88,7 @@ struct WalletsPane: View {
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: settings.securityProfile.symbol).font(.title2).foregroundStyle(.orange).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 8) { Text("Wallets").font(.headline); StatusPill("Off", .off) }
+                                HStack(spacing: 8) { Text("Wallets").font(.headline); StatusPill("Off", .off).fixedSize() }
                                 Text("\(settings.securityProfile.title) turns off wallets and cloud keys. Choose \(SecurityProfile.anonCloud.title) or \(SecurityProfile.privateCloud.title) to use them.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 Button("Open Connections…", action: showGeneral).buttonStyle(.cloakProminent).controlSize(.small).arrivalPulse(.cloudAndFundsOverview, cornerRadius: 7)
                             }
@@ -129,7 +129,7 @@ struct WalletsPane: View {
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
-            case .terms: WalletTermsGateView(settings: settings, readOnly: true) { activeSheet = nil }.frame(width: 640, height: 580)
+            case .terms: WalletTermsGateView(settings: settings, readOnly: true) { activeSheet = nil }.frame(minWidth: 320, idealWidth: 640, maxWidth: 680, minHeight: 420, idealHeight: 580)
             case .recovery: WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode)
             case .crossRailBridge: CrossRailBridgeSheet(supervisor: supervisor, settings: settings, wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer, openZkAPITab: { activeSheet = nil; openCloudProvider(.zkapi) }, onClose: { activeSheet = nil })
             case .externalURL(let url): ExternalBrowserConfirmSheet(url: url, onConfirm: { NSWorkspace.shared.open(url) }, onClose: { activeSheet = nil })

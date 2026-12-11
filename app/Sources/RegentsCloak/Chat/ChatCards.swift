@@ -13,8 +13,8 @@ struct TaskCard: View {
             HStack(alignment: .top, spacing: 12) {
                 if let reworded = turn.reworded {
                     let diff = WordDiffCache.diff(original: turn.original, reworded: reworded)
-                    Pane(title: "Original", count: diff.removed.count, mark: .removed) { TextBox(text: .constant(turn.original), label: "Original", editable: false, marks: diff.removed, mark: .removed) }
-                    Pane(title: "Rewritten", count: diff.added.count, mark: .added) { TextBox(text: .constant(reworded), label: "Rewritten", editable: false, marks: diff.added, mark: .added) }
+                    Pane(title: "Original", count: diff.tooLargeForDiff ? nil : diff.removed.count, mark: .removed) { TextBox(text: .constant(turn.original), label: "Original", editable: false, marks: diff.removed, mark: .removed) }
+                    Pane(title: "Rewritten", count: diff.tooLargeForDiff ? nil : diff.added.count, mark: .added) { TextBox(text: .constant(reworded), label: "Rewritten", editable: false, marks: diff.added, mark: .added) }
                 } else {
                     Pane(title: "Original", count: nil, mark: .removed) { TextBox(text: .constant(turn.original), label: "Original", editable: false) }
                     if run != nil {
@@ -246,7 +246,7 @@ struct Pane<Content: View, Accessory: View>: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(title).font(.subheadline.weight(.semibold)); Spacer()
-                if let count { MetricPill(mark == .removed ? "\(count) removed" : "\(count) added", tint: Color(nsColor: mark.tint), fillOpacity: 0.15) }
+                if let count { MetricPill(mark == .removed ? "\(count.formatted()) removed" : "\(count.formatted()) added", tint: Color(nsColor: mark.tint), fillOpacity: 0.15) }
                 accessory
             }
             content.paneBox()

@@ -94,8 +94,10 @@ struct LibraryAnswersView: View {
                     Text("Folders").font(.subheadline.weight(.semibold)); Spacer()
                     if indexing { StatusPill("Indexing", .working) }
                     else if let stats = indexReport?.stats {
-                        let sizeText = ByteCountFormatter.string(fromByteCount: stats.databaseBytes, countStyle: .file)
-                        Text("\(stats.fileCount) files · \(stats.chunkCount) passages · \(sizeText)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        let sizeText = CloakByteFormat.string(stats.databaseBytes)
+                        let fileWord = stats.fileCount == 1 ? "file" : "files"
+                        let passageWord = stats.chunkCount == 1 ? "passage" : "passages"
+                        Text("\(stats.fileCount.formatted()) \(fileWord) · \(stats.chunkCount.formatted()) \(passageWord) · \(sizeText)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
                     Button("Re-index") { reindex(folders: folders) }.controlSize(.small).disabled(indexing || folders.isEmpty)
                 }
@@ -145,7 +147,8 @@ struct LibraryAnswersView: View {
         } else if !report.missingFolders.isEmpty {
             InlineNoticeBanner("Folder missing: \(report.missingFolders.map { URL(filePath: $0).lastPathComponent }.joined(separator: ", ")).", tone: .blocked)
         } else if !report.unreadableFiles.isEmpty {
-            InlineNoticeBanner("\(report.unreadableFiles.count) file(s) could not be read.", tone: .blocked)
+            let n = report.unreadableFiles.count
+            InlineNoticeBanner("\(n.formatted()) \(n == 1 ? "file" : "files") could not be read.", tone: .blocked)
         }
     }
 
@@ -464,52 +467,140 @@ struct WorkspaceGroundedAnswerCard: View {
     }
 }
 
+private struct LoadedLibrarySource: @unchecked Sendable {
+    let value: LocalLibraryOriginal?
+}
+
 struct LibrarySourceView: View {
     let hit: LocalFolderRAGHit
     @State private var settings = AppSettings.standard
+    @State private var loaded: LoadedLibrarySource?
     @Environment(\.dismiss) private var dismiss
 
+    private var verified: LocalLibraryOriginal? { loaded?.value }
+
     var body: some View {
-        let verified = LocalLibraryOriginal.read(hit, folders: settings.localContextOptions.approvedFolders)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(hit.formattedHeader).font(.headline).textSelection(.enabled); Spacer()
-                if verified != nil { CopyActionButton("Copy Excerpt", text: "\(hit.formattedHeader)\n\(hit.passage)").controlSize(.small) }
-                if let url = hit.sourceURL, verified != nil { Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.controlSize(.small) }
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    headerPath.frame(minWidth: 140, alignment: .leading)
+                    Spacer(minLength: 8)
+                    headerActions
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    headerPath
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        headerActions
+                    }
+                }
             }
-            switch verified {
-            case .pdf(let doc, let selection): LibraryPDFReader(document: doc, selection: selection)
-            case .text(let text, let range): LibraryTextReader(text: text, range: range)
-            case nil: ContentUnavailableView("Source Unavailable", systemImage: "doc", description: Text("This file changed or its folder is no longer approved. Search again to refresh the citation."))
+            if loaded == nil {
+                ProgressView("Loading source…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                switch verified {
+                case .pdf(let doc, let selection): LibraryPDFReader(document: doc, selection: selection)
+                case .text(let text, let range): LibraryTextReader(text: text, range: range)
+                case nil: ContentUnavailableView("Source Unavailable", systemImage: "doc", description: Text("This file changed or its folder is no longer approved. Search again to refresh the citation."))
+                }
             }
-        }.padding().frame(minWidth: 560, minHeight: 420)
+        }
+        .padding()
+        .frame(minWidth: 420, idealWidth: 640, minHeight: 360, idealHeight: 520)
+        .dismissOnSheetRequest()
+        .task(id: hit.id) {
+            loaded = nil
+            let target = hit
+            let folders = settings.localContextOptions.approvedFolders
+            let result = await Task.detached(priority: .userInitiated) {
+                LoadedLibrarySource(value: LocalLibraryOriginal.read(target, folders: folders))
+            }.value
+            guard !Task.isCancelled else { return }
+            loaded = result
+        }
+    }
+
+    private var headerPath: some View {
+        Text(hit.formattedHeader)
+            .font(.headline)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(hit.formattedHeader)
+            .textSelection(.enabled)
+    }
+
+    @ViewBuilder private var headerActions: some View {
+        if verified != nil {
+            CopyActionButton("Copy Excerpt", text: "\(hit.formattedHeader)\n\(hit.passage)").controlSize(.small).fixedSize().layoutPriority(1)
+        }
+        if let url = hit.sourceURL, verified != nil {
+            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.controlSize(.small).fixedSize().layoutPriority(1)
+        }
+        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).fixedSize().layoutPriority(1)
     }
 }
 
 private struct LibraryPDFReader: NSViewRepresentable {
     let document: PDFDocument; let selection: PDFSelection
-    func makeNSView(context: Context) -> PDFView { PDFView() }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator {
+        weak var appliedDocument: PDFDocument?
+        weak var appliedSelection: PDFSelection?
+    }
+    func makeNSView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        return view
+    }
     func updateNSView(_ view: PDFView, context: Context) {
-        view.autoScales = true; view.document = document; view.setCurrentSelection(selection, animate: false); view.go(to: selection)
+        guard context.coordinator.appliedDocument !== document || context.coordinator.appliedSelection !== selection else { return }
+        context.coordinator.appliedDocument = document
+        context.coordinator.appliedSelection = selection
+        view.autoScales = true
+        view.document = document
+        view.setCurrentSelection(selection, animate: false)
+        view.go(to: selection)
     }
 }
 
 private struct LibraryTextReader: NSViewRepresentable {
     let text: String; let range: NSRange
+    @ScaledMetric(relativeTo: .footnote) private var fontSize: CGFloat = NSFont.smallSystemFontSize
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator {
+        var appliedText: String?
+        var appliedRange: NSRange?
+        var appliedFontSize: CGFloat?
+    }
+
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
         if let view = scroll.documentView as? NSTextView {
             view.isEditable = false; view.isRichText = false; view.textContainerInset = NSSize(width: 10, height: 10)
-            view.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+            view.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
         }
         return scroll
     }
+
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? NSTextView else { return }
+        let contentChanged = context.coordinator.appliedText != text || context.coordinator.appliedRange != range
+        let fontChanged = context.coordinator.appliedFontSize != fontSize
+        guard contentChanged || fontChanged else { return }
+        context.coordinator.appliedText = text
+        context.coordinator.appliedRange = range
+        context.coordinator.appliedFontSize = fontSize
+        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        if !contentChanged, let storage = view.textStorage, storage.length > 0 {
+            storage.addAttribute(.font, value: font, range: NSRange(location: 0, length: storage.length))
+            view.font = font
+            return
+        }
         view.isEditable = false
         let attributed = NSMutableAttributedString(string: text, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
+            .font: font,
             .foregroundColor: NSColor.textColor,
         ])
         let loc = min(max(0, range.location), attributed.length)

@@ -39,6 +39,7 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
 
 /// One app given a pass to the door (only its SHA-256 fingerprint is stored).
 public struct AgentApp: Codable, Sendable, Identifiable, Equatable {
+    public static let maxNameLength = 80
     public let id: UUID, name: String, added: Date; let fingerprint: Data
     public internal(set) var requests = 0, lastUsed: Date?, policy = AgentAppPolicy.default
     public func matches(apiKey: String) -> Bool { Pass.same(fingerprint, Pass.fingerprint(apiKey)) }
@@ -336,7 +337,7 @@ public final class Door {
     }
 
     public func add(_ name: String) async -> String? {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines); guard !name.isEmpty else { return nil }; await load()
+        let name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(AgentApp.maxNameLength)); guard !name.isEmpty else { return nil }; await load()
         let key: SymmetricKey
         switch access {
         case .read(let found?): key = found
