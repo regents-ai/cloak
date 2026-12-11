@@ -5,7 +5,7 @@
 //! 2. Lossless local auto-compaction budget planner, model prompt builder & extractive fallback.
 //! 3. Security-gated local tool-call healing (Qwen/Gemma 4/Mistral/Hermes XML/token dialects,
 //!    execution-class markerless block, declared-tool allowlist, Private Data Mask scan).
-//! 4. CloakDoor Lean Local Agent Mode (prunes bloated tool catalogs on `.local` routes).
+//! 4. Cloak Incognito Lean Local Agent Mode (prunes bloated tool catalogs on `.local` routes).
 //! 5. Privacy-scrubbed Data Recipes & Coding Traces (ChatML/ShareGPT/DPO/GRPO JSONL with secret/PII
 //!    scrubbing + dedup + token stats) + Unsloth Dynamic Quant (`UD-*`) Pareto ranking + Apple Silicon
 //!    MLX LoRA/QLoRA unified-memory planner.
@@ -227,7 +227,7 @@ pub fn heal_local_completion_tool_calls(completion_json: &[u8], declared_tools: 
 pub fn extract_declared_tool_names(request_json: &[u8]) -> Vec<String> { let Ok(v) = serde_json::from_slice::<Value>(request_json) else { return Vec::new(); }; v.get("tools")
         .and_then(Value::as_array).map(|arr| { arr.iter().filter_map(|t| t.get("function").and_then(|f| f.get("name")).or_else(|| t.get("name")).and_then(Value::as_str))
                 .map(ToString::to_string).collect() }).unwrap_or_default() }
-// 4. CloakDoor Lean Local Agent Mode (Tool Catalog Pruner)
+// 4. Cloak Incognito Lean Local Agent Mode (Tool Catalog Pruner)
 const LEAN_CORE_TOOLS: &[&str] = &["bash", "terminal", "shell", "run_command", "execute_command", "exec", "read", "read_file", "view_file", "cat",
     "edit", "edit_file", "multi_edit", "apply_patch", "patch", "replace_file_content", "write", "write_file", "create_file",
     "glob", "grep", "grep_search", "find", "find_by_name", "list_dir", "ls", "todo_write", "todowrite",];

@@ -452,7 +452,7 @@ async fn handle_mesh_embeddings(runtime: &Arc<CloakRuntime>, payload: Option<&Va
 }
 async fn handle_mesh_door_bridge(runtime: &Arc<CloakRuntime>, op: &str, payload: Option<&Value>) -> (u16, Option<Vec<u8>>) {
     let Some(body) = payload.and_then(|v| serde_json::to_vec(v).ok()) else { return (400, None); };
-    let crate::contract::DoorStateDto::Open { port } = runtime.door() else { return err_resp(503, "Cloak Door is not listening locally."); };
+    let crate::contract::DoorStateDto::Open { port } = runtime.door() else { return err_resp(503, "Cloak Incognito is not listening locally."); };
     static LOOPBACK_HTTP: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     let Some(http) = LOOPBACK_HTTP.get_or_init(|| reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(30)).build().ok()).as_ref() else { return (500, None); };
     match http.post(format!("http://127.0.0.1:{port}/v1/{op}")).header("Content-Type", "application/json").body(body).send().await {

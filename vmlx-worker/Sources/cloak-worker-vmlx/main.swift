@@ -17,6 +17,9 @@ import os
 
 @main
 struct CloakVmlxWorkerMain {
+    /// Exit status for model files this worker cannot open; the supervisor reports it as `model_unreadable`.
+    private static let modelUnreadable: Int32 = 4
+
     static func main() async {
         let opts = WorkerBootstrap.initialize(
             usage: "usage: cloak-worker-vmlx --name <model> --dir <model directory>",
@@ -55,22 +58,27 @@ struct CloakVmlxWorkerMain {
                 )
                 return
             } catch {
-                stop("cannot load majorana1 \(name): \(error)")
+                stop("cannot load majorana1 \(name): \(error)", status: modelUnreadable)
             }
         }
 
-        let (isVisionBundle, requiresVLMFactory, hasVisionProcessor): (Bool, Bool, Bool) = {
+        let (modelType, isVisionBundle, hasVisionProcessor): (String?, Bool, Bool) = {
             let configURL = directory.appending(path: "config.json")
             guard let data = try? Data(contentsOf: configURL),
                 let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return (false, false, false) }
+            else { return (nil, false, false) }
             let modelType = root["model_type"] as? String
-            let qwen4Exp = modelType == "qwen4_exp"
-            let hasVision = qwen4Exp || root["vision_config"] != nil || root["visual"] != nil
+            let hasVision = modelType == "qwen4_exp" || root["vision_config"] != nil || root["visual"] != nil
             let hasProcessor = FileManager.default.fileExists(atPath: directory.appending(path: "preprocessor_config.json").path)
                 || FileManager.default.fileExists(atPath: directory.appending(path: "processor_config.json").path)
-            return (hasVision, qwen4Exp, hasProcessor)
+            return (modelType, hasVision, hasProcessor)
         }()
+        let requiresVLMFactory = modelType == "qwen4_exp"
+        // The vision loader takes a bundle only when it builds that model type. Inkling 2 Mini
+        // (`inkling2_loop`) carries a `vision_config` and a processor file, yet only the text
+        // loader builds it, so it answers text and the worker refuses attached images.
+        let visionModelTypes = await VLMModelFactory.shared.typeRegistry.registeredModelTypes
+        let visionLoaderBuildsType = modelType.map(visionModelTypes.contains) ?? false
 
         let container: ModelContainer
         let supportsImages: Bool
@@ -81,7 +89,7 @@ struct CloakVmlxWorkerMain {
                 container = try await VLMModelFactory.shared.loadContainer(
                     from: directory, using: tokenizerLoader)
                 supportsImages = hasVisionProcessor
-            } else if isVisionBundle && hasVisionProcessor {
+            } else if isVisionBundle && hasVisionProcessor && visionLoaderBuildsType {
                 // Fail closed when a vision-capable bundle fails to load its vision projector.
                 container = try await VLMModelFactory.shared.loadContainer(
                     from: directory, using: tokenizerLoader)
@@ -92,7 +100,7 @@ struct CloakVmlxWorkerMain {
                 supportsImages = false
             }
         } catch {
-            stop("cannot load \(name): \(error)")
+            stop("cannot load \(name): \(error)", status: modelUnreadable)
         }
 
         // Enable strictly in-memory (RAM-only, zero SSD writes) paged KV prefix caching

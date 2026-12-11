@@ -104,7 +104,7 @@ extension AnswerStop {
         case .tooLong: "This chat is too long for the model on this Mac. Start a new chat."
         case .emptyAnswer: "The local model finished without an answer. Ask again to retry."
         case .thinkingLimit: "The model spent its thinking budget before writing an answer. Try a simpler question or ask again."
-        case .failed(let r): "\(r.title) Ask again."
+        case .failed(let r): r == .modelUnreadable ? "\(r.title) \(r.remedy)" : "\(r.title) Ask again."
         }
     }
 }

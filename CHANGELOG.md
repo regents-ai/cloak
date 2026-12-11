@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Inkling 2 Mini (Fast) loads again (macOS).** Since 9 December every Local chat with this model ended in "The model couldn't load." on every Mac: Cloak handed it to the loader for picture models, which cannot open it. It opens as a text model again, and pictures attached to it are refused, as its listing says.
+- **A model Cloak cannot open (macOS).** When a model's files are all in place and this version of Cloak still cannot open them, the chat says "Cloak can't open this model. This version of Cloak may not support it. Choose another model, or update Cloak." It said "The model couldn't load. Ask again.", and asking again could not help. No Start is offered for it (`model_unreadable`, [docs/state-machines.md](docs/state-machines.md)).
+- **Menu bar panel (macOS).** The panel is titled Cloak. A Model row names the local model in memory and says Ready, Loading or Off, and a Cloak Incognito row shows its address and On, Paused or Off.
+- **Cloak Incognito (macOS, Windows, Linux).** The local gateway for connected apps, called Cloak Door or CloakDoor until now, is named Cloak Incognito wherever a person reads it: the apps, the `cloak` command's help and messages, the errors sent to connected apps, and the docs. On Windows and Linux `cloak status` prints `Cloak Incognito: listening on …` where it printed `door: listening on …`, and the session log's tag is `incognito`. The provider Cloak adds to Hermes answers to `cloak`, `regents-cloak` and `cloak-incognito`; `cloakdoor` is gone. Names inside the code are unchanged.
 - **Rewritten light (macOS).** An agent task that ended before Cloak rewrote it no longer shows a green "Rewritten" light.
 - **Clipboard warning (macOS).** Clear and Scrub act only on the copy the warning was about; if something new was copied since, they just close the warning.
 - **Private Funds review (macOS).** The network fee, the tip and the "Visible on" lines name the wallet's own chain and coin, such as POL on Polygon, instead of always ETH and Ethereum. Only the words changed.

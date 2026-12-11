@@ -94,7 +94,7 @@ struct PermissionsView: View {
             HStack(spacing: 8) {
                 Text(grant.appName).font(.callout.weight(.semibold))
                 TimelineView(.everyMinute) { StatusPill(grant.expirySummary(at: $0.date), grant.expiresAt == nil ? .attention : .ready) }
-                if door.isPaused || settings.doorPaused { StatusPill("Door paused", .attention) }
+                if door.isPaused || settings.doorPaused { StatusPill("Incognito paused", .attention) }
                 else if door.apps.first(where: { $0.id == grant.appID })?.policy.isPaused == true { StatusPill("App paused", .attention) }
                 Spacer()
                 Button("Revoke", role: .destructive) { permissions.revoke(grantID: grant.id) }.controlSize(.small)

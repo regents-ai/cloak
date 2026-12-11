@@ -249,7 +249,7 @@ struct TaskmarketCLI: ParsableCommand {
     @Option(name: .long, help: "Action kind for propose (e.g. claimTask, submitWork, createTask).") var kind: String?
     @Option(name: .long, help: "Artifact ID (for propose submitWork).") var artifactId: String?
     @Option(name: .long, help: "JSON object of extra arguments passed to the Taskmarket engine.") var argsJson: String = "{}"
-    @Option(name: .long, help: "CloakDoor port for agent-config snippet.") var port: UInt16 = 8742
+    @Option(name: .long, help: "Cloak Incognito port for agent-config snippet.") var port: UInt16 = 8742
 
     func run() throws {
         var args = ((try? JSONSerialization.jsonObject(with: Data(argsJson.utf8))) as? [String: Any]) ?? [:]

@@ -70,7 +70,7 @@ public enum YukonBlockReason: Equatable, Sendable {
         switch self {
         case .disabled: "Off"
         case .securityProfileBlocked: "Blocked by Security Profile (choose All modes to run cloud coding agents)."
-        case .cloakDoorClosed: "Waiting for CloakDoor localhost gateway to open."
+        case .cloakDoorClosed: "Waiting for Cloak Incognito localhost gateway to open."
         case .spendCapRequired: "Blocked: turn on Daily spend cap above before unattended Yukon runs."
         case .secretTripwireRequired: "Blocked: turn on Private Data Mask so API keys cannot leak into submission notes."
         case .onBattery: "Paused on battery. Plug in power to run benchmarks."

@@ -154,7 +154,7 @@ pub async fn forward_mcp_jsonrpc_http(url: &str, bearer_token: &str, line: &[u8]
     let resp = req.body(line.to_vec()).send().await.map_err(|e| format!("bridge POST failed: {e}"))?;
     let status = resp.status(); let body = resp.bytes().await.map_err(|e| format!("bridge read failed: {e}"))?;
     if is_notif && (status == reqwest::StatusCode::ACCEPTED || body.is_empty()) { return Ok(None); }
-    if !status.is_success() && body.is_empty() { return Err(format!("CloakDoor MCP endpoint returned HTTP {}", status.as_u16())); }
+    if !status.is_success() && body.is_empty() { return Err(format!("Cloak Incognito MCP endpoint returned HTTP {}", status.as_u16())); }
     Ok(Some(body.to_vec()))
 }
 #[cfg(test)]

@@ -433,7 +433,7 @@ func TestControlStatusAppsEarnAndFailClosedEmergencyLock(t *testing.T) {
 	stW := wantStatus(t, <-stDone, 200)
 	verifySignature(t, tok, stW.Body.Bytes(), stW.Header().Get("X-Cloak-Signature"))
 
-	// POST /v1/control/apps toggles CloakDoor pause
+	// POST /v1/control/apps toggles Cloak Incognito pause
 	pauseDone := asyncReq(srv, tok, "POST", "/v1/control/apps", controlAppsRequest{Paused: true})
 	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-apps"), 200, sampleControlStatus("privateCloud", true, "serving"))
 	pauseW := wantStatus(t, <-pauseDone, 200)

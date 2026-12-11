@@ -2080,7 +2080,7 @@
     },
     {
       "name": "inkling-mini-nano",
-      "role": "Accelerated full-quality + native Metal vision Inkling 2 Mini for >=32 GB Apple silicon Macs: official thinkingmachines/Inkling-2-Mini native NVFP4 weights + incoai/Inkling-2-Mini-DFlash2 lossless speculative draft model, run via cloak-worker-nano (justrach/nanoattention v0.3.4, MIT) with Cloak's safe batch=256 preset (127-151 tok/s decode, persistent KV prefix reuse, Photos Q&A, CloakDoor tools).",
+      "role": "Accelerated full-quality + native Metal vision Inkling 2 Mini for >=32 GB Apple silicon Macs: official thinkingmachines/Inkling-2-Mini native NVFP4 weights + incoai/Inkling-2-Mini-DFlash2 lossless speculative draft model, run via cloak-worker-nano (justrach/nanoattention v0.3.4, MIT) with Cloak's safe batch=256 preset (127-151 tok/s decode, persistent KV prefix reuse, Photos Q&A, Cloak Incognito tools).",
       "repo": "thinkingmachines/Inkling-2-Mini",
       "revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
       "engine": "nano",

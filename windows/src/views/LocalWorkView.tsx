@@ -808,7 +808,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     <Btn id="cloak-tm-copy-cli-quickstart" sm cls="inline-flex items-center gap-1" onClick={() => void copy(cliQuickstart, "cloak taskmarket CLI quickstart")}><Copy className="h-3 w-3" />Copy CLI Quickstart</Btn>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2 text-[11.5px]">
-                    <span className="font-medium text-sec">1-Click Connect (mints real CloakDoor key):</span>
+                    <span className="font-medium text-sec">1-Click Connect (mints real Cloak Incognito key):</span>
                     {MCP_AGENTS.map(([id, lbl]) => <Btn key={id} id={`cloak-tm-wire-${id}`} sm disabled={wiringAgent !== null} onClick={() => void handleWireAgentMcp(id, lbl)}>{wiringAgent === id ? "Connecting…" : wiredAgents[id] ? `${lbl} ✓` : `Connect ${lbl}`}</Btn>)}
                   </div>
                   <p dir="auto" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">Tools: <bdi dir="ltr" className="font-mono-cloak">cloak_tm_status, list_tasks, get_task, list_submissions, abstract_task, draft_task_request, register_holdout_suite, inspect_submission, deabstract_submission, stage_and_check, propose_action, list_ops, get_op, action_queue, poll_events, reconcile_op, search_playbooks, record_dead_end, notify_match</bdi>. Set model <bdi dir="ltr" className="font-mono-cloak">cloak-auto-economy</bdi> (or <bdi dir="ltr" className="font-mono-cloak">X-Cloak-Route: economy</bdi>) for $0 Local-First auto-escalation within your Margin Guard cap.</p>

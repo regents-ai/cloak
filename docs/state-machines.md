@@ -106,7 +106,9 @@ L: conversation checked --> prompt rendered --> fits the cap? --> context made -
   2.
 - **Before ready**: the worker exits 3 when the model folder is not exactly
   the pinned files, and 2 when anything else stops it loading; the app tells
-  the two apart (section 9).
+  the two apart (section 9). The worker for the MLX answer models
+  (`cloak-worker-vmlx`) exits 4 when the pinned files are in place and it
+  cannot open them as a model, which the app reports as `model_unreadable`.
 
 Checks: none since 19 November (decision 15 in [plan.md](plan.md)).
 
@@ -827,7 +829,8 @@ Stopping (to Paused, Ready or Needs attention) --stopped--> that state
   NEAR helper stops a run that never uses it.
   A worker that exits before it is ready because the model folder is not
   exactly the pinned files (its exit status 3, section 1) is
-  `model_changed`; any other is `worker_unavailable`.
+  `model_changed`; one that cannot open the pinned files as a model (exit
+  status 4) is `model_unreadable`; any other is `worker_unavailable`.
 - **Running** means tor is up, the worker is up or resting, that check
   passed, and the guest that made it is still up.
 - **Resting**: while Running, the worker rests (section 3) once Cloak has
@@ -839,7 +842,8 @@ Stopping (to Paused, Ready or Needs attention) --stopped--> that state
   the Model row says "unloaded", the Memory row's figure falls by the
   worker's, and the technical detail says the worker is resting in place of
   its process. A new worker that cannot start is
-  `model_changed` or `worker_unavailable`, as at Preparing.
+  `model_changed`, `model_unreadable` or `worker_unavailable`, as at
+  Preparing.
 - **Cover**: the owner's Cover setting (`AppSettings.cover`, on until
   turned off) is read once per run, as the guest's boot files are written
   at Preparing; off, they lay a cover list with no URLs over the image's
@@ -946,8 +950,9 @@ Stopping (to Paused, Ready or Needs attention) --stopped--> that state
   `model_missing` once every file is in place; Download Model… for
   `model_missing` while some file is not; Show in Finder for
   `model_changed`, which reveals the model's folder and changes nothing in
-  it; and none for `unsupported_hardware`, `part_missing` and
-  `part_changed`. Details shows no button for the download, whose own
+  it; and none for `unsupported_hardware`, `part_missing`,
+  `part_changed` and `model_unreadable`, which no start on this version of
+  Cloak can put right. Details shows no button for the download, whose own
   section under the reason is its way on. Where the rule gives none, or
   gives Show in Finder, the waiting row and the Start row say the remedy
   in words. The menu's Start item is off while a start is certain to stop
@@ -986,7 +991,9 @@ Stopping (to Paused, Ready or Needs attention) --stopped--> that state
   tor, no guest, no wallet and no NEAR key. It rests after Free memory's
   time, as a run's does, and the next message starts a new one. A worker
   that cannot start stops that message with its reason
-  (`AnswerStop.failed`, with the same reasons as at Preparing); one that
+  (`AnswerStop.failed`, with the same reasons as at Preparing: the chat
+  shows the reason's title and "Ask again", and for `model_unreadable` the
+  title and its remedy, since asking again cannot help); one that
   ends by itself stops the message it had as `worker_stopped`. Either way
   the relay is dropped, so the next message starts afresh, and the phase
   never changes: nothing here moves the app to Needs attention. A Start,
@@ -1014,8 +1021,8 @@ What `cloak --json` prints for each phase (INS02):
 `needs_os_approval` and `needs_funding` are never printed: this build has no
 step that needs the system's approval, and no payment. The reasons are
 `unsupported_hardware`, `part_missing`, `part_changed`, `model_missing`,
-`model_changed`, `tor_unavailable`, `tor_stopped`, `worker_unavailable`,
-`worker_stopped`, `guest_failed` and `check_failed`.
+`model_changed`, `model_unreadable`, `tor_unavailable`, `tor_stopped`,
+`worker_unavailable`, `worker_stopped`, `guest_failed` and `check_failed`.
 
 The phase, supervisor, relay rest, control socket, menu header and settings
 checks were deleted on 19 November (decision 15 in `docs/plan.md`); nothing

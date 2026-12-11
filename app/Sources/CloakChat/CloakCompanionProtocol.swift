@@ -512,7 +512,7 @@ public enum CloakRemoteChatPolicy {
     }
 }
 
-// MARK: - Remote Desktop Control & Idle Earn (CloakDoor Pause, Darkbloom/Antseed, Emergency Lock)
+// MARK: - Remote Desktop Control & Idle Earn (Cloak Incognito Pause, Darkbloom/Antseed, Emergency Lock)
 
 public struct CloakEarnProviderStatus: Codable, Equatable, Sendable {
     public let id, name, status: String; public let canControl: Bool; public let activeModel: String?; public let pausedByQoS: Bool

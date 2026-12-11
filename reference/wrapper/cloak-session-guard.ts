@@ -32,7 +32,7 @@ export interface ToolBlockDecision {
 const FILE_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls"]);
 
 /**
- * Deterministic admission-time redaction patterns aligned with CloakDoor's
+ * Deterministic admission-time redaction patterns aligned with Cloak Incognito's
  * Secret Tripwire + email masking (never fails open, zero external calls).
  */
 export const ADMISSION_REDACTION_RULES: readonly RedactionRule[] = [

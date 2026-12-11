@@ -1278,7 +1278,7 @@ func (s *server) serveChatTurn(w http.ResponseWriter, r *http.Request) {
 	writeSignedJSON(w, 200, "", clean)
 }
 
-// --- Remote Desktop Control & Idle Earn (CloakDoor Pause, Darkbloom/Antseed, Emergency Lock) ---
+// --- Remote Desktop Control & Idle Earn (Cloak Incognito Pause, Darkbloom/Antseed, Emergency Lock) ---
 
 var (
 	allowedDesktopPlatforms    = map[string]bool{"macos": true, "windows": true, "linux": true, "unknown": true}

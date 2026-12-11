@@ -81,7 +81,7 @@ export function PermissionsCenterPanel({ doorPort, apps, doorPaused = false, onP
                     <span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-semibold" title={g.appName}>{g.appName}</span>
                     <StatusPill tone="green">{g.scope.replaceAll("_", " ")}</StatusPill>
                     <StatusPill tone="neutral">{g.duration.replaceAll("_", " ")}</StatusPill>
-                    {doorPaused ? <StatusPill tone="amber">Door paused</StatusPill> : apps.find((a) => a.id === g.appId)?.paused && <StatusPill tone="amber">App paused</StatusPill>}
+                    {doorPaused ? <StatusPill tone="amber">Incognito paused</StatusPill> : apps.find((a) => a.id === g.appId)?.paused && <StatusPill tone="amber">App paused</StatusPill>}
                     {typeof g.inferenceBudgetMicroUsd === "number" && <StatusPill tone="amber">Cap {formatMicroUsd(g.inferenceSpentMicroUsd ?? 0)} / {formatMicroUsd(g.inferenceBudgetMicroUsd)}</StatusPill>}
                     {g.allowedOutputFolder && <StatusPill tone="neutral">Output folder pinned</StatusPill>}
                   </div>

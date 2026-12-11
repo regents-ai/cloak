@@ -31,7 +31,7 @@ struct PrimeAgentQualificationTests {
         #expect(try AgentAutoWirer.unwire(toolID: "prime-agent", home: home))
     }
 
-    @Test("CloakDoor PrivacyShield restores reasoning_content aliases but never mutates tool_calls arguments")
+    @Test("Cloak Incognito PrivacyShield restores reasoning_content aliases but never mutates tool_calls arguments")
     func swiftDoorToolCallsAndReasoningInvariants() throws {
         var map = RedactionMap()
         let protected = try PrivacyShield.protectRequestJSON(Data(#"{"model":"cloak","messages":[{"role":"user","content":"Email alice@example.com"}]}"#.utf8), map: &map, policy: PrivacyShieldPolicy(blockSecrets: true, maskEntities: true, privateTerms: []))

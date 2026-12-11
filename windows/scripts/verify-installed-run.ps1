@@ -82,8 +82,8 @@ try {
     # app's Boundless model list goes to the Sealed VM's sender on port 8020, out through the
     # guest's Tor port and tor on this PC, and back. It is free and needs no wallet. Only the
     # count of models is kept.
-    $door = [regex]::Match($running.answer.status.detail, 'door: listening on (127\.0\.0\.1:\d+)')
-    if (-not $door.Success) { throw "The door for connected apps was not open while Cloak ran: $($running.text)" }
+    $door = [regex]::Match($running.answer.status.detail, 'Cloak Incognito: listening on (127\.0\.0\.1:\d+)')
+    if (-not $door.Success) { throw "Cloak Incognito was not open to connected apps while Cloak ran: $($running.text)" }
     $torExit = [ordered]@{}
     try {
         $answer = Invoke-WebRequest -Uri "http://$($door.Groups[1].Value)/v1/models" -NoProxy -SkipHttpErrorCheck -TimeoutSec 240 `

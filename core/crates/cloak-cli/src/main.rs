@@ -61,13 +61,13 @@ enum Commands {
     Verify(ControlArgs),
     /// Check this PC and every installed part.
     Doctor(ControlArgs),
-    /// Run the localhost-only (127.0.0.1) CloakDoor OpenAI + Anthropic gateway.
+    /// Run the localhost-only (127.0.0.1) Cloak Incognito OpenAI + Anthropic gateway.
     Serve(ServeArgs),
     /// Scrub secrets/PII from stdin or check files and staged Git diffs for leaked credentials.
     Scrub(ScrubArgs),
     /// Wrap a stdio MCP server behind Cloak's local Privacy Shield and tool policy firewall.
     McpProxy(McpProxyArgs),
-    /// Bridge stdio MCP (JSON-RPC 2.0) to CloakDoor's Streamable HTTP /v1/context/mcp endpoint for any local or remote agent.
+    /// Bridge stdio MCP (JSON-RPC 2.0) to Cloak Incognito's Streamable HTTP /v1/context/mcp endpoint for any local or remote agent.
     McpBridge(McpBridgeArgs),
     /// Detect, wire, or unwire local coding agents (Claude Code, Codex, OpenCode, Goose, etc.).
     Agents { #[command(subcommand)] action: AgentsAction },
@@ -91,7 +91,7 @@ enum Commands {
     Posture { #[arg(long)] config: Option<PathBuf>, #[arg(long)] json: bool },
     /// Verify a downloaded Windows/Linux Cloak installer's SHA-256 against a release feed or digest.
     VerifyRelease(VerifyReleaseArgs),
-    /// Manage the Linux `systemd --user` background service (`cloakd.service`) for CloakDoor.
+    /// Manage the Linux `systemd --user` background service (`cloakd.service`) for Cloak Incognito.
     Service { #[command(subcommand)] action: ServiceAction },
     /// Toggle the Regents Cloak Quick Bar in a running desktop session (ideal for Wayland WM shortcuts).
     Quickbar { #[arg(long)] app_bin: Option<PathBuf>, #[arg(long)] json: bool },
@@ -547,11 +547,11 @@ fn run_serve(args: ServeArgs) -> CliRes {
     rt.block_on(async move {
         let server = DoorServer::bind(state, args.port).await
             .map_err(|e| CliErr::fail(format!("cloak serve: failed to bind 127.0.0.1:{}: {e}", args.port)))?;
-        eprintln!("CloakDoor listening strictly on {} (OpenAI: {})", server.base_url(), server.openai_base_url());
+        eprintln!("Cloak Incognito listening strictly on {} (OpenAI: {})", server.base_url(), server.openai_base_url());
         if args.print_key { eprintln!("One-time session API key: {}", created.one_time_api_key); }
         eprintln!("Press Ctrl+C to stop.");
         let _ = tokio::signal::ctrl_c().await;
-        eprintln!("\nShutting down CloakDoor...");
+        eprintln!("\nShutting down Cloak Incognito...");
         server.shutdown().await;
         Ok(ExitCode::SUCCESS)
     })

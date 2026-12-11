@@ -119,7 +119,7 @@ impl UpstreamAdapter for LoopbackUpstreamAdapter {
             match route {
                 DoorRoute::Local => self.local_client()?.fetch_models().await
                     .map_err(|e| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "local_unavailable", e.to_string())),
-                other => Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", format!("{} cloud adapter is not attached to this CloakDoor instance.", other.provider_name()))),
+                other => Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", format!("{} cloud adapter is not attached to this Cloak Incognito instance.", other.provider_name()))),
             }
         })
     }
@@ -134,14 +134,14 @@ impl UpstreamAdapter for LoopbackUpstreamAdapter {
                     ),
                     other => DoorFailure::new(StatusCode::BAD_GATEWAY, "local_failed", other.to_string()),
                 }),
-                other => Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", format!("{} cloud adapter is not attached to this CloakDoor instance.", other.provider_name()))),
+                other => Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", format!("{} cloud adapter is not attached to this Cloak Incognito instance.", other.provider_name()))),
             }
         })
     }
     fn complete_stream<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, _: &'a str, redaction_map: Option<RedactionMap>) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
         Box::pin(async move {
             if route != DoorRoute::Local {
-                return Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", format!("{} cloud adapter is not attached to this CloakDoor instance.", route.provider_name())));
+                return Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", format!("{} cloud adapter is not attached to this Cloak Incognito instance.", route.provider_name())));
             }
             let client = self.local_client()?;
             let mut val: Value = serde_json::from_slice(&openai_body).unwrap_or_else(|_| json!({}));
@@ -293,7 +293,7 @@ impl DoorState {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn try_lock_inner(&self) -> Result<std::sync::MutexGuard<'_, DoorInner>, DoorFailure> {
-        self.inner.lock().map_err(|_| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "door_state_poisoned", "CloakDoor internal state is corrupted; refusing request fail-closed."))
+        self.inner.lock().map_err(|_| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "door_state_poisoned", "Cloak Incognito internal state is corrupted; refusing request fail-closed."))
     }
     /// Watches `connected-apps.json` on disk so keys registered by `cloak agents wire` work live (CRS-15).
     pub fn with_apps_path(self, path: PathBuf) -> Self {
@@ -823,7 +823,7 @@ pub async fn verify_door_connection(port: u16, api_key: Option<&str>) -> DoorCon
             let err_msg = (!ok).then(|| serde_json::from_slice::<Value>(&body).ok().and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string))).flatten();
             DoorConnectionCheck {
                 ok, status_code, latency_ms, model_count,
-                summary: if ok { format!("Connected on 127.0.0.1:{port} ({latency_ms} ms)") } else { err_msg.unwrap_or_else(|| format!("CloakDoor answered HTTP {status_code}.")) },
+                summary: if ok { format!("Connected on 127.0.0.1:{port} ({latency_ms} ms)") } else { err_msg.unwrap_or_else(|| format!("Cloak Incognito answered HTTP {status_code}.")) },
             }
         }
         Err(e) => DoorConnectionCheck { ok: false, status_code: 0, latency_ms: t0.elapsed().as_millis() as u64, model_count: 0, summary: format!("Could not reach 127.0.0.1:{port}: {e}") },
@@ -1040,7 +1040,7 @@ async fn handle_not_found() -> Response {
 }
 
 fn require_context_backend(state: &DoorState) -> Result<Arc<dyn ContextBackend>, DoorFailure> {
-    state.context_backend.get().cloned().ok_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "context_api_unavailable", "Local Context API is not attached to this CloakDoor instance."))
+    state.context_backend.get().cloned().ok_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "context_api_unavailable", "Local Context API is not attached to this Cloak Incognito instance."))
 }
 
 enum ContextMcpCaller {

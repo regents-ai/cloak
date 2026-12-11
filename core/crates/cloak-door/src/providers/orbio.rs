@@ -22,7 +22,7 @@ impl OpenAiCompatHooks for OrbioGatewayHooks {
     fn prepare_chat_body(&self, _body: &mut Value) -> Result<(), DoorFailure> { Ok(()) }
 }
 
-/// Fail-closed CloakDoor capability check for `orbio_incognito`: rejects streaming,
+/// Fail-closed Cloak Incognito capability check for `orbio_incognito`: rejects streaming,
 /// tools, vision/audio, structured outputs, and multi-role messages with HTTP `422`
 /// BEFORE dispatch. Never silently downgrades to `orbio_gateway`.
 pub fn parse_incognito_door_request(

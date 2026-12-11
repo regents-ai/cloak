@@ -263,9 +263,9 @@ impl Control {
         lines.extend(work.problem.clone());
         if let Some(c) = &check { lines.push(format!("Last check {}: {}", if c.passed { "passed" } else { "failed" }, c.detail)); }
         let door_line = match self.runtime.door() {
-            DoorStateDto::Open { port } => format!("door: listening on 127.0.0.1:{port}"),
-            DoorStateDto::Closed => "door: not listening".into(),
-            DoorStateDto::Refused { .. } => format!("door: could not listen on 127.0.0.1:{}", self.runtime.door_port()),
+            DoorStateDto::Open { port } => format!("Cloak Incognito: listening on 127.0.0.1:{port}"),
+            DoorStateDto::Closed => "Cloak Incognito: not listening".into(),
+            DoorStateDto::Refused { .. } => format!("Cloak Incognito: could not listen on 127.0.0.1:{}", self.runtime.door_port()),
         };
         lines.extend([format!("tor: {tor}"), format!("Sealed VM: {}", vm.summary), format!("local model: {model}"), door_line, format!("release {release}")]);
         StatusDocument { check, detail: lines.join("\n"), next_action: phase.next_action(), reason: phase.reason(), release, state: phase.state(), status: phase.status(), version: cloak_core::control::VERSION }

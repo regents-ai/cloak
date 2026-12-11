@@ -1,5 +1,5 @@
 //! Bounded `TaskGrant` authority, crash-safe pre-dispatch `OperationJournal`,
-//! and local `ExecutionReceipt` model shared across Chat and CloakDoor.
+//! and local `ExecutionReceipt` model shared across Chat and Cloak Incognito.
 
 use std::{fs, path::PathBuf};
 use chrono::{DateTime, Utc};

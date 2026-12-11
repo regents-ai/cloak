@@ -73,7 +73,7 @@ struct AppRow: View {
                 Image(systemName: check.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption).foregroundStyle(check.ok ? .green : .orange).accessibilityHidden(true)
                 Text(healthLine(check)).font(.caption.monospacedDigit()).foregroundStyle(check.ok ? Color.secondary : .orange).lineLimit(2)
             } else if isCheckingHealth { ProgressView().controlSize(.mini); Text("Checking connection…").font(.caption).foregroundStyle(.secondary) }
-            else { Image(systemName: "circle.dotted").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true); Text("Waiting for Cloak Door").font(.caption).foregroundStyle(.secondary) }
+            else { Image(systemName: "circle.dotted").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true); Text("Waiting for Cloak Incognito").font(.caption).foregroundStyle(.secondary) }
             if !isEffectivelyPaused, let onRetest {
                 if isCheckingHealth && healthCheck != nil { ProgressView().controlSize(.mini).padding(.leading, 2) }
                 else if !isCheckingHealth {

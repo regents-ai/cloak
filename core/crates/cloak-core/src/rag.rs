@@ -360,7 +360,7 @@ mod tests { use super::*;
     #[test]
     fn indexes_searches_cites_and_excludes_secrets_and_build_dirs() { let dir = tempfile::tempdir().unwrap(); let root = dir.path();
         let long_rs: String = (1..=65).map(|i| format!("// line {i}: loopback_firewall_marker_{i}\n")).collect(); let fixtures: &[(&str, &[u8])] = &[
-            ("architecture.md", b"---\ntitle: Cloak Gateway\ntags: [gateway, firewall]\n---\n\nCloakDoor enforces loopback isolation and links [[SpendGuard]].\nSee #local-only mode for zero cloud egress.\n"),
+            ("architecture.md", b"---\ntitle: Cloak Gateway\ntags: [gateway, firewall]\n---\n\nCloak Incognito enforces loopback isolation and links [[SpendGuard]].\nSee #local-only mode for zero cloud egress.\n"),
             ("firewall.rs", long_rs.as_bytes()), (".env", b"SECRET_KEY=AKIAIOSFODNN7EXAMPLE\n"), ("prod.env.local", b"API_KEY=supersecretvalue12345\n"),
             ("wallet.pem", b"-----BEGIN PRIVATE KEY-----\nabc\n"), ("id_ed25519", b"openssh-private-key-material\n"),
             ("backup.cloakvault", b"{\"format\":\"regents-cloak-wallet-vault\"}"), ("credentials.json", b"{\"client_secret\":\"xyz\"}"),

@@ -168,7 +168,7 @@ enum SettingsSearchIndex {
         .init(id: "cover", title: "Cover Traffic", subtitle: "Background Tor cover fetches to blur prompt timing", tab: .advanced, keywords: ["tor", "decoy", "timing", "privacy"]),
         .init(id: "mem", title: "Free Memory & Encrypted KV Cache", subtitle: "Auto-unload idle models and control encrypted prefix cache", tab: .advanced, keywords: ["ram", "unload", "kv", "cache", "shred", "near", "venice"]),
         .init(id: "restore", title: "Restore Defaults", subtitle: "Reset preferences without touching wallets, keys, or models", tab: .advanced, keywords: ["reset", "factory", "defaults"]),
-        .init(id: "port", title: "Local Door Port", subtitle: "Configure localhost port for connected coding agents", tab: .developer, keywords: ["8742", "localhost", "proxy", "api", "door"]),
+        .init(id: "port", title: "Incognito Port", subtitle: "Configure localhost port for connected coding agents", tab: .developer, keywords: ["8742", "localhost", "proxy", "api", "incognito"]),
         .init(id: "logs", title: "Launch Commands & Session Log", subtitle: "Inspect spawned subprocess commands and redacted OSLog output", tab: .developer, keywords: ["oslog", "debug", "diagnostics", "commands", "log"]),
         .init(id: "fb", title: "Send Feedback & Bug Report", subtitle: "Share diagnostics or report an issue", tab: .feedback, keywords: ["bug", "report", "support"]),
     ]

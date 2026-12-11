@@ -118,7 +118,7 @@ struct DiagnosticReportSheet: View {
                 "Security Profile: \(settings.securityProfile.title)",
                 "Firewall: secrets=\(settings.doorBlockSecrets), mask=\(settings.doorMaskEntities), neural=\(settings.doorNeuralPII) [\(neuralState), onError=\(settings.doorNeuralPIIFailurePolicy.rawValue)]",
                 "Cloak Private Funds: phase=\(swPhase), tor=\(swTor), network=\(sw.network.title), termsSigned=\(settings.anonFundsTermsAccepted), helperBundled=\(walletBundled)",
-                "Connected Apps (CloakDoor): \(doorSummary)",
+                "Connected Apps (Cloak Incognito): \(doorSummary)",
                 "Memory & Packs: rss=\(rssMB) MiB, loadedModel=\(loadedModel), linux_vm=\(vmPack), vmlx=\(vmlxPack), anon_funds_ppv2=\(ppv2Pack), provisioningProfile=\(profileEmbedded)",
                 "Local Model Guidance: \(hardware.localModelGuidance.headline)",
             ].joined(separator: "\n")

@@ -667,7 +667,7 @@ impl OpenGradientService {
         let s = self.settings();
         let client = self.build_standard_http_client(via_tor)?;
 
-        // SpendLedger reservation before dispatch (skipped when CloakDoor already holds outer reservation)
+        // SpendLedger reservation before dispatch (skipped when Cloak Incognito already holds outer reservation)
         let est_micro = 50_000u64;
         let prompt_hash = hex::encode(sha256(call.canonical.to_string().as_bytes()));
         let reservation_id = reserve_spend(spend_policy, spend_sink, "opengradient_private", None, est_micro)?;

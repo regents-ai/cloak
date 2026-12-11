@@ -12,7 +12,7 @@ enum Fix: Equatable {
         case .modelMissing: self = download.state == .installed ? .start : .download(underWay: download.isUnderWay)
         case .modelChanged: self = download.isUnderWay ? .download(underWay: true) : .repair
         case .torUnavailable, .torStopped, .workerUnavailable, .workerStopped, .guestFailed, .checkFailed: self = .start
-        case .unsupportedHardware, .partMissing, .partChanged: return nil
+        case .unsupportedHardware, .partMissing, .partChanged, .modelUnreadable: return nil
         }
     }
 

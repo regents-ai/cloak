@@ -90,7 +90,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         let mcpURL = agentMcpEndpoint
         var apiKey = await Task.detached(priority: .userInitiated) { AgentAutoWirer.wiredAPIKey(toolID: tool.id) }.value
         if apiKey == nil || apiKey?.isEmpty == true {
-            guard let door = AppDelegate.current?.door, let minted = await door.add("\(tool.name) · Taskmarket MCP") else { errorText = "Could not issue a CloakDoor app key for \(tool.name)."; return }
+            guard let door = AppDelegate.current?.door, let minted = await door.add("\(tool.name) · Taskmarket MCP") else { errorText = "Could not issue a Cloak Incognito app key for \(tool.name)."; return }
             apiKey = minted
         }
         guard let key = apiKey else { return }
@@ -101,10 +101,10 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     }
     func copyLiveMcpConfigWithRealKey() async {
         guard let door = AppDelegate.current?.door else { copyToPasteboard(agentMcpConfigJSON, label: "Copied MCP config template."); return }
-        guard let minted = await door.add("Taskmarket MCP") else { errorText = door.problem ?? "Could not mint CloakDoor MCP key."; return }
+        guard let minted = await door.add("Taskmarket MCP") else { errorText = door.problem ?? "Could not mint Cloak Incognito MCP key."; return }
         let liveJSON = "{\n  \"mcpServers\": {\n    \"cloak-taskmarket\": {\n      \"type\": \"http\",\n      \"url\": \"\(agentMcpEndpoint)\",\n      \"headers\": { \"Authorization\": \"Bearer \(minted)\" }\n    }\n  }\n}"
         ConcealedClipboard.copy(liveJSON, clearAfter: 60)
-        notice = "Minted real CloakDoor key & copied ready-to-paste MCP JSON (auto-clears in 60s)."
+        notice = "Minted real Cloak Incognito key & copied ready-to-paste MCP JSON (auto-clears in 60s)."
     }
     func stageForCommittedTask(_ taskID: String) async {
         stageTaskID = taskID

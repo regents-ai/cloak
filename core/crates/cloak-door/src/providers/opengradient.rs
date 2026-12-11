@@ -1,4 +1,4 @@
-//! CloakDoor bridge for dual-track OpenGradient (`opengradient_private` OHTTP & `opengradient_verified` `$OPG` x402).
+//! Cloak Incognito bridge for dual-track OpenGradient (`opengradient_private` OHTTP & `opengradient_verified` `$OPG` x402).
 
 use std::{
     collections::HashMap,

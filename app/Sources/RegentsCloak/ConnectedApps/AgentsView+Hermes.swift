@@ -201,7 +201,7 @@ extension AgentsView {
                 StatusPill(pill.text, pill.tone)
                 InfoButton(
                     "About Hermes Privacy",
-                    note: "Protects local Hermes Desktop & CLI traffic through CloakDoor (Private Data Mask, prompt-cache-safe Rewrite + Rehydration, Tor, and spend caps) with a reversible backup of ~/.hermes/config.yaml. Remote Hermes Cloud inference runs on Nous servers — use the Cloud Migration Audit before migrating a profile."
+                    note: "Protects local Hermes Desktop & CLI traffic through Cloak Incognito (Private Data Mask, prompt-cache-safe Rewrite + Rehydration, Tor, and spend caps) with a reversible backup of ~/.hermes/config.yaml. Remote Hermes Cloud inference runs on Nous servers — use the Cloud Migration Audit before migrating a profile."
                 )
             }
         } footer: {
@@ -270,7 +270,7 @@ extension AgentsView {
         case (false, false): status?.detected == true ? "Hermes config detected" : "Not detected yet (writes ~/.hermes/config.yaml)"
         }
         let profName = profile?.name ?? hermesSelectedProfile
-        let rail = line == .open ? "CloakDoor :\(settings.doorPort)" : "Start Cloak to open :\(settings.doorPort)"
+        let rail = line == .open ? "Cloak Incognito :\(settings.doorPort)" : "Start Cloak to open :\(settings.doorPort)"
         return "\(surface) · Profile: \(profName) · \(rail)"
     }
 

@@ -133,7 +133,7 @@
       "minChipTier": 0,
       "contextTokens": 32768,
       "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
-      "summary": "Verified 7/7 Apple Silicon MLX VLM (69–72 tok/s, Photos Q&A, CloakDoor tools) for 8 GB+ Macs and M-series iPads."
+      "summary": "Verified 7/7 Apple Silicon MLX VLM (69–72 tok/s, Photos Q&A, Cloak Incognito tools) for 8 GB+ Macs and M-series iPads."
     },
     {
       "id": "inkling-mini-ios-lookatmyquant",
@@ -367,7 +367,7 @@
       "minChipTier": 0,
       "contextTokens": 19456,
       "capabilities": {"images": true, "tools": true, "streaming": true, "reasoningEffort": true},
-      "summary": "Native Metal NVFP4 + Single-Sync DFlash 2 (128 tok/s coding, native Photos Q&A, CloakDoor tools) for 32 GB+ Macs."
+      "summary": "Native Metal NVFP4 + Single-Sync DFlash 2 (128 tok/s coding, native Photos Q&A, Cloak Incognito tools) for 32 GB+ Macs."
     },
     {
       "id": "qwen4-35b-a3b-ud-q3",

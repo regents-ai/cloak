@@ -631,7 +631,7 @@ impl CloakRuntime {
             match DoorServer::bind(self.door_state.clone(), port).await {
                 Ok(opened) => { *server = Some(opened); DoorStateDto::Open { port } }
                 Err(error) => {
-                    session_log::note("door", format!("could not listen for connected apps on 127.0.0.1:{port}: {error}"));
+                    session_log::note("incognito", format!("could not listen for connected apps on 127.0.0.1:{port}: {error}"));
                     DoorStateDto::Refused { refusal: if error.kind() == std::io::ErrorKind::AddrInUse { DoorRefusalDto::PortTaken { port } } else { DoorRefusalDto::Address } }
                 }
             }
@@ -639,8 +639,8 @@ impl CloakRuntime {
         let mut door = unpoison(&self.door);
         if *door == next { return false; }
         match &next {
-            DoorStateDto::Open { port } => session_log::note("door", format!("listening for connected apps on 127.0.0.1:{port}")),
-            DoorStateDto::Closed => session_log::note("door", "closed to connected apps"),
+            DoorStateDto::Open { port } => session_log::note("incognito", format!("listening for connected apps on 127.0.0.1:{port}")),
+            DoorStateDto::Closed => session_log::note("incognito", "closed to connected apps"),
             DoorStateDto::Refused { .. } => {}
         }
         *door = next;
@@ -4786,7 +4786,7 @@ mod tests {
         let (tmp, rt) = test_rt("rag");
         let notes_dir = tmp.path().join("vault");
         fs::create_dir_all(&notes_dir).unwrap();
-        fs::write(notes_dir.join("privacy-architecture.md"), "---\ntitle: Privacy Gateway Design\ntags: [cloak, security]\n---\n\nSee [[Threat Model]] and #local-first.\nCloakDoor enforces fail-closed zero-width secret detection.\n").unwrap();
+        fs::write(notes_dir.join("privacy-architecture.md"), "---\ntitle: Privacy Gateway Design\ntags: [cloak, security]\n---\n\nSee [[Threat Model]] and #local-first.\nCloak Incognito enforces fail-closed zero-width secret detection.\n").unwrap();
         fs::write(notes_dir.join(".env"), "OPENAI_API_KEY=sk-proj-secret1234567890123456").unwrap();
         let folder = rt.add_rag_folder_internal(notes_dir.to_str().unwrap()).unwrap();
         assert!(folder.file_count == 1 && folder.chunk_count >= 1 && folder.tag_count >= 2 && folder.wikilink_count >= 1);

@@ -498,13 +498,13 @@ public final class Door {
     public func accept(guest socket: Int32) { guard state == .open else { Darwin.close(socket); return }; if let link = GuestLink.take(socket) { accept(link, from: .guest) } }
 
     public func verifyConnection(using apiKey: String? = nil) async -> ConnectionCheck {
-        guard state == .open else { return ConnectionCheck(ok: false, summary: "Door is closed. Start Cloak to open 127.0.0.1:\(port).") }
+        guard state == .open else { return ConnectionCheck(ok: false, summary: "Cloak Incognito is closed. Start Cloak to open 127.0.0.1:\(port).") }
         let usedProbe = apiKey?.isEmpty ?? true, pass = usedProbe ? Pass.make() : apiKey!, currentPort = port
         let probeFP: Data? = usedProbe ? Pass.fingerprint(pass) : nil
         if let probeFP { probeFingerprints.insert(probeFP) }
         defer { if let probeFP { probeFingerprints.remove(probeFP) } }
         guard let url = URL(string: "http://127.0.0.1:\(currentPort)/v1/models"), url.user == nil, url.password == nil, url.host()?.lowercased() == "127.0.0.1" else {
-            return ConnectionCheck(ok: false, summary: "Invalid local door address.")
+            return ConnectionCheck(ok: false, summary: "Invalid local Cloak Incognito address.")
         }
         var req = URLRequest(url: url); req.httpMethod = "GET"; req.timeoutInterval = 15; req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization"); req.setValue("1", forHTTPHeaderField: "X-Cloak-Health-Check")
         let cfg = URLSessionConfiguration.ephemeral; cfg.connectionProxyDictionary = [:]; cfg.httpCookieStorage = nil; cfg.httpShouldSetCookies = false; cfg.urlCache = nil
@@ -513,14 +513,14 @@ public final class Door {
         do {
             let (data, res) = try await session.data(for: req), elapsed = started.duration(to: .now)
             let ms = max(1, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
-            guard let http = res as? HTTPURLResponse else { return ConnectionCheck(ok: false, summary: "Door returned a non-HTTP response.", latencyMs: ms) }
+            guard let http = res as? HTTPURLResponse else { return ConnectionCheck(ok: false, summary: "Cloak Incognito returned a non-HTTP response.", latencyMs: ms) }
             if http.statusCode == 200, let ids = Self.orderedIDs(data) {
                 return ConnectionCheck(ok: true, summary: "Connected on 127.0.0.1:\(currentPort) · \(ids.count) \(ids.count == 1 ? "model" : "models") ready", modelCount: ids.count, latencyMs: ms)
             }
             if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let msg = (root["error"] as? [String: Any])?["message"] as? String, !msg.isEmpty {
                 return ConnectionCheck(ok: false, summary: msg, latencyMs: ms)
             }
-            return ConnectionCheck(ok: false, summary: "Door answered HTTP \(http.statusCode).", latencyMs: ms)
+            return ConnectionCheck(ok: false, summary: "Cloak Incognito answered HTTP \(http.statusCode).", latencyMs: ms)
         } catch { return ConnectionCheck(ok: false, summary: error.localizedDescription) }
     }
 

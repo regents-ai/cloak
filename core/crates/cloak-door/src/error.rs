@@ -2,7 +2,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-/// CloakDoor HTTP failure matching `Failure.swift` 1:1.
+/// Cloak Incognito HTTP failure matching `Failure.swift` 1:1.
 /// Emits either OpenAI's error envelope or Anthropic's error envelope,
 /// always with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 #[derive(Debug, Clone, PartialEq, Eq)]

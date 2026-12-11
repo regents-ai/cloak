@@ -12,7 +12,7 @@ struct YukonRunnerTests {
         )
     }
 
-    @Test("Fails closed when spend cap, Private Data Mask, CloakDoor, or security profile blocks cloud runs")
+    @Test("Fails closed when spend cap, Private Data Mask, Cloak Incognito, or security profile blocks cloud runs")
     func failClosedSafetyGates() {
         let cfg = YukonRunnerConfig(enabled: true, fleetID: "pf_9_lab", lens: .profiler)
         #expect(YukonRunner.evaluate(config: cfg, condition: clearCondition()) == .allow)
@@ -45,7 +45,7 @@ struct YukonRunnerTests {
         #expect(YukonRunner.evaluate(config: cfg, condition: clearCondition(hour: 6)) == .allow)
     }
 
-    @Test("Builds CloakDoor-routed launch command and atomically validates regents-yukon SKILL.md")
+    @Test("Builds Cloak Incognito-routed launch command and atomically validates regents-yukon SKILL.md")
     func launchCommandAndSkillWrite() throws {
         let cfg = YukonRunnerConfig(enabled: true, fleetID: "pf_9_lab", lens: .systems, agentCLI: "claude")
         let cmd = YukonRunner.launchCommand(config: cfg, doorPort: 8742, apiKey: "ck_test_123")

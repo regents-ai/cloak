@@ -85,6 +85,12 @@ public final class Supervisor {
         return nil
     }
 
+    /// The label of the model a Local chat is loading, until its worker is ready.
+    public var loadingLocalModel: String? {
+        guard case .loading = localWorker, let local else { return nil }
+        return manifest.answerModels.first { $0.name == local.model }?.label
+    }
+
     private struct Stack {
         var tor: Tor?; var worker: WorkerChannel?; var relay: Relay?; var verification: Verification?; var guest: Guest?
         var watches: [Task<Void, Never>] = []; var tasks = AgentTasks()
@@ -469,12 +475,13 @@ public final class Supervisor {
         if case (_, let failure?) = await Checks.pinCheck(pin, at: target) { throw failure }
     }
 
-    nonisolated static let modelChanged = Termination(status: 3, signalled: false)
+    nonisolated static let modelChanged = Termination(status: 3, signalled: false), modelUnreadable = Termination(status: 4, signalled: false)
     private nonisolated static func cannotStart(_ error: any Error) -> Failure {
-        if let e = error as? WorkerChannel.NotReady, e.ended == modelChanged {
-            return Failure(.modelChanged, "the worker found the model's files differ from their pins: \(e)")
+        switch (error as? WorkerChannel.NotReady)?.ended {
+        case modelChanged?: Failure(.modelChanged, "the worker found the model's files differ from their pins: \(error)")
+        case modelUnreadable?: Failure(.modelUnreadable, "the worker cannot open the model's files: \(error)")
+        default: Failure(.workerUnavailable, "cannot start the worker: \(error)")
         }
-        return Failure(.workerUnavailable, "cannot start the worker: \(error)")
     }
 
     private func follow(_ change: Relay.Change) {

@@ -149,7 +149,7 @@ struct TourView: View {
 
     @ViewBuilder private var connectAppsStep2: some View {
         TourItemRow(symbol: "exclamationmark.shield", tint: .orange, title: "Private Data Mask", detail: "Rewrites personal details into placeholders before cloud upload (and rehydrates them locally in replies), while catching API keys and .env secrets pre-send. Easy to toggle off anytime.")
-        TourItemRow(symbol: "eye.slash", tint: .accentColor, title: "PII Redaction & Instant Pause", detail: "Masks sensitive details locally. Pause Cloak Door from the menu bar or Connected Apps anytime to freeze all agent traffic immediately.")
+        TourItemRow(symbol: "eye.slash", tint: .accentColor, title: "PII Redaction & Instant Pause", detail: "Masks sensitive details locally. Pause Cloak Incognito from the menu bar or Connected Apps anytime to freeze all agent traffic immediately.")
         TourItemRow(symbol: "dollarsign.circle", tint: .green, title: "Daily Spend Caps", detail: "Set a hard local USD spend limit per day so autonomous agents can never run up an unexpected bill.")
     }
 

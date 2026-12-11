@@ -70,7 +70,7 @@ Production macOS builds (`app/build.sh` slim mode, default) ship a **~73 MB core
 | `8020` | Host → Guest | `CloakHost/Sender.swift` | `cloak-sender` (Tor-routed Venice, Boundless/Tempo, Arc/CCTP, Relay.link) |
 | `8021` | Host → Guest | `CloakHost/Pay.swift` | `cloak-pay` (Anon Inference payer + `zkapi-walletd` over Tor) |
 | `8030` | Host → Guest | `CloakHost/Runner.swift` | Guest `cloak-runner` (sandboxed `Pi` coding agent box) |
-| `8742` | Guest → Host | `CloakHost/Guest.swift` → `CloakDoor/Door.swift` | Guest agent → Host CloakDoor gateway (same gateway served on `127.0.0.1:8742` for Mac apps) |
+| `8742` | Guest → Host | `CloakHost/Guest.swift` → `CloakDoor/Door.swift` | Guest agent → Host Cloak Incognito gateway (same gateway served on `127.0.0.1:8742` for Mac apps) |
 | `9050` | Guest → Host | `CloakHost/TorRelay.swift` → `Tor.swift` | Guest outbound TCP/DNS → Host `tor` Unix SOCKS5 socket |
 
 ### macOS Keychain Items (`KeychainStore.swift`, This Device Only)
@@ -90,18 +90,18 @@ All seven secrets flow through `app/Sources/CloakControl/KeychainStore.swift` (`
 
 ### Enforceable 3-Tier Security Profiles & Isolation Boundaries
 
-Controlled in **Settings → General → Connections** (`app/Sources/CloakChat/SecurityProfile.swift`), enforced instantaneously across UI, CloakDoor (`HTTP 403 security_profile_blocked`), Supervisor, CLI, AppleScript, and Widgets with no restart:
+Controlled in **Settings → General → Connections** (`app/Sources/CloakChat/SecurityProfile.swift`), enforced instantaneously across UI, Cloak Incognito (`HTTP 403 security_profile_blocked`), Supervisor, CLI, AppleScript, and Widgets with no restart:
 
 | Security Profile | Raw Value | Permitted | Hard-Blocked |
 | :--- | :--- | :--- | :--- |
-| **Local only** | `localOnly` | Local chat, loopback `127.0.0.1` servers, Local Access, Folder RAG, Voice Notes, CloakDoor on the Local route, Darkbloom **My apps**, explicit model/offline-data downloads | All cloud chat modes, cloud CloakDoor routes, wallets/RPCs, Tor/VM startup, app-attribution headers, Darkbloom **Earn** |
-| **Anon only** | `anonCloud` | Everything in **Local only** + Tor + NIC-less microVM + Anon Inference (chat, CloakDoor, Pi Agent) | Account/reusable-wallet cloud rails (`NEAR`, `Venice`, `Boundless`), Arc/Relay bridges, app-attribution headers, Darkbloom **Earn** |
-| **All modes** *(default)* | `privateCloud` | All 4 chat modes, **Backup provider**, all 5 CloakDoor routes, Arc/Base/Tempo/ETH wallets & Relay.link bridge, Darkbloom **Earn** | Per-thread mode locking and Local-Only boundary for Local Access / RAG / Voice Notes still strictly enforced |
+| **Local only** | `localOnly` | Local chat, loopback `127.0.0.1` servers, Local Access, Folder RAG, Voice Notes, Cloak Incognito on the Local route, Darkbloom **My apps**, explicit model/offline-data downloads | All cloud chat modes, cloud Cloak Incognito routes, wallets/RPCs, Tor/VM startup, app-attribution headers, Darkbloom **Earn** |
+| **Anon only** | `anonCloud` | Everything in **Local only** + Tor + NIC-less microVM + Anon Inference (chat, Cloak Incognito, Pi Agent) | Account/reusable-wallet cloud rails (`NEAR`, `Venice`, `Boundless`), Arc/Relay bridges, app-attribution headers, Darkbloom **Earn** |
+| **All modes** *(default)* | `privateCloud` | All 4 chat modes, **Backup provider**, all 5 Cloak Incognito routes, Arc/Base/Tempo/ETH wallets & Relay.link bridge, Darkbloom **Earn** | Per-thread mode locking and Local-Only boundary for Local Access / RAG / Voice Notes still strictly enforced |
 
 **Strict Isolation Invariants:**
 - **Per-thread context only:** Every request constructs messages strictly from the active `Conversation`'s own turns; no model can read across threads.
 - **Mode locked on first turn:** First turn stamps `Conversation.kind` (`.llama`, `.near`, `.token`, `.v`) permanently.
-- **Offline-only Local Access & RAG boundary:** Local Access (Mac snapshot, Hermes-compatible `USER.md`/`MEMORY.md`, Approved Folders, attachments, Calendar/Reminders/Contacts), SQLite FTS5 Folder RAG, and Local Voice Notes are wired **exclusively** inside `Chat.ask(_:in:)` for Local. Cloud modes, Agent, and `CloakDoor` have zero code path to them.
+- **Offline-only Local Access & RAG boundary:** Local Access (Mac snapshot, Hermes-compatible `USER.md`/`MEMORY.md`, Approved Folders, attachments, Calendar/Reminders/Contacts), SQLite FTS5 Folder RAG, and Local Voice Notes are wired **exclusively** inside `Chat.ask(_:in:)` for Local. Cloud modes, Agent, and Cloak Incognito have zero code path to them.
 
 ---
 
@@ -131,7 +131,7 @@ Defined in `reference/models.json`, `app/manifest.py`, and `app/Sources/CloakCha
 ### 1.3 Local Access, Persistent Folder RAG, Project Profiles & Offline Voice Notes
 - **Local Access (`LocalContext.swift`):** Opt-in local-only Mac snapshot, Hermes-compatible `USER.md`/`MEMORY.md` (`~/.hermes/memories/` bidirectional sync), Approved Local Folders, per-turn attachments (`PDFKit` + on-device Vision OCR fallback, image OCR / multimodal `mmproj` Photos Q&A, `.docx`/`.rtf`/`.odt`, plain/UTF-16 code), and macOS Calendar/Reminders/Contacts (`EventKit` / `Contacts`).
 - **Local Folder RAG (`LocalFolderRAGIndex.swift`):** Persistent owner-only SQLite FTS5 (`BM25`) + Apple `NaturalLanguage` (`NLEmbedding`) hybrid index over approved folders with exact line/page citations (`L10-L42`), Obsidian YAML frontmatter (`title`/`tags`/`aliases`) & 1-hop `[[wikilink]]` expansion (`MarkdownNoteMetadata`), event-driven macOS `FSEvents` live reindexing (`LocalFolderRAGWatcher`), and hard exclusion of `.obsidian`, dotfiles, `.env*`, `.pem`, `.key`, `.cloakvault`, SSH keys, and secrets files (`isAllowedFile`).
-- **Projects (`ProjectProfile.swift`):** Per-project presets binding isolated approved folders, private words for the Firewall, and CloakDoor model overrides.
+- **Projects (`ProjectProfile.swift`):** Per-project presets binding isolated approved folders, private words for the Firewall, and Cloak Incognito model overrides.
 - **100% Offline Voice Notes (`LocalVoice.swift`, `VoiceNotesStore.swift`, `VoiceNotesView.swift`):** Live mic dictation and local audio/video file transcription via Apple on-device `SpeechAnalyzer`, paired with local Apple Silicon summarization and action-item extraction stored inside owner-only (`0700`, `.metadata_never_index`) Application Support folders.
 
 ---
@@ -203,7 +203,7 @@ Defined in `reference/models.json`, `app/manifest.py`, and `app/Sources/CloakCha
 - **NIC-less Linux MicroVM (`host/Sources/CloakHost/Guest.swift`, `guest/image/`):** Apple `Virtualization.framework` (`VZVirtualMachine`, `VZVirtioSocketDevice`, `VZVirtioEntropyDevice`, `VZVirtioBlockDevice` for LUKS2 `payment-disk.img`; **zero `VZVirtioNetworkDevice`**). Only egress is `vsock:9050` → host Tor.
 - **Local Agent Box (`guest/runner/`, `reference/wrapper/sandbox`, `CloakChat/Agent.swift`, `PiEvent.swift`):**
   - Runs `@earendil-works/pi-coding-agent@1.3.0` on `Node.js 24.22.2` inside `bubblewrap` (`--unshare-user/ipc/pid/uts/cgroup --die-with-parent`) + `torsocks` (per-conversation `IsolateSOCKSAuth`), with read-only `models.json`, `cloak-session-guard.ts`, `NVlabs/SoL-Pi` (`097fad01`, local-only `actionFusion + observationPack`), and read-only `everystate 0.4.4` on `PATH`.
-  - Model calls route back over `vsock:8742` to host `CloakDoor` (Firewall + local rewrite + payment). Zero access to macOS files, Local Access, or LUKS2 payment disk.
+  - Model calls route back over `vsock:8742` to host Cloak Incognito (Firewall + local rewrite + payment). Zero access to macOS files, Local Access, or LUKS2 payment disk.
   - *Experimental branch (`experiment/fx-guest-runner`):* Prototypes replacing `Node.js + Pi + sol-pi` with statically-linked `vercel-labs/fx` (`v0.0.18`, Apache-2.0, 4.9 MB Zig binary), measured at `-45.29 MiB` (`-37.3%`) smaller `initrd.gz`, `-135.65 MiB` (`-47.6%`) less guest tmpfs RAM, and `41×` faster single-turn / `10.7×` faster tool-call latency (`guest/runner/FX_PROTOTYPE.md`).
 
 ---
@@ -215,7 +215,7 @@ Built into Cloak (`-DDARKBLOOM` enabled by default; requires macOS 27+) via isol
 - **Verified Control & Telemetry (`DarkbloomLive.swift`, `DarkbloomContract.swift`, `DarkbloomMode.swift`):**
   - Strictly validates `~/.darkbloom/bin/darkbloom` against Apple's Developer ID chain, identifier `io.darkbloom.provider`, Team `SLDQ2GJ6TL`, and pinned leaf cert hash (cached by `(path, inode, mtime)`).
   - Enforces `--route this-mac` and `--bind 127.0.0.1`, verifies required hardware capabilities (`apple_m5`, `mlx_nax`, `glm5_next_v1`, failing closed on unknown tags), ranks eligible models by live payout (`https://api.darkbloom.dev/v1/pricing`, `0%` platform cut), tracks settled earnings (`/control/v1/cloud`), translates micro-USD balance into private coding-prompt offsets (**Earn-to-Spend**), and streams live SSE telemetry while Settings is open.
-- **Local Coding-Agent Coexistence (`DarkbloomHandoff.swift`):** Routes local CloakDoor traffic straight to Darkbloom's `--me-first` loopback server for sub-second handoff with zero duplicate model RAM, and automatically yields/resumes Darkbloom if a separate heavy built-in model would exceed safe unified RAM headroom.
+- **Local Coding-Agent Coexistence (`DarkbloomHandoff.swift`):** Routes local Cloak Incognito traffic straight to Darkbloom's `--me-first` loopback server for sub-second handoff with zero duplicate model RAM, and automatically yields/resumes Darkbloom if a separate heavy built-in model would exceed safe unified RAM headroom.
 - **Event-Driven Background Auto-Pause (`ServingQoS.swift`, `DarkbloomQoSMonitor.swift`):**
   - Watches **purely event-driven macOS OS signals** even after Settings is closed (zero polling loops and **zero scheduled timers under default settings**):
     - `IOPSNotificationCreateRunLoopSource` (AC/battery plug & unplug)
@@ -247,7 +247,7 @@ Built into Cloak (`-DDARKBLOOM` enabled by default; requires macOS 27+) via isol
 | Subsystem | Files | Details |
 | :--- | :--- | :--- |
 | **Menu Bar, Command Wheel & Quick Bar** | `Menu.swift`, `MenuPanel.swift`, `CommandWheel.swift`, `QuickPrompt.swift` | Liquid Glass `NSPanel` anchored to `NSStatusItem`, 2-ring **Radial Command Wheel** (direct landings with 1-time arrival glow & HUD pills across all 16 actions), 5-step Tor/VM startup progress, Quick Bar (`⌥Space`) with Inbox/Profile/Apple Intelligence chips, and direct redacted Sentinel feedback submission (`FeedbackSubmitter`). |
-| **Compete on Yukon & Local AI Catalog** | `YukonRunner.swift`, `AgentsView+Yukon.swift`, `LocalModelCatalog.swift` | Fail-closed idle-Mac `mlx.fast` Yukon runner tile in Connected Apps (CloakDoor localhost routing, spend/battery/thermal/overnight gates) + hardware-tiered model catalog (including `SyzygyResearch/Majorana-1` `.evaluationCandidate`, 8-way parallel downloads, single-pass GGUF badges, pinned models, and AEAD KV prefix cache). |
+| **Compete on Yukon & Local AI Catalog** | `YukonRunner.swift`, `AgentsView+Yukon.swift`, `LocalModelCatalog.swift` | Fail-closed idle-Mac `mlx.fast` Yukon runner tile in Connected Apps (Cloak Incognito localhost routing, spend/battery/thermal/overnight gates) + hardware-tiered model catalog (including `SyzygyResearch/Majorana-1` `.evaluationCandidate`, 8-way parallel downloads, single-pass GGUF badges, pinned models, and AEAD KV prefix cache). |
 | **macOS System Services** | `CloakServicesProvider.swift` | System-wide right-click → Services actions in any macOS app: **Ask Cloak Privately**, **Scrub Secrets with Cloak**, and **Rewrite Privately with Cloak**. |
 | **Shortcuts & Spotlight (`AppIntents`)** | `CloakIntents.swift` | 14 native App Intents (`StartCloak`, `PauseCloak`, `ToggleCoverTraffic`, `NewPrivateChat`, `OpenCloakFunds`, `TakeCloakTour`, `OpenCloakSettings`, `GetCloakStatus`, `IsCloakRunning`, `SwitchSecurityProfile`, `ScrubSecrets`, `OpenQuickBar`, `UnloadLocalModels`, `OpenVoiceNotes`). |
 | **Control Center & Desktop Widgets** | `CloakWidgets/CloakWidgetBundle.swift`, `WidgetBridge.swift` | Non-sensitive `WidgetSnapshot` over App Group `367G3Z7G3J.sh.regents.cloak` + control-only `cloak://action/<cmd>` deep links (never prompt text or secrets). |

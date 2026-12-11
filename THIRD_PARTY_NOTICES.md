@@ -204,7 +204,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - **Source:** https://github.com/newmean-ai/pii
 - **Pinned Revision:** `6e0d1376dbced7f1173eadd1cda3cbdeb5468a46`
 - **License:** Apache License, Version 2.0 (Copyright Newmean AI and contributors)
-- **Role:** Optional pure-C on-device neural PII NER detector behind CloakDoor's Privacy Shield.
+- **Role:** Optional pure-C on-device neural PII NER detector behind Cloak Incognito's Privacy Shield.
 
 ### 11. Everystate (`v0.4.4`)
 - **Source:** https://github.com/mattzcarey/everystate

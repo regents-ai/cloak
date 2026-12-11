@@ -7,7 +7,7 @@ import SwiftUI
 import Synchronization
 
 /// Minimal Apple-like Local AI Power Tools sheet (#7 Adopt, #9 MLX LoRA Train, #10 Routines, #11 Draft Speed).
-/// Function over text: tooltips carry technical explanations; every tool is also MCP-drivable via CloakDoor.
+/// Function over text: tooltips carry technical explanations; every tool is also MCP-drivable via Cloak Incognito.
 struct LocalPowerToolsSheet: View {
     @Bindable var settings: AppSettings
     let discovered: [DiscoveredLocalModel]

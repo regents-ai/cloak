@@ -20,7 +20,7 @@ const TONE_COLOR: Record<Tone, string> = { green: "text-ok", red: "text-err", am
 
 const FORMAL_CHECKS: Array<[string, string, "Mac app" | "Both apps" | "Shared core" | "Shared engine", string]> = [
   ["Chat mode", "ModeIsolation.tla", "Mac app", "A chat keeps the mode it started in, and files shared with a local chat never go to the cloud."],
-  ["Masking & door", "CloakDoorFailClosed.tla", "Both apps", "Secrets are never sent or paid for, a failed rewrite never sends the original, a failed PII check stops the message, and masked names never go back into tool requests."],
+  ["Masking & Incognito", "CloakDoorFailClosed.tla", "Both apps", "Secrets are never sent or paid for, a failed rewrite never sends the original, a failed PII check stops the message, and masked names never go back into tool requests."],
   ["Expiry guard", "ZkApiExpiryGuard.tla", "Both apps", "Cloak never starts an automatic withdrawal during a reply or without enough gas to finish it, and nothing stays held once it is withdrawn."],
   ["Boundless channel", "TempoChannel.tla", "Both apps", "Boundless payments stay within the deposit, settle once, wait out the 15-minute grace period, and stop when the channel closes."],
   ["Session history", "SessionHistoryIsolation.tla", "Both apps", "Raw secrets never reach the Sealed VM's saved chat history, its tools can't read that history, and alternate encodings don't slip past masking."],

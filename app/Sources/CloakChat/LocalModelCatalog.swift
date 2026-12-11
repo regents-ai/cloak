@@ -12,7 +12,7 @@ public enum LocalModelRole: String, CaseIterable, Identifiable, Codable, Sendabl
         switch self {
         case .everyday: ("Everyday", "Daily chat, writing, summaries, and local document assistance", "sparkles")
         case .fastSmall: ("Fast & small", "Quick replies, extraction, and tight-memory Macs (8–16 GB)", "bolt")
-        case .codingTools: ("Coding & tools", "Multi-step coding, debugging, and Connected Apps (CloakDoor)", "chevron.left.forwardslash.chevron.right")
+        case .codingTools: ("Coding & tools", "Multi-step coding, debugging, and Connected Apps (Cloak Incognito)", "chevron.left.forwardslash.chevron.right")
         case .specialist: ("More models…", "Community variants, high-RAM specialists, and experimental engines", "flask")
         }
     }

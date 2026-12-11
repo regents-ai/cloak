@@ -1370,7 +1370,7 @@ pub fn check_task_margin_budget(data_dir: &Path, task_id: &str, estimated_micro_
     let reason = (!allowed).then(|| format!("Task '{tid}' cloud inference margin cap reached ({} / {} micro-USD spent; switch to Local AI at $0 or raise workerMarginCapBps).", b.spent_cloud_micro_usd, b.max_cloud_spend_micro_usd));
     Some(TaskMarginCheck { task_id: tid.into(), allowed, remaining_micro_usd: remaining, max_cloud_spend_micro_usd: b.max_cloud_spend_micro_usd, spent_cloud_micro_usd: b.spent_cloud_micro_usd, reason })
 }
-/// Accumulates settled CloakDoor cloud inference spend against a Taskmarket task ID for automatic profit attribution.
+/// Accumulates settled Cloak Incognito cloud inference spend against a Taskmarket task ID for automatic profit attribution.
 pub fn record_task_cloud_spend(data_dir: &Path, task_id: &str, spent_micro_usd: u64, harness_id: Option<&str>) {
     let tid = task_id.trim();
     if tid.is_empty() || spent_micro_usd == 0 { return; }

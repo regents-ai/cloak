@@ -166,7 +166,7 @@ impl ExecutionProfile {
 impl EvaluationRun {
     pub fn passed_capabilities(&self) -> Vec<String> { let mut caps = BTreeSet::new(); for c in &self.checks {
             if c.outcome == CheckOutcome::Passed && let Some(tag) = &c.capability_tag { caps.insert(tag.clone()); } } caps.into_iter().collect() } }
-/// Accurate per-model capability & limit export consumed by Connected Apps (Prime Agent, Pi, fx) and CloakDoor.
+/// Accurate per-model capability & limit export consumed by Connected Apps (Prime Agent, Pi, fx) and Cloak Incognito.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ConnectedAppModelSpec { pub model_id: String, pub display_name: String,
     pub artifact_id: String, pub source_revision: Option<String>, pub context_window: u32, pub max_output_tokens: u32, pub input_modalities: Vec<String>,
     pub supports_tool_use: bool, pub supports_json_schema: bool, pub verified_checks: Vec<String>, pub evidence_note: String, }

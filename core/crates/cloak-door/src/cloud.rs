@@ -614,7 +614,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     let s = self.current_settings(); let tor = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));
                     let dir = self.data_dir.clone().unwrap_or_else(cloak_core::default_data_dir); let svc = crate::providers::shared_opengradient_service(dir, tor);
                     let body: Value = serde_json::from_slice(&openai_body).map_err(|_| DoorFailure::unreadable_request("OpenGradient request must be JSON"))?;
-                    // CloakDoor server already owns the authoritative SpendLedger reservation; pass None to avoid double-booking.
+                    // Cloak Incognito server already owns the authoritative SpendLedger reservation; pass None to avoid double-booking.
                     let res = svc.run_private_ohttp(s.security_profile, &body, s.token_tor, &s.spend_policy, None).await.map_err(crate::providers::map_opengradient_error)?;
                     serde_json::to_vec(&res.body).map_err(|_| DoorFailure::invalid_upstream()) } DoorRoute::OpenGradientVerified => { let s = self.current_settings();
                     let tor = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));
@@ -624,7 +624,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "opengradient_wallet_missing", "Create an isolated OpenGradient Base wallet in Cloud AI → OpenGradient first."));
                     }; let svc = crate::providers::shared_opengradient_service(dir, tor);
                     let body: Value = serde_json::from_slice(&openai_body).map_err(|_| DoorFailure::unreadable_request("OpenGradient request must be JSON"))?;
-                    // CloakDoor server already owns the authoritative SpendLedger reservation; pass None to avoid double-booking.
+                    // Cloak Incognito server already owns the authoritative SpendLedger reservation; pass None to avoid double-booking.
                     let res = svc.run_verified_x402(s.security_profile, &body, &key, &addr, None, s.token_tor, &s.spend_policy, None).await
                         .map_err(crate::providers::map_opengradient_error)?; serde_json::to_vec(&res.body).map_err(|_| DoorFailure::invalid_upstream()) }
                 route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy

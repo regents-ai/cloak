@@ -7,7 +7,7 @@ import Foundation
 import Network
 import os
 import Testing
-@Suite("CloakDoor Zero-Leakage Boundary E2E Tests")
+@Suite("Cloak Incognito Zero-Leakage Boundary E2E Tests")
 @MainActor
 struct CloakDoorFixBoundaryTests {
     private nonisolated static let modelsPayload = #"{"object":"list","data":[{"id":"qwen/qwen3-coder","object":"model","owned_by":"mock-upstream"}]}"#

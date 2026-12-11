@@ -74,7 +74,7 @@ final class MenuPanelController: NSObject {
     private func startResizeObserver() {
         resizeTask?.cancel()
         resizeTask = Task { [weak self, supervisor, download, door, indicator, state] in
-            for await _ in Observations({ (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count, indicator.isDarkbloomServing, state.choosingCloudFor, state.showEndpoints) }) {
+            for await _ in Observations({ (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.loadingLocalModel, supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count, indicator.isDarkbloomServing, state.choosingCloudFor, state.showEndpoints) }) {
                 guard let self, self.isShowing else { break }; await Task.yield(); guard self.isShowing else { break }; self.updateHeightPinnedToTop()
             }
         }
@@ -166,7 +166,13 @@ struct MenuPanelView: View {
         if case .refused = door.state { return ("Port Conflict", .orange) }
         return ("Ready", .secondary)
     }
-    private var doorVersionStatus: String { "127.0.0.1:\(door.port) · \(settings.doorPaused ? "Paused" : (supervisor.torSocket != nil ? "Tor" : "Local"))" }
+    private var incognitoAddress: String { "127.0.0.1:\(door.port) · \(supervisor.torSocket != nil ? "Tor" : "Local")" }
+    private var incognitoState: (String, Tone) { settings.doorPaused ? ("Paused", .attention) : (door.state == .open ? ("On", .ready) : ("Off", .off)) }
+    private var modelState: (name: String, pill: (String, Tone)) {
+        if let loaded = supervisor.loadedLocalModel { return (loaded.label, ("Ready", .ready)) }
+        if let loading = supervisor.loadingLocalModel { return (loading, ("Loading", .working)) }
+        return ("", ("Off", .off))
+    }
     private func copyWithFlash(_ key: String, text: String) {
         Clipboard.copy(text); copiedTarget = key
         Task { try? await Task.sleep(for: .seconds(1.5)); if copiedTarget == key { copiedTarget = nil } }
@@ -217,7 +223,7 @@ struct MenuPanelView: View {
                         else { Image(systemName: "shield.lefthalf.filled").font(.title3).foregroundStyle(.tint) }
                     }.frame(width: 30, height: 30).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous)).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Cloak Door").font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                        Text("Cloak").font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                         HStack(spacing: 5) {
                             Circle().fill(status.color).frame(width: 7, height: 7).accessibilityHidden(true)
                             Text(status.label).font(.caption).foregroundStyle(settings.doorPaused ? .orange : .secondary).lineLimit(1)
@@ -225,11 +231,11 @@ struct MenuPanelView: View {
                     }
                     Spacer(minLength: 4)
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).tip("Click to copy local Cloak Door endpoints or pause/resume Connected Apps.")
+            }.buttonStyle(.plain).tip("Show Cloak Incognito endpoints, or pause Connected Apps.")
             torQuickToggleButton
             Button { withAnimation(reduceMotion ? nil : Motion.quick) { state.showEndpoints.toggle() } } label: {
                 Image(systemName: state.showEndpoints ? "chevron.down" : "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 20, height: 26).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel(state.showEndpoints ? "Hide Cloak Door endpoints" : "Show Cloak Door endpoints")
+            }.buttonStyle(.plain).accessibilityLabel(state.showEndpoints ? "Hide Cloak Incognito endpoints" : "Show Cloak Incognito endpoints")
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .background((state.showEndpoints ? Color.accentColor.opacity(hoveringHero ? 0.18 : 0.12) : Color.primary.opacity(hoveringHero ? 0.10 : 0.06)), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -271,7 +277,7 @@ struct MenuPanelView: View {
                 }
                 Spacer(minLength: 4)
                 Button(settings.doorPaused ? "Resume" : "Pause") { settings.doorPaused.toggle() }.controlSize(.mini)
-                    .tip(settings.doorPaused ? "Allows Connected Apps to send requests through Cloak Door again." : "Blocks Connected Apps requests through Cloak Door and cancels queued ones.")
+                    .tip(settings.doorPaused ? "Allows Connected Apps to send requests through Cloak Incognito again." : "Blocks Connected Apps requests through Cloak Incognito and cancels queued ones.")
             }.padding(.horizontal, 6).padding(.vertical, 2)
         }.padding(8).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
     }
@@ -289,17 +295,25 @@ struct MenuPanelView: View {
     }
 
     private var versionInfoSection: some View {
-        let copied = copiedTarget == "versions"
+        let copied = copiedTarget == "versions", model = modelState
         let copyText = "Cloak \(supervisor.manifest.release)\nOpenAI: \(door.address)\nAnthropic: \(door.baseURL)\nContext MCP: \(door.contextMCPURL)"
-        return HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 0) { Text("Cloak").font(.caption).foregroundStyle(.secondary).frame(width: 82, alignment: .leading); Text(supervisor.manifest.release).font(.caption.monospacedDigit()).foregroundStyle(.primary) }
-                HStack(spacing: 0) { Text("Cloak Door").font(.caption).foregroundStyle(.secondary).frame(width: 82, alignment: .leading); Text(doorVersionStatus).font(.caption.monospacedDigit()).foregroundStyle(settings.doorPaused ? .orange : .primary).lineLimit(1) }
+        return VStack(alignment: .leading, spacing: 2) {
+            statusRow("Cloak", supervisor.manifest.release) {
+                Button { copyWithFlash("versions", text: copyText) } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.caption).foregroundStyle(copied ? .green : .secondary).frame(width: 22, height: 22) }
+                    .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.94, hoverOpacity: 0.08)).accessibilityLabel("Copy Cloak version and Incognito endpoints").tip("Copy version and Cloak Incognito endpoints.")
             }
-            Spacer(minLength: 4)
-            Button { copyWithFlash("versions", text: copyText) } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.caption).foregroundStyle(copied ? .green : .secondary).frame(width: 24, height: 24) }
-                .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.94, hoverOpacity: 0.08)).accessibilityLabel("Copy Cloak version and Door endpoints").tip("Copy version and Cloak Door endpoints.")
+            statusRow("Model", model.name) { StatusPill(model.pill.0, model.pill.1) }.tip(supervisor.loadedLocalModel == nil ? "A model loads on your next local prompt." : "This model is in memory and answers at once.")
+            statusRow("Cloak Incognito", incognitoAddress) { StatusPill(incognitoState.0, incognitoState.1) }
         }.padding(.horizontal, 8).padding(.vertical, 2)
+    }
+
+    private func statusRow(_ label: String, _ value: String, @ViewBuilder trailing: () -> some View) -> some View {
+        HStack(spacing: 6) {
+            Text(label).font(.caption).foregroundStyle(.secondary).frame(width: 88, alignment: .leading)
+            Text(value).font(.caption.monospacedDigit()).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            trailing()
+        }.frame(height: 22).accessibilityElement(children: .combine)
     }
 
     private var primaryActionsSection: some View {

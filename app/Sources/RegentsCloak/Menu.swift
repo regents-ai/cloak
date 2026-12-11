@@ -164,14 +164,16 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     private func rebuild() {
         let phase = supervisor.phase, shown = MenuHeader(phase: phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download), status = CloakMenuStatus.resolve(menuStatusSnapshot())
-        let doorStatus = settings.doorPaused ? "Apps Paused" : (door.state == .open ? "Running" : status.title)
-        let doorItem = NSMenuItem(title: "Cloak Door · \(doorStatus)", action: nil, keyEquivalent: ""), endpointsMenu = NSMenu()
+        let doorStatus = settings.doorPaused ? "Paused" : (door.state == .open ? "On" : status.title)
+        let doorItem = NSMenuItem(title: "Cloak Incognito · \(doorStatus)", action: nil, keyEquivalent: ""), endpointsMenu = NSMenu()
+        let modelStatus = supervisor.loadedLocalModel.map { "\($0.label) · Ready" } ?? supervisor.loadingLocalModel.map { "\($0) · Loading" } ?? "Off"
+        let modelItem = NSMenuItem(title: "Model · \(modelStatus)", action: nil, keyEquivalent: ""); modelItem.isEnabled = false
         endpointsMenu.addItem(Action(door.address, symbol: "doc.on.doc") { [door] in Clipboard.copy(door.address) })
         endpointsMenu.addItem(Action(door.baseURL, symbol: "doc.on.doc") { [door] in Clipboard.copy(door.baseURL) })
         endpointsMenu.addItem(Action(door.contextMCPURL, symbol: "doc.on.doc") { [door] in Clipboard.copy(door.contextMCPURL) })
         endpointsMenu.addItem(.separator())
         endpointsMenu.addItem(Action(settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps", symbol: settings.doorPaused ? "play.circle" : "pause.circle") { [settings] in settings.doorPaused.toggle() })
-        doorItem.submenu = endpointsMenu; menu.removeAllItems(); menu.addItem(doorItem)
+        doorItem.submenu = endpointsMenu; menu.removeAllItems(); menu.addItem(doorItem); menu.addItem(modelItem)
         if phase.state == .needsAttention { headerView.show(shown); menu.addItem(header) }
         menu.addItem(.separator())
         menu.addItem(Action("Cloak \(supervisor.manifest.release) · Port \(door.port)", symbol: "doc.on.doc") { [supervisor, door] in Clipboard.copy("Cloak \(supervisor.manifest.release)\nOpenAI: \(door.address)\nAnthropic: \(door.baseURL)\nContext MCP: \(door.contextMCPURL)") })
