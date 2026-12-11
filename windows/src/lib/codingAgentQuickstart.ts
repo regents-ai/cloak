@@ -18,9 +18,7 @@ export const getQuickstartBadgeState = (completed: boolean, reduceMotion: boolea
 });
 export const defaultQuickstartShell = (platform: CloakPlatform): QuickstartShell => (platform === "windows" ? "powershell" : "bash");
 export const selectFeaturedCodingTools = (tools: DetectedCodingTool[]): DetectedCodingTool[] => {
-  const byId = new Map<string, DetectedCodingTool>();
-  for (const t of tools) if (!byId.has(t.id)) byId.set(t.id, t);
-  return FEATURED_CODING_AGENT_IDS.map((id) => byId.get(id)).filter((t): t is DetectedCodingTool => Boolean(t));
+  return FEATURED_CODING_AGENT_IDS.flatMap((id) => tools.filter((tool) => tool.id === id));
 };
 const psVars = (vars: Array<[string, string]>) => vars.map(([k, v]) => `$env:${k} = "${v}"`).join("\n");
 export const claudeCodeEnvSnippet = (port = 8742, shell: QuickstartShell = "powershell", apiKey = "<cloak-app-key>") => {

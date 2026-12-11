@@ -910,8 +910,7 @@ impl CloakRuntime {
     }
     fn remove_apps_matching_tool(&self, tool_id: &str, tool_name: &str) -> Result<bool, AppError> {
         let linked = self.tool_app_links.lock().ok().and_then(|mut m| m.remove(tool_id));
-        let wsl_label = format!("{tool_name} (WSL2)");
-        let mut ids: Vec<Uuid> = self.door_state.list_apps().into_iter().filter(|a| a.name == tool_name || a.name == wsl_label).map(|a| a.id).collect();
+        let mut ids: Vec<Uuid> = self.door_state.list_apps().into_iter().filter(|a| a.name == tool_name).map(|a| a.id).collect();
         if let Some(id) = linked && !ids.contains(&id) { ids.push(id); }
         let mut removed = false;
         for id in ids { removed |= self.remove_connected_app_internal(id)?; }
@@ -953,12 +952,12 @@ impl CloakRuntime {
         let active_spec = pin_store.data.active_artifact_id.as_deref().and_then(|id| pin_store.export_connected_app_spec(id));
         let prime_profile = (spec.id == "prime-agent").then(|| self.current_prime_model_profile(&self.door_state.config()));
         let outcome = AgentAutoWirer::wire_with_all_options(&detected, &base_url, &openai_base_url, &one_time_api_key, &self.home_dir, Some(&self.backups_dir()), TargetShell::current(), active_spec.as_ref(), prime_profile.as_ref()).map_err(logged("apps", AppError::AgentWire))?;
-        let wsl_label = format!("{} (WSL2)", spec.name);
+        // Host wiring owns the native installation. A separate WSL2 entry is managed manually.
         let linked = self.tool_app_links.lock().ok().and_then(|m| m.get(spec.id).copied());
         let old_ids: Vec<Uuid> = {
             let mut g = lock_state(&self.persisted_apps)?;
-            let mut old: Vec<Uuid> = g.iter().filter(|r| r.name == spec.name || r.name == wsl_label || Some(r.id) == linked).map(|r| r.id).collect();
-            for a in self.door_state.list_apps() { if (a.name == spec.name || a.name == wsl_label) && !old.contains(&a.id) { old.push(a.id); } }
+            let mut old: Vec<Uuid> = g.iter().filter(|r| r.name == spec.name || Some(r.id) == linked).map(|r| r.id).collect();
+            for a in self.door_state.list_apps() { if a.name == spec.name && !old.contains(&a.id) { old.push(a.id); } }
             let mut next = g.clone();
             next.retain(|r| !old.contains(&r.id));
             next.push(record.clone());
@@ -1711,7 +1710,7 @@ blocking_rt_cmd!(detect_coding_tools() -> Vec<DetectedCodingToolStatusDto>, |rt|
         let by_key = wired_key.as_deref().and_then(|k| apps.iter().find(|r| r.matches_key(k)).map(|r| r.id));
         let linked = by_key.or_else(|| (tool.wired || context_mcp_wired).then(|| {
             links.get(&tool.id).copied().filter(|id| apps.iter().any(|r| r.id == *id))
-                .or_else(|| { let wsl = format!("{} (WSL2)", tool.name); apps.iter().find(|r| r.name.eq_ignore_ascii_case(&tool.name) || r.name.eq_ignore_ascii_case(&wsl)).map(|r| r.id) })
+                .or_else(|| apps.iter().find(|r| r.name.eq_ignore_ascii_case(&tool.name)).map(|r| r.id))
         }).flatten());
         DetectedCodingToolStatusDto { tool, linked_app_id: linked.map(|id| id.to_string()), context_mcp_wired, supports_context_mcp }
     }).collect())

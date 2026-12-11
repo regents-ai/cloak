@@ -66,14 +66,15 @@ export function CodingAgentQuickstartModal({ open, state, onStateUpdated, onOpen
               <div className="flex items-center justify-between gap-2"><span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-sec"><Terminal aria-hidden="true" className="h-3.5 w-3.5" />Detected Coding CLIs on PATH</span><button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]" onClick={() => { onClose(); onOpenConnectedApps(); }}>Open Connected Apps<ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" /></button></div>
               {op.isBusy("scan") ? <p className="flex items-center gap-2 text-[12px] text-sec"><LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />Scanning PATH for claude, codex, opencode, goose, and grok…</p> : !featuredTools.length ? <p className="text-[12px] text-sec">No featured coding CLIs found on PATH yet (checked claude, codex, opencode, goose, grok). You can still copy an env snippet below or connect any app in Connected Apps.</p> : (
                 <ul className="space-y-2">{featuredTools.map((t) => (
-                  <li key={t.id} className="flex items-center justify-between gap-3 rounded-[8px] bg-card border border-hairline px-3 py-2">
+                  <li key={`${t.id}:${t.wsl}`} className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] bg-card border border-hairline px-3 py-2">
                     <div className="min-w-0">
                       <p className="text-[12.5px] font-medium truncate">{t.name}{t.wsl ? " (WSL)" : ""}</p>
                       <p className="font-mono-cloak text-[11px] truncate text-muted" title={t.path}>{t.path}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
-                      <StatusPill tone={t.wired ? "green" : "neutral"}>{t.wired ? "Connected" : "Detected"}</StatusPill>
-                      {!t.wired && <button type="button" className="cloak-btn-secondary text-[11.5px]" disabled={op.isBusy(`wire:${t.id}`)} onClick={() => void op.run(`wire:${t.id}`, async () => { setWireMessage(null); const out = await cloakIpc.wireCodingTool(t.id); setWireMessage(out.summary); onAnnounce(`Connected ${t.name} through Cloak`); scanTools(); })}>{op.isBusy(`wire:${t.id}`) ? "Connecting…" : "Connect"}</button>}
+                      <StatusPill tone={t.wired && !t.wsl ? "green" : "neutral"}>{t.wired && !t.wsl ? "Connected" : "Detected"}</StatusPill>
+                      {t.wsl ? <span className="text-[12px] text-sec">WSL2 requires manual setup.</span>
+                        : !t.wired && <button type="button" className="cloak-btn-secondary text-[11.5px]" disabled={op.isBusy(`wire:${t.id}`)} onClick={() => void op.run(`wire:${t.id}`, async () => { setWireMessage(null); const out = await cloakIpc.wireCodingTool(t.id); setWireMessage(out.summary); onAnnounce(`Connected ${t.name} through Cloak`); scanTools(); })}>{op.isBusy(`wire:${t.id}`) ? "Connecting…" : "Connect"}</button>}
                     </div>
                   </li>
                 ))}</ul>

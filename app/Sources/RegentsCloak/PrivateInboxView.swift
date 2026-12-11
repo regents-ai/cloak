@@ -27,6 +27,8 @@ struct PrivateInboxView: View {
     @State private var expandedIDs: Set<UUID> = []
     @State private var stagingItem: PrivateInboxItem?
     @State private var memoryItem: PrivateInboxItem?
+    @State private var pendingMemoryUpdates: Set<UUID> = []
+    @State private var memoryUpdateError: (id: UUID, message: String)?
     @State private var statusBanner: String?
     @State private var statusOffersProfileLink = false
     @State private var errorBanner: String?
@@ -96,6 +98,11 @@ struct PrivateInboxView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 quickCaptureCard
+                if let pending = memoryUpdateError {
+                    InlineNoticeBanner(text: pending.message, tone: .attention, onDismiss: { memoryUpdateError = nil }) {
+                        Button("Retry Inbox Update") { retryMemoryUpdate(pending.id) }.controlSize(.small)
+                    }
+                }
                 if let statusBanner {
                     InlineNoticeBanner(text: statusBanner, tone: .ready, onDismiss: { self.statusBanner = nil; self.statusOffersProfileLink = false }) {
                         if statusOffersProfileLink { Button("Open AI Profile", action: openAIProfile).controlSize(.small) }
@@ -188,7 +195,11 @@ struct PrivateInboxView: View {
                     Label(extractingItemID == item.id ? "Extracting…" : "AI Extract to Profile", systemImage: "sparkles")
                 }.controlSize(.small).disabled(extractingItemID != nil)
                 Button("Stage in Profile…") { stagingItem = item }.controlSize(.small)
-                Button("Add to Memory…") { memoryItem = item }.controlSize(.small)
+                if pendingMemoryUpdates.contains(item.id) {
+                    Button("Retry Inbox Update") { retryMemoryUpdate(item.id) }.controlSize(.small)
+                } else {
+                    Button("Add to Memory…") { memoryItem = item }.controlSize(.small)
+                }
                 if !approvedFolders.isEmpty {
                     Menu("Save to Library") {
                         ForEach(approvedFolders, id: \.self) { folder in
@@ -299,11 +310,33 @@ struct PrivateInboxView: View {
 
     private func appendToMemory(item: PrivateInboxItem, line: String) throws {
         errorBanner = nil; errorOffersModelsLink = false
-        KnowledgeSnapshotCoordinator.capture(reason: "Before adding Private Inbox note to Memory", settings: chat.settings)
-        try PrivateInboxStore.shared.appendToMemory(item: item, noteLine: line, syncHermes: chat.settings.localSyncHermesMemory)
+        let snapshot = KnowledgeSnapshotCoordinator.capture(reason: "Before adding Private Inbox note to Memory", settings: chat.settings)
+        do {
+            try PrivateInboxStore.shared.appendToMemory(item: item, noteLine: line, syncHermes: chat.settings.localSyncHermesMemory)
+        } catch let failure as PrivateInboxStore.MemoryPromotionError {
+            // The sheet must close once the bullet exists. Only the Inbox update is retryable.
+            pendingMemoryUpdates.insert(item.id)
+            memoryUpdateError = (item.id, failure.localizedDescription)
+        }
         notifyChange()
         statusOffersProfileLink = false
-        statusBanner = "Added to MEMORY.md with a Time Machine snapshot saved."
+        statusBanner = snapshot == nil ? "Added to MEMORY.md." : "Added to MEMORY.md. A Time Machine snapshot is available."
+        if snapshot == nil { errorBanner = "Cloak couldn’t save a Time Machine snapshot before this change." }
+    }
+
+    private func retryMemoryUpdate(_ id: UUID) {
+        do {
+            try PrivateInboxStore.shared.recordPromotion(id: id, destination: "Memory")
+            clearMemoryUpdate(id)
+            notifyChange()
+        } catch {
+            memoryUpdateError = (id, "Memory saved. Couldn’t update Private Inbox. \(error.localizedDescription)")
+        }
+    }
+
+    private func clearMemoryUpdate(_ id: UUID) {
+        pendingMemoryUpdates.remove(id)
+        if memoryUpdateError?.id == id { memoryUpdateError = nil }
     }
 
     private func saveToLibrary(item: PrivateInboxItem, folderPath: String) {
@@ -324,7 +357,7 @@ struct PrivateInboxView: View {
     }
 
     private func deleteItem(_ item: PrivateInboxItem) {
-        do { try PrivateInboxStore.shared.delete(id: item.id); notifyChange() }
+        do { try PrivateInboxStore.shared.delete(id: item.id); clearMemoryUpdate(item.id); notifyChange() }
         catch { errorBanner = "Couldn't delete item: \(error.localizedDescription)" }
     }
 }
@@ -419,7 +452,7 @@ private struct AppendInboxToMemorySheet: View {
     private var remainingBudget: Int { LocalMemoryStore.memoryLimit - projectedTotal }
 
     var body: some View {
-        ActionSheetChrome(title: "Add to Local Memory", subtitle: "Appends one bullet to MEMORY.md after saving a Time Machine snapshot.", width: 440, minHeight: 240, height: 280, maxHeight: 460) {
+        ActionSheetChrome(title: "Add to Local Memory", subtitle: "Adds one bullet to MEMORY.md. Cloak tries to save a Time Machine snapshot first.", width: 440, minHeight: 240, height: 280, maxHeight: 460) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     TextField("Memory bullet", text: $line, prompt: Text("Memory bullet"), axis: .vertical)
