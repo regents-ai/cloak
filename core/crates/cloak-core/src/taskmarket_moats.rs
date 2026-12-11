@@ -815,7 +815,7 @@ pub fn evaluate_holdout_suite(suite: &PrivateHoldoutSuite, files: &[(String, Vec
         }
         results.push(HoldoutCheckResult { id: item.id.clone(), label: item.label.clone(), file_name, status, weight, detail });
     }
-    let score_pct = if total_weight == 0 { 0 } else { ((earned_weight * 100) / total_weight).min(100) as u8 };
+    let score_pct = (earned_weight * 100).checked_div(total_weight).unwrap_or(0).min(100) as u8;
     let threshold_pct = suite.pass_threshold_pct.clamp(1, 100);
     let passed = unsupported_count == 0 && total_weight > 0 && score_pct >= threshold_pct;
     HoldoutEvalReport {

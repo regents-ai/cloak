@@ -108,6 +108,10 @@ if [ -f "app/build/runtime-packs-staging/orbio_incognito/node" ]; then
 	ditto -c -k "$work/orbio-notary" "$work/orbio-incognito-notary.zip"
 	notarize "$work/orbio-incognito-notary.zip"
 fi
+if [ -f "app/build/runtime-packs-staging/anon_funds_zcash/cloak-zcash-wallet" ]; then
+	ditto -c -k "app/build/runtime-packs-staging/anon_funds_zcash/cloak-zcash-wallet" "$work/cloak-zcash-wallet.zip"
+	notarize "$work/cloak-zcash-wallet.zip"
+fi
 for pack in app/build/runtime-packs/Cloak-Runtime-*.tar.gz; do [ -f "$pack" ] && cp "$pack" "$out/"; done
 python3 -c 'import json,os,sys; m=json.load(open(sys.argv[1])); d=sys.argv[2]; req={"linux_vm","vmlx","anon_funds_ppv2","orbio_incognito"}; p={x["id"]:os.path.basename(x["archive_url"]) for x in m.get("runtime_packs",[])}; miss=sorted(req-set(p)); assert not miss, f"Missing runtime packs: {miss}"; [sys.exit(f"Missing pack archive: {p[k]}") for k in sorted(req) if not os.path.isfile(os.path.join(d,p[k]))]; print("RUNTIME_PACKS_OK:", ",".join(sorted(req)))' "$app/Contents/Resources/manifest.json" "$out"
 

@@ -44,9 +44,10 @@ test("encodeQrCode emits spec-compliant finder, timing, dark module, and SVG pat
   assert.ok(svg.pathData.includes("M4,4h1v1h-1z"));
 });
 
-test("encodeQrCode supports Version 1 through Version 10 and rejects empty or oversized text", () => {
+test("encodeQrCode supports Version 1 through Version 16 and rejects empty or oversized text", () => {
   assert.equal(encodeQrCode("RGT-4821").version, 1);
   assert.equal(encodeQrCode("https://regents.sh/link?id=" + "a".repeat(160)).version, 10);
+  assert.equal(encodeQrCode("u1" + "q".repeat(418)).version, 16);
   assert.throws(() => encodeQrCode(""), /must not be empty/);
-  assert.throws(() => encodeQrCode("x".repeat(250)), /too long/);
+  assert.throws(() => encodeQrCode("x".repeat(451)), /too long/);
 });
