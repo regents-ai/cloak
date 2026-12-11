@@ -29,6 +29,13 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
   const filename = "chat-history.sqlite3";
   const proof = { checks: [] };
   const button = name => getPage().getByRole("button", { name, exact: true });
+  // Chat's provider menu: the button showing the current provider opens it; each row's name starts with the provider.
+  const chooseProvider = async title => {
+    const menu = getPage().getByRole("dialog", { name: "Choose chat provider", exact: true });
+    await getPage().getByRole("group", { name: "Chat execution route", exact: true }).getByRole("button").first().click();
+    await menu.getByRole("button", { name: new RegExp("^" + title) }).click();
+    await menu.waitFor({ state: "detached" });
+  };
   // The Settings page can show its own "Settings" link, so the rail button is found by its place.
   const openSettings = () => getPage().locator("aside[aria-label='Primary navigation']").getByRole("button", { name: "Settings", exact: true }).click();
   const user = () => getPage().getByRole("article", { name: "Your message" });
@@ -57,7 +64,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
   async function newLocalChat() {
     await button("Chat").click();
     await newChat().click();
-    await button("Local AI").click();
+    await chooseProvider("Local AI");
     assert.equal(await getPage().getByRole("article").count(), 0, "New Chat did not open an empty chat.");
   }
 
@@ -294,7 +301,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await profiles.getByRole("radio", { name: "Cloud allowed", checked: true }).waitFor();
     await button("Chat").click();
     await newChat().click();
-    await button("NEAR TEE").click();
+    await chooseProvider("NEAR TEE");
     const blocked = "Cloak QA placeholder: -----BEGIN TEST PRIVATE KEY-----";
     await composer().fill(blocked);
     await button("Test Block").click();

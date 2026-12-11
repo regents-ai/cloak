@@ -272,11 +272,11 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     // 4. Chat + Surplus route + searchable Surplus model filter.
     await button("Chat").click();
     await page.locator("#chat-composer").waitFor();
-    const surplusRouteBtn = page
-      .getByRole("group", { name: "Chat execution route", exact: true })
-      .getByRole("button", { name: /^Surplus/ });
-    await surplusRouteBtn.waitFor();
-    await surplusRouteBtn.click();
+    // Chat's provider menu: the button showing the current provider opens it.
+    await page.getByRole("group", { name: "Chat execution route", exact: true }).getByRole("button").first().click();
+    const providerMenu = page.getByRole("dialog", { name: "Choose chat provider", exact: true });
+    await providerMenu.getByRole("button", { name: /^Surplus/ }).click();
+    await providerMenu.waitFor({ state: "detached" });
     const surplusSearch = page.getByRole("searchbox", { name: "Filter Surplus models", exact: true });
     await surplusSearch.waitFor();
     await surplusSearch.fill("deepseek");
