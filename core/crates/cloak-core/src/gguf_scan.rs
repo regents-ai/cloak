@@ -8,7 +8,6 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use serde::{Deserialize, Serialize};
 use crate::gguf::{GgufError, MAX_KV_COUNT, read_bounded_string, read_u32, read_u64, skip_value};
-use crate::models::CatalogModelSpec;
 
 /// Most tensors a header may list.
 const MAX_TENSORS: u64 = 1 << 16;
@@ -30,6 +29,9 @@ const MAX_CONTROL_TOKENS: usize = 256;
 const MIN_CONTROL_TEXT: usize = 3;
 /// Control tokens from pretraining, not turn or tool markers.
 const PRETRAINING_MARKERS: &[&str] = &["<|endoftext|>", "<|end_of_text|>", "<|begin_of_text|>", "<|startoftext|>", "<s>", "</s>", "<unk>", "<pad>", "<bos>", "<eos>"];
+/// Placeholders a template writes where a picture, clip or sound goes (matched in lowercase); a text model's rows for them
+/// are often untrained, so they are not siblings of the turn and tool markers.
+const MEDIA_WORDS: &[&str] = &["image", "img", "vision", "video", "audio"];
 /// Vocabulary words a grafted marker would imitate; each spelling is compared once.
 const ROLE_WORDS: &[&str] = &["system", "user", "assistant", "tool"];
 /// A marker's head-row norm above this multiple of its siblings' median norm is a finding.
@@ -105,12 +107,6 @@ impl ModelCheckState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCheck { pub state: ModelCheckState, pub sha256: String, pub checks: Vec<ScanCheck>, pub findings: Vec<ScanFinding>, pub summary: String }
-
-/// Every file fingerprint in the curated catalogue: weights, projectors, drafters and adapters.
-pub fn catalog_fingerprints(catalog: &[CatalogModelSpec]) -> BTreeSet<String> {
-    catalog.iter().flat_map(|m| m.files.iter().map(|f| f.sha256.clone()).chain(m.drafters.iter().map(|d| d.sha256.clone()))
-        .chain(m.unfiltered_lora.iter().map(|a| a.file.sha256.clone()))).filter(|s| !s.is_empty()).collect()
-}
 
 /// Verified when `sha256` is a trusted fingerprint (the file is not opened); otherwise scans and reports Unsigned or Flagged.
 pub fn check_gguf_model(path: &Path, sha256: &str, trusted: &BTreeSet<String>) -> Result<ModelCheck, GgufError> {
@@ -286,14 +282,16 @@ fn is_role_word(text: &str) -> bool {
 
 type Vocab<'a> = (&'a [String], &'a [i32], Vec<usize>);
 
-/// Control or user-defined tokens of 3+ bytes named in the chat template, minus pretraining markers; or why the row checks cannot run.
+/// Control or user-defined tokens of 3+ bytes named in the chat template, minus pretraining markers and media placeholders;
+/// or why the row checks cannot run.
 fn control_tokens(h: &Header) -> Result<Vocab<'_>, (Vec<String>, String)> {
     let none = |why: &str| (Vec::new(), why.to_string());
     let tokens = h.tokens.as_deref().ok_or_else(|| none("The file has no token list."))?;
     let types = h.types.as_deref().filter(|t| t.len() == tokens.len()).ok_or_else(|| none("The file has no token type for each token."))?;
     let template = h.template.as_deref().ok_or_else(|| none("The file has no chat template."))?;
     let controls: Vec<usize> = (0..tokens.len()).filter(|&i| matches!(types[i], TOKEN_CONTROL | TOKEN_USER_DEFINED) && tokens[i].len() >= MIN_CONTROL_TEXT
-        && template.contains(tokens[i].as_str()) && !PRETRAINING_MARKERS.contains(&tokens[i].as_str())).collect();
+        && template.contains(tokens[i].as_str()) && !PRETRAINING_MARKERS.contains(&tokens[i].as_str())
+        && !MEDIA_WORDS.iter().any(|w| tokens[i].to_ascii_lowercase().contains(w))).collect();
     let found = || controls.iter().map(|&i| tokens[i].clone()).collect();
     match controls.len() {
         n if n < MIN_CONTROL_TOKENS => Err((found(), format!("The chat template names {n} turn markers; the checks need {MIN_CONTROL_TOKENS}."))),
@@ -466,11 +464,12 @@ mod tests {
         fn rows(&mut self, n: usize) -> Vec<Vec<f32>> { (0..n).map(|_| (0..COLS).map(|_| self.next()).collect()).collect() }
     }
 
-    /// Ids 1-5 are the chat control tokens; 0 and 7 are pretraining markers, 6 is not in the template, 8-11 are role words.
+    /// Ids 1-5 are the chat control tokens; 0 and 7 are pretraining markers, 6 is not in the template, 8-11 are role words,
+    /// 13 is a media placeholder.
     fn vocab() -> Vec<(String, i32)> {
         let named = [("<|endoftext|>", 3), ("<|im_start|>", 3), ("<|im_end|>", 3), ("<tool_call>", 4), ("</tool_call>", 4), ("<think>", 4), ("<|unused|>", 3),
-            ("<s>", 3), ("user", 1), ("Ġassistant", 1), ("▁system", 1), (" tool", 1), ("users", 1)];
-        named.iter().map(|&(t, k)| (t.to_string(), k)).chain((0..51).map(|i| (format!("w{i}"), 1))).collect()
+            ("<s>", 3), ("user", 1), ("Ġassistant", 1), ("▁system", 1), (" tool", 1), ("users", 1), ("<|image_pad|>", 3)];
+        named.iter().map(|&(t, k)| (t.to_string(), k)).chain((0..50).map(|i| (format!("w{i}"), 1))).collect()
     }
 
     fn to_f16(x: f32) -> u16 {
@@ -655,6 +654,21 @@ mod tests {
         let graft = hit(&r, ScanCheckId::EmbeddingGraft);
         assert!(graft.len() == 1 && graft[0].token == "<|im_start|>" && graft[0].paired_with.as_deref() == Some("user") && graft[0].tensor == EMBD, "{graft:?}");
         assert!(r.findings.iter().all(|f| f.check == ScanCheckId::EmbeddingGraft));
+    }
+
+    #[test]
+    fn media_placeholders_are_not_turn_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut head, embd) = (Rng(5).rows(64), Rng(6).rows(64));
+        head[13].iter_mut().for_each(|v| *v *= 0.3);
+        let template = Some("<|im_start|>{{ m }}<|im_end|><think><|image_pad|>");
+        let r = scan(dir.path(), &model(Q8_0, Some(&head), &embd, template));
+        assert!(r.control_tokens == ["<|im_start|>", "<|im_end|>", "<think>"] && ran(&r, ScanCheckId::SiblingNorm) && r.findings.is_empty(), "{r:?}");
+        head.swap(13, 5);
+        let path = write(dir.path(), "m.gguf", &model(Q8_0, Some(&head), &embd, template));
+        let check = check_gguf_model(&path, "00", &BTreeSet::new()).unwrap();
+        assert_eq!(check.state, ModelCheckState::Flagged);
+        assert!(check.findings.iter().all(|f| f.check == ScanCheckId::SiblingNorm && f.token == "<think>") && !check.findings.is_empty(), "{:?}", check.findings);
     }
 
     #[test]

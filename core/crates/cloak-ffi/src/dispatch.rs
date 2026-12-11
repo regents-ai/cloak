@@ -16,13 +16,13 @@ use cloak_core::encrypted_kv_cache::{DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCach
 use cloak_core::firewall::{FirewallLevel, FirewallPreset, FirewallSettingsSnapshot};
 use cloak_core::firewall_demo::run_secret_firewall_demo;
 use cloak_core::gguf::parse_gguf_header_path;
-use cloak_core::gguf_scan::{catalog_fingerprints, check_gguf_model};
+use cloak_core::gguf_scan::check_gguf_model;
 use cloak_core::library_archive::{IntelligenceBundle, open_archive_bytes, seal_intelligence_archive};
 use cloak_core::local_models_studio::{ConnectedAppModelSpec, ExecutionProfile, HfInspectConfig, ModelArtifact, PinnedArtifactStore, SmokeCheckRequest, inspect_hf_gguf_repo, inspect_hf_mlx_repo, inspect_local_gguf_file, inspect_local_mlx_dir, is_apple_silicon_host, run_loopback_smoke_check, search_hf_gguf_repos, search_hf_mlx_repos};
 use cloak_core::local_models_workflows::{CompareProfilesRequest, ContextInspectorInput, EscalationBuildRequest, ExtendedEvalRequest, OfflineReadinessInput, OwnedDeviceScope, StagedWorkspaceSession, apply_staged_diff, build_context_inspector_snapshot, build_owned_device_scope_from_regents_account, build_staged_diff_manifest, check_offline_readiness, compare_two_profiles, create_staged_workspace, detect_platform_isolation_posture, export_model_recipe_bundle, export_pinned_models_for_mobile_companion, import_model_recipe_bundle, narrow_owned_device_scope, prepare_cloud_escalation_bundle, run_extended_evaluation};
 use cloak_core::regents_account::RegentsAccountSummary;
 use cloak_core::mcp_firewall::{MCPFirewallEngine, MCPFirewallPolicy};
-use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_all_installed_models, scan_installed_models};
+use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, pinned_gguf_fingerprints, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_all_installed_models, scan_installed_models};
 use cloak_core::neural_pii::{NeuralPiiManager, NeuralSpanDetector};
 use cloak_core::opengradient::{OpenGradientError, OpenGradientSettlementMode, service::OpenGradientService};
 use cloak_core::orbio::{
@@ -961,8 +961,8 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.inspect_local_gguf" => { let p = ffi_params!(params; path: PathBuf, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>); val(inspect_local_gguf_file(&p.path, p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)), p.host_free_disk_bytes).map_err(|e| FfiError::failed("studio_error", e))?) }
         "models.check_gguf" => {
             let p = ffi_params!(params; path: PathBuf, sha256: Option<String>);
-            let trusted = catalog_fingerprints(&load_curated_catalog(None).map_err(|e| FfiError::failed("studio_error", e))?);
-            let sha256 = match p.sha256 { Some(s) => s, None => sha256_file_hex(&p.path).map_err(|e| FfiError::failed("studio_error", e))? };
+            let trusted = pinned_gguf_fingerprints().map_err(|e| FfiError::failed("studio_error", e))?;
+            let sha256 = match p.sha256 { Some(s) => s.to_ascii_lowercase(), None => sha256_file_hex(&p.path).map_err(|e| FfiError::failed("studio_error", e))? };
             val(check_gguf_model(&p.path, &sha256, &trusted).map_err(|e| FfiError::failed("studio_error", e))?)
         }
         "models.inspect_hf_repo" => {

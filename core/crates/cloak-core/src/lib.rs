@@ -137,8 +137,8 @@ pub use firewall::{
 };
 pub use gguf::{GgufError, GgufMetadata, parse_gguf_header_path, parse_gguf_header_reader};
 pub use gguf_scan::{
-    GgufScanReport, ModelCheck, ModelCheckState, ScanCheck, ScanCheckId, ScanFinding, ScanOutcome, catalog_fingerprints,
-    check_gguf_model, scan_gguf_control_tokens,
+    GgufScanReport, ModelCheck, ModelCheckState, ScanCheck, ScanCheckId, ScanFinding, ScanOutcome, check_gguf_model,
+    scan_gguf_control_tokens,
 };
 pub use hyperv_guest::{
     AF_HYPERV, ALLOWLISTED_VSOCK_PORTS, FIRECRACKER_IDLE_RECLAIM_MIB, GUEST_MEMORY_MAX_MIB,
@@ -247,7 +247,7 @@ pub use models::{
     download_files_verified_with_cancel, download_files_with_cancel, download_model_files,
     download_model_files_from_base, find_curated_model, inspect_adapter_on_disk,
     inspect_model_on_disk, inspect_rewording_model, is_safe_model_id, load_curated_catalog,
-    load_user_model_overrides, local_weight_search_roots, parse_curated_catalog_json,
+    load_user_model_overrides, local_weight_search_roots, parse_curated_catalog_json, pinned_gguf_fingerprints,
     parse_user_model_overrides_toml, partial_downloaded_bytes, scan_all_installed_models,
     recommended_for_hardware, reuse_cached_model_file, rewording_model, rewording_model_for_tier,
     scan_installed_models, verify_adapter, verify_and_mint_install_receipt, verify_rewording_model,

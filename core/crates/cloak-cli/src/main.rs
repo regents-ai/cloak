@@ -17,14 +17,14 @@ use cloak_core::{
     PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck, RegentsAccountManager, ScrubEngine,
     ScrubSecretHit, SecretStore, SecurityProfile, SiwaEndpointConfig, SiwaIdentityManager,
     SiwaServiceAction, SpendLedger, SpendPolicy, TaskCheckSpec, GrantCaller,
-    ScanOutcome, TaskFilter, TaskmarketController, autofit_context_tokens, catalog_fingerprints,
-    check_gguf_model, check_hyperv_preflight, check_model_updates, constant_time_eq, control, default_models_dir,
+    ScanOutcome, TaskFilter, TaskmarketController, autofit_context_tokens, check_gguf_model,
+    check_hyperv_preflight, check_model_updates, constant_time_eq, control, default_models_dir,
     default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend,
     detect_system_memory_gib, download_model_files_from_base, find_curated_model,
     formal_verification_catalog, generate_app_api_key, is_valid_evm_address, load_curated_catalog,
     load_user_model_overrides, local_weight_search_roots, locate_tor_binary,
     moe_offload_override_arg, parse_gguf_header_path, parse_rich_task_detail, parse_rich_task_list,
-    parse_usd_to_micro, recommend_model_for_task, regents_account_trust_line,
+    parse_usd_to_micro, pinned_gguf_fingerprints, recommend_model_for_task, regents_account_trust_line,
     run_secret_firewall_demo, scan_installed_models, sha256_file_hex, storage,
     verify_minisign_signature, verify_receipt_bundle_file, worker_sandbox_posture_summary,
 };
@@ -999,7 +999,7 @@ fn run_models(action: ModelsAction) -> CliRes {
             Ok(emit_json_or(json, &meta, |m| println!("GGUF v{} arch={:?} ctx={:?} caps={:?}", m.version, m.architecture, m.context_length, m.capabilities)))
         }
         ModelsAction::Check { path, json } => {
-            let trusted = catalog_fingerprints(&load_curated_catalog(None).ctx("cloak models check")?);
+            let trusted = pinned_gguf_fingerprints().ctx("cloak models check")?;
             let check = check_gguf_model(&path, &sha256_file_hex(&path).ctx("cloak models check")?, &trusted).ctx("cloak models check")?;
             Ok(emit_json_or(json, &check, |c| {
                 println!("{}\n{}", c.state.label(), c.summary);

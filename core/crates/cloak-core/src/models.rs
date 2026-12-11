@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet}; use std::ffi::OsStr; use std::fs::{self, File, OpenOptions}; use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::collections::{BTreeSet, HashMap, HashSet}; use std::ffi::OsStr; use std::fs::{self, File, OpenOptions}; use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf}; use std::sync::{Arc, Mutex, OnceLock}; use std::sync::atomic::{AtomicBool, AtomicU64, Ordering}; use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize}; use sha2::{Digest, Sha256}; use thiserror::Error; use crate::security_profile::SecurityProfile;
 use crate::storage::{ make_owner_only_dir, set_owner_only_file_permissions, user_home_dir, write_owner_only_atomically };
@@ -112,6 +112,13 @@ pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec
                 memory_gib: answers.and_then(|a| a.memory_gib).unwrap_or(curated.default_memory_gib),
                 context_tokens: answers.and_then(|a| a.context_tokens).unwrap_or(curated.default_context), files, unfiltered_lora, min_engine_build: entry.min_engine_build,
                 drafters: entry.drafters.clone(), }) }).collect() }
+/// Lowercase SHA-256 of every `.gguf` file in both embedded model lists: weights, adapters, projectors and drafters.
+/// A file taken `from` another entry is counted with that entry.
+pub fn pinned_gguf_fingerprints() -> Result<BTreeSet<String>, ModelError> { let mut models = Vec::new();
+    for raw in [EMBEDDED_MODELS_JSON, WINDOWS_MODELS_JSON] { models.extend(serde_json::from_str::<RawManifest>(raw).map_err(|e| ModelError::Manifest(e.to_string()))?.models); }
+    let gguf = |p: &str| p.to_ascii_lowercase().ends_with(".gguf");
+    Ok(models.iter().flat_map(|m| m.files.iter().filter(|f| f.from.is_none() && gguf(&f.path)).map(|f| f.sha256.as_str())
+        .chain(m.drafters.iter().filter(|d| gguf(&d.path)).map(|d| d.sha256.as_str()))).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase).collect()) }
 fn resolve_adapter(name: &str, by_name: &HashMap<&str, &RawManifestModel>) -> Result<AdapterSpec, ModelError> {
     let entry = by_name.get(name).ok_or_else(|| ModelError::Manifest(format!("unknown adapter '{name}'")))?; let file = resolve_manifest_files(entry, by_name)?.into_iter().next()
         .ok_or_else(|| ModelError::Manifest(format!("adapter '{name}' has no file")))?; Ok(AdapterSpec { id: entry.name.clone(), repo: entry.repo.clone(), file }) }
