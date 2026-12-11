@@ -404,7 +404,7 @@ pub fn verify_windows_authenticode(binary: &Path) -> Result<(), SidecarIntegrity
         ));
     }
 
-    let proc = unsafe { GetProcAddress(lib, b"WinVerifyTrust\0".as_ptr()) };
+    let proc = unsafe { GetProcAddress(lib, c"WinVerifyTrust".as_ptr().cast()) };
     let Some(proc) = proc else {
         unsafe { FreeLibrary(lib) };
         return Err(SidecarIntegrityError::AuthenticodeInvalid(
