@@ -149,6 +149,10 @@ curl http://127.0.0.1:8742/v1/chat/completions \
 
 > **Privacy boundary:** the **Firewall** (`PrivacyShield` in shared Rust `cloak-core`/`cloak-ffi`) runs pre-send secret blocking + reversible alias masking + opt-in on-device `NewmeanPII` neural PII (**Smart masking**, 12.1 MB, SHA-256 verified; skipped on **Local**; fail-closed `503 neural_pii_unavailable` by default on cloud routes unless **Use basic checks** is selected, which tags responses `X-Cloak-Privacy-Mode: degraded-regex-only`). Local prompt rewriting paraphrases `role == "user"` prose on Tor cloud rails and is skipped on **Local** and **NEAR AI**. **Local Access** stays strictly in Local chat unless explicitly granted via the Personal Permission Center.
 
+## LM Studio Add-on
+
+The add-on in [`lmstudio-plugin/`](lmstudio-plugin/README.md) puts Cloak in LM Studio's model picker and sends each LM Studio chat to Cloak Incognito on the same computer with a Connected Apps key, so the Firewall, the app's Rules and spending limits apply. Text only; checked against stand-ins, not yet inside the LM Studio app, and not listed on LM Studio's Hub. Setup and settings: [lmstudio-plugin/README.md](lmstudio-plugin/README.md).
+
 ## Build from source
 
 **macOS** (Apple Silicon, macOS 26+, Xcode / Swift 6.2+, Rust, Go, `uv`, Docker for Linux guest, optional standalone arm64 `node` for Pack 3):
