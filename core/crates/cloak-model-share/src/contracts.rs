@@ -8,7 +8,7 @@ use thiserror::Error;
 use url::Url;
 
 use crate::bencode::{ParsedTorrentV1, parse_v1_torrent_bytes, validate_safe_relative_path};
-use crate::jcs::{JcsError, parse_uint64_decimal, sha256_prefixed_jcs};
+use cloak_core::jcs::{JcsError, parse_uint64_decimal, sha256_prefixed_jcs};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ContractError {

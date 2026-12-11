@@ -9,13 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use chrono::{DateTime, Utc};
-use cloak_core::{is_production_accepted_pubkey, storage::{make_owner_only_dir, write_owner_only_atomically}};
+use cloak_core::{is_production_accepted_pubkey, jcs::{canonical_jcs_bytes, parse_uint64_decimal}, storage::{make_owner_only_dir, write_owner_only_atomically}};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-
-use crate::jcs::canonical_jcs_bytes;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TufError {
@@ -325,7 +323,7 @@ impl TufMetadataStore {
         let revocations = if let Some(rbytes) = revocations_bytes {
             let rref = targets.signed.targets.get("revocations.v1.json").ok_or_else(|| TufError::TargetNotFound("revocations.v1.json".into()))?;
             let actual_sha = hex::encode(Sha256::digest(rbytes));
-            let exp_len = crate::jcs::parse_uint64_decimal(&rref.length_decimal).map_err(|e| TufError::Malformed(e.to_string()))?;
+            let exp_len = parse_uint64_decimal(&rref.length_decimal).map_err(|e| TufError::Malformed(e.to_string()))?;
             if actual_sha != rref.sha256 || rbytes.len() as u64 != exp_len {
                 return Err(TufError::TargetIntegrityMismatch("revocations.v1.json".into()));
             }
@@ -353,7 +351,7 @@ impl MetadataVerifier for TufMetadataStore {
         let fresh = check_expires("targets", &targets.signed.expires, now).is_ok();
         if !fresh { return Err(TufError::Expired { role: "targets", expires: targets.signed.expires.clone() }); }
         let entry = targets.signed.targets.get(target_path).ok_or_else(|| TufError::TargetNotFound(target_path.into()))?;
-        let exp_len = crate::jcs::parse_uint64_decimal(&entry.length_decimal).map_err(|e| TufError::Malformed(e.to_string()))?;
+        let exp_len = parse_uint64_decimal(&entry.length_decimal).map_err(|e| TufError::Malformed(e.to_string()))?;
         let actual_sha = hex::encode(Sha256::digest(raw));
         if actual_sha != entry.sha256 || raw.len() as u64 != exp_len {
             return Err(TufError::TargetIntegrityMismatch(target_path.into()));

@@ -23,7 +23,7 @@ use crate::contracts::{
     ArtifactContentV1, RedistributionRightsDecision, TransportBindingV1, TrustBadge,
     validate_binding_against_torrent,
 };
-use crate::jcs::parse_uint64_decimal;
+use cloak_core::jcs::parse_uint64_decimal;
 use crate::tuf_trust::RevocationPolicyV1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

@@ -4,7 +4,6 @@
 pub mod bencode;
 pub mod contracts;
 pub mod coordinator;
-pub mod jcs;
 pub mod openface;
 pub mod runtime;
 pub mod sandbox;
@@ -31,7 +30,6 @@ pub use coordinator::{
     LeaseKind, ModelDistributionCoordinator, RuntimeState, SharingState, TransferJobPhase,
     TransferJobRecord, TxStage,
 };
-pub use jcs::{JcsError, canonical_jcs_bytes, canonical_jcs_string, parse_strict_json_no_dups, parse_uint64_decimal, sha256_prefixed_jcs};
 pub use sandbox::{SandboxConfig, WorkerSandboxPosture, build_macos_seatbelt_profile, probe_worker_sandbox_posture};
 pub use transport::{
     RqbitTransport, TorrentSessionHandle, TorrentTransferStats, TransferMode, TransferSessionSpec,
