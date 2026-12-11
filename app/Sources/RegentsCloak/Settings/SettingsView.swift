@@ -151,8 +151,10 @@ struct SettingsView: View {
     @MainActor @Observable
     final class Selection {
         var pane: Pane? = .general
+        var searchQuery = ""
         var generalTab: GeneralSubTab = .preferences {
             didSet {
+                searchQuery = ""
                 guard generalTab != oldValue else { return }; Speed.untilDrawn("settings tab")
                 if !navigatingHistory { backStack.append(oldValue); if backStack.count > 24 { backStack.removeFirst() }; forwardStack.removeAll() }
             }
@@ -170,7 +172,7 @@ struct SettingsView: View {
     let settings: AppSettings; let prompt: QuickPrompt; let supervisor: Supervisor; let door: Door; let updates: Updates
     let near: NearMode; let payer: Payer; let download: ModelDownload; let showTour: () -> Void; let openFirewall: () -> Void
     @Bindable var selection: Selection
-    @State private var searchQuery = ""; @State private var hoveringEngine = false
+    @State private var hoveringEngine = false
 
     private static func makeWindow(rootView: SettingsView, selection: Selection) -> NSWindow {
         let window = ClosingWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -201,13 +203,13 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedQuery = selection.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         NavigationSplitView(columnVisibility: .constant(.all)) {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
-                    TextField("Search Settings", text: $searchQuery).textFieldStyle(.plain).font(.callout)
-                    if !searchQuery.isEmpty { Button { searchQuery = "" } label: { Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.secondary) }.buttonStyle(.plain).accessibilityLabel("Clear search") }
+                    TextField("Search Settings", text: $selection.searchQuery).textFieldStyle(.plain).font(.callout)
+                    if !selection.searchQuery.isEmpty { Button { selection.searchQuery = "" } label: { Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.secondary) }.buttonStyle(.plain).accessibilityLabel("Clear search") }
                 }.padding(.horizontal, 9).padding(.vertical, 6).background(Color.primary.opacity(0.08), in: Capsule()).padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 10)
 
                 Button { AppDelegate.current?.showMainWindow() } label: {
@@ -221,7 +223,7 @@ struct SettingsView: View {
                         .background(hoveringEngine ? Color.primary.opacity(0.09) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous)).contentShape(Rectangle())
                 }.buttonStyle(.plain).onHover { hoveringEngine = $0 }.tip("Open or bring Cloak to the foreground.").accessibilityLabel("Open Cloak main window").padding(.horizontal, 10).padding(.bottom, 6)
 
-                List(selection: Binding<GeneralSubTab?>(get: { trimmedQuery.isEmpty ? selection.generalTab : nil }, set: { if let v = $0 { searchQuery = ""; selection.generalTab = v } })) {
+                List(selection: Binding<GeneralSubTab?>(get: { trimmedQuery.isEmpty ? selection.generalTab : nil }, set: { if let v = $0 { selection.generalTab = v } })) {
                     ForEach(Array(GeneralSubTab.sidebarGroups.enumerated()), id: \.offset) { idx, group in
                         Section {
                             ForEach(group) { tab in
@@ -259,13 +261,13 @@ struct SettingsView: View {
             } else {
                 Section("Matches (\(hits.count))") {
                     ForEach(hits) { hit in
-                        Button { selection.generalTab = hit.tab; searchQuery = "" } label: {
+                        Button { selection.generalTab = hit.tab } label: {
                             HStack(spacing: 10) {
                                 RexSquircleIcon(hit.tab.symbol, hit.tab.iconColors.0, hit.tab.iconColors.1, size: 24)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(hit.title).font(.callout.weight(.medium)).foregroundStyle(.primary)
-                                    Text(hit.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }; Spacer(); Text(hit.tab.title).font(.caption).foregroundStyle(.secondary)
+                                    Text(hit.subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                }; Spacer(); Text(hit.tab.title).font(.caption).foregroundStyle(.secondary).fixedSize()
                                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain)

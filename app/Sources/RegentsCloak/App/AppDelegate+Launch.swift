@@ -281,13 +281,16 @@ extension AppDelegate {
             struct PolicyPair: Equatable { let profileRaw: String; let offline: Bool }
             let dir = Launch.layout.support.path
             for await pair in Observations({ PolicyPair(profileRaw: AppSettings.standard.securityProfile.rawValue, offline: AppSettings.standard.offlineSessionEnforced) }) {
-                Task.detached(priority: .userInitiated) {
+                // Both receivers apply changes in arrival order. Finish this pair before reading the next one.
+                await Task.detached(priority: .userInitiated) { [logger] in
                     struct MReq: Encodable { let securityProfile: String; let offlineSessionEnforced: Bool }
                     struct SReq: Encodable { let dataDir, securityProfile: String; let offlineSessionEnforced: Bool }
                     struct Ignored: Decodable {}
-                    let _: Ignored? = try? CloakFFI.invoke("models.sync_policy", params: MReq(securityProfile: pair.profileRaw, offlineSessionEnforced: pair.offline))
-                    let _: Ignored? = try? CloakFFI.invoke("models.share_sync_policy", params: SReq(dataDir: dir, securityProfile: pair.profileRaw, offlineSessionEnforced: pair.offline))
-                }
+                    do { let _: Ignored = try CloakFFI.invoke("models.sync_policy", params: MReq(securityProfile: pair.profileRaw, offlineSessionEnforced: pair.offline)) }
+                    catch { logger.error("Could not apply model download settings") }
+                    do { let _: Ignored = try CloakFFI.invoke("models.share_sync_policy", params: SReq(dataDir: dir, securityProfile: pair.profileRaw, offlineSessionEnforced: pair.offline)) }
+                    catch { logger.error("Could not apply model sharing settings") }
+                }.value
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self, supervisor] _ in

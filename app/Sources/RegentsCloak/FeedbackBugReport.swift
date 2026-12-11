@@ -91,8 +91,19 @@ struct FeedbackBugReportSheet: View {
     private var hasScreenAttached: Bool { attachments.contains(where: \.isCurrentScreen) }
     private var isSendingAny: Bool { sendingTarget != nil }
     private var trimmedFeedback: String { feedbackText.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var exceedsDirectSendLimit: Bool {
-        attachments.count > FeedbackSubmitter.maxDirectImages || totalAttachmentBytes > FeedbackSubmitter.maxTotalImageBytes
+    private var exceedsDirectSendLimit: Bool { overLimit(imagesForSend()) }
+    private var exceedsScreenLimit: Bool { overLimit(imagesForSend(screen: screenCapture?.pngData)) }
+
+    private func imagesForSend(screen: Data? = nil) -> [FeedbackAttachmentPayload] {
+        var images = screen.map { [FeedbackAttachmentPayload(filename: "cloak-\(Self.release)-screen.png", data: $0, isCurrentScreen: true)] } ?? []
+        for item in attachments where screen == nil || !item.isCurrentScreen {
+            images.append(FeedbackAttachmentPayload(filename: item.name, data: item.data, isCurrentScreen: item.isCurrentScreen))
+        }
+        return images
+    }
+
+    private func overLimit(_ images: [FeedbackAttachmentPayload]) -> Bool {
+        images.count > FeedbackSubmitter.maxDirectImages || images.reduce(0) { $0 + $1.data.count } > FeedbackSubmitter.maxTotalImageBytes
     }
 
     private var agentPrompt: String {
@@ -257,6 +268,9 @@ struct FeedbackBugReportSheet: View {
                         if AppDelegate.current != nil { diagnosticsButton }
                     }
                 }
+                if screenCapture != nil && exceedsScreenLimit {
+                    InlineNoticeBanner("Including this screen exceeds 4 images or 10 MB. Remove an image, or use Save Package for attachments and Save PNG for the screen.", tone: .attention)
+                }
                 if let shotReceipt = screenshotSentReceipt {
                     Label("Sent screen image (\(shotReceipt.id)).", systemImage: "checkmark.circle.fill")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -287,7 +301,7 @@ struct FeedbackBugReportSheet: View {
                 if sendingTarget == "screen" { HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Sending…") }.fixedSize() }
                 else { Label("Send", systemImage: "paperplane.fill").fixedSize() }
             }
-            .buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(isSendingAny).accessibilityLabel("Send current Cloak screen image")
+            .buttonStyle(.cloakProminent).controlSize(.small).fixedSize().disabled(isSendingAny || exceedsScreenLimit).accessibilityLabel("Send current Cloak screen image")
             Button(hasScreenAttached ? "Attached ✓" : "Attach Image") { toggleAttachScreen(shot) }.controlSize(.small).fixedSize()
             Button(copiedKey == "screen" ? "Copied Image ✓" : "Copy Image") { copyScreenImage(shot) }.controlSize(.small).fixedSize()
             Button("Save PNG…") { savePNG(shot.pngData) }.controlSize(.small).fixedSize()
@@ -385,23 +399,27 @@ struct FeedbackBugReportSheet: View {
     private func submitFeedback(forScreen shot: (image: NSImage, pngData: Data)?) async {
         sendError = nil; detectedSecretKinds = []
         if shot != nil { screenshotSentReceipt = nil } else { sentReceipt = nil }
-        if shot == nil && exceedsDirectSendLimit {
+        let payloads = imagesForSend(screen: shot?.pngData)
+        if overLimit(payloads) {
             sendError = "Direct Send supports up to 4 images / 10 MB — use Save Package… for larger sets."
             return
         }
         sendingTarget = shot != nil ? "screen" : "feedback"; defer { sendingTarget = nil }
-        var payloads: [FeedbackAttachmentPayload] = shot.map { [FeedbackAttachmentPayload(filename: "cloak-\(Self.release)-screen.png", data: $0.pngData, isCurrentScreen: true)] } ?? []
-        for item in attachments where shot == nil || !item.isCurrentScreen {
-            payloads.append(FeedbackAttachmentPayload(filename: item.name, data: item.data, isCurrentScreen: item.isCurrentScreen))
-        }
         let kind: FeedbackKind = shot != nil ? (trimmedFeedback.isEmpty ? .screenshot : .bugReport) : (hasScreenAttached ? .bugReport : .feedback)
         let title = (NSApp.keyWindow ?? NSApp.mainWindow)?.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let req = FeedbackSubmissionRequest(kind: kind, message: feedbackText, appVersion: Self.release, activeView: (title?.isEmpty == false) ? title : "Regents Cloak", attachments: payloads)
+        let submittedIDs = attachments.map(\.id)
         do {
             let receipt = try await FeedbackSubmitter.submit(req, securityProfile: AppSettings.standard.securityProfile)
             if shot != nil { screenshotSentReceipt = receipt } else { sentReceipt = receipt }
-            if shot == nil || !trimmedFeedback.isEmpty { feedbackText = ""; attachments = []; attachmentError = nil }
-            statusMessage = "\(shot != nil ? "Screen image" : "Feedback") sent (\(receipt.id))"
+            if feedbackText != req.message || attachments.map(\.id) != submittedIDs {
+                statusMessage = "Sent the earlier draft. Your edits are still here."
+            } else if trimmedFeedback.count > FeedbackSubmitter.maxMessageCharacters {
+                statusMessage = "Sent the first \(FeedbackSubmitter.maxMessageCharacters.formatted()) characters. Full draft kept."
+            } else {
+                if shot == nil || !trimmedFeedback.isEmpty { feedbackText = ""; attachments = []; attachmentError = nil }
+                statusMessage = "\(shot != nil ? "Screen image" : "Feedback") sent (\(receipt.id))"
+            }
         } catch {
             if case .secretsDetected(let kinds) = error { detectedSecretKinds = kinds }
             sendError = error.localizedDescription; statusMessage = "\(shot != nil ? "Screen image" : "Feedback") not sent"

@@ -158,7 +158,9 @@ struct FirewallTestSheet: View {
                                 }
                             }
                         }
-                        TextEditor(text: $inputText).font(.caption.monospaced()).frame(minHeight: 58, maxHeight: 84).padding(6)
+                        TextEditor(text: Binding(get: { inputText }, set: { text in
+                            if text != inputText { inputText = text; clearPreview() }
+                        })).font(.caption.monospaced()).frame(minHeight: 58, maxHeight: 84).padding(6)
                             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
                         Toggle(isOn: $useActivePolicy) {
                             Text("Test against my live Firewall Rules (uncheck to preview default strict rules)").font(.caption).fixedSize(horizontal: false, vertical: true)
@@ -188,11 +190,13 @@ struct FirewallTestSheet: View {
                                 }
                             }
                         }.padding(10).background(Color.accentColor.opacity(flashResult ? 0.12 : 0.0), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(flashResult ? 0.55 : 0.0), lineWidth: 1))
-                    } else {
+                    } else if running {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("Running local firewall check…").font(.caption).foregroundStyle(.secondary)
                         }.padding(10)
+                    } else {
+                        Text("Run the test to check your edits.").font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -206,7 +210,7 @@ struct FirewallTestSheet: View {
             }
             Spacer(minLength: 4)
             Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).fixedSize()
-        }.onAppear { if report == nil && !isEmptyInput { runTest() } }.onDisappear { testTask?.cancel() }.onExitCommand(perform: onClose)
+        }.onAppear { if report == nil && !isEmptyInput { runTest() } }.onDisappear { clearPreview() }.onExitCommand(perform: onClose)
     }
 
     @ViewBuilder
@@ -226,14 +230,19 @@ struct FirewallTestSheet: View {
         }
     }
 
+    private func clearPreview() {
+        testTask?.cancel()
+        running = false; report = nil; flashResult = false
+    }
+
     private func runTest() {
-        guard !running, !isEmptyInput else { return }
+        clearPreview()
+        guard !isEmptyInput else { return }
         running = true; showFullOutbound = false; showFullRestored = false
         let text = inputText, policy: PrivacyShieldPolicy? = useActivePolicy ? settings.doorPrivacyPolicy : nil
-        testTask?.cancel()
         testTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { running = false; return }
+            guard !Task.isCancelled else { return }
             report = SecretFirewallDemo.run(input: text, policy: policy); runCount += 1; running = false
             withAnimation(reduceMotion ? nil : Motion.quick) { flashResult = true }
             try? await Task.sleep(for: .milliseconds(360))

@@ -116,7 +116,7 @@ struct GeneralPane: View {
         }
         .task { login = await LoginItem.fresh(); supervisor.runtimePacks.refreshAsync() }
         .onReturn { Task { login = await LoginItem.fresh() } }
-        .onChange(of: supervisor.manifest.runtimePacks.filter { supervisor.runtimePacks.state(for: $0.id).isBusy }.map(\.id)) { _, busyIDs in
+        .onChange(of: supervisor.manifest.runtimePacks.filter { supervisor.runtimePacks.state(for: $0.id).isBusy }.map(\.id), initial: true) { _, busyIDs in
             trackedPackUpdateIDs.formUnion(busyIDs)
         }
     }
@@ -392,7 +392,7 @@ private struct UpdatesSection: View {
             DownloadSourceLink(url: Updates.changelogURL)
             LabeledContent {
                 HStack(spacing: 4) {
-                    Picker("Update Channel", selection: Binding(get: { AppSettings.standard.updateChannel }, set: { AppSettings.standard.updateChannel = $0 })) {
+                    Picker("Update Channel", selection: Binding(get: { AppSettings.standard.updateChannel }, set: updates.selectChannel)) {
                         ForEach(UpdateChannel.allCases) { Text($0.title).tag($0) }
                     }.labelsHidden().pickerStyle(.menu).fixedSize().disabled(disabledReason != nil)
                     InfoButton("About Update Channels", note: AppSettings.standard.updateChannel.detail)
