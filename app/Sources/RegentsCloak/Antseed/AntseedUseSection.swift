@@ -5,11 +5,14 @@ import SwiftUI
 struct AntseedUseSection: View {
     let mode: AntseedMode
     @Binding var selection: AntseedMarket.Offering?
+    var back: (() -> Void)? = nil
     let confirm: (AntseedConfirm) -> Void
     @State private var model = ""; @State private var prompt = ""; @State private var amount = ""
 
     private var running: Bool { mode.buyer == .on || mode.buyer == .outside }
     private var address: String? { if case .ready(let address) = mode.wallet { address } else { nil } }
+
+    private var asking: Bool { mode.reply == .asking }
 
     var body: some View {
         if let offer = selection {
@@ -22,12 +25,15 @@ struct AntseedUseSection: View {
                         Text("The buyer lists this model without a fixed provider. The seller and price can change.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    Button("Select in Try") { model = match.id; selection = nil }
+                    Button("Select in Try") { model = match.id; selection = nil }.disabled(asking)
                 } else {
                     Text(running ? "This model hasn’t appeared in the buyer’s list." : "Start the buyer to check availability. No prompt will be sent.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                Button("Dismiss") { selection = nil }.controlSize(.small)
+                HStack {
+                    if let back { Button("Back to Network", action: back) }
+                    Button("Dismiss") { selection = nil }
+                }.controlSize(.small)
             }
         }
         Section("Status") {
@@ -41,10 +47,16 @@ struct AntseedUseSection: View {
                     }
                 }
             }
-            if case .failed(let failure) = mode.buyer { AntseedFailureRow(failure: failure, action: "Start Again") { mode.startBuyer() } }
+            if case .failed(let failure) = mode.buyer {
+                if mode.owns(.buyer) {
+                    AntseedFailureRow(failure: failure, action: "Retry Stop") { Task { await mode.stopBuyer() } }
+                } else {
+                    AntseedFailureRow(failure: failure, action: "Start Again") { mode.startBuyer() }
+                }
+            }
             if mode.buyer == .outside { Text("Antseed is already running outside Cloak. Cloak leaves it alone.").font(.callout).foregroundStyle(.secondary) }
             if running {
-                LabeledContent("Peers") { Text(mode.buyerStatus?.peerCount ?? 0, format: .number).monospacedDigit() }
+                LabeledContent("Peers") { Text(mode.buyerStatus?.peerCount?.formatted() ?? "—").monospacedDigit() }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Apps on this Mac can use this address.").font(.callout)
                     Copyable(text: "http://127.0.0.1:\(Antseed.buyerPort)/v1")
@@ -65,15 +77,26 @@ struct AntseedUseSection: View {
                     Text("Choose").tag("")
                     ForEach(mode.models) { Text(label($0)).tag($0.id) }
                 }
-                TextField("Prompt", text: $prompt, prompt: Text("Say hello in five words"), axis: .vertical).lineLimit(2...6)
+                .disabled(asking)
+                if let chosen = mode.models.first(where: { $0.id == model }) {
+                    Text(label(chosen)).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Text(chosen.id).font(.caption.monospaced()).textSelection(.enabled)
+                    Text("Ask sends the prompt to Antseed and may spend credits.").font(.caption).foregroundStyle(.secondary)
+                }
+                TextField("Prompt", text: $prompt, prompt: Text("Say hello in five words"), axis: .vertical).lineLimit(2...6).disabled(asking)
                 HStack(spacing: 8) {
                     Spacer()
                     if model.isEmpty { Text("Choose a model").font(.caption).foregroundStyle(.secondary) }
-                    Button("Ask") { Task { await mode.ask(model: model, prompt: prompt) } }.buttonStyle(.cloakProminent).controlSize(.small)
-                        .disabled(model.isEmpty || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if asking {
+                        ProgressView().controlSize(.small).accessibilityLabel("Asking")
+                        Button("Cancel") { mode.cancelQuestion() }
+                    } else {
+                        Button("Ask") { mode.ask(model: model, prompt: prompt) }.buttonStyle(.cloakProminent).controlSize(.small)
+                            .disabled(!mode.models.contains { $0.id == model } || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
                 switch mode.reply {
-                case .asking: ProgressView().controlSize(.small).accessibilityLabel("Asking")
+                case .asking: Text("Cancelling stops the wait. A sent request may still incur charges.").font(.caption).foregroundStyle(.secondary)
                 case .answer(let text): Text(text).frame(maxWidth: .infinity, alignment: .leading)
                 case .failed(let words):
                     VStack(alignment: .leading, spacing: 2) {
@@ -84,18 +107,25 @@ struct AntseedUseSection: View {
                 }
             }
         }
+        .onChange(of: mode.models) {
+            if !mode.models.contains(where: { $0.id == model }) { model = ""; mode.cancelQuestion() }
+        }
+        .onChange(of: model) { mode.cancelQuestion() }
+        .onChange(of: prompt) { mode.cancelQuestion() }
+        .onDisappear { mode.cancelQuestion() }
     }
 
     @ViewBuilder private func funds(_ address: String) -> some View {
         Section {
+            if let failure = mode.balanceFailure { AntseedFailureRow(failure: failure) { Task { await mode.refreshBalance() } } }
             LabeledContent("Wallet USDC") { Text(usdc(mode.balance?.walletUSDC)).monospacedDigit() }
             LabeledContent("Credits") { Text(usdc(mode.balance?.depositsAvailable)).monospacedDigit() }
             LabeledContent("Reserved") { Text(usdc(mode.balance?.depositsReserved)).monospacedDigit() }
             if let event = mode.deposit?.status?.lastEvent {
                 LabeledContent("Last deposit") {
-                    HStack(spacing: 8) { if let base = event.amountBaseUnits { Text("\(Antseed.units(base, decimals: 6, places: 2)) USDC").monospacedDigit() }; depositPill(event) }
+                    HStack(spacing: 8) { if let base = event.amountBaseUnits { Text("\(Antseed.units(base, decimals: 6, places: 6)) USDC").monospacedDigit() }; depositPill(event) }
                 }
-                if let error = event.error { Text("\(error) Your USDC stays in the wallet. Restart Antseed to try again.").font(.caption).foregroundStyle(.secondary) }
+                if let error = event.error { Text("\(error) Check the wallet and credit balance before retrying.").font(.caption).foregroundStyle(.secondary) }
             }
         } header: {
             HStack { Text("Balance"); Spacer(); Button("Refresh") { Task { await mode.refreshBalance() } }.controlSize(.small) }
@@ -106,11 +136,10 @@ struct AntseedUseSection: View {
         }
         Section("Withdraw") {
             let valid = AntseedAction.amount(amount, decimals: 6)
+            TextField("USDC amount", text: $amount, prompt: Text("10.00")).textFieldStyle(.roundedBorder)
             HStack(spacing: 8) {
-                TextField("Amount", text: $amount, prompt: Text("10.00")).textFieldStyle(.roundedBorder).frame(maxWidth: 120)
-                Text("USDC").foregroundStyle(.secondary)
+                if valid == nil { Text("Enter a positive amount with up to six decimal places.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 Spacer()
-                if valid == nil { Text("Enter a USDC amount").font(.caption).foregroundStyle(.secondary) }
                 AntseedPressPill(mode: mode) { if case .buyerWithdraw = $0 { true } else { false } }
                 Button("Withdraw") {
                     guard let valid else { return }

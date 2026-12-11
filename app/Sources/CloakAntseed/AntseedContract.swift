@@ -69,7 +69,7 @@ public enum AntseedAction: Hashable, Sendable {
         decimal(text, decimals: decimals).flatMap { $0.utf8.contains(where: { (0x31...0x39).contains($0) }) ? $0 : nil }
     }
 
-    static func decimal(_ text: String, decimals: Int) -> String? {
+    public static func decimal(_ text: String, decimals: Int) -> String? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines), parts = t.split(separator: ".", omittingEmptySubsequences: false)
         let digits = { (s: Substring) in !s.isEmpty && s.utf8.allSatisfy { (0x30...0x39).contains($0) } }
         guard t.utf8.count <= 30, (1...2).contains(parts.count), parts.allSatisfy(digits), parts.count == 1 || parts[1].utf8.count <= decimals else { return nil }

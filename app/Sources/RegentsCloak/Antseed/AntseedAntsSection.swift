@@ -11,6 +11,10 @@ struct AntseedAntsSection: View {
     let mode: AntseedMode; let confirm: (AntseedConfirm) -> Void
     @State private var lock: Lock?; @State private var leaving: Int?; @State private var acceptBurn = false
 
+    @State private var previewID: UUID?
+    @State private var positionLimit = 20
+    @State private var poolLimit = 20
+
     private var epochs: ClosedRange<Int> {
         let low = max(1, mode.positions?.config?.minStakeEpochs ?? 1), high = min(104, mode.positions?.config?.maxStakeEpochs ?? 104)
         return low <= high ? low...high : 1...104
@@ -18,7 +22,9 @@ struct AntseedAntsSection: View {
 
     var body: some View {
         Section {
-            if let failure = mode.antsFailure { AntseedFailureRow(failure: failure) { Task { await mode.refreshAnts() } } }
+            if !mode.canUseWallet {
+                Text("An available Antseed wallet is required. Check setup in Use.").font(.callout).foregroundStyle(.secondary)
+            } else if let failure = mode.antsFailure { AntseedFailureRow(failure: failure) { Task { await mode.refreshAnts() } } }
             if let ants = mode.ants {
                 LabeledContent("ANTS") { Text(AntseedFormat.token(ants.wallet?.ants, "ANTS")).monospacedDigit() }
                 LabeledContent("ETH") { Text(AntseedFormat.token(ants.wallet?.eth, "ETH")).monospacedDigit() }
@@ -28,7 +34,7 @@ struct AntseedAntsSection: View {
                 LabeledContent("Rewards") { Text(AntseedFormat.token(ants.rewards?.total, "ANTS")).monospacedDigit() }
                 if ants.wallet?.canTransfer == false { Text("ANTS transfers aren't open yet.").font(.caption).foregroundStyle(.secondary) }
                 ForEach(ants.notices ?? [], id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
-            } else if mode.antsFailure == nil {
+            } else if mode.canUseWallet && mode.antsFailure == nil {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity).accessibilityLabel("Loading ANTS")
             }
             HStack(spacing: 8) {
@@ -36,7 +42,7 @@ struct AntseedAntsSection: View {
                 AntseedPressPill(mode: mode) { $0 == .claimRewards }
                 Button("Claim Rewards") {
                     confirm(AntseedConfirm(title: "Claim rewards?", message: "Your pending ANTS rewards move to your wallet. The transaction needs a little ETH on Base.", button: "Claim Rewards", action: .claimRewards, reason: "Authenticate to claim ANTS rewards."))
-                }.controlSize(.small)
+                }.controlSize(.small).disabled(!mode.canUseWallet || mode.ants == nil)
             }
             LabeledContent("Dashboard") {
                 HStack(spacing: 8) {
@@ -48,58 +54,71 @@ struct AntseedAntsSection: View {
                     }
                 }
             }
-            if case .failed(let failure) = mode.dashboard { AntseedFailureRow(failure: failure, action: "Open Again") { mode.openDashboard() } }
+            if case .failed(let failure) = mode.dashboard {
+                if mode.owns(.dashboard) {
+                    AntseedFailureRow(failure: failure, action: "Retry Stop") { Task { await mode.stopDashboard() } }
+                } else {
+                    AntseedFailureRow(failure: failure, action: "Open Again") { mode.openDashboard() }
+                }
+            }
         } header: {
             HStack {
                 Text("Staking"); Spacer()
                 if mode.loadingAnts { ProgressView().controlSize(.mini).accessibilityLabel("Loading ANTS") }
-                Button("Refresh") { Task { await mode.refreshAnts() } }.controlSize(.small)
+                Button("Refresh") { Task { await mode.refreshAnts() } }.controlSize(.small).disabled(!mode.canUseWallet || mode.loadingAnts)
             }
         }
         if let positions = mode.positions?.positions, !positions.isEmpty {
-            Section("Positions") { ForEach(positions) { row($0) } }
+            Section("Positions") {
+                ForEach(positions.prefix(positionLimit)) { row($0) }
+                if positionLimit < positions.count { Button("Show more positions") { positionLimit += 20 } }
+            }
         }
         Section("Pools") {
             if let error = mode.pools?.sourceError { AntseedFailureRow(failure: AntseedFailure("Some pools missing", detail: error)) { Task { await mode.refreshAnts() } } }
             let pools = mode.pools?.pools ?? []
             if pools.isEmpty, mode.pools != nil { Text("No seller pools yet.").font(.callout).foregroundStyle(.secondary) }
-            ForEach(pools) { pool in
+            ForEach(pools.prefix(poolLimit)) { pool in
                 VStack(alignment: .leading, spacing: 2) {
+                    Text(pool.profile?.name ?? "Seller \(pool.agentId)").fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
-                        Text(pool.profile?.name ?? "Seller \(pool.agentId)").fontWeight(.medium).lineLimit(1)
+                        Text(poolLine(pool)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         Spacer()
                         if pool.stakeable == false { Text("Not open for stake").font(.caption).foregroundStyle(.secondary) }
                         AntseedPressPill(mode: mode) { if case .stake(_, pool.agentId, _) = $0 { true } else { false } }
                         Button("Stake") { lock = .stake(pool) }.controlSize(.small).disabled(pool.stakeable == false)
                     }
-                    Text(poolLine(pool)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
+            if poolLimit < pools.count { Button("Show more pools") { poolLimit += 20 } }
         }
+        .onChange(of: mode.wallet) { lock = nil; leaving = nil }
+        .onChange(of: mode.positions) { leaving = nil; acceptBurn = false }
         .sheet(item: $lock) { AntseedLockSheet(lock: $0, epochs: epochs, epochSeconds: mode.ants?.epoch?.epochDuration, mode: mode) }
     }
 
     private func row(_ position: AntseedPositions.Position) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+            TMFlowLayout(spacing: 8) {
                 Text("#\(position.id)").monospaced()
                 if let agent = position.agentId { Text("Seller \(agent)").foregroundStyle(.secondary) }
-                Spacer()
                 Text(AntseedFormat.token(position.amount, "ANTS")).monospacedDigit()
                 if let state = position.state { StatusPill(state.capitalized, state.lowercased() == "active" ? .ready : .off) }
                 if position.maxLocked == true { StatusPill("Max Lock", .ready) }
+                if let left = position.epochsRemaining {
+                    Text(left == 1 ? "1 epoch left" : "\(left) epochs left").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
             }
-            HStack(spacing: 8) {
-                if let left = position.epochsRemaining { Text("\(left) epochs left").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
-                Spacer()
+            TMFlowLayout(spacing: 8) {
                 AntseedPressPill(mode: mode) { if case .extend(position.id, _) = $0 { true } else { false } }
                 Button("Extend") { lock = .extend(position) }.controlSize(.small)
                 AntseedPressPill(mode: mode) { if case .maxLock(position.id, _) = $0 { true } else { false } }
                 Button(position.maxLocked == true ? "Max Lock Off" : "Max Lock") { maxLock(position) }.controlSize(.small)
                 AntseedPressPill(mode: mode) { $0 == .withdrawPreview(positions: [position.id]) }
                 Button("Withdraw") {
-                    leaving = position.id; acceptBurn = false
-                    Task { await mode.press(.withdrawPreview(positions: [position.id]), title: "Withdrawal check for #\(position.id)", reason: "") }
+                    let request = UUID()
+                    previewID = request; leaving = position.id; acceptBurn = false
+                    Task { await mode.press(.withdrawPreview(positions: [position.id]), title: "Withdrawal check for #\(position.id)", reason: "", id: request) }
                 }.controlSize(.small)
             }
             if leaving == position.id { withdrawal(position) }
@@ -107,14 +126,18 @@ struct AntseedAntsSection: View {
     }
 
     @ViewBuilder private func withdrawal(_ position: AntseedPositions.Position) -> some View {
-        let latest = mode.activity.first { if case .withdrawPreview = $0.action { true } else { false } }
-        if latest?.action == .withdrawPreview(positions: [position.id]), latest?.state != .running, let preview = mode.preview, !preview.isEmpty {
-            Text(preview.joined(separator: "\n")).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
+        let check = mode.activity.first { $0.id == previewID && $0.action == .withdrawPreview(positions: [position.id]) }
+        let reviewed = check?.state == .succeeded && check?.lines.isEmpty == false
+        if let check, !check.lines.isEmpty {
+            Text(check.lines.joined(separator: "\n")).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        HStack(spacing: 8) {
+        if !reviewed {
+            Text(check?.state == .running ? "Checking withdrawal…" : "A successful withdrawal check is required. Choose Withdraw to retry.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        TMFlowLayout(spacing: 8) {
             Toggle("I accept the early-exit burn", isOn: $acceptBurn).toggleStyle(.checkbox)
-            Spacer()
             AntseedPressPill(mode: mode) { if case .withdraw(let ids, _) = $0 { ids == [position.id] } else { false } }
             Button("Withdraw ANTS", role: .destructive) {
                 confirm(AntseedConfirm(
@@ -122,7 +145,7 @@ struct AntseedAntsSection: View {
                     message: acceptBurn ? "The ANTS returns to your wallet. Leaving before the lock ends burns part of it, as the check above shows." : "The ANTS returns to your wallet. If the lock hasn't ended, Antseed refuses unless you accept the burn.",
                     button: "Withdraw ANTS", action: .withdraw(positions: [position.id], acceptBurn: acceptBurn), reason: "Authenticate to withdraw ANTS position \(position.id).", destructive: true))
             }.controlSize(.small)
-        }
+        }.disabled(!reviewed)
     }
 
     private func maxLock(_ position: AntseedPositions.Position) {
@@ -180,8 +203,9 @@ private struct AntseedLockSheet: View {
     }
 
     private func length(_ count: Int) -> String {
-        guard let epochSeconds else { return "\(count) epochs" }
-        return "\(count) epochs · about \(Duration.seconds(count * epochSeconds).formatted(.units(allowed: [.weeks, .days], width: .wide, maximumUnitCount: 1)))"
+        let label = count == 1 ? "1 epoch" : "\(count) epochs"
+        guard let epochSeconds, epochSeconds > 0, epochSeconds <= Int.max / count else { return label }
+        return "\(label) · about \(Duration.seconds(count * epochSeconds).formatted(.units(allowed: [.weeks, .days], width: .wide, maximumUnitCount: 1)))"
     }
 
     private func consequence(_ count: Int, _ valid: String?) -> String {

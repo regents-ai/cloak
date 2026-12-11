@@ -83,7 +83,7 @@ struct AntseedMarketSection: View {
 
     var body: some View {
         Section {
-            if let failure = mode.marketFailure {
+            if let failure = mode.marketFailure, !mode.loadingMarket {
                 AntseedFailureRow(failure: failure) { Task { await mode.refreshMarket() } }
             }
             if let market = mode.market {
@@ -125,11 +125,16 @@ struct AntseedMarketSection: View {
         let free = offers.filter(\.free).count
         let spare = offers.filter(\.spare).count
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 0) {
-                metric("Offers", offers.count, "square.stack.3d.up", .accentColor)
-                metric("Models", Set(offers.map(\.service)).count, "cpu", .secondary)
-                metric("Providers", Set(offers.map(\.sellerAddress)).count, "server.rack", .secondary)
-                metric("Free", free, "leaf", .green)
+            let offerCount = metric("Offers", offers.count, "square.stack.3d.up", .accentColor)
+            let modelCount = metric("Models", Set(offers.map(\.service)).count, "cpu", .secondary)
+            let providers = metric("Providers", Set(offers.map(\.sellerAddress)).count, "server.rack", .secondary)
+            let freeCount = metric("Free", free, "leaf", .green)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { offerCount; modelCount; providers; freeCount }
+                Grid(alignment: .leading) {
+                    GridRow { offerCount; modelCount }
+                    GridRow { providers; freeCount }
+                }
             }
             if !offers.isEmpty {
                 bar(Double(spare) / Double(offers.count), tint: .teal)
@@ -174,7 +179,7 @@ struct AntseedMarketSection: View {
     private var calculator: some View {
         DisclosureGroup(isExpanded: $browser.editingLoad) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
+                TMFlowLayout(spacing: 6) {
                     Button("Quick task") { browser.load = Workload(input: 8_000, output: 1_000) }
                     Button("Code review") { browser.load = Workload() }
                     Button("Batch") { browser.load = Workload(input: 1_000_000, output: 250_000) }
@@ -192,7 +197,7 @@ struct AntseedMarketSection: View {
                         Text("Cached input")
                         Picker("Cached share", selection: $browser.load.cachedPercent) {
                             ForEach([0, 25, 50, 75, 100], id: \.self) { Text("\($0)%").tag($0) }
-                        }.labelsHidden().pickerStyle(.segmented)
+                        }.labelsHidden().pickerStyle(.menu)
                     }
                 }.textFieldStyle(.roundedBorder)
                 if !browser.load.valid { Text("Enter nonnegative token counts with at least one token.").foregroundStyle(.orange) }
@@ -200,11 +205,12 @@ struct AntseedMarketSection: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         } label: {
-            HStack {
-                Label("Job cost", systemImage: "function").fontWeight(.medium)
-                Spacer()
-                Text("\(browser.load.input) in · \(browser.load.output) out · \(browser.load.cachedPercent)% cached")
-                    .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            let title = Label("Job cost", systemImage: "function").fontWeight(.medium)
+            let terms = Text("\(browser.load.input) in · \(browser.load.output) out · \(browser.load.cachedPercent)% cached")
+                .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack { title; Spacer(); terms }
+                VStack(alignment: .leading) { title; terms }
             }
         }
     }
@@ -285,6 +291,9 @@ struct AntseedMarketSection: View {
         }.controlSize(.small).padding(.vertical, 4)
             .onChange(of: browser.filter.query) { browser.limit = 20 }
             .onChange(of: browser.page) { browser.limit = 20 }
+            .onChange(of: categories, initial: true) {
+                if !categories.contains(browser.filter.category) { browser.filter.category = "" }
+            }
     }
 
     private var toggles: some View {
@@ -383,20 +392,28 @@ struct AntseedMarketSection: View {
                 Button {
                     browser.expanded = selected ? nil : offer.id
                 } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: selected ? "chevron.down" : "chevron.right").font(.caption).foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(offer.marketTitle).fontWeight(.semibold).lineLimit(selected ? nil : 2).fixedSize(horizontal: false, vertical: true)
-                            Text(offer.marketSeller).font(.callout).foregroundStyle(.secondary).lineLimit(selected ? nil : 2).fixedSize(horizontal: false, vertical: true)
+                    let indicator = Image(systemName: selected ? "chevron.down" : "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    let names = VStack(alignment: .leading, spacing: 4) {
+                        Text(offer.marketTitle).fontWeight(.semibold).lineLimit(selected ? nil : 2)
+                        Text(offer.marketSeller).font(.callout).foregroundStyle(.secondary).lineLimit(selected ? nil : 2)
+                    }.fixedSize(horizontal: false, vertical: true)
+                    let capacity = Label(offer.capacity, systemImage: offer.spare ? "circle.fill" : "circle")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            indicator
+                            names
+                            Spacer(minLength: 8)
+                            VStack(alignment: .trailing, spacing: 4) { price(offer); capacity }
                         }
-                        Spacer(minLength: 0)
-                        VStack(alignment: .trailing, spacing: 4) {
-                            price(offer)
-                            HStack(spacing: 4) {
-                                Image(systemName: offer.spare ? "circle.fill" : "circle").font(.system(size: 7))
-                                    .foregroundStyle(offer.spare ? Color.teal : Color.secondary)
-                                Text(offer.capacity).font(.caption).foregroundStyle(.secondary)
-                            }.fixedSize()
+                        HStack(alignment: .top, spacing: 8) {
+                            indicator
+                            VStack(alignment: .leading, spacing: 4) {
+                                names
+                                price(offer)
+                                capacity
+                            }
+                            Spacer(minLength: 0)
                         }
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityHint("Show rates, reputation and route")
@@ -439,9 +456,8 @@ struct AntseedMarketSection: View {
             }
             if !offer.categories.isEmpty { Text(offer.categories.joined(separator: " · ")).foregroundStyle(.secondary) }
             Text(offer.route).font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            HStack {
+            TMFlowLayout(spacing: 8) {
                 Button("Copy route") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(offer.route, forType: .string) }
-                Spacer()
                 if offer.chat {
                     Button("Review in Use") { choose(offer) }.buttonStyle(.cloakProminent)
                 }

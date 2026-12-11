@@ -42,11 +42,32 @@ struct AntseedView: View {
             }
             if allowed {
                 Section {
-                    Picker("View", selection: $tab) {
+                    let views = Picker("View", selection: $tab) {
                         ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("antseed.tabs")
+                    }.accessibilityIdentifier("antseed.tabs")
+                    ViewThatFits(in: .horizontal) {
+                        views.pickerStyle(.segmented).labelsHidden()
+                        views.pickerStyle(.menu)
+                    }
                     if tab != .colony && tab != .market && ready {
                         LabeledContent("Wallet") { AntseedWalletValue(wallet: mode.wallet) }
+                    }
+                }
+            }
+            if !allowed || !ready {
+                let roles = AntseedMode.Role.allCases.filter { mode.owns($0) }
+                if !roles.isEmpty {
+                    Section("Started by Cloak") {
+                        ForEach(roles, id: \.self) { role in
+                            let state = mode.state(of: role)
+                            LabeledContent(role.rawValue.capitalized) {
+                                HStack {
+                                    StatusPill(state)
+                                    Button("Stop", role: .destructive) { Task { await mode.stop(role) } }
+                                        .disabled(state == .stopping)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -61,8 +82,8 @@ struct AntseedView: View {
                     selection = offer
                     tab = .use
                 }, browser: $network)
-            } else if !ready {
-                if allowed, tab == .use, let offer = selection {
+            } else if allowed && !ready {
+                if tab == .use, let offer = selection {
                     Section("Network offer") {
                         LabeledContent(offer.marketTitle, value: offer.marketSeller)
                         Copyable(text: offer.route)
@@ -75,7 +96,7 @@ struct AntseedView: View {
             } else if allowed {
                 switch tab {
                 case .colony, .market: EmptyView()
-                case .use: AntseedUseSection(mode: mode, selection: $selection) { confirming = $0 }
+                case .use: AntseedUseSection(mode: mode, selection: $selection, back: { tab = .market }) { confirming = $0 }
                 case .serve: AntseedServeSection(mode: mode) { confirming = $0 }
                 case .ants: AntseedAntsSection(mode: mode) { confirming = $0 }
                 }
@@ -86,6 +107,8 @@ struct AntseedView: View {
         .textSelection(.enabled)
         .onChange(of: isVisible, initial: true) { _, visible in if visible { mode.open() } else { mode.close() } }
         .onDisappear { mode.close() }
+        .onChange(of: mode.wallet) { confirming = nil }
+        .onChange(of: allowed) { if !allowed { confirming = nil } }
         .task(id: isVisible && allowed && tab == .colony) {
             if isVisible && allowed && tab == .colony { await mode.colony.checkInstallation() }
         }
@@ -113,23 +136,24 @@ struct AntseedConfirm: Identifiable {
 }
 
 enum AntseedFormat {
-    static func usd(_ value: Double) -> String { value.formatted(.currency(code: "USD").precision(.fractionLength(2...4))) }
+    static func usd(_ value: Double) -> String { value.formatted(.currency(code: "USD").precision(.fractionLength(2...6))) }
     static func price(_ input: Double, _ output: Double) -> String { "\(usd(input)) / \(usd(output)) per 1M tokens" }
-    static func token(_ base: String?, _ symbol: String) -> String { base.map { "\(Antseed.units($0, decimals: 18)) \(symbol)" } ?? "—" }
+    static func token(_ base: String?, _ symbol: String) -> String { base.map { "\(Antseed.units($0, decimals: 18, places: 18)) \(symbol)" } ?? "—" }
 }
 
 private struct AntseedHeader: View {
     var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "leaf.fill").font(.title2).foregroundStyle(.green).accessibilityHidden(true)
-                    Text("Antseed").font(.title2.weight(.semibold))
-                    Spacer()
-                    HStack(spacing: 6) {
-                        ExternalPillLink(title: "antseed.com", url: Antseed.site, tip: "Open antseed.com") { EmptyView() }
-                        ExternalPillLink(title: "GitHub", url: Antseed.sourcePage, tip: "Open Antseed on GitHub") { EmptyView() }
-                    }
+                let title = Label("Antseed", systemImage: "leaf.fill")
+                    .font(.title2.weight(.semibold)).tint(.green)
+                let links = HStack(spacing: 6) {
+                    ExternalPillLink(title: "antseed.com", url: Antseed.site, tip: "Open antseed.com") { EmptyView() }
+                    ExternalPillLink(title: "GitHub", url: Antseed.sourcePage, tip: "Open Antseed on GitHub") { EmptyView() }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { title; Spacer(); links }
+                    VStack(alignment: .leading, spacing: 8) { title; links }
                 }
                 Text("Share a model with a Colony pool or use the peer marketplace.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(.vertical, 2)
