@@ -858,21 +858,33 @@ fn wave3_lora_flywheel_compute_arbiter_economy_router_dead_ends_and_scout_alerts
         thermal_nominal: true,
         user_idle_secs: 300,
         min_idle_secs_for_yield: 180,
+        metered_or_unknown_network: false,
+        disk_pressure_high: false,
+        requested_upload_cap_bps: None,
+        active_model_install: false,
     };
     let fg = evaluate_compute_arbitration(&ComputeArbiterInput { foreground_human_active: true, user_idle_secs: 0, ..base_arb.clone() });
     assert_eq!(fg.winning_tier, ComputeWorkloadTier::Tier0ForegroundHuman);
-    assert!(fg.pause_darkbloom && fg.pause_yukon && fg.allow_foreground_chat);
+    assert!(fg.pause_darkbloom && fg.pause_yukon && fg.allow_foreground_chat && !fg.allow_model_seeding && fg.recommended_upload_bps == 0);
 
     let paid_urgent = evaluate_compute_arbitration(&ComputeArbiterInput { active_paid_commitments: 1, nearest_commitment_deadline_secs: Some(600), ..base_arb.clone() });
     assert_eq!(paid_urgent.winning_tier, ComputeWorkloadTier::Tier1ActivePaidCommitment);
-    assert!(paid_urgent.pause_darkbloom && paid_urgent.pause_yukon && paid_urgent.allow_taskmarket_worker);
+    assert!(paid_urgent.pause_darkbloom && paid_urgent.pause_yukon && paid_urgent.allow_taskmarket_worker && !paid_urgent.allow_model_seeding);
 
     let idle_ok = evaluate_compute_arbitration(&base_arb);
     assert_eq!(idle_ok.winning_tier, ComputeWorkloadTier::Tier2IdleYield);
-    assert!(!idle_ok.pause_darkbloom && !idle_ok.pause_yukon);
+    assert!(!idle_ok.pause_darkbloom && !idle_ok.pause_yukon && idle_ok.allow_model_seeding && idle_ok.recommended_upload_bps == DEFAULT_MODEL_SEEDING_UPLOAD_BPS);
+
+    // Tier 3 winning on battery MUST pause seeding (never infer seeding from Tier 3!).
+    let battery_t3 = evaluate_compute_arbitration(&ComputeArbiterInput { on_ac_power: false, ..base_arb.clone() });
+    assert_eq!(battery_t3.winning_tier, ComputeWorkloadTier::Tier3BackgroundMaintenance);
+    assert!(!battery_t3.allow_model_seeding && battery_t3.recommended_upload_bps == 0 && battery_t3.seeding_pause_reasons.iter().any(|r| r.contains("battery")));
+
+    let metered = evaluate_compute_arbitration(&ComputeArbiterInput { metered_or_unknown_network: true, ..base_arb.clone() });
+    assert!(!metered.allow_model_seeding && metered.seeding_pause_reasons.iter().any(|r| r.contains("metered")));
 
     let crit = evaluate_compute_arbitration(&ComputeArbiterInput { memory_pressure: crate::memory_governor::MemoryPressureLevel::Critical, ..base_arb });
-    assert!(crit.pause_darkbloom && crit.pause_yukon && crit.evict_idle_heavy_models && crit.evict_idle_auxiliaries && !crit.allow_taskmarket_worker);
+    assert!(crit.pause_darkbloom && crit.pause_yukon && crit.evict_idle_heavy_models && crit.evict_idle_auxiliaries && !crit.allow_taskmarket_worker && !crit.allow_model_seeding && !crit.allow_model_transfer);
 
     // 3. Pillar 3B — `cloak-auto-economy` Difficulty-Aware Local-First Escalation
     assert!(is_economy_auto_model("cloak-auto-economy") && !is_economy_auto_model("gpt-4o"));

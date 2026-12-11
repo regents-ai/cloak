@@ -68,8 +68,17 @@ const MAX_OPENROUTER_PKCE_SESSIONS: usize = 32;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DownloadTaskSnapshot { task_id: String, model_id: String, status: String, progress: Option<ModelDownloadProgress>, error: Option<String> }
+struct DownloadTaskSnapshot {
+    task_id: String, model_id: String, status: String, progress: Option<ModelDownloadProgress>,
+    error: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] receipt: Option<cloak_core::VerifiedInstallReceipt>,
+}
 struct DownloadTaskEntry { cancel: Arc<AtomicBool>, finished_seq: AtomicU64, snapshot: Mutex<DownloadTaskSnapshot> }
+#[derive(Debug, Clone)]
+struct ActiveModelPolicyState { security_profile: SecurityProfile, offline_session_enforced: bool, policy_epoch: u64, synced: bool }
+fn active_model_policy() -> &'static Mutex<ActiveModelPolicyState> {
+    static P: OnceLock<Mutex<ActiveModelPolicyState>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(ActiveModelPolicyState { security_profile: SecurityProfile::LocalOnly, offline_session_enforced: false, policy_epoch: 0, synced: false }))
+}
 fn download_tasks() -> &'static Mutex<HashMap<String, Arc<DownloadTaskEntry>>> {
     static T: OnceLock<Mutex<HashMap<String, Arc<DownloadTaskEntry>>>> = OnceLock::new();
     T.get_or_init(|| Mutex::new(HashMap::new()))
@@ -736,9 +745,37 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
             let cat = load_curated_catalog(p.override_path.as_deref()).map_err(|e| FfiError::failed("model_error", e))?;
             val(delete_model_preserving_shared_sidecars(&p.models_dir, &p.model_id, &cat).map_err(|e| FfiError::failed("model_error", e))?)
         }
+        "models.sync_policy" => {
+            let p = ffi_params!(params; security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
+            let epoch = {
+                let mut st = active_model_policy().lock().unwrap_or_else(|e| e.into_inner());
+                st.security_profile = p.security_profile;
+                st.offline_session_enforced = p.offline_session_enforced;
+                st.policy_epoch = st.policy_epoch.saturating_add(1);
+                st.synced = true;
+                st.policy_epoch
+            };
+            let mut revoked_tasks = 0usize;
+            if p.offline_session_enforced || matches!(p.security_profile, SecurityProfile::AnonCloud) {
+                for entry in download_tasks().lock().unwrap_or_else(|e| e.into_inner()).values() {
+                    if !entry.cancel.swap(true, Ordering::SeqCst) { revoked_tasks += 1; }
+                }
+            }
+            Ok(json!({ "policyEpoch": epoch, "securityProfile": p.security_profile, "offlineSessionEnforced": p.offline_session_enforced, "revokedTasks": revoked_tasks }))
+        }
         "models.download_start" => {
-            let p = ffi_params!(params; models_dir: PathBuf, model_id: String, files: Option<Vec<ModelFileSpec>>, base_url: Option<String>, reuse_roots: Option<Vec<PathBuf>>, parallel_threshold: Option<u64>, override_path: Option<PathBuf>);
+            let p = ffi_params!(params; models_dir: PathBuf, model_id: String, files: Option<Vec<ModelFileSpec>>, base_url: Option<String>, reuse_roots: Option<Vec<PathBuf>>, parallel_threshold: Option<u64>, override_path: Option<PathBuf>, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool);
             if !is_safe_model_id(&p.model_id) { return Err(FfiError::invalid(format!("unsafe model_id '{}'", p.model_id))); }
+            // Enforce provisioning policy using the strictest of synced host policy and caller-supplied fields.
+            let synced = active_model_policy().lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if synced.synced {
+                cloak_core::check_provisioning_allowed(synced.security_profile, synced.offline_session_enforced, "Model download")
+                    .map_err(|e| FfiError::new("policy_blocked", e))?;
+            }
+            let effective_profile = p.security_profile.unwrap_or(synced.security_profile);
+            let effective_offline = p.offline_session_enforced || (synced.synced && synced.offline_session_enforced);
+            cloak_core::check_provisioning_allowed(effective_profile, effective_offline, "Model download")
+                .map_err(|e| FfiError::new("policy_blocked", e))?;
             let files = match p.files {
                 Some(f) => f,
                 None => find_curated_model(&p.model_id, p.override_path.as_deref()).map_err(|e| FfiError::failed("model_error", e))?.files,
@@ -747,7 +784,7 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
             let entry = Arc::new(DownloadTaskEntry {
                 cancel: Arc::clone(&cancel),
                 finished_seq: AtomicU64::new(0),
-                snapshot: Mutex::new(DownloadTaskSnapshot { task_id: task_id.clone(), model_id: p.model_id.clone(), status: "running".into(), progress: None, error: None }),
+                snapshot: Mutex::new(DownloadTaskSnapshot { task_id: task_id.clone(), model_id: p.model_id.clone(), status: "running".into(), progress: None, error: None, receipt: None }),
             });
             {
                 let mut tasks = download_tasks().lock().unwrap_or_else(|e| e.into_inner());
@@ -762,12 +799,12 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
             );
             ffi_runtime().spawn(async move {
                 let cb_entry = Arc::clone(&entry);
-                let res = download_files_with_cancel(&mdir, &mid, &files, &base, &roots, threshold, Some(cancel), move |prog| {
+                let res = cloak_core::download_files_verified_with_cancel(&mdir, &mid, &files, &base, &roots, threshold, Some(cancel), move |prog| {
                     if let Ok(mut s) = cb_entry.snapshot.lock() { s.progress = Some(prog); }
                 }).await;
                 if let Ok(mut s) = entry.snapshot.lock() {
                     match res {
-                        Ok(()) => s.status = "completed".into(),
+                        Ok(receipt) => { s.status = "completed".into(); s.receipt = Some(receipt); }
                         Err(cloak_core::ModelError::Cancelled) => s.status = "cancelled".into(),
                         Err(e) => { s.status = "failed".into(); s.error = Some(e.to_string()); }
                     }

@@ -196,7 +196,7 @@ enum VaultAction {
 #[derive(Debug, Subcommand)]
 enum ModelsAction {
     List { #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] json: bool },
-    Pull { model_id: String, #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] base_url: Option<String>, #[arg(long)] json: bool },
+    Pull { model_id: String, #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] config: Option<PathBuf>, #[arg(long)] base_url: Option<String>, #[arg(long)] json: bool },
     Ps { #[arg(long, default_value_t = 600)] timeout_ms: u64, #[arg(long)] json: bool },
     Load { model_id: String, #[arg(long)] auto: bool, #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] ram_gib: Option<u64>, #[arg(long, default_value = "q8_0")] kv_type: String, #[arg(long, default_value_t = 4)] parallel: u32, #[arg(long)] json: bool },
     Unload { #[arg(long)] json: bool },
@@ -923,7 +923,9 @@ fn run_models(action: ModelsAction) -> CliRes {
                 for i in &models { println!("  [{}] {} ({:.2} GB{}, {}, {})", i.spec.role_title, i.spec.id, (i.spec.total_bytes as f64) / 1e9, if i.spec.has_mmproj { " + vision" } else { "" }, i.spec.engine, if i.installed { "installed" } else { "not installed" }); }
             }))
         }
-        ModelsAction::Pull { model_id, models_dir, base_url, json } => {
+        ModelsAction::Pull { model_id, models_dir, config, base_url, json } => {
+            let cfg = CloakConfig::load_or_default(&config.unwrap_or_else(CloakConfig::default_path));
+            cloak_core::check_provisioning_allowed(cfg.security_profile(), cfg.offline_session_enforced, "Model download").map_err(CliErr::fail)?;
             let (dir, spec) = (mdir(models_dir), find_curated_model(&model_id, None).ctx("cloak models pull")?);
             let base = base_url.unwrap_or_else(|| cloak_core::DEFAULT_HUGGINGFACE_BASE_URL.into());
             let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().ctx("cloak models pull")?;

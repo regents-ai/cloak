@@ -36,10 +36,23 @@ impl ModelFileSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct DrafterSpec { pub id: String, pub path: String, pub repo: String,
     pub revision: String, pub size: u64, pub sha256: String, #[serde(default)] pub spec_type: Option<String>, }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct CatalogModelSpec { pub id: String, pub manifest_name: String,
-    pub display_name: String, pub role: ModelRole, pub role_title: String, pub summary: String, pub repo: String, pub revision: String, pub license: String, pub engine: String,
+    pub display_name: String, pub role: ModelRole, pub role_title: String, pub summary: String, pub repo: String, pub revision: String, pub license: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub declared_license: Option<String>, pub engine: String,
     pub is_gguf: bool, pub has_mmproj: bool, pub total_bytes: u64, pub memory_gib: f64, pub context_tokens: u32, pub files: Vec<ModelFileSpec>,
     pub unfiltered_lora: Option<AdapterSpec>, #[serde(default, skip_serializing_if = "Option::is_none")] pub min_engine_build: Option<u32>, #[serde(default)]
     pub drafters: Vec<DrafterSpec>, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct VerifiedFileRecord { pub path: String, pub size_bytes: u64, pub sha256: String }
+/// Authoritative proof that every required file in an installation passed complete size + SHA-256
+/// verification on disk. Non-deserializable and sealed so callers/workers cannot fabricate receipts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)] #[serde(rename_all = "camelCase")]
+pub struct VerifiedInstallReceipt { pub receipt_id: String, pub target_id: String, pub target_dir: PathBuf, pub files: Vec<VerifiedFileRecord>,
+    pub total_bytes: u64, pub verified_at: chrono::DateTime<chrono::Utc>, pub verifier_version: String, #[serde(skip)] _sealed: () }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct DownloadResumeToken { pub target_id: String, pub retained_bytes: u64 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)] #[serde(tag = "outcome", rename_all = "camelCase")]
+pub enum DownloadOutcome { CompletedVerified(VerifiedInstallReceipt), Paused(DownloadResumeToken), Cancelled, Failed { code: String, message: String } }
+fn raw_declared_license(raw: Option<&str>) -> Option<String> { raw.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct AdapterSpec { pub id: String, pub repo: String, pub file: ModelFileSpec }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct AdapterStatus { pub spec: AdapterSpec, pub installed: bool, pub downloaded_bytes: u64 }
@@ -88,10 +101,12 @@ pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec
             let files = resolve_manifest_files(entry, &by_name)?; let is_gguf = files.iter().any(ModelFileSpec::is_weights_gguf);
             let has_mmproj = files.iter().any(ModelFileSpec::is_mmproj);
             let total_bytes = if entry.total_bytes > 0 { entry.total_bytes } else { files.iter().map(|f| f.size).sum() }; let answers = entry.answers.as_ref();
-            let unfiltered_lora = entry.unfiltered_lora.as_deref().map(|name| resolve_adapter(name, &by_name)).transpose()?; Ok(CatalogModelSpec { id: curated.id.into(),
+            let unfiltered_lora = entry.unfiltered_lora.as_deref().map(|name| resolve_adapter(name, &by_name)).transpose()?;
+            let declared_license = raw_declared_license(entry.license.as_deref());
+            Ok(CatalogModelSpec { id: curated.id.into(),
                 manifest_name: entry.name.clone(), display_name: answers.and_then(|a| a.label.clone()).unwrap_or_else(|| curated.display_name.into()), role: curated.role,
                 role_title: curated.role.title().into(), summary: if curated.summary.is_empty() { entry.role.clone() } else { curated.summary.into() }, repo: entry.repo.clone(),
-                revision: entry.revision.clone(), license: entry.license.clone().unwrap_or_else(|| "apache-2.0".into()),
+                revision: entry.revision.clone(), license: declared_license.clone().unwrap_or_else(|| "unspecified".into()), declared_license,
                 engine: entry.engine.clone().unwrap_or_else(|| if is_gguf { "llama.cpp" } else { "mlx" }.into()), is_gguf, has_mmproj, total_bytes,
                 memory_gib: answers.and_then(|a| a.memory_gib).unwrap_or(curated.default_memory_gib),
                 context_tokens: answers.and_then(|a| a.context_tokens).unwrap_or(curated.default_context), files, unfiltered_lora, min_engine_build: entry.min_engine_build,
@@ -123,9 +138,10 @@ pub fn scan_all_installed_models(models_dir: &Path, override_manifest: Option<&P
             if let Ok(files) = resolve_manifest_files(e, &by_name) {
                 let is_gguf = files.iter().any(ModelFileSpec::is_weights_gguf); let has_mmproj = files.iter().any(ModelFileSpec::is_mmproj);
                 let total_bytes = if e.total_bytes > 0 { e.total_bytes } else { files.iter().map(|f| f.size).sum() };
-                let a = e.answers.as_ref(); let spec = CatalogModelSpec { id: e.name.clone(), manifest_name: e.name.clone(),
+                let a = e.answers.as_ref(); let declared_license = raw_declared_license(e.license.as_deref());
+                let spec = CatalogModelSpec { id: e.name.clone(), manifest_name: e.name.clone(),
                     display_name: a.and_then(|x| x.label.clone()).unwrap_or_else(|| e.name.clone()), role: ModelRole::Everyday, role_title: "Everyday".into(),
-                    summary: e.role.clone(), repo: e.repo.clone(), revision: e.revision.clone(), license: e.license.clone().unwrap_or_else(|| "apache-2.0".into()),
+                    summary: e.role.clone(), repo: e.repo.clone(), revision: e.revision.clone(), license: declared_license.clone().unwrap_or_else(|| "unspecified".into()), declared_license,
                     engine: e.engine.clone().unwrap_or_else(|| if is_gguf { "llama.cpp" } else { "mlx" }.into()), is_gguf, has_mmproj, total_bytes,
                     memory_gib: a.and_then(|x| x.memory_gib).unwrap_or(10.0), context_tokens: a.and_then(|x| x.context_tokens).unwrap_or(19_456),
                     files, unfiltered_lora: None, min_engine_build: e.min_engine_build, drafters: e.drafters.clone() };
@@ -135,6 +151,25 @@ pub fn installed_model_dir(models_dir: &Path, spec: &CatalogModelSpec) -> PathBu
     if !primary.is_dir() && fallback.is_dir() { fallback } else { primary } }
 fn verify_all_files(dir: &Path, files: &[ModelFileSpec]) -> Result<(), ModelError> { for file in files { if !verify_file_sha256(&dir.join(&file.path), &file.sha256, file.size)? {
             return Err(ModelError::ModifiedModel(file.path.clone())); } } Ok(()) }
+/// Verifies every required file (rejecting empty lists, unsafe paths, symlinks, size mismatches,
+/// and SHA-256 mismatches) and mints an authoritative `VerifiedInstallReceipt`.
+pub fn verify_and_mint_install_receipt(target_id: &str, target_dir: &Path, files: &[ModelFileSpec]) -> Result<VerifiedInstallReceipt, ModelError> {
+    if !is_safe_model_id(target_id) { return Err(ModelError::UnsafePath(target_id.into())); }
+    if files.is_empty() { return Err(ModelError::Manifest(format!("no required files for '{target_id}'"))); }
+    let (mut verified_files, mut total_bytes) = (Vec::with_capacity(files.len()), 0u64);
+    for file in files {
+        validate_relative_model_path(&file.path)?;
+        let full = target_dir.join(&file.path);
+        let sym = fs::symlink_metadata(&full).map_err(|_| ModelError::ModifiedModel(file.path.clone()))?;
+        if !sym.file_type().is_file() { return Err(ModelError::UnsafePath(file.path.clone())); }
+        if !verify_file_sha256(&full, &file.sha256, file.size)? { return Err(ModelError::ModifiedModel(file.path.clone())); }
+        let actual_size = sym.len();
+        total_bytes = total_bytes.checked_add(actual_size).ok_or_else(|| ModelError::Manifest("verified byte count overflow".into()))?;
+        verified_files.push(VerifiedFileRecord { path: file.path.clone(), size_bytes: actual_size, sha256: file.sha256.trim().to_ascii_lowercase() });
+    }
+    Ok(VerifiedInstallReceipt { receipt_id: format!("rcpt-{}", uuid::Uuid::new_v4()), target_id: target_id.into(),
+        target_dir: target_dir.to_path_buf(), files: verified_files, total_bytes, verified_at: chrono::Utc::now(), verifier_version: "cloak-core-v1".into(), _sealed: () })
+}
 pub fn verify_installed_model(models_dir: &Path, spec: &CatalogModelSpec) -> Result<(), ModelError> { verify_all_files(&installed_model_dir(models_dir, spec), &spec.files) }
 fn adapter_path(models_dir: &Path, spec: &AdapterSpec) -> PathBuf { models_dir.join(&spec.id).join(&spec.file.path) }
 pub fn inspect_adapter_on_disk(models_dir: &Path, spec: AdapterSpec) -> AdapterStatus { let path = adapter_path(models_dir, &spec);
@@ -234,6 +269,14 @@ fn model_download_lock(target_dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
         set_owner_only_file_permissions(&part_path)?;
         #[cfg(windows)] if dest.exists() { let _ = fs::remove_file(&dest); } fs::rename(&part_path, &dest)?; let _ = fs::remove_file(&ckpt_path);
         completed_bytes = completed_bytes.saturating_add(downloaded); } Ok(()) }
+/// Downloads pinned model files and mints a trusted `VerifiedInstallReceipt` only after every file
+/// is finalized and verified on disk.
+#[allow(clippy::too_many_arguments)] pub async fn download_files_verified_with_cancel<F: FnMut(ModelDownloadProgress)>(
+    models_dir: &Path, id: &str, files: &[ModelFileSpec], base_url: &str, reuse_roots: &[PathBuf], parallel_threshold: u64, cancel: Option<Arc<AtomicBool>>, progress_cb: F,
+) -> Result<VerifiedInstallReceipt, ModelError> {
+    download_files_with_cancel(models_dir, id, files, base_url, reuse_roots, parallel_threshold, cancel, progress_cb).await?;
+    verify_and_mint_install_receipt(id, &models_dir.join(id), files)
+}
 async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(models_dir: &Path, id: &str, files: &[ModelFileSpec], base_url: &str, reuse_roots: &[PathBuf], progress_cb: F,
 ) -> Result<(), ModelError> { download_files_with_cancel(models_dir, id, files, base_url, reuse_roots, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, None, progress_cb,).await }
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct SegmentCheckpoint { start: u64, end: u64, completed: u64 }
@@ -330,17 +373,38 @@ pub fn local_weight_search_roots(models_dir: &Path) -> Vec<PathBuf> { let mut ro
     roots.push(models_dir.to_path_buf()); roots } const REUSE_WALK_LIMIT: usize = 4_000;
 async fn reuse_local_copy(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool { let (file, dest, roots) = (file.clone(), dest.to_path_buf(), roots.to_vec());
     tokio::task::spawn_blocking(move || copy_verified_local_file(&file, &dest, &roots)).await.unwrap_or(false) }
-/// Public synchronous helper reusing a verified local cached weight file via zero-copy `hard_link`
-/// (falling back to `fs::copy` across filesystems).
+/// Public synchronous helper reusing a verified local cached weight file via isolated CoW clone
+/// (`clonefile` / `FICLONE`) or full copy, followed by destination SHA-256 verification.
+/// Never hard-links from external writable caches so external mutations cannot tamper with Cloak's copy.
 pub fn reuse_cached_model_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool { copy_verified_local_file(file, dest, roots) }
+fn clone_or_copy_isolated(src: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString; use std::os::unix::ffi::OsStrExt;
+        unsafe extern "C" { fn clonefile(src: *const libc::c_char, dst: *const libc::c_char, flags: u32) -> libc::c_int; }
+        if let (Ok(cs), Ok(cd)) = (CString::new(src.as_os_str().as_bytes()), CString::new(dst.as_os_str().as_bytes()))
+            && unsafe { clonefile(cs.as_ptr(), cd.as_ptr(), 0) } == 0
+        { return Ok(()); }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        const FICLONE: libc::c_ulong = 0x4004_9409;
+        if let (Ok(sf), Ok(df)) = (File::open(src), OpenOptions::new().write(true).create_new(true).open(dst)) {
+            if unsafe { libc::ioctl(df.as_raw_fd(), FICLONE as _, sf.as_raw_fd()) } == 0 { return Ok(()); }
+            let _ = fs::remove_file(dst);
+        }
+    }
+    fs::copy(src, dst).map(|_| ())
+}
 fn copy_verified_local_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool { if file.size == 0 { return false; }
     let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else { return false }; let _ = make_owner_only_dir(parent);
     for candidate in find_reuse_candidates(file, roots, dest) { if !verify_file_sha256(&candidate, &file.sha256, file.size).unwrap_or(false) { continue; }
         let temp = parent.join(format!(".{}.{}.clone", name.to_string_lossy(), uuid::Uuid::new_v4()));
-        // Prefer zero-copy same-FS hard_link (single hash pass), falling back to verified fs::copy.
-        if fs::hard_link(&candidate, &temp).is_ok() { if fs::rename(&temp, dest).is_ok() { return true; } let _ = fs::remove_file(&temp); }
-        if fs::copy(&candidate, &temp).is_ok() && set_owner_only_file_permissions(&temp).is_ok()
-            && verify_file_sha256(&temp, &file.sha256, file.size).unwrap_or(false) && fs::rename(&temp, dest).is_ok() { return true; } let _ = fs::remove_file(&temp); } false }
+        // Always isolate into a distinct inode (CoW clone or copy) and verify SHA-256 on the destination.
+        if clone_or_copy_isolated(&candidate, &temp).is_ok() && set_owner_only_file_permissions(&temp).is_ok()
+            && verify_file_sha256(&temp, &file.sha256, file.size).unwrap_or(false) && fs::rename(&temp, dest).is_ok() { return true; }
+        let _ = fs::remove_file(&temp); } false }
 fn find_reuse_candidates(file: &ModelFileSpec, roots: &[PathBuf], dest: &Path) -> Vec<PathBuf> { let hash_name = file.sha256.trim().to_ascii_lowercase();
     let blob_name = format!("sha256-{hash_name}"); let own_name = Path::new(&file.path).file_name(); let is_candidate = |p: &Path| {
         p != dest && fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file() && m.len() == file.size) }; let mut found = Vec::new(); for root in roots {
@@ -501,7 +565,7 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
     async fn download_verifies_sha256_atomically_and_fails_closed_on_mismatch() { let payload = b"cloak-gguf-test-weights-payload-v0.6.4".to_vec();
         let expected_sha = hex::encode(Sha256::digest(&payload)); let base_url = spawn_mock_file_server(payload.clone()).await; let spec = CatalogModelSpec {
             id: "test-model-gguf".into(), manifest_name: "test-model-gguf".into(), display_name: "Test Model".into(),
-            role: ModelRole::Everyday, role_title: "Everyday".into(), summary: "test".into(), repo: "regent/test".into(), revision: "deadbeef".into(), license: "apache-2.0".into(),
+            role: ModelRole::Everyday, role_title: "Everyday".into(), summary: "test".into(), repo: "regent/test".into(), revision: "deadbeef".into(), license: "apache-2.0".into(), declared_license: Some("apache-2.0".into()),
             engine: "llama.cpp".into(), is_gguf: true, has_mmproj: false, total_bytes: payload.len() as u64,
             memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None, min_engine_build: None, drafters: Vec::new(), files: vec![ModelFileSpec {
                 path: "weights.gguf".into(), remote_path: "weights.gguf".into(), source_repo: "regent/test".into(), source_revision: "deadbeef".into(),
@@ -572,7 +636,7 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
         let rebuilt = load_or_init_checkpoint(&bad_part, &bad_ckpt, &file).unwrap();
         assert!(is_valid_checkpoint_bounds(&rebuilt) && rebuilt.segments[0].start == 0);
         // Paused preallocated parallel .part reads .part.json segment sum (incl. 0 with has_partials), sequential falls back to file len.
-        let pspec = CatalogModelSpec { id: "paused-par".into(), manifest_name: "paused-par".into(), display_name: "Paused".into(), role: ModelRole::Everyday, role_title: "Everyday".into(), summary: "".into(), repo: "r/t".into(), revision: "1".into(), license: "mit".into(), engine: "llama.cpp".into(), is_gguf: true, has_mmproj: false, total_bytes: file.size, memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None, min_engine_build: None, drafters: Vec::new(), files: vec![file.clone()] };
+        let pspec = CatalogModelSpec { id: "paused-par".into(), manifest_name: "paused-par".into(), display_name: "Paused".into(), role: ModelRole::Everyday, role_title: "Everyday".into(), summary: "".into(), repo: "r/t".into(), revision: "1".into(), license: "mit".into(), declared_license: Some("mit".into()), engine: "llama.cpp".into(), is_gguf: true, has_mmproj: false, total_bytes: file.size, memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None, min_engine_build: None, drafters: Vec::new(), files: vec![file.clone()] };
         let pdir = dir.path().join("paused-par"); fs::create_dir_all(&pdir).unwrap();
         let ppart = pdir.join("weights.gguf.part"); let pckpt = checkpoint_file_path(&ppart);
         File::create(&ppart).unwrap().set_len(file.size).unwrap();
@@ -587,7 +651,7 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
             size: 4, sha256: "a".repeat(64), }; let make_spec = |id: &str| CatalogModelSpec {
             id: id.into(), manifest_name: id.into(), display_name: id.into(), role: ModelRole::Everyday,
             role_title: "Everyday".into(), summary: "".into(), repo: "r/t".into(), revision: "1".into(),
-            license: "mit".into(), engine: "llama.cpp".into(), is_gguf: true, has_mmproj: true, total_bytes: 8, memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None,
+            license: "mit".into(), declared_license: Some("mit".into()), engine: "llama.cpp".into(), is_gguf: true, has_mmproj: true, total_bytes: 8, memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None,
             min_engine_build: None, drafters: Vec::new(), files: vec![file.clone(), shared_mmproj.clone()], }; let cat = vec![make_spec("quant-a"), make_spec("quant-b")];
         for id in ["quant-a", "quant-b"] { fs::create_dir_all(dir.path().join(id)).unwrap(); fs::write(dir.path().join(id).join("weights.gguf"), b"w").unwrap();
             fs::write(dir.path().join(id).join("mmproj-f16.gguf"), b"m").unwrap(); } let outcome = delete_model_preserving_shared_sidecars(dir.path(), "quant-a", &cat).unwrap();
@@ -596,4 +660,32 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
         // models.user.toml parser + diagnostics.
         let rep = parse_user_model_overrides_toml(
             "[models.redcat-artex]\ngguf_path = \"/models/RedCat-ARTEX.gguf\"\nctx_size = 16384\ntemp = 0.6\ncache_type_k = \"q8_0\"\nmoe_resident_ratio = 0.75\npinned = true\nbogus_key = 123\n"
-        ); assert_eq!(rep.overrides.len(), 1); assert_eq!(rep.overrides[0].ctx_size, Some(16384)); assert!(rep.overrides[0].pinned); assert_eq!(rep.diagnostics.len(), 1); } }
+        ); assert_eq!(rep.overrides.len(), 1); assert_eq!(rep.overrides[0].ctx_size, Some(16384)); assert!(rep.overrides[0].pinned); assert_eq!(rep.diagnostics.len(), 1); }
+    #[test]
+    fn missing_license_is_never_defaulted_and_cache_reuse_isolates_external_mutations_and_mints_receipt() {
+        assert_eq!(raw_declared_license(None), None);
+        assert_eq!(raw_declared_license(Some("  ")), None);
+        assert_eq!(raw_declared_license(Some("apache-2.0")), Some("apache-2.0".into()));
+        // External cache reuse must NOT share a mutable inode with the external cache.
+        let tmp = tempfile::tempdir().unwrap();
+        let ext_cache = tmp.path().join("ext-cache"); let models_dir = tmp.path().join("models");
+        fs::create_dir_all(&ext_cache).unwrap(); fs::create_dir_all(models_dir.join("demo")).unwrap();
+        let payload = b"isolated-weight-payload-0123456789abcdef".to_vec();
+        let sha = hex::encode(Sha256::digest(&payload));
+        let ext_file = ext_cache.join(&sha); fs::write(&ext_file, &payload).unwrap();
+        let spec = ModelFileSpec { path: "w.gguf".into(), remote_path: "w.gguf".into(), source_repo: "r/t".into(), source_revision: "1".into(), size: payload.len() as u64, sha256: sha.clone() };
+        let dest = models_dir.join("demo/w.gguf");
+        assert!(reuse_cached_model_file(&spec, &dest, std::slice::from_ref(&ext_cache)));
+        // Mutating the external cache file MUST NOT alter Cloak's committed destination file.
+        fs::write(&ext_file, vec![0xFFu8; payload.len()]).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), payload);
+        let rcpt = verify_and_mint_install_receipt("demo", &models_dir.join("demo"), std::slice::from_ref(&spec)).unwrap();
+        assert_eq!(rcpt.files.len(), 1); assert_eq!(rcpt.total_bytes, payload.len() as u64);
+        assert!(verify_and_mint_install_receipt("demo", &models_dir.join("demo"), &[]).is_err());
+        #[cfg(unix)]
+        {
+            let link_dir = models_dir.join("sym-test"); fs::create_dir_all(&link_dir).unwrap();
+            std::os::unix::fs::symlink(&dest, link_dir.join("w.gguf")).unwrap();
+            assert!(matches!(verify_and_mint_install_receipt("sym-test", &link_dir, std::slice::from_ref(&spec)), Err(ModelError::UnsafePath(_))));
+        }
+    } }
