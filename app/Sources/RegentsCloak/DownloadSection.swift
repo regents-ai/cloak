@@ -76,7 +76,8 @@ struct DownloadSection: View {
     static func status(_ state: ModelDownload.State) -> String {
         switch state {
         case .downloading: "Downloading"; case .waitingForNetwork: "No network"; case .retrying: "Trying again"
-        case .stopped(.mismatch), .stopped(.failed): "Stopped"; case .stopped(.paused), .stopped(nil), .installed: "Paused"
+        case .stopped(.mismatch): "File mismatch"; case .stopped(.failed): "Failed"
+        case .stopped(.paused), .stopped(nil): "Paused"; case .installed: "Installed"
         }
     }
 
@@ -88,23 +89,21 @@ struct DownloadSection: View {
     }
 
     static func progress(_ download: ModelDownload) -> String {
-        let (scale, unit, digits) = download.total >= 1_000_000_000 ? (1e9, "GB", 1) : (1e6, "MB", 0)
-        let amount = { (bytes: Int) in (Double(bytes) / scale).formatted(.number.precision(.fractionLength(digits))) }
-        let progress = (download.total >= 1_000_000_000 && download.done > 0 && download.done < 100_000_000)
-            ? "\(Self.text(download.done)) of \(amount(download.total)) GB"
-            : "\(amount(download.done)) of \(amount(download.total)) \(unit)"
-        guard download.state == .downloading, let speed = download.bytesPerSecond, let seconds = download.secondsLeft else { return progress }
+        if download.total <= 0 { return Self.text(download.done) }
+        let progress = "\(Self.text(download.done)) of \(Self.text(download.total))"
+        guard download.state == .downloading, let speed = download.bytesPerSecond, speed > 0, let seconds = download.secondsLeft, seconds.isFinite, seconds > 0 else { return progress }
         return "\(progress) · \(Self.speed(speed)) · \(timeLeft(seconds)) left"
     }
 
     private static func speed(_ bytesPerSecond: Double) -> String {
+        if bytesPerSecond < 100_000 { return "\(Self.text(Int(bytesPerSecond.rounded(.up))))/s" }
         let mb = bytesPerSecond / 1e6
         return "\(mb.formatted(.number.precision(.fractionLength(mb < 1 ? 1 : 0)))) MB/s"
     }
 
     private static func timeLeft(_ seconds: Double) -> String {
         let rounded = seconds >= 60 ? (seconds / 60).rounded(.up) * 60 : max(seconds.rounded(.up), 1)
-        return Duration.seconds(rounded).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
+        return Duration.seconds(rounded).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
     }
 
     static func note(_ download: ModelDownload) -> String? {

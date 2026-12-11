@@ -134,9 +134,27 @@ struct WaitingQuestionCard: View {
     var body: some View {
         Card {
             Pane(title: "Original", count: nil, mark: .removed) { TextBox(text: .constant(text), label: "Original", editable: false) }
-            HStack(spacing: 8) {
-                StatusPill("Waiting", .working).tip("Asked when the download finishes.")
-                Spacer(minLength: 0); Button("Cancel") { chat.cancelWaitingQuestion() }
+            if let download = chat.waitingQuestion?.download {
+                let status = download.stateWord
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Waiting for \(download.model.label)").font(.callout.weight(.medium))
+                    Spacer(minLength: 0)
+                    StatusPill(status.text, status.tone).fixedSize()
+                }
+                ModelProgress(download: download)
+                ModelSources(download: download)
+                if !download.isUnderWay, let block = download.blocked {
+                    Text(DownloadSection.text(block)).font(.caption)
+                }
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    if download.isUnderWay { Button("Pause") { download.pause() } }
+                    else if download.state == .stopped(.paused) {
+                        Button("Resume") { download.start() }.disabled(download.blocked != nil)
+                    }
+                    Button("Cancel Question") { chat.cancelWaitingQuestion() }
+                        .tip("Return the question to your draft without stopping the download.")
+                }
             }
         }
     }

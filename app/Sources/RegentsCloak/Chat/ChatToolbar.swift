@@ -151,7 +151,7 @@ struct TitlebarModePill: View {
             if let id = LocalModelCatalog.recommended(for: role, memoryGiB: hw.memoryGiB, chipTier: tier, chipGeneration: hw.generation)?.builtInModelName,
                let dl = chatDls.first(where: { $0.model.name == id }), seen.insert(id).inserted { ordered.append(dl) }
         }
-        for dl in chatDls where (dl.state == .installed || dl.isUnderWay || dl.model.name == activeName) && seen.insert(dl.model.name).inserted { ordered.append(dl) }
+        for dl in chatDls where (dl.state == .installed || dl.hasTransfer || dl.model.name == activeName) && seen.insert(dl.model.name).inserted { ordered.append(dl) }
         return ordered.isEmpty ? chatDls : ordered
     }
 
@@ -172,11 +172,12 @@ struct TitlebarModePill: View {
         let selected = kind == .llama && chat.settings.externalLocalSelection == nil && chat.answerDownload?.model.name == dl.model.name
         let rec = LocalModelCatalog.builtInRecord(for: dl.model.name)
         let note = ([rec?.highlightBadge, rec?.capabilities.images == true ? "Vision" : nil, rec?.capabilities.tools == true ? "Tools" : nil]).compactMap(\.self).joined(separator: " · ")
-        return LocalModelPickerRow(download: dl, pinned: pinned, subtitle: note, selected: selected, availDiskText: availDiskText) {
+        let status = dl.chatStatus(chat.supervisor, unfiltered: chat.settings.unfilteredLocal)
+        return LocalModelPickerRow(download: dl, pinned: pinned, subtitle: note, status: status, selected: selected, availDiskText: availDiskText) {
             chat.settings.selectExternalLocal(nil); chat.settings.answerModel = dl.model.name
             if kind != .llama { chat.selectMode(.llama, inPopout: isPopout) }
             chat.showingModelPicker = false
-            if dl.state != .installed && !dl.isUnderWay { dl.start() }
+            if dl.state == .stopped(nil) && !dl.hasTransfer { dl.start() }
         }
     }
 
@@ -697,34 +698,44 @@ private struct CloudProviderPickerRow: View {
 }
 
 private struct LocalModelPickerRow: View {
-    let download: ModelDownload; let pinned: Bool; let subtitle: String; let selected: Bool; let availDiskText: String; let select: () -> Void
+    let download: ModelDownload; let pinned: Bool; let subtitle: String; let status: (text: String, tone: Tone)
+    let selected: Bool; let availDiskText: String; let select: () -> Void
     @State private var hovering = false
     @ScaledMetric(relativeTo: .caption) private var symbolSide: CGFloat = 16
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Button(action: select) {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: pinned ? "pin.fill" : "laptopcomputer").font(.caption).foregroundStyle(Chat.Kind.llama.tint).frame(width: symbolSide, height: symbolSide).padding(.top, 2).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(download.model.label).font(.callout.weight(selected ? .semibold : .medium)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.8)
-                        if !subtitle.isEmpty { Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 8) {
+                Button(action: select) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: pinned ? "pin.fill" : "laptopcomputer").font(.caption).foregroundStyle(Chat.Kind.llama.tint).frame(width: symbolSide, height: symbolSide).padding(.top, 2).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(download.model.label).font(.callout.weight(selected ? .semibold : .medium))
+                            if !subtitle.isEmpty { Text(subtitle).font(.caption2).foregroundStyle(.secondary) }
+                        }.multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                    }.contentShape(.rect)
+                }.buttonStyle(.plain)
+                if selected { Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true) }
+                if download.state == .installed { StatusPill(status.text, status.tone).fixedSize() }
+            }
+            if download.state != .installed {
+                HStack {
+                    if download.hasTransfer { StatusPill(status.text, status.tone) }
+                    else {
+                        let size = DownloadSection.text(download.total)
+                        Text(availDiskText.isEmpty ? size : "\(size) · \(availDiskText) available")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 4)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            if download.state == .installed {
-                if selected { Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor).accessibilityHidden(true) }
-            } else if download.isUnderWay {
-                Text(DownloadSection.progress(download)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                Button("Pause") { download.pause() }.controlSize(.mini)
-            } else {
-                if hovering && download.total > 0 {
-                    Text(availDiskText.isEmpty ? DownloadSection.text(download.total) : "\(DownloadSection.text(download.total)), \(availDiskText) Avail.")
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Button(download.hasPartials ? "Resume" : "Download") { download.start() }
-                    .controlSize(.mini).buttonStyle(.bordered).disabled(download.blocked != nil)
+                    if download.isUnderWay { Button("Pause") { download.pause() } }
+                    else { Button(download.resumeTitle) { download.start() }.disabled(download.blocked != nil) }
+                }.controlSize(.small)
+                if download.hasTransfer { ModelProgress(download: download) }
+                if !download.isUnderWay, let block = download.blocked {
+                    Text(DownloadSection.text(block)).font(.caption)
+                } else if let note = DownloadSection.note(download) { Text(note).font(.caption) }
+                ModelSources(download: download)
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
@@ -736,7 +747,7 @@ private struct LocalModelPickerRow: View {
 
 struct RoutePickerRow: View {
     let symbol: String; let tint: Color; var providerLogo: SettingsView.CloudProviderTab? = nil; let title, subtitle: String; let selected: Bool
-    var state: (text: String, tone: Tone)?; let action: () -> Void
+    var state: (text: String, tone: Tone)?; var titleLineLimit: Int? = 1; let action: () -> Void
     @State private var hovering = false
     @ScaledMetric(relativeTo: .caption) private var symbolSide: CGFloat = 16
 
@@ -749,7 +760,7 @@ struct RoutePickerRow: View {
                     Image(systemName: symbol).font(.caption).foregroundStyle(tint).frame(width: symbolSide, height: symbolSide).padding(.top, 2).accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.callout.weight(selected ? .semibold : .medium)).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail)
+                    Text(title).font(.callout.weight(selected ? .semibold : .medium)).foregroundStyle(.primary).lineLimit(titleLineLimit).multilineTextAlignment(.leading)
                     if !subtitle.isEmpty { Text(subtitle).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
                 Spacer(minLength: 4)

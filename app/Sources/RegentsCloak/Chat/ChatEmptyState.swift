@@ -46,8 +46,11 @@ struct EmptyChat: View {
                 mode: mode, providerLogo: CloudProviderLogo.forChat(kind: mode, providerName: chat.activeProviderName(for: mode, conversation: conversation)),
                 model: model(needed: needed), servedByAnotherApp: mode == .llama && chat.settings.externalLocalSelection != nil,
                 status: status.text, tone: status.tone)
-            if let needed { LocalOnboardingCard(chat: chat, download: needed, showLlamaSettings: showLlamaSettings).transition(.opacity) }
-            else if let requirement {
+            if let needed {
+                if chat.waitingQuestion?.conversation != conversation.id {
+                    LocalOnboardingCard(chat: chat, download: needed, showLlamaSettings: showLlamaSettings).transition(.opacity)
+                }
+            } else if let requirement {
                 ModeSetupCard(requirement: requirement, openFunds: { chat.showingWallet = true }, openNearSettings: showNearSettings, openLocalModels: showLlamaSettings)
             } else if !agent { StarterChips(chat: chat, mode: mode) }
             if let better { BetterModelCard(chat: chat, download: better).transition(.opacity) }
@@ -69,7 +72,12 @@ struct EmptyChat: View {
 
     private func status(needed: ModelDownload?, requirement: ModeSetupRequirement?) -> (text: String, tone: Tone) {
         if mode == .llama {
-            guard let needed else { return ("Ready", .ready) }
+            guard let needed else {
+                if chat.settings.externalLocalSelection == nil, let model = chat.answerDownload {
+                    return model.chatStatus(chat.supervisor, unfiltered: chat.settings.unfilteredLocal)
+                }
+                return ("Ready", .ready)
+            }
             guard needed.fits else { return ("Too large", .blocked) }
             return needed.state == .installed ? ("Not chosen", .off) : needed.stateWord
         }
@@ -103,14 +111,14 @@ private struct LocalOnboardingCard: View {
         .padding(.top, 8).animation(reduceMotion ? nil : Motion.settle, value: download.isUnderWay).animation(reduceMotion ? nil : Motion.settle, value: line)
         .task { await Notifier.shared.refresh() }
         .confirmationDialog("Cancel download", isPresented: $confirmingCancel) {
-            Button("Cancel Download", role: .destructive) { download.cancel() }; Button("Keep Downloading", role: .cancel) {}
-        } message: { Text("What has downloaded so far is deleted from this Mac.") }
+            Button("Cancel Download", role: .destructive) { download.cancel() }; Button("Keep Files", role: .cancel) {}
+        } message: { Text("Cloak discards partial files and keeps completed files.") }
     }
 
     private var downloadRows: some View {
         let isRecommended = download.model.name == chat.recommendedLocalDownload.model.name
-        let alternatives = (!download.isUnderWay && download.done == 0 && download.state != .installed)
-            ? chat.recommendedLocalDownloads.filter { $0.model.name != download.model.name && $0.fits && $0.state != .installed }
+        let alternatives = (download.state == .stopped(nil) && !download.hasPartials && download.done == 0)
+            ? chat.recommendedLocalDownloads.filter { $0 !== download && $0.fits && $0.state != .installed && !$0.isUnderWay }
             : []
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -130,13 +138,11 @@ private struct LocalOnboardingCard: View {
                     }
                 }
             }
-            if download.isUnderWay || ((download.done > 0 || download.state == .stopped(.paused)) && download.state != .installed) {
+            if download.total > 0 && (download.isUnderWay || (download.hasPartials || download.done > 0) && download.state != .installed) {
                 ProgressView(value: Double(download.done), total: Double(max(download.total, 1)))
                     .accessibilityLabel("Downloading \(download.model.label)").accessibilityValue(DownloadSection.progress(download)).transition(.opacity)
             }
-            if download.state != .installed, let url = download.model.files.first?.url ?? download.model.repositoryURL {
-                DownloadSourceLink(url: url)
-            }
+            if download.state != .installed { ModelSources(download: download) }
             if let note = DownloadSection.note(download) {
                 Label(note, systemImage: "exclamationmark.circle.fill").symbolRenderingMode(.multicolor).font(.callout).foregroundStyle(.secondary)
             } else if !download.isUnderWay, download.state != .installed, let block = download.blocked {
@@ -150,8 +156,8 @@ private struct LocalOnboardingCard: View {
                         else if Notifier.shared.permission == .allowed { StatusPill("Will notify", .ready) }
                     }
                 } else {
-                    Button(download.state == .installed ? "Use" : download.done > 0 ? "Continue" : "Download") { chat.downloadNeededLocalModel() }.buttonStyle(.cloakProminent).disabled(download.blocked != nil)
-                    if download.hasPartials { Button("Cancel") { confirmingCancel = true } }
+                    Button(download.state == .installed ? "Use" : download.resumeTitle) { chat.downloadNeededLocalModel() }.buttonStyle(.cloakProminent).disabled(download.state != .installed && download.blocked != nil)
+                    if download.hasPartials || download.state == .stopped(.paused) { Button("Cancel") { confirmingCancel = true } }
                     Spacer(minLength: 0)
                     Button("More Models…") { showLlamaSettings() }.buttonStyle(.link).font(.callout)
                 }
@@ -163,9 +169,10 @@ private struct LocalOnboardingCard: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(alt.model.label).font(.callout.weight(.semibold))
                             Text("Also recommended · \(DownloadSection.text(alt.total))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            ModelSources(download: alt)
                         }
                         Spacer(minLength: 8)
-                        Button(alt.done > 0 ? "Continue" : "Download") {
+                        Button(alt.resumeTitle) {
                             chat.chooseLocalModel(alt)
                             alt.start()
                         }
@@ -178,7 +185,7 @@ private struct LocalOnboardingCard: View {
 
     private var line: String {
         if download.state == .installed { return "\(DownloadSection.text(download.total)) · already on this Mac" }
-        guard download.isUnderWay || download.done > 0 || download.state == .stopped(.paused) else {
+        guard download.isUnderWay || download.done > 0 || download.hasPartials || download.state == .stopped(.paused) else {
             return "\(DownloadSection.text(download.total)) download for \(MacHardwareProfile.current.summaryBadge), then it works offline."
         }
         let progress = DownloadSection.progress(download)
@@ -235,16 +242,14 @@ private struct BetterModelCard: View {
                 Spacer(minLength: 8)
                 if installed { Button("Switch") { chat.chooseLocalModel(download) }.buttonStyle(.cloakProminent) }
                 else if download.isUnderWay { Button("Pause") { download.pause() } }
-                else { Button(download.done > 0 ? "Continue" : "Download") { download.start() }.disabled(download.blocked != nil) }
+                else { Button(download.resumeTitle) { download.start() }.disabled(download.blocked != nil) }
                 CloseXButton { chat.settings.betterModelOfferClosed = true }
             }
             if download.isUnderWay {
                 ProgressView(value: Double(download.done), total: Double(max(download.total, 1)))
                     .accessibilityLabel("Downloading \(download.model.label)").accessibilityValue(DownloadSection.progress(download)).transition(.opacity)
             }
-            if !installed, let url = download.model.files.first?.url ?? download.model.repositoryURL {
-                DownloadSourceLink(url: url)
-            }
+            if !installed { ModelSources(download: download) }
             if let note = DownloadSection.note(download) {
                 Label(note, systemImage: "exclamationmark.circle.fill").symbolRenderingMode(.multicolor).font(.callout).foregroundStyle(.secondary)
             } else if !installed, !download.isUnderWay, let block = download.blocked {

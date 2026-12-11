@@ -228,6 +228,10 @@ public final class Supervisor {
         }
     }
 
+    public func isLocalModelLoading(_ model: Manifest.Model, lora: Manifest.Model.Adapter? = nil) -> Bool {
+        localWorker == .loading && local?.model == model.name && local?.lora == lora?.name
+    }
+
     public func isLocalModelWarm(_ model: Manifest.Model, lora: Manifest.Model.Adapter? = nil) -> Bool {
         if phase == .running && model.name == manifest.model && lora == nil { return !resting && stack.worker != nil }
         guard let local, local.model == model.name, local.lora == lora?.name, case .up = localWorker else { return false }

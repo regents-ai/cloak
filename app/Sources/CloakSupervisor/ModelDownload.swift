@@ -168,7 +168,8 @@ public final class ModelDownload {
 
     private func download() async {
         defer {
-            if state == .downloading || (state != .waitingForNetwork && isUnderWay) {
+            // A pause can already have been followed by a new start.
+            if !Task.isCancelled && isUnderWay && state != .waitingForNetwork {
                 state = .stopped(nil)
             }
         }
@@ -203,7 +204,6 @@ public final class ModelDownload {
                     failures += 1; state = .downloading
                 }
             } catch is CancellationError {
-                if state == .downloading { state = .stopped(nil) }
                 return
             } catch {
                 guard !Task.isCancelled else { return }; read()

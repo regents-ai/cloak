@@ -23,11 +23,11 @@ extension Chat {
 
     private enum WaitOutcome: Sendable { case waiting, ready, stopped }
 
-    private var waitOutcome: WaitOutcome {
+    private func waitOutcome(adapter: String?) -> WaitOutcome {
         guard let waiting = waitingQuestion,
               let conversation = conversations.first(where: { $0.id == waiting.conversation }),
               kind(of: conversation) == .llama, settings.externalLocalSelection == nil,
-              answerDownload === waiting.download else { return .stopped }
+              answerDownload === waiting.download, activeUnfilteredLora?.name == adapter else { return .stopped }
         if llamaBlock == nil { return .ready }
         switch waiting.download.state {
         case .downloading, .waitingForNetwork, .retrying, .stopped(.paused): return .waiting
@@ -37,10 +37,11 @@ extension Chat {
 
     func followWaitingQuestion() {
         waitingWatch?.cancel()
+        let adapter = activeUnfilteredLora?.name
         waitingWatch = Task {
-            for await outcome in Observations({ self.waitOutcome }) {
+            for await _ in Observations({ self.waitOutcome(adapter: adapter) }) {
                 guard !Task.isCancelled, let waiting = waitingQuestion else { return }
-                switch outcome {
+                switch waitOutcome(adapter: adapter) {
                 case .waiting: continue
                 case .ready:
                     dropWaitingQuestion()

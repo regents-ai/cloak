@@ -40,6 +40,7 @@ extension AppDelegate {
         }
         logger.notice("opened \(Launch.manifest.release, privacy: .public) (\(Launch.manifest.build, privacy: .public))")
         door.setPaused(AppSettings.standard.doorPaused)
+        menuBarIndicator.modelDownloads = downloads.filter { !$0.rewords }
         menu = StatusMenu(
             supervisor: supervisor, download: download, settings: .standard, door: door, indicator: menuBarIndicator,
             updateAvailability: updates.availability,
@@ -315,13 +316,20 @@ extension AppDelegate {
 
     private func noticeFinishedDownloads() {
         Task { [unowned self] in
-            var wasUnderWay: Set<String> = []
-            for await underWay in Observations({ Set(self.downloads.filter(\.isUnderWay).map(\.model.name)) }) {
-                for download in downloads where wasUnderWay.contains(download.model.name) && download.state == .installed {
+            var previous = downloads.map(\.state)
+            for await states in Observations({ self.downloads.map(\.state) }) {
+                for (download, old) in zip(downloads, previous) where old != download.state {
+                    let name = download.model.name
+                    if download.state != .installed {
+                        menuBarIndicator.finishedModels.remove(name)
+                        continue
+                    }
+                    if !download.rewords { menuBarIndicator.finishedModels.insert(name) }
+                    if case .stopped = old { continue }
                     guard AppSettings.standard.shouldNotify(.download), !isChatWindowVisibleAndKey else { continue }
-                    Notifier.shared.post(id: "sh.regents.cloak.ready.\(download.model.name)", title: "\(download.model.label) is ready.", category: .download)
+                    Notifier.shared.post(id: "sh.regents.cloak.ready.\(download.model.name)", title: "\(download.model.label) installed.", category: .download)
                 }
-                wasUnderWay = underWay
+                previous = states
             }
         }
     }

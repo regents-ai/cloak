@@ -9,7 +9,19 @@ import CloakSupervisor
 import Observation
 
 @MainActor @Observable
-final class MenuBarIndicator { var hasUnreadAnswer = false; var isDarkbloomServing = false }
+final class MenuBarIndicator {
+    var hasUnreadAnswer = false
+    var isDarkbloomServing = false
+    var modelDownloads: [ModelDownload] = []
+    var finishedModels: Set<String> = []
+
+    var modelTransfer: ModelTransfer? { ModelTransfer(downloads: modelDownloads, finished: finishedModels) }
+
+    func showDownloads() {
+        finishedModels.removeAll()
+        AppDelegate.current?.openLocalModels()
+    }
+}
 
 /// Presentation shared by the expanded panel and the macOS 26 status menu.
 struct PinnedAppCloud {
@@ -39,6 +51,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private struct Watched: Equatable {
         var phase: Phase; var startStep: Supervisor.StartStep?; var resting: Bool; var download: ModelDownload.State
         var nearTor: Bool; var securityProfile: SecurityProfile; var doorPaused: Bool; var unread: Bool; var darkbloomServing: Bool
+        var transfer: String?; var loading: String?; var loaded: Supervisor.LoadedLocalModel?
     }
 
     init(
@@ -89,7 +102,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         Task { for await vis in Observations({ settings.appIconVisibility }) { self.item.isVisible = vis != .dockOnly } }
         Task {
             for await watched in Observations({
-                Watched(phase: supervisor.phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download.state, nearTor: settings.nearTor, securityProfile: settings.securityProfile, doorPaused: settings.doorPaused, unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isDarkbloomServing)
+                Watched(phase: supervisor.phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download.state, nearTor: settings.nearTor, securityProfile: settings.securityProfile, doorPaused: settings.doorPaused, unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isDarkbloomServing,
+                        transfer: indicator.modelTransfer?.title, loading: supervisor.loadingLocalModel, loaded: supervisor.loadedLocalModel)
             }) {
                 self.syncBloomAnimation(serving: watched.darkbloomServing); self.renderIcon(); if open { rebuild() }
             }
@@ -166,7 +180,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let phase = supervisor.phase, shown = MenuHeader(phase: phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download), status = CloakMenuStatus.resolve(menuStatusSnapshot())
         let doorStatus = settings.doorPaused ? "Paused" : (door.state == .open ? "On" : status.title)
         let doorItem = NSMenuItem(title: "Cloak Incognito · \(doorStatus)", action: nil, keyEquivalent: ""), endpointsMenu = NSMenu()
-        let modelStatus = supervisor.loadedLocalModel.map { "\($0.label) · Ready" } ?? supervisor.loadingLocalModel.map { "\($0) · Loading" } ?? "Off"
+        let modelStatus = supervisor.loadingLocalModel.map { "\($0) · Loading" } ?? supervisor.loadedLocalModel.map { "\($0.label) · Ready" } ?? "Off"
         let modelItem = NSMenuItem(title: "Model · \(modelStatus)", action: nil, keyEquivalent: ""); modelItem.isEnabled = false
         endpointsMenu.addItem(Action(door.address, symbol: "doc.on.doc") { [door] in Clipboard.copy(door.address) })
         endpointsMenu.addItem(Action(door.baseURL, symbol: "doc.on.doc") { [door] in Clipboard.copy(door.baseURL) })
@@ -174,6 +188,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         endpointsMenu.addItem(.separator())
         endpointsMenu.addItem(Action(settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps", symbol: settings.doorPaused ? "play.circle" : "pause.circle") { [settings] in settings.doorPaused.toggle() })
         doorItem.submenu = endpointsMenu; menu.removeAllItems(); menu.addItem(doorItem); menu.addItem(modelItem)
+        if let transfer = indicator.modelTransfer {
+            menu.addItem(Action(transfer.title, symbol: "arrow.down.circle", run: indicator.showDownloads))
+        }
         if phase.state == .needsAttention { headerView.show(shown); menu.addItem(header) }
         menu.addItem(.separator())
         menu.addItem(Action("Cloak \(supervisor.manifest.release) · Port \(door.port)", symbol: "doc.on.doc") { [supervisor, door] in Clipboard.copy("Cloak \(supervisor.manifest.release)\nOpenAI: \(door.address)\nAnthropic: \(door.baseURL)\nContext MCP: \(door.contextMCPURL)") })

@@ -190,10 +190,16 @@ struct ChatProviderModelPicker: View {
         let models = chat.downloads.filter { !$0.rewords && $0.fits }
         if models.isEmpty { status("No built-in chat models fit this Mac.") }
         ForEach(models, id: \.model.name) { download in
-            row(download.model.label, detail: "", state: download.stateWord, selected: chat.answerDownload?.model.name == download.model.name) {
-                chat.settings.answerModel = download.model.name
+            let installed = download.state == .installed
+            let selected = chat.answerDownload === download
+            let status = download.chatStatus(chat.supervisor, unfiltered: chat.settings.unfilteredLocal)
+            RoutePickerRow(symbol: kind.symbol, tint: kind.tint, title: download.model.label,
+                           subtitle: installed ? "" : "Manage in Local Models", selected: selected, state: status, titleLineLimit: nil) {
+                showingModels = false
+                if !selected { chat.chooseLocalModel(download) }
                 if download.state != .installed { showLlamaSettings() }
             }
+            .help(download.model.label)
         }
     }
 

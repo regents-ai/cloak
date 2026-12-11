@@ -88,7 +88,10 @@ enum Checks {
     static func sha256(_ url: URL) async throws -> String {
         let h = try FileHandle(forReadingFrom: url); defer { try? h.close() }
         var hasher = SHA256()
-        while let block = try h.read(upToCount: 8 << 20), !block.isEmpty { hasher.update(data: block) }
+        while let block = try h.read(upToCount: 8 << 20), !block.isEmpty {
+            try Task.checkCancellation()
+            hasher.update(data: block)
+        }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }

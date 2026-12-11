@@ -3,7 +3,35 @@ import CloakSupervisor
 
 extension ModelDownload {
     var stateWord: (text: String, tone: Tone) {
-        state == .installed ? ("Ready", .ready) : (isUnderWay ? ("Downloading", .working) : ("Not downloaded", .off))
+        switch state {
+        case .installed: ("Installed", .off)
+        case .stopped(nil) where !hasTransfer: ("Not downloaded", .off)
+        default: (DownloadSection.status(state), DownloadSection.tone(state))
+        }
+    }
+
+    var hasTransfer: Bool {
+        switch state {
+        case .installed: false
+        case .stopped(nil): hasPartials || done > 0
+        default: true
+        }
+    }
+
+    var resumeTitle: String {
+        switch state {
+        case .stopped(.mismatch), .stopped(.failed): "Retry"
+        case .stopped(.paused): "Resume"
+        default: done > 0 || hasPartials ? "Resume" : "Download"
+        }
+    }
+
+    func chatStatus(_ supervisor: Supervisor, unfiltered: Bool) -> (text: String, tone: Tone) {
+        guard state == .installed else { return stateWord }
+        let adapter = unfiltered ? model.unfilteredLora : nil
+        if supervisor.isLocalModelLoading(model, lora: adapter) { return ("Loading", .working) }
+        if supervisor.isLocalModelWarm(model, lora: adapter) { return ("Ready", .ready) }
+        return stateWord
     }
 }
 

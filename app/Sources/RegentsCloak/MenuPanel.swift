@@ -74,7 +74,7 @@ final class MenuPanelController: NSObject {
     private func startResizeObserver() {
         resizeTask?.cancel()
         resizeTask = Task { [weak self, supervisor, download, door, indicator, state] in
-            for await _ in Observations({ (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.loadingLocalModel, supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count, indicator.isDarkbloomServing, state.choosingCloudFor, state.showEndpoints) }) {
+            for await _ in Observations({ (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.loadingLocalModel, supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count, indicator.isDarkbloomServing, indicator.modelTransfer?.title, state.choosingCloudFor, state.showEndpoints) }) {
                 guard let self, self.isShowing else { break }; await Task.yield(); guard self.isShowing else { break }; self.updateHeightPinnedToTop()
             }
         }
@@ -169,8 +169,8 @@ struct MenuPanelView: View {
     private var incognitoAddress: String { "127.0.0.1:\(door.port) · \(supervisor.torSocket != nil ? "Tor" : "Local")" }
     private var incognitoState: (String, Tone) { settings.doorPaused ? ("Paused", .attention) : (door.state == .open ? ("On", .ready) : ("Off", .off)) }
     private var modelState: (name: String, pill: (String, Tone)) {
-        if let loaded = supervisor.loadedLocalModel { return (loaded.label, ("Ready", .ready)) }
         if let loading = supervisor.loadingLocalModel { return (loading, ("Loading", .working)) }
+        if let loaded = supervisor.loadedLocalModel { return (loaded.label, ("Ready", .ready)) }
         return ("", ("Off", .off))
     }
     private func copyWithFlash(_ key: String, text: String) {
@@ -192,6 +192,9 @@ struct MenuPanelView: View {
             if supervisor.phase.state == .preparing { StartupProgressView(supervisor: supervisor).padding(.vertical, 2) }
             else if case .needsAttention(let reason) = supervisor.phase { attentionBanner(reason: reason) }
             if supervisor.phase.state != .preparing, let activePack = supervisor.runtimePacks.activeDownload { runtimePackProgressRow(pack: activePack.pack, state: activePack.state) }
+            if let transfer = indicator.modelTransfer {
+                ModelTransferRow(transfer: transfer) { dismiss(); indicator.showDownloads() }.padding(.horizontal, 8)
+            }
             if download.state != .installed && (download.isUnderWay || settings.securityProfile.allowsAnyCloud) {
                 MenuActionRow(title: download.isUnderWay ? "Downloading \(download.model.label)…" : "Download \(download.model.label)", subtitle: "Prompt rewriter for Tor · \(DownloadSection.text(download.total))", symbol: "arrow.down.circle.fill", symbolTint: .accentColor) { dismiss(); actions.showDetails() }.accessibilityHint("Opens download details in Status")
             }
@@ -203,7 +206,7 @@ struct MenuPanelView: View {
                     .accessibilityLabel("Command Wheel").tip("Open Cloak Command Wheel (⌥⇧Space or right-click menu bar icon).")
             }
             primaryActionsSection
-            if let loaded = supervisor.loadedLocalModel { Divider().opacity(0.45); localMemoryRow(loaded: loaded) }
+            if supervisor.loadingLocalModel == nil, let loaded = supervisor.loadedLocalModel { Divider().opacity(0.45); localMemoryRow(loaded: loaded) }
             if settings.securityProfile.allowsAnyCloud { TimelineView(.everyMinute) { _ in if let glance = actions.cloudCreditGlance() { Divider().opacity(0.45); cloudCreditGlanceRow(glance) } } }
             if let spendLine = connectedAppsSpendLine { Text(spendLine).font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.horizontal, 8) }
             #if DARKBLOOM
@@ -302,7 +305,7 @@ struct MenuPanelView: View {
                 Button { copyWithFlash("versions", text: copyText) } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.caption).foregroundStyle(copied ? .green : .secondary).frame(width: 22, height: 22) }
                     .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.94, hoverOpacity: 0.08)).accessibilityLabel("Copy Cloak version and Incognito endpoints").tip("Copy version and Cloak Incognito endpoints.")
             }
-            statusRow("Model", model.name) { StatusPill(model.pill.0, model.pill.1) }.tip(supervisor.loadedLocalModel == nil ? "A model loads on your next local prompt." : "This model is in memory and answers at once.")
+            statusRow("Model", model.name) { StatusPill(model.pill.0, model.pill.1) }.tip(model.name.isEmpty ? "A model loads on your next local prompt." : "\(model.name) · \(model.pill.0)")
             statusRow("Cloak Incognito", incognitoAddress) { StatusPill(incognitoState.0, incognitoState.1) }
         }.padding(.horizontal, 8).padding(.vertical, 2)
     }
