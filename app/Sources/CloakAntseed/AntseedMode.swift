@@ -4,7 +4,11 @@ import Observation
 public struct AntseedLocalModel: Identifiable, Hashable, Sendable {
     public var server, baseURL, model: String
     public var id: String { baseURL + " " + model }
-    public init(server: String, baseURL: String, model: String) { self.server = server; self.baseURL = baseURL; self.model = model }
+    public init(server: String, baseURL: String, model: String) {
+        self.server = server
+        self.baseURL = baseURL.replacing(/(\/v1)?\/?$/, with: "")
+        self.model = model
+    }
 }
 
 @MainActor @Observable
@@ -25,6 +29,8 @@ public final class AntseedMode {
         public var loadProcesses: @MainActor @Sendable () -> [String: AntseedProcess]
         public var saveProcesses: @MainActor @Sendable ([String: AntseedProcess]) -> Void
 
+        var colonyDirectories: [URL] = []
+
         public static func live(
             searchDirectories: [URL], authorize: @escaping @Sendable (String) async -> Bool,
             allowsCloud: @escaping @MainActor @Sendable () -> Bool, allowsServing: @escaping @MainActor @Sendable () -> Bool,
@@ -40,7 +46,7 @@ public final class AntseedMode {
                 local: { path, body throws(AntseedFailure) in try await Antseed.local(path, body: body) },
                 fetchMarket: { () async throws(AntseedFailure) in try await Antseed.fetchMarket() },
                 authorize: authorize, allowsCloud: allowsCloud, allowsServing: allowsServing, localModels: localModels,
-                openURL: openURL, loadProcesses: loadProcesses, saveProcesses: saveProcesses)
+                openURL: openURL, loadProcesses: loadProcesses, saveProcesses: saveProcesses, colonyDirectories: searchDirectories)
         }
     }
 
@@ -72,7 +78,25 @@ public final class AntseedMode {
     @ObservationIgnored private var busy: Set<String> = []; @ObservationIgnored private var due: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var adopted = false; @ObservationIgnored private var loop: Task<Void, Never>?
 
-    public init(parts: Parts) { self.parts = parts }
+    public let colony: ColonyWorker
+
+    public init(parts: Parts, colonyDefaults: UserDefaults? = nil) {
+        self.parts = parts
+        colony = ColonyWorker(parts: parts, defaults: colonyDefaults)
+    }
+
+    public func refreshModels() async {
+        await once("local") {
+            let models = await parts.localModels()
+            if !Task.isCancelled { localModels = models }
+        }
+    }
+
+    public func stopServing() async {
+        async let stopPool: Void = colony.stop()
+        await stopSeller()
+        await stopPool
+    }
 
     public var servingActive: Bool { procs[.seller] != nil && (seller == .starting || seller == .on) }
     private var tool: Antseed.Tool? { if case .ready(let tool) = setup { tool } else { nil } }
@@ -94,12 +118,13 @@ public final class AntseedMode {
     public func recheck() async { due = [:]; await tick() }
 
     func tick() async {
+        colony.reap()
+        if parts.allowsServing(), isDue("local", every: .seconds(30)) { await refreshModels() }
         await once("tool", lookUp)
         guard tool != nil else { return }
         if !adopted { adopted = true; adopt() }
         reap()
         if isDue("wallet", every: .seconds(30)) { await once("wallet", readWallet) }
-        if isDue("local", every: .seconds(30)) { await once("local") { localModels = await parts.localModels() } }
         if sellerConfig == nil, isDue("config", every: .seconds(30)) { await once("config", readConfig) }
         await once("probe", probe)
         if buyer == .on || buyer == .outside, isDue("buyer", every: .seconds(15)) { await once("buyer", readBuyer) }
@@ -183,13 +208,19 @@ public final class AntseedMode {
 
     public func enforce(allowsCloud: Bool, allowsServing: Bool) async {
         await withDiscardingTaskGroup { group in
+            if !allowsCloud || !allowsServing {
+                group.addTask { await self.colony.stop(reason: "Privacy mode changed. Choose All modes to share again.") }
+            }
             if !allowsServing { group.addTask { await self.halt(.seller) } }
             if !allowsCloud { group.addTask { await self.halt(.buyer) }; group.addTask { await self.halt(.dashboard) } }
         }
     }
 
     public func stopForQuit() async {
-        await withDiscardingTaskGroup { group in for role in Role.allCases { group.addTask { await self.halt(role) } } }
+        await withDiscardingTaskGroup { group in
+            group.addTask { await self.colony.stop() }
+            for role in Role.allCases { group.addTask { await self.halt(role) } }
+        }
         procs = [:]; save()
     }
 

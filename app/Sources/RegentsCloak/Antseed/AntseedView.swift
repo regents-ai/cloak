@@ -3,16 +3,23 @@ import CloakChat
 import CloakControl
 import SwiftUI
 
-/// The Antseed tab in Work: setup, wallet, Market · Use · Serve · ANTS, and every press's result.
+/// The Antseed tab in Work: setup, wallet, Colony · Network · Use · Serve · ANTS, and every press's result.
 struct AntseedView: View {
-    enum Tab: String, CaseIterable, Identifiable { case market = "Market", use = "Use", serve = "Serve", ants = "ANTS"; var id: Self { self } }
+    enum Tab: String, CaseIterable, Identifiable { case colony = "Colony", market = "Network", use = "Use", serve = "Serve", ants = "ANTS"; var id: Self { self } }
     private struct LoadKey: Equatable { var tab: Tab?; var wallet: AntseedMode.Wallet }
 
     let mode: AntseedMode; let settings: AppSettings; var isVisible = true
-    @State private var tab = Tab.market; @State private var confirming: AntseedConfirm?
+    @State private var tab = Tab.colony; @State private var confirming: AntseedConfirm?
+    @State private var network = AntseedMarketSection.Browser()
+    @State private var selection: AntseedMarket.Offering?
 
     private var allowed: Bool { settings.securityProfile.allowsCloudIntegrations }
     private var ready: Bool { if case .ready = mode.setup { true } else { false } }
+
+    private var chatModelID: String? {
+        guard let saved = settings.externalLocalSelection else { return nil }
+        return AntseedLocalModel(server: saved.serverName, baseURL: saved.baseURL.absoluteString, model: saved.modelID).id
+    }
 
     var body: some View {
         Form {
@@ -33,21 +40,45 @@ struct AntseedView: View {
                     }
                 }
             }
-            if ready {
+            if allowed {
                 Section {
-                    LabeledContent("Wallet") { AntseedWalletValue(wallet: mode.wallet) }
-                    if allowed { Picker("View", selection: $tab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden() }
-                }
-                if allowed {
-                    switch tab {
-                    case .market: AntseedMarketSection(mode: mode)
-                    case .use: AntseedUseSection(mode: mode) { confirming = $0 }
-                    case .serve: AntseedServeSection(mode: mode) { confirming = $0 }
-                    case .ants: AntseedAntsSection(mode: mode) { confirming = $0 }
+                    Picker("View", selection: $tab) {
+                        ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("antseed.tabs")
+                    if tab != .colony && tab != .market && ready {
+                        LabeledContent("Wallet") { AntseedWalletValue(wallet: mode.wallet) }
                     }
                 }
-            } else {
+            }
+            if (allowed && tab == .colony) || (!allowed && mode.colony.active) {
+                AntseedColonySection(mode: mode, chatModelID: chatModelID, openModels: {
+                    AppDelegate.current?.openLocalModels(returnTo: .init(sphere: .localWork, label: "Antseed"))
+                }, openChat: {
+                    if chatModelID == mode.colony.session?.model.id { AppDelegate.current?.openNewChat(mode: .llama) }
+                })
+            } else if allowed && tab == .market {
+                AntseedMarketSection(mode: mode, choose: { offer in
+                    selection = offer
+                    tab = .use
+                }, browser: $network)
+            } else if !ready {
+                if allowed, tab == .use, let offer = selection {
+                    Section("Network offer") {
+                        LabeledContent(offer.marketTitle, value: offer.marketSeller)
+                        Copyable(text: offer.route)
+                        Text("Finish setup to check availability. Your comparison stays in Network.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Button("Back to Network") { tab = .market }.controlSize(.small)
+                    }
+                }
                 AntseedSetupSection(mode: mode)
+            } else if allowed {
+                switch tab {
+                case .colony, .market: EmptyView()
+                case .use: AntseedUseSection(mode: mode, selection: $selection) { confirming = $0 }
+                case .serve: AntseedServeSection(mode: mode) { confirming = $0 }
+                case .ants: AntseedAntsSection(mode: mode) { confirming = $0 }
+                }
             }
             if !mode.activity.isEmpty { AntseedActivitySection(entries: mode.activity) }
         }
@@ -55,12 +86,17 @@ struct AntseedView: View {
         .textSelection(.enabled)
         .onChange(of: isVisible, initial: true) { _, visible in if visible { mode.open() } else { mode.close() } }
         .onDisappear { mode.close() }
+        .task(id: isVisible && allowed && tab == .colony) {
+            if isVisible && allowed && tab == .colony { await mode.colony.checkInstallation() }
+        }
+        .task(id: isVisible && allowed && tab == .market) {
+            if isVisible && allowed && tab == .market && mode.market == nil { await mode.refreshMarket() }
+        }
         .task(id: LoadKey(tab: ready && allowed && isVisible ? tab : nil, wallet: mode.wallet)) {
             switch ready && allowed && isVisible ? tab : nil {
-            case .market: if mode.market == nil { await mode.refreshMarket() }
             case .use: await mode.refreshBalance()
             case .ants: await mode.refreshAnts()
-            case .serve, nil: break
+            case .market, .colony, .serve, nil: break
             }
         }
         .confirmationDialog(confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming) { item in
@@ -95,8 +131,7 @@ private struct AntseedHeader: View {
                         ExternalPillLink(title: "GitHub", url: Antseed.sourcePage, tip: "Open Antseed on GitHub") { EmptyView() }
                     }
                 }
-                Text("Buy and sell AI inference peer to peer.").font(.headline).fixedSize(horizontal: false, vertical: true)
-                Text("Cloak runs Antseed's own app on this Mac. Payments are USDC on Base.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Share a model with a Colony pool or use the peer marketplace.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(.vertical, 2)
         }
     }

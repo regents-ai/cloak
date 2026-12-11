@@ -19,7 +19,7 @@ struct LocalWorkWorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             let seed = antseed()
-            let stopAntseed: (() -> Void)? = seed.servingActive ? { Task { await seed.stopSeller() } } : nil
+            let stopAntseed: (() -> Void)? = (seed.servingActive || seed.colony.active) ? { Task { await seed.stopServing() } } : nil
             #if DARKBLOOM
             let db = darkbloom()
             let dbActive = db.state == .serving || db.state == .loading || db.state == .connecting
@@ -77,7 +77,7 @@ private struct LocalWorkTabBar: View {
                 }
                 if let stopAntseed {
                     Button(role: .destructive, action: stopAntseed) { Label("Stop Antseed", systemImage: "stop.circle.fill") }
-                        .controlSize(.small).tip("Stop serving models on Antseed.")
+                        .controlSize(.small).tip("Stop Colony and seller sharing started by Cloak.")
                 }
                 NetworkTrafficSigil()
             }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity).background(.bar)

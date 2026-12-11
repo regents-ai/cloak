@@ -28,6 +28,7 @@ extension AppDelegate {
         NSWindow.allowsAutomaticWindowTabbing = false
         ModalOutsideClickMonitor.shared.install()
         Self.current = self
+        if ColonyWorker.needsRecovery(in: .standard) { _ = antseedMode }
         AppWindow.applyPresentationPreferences(settings: .standard)
         let chatFolder = Launch.layout.conversations
         if FileManager.default.fileExists(atPath: chatFolder.appending(path: "phone-handoff.sealed").path) {

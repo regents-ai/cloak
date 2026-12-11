@@ -74,4 +74,6 @@ Run every applicable gate before pushing to `main`:
 
 ## Integration review
 
+Every Cloak integration must improve on the project's own interface. Compare the same user tasks against the current upstream UI, including setup, everyday use and recovery. Show where better code or a direct handoff between Cloak's agents, apps and onchain rails saves effort or prevents a mistake. Name missing capabilities and unverified behavior before claiming an advantage.
+
 Use [INTEGRATIONS.md](INTEGRATIONS.md) for external services, networks, protocols, local runtimes, applications, and Regents products that Cloak uses or may integrate with. During an integration review, follow its two-stage daily review procedure: compare exact upstream diffs against Cloak's actual code/contracts, keep integration status separate from capability evidence, and include a falsifiable overturn condition on every actionable finding. Keep routine check state outside `INTEGRATIONS.md` (e.g., `var/integration-review/state.json`). Research does not authorize implementation or spending; implementation follows this repository's existing workflow and task authorization.

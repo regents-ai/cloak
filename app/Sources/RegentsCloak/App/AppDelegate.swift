@@ -155,13 +155,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             allowsServing: { AppSettings.standard.securityProfile.allowsNetworkServing },
             localModels: {
                 await LocalServerDiscovery.discover().filter { $0.server != .darkbloomLocal }.map {
-                    AntseedLocalModel(server: $0.server.rawValue, baseURL: $0.baseURL.absoluteString.replacing(/(\/v1)?\/?$/, with: ""), model: $0.modelID)
+                    AntseedLocalModel(server: $0.server.rawValue, baseURL: $0.baseURL.absoluteString, model: $0.modelID)
                 }
             },
             openURL: { NSWorkspace.shared.open($0) },
             loadProcesses: { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([String: AntseedProcess].self, from: $0) } ?? [:] },
             saveProcesses: { UserDefaults.standard.set(try? JSONEncoder().encode($0), forKey: key) }
-        ))
+        ), colonyDefaults: .standard)
         madeAntseedMode = mode
         return mode
     }

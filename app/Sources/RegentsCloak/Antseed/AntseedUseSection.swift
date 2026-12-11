@@ -3,13 +3,33 @@ import SwiftUI
 
 /// Buying inference: run Antseed's buyer, try a model, and move USDC in and out of Antseed credits.
 struct AntseedUseSection: View {
-    let mode: AntseedMode; let confirm: (AntseedConfirm) -> Void
+    let mode: AntseedMode
+    @Binding var selection: AntseedMarket.Offering?
+    let confirm: (AntseedConfirm) -> Void
     @State private var model = ""; @State private var prompt = ""; @State private var amount = ""
 
     private var running: Bool { mode.buyer == .on || mode.buyer == .outside }
     private var address: String? { if case .ready(let address) = mode.wallet { address } else { nil } }
 
     var body: some View {
+        if let offer = selection {
+            Section("Network offer") {
+                LabeledContent(offer.marketTitle, value: offer.marketSeller)
+                Copyable(text: offer.route)
+                let match = mode.models.first { $0.id == offer.route } ?? mode.models.first { $0.id == offer.service }
+                if running, let match {
+                    if match.id != offer.route {
+                        Text("The buyer lists this model without a fixed provider. The seller and price can change.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Button("Select in Try") { model = match.id; selection = nil }
+                } else {
+                    Text(running ? "This model hasn’t appeared in the buyer’s list." : "Start the buyer to check availability. No prompt will be sent.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Button("Dismiss") { selection = nil }.controlSize(.small)
+            }
+        }
         Section("Status") {
             LabeledContent("Antseed") {
                 HStack(spacing: 8) {

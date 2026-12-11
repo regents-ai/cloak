@@ -185,8 +185,21 @@ public enum Antseed {
     public static func start(_ tool: Tool, _ arguments: [String], extraEnvironment: [String: String] = [:], onLine: @escaping @Sendable (String) -> Void, onExit: @escaping @Sendable (Int32) -> Void) throws(AntseedFailure) -> AntseedProcess {
         let pipe = Pipe(), (process, exit) = try spawn(tool.binary, path: tool.path, arguments, extra: extraEnvironment, output: pipe, errors: pipe)
         guard let started = identity(of: process.processIdentifier) else { throw AntseedFailure("Antseed didn't start", detail: "It stopped at once.") }
-        let reader = Task { for try await line in pipe.fileHandleForReading.bytes.lines { let text = plain(line); if !text.allSatisfy(\.isWhitespace) { onLine(text) } } }
-        _ = Task { _ = await reader.result; onExit(await exit.value) }
+        // A quiet, long-lived worker must not hold up FileHandle.bytes reads from --stats.
+        let (bytes, sink) = AsyncStream.makeStream(of: UInt8.self)
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil; sink.finish() }
+            else { for byte in data { sink.yield(byte) } }
+        }
+        Task {
+            for await line in bytes.lines {
+                let text = plain(line)
+                if !text.allSatisfy(\.isWhitespace) { onLine(text) }
+            }
+            withExtendedLifetime(pipe) {}
+            onExit(await exit.value)
+        }
         return started
     }
 
