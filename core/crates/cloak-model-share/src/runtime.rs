@@ -174,7 +174,7 @@ impl ShareRuntimeManager {
             }
         }
         let mut live_transfers: Vec<LiveTransferStatus> = self.statuses.lock().map(|m| m.values().cloned().collect()).unwrap_or_default();
-        live_transfers.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        live_transfers.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         let worker_binary_available = resolve_share_worker_binary(std::env::current_exe().ok().as_deref()).is_some();
         Ok(ShareRuntimeSnapshot {
             posture: probe_worker_sandbox_posture(),
@@ -654,7 +654,7 @@ impl ShareRuntimeManager {
         }
         let collected = collect_local_dir_for_packing(source_dir).map_err(|e| e.to_string())?;
         if collected.is_empty() { return Err("source directory has no packable files".into()); }
-        let slug = format!("{}@{}", repo_id.replace('/', "--"), &revision_sha.chars().take(12).collect::<String>());
+        let slug = format!("{}@{}", repo_id.replace('/', "--"), revision_sha.chars().take(12).collect::<String>());
         let trackers: Vec<String> = OPENFACE_DEFAULT_TRACKERS.iter().map(|s| (*s).to_string()).collect();
         let packed = pack_openface_hybrid_files(&slug, &collected, None, &trackers, &[]).map_err(|e| e.to_string())?;
 

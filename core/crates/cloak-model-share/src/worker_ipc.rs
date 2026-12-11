@@ -207,7 +207,7 @@ pub async fn launch_confined_worker(cfg: WorkerLaunchConfig) -> Result<WorkerCli
     #[cfg(not(unix))]
     {
         let _ = (child.kill().await, sbpl_profile_path);
-        return Err(WorkerIpcError::SandboxUnavailable("Windows AppContainer worker IPC pending qualification".into()));
+        Err(WorkerIpcError::SandboxUnavailable("Windows AppContainer worker IPC pending qualification".into()))
     }
 
     #[cfg(unix)]

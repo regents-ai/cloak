@@ -293,10 +293,7 @@ impl RedistributionRightsDecision {
             return Ok(false);
         }
         let present: BTreeSet<&str> = artifact.files.iter().map(|f| f.path.as_str()).collect();
-        if self.required_notice_paths.is_empty() || !self.required_notice_paths.iter().all(|p| present.contains(p.as_str())) {
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(!self.required_notice_paths.is_empty() && self.required_notice_paths.iter().all(|p| present.contains(p.as_str())))
     }
 }
 
