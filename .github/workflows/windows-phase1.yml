@@ -54,6 +54,7 @@ jobs:
         working-directory: guest/sender
         run: |
           cargo check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --lib
 
       - name: Setup pnpm
@@ -72,11 +73,13 @@ jobs:
         working-directory: windows
         run: |
           pnpm install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pnpm build
 
       - name: Clippy & test Windows Tauri Rust shell
         run: |
           cargo clippy --manifest-path windows/src-tauri/Cargo.toml --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --manifest-path windows/src-tauri/Cargo.toml
 
   handoff-go-tests:

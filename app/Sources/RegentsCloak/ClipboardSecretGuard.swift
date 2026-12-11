@@ -30,6 +30,7 @@ final class ClipboardSecretGuard {
     private var pollTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
     private var lastChangeCount = NSPasteboard.general.changeCount
+    private var flaggedChangeCount = 0
     private var isEnabled = false
 
     private init() {
@@ -74,12 +75,13 @@ final class ClipboardSecretGuard {
         guard let text = pb.string(forType: .string) else { return }
         let kinds = Self.detectKinds(in: text)
         guard !kinds.isEmpty else { return }
+        flaggedChangeCount = count
         showToast(kinds: kinds)
     }
 
     private func scrubClipboard() {
         let pb = NSPasteboard.general
-        if let text = pb.string(forType: .string) {
+        if pb.changeCount == flaggedChangeCount, let text = pb.string(forType: .string) {
             let (cleaned, count) = Self.scrubText(text)
             if count > 0 { Clipboard.copy(cleaned); lastChangeCount = pb.changeCount }
         }
@@ -87,8 +89,8 @@ final class ClipboardSecretGuard {
     }
 
     private func clearClipboard() {
-        NSPasteboard.general.clearContents()
-        lastChangeCount = NSPasteboard.general.changeCount
+        let pb = NSPasteboard.general
+        if pb.changeCount == flaggedChangeCount { pb.clearContents(); lastChangeCount = pb.changeCount }
         hideToast()
     }
 

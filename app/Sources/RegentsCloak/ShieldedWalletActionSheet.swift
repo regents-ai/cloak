@@ -60,6 +60,7 @@ struct ShieldedWalletActionSheet: View {
         .task { await CloakFundedWalletsStore.shared.ensureLocalPersonaAddressesLoaded(); if wallet.poolSnapshot == nil { await wallet.refreshPhase2ReadModelsQuietly() } }
     }
 
+    private var chain: ShieldedChainId { wallet.network.shieldedChainId }
     private var tokens: [Token] {
         guard let snap = wallet.snapshot else { return [] }
         return kind == .deposit
@@ -179,7 +180,7 @@ struct ShieldedWalletActionSheet: View {
                     if wallet.configured7702Contract.isEmpty { Text("Not configured").foregroundStyle(.orange) }
                     else { ShieldedWalletAddress(address: wallet.configured7702Contract) }
                 }
-                LabeledContent("Max coinbase tip (ETH)") {
+                LabeledContent("Max coinbase tip (\(chain.nativeSymbol))") {
                     TextField("", text: $tipCapEth, prompt: Text("0.005")).labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder).frame(minWidth: 100, idealWidth: 120, maxWidth: 160)
                 }
             case .selfEoa:
@@ -188,8 +189,8 @@ struct ShieldedWalletActionSheet: View {
             }
             problemText(.broadcast)
         } header: { Text("Privacy Broadcast") } footer: {
-            if broadcastMode == .publicBroadcaster { Text("Fee is paid inside the ZK proof from your shielded balance. Zero ETH needed on your EOA; fees are checked against on-chain Chainlink oracles.") }
-            else if broadcastMode == .relayAdapt7702 { Text("Uses a fresh zero-ETH ephemeral EOA with EIP-7702 authorization bound into the proof. Configure contract & builder RPC in Privacy & Nodes.") }
+            if broadcastMode == .publicBroadcaster { Text("Fee is paid inside the ZK proof from your shielded balance. Zero \(chain.nativeSymbol) needed on your EOA; fees are checked against on-chain Chainlink oracles.") }
+            else if broadcastMode == .relayAdapt7702 { Text("Uses a fresh zero-\(chain.nativeSymbol) ephemeral EOA with EIP-7702 authorization bound into the proof. Configure contract & builder RPC in Privacy & Nodes.") }
         }
     }
 
@@ -197,7 +198,7 @@ struct ShieldedWalletActionSheet: View {
         let terms = review.quote.terms, mode = terms.broadcastMode ?? .selfEoa
         let destination = kind == .deposit ? opened.privateAddress : terms.action.to
         let amtVal = review.token.shieldedAmount(terms.action.amount), protoVal = review.token.shieldedAmount(terms.protocolFee)
-        let netVal = ShieldedAmount(units: terms.networkFee, decimals: 18, symbol: "ETH"), arrVal = review.token.shieldedAmount(terms.arrives)
+        let netVal = ShieldedAmount(units: terms.networkFee, decimals: 18, symbol: chain.nativeSymbol), arrVal = review.token.shieldedAmount(terms.arrives)
         return VStack(spacing: 0) {
             Form {
                 Section {
@@ -221,7 +222,7 @@ struct ShieldedWalletActionSheet: View {
                     if let s7 = terms.relayAdapt7702 { LabeledContent("7702 contract") { ShieldedWalletAddress(address: s7.contract, sensitive: false, wrappedFull: true) } }
                     if mode == .selfEoa { LabeledContent("Network fee") { Text("Up to \(netVal.formattedCeiling)").monospacedDigit() } }
                     LabeledContent("Arrives") { Text(arrVal.formatted).monospacedDigit().tip(arrVal.isSubMicroDust ? "\(arrVal.entry) \(arrVal.symbol)" : "") }
-                } footer: { Text(kind.visibility(for: mode)) }
+                } footer: { Text(kind.visibility(for: mode, on: chain)) }
                 if let problem { Section { ShieldedWalletProblemText(message: problem.message) } }
             }.formStyle(.grouped).scrollContentBackground(.hidden)
             VStack(alignment: .leading, spacing: 10) {
@@ -293,7 +294,7 @@ struct ShieldedWalletActionSheet: View {
             let c = wallet.configured7702Contract.trimmingCharacters(in: .whitespacesAndNewlines), b = wallet.configured7702BuilderRPC.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !c.isEmpty, !b.isEmpty else { problem = Problem(field: .broadcast, message: "Configure the EIP-7702 contract and builder RPC in Privacy & Nodes."); return }
             guard case .valid(let cc) = ShieldedEIP55.validate(c) else { problem = Problem(field: .broadcast, message: "The configured EIP-7702 contract has an invalid address or checksum."); return }
-            guard case .amount(let tipU) = ShieldedAmount.parse(tipCapEth, decimals: 18), !tipU.isZero else { problem = Problem(field: .broadcast, message: "Enter a valid max coinbase tip in ETH."); return }
+            guard case .amount(let tipU) = ShieldedAmount.parse(tipCapEth, decimals: 18), !tipU.isZero else { problem = Problem(field: .broadcast, message: "Enter a valid max coinbase tip in \(chain.nativeSymbol)."); return }
             broadcast = ShieldedBroadcastOptions(mode: .relayAdapt7702, broadcaster: nil, relayAdapt7702: ShieldedRelayAdapt7702Spec(contract: cc, builderRpc: b, maxCoinbaseTip: String(tipU.value)), retryRecoveryKey: nil)
         }
 
@@ -337,20 +338,20 @@ struct ShieldedWalletActionSheet: View {
 private extension ShieldedWalletAction.Kind {
     var title: String { switch self { case .deposit: "Deposit"; case .send: "Send"; case .withdraw: "Withdraw" } }
     var phase2ActionKind: ShieldedActionKind { switch self { case .deposit: .shield; case .send: .privateTransfer; case .withdraw: .unshield } }
-    func visibility(for mode: ShieldedWalletBroadcastMode) -> String {
+    func visibility(for mode: ShieldedWalletBroadcastMode, on chain: ShieldedChainId) -> String {
         switch self {
-        case .deposit: "Visible on Ethereum: your public address, the token and the amount."
+        case .deposit: "Visible on \(chain.displayName): your public address, the token and the amount."
         case .send:
             switch mode {
-            case .publicBroadcaster: "Visible on Ethereum: the broadcaster submitted the proof. Your public address is never linked; the amount, token and recipient stay private."
-            case .relayAdapt7702: "Visible on Ethereum: a fresh zero-ETH ephemeral EOA authorized RelayAdapt7702. Your public address is never linked."
-            case .selfEoa: "Visible on Ethereum: your public address paid the network fee. The amount, token and recipient stay private."
+            case .publicBroadcaster: "Visible on \(chain.displayName): the broadcaster submitted the proof. Your public address is never linked; the amount, token and recipient stay private."
+            case .relayAdapt7702: "Visible on \(chain.displayName): a fresh zero-\(chain.nativeSymbol) ephemeral EOA authorized RelayAdapt7702. Your public address is never linked."
+            case .selfEoa: "Visible on \(chain.displayName): your public address paid the network fee. The amount, token and recipient stay private."
             }
         case .withdraw:
             switch mode {
-            case .publicBroadcaster: "Visible on Ethereum: the recipient, token and amount. The broadcaster paid gas; your own public address is not linked."
-            case .relayAdapt7702: "Visible on Ethereum: the recipient, token and amount via a fresh ephemeral EIP-7702 EOA."
-            case .selfEoa: "Visible on Ethereum: your public address paid gas, plus the recipient, token and amount."
+            case .publicBroadcaster: "Visible on \(chain.displayName): the recipient, token and amount. The broadcaster paid gas; your own public address is not linked."
+            case .relayAdapt7702: "Visible on \(chain.displayName): the recipient, token and amount via a fresh ephemeral EIP-7702 EOA."
+            case .selfEoa: "Visible on \(chain.displayName): your public address paid gas, plus the recipient, token and amount."
             }
         }
     }
