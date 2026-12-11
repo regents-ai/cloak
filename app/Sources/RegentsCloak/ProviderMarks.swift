@@ -208,7 +208,7 @@ struct CloudProviderLogo: View {
         .accessibilityHidden(true)
     }
 }
-private struct ExternalPillLink<Leading: View>: View {
+struct ExternalPillLink<Leading: View>: View {
     let title: String; let url: URL; let tip: String; @ViewBuilder var leading: () -> Leading
     var body: some View {
         Link(destination: url) {

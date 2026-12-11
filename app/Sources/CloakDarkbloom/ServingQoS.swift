@@ -121,11 +121,11 @@ public enum ServingQoS {
 
 public struct ServingNetworkDescriptor: Identifiable, Equatable, Sendable {
     public enum Status: String, Equatable, Sendable { case active = "Active", evaluating = "Researching" }
-    public let id, name, settlement: String; public let status: Status; public let summary: String
+    public let id, name, settlement: String; public let status: Status; public let summary: String; public let depositsToPrivateFunds: Bool
 
     public static let catalog: [ServingNetworkDescriptor] = [
-        .init(id: "darkbloom", name: "Darkbloom", settlement: "Account balance · console.darkbloom.dev", status: .active, summary: "Serves models from this Mac while it is idle. Your own apps come first."),
-        .init(id: "antseed", name: "Antseed (Mac Colony)", settlement: "USDC on Base + $ANTS", status: .evaluating, summary: "A marketplace where Macs serve models together, paid in USDC on Base."),
-        .init(id: "gonka", name: "Gonka", settlement: "Network rewards (DePIN)", status: .evaluating, summary: "A shared AI compute network. Support for Macs is early."),
+        .init(id: "darkbloom", name: "Darkbloom", settlement: "Account balance · console.darkbloom.dev", status: .active, summary: "Serves models from this Mac while it is idle. Your own apps come first.", depositsToPrivateFunds: true),
+        .init(id: "antseed", name: "Antseed", settlement: "USDC on Base · ANTS", status: .active, summary: "A peer-to-peer market for AI inference. Open it from the Antseed tab.", depositsToPrivateFunds: false),
+        .init(id: "gonka", name: "Gonka", settlement: "Network rewards (DePIN)", status: .evaluating, summary: "A shared AI compute network. Support for Macs is early.", depositsToPrivateFunds: false),
     ]
 }

@@ -8,9 +8,12 @@ enum TaskmarketNetwork: UInt64, CaseIterable, Identifiable, Sendable {
     var id: UInt64 { rawValue }; var isTestnet: Bool { self == .baseSepolia || self == .tempoModerato }
     var displayLabel: String { switch self { case .base: "Base Mainnet (8453 · Default)"; case .tempo: "Tempo Mainnet (4217 · OUSD MPP)"; case .baseSepolia: "Base Sepolia (84532 · Testnet)"; case .tempoModerato: "Tempo Moderato (42431 · Test MPP)" } }
     var badgeLabel: String { switch self { case .base: "Base Mainnet"; case .tempo: "Tempo"; case .baseSepolia: "Base Sepolia · Testnet"; case .tempoModerato: "Tempo Moderato · Testnet" } }
+    var name: String { switch self { case .base: "Base"; case .tempo: "Tempo"; case .baseSepolia: "Base Sepolia"; case .tempoModerato: "Tempo Moderato" } }
     var stableSymbol: String { switch self { case .tempo, .tempoModerato: "OUSD"; case .base, .baseSepolia: "USDC" } }
     static func badge(for chainID: UInt64) -> String { TaskmarketNetwork(rawValue: chainID)?.badgeLabel ?? "Chain \(chainID)" }
 }
+/// The mode and search text of the last completed browse, so an empty list can say what was searched.
+struct TMBrowseFilter: Equatable, Sendable { let mode, query: String }
 struct ExistingCloakBaseWallet: Identifiable, Sendable, Equatable { enum Kind: String, Sendable { case venice, surplus, openGradient }; let id, label, address: String; let kind: Kind }
 enum TaskmarketTermsPreset: String, CaseIterable, Identifiable, Sendable { case standard, fast, flexible; var id: String { rawValue } }
 enum TaskmarketArtifactRole: String, CaseIterable, Identifiable, Sendable { case final, attachment, preview, source; var id: String { rawValue } }

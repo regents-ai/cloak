@@ -1344,7 +1344,7 @@ fn run_record(action: RecordAction) -> CliRes {
         RecordAction::Verify { file, manifest, json } => {
             let check = job_record::check_file(&file, manifest.as_deref()).map_err(|e| CliErr::invalid(e.to_string()))?;
             let doc = RecordVerifyDocument { path: file.display().to_string(), strength: check.word(), key_id: check.key_id().map(str::to_owned), sentence: check.sentence() };
-            emit_json_or(json, &doc, |d| {
+            let _ = emit_json_or(json, &doc, |d| {
                 println!("{}", d.strength);
                 if let Some(key_id) = &d.key_id { println!("Key  {key_id}"); }
                 println!("{}", d.sentence);

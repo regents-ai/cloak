@@ -45,7 +45,8 @@ struct UpgradeSuiteTests {
         for h in [7, 21] { #expect(!ServingQoS.isInQuietHours(hour: h, start: 22, end: 7)) }
         #expect(ServingQoS.earnToSpendCaption(microUSD: 0) == nil); #expect(ServingQoS.earnToSpendCaption(microUSD: 4_999) == nil)
         #expect(ServingNetworkDescriptor.catalog.map(\.id) == ["darkbloom", "antseed", "gonka"])
-        #expect(ServingNetworkDescriptor.catalog.first?.status == .active); #expect(ServingNetworkDescriptor.catalog.dropFirst().allSatisfy { $0.status == .evaluating })
+        #expect(ServingNetworkDescriptor.catalog.map(\.status) == [.active, .active, .evaluating])
+        #expect(ServingNetworkDescriptor.catalog.filter(\.depositsToPrivateFunds).map(\.id) == ["darkbloom"])
     }
     @Test func servingQoSBoundarySchedulingHasZeroTimersUnderDefaultPolicy() {
         var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(secondsFromGMT: 0)!

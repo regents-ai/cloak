@@ -45,7 +45,7 @@ use cloak_core::spend_guard::{CloudSpendSummary, SpendPolicy, SpendReceipt, expo
 use cloak_core::state::{DEFAULT_DOOR_PORT, SmartPrivatePreset};
 use cloak_core::storage::default_data_dir;
 use cloak_core::surplus::{SurplusChatPolicy, SurplusEip3009Transfer, SurplusPaymentResponse, SurplusPaymentScheme, SurplusPermit2Transfer, SurplusProviderCatalog, SurplusRouteObjective, SurplusTurnReceipt, SurplusX402Terms, build_surplus_chat_headers, build_surplus_model_id, eip3009_signing_digest, encode_exact_payment_signature_header, encode_permit2_payment_signature_header, filter_surplus_request_headers, is_allowed_surplus_url, permit2_signing_digest, recover_eth_signer, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path, validate_permit2_approval_cap};
-use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, taskmarket_agent_config_snippet, taskmarket_mcp_tool_definitions};
+use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, HIGHLIGHTED_TASK_LINKS, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, taskmarket_agent_config_snippet, taskmarket_mcp_tool_definitions};
 use cloak_core::trust_bundle::{AttestationSummary, BuildPosture, ReceiptBundle, ReceiptEntry, formal_verification_catalog, sha256_file_hex, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file};
 use cloak_core::vault::{VaultEntry, WalletRecoveryVault, derive_evm_address_from_key, is_valid_evm_address};
 use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, PrimeModelProfile, TargetShell};
@@ -1263,7 +1263,7 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
         "taskmarket.snapshot" | "taskmarket.export_wallet_entry" | "taskmarket.update_config"
         | "taskmarket.update_grant" | "taskmarket.pin_withdrawal" | "taskmarket.create_wallet"
         | "taskmarket.import_wallet" | "taskmarket.verify_withdrawal" | "taskmarket.browse_tasks"
-        | "taskmarket.get_task" | "taskmarket.list_submissions" | "taskmarket.get_submission_manifest"
+        | "taskmarket.get_task" | "taskmarket.get_task_link" | "taskmarket.highlighted_tasks" | "taskmarket.list_submissions" | "taskmarket.get_submission_manifest"
         | "taskmarket.wallet_balance" | "taskmarket.create_isolated_workspace" | "taskmarket.recommend_model"
         | "taskmarket.record_outcome" | "taskmarket.match_playbook" | "taskmarket.export_lora_jsonl" => {
             dispatch_taskmarket_state_and_browse(op, params)
@@ -1312,6 +1312,17 @@ fn dispatch_taskmarket_state_and_browse(op: &str, params: Value) -> FfiResult {
             let eff_auth = c.resolve_read_auth(p.caller_auth.as_ref());
             let adp = c.build_adapter(0).map_err(tm_err)?;
             val(parse_rich_task_detail(&ffi_runtime().block_on(adp.get_task(&p.task_id, eff_auth.as_ref())).map_err(tm_err)?, Utc::now()))
+        }
+        "taskmarket.get_task_link" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, link: String, caller_auth: Option<CallerAuth>);
+            let c = open(p.data_dir)?;
+            val(parse_rich_task_detail(&ffi_runtime().block_on(c.get_task_by_link(&p.link, p.caller_auth.as_ref())).map_err(tm_err)?, Utc::now()))
+        }
+        "taskmarket.highlighted_tasks" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>, caller_auth: Option<CallerAuth>);
+            let c = open(p.data_dir)?;
+            let raw = ffi_runtime().block_on(async { let mut out = Vec::new(); for link in HIGHLIGHTED_TASK_LINKS { out.push(c.get_task_by_link(link, p.caller_auth.as_ref()).await?); } Ok::<_, cloak_core::taskmarket::TaskmarketError>(Value::Array(out)) }).map_err(tm_err)?;
+            Ok(json!({ "tasks": parse_rich_task_list(&raw, Utc::now()), "raw": raw }))
         }
         "taskmarket.list_submissions" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, task_id: String, caller_auth: Option<CallerAuth>);

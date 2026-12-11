@@ -235,7 +235,7 @@ final class PhoneHandoff {
         #else
         providers.append(CloakEarnProviderStatus(id: "darkbloom", name: "Darkbloom", status: "unavailable", canControl: false, settlement: "0% Regents cut · EigenLayer", detail: "Darkbloom module not included in this build"))
         #endif
-        providers.append(CloakEarnProviderStatus(id: "antseed", name: "Antseed", status: "coming_soon", canControl: false, settlement: "P2P USDC on Base", detail: "Peer-to-peer AI inference marketplace"))
+        providers.append(CloakEarnProviderStatus(id: "antseed", name: "Antseed", status: "coming_soon", canControl: false, settlement: "P2P USDC on Base", detail: "Run it from Work in Cloak on your Mac"))
         return CloakCompanionControlStatus(version: 1, platform: .macos, deviceName: settings.effectiveDeviceLabel, securityProfile: settings.securityProfile, appsPaused: settings.doorPaused, connectedAppCount: AppDelegate.current?.door.apps.count ?? 0, earn: CloakEarnStatus(providers: providers), taskmarket: buildTaskmarketCompanionStatus(), updatedAt: Date.now.ISO8601Format())
     }
 
@@ -299,7 +299,7 @@ final class PhoneHandoff {
     private func handleControlEarn(_ request: CloakControlEarnRequest) async -> Result<CloakCompanionControlStatus, CloakControlRejection> {
         guard AppSettings.standard.effectiveRemoteControlEnabled else { return .failure(.init(code: 403, error: "remote_control_disabled", message: "Remote Control is disabled in Cloak Settings → General.")) }
         if request.provider == "taskmarket" { return handleControlTaskmarket(.init(action: request.action, autoAccept: nil)) }
-        guard request.provider == "darkbloom" else { return .failure(.init(code: 501, error: "provider_not_enabled", message: "Antseed P2P serving is not enabled in this Cloak Desktop version yet.")) }
+        guard request.provider == "darkbloom" else { return .failure(.init(code: 501, error: "provider_not_enabled", message: "Antseed runs from Work in Cloak on your Mac. Phone control is not available yet.")) }
         if request.action == "start", !AppSettings.standard.securityProfile.allowsNetworkServing {
             return .failure(.init(code: 403, error: "security_profile_blocked", message: "Switch Cloak Desktop to All modes before starting idle compute earning."))
         }

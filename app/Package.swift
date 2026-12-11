@@ -42,6 +42,7 @@ let package = Package(
             dependencies: ["CloakFFI", "CloakControl", .product(name: "CloakHost", package: "host")],
             linkerSettings: [.linkedLibrary("sqlite3")]),
         .target(name: "CloakDarkbloom"),
+        .target(name: "CloakAntseed"),
         .target(
             name: "CloakDoor",
             dependencies: [
@@ -51,7 +52,7 @@ let package = Package(
         .executableTarget(
             name: "RegentsCloak",
             dependencies: [
-                "CloakFFI", "CloakControl", "CloakSupervisor", "CloakChat", "CloakDarkbloom", "CloakDoor",
+                "CloakFFI", "CloakControl", "CloakSupervisor", "CloakChat", "CloakDarkbloom", "CloakAntseed", "CloakDoor",
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "Sparkle", package: "Sparkle"),
             ]),
@@ -69,7 +70,7 @@ let package = Package(
         .testTarget(
             name: "CloakTests",
             dependencies: [
-                "CloakFFI", "CloakChat", "CloakDarkbloom", "CloakDoor", "CloakSupervisor",
+                "CloakFFI", "CloakChat", "CloakDarkbloom", "CloakAntseed", "CloakDoor", "CloakSupervisor",
                 .product(name: "CloakHost", package: "host"),
                 .product(name: "NewmeanPII", package: "pii"),
             ]),

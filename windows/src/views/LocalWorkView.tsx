@@ -495,7 +495,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
       <Row cls="gap-3">
         <div className="min-w-0"><h1 className="flex items-center gap-2 text-[19px] font-semibold tracking-tight"><Briefcase aria-hidden="true" className="h-5 w-5 shrink-0" />Local Work</h1><p dir="auto" className="text-[12.5px] text-sec">Unified local earning, supervised tasks, and local agent harness workflows.</p></div>
         <div role="tablist" aria-label="Local Work modules" className="flex flex-wrap items-center gap-1 rounded-[8px] border border-hairline bg-subtle p-1">
-          {tabBtn("darkbloom", "Darkbloom")}<button type="button" disabled aria-disabled="true" className="inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium text-sec opacity-45 cursor-not-allowed select-none">Antseed <span className="rounded bg-hover px-1.5 py-0.5 text-[10px] font-semibold uppercase">Soon</span></button>{tabBtn("taskmarket", "Taskmarket")}
+          {tabBtn("darkbloom", "Darkbloom")}<button type="button" disabled aria-disabled="true" className="inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium text-sec opacity-45 cursor-not-allowed select-none">Antseed <span className="rounded bg-hover px-1.5 py-0.5 text-[10px] font-semibold uppercase">Mac only</span></button>{tabBtn("taskmarket", "Taskmarket")}
         </div>
       </Row>
 
