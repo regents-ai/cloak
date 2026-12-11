@@ -335,7 +335,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.equal(allowed.status, 200, "A resumed app was not answered: " + allowed.body);
     assert.ok(JSON.parse(allowed.body).choices[0].message.content.trim(), "A resumed app got an empty answer.");
 
-    // The gateway refuses a request that names no model, and answers a streaming app in one piece.
+    // The gateway refuses a request that names no model, and streams to a streaming app: pieces, an end piece, then the end mark.
     const unnamed = await askGatewayWith({ messages: gatewayMessages() });
     assert.equal(unnamed.status, 400, "A request without a model was not refused: " + unnamed.body);
     assert.ok(unnamed.body.includes("model is required."), "A request without a model got another answer: " + unnamed.body);
@@ -343,12 +343,13 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.equal(streamed.status, 200, "A streaming app was not answered: " + streamed.body);
     assert.ok(streamed.type.startsWith("text/event-stream"), "A streaming app was answered as " + streamed.type);
     const events = streamed.body.split("\n\n").filter(Boolean);
-    assert.equal(events.length, 2, "A streaming app did not get one piece and an end: " + streamed.body);
-    assert.equal(events[1], "data: [DONE]", "A streamed answer did not end: " + streamed.body);
-    const piece = JSON.parse(events[0].slice("data: ".length));
-    assert.equal(piece.object, "chat.completion.chunk", "A streamed answer was not a piece: " + events[0]);
-    assert.ok(piece.choices[0].delta.content.trim(), "A streamed answer was empty.");
-    proof.checks.push("The gateway refused a request without a model, and answered a streaming app with one piece and an end.");
+    assert.ok(events.length >= 3, "A streaming app did not get pieces, an end piece and an end: " + streamed.body);
+    assert.equal(events.at(-1), "data: [DONE]", "A streamed answer did not end: " + streamed.body);
+    const pieces = events.slice(0, -1).map((event) => JSON.parse(event.slice("data: ".length)));
+    assert.ok(pieces.every((piece) => piece.object === "chat.completion.chunk"), "A streamed answer held something other than pieces: " + streamed.body);
+    assert.ok(pieces.at(-1).choices[0].finish_reason, "A streamed answer had no end piece: " + streamed.body);
+    assert.ok(pieces.slice(0, -1).map((piece) => piece.choices[0].delta.content ?? "").join("").trim(), "A streamed answer was empty.");
+    proof.checks.push("The gateway refused a request without a model, and streamed an answer to a streaming app in pieces with an end.");
 
     // The gateway refuses a message carrying a link to an image, and one over the length limit, before any model is asked.
     const linked = await askGatewayWith({ model: "cloak-local", messages: [{ role: "user", content: [

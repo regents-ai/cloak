@@ -103,6 +103,7 @@ $controls = @()
 $native = ""
 $selection = "No matching controls found"
 $dialogHandle = [IntPtr]::Zero
+$confirmedHandle = [IntPtr]::Zero
 $receipt = Join-Path "$PSScriptRoot/proof" ("picker-" + ($ExpectedTitle -replace '[^a-zA-Z0-9-]','-'))
 function Write-Receipt([bool]$closed) {
     [pscustomobject]@{title=$ExpectedTitle; closed=$closed; outcome=$selection; accessibility=$controls; native=$native} |
@@ -169,6 +170,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
             if ($sent) { $selection = 'Filled the native filename edit and requested confirmation' }
         }
         if ($sent) {
+            $confirmedHandle = $handle
             Start-Sleep -Milliseconds 800
             if (![CloakPicker]::IsWindow($handle) -or [CloakPicker]::Title($handle) -ne $ExpectedTitle) { Write-Receipt $true; return }
             # A folder picker can navigate to the entered directory before accepting it.
@@ -177,6 +179,8 @@ while ([DateTime]::UtcNow -lt $deadline) {
             if (![CloakPicker]::IsWindow($handle) -or [CloakPicker]::Title($handle) -ne $ExpectedTitle) { Write-Receipt $true; return }
         }
     }
+    # A slow picker can close after the two checks above. A confirmed picker that has gone was accepted.
+    if ($confirmedHandle -ne [IntPtr]::Zero -and (![CloakPicker]::IsWindow($confirmedHandle) -or [CloakPicker]::Title($confirmedHandle) -ne $ExpectedTitle)) { Write-Receipt $true; return }
     Start-Sleep -Milliseconds 200
 }
 Write-Receipt $false
