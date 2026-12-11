@@ -16,6 +16,7 @@ use cloak_core::encrypted_kv_cache::{DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCach
 use cloak_core::firewall::{FirewallLevel, FirewallPreset, FirewallSettingsSnapshot};
 use cloak_core::firewall_demo::run_secret_firewall_demo;
 use cloak_core::gguf::parse_gguf_header_path;
+use cloak_core::gguf_scan::{catalog_fingerprints, check_gguf_model};
 use cloak_core::library_archive::{IntelligenceBundle, open_archive_bytes, seal_intelligence_archive};
 use cloak_core::local_models_studio::{ConnectedAppModelSpec, ExecutionProfile, HfInspectConfig, ModelArtifact, PinnedArtifactStore, SmokeCheckRequest, inspect_hf_gguf_repo, inspect_hf_mlx_repo, inspect_local_gguf_file, inspect_local_mlx_dir, is_apple_silicon_host, run_loopback_smoke_check, search_hf_gguf_repos, search_hf_mlx_repos};
 use cloak_core::local_models_workflows::{CompareProfilesRequest, ContextInspectorInput, EscalationBuildRequest, ExtendedEvalRequest, OfflineReadinessInput, OwnedDeviceScope, StagedWorkspaceSession, apply_staged_diff, build_context_inspector_snapshot, build_owned_device_scope_from_regents_account, build_staged_diff_manifest, check_offline_readiness, compare_two_profiles, create_staged_workspace, detect_platform_isolation_posture, export_model_recipe_bundle, export_pinned_models_for_mobile_companion, import_model_recipe_bundle, narrow_owned_device_scope, prepare_cloud_escalation_bundle, run_extended_evaluation};
@@ -44,7 +45,7 @@ use cloak_core::state::{DEFAULT_DOOR_PORT, SmartPrivatePreset};
 use cloak_core::storage::default_data_dir;
 use cloak_core::surplus::{SurplusChatPolicy, SurplusEip3009Transfer, SurplusPaymentResponse, SurplusPaymentScheme, SurplusPermit2Transfer, SurplusProviderCatalog, SurplusRouteObjective, SurplusTurnReceipt, SurplusX402Terms, build_surplus_chat_headers, build_surplus_model_id, eip3009_signing_digest, encode_exact_payment_signature_header, encode_permit2_payment_signature_header, filter_surplus_request_headers, is_allowed_surplus_url, permit2_signing_digest, recover_eth_signer, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path, validate_permit2_approval_cap};
 use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, taskmarket_agent_config_snippet, taskmarket_mcp_tool_definitions};
-use cloak_core::trust_bundle::{AttestationSummary, BuildPosture, ReceiptBundle, ReceiptEntry, formal_verification_catalog, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file};
+use cloak_core::trust_bundle::{AttestationSummary, BuildPosture, ReceiptBundle, ReceiptEntry, formal_verification_catalog, sha256_file_hex, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file};
 use cloak_core::vault::{VaultEntry, WalletRecoveryVault, derive_evm_address_from_key, is_valid_evm_address};
 use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, PrimeModelProfile, TargetShell};
 use cloak_door::anthropic::AnthropicBridge;
@@ -958,6 +959,12 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.download_progress" => { let tid = ffi_params!(params; task_id: String).task_id; let e = download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&tid).cloned().ok_or_else(|| FfiError::new("not_found", format!("download task '{tid}' not found")))?; val(e.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone()) }
         "models.download_cancel" => { let tid = ffi_params!(params; task_id: String).task_id; Ok(json!({ "cancelled": download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&tid).is_some_and(|e| { e.cancel.store(true, Ordering::Relaxed); true }) })) }
         "models.inspect_local_gguf" => { let p = ffi_params!(params; path: PathBuf, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>); val(inspect_local_gguf_file(&p.path, p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)), p.host_free_disk_bytes).map_err(|e| FfiError::failed("studio_error", e))?) }
+        "models.check_gguf" => {
+            let p = ffi_params!(params; path: PathBuf, sha256: Option<String>);
+            let trusted = catalog_fingerprints(&load_curated_catalog(None).map_err(|e| FfiError::failed("studio_error", e))?);
+            let sha256 = match p.sha256 { Some(s) => s, None => sha256_file_hex(&p.path).map_err(|e| FfiError::failed("studio_error", e))? };
+            val(check_gguf_model(&p.path, &sha256, &trusted).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
         "models.inspect_hf_repo" => {
             let p = ffi_params!(params; repo_ref: String, preferred_file: Option<String>, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool, base_url: Option<String>, bearer_token: Option<String>, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>);
             let cfg = HfInspectConfig { security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly), offline_session_enforced: p.offline_session_enforced, base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()), bearer_token: p.bearer_token, host_ram_bytes: p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)), host_free_disk_bytes: p.host_free_disk_bytes, is_apple_silicon: is_apple_silicon_host() };

@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-const MAX_KV_COUNT: u64 = 16_384;
+pub(crate) const MAX_KV_COUNT: u64 = 16_384;
 
 #[derive(Debug, Error)]
 pub enum GgufError {
@@ -136,7 +136,7 @@ fn scalar_width(vt: u32) -> Option<u64> {
     match vt { 0 | 1 | 7 => Some(1), 2 | 3 => Some(2), 4..=6 => Some(4), 10..=12 => Some(8), _ => None }
 }
 
-fn skip_value<R: Read + Seek>(r: &mut R, vt: u32, depth: u8) -> Result<(), GgufError> {
+pub(crate) fn skip_value<R: Read + Seek>(r: &mut R, vt: u32, depth: u8) -> Result<(), GgufError> {
     if depth > 4 { return Err(GgufError::Malformed("nested array depth exceeded".into())); }
     if let Some(w) = scalar_width(vt) { return seek_fwd(r, w); }
     match vt {
@@ -159,8 +159,8 @@ fn seek_fwd<R: Seek>(r: &mut R, n: u64) -> Result<(), GgufError> {
     Ok(())
 }
 fn read_u8<R: Read>(r: &mut R) -> io::Result<u8> { let mut b = [0u8; 1]; r.read_exact(&mut b)?; Ok(b[0]) }
-fn read_u32<R: Read>(r: &mut R) -> io::Result<u32> { let mut b = [0u8; 4]; r.read_exact(&mut b)?; Ok(u32::from_le_bytes(b)) }
-fn read_u64<R: Read>(r: &mut R) -> io::Result<u64> { let mut b = [0u8; 8]; r.read_exact(&mut b)?; Ok(u64::from_le_bytes(b)) }
+pub(crate) fn read_u32<R: Read>(r: &mut R) -> io::Result<u32> { let mut b = [0u8; 4]; r.read_exact(&mut b)?; Ok(u32::from_le_bytes(b)) }
+pub(crate) fn read_u64<R: Read>(r: &mut R) -> io::Result<u64> { let mut b = [0u8; 8]; r.read_exact(&mut b)?; Ok(u64::from_le_bytes(b)) }
 
 fn read_int_u32<R: Read>(r: &mut R, vt: u32) -> Result<u32, GgufError> {
     Ok(match vt {
@@ -176,7 +176,7 @@ fn read_int_u32<R: Read>(r: &mut R, vt: u32) -> Result<u32, GgufError> {
     })
 }
 
-fn read_bounded_string<R: Read + Seek>(r: &mut R, max_len: usize) -> Result<String, GgufError> {
+pub(crate) fn read_bounded_string<R: Read + Seek>(r: &mut R, max_len: usize) -> Result<String, GgufError> {
     let len = read_u64(r)?;
     if len as usize > max_len { seek_fwd(r, len)?; return Ok(String::new()); }
     let mut buf = vec![0u8; len as usize];

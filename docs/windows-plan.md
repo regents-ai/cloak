@@ -273,7 +273,7 @@ A left click on the tray icon opens the `traypanel` window above the pointer, ke
 5. **`cloak-door::sender`** — Framed wire client (`Y`/`R`/`S`/`K`/`L`/`P`/`A`) for `cloak-sender` (`--tcp 127.0.0.1:0` on Windows, `--unix` on Unix), powering live `DoorRoute::Tempo` (Boundless MPP), live per-chain RPC balance queries, and live Relay.link `"Bridge to other chains"` quotes/execution/status.
 6. **`cloak-door::llama_runtime`** — Managed loopback `llama-server` process supervisor (Windows Job Object `KILL_ON_JOB_CLOSE`, `--host 127.0.0.1`, `--mmproj` vision pairing, `/health` probe).
 7. **`cloak-door::zkapi`** — Framed `cloak-pay` wire client (`vsock 8021`: `R`/`C`/`V` requests, `H` holds, `A` answer, 16 MiB frame cap) wired into `CompositeUpstreamAdapter` for `DoorRoute::ZkApi`.
-8. **`cloak-cli`** — Adds `cloak models list`, `cloak bridge quote`, `cloak tor status`, and `cloak hyperv check`.
+8. **`cloak-cli`** — Adds `cloak models list`, `cloak bridge quote`, `cloak tor status`, and `cloak hyperv check`. `cloak models check <file.gguf> [--json]` says Verified when the file's SHA-256 is in the curated catalogue; otherwise it reads only the chat turn-marker rows (`cloak-core::gguf_scan`) and says Flagged or Unsigned, a warning a determined editor can evade (the fingerprint is the defence).
 
 ### Phase-2/3 Tauri v2 IPC Commands (`camelCase` JSON)
 36. `get_wallet_balances() -> ChainBalanceSummaryDto` (`totalFormattedUsd`, `totalEthText`, `isEthOnly`, `isLowBalance`, `exceedsBetaGuidance`, `chains: ChainBalanceRowDto[]`)

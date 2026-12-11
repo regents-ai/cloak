@@ -17,8 +17,8 @@ use cloak_core::{
     PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck, RegentsAccountManager, ScrubEngine,
     ScrubSecretHit, SecretStore, SecurityProfile, SiwaEndpointConfig, SiwaIdentityManager,
     SiwaServiceAction, SpendLedger, SpendPolicy, TaskCheckSpec, GrantCaller,
-    TaskFilter, TaskmarketController, autofit_context_tokens, check_hyperv_preflight,
-    check_model_updates, constant_time_eq, control, default_models_dir,
+    ScanOutcome, TaskFilter, TaskmarketController, autofit_context_tokens, catalog_fingerprints,
+    check_gguf_model, check_hyperv_preflight, check_model_updates, constant_time_eq, control, default_models_dir,
     default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend,
     detect_system_memory_gib, download_model_files_from_base, find_curated_model,
     formal_verification_catalog, generate_app_api_key, is_valid_evm_address, load_curated_catalog,
@@ -203,6 +203,8 @@ enum ModelsAction {
     Rm { model_id: String, #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] json: bool },
     Update { #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] config: Option<PathBuf>, #[arg(long)] base_url: Option<String>, #[arg(long)] json: bool },
     Inspect { path: PathBuf, #[arg(long)] json: bool },
+    /// Warn when a .gguf file's turn-marker weights look edited; a catalogue fingerprint match is Verified without a scan.
+    Check { path: PathBuf, #[arg(long)] json: bool },
     Overrides { #[arg(long)] path: Option<PathBuf>, #[arg(long)] json: bool },
     /// Show OS worker confinement posture, verified-first engine capabilities, and distribution coordinator state.
     ShareStatus { #[arg(long)] data_dir: Option<PathBuf>, #[arg(long)] json: bool },
@@ -995,6 +997,18 @@ fn run_models(action: ModelsAction) -> CliRes {
         ModelsAction::Inspect { path, json } => {
             let meta = parse_gguf_header_path(&path).ctx("cloak models inspect")?;
             Ok(emit_json_or(json, &meta, |m| println!("GGUF v{} arch={:?} ctx={:?} caps={:?}", m.version, m.architecture, m.context_length, m.capabilities)))
+        }
+        ModelsAction::Check { path, json } => {
+            let trusted = catalog_fingerprints(&load_curated_catalog(None).ctx("cloak models check")?);
+            let check = check_gguf_model(&path, &sha256_file_hex(&path).ctx("cloak models check")?, &trusted).ctx("cloak models check")?;
+            Ok(emit_json_or(json, &check, |c| {
+                println!("{}\n{}", c.state.label(), c.summary);
+                for f in &c.findings {
+                    let with = f.paired_with.as_ref().map(|w| format!(" with {w}")).unwrap_or_default();
+                    println!("{}: {}{with} in {}: {:.3} (limit {:.3})", f.check.label(), f.token, f.tensor, f.measured, f.limit);
+                }
+                for ch in &c.checks { if let ScanOutcome::NotRun { reason } = &ch.outcome { println!("Not run: {}: {reason}", ch.id.label()); } }
+            }))
         }
         ModelsAction::Overrides { path, json } => {
             let rep = load_user_model_overrides(&path.unwrap_or_else(default_user_overrides_path));

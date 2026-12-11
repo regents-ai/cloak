@@ -35,6 +35,7 @@ pub mod encrypted_kv_cache;
 pub mod firewall;
 pub mod firewall_demo;
 pub mod gguf;
+pub mod gguf_scan;
 pub mod hermes;
 pub mod hyperv_guest;
 #[cfg(windows)]
@@ -135,6 +136,10 @@ pub use firewall::{
     FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallSettingsSnapshot,
 };
 pub use gguf::{GgufError, GgufMetadata, parse_gguf_header_path, parse_gguf_header_reader};
+pub use gguf_scan::{
+    GgufScanReport, ModelCheck, ModelCheckState, ScanCheck, ScanCheckId, ScanFinding, ScanOutcome, catalog_fingerprints,
+    check_gguf_model, scan_gguf_control_tokens,
+};
 pub use hyperv_guest::{
     AF_HYPERV, ALLOWLISTED_VSOCK_PORTS, FIRECRACKER_IDLE_RECLAIM_MIB, GUEST_MEMORY_MAX_MIB,
     GUEST_MEMORY_MIB, GUEST_MEMORY_MIN_MIB, HV_GUID_VSOCK_SUFFIX, HV_PROTOCOL_RAW, HyperVError,
