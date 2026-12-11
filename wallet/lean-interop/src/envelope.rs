@@ -276,7 +276,9 @@ pub fn compute_deps_hash(
             }
             Ok(root.finalize().into())
         }
-        ProtocolDialect::LeanPcsDraftPr15 | ProtocolDialect::EthrexEip8288Candidate => {
+        ProtocolDialect::LeanPcsDraftPr15
+        | ProtocolDialect::EthrexEip8288Candidate
+        | ProtocolDialect::Eip8182Draft => {
             // Exact PR #15 single digest encoding:
             // DEPS_HASH(concat(31_zero_bytes || scheme || data_hash || vk_hash))
             let mut h = Keccak256::new();
@@ -322,6 +324,7 @@ pub fn compute_canonical_signing_hash(
         ProtocolDialect::DaisugiDevnet0 => b"eip8141/daisugi-devnet-0/sig-hash/v1",
         ProtocolDialect::LeanPcsDraftPr15 => b"eip8141/leanpcs-pr15/sig-hash/v1",
         ProtocolDialect::EthrexEip8288Candidate => b"eip8141/ethrex-eip8288/sig-hash/v1",
+        ProtocolDialect::Eip8182Draft => b"eip8141/eip8182-draft/sig-hash/v1",
     };
     h.update((dialect_tag.len() as u16).to_be_bytes());
     h.update(dialect_tag);

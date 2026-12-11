@@ -16,6 +16,9 @@ use crate::InteropError;
 pub const EIP8141_EXPIRY_VERIFIER: &str = "0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf";
 pub const DAISUGI_NATIVE_LEAN_SPHINCS_VERIFIER: &str = "0x6965C62Ad830067492f1b5528AAeF376a4AC4f76";
 pub const EIP8250_NONCE_MANAGER: &str = "0x8250968C12e01A19d6F667b9B2F3b3A4d0e51cB7";
+pub const EIP8272_RECENT_ROOT_ADDRESS: &str = "0x8272D9679689Ea2f307140CdF9002D27dC00Ffff";
+/// Provisional placeholder until EIP-8182 freezes `SHIELDED_POOL_ADDRESS` prior to activation.
+pub const EIP8182_PROVISIONAL_SHIELDED_POOL: &str = "0x0000000000000000000000000000000000081820";
 
 /// Explicit zero-knowledge / hiding posture of a protocol profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +60,10 @@ pub enum ProtocolDialect {
     LeanPcsDraftPr15,
     /// `lambdaclass/ethrex` candidate EIP-8141/8288 builder-first aggregation dialect.
     EthrexEip8288Candidate,
+    /// Draft EIP-8182 canonical post-quantum `ShieldedPool` (`ethereum/EIPs @ da5347cd`)
+    /// combining EIP-8141 frames, EIP-8250 keyed nullifier nonces, EIP-8272 recent roots,
+    /// and EIP-8288 `DEP_VERIFY` (`leanPCS`).
+    Eip8182Draft,
 }
 
 /// Exact upstream repository commits pinned as of 2026-12-06.
@@ -69,6 +76,8 @@ pub struct UpstreamPins {
     pub eels_rev: String,
     pub daisugi_spec_rev: String,
     pub ethrex_rev: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eips_rev: Option<String>,
 }
 
 impl UpstreamPins {
@@ -80,6 +89,21 @@ impl UpstreamPins {
             eels_rev: "95094cfed21c2397c2da6b5f51f64cfaf19e7d37".to_string(),     // HEAD
             daisugi_spec_rev: "abc42c6527e77abca7b601b770322fea0e7f16cb".to_string(), // HEAD
             ethrex_rev: "efe722b2ee37951106fdbaf63c712e84a9510eba".to_string(),   // HEAD
+            eips_rev: None,
+        }
+    }
+
+    /// Snapshot pinned 2026-12-10 against `ethereum/EIPs @ da5347cd` (EIP-8182 Keccak-256 +
+    /// EIP-8141/8250/8272/8288 draft), EIP-8250 `@ 8f987970`, and EIP-8272 `@ 5e32ce9a`.
+    pub fn dec_10_2026_eip8182_snapshot() -> Self {
+        Self {
+            checked_date_utc: "2026-12-10".to_string(),
+            lean_pcs_rev: "db77697f4c3308ff182c6b7ee11f7b525db2f937".to_string(),
+            lean_vm_rev: "5e77be1c5fc2d4dbade2092993260b10bae593ae".to_string(),
+            eels_rev: "cd005b0".to_string(), // forks/bogota base for hegota-devnet-0 (EELS #4128/#4069)
+            daisugi_spec_rev: "abc42c6527e77abca7b601b770322fea0e7f16cb".to_string(),
+            ethrex_rev: "efe722b2ee37951106fdbaf63c712e84a9510eba".to_string(),
+            eips_rev: Some("da5347cd".to_string()),
         }
     }
 }
@@ -202,6 +226,35 @@ impl SpecFingerprint {
         }
     }
 
+    /// Separately pinned experimental EIP-8182 draft profile (`ethereum/EIPs @ da5347cd`,
+    /// merged 2026-12-10) covering EIP-8141 frames, EIP-8250 single-use keyed nullifier
+    /// nonces, EIP-8272 recent pool roots, and EIP-8288 `DEP_VERIFY` (`leanPCS`).
+    ///
+    /// Explicitly retains `HidingMode::NonZkPrototypeGf192` until `leanPCS` v1 (`ZK-WHIR`
+    /// over `GF(2^128)`) and a zero-knowledge outer PIOP are specified and audited.
+    pub fn eip8182_draft(chain_id: u64) -> Self {
+        Self {
+            profile_id: "eip8182-draft-20261210-da5347cd".to_string(),
+            dialect: ProtocolDialect::Eip8182Draft,
+            chain_id,
+            el_genesis_block_hash: None,
+            upstream_pins: UpstreamPins::dec_10_2026_eip8182_snapshot(),
+            hiding_mode: HidingMode::NonZkPrototypeGf192,
+            auth_param_set: "eip-8182/rule-leanSPHINCS-keccak256-v0".to_string(),
+            interoperating_execution_clients: 0, // No EIP-8182 EL devnet live yet; EIP-8250/8272 in EELS #4128
+            frame_tx_type: 0x06,
+            submission_rpc_method: "eth_sendProofWrapper".to_string(),
+            pq_sig_scheme: 0x10,
+            proof_scheme: 0x11,
+            verifier_id_hex: Some(EIP8182_PROVISIONAL_SHIELDED_POOL.to_string()),
+            max_statements_per_tx: 4,
+            max_statements_per_wrapper: 1024,
+            statement_gas_budget: 100_000, // EIP-8141 MAX_VERIFY_GAS prefix cap (EIP-8182 §6.5)
+            artifact_manifest_digest:
+                "keccak256:eip8182-draft-da5347cd-eip8250-8f987970-eip8272-5e32ce9a".to_string(),
+        }
+    }
+
     /// Canonical Keccak-256 commitment over the complete pinned bundle so any single
     /// constant drift (commit, scheme byte, gas cap, hiding mode, or genesis) is detected.
     pub fn canonical_digest(&self) -> [u8; 32] {
@@ -254,6 +307,10 @@ impl SpecFingerprint {
             gaps.push(
                 "Fewer than 2 independent execution clients interoperate on this exact profile",
             );
+        }
+        if self.dialect == ProtocolDialect::Eip8182Draft {
+            gaps.push("EIP-8182 requires ZK outer PIOP, MULFIELD in VERIFY frames, and keyed-aware EIP-8250 mempool concurrency");
+            gaps.push("EIP-8182 ShieldedPool address, domain-separator literals, and ABI selectors remain draft TBD");
         }
         gaps.push("Independent third-party cryptographic review of leanVM/leanPCS not complete");
         gaps.push("Cloak wallet Phase 5 integration & key-lifecycle audit not complete");

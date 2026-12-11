@@ -13,9 +13,10 @@ spec-profiles = []
 local-verifier = []
 daisugi-profile = ["spec-profiles"]
 leanpcs-proto = ["spec-profiles", "local-verifier"]
+eip8182-draft = ["spec-profiles", "local-verifier"]
 leanvm-native = ["dep:lean_sphincs"]
 leanpcs-whir = ["leanpcs-proto", "dep:pcs_claim", "dep:primitives", "dep:verifier"]
-bench-harness = ["daisugi-profile", "leanpcs-proto", "leanvm-native", "leanpcs-whir"]
+bench-harness = ["daisugi-profile", "leanpcs-proto", "eip8182-draft", "leanvm-native", "leanpcs-whir"]
 
 [[bin]]
 name = "cloak-lean-bench"

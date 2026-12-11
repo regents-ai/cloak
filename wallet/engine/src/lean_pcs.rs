@@ -312,6 +312,7 @@ mod enabled {
         match profile.unwrap_or("leanpcs-draft-pr15") {
             "daisugi-devnet-0" | "daisugi" => SpecFingerprint::daisugi_devnet_0(),
             "ethrex-eip8288" | "ethrex" => SpecFingerprint::ethrex_eip8288_candidate(chain_id),
+            "eip8182-draft" | "eip8182" => SpecFingerprint::eip8182_draft(chain_id),
             _ => SpecFingerprint::leanpcs_draft_pr15(chain_id),
         }
     }

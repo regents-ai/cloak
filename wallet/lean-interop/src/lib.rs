@@ -14,6 +14,7 @@ pub mod auth_pq;
 pub mod clear_sign;
 pub mod daisugi_rlp;
 pub mod derivation;
+pub mod eip8182;
 pub mod envelope;
 pub mod prover;
 pub mod spec_profile;
@@ -79,6 +80,27 @@ impl CryptoPosture {
             privacy_rail_spend_auth: "none (synthetic membership test fixture)".to_string(),
             note_encryption: "none (synthetic membership test fixture)".to_string(),
             recovery_and_upgrade_authority: derivation_profile_id.to_string(),
+        }
+    }
+
+    /// Honest posture for the experimental EIP-8182 (`da5347cd`) draft profile covering
+    /// EIP-8141 frames, EIP-8250 keyed nullifier nonces, EIP-8272 recent roots, and EIP-8288.
+    pub fn eip8182_draft_experimental(derivation_profile_id: &str) -> Self {
+        Self {
+            account_authorization:
+                "eip-8182 private rule (leanSPHINCS-keccak256-v0, unaudited draft)".to_string(),
+            application_proof_and_wrapper:
+                "eip-8182 3x3 Keccak-256 STARK + EIP-8288 DEP_VERIFY (DRAFT ONLY — awaiting ZK-WHIR GF(2^128) & ZK outer PIOP)"
+                    .to_string(),
+            privacy_rail_spend_auth:
+                "eip-8182 2-word rule interface + EIP-8250 3x single-use keyed nullifiers (draft)"
+                    .to_string(),
+            note_encryption:
+                "opaque deliveryData (awaiting companion constant-size PQ note-encryption ERC)"
+                    .to_string(),
+            recovery_and_upgrade_authority: format!(
+                "{derivation_profile_id} (ERC-8499) + hard-fork-governed ShieldedPool (no admin key)"
+            ),
         }
     }
 }
