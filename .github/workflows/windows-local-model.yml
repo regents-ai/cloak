@@ -21,10 +21,10 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - name: Build the app's engine verification client
         working-directory: core
         run: cargo build --locked --example windows_local_chat -p cloak-door
@@ -56,7 +56,7 @@ jobs:
           & "$examples/windows_local_chat.exe" chat $proof
       - name: Install a QA-only software Vulkan driver
         id: msys
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
           msystem: UCRT64
           install: mingw-w64-ucrt-x86_64-mesa
@@ -68,7 +68,7 @@ jobs:
           uv run --python 3.13 windows/scripts/verify-software-vulkan.py core/target/debug/examples/llama-runtime "$env:RUNNER_TEMP/cloak-engine-qa" "$env:MSYS_ROOT/ucrt64"
       - name: Preserve model answers, device choice and exact runtime file hashes
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cloak-native-x64-local-chat
           path: |

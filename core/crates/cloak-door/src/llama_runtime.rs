@@ -31,45 +31,34 @@ pub enum LlamaRuntimeError {
     HealthTimeout(u64),
 }
 
-/// Locates the `llama-server` the installer carries, or one on this PC's path.
+/// Locates the `llama-server` the installer carries (and in debug builds, dev overrides or PATH).
 pub fn locate_llama_server() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("CLOAK_LLAMA_SERVER_BIN") {
-        let p = PathBuf::from(explicit.trim());
-        if p.is_file() { return Some(p); }
-    }
     let names: &[&str] = if cfg!(windows) { &["llama-server.exe"] } else { &["llama-server", "cloak-rewriter-llama"] };
-    if let Ok(exe) = std::env::current_exe() && let Some(parent) = exe.parent()
-    {
-        for name in names {
-            let rels: &[&str] = if cfg!(target_os = "linux") {
-                &[
-                    "llama-runtime", "", "binaries",
-                    "../lib/Regents Cloak/llama-runtime", "../lib/Regents Cloak",
-                    "../lib/regents-cloak/llama-runtime", "../lib/regents-cloak",
-                ]
-            } else { &["llama-runtime", "", "binaries"] };
-            for rel in rels {
-                let c = if rel.is_empty() { parent.join(name) } else { parent.join(rel).join(name) };
-                if c.is_file() { return Some(c); }
-            }
-        }
-    }
     #[cfg(target_os = "linux")]
-    for name in names {
-        for base in ["/usr/lib/Regents Cloak/llama-runtime", "/usr/lib/Regents Cloak", "/usr/lib/regents-cloak/llama-runtime", "/usr/lib/regents-cloak"] {
-            let c = Path::new(base).join(name);
-            if c.is_file() { return Some(c); }
-        }
-    }
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            for name in names {
-                let c = dir.join(name);
-                if c.is_file() { return Some(c); }
-            }
-        }
-    }
-    None
+    let install_rels: &[&str] = &[
+        "llama-runtime", "", "binaries",
+        "../lib/Regents Cloak/llama-runtime", "../lib/Regents Cloak",
+        "../lib/regents-cloak/llama-runtime", "../lib/regents-cloak",
+    ];
+    #[cfg(not(target_os = "linux"))]
+    let install_rels: &[&str] = &["llama-runtime", "", "binaries"];
+    let env_override = cloak_core::env_override_binary("CLOAK_LLAMA_SERVER_BIN");
+    let exe = std::env::current_exe().ok();
+    #[cfg(debug_assertions)]
+    let path_var = std::env::var_os("PATH");
+    #[cfg(not(debug_assertions))]
+    let path_var: Option<OsString> = None;
+    cloak_core::resolve_sidecar_path(
+        exe.as_deref(),
+        env_override.as_deref(),
+        None,
+        path_var.as_deref(),
+        names,
+        install_rels,
+        &[],
+        true,
+        !cfg!(debug_assertions),
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +241,7 @@ pub fn parse_listed_device(stdout: &str, backend: GpuBackend) -> Option<String> 
 }
 
 async fn probe_bundled_device(binary: &Path, backend: GpuBackend, plugin: Option<&Path>) -> Option<String> {
+    if cloak_core::verify_sidecar_before_spawn(binary).is_err() { return None; }
     if plugin.is_some_and(|p| !p.is_file()) { return None; }
     let mut probe = tokio::process::Command::from(engine_command(binary, plugin, true));
     let res = tokio::time::timeout(Duration::from_secs(8), probe.arg("--list-devices").kill_on_drop(true).output()).await.ok()?.ok()?;
@@ -362,6 +352,8 @@ impl ManagedLlamaRuntime {
         &self, cfg: &ManagedLlamaConfig, binary: &Path, generation: u64,
         backend: GpuBackend, device: Option<&str>, plugin: Option<&Path>,
     ) -> Result<ManagedLlamaStatus, LlamaRuntimeError> {
+        cloak_core::verify_sidecar_before_spawn(binary)
+            .map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
         let port = allocate_loopback_port()?;
         let base_url = format!("http://127.0.0.1:{port}");
         let health_url = format!("{base_url}/health");

@@ -6,7 +6,7 @@ use axum::http::StatusCode; use base64::Engine as _; use base64::engine::general
     RelayPermitReceipt, SecurityProfile, SpendPolicy, is_valid_evm_address, is_valid_relay_request_id, }; use rand::RngCore; use rand::rngs::OsRng; use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize}; use serde_json::{Value, json}; use crate::error::DoorFailure; use crate::zkapi::{PayConnection, PayLine};
 /// Exact binary frame tags matching `guest/sender/src/lib.rs` and `CloakHost/Sender.swift`.
-pub const SENDER_FRAME_TURN: u8 = b'Y'; pub const SENDER_FRAME_REQUEST: u8 = b'R'; pub const SENDER_FRAME_KEEP: u8 = b'S'; pub const SENDER_FRAME_KEPT: u8 = b'K';
+pub const SENDER_FRAME_TURN: u8 = b'Y'; pub const SENDER_FRAME_AUTH: u8 = b'H'; pub const SENDER_FRAME_REQUEST: u8 = b'R'; pub const SENDER_FRAME_KEEP: u8 = b'S'; pub const SENDER_FRAME_KEPT: u8 = b'K';
 pub const SENDER_FRAME_HEAD: u8 = b'L'; pub const SENDER_FRAME_PIECE: u8 = b'P'; pub const SENDER_FRAME_ANSWER: u8 = b'A'; pub const SENDER_MAX_FRAME_BYTES: usize = 16 << 20;
 pub const SENDER_IO_TIMEOUT: Duration = Duration::from_secs(180); const HELPER_START_WORDS: &str = "Cloak's payment helper did not start. Restart Cloak, then try again.";
 const HELPER_UNREACHABLE_WORDS: &str = "Cloak's payment helper isn't answering, so nothing was sent. Restart Cloak, then try again.";
@@ -20,12 +20,18 @@ pub fn write_wire_frame<W: Write + ?Sized>(writer: &mut W, kind: u8, payload: &[
         .filter(|&l| (l as usize) <= SENDER_MAX_FRAME_BYTES).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "outgoing sender frame exceeds 16 MiB limit"))?;
     let mut buf = Vec::with_capacity(5 + payload.len()); buf.push(kind); buf.extend_from_slice(&len.to_be_bytes()); buf.extend_from_slice(payload); writer.write_all(&buf)?;
     writer.flush() }
-pub fn exchange_sender_frames<S: Read + Write, F: FnMut(&[u8]) -> Result<(), String>>(stream: &mut S, request_payload: &[u8], mut on_keep: F,) -> Result<Vec<u8>, DoorFailure> {
+pub fn exchange_sender_frames<S: Read + Write, F: FnMut(&[u8]) -> Result<(), String>>(stream: &mut S, request_payload: &[u8], on_keep: F,) -> Result<Vec<u8>, DoorFailure> {
+    exchange_sender_frames_with_auth(stream, None, request_payload, on_keep)
+}
+pub fn exchange_sender_frames_with_auth<S: Read + Write, F: FnMut(&[u8]) -> Result<(), String>>(stream: &mut S, auth_token: Option<&str>, request_payload: &[u8], mut on_keep: F,) -> Result<Vec<u8>, DoorFailure> {
     match read_wire_frame(stream) { Ok(Some((SENDER_FRAME_TURN, _))) => {} Ok(Some((other, _))) => {
             return Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_no_turn", HELPER_UNREACHABLE_WORDS)
                 .with_detail(format!("expected turn frame 'Y', received 0x{other:02x}"))); } Ok(None) | Err(_) => {
             return Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_no_turn", HELPER_UNREACHABLE_WORDS).with_detail("cloak-sender closed before granting a turn")); } }
     let stopped = |code: &'static str, detail: String| { DoorFailure::new(StatusCode::BAD_GATEWAY, code, HELPER_STOPPED_WORDS).with_detail(detail) };
+    if let Some(tok) = auth_token {
+        write_wire_frame(stream, SENDER_FRAME_AUTH, tok.as_bytes()).map_err(|e| stopped("sender_io_error", format!("authenticating with cloak-sender: {e}")))?;
+    }
     write_wire_frame(stream, SENDER_FRAME_REQUEST, request_payload).map_err(|e| stopped("sender_io_error", format!("writing the request to cloak-sender: {e}")))?; loop {
         let Some((kind, payload)) = read_wire_frame(stream).map_err(|e| stopped("sender_io_error", format!("reading a frame from cloak-sender: {e}")))?
         else { return Err(stopped("sender_closed", "cloak-sender closed before answering".into())); }; match kind { SENDER_FRAME_KEEP => { on_keep(&payload).map_err(|detail| {
@@ -125,9 +131,12 @@ impl VeniceStop {
 fn venice_failure(body: &[u8]) -> (Option<String>, bool) { let Ok(Value::Object(top)) = serde_json::from_slice::<Value>(body) else { return (None, false); };
     let code = top.get("code").and_then(Value::as_str).or_else(|| top.get("error")?.get("code")?.as_str()).filter(|c| VENICE_CODES.contains(c)).map(str::to_string);
     (code, top.contains_key("authOptions")) } enum VeniceArrival { Head(u16, BTreeMap<String, String>), Piece(Vec<u8>), End }
-fn exchange_venice<S: Read + Write>(stream: &mut S, request: &[u8], mut hand_on: impl FnMut(VeniceArrival) -> bool,) -> Result<(), VeniceStop> {
+fn exchange_venice<S: Read + Write>(stream: &mut S, auth_token: Option<&str>, request: &[u8], mut hand_on: impl FnMut(VeniceArrival) -> bool,) -> Result<(), VeniceStop> {
     let unsent = |d: &str| VeniceStop::new(VeniceStopKind::Unreachable, false, d); let lost = |d: &str| VeniceStop::new(VeniceStopKind::Unreachable, true, d);
     if !matches!(read_wire_frame(stream), Ok(Some((SENDER_FRAME_TURN, _)))) { return Err(unsent("the sender gave no turn")); }
+    if let Some(tok) = auth_token {
+        write_wire_frame(stream, SENDER_FRAME_AUTH, tok.as_bytes()).map_err(|_| unsent("the sender closed during auth"))?;
+    }
     write_wire_frame(stream, SENDER_FRAME_REQUEST, request).map_err(|_| unsent("the sender closed before the request"))?; let mut headed = false; loop {
         let Ok(Some((kind, payload))) = read_wire_frame(stream) else { return Err(lost("the stream ended without an answer")); }; let arrival = match (kind, headed) {
             (SENDER_FRAME_HEAD, false) => { let v = serde_json::from_slice::<Value>(&payload).map_err(|_| lost("the head did not read"))?;
@@ -216,13 +225,21 @@ fn tcp_opener(addr: SocketAddr) -> SenderStreamOpener { Arc::new(move || { let s
 impl Drop for ManagedSenderProcess {
     fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait();
         #[cfg(unix)] if let Some(p) = &self.socket_path { let _ = std::fs::remove_file(p); } } }
-pub struct SenderSidecarClient { opener: SenderStreamOpener, _managed: Mutex<Option<ManagedSenderProcess>> }
+pub struct SenderSidecarClient { opener: SenderStreamOpener, auth_token: Option<Arc<zeroize::Zeroizing<String>>>, _managed: Mutex<Option<ManagedSenderProcess>> }
 impl SenderSidecarClient {
-    pub fn with_opener(opener: SenderStreamOpener) -> Self { Self { opener, _managed: Mutex::new(None) } }
+    pub fn with_opener(opener: SenderStreamOpener) -> Self { Self { opener, auth_token: None, _managed: Mutex::new(None) } }
+    pub fn with_auth_token(mut self, token: String) -> Self { self.auth_token = Some(Arc::new(zeroize::Zeroizing::new(token))); self }
     pub fn connect_tcp(addr: SocketAddr) -> Result<Self, DoorFailure> { if !addr.ip().is_loopback() { return Err(DoorFailure::invalid(HELPER_START_WORDS)
                 .with_detail(format!("refused a cloak-sender address off this device: {addr}"))); } Ok(Self::with_opener(tcp_opener(addr))) }
-    pub fn spawn(sidecar_path: &Path, data_dir: &Path) -> Result<Self, DoorFailure> { let mut cmd = Command::new(sidecar_path);
+    pub fn spawn(sidecar_path: &Path, data_dir: &Path) -> Result<Self, DoorFailure> {
+        cloak_core::verify_sidecar_before_spawn(sidecar_path).map_err(|e| {
+            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_integrity_failed", HELPER_START_WORDS)
+                .with_detail(e.to_string())
+        })?;
+        let auth_token = Arc::new(zeroize::Zeroizing::new(fresh_64_hex_identity()));
+        let mut cmd = Command::new(sidecar_path);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.env("CLOAK_SENDER_AUTH_TOKEN", auth_token.as_str());
         #[cfg(windows)] { let _ = data_dir; cmd.args(["--tcp", "127.0.0.1:0"]); use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
         #[cfg(unix)] let sock_path = { let run_dir = data_dir.join("run"); make_owner_only_dir(&run_dir).map_err(|e| {
                 DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "sender_io_error", HELPER_START_WORDS)
@@ -309,6 +326,7 @@ impl SenderSidecarClient {
         let managed_sock = cleanup.socket_path.take();
         Ok(Self {
             opener,
+            auth_token: Some(auth_token),
             _managed: Mutex::new(Some(ManagedSenderProcess {
                 child, _stdin_keepalive: stdin_keepalive, job,
                 #[cfg(unix)] socket_path: managed_sock,
@@ -317,8 +335,9 @@ impl SenderSidecarClient {
     }
     async fn call_op<F: FnMut(&[u8]) -> Result<(), String> + Send + 'static>(&self, request: Value, on_keep: F) -> Result<Value, DoorFailure> {
         let opener = Arc::clone(&self.opener);
-        let req_bytes = serde_json::to_vec(&request)
-            .map_err(|_| DoorFailure::unreadable_request("the cloak-sender request did not serialize"))?;
+        let auth_token = self.auth_token.clone();
+        let req_bytes = zeroize::Zeroizing::new(serde_json::to_vec(&request)
+            .map_err(|_| DoorFailure::unreadable_request("the cloak-sender request did not serialize"))?);
         let line = VeniceLine(Arc::new(Mutex::new(PayLine::default())));
         let thread_line = Arc::clone(&line.0);
         let raw = tokio::task::spawn_blocking(move || {
@@ -326,7 +345,7 @@ impl SenderSidecarClient {
             if !thread_line.lock().unwrap_or_else(PoisonError::into_inner).opened(hang_up) {
                 return Err(DoorFailure::new(StatusCode::REQUEST_TIMEOUT, "request_cancelled", "The request was cancelled before contacting cloak-sender."));
             }
-            exchange_sender_frames(&mut stream, &req_bytes, on_keep)
+            exchange_sender_frames_with_auth(&mut stream, auth_token.as_deref().map(|s| s.as_str()), &req_bytes, on_keep)
         })
         .await
         .map_err(|_| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "sender_task_failed", HELPER_STOPPED_WORDS)
@@ -455,11 +474,12 @@ impl SenderSidecarClient {
             "op": op, "identity": identity, "method": method, "url": url, "headers": headers, "body": body.map(String::from_utf8_lossy), });
         if let Some(p) = provider { req["provider"] = Value::String(p.to_string()); } let request = serde_json::to_vec(&req)
             .map_err(|_| VeniceStop::new(VeniceStopKind::Unreachable, false, format!("the {label} request did not encode")))?; let opener = Arc::clone(&self.opener);
+        let auth_token = self.auth_token.clone();
         let line = VeniceLine(Arc::new(Mutex::new(PayLine::default()))); let thread_line = Arc::clone(&line.0); let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         tokio::task::spawn_blocking(move || { let Ok(PayConnection { mut stream, hang_up }) = opener() else {
                 let _ = tx.blocking_send(Err(VeniceStop::new(VeniceStopKind::Unreachable, false, "the sender could not be reached"))); return; };
             if !thread_line.lock().unwrap_or_else(PoisonError::into_inner).opened(hang_up) { return; }
-            if let Err(stop) = exchange_venice(&mut stream, &request, |a| tx.blocking_send(Ok(a)).is_ok()) { let _ = tx.blocking_send(Err(stop)); } }); match rx.recv().await {
+            if let Err(stop) = exchange_venice(&mut stream, auth_token.as_deref().map(|s| s.as_str()), &request, |a| tx.blocking_send(Ok(a)).is_ok()) { let _ = tx.blocking_send(Err(stop)); } }); match rx.recv().await {
             Some(Ok(VeniceArrival::Head(status, headers))) => Ok(VeniceAnswer { status, headers, arrivals: rx, _line: line }), Some(Err(stop)) => Err(stop),
             _ => Err(VeniceStop::new(VeniceStopKind::Unreachable, true, format!("the {label} request's task failed"))), } }
     pub(crate) async fn venice_stream(&self, id: &str, method: &'static str, url: &str, headers: BTreeMap<&'static str, String>, body: Option<&[u8]>) -> Result<VeniceAnswer, VeniceStop> {
@@ -594,11 +614,14 @@ mod tests { use super::*; use std::net::TcpListener; use std::sync::{Arc, Mutex 
     #[cfg(unix)]
     #[test]
     fn the_helper_starts_with_its_socket_and_no_tor_address() { use std::os::unix::fs::PermissionsExt; let dir = tempfile::tempdir().unwrap();
-        let (args_path, helper) = (dir.path().join("args"), dir.path().join("fake-cloak-sender"));
-        std::fs::write(&helper, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho ready\nexec cat > /dev/null\n", args_path.display())).unwrap();
+        let (args_path, token_path, helper) = (dir.path().join("args"), dir.path().join("token"), dir.path().join("fake-cloak-sender"));
+        std::fs::write(&helper, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s' \"$CLOAK_SENDER_AUTH_TOKEN\" > '{}'\necho ready\nexec cat > /dev/null\n", args_path.display(), token_path.display())).unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap(); let client = SenderSidecarClient::spawn(&helper, dir.path()).unwrap();
         let args: Vec<String> = std::fs::read_to_string(&args_path).unwrap().lines().map(str::to_string).collect(); assert_eq!(args.len(), 2); assert_eq!(args[0], "--unix");
-        assert!(Path::new(&args[1]).starts_with(dir.path().join("run"))); drop(client); }
+        assert!(Path::new(&args[1]).starts_with(dir.path().join("run")));
+        let tok = std::fs::read_to_string(&token_path).unwrap();
+        assert_eq!(tok.len(), 64); assert!(tok.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(!args.iter().any(|a| a.contains(&tok))); drop(client); }
     #[test]
     fn a_request_without_a_turn_is_never_written_and_costs_nothing() { let mut wrong = Vec::new(); write_wire_frame(&mut wrong, SENDER_FRAME_ANSWER, b"{}").unwrap();
         for input in [Vec::new(), wrong] { let mut s = Scripted { input: io::Cursor::new(input), written: Vec::new() };

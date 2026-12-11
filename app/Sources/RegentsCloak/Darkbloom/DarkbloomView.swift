@@ -120,9 +120,8 @@ struct DarkbloomView: View {
 private struct DarkbloomSetupSection: View {
     let mode: DarkbloomMode
     private static let runtimeBullets = [
-        "Runs Darkbloom's installer script from api.darkbloom.dev into ~/.darkbloom, then verifies the installed binary is signed by developer team SLDQ2GJ6TL before Cloak talks to it.",
+        "Download and install the official Apple-signed Darkbloom app manually from darkbloom.dev. Cloak verifies the installed binary is signed by developer team SLDQ2GJ6TL before connecting.",
         "Starts Darkbloom's local control service, but serves nothing until you choose My apps or Earn.",
-        "Closing this window cancels an install or update in progress.",
     ]
     private static let connectBullets = [
         "Starts Darkbloom's local control service on this Mac.",

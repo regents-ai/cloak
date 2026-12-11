@@ -1483,15 +1483,18 @@ dependencies = [
  "alloy",
  "async-trait",
  "axum",
+ "libc",
  "mpp",
  "reqwest",
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempo-alloy",
  "tokio",
  "vsock",
  "webpki-root-certs",
+ "zeroize",
 ]
 
 [[package]]

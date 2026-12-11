@@ -1,4 +1,5 @@
 import CloakChat
+import CloakControl
 import CloakSupervisor
 import Foundation
 import Observation
@@ -124,6 +125,8 @@ final class Wallet {
 
     func close() async {
         guard mutation == nil, let deposits else { return }
+        do { try await OwnerAuth.authenticateForSigning(reason: "Authenticate to close your Boundless Tempo deposit channel.") }
+        catch { if error != .cancelled { stop = RemoteStop(code: .failed, detail: error.localizedDescription) }; return }
         mutation = .closing; defer { mutation = nil }; stop = nil
         stop = await run { [exchange, model] () async throws(RemoteStop) in
             try await Remote.close(model: model, key: { try WalletKeychain.key() }, deposits: deposits, exchange: exchange)
@@ -133,6 +136,8 @@ final class Wallet {
 
     func withdraw() async {
         guard mutation == nil, let deposits else { return }
+        do { try await OwnerAuth.authenticateForSigning(reason: "Authenticate to withdraw your Boundless Tempo deposit.") }
+        catch { if error != .cancelled { stop = RemoteStop(code: .failed, detail: error.localizedDescription) }; return }
         mutation = .withdrawing; defer { mutation = nil }; stop = nil
         let failed = await run { [exchange] () async throws(RemoteStop) in
             try await Remote.withdraw(key: { try WalletKeychain.key() }, deposits: deposits, exchange: exchange)

@@ -137,8 +137,9 @@ struct WalletRecoverySheet: View {
                             }
                             return tm
                         }
-                        let bytes: Data = switch item.kind { case .venice: try VeniceWalletKeychain.key(); case .surplus: try SurplusWalletKeychain.key(); case .tempo: try WalletKeychain.key(); case .arc: try ArcWalletKeychain.key(); case .opengradient: try OpenGradientWalletKeychain.key(); case .taskmarket: Data() }
-                        return WalletRecoveryVault.Entry(kind: item.kind, address: item.address, privateKeyHex: "0x" + bytes.map { String(format: "%02x", $0) }.joined())
+                        var keyData: Data = switch item.kind { case .venice: try VeniceWalletKeychain.key(); case .surplus: try SurplusWalletKeychain.key(); case .tempo: try WalletKeychain.key(); case .arc: try ArcWalletKeychain.key(); case .opengradient: try OpenGradientWalletKeychain.key(); case .taskmarket: Data() }
+                        defer { Places.zeroize(&keyData) }
+                        return WalletRecoveryVault.Entry(kind: item.kind, address: item.address, privateKeyHex: "0x" + keyData.map { String(format: "%02x", $0) }.joined())
                     }
                     return try WalletRecoveryVault.seal(entries: entries, passphrase: secretPass)
                 }.value

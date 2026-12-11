@@ -204,6 +204,8 @@ final class ArcMode {
     }
 
     func transferUSDC(to recipient: String, amount: ArcUSDC) async {
+        do { try await OwnerAuth.authenticateForSigning(reason: "Authenticate to transfer \(amount.formattedUSD) USDC on Arc.") }
+        catch { if error != .cancelled { stop = RemoteStop(code: .failed, detail: error.localizedDescription) }; return }
         await runAction(.transferring, networks: [.arc], requireAddress: true) {
             let receipt = try await ArcClient.transfer(to: recipient, amount: amount, key: { try ArcWalletKeychain.key() }, exchange: activeExchange)
             if deduplicator.recordIfNew(receipt.deduplicationKey) {
@@ -215,6 +217,8 @@ final class ArcMode {
     }
 
     func depositToGateway(amount: ArcUSDC) async {
+        do { try await OwnerAuth.authenticateForSigning(reason: "Authenticate to deposit \(amount.formattedUSD) USDC into Circle Gateway.") }
+        catch { if error != .cancelled { stop = RemoteStop(code: .failed, detail: error.localizedDescription) }; return }
         await runAction(.depositingGateway, networks: [.arc], requireAddress: true) {
             let receipt = try await ArcClient.gatewayDeposit(source: .arc, amount: amount, key: { try ArcWalletKeychain.key() }, exchange: activeExchange)
             lastNotice = "Deposited \(amount.formattedUSD) USDC into Circle Gateway (~0.5s Arc finality) · tx \(Self.shortHash(receipt.depositTxHash))"
@@ -230,6 +234,8 @@ final class ArcMode {
     }
 
     func bridgeArcToBaseViaGateway(recipient: String, amount: ArcUSDC, maxFee: ArcUSDC = ArcUSDC(microUnits: 250_000)) async {
+        do { try await OwnerAuth.authenticateForSigning(reason: "Authenticate to bridge \(amount.formattedUSD) USDC from Arc to Base via Circle Gateway.") }
+        catch { if error != .cancelled { stop = RemoteStop(code: .failed, detail: error.localizedDescription) }; return }
         await runAction(.bridgingGateway, networks: [.arc, .base], requireAddress: true, requireCleanJournal: true) {
             let r = try await ArcClient.gatewayTransfer(source: .arc, destination: .base, recipient: recipient, amount: amount, maxFee: maxFee, enableForwarder: true, executeMint: false, key: { try ArcWalletKeychain.key() }, exchange: activeExchange)
             if let tid = r.transferId, !tid.isEmpty {
@@ -258,6 +264,8 @@ final class ArcMode {
     }
 
     func bridgeArcToBaseViaCCTP(recipient: String, amount: ArcUSDC) async {
+        do { try await OwnerAuth.authenticateForSigning(reason: "Authenticate to bridge \(amount.formattedUSD) USDC from Arc to Base via CCTP V2.") }
+        catch { if error != .cancelled { stop = RemoteStop(code: .failed, detail: error.localizedDescription) }; return }
         await runAction(.bridgingCCTP, networks: [.arc, .base], requireAddress: true, requireCleanJournal: true) {
             let maxFee = ArcClient.recommendedCCTPMaxFee(amount: amount, fastFeeBps: status?.cctpArcToBaseFastFeeBps, fastTransfer: true)
             let burn = try await ArcClient.cctpBurn(source: .arc, destination: .base, recipient: recipient, amount: amount, maxFee: maxFee, fastFeeBps: status?.cctpArcToBaseFastFeeBps, fastTransfer: true, key: { try ArcWalletKeychain.key() }, exchange: activeExchange)
@@ -308,6 +316,8 @@ final class ArcMode {
               let att = attestationsByBurnHash[key], att.isReady, let message = att.message, let sig = att.attestation else { return }
         if claimedCCTPBurnHashes.contains(key) { removePendingCCTPBurn(txHash: record.burnTxHash); stop = RemoteStop(code: .failed, detail: "This CCTP burn has already been minted."); return }
         let dest = PaymentNetwork.network(circleDomain: record.destinationDomain) ?? .base
+        do { try await OwnerAuth.authenticateForSigning(reason: "Authenticate to sign CCTP V2 mint on \(dest.name).") }
+        catch { if error != .cancelled { stop = RemoteStop(code: .failed, detail: error.localizedDescription) }; return }
         await runAction(.mintingCCTP, networks: [dest.id], clearNotice: false) {
             let receipt = try await ArcClient.cctpMint(destination: dest, message: message, attestation: sig, key: { try gasWallet.loadKey() }, exchange: activeExchange)
             claimedCCTPBurnHashes.insert(key); persistClaimedBurns(); removePendingCCTPBurn(txHash: record.burnTxHash)

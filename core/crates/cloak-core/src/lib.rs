@@ -67,6 +67,7 @@ pub mod library_archive;
 pub mod scrub_engine;
 pub mod secrets_broker;
 pub mod security_profile;
+pub mod sidecar_integrity;
 pub mod spend_guard;
 pub mod state;
 pub mod storage;
@@ -307,6 +308,10 @@ pub use secrets_broker::{
 pub use security_profile::{
     DoorRoute, NetworkPolicyVerdict, PlatformKind, SecurityProfile, check_provisioning_allowed,
     evaluate_network_policy_verdict,
+};
+pub use sidecar_integrity::{
+    SidecarIntegrityError, env_override_binary, locate_bundled_manifest, resolve_sidecar_path,
+    verify_sidecar_against_manifest, verify_sidecar_before_spawn,
 };
 pub use spend_guard::{
     AppSpendSummary, CloudSpendProviderBreakdown, CloudSpendSummary, CorruptLedgerState,

@@ -233,6 +233,17 @@ struct DarkbloomTests {
         await Self.until { mode.qosDecision == .pause(reason: .onBattery) }
         #expect(mode.qosDecision == .pause(reason: .onBattery)); #expect(counter.read().find == 0); #expect(counter.read().state == 0)
     }
+    @Test("Darkbloom.install fails closed instead of executing remote install.sh")
+    func installFailsClosedWithoutRemoteShellExecution() async {
+        do {
+            try await Darkbloom.install { _ in }
+            Issue.record("Darkbloom.install must fail closed instead of running remote shell scripts")
+        } catch {
+            #expect(error.words == "Manual install required")
+            #expect(error.detail?.contains("Apple-signed") == true)
+            #expect(error.detail?.contains("darkbloom.dev") == true)
+        }
+    }
     private static func until(_ condition: @MainActor () async -> Bool) async {
         for _ in 0..<200 { if await condition() { return }; try? await Task.sleep(for: .milliseconds(10)) }
     }

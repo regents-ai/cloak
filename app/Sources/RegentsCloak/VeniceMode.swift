@@ -1,4 +1,5 @@
 import CloakChat
+import CloakControl
 import CloakDoor
 import CloakSupervisor
 import Foundation
@@ -314,6 +315,8 @@ final class VeniceMode {
 
     func topUp(_ amount: Amount) async {
         guard running, !adding, !topUpUncertain, let address = presence.address else { return }
+        do { try await OwnerAuth.authenticateForSigning(reason: "Authenticate to top up \(amount.dollars.formatted(.currency(code: "USD"))) to Venice Credit.") }
+        catch { if error != .cancelled { topUpStop = VeniceStop(.signing, sent: false, error.localizedDescription) }; return }
         adding = true; topUpStop = nil; topUpSettledNotice = nil; added = nil; defer { adding = false }
         let beforeUsdc = funds, beforeCredit = credit?.usd, walletSigner = signer(address)
         let venice = Venice(auth: .wallet(walletSigner), transport: transport(walletIdentity))

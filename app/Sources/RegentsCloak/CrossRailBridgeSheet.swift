@@ -285,6 +285,13 @@ struct CrossRailBridgeSheet: View {
         if case .failure(let v) = CrossRailBridgePolicy.validate(quote: quote, origin: params.origin, destination: params.destination, profile: settings.securityProfile, spendPolicy: AppSettings.spendPolicy(in: .standard)) {
             quoteState = .idle; errorMessage = v.message; return
         }
+        do {
+            try await OwnerAuth.authenticateForSigning(reason: "Authenticate to sign and submit your \(params.origin.shortLabel) → \(params.destination.shortLabel) bridge transfer.")
+        } catch {
+            quoteState = .idle
+            if error != .cancelled { errorMessage = error.localizedDescription }
+            return
+        }
         let ex = exchange(forOrigin: params.origin, destination: params.destination)
         errorMessage = nil; successNotice = nil
         var journaled = false

@@ -330,7 +330,9 @@ public final class Supervisor {
         return Sender.stream(try await guest.connect(to: Sender.port), request: request)
     }
     private func streamDirect(_ request: Data) async throws -> AsyncThrowingStream<Sender.Piece, any Error> {
-        try requireDirectAllowed(); return Sender.stream(try await directSender.connect(), request: request)
+        try requireDirectAllowed()
+        let conn = try await directSender.connect()
+        return Sender.stream(conn.fd, authToken: conn.authToken, request: request)
     }
 
     public func exchange(request: @escaping @Sendable () throws -> Data, keep: @escaping @Sendable (Data) throws -> Void) async throws -> Data {
@@ -343,7 +345,8 @@ public final class Supervisor {
         try requireDirectAllowed()
         let started = ContinuousClock.now
         defer { logger.info("direct sender exchange ended after \(started.duration(to: .now), privacy: .public)") }
-        return try await Sender.exchange(try await directSender.connect(), request: request, keep: keep)
+        let conn = try await directSender.connect()
+        return try await Sender.exchange(conn.fd, authToken: conn.authToken, request: request, keep: keep)
     }
 
     public func venice(_ request: Data) async throws -> AsyncThrowingStream<Sender.Piece, any Error> { try await streamGuest(request) }

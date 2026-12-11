@@ -191,7 +191,7 @@ pub async fn relay_status(network: &Network, request_id: &str) -> Result<Value, 
     }))
 }
 
-pub async fn relay_arc_deposit(network: &Network, key: B256, to: Address, amount_micros: Amount) -> Result<Value, Stop> {
+pub async fn relay_arc_deposit(network: &Network, key: &crate::SecretKey, to: Address, amount_micros: Amount) -> Result<Value, Stop> {
     if amount_micros.0 == 0 { return Err(Stop::failed("bridge amount must be greater than zero")); }
     if to.is_zero() { return Err(Stop::failed("Relay deposit address cannot be zero")); }
     let (_, _, from, provider) = connect_domain_signer(network, key, ARC_DOMAIN).await?;
@@ -213,7 +213,7 @@ pub async fn relay_arc_deposit(network: &Network, key: B256, to: Address, amount
     Ok(json!({ "txHash": format!("{tx_hash:#x}"), "chainId": ARC_CHAIN_ID, "from": format!("{from:#x}"), "to": format!("{to:#x}"), "amountMicros": amount_micros, "confirmed": confirmed }))
 }
 
-pub async fn relay_tempo_deposit(network: &Network, key: B256, to: Address, amount_micros: Amount) -> Result<Value, Stop> {
+pub async fn relay_tempo_deposit(network: &Network, key: &crate::SecretKey, to: Address, amount_micros: Amount) -> Result<Value, Stop> {
     if amount_micros.0 == 0 { return Err(Stop::failed("bridge amount must be greater than zero")); }
     if to.is_zero() { return Err(Stop::failed("Relay deposit address cannot be zero")); }
     let pk = signer(key)?;
@@ -268,7 +268,7 @@ fn validate_permit_window(valid_after: u64, valid_before: u64, now_secs: u64) ->
 
 #[allow(clippy::too_many_arguments)]
 pub async fn relay_base_permit(
-    network: &Network, key: B256, request_id: &str, permit_api: &str,
+    network: &Network, key: &crate::SecretKey, request_id: &str, permit_api: &str,
     to: Address, amount_micros: Amount, valid_after: u64, valid_before: u64, nonce: B256,
 ) -> Result<Value, Stop> {
     if amount_micros.0 == 0 { return Err(Stop::failed("bridge amount must be greater than zero")); }

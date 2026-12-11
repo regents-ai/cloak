@@ -137,7 +137,7 @@ pub(crate) fn require_success_receipt(receipt: TransactionReceipt, label: &str) 
     Ok(receipt)
 }
 
-pub(crate) async fn connect_domain_signer(network: &Network, key: B256, domain: u32) -> Result<(u64, Address, Address, impl Provider), Stop> {
+pub(crate) async fn connect_domain_signer(network: &Network, key: &crate::SecretKey, domain: u32) -> Result<(u64, Address, Address, impl Provider), Stop> {
     let (chain_id, token, urls) = domain_config(network, domain)?;
     let url = select_verified_rpc_url(network, chain_id, &urls).await?;
     let pk = signer(key)?.with_chain_id(Some(chain_id));
@@ -243,7 +243,7 @@ async fn fetch_iris_fast_fee_bps(network: &Network, src: u32, dst: u32) -> Resul
     Ok(entries.iter().find(|e| e.finality_threshold == 1000).or_else(|| entries.first()).map(|e| e.minimum_fee).unwrap_or(0))
 }
 
-pub async fn arc_transfer(network: &Network, key: B256, to: Address, amount: Amount) -> Result<Value, Stop> {
+pub async fn arc_transfer(network: &Network, key: &crate::SecretKey, to: Address, amount: Amount) -> Result<Value, Stop> {
     if amount.0 == 0 { return Err(Stop::failed("transfer amount must be greater than zero")); }
     if to.is_zero() { return Err(Stop::failed("recipient address cannot be zero")); }
     let (_, _, from, provider) = connect_domain_signer(network, key, ARC_DOMAIN).await?;
@@ -268,7 +268,7 @@ async fn ensure_allowance<P: Provider>(token: Address, owner: Address, spender: 
 
 #[allow(clippy::too_many_arguments)]
 pub async fn circle_cctp_burn(
-    network: &Network, key: B256, source_domain: u32, destination_domain: u32,
+    network: &Network, key: &crate::SecretKey, source_domain: u32, destination_domain: u32,
     recipient: Address, amount: Amount, max_fee: Amount, min_finality_threshold: u32,
 ) -> Result<Value, Stop> {
     if amount.0 == 0 { return Err(Stop::failed("burn amount must be greater than zero")); }
@@ -328,7 +328,7 @@ pub async fn circle_cctp_attestation(network: &Network, source_domain: u32, tx_h
     Ok(json!({ "status": first.status, "message": first.message, "attestation": first.attestation, "alreadyMinted": already_minted }))
 }
 
-pub async fn circle_cctp_mint(network: &Network, key: B256, destination_domain: u32, message: Bytes, attestation: Bytes) -> Result<Value, Stop> {
+pub async fn circle_cctp_mint(network: &Network, key: &crate::SecretKey, destination_domain: u32, message: Bytes, attestation: Bytes) -> Result<Value, Stop> {
     if message.is_empty() || attestation.is_empty() { return Err(Stop::failed("CCTP message and attestation cannot be empty")); }
     let (chain_id, _, from, provider) = connect_domain_signer(network, key, destination_domain).await?;
     let txm = IMessageTransmitterV2::new(MESSAGE_TRANSMITTER_V2, &provider);
@@ -347,7 +347,7 @@ pub async fn circle_cctp_mint(network: &Network, key: B256, destination_domain: 
     Ok(json!({ "mintTxHash": format!("{:#x}", receipt.transaction_hash), "alreadyMinted": false, "destinationDomain": destination_domain }))
 }
 
-pub async fn circle_gateway_deposit(network: &Network, key: B256, source_domain: u32, amount: Amount) -> Result<Value, Stop> {
+pub async fn circle_gateway_deposit(network: &Network, key: &crate::SecretKey, source_domain: u32, amount: Amount) -> Result<Value, Stop> {
     if amount.0 == 0 { return Err(Stop::failed("deposit amount must be greater than zero")); }
     let (_, token, owner, provider) = connect_domain_signer(network, key, source_domain).await?;
     let value = U256::from(amount.0);
@@ -423,7 +423,7 @@ fn gateway_endpoint(path: &str, forwarder: bool) -> String {
 
 async fn execute_gateway_mint_after_attestation(
     network: &Network,
-    key: B256,
+    key: &crate::SecretKey,
     destination_domain: u32,
     attested: &GatewayTransferAPIResponse,
 ) -> Result<String, (Option<String>, String)> {
@@ -494,7 +494,7 @@ fn build_gateway_transfer_payload(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn circle_gateway_transfer(
-    network: &Network, key: B256, source_domain: u32, destination_domain: u32,
+    network: &Network, key: &crate::SecretKey, source_domain: u32, destination_domain: u32,
     recipient: Address, amount: Amount, max_fee: Amount, enable_forwarder: bool, execute_mint: bool,
 ) -> Result<Value, Stop> {
     if amount.0 == 0 { return Err(Stop::failed("transfer amount must be greater than zero")); }

@@ -1,5 +1,6 @@
 import AppKit
 import CloakChat
+import CloakControl
 import CloakSupervisor
 import CoreImage.CIFilterBuiltins
 import LocalAuthentication
@@ -378,7 +379,8 @@ struct ExistingWalletSheet: View {
                                 Task {
                                     defer { busy = false }
                                     do {
-                                        let data = try await Task.detached(priority: .userInitiated) { try item.loadKey() }.value
+                                        var data = try await Task.detached(priority: .userInitiated) { try item.loadKey() }.value
+                                        defer { Places.zeroize(&data) }
                                         try await onImportData(data); dismiss()
                                     } catch { errorMessage = error.localizedDescription }
                                 }

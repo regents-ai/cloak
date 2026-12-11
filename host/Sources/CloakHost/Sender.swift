@@ -4,7 +4,7 @@ import Foundation
 public enum Sender {
     public static let port: UInt32 = 8020
     static let maxFrame = 16 << 20
-    static let turn = UInt8(ascii: "Y"), request = UInt8(ascii: "R"), keep = UInt8(ascii: "S"), kept = UInt8(ascii: "K")
+    static let turn = UInt8(ascii: "Y"), auth = UInt8(ascii: "H"), request = UInt8(ascii: "R"), keep = UInt8(ascii: "S"), kept = UInt8(ascii: "K")
     static let answer = UInt8(ascii: "A"), head = UInt8(ascii: "L"), piece = UInt8(ascii: "P")
 
     public struct Failure: Error, CustomStringConvertible {
@@ -19,11 +19,11 @@ public enum Sender {
     private struct Head: Decodable { let status: Int; let headers: [String: String] }
 
     public static func exchange(
-        _ socket: Int32, request: @escaping @Sendable () throws -> Data, keep: @escaping @Sendable (Data) throws -> Void
+        _ socket: Int32, authToken: String? = nil, request: @escaping @Sendable () throws -> Data, keep: @escaping @Sendable (Data) throws -> Void
     ) async throws -> Data {
         try await onThread {
             defer { close(socket) }
-            try begin(socket, payload: try request())
+            try begin(socket, authToken: authToken, payload: try request())
             while let (kind, payload) = Relay.readFrame(socket, maxLength: maxFrame) {
                 switch kind {
                 case Self.keep:
@@ -37,9 +37,9 @@ public enum Sender {
         }
     }
 
-    public static func stream(_ socket: Int32, request: Data) -> AsyncThrowingStream<Piece, any Error> {
+    public static func stream(_ socket: Int32, authToken: String? = nil, request: Data) -> AsyncThrowingStream<Piece, any Error> {
         Connection.stream(socket) { emit in
-            try begin(socket, payload: request)
+            try begin(socket, authToken: authToken, payload: request)
             var headed = false
             while let (kind, payload) = Relay.readFrame(socket, maxLength: maxFrame) {
                 switch kind {
@@ -55,9 +55,14 @@ public enum Sender {
         }
     }
 
-    private static func begin(_ socket: Int32, payload: Data) throws(Failure) {
+    private static func begin(_ socket: Int32, authToken: String?, payload: Data) throws(Failure) {
         guard Relay.noSigPipe(socket) else { throw Failure(description: "the sender closed before its turn") }
         guard let (kind, _) = Relay.readFrame(socket, maxLength: maxFrame), kind == turn else { throw Failure(description: "the sender gave no turn") }
+        if let authToken {
+            guard Relay.write(socket, WorkerChannel.frame(Self.auth, Data(authToken.utf8))) else {
+                throw Failure(description: "the sender closed during authentication")
+            }
+        }
         guard Relay.write(socket, WorkerChannel.frame(Self.request, payload)) else { throw Failure(description: "the sender closed before the request") }
     }
 }

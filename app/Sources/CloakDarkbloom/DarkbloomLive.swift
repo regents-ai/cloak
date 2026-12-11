@@ -3,7 +3,7 @@ import Security
 
 public enum Darkbloom {
     public static let cli = URL.homeDirectory.appending(path: ".darkbloom/bin/darkbloom")
-    public static let installer = URL(string: "https://api.darkbloom.dev/install.sh")!
+    public static let downloadPage = URL(string: "https://darkbloom.dev")!
     public static let oldest = [0, 10, 16]
     public static let requirement = #"anchor apple generic and identifier "io.darkbloom.provider" and certificate leaf[subject.OU] = "SLDQ2GJ6TL" and certificate leaf = H"95b67556e04653f56ba5411d20d33dd263ef6e2a""#
     public static var systemFits: Bool { ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) }
@@ -165,28 +165,11 @@ public enum Darkbloom {
         do { for try await line in lines(binary, arguments) { reasons.hear(line) } } catch { throw DarkbloomFailure(words, detail: reasons.reason) }
     }
 
-    @concurrent public static func install(step: @escaping @MainActor @Sendable (Int) -> Void) async throws(DarkbloomFailure) {
-        let folder = URL.temporaryDirectory.appending(path: "darkbloom-\(UUID().uuidString)"); defer { try? FileManager.default.removeItem(at: folder) }
-        let script = folder.appending(path: "install.sh")
-        do {
-            guard installer.scheme == "https", installer.user == nil, installer.password == nil else {
-                throw URLError(.unsupportedURL)
-            }
-            var req = URLRequest(url: installer); req.setValue("curl/8.7.1", forHTTPHeaderField: "User-Agent")
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.urlCache = nil; cfg.httpCookieStorage = nil; cfg.httpShouldSetCookies = false
-            let session = URLSession(configuration: cfg, delegate: NoRedirectDelegate(), delegateQueue: nil)
-            defer { session.finishTasksAndInvalidate() }
-            let (data, resp) = try await session.data(for: req)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false); try data.write(to: script)
-        } catch { throw DarkbloomFailure("Couldn't download", detail: "Darkbloom's installer didn't download from api.darkbloom.dev.") }
-        var env = ProcessInfo.processInfo.environment; env["COORD_URL"] = "https://api.darkbloom.dev"; var reasons = DarkbloomReasons()
-        do {
-            for try await line in lines(URL(filePath: "/bin/bash"), [script.path], environment: env) {
-                reasons.hear(line); if line.hasPrefix("→ ["), let n = line.dropFirst(3).first?.wholeNumberValue { await step(n) }
-            }
-        } catch { throw DarkbloomFailure("Couldn't install", detail: reasons.reason) }
+    @concurrent public static func install(step _: @escaping @MainActor @Sendable (Int) -> Void) async throws(DarkbloomFailure) {
+        throw DarkbloomFailure(
+            "Manual install required",
+            detail: "Automatic shell-script installation is disabled for security. Download and install the official Apple-signed Darkbloom release manually from https://darkbloom.dev, then connect — Cloak verifies its Apple Developer ID signature before talking to it."
+        )
     }
 
     @concurrent public static func readSetup(listening: Bool) async -> DarkbloomSetup {

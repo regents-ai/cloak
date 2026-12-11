@@ -35,17 +35,21 @@ use mpp::MppError;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tempo_alloy::contracts::precompiles::{ITIP20, TIP20_CHANNEL_RESERVE_ADDRESS};
 use tempo_alloy::primitives::transaction::Call;
 use tempo_alloy::rpc::TempoTransactionRequest;
 use tempo_alloy::TempoNetwork;
+use zeroize::{Zeroize, Zeroizing};
 
 pub mod arc;
 pub mod relay;
 
 pub const PORT: u32 = 8020;
+pub const AUTH_TOKEN_ENV: &str = "CLOAK_SENDER_AUTH_TOKEN";
 
 const TURN: u8 = b'Y';
+const AUTH: u8 = b'H';
 const REQUEST: u8 = b'R';
 const KEEP: u8 = b'S';
 const KEPT: u8 = b'K';
@@ -53,6 +57,67 @@ const ANSWER: u8 = b'A';
 const HEAD: u8 = b'L';
 const PIECE: u8 = b'P';
 const MAX_FRAME: usize = 16 << 20;
+
+/// Zeroized 32-byte EVM private key wrapper; deserializes via a zeroized hex string
+/// and scrubs key bytes automatically on drop.
+pub struct SecretKey(Zeroizing<[u8; 32]>);
+
+impl SecretKey {
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretKey {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = Zeroizing::new(String::deserialize(d)?);
+        let body = raw.trim().strip_prefix("0x").or_else(|| raw.trim().strip_prefix("0X")).unwrap_or(raw.trim());
+        if body.len() != 64 || !body.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(serde::de::Error::custom("expected 32-byte hex private key"));
+        }
+        let mut out = Zeroizing::new([0u8; 32]);
+        for (i, chunk) in body.as_bytes().chunks_exact(2).enumerate() {
+            let hi = (chunk[0] as char).to_digit(16).ok_or_else(|| serde::de::Error::custom("invalid hex"))? as u8;
+            let lo = (chunk[1] as char).to_digit(16).ok_or_else(|| serde::de::Error::custom("invalid hex"))? as u8;
+            out[i] = (hi << 4) | lo;
+        }
+        Ok(Self(out))
+    }
+}
+
+/// Validates a per-session 256-bit (64-hex-char) IPC auth token and returns its SHA-256 digest.
+pub fn parse_session_auth_token(raw: &str) -> Result<[u8; 32], &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("CLOAK_SENDER_AUTH_TOKEN must be a 64-character hex 256-bit token");
+    }
+    let mut lower = Zeroizing::new(trimmed.to_ascii_lowercase());
+    let digest: [u8; 32] = Sha256::digest(lower.as_bytes()).into();
+    lower.zeroize();
+    Ok(digest)
+}
+
+/// Verifies a candidate auth frame payload against the expected SHA-256 token digest in constant time.
+pub fn verify_auth_token_ct(expected_sha256: &[u8; 32], candidate: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(candidate) else {
+        return false;
+    };
+    let trimmed = text.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let lower = Zeroizing::new(trimmed.to_ascii_lowercase());
+    let cand_digest: [u8; 32] = Sha256::digest(lower.as_bytes()).into();
+    let mut diff = 0u8;
+    for (a, b) in expected_sha256.iter().zip(cand_digest.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
 
 const CLOSE_GRACE: u64 = 900;
 const REQUEST_LIMIT: Duration = Duration::from_secs(180);
@@ -244,11 +309,11 @@ pub enum Request {
     Wallet { address: Address, deposit: Option<Deposit> },
     Models,
     Send(Send),
-    Close { key: B256, deposit: Deposit, model: String },
-    Withdraw { key: B256, deposit: Deposit },
+    Close { key: SecretKey, deposit: Deposit, model: String },
+    Withdraw { key: SecretKey, deposit: Deposit },
     Venice(Venice),
-    VeniceSign { key: B256, message: String },
-    VeniceTyped { key: B256, typed: String },
+    VeniceSign { key: SecretKey, message: String },
+    VeniceTyped { key: SecretKey, typed: String },
     VeniceFunds { address: Address },
     VeniceTokens { address: Address },
     Surplus(Surplus),
@@ -259,12 +324,12 @@ pub enum Request {
     },
     SurplusPermit2Status { address: Address },
     SurplusPaymentNonceStatus { address: Address, scheme: String, nonce: String },
-    SurplusPermit2Approve { key: B256, amount: Amount },
-    SurplusPermit2Typed { key: B256, typed: String },
+    SurplusPermit2Approve { key: SecretKey, amount: Amount },
+    SurplusPermit2Typed { key: SecretKey, typed: String },
     ArcStatus { address: Address },
-    ArcTransfer { key: B256, to: Address, amount: Amount },
+    ArcTransfer { key: SecretKey, to: Address, amount: Amount },
     CircleCctpBurn {
-        key: B256,
+        key: SecretKey,
         #[serde(rename = "sourceDomain")] source_domain: u32,
         #[serde(rename = "destinationDomain")] destination_domain: u32,
         recipient: Address,
@@ -277,18 +342,18 @@ pub enum Request {
         #[serde(rename = "txHash")] tx_hash: B256,
     },
     CircleCctpMint {
-        key: B256,
+        key: SecretKey,
         #[serde(rename = "destinationDomain")] destination_domain: u32,
         message: Bytes,
         attestation: Bytes,
     },
     CircleGatewayDeposit {
-        key: B256,
+        key: SecretKey,
         #[serde(rename = "sourceDomain")] source_domain: u32,
         amount: Amount,
     },
     CircleGatewayTransfer {
-        key: B256,
+        key: SecretKey,
         #[serde(rename = "sourceDomain")] source_domain: u32,
         #[serde(rename = "destinationDomain")] destination_domain: u32,
         recipient: Address,
@@ -315,10 +380,10 @@ pub enum Request {
         #[serde(rename = "amountAtomic")] amount_atomic: String,
     },
     RelayStatus { #[serde(rename = "requestId")] request_id: String },
-    RelayArcDeposit { key: B256, to: Address, amount: Amount },
-    RelayTempoDeposit { key: B256, to: Address, amount: Amount },
+    RelayArcDeposit { key: SecretKey, to: Address, amount: Amount },
+    RelayTempoDeposit { key: SecretKey, to: Address, amount: Amount },
     RelayBasePermit {
-        key: B256,
+        key: SecretKey,
         #[serde(rename = "requestId")] request_id: String,
         #[serde(rename = "permitApi")] permit_api: String,
         to: Address,
@@ -492,7 +557,7 @@ struct TypedDomain { name: String, version: String, chain_id: u64, verifying_con
 
 #[derive(Deserialize)]
 pub struct Send {
-    key: B256,
+    key: SecretKey,
     deposit: Option<Deposit>,
     body: String,
     identity: String,
@@ -652,13 +717,39 @@ impl<S: Read + Write> Frames<S> {
 pub fn serve<S: Read + Write + std::marker::Send + 'static>(
     runtime: &tokio::runtime::Runtime, network: &Network, stream: S,
 ) -> io::Result<(&'static str, &'static str)> {
+    serve_with_auth(runtime, network, stream, None)
+}
+
+pub fn serve_authenticated<S: Read + Write + std::marker::Send + 'static>(
+    runtime: &tokio::runtime::Runtime, network: &Network, stream: S, expected_auth_sha256: &[u8; 32],
+) -> io::Result<(&'static str, &'static str)> {
+    serve_with_auth(runtime, network, stream, Some(expected_auth_sha256))
+}
+
+fn serve_with_auth<S: Read + Write + std::marker::Send + 'static>(
+    runtime: &tokio::runtime::Runtime, network: &Network, stream: S, expected_auth_sha256: Option<&[u8; 32]>,
+) -> io::Result<(&'static str, &'static str)> {
     let frames = Arc::new(Mutex::new(Frames::new(stream)));
     frames.lock().unwrap().write(TURN, &[])?;
+    if let Some(expected_hash) = expected_auth_sha256 {
+        let auth_bytes = match frames.lock().unwrap().read()? {
+            Some((AUTH, payload)) => Zeroizing::new(payload),
+            _ => return Err(io::Error::new(io::ErrorKind::PermissionDenied, "missing sender auth frame")),
+        };
+        let authed = verify_auth_token_ct(expected_hash, &auth_bytes);
+        drop(auth_bytes);
+        if !authed {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "invalid sender auth token"));
+        }
+    }
     let req_bytes = match frames.lock().unwrap().read()? {
-        Some((REQUEST, payload)) => payload,
+        Some((REQUEST, payload)) => Zeroizing::new(payload),
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a request")),
     };
-    let (name, result) = match serde_json::from_slice::<Request>(&req_bytes) {
+    let parsed = serde_json::from_slice::<Request>(&req_bytes);
+    // Zeroize raw request frame (which may carry a hex EVM private key) immediately after parsing.
+    drop(req_bytes);
+    let (name, result) = match parsed {
         Ok(req) => (req.name(), runtime.block_on(run(network, req, frames.clone()))),
         Err(e) => ("unreadable", Err(Stop::failed(format!("unreadable request at line {} column {}", e.line(), e.column())))),
     };
@@ -666,7 +757,9 @@ pub fn serve<S: Read + Write + std::marker::Send + 'static>(
         Ok(v) => ("ok", json!({ "ok": v })),
         Err(s) => (code_name(s.code), json!({ "stop": s })),
     };
-    frames.lock().unwrap().write(ANSWER, &serde_json::to_vec(&reply)?)?;
+    let reply_bytes = Zeroizing::new(serde_json::to_vec(&reply)?);
+    frames.lock().unwrap().write(ANSWER, &reply_bytes)?;
+    drop(reply_bytes);
     Ok((name, outcome))
 }
 
@@ -690,8 +783,8 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
         Request::Wallet { address, deposit } => wallet(network, address, deposit).await,
         Request::Models => Ok(json!({ "models": listed(&network.client(&fresh())?, network).await? })),
         Request::Send(s) => { let keep = Keep::new(s.deposit.clone(), frames); s.run(network, keep).await }
-        Request::Close { key, deposit, model } => close(network, key, deposit, &model, frames).await,
-        Request::Withdraw { key, deposit } => withdraw(network, key, deposit).await,
+        Request::Close { key, deposit, model } => close(network, &key, deposit, &model, frames).await,
+        Request::Withdraw { key, deposit } => withdraw(network, &key, deposit).await,
         Request::Venice(req) => req.run_proxy(network, frames, &network.venice, "Venice's", &VENICE_HEADERS, |_, p| p.starts_with("/api/v1/")).await,
         Request::Surplus(req) => req.run_proxy(network, frames, &network.surplus, "Surplus Intelligence's", &SURPLUS_HEADERS, is_allowed_surplus_path).await,
         Request::ProviderProxy { provider, proxy } => {
@@ -705,48 +798,51 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
         }
         Request::SurplusPermit2Status { address } => surplus_permit2_status(network, address).await,
         Request::SurplusPaymentNonceStatus { address, scheme, nonce } => surplus_payment_nonce_status(network, address, &scheme, &nonce).await,
-        Request::SurplusPermit2Approve { key, amount } => surplus_permit2_approve(network, key, amount).await,
+        Request::SurplusPermit2Approve { key, amount } => surplus_permit2_approve(network, &key, amount).await,
         Request::SurplusPermit2Typed { key, typed } => {
             let t = serde_json::from_str::<Permit2Typed>(&typed).ok().filter(Permit2Typed::is_surplus_permit2_upto_on_base)
                 .ok_or_else(|| Stop::failed("the typed data is not a Surplus x402 upto Permit2 USDC authorization on Base"))?;
-            Ok(json!({ "signature": sign_hash_hex(&signer(key)?, &t.message.eip712_signing_hash(&permit2_on_base()), None)? }))
+            Ok(json!({ "signature": sign_hash_hex(&signer(&key)?, &t.message.eip712_signing_hash(&permit2_on_base()), None)? }))
         }
         Request::VeniceSign { key, message } => {
             if !message.starts_with(VENICE_SIGN_IN) { return Err(Stop::failed("the message is not a Venice sign-in")); }
-            let sig = signer(key)?.sign_message_sync(message.as_bytes()).map_err(|e| Stop::failed(e.to_string()))?;
+            let sig = signer(&key)?.sign_message_sync(message.as_bytes()).map_err(|e| Stop::failed(e.to_string()))?;
             Ok(json!({ "signature": format!("0x{}", hex(&sig.as_bytes())) }))
         }
         Request::VeniceTyped { key, typed } => {
             let t = serde_json::from_str::<Typed>(&typed).ok().filter(Typed::is_usdc_transfer_on_base)
                 .ok_or_else(|| Stop::failed("the typed data is not a USDC transfer on Base"))?;
-            Ok(json!({ "signature": sign_hash_hex(&signer(key)?, &t.message.eip712_signing_hash(&usdc_on_base()), None)? }))
+            Ok(json!({ "signature": sign_hash_hex(&signer(&key)?, &t.message.eip712_signing_hash(&usdc_on_base()), None)? }))
         }
         Request::VeniceFunds { address } => funds(network, address).await,
         Request::VeniceTokens { address } => venice_tokens(network, address).await,
         Request::ArcStatus { address } => arc::arc_status(network, address).await,
-        Request::ArcTransfer { key, to, amount } => arc::arc_transfer(network, key, to, amount).await,
+        Request::ArcTransfer { key, to, amount } => arc::arc_transfer(network, &key, to, amount).await,
         Request::CircleCctpBurn { key, source_domain, destination_domain, recipient, amount, max_fee, min_finality_threshold } =>
-            arc::circle_cctp_burn(network, key, source_domain, destination_domain, recipient, amount, max_fee, min_finality_threshold).await,
+            arc::circle_cctp_burn(network, &key, source_domain, destination_domain, recipient, amount, max_fee, min_finality_threshold).await,
         Request::CircleCctpAttestation { source_domain, tx_hash } => arc::circle_cctp_attestation(network, source_domain, tx_hash).await,
-        Request::CircleCctpMint { key, destination_domain, message, attestation } => arc::circle_cctp_mint(network, key, destination_domain, message, attestation).await,
-        Request::CircleGatewayDeposit { key, source_domain, amount } => arc::circle_gateway_deposit(network, key, source_domain, amount).await,
+        Request::CircleCctpMint { key, destination_domain, message, attestation } => arc::circle_cctp_mint(network, &key, destination_domain, message, attestation).await,
+        Request::CircleGatewayDeposit { key, source_domain, amount } => arc::circle_gateway_deposit(network, &key, source_domain, amount).await,
         Request::CircleGatewayTransfer { key, source_domain, destination_domain, recipient, amount, max_fee, enable_forwarder, execute_mint } =>
-            arc::circle_gateway_transfer(network, key, source_domain, destination_domain, recipient, amount, max_fee, enable_forwarder, execute_mint).await,
+            arc::circle_gateway_transfer(network, &key, source_domain, destination_domain, recipient, amount, max_fee, enable_forwarder, execute_mint).await,
         Request::CircleGatewayEstimate { source_domain, destination_domain, depositor, recipient, amount, max_fee, enable_forwarder } =>
             arc::circle_gateway_estimate(network, source_domain, destination_domain, depositor, recipient, amount, max_fee, enable_forwarder).await,
         Request::CircleGatewayStatus { transfer_id } => arc::circle_gateway_status(network, &transfer_id).await,
         Request::RelayQuote { origin_chain_id, destination_chain_id, user, recipient, amount_atomic } =>
             relay::relay_quote(network, origin_chain_id, destination_chain_id, user, recipient, &amount_atomic).await,
         Request::RelayStatus { request_id } => relay::relay_status(network, &request_id).await,
-        Request::RelayArcDeposit { key, to, amount } => relay::relay_arc_deposit(network, key, to, amount).await,
-        Request::RelayTempoDeposit { key, to, amount } => relay::relay_tempo_deposit(network, key, to, amount).await,
+        Request::RelayArcDeposit { key, to, amount } => relay::relay_arc_deposit(network, &key, to, amount).await,
+        Request::RelayTempoDeposit { key, to, amount } => relay::relay_tempo_deposit(network, &key, to, amount).await,
         Request::RelayBasePermit { key, request_id, permit_api, to, amount, valid_after, valid_before, nonce } =>
-            relay::relay_base_permit(network, key, &request_id, &permit_api, to, amount, valid_after, valid_before, nonce).await,
+            relay::relay_base_permit(network, &key, &request_id, &permit_api, to, amount, valid_after, valid_before, nonce).await,
     }
 }
 
-pub(crate) fn signer(key: B256) -> Result<PrivateKeySigner, Stop> {
-    PrivateKeySigner::from_bytes(&key).map_err(|e| Stop::failed(e.to_string()))
+pub(crate) fn signer(key: &SecretKey) -> Result<PrivateKeySigner, Stop> {
+    let mut raw = B256::from_slice(key.as_bytes());
+    let res = PrivateKeySigner::from_bytes(&raw).map_err(|e| Stop::failed(e.to_string()));
+    raw.0.zeroize();
+    res
 }
 
 pub(crate) fn sign_hash_hex(pk: &PrivateKeySigner, hash: &B256, label: Option<&str>) -> Result<String, Stop> {
@@ -882,7 +978,7 @@ async fn surplus_payment_nonce_status(network: &Network, address: Address, schem
     }
 }
 
-async fn surplus_permit2_approve(network: &Network, key: B256, amount: Amount) -> Result<Value, Stop> {
+async fn surplus_permit2_approve(network: &Network, key: &SecretKey, amount: Amount) -> Result<Value, Stop> {
     if amount.0 > SURPLUS_PERMIT2_MAX_APPROVAL_MICROS {
         return Err(Stop::failed("Permit2 approval amount exceeds safety ceiling ($1,000,000 USDC)"));
     }
@@ -1192,7 +1288,7 @@ impl Send {
         if !is_identity(&self.identity) {
             return Err(Stop::failed("the conversation's identity is not 32 bytes of hex"));
         }
-        let pk = signer(self.key)?;
+        let pk = signer(&self.key)?;
         let rpc = network.client(&fresh())?;
         if !self.deposit.as_ref().is_some_and(Deposit::usable) {
             let tempo_rpc = network.rpc(&rpc)?;
@@ -1261,7 +1357,7 @@ async fn answer(response: reqwest::Response) -> Result<Value, Stop> {
 }
 
 async fn close<S: Read + Write + std::marker::Send + 'static>(
-    network: &Network, key: B256, deposit: Deposit, model: &str, frames: Arc<Mutex<Frames<S>>>,
+    network: &Network, key: &SecretKey, deposit: Deposit, model: &str, frames: Arc<Mutex<Frames<S>>>,
 ) -> Result<Value, Stop> {
     let pk = signer(key)?;
     let (client, rpc) = (network.client(&fresh())?, network.client(&fresh())?);
@@ -1311,7 +1407,7 @@ fn check_withdraw_grace(close_requested_at: u64, now_secs: u64) -> Result<(), St
     Ok(())
 }
 
-async fn withdraw(network: &Network, key: B256, deposit: Deposit) -> Result<Value, Stop> {
+async fn withdraw(network: &Network, key: &SecretKey, deposit: Deposit) -> Result<Value, Stop> {
     let pk = signer(key)?;
     let rpc = network.rpc(&network.rpc_client(&fresh())?)?;
     let st = channel_state_live(network, &rpc, deposit.channel_id).await?;
@@ -1697,5 +1793,58 @@ mod tests {
         assert!(check_withdraw_grace(req_at, req_at).is_err());
         assert!(check_withdraw_grace(req_at, req_at + CLOSE_GRACE - 1).is_err());
         assert!(check_withdraw_grace(req_at, req_at + CLOSE_GRACE).is_ok());
+    }
+
+    #[test]
+    fn authenticated_ipc_rejects_missing_or_wrong_token_and_accepts_valid_256bit_token() {
+        let token = "ab".repeat(32);
+        let digest = parse_session_auth_token(&token).expect("valid 256-bit hex token");
+        assert!(parse_session_auth_token("too-short").is_err());
+        assert!(verify_auth_token_ct(&digest, token.as_bytes()));
+        assert!(!verify_auth_token_ct(&digest, "cd".repeat(32).as_bytes()));
+        assert!(!verify_auth_token_ct(&digest, b"not-hex"));
+
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let net = Network::direct();
+
+        // 1. Missing AUTH frame -> PermissionDenied.
+        let (server, client) = test_stream_pair();
+        let h = std::thread::spawn(move || {
+            let mut f = Frames::new(client);
+            assert_eq!(f.read().unwrap().unwrap().0, TURN);
+            f.write(REQUEST, br#"{"op":"create"}"#).unwrap();
+        });
+        let err = serve_authenticated(&rt, &net, server, &digest).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        h.join().unwrap();
+
+        // 2. Wrong AUTH token -> PermissionDenied.
+        let (server, client) = test_stream_pair();
+        let h = std::thread::spawn(move || {
+            let mut f = Frames::new(client);
+            assert_eq!(f.read().unwrap().unwrap().0, TURN);
+            f.write(AUTH, "ff".repeat(32).as_bytes()).unwrap();
+            let _ = f.write(REQUEST, br#"{"op":"create"}"#);
+        });
+        let err = serve_authenticated(&rt, &net, server, &digest).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        h.join().unwrap();
+
+        // 3. Valid AUTH token -> processes Request::Create cleanly.
+        let (server, client) = test_stream_pair();
+        let tok_clone = token.clone();
+        let h = std::thread::spawn(move || {
+            let mut f = Frames::new(client);
+            assert_eq!(f.read().unwrap().unwrap().0, TURN);
+            f.write(AUTH, tok_clone.as_bytes()).unwrap();
+            f.write(REQUEST, br#"{"op":"create"}"#).unwrap();
+            let (kind, payload) = f.read().unwrap().unwrap();
+            assert_eq!(kind, ANSWER);
+            let parsed: Value = serde_json::from_slice(&payload).unwrap();
+            assert!(parsed["ok"]["address"].is_string());
+        });
+        let (name, outcome) = serve_authenticated(&rt, &net, server, &digest).unwrap();
+        assert_eq!((name, outcome), ("create", "ok"));
+        h.join().unwrap();
     }
 }

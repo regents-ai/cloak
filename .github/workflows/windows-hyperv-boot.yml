@@ -33,16 +33,16 @@ jobs:
       initrd: ${{ steps.hashes.outputs.initrd }}
     steps:
       - if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: guest/adapter/go.mod
           cache: false
       - if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - name: Fetch pinned sources and build the x86-64 guest
         if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
         run: |
@@ -50,7 +50,7 @@ jobs:
           guest/build.sh amd64
       - name: Fetch the original guest
         if: inputs.installer_run_id || inputs.guest_run_id
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: cloak-linux-x86-64
           path: guest/build/amd64
@@ -64,7 +64,7 @@ jobs:
           echo "kernel=$(awk '$2 == "Image" { print $1 }' boot.sha256)" >> "$GITHUB_OUTPUT"
           echo "initrd=$(awk '$2 == "initrd.gz" { print $1 }' boot.sha256)" >> "$GITHUB_OUTPUT"
       - if: ${{ !inputs.installer_run_id }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cloak-linux-x86-64
           path: |
@@ -84,35 +84,35 @@ jobs:
     outputs:
       setup_sha256: ${{ steps.setup_digest.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Enforce release CHANGELOG & docs parity
         run: python3 scripts/check_release_readiness.py --platform windows
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: cloak-linux-x86-64
           path: guest/build/amd64
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
           cache-dependency-path: windows/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: handoff/go.mod
           cache: false
-      - uses: astral-sh/setup-uv@v6
-      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             windows/src-tauri -> target
             wallet -> windows/src-tauri/target/wallet-build
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.9.7
       - name: Build the Windows installers
@@ -127,14 +127,14 @@ jobs:
           $setup = @(Get-ChildItem windows/src-tauri/target/release/bundle/nsis/*-setup.exe -File)
           if ($setup.Count -ne 1) { throw "Expected one freshly built setup." }
           "sha256=$((Get-FileHash $setup[0].FullName).Hash)" >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cloak-windows-x64-setup
           path: windows/src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cloak-windows-x64-msi
           path: windows/src-tauri/target/release/bundle/msi/*.msi
@@ -145,7 +145,7 @@ jobs:
         working-directory: windows
         shell: pwsh
         run: ./scripts/build-updater-fixture.ps1 -OutputDirectory "$env:RUNNER_TEMP/updates-qa"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cloak-windows-update-qa
           path: ${{ runner.temp }}/updates-qa/
@@ -168,7 +168,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -176,20 +176,20 @@ jobs:
             windows/src-tauri/src
             media-worker
       - name: Reuse the standard-account installer qualification
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: f9bd9493941ddfb67461fa2a6350a1d63da1d376
           path: account-harness
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: /windows/scripts/verify-win11-friend.ps1
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: cloak-windows-x64-setup
           path: installer
           run-id: ${{ inputs.installer_run_id || github.run_id }}
           github-token: ${{ github.token }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - name: Install and exercise the Library as a new Windows 11 user
@@ -211,7 +211,7 @@ jobs:
           & "$account/verify-win11-friend.ps1" -Installer $setup[0].FullName -Sha256 $digest -Scenario ${{ matrix.scenario }}
           $result = Get-Content -Raw -LiteralPath C:/CloakBetaTest/proof/workspace-results.json | ConvertFrom-Json
           if (!$result.passed) { throw "Windows Library acceptance flow did not complete." }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: cloak-workspace-${{ matrix.os }}
@@ -234,7 +234,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Check out verification scripts only
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
@@ -245,13 +245,13 @@ jobs:
             /windows/scripts/verify-win11-job-object.ps1
             /windows/scripts/verify-installed-websites.py
             /windows/scripts/verify-uninstall.ps1
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: cloak-windows-x64-${{ matrix.format }}
           path: installer
           run-id: ${{ inputs.installer_run_id || github.run_id }}
           github-token: ${{ github.token }}
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - name: Install Cloak and click Start Sealed VM
         id: verify
         shell: pwsh
@@ -293,7 +293,7 @@ jobs:
             Get-WinEvent -FilterHashtable @{ LogName = $log.LogName; StartTime = $since; Level = 1,2,3 } -MaxEvents 8 -ErrorAction SilentlyContinue |
               Format-List TimeCreated,ProviderName,Id,Message
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: cloak-installed-${{ matrix.format }}-${{ matrix.os }}

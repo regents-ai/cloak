@@ -71,45 +71,37 @@ pub fn parse_tor_bootstrap_line(line: &str) -> Option<TorBootstrapProgress> {
 }
 
 pub fn locate_tor_binary() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("CLOAK_TOR_BIN") {
-        let p = PathBuf::from(explicit.trim());
-        if p.is_file() { return Some(p); }
-    }
     let bin = if cfg!(windows) { "tor.exe" } else { "tor" };
-    if let Ok(exe) = std::env::current_exe() && let Some(parent) = exe.parent() {
-        #[cfg(target_os = "linux")]
-        let prefixes = [
-            "", "tor", "binaries",
-            "../lib/Regents Cloak/binaries", "../lib/Regents Cloak/tor", "../lib/Regents Cloak",
-            "../lib/regents-cloak/binaries", "../lib/regents-cloak/tor", "../lib/regents-cloak",
-        ];
-        #[cfg(not(target_os = "linux"))]
-        let prefixes = ["", "tor", "binaries"];
-        for rel in prefixes {
-            let p = if rel.is_empty() { parent.join(bin) } else { parent.join(rel).join(bin) };
-            if p.is_file() { return Some(p); }
-        }
-    }
-    if let Ok(mut dir) = std::env::current_dir() {
-        for _ in 0..6 {
-            for rel in ["host/.build/tor", "windows/src-tauri/target/cloud-binaries", "windows/src-tauri/binaries"] {
-                let p = dir.join(rel).join(bin);
-                if p.is_file() { return Some(p); }
-            }
-            if !dir.pop() { break; }
-        }
-    }
     #[cfg(target_os = "linux")]
-    for std_path in [
-        "/usr/lib/Regents Cloak/binaries/tor", "/usr/lib/Regents Cloak/tor",
-        "/usr/lib/regents-cloak/binaries/tor", "/usr/lib/regents-cloak/tor",
-        "/usr/bin/tor", "/usr/sbin/tor",
-    ] {
-        let p = PathBuf::from(std_path);
-        if p.is_file() { return Some(p); }
-    }
-    std::env::var_os("PATH")
-        .into_iter().flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).map(|entry| entry.join(bin)).find(|p| p.is_file())
+    let install_rels: &[&str] = &[
+        "", "tor", "binaries",
+        "../lib/Regents Cloak/binaries", "../lib/Regents Cloak/tor", "../lib/Regents Cloak",
+        "../lib/regents-cloak/binaries", "../lib/regents-cloak/tor", "../lib/regents-cloak",
+    ];
+    #[cfg(not(target_os = "linux"))]
+    let install_rels: &[&str] = &["", "tor", "binaries"];
+    let env_override = crate::sidecar_integrity::env_override_binary("CLOAK_TOR_BIN");
+    let exe = std::env::current_exe().ok();
+    #[cfg(debug_assertions)]
+    let cwd = std::env::current_dir().ok();
+    #[cfg(not(debug_assertions))]
+    let cwd: Option<PathBuf> = None;
+    #[cfg(debug_assertions)]
+    let path_var = std::env::var_os("PATH");
+    #[cfg(not(debug_assertions))]
+    let path_var: Option<std::ffi::OsString> = None;
+
+    crate::sidecar_integrity::resolve_sidecar_path(
+        exe.as_deref(),
+        env_override.as_deref(),
+        cwd.as_deref(),
+        path_var.as_deref(),
+        &[bin],
+        install_rels,
+        &["host/.build/tor", "windows/src-tauri/target/cloud-binaries", "windows/src-tauri/binaries"],
+        true,
+        !cfg!(debug_assertions),
+    )
 }
 
 fn build_tor_args_with_ports(data_dir: &Path, socks_specs: &[String], owner_pid: u32) -> Vec<String> {
@@ -238,6 +230,8 @@ impl TorManager {
         })
     }
     fn launch(&self, binary: PathBuf) -> Result<TorStatus, TorError> {
+        crate::sidecar_integrity::verify_sidecar_before_spawn(&binary)
+            .map_err(|e| TorError::Refused(Reason::PartChanged, e.to_string()))?;
         let tor_data_dir = self.data_dir.join("tor");
         make_owner_only_dir(&tor_data_dir).map_err(|e| TorError::DataDir(e.to_string()))?;
         let socks_port = allocate_loopback_port()?;
