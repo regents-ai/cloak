@@ -140,7 +140,7 @@ struct ZcashWalletView: View {
     private var activeWallet: ZcashWallet { wallet }
     #endif
     @State private var activeSheet: ActiveSheet?; @State private var expandedMemos: Set<String> = []; @State private var historyLimit = 50
-    @State private var showAllPendingTxids = false; @State private var confirmForget = false; @State private var confirmDisableTor = false
+    @State private var showAllPendingTxids = false; @State private var confirmForget = false; @State private var confirmDisableTor = false; @State private var confirmTestnetFaucet = false
 
     var body: some View {
         let wallet = activeWallet, pack = Launch.supervisor.manifest.pack(.zcash), packState = Launch.supervisor.runtimePacks.state(for: .zcash), helperMissing = !wallet.hasLocalHelperBinary, packUnavailable = helperMissing && pack == nil
@@ -170,6 +170,7 @@ struct ZcashWalletView: View {
             }
             if !wallet.hasWallet { onboardingSection(packUnavailable: packUnavailable, helperMissing: helperMissing) } else if wallet.opened == nil { lockedSection(packUnavailable: packUnavailable, helperMissing: helperMissing) } else { balanceSection; receiveSection; historySection; privacySection; recoverySection }
         }.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
+        .task { Launch.supervisor.runtimePacks.refreshAsync() }
         .onChange(of: wallet.opened?.walletId) { _, _ in historyLimit = 50; showAllPendingTxids = false }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
@@ -250,6 +251,19 @@ struct ZcashWalletView: View {
                 Button { activeSheet = .send } label: { Label("Send ZEC", systemImage: "paperplane.fill") }.buttonStyle(.cloakProminent).disabled(!wallet.online || hasUnknownOutcome).tip(hasUnknownOutcome ? "Reconcile pending broadcast before sending again." : (!wallet.online ? "Switch Connections out of Local only to send." : ""))
                 if case .synchronizing = wallet.state { HStack(spacing: 6) { ProgressView().controlSize(.small); Button("Pause Sync") { Task { await wallet.pauseSync() } } } }
                 else { Button { Task { await wallet.startSync() } } label: { Label("Sync", systemImage: "arrow.clockwise") }.disabled(!wallet.online) }
+                if wallet.network == .testnet && total == 0 && pend == 0 && (wallet.receiveAddress?.unifiedAddress ?? wallet.opened?.unifiedAddress) != nil {
+                    Button { confirmTestnetFaucet = true } label: { Label("Get Testnet ZEC", systemImage: "drop.fill") }.controlSize(.small)
+                        .tip("Copies your shielded Unified Address and opens the public Zcash Testnet faucet in your browser.")
+                }
+            }
+            .alert("Open Zcash Testnet Faucet?", isPresented: $confirmTestnetFaucet) {
+                Button("Copy Address & Open Faucet") {
+                    if let ua = wallet.receiveAddress?.unifiedAddress ?? wallet.opened?.unifiedAddress { ShieldedWalletClipboard.shared.copy(ua, sensitive: false) }
+                    if let url = URL(string: "https://faucet.testnet.z.cash") { NSWorkspace.shared.open(url) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Cloak will copy your shielded Testnet Unified Address and open https://faucet.testnet.z.cash in your browser. External faucets can observe your IP unless opened over Tor Browser.")
             }
         }
     }

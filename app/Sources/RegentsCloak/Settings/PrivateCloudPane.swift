@@ -1,5 +1,6 @@
 import CloakChat
 import CloakControl
+import CloakDoor
 import CloakSupervisor
 import SwiftUI
 
@@ -220,7 +221,7 @@ struct PrivateCloudPane: View {
             }
         }
         Section { PrivacyFactMatrixView(providerID: providerID, context: ctx) }
-        Section { CompatKeyRow(keychain: keychain, providerLabel: activeProvider.title) } footer: { Text(note) }
+        Section { CompatKeyRow(providerID: providerID, keychain: keychain, providerLabel: activeProvider.title, allowNetwork: settings.securityProfile.allowsTokenInference) } footer: { Text(note) }
         compatRoutingSection(providerID: providerID)
     }
 
@@ -253,14 +254,41 @@ struct PrivateCloudPane: View {
 private struct CompatExternalURL: Identifiable { let url: URL; var id: String { url.absoluteString } }
 
 private struct CompatKeyRow: View {
-    let keychain: ProviderKeychain; let providerLabel: String
-    @State private var hasKey = false; @State private var draft = ""; @State private var busy = false; @State private var errorMessage: String?
+    let providerID: String; let keychain: ProviderKeychain; let providerLabel: String; let allowNetwork: Bool
+    @State private var hasKey = false; @State private var draft = ""; @State private var busy = false; @State private var testing = false
+    @State private var errorMessage: String?; @State private var testStatus: (ok: Bool, text: String)?
     @FocusState private var keyFocused: Bool
+
+    private var doorRoute: Door.MacRoute? {
+        switch providerID {
+        case "prime_inference": .primeInference; case "openrouter": .openRouter; case "engy": .engy
+        case "deepinfra": .deepInfra; case "akashml": .akashMl; case "chutes": .chutes; default: nil
+        }
+    }
 
     private func saveKey() {
         let k = draft.trimmingCharacters(in: .whitespacesAndNewlines); guard !k.isEmpty, !busy else { return }
-        busy = true; errorMessage = nil
+        busy = true; errorMessage = nil; testStatus = nil
         Task { defer { busy = false }; do { try await keychain.store(k); draft = ""; hasKey = true } catch { errorMessage = "Couldn't save key to Keychain." } }
+    }
+
+    private func testConnection() {
+        guard let route = doorRoute, !testing else { return }
+        testing = true; testStatus = nil; errorMessage = nil
+        let started = ContinuousClock.now
+        Task {
+            defer { testing = false }
+            do {
+                let data = try await AppDelegate.compatDoorHTTP(route: route, suffix: "/models", method: "GET", body: nil)
+                let ms = Int((started.duration(to: .now).components.seconds * 1000) + (started.duration(to: .now).components.attoseconds / 1_000_000_000_000_000))
+                let root = try? JSONSerialization.jsonObject(with: data)
+                let count = ((root as? [String: Any])?["data"] as? [Any])?.count ?? (root as? [Any])?.count
+                let detail = count.map { " · \($0) models" } ?? ""
+                testStatus = (true, "Connected · \(max(1, ms)) ms\(detail)")
+            } catch {
+                testStatus = (false, error.localizedDescription)
+            }
+        }
     }
 
     var body: some View {
@@ -269,10 +297,15 @@ private struct CompatKeyRow: View {
                 HStack(spacing: 8) {
                     Text("\(providerLabel) API Key").lineLimit(1); Spacer(minLength: 8)
                     StatusPill("Saved", .ready).fixedSize()
+                    if doorRoute != nil {
+                        Button(testing ? "Testing…" : "Test", action: testConnection)
+                            .controlSize(.small).fixedSize().disabled(busy || testing || !allowNetwork)
+                            .tip(allowNetwork ? "Check live API key, transport policy, and model catalog." : "Switch Connections to All modes to test this provider.")
+                    }
                     Button("Remove", role: .destructive) {
-                        busy = true; errorMessage = nil
+                        busy = true; errorMessage = nil; testStatus = nil
                         Task { defer { busy = false }; do { try await keychain.remove(); hasKey = false } catch { errorMessage = "Couldn't remove key from Keychain." } }
-                    }.controlSize(.small).fixedSize().disabled(busy)
+                    }.controlSize(.small).fixedSize().disabled(busy || testing)
                 }
             } else {
                 let field = SecureField("Paste key", text: $draft, prompt: Text("Paste key")).labelsHidden().textFieldStyle(.roundedBorder).focused($keyFocused).onSubmit(saveKey).disabled(busy)
@@ -288,8 +321,14 @@ private struct CompatKeyRow: View {
                     }
                 }
             }
+            if let testStatus {
+                HStack(spacing: 4) {
+                    Image(systemName: testStatus.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption2)
+                    Text(testStatus.text).font(.caption).fixedSize(horizontal: false, vertical: true)
+                }.foregroundStyle(testStatus.ok ? .green : .orange).frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
-        }.task(id: providerLabel) { errorMessage = nil; do { hasKey = try await keychain.has() } catch { hasKey = false; errorMessage = "Couldn't read Keychain status." } }
+        }.task(id: providerID) { errorMessage = nil; testStatus = nil; do { hasKey = try await keychain.has() } catch { hasKey = false; errorMessage = "Couldn't read Keychain status." } }
     }
 }
 

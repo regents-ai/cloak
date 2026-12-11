@@ -108,6 +108,10 @@ struct ZcashWalletTests {
         let installedBytes = try Data(contentsOf: layout.installedRuntimeURL(pin))
         #expect(torMgr.state(for: .zcash).isReady && installedBytes == binBytes)
         #expect((try FileManager.default.attributesOfItem(atPath: layout.installedRuntimeURL(pin).path)[.posixPermissions] as? NSNumber)?.intValue == 0o755)
+        try Data("#!/bin/sh\necho tampered\n".utf8).write(to: layout.installedRuntimeURL(pin))
+        await torMgr.refreshVerified()
+        #expect(!torMgr.state(for: .zcash).isReady)
+        if case .stalePin = torMgr.state(for: .zcash) {} else { Issue.record("Expected stalePin for mismatched Zcash binary") }
     }
     @Test("Live macOS sandbox-exec (deny network*) testnet QA against real pinned cloak-zcash-wallet binary")
     func liveSandboxedRealBinaryTestnetQA() async throws {

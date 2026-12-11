@@ -15,8 +15,19 @@ struct ModelRow: View {
     var ggufBadges: [String] = []
     var updateInfo: ModelUpdateInfo? = nil
     var isNew = false
+    var onOpenChat: (() -> Void)? = nil
     let choose: () -> Void
     @State private var removing = false
+
+    private func startModelDownload() {
+        download.start()
+        if download.model.engine == .vmlx,
+           Launch.supervisor.manifest.pack(.vmlx) != nil,
+           !Launch.supervisor.runtimePacks.state(for: .vmlx).isReady,
+           AppSettings.standard.securityProfile != .localOnly {
+            Launch.supervisor.runtimePacks.startDownload(.vmlx)
+        }
+    }
 
     var body: some View {
         let label = download.model.label
@@ -31,6 +42,10 @@ struct ModelRow: View {
                             .foregroundStyle(.tint)
                             .padding(.trailing, 4)
                             .accessibilityLabel("Active")
+                    }
+                    if let onOpenChat, selectable {
+                        Button("Chat", action: onOpenChat).buttonStyle(.cloakPush).controlSize(.mini).padding(.trailing, 4)
+                            .tip("Select \(label) and start a Local Chat.")
                     }
                 } else if let state {
                     StatusPill(state.text, state.tone).padding(.trailing, 4)
@@ -56,7 +71,7 @@ struct ModelRow: View {
                         .tip(progress).accessibilityLabel("Download").accessibilityValue(progress)
                     SymbolButton("Pause", symbol: "pause.circle") { download.pause() }.overhanging()
                 } else if download.state != .installed {
-                    SymbolButton(download.done > 0 ? "Continue" : "Download", symbol: "arrow.down.circle") { download.start() }
+                    SymbolButton(download.done > 0 ? "Continue" : "Download", symbol: "arrow.down.circle") { startModelDownload() }
                         .disabled(download.blocked != nil).overhanging()
                 }
                 if !download.rewords, download.isUnderWay || download.done > 0 || download.hasPartials {

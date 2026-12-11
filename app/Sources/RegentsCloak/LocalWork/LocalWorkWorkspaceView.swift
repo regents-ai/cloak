@@ -15,7 +15,13 @@ struct LocalWorkWorkspaceView: View {
     #endif
     var body: some View {
         VStack(spacing: 0) {
-            LocalWorkTabBar(selection: $selection.localWorkTab)
+            #if DARKBLOOM
+            let db = darkbloom()
+            let dbActive = db.state == .serving || db.state == .loading || db.state == .connecting
+            LocalWorkTabBar(selection: $selection.localWorkTab, stopDarkbloom: dbActive ? { db.stop() } : nil)
+            #else
+            LocalWorkTabBar(selection: $selection.localWorkTab, stopDarkbloom: nil)
+            #endif
             Group {
                 switch selection.localWorkTab {
                 case .darkbloom, .antseed:
@@ -31,7 +37,8 @@ struct LocalWorkWorkspaceView: View {
     }
 }
 private struct LocalWorkTabBar: View {
-    @Binding var selection: LocalWorkTab; @Namespace private var tabNS; @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var selection: LocalWorkTab; let stopDarkbloom: (() -> Void)?
+    @Namespace private var tabNS; @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -41,7 +48,12 @@ private struct LocalWorkTabBar: View {
                         .buttonStyle(.plain).disabled(true).opacity(0.45).allowsHitTesting(false).focusable(false).accessibilityLabel("Antseed, coming soon, unavailable")
                     tabButton(.taskmarket, symbol: "briefcase.fill", axID: "cloak.localWork.tab.taskmarket")
                 }.padding(3).background(Color.primary.opacity(0.055), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-                Spacer(minLength: 8); NetworkTrafficSigil()
+                Spacer(minLength: 8)
+                if let stopDarkbloom {
+                    Button(role: .destructive, action: stopDarkbloom) { Label("Stop Darkbloom", systemImage: "stop.circle.fill") }
+                        .controlSize(.small).tip("Immediately stop Darkbloom compute serving.")
+                }
+                NetworkTrafficSigil()
             }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity).background(.bar)
             Divider()
         }
@@ -119,10 +131,19 @@ struct TaskmarketView: View {
                     else if store.legalNeedsAction { StatusPill("Legal Needed", .attention) }
                     else if store.legalIsDraftNotRequired { StatusPill("Legal: Draft", .off) }
                     if let bal = store.walletBalance { StatusPill("\(TaskmarketHelpers.formatMicro(bal.stableMicroUsd)) \(bal.stableSymbol)", bal.stableMicroUsd > 0 ? .ready : .attention, symbol: "dollarsign.circle") }
+                    if (store.snap?.playbookCount ?? 0) > 0 {
+                        let net = (store.snap?.modelLeaderboard ?? []).reduce(Int64(0)) { $0 + $1.totalNetProfitMicroUsd }
+                        StatusPill("Net \(net >= 0 ? "+" : "−")\(TaskmarketHelpers.formatMicro(UInt64(abs(net))))", net >= 0 ? .ready : .attention, symbol: "chart.line.uptrend.xyaxis")
+                    }
                 }
                 Spacer(minLength: 8)
                 HStack(spacing: 8) {
                     if store.isBusy { ProgressView().controlSize(.small) }
+                    if let bal = store.walletBalance, bal.stableMicroUsd >= 500_000, store.vaultWalletSealed {
+                        Button { store.activeSheet = .sendToPrivate } label: { Label("Deposit into Private Funds", systemImage: "lock.shield") }
+                            .buttonStyle(.cloakPush).controlSize(.small)
+                            .tip("Move Taskmarket USDC into Private Funds (2-step public transfer + pool shield over Tor).")
+                    }
                     if !store.vaultWalletSealed { Button("Set Up Wallet…") { store.openTour() }.buttonStyle(.cloakProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.createWallet") }
                     else if !enabled { Button("Enable Taskmarket") { Task { await store.patchConfig(enabled: true) } }.buttonStyle(.cloakProminent).controlSize(.small) }
                     else if store.legalNeedsAction && gateOpen { Button("Accept Legal…") { store.openLegalConsent() }.buttonStyle(.cloakProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.legalButton") }

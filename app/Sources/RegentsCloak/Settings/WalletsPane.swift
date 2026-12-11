@@ -180,10 +180,25 @@ struct WalletsPane: View {
             if activeFilter.contains(.anonNet) && !torRunning && settings.securityProfile != .localOnly {
                 InlineStartTorBanner(message: "Tor is stopped — start Tor to include Tor-routed providers under Anon Net.", supervisor: supervisor, settings: settings).cloudOverviewSurface()
             }
+            let canUnlockZDR = activeFilter.contains(.zdr) && settings.securityProfile == .privateCloud && (!settings.openrouterRequireZDR || !settings.engyRequireZDR || !settings.surplusRequireZDR)
+            if canUnlockZDR {
+                HStack(spacing: 8) {
+                    Label("ZDR enforcement is off for some providers (OpenRouter, Engy, or Surplus).", systemImage: "slider.horizontal.3").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Enable ZDR") { settings.openrouterRequireZDR = true; settings.engyRequireZDR = true; settings.surplusRequireZDR = true }.controlSize(.small).buttonStyle(.cloakProminent).fixedSize()
+                }.cloudOverviewSurface()
+            }
             if visible.isEmpty {
                 HStack(spacing: 8) {
-                    Text("No provider has a single runnable mode enforcing all selected properties.").font(.callout).foregroundStyle(.secondary); Spacer()
-                    Button("Show All") { withAnimation(reduceMotion ? nil : Motion.quick) { selectedTypes.removeAll() } }.controlSize(.small)
+                    Text(settings.securityProfile != .privateCloud
+                         ? "No provider matches these tags under \(settings.securityProfile.title). Switch to All modes or clear filters."
+                         : "No provider has a single runnable mode enforcing all selected properties.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    if settings.securityProfile != .privateCloud {
+                        Button("Switch to All modes") { settings.securityProfile = .privateCloud }.controlSize(.small).buttonStyle(.cloakProminent).fixedSize()
+                    }
+                    Button("Show All") { withAnimation(reduceMotion ? nil : Motion.quick) { selectedTypes.removeAll() } }.controlSize(.small).fixedSize()
                 }.cloudOverviewSurface()
             } else {
                 LazyVGrid(columns: Self.galleryColumns, spacing: 10) { ForEach(visible) { providerCard(for: $0, activeFilter: activeFilter, taxonomy: taxonomy) } }

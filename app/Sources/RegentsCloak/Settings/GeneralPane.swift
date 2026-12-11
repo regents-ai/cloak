@@ -18,6 +18,28 @@ struct GeneralPane: View {
         let customNotes = firewall == .custom ? FirewallLevel.customHighlights(from: settings.firewallSnapshot) : []
         Form {
             UpdatesSection(updates: updates, profile: settings.securityProfile)
+            let stalePacks = supervisor.manifest.runtimePacks.filter { if case .stalePin = supervisor.runtimePacks.state(for: $0.id) { return true }; return false }
+            if !stalePacks.isEmpty {
+                let totalBytes = stalePacks.reduce(Int64(0)) { $0 + Int64($1.archiveSize) }
+                let sizeText = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+                Section("Runtime Pack Updates") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("\(stalePacks.count) runtime \(stalePacks.count == 1 ? "pack needs" : "packs need") updating", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                                    .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                                Text("\(stalePacks.map(\.title).joined(separator: ", ")) match an earlier Cloak release. Update to match this build's verified SHA-256 pins.")
+                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 8)
+                            Button("Update All (\(sizeText))") { for pack in stalePacks { supervisor.runtimePacks.startDownload(pack.id) } }
+                                .buttonStyle(.cloakProminent).controlSize(.small).disabled(profile == .localOnly)
+                                .tip(profile == .localOnly ? "Switch Connections out of Local only to update runtime packs." : "Download and verify all stale runtime packs.")
+                        }
+                        if let url = stalePacks.first?.archiveURL { DownloadSourceLink(url: url) }
+                    }.padding(.vertical, 2)
+                }
+            }
             Section("Connections") {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("Connections", selection: $settings.securityProfile) { ForEach(SecurityProfile.allCases) { Text($0.title).tag($0) } }
@@ -86,6 +108,7 @@ struct GeneralPane: View {
             }
             AppIconSection(settings: settings)
             RegentsAccountSection(profile: profile)
+            walletBackupHealthSection
             Section("Launch & History") {
                 Row("Launch at login", note: "Opens Cloak ready in the menu bar — local models load on demand, and Tor starts only when you pick a Tor route.") {
                     VStack(alignment: .trailing, spacing: 4) {
@@ -111,8 +134,53 @@ struct GeneralPane: View {
                 }
             }
         }
-        .task { login = await LoginItem.fresh() }
+        .task { login = await LoginItem.fresh(); supervisor.runtimePacks.refreshAsync() }
         .onReturn { Task { login = await LoginItem.fresh() } }
+    }
+
+    private var walletBackupHealthSection: some View {
+        let evmShielded: (String, Tone) = switch ShieldedWallet.shared.phase {
+        case .ready: ("Active · 12-word", .attention)
+        case .locked: ("Locked · 12-word", .attention)
+        case .noWallet: ("Not created", .off)
+        default: settings.anonFundsTermsAccepted ? ("Enabled · 12-word", .attention) : ("Not created", .off)
+        }
+        let zcashActive = ZcashWallet.shared.hasWallet
+        return Section {
+            LabeledContent {
+                HStack(spacing: 8) {
+                    StatusPill(settings.walletTermsAccepted ? "Active · .cloakvault" : "Not set up", settings.walletTermsAccepted ? .ready : .off)
+                    Button("Back Up…") { AppDelegate.current?.showFunds() }.controlSize(.small)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Operating EVM Wallets")
+                    Text("Venice, Boundless, Surplus, Arc, Taskmarket · exported via encrypted .cloakvault v1.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            LabeledContent {
+                HStack(spacing: 8) {
+                    StatusPill(evmShielded.0, evmShielded.1)
+                    Button("Open…") { AppDelegate.current?.showShieldedWallet() }.controlSize(.small)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Private Funds · EVM")
+                    Text("Separate 12-word seed — never included in .cloakvault v1 backups.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            LabeledContent {
+                HStack(spacing: 8) {
+                    StatusPill(zcashActive ? "Active · 24-word" : "Not created", zcashActive ? .attention : .off)
+                    Button("Open…") { AppDelegate.current?.showShieldedWallet() }.controlSize(.small)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Private Funds · Zcash")
+                    Text("Isolated 24-word ZIP-32 seed + birthday height — exported via .cloakzcash.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } header: { Text("Wallet Backup Boundaries") } footer: { Text("Cloak keeps keys strictly on this Mac with zero iCloud sync. Back up each active boundary before erasing or replacing your Mac.") }
     }
 }
 

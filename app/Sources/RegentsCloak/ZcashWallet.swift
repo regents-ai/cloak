@@ -100,6 +100,7 @@ final class ZcashWallet {
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         if let ov = breakUIHasHelperOverride { return ov }
         #endif
+        if Launch.supervisor.manifest.pack(.zcash) != nil, !Launch.supervisor.runtimePacks.state(for: .zcash).isReady { return false }
         return (try? resolvedHelperBinary()) != nil
     }
     func clearBroadcastNotice() { lastBroadcastNotice = nil }
@@ -169,6 +170,7 @@ final class ZcashWallet {
     }
     func generateNewSeedForBackup() async throws -> ZcashCreatedWallet {
         if network == .mainnet && !ZcashNetwork.isMainnetEnabled { throw ZcashWalletError.mainnetDisabled }
+        guard hasLocalHelperBinary else { throw ZcashWalletError.packNotInstalled }
         let (binURL, sha256) = try resolvedHelperBinary(), scratch = FileManager.default.temporaryDirectory.appending(path: "cloak-zcash-preview-\(UUID().uuidString)")
         try Places.makeOwnerOnly(scratch); defer { try? FileManager.default.removeItem(at: scratch) }
         let previewEngine = ZcashWalletEngine(transport: try SandboxedZcashTransport(binaryURL: binURL, expectedSHA256: sha256, tunnel: nil, dataDirectory: scratch), network: network, sessionGeneration: 0)
@@ -178,6 +180,7 @@ final class ZcashWallet {
     }
     func saveVerifiedNewWallet(mnemonic24: String, birthdayHeight: UInt64, useQsk: Bool = true) async throws {
         if network == .mainnet && !ZcashNetwork.isMainnetEnabled { throw ZcashWalletError.mainnetDisabled }
+        guard hasLocalHelperBinary else { throw ZcashWalletError.packNotInstalled }
         let record = try ZcashSeedRecord.normalized(phrase: mnemonic24, metadata: ZcashRecoveryMetadata(network: network, useQsk: useQsk, birthdayHeight: birthdayHeight))
         try vault.saveNewWallet(record: record, network: network); hasWallet = true; ShieldedWalletClipboard.shared.clearNowIfOwned()
         do {
@@ -188,6 +191,7 @@ final class ZcashWallet {
         } catch { try? vault.delete(network: network); try? FileManager.default.removeItem(at: dataDirectory); hasWallet = false; lock(); throw error }
     }
     func restoreWallet(mnemonic24: String, birthdayHeight: UInt64?, passphrase: String? = nil) async throws {
+        guard hasLocalHelperBinary else { throw ZcashWalletError.packNotInstalled }
         if network == .mainnet && !ZcashNetwork.isMainnetEnabled { throw ZcashWalletError.mainnetDisabled }
         let record = try ZcashSeedRecord.normalized(phrase: mnemonic24, metadata: ZcashRecoveryMetadata(network: network, useQsk: true, birthdayHeight: birthdayHeight ?? 0), passphrase: passphrase)
         try vault.saveNewWallet(record: record, network: network); hasWallet = true

@@ -254,22 +254,23 @@ struct ShieldedPrivacyPoolsTabView: View {
             }
             if opened.canSend {
                 let canAct = wallet.online && pp.workerAvailable && pp.artifactsReady && pp.verifierCodehashVerified && !pp.lastVerifiedAspRoot.isEmpty
+                let canInstallPackInline = wallet.online && !pp.workerAvailable && Launch.supervisor.manifest.pack(.privacyPoolsV2) != nil
                 let hasSpendable = pp.notes.contains { $0.spendable }
                 let hasRagequit = pp.notes.contains { $0.ragequitEligible }
                 let prereqReason: String? = !wallet.online ? "Connect to the network (or Tor) first."
-                    : (!pp.workerAvailable ? pp.workerHint
+                    : (!pp.workerAvailable ? (canInstallPackInline ? "Downloads and verifies the Privacy Pools v2 runtime pack inline before quoting." : pp.workerHint)
                         : (!pp.artifactsReady ? "Click Pre-warm above to download SHA-256 verified ZK circuits first."
                             : (!pp.verifierCodehashVerified ? "Verifier contract codehash check failed — operations blocked fail-closed."
                                 : (pp.lastVerifiedAspRoot.isEmpty ? "Click Sync ASP above to load the latest association set first." : nil))))
                 HStack(spacing: 8) {
                     Button { opSheet = OpLaunch(kind: .deposit, note: nil) } label: { Label("Deposit", systemImage: "arrow.down.circle.fill") }
-                        .buttonStyle(.cloakProminent).disabled(!canAct)
+                        .buttonStyle(.cloakProminent).disabled(!canAct && !canInstallPackInline)
                         .tip(prereqReason ?? "Shield ETH or USDC into Privacy Pools v2 over a fresh Tor circuit.")
                     Button { opSheet = OpLaunch(kind: .relayedWithdraw, note: nil) } label: { Label("Withdraw", systemImage: "arrow.up.circle") }
-                        .buttonStyle(.cloakPush).disabled(!canAct || !hasSpendable)
+                        .buttonStyle(.cloakPush).disabled((!canAct && !canInstallPackInline) || !hasSpendable)
                         .tip(prereqReason ?? (!hasSpendable ? "Requires at least one ASP-approved spendable note." : "Privately withdraw via a relayer over a fresh Tor circuit."))
                     Button { opSheet = OpLaunch(kind: .privateTransfer, note: nil) } label: { Label("Transfer", systemImage: "paperplane") }
-                        .buttonStyle(.cloakPush).disabled(!canAct || !hasSpendable)
+                        .buttonStyle(.cloakPush).disabled((!canAct && !canInstallPackInline) || !hasSpendable)
                         .tip(prereqReason ?? (!hasSpendable ? "Requires at least one ASP-approved spendable note." : "Privately transfer a shielded note over Tor."))
                     Spacer()
                     Button("Ragequit", role: .destructive) { opSheet = OpLaunch(kind: .ragequitPublicExit, note: nil) }
@@ -513,9 +514,42 @@ private struct PrivacyPoolsOperationSheet: View {
     }
 
     var body: some View {
+        let runtimePacks = Launch.supervisor.runtimePacks
+        let ppPack = runtimePacks.manifest.pack(.privacyPoolsV2)
+        let ppPackState = runtimePacks.state(for: .privacyPoolsV2)
+        let liveState = wallet.privacyPoolsState ?? state
+        let needsPack = executed == nil && plan == nil && (!liveState.workerAvailable || (ppPack != nil && !ppPackState.isReady))
         ActionSheetChrome(title: "Privacy Pools · \(kind.title)", width: 520) {
             VStack(alignment: .leading, spacing: 14) {
-                if let executed {
+                if needsPack, let ppPack {
+                    let sizeText = ByteCountFormatter.string(fromByteCount: Int64(ppPack.archiveSize), countStyle: .file)
+                    let isStale: Bool = if case .stalePin = ppPackState { true } else { false }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label(isStale ? "Privacy Pools v2 runtime update required" : (ppPackState.isReady ? "Activating Privacy Pools v2 runtime…" : "Install Privacy Pools v2 runtime first"), systemImage: ppPackState.isBusy ? "arrow.down.circle" : (ppPackState.isReady ? "checkmark.circle" : "arrow.down.circle.fill"))
+                            .font(.callout.weight(.semibold)).foregroundStyle(ppPackState.isReady ? .green : Color.primary)
+                        Text(isStale ? "Installed runtime files match an earlier Cloak release. Update to match this build's SHA-256 pin before quoting." : ppPack.summary)
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        DownloadSourceLink(url: ppPack.archiveURL)
+                        if case .downloading(let done, let total) = ppPackState, total > 0 {
+                            HStack(spacing: 8) {
+                                ProgressView(value: Double(done), total: Double(total)).controlSize(.small)
+                                Text("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            Button("Cancel Download") { runtimePacks.cancel(.privacyPoolsV2) }.controlSize(.small)
+                        } else if case .extracting = ppPackState {
+                            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Verifying SHA-256 and unpacking runtime…").font(.caption).foregroundStyle(.secondary) }
+                        } else if ppPackState.isReady {
+                            HStack(spacing: 8) {
+                                if wallet.ppRefreshing { ProgressView().controlSize(.small); Text("Activating runtime…").font(.caption).foregroundStyle(.secondary) }
+                                else { Button("Activate Runtime") { Task { await wallet.refreshPrivacyPoolsState() } }.buttonStyle(.cloakProminent).controlSize(.small) }
+                            }
+                        } else {
+                            if case .failed(let msg) = ppPackState { ShieldedWalletProblemText(message: msg) }
+                            Button(isStale ? "Update Runtime (\(sizeText))" : "Install Runtime (\(sizeText))") { runtimePacks.startDownload(.privacyPoolsV2) }
+                                .buttonStyle(.cloakProminent).disabled(!wallet.online)
+                        }
+                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else if let executed {
                     Label("Submitted via isolated Tor circuit", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.headline)
                     LabeledContent("Transaction") { ShieldedWalletAddress(address: executed.txHash, sensitive: false) }
                     LabeledContent("Status") { Text(PrivacyPoolsStatusLabel.display(executed.status)).foregroundStyle(.secondary) }
@@ -620,7 +654,9 @@ private struct PrivacyPoolsOperationSheet: View {
                 if let errorMessage { ShieldedWalletProblemText(message: errorMessage) }
             }.padding(20)
         } footer: {
-            if let _ = executed {
+            if needsPack {
+                Spacer(); Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(ppPackState.isBusy)
+            } else if let _ = executed {
                 Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             } else if let plan {
                 let isExpired = nowUnix >= plan.expiresAtUnix
@@ -650,7 +686,8 @@ private struct PrivacyPoolsOperationSheet: View {
                         || (kind != .ragequitPublicExit && currentPrivacyReport.requiresExplicitAck && !privacyRiskAck))
             }
         }
-        .interactiveDismissDisabled(executing || preparing)
+        .interactiveDismissDisabled(executing || preparing || ppPackState.isBusy)
+        .onChange(of: ppPackState.isReady) { _, ready in if ready { Task { await wallet.refreshPrivacyPoolsState() } } }
         .onChange(of: wallet.network) { plan = nil; ragequitAck = false; privacyRiskAck = false; if !executing { dismiss() } }
         .onChange(of: selectedRouteId) { errorMessage = nil; privacyRiskAck = false }
         .onChange(of: amountText) { privacyRiskAck = false }

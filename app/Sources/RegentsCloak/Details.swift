@@ -80,7 +80,20 @@ struct DetailsView: View {
     }
 
     private var runtimePacksSection: some View {
-        Section {
+        let stalePacks = supervisor.manifest.runtimePacks.filter { if case .stalePin = supervisor.runtimePacks.state(for: $0.id) { return true }; return false }
+        let offline = AppSettings.standard.securityProfile == .localOnly
+        return Section {
+            if stalePacks.count > 1 {
+                let totalBytes = stalePacks.reduce(Int64(0)) { $0 + Int64($1.archiveSize) }
+                let sizeText = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+                HStack(spacing: 10) {
+                    Label("\(stalePacks.count) runtime packs have newer verified pins.", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.callout.weight(.medium)).foregroundStyle(.orange)
+                    Spacer(minLength: 8)
+                    Button("Update All (\(sizeText))") { for pack in stalePacks { supervisor.runtimePacks.startDownload(pack.id) } }
+                        .buttonStyle(.cloakProminent).controlSize(.small).disabled(offline)
+                }
+            }
             ForEach(supervisor.manifest.runtimePacks) { pack in
                 let packState = supervisor.runtimePacks.state(for: pack.id)
                 VStack(alignment: .leading, spacing: 6) {
