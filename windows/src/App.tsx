@@ -285,7 +285,7 @@ function MainShell() {
       <a href="#main-content" className="skip-link">Skip to main content</a>
       <aside aria-label="Primary navigation" className="flex w-[72px] shrink-0 flex-col items-center justify-between overflow-y-auto px-1.5 py-3 select-none bg-mica border-e border-hairline">
         <div className="flex w-full flex-col items-center gap-3">
-          <div className="flex flex-col items-center gap-0.5 pt-0.5" title={`Regents Cloak v0.10.5 · ${platformLabel(state.platform)}`}><CloakTileLogo size={26} /></div>
+          <div className="flex flex-col items-center gap-0.5 pt-0.5" title={`Regents Cloak v0.10.6 · ${platformLabel(state.platform)}`}><CloakTileLogo size={26} /></div>
           <nav aria-label="Cloak sections" className="flex w-full flex-col gap-1">{OPERATIONAL_SPHERES.map((item) => <RailButton key={item.id} label={item.railLabel} fullTitle={item.fullTitle} shortcutHint={item.shortcutHint} icon={SPHERE_ICONS[item.id]} active={sphere === item.id} badgeCount={item.id === "apps" ? liveGrantCount : 0} badgeTone="ok" onClick={() => navigateTo(item.id)} />)}</nav>
         </div>
         <div className="flex w-full flex-col items-center gap-2 pt-2">
@@ -329,7 +329,7 @@ function MainShell() {
       {(preview === "quickbar" || preview === "commandwheel") && <div className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${preview === "quickbar" ? "bg-black/35" : "bg-black/20"}`} onMouseDown={(e) => { if (e.target === e.currentTarget) setActiveOverlay(null); }}><div className={preview === "quickbar" ? "h-[420px] w-[640px] max-w-full" : "h-[464px] w-[464px] max-w-full"}><Suspense fallback={null}>{preview === "quickbar" ? <QuickBarWindow onCloseBrowserPreview={() => setActiveOverlay(null)} /> : <CommandWheelWindow onCloseBrowserPreview={() => setActiveOverlay(null)} onBrowserAction={handleBrowserWheelAction} />}</Suspense></div></div>}
       {(preview === "tripwire" || preview === "permission") && <div className="fixed end-4 bottom-4 z-50 w-[440px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-2rem)]"><Suspense fallback={null}>{preview === "tripwire" ? <TripwireHudWindow onResolvedBrowserPreview={handleTripwireResolved} /> : <PermissionPromptHudWindow onResolvedBrowserPreview={handlePermissionResolved} />}</Suspense></div>}
       <button type="button" onClick={() => setActiveOverlay({ kind: "bugReport" })} aria-label="Feedback & Bug Report" title="Feedback & Bug Report" className="cloak-icon-btn fixed end-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] backdrop-blur hover:border-ink/30 hover:text-ink cursor-pointer"><Bug aria-hidden="true" className="h-4 w-4" /></button>
-      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.10.5" currentScreenLabel={sphereFullTitle(sphere)} onClose={() => setActiveOverlay(null)} onAnnounce={announce} /></Suspense>}
+      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.10.6" currentScreenLabel={sphereFullTitle(sphere)} onClose={() => setActiveOverlay(null)} onAnnounce={announce} /></Suspense>}
     </div>
   );
 }

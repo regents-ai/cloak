@@ -1,6 +1,6 @@
 # Zcash Private Funds Wallet in Regents Cloak
 
-> **Status (`v0.10.4 Beta` — Testnet Beta):** Cloak’s Zcash wallet ships in **Testnet Beta** (`utest1…` shielded-only Unified Addresses). **Zcash Mainnet is compile-time locked** (`CLOAK_ZCASH_MAINNET_AUDITED`) and cannot be enabled until Phase 4 independent cryptographic security audit completes. Never rely on Testnet Beta builds for real Mainnet funds.
+> **Status (`v0.10.6 Beta` — Testnet Beta):** Cloak’s Zcash wallet ships in **Testnet Beta** (`utest1…` shielded-only Unified Addresses). **Zcash Mainnet is compile-time locked** (`CLOAK_ZCASH_MAINNET_AUDITED`) and cannot be enabled until Phase 4 independent cryptographic security audit completes. Never rely on Testnet Beta builds for real Mainnet funds.
 
 Regents Cloak includes an isolated, **shielded-only Zcash (ZEC)** wallet alongside its EVM shielded rails (**Settings → Private Funds Wallet → Zcash (ZEC)** on macOS, Windows 11, and Linux). It runs a standalone, SHA-256-pinned Rust worker (`cloak-zcash-wallet`) inside an OS-confined process with an encrypted **SQLCipher** database, an independent **24-word ZIP-32** seed, and **Tor-first** `lightwalletd` / `Zaino` routing.
 
@@ -12,14 +12,14 @@ Regents Cloak includes an isolated, **shielded-only Zcash (ZEC)** wallet alongsi
    - In Regents Cloak, open **Settings → Private Funds Wallet** (and accept the local Cloak Private Funds Beta Terms if prompted).
    - Switch the rail selector at the top from **EVM Shielded** to **Zcash (ZEC)**.
 2. **Install the verified Zcash runtime (once)**
-   - **macOS:** Click **Install over Tor** to download Runtime Pack 4 (`anon_funds_zcash`). Cloak verifies the archive and binary SHA-256 against its notarized `manifest.json` before launching.
+   - **macOS:** Click **Install over Tor** (or click **Create 24-word Wallet** / **Restore 24-word Seed…** to install inline with live progress and a clickable GitHub source URL) to download Runtime Pack 4 (`anon_funds_zcash`). Cloak blocks wallet creation and restoration fail-closed until both the archive and binary SHA-256 verify as `.ready` (rejecting missing or `.stalePin` binaries on disk).
    - **Windows & Linux:** Uses the SHA-256-pinned `cloak-zcash-wallet` sidecar verified at launch by `verify_zcash_sidecar_pin`.
 3. **Create or restore a 24-word Zcash wallet**
    - **Create:** Generates a fresh 256-bit **24-word BIP-39 / ZIP-32** seed (`use_qsk = true`), records your **birthday height**, and verifies 3 words before saving to your device’s secure vault.
    - **Restore:** Enter an existing **24-word** Zcash phrase and optional birthday height (leaving birthday height blank scans from network activation; providing your saved birthday height makes syncing significantly faster).
    - *Important:* Existing 12-word EVM phrases and `.cloakvault` v1 backups are **never** valid for Zcash.
 4. **Receive Testnet ZEC**
-   - Copy your **Shielded-Only Unified Address** (`utest1…`) or scan its QR code. Cloak issues shielded-only receivers (Orchard) and **never** exposes a transparent `t`-address.
+   - Copy your **Shielded-Only Unified Address** (`utest1…`) or scan its QR code (or click **Get Testnet ZEC** on an empty Testnet wallet to copy your `utest1…` address and open `https://faucet.testnet.z.cash` after confirming the external-browser privacy notice). Cloak issues shielded-only receivers (Orchard) and **never** exposes a transparent `t`-address.
    - Click **Sync** to scan shielded blocks over Tor.
 5. **Send privately with 2-step review**
    - Paste a shielded Unified Address (`utest1…`) or ZIP-321 URI (`zcash:…`), enter an exact ZEC amount (up to 8 decimal places), and add an optional encrypted memo (up to 512 UTF-8 bytes).

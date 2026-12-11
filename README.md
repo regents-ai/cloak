@@ -13,9 +13,9 @@
 
 ![Regents Cloak](docs/media/cloak-hero.jpg)
 
-> **Release & audit status (`0.10.5 Beta`, build `722`):**
-> - **macOS (`0.10.5-722` — live):** Signed, Apple-notarized, and stapled `.dmg` (~73 MB base download with 5 Apple-notarized/SHA-256-pinned on-demand runtime packs including Zcash Testnet Beta) published on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), Sparkle auto-update (`appcast.xml` with LZMA deltas), and Homebrew.
-> - **Windows & Linux (`0.10.5 Beta` — prerelease track):** Shared Rust core + Tauri v2 shells (`windows/`), Windows Hyper-V `amd64` guest (`windows-0.10.5-beta.1`), and Linux `.deb`/`.rpm`/`.AppImage` (`linux-0.10.5-beta.1`, `glibc <= 2.39`, `bubblewrap`/Landlock, `systemd --user`) publish in lockstep with macOS without displacing the macOS `Latest` Sparkle feed.
+> **Release & audit status (`0.10.6 Beta`, build `728`):**
+> - **macOS (`0.10.6-728` — live):** Signed, Apple-notarized, and stapled `.dmg` (~95 MB base download with 5 Apple-notarized/SHA-256-pinned on-demand runtime packs including Zcash Testnet Beta) published on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), Sparkle auto-update (`appcast.xml` with LZMA deltas), and Homebrew.
+> - **Windows & Linux (`0.10.6 Beta` — prerelease track):** Shared Rust core + Tauri v2 shells (`windows/`), Windows Hyper-V `amd64` guest (`windows-0.10.6-beta.1`), and Linux `.deb`/`.rpm`/`.AppImage` (`linux-0.10.6-beta.1`, `glibc <= 2.39`, `bubblewrap`/Landlock, `systemd --user`) publish in lockstep with macOS without displacing the macOS `Latest` Sparkle feed.
 > - **Security & beta notice:** Regents Cloak is **beta software** and has not yet undergone an independent third-party security audit. Formal verification (`formal/`) runs **43 Everystate TLA+ models (199 configs)**, **6 decisive OpenShell Z3 containment checks**, and **13 Lean 4 `CloakPPv2` theorems (`0` `sorryAx`)** during development/CI (not at runtime and not a substitute for an external audit). Keep wallet balances small, back up or withdraw funds before wiping your machine, and read [Wallet Security, Recovery & 30-Day zkAPI Limit](docs/wallet-security.md) ([web copy](https://regents.sh/docs/cloak/wallets)).
 
 ## Install
@@ -28,7 +28,7 @@
 brew install --cask regents-ai/tap/regents-cloak
 ```
 
-**Or download the DMG directly:** grab `Regents-Cloak-0.10.5-722.dmg` (~73 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
+**Or download the DMG directly:** grab `Regents-Cloak-0.10.6-728.dmg` (~95 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
 
 **Five SHA-256-pinned on-demand runtime packs** (4 core + Apple-notarized **Zcash Testnet Beta**) download only when needed — with full clickable GitHub source URLs shown inline — and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
 
@@ -37,9 +37,8 @@ brew install --cask regents-ai/tap/regents-cloak
 | **Apple Silicon MLX Engine (`vmlx`)** | `Cloak-Runtime-vmlx-*.tar.gz` | ~22 MB | Apple-notarized pure-Swift MLX + vision worker (`cloak-worker-vmlx`) |
 | **Sealed Linux MicroVM (`linux_vm`)** | `Cloak-Runtime-linux-vm-*.tar.gz` | ~134 MB | Ephemeral NIC-less arm64 Linux kernel + initramfs for Tor-routed zkAPI, Private Cloud over Tor, and Sealed Agent Box |
 | **Privacy Pools v2 Runtime (`anon_funds_ppv2`)** | `Cloak-Runtime-anon-funds-ppv2-*.tar.gz` | ~91 MB | Apple-notarized standalone arm64 `node` + `@0xbow/privacy-pools-v2-sdk` worker for Cloak Private Funds (never bundled inside `Cloak.app`; `PROD_EXCLUSION_OK` enforced) |
-| **Zcash Shielded Wallet Runtime (`anon_funds_zcash`)** | `Cloak-Runtime-anon-funds-zcash-*.tar.gz` | ~5 MB | Apple-notarized standalone arm64 Rust Zcash worker (`cloak-zcash-wallet`, SQLCipher + Orchard/Sapling) downloaded inline over Tor for Zcash Testnet Beta |
-| **Orbio Incognito Runtime (`orbio_incognito`)** | `Cloak-Runtime-orbio-incognito-*.tar.gz` | On-demand | Apple-notarized sandboxed zero-network worker for attested Orbio Incognito E2EE inference (never bundled inside `Cloak.app`; `PROD_EXCLUSION_OK` enforced) |
-| **Zcash Shielded Worker (`anon_funds_zcash`, optional)** | `Cloak-Runtime-anon-funds-zcash-*.tar.gz` | ~11 MB | Sandboxed Rust `cloak-zcash-wallet` worker for **Zcash Private Funds (Testnet Beta)** — isolated 24-word ZIP-32 custody, SQLCipher DB encryption, and Tor-first `lightwalletd`/`Zaino` sync (downloaded over Tor; never bundled inside `Cloak.app`) |
+| **Zcash Shielded Wallet Runtime (`anon_funds_zcash`)** | `Cloak-Runtime-anon-funds-zcash-*.tar.gz` | ~6 MB | Apple-notarized standalone arm64 Rust Zcash worker (`cloak-zcash-wallet`, isolated 24-word ZIP-32 custody, SQLCipher + Orchard/Sapling) downloaded inline over Tor for **Zcash Private Funds (Testnet Beta)** (never bundled inside `Cloak.app`) |
+| **Orbio Incognito Runtime (`orbio_incognito`)** | `Cloak-Runtime-orbio-incognito-*.tar.gz` | ~44 MB | Apple-notarized sandboxed zero-network worker for attested Orbio Incognito E2EE inference (never bundled inside `Cloak.app`; `PROD_EXCLUSION_OK` enforced) |
 
 Verify any macOS download independently against `SHA256SUMS.txt` / `checksums.json` on GitHub Releases, [regents.sh/cloak/install#verify](https://regents.sh/cloak/install#verify), and **Settings → General → Status**:
 

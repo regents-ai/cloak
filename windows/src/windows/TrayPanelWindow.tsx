@@ -64,7 +64,7 @@ export function TrayPanelWindow() {
   const [state, setState] = useState<AppStateSnapshot | null>(null), [apps, setApps] = useState<ConnectedAppDto[]>([]), [grants, setGrants] = useState<PermissionGrant[]>([]);
   const [pinned, setPinned] = useState<PinnedAppDto[]>([]), [activity, setActivity] = useState<ActivityEntryDto[]>([]), [phase3, setPhase3] = useState<Phase3RuntimeStatusDto | null>(null);
   const [llama, setLlama] = useState<ManagedLlamaStatusDto | null>(null), [models, setModels] = useState<GgufModelStatusDto[]>([]), [downloads, setDownloads] = useState<Record<string, ModelDownloadProgressEvent>>({});
-  const [version, setVersion] = useState("0.10.5"), [draft, setDraft] = useState(""), [choosingFor, setChoosingFor] = useState<string | null>(null), [problem, setProblem] = useState<string | null>(null);
+  const [version, setVersion] = useState("0.10.6"), [draft, setDraft] = useState(""), [choosingFor, setChoosingFor] = useState<string | null>(null), [problem, setProblem] = useState<string | null>(null);
   const [pinnedLimit, setPinnedLimit] = useState(50), [submittingDraft, setSubmittingDraft] = useState(false), [showEndpoints, setShowEndpoints] = useState(false), [copiedKey, setCopiedKey] = useState<string | null>(null);
   const refreshSeqRef = useRef(0), submittingDraftRef = useRef(false), copyTimerRef = useRef<number | null>(null);
 
