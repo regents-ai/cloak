@@ -123,7 +123,7 @@ struct SettingsView: View {
             }
         }
         static let allProviders: [CloudProviderTab] = [
-            .zkapi, .near, .orbio, .openGradient, .venice, .surplus,
+            .zkapi, .near, .venice, .orbio, .openGradient, .surplus,
             .boundless, .engy, .openRouter, .primeInference, .deepInfra, .chutes, .akashMl,
         ]
         var taxonomyID: String {
