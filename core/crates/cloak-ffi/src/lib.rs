@@ -831,8 +831,9 @@ mod tests {
     }
 
     #[test]
-    fn job_record_seal_signs_the_record_the_mac_app_sends() {
+    fn job_record_seals_checks_and_reads_the_key_through_the_bridge() {
         let dir = tempfile::tempdir().unwrap();
+        assert_eq!(call("job_record.key_id", json!({ "dataDir": dir.path() }))["result"], json!({ "keyId": null }));
         let job_id = "6F9619FF-8B86-D011-B42D-00C04FC964FF";
         let record = json!({
             "schemaVersion": "cloak.job-record.v1", "jobId": job_id, "sessionId": "C56A4180-65AA-42EC-A945-5FD21DEC0538",
@@ -841,9 +842,17 @@ mod tests {
         });
         let sealed = call("job_record.seal", json!({ "dataDir": dir.path(), "record": record }));
         assert_eq!(sealed["ok"], true, "{sealed}");
-        let key_id = sealed["result"]["signature"]["key_id"].as_str().unwrap().to_owned();
-        let bytes = std::fs::read(dir.path().join("job-records").join(format!("{}.json", job_id.to_lowercase()))).unwrap();
-        assert_eq!(cloak_core::job_record::check(&bytes, &Default::default()), cloak_core::job_record::RecordCheck::Signed { key_id });
-        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), sealed["result"]);
+        let key_id = &sealed["result"]["signature"]["key_id"];
+        assert_eq!(&call("job_record.key_id", json!({ "dataDir": dir.path() }))["result"]["keyId"], key_id);
+        let path = dir.path().join("job-records").join(format!("{}.json", job_id.to_lowercase()));
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap(), sealed["result"]);
+
+        let checked = call("job_record.check", json!({ "path": path }))["result"].clone();
+        assert_eq!((&checked["strength"], &checked["keyId"]), (&json!("Signed"), key_id));
+        let manifest = dir.path().join("manifest.json");
+        std::fs::write(&manifest, r#"{"pins":[{"part":"kernel","sha256":"dd"},{"part":"initrd","sha256":"ee"}]}"#).unwrap();
+        let pinned = call("job_record.check", json!({ "path": path, "manifestPath": manifest }))["result"].clone();
+        assert_eq!((&pinned["strength"], &pinned["keyId"]), (&json!("Pinned"), key_id));
+        assert_eq!(call("job_record.check", json!({ "path": path, "manifestPath": path }))["error"]["code"], "invalid_argument");
     }
 }

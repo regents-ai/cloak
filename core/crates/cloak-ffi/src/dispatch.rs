@@ -509,6 +509,15 @@ fn dispatch_funds_and_cloud(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; data_dir: PathBuf, record: JobRecord);
             val(job_record::seal(&p.data_dir, &p.record).map_err(|e| FfiError::failed(e.kind(), e))?)
         }
+        "job_record.check" => {
+            let p = ffi_params!(params; path: PathBuf, manifest_path: Option<PathBuf>);
+            let check = job_record::check_file(&p.path, p.manifest_path.as_deref()).map_err(|e| FfiError::invalid(e.to_string()))?;
+            Ok(json!({ "strength": check.word(), "keyId": check.key_id(), "sentence": check.sentence() }))
+        }
+        "job_record.key_id" => {
+            let p = ffi_params!(params; data_dir: PathBuf);
+            Ok(json!({ "keyId": job_record::record_key_id(&p.data_dir).map_err(|e| FfiError::failed(e.kind(), e))? }))
+        }
 
         // ---- Cloud Usage & Analytics ----
         "cloud_usage.estimate_tokens" => Ok(json!({ "tokens": estimate_approx_tokens(&ffi_params!(params; messages: Vec<String>).messages) })),

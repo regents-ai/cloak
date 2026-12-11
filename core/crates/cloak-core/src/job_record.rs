@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -131,6 +131,15 @@ impl JobRecordError {
     }
 }
 
+/// Why [`check_file`] could not check a record.
+#[derive(Debug, Error)]
+pub enum RecordFileError {
+    #[error("Couldn't read {}: {source}", path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("{} is not a Cloak manifest: {source}", path.display())]
+    Manifest { path: PathBuf, source: serde_json::Error },
+}
+
 /// How strong a sealed record is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordCheck {
@@ -233,6 +242,24 @@ pub fn check(bytes: &[u8], pins: &BTreeMap<String, String>) -> RecordCheck {
     } else {
         RecordCheck::Signed { key_id }
     }
+}
+
+/// Reads the record file at `path`, at most [`MAX_RECORD_BYTES`] + 1 bytes so an oversize file is
+/// Unreadable without reading it all, and checks it against the pins in `manifest`, or against
+/// none when no manifest is given (then a record is at most Signed).
+pub fn check_file(path: &Path, manifest: Option<&Path>) -> Result<RecordCheck, RecordFileError> {
+    let pins = match manifest {
+        Some(manifest) => {
+            let bytes = fs::read(manifest).map_err(|source| RecordFileError::Read { path: manifest.to_owned(), source })?;
+            manifest_pins(&bytes).map_err(|source| RecordFileError::Manifest { path: manifest.to_owned(), source })?
+        }
+        None => BTreeMap::new(),
+    };
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_RECORD_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|source| RecordFileError::Read { path: path.to_owned(), source })?;
+    Ok(check(&bytes, &pins))
 }
 
 /// The shared digest rule, read from the envelope exactly as it was written: the digest is

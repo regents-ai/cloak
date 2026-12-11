@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -1343,18 +1342,7 @@ struct RecordVerifyDocument { path: String, strength: &'static str, key_id: Opti
 fn run_record(action: RecordAction) -> CliRes {
     match action {
         RecordAction::Verify { file, manifest, json } => {
-            let pins = match manifest {
-                Some(path) => {
-                    let bytes = fs::read(&path).map_err(|e| CliErr::invalid(format!("Couldn't read {}: {e}", path.display())))?;
-                    job_record::manifest_pins(&bytes).map_err(|e| CliErr::invalid(format!("{} is not a Cloak manifest: {e}", path.display())))?
-                }
-                None => BTreeMap::new(),
-            };
-            let mut bytes = Vec::new();
-            fs::File::open(&file)
-                .and_then(|f| f.take(job_record::MAX_RECORD_BYTES as u64 + 1).read_to_end(&mut bytes))
-                .map_err(|e| CliErr::invalid(format!("Couldn't read {}: {e}", file.display())))?;
-            let check = job_record::check(&bytes, &pins);
+            let check = job_record::check_file(&file, manifest.as_deref()).map_err(|e| CliErr::invalid(e.to_string()))?;
             let doc = RecordVerifyDocument { path: file.display().to_string(), strength: check.word(), key_id: check.key_id().map(str::to_owned), sentence: check.sentence() };
             emit_json_or(json, &doc, |d| {
                 println!("{}", d.strength);
