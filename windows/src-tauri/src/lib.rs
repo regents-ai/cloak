@@ -2889,9 +2889,9 @@ tauri_sync_cmd!(list_provider_definitions() -> Value => serde_json::to_value(clo
 #[tauri::command]
 fn get_provider_privacy_taxonomy(runtime: State<'_, Arc<CloakRuntime>>) -> Value {
     let cfg = runtime.door_state.config();
-    let tor_running = runtime.tor_socks_addr_if_ready().is_some();
+    let tor_running = runtime.tor_manager.socks_addr().is_some();
     let ctx = cloak_core::RuntimePrivacyContext {
-        tor_running, token_tor: cfg.token_tor, near_tor: cfg.near_tor, orbio_tor: cfg.orbio_tor, prime_tor: cfg.prime_tor,
+        tor_running, token_tor: cfg.firewall_snapshot.token_tor, near_tor: cfg.firewall_snapshot.near_tor, orbio_tor: cfg.orbio_tor, prime_tor: cfg.prime_tor,
         surplus_require_zdr: cfg.surplus_require_zdr, venice_all_tiers: cfg.venice_all_tiers,
         openrouter_require_zdr: cfg.openrouter_require_zdr, engy_require_zdr: cfg.engy_require_zdr,
         prime_show_gateway: cfg.prime_show_gateway_models, chutes_e2ee_enabled: cfg.chutes_e2ee_enabled,
