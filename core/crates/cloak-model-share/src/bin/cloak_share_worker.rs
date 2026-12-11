@@ -1,7 +1,7 @@
 //! Dedicated confined transfer helper binary (`cloak-share-worker`, PRD §2.4 & §5.1–§5.2).
 //!
 //! Responsibilities:
-//! - Runs ONLY inside OS confinement (macOS Seatbelt SBPL / Linux Landlock + PDEATHSIG).
+//! - Runs ONLY inside OS confinement (macOS Seatbelt SBPL); exits where confinement is not enforced.
 //! - Authenticates coordinator IPC via owner UID peer credentials + 256-bit launch nonce + job ID.
 //! - Holds ZERO signing keys, vaults, chats, catalog state, or receipt authority.
 //! - Monitors parent stdin pipe for EOF so parent crash/exit terminates the worker promptly.
@@ -69,29 +69,11 @@ async fn main() -> ExitCode {
         }
     });
 
-    #[cfg(target_os = "linux")]
-    let posture = {
-        let sock_dir = args.ipc_socket.parent().unwrap_or_else(|| std::path::Path::new("/tmp"));
-        match cloak_model_share::sandbox::apply_in_process_linux_confinement(
-            args.staging_dir.as_deref(),
-            args.seed_dir.as_deref(),
-            sock_dir,
-        ) {
-            Ok(p) if p.sandbox_enforced => p,
-            Ok(p) => { eprintln!("cloak-share-worker: Landlock not enforced: {}", p.detail); return ExitCode::FAILURE; }
-            Err(e) => { eprintln!("cloak-share-worker: Landlock error: {e}"); return ExitCode::FAILURE; }
-        }
-    };
-    #[cfg(not(target_os = "linux"))]
-    let posture = {
-        let _ = (&args.staging_dir, &args.seed_dir);
-        let p = probe_worker_sandbox_posture();
-        if !p.sandbox_enforced {
-            eprintln!("cloak-share-worker: sandbox not enforced: {}", p.detail);
-            return ExitCode::FAILURE;
-        }
-        p
-    };
+    let posture = probe_worker_sandbox_posture();
+    if !posture.sandbox_enforced {
+        eprintln!("cloak-share-worker: sandbox not enforced: {}", posture.detail);
+        return ExitCode::FAILURE;
+    }
 
     #[cfg(unix)]
     {

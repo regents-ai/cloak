@@ -4,7 +4,8 @@
 //! - Unsupported confinement disables P2P fail-closed (no in-process or unsandboxed fallback).
 //! - macOS uses a strict Seatbelt SBPL profile confining writes exclusively to the job staging
 //!   directory (or zero writes in read-only seed mode) and denying unrelated home/user reads.
-//! - Linux enforces Landlock + `PR_SET_PDEATHSIG(SIGKILL)` inside the worker.
+//! - Linux keeps P2P disabled fail-closed: Landlock confines only the calling thread, so the
+//!   multi-threaded worker cannot confine itself after start; the launcher must apply it before exec.
 //! - Windows separates AppContainer/restricted-token filesystem authority from Job Object lifetime;
 //!   a Job Object alone is never reported as filesystem confinement.
 
@@ -90,18 +91,12 @@ pub fn probe_worker_sandbox_posture() -> WorkerSandboxPosture {
     }
     #[cfg(target_os = "linux")]
     {
-        let caps = cloak_core::probe_linux_sandbox_capabilities();
-        let enforced = caps.landlock_abi.is_some();
         WorkerSandboxPosture {
             platform: "linux".into(),
-            sandbox_mode: if enforced { "linux-landlock".into() } else { "unavailable".into() },
-            sandbox_enforced: enforced,
+            sandbox_mode: "landlock-unqualified".into(),
+            sandbox_enforced: false,
             parent_death_wired: true,
-            detail: if enforced {
-                format!("Linux Landlock ABI {:?} + PR_SET_PDEATHSIG(SIGKILL) available", caps.landlock_abi)
-            } else {
-                format!("Linux Landlock unavailable ({}) — P2P disabled fail-closed", caps.summary)
-            },
+            detail: "Linux Landlock confinement of cloak-share-worker is not yet qualified — P2P disabled fail-closed".into(),
         }
     }
     #[cfg(target_os = "windows")]
@@ -131,28 +126,4 @@ pub fn probe_worker_sandbox_posture() -> WorkerSandboxPosture {
             detail: "Unsupported OS confinement — P2P disabled fail-closed".into(),
         }
     }
-}
-
-/// Applies in-process Linux Landlock restrictions inside `cloak-share-worker` before any network I/O.
-#[cfg(target_os = "linux")]
-pub fn apply_in_process_linux_confinement(
-    writable_staging_dir: Option<&Path>,
-    readonly_seed_dir: Option<&Path>,
-    ipc_socket_dir: &Path,
-) -> Result<WorkerSandboxPosture, String> {
-    use cloak_core::linux_sandbox::{LandlockEnforcement, LinuxSandboxPolicy, SandboxNetworkPolicy, apply_landlock_to_current_process};
-    let mut ro = vec![PathBuf::from("/etc"), PathBuf::from("/usr"), PathBuf::from("/lib"), PathBuf::from("/lib64")];
-    if let Some(seed) = readonly_seed_dir { ro.push(seed.to_path_buf()); }
-    let mut rw = vec![ipc_socket_dir.to_path_buf()];
-    if let Some(stage) = writable_staging_dir { rw.push(stage.to_path_buf()); }
-    let policy = LinuxSandboxPolicy { read_only_paths: ro, read_write_paths: rw, network: SandboxNetworkPolicy::Unrestricted };
-    let outcome = apply_landlock_to_current_process(&policy).map_err(|e| e.to_string())?;
-    let enforced = matches!(outcome, LandlockEnforcement::FullyEnforced | LandlockEnforcement::BestEffort);
-    Ok(WorkerSandboxPosture {
-        platform: "linux".into(),
-        sandbox_mode: format!("linux-landlock-{outcome:?}"),
-        sandbox_enforced: enforced,
-        parent_death_wired: true,
-        detail: format!("Landlock applied: {outcome:?}"),
-    })
 }

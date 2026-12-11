@@ -9,7 +9,7 @@ use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::sandbox::{SandboxConfig, WorkerSandboxPosture, build_macos_seatbelt_profile, probe_worker_sandbox_posture};
+use crate::sandbox::{SandboxConfig, WorkerSandboxPosture, probe_worker_sandbox_posture};
 use crate::transport::{TorrentTransferStats, TransferSessionSpec, TransportCapabilities};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -157,7 +157,7 @@ pub async fn launch_confined_worker(cfg: WorkerLaunchConfig) -> Result<WorkerCli
     let (mut cmd, sbpl_profile_path) = {
         #[cfg(target_os = "macos")]
         {
-            let profile = build_macos_seatbelt_profile(&sandbox_cfg);
+            let profile = crate::sandbox::build_macos_seatbelt_profile(&sandbox_cfg);
             let ppath = runtime_dir.join(format!("s-{}.sb", &nonce[..10]));
             cloak_core::storage::write_owner_only_atomically(&ppath, profile.as_bytes())
                 .map_err(|e| WorkerIpcError::Launch(e.to_string()))?;

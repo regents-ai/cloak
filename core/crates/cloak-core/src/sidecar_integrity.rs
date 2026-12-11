@@ -343,7 +343,8 @@ pub fn verify_windows_authenticode(binary: &Path) -> Result<(), SidecarIntegrity
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
-    use windows_sys::Win32::System::LibraryLoader::{FreeLibrary, GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
     #[repr(C)]
     struct Guid {
