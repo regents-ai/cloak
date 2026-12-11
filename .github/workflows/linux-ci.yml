@@ -17,6 +17,9 @@ env:
 jobs:
   linux-phase1:
     name: Linux (${{ matrix.arch }}) Rust Core, Engines & Tauri Shell
+    # These runners have no OS keyring, so the tests opt in to the owner-only key file by name.
+    # The installed-.deb job below runs with a real keyring and without this opt-in.
+    env: { CLOAK_ALLOW_PLAINTEXT_KEYFILE: "1" }
     strategy:
       fail-fast: false
       matrix:
