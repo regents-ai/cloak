@@ -2,6 +2,15 @@
 
 All notable changes to Cloak are documented in this file.
 
+## Unreleased
+
+- **Rewritten light (macOS).** An agent task that ended before Cloak rewrote it no longer shows a green "Rewritten" light.
+- **Clipboard warning (macOS).** Clear and Scrub act only on the copy the warning was about; if something new was copied since, they just close the warning.
+- **Private Funds review (macOS).** The network fee, the tip and the "Visible on" lines name the wallet's own chain and coin, such as POL on Polygon, instead of always ETH and Ethereum. Only the words changed.
+- **Privacy Pools signing message.** When signing on Base or Ethereum is not allowed yet, the message now says what is missing: a sync that checks the pool's verifier contracts and its list of approved deposits.
+- **Session log (Windows and Linux).** Log lines are no longer also printed, unredacted, to the error output, which on Linux is kept on disk in the system journal. The log stays in memory only.
+- **Windows build check.** A failed compile check, package install or lint check now fails its step, not only a failure in the step's last command.
+
 ## v0.10.7 (Beta) — 2026-12-11
 
 - **Unified OpenFace & ModelTorrent Model Sharing (`cloak-model-share`, `cloak-share-worker`, `ModelDistributionLifecycle.tla`).** Added opt-in confined P2P model distribution alongside verified HTTPS across both **OpenFace** (Hybrid BitTorrent v1+v2 BEP-52 + BEP-47 `.pad` + Ed25519 witness-verified forkable catalogs) and **ModelTorrent** (`modeltorrent.json` / BitTorrent v1) backed by pinned `librqbit = "=9.1.0"` (`disable-upload`), a dedicated macOS Seatbelt-confined `cloak-share-worker` helper (`Contents/Helpers/cloak-share-worker`), dual-view zero-duplicate storage transactions, TUF trust verification & atomic catalog floors, ComputeArbiter QoS seeding controls, `NetworkTrafficMonitor` P2P telemetry verdicts, CLI/FFI/Tauri/SwiftUI Local Models inspection & sharing surfaces, state-machine hardening (`SM-01`–`SM-14`), and `ModelDistributionLifecycle.tla` (+ 5 planted-bug configs, bringing formal verification to **44 Everystate TLA+ models / 205 configs**).
