@@ -70,7 +70,8 @@ fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet:
     let cfg = runtime.door_state.config();
     let profile = cfg.security_profile();
     let offline_session_enforced = cfg.offline_session_enforced;
-    let provisioning_active = runtime.downloads.lock().map(|g| !g.is_empty()).unwrap_or(false);
+    let (share_https_active, p2p_download_grant_active, p2p_sharing_grant_active) = cloak_model_share::runtime::global_share_runtime().telemetry_flags();
+    let provisioning_active = share_https_active || runtime.downloads.lock().map(|g| !g.is_empty()).unwrap_or(false);
     let profile_str = match profile { SecurityProfile::LocalOnly => "localOnly", SecurityProfile::AnonCloud => "anonCloud", SecurityProfile::PrivateCloud => "privateCloud" };
     let (tor_pid, raw_tor_state) = (runtime.tor_manager.pid(), runtime.tor_manager.status().state);
     let (cloud_tor_running, wallet_tor_running) = (raw_tor_state == TorState::Bootstrapped, shielded_wallet.is_tor_active(runtime));
@@ -115,7 +116,7 @@ fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet:
     let (dir_tx_bps, dir_rx_bps) = (bytes_to_bps(dir_step.0, elapsed), bytes_to_bps(dir_step.1, elapsed));
     let (tx_bps, rx_bps) = (tor_tx_bps.saturating_add(dir_tx_bps), tor_rx_bps.saturating_add(dir_rx_bps));
     push_hist(&mut st.tx_history, tx_bps); push_hist(&mut st.rx_history, rx_bps);
-    let (verdict, anomaly_message) = evaluate_policy_verdict_with_context(profile, tor_state, tor_tx_bps.saturating_add(tor_rx_bps), dir_tx_bps.saturating_add(dir_rx_bps), &sockets, provisioning_active, offline_session_enforced);
+    let (verdict, anomaly_message) = evaluate_policy_verdict_with_context(profile, tor_state, tor_tx_bps.saturating_add(tor_rx_bps), dir_tx_bps.saturating_add(dir_rx_bps), &sockets, provisioning_active, p2p_download_grant_active, p2p_sharing_grant_active, offline_session_enforced);
     if let Some(msg) = &anomaly_message && st.last_verdict != verdict { crate::session_log::note("net-telemetry", format!("[{profile_str}] {msg}")); }
     st.last_verdict = verdict.into();
     proc_samples.sort_by_key(|a| std::cmp::Reverse((a.upload_bps + a.download_bps, a.external_socket_count, a.total_upload + a.total_download)));
@@ -131,21 +132,22 @@ fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet:
 
 #[cfg(test)]
 pub fn evaluate_policy_verdict(profile: SecurityProfile, tor_state: &str, tor_bps: u64, direct_bps: u64, sockets: &[NetworkExternalSocketDto]) -> (&'static str, Option<String>) {
-    evaluate_policy_verdict_with_context(profile, tor_state, tor_bps, direct_bps, sockets, false, false)
+    evaluate_policy_verdict_with_context(profile, tor_state, tor_bps, direct_bps, sockets, false, false, false, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_policy_verdict_with_context(
     profile: SecurityProfile, tor_state: &str, tor_bps: u64, direct_bps: u64,
-    sockets: &[NetworkExternalSocketDto], provisioning_active: bool, offline_session_enforced: bool,
+    sockets: &[NetworkExternalSocketDto], provisioning_active: bool, p2p_download_grant_active: bool, p2p_sharing_grant_active: bool, offline_session_enforced: bool,
 ) -> (&'static str, Option<String>) {
     let direct_sock = sockets.iter().find(|s| !s.is_tor);
     let first_label = sockets.first().map(|s| format!("{} -> {}:{}", s.process_name, s.remote_address, s.remote_port));
     let direct_label = direct_sock.map(|s| format!("{} -> {}:{}", s.process_name, s.remote_address, s.remote_port));
-    let (verdict, msg) = cloak_core::evaluate_network_policy_verdict(
+    let (verdict, msg) = cloak_core::evaluate_network_policy_verdict_with_grants(
         profile, tor_state, tor_bps, direct_bps,
         !sockets.is_empty(), direct_sock.is_some(),
         first_label.as_deref(), direct_label.as_deref(),
-        provisioning_active, offline_session_enforced,
+        provisioning_active, p2p_download_grant_active, p2p_sharing_grant_active, offline_session_enforced,
     );
     (verdict.as_str(), msg)
 }
@@ -285,7 +287,10 @@ mod tests {
             assert_eq!(evaluate_policy_verdict(p, ts, tb, db, s).0, exp);
         }
         assert_eq!((bytes_to_bps(5_000, Duration::from_secs(5)), bytes_to_bps(1_024, Duration::from_secs(1)), bytes_to_bps(500, Duration::from_millis(500))), (1_000, 1_024, 500));
-        assert_eq!(evaluate_policy_verdict_with_context(SecurityProfile::LocalOnly, "off", 0, 4096, &dir[..], true, false).0, "authorizedProvisioning");
-        assert_eq!(evaluate_policy_verdict_with_context(SecurityProfile::LocalOnly, "off", 0, 128, &dir[..], true, true).0, "offlineSessionLeak");
+        assert_eq!(evaluate_policy_verdict_with_context(SecurityProfile::LocalOnly, "off", 0, 4096, &dir[..], true, false, false, false).0, "authorizedProvisioning");
+        assert_eq!(evaluate_policy_verdict_with_context(SecurityProfile::LocalOnly, "off", 0, 128, &dir[..], true, false, false, true).0, "offlineSessionLeak");
+        assert_eq!(evaluate_policy_verdict_with_context(SecurityProfile::PrivateCloud, "off", 0, 512, &dir[..], false, true, false, false).0, "authorizedP2pTransfer");
+        assert_eq!(evaluate_policy_verdict_with_context(SecurityProfile::PrivateCloud, "off", 0, 512, &dir[..], false, false, true, false).0, "authorizedModelSharing");
+        assert_eq!(evaluate_policy_verdict_with_context(SecurityProfile::LocalOnly, "off", 0, 512, &dir[..], true, true, false, false).0, "localOnlyLeak");
     }
 }

@@ -36,6 +36,8 @@ export function sigilPresentation(snap: NetworkTelemetrySnapshotDto): { label: s
     case "offlineSessionLeak": return { label: "Offline!", tone: "err" };
     case "torOnlyDirectLeak": return { label: "Direct!", tone: "err" };
     case "authorizedProvisioning": return { label: "Download", tone: "info" };
+    case "authorizedP2pTransfer": return { label: "P2P DL", tone: "info" };
+    case "authorizedModelSharing": return { label: "Sharing", tone: "info" };
     case "directActive": return { label: snap.torState === "on" ? "Tor+Dir" : "Direct", tone: "warn" };
     case "torActive": return { label: "Tor", tone: "ok" };
     default:
