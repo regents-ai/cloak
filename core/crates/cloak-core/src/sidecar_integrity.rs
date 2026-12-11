@@ -12,7 +12,11 @@
 //!   manifest JSON).
 //! - On Windows release builds, sidecars are also verified via `WinVerifyTrust`
 //!   (`WINTRUST_ACTION_GENERIC_VERIFY_V2`, offline-safe `WTD_REVOKE_NONE` so no
-//!   clearnet OCSP/CRL traffic leaks) before spawning.
+//!   clearnet OCSP/CRL traffic leaks) before spawning. The rule applies once the
+//!   running program is itself Authenticode-signed: while `WinVerifyTrust` reports
+//!   no signature at all on `current_exe()` (`TRUST_E_NOSIGNATURE`, the unsigned
+//!   betas), the program cannot vouch for its sidecars and the check is skipped.
+//!   Every other answer, an unreadable `current_exe()` included, keeps it on.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -321,7 +325,8 @@ pub fn verify_sidecar_against_manifest(
 /// 1. Ensures the binary exists on disk.
 /// 2. If a bundled `manifest.json` exists adjacent to `current_exe()`, verifies the SHA-256 hash
 ///    fail-closed (rejecting tampered manifests, unpinned binaries, and hash mismatches).
-/// 3. On Windows release builds, verifies the binary's Authenticode signature via `WinVerifyTrust`.
+/// 3. On Windows release builds, verifies the binary's Authenticode signature via `WinVerifyTrust`,
+///    unless the running program itself carries no signature at all.
 pub fn verify_sidecar_before_spawn(binary: &Path) -> Result<(), SidecarIntegrityError> {
     if !binary.is_file() {
         return Err(SidecarIntegrityError::MissingBinary(binary.to_path_buf()));
@@ -331,15 +336,42 @@ pub fn verify_sidecar_before_spawn(binary: &Path) -> Result<(), SidecarIntegrity
     {
         verify_sidecar_against_manifest(binary, &manifest)?;
     }
-    #[cfg(all(windows, not(debug_assertions)))]
+    #[cfg(windows)]
     {
-        verify_windows_authenticode(binary)?;
+        let app_unsigned = || std::env::current_exe().is_ok_and(|exe| carries_no_signature(&exe));
+        if cfg!(not(debug_assertions)) && !app_unsigned() {
+            verify_windows_authenticode(binary)?;
+        }
     }
     Ok(())
 }
 
+/// `WinVerifyTrust` status for a file that carries no signature at all.
+#[cfg(windows)]
+const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100_u32 as i32;
+
+/// True only when Windows reports that `file` carries no signature at all. A signature
+/// that is present but broken, untrusted or expired is not "no signature".
+#[cfg(windows)]
+fn carries_no_signature(file: &Path) -> bool {
+    matches!(win_verify_trust_status(file), Ok(TRUST_E_NOSIGNATURE))
+}
+
 #[cfg(windows)]
 pub fn verify_windows_authenticode(binary: &Path) -> Result<(), SidecarIntegrityError> {
+    match win_verify_trust_status(binary)? {
+        0 => Ok(()),
+        status => Err(SidecarIntegrityError::AuthenticodeInvalid(format!(
+            "WinVerifyTrust rejected {} (status 0x{:08x})",
+            binary.display(),
+            status as u32
+        ))),
+    }
+}
+
+/// Raw `WinVerifyTrust` status for `file`: `0` for a valid trusted signature.
+#[cfg(windows)]
+fn win_verify_trust_status(file: &Path) -> Result<i32, SidecarIntegrityError> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
@@ -413,7 +445,7 @@ pub fn verify_windows_authenticode(binary: &Path) -> Result<(), SidecarIntegrity
     };
     let win_verify_trust: WinVerifyTrustFn = unsafe { std::mem::transmute(proc) };
 
-    let wide_path: Vec<u16> = binary.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let wide_path: Vec<u16> = file.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let mut file_info = WinTrustFileInfo {
         cb_struct: size_of::<WinTrustFileInfo>() as u32,
         pcwsz_file_path: wide_path.as_ptr(),
@@ -455,15 +487,7 @@ pub fn verify_windows_authenticode(binary: &Path) -> Result<(), SidecarIntegrity
         FreeLibrary(lib);
     }
 
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(SidecarIntegrityError::AuthenticodeInvalid(format!(
-            "WinVerifyTrust rejected {} (status 0x{:08x})",
-            binary.display(),
-            status as u32
-        )))
-    }
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -604,5 +628,17 @@ mod tests {
         .unwrap();
         let err_digest = verify_sidecar_against_manifest(&sidecar, &manifest).unwrap_err();
         assert!(matches!(err_digest, SidecarIntegrityError::ManifestTampered(_)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reports_an_unsigned_program_as_carrying_no_signature() {
+        // This test program is built unsigned, like the Windows betas.
+        let exe = std::env::current_exe().unwrap();
+        assert!(carries_no_signature(&exe));
+        assert!(matches!(
+            verify_windows_authenticode(&exe),
+            Err(SidecarIntegrityError::AuthenticodeInvalid(_))
+        ));
     }
 }
