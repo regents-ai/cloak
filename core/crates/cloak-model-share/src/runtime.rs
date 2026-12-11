@@ -7,7 +7,6 @@ use std::collections::btree_map::Entry;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -17,11 +16,13 @@ use cloak_core::{
     download_files_verified_with_cancel, evaluate_compute_arbitration, local_weight_search_roots,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
+use crate::bencode::ParsedTorrentV1;
 use crate::coordinator::{
-    CommittedInstallRecord, CoordinatorError, CoordinatorJournal, ModelDistributionCoordinator,
+    ActiveShareRecord, CommittedInstallRecord, CoordinatorError, CoordinatorJournal,
+    ModelDistributionCoordinator, REVOKED_BY_POLICY, SharingState,
 };
 use crate::openface::{
     OPENFACE_DEFAULT_TRACKERS, OpenFaceCatalogEntry, OpenFaceManifest, OpenFaceSecurityAudit,
@@ -38,6 +39,15 @@ use crate::worker_ipc::{
 };
 
 const MAX_RETAINED_TERMINAL_STATUSES: usize = 24;
+
+// Defaults until the app asks the user: a sharing session ends after 24 hours or 10 GiB uploaded.
+const SHARE_TTL_HOURS: u64 = 24;
+const SHARE_BYTE_BUDGET: u64 = 10 << 30;
+
+/// How long a stop waits, across all its targets, for each task to confirm its worker exited.
+const STOP_CONFIRM_BOUND: Duration = Duration::from_secs(3);
+const UNCONFIRMED_STOP: &str = "Could not confirm the transfer stopped.";
+const STOPPED_REASON: &str = "Stopped.";
 
 fn is_active_phase(phase: &str) -> bool {
     matches!(phase, "downloading" | "verifying" | "seeding")
@@ -83,9 +93,60 @@ pub struct PolicySyncOutcome {
     pub stopped_live: usize,
 }
 
+/// A stopper's side of one live transfer. The transfer's task alone owns its worker.
 struct ManagedHandle {
-    cancel: Arc<AtomicBool>,
-    worker: Arc<AsyncMutex<Option<WorkerClientHandle>>>,
+    stop: watch::Sender<bool>,
+    /// The task's answer once stopped: `true` when its worker is confirmed exited.
+    exited: oneshot::Receiver<bool>,
+}
+
+/// The task's side of one live transfer.
+struct TaskSignals {
+    stop: watch::Receiver<bool>,
+    exited: oneshot::Sender<bool>,
+}
+
+fn live_signals() -> (ManagedHandle, TaskSignals) {
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let (exited_tx, exited_rx) = oneshot::channel();
+    (ManagedHandle { stop: stop_tx, exited: exited_rx }, TaskSignals { stop: stop_rx, exited: exited_tx })
+}
+
+/// Waits for `work` unless a stop is signalled first, which abandons it at once (a pending worker
+/// request included).
+async fn unless_stopped<T>(stop: &mut watch::Receiver<bool>, work: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = stop.wait_for(|stopped| *stopped) => None,
+        out = work => Some(out),
+    }
+}
+
+/// Live transfers a stop took: each with its last uploaded byte count, and those whose exit was not confirmed.
+#[derive(Default)]
+struct StopReport {
+    stopped: Vec<(String, u64)>,
+    unconfirmed: Vec<String>,
+}
+
+impl StopReport {
+    fn result(&self) -> Result<usize, String> {
+        if self.unconfirmed.is_empty() {
+            Ok(self.stopped.len())
+        } else {
+            Err(format!("Could not confirm these transfers stopped: {}", self.unconfirmed.join(", ")))
+        }
+    }
+}
+
+/// Why a seeding session ended without being stopped.
+enum SeedEnd {
+    /// Its upload or time limit was reached (the plain reason).
+    Limit(&'static str),
+    /// Its journal share is no longer active: a policy change revoked it.
+    Revoked,
+    /// The worker answered with an error or stopped answering.
+    Failed(String),
 }
 
 #[derive(Default)]
@@ -144,28 +205,22 @@ fn default_idle_arbiter(upload_cap_bps: Option<u64>) -> cloak_core::ComputeArbit
     })
 }
 
-/// Records in the journal that one transfer (`target_id`) or every transfer has stopped:
-/// its share session ends and its seed lease is released.
-fn settle_stopped(coord: &mut ModelDistributionCoordinator, target_id: Option<&str>) {
-    let share_ids: Vec<String> = coord.journal.shares.keys().cloned().collect();
-    for sid in share_ids {
-        if target_id.is_none() || target_id == Some(sid.as_str()) {
-            let _ = coord.stop_share(&sid);
+/// Records in the journal that stopped transfers ended: each still-active share among them ends
+/// with its last uploaded byte count and `reason`. Returns the shares it ended.
+fn settle_stopped(coord: &mut ModelDistributionCoordinator, stopped: &[(String, u64)], reason: &str) -> Result<Vec<String>, CoordinatorError> {
+    let mut ended = Vec::new();
+    for (id, uploaded) in stopped {
+        if coord.journal.shares.contains_key(id) && coord.end_share(id, *uploaded, reason)? {
+            ended.push(id.clone());
         }
     }
-    if let Some(id) = target_id {
-        let _ = coord.release_seed_lease(id);
-    } else {
-        let lease_ids: Vec<String> = coord.journal.leases.iter()
-            .filter(|(_, l)| l.kind == crate::coordinator::LeaseKind::ActiveSeed)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for lid in lease_ids {
-            if let Some(sid) = lid.strip_prefix("lease-seed-") {
-                let _ = coord.release_seed_lease(sid);
-            }
-        }
-    }
+    Ok(ended)
+}
+
+/// Reads the journal from disk, never waiting on the coordinator: `false` once the share ended or was revoked.
+fn share_is_active(data_dir: &Path, share_id: &str) -> bool {
+    ModelDistributionCoordinator::read_journal(data_dir)
+        .is_ok_and(|j| j.shares.get(share_id).is_some_and(|s| s.state == SharingState::Active))
 }
 
 impl ShareRuntimeManager {
@@ -184,10 +239,11 @@ impl ShareRuntimeManager {
         f(coord)
     }
 
-    /// Commits a verified, fully staged package, records its metadata, and writes the
-    /// ModelTorrent compat sidecar in `metainfo/` (never inside the runtime view).
+    /// Stores a verified, fully staged package's sharing permission, commits it, records its metadata,
+    /// and writes the ModelTorrent compat sidecar in `metainfo/` (never inside the runtime view).
     fn commit_verified_package(&self, data_dir: &Path, job_id: &str, pkg: &OpenFaceVerifiedPackage) -> Result<CommittedInstallRecord, String> {
         let inst = self.with_coordinator(data_dir, |coord| {
+            coord.store_share_permission(&pkg.artifact, &pkg.rights)?;
             let inst = coord.commit_staged_job(job_id, &pkg.artifact, &pkg.binding, &pkg.torrent_bytes, None)?;
             let _ = coord.set_install_metadata(&inst.install_id, Some(pkg.audited.repo_id.clone()), pkg.audited.license.clone());
             Ok(inst)
@@ -344,20 +400,36 @@ impl ShareRuntimeManager {
         };
         self.upsert_status(status.clone());
 
-        let cancel = Arc::new(AtomicBool::new(false));
-        let worker_slot = Arc::new(AsyncMutex::new(None));
-        if let Ok(mut hm) = self.handles.lock() {
-            hm.insert(job.job_id.clone(), ManagedHandle { cancel: cancel.clone(), worker: worker_slot.clone() });
-        }
+        let (handle, signals) = live_signals();
+        self.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(job.job_id.clone(), handle);
 
         let mgr = self.clone();
         let job_id = job.job_id.clone();
         let staging_dir = job.staging_dir.clone();
         tokio::spawn(async move {
-            let outcome: Result<CommittedInstallRecord, String> = if use_p2p {
-                mgr.run_p2p_download_task(&data_dir, &job_id, &staging_dir, &pkg, allow_dht, &cancel, &worker_slot).await
+            let TaskSignals { mut stop, exited } = signals;
+            let mut worker = None;
+            let transfer = if use_p2p {
+                mgr.run_p2p_download_task(&job_id, &staging_dir, &pkg, allow_dht, &mut stop, &mut worker).await
             } else {
-                mgr.run_https_download_task(&data_dir, &job_id, &staging_dir, &pkg, &cancel).await
+                mgr.run_https_download_task(&data_dir, &job_id, &staging_dir, &pkg, &mut stop).await
+            };
+            let confirmed = match worker {
+                Some(w) => w.stop_bounded().await.is_ok(),
+                None => true,
+            };
+            let _ = exited.send(confirmed);
+            // Whoever removes the handle owns the outcome: a stopper that took it records the status itself.
+            let owned = mgr.release_handle(&job_id);
+            let outcome = match transfer {
+                _ if !confirmed => Err(UNCONFIRMED_STOP.to_string()),
+                Err(e) => Err(e),
+                Ok(()) if !owned => Err("download cancelled".to_string()),
+                Ok(()) => {
+                    // The download worker is confirmed exited before the coordinator verifies every file's SHA-256.
+                    mgr.update_status(&job_id, |s| s.phase = "verifying".into());
+                    mgr.commit_verified_package(&data_dir, &job_id, &pkg)
+                }
             };
             match outcome {
                 Ok(inst) => mgr.update_status(&job_id, |s| {
@@ -369,29 +441,31 @@ impl ShareRuntimeManager {
                 }),
                 Err(err) => {
                     let _ = mgr.with_coordinator(&data_dir, |c| c.cancel_job(&job_id));
-                    let was_cancelled = cancel.load(Ordering::SeqCst);
-                    mgr.update_status(&job_id, |s| {
-                        s.phase = if was_cancelled { "stopped".into() } else { "failed".into() };
-                        s.error = if was_cancelled { None } else { Some(err) };
-                        s.download_speed_bps = 0;
-                        s.live_peers = 0;
-                    });
+                    if owned {
+                        mgr.update_status(&job_id, |s| {
+                            s.phase = "failed".into();
+                            s.error = Some(err);
+                            s.download_speed_bps = 0;
+                            s.live_peers = 0;
+                        });
+                    }
                 }
             }
-            if let Ok(mut hm) = mgr.handles.lock() { hm.remove(&job_id); }
         });
 
         Ok(status)
     }
 
+    /// Downloads every file over verified HTTPS into the job's staging directory. A stop drops the
+    /// download at once, which aborts its in-flight requests.
     async fn run_https_download_task(
         &self,
         data_dir: &Path,
         job_id: &str,
         staging_dir: &Path,
         pkg: &OpenFaceVerifiedPackage,
-        cancel: &Arc<AtomicBool>,
-    ) -> Result<CommittedInstallRecord, String> {
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<(), String> {
         let base_url = if pkg.entry.manifest.repo_type == "dataset" {
             "https://huggingface.co/datasets"
         } else {
@@ -410,42 +484,43 @@ impl ShareRuntimeManager {
         let reuse = local_weight_search_roots(&data_dir.join("models"));
         let job_id_owned = job_id.to_string();
         let mgr_ref = global_share_runtime();
-        let _receipt = download_files_verified_with_cancel(
+        let download = download_files_verified_with_cancel(
             staging_parent,
             staging_leaf,
             &specs,
             base_url,
             &reuse,
             cloak_core::models::PARALLEL_DOWNLOAD_THRESHOLD_BYTES,
-            Some(cancel.clone()),
+            None,
             move |p: cloak_core::ModelDownloadProgress| {
                 mgr_ref.update_status(&job_id_owned, |s| {
                     s.downloaded_bytes = p.overall_bytes_downloaded;
                     s.total_bytes = p.overall_total_bytes.max(s.total_bytes);
                 });
             },
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        self.update_status(job_id, |s| s.phase = "verifying".into());
-        self.commit_verified_package(data_dir, job_id, pkg)
+        );
+        match unless_stopped(stop, download).await {
+            Some(receipt) => receipt.map(|_| ()).map_err(|e| e.to_string()),
+            None => Err("download cancelled".into()),
+        }
     }
 
+    /// Downloads through a confined worker (`disable-upload`). The worker goes into `worker` the moment it
+    /// launches, so the caller always stops it, whatever this returns.
     #[allow(clippy::too_many_arguments)]
     async fn run_p2p_download_task(
         &self,
-        data_dir: &Path,
         job_id: &str,
         staging_dir: &Path,
         pkg: &OpenFaceVerifiedPackage,
         allow_dht: bool,
-        cancel: &Arc<AtomicBool>,
-        worker_slot: &Arc<AsyncMutex<Option<WorkerClientHandle>>>,
-    ) -> Result<CommittedInstallRecord, String> {
+        stop: &mut watch::Receiver<bool>,
+        worker: &mut Option<WorkerClientHandle>,
+    ) -> Result<(), String> {
         let worker_bin = resolve_share_worker_binary(std::env::current_exe().ok().as_deref())
             .ok_or_else(|| "cloak-share-worker binary not found (build core --bin cloak-share-worker)".to_string())?;
         let runtime_dir = owner_only_ipc_runtime_dir().map_err(|e| e.to_string())?;
-        let mut handle = launch_confined_worker(WorkerLaunchConfig {
+        let handle = worker.insert(launch_confined_worker(WorkerLaunchConfig {
             worker_bin,
             job_id: job_id.to_string(),
             runtime_dir,
@@ -453,7 +528,7 @@ impl ShareRuntimeManager {
             readonly_seed_dir: None,
         })
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?);
 
         let spec = TransferSessionSpec {
             mode: TransferMode::DownloadNoUpload,
@@ -468,33 +543,24 @@ impl ShareRuntimeManager {
             allow_loopback_peers_for_test: false,
         };
         let nonce = handle.nonce().to_string();
-        match handle.send_request(&WorkerIpcRequest::StartSession { nonce: nonce.clone(), job_id: job_id.to_string(), spec }).await {
-            Ok(WorkerIpcResponse::SessionStarted { .. }) => {}
-            Ok(WorkerIpcResponse::Error { code, message }) => {
-                let _ = handle.stop_bounded().await;
-                return Err(format!("{code}: {message}"));
-            }
-            Err(e) => {
-                let _ = handle.stop_bounded().await;
-                return Err(e.to_string());
-            }
-            _ => {
-                let _ = handle.stop_bounded().await;
-                return Err("unexpected worker response starting download".into());
-            }
+        let start = WorkerIpcRequest::StartSession { nonce: nonce.clone(), job_id: job_id.to_string(), spec };
+        match unless_stopped(stop, handle.send_request(&start)).await {
+            None => return Err("download cancelled".into()),
+            Some(Ok(WorkerIpcResponse::SessionStarted { .. })) => {}
+            Some(Ok(WorkerIpcResponse::Error { code, message })) => return Err(format!("{code}: {message}")),
+            Some(Err(e)) => return Err(e.to_string()),
+            Some(Ok(_)) => return Err("unexpected worker response starting download".into()),
         }
-        *worker_slot.lock().await = Some(handle);
 
+        let stats = WorkerIpcRequest::Stats { nonce, job_id: job_id.to_string() };
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                if let Some(h) = worker_slot.lock().await.take() { let _ = h.stop_bounded().await; }
-                return Err("download cancelled".into());
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let mut guard = worker_slot.lock().await;
-            let Some(h) = guard.as_mut() else { return Err("worker stopped".into()); };
-            match h.send_request(&WorkerIpcRequest::Stats { nonce: nonce.clone(), job_id: job_id.to_string() }).await {
-                Ok(WorkerIpcResponse::Stats { stats: Some(st) }) => {
+            let tick = unless_stopped(stop, async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                handle.send_request(&stats).await
+            });
+            match tick.await {
+                None => return Err("download cancelled".into()),
+                Some(Ok(WorkerIpcResponse::Stats { stats: Some(st) })) => {
                     self.update_status(job_id, |s| {
                         s.downloaded_bytes = st.downloaded_bytes;
                         s.uploaded_bytes = st.uploaded_bytes;
@@ -502,29 +568,13 @@ impl ShareRuntimeManager {
                         s.live_peers = st.live_peers;
                         s.download_speed_bps = st.download_speed_bps;
                     });
-                    if st.finished {
-                        drop(guard);
-                        if let Some(done_h) = worker_slot.lock().await.take() { let _ = done_h.stop_bounded().await; }
-                        break;
-                    }
+                    if st.finished { return Ok(()); }
                 }
-                Ok(WorkerIpcResponse::Error { code, message }) => {
-                    drop(guard);
-                    if let Some(bad_h) = worker_slot.lock().await.take() { let _ = bad_h.stop_bounded().await; }
-                    return Err(format!("{code}: {message}"));
-                }
-                Err(e) => {
-                    drop(guard);
-                    if let Some(bad_h) = worker_slot.lock().await.take() { let _ = bad_h.stop_bounded().await; }
-                    return Err(e.to_string());
-                }
-                _ => {}
+                Some(Ok(WorkerIpcResponse::Error { code, message })) => return Err(format!("{code}: {message}")),
+                Some(Err(e)) => return Err(e.to_string()),
+                Some(Ok(_)) => {}
             }
         }
-
-        // Download worker is completely stopped BEFORE trusted coordinator verifies full-file SHA-256!
-        self.update_status(job_id, |s| s.phase = "verifying".into());
-        self.commit_verified_package(data_dir, job_id, pkg)
     }
 
     /// Starts an explicitly authorized read-only confined seeding session for an already-committed install.
@@ -553,33 +603,93 @@ impl ShareRuntimeManager {
         {
             return Err(format!("Bundle '{install_id}' is already actively seeding."));
         }
-        let inst = self.with_coordinator(&data_dir, |coord| {
-            coord.sync_policy(profile, offline_session_enforced)?;
-            coord.journal.installs.get(&install_id).cloned()
-                .ok_or_else(|| CoordinatorError::NotFound(format!("committed install '{install_id}'")))
-        }).map_err(|e| e.to_string())?;
-        let torrent_bytes = fs::read(&inst.metainfo_path).map_err(|e| format!("missing metainfo: {e}"))?;
-        let parsed = crate::bencode::parse_v1_torrent_bytes(&torrent_bytes).map_err(|e| e.to_string())?;
-
-        // Re-verify SPDX license from compat sidecar if present, failing closed on missing/restricted license!
-        let compat_path = data_dir.join("model-share/metainfo").join(format!("{}.modeltorrent.json", inst.install_id));
-        let compat: crate::contracts::ModelTorrentCompatManifest = serde_json::from_slice(
-            &fs::read(&compat_path).map_err(|_| "RightsDenied: missing verified license metadata for committed install".to_string())?
-        ).map_err(|e| format!("RightsDenied: invalid license metadata: {e}"))?;
-        let spdx = compat.license.as_deref().unwrap_or("");
-        if !crate::contracts::is_permissive_spdx_for_seeding(spdx) {
-            return Err(format!("RightsDenied: license '{}' is not eligible for public swarm seeding", if spdx.is_empty() { "missing" } else { spdx }));
-        }
-
         let worker_bin = resolve_share_worker_binary(std::env::current_exe().ok().as_deref())
             .ok_or_else(|| "cloak-share-worker binary not found".to_string())?;
-        let cap = upload_cap_bps.unwrap_or(DEFAULT_MODEL_SEEDING_UPLOAD_BPS).clamp(64 * 1024, 256 * 1024 * 1024);
-        let arb = default_idle_arbiter(Some(cap));
-        if !arb.allow_model_seeding {
-            return Err(format!("QoSPaused: {}", arb.seeding_pause_reasons.join(", ")));
-        }
+        let (inst, share) = self
+            .authorize_share(&data_dir, &install_id, upload_cap_bps, posture.sandbox_enforced, profile, offline_session_enforced)
+            .map_err(|e| e.to_string())?;
+        let (worker, parsed) = match Self::launch_seed_worker(worker_bin, &inst, &share, allow_dht).await {
+            Ok(launched) => launched,
+            Err(e) => {
+                let ended = self.with_coordinator(&data_dir, |c| c.end_share(&share.share_id, 0, "Could not start sharing."));
+                return Err(match ended {
+                    Ok(_) => e,
+                    Err(journal) => format!("{e} ({journal})"),
+                });
+            }
+        };
 
-        let share_id = format!("seed-{}", Uuid::new_v4().simple());
+        let status = LiveTransferStatus {
+            id: share.share_id.clone(),
+            kind: "seed".into(),
+            repo_id: inst.repo_id.clone().unwrap_or_else(|| parsed.name.clone()),
+            install_id: Some(inst.install_id.clone()),
+            infohash_v1: parsed.infohash_v1.clone(),
+            infohash_v2: parsed.infohash_v2.clone(),
+            phase: "seeding".into(),
+            downloaded_bytes: inst.total_bytes,
+            uploaded_bytes: 0,
+            total_bytes: inst.total_bytes,
+            live_peers: 0,
+            download_speed_bps: 0,
+            upload_speed_bps: 0,
+            upload_cap_bps: Some(share.upload_cap_bps),
+            error: None,
+            updated_at: Utc::now(),
+        };
+        let (handle, signals) = live_signals();
+        self.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(share.share_id.clone(), handle);
+        self.upsert_status(status.clone());
+        let mgr = self.clone();
+        tokio::spawn(async move { mgr.run_seed(data_dir, share, worker, signals).await });
+        Ok(status)
+    }
+
+    /// In one coordinator step: applies the current policy, loads the install and its stored sharing
+    /// permission, and starts a journal share (with its seed lease) under the arbiter's rate and the
+    /// session's byte and time limits. Nothing is written when any of these refuses.
+    fn authorize_share(
+        &self,
+        data_dir: &Path,
+        install_id: &str,
+        upload_cap_bps: Option<u64>,
+        sandbox_enforced: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<(CommittedInstallRecord, ActiveShareRecord), CoordinatorError> {
+        let cap = upload_cap_bps.unwrap_or(DEFAULT_MODEL_SEEDING_UPLOAD_BPS).clamp(64 * 1024, 256 * 1024 * 1024);
+        let arbiter = default_idle_arbiter(Some(cap));
+        self.with_coordinator(data_dir, |coord| {
+            coord.sync_policy(profile, offline_session_enforced)?;
+            let inst = coord.journal.installs.get(install_id).cloned()
+                .ok_or_else(|| CoordinatorError::NotFound(format!("committed install '{install_id}'")))?;
+            let permission = coord.load_share_permission(&inst)?;
+            let share = coord.start_share(
+                install_id,
+                &permission.artifact,
+                &permission.rights,
+                None,
+                &arbiter,
+                sandbox_enforced,
+                Some(cap),
+                SHARE_BYTE_BUDGET,
+                SHARE_TTL_HOURS,
+            )?;
+            Ok((inst, share))
+        })
+    }
+
+    /// Launches a read-only confined worker seeding `inst` under `share`'s id and upload cap.
+    /// On any failure the worker is stopped before this returns.
+    async fn launch_seed_worker(
+        worker_bin: PathBuf,
+        inst: &CommittedInstallRecord,
+        share: &ActiveShareRecord,
+        allow_dht: bool,
+    ) -> Result<(WorkerClientHandle, ParsedTorrentV1), String> {
+        let torrent_bytes = fs::read(&inst.metainfo_path).map_err(|e| format!("missing metainfo: {e}"))?;
+        let parsed = crate::bencode::parse_v1_torrent_bytes(&torrent_bytes).map_err(|e| e.to_string())?;
+        let share_id = &share.share_id;
         let runtime_dir = owner_only_ipc_runtime_dir().map_err(|e| e.to_string())?;
         let mut handle = launch_confined_worker(WorkerLaunchConfig {
             worker_bin,
@@ -603,85 +713,88 @@ impl ShareRuntimeManager {
             initial_peers: vec![],
             approved_trackers: trackers,
             allow_dht,
-            upload_limit_bps: Some(cap.min(u32::MAX as u64) as u32),
+            upload_limit_bps: Some(share.upload_cap_bps.min(u32::MAX as u64) as u32),
             download_limit_bps: None,
             seed_listen_addr: None,
             allow_loopback_peers_for_test: false,
         };
         let nonce = handle.nonce().to_string();
-        match handle.send_request(&WorkerIpcRequest::StartSession { nonce: nonce.clone(), job_id: share_id.clone(), spec }).await {
-            Ok(WorkerIpcResponse::SessionStarted { .. }) => {}
-            Ok(WorkerIpcResponse::Error { code, message }) => {
-                let _ = handle.stop_bounded().await;
-                return Err(format!("{code}: {message}"));
-            }
-            Err(e) => {
-                let _ = handle.stop_bounded().await;
-                return Err(e.to_string());
-            }
-            _ => {
-                let _ = handle.stop_bounded().await;
-                return Err("unexpected worker response starting seed".into());
-            }
-        }
-        if let Err(e) = self.with_coordinator(&data_dir, |coord| coord.acquire_seed_lease(&share_id, &inst.install_id)) {
-            let _ = handle.stop_bounded().await;
-            return Err(e.to_string());
-        }
-
-        let status = LiveTransferStatus {
-            id: share_id.clone(),
-            kind: "seed".into(),
-            repo_id: compat.repo.unwrap_or_else(|| parsed.name.clone()),
-            install_id: Some(inst.install_id.clone()),
-            infohash_v1: parsed.infohash_v1.clone(),
-            infohash_v2: parsed.infohash_v2.clone(),
-            phase: "seeding".into(),
-            downloaded_bytes: inst.total_bytes,
-            uploaded_bytes: 0,
-            total_bytes: inst.total_bytes,
-            live_peers: 0,
-            download_speed_bps: 0,
-            upload_speed_bps: 0,
-            upload_cap_bps: Some(cap),
-            error: None,
-            updated_at: Utc::now(),
+        let failure = match handle.send_request(&WorkerIpcRequest::StartSession { nonce, job_id: share_id.clone(), spec }).await {
+            Ok(WorkerIpcResponse::SessionStarted { .. }) => return Ok((handle, parsed)),
+            Ok(WorkerIpcResponse::Error { code, message }) => format!("{code}: {message}"),
+            Err(e) => e.to_string(),
+            Ok(_) => "unexpected worker response starting seed".to_string(),
         };
-        self.upsert_status(status.clone());
-        let cancel = Arc::new(AtomicBool::new(false));
-        let worker_slot = Arc::new(AsyncMutex::new(Some(handle)));
-        if let Ok(mut hm) = self.handles.lock() {
-            hm.insert(share_id.clone(), ManagedHandle { cancel: cancel.clone(), worker: worker_slot.clone() });
-        }
+        Err(match handle.stop_bounded().await {
+            Ok(_) => failure,
+            Err(_) => format!("{failure} {UNCONFIRMED_STOP}"),
+        })
+    }
 
-        let mgr = self.clone();
-        let sid = share_id.clone();
-        let lease_dir = data_dir.clone();
-        tokio::spawn(async move {
-            loop {
-                if cancel.load(Ordering::SeqCst) { break; }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                let mut guard = worker_slot.lock().await;
-                let Some(h) = guard.as_mut() else { break; };
-                match h.send_request(&WorkerIpcRequest::Stats { nonce: nonce.clone(), job_id: sid.clone() }).await {
-                    Ok(WorkerIpcResponse::Stats { stats: Some(st) }) => {
-                        mgr.update_status(&sid, |s| {
-                            s.uploaded_bytes = st.uploaded_bytes;
-                            s.live_peers = st.live_peers;
-                            s.upload_speed_bps = st.upload_speed_bps;
-                        });
-                    }
-                    Err(_) => break,
-                    _ => {}
-                }
-            }
-            if let Some(h) = worker_slot.lock().await.take() { let _ = h.stop_bounded().await; }
-            let _ = mgr.with_coordinator(&lease_dir, |c| c.release_seed_lease(&sid));
-            mgr.update_status(&sid, |s| { s.phase = "stopped".into(); s.upload_speed_bps = 0; s.live_peers = 0; });
-            if let Ok(mut hm) = mgr.handles.lock() { hm.remove(&sid); }
+    /// Owns one seeding session's worker until it ends: watches it, confirms the worker exited,
+    /// then (when no stop took it) records the outcome and ends the journal share exactly once.
+    async fn run_seed(&self, data_dir: PathBuf, share: ActiveShareRecord, mut worker: WorkerClientHandle, signals: TaskSignals) {
+        let TaskSignals { mut stop, exited } = signals;
+        let (uploaded, ended) = self.watch_seed(&data_dir, &share, &mut worker, &mut stop).await;
+        let confirmed = worker.stop_bounded().await.is_ok();
+        let _ = exited.send(confirmed);
+        // Whoever removes the handle owns the outcome: a stopper that took it settles the share itself.
+        let Some(ended) = ended.filter(|_| self.release_handle(&share.share_id)) else { return };
+        let (phase, error, reason) = match ended {
+            SeedEnd::Limit(reason) => ("completed", None, reason),
+            SeedEnd::Revoked => ("stopped", None, STOPPED_REASON),
+            SeedEnd::Failed(e) => ("failed", Some(e), "Stopped after an error."),
+        };
+        let (phase, error) = if confirmed { (phase, error) } else { ("failed", Some(UNCONFIRMED_STOP.to_string())) };
+        self.update_status(&share.share_id, |s| {
+            s.phase = phase.into();
+            s.error = error;
+            s.uploaded_bytes = uploaded;
+            s.upload_speed_bps = 0;
+            s.live_peers = 0;
         });
+        if let Err(e) = self.with_coordinator(&data_dir, |c| c.end_share(&share.share_id, uploaded, reason)) {
+            self.update_status(&share.share_id, |s| s.error = Some(e.to_string()));
+        }
+    }
 
-        Ok(status)
+    /// Polls the worker every 2 s until a stop (`None`), a limit, a revocation or a worker failure.
+    /// Returns the last uploaded byte count with how the session ended.
+    async fn watch_seed(
+        &self,
+        data_dir: &Path,
+        share: &ActiveShareRecord,
+        worker: &mut WorkerClientHandle,
+        stop: &mut watch::Receiver<bool>,
+    ) -> (u64, Option<SeedEnd>) {
+        let stats = WorkerIpcRequest::Stats { nonce: worker.nonce().to_string(), job_id: share.share_id.clone() };
+        let mut uploaded = 0;
+        loop {
+            let tick = unless_stopped(stop, async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                worker.send_request(&stats).await
+            });
+            match tick.await {
+                None => return (uploaded, None),
+                Some(Ok(WorkerIpcResponse::Stats { stats: Some(st) })) => {
+                    uploaded = st.uploaded_bytes;
+                    self.update_status(&share.share_id, |s| {
+                        s.uploaded_bytes = st.uploaded_bytes;
+                        s.live_peers = st.live_peers;
+                        s.upload_speed_bps = st.upload_speed_bps;
+                    });
+                }
+                Some(Ok(WorkerIpcResponse::Error { code, message })) => return (uploaded, Some(SeedEnd::Failed(format!("{code}: {message}")))),
+                Some(Err(e)) => return (uploaded, Some(SeedEnd::Failed(e.to_string()))),
+                Some(Ok(_)) => {}
+            }
+            if let Some(reason) = share.limit_reached(uploaded, Utc::now()) {
+                return (uploaded, Some(SeedEnd::Limit(reason)));
+            }
+            if !share_is_active(data_dir, &share.share_id) {
+                return (uploaded, Some(SeedEnd::Revoked));
+            }
+        }
     }
 
     /// Packs a verified local model directory into an OpenFace canonical Hybrid v1+v2 bundle
@@ -749,40 +862,56 @@ impl ShareRuntimeManager {
         self.commit_verified_package(data_dir, &job.job_id, &pkg)
     }
 
-    /// Stops one active transfer/seed or all active transfers/seeds within `<= 2s` (`NET-02`, `SM-04`).
+    /// Stops one live transfer (`target_id`) or all of them, bounded by `STOP_CONFIRM_BOUND` (`NET-02`, `SM-04`),
+    /// then ends their shares in the journal. Errs naming any transfer whose worker exit was not confirmed.
     pub async fn stop_transfers(&self, data_dir: &Path, target_id: Option<&str>) -> Result<usize, String> {
-        let stopped = self.stop_live(target_id).await?;
-        let _ = self.with_coordinator(data_dir, |coord| { settle_stopped(coord, target_id); Ok(()) });
+        let report = self.stop_live(self.take_handles(|id| target_id.is_none_or(|t| t == id))).await;
+        let settled = if report.stopped.is_empty() {
+            Ok(())
+        } else {
+            self.with_coordinator(data_dir, |c| settle_stopped(c, &report.stopped, STOPPED_REASON).map(|_| ()))
+        };
+        let stopped = report.result()?;
+        settled.map_err(|e| e.to_string())?;
         Ok(stopped)
     }
 
-    /// Stops live workers and tasks without the coordinator, so a stop never waits behind a running commit.
-    async fn stop_live(&self, target_id: Option<&str>) -> Result<usize, String> {
-        let to_stop: Vec<(String, ManagedHandle)> = {
-            let mut hm = self.handles.lock().map_err(|_| "lock poisoned".to_string())?;
-            match target_id {
-                Some(id) => hm.remove(id).map(|h| vec![(id.to_string(), h)]).unwrap_or_default(),
-                None => std::mem::take(&mut *hm).into_iter().collect(),
-            }
-        };
-        let mut stopped = 0usize;
-        for (id, mh) in to_stop {
-            mh.cancel.store(true, Ordering::SeqCst);
-            if let Some(h) = mh.worker.lock().await.take() {
-                let _ = h.stop_bounded().await;
-            }
+    /// Removes the live transfers `wanted` selects; their stopper now owns their outcome.
+    fn take_handles(&self, wanted: impl Fn(&str) -> bool) -> Vec<(String, ManagedHandle)> {
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        let ids: Vec<String> = handles.keys().filter(|id| wanted(id)).cloned().collect();
+        ids.into_iter().filter_map(|id| handles.remove(&id).map(|h| (id, h))).collect()
+    }
+
+    /// A task that ended on its own takes its handle back: `true` when no stop took it first.
+    fn release_handle(&self, id: &str) -> bool {
+        self.handles.lock().unwrap_or_else(|e| e.into_inner()).remove(id).is_some()
+    }
+
+    /// Signals every target to stop, then waits (one shared deadline) for each task to confirm its worker
+    /// exited. Never touches the coordinator, so a stop never waits behind a running commit. Only a
+    /// confirmed exit shows as "stopped".
+    async fn stop_live(&self, targets: Vec<(String, ManagedHandle)>) -> StopReport {
+        for (_, handle) in &targets {
+            let _ = handle.stop.send(true);
+        }
+        let deadline = tokio::time::Instant::now() + STOP_CONFIRM_BOUND;
+        let mut report = StopReport::default();
+        for (id, handle) in targets {
+            let confirmed = matches!(tokio::time::timeout_at(deadline, handle.exited).await, Ok(Ok(true)));
+            let mut uploaded = 0;
             self.update_status(&id, |s| {
-                if is_active_phase(&s.phase) {
-                    s.phase = "stopped".into();
-                    s.error = None;
-                }
+                s.phase = if confirmed { "stopped" } else { "failed" }.into();
+                s.error = (!confirmed).then(|| UNCONFIRMED_STOP.to_string());
                 s.download_speed_bps = 0;
                 s.upload_speed_bps = 0;
                 s.live_peers = 0;
+                uploaded = s.uploaded_bytes;
             });
-            stopped += 1;
+            if !confirmed { report.unconfirmed.push(id.clone()); }
+            report.stopped.push((id, uploaded));
         }
-        Ok(stopped)
+        report
     }
 
     /// Enforces `SecurityProfile` + `offlineSessionEnforced` changes immediately (`NET-02`, `SM-03`):
@@ -800,15 +929,13 @@ impl ShareRuntimeManager {
                 .map(|s| s.id.clone())
                 .collect()
         }).unwrap_or_default();
-        let mut stopped_live = 0usize;
-        for id in &to_revoke {
-            stopped_live += self.stop_live(Some(id)).await?;
-        }
+        let report = self.stop_live(self.take_handles(|id| to_revoke.iter().any(|r| r == id))).await;
         let (policy_epoch, revoked_jobs, revoked_shares) = self.with_coordinator(data_dir, |coord| {
-            let synced = coord.sync_policy(profile, offline_session_enforced)?;
-            for id in &to_revoke { settle_stopped(coord, Some(id)); }
-            Ok(synced)
+            let ended = settle_stopped(coord, &report.stopped, REVOKED_BY_POLICY)?;
+            let (epoch, jobs, shares) = coord.sync_policy(profile, offline_session_enforced)?;
+            Ok((epoch, jobs, ended.into_iter().chain(shares).collect()))
         }).map_err(|e| e.to_string())?;
+        let stopped_live = report.result()?;
         Ok(PolicySyncOutcome { policy_epoch, revoked_jobs, revoked_shares, stopped_live })
     }
 
@@ -821,7 +948,38 @@ impl ShareRuntimeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coordinator::{TransferJobPhase, TransferJobRecord};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use crate::coordinator::{LeaseKind, TransferJobPhase, TransferJobRecord};
+
+    /// Registers a live transfer whose task is stuck in a request that never answers, as a worker's stats
+    /// call can be. The task notes when it is told to stop, then confirms its exit only when `confirms`.
+    fn spawn_stuck_task(mgr: &ShareRuntimeManager, id: &str, confirms: bool) -> Arc<AtomicBool> {
+        let (handle, TaskSignals { mut stop, exited }) = live_signals();
+        mgr.handles.lock().unwrap().insert(id.into(), handle);
+        let told = Arc::new(AtomicBool::new(false));
+        let noted = told.clone();
+        tokio::spawn(async move {
+            assert!(unless_stopped(&mut stop, std::future::pending::<()>()).await.is_none());
+            noted.store(true, Ordering::SeqCst);
+            if confirms {
+                let _ = exited.send(true);
+            } else {
+                let _held = exited;
+                std::future::pending::<()>().await;
+            }
+        });
+        told
+    }
+
+    fn live_status(id: &str, kind: &str) -> LiveTransferStatus {
+        LiveTransferStatus {
+            id: id.into(), kind: kind.into(), repo_id: "org/live".into(), install_id: None,
+            infohash_v1: "d".repeat(40), infohash_v2: None,
+            phase: if kind == "seed" { "seeding" } else { "downloading" }.into(),
+            downloaded_bytes: 0, uploaded_bytes: 0, total_bytes: 1000, live_peers: 2,
+            download_speed_bps: 10, upload_speed_bps: 10, upload_cap_bps: None, error: None, updated_at: Utc::now(),
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn state_machine_invariants_anon_cloud_stops_https_clean_stop_and_short_ipc_dir() {
@@ -835,8 +993,6 @@ mod tests {
             assert!(sock_len < 96, "Unix socket path must be < 96 bytes (got {sock_len})");
         }
 
-        let cancel_https = Arc::new(AtomicBool::new(false));
-        let cancel_p2p = Arc::new(AtomicBool::new(false));
         mgr.upsert_status(LiveTransferStatus {
             id: "job-https".into(), kind: "download-https".into(), repo_id: "Qwen/Qwen3-0.6B".into(),
             install_id: None, infohash_v1: "a".repeat(40), infohash_v2: None, phase: "downloading".into(),
@@ -855,22 +1011,19 @@ mod tests {
             downloaded_bytes: 500, uploaded_bytes: 0, total_bytes: 500, live_peers: 0,
             download_speed_bps: 0, upload_speed_bps: 0, upload_cap_bps: None, error: None, updated_at: Utc::now(),
         });
-        {
-            let mut hm = mgr.handles.lock().unwrap();
-            hm.insert("job-https".into(), ManagedHandle { cancel: cancel_https.clone(), worker: Arc::new(AsyncMutex::new(None)) });
-            hm.insert("job-p2p".into(), ManagedHandle { cancel: cancel_p2p.clone(), worker: Arc::new(AsyncMutex::new(None)) });
-        }
+        let told_https = spawn_stuck_task(&mgr, "job-https", true);
+        let told_p2p = spawn_stuck_task(&mgr, "job-p2p", true);
         assert_eq!(mgr.telemetry_flags(), (true, true, false));
 
         let stopped_local = mgr.sync_policy(tmp.path(), SecurityProfile::LocalOnly, false).await.unwrap().stopped_live;
         assert_eq!(stopped_local, 1);
-        assert!(cancel_p2p.load(Ordering::SeqCst));
-        assert!(!cancel_https.load(Ordering::SeqCst));
+        assert!(told_p2p.load(Ordering::SeqCst));
+        assert!(!told_https.load(Ordering::SeqCst));
         assert_eq!(mgr.telemetry_flags(), (true, false, false));
 
         let stopped_anon = mgr.sync_policy(tmp.path(), SecurityProfile::AnonCloud, false).await.unwrap().stopped_live;
         assert_eq!(stopped_anon, 1);
-        assert!(cancel_https.load(Ordering::SeqCst));
+        assert!(told_https.load(Ordering::SeqCst));
         assert_eq!(mgr.telemetry_flags(), (false, false, false));
         let statuses = mgr.statuses.lock().unwrap();
         assert_eq!(statuses["job-https"].phase, "stopped");
@@ -892,15 +1045,15 @@ mod tests {
     const STAGED_FILES: [(&str, &[u8]); 2] = [("LICENSE", b"Apache-2.0"), ("model.gguf", &[7u8; 40_000])];
 
     /// An offline verified package built like `pack_local_dir_for_sharing` builds one.
-    fn offline_package() -> OpenFaceVerifiedPackage {
+    fn offline_package(license: &str) -> OpenFaceVerifiedPackage {
         let packed = crate::openface::pack_openface_hybrid_bytes("org--poll-demo@111111111111", &STAGED_FILES, Some(16_384), &[], &[]).unwrap();
         let entry: OpenFaceCatalogEntry = serde_json::from_value(serde_json::json!({ "manifest": {
             "schema_version": crate::openface::OPENFACE_SCHEMA_VERSION, "repo_id": "org/poll-demo", "repo_type": "model",
-            "revision": "1".repeat(40), "license": "Apache-2.0", "total_size_bytes": packed.total_bytes,
+            "revision": "1".repeat(40), "license": license, "total_size_bytes": packed.total_bytes,
             "piece_length": packed.piece_length, "infohash_v1": packed.infohash_v1, "infohash_v2": packed.infohash_v2,
             "magnet_uri": packed.magnet_uri, "files": packed.files,
             "security": { "status": "safe", "has_pickle_files": false }, "created_at": Utc::now(),
-        }})).unwrap();
+        }, "has_torrent_blob": true })).unwrap();
         build_verified_package_from_parts(crate::openface::DEFAULT_OPENFACE_MIRROR, entry, packed.torrent_bytes).unwrap()
     }
 
@@ -919,7 +1072,7 @@ mod tests {
     #[test]
     fn status_polling_does_not_disturb_a_download_and_completion_installs() {
         let tmp = tempfile::tempdir().unwrap();
-        let pkg = offline_package();
+        let pkg = offline_package("Apache-2.0");
         let mgr = ShareRuntimeManager::default();
         let job = start_https_job(&mgr, tmp.path(), &pkg);
         for _ in 0..3 {
@@ -939,14 +1092,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mgr = Arc::new(ShareRuntimeManager::default());
         mgr.with_coordinator(tmp.path(), |c| c.sync_policy(SecurityProfile::PrivateCloud, false)).unwrap();
-        let cancel = Arc::new(AtomicBool::new(false));
         mgr.upsert_status(LiveTransferStatus {
             id: "job-p2p".into(), kind: "download-p2p".into(), repo_id: "org/p2p".into(),
             install_id: None, infohash_v1: "b".repeat(40), infohash_v2: None, phase: "downloading".into(),
             downloaded_bytes: 200, uploaded_bytes: 0, total_bytes: 2000, live_peers: 3,
             download_speed_bps: 100, upload_speed_bps: 0, upload_cap_bps: None, error: None, updated_at: Utc::now(),
         });
-        mgr.handles.lock().unwrap().insert("job-p2p".into(), ManagedHandle { cancel: cancel.clone(), worker: Arc::new(AsyncMutex::new(None)) });
+        let told = spawn_stuck_task(&mgr, "job-p2p", true);
 
         // Another thread holds the coordinator, as a commit hashing a large download does.
         let (held_tx, held_rx) = std::sync::mpsc::channel();
@@ -966,11 +1118,12 @@ mod tests {
             tokio::spawn(async move { mgr.sync_policy(&dir, SecurityProfile::LocalOnly, false).await })
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !cancel.load(Ordering::SeqCst) {
+        while mgr.telemetry_flags() != (false, false, false) {
             assert!(std::time::Instant::now() < deadline, "the live transfer must stop without waiting for the coordinator");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(mgr.telemetry_flags(), (false, false, false));
+        assert!(told.load(Ordering::SeqCst));
+        assert_eq!(mgr.statuses.lock().unwrap()["job-p2p"].phase, "stopped");
         assert!(!sync.is_finished(), "recording the change still waits for the coordinator");
 
         release_tx.send(()).unwrap();
@@ -983,7 +1136,7 @@ mod tests {
     #[test]
     fn a_second_manager_can_read_but_not_change() {
         let tmp = tempfile::tempdir().unwrap();
-        let pkg = offline_package();
+        let pkg = offline_package("Apache-2.0");
         let first = ShareRuntimeManager::default();
         let job = start_https_job(&first, tmp.path(), &pkg);
 
@@ -998,5 +1151,120 @@ mod tests {
         let seen = second.snapshot(tmp.path()).unwrap().coordinator;
         assert_eq!(seen.jobs[&job.job_id].phase, TransferJobPhase::Completed);
         assert!(seen.installs.contains_key(&inst.install_id));
+    }
+
+    /// Commits `pkg` through a fresh HTTPS job, as a finished download does.
+    fn commit_package(mgr: &ShareRuntimeManager, data_dir: &Path, pkg: &OpenFaceVerifiedPackage) -> CommittedInstallRecord {
+        let job = start_https_job(mgr, data_dir, pkg);
+        write_staged_files(&job.staging_dir);
+        mgr.commit_verified_package(data_dir, &job.job_id, pkg).unwrap()
+    }
+
+    fn authorize(mgr: &ShareRuntimeManager, data_dir: &Path, install_id: &str) -> Result<(CommittedInstallRecord, ActiveShareRecord), CoordinatorError> {
+        mgr.authorize_share(data_dir, install_id, None, true, SecurityProfile::PrivateCloud, false)
+    }
+
+    /// The journal's share records and seed leases.
+    fn seed_records(data_dir: &Path) -> (usize, usize) {
+        let journal = ModelDistributionCoordinator::read_journal(data_dir).unwrap();
+        (journal.shares.len(), journal.leases.values().filter(|l| l.kind == LeaseKind::ActiveSeed).count())
+    }
+
+    #[test]
+    fn sharing_is_authorised_only_from_the_stored_permission() {
+        let mgr = ShareRuntimeManager::default();
+        let permissive = offline_package("Apache-2.0");
+
+        // Committing a permissive package stores its permission; authorising starts the share and its seed
+        // lease before any worker exists.
+        let shared = tempfile::tempdir().unwrap();
+        let inst = commit_package(&mgr, shared.path(), &permissive);
+        let stored = mgr.with_coordinator(shared.path(), |c| c.load_share_permission(&inst)).unwrap();
+        assert_eq!((stored.artifact, stored.rights), (permissive.artifact.clone(), permissive.rights.clone()));
+        let (_, share) = authorize(&mgr, shared.path(), &inst.install_id).unwrap();
+        let journal = ModelDistributionCoordinator::read_journal(shared.path()).unwrap();
+        assert_eq!(journal.shares[&share.share_id].state, SharingState::Active);
+        assert!(journal.leases.contains_key(&format!("lease-seed-{}", share.share_id)));
+        assert!(mgr.handles.lock().unwrap().is_empty());
+
+        // A download-only package (restricted licence) is refused and leaves no share or seed lease.
+        let restricted = tempfile::tempdir().unwrap();
+        let download_only = commit_package(&mgr, restricted.path(), &offline_package("other"));
+        assert!(matches!(authorize(&mgr, restricted.path(), &download_only.install_id), Err(CoordinatorError::RightsDenied(_))));
+        assert_eq!(seed_records(restricted.path()), (0, 0));
+
+        // An install with no stored permission is refused, although its compat sidecar names a permissive licence.
+        let unrecorded = tempfile::tempdir().unwrap();
+        let bare = commit_package(&mgr, unrecorded.path(), &permissive);
+        fs::remove_dir_all(unrecorded.path().join("model-share/rights")).unwrap();
+        assert!(unrecorded.path().join(format!("model-share/metainfo/{}.modeltorrent.json", bare.install_id)).is_file());
+        assert!(matches!(authorize(&mgr, unrecorded.path(), &bare.install_id), Err(CoordinatorError::RightsDenied(_))));
+        assert_eq!(seed_records(unrecorded.path()), (0, 0));
+    }
+
+    #[test]
+    fn a_share_ends_at_its_byte_budget_or_its_time_limit_and_not_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = ShareRuntimeManager::default();
+        let inst = commit_package(&mgr, tmp.path(), &offline_package("Apache-2.0"));
+        let started = Utc::now();
+        let (_, share) = authorize(&mgr, tmp.path(), &inst.install_id).unwrap();
+        assert_eq!(share.byte_budget, SHARE_BYTE_BUDGET);
+        let ttl = chrono::Duration::hours(SHARE_TTL_HOURS as i64);
+        assert!(share.expires_at >= started + ttl && share.expires_at <= Utc::now() + ttl);
+
+        let before_expiry = share.expires_at - chrono::Duration::seconds(1);
+        assert_eq!(share.limit_reached(SHARE_BYTE_BUDGET - 1, before_expiry), None);
+        let at_budget = share.limit_reached(SHARE_BYTE_BUDGET, started);
+        let at_expiry = share.limit_reached(0, share.expires_at);
+        assert!(at_budget.is_some() && at_expiry.is_some() && at_budget != at_expiry);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopping_a_share_ends_it_once_with_its_uploaded_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(ShareRuntimeManager::default());
+        let inst = commit_package(&mgr, tmp.path(), &offline_package("Apache-2.0"));
+        let (_, share) = authorize(&mgr, tmp.path(), &inst.install_id).unwrap();
+        mgr.upsert_status(LiveTransferStatus { uploaded_bytes: 4_321, ..live_status(&share.share_id, "seed") });
+        spawn_stuck_task(&mgr, &share.share_id, true);
+
+        assert_eq!(mgr.stop_transfers(tmp.path(), Some(&share.share_id)).await, Ok(1));
+        let ended = ModelDistributionCoordinator::read_journal(tmp.path()).unwrap().shares[&share.share_id].clone();
+        assert_eq!((ended.state, ended.bytes_uploaded, ended.pause_reasons.len()), (SharingState::Stopped, 4_321, 1));
+        assert_eq!(seed_records(tmp.path()), (1, 0));
+        assert!(!mgr.with_coordinator(tmp.path(), |c| c.end_share(&share.share_id, 9, STOPPED_REASON)).unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_abandons_a_pending_request_and_reports_an_unconfirmed_exit_within_its_bound() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = Arc::new(ShareRuntimeManager::default());
+        for id in ["job-stuck", "job-confirms", "job-silent-a", "job-silent-b"] {
+            mgr.upsert_status(live_status(id, "download-p2p"));
+        }
+
+        // A task stuck in a request that never answers stops at once and shows as stopped.
+        let stuck = spawn_stuck_task(&mgr, "job-stuck", true);
+        let t0 = std::time::Instant::now();
+        assert_eq!(mgr.stop_transfers(tmp.path(), Some("job-stuck")).await, Ok(1));
+        assert!(t0.elapsed() < Duration::from_secs(1), "stop waited {:?}", t0.elapsed());
+        assert!(stuck.load(Ordering::SeqCst));
+        let status = mgr.statuses.lock().unwrap()["job-stuck"].clone();
+        assert_eq!((status.phase.as_str(), status.error), ("stopped", None));
+
+        // Every target is told first and all share one bound: two tasks that never confirm cost one bound, not two.
+        let confirms = spawn_stuck_task(&mgr, "job-confirms", true);
+        let silent = [spawn_stuck_task(&mgr, "job-silent-a", false), spawn_stuck_task(&mgr, "job-silent-b", false)];
+        let t0 = std::time::Instant::now();
+        let refused = mgr.stop_transfers(tmp.path(), None).await.unwrap_err();
+        let waited = t0.elapsed();
+        assert!(waited >= STOP_CONFIRM_BOUND && waited < STOP_CONFIRM_BOUND + Duration::from_millis(500), "stop waited {waited:?}");
+        assert!(confirms.load(Ordering::SeqCst) && silent.iter().all(|t| t.load(Ordering::SeqCst)));
+        assert!(refused.contains("job-silent-a") && refused.contains("job-silent-b") && !refused.contains("job-confirms"));
+        let statuses = mgr.statuses.lock().unwrap();
+        assert_eq!(statuses["job-confirms"].phase, "stopped");
+        assert!(["job-silent-a", "job-silent-b"].iter().all(|id| statuses[*id].phase == "failed" && statuses[*id].error.is_some()));
+        assert!(mgr.handles.lock().unwrap().is_empty());
     }
 }

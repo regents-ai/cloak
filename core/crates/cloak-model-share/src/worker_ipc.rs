@@ -275,22 +275,20 @@ impl WorkerClientHandle {
         Err(WorkerIpcError::SandboxUnavailable("Windows AppContainer worker IPC pending qualification".into()))
     }
 
-    /// Graceful stop with hard external kill fallback, guaranteed `<= 2s` even if worker hangs (`NET-02`).
+    /// Graceful stop with a hard external kill, bounded to about 2.25 s even if the worker hangs (`NET-02`).
+    /// Errs with `StopTimeout` when the worker could not be confirmed exited after the kill.
     pub async fn stop_bounded(mut self) -> Result<Duration, WorkerIpcError> {
         let t0 = Instant::now();
         let _ = tokio::time::timeout(
             Duration::from_millis(750),
             self.send_request(&WorkerIpcRequest::Stop { nonce: self.nonce.clone(), job_id: self.job_id.clone() }),
         ).await;
-        match tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await {
-            Ok(Ok(_)) => {}
-            _ => {
-                let _ = self.child.kill().await;
-                let _ = tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await;
-            }
-        }
+        let exited = match tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await {
+            Ok(Ok(_)) => true,
+            _ => matches!(tokio::time::timeout(Duration::from_millis(1000), self.child.kill()).await, Ok(Ok(()))),
+        };
         self.cleanup_files();
-        Ok(t0.elapsed())
+        if exited { Ok(t0.elapsed()) } else { Err(WorkerIpcError::StopTimeout) }
     }
 
     pub async fn force_stop(&mut self) -> Duration {

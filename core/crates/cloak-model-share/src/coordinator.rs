@@ -50,11 +50,14 @@ pub enum CoordinatorError {
     StorageIo(String),
     #[error("OwnedElsewhere: {0}")]
     OwnedElsewhere(String),
+    #[error("QoSPaused: {0}")]
+    QoSPaused(String),
 }
 
 impl CoordinatorError {
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::QoSPaused(_) => "QoSPaused",
             Self::PolicyRevoked(_) => "PolicyRevoked",
             Self::SandboxUnavailable(_) => "SandboxUnavailable",
             Self::InsufficientSpace { .. } => "InsufficientSpace",
@@ -162,6 +165,31 @@ pub struct ActiveShareRecord {
     pub expires_at: DateTime<Utc>,
     pub pause_reasons: Vec<String>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl ActiveShareRecord {
+    /// The plain reason this share must end now: its upload budget is spent or its time is up.
+    pub fn limit_reached(&self, bytes_uploaded: u64, now: DateTime<Utc>) -> Option<&'static str> {
+        if bytes_uploaded >= self.byte_budget {
+            Some("Upload limit reached.")
+        } else if now >= self.expires_at {
+            Some("Time limit reached.")
+        } else {
+            None
+        }
+    }
+}
+
+/// Reason recorded on a share that a SecurityProfile or Offline Session change revoked.
+pub const REVOKED_BY_POLICY: &str = "Revoked by SecurityProfile or Offline Session.";
+
+/// The exact artifact and redistribution rights decision a verified package was committed with.
+/// Sharing an install is authorised from this record, stored under `rights/` by artifact id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharePermissionRecord {
+    pub artifact: ArtifactContentV1,
+    pub rights: RedistributionRightsDecision,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,7 +492,7 @@ impl ModelDistributionCoordinator {
                 && check_model_transfer_allowed(profile, offline_session_enforced, ModelTransferSource::P2pSeeding, "Model sharing").is_err()
             {
                 share.state = SharingState::Stopped;
-                share.pause_reasons = vec!["Revoked by SecurityProfile or Offline Session.".into()];
+                share.pause_reasons = vec![REVOKED_BY_POLICY.into()];
                 share.updated_at = Utc::now();
                 revoked_shares.push(sid.clone());
             }
@@ -817,24 +845,39 @@ impl ModelDistributionCoordinator {
         self.persist()
     }
 
-    /// Acquires an `ActiveSeed` lease in the coordinator journal so GC never deletes an actively seeded payload (`SM-04`).
-    pub fn acquire_seed_lease(&mut self, share_id: &str, install_id: &str) -> Result<(), CoordinatorError> {
-        let inst = self.journal.installs.get(install_id).ok_or_else(|| CoordinatorError::NotFound(install_id.into()))?;
-        let lease_id = format!("lease-seed-{share_id}");
-        self.journal.leases.insert(lease_id.clone(), ArtifactLease {
-            lease_id, owner_boot_session_id: self.boot_session_id.clone(), owner_pid: std::process::id(),
-            kind: LeaseKind::ActiveSeed, artifact_id: inst.artifact_id.clone(), group_id: inst.group_id.clone(),
-            install_id: Some(install_id.into()), created_at: Utc::now(),
-        });
-        self.persist()
+    fn share_permission_path(&self, artifact_id: &str) -> Result<PathBuf, CoordinatorError> {
+        let hex = artifact_id.strip_prefix("sha256:")
+            .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| CoordinatorError::HashMismatch(format!("invalid artifact id '{artifact_id}'")))?;
+        Ok(self.root.join("rights").join(format!("{hex}.json")))
     }
 
-    pub fn release_seed_lease(&mut self, share_id: &str) -> Result<(), CoordinatorError> {
-        self.journal.leases.remove(&format!("lease-seed-{share_id}"));
-        self.persist()
+    /// Stores the exact artifact and rights decision a verified package is committed with. Callers run it
+    /// before `commit_staged_job`, so a failed write fails the commit instead of leaving an unshareable install.
+    pub fn store_share_permission(&self, artifact: &ArtifactContentV1, rights: &RedistributionRightsDecision) -> Result<(), CoordinatorError> {
+        let artifact_id = artifact.artifact_id().map_err(|e| CoordinatorError::HashMismatch(e.to_string()))?;
+        let record = SharePermissionRecord { artifact: artifact.clone(), rights: rights.clone() };
+        let bytes = serde_json::to_vec_pretty(&record).map_err(|e| CoordinatorError::StorageIo(e.to_string()))?;
+        write_owner_only_atomically(&self.share_permission_path(&artifact_id)?, &bytes)
+            .map_err(|e| CoordinatorError::StorageIo(e.to_string()))
+    }
+
+    /// Loads the stored permission for a committed install. Without one, sharing is refused: the
+    /// install must be installed again to be shared.
+    pub fn load_share_permission(&self, inst: &CommittedInstallRecord) -> Result<SharePermissionRecord, CoordinatorError> {
+        let raw = fs::read(self.share_permission_path(&inst.artifact_id)?)
+            .map_err(|e| CoordinatorError::RightsDenied(format!("no stored sharing permission for this install ({e}); install it again to share it")))?;
+        let record: SharePermissionRecord = serde_json::from_slice(&raw)
+            .map_err(|e| CoordinatorError::RightsDenied(format!("invalid stored sharing permission: {e}")))?;
+        let stored_id = record.artifact.artifact_id().map_err(|e| CoordinatorError::RightsDenied(e.to_string()))?;
+        if stored_id != inst.artifact_id {
+            return Err(CoordinatorError::RightsDenied("stored sharing permission does not match this install".into()));
+        }
+        Ok(record)
     }
 
     /// Authorizes a separate read-only sharing session on an already-committed install (`ART-05`, `QOS-01`, `AUTH-01`).
+    /// Refuses while the arbiter pauses seeding or offers no upload rate, so no record is written then.
     #[allow(clippy::too_many_arguments)]
     pub fn start_share(
         &mut self,
@@ -860,20 +903,21 @@ impl ModelDistributionCoordinator {
         if revocations.is_some_and(|r| r.is_redistribution_prohibited(&inst.artifact_id) || r.is_binding_disabled(&inst.binding_id)) {
             return Err(CoordinatorError::PolicyRevoked("redistribution revoked by policy".into()));
         }
-        let cap = upload_cap_bps.unwrap_or(DEFAULT_MODEL_SEEDING_UPLOAD_BPS).max(65_536);
+        if !arbiter.allow_model_seeding {
+            return Err(CoordinatorError::QoSPaused(arbiter.seeding_pause_reasons.join(", ")));
+        }
+        let cap = upload_cap_bps.unwrap_or(DEFAULT_MODEL_SEEDING_UPLOAD_BPS).max(65_536).min(arbiter.recommended_upload_bps);
+        if cap == 0 {
+            return Err(CoordinatorError::QoSPaused("no upload rate is available".into()));
+        }
         let now = Utc::now();
         let share_id = format!("share-{}", Uuid::new_v4());
-        let (state, pause_reasons, effective_cap) = if arbiter.allow_model_seeding {
-            (SharingState::Active, Vec::new(), cap.min(arbiter.recommended_upload_bps.max(cap)))
-        } else {
-            (SharingState::PausedByPolicy, arbiter.seeding_pause_reasons.clone(), 0)
-        };
         let rec = ActiveShareRecord {
             share_id: share_id.clone(), install_id: install_id.into(), artifact_id: inst.artifact_id.clone(),
-            group_id: inst.group_id.clone(), binding_id: inst.binding_id.clone(), state,
-            policy_epoch: self.journal.policy_epoch, upload_cap_bps: effective_cap, byte_budget, bytes_uploaded: 0,
+            group_id: inst.group_id.clone(), binding_id: inst.binding_id.clone(), state: SharingState::Active,
+            policy_epoch: self.journal.policy_epoch, upload_cap_bps: cap, byte_budget, bytes_uploaded: 0,
             expires_at: now + ChronoDuration::hours(ttl_hours.clamp(1, 24 * 30) as i64),
-            pause_reasons, updated_at: now,
+            pause_reasons: Vec::new(), updated_at: now,
         };
         let lease_id = format!("lease-seed-{share_id}");
         self.journal.leases.insert(lease_id.clone(), ArtifactLease {
@@ -882,21 +926,27 @@ impl ModelDistributionCoordinator {
             install_id: Some(install_id.into()), created_at: now,
         });
         self.journal.shares.insert(share_id.clone(), rec.clone());
-        self.emit_event(None, "share_started", format!("Sharing {install_id} state={state:?}"));
+        self.emit_event(None, "share_started", format!("Sharing {install_id}"));
         self.persist()?;
         Ok(rec)
     }
 
-    /// Stops a sharing session while preserving committed model files and active runtime use (`LIFE-02`).
-    pub fn stop_share(&mut self, share_id: &str) -> Result<ActiveShareRecord, CoordinatorError> {
+    /// Ends a sharing session once, in one write: records its final upload count and the plain reason,
+    /// and releases its seed lease while preserving committed model files (`LIFE-02`). Returns `false`,
+    /// changing nothing, when the share had already ended.
+    pub fn end_share(&mut self, share_id: &str, bytes_uploaded: u64, reason: &str) -> Result<bool, CoordinatorError> {
         let share = self.journal.shares.get_mut(share_id).ok_or_else(|| CoordinatorError::NotFound(share_id.into()))?;
+        if matches!(share.state, SharingState::Stopped | SharingState::Failed) {
+            return Ok(false);
+        }
         share.state = SharingState::Stopped;
+        share.bytes_uploaded = bytes_uploaded;
+        share.pause_reasons = vec![reason.to_string()];
         share.updated_at = Utc::now();
-        let snap = share.clone();
         self.journal.leases.remove(&format!("lease-seed-{share_id}"));
-        self.emit_event(None, "share_stopped", format!("Stopped share {share_id}; model files preserved"));
+        self.emit_event(None, "share_stopped", format!("Stopped share {share_id}: {reason}"));
         self.persist()?;
-        Ok(snap)
+        Ok(true)
     }
 
     /// Releases the user's install pin and deletes underlying payload/runtime files ONLY when zero
@@ -1037,8 +1087,11 @@ mod tests {
         assert_eq!(share.state, SharingState::Active);
         assert!(!c.remove_install(&inst.install_id).unwrap(), "GC MUST NOT delete files held by active runtime/seed leases");
         assert!(inst.payload_dir.join("weights.gguf").is_file());
-        // Stop share preserves committed files; Offline transition revokes active share; releasing leases lets GC reclaim.
-        c.stop_share(&share.share_id).unwrap();
+        // Ending the share preserves committed files and happens once; releasing leases lets GC reclaim.
+        assert!(c.end_share(&share.share_id, 42, "Stopped.").unwrap());
+        assert!(!c.end_share(&share.share_id, 99, "Stopped.").unwrap());
+        assert_eq!(c.journal.shares[&share.share_id].bytes_uploaded, 42);
+        assert!(!c.journal.leases.contains_key(&format!("lease-seed-{}", share.share_id)));
         assert!(inst.payload_dir.join("weights.gguf").is_file());
         c.release_runtime_lease(&inst.install_id).unwrap();
         assert!(c.remove_install(&inst.install_id).unwrap());
@@ -1174,6 +1227,48 @@ mod tests {
         assert_eq!(fs::read(peer2_dir.path().join("weights.gguf")).unwrap(), weights);
         peer2.stop().await;
         peer_seeder.stop().await;
-        coord.stop_share(&share.share_id).unwrap();
+        coord.end_share(&share.share_id, 0, "Stopped.").unwrap();
+    }
+
+    fn arbiter(on_ac_power: bool, active_model_install: bool) -> ComputeArbiterDecision {
+        evaluate_compute_arbitration(&ComputeArbiterInput {
+            host_ram_bytes: 32 << 30, free_ram_bytes: 20 << 30, memory_pressure: MemoryPressureLevel::Normal,
+            foreground_human_active: false, active_coding_turns: 0, active_paid_commitments: 0, nearest_commitment_deadline_secs: None,
+            darkbloom_serving_active: false, yukon_sprint_active: false, on_ac_power, thermal_nominal: true,
+            user_idle_secs: 600, min_idle_secs_for_yield: 180, metered_or_unknown_network: false, disk_pressure_high: false,
+            requested_upload_cap_bps: None, active_model_install,
+        })
+    }
+
+    #[test]
+    fn a_share_never_uploads_faster_than_the_arbiter_allows_and_a_refusal_writes_nothing() {
+        let (weights, notice, torrent, art, binding, rights) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = ModelDistributionCoordinator::open(tmp.path()).unwrap();
+        c.sync_policy(SecurityProfile::PrivateCloud, false).unwrap();
+        let plan = c.plan_install(&art, &binding, Some(&rights), TrustBadge::RegentsCurated, None, true).unwrap();
+        let job = c.start_install_job("cap", &plan, ModelTransferSource::HttpsProvisioning, 100 << 20, true, 3600).unwrap();
+        fs::write(job.staging_dir.join("weights.gguf"), &weights).unwrap();
+        fs::write(job.staging_dir.join("LICENSE"), &notice).unwrap();
+        let inst = c.commit_staged_job(&job.job_id, &art, &binding, &torrent, None).unwrap();
+
+        // A busy machine halves the arbiter's rate; the share's cap follows it down.
+        let busy = arbiter(true, true);
+        let share = c.start_share(&inst.install_id, &art, &rights, None, &busy, true, Some(DEFAULT_MODEL_SEEDING_UPLOAD_BPS), 10 << 30, 24).unwrap();
+        assert!(busy.recommended_upload_bps < DEFAULT_MODEL_SEEDING_UPLOAD_BPS);
+        assert_eq!(share.upload_cap_bps, busy.recommended_upload_bps);
+        c.end_share(&share.share_id, 0, "Stopped.").unwrap();
+
+        // A paused arbiter, or one offering no rate, is refused before any share or lease is written.
+        let mut no_rate = arbiter(true, false);
+        no_rate.recommended_upload_bps = 0;
+        for refused in [arbiter(false, false), no_rate] {
+            let before = (c.journal.shares.len(), c.journal.leases.len());
+            assert!(matches!(
+                c.start_share(&inst.install_id, &art, &rights, None, &refused, true, None, 10 << 30, 24),
+                Err(CoordinatorError::QoSPaused(_))
+            ));
+            assert_eq!((c.journal.shares.len(), c.journal.leases.len()), before);
+        }
     }
 }
