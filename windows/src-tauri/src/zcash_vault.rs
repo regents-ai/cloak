@@ -34,6 +34,7 @@ pub enum ZcashVaultError {
     #[error("Cloak Zcash wallets require an independent 24-word BIP-39 seed (12-word EVM phrases are never compatible).")] Requires24WordSeed,
     #[error("BIP-39 passphrases are not supported in Zcash Beta v1. Cloak refuses to derive silently with an empty passphrase.")] UnsupportedPassphrase,
     #[error("Refusing silent LocalKeyFile fallback for Zcash custody on Linux. Enable Freedesktop Secret Service (org.freedesktop.secrets) or configure an explicit unlock passphrase.")] LocalKeyFileForbidden,
+    #[cfg_attr(windows, allow(dead_code))]
     #[error("Linux Secret Service (org.freedesktop.secrets) is unavailable. Enter an explicit Zcash unlock passphrase (≥12 characters) to protect your seed and SQLCipher key.")] PassphraseRequired,
     #[error("Cloak couldn’t open the Zcash wallet folder.")] FolderUnavailable,
     #[error("Cloak couldn’t protect or unseal the Zcash vault ({0}).")] VaultProtection(String),
@@ -78,7 +79,7 @@ impl StrictSecretStoreProtector {
             Ok(Self { store })
         }
     }
-    #[cfg(test)] pub fn from_store_for_test(store: SecretStore) -> Self { Self { store } }
+    #[cfg(all(test, not(windows)))] pub fn from_store_for_test(store: SecretStore) -> Self { Self { store } }
 }
 impl ZcashVaultProtector for StrictSecretStoreProtector {
     fn backing(&self) -> SecretBacking { self.store.backing() }

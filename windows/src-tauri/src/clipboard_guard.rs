@@ -55,7 +55,7 @@ pub fn detect_clipboard_secret_kinds(text: &str) -> Vec<String> {
     res.or_else(|_| app.clipboard().write_text(text).map_err(|e| e.to_string())).map_err(|e| e.to_string())
 }
 #[cfg(not(any(windows, target_os = "linux")))] fn write_text_raw(app: &AppHandle, text: String, _sensitive: bool) -> Result<(), String> { app.clipboard().write_text(text).map_err(|e| e.to_string()) }
-#[cfg(any(not(windows), test))] fn hash_marker(text: &str) -> u64 {
+#[cfg(not(windows))] fn hash_marker(text: &str) -> u64 {
     let d = ClipboardGuardState::hash_text(text); u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
 }
 #[cfg(any(not(windows), test))] fn should_clear_clipboard_by_hash(current_text: Option<&str>, expected_hash: [u8; 32]) -> bool {
