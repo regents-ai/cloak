@@ -326,9 +326,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ---
 
-## librqbit (`v9.1.0`) & ModelTorrent Interoperability (`c60bef3`)
+## librqbit (`v9.1.0`), OpenFace (`5bb9edb9`) & ModelTorrent (`c60bef3`) Interoperability
 
 - **librqbit:** https://github.com/ikatson/rqbit — Apache License, Version 2.0 (pinned `=9.1.0`, `default-features = false`, `features = ["disable-upload", "rust-tls"]` inside Cloak's confined `cloak-share-worker` helper; no built-in HTTP API or Web UI).
-- **ModelTorrent format interoperability:** https://github.com/TheFreeIntelligenceCompany/modeltorrent (reviewed baseline `c60bef3c26a5ea795f938103a9f0ca8f50ba911b`) — standard BitTorrent v1 `.torrent` and `modeltorrent.json` schema interoperability only; Cloak runs its own confined worker, TUF-ready trust verifier, and redistribution rights gates instead of bundling ModelTorrent's auto-seeding daemon.
+- **OpenFace protocol & catalog interoperability:** https://github.com/openface-ai/openface · https://openface.co (MIT License, reviewed baseline `5bb9edb98e476f164ab42009bf8acd7b228e8cd9`) — Hybrid BitTorrent v1+v2 (BEP-52 SHA-256 Merkle + BEP-47 `.pad` alignment), `openface.manifest.v1` Ed25519 witness verification, pickle safety auditing, and forkable mirror catalog API interoperability implemented cleanly in Rust inside `cloak-model-share` under Cloak's OS confinement, verified-first `disable-upload` transport, and SPDX redistribution gates.
+- **ModelTorrent format interoperability:** https://github.com/TheFreeIntelligenceCompany/modeltorrent (MIT License, reviewed baseline `c60bef3c26a5ea795f938103a9f0ca8f50ba911b`) — standard BitTorrent v1 `.torrent` and `modeltorrent.json` schema interoperability; Cloak runs its own confined worker, TUF-ready trust verifier, and redistribution rights gates instead of bundling ModelTorrent's auto-seeding daemon.
 
 

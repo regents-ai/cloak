@@ -790,10 +790,35 @@ mod tests {
         assert_eq!(insp["result"]["torrent"]["trustBadge"], "unknownExternalInspectOnly");
         assert_eq!(insp["result"]["torrent"]["installPermitted"], false);
         let ih = insp["result"]["torrent"]["infohashV1"].as_str().unwrap();
-        let mag = call("models.inspect_local_torrent", json!({ "input": format!("magnet:?xt=urn:btih:{ih}&dn=demo") }));
+        let mag = call("models.inspect_local_torrent", json!({ "input": format!("magnet:?xt=urn:btmh:1220f5bea8f2839d9aa03b69a31381e753f701db1ba854834591a6706717695c6f15&xt=urn:btih:{ih}&dn=demo") }));
         assert_eq!(mag["ok"], true);
         assert_eq!(mag["result"]["kind"], "magnet");
         assert_eq!(mag["result"]["magnet"]["infohashV1"], ih);
+        assert_eq!(mag["result"]["magnet"]["isHybridV2"], true);
+
+        // Local directory OpenFace hybrid v1+v2 + ModelTorrent pack commits cleanly and rejects `other` license.
+        let src_dir = dir.path().join("src-model");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("weights.gguf"), b"synthetic-gguf-payload-for-openface-pack").unwrap();
+        std::fs::write(src_dir.join("LICENSE"), b"Apache-2.0").unwrap();
+        let bad_lic = call("models.share_pack_local_dir", json!({
+            "dataDir": dir.path(), "sourceDir": &src_dir, "repoId": "org/demo",
+            "revisionSha": "3d03cee88c0acbe4e71b94b567ab14e6e55f40c9", "licenseSpdx": "other"
+        }));
+        assert_eq!(bad_lic["ok"], false);
+        let packed = call("models.share_pack_local_dir", json!({
+            "dataDir": dir.path(), "sourceDir": &src_dir, "repoId": "org/demo",
+            "revisionSha": "3d03cee88c0acbe4e71b94b567ab14e6e55f40c9", "licenseSpdx": "Apache-2.0"
+        }));
+        assert_eq!(packed["ok"], true, "share_pack_local_dir failed: {packed}");
+        let inst_id = packed["result"]["installId"].as_str().unwrap();
+        assert!(dir.path().join("model-share/metainfo").join(format!("{inst_id}.modeltorrent.json")).is_file());
+
+        // OpenFace browse fails closed under OfflineSession and AnonCloud (zero network).
+        let off_browse = call("models.openface_browse", json!({ "securityProfile": "privateCloud", "offlineSessionEnforced": true }));
+        assert_eq!(off_browse["ok"], false);
+        let anon_browse = call("models.openface_browse", json!({ "securityProfile": "anonCloud", "offlineSessionEnforced": false }));
+        assert_eq!(anon_browse["ok"], false);
 
         // Policy sync enforces OfflineSession fail-closed on models.download_start.
         let sync = call("models.sync_policy", json!({ "securityProfile": "localOnly", "offlineSessionEnforced": true }));

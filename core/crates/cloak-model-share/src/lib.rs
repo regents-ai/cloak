@@ -5,6 +5,8 @@ pub mod bencode;
 pub mod contracts;
 pub mod coordinator;
 pub mod jcs;
+pub mod openface;
+pub mod runtime;
 pub mod sandbox;
 pub mod transport;
 pub mod tuf_trust;

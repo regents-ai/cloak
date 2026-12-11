@@ -497,15 +497,38 @@ export interface SecretsBrokerSnapshotDto {
   secretsSocketPath: string; agentSocketPath: string; baseDir: string; upstreamAgentPath: string; agentInstructionsSnippet: string; statusMessage?: string | null;
 }
 
+export interface LiveModelShareTransferDto {
+  id: string; kind: "download-https" | "download-p2p" | "seed"; repoId: string; installId: string | null;
+  infohashV1: string; infohashV2: string | null; phase: string;
+  downloadedBytes: number; uploadedBytes: number; totalBytes: number;
+  livePeers: number; downloadSpeedBps: number; uploadSpeedBps: number; uploadCapBps: number | null;
+  error: string | null; updatedAt: string;
+}
+export interface CommittedShareInstallDto {
+  installId: string; artifactId: string; groupId: string; totalBytes: number; runtimeViewDir: string;
+}
 export interface ModelShareStatusDto {
   posture: { platform: string; sandboxMode: string; sandboxEnforced: boolean; parentDeathWired: boolean; detail: string };
-  capabilities: { protocolVersion: number; engineName: string; engineVersion: string; disableUploadCompiled: boolean; v1ExactMetainfo: boolean; upnpDisabledByDefault: boolean; lsdDisabledByDefault: boolean; dhtDisabledInV1Pilot: boolean; readOnlySeedSupported: boolean };
-  coordinator: { policyEpoch: number; securityProfile: SecurityProfile; offlineSessionEnforced: boolean };
+  capabilities: { protocolVersion: number; engineName: string; engineVersion: string; disableUploadCompiled: boolean; v1ExactMetainfo: boolean; hybridV1V2Interop?: boolean; bep47PaddingSupported?: boolean; upnpDisabledByDefault: boolean; lsdDisabledByDefault: boolean; dhtDisabledInV1Pilot: boolean; readOnlySeedSupported: boolean };
+  coordinator: { policyEpoch: number; securityProfile: SecurityProfile; offlineSessionEnforced: boolean; installs?: Record<string, CommittedShareInstallDto> };
+  liveTransfers?: LiveModelShareTransferDto[];
+  workerBinaryAvailable?: boolean;
+}
+export interface OpenFaceAuditedItemDto {
+  repoId: string; repoType: string; revision: string; upstreamUrl: string; license: string | null;
+  totalSizeBytes: number; fileCount: number; formats: string[]; infohashV1: string; infohashV2: string; magnetUri: string;
+  seederCount: number; trackerSeeders: number; trackerLeechers: number; health: string; hasTorrentBlob: boolean;
+  locallyVerifiedWitnesses: number; trustBadge: string; pickleWarningFiles: string[];
+  seedingEligible: boolean; seedingDenialReason: string | null; summary: string; torrentUrl: string;
+}
+export interface OpenFaceBrowseResponseDto {
+  mirrorUrl: string; total: number; items: OpenFaceAuditedItemDto[]; note: string;
+  stats?: { total_repos: number; verified_repos: number; endangered_count: number; active_swarm_seeders: number; active_swarm_leechers: number } | null;
 }
 export interface LocalTorrentInspectDto {
   kind: "torrent" | "magnet";
-  torrent?: { name: string; infohashV1: string; metainfoSha256: string; rawInfoSha256: string; totalBytesDecimal: string; fileCount: number; trustBadge: string; installPermitted: boolean };
-  magnet?: { infohashV1: string; displayName: string | null; trackerHints: string[]; trustBadge: string; note: string };
+  torrent?: { name: string; infohashV1: string; infohashV2?: string | null; isHybridV2?: boolean; paddingFileCount?: number; metainfoSha256: string; rawInfoSha256: string; totalBytesDecimal: string; fileCount: number; pickleWarningFiles?: string[]; trustBadge: string; installPermitted: boolean };
+  magnet?: { infohashV1: string; infohashV2?: string | null; isHybridV2?: boolean; displayName: string | null; trackerHints: string[]; webseedHints?: string[]; trustBadge: string; note: string };
 }
 
 export function liveActiveGrants(grants: PermissionGrant[], apps: ConnectedAppDto[], doorPaused: boolean): PermissionGrant[] {

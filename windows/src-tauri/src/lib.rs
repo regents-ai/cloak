@@ -2905,11 +2905,99 @@ tauri_sync_cmd!(start_openrouter_pkce(callback_port: u16) -> Result<Value, AppEr
 
 #[tauri::command]
 fn get_model_share_status(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Value, AppError> {
-    let coord = cloak_model_share::ModelDistributionCoordinator::open(&runtime.data_dir)
-        .map_err(|e| AppError::Storage(e.to_string()))?;
-    let posture = cloak_model_share::probe_worker_sandbox_posture();
-    let caps = cloak_model_share::RqbitTransport::capabilities();
-    Ok(json!({ "posture": posture, "capabilities": caps, "coordinator": coord.journal }))
+    let snap = cloak_model_share::runtime::global_share_runtime()
+        .snapshot(&runtime.data_dir)
+        .map_err(AppError::Storage)?;
+    serde_json::to_value(snap).map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+#[tauri::command]
+async fn browse_openface_catalog(
+    mirror_url: Option<String>,
+    query: Option<String>,
+    health: Option<String>,
+    max_size_bytes: Option<u64>,
+    safe_only: Option<bool>,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Value, AppError> {
+    let cfg = runtime.door_state.config();
+    let q = cloak_model_share::openface::OpenFaceBrowseQuery {
+        mirror_url,
+        query: query.unwrap_or_default(),
+        repo_type: Some("model".into()),
+        health,
+        sort_by: Some("seeders_desc".into()),
+        limit: Some(20),
+        offset: None,
+        max_size_bytes,
+        safe_only: safe_only.unwrap_or(false),
+    };
+    let res = cloak_model_share::openface::fetch_openface_browse(&q, cfg.security_profile(), cfg.offline_session_enforced)
+        .await
+        .map_err(|e| AppError::Runtime(e.to_string()))?;
+    serde_json::to_value(res).map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn start_openface_download(
+    mirror_url: Option<String>,
+    repo_type: Option<String>,
+    repo_id: String,
+    use_p2p: bool,
+    allow_dht: Option<bool>,
+    explicit_p2p_consent: bool,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Value, AppError> {
+    let cfg = runtime.door_state.config();
+    let st = cloak_model_share::runtime::global_share_runtime()
+        .start_openface_download(
+            runtime.data_dir.clone(),
+            mirror_url,
+            repo_type.unwrap_or_else(|| "model".into()),
+            repo_id,
+            use_p2p,
+            allow_dht.unwrap_or(true),
+            cfg.security_profile(),
+            cfg.offline_session_enforced,
+            explicit_p2p_consent,
+        )
+        .await
+        .map_err(AppError::Runtime)?;
+    serde_json::to_value(st).map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+#[tauri::command]
+async fn start_model_share_seed(
+    install_id: String,
+    upload_cap_bps: Option<u64>,
+    allow_dht: Option<bool>,
+    explicit_seed_consent: bool,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Value, AppError> {
+    let cfg = runtime.door_state.config();
+    let st = cloak_model_share::runtime::global_share_runtime()
+        .start_seed_for_install(
+            runtime.data_dir.clone(),
+            install_id,
+            upload_cap_bps,
+            allow_dht.unwrap_or(true),
+            cfg.security_profile(),
+            cfg.offline_session_enforced,
+            explicit_seed_consent,
+        )
+        .await
+        .map_err(AppError::Runtime)?;
+    serde_json::to_value(st).map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+#[tauri::command]
+async fn stop_model_share(id: Option<String>, runtime: State<'_, Arc<CloakRuntime>>) -> Result<Value, AppError> {
+    let stopped = cloak_model_share::runtime::global_share_runtime()
+        .stop_transfers(&runtime.data_dir, id.as_deref())
+        .await
+        .map_err(AppError::Runtime)?;
+    Ok(json!({ "stopped": stopped }))
 }
 
 #[tauri::command]
@@ -4242,7 +4330,7 @@ pub fn run() {
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault, get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, resolve_model_matrix, refresh_model_matrix, toggle_pin_local_model, get_user_model_overrides, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
             list_pinned_model_artifacts, pin_model_artifact, remove_pinned_model_artifact, set_active_pinned_model_artifact, inspect_local_gguf, inspect_hf_gguf_repo, search_hf_gguf_repos, run_local_model_smoke_check, install_hf_model_artifact,
-            get_model_share_status, inspect_local_torrent,
+            get_model_share_status, inspect_local_torrent, browse_openface_catalog, start_openface_download, start_model_share_seed, stop_model_share,
             get_platform_isolation_posture, run_local_model_extended_eval, compare_local_model_profiles, check_local_offline_readiness, export_model_recipe_bundle, import_model_recipe_bundle, build_owned_device_scope,
             download_gguf_model, pause_gguf_download, cancel_gguf_download, download_unfiltered_adapter, delete_gguf_model, started_commands, show_gguf_model,
             get_managed_llama_status, start_managed_llama, stop_managed_llama, get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,

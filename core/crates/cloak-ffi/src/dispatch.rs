@@ -59,6 +59,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{FfiError, FfiResult, b64_decode, b64_encode, parse_params, parse_timestamp};
 
+fn default_openface_model_type() -> String { "model".into() }
+
 fn ffi_runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("cloak-ffi tokio runtime"))
@@ -766,11 +768,10 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.share_status" => {
             let p = ffi_params!(default params; data_dir: Option<PathBuf>);
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let coord = cloak_model_share::ModelDistributionCoordinator::open(&dir)
-                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            let posture = cloak_model_share::probe_worker_sandbox_posture();
-            let caps = cloak_model_share::RqbitTransport::capabilities();
-            Ok(json!({ "posture": posture, "capabilities": caps, "coordinator": coord.journal }))
+            let snap = cloak_model_share::runtime::global_share_runtime()
+                .snapshot(&dir)
+                .map_err(|e| FfiError::new("share_status_error", e))?;
+            val(snap)
         }
         "models.share_sync_policy" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
@@ -780,14 +781,99 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
             let (epoch, revoked_jobs, revoked_shares) = coord
                 .sync_policy(p.security_profile, p.offline_session_enforced)
                 .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            Ok(json!({ "policyEpoch": epoch, "revokedJobs": revoked_jobs, "revokedShares": revoked_shares }))
+            let stopped_live = ffi_runtime().block_on(
+                cloak_model_share::runtime::global_share_runtime().sync_policy(&dir, p.security_profile, p.offline_session_enforced)
+            ).map_err(|e| FfiError::new("share_sync_error", e))?;
+            Ok(json!({ "policyEpoch": epoch, "revokedJobs": revoked_jobs, "revokedShares": revoked_shares, "stoppedLive": stopped_live }))
+        }
+        "models.openface_browse" => {
+            let p = ffi_params!(default params;
+                mirror_url: Option<String>,
+                #[serde(default)] query: String,
+                repo_type: Option<String>,
+                health: Option<String>,
+                sort_by: Option<String>,
+                limit: Option<u32>,
+                offset: Option<u32>,
+                max_size_bytes: Option<u64>,
+                #[serde(default)] safe_only: bool,
+                security_profile: Option<SecurityProfile>,
+                #[serde(default)] offline_session_enforced: bool
+            );
+            let (prof, off) = match p.security_profile {
+                Some(sp) => (sp, p.offline_session_enforced),
+                None => {
+                    let st = active_model_policy().lock().unwrap_or_else(|e| e.into_inner());
+                    (st.security_profile, st.offline_session_enforced || p.offline_session_enforced)
+                }
+            };
+            let q = cloak_model_share::openface::OpenFaceBrowseQuery {
+                mirror_url: p.mirror_url, query: p.query, repo_type: p.repo_type, health: p.health,
+                sort_by: p.sort_by, limit: p.limit, offset: p.offset, max_size_bytes: p.max_size_bytes, safe_only: p.safe_only,
+            };
+            val(ffi_runtime().block_on(cloak_model_share::openface::fetch_openface_browse(&q, prof, off))
+                .map_err(|e| FfiError::failed("openface_browse_error", e))?)
+        }
+        "models.openface_download" => {
+            let p = ffi_params!(params;
+                data_dir: Option<PathBuf>,
+                mirror_url: Option<String>,
+                #[serde(default = "default_openface_model_type")] repo_type: String,
+                repo_id: String,
+                #[serde(default)] use_p2p: bool,
+                #[serde(default)] allow_dht: bool,
+                security_profile: SecurityProfile,
+                #[serde(default)] offline_session_enforced: bool,
+                #[serde(default)] explicit_p2p_consent: bool
+            );
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let rt = cloak_model_share::runtime::global_share_runtime();
+            let res = ffi_runtime().block_on(rt.start_openface_download(
+                dir, p.mirror_url, p.repo_type, p.repo_id, p.use_p2p, p.allow_dht,
+                p.security_profile, p.offline_session_enforced, p.explicit_p2p_consent,
+            )).map_err(|e| FfiError::new("openface_download_error", e))?;
+            val(res)
+        }
+        "models.share_start_seed" => {
+            let p = ffi_params!(params;
+                data_dir: Option<PathBuf>,
+                install_id: String,
+                upload_cap_bps: Option<u64>,
+                #[serde(default)] allow_dht: bool,
+                security_profile: SecurityProfile,
+                #[serde(default)] offline_session_enforced: bool,
+                #[serde(default)] explicit_seed_consent: bool
+            );
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let rt = cloak_model_share::runtime::global_share_runtime();
+            let res = ffi_runtime().block_on(rt.start_seed_for_install(
+                dir, p.install_id, p.upload_cap_bps, p.allow_dht,
+                p.security_profile, p.offline_session_enforced, p.explicit_seed_consent,
+            )).map_err(|e| FfiError::new("share_seed_error", e))?;
+            val(res)
+        }
+        "models.share_pack_local_dir" => {
+            let p = ffi_params!(params;
+                data_dir: Option<PathBuf>,
+                source_dir: PathBuf,
+                repo_id: String,
+                revision_sha: String,
+                license_spdx: String
+            );
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let rt = cloak_model_share::runtime::global_share_runtime();
+            let inst = rt.pack_local_dir_for_sharing(&dir, &p.source_dir, &p.repo_id, &p.revision_sha, &p.license_spdx)
+                .map_err(|e| FfiError::new("share_pack_error", e))?;
+            val(inst)
         }
         "models.share_stop" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, share_id: String);
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>, share_id: Option<String>, id: Option<String>);
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let mut coord = cloak_model_share::ModelDistributionCoordinator::open(&dir)
-                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            val(coord.stop_share(&p.share_id).map_err(|e| FfiError::new(e.code(), e.to_string()))?)
+            let target = p.id.or(p.share_id);
+            let stopped = ffi_runtime().block_on(
+                cloak_model_share::runtime::global_share_runtime().stop_transfers(&dir, target.as_deref())
+            ).map_err(|e| FfiError::new("share_stop_error", e))?;
+            Ok(json!({ "stopped": stopped }))
         }
         "models.share_discard_staging" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, job_id: String);

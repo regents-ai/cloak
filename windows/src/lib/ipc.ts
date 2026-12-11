@@ -186,6 +186,13 @@ export const cloakIpc = {
   installHfModelArtifact: (artifact: T.ModelArtifactDto, files: T.ModelFileSpecDto[]): Promise<T.PinnedArtifactStoreDto> => rpc("install_hf_model_artifact", { artifact, files }),
   getModelShareStatus: (): Promise<T.ModelShareStatusDto> => rpc("get_model_share_status"),
   inspectLocalTorrent: (input: string): Promise<T.LocalTorrentInspectDto> => rpc("inspect_local_torrent", { input }),
+  browseOpenFaceCatalog: (opts: { mirrorUrl?: string | null; query?: string; health?: string | null; maxSizeBytes?: number | null; safeOnly?: boolean } = {}): Promise<T.OpenFaceBrowseResponseDto> =>
+    rpc("browse_openface_catalog", { mirrorUrl: opts.mirrorUrl ?? null, query: opts.query ?? "", health: opts.health ?? null, maxSizeBytes: opts.maxSizeBytes ?? null, safeOnly: Boolean(opts.safeOnly) }),
+  startOpenFaceDownload: (opts: { mirrorUrl?: string | null; repoType?: string; repoId: string; useP2p: boolean; allowDht?: boolean; explicitP2pConsent: boolean }): Promise<T.LiveModelShareTransferDto> =>
+    rpc("start_openface_download", { mirrorUrl: opts.mirrorUrl ?? null, repoType: opts.repoType ?? "model", repoId: opts.repoId, useP2p: opts.useP2p, allowDht: opts.allowDht ?? true, explicitP2pConsent: opts.explicitP2pConsent }),
+  startModelShareSeed: (opts: { installId: string; uploadCapBps?: number | null; allowDht?: boolean; explicitSeedConsent: boolean }): Promise<T.LiveModelShareTransferDto> =>
+    rpc("start_model_share_seed", { installId: opts.installId, uploadCapBps: opts.uploadCapBps ?? null, allowDht: opts.allowDht ?? true, explicitSeedConsent: opts.explicitSeedConsent }),
+  stopModelShare: (id?: string | null): Promise<{ stopped: number }> => rpc("stop_model_share", { id: id ?? null }),
   runLocalModelSmokeCheck: (baseUrl: string, modelId: string, artifactId: string, runJsonFixture = true): Promise<T.EvaluationRunDto> => rpc("run_local_model_smoke_check", { baseUrl, modelId, artifactId, runJsonFixture }),
   runLocalModelExtendedEval: (baseUrl: string, modelId: string, artifactId: string): Promise<T.ExtendedEvalSummaryDto> => rpc("run_local_model_extended_eval", { baseUrl, modelId, artifactId }),
   compareLocalModelProfiles: (prompt: string, baselineArtifactId: string, baselineBaseUrl: string, baselineModelId: string, candidateArtifactId: string, candidateBaseUrl: string, candidateModelId: string): Promise<T.ProfileComparisonReportDto> => rpc("compare_local_model_profiles", { prompt, baselineArtifactId, baselineBaseUrl, baselineModelId, candidateArtifactId, candidateBaseUrl, candidateModelId }),

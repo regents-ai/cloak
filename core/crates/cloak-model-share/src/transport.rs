@@ -54,6 +54,8 @@ pub struct TransportCapabilities {
     pub engine_version: String,
     pub disable_upload_compiled: bool,
     pub v1_exact_metainfo: bool,
+    pub hybrid_v1_v2_interop: bool,
+    pub bep47_padding_supported: bool,
     pub upnp_disabled_by_default: bool,
     pub lsd_disabled_by_default: bool,
     pub dht_disabled_in_v1_pilot: bool,
@@ -68,6 +70,8 @@ pub struct TransferSessionSpec {
     pub target_dir: PathBuf,
     #[serde(default)] pub initial_peers: Vec<SocketAddr>,
     #[serde(default)] pub approved_trackers: Vec<String>,
+    /// Opt-in Mainline DHT discovery for OpenFace hybrid swarms (off by default).
+    #[serde(default)] pub allow_dht: bool,
     #[serde(default)] pub upload_limit_bps: Option<u32>,
     #[serde(default)] pub download_limit_bps: Option<u32>,
     /// Listen address used ONLY in `ReadOnlySeed` mode (defaults to `[::]:0` or `127.0.0.1:0` in tests).
@@ -86,6 +90,9 @@ pub struct TorrentTransferStats {
     pub finished: bool,
     pub upload_disabled: bool,
     pub listen_addr: Option<SocketAddr>,
+    #[serde(default)] pub live_peers: usize,
+    #[serde(default)] pub download_speed_bps: u64,
+    #[serde(default)] pub upload_speed_bps: u64,
 }
 
 pub fn is_prohibited_public_ip(ip: IpAddr) -> bool {
@@ -108,6 +115,14 @@ impl TorrentSessionHandle {
     pub fn infohash_v1(&self) -> &str { &self.infohash_v1 }
     pub fn stats(&self) -> TorrentTransferStats {
         let s = self.handle.stats();
+        let (live_peers, download_speed_bps, upload_speed_bps) = match &s.live {
+            Some(l) => (
+                l.snapshot.peer_stats.live as usize,
+                (l.download_speed.mbps * 1_000_000.0 / 8.0).max(0.0) as u64,
+                (l.upload_speed.mbps * 1_000_000.0 / 8.0).max(0.0) as u64,
+            ),
+            None => (0, 0, 0),
+        };
         TorrentTransferStats {
             infohash_v1: self.infohash_v1.clone(),
             downloaded_bytes: s.progress_bytes,
@@ -116,6 +131,9 @@ impl TorrentSessionHandle {
             finished: s.finished,
             upload_disabled: self.upload_disabled,
             listen_addr: self.session.listen_addr(),
+            live_peers,
+            download_speed_bps,
+            upload_speed_bps,
         }
     }
     pub async fn wait_until_completed(&self, timeout_dur: Duration) -> Result<TorrentTransferStats, TransportError> {
@@ -142,6 +160,8 @@ impl RqbitTransport {
             engine_version: "9.1.0".into(),
             disable_upload_compiled: true,
             v1_exact_metainfo: true,
+            hybrid_v1_v2_interop: true,
+            bep47_padding_supported: true,
             upnp_disabled_by_default: true,
             lsd_disabled_by_default: true,
             dht_disabled_in_v1_pilot: true,
@@ -179,10 +199,15 @@ impl RqbitTransport {
         };
 
         let disable_trackers = spec.approved_trackers.is_empty();
+        let dht = if spec.allow_dht {
+            Some(librqbit::DhtSessionConfig { bootstrap_addrs: None, port: None, persistence: None })
+        } else {
+            None
+        };
         let session = Session::new_with_opts(
             spec.target_dir.clone(),
             SessionOptions {
-                dht: None,
+                dht,
                 disable_trackers,
                 fastresume: false,
                 persistence: None,
@@ -267,6 +292,7 @@ mod tests {
             target_dir: seed_dir.path().to_path_buf(),
             initial_peers: vec![],
             approved_trackers: vec![],
+            allow_dht: false,
             upload_limit_bps: Some(10 * 1024 * 1024),
             download_limit_bps: None,
             seed_listen_addr: Some((Ipv4Addr::LOCALHOST, 0).into()),
@@ -332,6 +358,7 @@ mod tests {
             target_dir: dl_dir.path().to_path_buf(),
             initial_peers: vec![seeder_addr, adv_addr],
             approved_trackers: vec![],
+            allow_dht: false,
             upload_limit_bps: None,
             download_limit_bps: None,
             seed_listen_addr: None,

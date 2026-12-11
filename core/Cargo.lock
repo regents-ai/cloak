@@ -765,6 +765,7 @@ dependencies = [
  "landlock",
  "libc",
  "librqbit",
+ "reqwest 0.12.28",
  "ring",
  "serde",
  "serde_json",

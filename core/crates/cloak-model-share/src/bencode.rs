@@ -44,6 +44,8 @@ pub struct TorrentFileInfo {
     /// Raw relative UTF-8 path joined with `/`, preserving exact torrent file order for v1 pieces.
     pub relative_path: String,
     pub length: u64,
+    /// BEP-47 virtual alignment padding entry (`attr` contains `'p'`, e.g. `.pad/<length>`).
+    pub is_padding: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,13 +56,26 @@ pub struct ParsedTorrentV1 {
     pub raw_info_sha256: String,
     pub raw_info_length: u64,
     pub infohash_v1: String,
+    /// BEP-52 SHA-256 infohash when `info["meta version"] == 2` (OpenFace hybrid v1+v2 torrents).
+    pub infohash_v2: Option<String>,
+    pub is_hybrid_v2: bool,
     pub piece_length: u64,
     pub piece_count: usize,
     pub private_flag: bool,
     pub announce_urls: Vec<String>,
     pub webseed_urls: Vec<String>,
+    /// Sum of real non-padding payload bytes.
     pub total_length: u64,
+    /// Total v1 piece-span bytes including BEP-47 padding files.
+    pub total_piece_span_bytes: u64,
+    pub padding_file_count: usize,
     pub files: Vec<TorrentFileInfo>,
+}
+
+impl ParsedTorrentV1 {
+    pub fn real_files(&self) -> Vec<&TorrentFileInfo> {
+        self.files.iter().filter(|f| !f.is_padding).collect()
+    }
 }
 
 /// FIPS 180-4 SHA-1 digest (lowercase 40-char hex) strictly for BitTorrent v1 `infohash_v1`
@@ -254,9 +269,12 @@ pub fn parse_v1_torrent_bytes(raw: &[u8]) -> Result<ParsedTorrentV1, BencodeErro
     }
     let piece_count = pieces_bytes.len() / 20;
     let private_flag = dict_get(info_entries, b"private").and_then(|(v, _)| as_u64(v).ok()) == Some(1);
+    let is_hybrid_v2 = dict_get(info_entries, b"meta version").and_then(|(v, _)| as_u64(v).ok()) == Some(2);
 
     let mut files = Vec::new();
     let mut total_length: u64 = 0;
+    let mut total_piece_span_bytes: u64 = 0;
+    let mut padding_file_count: usize = 0;
     let mut seen_norm: HashSet<String> = HashSet::new();
 
     if let Some((BVal::List(file_list), _)) = dict_get(info_entries, b"files") {
@@ -264,13 +282,15 @@ pub fn parse_v1_torrent_bytes(raw: &[u8]) -> Result<ParsedTorrentV1, BencodeErro
         if file_list.len() > MAX_TORRENT_FILES { return Err(BencodeError::TooManyFiles); }
         for entry in file_list {
             let BVal::Dict(fdict) = entry else { return Err(BencodeError::InvalidFile("file entry is not a dict".into())); };
-            // Reject symlink/special file attributes (`attr` containing `l` or `x` etc. — BEP 47).
-            if let Some((attr_v, _)) = dict_get(fdict, b"attr") && let Ok(attr) = as_utf8(attr_v) && attr.contains('l') {
+            let attr_str = dict_get(fdict, b"attr").and_then(|(v, _)| as_utf8(v).ok()).unwrap_or_default();
+            // Reject symlink attributes (`attr` containing `l` — BEP 47).
+            if attr_str.contains('l') {
                 return Err(BencodeError::UnsafePath("<symlink>".into(), "symlink attribute rejected"));
             }
             if dict_get(fdict, b"symlink path").is_some() {
                 return Err(BencodeError::UnsafePath("<symlink>".into(), "symlink path rejected"));
             }
+            let is_padding = attr_str.contains('p');
             let len = as_u64(dict_get(fdict, b"length").ok_or(BencodeError::MissingField("file.length"))?.0)?;
             let BVal::List(path_segs) = dict_get(fdict, b"path").ok_or(BencodeError::MissingField("file.path"))?.0
             else { return Err(BencodeError::InvalidFile("file.path is not a list".into())); };
@@ -283,35 +303,46 @@ pub fn parse_v1_torrent_bytes(raw: &[u8]) -> Result<ParsedTorrentV1, BencodeErro
             }
             let rel = joined_parts.join("/");
             validate_safe_relative_path(&rel)?;
-            let norm = rel.nfc().collect::<String>().to_ascii_lowercase();
-            if !seen_norm.insert(norm) { return Err(BencodeError::PathCollision(rel)); }
-            total_length = total_length.checked_add(len).ok_or(BencodeError::LengthOverflow)?;
-            files.push(TorrentFileInfo { relative_path: rel, length: len });
+            if is_padding {
+                padding_file_count += 1;
+            } else {
+                let norm = rel.nfc().collect::<String>().to_ascii_lowercase();
+                if !seen_norm.insert(norm) { return Err(BencodeError::PathCollision(rel)); }
+                total_length = total_length.checked_add(len).ok_or(BencodeError::LengthOverflow)?;
+            }
+            total_piece_span_bytes = total_piece_span_bytes.checked_add(len).ok_or(BencodeError::LengthOverflow)?;
+            files.push(TorrentFileInfo { relative_path: rel, length: len, is_padding });
         }
     } else {
         let len = as_u64(dict_get(info_entries, b"length").ok_or(BencodeError::MissingField("info.length"))?.0)?;
         total_length = len;
-        files.push(TorrentFileInfo { relative_path: name.clone(), length: len });
+        total_piece_span_bytes = len;
+        files.push(TorrentFileInfo { relative_path: name.clone(), length: len, is_padding: false });
     }
 
-    let expected_pieces = if total_length == 0 { 0 } else { total_length.div_ceil(piece_length) as usize };
+    let expected_pieces = if total_piece_span_bytes == 0 { 0 } else { total_piece_span_bytes.div_ceil(piece_length) as usize };
     if expected_pieces != piece_count {
         return Err(BencodeError::Malformed(format!("piece count {piece_count} != expected {expected_pieces}")));
     }
 
+    let raw_info_sha256 = hex::encode(Sha256::digest(raw_info_slice));
     Ok(ParsedTorrentV1 {
         name,
         metainfo_sha256: hex::encode(Sha256::digest(raw)),
         metainfo_length: raw.len() as u64,
-        raw_info_sha256: hex::encode(Sha256::digest(raw_info_slice)),
+        infohash_v2: is_hybrid_v2.then(|| raw_info_sha256.clone()),
+        raw_info_sha256,
         raw_info_length: raw_info_slice.len() as u64,
         infohash_v1: sha1_hex(raw_info_slice),
+        is_hybrid_v2,
         piece_length,
         piece_count,
         private_flag,
         announce_urls,
         webseed_urls,
         total_length,
+        total_piece_span_bytes,
+        padding_file_count,
         files,
     })
 }

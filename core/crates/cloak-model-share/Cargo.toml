@@ -14,6 +14,7 @@ chrono.workspace = true
 cloak-core = { path = "../cloak-core" }
 hex.workspace = true
 librqbit = { version = "=9.1.0", default-features = false, features = ["disable-upload", "rust-tls"] }
+reqwest.workspace = true
 ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true

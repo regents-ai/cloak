@@ -196,11 +196,12 @@ pub fn validate_binding_against_torrent(binding: &TransportBindingV1, artifact: 
     {
         return Err(ContractError::TorrentMismatch("raw info dictionary SHA-256, length, or infohash_v1 mismatch".into()));
     }
-    if parsed.files.len() != binding.torrent_to_artifact_path_mapping.len() {
+    let real_files = parsed.real_files();
+    if real_files.len() != binding.torrent_to_artifact_path_mapping.len() {
         return Err(ContractError::TorrentMismatch("torrent file count differs from transport binding mapping".into()));
     }
     let mut sum: u64 = 0;
-    for (tf, bm) in parsed.files.iter().zip(&binding.torrent_to_artifact_path_mapping) {
+    for (tf, bm) in real_files.iter().zip(&binding.torrent_to_artifact_path_mapping) {
         let blen = parse_uint64_decimal(&bm.length_decimal)?;
         if tf.relative_path != bm.torrent_path || tf.length != blen {
             return Err(ContractError::TorrentMismatch(format!("file order/path/length mismatch at '{}'", tf.relative_path)));
@@ -223,9 +224,9 @@ pub struct AuthContext {
     pub revoked_or_blocked: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum TrustBadge { PublisherSigned, RegentsCurated, UnknownExternalInspectOnly }
+pub enum TrustBadge { PublisherSigned, RegentsCurated, OpenFaceWitnessAttested, UnknownExternalInspectOnly }
 
 pub fn derive_trust_badge(ctx: &AuthContext) -> TrustBadge {
     if ctx.revoked_or_blocked { return TrustBadge::UnknownExternalInspectOnly; }
@@ -253,7 +254,30 @@ pub struct RedistributionRightsDecision {
     pub decision_revision: u64,
 }
 
-const ALLOWED_CURATED_SPDX: &[&str] = &["Apache-2.0", "MIT", "BSD-3-Clause", "BSD-2-Clause", "CC-BY-4.0"];
+const ALLOWED_CURATED_SPDX: &[&str] = &["Apache-2.0", "MIT", "BSD-3-Clause", "BSD-2-Clause", "CC-BY-4.0", "CC-BY-SA-4.0"];
+
+pub fn is_permissive_spdx_for_seeding(spdx: &str) -> bool {
+    let trimmed = spdx.trim();
+    !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("other")
+        && !trimmed.eq_ignore_ascii_case("unspecified")
+        && ALLOWED_CURATED_SPDX.iter().any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
+}
+
+pub fn audit_pickle_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut flagged: Vec<String> = paths
+        .into_iter()
+        .filter(|p| {
+            let lower = p.to_ascii_lowercase();
+            [".pkl", ".pickle", ".bin", ".pt", ".pth", ".ckpt", ".joblib"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+        })
+        .map(str::to_string)
+        .collect();
+    flagged.sort();
+    flagged
+}
 
 impl RedistributionRightsDecision {
     pub fn allows_curated_sharing(&self, artifact: &ArtifactContentV1) -> Result<bool, ContractError> {
@@ -262,8 +286,7 @@ impl RedistributionRightsDecision {
             return Err(ContractError::InvalidRights("rights decision does not match artifact_id".into()));
         }
         if self.source_gated || self.allowed_scope != RedistributionScope::CuratedPublicSwarm { return Ok(false); }
-        let spdx = self.spdx_expression.trim();
-        if spdx.is_empty() || spdx.eq_ignore_ascii_case("other") || spdx.eq_ignore_ascii_case("unspecified") || !ALLOWED_CURATED_SPDX.contains(&spdx) {
+        if !is_permissive_spdx_for_seeding(&self.spdx_expression) {
             return Ok(false);
         }
         if self.evidence_urls_and_revisions.is_empty() || self.reviewer.trim().is_empty() || self.decision_revision == 0 {
@@ -317,6 +340,9 @@ pub struct ModelTorrentCompatManifest {
 pub struct LocalTorrentInspection {
     pub name: String,
     pub infohash_v1: String,
+    pub infohash_v2: Option<String>,
+    pub is_hybrid_v2: bool,
+    pub padding_file_count: usize,
     pub metainfo_sha256: String,
     pub raw_info_sha256: String,
     pub total_bytes_decimal: String,
@@ -324,6 +350,7 @@ pub struct LocalTorrentInspection {
     pub files: Vec<TorrentPathMappingEntry>,
     pub announce_urls: Vec<String>,
     pub webseed_urls: Vec<String>,
+    pub pickle_warning_files: Vec<String>,
     pub matched_binding_id: Option<String>,
     pub trust_badge: TrustBadge,
     pub install_permitted: bool,
@@ -349,18 +376,27 @@ pub fn inspect_local_torrent_bytes(
             }
         }
     }
+    let real_files: Vec<TorrentPathMappingEntry> = parsed.files.iter()
+        .filter(|f| !f.is_padding)
+        .map(|f| TorrentPathMappingEntry {
+            torrent_path: f.relative_path.clone(), artifact_path: f.relative_path.clone(), length_decimal: f.length.to_string(),
+        })
+        .collect();
+    let pickle_warning_files = audit_pickle_paths(real_files.iter().map(|f| f.torrent_path.as_str()));
     Ok(LocalTorrentInspection {
         name: parsed.name,
         infohash_v1: parsed.infohash_v1,
+        infohash_v2: parsed.infohash_v2,
+        is_hybrid_v2: parsed.is_hybrid_v2,
+        padding_file_count: parsed.padding_file_count,
         metainfo_sha256: parsed.metainfo_sha256,
         raw_info_sha256: parsed.raw_info_sha256,
         total_bytes_decimal: parsed.total_length.to_string(),
-        file_count: parsed.files.len(),
-        files: parsed.files.into_iter().map(|f| TorrentPathMappingEntry {
-            torrent_path: f.relative_path.clone(), artifact_path: f.relative_path, length_decimal: f.length.to_string(),
-        }).collect(),
+        file_count: real_files.len(),
+        files: real_files,
         announce_urls: parsed.announce_urls,
         webseed_urls: parsed.webseed_urls,
+        pickle_warning_files,
         matched_binding_id,
         trust_badge,
         install_permitted,
@@ -371,15 +407,18 @@ pub fn inspect_local_torrent_bytes(
 #[serde(rename_all = "camelCase")]
 pub struct LocalMagnetInspection {
     pub infohash_v1: String,
+    pub infohash_v2: Option<String>,
+    pub is_hybrid_v2: bool,
     pub display_name: Option<String>,
     pub tracker_hints: Vec<String>,
+    pub webseed_hints: Vec<String>,
     pub exact_length_hint: Option<String>,
     pub matched_binding_id: Option<String>,
     pub trust_badge: TrustBadge,
     pub note: String,
 }
 
-/// 100% offline local magnet URI inspection (ZERO sockets; never invents file inventories, `ART-07`, `TRN-03`).
+/// 100% offline local magnet URI inspection supporting ModelTorrent v1 and OpenFace hybrid v1+v2 magnets (ZERO sockets).
 pub fn inspect_magnet_uri(
     uri: &str,
     known_bindings: &[(TransportBindingV1, AuthContext)],
@@ -387,8 +426,10 @@ pub fn inspect_magnet_uri(
     let parsed = Url::parse(uri.trim()).map_err(|e| ContractError::InvalidMagnet(e.to_string()))?;
     if parsed.scheme() != "magnet" { return Err(ContractError::InvalidMagnet("expected magnet: scheme".into())); }
     let mut infohash_v1: Option<String> = None;
+    let mut infohash_v2: Option<String> = None;
     let mut display_name = None;
     let mut tracker_hints = Vec::new();
+    let mut webseed_hints = Vec::new();
     let mut exact_length_hint = None;
     for (k, v) in parsed.query_pairs() {
         match k.as_ref() {
@@ -396,16 +437,22 @@ pub fn inspect_magnet_uri(
                 if let Some(hex_part) = v.strip_prefix("urn:btih:") {
                     let lower = hex_part.trim().to_ascii_lowercase();
                     if is_hex(&lower, 40) { infohash_v1 = Some(lower); }
-                    else { return Err(ContractError::InvalidMagnet("only 40-hex v1 btih magnets supported in v1".into())); }
+                    else { return Err(ContractError::InvalidMagnet("invalid 40-hex v1 btih topic".into())); }
+                } else if let Some(hex_part) = v.strip_prefix("urn:btmh:1220") {
+                    let lower = hex_part.trim().to_ascii_lowercase();
+                    if is_hex(&lower, 64) { infohash_v2 = Some(lower); }
+                    else { return Err(ContractError::InvalidMagnet("invalid 64-hex BEP-52 btmh:1220 topic".into())); }
                 }
             }
             "dn" if display_name.is_none() => display_name = Some(v.into_owned()),
             "tr" => tracker_hints.push(v.into_owned()),
+            "ws" => webseed_hints.push(v.into_owned()),
             "xl" => exact_length_hint = Some(v.into_owned()),
             _ => {}
         }
     }
-    let ih = infohash_v1.ok_or_else(|| ContractError::InvalidMagnet("missing xt=urn:btih:<40-hex>".into()))?;
+    let ih = infohash_v1.ok_or_else(|| ContractError::InvalidMagnet("missing xt=urn:btih:<40-hex> (v1 or hybrid v1+v2 required)".into()))?;
+    let is_hybrid_v2 = infohash_v2.is_some();
     let mut matched_binding_id = None;
     let mut trust_badge = TrustBadge::UnknownExternalInspectOnly;
     for (binding, auth) in known_bindings {
@@ -420,12 +467,15 @@ pub fn inspect_magnet_uri(
     }
     Ok(LocalMagnetInspection {
         infohash_v1: ih,
+        infohash_v2,
+        is_hybrid_v2,
         display_name,
         tracker_hints,
+        webseed_hints,
         exact_length_hint,
         matched_binding_id,
         trust_badge,
-        note: "Offline URI inspection only. Tracker hints are untrusted and do not authorize connections; no file inventory is claimed without an authenticated .torrent.".into(),
+        note: "Offline URI inspection only. Tracker & WebSeed hints are untrusted and do not authorize connections; no file inventory is claimed without an authenticated .torrent.".into(),
     })
 }
 

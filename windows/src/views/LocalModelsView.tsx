@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, BookOpen, CheckCircle2, Copy, Cpu, Download, FileCode2, FolderPlus, Gauge, HardDrive, Hash, Link2, MemoryStick, Pause, Pin, Play, RefreshCw, Search, Server, ShieldAlert, ShieldCheck, Square, Trash2, X } from "lucide-react";
-import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type EvaluatedMatrixModelDto, type ExtendedEvalSummaryDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type HfRepoInspectionDto, type HfSearchResponseDto, type LocalTorrentInspectDto, type ManagedLlamaStatusDto, type ModelArtifactDto, type ModelDownloadProgressEvent, type ModelShareStatusDto, type ModelUpdateInfoDto, type OfflineReadinessReportDto, type PinnedArtifactStoreDto, type PlatformIsolationPostureDto, type ProfileComparisonReportDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
+import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type EvaluatedMatrixModelDto, type ExtendedEvalSummaryDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type HfRepoInspectionDto, type HfSearchResponseDto, type LocalTorrentInspectDto, type ManagedLlamaStatusDto, type ModelArtifactDto, type ModelDownloadProgressEvent, type ModelShareStatusDto, type ModelUpdateInfoDto, type OfflineReadinessReportDto, type OpenFaceAuditedItemDto, type OpenFaceBrowseResponseDto, type PinnedArtifactStoreDto, type PlatformIsolationPostureDto, type ProfileComparisonReportDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
 import { downloadWord, errText, formatBytes, formatBytesProgress, formatGbValue, formatGib, formatInt } from "../lib/format";
 export { downloadWord, formatBytesProgress } from "../lib/format";
 import { useKeyedAsync, useTauriEvent } from "../lib/hooks";
@@ -595,48 +595,143 @@ function ModelStudioSection({ state, localServers, onStateUpdated, onAnnounce }:
 
 function ModelSharingPanel({ securityProfile, offlineSessionEnforced }: { securityProfile: AppStateSnapshot["securityProfile"]; offlineSessionEnforced: boolean }) {
   const [open, setOpen] = useState(false), [status, setStatus] = useState<ModelShareStatusDto | null>(null);
-  const [input, setInput] = useState(""), [result, setResult] = useState<LocalTorrentInspectDto | null>(null), [err, setErr] = useState<string | null>(null);
-  useEffect(() => { if (open && !status) void cloakIpc.getModelShareStatus().then(setStatus, () => undefined); }, [open, status]);
+  const [mirrorUrl, setMirrorUrl] = useState("https://openface.co"), [query, setQuery] = useState(""), [health, setHealth] = useState("all"), [safeOnly, setSafeOnly] = useState(true);
+  const [browse, setBrowse] = useState<OpenFaceBrowseResponseDto | null>(null), [browsing, setBrowsing] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
+  const [input, setInput] = useState(""), [result, setResult] = useState<LocalTorrentInspectDto | null>(null);
+  const p2pAllowed = securityProfile === "privateCloud" && !offlineSessionEnforced && Boolean(status?.posture.sandboxEnforced);
+  const httpsAllowed = !offlineSessionEnforced && securityProfile !== "anonCloud";
+  const refreshStatus = () => { void cloakIpc.getModelShareStatus().then(setStatus, () => undefined); };
+  useEffect(() => { if (open) refreshStatus(); }, [open]);
+  const runBrowse = () => {
+    setBrowsing(true); setErr(null);
+    void cloakIpc.browseOpenFaceCatalog({ mirrorUrl, query, health: health === "all" ? null : health, safeOnly })
+      .then((r) => { setBrowse(r); setBrowsing(false); }, (e) => { setErr(errText(e)); setBrowsing(false); });
+  };
+  const startDl = (item: OpenFaceAuditedItemDto, useP2p: boolean) => {
+    setErr(null); setMsg(null);
+    void cloakIpc.startOpenFaceDownload({ mirrorUrl, repoType: item.repoType, repoId: item.repoId, useP2p, allowDht: true, explicitP2pConsent: useP2p })
+      .then(() => { setMsg(`Started ${useP2p ? "confined P2P" : "verified HTTPS"} download for ${item.repoId}.`); refreshStatus(); }, (e) => setErr(errText(e)));
+  };
+  const startSeed = (installId: string) => {
+    setErr(null); setMsg(null);
+    void cloakIpc.startModelShareSeed({ installId, uploadCapBps: 1_048_576, allowDht: true, explicitSeedConsent: true })
+      .then(() => { setMsg(`Started read-only confined seeding for ${installId} (1 MiB/s cap).`); refreshStatus(); }, (e) => setErr(errText(e)));
+  };
+  const stopAll = (id?: string) => {
+    void cloakIpc.stopModelShare(id ?? null).then(() => { setMsg("Stopped active model sharing transfer(s)."); refreshStatus(); }, (e) => setErr(errText(e)));
+  };
   const inspect = () => {
     const t = input.trim(); if (!t) return;
     setErr(null); setResult(null);
     void cloakIpc.inspectLocalTorrent(t).then(setResult, (e) => setErr(errText(e)));
   };
+  const installs = Object.values(status?.coordinator.installs ?? {});
+  const live = status?.liveTransfers ?? [];
   return (
-    <Disclosure title="Model Sharing & Torrent Inspection" subtitle={securityProfile === "privateCloud" && !offlineSessionEnforced ? "HTTPS default · P2P opt-in (verified-first)" : "P2P blocked in current mode · Offline inspect available"} open={open} onToggle={() => setOpen((v) => !v)}>
-      <div className="space-y-2.5 text-[12px]">
+    <Disclosure title="Model Sharing — OpenFace & ModelTorrent" subtitle={p2pAllowed ? "HTTPS default · P2P & seeding opt-in (verified-first)" : "HTTPS / Offline inspect · P2P requires confined All modes"} open={open} onToggle={() => setOpen((v) => !v)}>
+      <div className="space-y-3 text-[12px]">
         {status && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <StatusPill tone={status.posture.sandboxEnforced ? "green" : "amber"}>{status.posture.sandboxEnforced ? `Confined (${status.posture.sandboxMode})` : `P2P Disabled Fail-Closed (${status.posture.sandboxMode})`}</StatusPill>
-            <StatusPill tone="neutral">{status.capabilities.engineName} {status.capabilities.engineVersion} · No-Upload DL</StatusPill>
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <StatusPill tone={status.posture.sandboxEnforced ? "green" : "amber"}>{status.posture.sandboxEnforced ? `Confined (${status.posture.sandboxMode})` : `P2P Disabled Fail-Closed (${status.posture.sandboxMode})`}</StatusPill>
+              <StatusPill tone="neutral">{status.capabilities.engineName} {status.capabilities.engineVersion} · No-Upload DL · Hybrid v1+v2</StatusPill>
+            </div>
+            {live.some((t) => t.phase === "downloading" || t.phase === "seeding") && (
+              <button type="button" onClick={() => stopAll()} className="cloak-btn-secondary text-err">Stop All</button>
+            )}
           </div>
         )}
-        <p className="text-[11.5px] text-sec">{status?.posture.detail ?? "HTTPS remains default. Public P2P downloads require All modes, expose your IP to peers/trackers, disable model-payload upload until full SHA-256 verification, and keep sharing off by default (1 MiB/s cap, paused on battery/thermals/foreground work)."}</p>
-        <div className="flex gap-1.5">
-          <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Local .torrent file path or magnet: URI (100% offline, zero sockets)…" className="cloak-input font-mono-cloak min-w-0 flex-1" />
+        <p className="text-[11.5px] text-sec">{status?.posture.detail ?? "OpenFace + ModelTorrent unified behind one confined worker. HTTPS stays default; P2P downloads and seeding require All modes, disclose IP exposure, disable upload until full SHA-256 passes, and cap seeding at 1 MiB/s."}</p>
+        <div className="space-y-2 border-t border-hairline pt-2.5">
+          <div className="flex flex-wrap gap-1.5">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search OpenFace models (Qwen, Whisper, BGE)…" className="cloak-input min-w-0 flex-1" />
+            <select value={health} onChange={(e) => setHealth(e.target.value)} className="cloak-input w-28">
+              <option value="all">All health</option><option value="endangered">Endangered</option><option value="vulnerable">Vulnerable</option>
+            </select>
+            <label className="inline-flex items-center gap-1 text-[11.5px] text-sec"><input type="checkbox" checked={safeOnly} onChange={(e) => setSafeOnly(e.target.checked)} />Safe only</label>
+            <button type="button" disabled={browsing || !httpsAllowed} onClick={runBrowse} className="cloak-btn-secondary shrink-0">{browsing ? "Loading…" : "Browse OpenFace"}</button>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-muted">Mirror:</span>
+            <input value={mirrorUrl} onChange={(e) => setMirrorUrl(e.target.value)} className="cloak-input font-mono-cloak text-[11px] min-w-0 flex-1" />
+          </div>
+          {browse && (
+            <div className="space-y-1.5">
+              {browse.stats && <p className="text-[11px] text-muted">Swarm: {browse.stats.verified_repos} verified repos · {browse.stats.active_swarm_seeders} active seeders · {browse.stats.endangered_count} endangered</p>}
+              {browse.items.slice(0, 8).map((item) => (
+                <SubtlePanel key={`${item.repoType}:${item.repoId}`} className="p-2.5 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="font-semibold truncate">{item.repoId}</span>
+                      <span className="text-[11px] tabular-nums text-muted">{formatBytes(item.totalSizeBytes)}</span>
+                      <StatusPill tone={item.health === "endangered" ? "amber" : "green"}>{item.health}</StatusPill>
+                      {item.pickleWarningFiles.length > 0 && <StatusPill tone="amber">Caution: Pickle</StatusPill>}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button type="button" disabled={!httpsAllowed} onClick={() => startDl(item, false)} className="cloak-btn-secondary text-[11px]">HTTPS</button>
+                      <button type="button" disabled={!p2pAllowed} onClick={() => startDl(item, true)} className="cloak-btn-secondary text-[11px]" title={p2pAllowed ? "Join confined verified-first swarm (0 B upload until SHA-256)" : "Requires All modes + OS worker confinement"}>P2P</button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-muted">License: {item.license ?? "missing"} ({item.seedingEligible ? "seed-eligible" : "download-only"}) · Seeders: {item.seederCount} · OpenFace Witnesses: {item.locallyVerifiedWitnesses} verified</p>
+                </SubtlePanel>
+              ))}
+              <p className="text-[11px] text-muted">{browse.note}</p>
+            </div>
+          )}
+        </div>
+        {live.length > 0 && (
+          <div className="space-y-1 border-t border-hairline pt-2">
+            <p className="font-semibold text-[11.5px]">Active Downloads & Seeding</p>
+            {live.map((t) => (
+              <SubtlePanel key={t.id} className="p-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span><strong>{t.repoId}</strong> ({t.kind}) · {t.phase} · ↓{formatBytes(t.downloadedBytes)} ↑{formatBytes(t.uploadedBytes)} · {t.livePeers} peer(s)</span>
+                {(t.phase === "downloading" || t.phase === "seeding") && <button type="button" onClick={() => stopAll(t.id)} className="cloak-btn-secondary text-[11px]">Stop</button>}
+              </SubtlePanel>
+            ))}
+          </div>
+        )}
+        {installs.length > 0 && (
+          <div className="space-y-1 border-t border-hairline pt-2">
+            <p className="font-semibold text-[11.5px]">Verified Local Bundles (Opt-In Seeding)</p>
+            {installs.map((inst) => (
+              <SubtlePanel key={inst.installId} className="p-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-mono-cloak truncate">{inst.installId} · {formatBytes(inst.totalBytes)}</span>
+                <button type="button" disabled={!p2pAllowed} onClick={() => startSeed(inst.installId)} className="cloak-btn-secondary text-[11px]">Seed (1 MiB/s)</button>
+              </SubtlePanel>
+            ))}
+          </div>
+        )}
+        {msg && <p className="text-[11.5px] text-ok">{msg}</p>}
+        {err && <p role="alert" className="text-[11.5px] text-err">{err}</p>}
+        <div className="flex gap-1.5 border-t border-hairline pt-2.5">
+          <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Local .torrent (v1 or OpenFace hybrid v2) or magnet: URI (100% offline, zero sockets)…" className="cloak-input font-mono-cloak min-w-0 flex-1" />
           <button type="button" disabled={!input.trim()} onClick={inspect} className="cloak-btn-secondary shrink-0">Inspect</button>
         </div>
-        {err && <p role="alert" className="text-[11.5px] text-err">{err}</p>}
         {result && (
           <SubtlePanel className="p-2.5 space-y-1 text-[11.5px]">
             {result.torrent ? (
               <>
-                <p className="font-semibold">{result.torrent.name} · {result.torrent.fileCount} file(s) · {result.torrent.totalBytesDecimal} B · Inspect Only</p>
+                <p className="font-semibold">{result.torrent.name} · {result.torrent.fileCount} file(s) · {result.torrent.totalBytesDecimal} B · {result.torrent.isHybridV2 ? "Hybrid v1+v2" : "v1"} · Inspect Only</p>
                 <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v1: {result.torrent.infohashV1}</p>
-                <p className="font-mono-cloak text-[11px] text-muted break-all">raw_info_sha256: {result.torrent.rawInfoSha256}</p>
+                {result.torrent.infohashV2 && <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v2: {result.torrent.infohashV2}</p>}
+                {result.torrent.pickleWarningFiles && result.torrent.pickleWarningFiles.length > 0 && <p className="text-[11px] text-warn">Caution: pickle files ({result.torrent.pickleWarningFiles.join(", ")})</p>}
               </>
             ) : result.magnet ? (
               <>
-                <p className="font-semibold">{result.magnet.displayName ?? "Magnet URI"} · Inspect Only</p>
+                <p className="font-semibold">{result.magnet.displayName ?? "Magnet URI"} · {result.magnet.isHybridV2 ? "OpenFace Hybrid v1+v2" : "v1"} · Inspect Only</p>
                 <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v1: {result.magnet.infohashV1}</p>
+                {result.magnet.infohashV2 && <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v2: {result.magnet.infohashV2}</p>}
                 <p className="text-[11px] text-sec">{result.magnet.note}</p>
               </>
             ) : null}
           </SubtlePanel>
         )}
         <div className="flex flex-wrap gap-3 text-[11px] font-mono-cloak text-muted">
-          <a href="https://github.com/ikatson/rqbit" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/ikatson/rqbit</a>
+          <a href="https://openface.co" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://openface.co</a>
+          <a href="https://github.com/openface-ai/openface" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/openface-ai/openface</a>
           <a href="https://github.com/TheFreeIntelligenceCompany/modeltorrent" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/TheFreeIntelligenceCompany/modeltorrent</a>
+          <a href="https://github.com/ikatson/rqbit" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/ikatson/rqbit</a>
         </div>
       </div>
     </Disclosure>

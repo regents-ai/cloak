@@ -987,7 +987,7 @@ mod tests {
 
         let origin_seeder = RqbitTransport::start_session(TransferSessionSpec {
             mode: TransferMode::ReadOnlySeed, torrent_bytes: torrent.clone(), target_dir: origin_seed_dir.path().to_path_buf(),
-            initial_peers: vec![], approved_trackers: vec![], upload_limit_bps: None, download_limit_bps: None,
+            initial_peers: vec![], approved_trackers: vec![], allow_dht: false, upload_limit_bps: None, download_limit_bps: None,
             seed_listen_addr: Some((Ipv4Addr::LOCALHOST, 0).into()), allow_loopback_peers_for_test: true,
         }).await.unwrap();
         for _ in 0..80 { if origin_seeder.stats().finished { break; } tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
@@ -1002,7 +1002,7 @@ mod tests {
         // Step 1: Verified-first download into coordinator-allocated private staging (`disable_upload: true`).
         let dl = RqbitTransport::start_session(TransferSessionSpec {
             mode: TransferMode::DownloadNoUpload, torrent_bytes: torrent.clone(), target_dir: job.staging_dir.clone(),
-            initial_peers: vec![origin_addr], approved_trackers: vec![], upload_limit_bps: None, download_limit_bps: None,
+            initial_peers: vec![origin_addr], approved_trackers: vec![], allow_dht: false, upload_limit_bps: None, download_limit_bps: None,
             seed_listen_addr: None, allow_loopback_peers_for_test: true,
         }).await.unwrap();
         let dl_stats = dl.wait_until_completed(std::time::Duration::from_secs(20)).await.unwrap();
@@ -1027,14 +1027,14 @@ mod tests {
         assert_eq!(share.state, SharingState::Active);
         let peer_seeder = RqbitTransport::start_session(TransferSessionSpec {
             mode: TransferMode::ReadOnlySeed, torrent_bytes: fs::read(&inst.metainfo_path).unwrap(), target_dir: inst.payload_dir.clone(),
-            initial_peers: vec![], approved_trackers: vec![], upload_limit_bps: Some(share.upload_cap_bps as u32), download_limit_bps: None,
+            initial_peers: vec![], approved_trackers: vec![], allow_dht: false, upload_limit_bps: Some(share.upload_cap_bps as u32), download_limit_bps: None,
             seed_listen_addr: Some((Ipv4Addr::LOCALHOST, 0).into()), allow_loopback_peers_for_test: true,
         }).await.unwrap();
         for _ in 0..80 { if peer_seeder.stats().finished { break; } tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
         let peer2_dir = tempfile::tempdir().unwrap();
         let peer2 = RqbitTransport::start_session(TransferSessionSpec {
             mode: TransferMode::DownloadNoUpload, torrent_bytes: torrent, target_dir: peer2_dir.path().to_path_buf(),
-            initial_peers: vec![peer_seeder.listen_addr().unwrap()], approved_trackers: vec![], upload_limit_bps: None, download_limit_bps: None,
+            initial_peers: vec![peer_seeder.listen_addr().unwrap()], approved_trackers: vec![], allow_dht: false, upload_limit_bps: None, download_limit_bps: None,
             seed_listen_addr: None, allow_loopback_peers_for_test: true,
         }).await.unwrap();
         let p2_stats = peer2.wait_until_completed(std::time::Duration::from_secs(20)).await.unwrap();

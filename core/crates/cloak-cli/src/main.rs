@@ -206,8 +206,28 @@ enum ModelsAction {
     Overrides { #[arg(long)] path: Option<PathBuf>, #[arg(long)] json: bool },
     /// Show OS worker confinement posture, verified-first engine capabilities, and distribution coordinator state.
     ShareStatus { #[arg(long)] data_dir: Option<PathBuf>, #[arg(long)] json: bool },
-    /// Offline-only inspection of a local .torrent file or magnet: URI (zero P2P sockets).
+    /// Offline-only inspection of a local .torrent file (v1 or OpenFace hybrid v1+v2) or magnet: URI (zero P2P sockets).
     InspectTorrent { input: String, #[arg(long)] json: bool },
+    /// Search and locally audit OpenFace catalog entries (Ed25519 witness verify, pickle audit, SPDX rights).
+    OpenfaceSearch {
+        #[arg(default_value = "")] query: String,
+        #[arg(long)] health: Option<String>,
+        #[arg(long)] mirror: Option<String>,
+        #[arg(long)] max_gb: Option<u64>,
+        #[arg(long)] safe_only: bool,
+        #[arg(long, default_value_t = 15)] limit: u32,
+        #[arg(long)] config: Option<PathBuf>,
+        #[arg(long)] json: bool,
+    },
+    /// Pack a local verified model directory into an OpenFace canonical Hybrid v1+v2 + ModelTorrent bundle.
+    SharePack {
+        source_dir: PathBuf,
+        #[arg(long)] repo_id: String,
+        #[arg(long)] revision: String,
+        #[arg(long)] license: String,
+        #[arg(long)] data_dir: Option<PathBuf>,
+        #[arg(long)] json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -982,15 +1002,13 @@ fn run_models(action: ModelsAction) -> CliRes {
         }
         ModelsAction::ShareStatus { data_dir, json } => {
             let dir = data_dir.unwrap_or_else(storage::default_data_dir);
-            let coord = cloak_model_share::ModelDistributionCoordinator::open(&dir).ctx("cloak models share-status")?;
-            let posture = cloak_model_share::probe_worker_sandbox_posture();
-            let caps = cloak_model_share::RqbitTransport::capabilities();
-            let doc = json!({ "posture": posture, "capabilities": caps, "coordinator": coord.journal });
-            Ok(emit_json_or(json, &doc, |_| {
+            let snap = cloak_model_share::runtime::global_share_runtime().snapshot(&dir).map_err(CliErr::fail)?;
+            Ok(emit_json_or(json, &snap, |s| {
                 println!(
-                    "Model Sharing Posture: {} (enforced={}) · {} {} (disable-upload={})\nPolicy epoch: {} · Installs: {} · Active shares: {}",
-                    posture.sandbox_mode, posture.sandbox_enforced, caps.engine_name, caps.engine_version,
-                    caps.disable_upload_compiled, coord.journal.policy_epoch, coord.journal.installs.len(), coord.journal.shares.len()
+                    "Model Sharing Posture: {} (enforced={}) · {} {} (disable-upload={}, hybrid-v2={})\nPolicy epoch: {} · Installs: {} · Live transfers: {}",
+                    s.posture.sandbox_mode, s.posture.sandbox_enforced, s.capabilities.engine_name, s.capabilities.engine_version,
+                    s.capabilities.disable_upload_compiled, s.capabilities.hybrid_v1_v2_interop, s.coordinator.policy_epoch,
+                    s.coordinator.installs.len(), s.live_transfers.len()
                 );
             }))
         }
@@ -998,12 +1016,38 @@ fn run_models(action: ModelsAction) -> CliRes {
             let trimmed = input.trim();
             if trimmed.starts_with("magnet:") {
                 let mag = cloak_model_share::inspect_magnet_uri(trimmed, &[]).ctx("cloak models inspect-torrent")?;
-                Ok(emit_json_or(json, &mag, |m| println!("Magnet infohash_v1={} badge={:?} trackers={}", m.infohash_v1, m.trust_badge, m.tracker_hints.len())))
+                Ok(emit_json_or(json, &mag, |m| println!("Magnet infohash_v1={} infohash_v2={:?} badge={:?} trackers={}", m.infohash_v1, m.infohash_v2, m.trust_badge, m.tracker_hints.len())))
             } else {
                 let bytes = fs::read(PathBuf::from(trimmed)).ctx("cloak models inspect-torrent")?;
                 let tor = cloak_model_share::inspect_local_torrent_bytes(&bytes, &[]).ctx("cloak models inspect-torrent")?;
-                Ok(emit_json_or(json, &tor, |t| println!("Torrent '{}' infohash_v1={} files={} bytes={} badge={:?} installPermitted={}", t.name, t.infohash_v1, t.file_count, t.total_bytes_decimal, t.trust_badge, t.install_permitted)))
+                Ok(emit_json_or(json, &tor, |t| println!("Torrent '{}' infohash_v1={} hybrid_v2={} files={} bytes={} badge={:?} installPermitted={}", t.name, t.infohash_v1, t.is_hybrid_v2, t.file_count, t.total_bytes_decimal, t.trust_badge, t.install_permitted)))
             }
+        }
+        ModelsAction::OpenfaceSearch { query, health, mirror, max_gb, safe_only, limit, config, json } => {
+            let cfg = CloakConfig::load_or_default(&config.unwrap_or_else(CloakConfig::default_path));
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ctx("cloak models openface-search")?;
+            let q = cloak_model_share::openface::OpenFaceBrowseQuery {
+                mirror_url: mirror, query, repo_type: Some("model".into()), health,
+                sort_by: Some("seeders_desc".into()), limit: Some(limit), offset: None,
+                max_size_bytes: max_gb.map(|g| g.saturating_mul(1_000_000_000)), safe_only,
+            };
+            let res = rt.block_on(cloak_model_share::openface::fetch_openface_browse(&q, cfg.security_profile(), cfg.offline_session_enforced))
+                .ctx("cloak models openface-search")?;
+            Ok(emit_json_or(json, &res, |r| {
+                println!("OpenFace mirror {} ({} verified matches):", r.mirror_url, r.total);
+                for it in &r.items {
+                    println!("  {:<38} {:>6.2} GB  {:<10} seeders={} witnesses={} seed_ok={} pickle={}",
+                        it.repo_id, it.total_size_bytes as f64 / 1e9, it.health, it.seeder_count,
+                        it.locally_verified_witnesses, it.seeding_eligible, it.pickle_warning_files.len());
+                }
+            }))
+        }
+        ModelsAction::SharePack { source_dir, repo_id, revision, license, data_dir, json } => {
+            let dir = data_dir.unwrap_or_else(storage::default_data_dir);
+            let inst = cloak_model_share::runtime::global_share_runtime()
+                .pack_local_dir_for_sharing(&dir, &source_dir, &repo_id, &revision, &license)
+                .map_err(CliErr::fail)?;
+            Ok(emit_json_or(json, &inst, |i| println!("Packed & committed install {} ({} files, {} B) ready for opt-in seeding.", i.install_id, i.files.len(), i.total_bytes)))
         }
     }
 }
