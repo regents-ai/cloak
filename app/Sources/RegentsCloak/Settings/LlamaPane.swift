@@ -529,15 +529,18 @@ private struct UnfilteredAdapterSection: View {
                 settings.unfilteredLocal = on; if on, download.state != .installed, !download.isUnderWay { download.start() }
             }))
             if settings.unfilteredLocal && download.state != .installed {
-                HStack(spacing: 8) {
-                    if download.isUnderWay {
-                        ProgressView(value: Double(download.done), total: Double(max(download.total, 1))).controlSize(.small).accessibilityLabel("Download")
-                        Text("\(DownloadSection.status(download.state)) \(DownloadSection.text(download.done)) of \(size)").font(.callout).foregroundStyle(.secondary).monospacedDigit()
-                        Spacer(); Button("Pause") { download.pause() }.controlSize(.small)
-                    } else {
-                        Text(DownloadSection.note(download) ?? "Adapter download required (\(size)).").font(.callout).foregroundStyle(.secondary)
-                        Spacer(); Button(download.done > 0 ? "Continue" : "Download") { download.start() }.controlSize(.small).disabled(download.blocked != nil)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        if download.isUnderWay {
+                            ProgressView(value: Double(download.done), total: Double(max(download.total, 1))).controlSize(.small).accessibilityLabel("Download")
+                            Text("\(DownloadSection.status(download.state)) \(DownloadSection.text(download.done)) of \(size)").font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                            Spacer(); Button("Pause") { download.pause() }.controlSize(.small)
+                        } else {
+                            Text(DownloadSection.note(download) ?? "Adapter download required (\(size)).").font(.callout).foregroundStyle(.secondary)
+                            Spacer(); Button(download.done > 0 ? "Continue" : "Download") { download.start() }.controlSize(.small).disabled(download.blocked != nil)
+                        }
                     }
+                    DownloadSourceLink(url: adapter.file.url)
                 }
             }
         } header: { Text("Behavior") } footer: {

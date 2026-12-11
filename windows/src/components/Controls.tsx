@@ -68,7 +68,7 @@ export function CopySnippet({ value, label, onCopied, multiline = false, autoFoc
 }
 
 export const StatusPill = ({ tone, icon, title, children }: { tone: keyof typeof PILL_CLASS; icon?: ReactNode; title?: string; children: ReactNode }) => (
-  <span title={title ?? (typeof children === "string" || typeof children === "number" ? String(children) : undefined)} className={`inline-flex max-w-[min(100%,240px)] min-w-0 shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight ${PILL_CLASS[tone]}`}>{icon && <span className="shrink-0">{icon}</span>}<span className="truncate">{children}</span></span>
+  <span title={title ?? (typeof children === "string" || typeof children === "number" ? String(children) : undefined)} className={`inline-flex max-w-[min(100%,240px)] min-w-0 shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[0.71875rem] font-semibold leading-tight ${PILL_CLASS[tone]}`}>{icon && <span className="shrink-0">{icon}</span>}<span className="truncate">{children}</span></span>
 );
 
 export function Modal({ open, title, subtitle, onClose, children, footer, maxWidth = "max-w-lg", id, hideHeader = false, bodyClassName, variant = "modal", titleIcon, headerActions, closeLabel = "Close dialog" }: {

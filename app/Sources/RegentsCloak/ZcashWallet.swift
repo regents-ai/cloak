@@ -28,6 +28,14 @@ final class ZcashWallet {
     @ObservationIgnored private var activeTask: Task<Void, Never>?; @ObservationIgnored private var activeTaskID: UUID?
     @ObservationIgnored private var activeSendCancel: (() -> Void)?
     private static let directOptInKey = "zcashWalletAllowDirectWithoutTor", customEndpointPrefix = "zcashWalletCustomEndpoint."
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    @ObservationIgnored private var breakUITransportOverride: ShieldedWalletTransportDecision?; @ObservationIgnored private var breakUIEndpointOverride: ShieldedWalletEndpoint?; @ObservationIgnored private var breakUIHasHelperOverride: Bool?
+    init(breakUIFixture: Bool) { _ = breakUIFixture }
+    func applyBreakUIFixture(hasWallet: Bool, state: State, opened: ZcashWalletOpened?, balances: ZcashBalances?, syncState: ZcashSyncState?, receiveAddress: ZcashReceiveAddress?, history: [ZcashHistoryItem], pendingTxids: [String] = [], transport: ShieldedWalletTransportDecision = .torRequired, endpoint: ShieldedWalletEndpoint? = nil, torBootstrapping: Bool = false, proving: Bool = false, hasHelper: Bool = true, lastError: String? = nil, lastBroadcastNotice: String? = nil) {
+        self.hasWallet = hasWallet; self.state = state; self.opened = opened; self.balances = balances; self.syncState = syncState; self.receiveAddress = receiveAddress; self.history = history; self.pendingTxids = pendingTxids
+        breakUITransportOverride = transport; breakUIEndpointOverride = endpoint; self.torBootstrapping = torBootstrapping; self.proving = proving; breakUIHasHelperOverride = hasHelper; self.lastError = lastError; self.lastBroadcastNotice = lastBroadcastNotice
+    }
+    #endif
     private init() { refreshLocalPresence() }
     var securityProfile: SecurityProfile { AppSettings.standard.securityProfile }
     var isTorLocked: Bool { securityProfile == .anonCloud }
@@ -35,13 +43,23 @@ final class ZcashWallet {
         get { access(keyPath: \.allowDirectWithoutTor); return UserDefaults.standard.bool(forKey: Self.directOptInKey) }
         set { withMutation(keyPath: \.allowDirectWithoutTor) { UserDefaults.standard.set(newValue, forKey: Self.directOptInKey) }; invalidateRouteAndLock() }
     }
-    var transportDecision: ShieldedWalletTransportDecision { ShieldedWalletTransportPolicy.decide(profile: securityProfile, allowDirectWithoutTor: allowDirectWithoutTor) }
+    var transportDecision: ShieldedWalletTransportDecision {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        if let ov = breakUITransportOverride { return ov }
+        #endif
+        return ShieldedWalletTransportPolicy.decide(profile: securityProfile, allowDirectWithoutTor: allowDirectWithoutTor)
+    }
     var online: Bool { transportDecision != .offline }
     var customEndpointText: String {
         get { access(keyPath: \.customEndpointText); return UserDefaults.standard.string(forKey: Self.customEndpointPrefix + network.rawValue) ?? "" }
         set { withMutation(keyPath: \.customEndpointText) { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.customEndpointPrefix + network.rawValue) }; invalidateRouteAndLock() }
     }
-    var activeEndpoint: ShieldedWalletEndpoint? { let c = customEndpointText.trimmingCharacters(in: .whitespacesAndNewlines); return c.isEmpty ? network.defaultEndpoint : Self.parseEndpoint(c) }
+    var activeEndpoint: ShieldedWalletEndpoint? {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        if let ov = breakUIEndpointOverride { return ov }
+        #endif
+        let c = customEndpointText.trimmingCharacters(in: .whitespacesAndNewlines); return c.isEmpty ? network.defaultEndpoint : Self.parseEndpoint(c)
+    }
     static func parseEndpoint(_ raw: String) -> ShieldedWalletEndpoint? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
         guard let idx = s.lastIndex(of: ":") else { return nil }
@@ -78,7 +96,12 @@ final class ZcashWallet {
         switch transportDecision { case .offline: .offline; case .directClearnetOptIn: .direct; case .torRequired: .torUnixSocket(path: try await ensureTor().socketPath) }
     }
     func installRuntimePack() async { lastError = nil; busy = true; defer { busy = false }; do { try await Launch.supervisor.runtimePacks.ensureInstalled(.zcash, transport: try await runtimePackTransport()) } catch { lastError = error.localizedDescription } }
-    var hasLocalHelperBinary: Bool { (try? resolvedHelperBinary()) != nil }
+    var hasLocalHelperBinary: Bool {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        if let ov = breakUIHasHelperOverride { return ov }
+        #endif
+        return (try? resolvedHelperBinary()) != nil
+    }
     func clearBroadcastNotice() { lastBroadcastNotice = nil }
     func generateFreshReceiveAddress() async {
         guard let eng = engine else { return }; lastError = nil
@@ -301,7 +324,7 @@ final class ZcashWallet {
         guard let record = try vault.readSeed(network: network) else { throw ZcashWalletError.noWallet }; return record
     }
     func exportRecovery(passphrase: String) async throws -> ZcashRecoveryExport {
-        guard passphrase.count >= 12 else { throw ZcashWalletError.worker(code: "weak-passphrase", message: "Use a recovery passphrase of at least 12 characters.") }
+        guard passphrase.trimmingCharacters(in: .whitespacesAndNewlines).count >= 12 else { throw ZcashWalletError.worker(code: "weak-passphrase", message: "Use a recovery passphrase of at least 12 non-whitespace characters.") }
         try await authenticateOwner(reason: "export an encrypted Zcash recovery backup"); return try await startEngine(online: false).exportRecovery(passphrase: passphrase)
     }
     func forgetWallet() {

@@ -33,7 +33,8 @@ public enum ZcashZatoshis {
     }
     public static func format(_ zatoshis: UInt64, includeSymbol: Bool = true) -> String {
         var frac = String(format: "%08llu", zatoshis % perZec); while frac.count > 2 && frac.last == "0" { frac.removeLast() }
-        let core = "\(zatoshis / perZec).\(frac)"; return includeSymbol ? "\(core) ZEC" : core
+        let whole = (zatoshis / perZec).formatted(.number.grouping(.automatic)), dec = Locale.current.decimalSeparator ?? "."
+        let core = "\(whole)\(dec)\(frac)"; return includeSymbol ? "\(core) ZEC" : core
     }
     public static func exactTotal(amount: UInt64, fee: UInt64) -> UInt64? { let (sum, ov) = amount.addingReportingOverflow(fee); return ov ? nil : sum }
 }

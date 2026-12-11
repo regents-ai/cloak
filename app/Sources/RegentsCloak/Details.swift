@@ -96,6 +96,7 @@ struct DetailsView: View {
                                 }
                             }
                             Text(pack.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            DownloadSourceLink(url: pack.archiveURL)
                         }
                         Spacer(minLength: 8); runtimePackAction(pack: pack, state: packState)
                     }
@@ -139,10 +140,14 @@ struct DetailsView: View {
                 .disabled(vmRunning)
                 .tip(vmRunning ? "Stop Cloak before removing the Linux sandbox runtime." : "Remove downloaded runtime pack from disk.")
         case .stalePin:
+            let offline = AppSettings.standard.securityProfile == .localOnly
             Button("Update \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") { supervisor.runtimePacks.startDownload(pack.id) }
-                .buttonStyle(.cloakProminent).controlSize(.small)
+                .buttonStyle(.cloakProminent).controlSize(.small).disabled(offline)
+                .tip(offline ? "Switch Connections out of Local only to update runtime packs." : "Download verified update from GitHub.")
         case .notInstalled, .failed:
-            Button("Download \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") { supervisor.runtimePacks.startDownload(pack.id) }.controlSize(.small)
+            let offline = AppSettings.standard.securityProfile == .localOnly
+            Button("Download \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") { supervisor.runtimePacks.startDownload(pack.id) }.controlSize(.small).disabled(offline)
+                .tip(offline ? "Switch Connections out of Local only to download runtime packs." : "Download verified runtime pack from GitHub.")
         case .downloading, .extracting:
             Button("Cancel") { supervisor.runtimePacks.cancel(pack.id) }.controlSize(.small)
         }

@@ -184,8 +184,39 @@ final class BreakUIStore {
 
     @ObservationIgnored private var cloudCacheKey: BreakUIDatasetMode?
     @ObservationIgnored private var cachedOrbio: OrbioMode?; @ObservationIgnored private var cachedOG: OpenGradientMode?
-    @ObservationIgnored private var cachedSurplus: SurplusMode?; @ObservationIgnored private var cachedVenice: VeniceMode?; @ObservationIgnored private var cachedArc: ArcMode?
-    private func syncCloudCache() { if cloudCacheKey != mode { cloudCacheKey = mode; cachedOrbio = nil; cachedOG = nil; cachedSurplus = nil; cachedVenice = nil; cachedArc = nil } }
+    @ObservationIgnored private var cachedSurplus: SurplusMode?; @ObservationIgnored private var cachedVenice: VeniceMode?; @ObservationIgnored private var cachedArc: ArcMode?; @ObservationIgnored private var cachedZcash: ZcashWallet?
+    private func syncCloudCache() { if cloudCacheKey != mode { cloudCacheKey = mode; cachedOrbio = nil; cachedOG = nil; cachedSurplus = nil; cachedVenice = nil; cachedArc = nil; cachedZcash = nil } }
+
+    fileprivate static func decodeZ<T: Decodable>(_ type: T.Type, _ dict: [String: Any]) -> T { try! JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: dict)) }
+
+    var zcashWallet: ZcashWallet? {
+        syncCloudCache(); guard mode != .off else { return nil }; if let c = cachedZcash { return c }
+        let w = ZcashWallet(breakUIFixture: true)
+        let demoUA = "utest1q9w8e7r6t5y4u3i2o1p0a9s8d7f6g5h4j3k2l1z0x9c8v7b6n5m4q3w2e1r0t9y8u7i6o5p4a3s2d1f0g9h8j7k6l5z4x3c2v1b0n9m8q7w6e5r4t3y2u1i0o9p8a7s6d5f4g3h2j"
+        let worstUA = "utest1qyq9x2k3m4n5p6q7r8s9t0u2v3w4x5y6z7a8c9d0e2f3g4h5j6k7m8n9p0q2r3s4t5u6v7w8x9y0z2a3c4d5e6f7g8h9j0k2m3n4p5q6r7s8t9u0v2w3x4y5z6a7c8d9e0f2g3h4j5k6m7n8p9q0r2s3t4u5v6w7x8y9z0a2c3d4e5f6g7h8j9k0m2n3p4q5r6s7t8u9v0w2x3y4z5a6c7"
+        let worstEp = ShieldedWalletEndpoint(host: "lightwalletd-archive-eu-central-01.northwind-industries-holdings.example.com", port: 9067)
+        let mkTx: (Int, String, String, UInt64, UInt64?, UInt64?, String?, String?) -> ZcashHistoryItem = { i, dir, st, zats, fee, h, pool, memo in
+            var d: [String: Any] = ["id": "ztx-\(i)", "txid": String(format: "%064x", i + 0x9f8e7d6c5b4a), "direction": dir, "status": st, "amountZatoshis": zats]
+            if let fee { d["feeZatoshis"] = fee }; if let h { d["height"] = h }; if let pool { d["pool"] = pool }; if let memo { d["memoUntrusted"] = memo }
+            return Self.decodeZ(ZcashHistoryItem.self, d)
+        }
+        switch mode {
+        case .off: return nil
+        case .empty: w.applyBreakUIFixture(hasWallet: false, state: .locked, opened: nil, balances: nil, syncState: nil, receiveAddress: nil, history: [], transport: .torRequired, hasHelper: false)
+        case .one:
+            let pTx = ["9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f"]
+            w.applyBreakUIFixture(hasWallet: true, state: .outcomeUnknown(txids: pTx), opened: Self.decodeZ(ZcashWalletOpened.self, ["walletId": "w-1", "network": "testnet", "unifiedAddress": demoUA, "birthdayHeight": 0, "useQsk": true, "pendingTxids": pTx]), balances: Self.decodeZ(ZcashBalances.self, ["totalZatoshis": 1, "availableZatoshis": 1, "pendingZatoshis": 0, "lockedZatoshis": 0, "syncedHeight": 1, "chainTipHeight": 1]), syncState: Self.decodeZ(ZcashSyncState.self, ["status": "ready", "syncedHeight": 1, "chainTipHeight": 1]), receiveAddress: Self.decodeZ(ZcashReceiveAddress.self, ["unifiedAddress": demoUA, "shieldedOnly": true, "receivers": ["orchard"]]), history: [mkTx(1, "incoming", "confirmed", 1, 0, 1, "orchard", "Jo")], pendingTxids: pTx)
+        case .demo:
+            w.applyBreakUIFixture(hasWallet: true, state: .ready, opened: Self.decodeZ(ZcashWalletOpened.self, ["walletId": "w-d", "network": "testnet", "unifiedAddress": demoUA, "birthdayHeight": 2_845_000, "useQsk": true, "pendingTxids": [String]()]), balances: Self.decodeZ(ZcashBalances.self, ["totalZatoshis": 150_000_000, "availableZatoshis": 142_500_000, "pendingZatoshis": 7_500_000, "lockedZatoshis": 0, "syncedHeight": 2_899_420, "chainTipHeight": 2_900_000]), syncState: Self.decodeZ(ZcashSyncState.self, ["status": "ready", "syncedHeight": 2_899_420, "chainTipHeight": 2_900_000]), receiveAddress: Self.decodeZ(ZcashReceiveAddress.self, ["unifiedAddress": demoUA, "shieldedOnly": true, "receivers": ["orchard"]]), history: [mkTx(1, "incoming", "confirmed", 150_000_000, nil, 2_899_100, "orchard", "Testnet faucet grant"), mkTx(2, "outgoing", "confirmed", 7_500_000, 10_000, 2_899_410, "orchard", nil)])
+        case .worst, .huge:
+            let txids = (0..<(mode == .huge ? 25 : 8)).map { String(format: "%064x", 0xabc123000 + $0) }
+            let m1 = "<script>alert(1)</script> &amp; **bold** https://example.com/workspaces/acme/projects/q3-launch/docs/9f8e7d6c5b4a?tab=comments&filter=unresolved bartholomew.fitzgerald@northwind-industries-holdings.example.com Benachrichtigungseinstellungen Aleksandra Wiśniewska-Kowalczyk Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf"
+            var hist: [ZcashHistoryItem] = [mkTx(1, "incoming", "confirmed", 2_099_999_999_999_999, 15_000, 12_345_678, "orchard-nu7-ironwood", m1), mkTx(2, "outgoing", "pending_confirmation", 1, 10_000, nil, "orchard", "نور الهدى عبد الرحمن · Đặng Thị Ngọc Hân · 👩🏽‍💻 Priya · 🦊 Fox — Seán O'Brien-Ó Súilleabháin"), mkTx(3, "received", "unconfirmed_mempool_expiry_risk", 128_450_000_000, 10_000, 12_345_670, nil, "Aleksandra Wiśniewska-Kowalczyk — Senior Product Design Engineer, Platform Infra"), mkTx(4, "sent", "confirmed", 50_000_000, 10_000, 12_345_600, "orchard", "   \t  "), mkTx(5, "incoming", "confirmed", 42_500_000, 0, nil, nil, nil), mkTx(6, "outgoing", "expired", 100_000_000, 10_000, 12_345_500, "sapling", "Line one\nLine two\nLine three\nLine four\nLine five")]
+            if mode == .huge { for n in 7...1000 { hist.append(mkTx(n, n % 2 == 0 ? "incoming" : "outgoing", n % 5 == 0 ? "pending" : "confirmed", UInt64(n) * 100_000, 10_000, UInt64(12_345_000 + n), "orchard", nil)) } }
+            w.applyBreakUIFixture(hasWallet: true, state: .outcomeUnknown(txids: txids), opened: Self.decodeZ(ZcashWalletOpened.self, ["walletId": "w-w", "network": "testnet", "unifiedAddress": worstUA, "birthdayHeight": 12_345_678, "useQsk": true, "pendingTxids": txids]), balances: Self.decodeZ(ZcashBalances.self, ["totalZatoshis": UInt64(2_100_000_000_000_000), "availableZatoshis": UInt64(2_099_999_999_999_999), "pendingZatoshis": UInt64(1_234_567_812_345_678), "lockedZatoshis": UInt64(987_654_387_654_321), "syncedHeight": 12_345_678, "chainTipHeight": 12_890_000]), syncState: Self.decodeZ(ZcashSyncState.self, ["status": "syncing", "syncedHeight": 12_345_678, "chainTipHeight": 12_890_000]), receiveAddress: Self.decodeZ(ZcashReceiveAddress.self, ["unifiedAddress": worstUA, "shieldedOnly": true, "receivers": ["orchard", "sapling", "p2sh-shielded-compat-benachrichtigungseinstellungen"]]), history: hist, pendingTxids: txids, transport: .directClearnetOptIn, endpoint: worstEp, torBootstrapping: false, lastError: "gRPC stream failed against https://lightwalletd-archive-eu-central-01.northwind-industries-holdings.example.com:9067/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetTreeState (<script>alert(1)</script>) over Tor exit 185.220.101.42 — Benachrichtigungseinstellungen.", lastBroadcastNotice: "Broadcast submitted (1 tx). Awaiting shielded confirmations on lightwalletd-archive-eu-central-01.northwind-industries-holdings.example.com:9067.")
+        }
+        cachedZcash = w; return w
+    }
 
     var cloudUnifiedSummary: UnifiedBalanceSummary? {
         switch mode {
@@ -342,11 +373,11 @@ struct BreakUIToggleChrome: ViewModifier {
 @MainActor
 enum BreakUISnapshotRunner {
     private static func scrollBottom(_ v: NSView) { if let s = v as? NSScrollView, let d = s.documentView { d.scroll(NSPoint(x: 0, y: max(0, d.bounds.height - s.contentView.bounds.height))) }; for c in v.subviews { scrollBottom(c) } }
-    private static func snap<V: View>(_ name: String, _ out: URL, w: CGFloat, h: CGFloat, dir: LayoutDirection = .leftToRight, ts: DynamicTypeSize = .medium, scrollEnd: Bool = false, _ view: V) {
+    private static func snap<V: View>(_ name: String, _ out: URL, w: CGFloat, h: CGFloat, dir: LayoutDirection = .leftToRight, ts: DynamicTypeSize = .medium, scheme: ColorScheme = .dark, scrollEnd: Bool = false, _ view: V) {
         let prevDir = BreakUIStore.shared.direction; BreakUIStore.shared.direction = dir == .rightToLeft ? .rtl : .ltr; defer { BreakUIStore.shared.direction = prevDir }
-        let host = NSHostingView(rootView: view.environment(\.layoutDirection, dir).environment(\.dynamicTypeSize, ts).environment(\.colorScheme, .dark).frame(width: w, height: h).background(Color(nsColor: .windowBackgroundColor)))
+        let host = NSHostingView(rootView: view.environment(\.layoutDirection, dir).environment(\.dynamicTypeSize, ts).environment(\.colorScheme, scheme).frame(width: w, height: h).background(Color(nsColor: .windowBackgroundColor)))
         let win = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: w, height: h), styleMask: [.borderless], backing: .buffered, defer: false)
-        win.appearance = NSAppearance(named: .darkAqua); win.contentView = host; host.frame = NSRect(x: 0, y: 0, width: w, height: h)
+        win.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua); win.contentView = host; host.frame = NSRect(x: 0, y: 0, width: w, height: h)
         win.displayIfNeeded(); host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.08))
         if scrollEnd { scrollBottom(host); RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         host.layoutSubtreeIfNeeded()
@@ -357,6 +388,7 @@ enum BreakUISnapshotRunner {
         if AppDelegate.current == nil { AppDelegate.current = app }
         let out = URL(filePath: outDir); try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let s = BreakUIStore.shared, pm = s.mode, pd = s.direction; defer { s.mode = pm; s.direction = pd }
+        if CommandLine.arguments.contains("--only-zcash") { runZcashBreakUISnapshots(out: out, store: s); return }
         let chat = app.conversations, set = AppSettings.standard
         var conv = Conversation(turns: [Turn(original: "Audit Qwen3.8 quant fit with @benachrichtigungseinstellungen-aleksandra-wisniewska-kowalczyk", reworded: nil, answer: "Verified.")]); conv.llama = true
         chat.conversations.insert(conv, at: 0); chat.selection = conv.id; chat.kind = .llama
@@ -476,6 +508,44 @@ enum BreakUISnapshotRunner {
         snap("14_cloud_gallery_960", out, w: 960, h: 880, WalletsPane(wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: set, nearMode: chat.nearMode, supervisor: Launch.supervisor, download: app.download, showFunds: {}, showGeneral: {}, showStatus: {}, openCloudProvider: { _ in }, previewHoveredProvider: .venice, previewBypassTerms: true))
         snap("14_cloud_gallery_filtered_960", out, w: 960, h: 660, WalletsPane(wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: set, nearMode: chat.nearMode, supervisor: Launch.supervisor, download: app.download, showFunds: {}, showGeneral: {}, showStatus: {}, openCloudProvider: { _ in }, previewHoveredProvider: .near, previewSelectedTypes: [.verifiablyPrivate], previewBypassTerms: true))
         runCloudBreakUISnapshots(out: out, app: app, set: set, store: s)
+        runZcashBreakUISnapshots(out: out, store: s)
+    }
+
+    private static func runZcashBreakUISnapshots(out: URL, store s: BreakUIStore) {
+        let mkZ = { (w: ZcashWallet) in ZcashWalletView(previewWallet: w) }
+        s.mode = .demo; if let w = s.zcashWallet { snap("16_zcash_demo_680", out, w: 680, h: 1020, mkZ(w)) }
+        s.mode = .empty; if let w = s.zcashWallet { snap("16_zcash_empty_680", out, w: 680, h: 680, mkZ(w)); snap("16_zcash_empty_320", out, w: 320, h: 720, mkZ(w)) }
+        s.mode = .one; if let w = s.zcashWallet { snap("16_zcash_one_680", out, w: 680, h: 1080, mkZ(w)) }
+        s.mode = .worst
+        if let w = s.zcashWallet {
+            snap("16_zcash_worst_680", out, w: 680, h: 1420, mkZ(w)); snap("16_zcash_worst_320", out, w: 320, h: 1680, mkZ(w)); snap("16_zcash_worst_960", out, w: 960, h: 1320, mkZ(w))
+            snap("16_zcash_worst_xxl_680", out, w: 680, h: 1680, ts: .accessibility3, mkZ(w)); snap("16_zcash_worst_rtl_680", out, w: 680, h: 1420, dir: .rightToLeft, mkZ(w)); snap("16_zcash_worst_light_680", out, w: 680, h: 1420, scheme: .light, mkZ(w)); snap("16_zcash_worst_bottom_680", out, w: 680, h: 980, scrollEnd: true, mkZ(w))
+            let seed24 = "abstract accident acoustic addition daughter elephant exercise football hospital kangaroo language mountain neighbor remember shoulder squirrel strategy tomorrow umbrella universe vacation violence wireless zebra"
+            let created = BreakUIStore.decodeZ(ZcashCreatedWallet.self, ["walletId": "w-c", "mnemonic24": seed24, "unifiedAddress": w.opened?.unifiedAddress ?? "", "birthdayHeight": 12_345_678, "useQsk": true])
+            let rec = try! ZcashSeedRecord.normalized(phrase: seed24, metadata: ZcashRecoveryMetadata(network: .testnet, useQsk: true, birthdayHeight: 12_345_678))
+            let longMemo520 = String(repeating: "https://example.com/unbreakable-memo-segment-northwind-holdings-9f8e7d6c5b4a/", count: 7)
+            let prep = BreakUIStore.decodeZ(ZcashPreparedPayment.self, ["reviewId": "rev-w1", "recipient": w.opened?.unifiedAddress ?? "", "poolEffect": "Orchard shielded → Orchard shielded (zero transparent disclosure · NU7 Ironwood · Benachrichtigungseinstellungen)", "consensusBranchId": "0xc8e71055", "routeEpoch": "ep-1", "amountZatoshis": UInt64(2_099_999_999_990_000), "feeZatoshis": 10_000, "totalZatoshis": UInt64(2_100_000_000_000_000), "expiryHeight": 12_345_678, "memo": String(longMemo520.prefix(470)) + " نور الهدى <script>alert(1)</script>", "expectedConfirmations": 1])
+            let wProv = ZcashWallet(breakUIFixture: true); wProv.applyBreakUIFixture(hasWallet: true, state: .pendingOutgoing, opened: w.opened, balances: w.balances, syncState: w.syncState, receiveAddress: w.receiveAddress, history: [], transport: .directClearnetOptIn, proving: true)
+            snap("16_zcash_sheet_create_580", out, w: 580, h: 560, ZcashWalletView.breakUICreateSheet(wallet: w, created: created, answers: ["abstract", "wrong", "zebra"])); snap("16_zcash_sheet_create_xxl_580", out, w: 580, h: 680, ts: .accessibility3, ZcashWalletView.breakUICreateSheet(wallet: w, created: created, answers: ["abstract", "mountain", "zebra"]))
+            let wNoPack = ZcashWallet(breakUIFixture: true); wNoPack.applyBreakUIFixture(hasWallet: false, state: .locked, opened: nil, balances: nil, syncState: nil, receiveAddress: nil, history: [], transport: .torRequired, hasHelper: false)
+            let zPack = Manifest.RuntimePack(id: .zcash, title: "Zcash Shielded Wallet Runtime", summary: "Isolated Rust Zcash shielded wallet worker.", archiveURL: URL(string: "https://github.com/regents-ai/cloak/releases/download/v0.10.4/anon_funds_zcash-v0.10.4-arm64.tar.gz")!, archiveSize: 28_400_000, archiveSHA256: String(repeating: "a", count: 64), parts: [.zcashWallet])
+            snap("16_zcash_sheet_create_download_580", out, w: 580, h: 340, ZcashWalletView.breakUICreateSheet(wallet: wNoPack, pack: zPack, packState: .downloading(bytesDone: 16_200_000, totalBytes: 28_400_000)))
+            snap("16_zcash_sheet_create_ready_dl_580", out, w: 580, h: 340, ZcashWalletView.breakUICreateSheet(wallet: wNoPack, pack: zPack, packState: .notInstalled))
+            struct BreakTab: Hashable, Identifiable { let id: String }
+            snap("16_private_funds_header_960", out, w: 960, h: 240, VStack(spacing: 0) { HStack(spacing: 12) { Picker("Private Funds Wallet Rail", selection: .constant("EVM Shielded")) { Text("EVM Shielded").tag("EVM Shielded"); Text("Zcash (ZEC)").tag("Zcash (ZEC)") }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280); Spacer(); NetworkTrafficSigil() }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar); Divider(); SettingsSubTabBar(tabs: ["Overview", "Privacy Pools", "Pool & Notes", "Swap", "Fund AI"].map { BreakTab(id: $0) }, selection: .constant(BreakTab(id: "Overview")), title: \.id, showsTrafficSigil: false) })
+            snap("16_zcash_sheet_seed_560", out, w: 560, h: 480, ZcashWalletView.breakUISeedSheet(record: rec)); snap("16_zcash_sheet_seed_xxl_560", out, w: 560, h: 640, ts: .accessibility3, ZcashWalletView.breakUISeedSheet(record: rec))
+            snap("16_zcash_sheet_restore_520", out, w: 520, h: 440, ZcashWalletView.breakUIRestoreSheet(wallet: w, phrase: "one two three four five six seven eight nine ten eleven twelve", birthday: "12345678", error: ZcashWalletError.requires24WordSeed.localizedDescription))
+            snap("16_zcash_sheet_send_compose_540", out, w: 540, h: 460, ZcashWalletView.breakUISendSheet(wallet: w, recipient: w.opened?.unifiedAddress ?? "", amount: "20999999.99990000", memo: longMemo520))
+            snap("16_zcash_sheet_send_review_540", out, w: 540, h: 640, ZcashWalletView.breakUISendSheet(wallet: wProv, prepared: prep)); snap("16_zcash_sheet_send_review_xxl_540", out, w: 540, h: 720, ts: .accessibility3, ZcashWalletView.breakUISendSheet(wallet: wProv, prepared: prep))
+            snap("16_zcash_sheet_endpoint_500", out, w: 500, h: 380, ZcashWalletView.breakUIEndpointSheet(wallet: w)); snap("16_zcash_sheet_recovery_500", out, w: 500, h: 360, ZcashWalletView.breakUIRecoverySheet(wallet: w))
+            snap("16_zcash_sheet_guide_560", out, w: 560, h: 540, ZcashWalletView.breakUIGuideSheet()); snap("16_zcash_sheet_guide_xxl_560", out, w: 560, h: 640, ts: .accessibility3, ZcashWalletView.breakUIGuideSheet())
+        }
+        let wSync = ZcashWallet(breakUIFixture: true); wSync.applyBreakUIFixture(hasWallet: true, state: .synchronizing(height: 2_845_678, tip: 2_900_000), opened: s.zcashWallet?.opened, balances: s.zcashWallet?.balances, syncState: BreakUIStore.decodeZ(ZcashSyncState.self, ["status": "syncing", "syncedHeight": 2_845_678, "chainTipHeight": 2_900_000]), receiveAddress: s.zcashWallet?.receiveAddress, history: [], transport: .torRequired, torBootstrapping: true)
+        snap("16_zcash_syncing_320", out, w: 320, h: 620, mkZ(wSync))
+        let wLocked = ZcashWallet(breakUIFixture: true); wLocked.applyBreakUIFixture(hasWallet: true, state: .offline, opened: nil, balances: nil, syncState: nil, receiveAddress: nil, history: [], transport: .offline)
+        snap("16_zcash_locked_offline_560", out, w: 560, h: 520, mkZ(wLocked))
+        s.mode = .huge; let t0 = Date(); if let wH = s.zcashWallet { snap("16_zcash_1000_680", out, w: 680, h: 980, mkZ(wH)) }
+        try? "zcash_1000_ms=\(Int(Date().timeIntervalSince(t0) * 1000))\n".write(to: out.appending(path: "zcash_timings.txt"), atomically: true, encoding: .utf8)
     }
 
     private static func runCloudBreakUISnapshots(out: URL, app: AppDelegate, set: AppSettings, store s: BreakUIStore) {

@@ -53,6 +53,7 @@ private struct OfflineDatasetSection: View {
                             }
                         }
                         Text(dataset.subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        DownloadSourceLink(url: dataset.sourceURL)
                     }
                     Spacer(minLength: 8)
                     Button { NSWorkspace.shared.open(dataset.websiteURL) } label: { Label(dataset.sourceLabel, systemImage: "arrow.up.right.square") }.controlSize(.small)

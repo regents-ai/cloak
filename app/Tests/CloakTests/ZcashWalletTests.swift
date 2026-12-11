@@ -51,6 +51,7 @@ struct ZcashWalletTests {
         #expect(ZcashZatoshis.parse("1") == 100_000_000 && ZcashZatoshis.parse("0.00000001") == 1 && ZcashZatoshis.parse("12.34567890") == 1_234_567_890)
         #expect(ZcashZatoshis.parse("0.000000001") == nil && ZcashZatoshis.parse("-1.0") == nil)
         #expect(ZcashZatoshis.format(100_000_001) == "1.00000001 ZEC" && ZcashZatoshis.format(50_000_000) == "0.50 ZEC")
+        #expect(ZcashZatoshis.format(2_099_999_999_999_999).hasSuffix("99999999 ZEC") && ZcashZatoshis.format(2_099_999_999_999_999).count > 22)
         #expect(ZcashZatoshis.exactTotal(amount: 100, fee: 10_000) == 10_100 && ZcashZatoshis.exactTotal(amount: UInt64.max, fee: 1) == nil)
     }
     @Test("ZcashWalletEngine speaks canonical JSON-RPC, invokes beforeProving hook, and verifies SHA-256 pins")

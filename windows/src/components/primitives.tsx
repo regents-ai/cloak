@@ -140,7 +140,8 @@ export const KvList = ({ rows, className = "space-y-1.5" }: { rows: Array<{ labe
 
 export function QrCodeSvg({ value, size = 184, quietZone = 4, ariaLabel }: { value: string; size?: number; quietZone?: number; ariaLabel?: string }) {
   const svg = useMemo(() => { if (!value) return null; try { return qrMatrixToSvgPath(encodeQrCode(value), quietZone); } catch { return null; } }, [value, quietZone]);
-  if (!svg) return null;
+  if (!value) return null;
+  if (!svg) return <div role="status" className="mx-auto flex items-center justify-center rounded-[10px] border border-hairline bg-subtle p-3 text-center text-xs text-sec" style={{ width: size, height: size }}>QR unavailable — copy address</div>;
   return (
     <div className="mx-auto inline-block rounded-[10px] border border-hairline bg-white p-3 shadow-sm">
       <svg role="img" aria-label={ariaLabel ?? `QR code for ${value}`} width={size} height={size} viewBox={`0 0 ${svg.viewBoxSize} ${svg.viewBoxSize}`} shapeRendering="crispEdges"><rect width={svg.viewBoxSize} height={svg.viewBoxSize} fill="#ffffff" /><path d={svg.pathData} fill="#000000" /></svg>

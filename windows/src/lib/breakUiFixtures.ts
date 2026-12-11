@@ -295,32 +295,6 @@ function buildShieldedStatus(cfg: PreviewConfig): SW.ShieldedWalletStatusDto {
   };
 }
 
-function buildZcashStatus(cfg: PreviewConfig) {
-  const secretBacking = cfg.os === "linux"
-    ? { backing: "passphrase", label: cfg.dataset === "worst" ? "Linux Explicit Passphrase (Secret Service unavailable)" : "Linux Secret Service", description: "Freedesktop Secret Service / SQLCipher AES-256-GCM custody.", isOsManaged: cfg.dataset !== "worst", requiresPassphrase: cfg.dataset === "worst" }
-    : { backing: "dpapi", label: "Windows DPAPI", description: "Protected by Windows DPAPI user credentials + SQLCipher.", isOsManaged: true, requiresPassphrase: false };
-  if (cfg.dataset === "empty") return { network: "testnet", mainnetEnabled: false, hasWallet: false, isOpen: false, state: "uninitialized", transportMode: "offline", zcashAllowDirectWithoutTor: false, endpoint: "https://testnet.zec.rocks:443", secretBacking, sidecarPresent: true, sidecarVerified: true, sidecarMessage: null, opened: null, balances: null, receiveAddress: null, history: [], pendingTxids: [] };
-  const history = cfg.dataset === "one"
-    ? [{ id: "z1", txid: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", direction: "received", status: "confirmed", amountZatoshis: 100_000_000, memoUntrusted: "1 memo" }]
-    : cfg.dataset === "demo"
-      ? [{ id: "zd1", txid: "4a2f8c9b0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a", direction: "received", status: "confirmed", amountZatoshis: 250_000_000, memoUntrusted: "Testnet faucet funding" }]
-      : [
-          { id: "zw1", txid: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", direction: "received", status: "pending", amountZatoshis: 1_234_567_890_123_456, memoUntrusted: `${XSS_LITERAL}\n${LONG_EMAIL}\n${LONG_URL}\nĐặng Thị Ngọc Hân · نور الهدى عبد الرحمن · ${"MEMO".repeat(80)}` },
-          { id: "zw2", txid: "0000000000000000000000000000000000000000000000000000000000000001", direction: "sent", status: "confirmed", amountZatoshis: -42_500_000, memoUntrusted: "Negative amount test" },
-          ...(cfg.dataset === "huge" ? Array.from({ length: 1020 }, (_, i) => ({ id: `zh-${i}`, txid: `${String(i).padStart(64, "a")}`, direction: i % 2 ? "sent" : "received", status: "confirmed", amountZatoshis: 12_345_678 + i, memoUntrusted: i % 5 === 0 ? `Shielded memo #${i + 1}` : undefined })) : []),
-        ];
-  return {
-    network: "testnet", mainnetEnabled: false, hasWallet: true, isOpen: true, state: "open",
-    transportMode: cfg.dataset === "worst" ? "torRequiredUnavailable" : "tor", zcashAllowDirectWithoutTor: false,
-    endpoint: cfg.dataset === "worst" ? "https://lightwalletd-zaino-enterprise-testnet.northwind-industries-holdings.example.com:9067/grpc/v2" : "https://testnet.zec.rocks:443",
-    secretBacking, sidecarPresent: true, sidecarVerified: true, sidecarMessage: null,
-    opened: { unifiedAddress: "utest1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgp" },
-    balances: { totalZatoshis: cfg.dataset === "worst" ? 1_234_567_890_123_456 : 250_000_000, availableZatoshis: cfg.dataset === "worst" ? 1_234_567_800_000_000 : 250_000_000, pendingZatoshis: cfg.dataset === "worst" ? 90_123_456 : 0, lockedZatoshis: 0, syncedHeight: 3_142_890, chainTipHeight: 3_142_900 },
-    receiveAddress: { unifiedAddress: "utest1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgp", shieldedOnly: true },
-    history, pendingTxids: cfg.dataset === "worst" ? ["tx-pending-1"] : [],
-  };
-}
-
 function buildTaskmarketSnapshot(cfg: PreviewConfig): T.TaskmarketSnapshotDto {
   const emptySpend: T.SpendSnapshot = { spentTodayMicroUsd: 0, reservedMicroUsd: 0, spentThisMonthMicroUsd: 0, reservedThisMonthMicroUsd: 0, corruptLedgerReason: null, quarantinedFile: null, recentReceipts: [] };
   const base: T.TaskmarketSnapshotDto = {
@@ -450,7 +424,7 @@ function handleShieldedCall(op: string, cfg: PreviewConfig): unknown {
 export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): TRes {
   const cfg = activeConfig;
   if (cmd === "shielded_wallet_call") return handleShieldedCall(String(args?.op ?? "status"), cfg) as TRes;
-  if (cmd === "zcash_wallet_call") return buildZcashStatus(cfg) as TRes;
+  if (cmd === "zcash_wallet_call") return handleZcash(String(args?.op ?? "status"), (args?.payload ?? {}) as Record<string, unknown>, cfg) as TRes;
   if (cmd === "get_app_state") return structuredClone(state) as TRes;
   if (cmd === "read_chats") return buildChats(cfg) as TRes;
   if (cmd === "get_network_telemetry") return buildNetworkTelemetry(cfg) as TRes;
@@ -691,4 +665,23 @@ function handleOpenGradient(action: string, _p: Record<string, unknown>, cfg: Pr
   if (action === "start_cli_auth") return { authUrl: ds === "worst" ? LONG_URL : "https://hub.opengradient.ai/cli-auth?callback=http://127.0.0.1:17661", callbackPort: 17661 };
   if (action === "opg_approve_permit2") return { txHash: "0x4b1f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d" };
   return { ok: true };
+}
+
+function handleZcash(op: string, p: Record<string, unknown>, cfg: PreviewConfig): unknown {
+  const ds = cfg.dataset, isLin = cfg.os === "linux", demoUA = "utest1q9w8e7r6t5y4u3i2o1p0a9s8d7f6g5h4j3k2l1z0x9c8v7b6n5m4q3w2e1r0t9y8u7i6o5p4a3s2d1f0g9h8j7k6l5z4x3c2v1b0n9m8q7w6e5r4t3y2u1i0o9p8a7s6d5f4g3h2j", worstUA = "utest1qyq9x2k3m4n5p6q7r8s9t0u2v3w4x5y6z7a8c9d0e2f3g4h5j6k7m8n9p0q2r3s4t5u6v7w8x9y0z2a3c4d5e6f7g8h9j0k2m3n4p5q6r7s8t9u0v2w3x4y5z6a7c8d9e0f2g3h4j5k6m7n8p9q0r2s3t4u5v6w7x8y9z0a2c3d4e5f6g7h8j9k0m2n3p4q5r6s7t8u9v0w2x3y4z5a6c7", seed24 = "abstract accident acoustic addition daughter elephant exercise football hospital kangaroo language mountain neighbor remember shoulder squirrel strategy tomorrow umbrella universe vacation violence wireless zebra";
+  const backing = isLin && (ds === "worst" || ds === "empty") ? { backing: "passphraseDerived", label: "Linux Explicit Passphrase (Secret Service unavailable)", description: "Freedesktop Secret Service unavailable — explicit ≥12-char passphrase required (LocalKeyFile refused).", isOsManaged: false, requiresPassphrase: true } : isLin ? { backing: "secretService", label: "Linux Secret Service", description: "Sealed in org.freedesktop.secrets (GNOME Keyring / KWallet).", isOsManaged: true, requiresPassphrase: false } : { backing: "windowsDpapi", label: "Windows DPAPI", description: "Sealed with per-user Windows DPAPI (CryptProtectData).", isOsManaged: true, requiresPassphrase: false };
+  const tx = (i: number, direction: string, status: string, amountZatoshis: number, feeZatoshis?: number, height?: number, pool?: string, memoUntrusted?: string) => ({ id: `ztx-${i}`, txid: `${(0x9f8e7d6c + i).toString(16).padStart(8, "0")}${"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c".slice(0, 56)}`, direction, status, amountZatoshis, ...(feeZatoshis !== undefined ? { feeZatoshis } : {}), ...(height !== undefined ? { height } : {}), ...(pool ? { pool } : {}), ...(memoUntrusted !== undefined ? { memoUntrusted } : {}) });
+  const buildStatus = () => {
+    if (ds === "empty") return { network: "testnet", mainnetEnabled: false, hasWallet: false, isOpen: false, state: "locked", transportMode: "offline", zcashAllowDirectWithoutTor: false, endpoint: "testnet.zec.rocks:443", secretBacking: backing, sidecarPresent: false, sidecarVerified: false, sidecarMessage: "cloak-zcash-wallet binary is not staged or SHA-256 unverified in this build.", opened: null, balances: null, receiveAddress: null, history: [], pendingTxids: [] };
+    if (ds === "one") return { network: "testnet", mainnetEnabled: false, hasWallet: true, isOpen: true, state: "outcomeUnknown", transportMode: "tor", zcashAllowDirectWithoutTor: false, endpoint: "testnet.zec.rocks:443", secretBacking: backing, sidecarPresent: true, sidecarVerified: true, sidecarMessage: null, opened: { unifiedAddress: demoUA, birthdayHeight: 0, useQsk: true }, balances: { totalZatoshis: 1, availableZatoshis: 1, pendingZatoshis: 0, lockedZatoshis: 0, syncedHeight: 1, chainTipHeight: 1 }, receiveAddress: { unifiedAddress: demoUA, shieldedOnly: true, receivers: ["orchard"] }, history: [tx(1, "incoming", "confirmed", 1, 0, 1, "orchard", "Jo")], pendingTxids: ["9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f"] };
+    if (ds === "demo") return { network: "testnet", mainnetEnabled: false, hasWallet: true, isOpen: true, state: "ready", transportMode: "tor", zcashAllowDirectWithoutTor: false, endpoint: "testnet.zec.rocks:443", secretBacking: backing, sidecarPresent: true, sidecarVerified: true, sidecarMessage: null, opened: { unifiedAddress: demoUA, birthdayHeight: 2_845_000, useQsk: true }, balances: { totalZatoshis: 150_000_000, availableZatoshis: 142_500_000, pendingZatoshis: 7_500_000, lockedZatoshis: 0, syncedHeight: 2_899_420, chainTipHeight: 2_900_000 }, receiveAddress: { unifiedAddress: demoUA, shieldedOnly: true, receivers: ["orchard"] }, history: [tx(1, "incoming", "confirmed", 150_000_000, undefined, 2_899_100, "orchard", "Testnet faucet grant"), tx(2, "outgoing", "confirmed", 7_500_000, 10_000, 2_899_410, "orchard")], pendingTxids: [] };
+    const worstHist = [tx(1, "incoming", "confirmed", 2_099_999_999_999_999, 15_000, 12_345_678, "orchard-nu7-ironwood", `${XSS_LITERAL} ${LONG_URL} ${LONG_EMAIL} Benachrichtigungseinstellungen ${LONG_FILE_PDF}`), tx(2, "outgoing", "pending_confirmation", 1, 10_000, undefined, "orchard", "نور الهدى عبد الرحمن · Đặng Thị Ngọc Hân · 👩🏽‍💻 Priya · 🦊 Fox — Seán O'Brien-Ó Súilleabháin"), tx(3, "received", "unconfirmed_mempool_expiry_risk", 128_450_000_000, 10_000, 12_345_670, undefined, "Aleksandra Wiśniewska-Kowalczyk — Senior Product Design Engineer, Platform Infra"), tx(4, "sent", "confirmed", -42_500_000, 10_000, 12_345_600, "orchard", "   \t  "), tx(5, "incoming", "confirmed", 42_500_000, 0), tx(6, "outgoing", "expired", 100_000_000, 10_000, 12_345_500, "sapling", "Line one\nLine two\nLine three\nLine four\nLine five")];
+    const history = ds === "huge" ? [...worstHist, ...Array.from({ length: 1000 }, (_, i) => tx(i + 7, i % 2 === 0 ? "incoming" : "outgoing", i % 5 === 0 ? "pending" : "confirmed", (i + 1) * 100_000, 10_000, 12_345_000 + i, "orchard"))] : worstHist;
+    const pendingTxids = Array.from({ length: ds === "huge" ? 25 : 12 }, (_, i) => `${(0xabc12300 + i).toString(16).padStart(8, "0")}${"deadbeefcafebabe0123456789abcdef0123456789abcdef01234567".slice(0, 56)}`);
+    return { network: "testnet", mainnetEnabled: false, hasWallet: true, isOpen: true, state: "outcomeUnknown", transportMode: "torRequiredUnavailable", zcashAllowDirectWithoutTor: true, endpoint: "lightwalletd-archive-eu-central-01.northwind-industries-holdings.example.com:9067", secretBacking: backing, sidecarPresent: true, sidecarVerified: true, sidecarMessage: null, opened: { unifiedAddress: worstUA, birthdayHeight: 12_345_678, useQsk: true }, balances: { totalZatoshis: 2_100_000_000_000_000, availableZatoshis: 2_099_999_999_999_999, pendingZatoshis: 1_234_567_812_345_678, lockedZatoshis: 987_654_387_654_321, syncedHeight: 12_900_142, chainTipHeight: 12_890_000 }, receiveAddress: { unifiedAddress: worstUA, shieldedOnly: true, receivers: ["orchard", "sapling"] }, history, pendingTxids };
+  };
+  if (op === "create") return { mnemonic24: seed24, birthdayHeight: ds === "one" ? 0 : 12_345_678, useQsk: true, status: buildStatus() };
+  if (op === "revealSeed") return { mnemonic24: seed24, metadata: { network: "testnet", useQsk: true, birthdayHeight: 12_345_678 } };
+  if (op === "preparePayment") return { reviewId: "rev-w1", recipient: String(p.recipient || worstUA), poolEffect: "Orchard shielded → Orchard shielded (zero transparent disclosure · NU7 Ironwood · Benachrichtigungseinstellungen)", amountZatoshis: 2_099_999_999_990_000, feeZatoshis: 10_000, totalZatoshis: 2_100_000_000_000_000, expiryHeight: 12_345_678, expectedConfirmations: ds === "one" ? 1 : 10, memo: String(p.memo || `${XSS_LITERAL} نور الهدى عبد الرحمن ${LONG_URL}`) };
+  return op === "copySecret" ? 30 : op === "reconcile" ? { confirmed: [], pending: [], expired: [], outcomeUnknown: [] } : buildStatus();
 }

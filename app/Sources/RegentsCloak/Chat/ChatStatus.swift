@@ -75,6 +75,7 @@ struct LocalBusy: View {
                     ProgressView(value: Double(done), total: Double(total)).controlSize(.small).frame(maxWidth: 220)
                     Button("Cancel") { runtimePacks.cancel(.vmlx) }.buttonStyle(.borderless).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                 }
+                if let pack = runtimePacks.manifest.pack(.vmlx) { DownloadSourceLink(url: pack.archiveURL) }
             }
         }
         .accessibilityElement(children: .combine)

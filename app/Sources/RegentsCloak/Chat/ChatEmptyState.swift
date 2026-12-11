@@ -134,6 +134,9 @@ private struct LocalOnboardingCard: View {
                 ProgressView(value: Double(download.done), total: Double(max(download.total, 1)))
                     .accessibilityLabel("Downloading \(download.model.label)").accessibilityValue(DownloadSection.progress(download)).transition(.opacity)
             }
+            if download.state != .installed, let url = download.model.files.first?.url ?? download.model.repositoryURL {
+                DownloadSourceLink(url: url)
+            }
             if let note = DownloadSection.note(download) {
                 Label(note, systemImage: "exclamationmark.circle.fill").symbolRenderingMode(.multicolor).font(.callout).foregroundStyle(.secondary)
             } else if !download.isUnderWay, download.state != .installed, let block = download.blocked {
@@ -238,6 +241,9 @@ private struct BetterModelCard: View {
             if download.isUnderWay {
                 ProgressView(value: Double(download.done), total: Double(max(download.total, 1)))
                     .accessibilityLabel("Downloading \(download.model.label)").accessibilityValue(DownloadSection.progress(download)).transition(.opacity)
+            }
+            if !installed, let url = download.model.files.first?.url ?? download.model.repositoryURL {
+                DownloadSourceLink(url: url)
             }
             if let note = DownloadSection.note(download) {
                 Label(note, systemImage: "exclamationmark.circle.fill").symbolRenderingMode(.multicolor).font(.callout).foregroundStyle(.secondary)

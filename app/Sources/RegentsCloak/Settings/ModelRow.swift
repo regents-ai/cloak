@@ -115,6 +115,9 @@ struct ModelRow: View {
                 }.padding(.top, 1)
             }
             if let problem { Text(problem).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            if download.state != .installed, let url = download.model.files.first?.url ?? download.model.repositoryURL {
+                DownloadSourceLink(url: url)
+            }
         }
     }
 

@@ -125,7 +125,7 @@ private struct WalletForm: View {
     @State private var advisoryExpanded = false; @State private var loadingPhrase = false; @State private var ephemeralVaultsError: String?
     var body: some View {
         VStack(spacing: 0) {
-            SettingsSubTabBar(tabs: WalletTab.allCases, selection: $selectedTab, title: \.rawValue)
+            SettingsSubTabBar(tabs: WalletTab.allCases, selection: $selectedTab, title: \.rawValue, showsTrafficSigil: false)
             switch selectedTab {
             case .overview: overviewForm
             case .privacyPools: ShieldedPrivacyPoolsTabView(wallet: wallet, opened: opened)
@@ -300,6 +300,9 @@ private struct PrivacyAndNodesSection: View {
                         else if status.ready { Text("Ready").foregroundStyle(.secondary) }
                         else { Text("\(status.cachedCircuits.count)/\(status.cachedCircuits.count + status.missingCircuits.count) cached").monospacedDigit().foregroundStyle(.secondary); Button("Pre-warm") { wallet.prewarmArtifacts() }.controlSize(.small).disabled(!wallet.online) }
                     }
+                }
+                if !status.ready || wallet.prewarming {
+                    DownloadSourceLink(url: URL(string: "https://github.com/kassandraoftroy/kohaku-artifacts/tree/98e6a5255ae4a12bcc1fdaa8ba3bfcf2e805166d/artifacts")!)
                 }
                 ProblemText(wallet: wallet, place: .artifacts)
             }
@@ -488,10 +491,10 @@ struct ShieldedWalletProblemText: View {
     }
 }
 struct ShieldedWalletPill: View {
-    let words: String; let color: Color; @Environment(\.colorScheme) private var scheme
+    let words: String; let color: Color; var flexible = false; @Environment(\.colorScheme) private var scheme
     static var testFunds: Self { Self(words: "Test funds", color: .purple) }
     private var ink: Color { (color == .secondary || color == .gray) ? .secondary : (scheme == .dark ? color.mix(with: .white, by: 0.25) : color.mix(with: .black, by: 0.38)) }
-    var body: some View { Text(words).font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(ink).padding(.horizontal, 7).padding(.vertical, 2).background(color.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule()).fixedSize() }
+    var body: some View { Text(words).font(.caption2.weight(.semibold)).lineLimit(1).truncationMode(.tail).foregroundStyle(ink).padding(.horizontal, 7).padding(.vertical, 2).background(color.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule()).fixedSize(horizontal: !flexible, vertical: true).help(words) }
 }
 struct ShieldedCopyButton: View {
     let text: String; var sensitive = false; var label: String? = nil; var accessibilityCopyLabel: String? = nil; @State private var copied = false

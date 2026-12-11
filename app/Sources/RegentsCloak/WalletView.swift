@@ -488,6 +488,7 @@ struct StartupProgressView: View {
                                 ProgressView(value: Double(done), total: Double(total)).controlSize(.small).accessibilityLabel("Download")
                                 Button("Cancel") { supervisor.send(.stop) }.buttonStyle(.borderless).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                             }
+                            if let pack = supervisor.manifest.pack(.linuxVM) { DownloadSourceLink(url: pack.archiveURL) }
                         }
                     }
                 }

@@ -107,6 +107,7 @@ struct GeneralPane: View {
                     }
                     if download.isUnderWay { ProgressView(value: Double(download.done), total: Double(max(download.total, 1))) { Text(DownloadSection.status(download.state)) }.font(.caption) }
                     else if download.state != .installed, let note = download.blocked.map(DownloadSection.text) ?? DownloadSection.note(download) { Text(note).font(.caption).foregroundStyle(.secondary) }
+                    if download.state != .installed, let url = download.model.files.first?.url ?? download.model.repositoryURL { DownloadSourceLink(url: url) }
                 }
             }
         }
@@ -219,6 +220,7 @@ private struct UpdatesSection: View {
                     }
                 }.padding(.vertical, 3)
             }
+            DownloadSourceLink(url: Updates.changelogURL)
             LabeledContent {
                 HStack(spacing: 4) {
                     Picker("Update Channel", selection: Binding(get: { AppSettings.standard.updateChannel }, set: { AppSettings.standard.updateChannel = $0 })) {

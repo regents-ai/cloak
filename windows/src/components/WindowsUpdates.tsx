@@ -82,7 +82,7 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecurit
         onChange={(on) => { if (on && !clearnetAllowed) return setStatus(blockedMessage); void cloakIpc.updateSettings({ checkUpdatesAutomatically: on }).then(() => setStatus(""), (err) => setStatus(String(err))); }} />
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="cloak-btn-secondary" disabled={busy || !clearnetAllowed || !isTauriRuntime()} onClick={checkOrInstall}>{available ? (platform === "linux" ? "Install update" : "Install and restart") : "Check for updates"}</button>
-        <OutsideLink href="https://github.com/regents-ai/cloak/releases" label="Changelog" />
+        <OutsideLink href="https://github.com/regents-ai/cloak/releases" label="https://github.com/regents-ai/cloak/releases" />
       </div>
       <p role="status" aria-live="polite" className="min-h-[1lh] text-[13px]">{status}</p>
     </section>

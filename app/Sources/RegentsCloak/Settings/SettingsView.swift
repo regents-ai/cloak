@@ -369,7 +369,7 @@ struct CloudProviderTopBar: View {
 }
 
 struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
-    let tabs: [Tab]; @Binding var selection: Tab; let title: (Tab) -> String
+    let tabs: [Tab]; @Binding var selection: Tab; let title: (Tab) -> String; var showsTrafficSigil = true
     @Namespace private var activeTabNS
     @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.colorScheme) private var colorScheme
 
@@ -377,7 +377,7 @@ struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 ViewThatFits(in: .horizontal) { tabStrip; ScrollView(.horizontal, showsIndicators: false) { tabStrip } }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                NetworkTrafficSigil()
+                if showsTrafficSigil { NetworkTrafficSigil() }
             }.padding(.horizontal, 16).padding(.vertical, 8).frame(minWidth: 0, maxWidth: .infinity).background(.bar)
             Divider()
         }

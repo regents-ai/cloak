@@ -347,6 +347,7 @@ struct MenuPanelView: View {
                 if case .downloading = state { Button("Cancel") { supervisor.runtimePacks.cancel(pack.id) }.buttonStyle(.borderless).font(.caption2.weight(.medium)).foregroundStyle(.secondary) }
             }
             if case .downloading(let done, let total) = state, total > 0 { ProgressView(value: Double(done), total: Double(total)).controlSize(.small).accessibilityLabel("Download") }
+            DownloadSourceLink(url: pack.archiveURL)
         }.padding(.horizontal, 6).padding(.vertical, 2)
     }
 

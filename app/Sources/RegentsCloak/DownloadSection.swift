@@ -1,6 +1,26 @@
 import CloakSupervisor
 import SwiftUI
 
+/// Displays the full, untruncated clickable source/download URL beside any app download.
+struct DownloadSourceLink: View {
+    let url: URL
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "link").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+            Link(destination: url) {
+                Text(verbatim: url.absoluteString)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tint)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .buttonStyle(.plain)
+            .textSelection(.enabled)
+            .help("Open \(url.absoluteString)")
+        }
+    }
+}
+
 /// Model download section + shared download formatting helpers.
 struct DownloadSection: View {
     let download: ModelDownload
@@ -13,6 +33,9 @@ struct DownloadSection: View {
             Text("Cloak needs this model to start Tor. With rewriting on, it rewrites prompts on this Mac before they're sent.").font(.callout)
             LabeledContent("Size", value: Self.text(download.total))
             LabeledContent("From", value: host)
+            if let sourceURL = download.model.files.first?.url ?? download.model.repositoryURL {
+                DownloadSourceLink(url: sourceURL)
+            }
             Text("This download goes straight to \(host) and its servers, which see this Mac's internet address. Messages take another route.")
                 .font(.callout).foregroundStyle(.secondary)
             if download.isUnderWay || download.done > 0 {

@@ -1,9 +1,11 @@
-// Pure ISO/IEC 18004 QR Code encoder (Byte mode, ECC Level M, Versions 1–10, up to 213 UTF-8 bytes).
+// Pure ISO/IEC 18004 QR Code encoder (Byte mode, ECC Level M, Versions 1–16, up to 450 UTF-8 bytes).
 export interface QrMatrix { version: number; size: number; modules: boolean[][]; }
 type Spec = [number, number, number, number, Array<[number, number]>, number[]];
 const VERSIONS_M: Spec[] = [
   [1, 14, 16, 10, [[1, 16]], []], [2, 26, 28, 16, [[1, 28]], [6, 18]], [3, 42, 44, 26, [[1, 44]], [6, 22]], [4, 62, 64, 18, [[2, 32]], [6, 26]], [5, 84, 86, 24, [[2, 43]], [6, 30]],
   [6, 106, 108, 16, [[4, 27]], [6, 34]], [7, 122, 124, 18, [[4, 31]], [6, 22, 38]], [8, 152, 154, 22, [[2, 38], [2, 39]], [6, 24, 42]], [9, 180, 182, 22, [[3, 36], [2, 37]], [6, 26, 46]], [10, 213, 216, 26, [[4, 43], [1, 44]], [6, 28, 50]],
+  [11, 251, 254, 30, [[1, 50], [4, 51]], [6, 30, 54]], [12, 287, 290, 22, [[6, 36], [2, 37]], [6, 32, 58]], [13, 331, 334, 22, [[8, 37], [1, 38]], [6, 34, 62]],
+  [14, 362, 365, 24, [[4, 40], [5, 41]], [6, 26, 46, 66]], [15, 412, 415, 24, [[5, 41], [5, 42]], [6, 26, 48, 70]], [16, 450, 453, 28, [[7, 45], [3, 46]], [6, 26, 50, 74]],
 ];
 const GF_EXP = new Uint8Array(512), GF_LOG = new Uint8Array(256);
 for (let i = 0, x = 1; i < 255; i++) { GF_EXP[i] = GF_EXP[i + 255] = x; GF_LOG[x] = i; x = (x << 1) ^ (x & 0x80 ? 0x11d : 0); }
@@ -72,7 +74,7 @@ function penalty(m: boolean[][], size: number): number {
 export function encodeQrCode(text: string): QrMatrix {
   if (!text) throw new Error("QR code text must not be empty.");
   const bytes = new TextEncoder().encode(text), spec = VERSIONS_M.find((v) => bytes.length <= v[1]);
-  if (!spec) throw new Error(`QR code payload too long (${bytes.length} bytes; max 213).`);
+  if (!spec) throw new Error(`QR code payload too long (${bytes.length} bytes; max 450).`);
   const cw = encodeCodewords(bytes, spec), { size, modules: base, isFunc } = buildFunctionGrid(spec), totalBits = cw.length * 8;
   for (let right = size - 1, up = true, bi = 0; right >= 1; right -= 2, up = !up) {
     if (right === 6) right = 5;

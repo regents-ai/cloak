@@ -212,6 +212,9 @@ struct ShieldedPrivacyPoolsTabView: View {
                     }
                 }
             }
+            if !pp.artifactsReady || wallet.ppBusy {
+                DownloadSourceLink(url: URL(string: "https://github.com/0xbow-io/privacy-pools-v2-monorepo/tree/61fac03acd1fc306164ddc234f7fac4147d04493/packages/circuits")!)
+            }
             LabeledContent("ASP Association Set") {
                 HStack(spacing: 8) {
                     if pp.syncedBlock > 0 && !pp.lastVerifiedAspRoot.isEmpty {
@@ -358,6 +361,7 @@ struct ShieldedPrivacyPoolsTabView: View {
                     Text(isStale ? "Installed files match an earlier Cloak release. Update to match this version’s verified pin."
                             : (isReadyPendingEngine ? waitingReason : pack.summary))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    DownloadSourceLink(url: pack.archiveURL)
                 }
                 Spacer(minLength: 8)
                 switch state {
