@@ -15,7 +15,7 @@ enum ConnectedAppsTab: String, CaseIterable, Identifiable {
 }
 
 enum LocalWorkTab: String, CaseIterable, Identifiable {
-    case darkbloom = "Darkbloom", antseed = "Antseed", taskmarket = "Taskmarket", poidh = "POIDH"
+    case darkbloom = "Darkbloom", antseed = "Antseed", taskmarket = "Taskmarket", poidh = "POIDH", imd = "IMD"
     var id: Self { self }
 }
 

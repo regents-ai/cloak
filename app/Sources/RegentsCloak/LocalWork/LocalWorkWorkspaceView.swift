@@ -8,9 +8,10 @@ import CloakDarkbloom
 import CloakFFI
 import CloakSupervisor
 import SwiftUI
-/// Top-level `Local Work` workspace.
+/// Top-level Work providers.
 struct LocalWorkWorkspaceView: View {
     let settings: AppSettings, supervisor: Supervisor; @Bindable var selection: MainWindowSelection; let isVisible: Bool
+    @State private var imd = IMDStore()
     let antseed: @MainActor () -> AntseedMode
     #if DARKBLOOM
     let darkbloom: @MainActor () -> DarkbloomMode
@@ -37,6 +38,13 @@ struct LocalWorkWorkspaceView: View {
                     #endif
                 case .taskmarket: TaskmarketView(settings: settings, supervisor: supervisor)
                 case .poidh: PoidhWorkspaceView(settings: settings, isVisible: isVisible)
+                case .imd:
+                    let route = IMDConnection.route(visible: selection.sphere == .localWork, offline: settings.offlineSessionEnforced,
+                        allowed: settings.securityProfile.allowsCloudIntegrations, requireTor: settings.tokenTor, socket: supervisor.torSocket)
+                    IMDWorkspaceView(store: imd, connection: route, chatAvailable: AppDelegate.current?.conversations.isOpen == true) { draft in
+                        AppDelegate.current?.openLocalChatWithDraft(draft)
+                        selection.returnLink = CloakReturnLink(sphere: .localWork, label: "IMD")
+                    }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -48,11 +56,19 @@ private struct LocalWorkTabBar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                HStack(spacing: 3) {
+                let tabs = HStack(spacing: 3) {
                     tabButton(.darkbloom, symbol: "bolt.fill", axID: "cloak.localWork.tab.darkbloom")
                     tabButton(.antseed, symbol: "leaf.fill", axID: "cloak.localWork.tab.antseed")
                     tabButton(.taskmarket, symbol: "briefcase.fill", axID: "cloak.localWork.tab.taskmarket")
                     tabButton(.poidh, symbol: "photo.badge.checkmark", axID: "cloak.localWork.tab.poidh")
+                    tabButton(.imd, symbol: "point.3.connected.trianglepath.dotted", axID: "cloak.localWork.tab.imd")
+                }
+                ViewThatFits(in: .horizontal) {
+                    tabs
+                    tabs.labelStyle(.titleOnly)
+                    Picker("Work", selection: $selection) {
+                        ForEach(LocalWorkTab.allCases) { tab in Text(tab.rawValue).tag(tab) }
+                    }.labelsHidden().fixedSize()
                 }.padding(3).background(Color.primary.opacity(0.055), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
                 Spacer(minLength: 8)
                 if let stopDarkbloom {
