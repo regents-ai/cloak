@@ -33,6 +33,7 @@ struct LlamaPane: View {
     @State private var extraMatrixModels: [EvaluatedMatrixModelDTO] = []
     @State private var baselineMatrixModelIDs: Set<String> = []
     @State private var overridesReport: UserModelOverridesReport?
+    @State private var trackedVmlxDownload = false
     @State private var freeDiskBytes: UInt64? = MacHardwareProfile.availableDiskBytes(at: Launch.layout.support)
     @State private var matrixResolution: MachineMatrixResolutionDTO?
     @ScaledMetric(relativeTo: .body) private var roleSymbolWidth: CGFloat = 16
@@ -82,10 +83,11 @@ struct LlamaPane: View {
         Form {
             tasksSection(hardware: hardware, chipTier: chipTier, chatDownloads: chatDownloads, externalSelection: externalSelection, chosenBuiltIn: chosenBuiltIn)
             let hasMLXActivity = chatDownloads.contains { $0.model.engine == .vmlx && ($0.state == .installed || $0.isUnderWay) }
-            if let vmlxPack = Launch.supervisor.manifest.pack(.vmlx),
-               hasMLXActivity || Launch.supervisor.runtimePacks.state(for: .vmlx).isBusy,
-               !Launch.supervisor.runtimePacks.state(for: .vmlx).isReady {
-                vmlxRuntimeBanner(pack: vmlxPack, state: Launch.supervisor.runtimePacks.state(for: .vmlx))
+            if let vmlxPack = Launch.supervisor.manifest.pack(.vmlx) {
+                let vmlxState = Launch.supervisor.runtimePacks.state(for: .vmlx)
+                if (!vmlxState.isReady && (hasMLXActivity || vmlxState.isBusy)) || (vmlxState.isReady && trackedVmlxDownload) {
+                    vmlxRuntimeBanner(pack: vmlxPack, state: vmlxState)
+                }
             }
             let pinnedSet = Set(settings.pinnedLocalModels)
             let installedModels = chatDownloads.filter { $0.state == .installed }
@@ -224,6 +226,7 @@ struct LlamaPane: View {
         .onAppear { refresh(); refreshMatrix(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides(); if settings.securityProfile == .privateCloud && !settings.offlineSessionEnforced { checkModelUpdates(manual: false) } }
         .onReturn { refresh(); refreshMatrix(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides() }
         .onChange(of: downloads.map(\.state)) { refresh(); inspectInstalledGGUFs() }
+        .onChange(of: Launch.supervisor.runtimePacks.state(for: .vmlx).isBusy) { _, busy in if busy { trackedVmlxDownload = true } }
     }
 
     private func tasksSection(
@@ -459,20 +462,33 @@ struct LlamaPane: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Label(isStale ? "Apple Silicon MLX runtime update required" : "Apple Silicon MLX runtime required", systemImage: state.isBusy ? "arrow.down.circle" : "cpu")
-                            .font(.callout.weight(.medium)).foregroundStyle(state.isBusy ? Color.primary : .orange)
-                        Text(isStale ? "Installed MLX engine matches an earlier Cloak release. Update to match this build's verified SHA-256 pin." : "MLX models need the signed vmlx engine (\(sizeText)). Downloads automatically alongside MLX models.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if state.isReady {
+                            Label("Apple Silicon MLX runtime verified & ready", systemImage: "checkmark.seal.fill")
+                                .font(.callout.weight(.medium)).foregroundStyle(.green)
+                            Text("SHA-256 verified against this build’s notarized manifest.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Label(isStale ? "Apple Silicon MLX runtime update required" : "Apple Silicon MLX runtime required", systemImage: state.isBusy ? "arrow.down.circle" : "cpu")
+                                .font(.callout.weight(.medium)).foregroundStyle(state.isBusy ? Color.primary : .orange)
+                            Text(isStale ? "Installed MLX engine matches an earlier Cloak release. Update to match this build's verified SHA-256 pin." : "MLX models need the signed vmlx engine (\(sizeText)). Downloads automatically alongside MLX models.")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                         DownloadSourceLink(url: pack.archiveURL)
                     }
                     Spacer(minLength: 8)
-                    if state.isBusy { Button("Cancel") { Launch.supervisor.runtimePacks.cancel(.vmlx) }.controlSize(.small) }
-                    else { Button(isStale ? "Update \(sizeText)" : "Install \(sizeText)") { Launch.supervisor.runtimePacks.startDownload(.vmlx) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(offline) }
+                    if state.isReady { Button("Dismiss") { trackedVmlxDownload = false }.controlSize(.small) }
+                    else if state.isBusy { Button("Cancel") { Launch.supervisor.runtimePacks.cancel(.vmlx) }.controlSize(.small) }
+                    else { Button(isStale ? "Update \(sizeText)" : "Install \(sizeText)") { trackedVmlxDownload = true; Launch.supervisor.runtimePacks.startDownload(.vmlx) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(offline) }
                 }
-                if case .downloading(let done, let total) = state, total > 0 {
-                    HStack(spacing: 8) {
-                        ProgressView(value: Double(done), total: Double(total)).controlSize(.small)
-                        Text("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                if case .downloading(let done, let total) = state {
+                    if total > 0 {
+                        let pct = min(100, Int((Double(done) / Double(total)) * 100.0))
+                        HStack(spacing: 8) {
+                            ProgressView(value: Double(done), total: Double(total)).controlSize(.small)
+                            Text("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file)) (\(pct)%)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Connecting and downloading vMLX…").font(.caption).foregroundStyle(.secondary) }
                     }
                 } else if case .extracting = state {
                     HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Verifying SHA-256 and unpacking vMLX…").font(.caption).foregroundStyle(.secondary) }

@@ -8,6 +8,7 @@ struct GeneralPane: View {
     @Bindable var settings: AppSettings
     let prompt: QuickPrompt; let supervisor: Supervisor; let download: ModelDownload; let updates: Updates; let openFirewall: () -> Void
     @State private var login = LoginItem.stage
+    @State private var trackedPackUpdateIDs: Set<Manifest.RuntimePackID> = []
 
     private static func phaseTone(_ state: CloakControl.State) -> Tone {
         switch state { case .running: .ready; case .preparing, .stopping: .working; case .ready, .paused: .off; case .needsAttention: .blocked }
@@ -18,28 +19,7 @@ struct GeneralPane: View {
         let customNotes = firewall == .custom ? FirewallLevel.customHighlights(from: settings.firewallSnapshot) : []
         Form {
             UpdatesSection(updates: updates, profile: settings.securityProfile)
-            let stalePacks = supervisor.manifest.runtimePacks.filter { if case .stalePin = supervisor.runtimePacks.state(for: $0.id) { return true }; return false }
-            if !stalePacks.isEmpty {
-                let totalBytes = stalePacks.reduce(Int64(0)) { $0 + Int64($1.archiveSize) }
-                let sizeText = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
-                Section("Runtime Pack Updates") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .center, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Label("\(stalePacks.count) runtime \(stalePacks.count == 1 ? "pack needs" : "packs need") updating", systemImage: "arrow.triangle.2.circlepath.circle.fill")
-                                    .font(.callout.weight(.semibold)).foregroundStyle(.orange)
-                                Text("\(stalePacks.map(\.title).joined(separator: ", ")) match an earlier Cloak release. Update to match this build's verified SHA-256 pins.")
-                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 8)
-                            Button("Update All (\(sizeText))") { for pack in stalePacks { supervisor.runtimePacks.startDownload(pack.id) } }
-                                .buttonStyle(.cloakProminent).controlSize(.small).disabled(profile == .localOnly)
-                                .tip(profile == .localOnly ? "Switch Connections out of Local only to update runtime packs." : "Download and verify all stale runtime packs.")
-                        }
-                        if let url = stalePacks.first?.archiveURL { DownloadSourceLink(url: url) }
-                    }.padding(.vertical, 2)
-                }
-            }
+            runtimePackUpdatesSection(profile: profile)
             Section("Connections") {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("Connections", selection: $settings.securityProfile) { ForEach(SecurityProfile.allCases) { Text($0.title).tag($0) } }
@@ -136,6 +116,127 @@ struct GeneralPane: View {
         }
         .task { login = await LoginItem.fresh(); supervisor.runtimePacks.refreshAsync() }
         .onReturn { Task { login = await LoginItem.fresh() } }
+        .onChange(of: supervisor.manifest.runtimePacks.filter { supervisor.runtimePacks.state(for: $0.id).isBusy }.map(\.id)) { _, busyIDs in
+            trackedPackUpdateIDs.formUnion(busyIDs)
+        }
+    }
+
+    @ViewBuilder
+    private func runtimePackUpdatesSection(profile: SecurityProfile) -> some View {
+        let allPacks = supervisor.manifest.runtimePacks
+        let stalePacks = allPacks.filter { if case .stalePin = supervisor.runtimePacks.state(for: $0.id) { return true }; return false }
+        let activePacks = allPacks.filter { supervisor.runtimePacks.state(for: $0.id).isBusy }
+        let failedPacks = allPacks.filter { if case .failed = supervisor.runtimePacks.state(for: $0.id) { return true }; return false }
+        let visiblePacks = allPacks.filter { pack in
+            switch supervisor.runtimePacks.state(for: pack.id) {
+            case .stalePin, .downloading, .extracting, .failed: true
+            case .installed, .bundled: trackedPackUpdateIDs.contains(pack.id)
+            case .notInstalled: false
+            }
+        }
+        if !visiblePacks.isEmpty {
+            Section("Runtime Pack Updates") {
+                HStack(alignment: .center, spacing: 10) {
+                    if !stalePacks.isEmpty {
+                        let totalBytes = stalePacks.reduce(Int64(0)) { $0 + Int64($1.archiveSize) }
+                        let sizeText = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("\(stalePacks.count) runtime \(stalePacks.count == 1 ? "pack needs" : "packs need") updating", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                                .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                            Text("Update to match this build’s verified SHA-256 pins. Progress stays visible below.")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Button("Update All (\(sizeText))") {
+                            for pack in stalePacks { trackedPackUpdateIDs.insert(pack.id); supervisor.runtimePacks.startDownload(pack.id) }
+                        }
+                        .buttonStyle(.cloakProminent).controlSize(.small).disabled(profile == .localOnly)
+                        .tip(profile == .localOnly ? "Switch Connections out of Local only to update runtime packs." : "Download and SHA-256 verify all stale runtime packs.")
+                    } else if !activePacks.isEmpty {
+                        ProgressView().controlSize(.small)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Updating \(activePacks.count) runtime \(activePacks.count == 1 ? "pack" : "packs")…").font(.callout.weight(.semibold))
+                            Text("Downloading and checking SHA-256 pins against this build’s notarized manifest.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Button("Cancel All") { for pack in activePacks { supervisor.runtimePacks.cancel(pack.id) } }.controlSize(.small)
+                    } else if !failedPacks.isEmpty {
+                        Label("\(failedPacks.count) runtime \(failedPacks.count == 1 ? "pack" : "packs") failed to update", systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                        Spacer(minLength: 8)
+                        Button("Retry Failed") {
+                            for pack in failedPacks { trackedPackUpdateIDs.insert(pack.id); supervisor.runtimePacks.startDownload(pack.id) }
+                        }.buttonStyle(.cloakProminent).controlSize(.small).disabled(profile == .localOnly)
+                    } else {
+                        Label("Runtime packs verified & up to date (SHA-256 matched)", systemImage: "checkmark.seal.fill")
+                            .font(.callout.weight(.semibold)).foregroundStyle(.green)
+                        Spacer(minLength: 8)
+                        Button("Dismiss") { trackedPackUpdateIDs.removeAll() }.controlSize(.small)
+                    }
+                }.padding(.vertical, 2)
+
+                ForEach(visiblePacks) { pack in
+                    let st = supervisor.runtimePacks.state(for: pack.id)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(pack.title).font(.callout.weight(.medium))
+                            runtimePackStatusPill(st)
+                            Spacer(minLength: 8)
+                            switch st {
+                            case .stalePin:
+                                Button("Update \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") {
+                                    trackedPackUpdateIDs.insert(pack.id); supervisor.runtimePacks.startDownload(pack.id)
+                                }.controlSize(.small).disabled(profile == .localOnly)
+                            case .downloading, .extracting:
+                                Button("Cancel") { supervisor.runtimePacks.cancel(pack.id) }.controlSize(.small)
+                            case .failed:
+                                Button("Retry") {
+                                    trackedPackUpdateIDs.insert(pack.id); supervisor.runtimePacks.startDownload(pack.id)
+                                }.controlSize(.small).disabled(profile == .localOnly)
+                            case .installed, .bundled, .notInstalled:
+                                EmptyView()
+                            }
+                        }
+                        switch st {
+                        case .downloading(let done, let total):
+                            if total > 0 {
+                                let pct = min(100, Int((Double(done) / Double(total)) * 100.0))
+                                HStack(spacing: 8) {
+                                    ProgressView(value: Double(done), total: Double(total)).controlSize(.small).accessibilityLabel("Downloading \(pack.title)")
+                                    Text("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file)) (\(pct)%)")
+                                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                            } else {
+                                HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Connecting and downloading…").font(.caption).foregroundStyle(.secondary) }
+                            }
+                        case .extracting:
+                            HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Verifying SHA-256 and unpacking…").font(.caption).foregroundStyle(.secondary) }
+                        case .stalePin:
+                            Text("Installed files match an earlier Cloak release. Update to match this build’s verified SHA-256 pin.")
+                                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        case .failed(let message):
+                            Text(message).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        case .installed, .bundled:
+                            Text("SHA-256 verified and installed.").font(.caption).foregroundStyle(.green)
+                        case .notInstalled:
+                            EmptyView()
+                        }
+                        DownloadSourceLink(url: pack.archiveURL)
+                    }.padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    private func runtimePackStatusPill(_ state: RuntimePackManager.PackState) -> StatusPill {
+        switch state {
+        case .bundled, .installed: StatusPill("Verified", .ready)
+        case .stalePin: StatusPill("Update required", .attention)
+        case .downloading: StatusPill("Downloading", .working)
+        case .extracting: StatusPill("Verifying SHA-256", .working)
+        case .failed: StatusPill("Failed", .attention)
+        case .notInstalled: StatusPill("Not installed", .off)
+        }
     }
 
     private var walletBackupHealthSection: some View {

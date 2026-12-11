@@ -113,13 +113,18 @@ struct DetailsView: View {
                         }
                         Spacer(minLength: 8); runtimePackAction(pack: pack, state: packState)
                     }
-                    if case .downloading(let done, let total) = packState, total > 0 {
-                        HStack(spacing: 8) {
-                            ProgressView(value: Double(done), total: Double(total)).controlSize(.small).accessibilityLabel("Download")
-                            Text("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    if case .downloading(let done, let total) = packState {
+                        if total > 0 {
+                            let pct = min(100, Int((Double(done) / Double(total)) * 100.0))
+                            HStack(spacing: 8) {
+                                ProgressView(value: Double(done), total: Double(total)).controlSize(.small).accessibilityLabel("Download")
+                                Text("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file)) (\(pct)%)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Connecting and downloading…").font(.caption).foregroundStyle(.secondary) }
                         }
                     } else if case .extracting = packState {
-                        HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Checking and unpacking…").font(.caption).foregroundStyle(.secondary) }
+                        HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Verifying SHA-256 and unpacking…").font(.caption).foregroundStyle(.secondary) }
                     } else if case .stalePin = packState {
                         Text("Installed files match an earlier Cloak release. Update to match this version’s verified pin.").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     } else if case .failed(let message) = packState {
