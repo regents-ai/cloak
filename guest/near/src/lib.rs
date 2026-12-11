@@ -1,5 +1,7 @@
 //! NEAR AI Cloud hardware attestation verification (Intel TDX quotes + Intel
-//! Trust Authority GPU verdicts) and E2EE v4 chat requests.
+//! Trust Authority GPU verdicts) and E2EE v4 chat requests; and Phala's
+//! private inference gateway (ACI `aci/1`): its proof, chat requests and
+//! signed receipts.
 
 mod chat;
 #[cfg(test)]
@@ -10,6 +12,7 @@ mod fetch;
 mod gate;
 mod gpu;
 mod helper;
+mod phala;
 mod signature;
 mod verify;
 
@@ -28,6 +31,11 @@ pub use fetch::{
 };
 pub use gpu::{verify_gpu, GpuRefusal};
 pub use helper::respond;
+pub use phala::{
+    fetch_phala_attestation, fetch_phala_collateral, phala_ask, phala_check, phala_models,
+    verify_phala, PhalaAnswered, PhalaPassed, PhalaPins, PhalaProof, PhalaRefusal, Receipt,
+    Upstream,
+};
 pub use signature::{
     expected_signature_text, verify_response_signature, SignatureError, SignatureKind,
     SignatureOutcome, VerifiedSignature,
@@ -62,7 +70,7 @@ pub enum Route<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Routes<'a> {
-    pub near: Route<'a>,
+    pub service: Route<'a>,
     pub intel: Route<'a>,
 }
 

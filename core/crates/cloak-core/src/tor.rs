@@ -484,7 +484,7 @@ impl CoverTrafficPolicy {
             | DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
             | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
             | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
-            | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => user_enabled,
+            | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified | DoorRoute::Phala => user_enabled,
         }
     }
     pub fn target_count(&self) -> usize { self.config.urls.len() }

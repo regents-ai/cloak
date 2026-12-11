@@ -157,6 +157,7 @@ pub_dtos! {
     struct ProviderCredentialsStatusDto { has_near_key: bool, has_venice_key: bool, has_surplus_key: bool, configured_providers: Vec<String>, provider_key_meta: BTreeMap<String, cloak_core::ProviderKeyMetadata>, near_sidecar_available: bool, near_sidecar_path: Option<String>, sender_sidecar_available: bool, tor_socks_available: bool, tor_socks_addr: Option<String>, active_local_server_url: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] secret_backing: Option<SecretBackingDto> }
     struct SmartPrivateSuggestionDto { preset: SmartPrivatePreset, route: DoorRoute, ready: bool }
     #[derive(Default)] struct NearAttestationResultDto { ok: bool, model: String, model_servers: usize, gpus: usize, model_key_fingerprint: Option<String>, gateway_tls_sha256: Option<String>, tls_protocol: Option<String>, tls_key_exchange: Option<String>, hybrid_pqc: bool, summary: String }
+    struct PhalaCheckResultDto { ok: bool, summary: String, proof: Option<cloak_door::PhalaProof> }
     struct VeniceConnectionCheckDto { ok: bool, model_count: usize, sample_models: Vec<String>, via_tor: bool, latency_ms: u64, summary: String }
     struct UnifiedActivityEntryDto { id: String, timestamp: String, source: String, actor: String, status: String, title: String, detail: String, #[serde(default, skip_serializing_if = "Option::is_none")] cost_text: Option<String> }
     struct CloudActivityExportDto { filename: String, mime_type: String, content: String }
@@ -217,6 +218,8 @@ pub_dtos!(@f
         #[serde(default, skip_serializing_if = "Option::is_none")] usage_receipt: Option<CloudUsageReceipt>,
         #[serde(default)] neural_pii_blocked: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")] degraded_privacy_reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] phala_receipt: Option<cloak_door::PhalaReceipt>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] phala_proof: Option<cloak_door::PhalaProof>,
     }
     struct UnfilteredAdapterDto { id: String, repo: String, total_bytes: u64, downloaded_bytes: u64, installed: bool }
     struct GgufModelStatusDto {
@@ -243,7 +246,7 @@ impl Default for ChatTurnResponse {
             id: String::new(), route: DoorRoute::Local, model: String::new(), reply: String::new(), blocked: false, block_reason: None, failure: None,
             stopped: false, secrets_detected: 0, secret_kinds: Vec::new(), entities_masked: 0, cost_micro_usd: 0, tokens: None, restored_count: 0,
             near_signature: None, sent_request: None, guarantees: Vec::new(), timestamp: String::new(), citations: None, attestation_summary: None,
-            surplus_receipt: None, usage_receipt: None, neural_pii_blocked: false, degraded_privacy_reason: None,
+            surplus_receipt: None, usage_receipt: None, neural_pii_blocked: false, degraded_privacy_reason: None, phala_receipt: None, phala_proof: None,
         }
     }
 }

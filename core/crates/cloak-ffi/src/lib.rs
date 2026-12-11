@@ -483,7 +483,7 @@ mod tests {
     fn provider_registry_prime_catalog_openrouter_and_grants_ffi_roundtrip() {
         let defs = call("providers.list_definitions", json!({}));
         assert_eq!(defs["ok"], true);
-        assert_eq!(defs["result"].as_array().unwrap().len(), 16);
+        assert_eq!(defs["result"].as_array().unwrap().len(), 17);
         let prime_m = call("providers.privacy_matrix", json!({ "providerId": "prime_inference" }));
         assert!(prime_m["result"]["localSpendCapDisclaimer"].as_str().unwrap().contains("enforced locally"));
         assert!(!prime_m["result"]["modes"].as_array().unwrap().is_empty());

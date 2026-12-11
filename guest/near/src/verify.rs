@@ -1,4 +1,5 @@
-//! Pure Intel TDX attestation verification for NEAR AI Cloud gateway and model instances.
+//! Pure Intel TDX attestation verification for NEAR AI Cloud gateway and model
+//! instances, and the quote check Phala's gateway shares with them.
 
 use std::fmt;
 
@@ -11,7 +12,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256, Sha384};
 
 use crate::{
-    Collateral, GatewayMeasurements, GpuRefusal, IntelProof, Measurements, ModelMeasurements, Pins,
+    Collateral, GatewayMeasurements, GpuRefusal, IntelProof, Measurements, ModelMeasurements,
+    PhalaRefusal, Pins,
 };
 
 const LABEL: &[u8] = b"INSTANCE_LABEL=gpu";
@@ -21,6 +23,7 @@ const LABEL_DIGITS: usize = 4;
 pub enum Who {
     Gateway,
     Model(usize),
+    Phala,
 }
 
 impl fmt::Display for Who {
@@ -28,6 +31,7 @@ impl fmt::Display for Who {
         match self {
             Who::Gateway => write!(f, "the gateway"),
             Who::Model(i) => write!(f, "model instance {}", i + 1),
+            Who::Phala => write!(f, "Phala's gateway"),
         }
     }
 }
@@ -54,6 +58,7 @@ pub enum Refusal {
     SameInstance(Who),
     Pin { who: Who, seen: String },
     Gpu(GpuRefusal),
+    Phala(PhalaRefusal),
 }
 
 impl fmt::Display for Refusal {
@@ -79,6 +84,7 @@ impl fmt::Display for Refusal {
             Refusal::SameInstance(w) => write!(f, "{w} repeats another instance"),
             Refusal::Pin { who, seen } => write!(f, "{who}'s measurements are not among the pinned ones ({seen})"),
             Refusal::Gpu(r) => write!(f, "Intel's GPU verdict: {r}"),
+            Refusal::Phala(r) => write!(f, "{r}"),
         }
     }
 }
@@ -105,9 +111,9 @@ struct Info { tcb_info: TcbInfo }
 #[derive(Deserialize)]
 struct TcbInfo { app_compose: String }
 #[derive(Deserialize)]
-struct Event { imr: u32, event_type: u32, event: String, event_payload: String }
+pub(crate) struct Event { pub(crate) imr: u32, event_type: u32, pub(crate) event: String, pub(crate) event_payload: String }
 
-struct Measured { tcb: TcbStatus, measurements: Measurements, instance_id: Vec<u8> }
+pub(crate) struct Measured { tcb: TcbStatus, pub(crate) measurements: Measurements, instance_id: Vec<u8> }
 
 pub fn verify_intel(
     report: &[u8],
@@ -208,7 +214,7 @@ fn policy(now: u64) -> QuotePolicy {
     QuotePolicy::strict(now).allow_dynamic_platform(true).allow_cached_keys(true).allow_smt(true)
 }
 
-fn server(
+pub(crate) fn server(
     who: Who, quote: &str, events: &[Event], app_compose: &str,
     report_data: &[u8; 64], collateral: &[Collateral], now: u64,
 ) -> Result<Measured, Refusal> {
@@ -259,7 +265,7 @@ fn server(
     })
 }
 
-fn gateway_measurements(m: &Measurements) -> GatewayMeasurements {
+pub(crate) fn gateway_measurements(m: &Measurements) -> GatewayMeasurements {
     GatewayMeasurements {
         mrtd: m.mrtd.clone(), rtmr0: m.rtmr0.clone(), rtmr1: m.rtmr1.clone(), rtmr2: m.rtmr2.clone(),
         app_id: m.app_id.clone(), key_provider: m.key_provider.clone(), mr_kms: m.mr_kms.clone(), os_image_hash: m.os_image_hash.clone(),
@@ -285,7 +291,7 @@ fn without_label(app_compose: &str) -> Option<[u8; 32]> {
     })
 }
 
-fn pinned<T: PartialEq + fmt::Display>(who: Who, seen: &T, accepted: &[T]) -> Result<(), Refusal> {
+pub(crate) fn pinned<T: PartialEq + fmt::Display>(who: Who, seen: &T, accepted: &[T]) -> Result<(), Refusal> {
     if accepted.contains(seen) { Ok(()) } else { Err(Refusal::Pin { who, seen: seen.to_string() }) }
 }
 

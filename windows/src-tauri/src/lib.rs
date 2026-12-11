@@ -88,7 +88,7 @@ use cloak_core::{
 #[cfg(not(target_os = "linux"))] use cloak_core::HyperVGuestConfig;
 use cloak_door::{
     CircleCctpAttestation, CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState, LocalLoopbackClient,
-    LoopbackUpstreamAdapter, ManagedLlamaConfig, ManagedLlamaRuntime, NEAR_KEY_WORDS, NearRoute, NearSidecarClient, SenderSidecarClient,
+    LoopbackUpstreamAdapter, ManagedLlamaConfig, ManagedLlamaRuntime, NEAR_KEY_WORDS, NearRoute, NearSidecarClient, PHALA_KEY_WORDS, SenderSidecarClient,
     StreamedReply, Tokens, VENICE_KEY_WORDS, VENICE_WALLET_WORDS, ValidatedBridgeExecution, VeniceClient, VeniceCost, VeniceStopKind,
     ZkApiClient, discover_loopback_servers, fresh_64_hex_identity, is_loopback_url, locate_llama_server, locate_near_sidecar,
     locate_sender_sidecar, shutdown_near_helper, verify_door_connection,
@@ -113,7 +113,7 @@ use crate::contract::{
     ChatTurnRequest, ChatTurnResponse, ChatTurnReviewDto, CloudSpendExportResultDto, ConnectedAppDto, CreatedAppResponse, DetectedCodingTool, DetectedCodingToolStatusDto,
     DiscoveredLocalServerDto, DoorConnectionCheck, DoorRefusalDto, DoorRoute, DoorStateDto, FirewallLevel, FirewallPreset, FirewallRewriteMode,
     FirewallRulePatch, GgufCatalogSnapshotDto, GgufModelStatusDto, LocalModelsEnhancedDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
-    ModelStopDto, NearAttestationResultDto, NearSignatureDto, NeuralPiiStatusSnapshot, Phase3RuntimeStatusDto, ProjectProfileInputDto,
+    ModelStopDto, NearAttestationResultDto, NearSignatureDto, NeuralPiiStatusSnapshot, Phase3RuntimeStatusDto, PhalaCheckResultDto, ProjectProfileInputDto,
     ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto, ScrubPreviewResult,
     SecurityProfile, SentRequestDto, ShredKvCacheOutcomeDto, SmartPrivatePreset, SmartPrivateSuggestionDto, SpendPolicyDto, SpendPolicyPatch,
     SpendSnapshot, TripwireDecision, TripwirePromptEvent, TurnWording, UnfilteredAdapterDto, VaultExportResultDto, VaultImportResultDto,
@@ -149,6 +149,7 @@ const LOCAL_ONLY_WORDS: &str = "Cloak only works with model servers on this PC. 
 const START_CLOAK_WORDS: &str = "Start Cloak, then try again.";
 const STAYED_LOCAL: &str = "Stayed on this PC";
 const NEAR_TOR_WORDS: &str = "Start Cloak to route NEAR AI through Tor.";
+const PHALA_TOR_WORDS: &str = "Start Cloak to route Phala through Tor.";
 const REVIEW_CHANGED: &str = "The text, route, or context changed after preview. Review the updated request before sending.";
 const NO_BACKUP_FILE: &str = "Choose a backup file.";
 const PROJECT_GONE: &str = "That project is no longer saved.";
@@ -183,12 +184,12 @@ fn noted<E: std::fmt::Debug>(part: &'static str, words: &'static str) -> impl Fn
     move |e| { session_log::note(part, format!("{e:?}")); words.into() }
 }
 
-async fn near_client() -> Result<NearSidecarClient, cloak_door::DoorFailure> {
+async fn near_client(service: DoorRoute) -> Result<NearSidecarClient, cloak_door::DoorFailure> {
     let (reason, detail) = match pins::checked(pins::NEAR, locate_near_sidecar()).await {
         Ok(h) => return Ok(NearSidecarClient::new(h)), Err(f) => f,
     };
-    let code = if matches!(reason, cloak_core::control::Reason::PartChanged) { "near_sidecar_changed" } else { "near_sidecar_missing" };
-    Err(cloak_door::DoorFailure::new(reqwest::StatusCode::SERVICE_UNAVAILABLE, code, reason.to_string()).with_detail(detail))
+    let (code, what) = if matches!(reason, cloak_core::control::Reason::PartChanged) { ("near_sidecar_changed", "has changed") } else { ("near_sidecar_missing", "is missing") };
+    Err(cloak_door::DoorFailure::new(reqwest::StatusCode::SERVICE_UNAVAILABLE, code, format!("Cloak's {} helper {what}. {}", service.provider_name(), reason.remedy())).with_detail(detail))
 }
 
 const BRIDGE_QUOTE_TTL: Duration = Duration::from_secs(300);
@@ -407,7 +408,7 @@ impl CloakRuntime {
         let door_tor = Arc::clone(&tor_manager);
         let composite_upstream = Arc::new(
             CompositeUpstreamAdapter::new(Arc::clone(&local_upstream), Arc::clone(&credentials), cloud_settings)
-                .with_near_client(Arc::new(|| Box::pin(near_client()))).with_cloak_tor(Arc::new(move || door_tor.socks_addr()))
+                .with_near_client(Arc::new(|service| Box::pin(near_client(service)))).with_cloak_tor(Arc::new(move || door_tor.socks_addr()))
                 .with_helper_sender(Arc::new(move || Box::pin(start_helper(Arc::clone(&door_helper), helper_dir.clone()))))
                 .with_data_dir(data_dir.clone())
                 .with_tempo_deposit_path(Some(data_dir.join("wallet").join("tempo-deposit.json")))
@@ -610,7 +611,7 @@ impl CloakRuntime {
             DoorRoute::Local => true, DoorRoute::Near => !sw.near_tor, DoorRoute::PrimeInference => !cfg.prime_tor,
             DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway => !cfg.orbio_tor,
             DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::OpenRouter | DoorRoute::Engy
-            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
+            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::Phala
             | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => !sw.token_tor,
             DoorRoute::Tempo | DoorRoute::Zkapi => false,
         };
@@ -1947,7 +1948,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
         DoorRoute::Near => {
             let near_key = lock_state(&rt.credentials)?.near_api_key().map(str::to_string);
             let mut g = ctx.chips(&["Encrypted end to end", transport_chip(fw.near_tor)]);
-            match (near_key, NearRoute::pick(fw.near_tor, rt.tor_manager.socks_addr()), near_client().await) {
+            match (near_key, NearRoute::pick(fw.near_tor, rt.tor_manager.socks_addr()), near_client(DoorRoute::Near).await) {
                 (None, _, _) => ctx.not_sent(NEAR_KEY_WORDS, g, "No NEAR key"),
                 (Some(_), None, _) => ctx.not_sent(NEAR_TOR_WORDS, g, "Tor isn't running"),
                 (Some(key), Some(via), Ok(client)) => match unless_stopped(ctx.stopped, async { ctx.announce(); client.ask(model, &key, ctx.body, via, cfg.proof_freshness.seconds(), false, fw.near_require_signature).await }).await {
@@ -1969,6 +1970,29 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                     }
                 },
                 (Some(_), Some(_), Err(err)) => { note_failure("near", &err); rt.trust_state.check_stopped(model, err.code); ctx.not_sent(&format!("Nothing was sent. {}", err.message), g, "NEAR helper missing") }
+            }
+        }
+        DoorRoute::Phala => {
+            let phala_key = lock_state(&rt.credentials)?.provider_api_key("phala").map(str::to_string);
+            let mut g = ctx.chips(&[transport_chip(fw.token_tor), "Verified TEE", "Zero retention"]);
+            match (phala_key, NearRoute::pick(fw.token_tor, rt.tor_manager.socks_addr()), near_client(DoorRoute::Phala).await) {
+                (None, _, _) => ctx.not_sent(PHALA_KEY_WORDS, g, "No Phala key"),
+                (Some(_), None, _) => ctx.not_sent(PHALA_TOR_WORDS, g, "Tor isn't running"),
+                (Some(key), Some(via), Ok(client)) => match unless_stopped(ctx.stopped, async { ctx.announce(); client.phala_ask(&key, ctx.body, via, cfg.proof_freshness.seconds()).await }).await {
+                    None => ctx.stopped("Phala", g),
+                    Some(Ok(res)) => {
+                        let att = res.proof.summary();
+                        g.push(att.clone());
+                        CloudReply { phala_receipt: Some(res.receipt), phala_proof: Some(res.proof), ..ctx.finish_json("Phala", res.reply_bytes, g, None, Some(att), true) }
+                    }
+                    Some(Err(stop)) => {
+                        note_failure("phala", &stop.failure);
+                        let f = if stop.sent { ChatTurnFailure::MayHaveSent } else { ChatTurnFailure::NotSent };
+                        let lead = if stop.failure.code == "phala_receipt_failed" { "Cloak withheld this Phala reply." } else { "Phala stopped before it answered." };
+                        CloudReply::failed(f, format!("{lead} {}", stop.failure.message), g, "Phala didn't answer".into())
+                    }
+                },
+                (Some(_), Some(_), Err(err)) => { note_failure("phala", &err); ctx.not_sent(&format!("Nothing was sent. {}", err.message), g, "Phala helper missing") }
             }
         }
         DoorRoute::Venice => {
@@ -2235,6 +2259,7 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
         DoorRoute::Tempo => (FK::WalletPayment, CS::Unknown, nz, "Tempo USDC.e"),
         DoorRoute::Zkapi => (FK::WalletPayment, CS::Unknown, None, "zkAPI ETH"),
         DoorRoute::Near => (FK::AccountCredit, CS::Unknown, None, "NEAR TEE"),
+        DoorRoute::Phala => (FK::AccountCredit, CS::Unknown, nz, "Phala"),
         DoorRoute::PrimeInference => (FK::AccountCredit, CS::Unknown, nz, "Prime Inference"),
         DoorRoute::OpenRouter => (FK::AccountCredit, CS::Unknown, nz, "OpenRouter"),
         DoorRoute::Engy => (FK::AccountCredit, CS::Unknown, nz, "Engy (SN53)"),
@@ -2403,7 +2428,7 @@ async fn answer_chat_turn(
         secrets_detected: scrub.secret_count as u32, secret_kinds: scrub.secret_kinds, entities_masked: masked_count as u32,
         cost_micro_usd: effective_cost, tokens: cloud.tokens, restored_count: cloud.restored_count, near_signature: cloud.near_signature,
         sent_request: sent_request_out, guarantees: final_guarantees, timestamp: now, citations, attestation_summary: cloud.attestation_summary,
-        surplus_receipt: cloud.surplus_receipt, usage_receipt, degraded_privacy_reason, ..Default::default()
+        surplus_receipt: cloud.surplus_receipt, usage_receipt, degraded_privacy_reason, phala_receipt: cloud.phala_receipt, phala_proof: cloud.phala_proof, ..Default::default()
     })
 }
 
@@ -2411,6 +2436,7 @@ async fn answer_chat_turn(
 struct CloudReply {
     reply: String, tokens: Option<Tokens>, venice_cost: Option<VeniceCost>, restored_count: u32, cost_micro_usd: u64,
     surplus_receipt: Option<cloak_core::SurplusTurnReceipt>, near_signature: Option<NearSignatureDto>, attestation_summary: Option<String>,
+    phala_receipt: Option<cloak_door::PhalaReceipt>, phala_proof: Option<cloak_door::PhalaProof>,
     guarantees: Vec<String>, activity_summary: String, failure: Option<ChatTurnFailure>, stopped: bool,
 }
 impl CloudReply {
@@ -2684,7 +2710,7 @@ rt_cmds! { async
             .or_else(|| cfg.chat_models.get(&DoorRoute::Near).map(|m| m.trim().to_string()).filter(|m| !m.is_empty())).unwrap_or_else(|| DEFAULT_NEAR_MODEL.into());
         let failed = |summary: String| NearAttestationResultDto { ok: false, model: target.clone(), summary, ..Default::default() };
         let Some(via) = NearRoute::pick(cfg.firewall_snapshot.near_tor, rt.tor_manager.socks_addr()) else { return Ok(failed("Tor is stopped. Start Tor to check NEAR hardware through Tor, or turn off Tor for NEAR AI.".into())); };
-        let checked = match near_client().await { Ok(c) => c.check(&target, via, cfg.proof_freshness.seconds(), false).await, Err(e) => Err(e) };
+        let checked = match near_client(DoorRoute::Near).await { Ok(c) => c.check(&target, via, cfg.proof_freshness.seconds(), false).await, Err(e) => Err(e) };
         match checked {
             Ok(p) => {
                 rt.trust_state.check_passed(&target, &p, cfg.firewall_snapshot.near_tor);
@@ -2692,6 +2718,17 @@ rt_cmds! { async
                 Ok(NearAttestationResultDto { ok: true, model: target, model_servers: p.model_servers, gpus: p.gpus, model_key_fingerprint: fp(&p.model_key), gateway_tls_sha256: fp(&p.gateway_tls_key_sha256), tls_protocol: p.tls_protocol, tls_key_exchange: p.tls_key_exchange, hybrid_pqc: p.hybrid_pqc, summary })
             }
             Err(err) => { note_failure("near", &err); rt.trust_state.check_stopped(&target, err.code); Ok(failed(err.message)) }
+        }
+    };
+    verify_phala() -> PhalaCheckResultDto, |rt| {
+        let cfg = rt.door_state.config();
+        if let Some(refusal) = cfg.security_profile().route_refusal(DoorRoute::Phala) { return Err(AppError::SecurityProfileBlocked(refusal)); }
+        let failed = |summary: String| PhalaCheckResultDto { ok: false, summary, proof: None };
+        let Some(via) = NearRoute::pick(cfg.firewall_snapshot.token_tor, rt.tor_manager.socks_addr()) else { return Ok(failed("Tor is stopped. Start Tor to check Phala through Tor, or turn off Tor for cloud providers.".into())); };
+        let checked = match near_client(DoorRoute::Phala).await { Ok(c) => c.phala_check(via, cfg.proof_freshness.seconds()).await, Err(e) => Err(e) };
+        match checked {
+            Ok(p) => Ok(PhalaCheckResultDto { ok: true, summary: p.summary(), proof: Some(p) }),
+            Err(err) => { note_failure("phala", &err); Ok(failed(err.message)) }
         }
     };
     test_venice_connection() -> VeniceConnectionCheckDto, |rt| {
@@ -2713,7 +2750,8 @@ rt_cmds! { async
         let need_vm = |msg: &str| if fw.token_tor && rt.vm_sender().is_none() { Err(AppError::Runtime(msg.into())) } else { Ok(()) };
         let listed = match route {
             DoorRoute::Local => return Err(AppError::InvalidInput("Local AI models are found on this PC, not listed by a provider.".into())),
-            DoorRoute::Near => near_client().await.map_err(|e| { note_failure("near", &e); AppError::Runtime(e.message) })?.models(NearRoute::pick(fw.near_tor, rt.tor_manager.socks_addr()).ok_or_else(|| AppError::Runtime("Tor isn't running. Start Tor in Private Cloud.".into()))?, false).await,
+            DoorRoute::Near => near_client(DoorRoute::Near).await.map_err(|e| { note_failure("near", &e); AppError::Runtime(e.message) })?.models(NearRoute::pick(fw.near_tor, rt.tor_manager.socks_addr()).ok_or_else(|| AppError::Runtime("Tor isn't running. Start Tor in Private Cloud.".into()))?, false).await,
+            DoorRoute::Phala => near_client(DoorRoute::Phala).await.map_err(|e| { note_failure("phala", &e); AppError::Runtime(e.message) })?.phala_models(NearRoute::pick(fw.token_tor, rt.tor_manager.socks_addr()).ok_or_else(|| AppError::Runtime("Tor isn't running. Start Tor in Private Cloud.".into()))?).await,
             DoorRoute::Venice => { need_vm("Start Cloak to load Venice models.")?; VeniceClient::new(rt.ensure_sender_client().await?, fresh_64_hex_identity(), fw.token_tor).fetch_text_models().await }
             DoorRoute::Tempo => {
                 if lock_state(&rt.credentials)?.wallet_private_key_for_kind(WalletKind::Tempo).is_none() { return Err(AppError::Runtime("Boundless lists its models once a Tempo wallet is set up in Funds.".into())); }
@@ -4350,7 +4388,7 @@ pub fn run() {
             recipes::recipe_list, recipes::recipe_save, recipes::recipe_review, recipes::recipe_send, agent_tasks::start_agent_task, agent_tasks::stop_agent_task, agent_tasks::ran_agent_chats,
             library::library_ask_local, library::library_search, library::library_renewal, library::library_open_passage, library::library_export, library::library_restore,
             list_rag_folders, add_rag_folder, remove_rag_folder, reindex_rag_folder, search_rag, get_rag_index_size, clear_rag_index,
-            get_provider_credentials_status, set_near_api_key, verify_near_tee, set_venice_api_key, test_venice_connection, list_provider_models,
+            get_provider_credentials_status, set_near_api_key, verify_near_tee, verify_phala, set_venice_api_key, test_venice_connection, list_provider_models,
             set_provider_api_key, list_provider_definitions, get_provider_privacy_taxonomy, start_openrouter_pkce,
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault, get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, resolve_model_matrix, refresh_model_matrix, toggle_pin_local_model, get_user_model_overrides, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,

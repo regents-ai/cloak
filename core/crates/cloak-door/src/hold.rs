@@ -129,6 +129,7 @@ pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
             | "chutes_e2ee_not_configured" | "disallowed_provider_origin" | "redirect_refused"
             | "capability_unsupported" | "surplus_payment_uncertain" | "surplus_guard_persist_failed"
             | "near_sidecar_missing" | "near_sidecar_spawn_failed" | "tor_not_running" | "near_not_sent"
+            | "phala_not_sent" | "phala_no_verified_host"
             | "invalid_identity" | "orbio_tor_not_qualified" | "orbio_worker_unavailable"
             | "orbio_trust_policy_outdated" | "orbio_broker_blocked" | "orbio_incognito_unavailable"
             | "orbio_gateway_unavailable" | "orbio_profile_blocked" | "orbio_scope_required" | "orbio_not_connected"
@@ -223,6 +224,7 @@ mod tests {
             (402, "model_budget_unavailable", true), (502, "provider_failed", false), (408, "request_cancelled", false),
             (502, "zkapi_failed", false), (409, "surplus_payment_uncertain", true), (503, "tor_not_running", true),
             (503, "near_sidecar_missing", true), (502, "near_not_sent", true), (501, "chutes_e2ee_not_configured", true),
+            (502, "phala_not_sent", true), (503, "phala_no_verified_host", true), (502, "phala_receipt_failed", false),
         ];
         for &(status, code, released) in kinds {
             assert_eq!(nothing_charged(&DoorFailure::new(axum::http::StatusCode::from_u16(status).unwrap(), code, "")), released, "{status} {code}");

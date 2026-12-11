@@ -130,6 +130,7 @@ pub fn build_turn_usage(route: DoorRoute, venice_pays: VenicePays, venice_cost: 
             unresolved(f, r, "Venice omitted usage cost in this response.", "Turn stopped or failed before Venice reported usage.")
         }
         DoorRoute::Near => unresolved("account_credit", "NEAR AI account (API key)", "Billed to your NEAR AI account; per-turn USD cost was not returned.", "Turn stopped or failed before NEAR AI completed."),
+        DoorRoute::Phala => unresolved("account_credit", "Phala account (API key)", "Billed to your Phala account balance; per-turn USD cost was not returned.", "Turn stopped or failed before Phala completed."),
         DoorRoute::Tempo => unresolved("wallet_payment", "Tempo USDC.e wallet (Boundless)", "Paid from your Tempo USDC.e channel.", "Turn stopped or failed before Boundless settled."),
         DoorRoute::Surplus => unresolved("wallet_payment", "Surplus Intelligence (Base USDC / API key)", "Routed through Surplus Intelligence (see per-turn routing receipt).", "Turn stopped or failed before Surplus Intelligence settled."),
         DoorRoute::Zkapi => unresolved("wallet_payment", "Ethereum ETH deposit (zkAPI)", "Deducted from your 30-day zkAPI ETH deposit.", "Turn stopped or failed before zkAPI settled."),

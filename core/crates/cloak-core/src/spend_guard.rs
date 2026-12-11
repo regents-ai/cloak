@@ -385,7 +385,7 @@ fn normalize_provider_id(raw: &str) -> String { let lower = raw.trim().to_lowerc
     else if lower.contains("akash") { "akashml".into() } else if lower.contains("chutes") { "chutes".into() } else { lower } }
 fn display_provider_name(provider_id: &str) -> String { match provider_id { "venice" => "Venice", "boundless" => "Boundless", "near" => "NEAR AI", "zkapi" => "Anon Inference",
         "prime_inference" => "Prime Inference", "openrouter" => "OpenRouter", "engy" => "Engy (SN53)",
-        "deepinfra" => "DeepInfra", "akashml" => "AkashML", "chutes" => "Chutes (SN64)", other => other, }.into() }
+        "deepinfra" => "DeepInfra", "akashml" => "AkashML", "chutes" => "Chutes (SN64)", "phala" => "Phala", other => other, }.into() }
 pub fn summarize_spend_receipts(receipts: &[SpendReceipt], timeframe: &str, provider_filter: &str, now: DateTime<Utc>) -> CloudSpendSummary { let cutoff = match timeframe {
         "today" => Some(start_of_local_day(now)), "7d" | "sevenDays" => Some(now - chrono::Duration::days(7)), "30d" | "thirtyDays" => Some(now - chrono::Duration::days(30)),
         _ => None, }; let filter_norm = provider_filter.trim().to_lowercase(); let mut filtered: Vec<SpendReceipt> = receipts.iter()

@@ -317,6 +317,32 @@
       }
     },
     {
+      "id": "phala",
+      "displayName": "Phala",
+      "doorRoute": "phala",
+      "protocol": "phalaAciAttested",
+      "baseUrl": "https://inference.phala.com/v1",
+      "allowedOrigins": ["https://inference.phala.com"],
+      "allowedPathPrefixes": ["/v1/models", "/v1/chat/completions", "/v1/aci/attestation", "/v1/aci/receipts", "/v1/aci/sessions"],
+      "authType": "bearerApiKey",
+      "optionalHeaders": [],
+      "modelDiscovery": "liveOpenAiModels",
+      "requiredProfile": "privateCloud",
+      "torSupport": "testedSupported",
+      "supportsLiveModels": true,
+      "capabilities": { "streaming": false, "tools": true, "structuredOutputs": true, "vision": false, "promptCaching": false, "zdrParameter": true, "regionFilter": false, "proofParameter": true, "upstreamCancellation": false },
+      "cancellationSemantics": "providerDependent",
+      "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
+      "privacyMatrix": {
+        "executionLocation": "routedGatewayAndHost",
+        "accountLinkage": "accountApiKey",
+        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://phala.com (no-retention is requested on every message; it is Phala's contract promise, not proven)", "checkedAt": "2026-12-11" },
+        "plaintextAccess": "gatewayAndServingHost",
+        "verificationStatus": "hardwareAttestedVerified",
+        "paymentVisibility": { "accountBilled": { "meteringDelayNote": "Billed to your Phala account balance." } }
+      }
+    },
+    {
       "id": "orbio_incognito",
       "displayName": "Orbio Incognito",
       "doorRoute": "orbioIncognito",
@@ -779,6 +805,13 @@
         "catalogIds": ["akashml"],
         "modes": [
           { "id": "default", "label": "Direct API", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "none", "runnableByDefault": true, "caveat": "Transient inputs with up to 30-day error-log retention exception (not ZDR)." }
+        ]
+      },
+      {
+        "providerId": "phala",
+        "catalogIds": ["phala"],
+        "modes": [
+          { "id": "verified", "label": "Verified TEE", "baseEnforcedTags": ["attested", "zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Cloak verifies Phala's gateway hardware locally and checks a signed receipt for every reply. Hosts behind the gateway are vouched for by that gateway, not re-checked by Cloak. No-retention is requested on every message and is Phala's contract promise. API key remains account-linked." }
         ]
       }
     ]

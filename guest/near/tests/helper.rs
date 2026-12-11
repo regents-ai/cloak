@@ -46,7 +46,7 @@ fn an_ask_whose_proof_cannot_be_had_sends_nothing_and_never_shows_the_key() {
         let route = json!({
             "via": "tor",
             "socket": socket,
-            "near_identity": "near",
+            "service_identity": "service",
             "intel_identity": "intel"
         });
         (route, Some(folder))
@@ -64,7 +64,7 @@ fn an_ask_whose_proof_cannot_be_had_sends_nothing_and_never_shows_the_key() {
         let route = json!({
             "via": "tor_tcp",
             "addr": addr.to_string(),
-            "near_identity": "near",
+            "service_identity": "service",
             "intel_identity": "intel"
         });
         (route, None)

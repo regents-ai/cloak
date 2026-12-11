@@ -22,6 +22,7 @@ pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
     ("orbio_gateway", &["https://api.orbio.so", "https://www.orbio.so"]),
     ("opengradient_private", &["https://chat-api.memchat.io", "https://chat-api.opengradient.ai", "https://ogevmdevnet.opengradient.ai", "https://chat.opengradient.ai", "https://www.dreamfort.ai"]),
     ("opengradient_verified", &["https://ogevmdevnet.opengradient.ai", "https://base-rpc.publicnode.com", "https://llm.opengradient.ai"]),
+    ("phala", &["https://inference.phala.com"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -30,7 +31,7 @@ pub enum ProviderId {
     Local, Near, Venice, Tempo, Surplus, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Chutes,
     OrbioIncognito, OrbioGateway,
-    OpenGradientPrivate, OpenGradientVerified,
+    OpenGradientPrivate, OpenGradientVerified, Phala,
     #[serde(untagged)] Custom(String),
 }
 
@@ -43,7 +44,7 @@ impl ProviderId {
             Self::AkashMl => "akashml", Self::Chutes => "chutes",
             Self::OrbioIncognito => "orbio_incognito", Self::OrbioGateway => "orbio_gateway",
             Self::OpenGradientPrivate => "opengradient_private",
-            Self::OpenGradientVerified => "opengradient_verified",
+            Self::OpenGradientVerified => "opengradient_verified", Self::Phala => "phala",
             Self::Custom(s) => s.as_str(),
         }
     }
@@ -56,7 +57,7 @@ impl ProviderId {
             DoorRoute::AkashMl => Self::AkashMl, DoorRoute::Chutes => Self::Chutes,
             DoorRoute::OrbioIncognito => Self::OrbioIncognito, DoorRoute::OrbioGateway => Self::OrbioGateway,
             DoorRoute::OpenGradientPrivate => Self::OpenGradientPrivate,
-            DoorRoute::OpenGradientVerified => Self::OpenGradientVerified,
+            DoorRoute::OpenGradientVerified => Self::OpenGradientVerified, DoorRoute::Phala => Self::Phala,
         }
     }
     pub fn door_route(&self) -> Option<DoorRoute> {
@@ -68,7 +69,7 @@ impl ProviderId {
             Self::AkashMl => DoorRoute::AkashMl, Self::Chutes => DoorRoute::Chutes,
             Self::OrbioIncognito => DoorRoute::OrbioIncognito, Self::OrbioGateway => DoorRoute::OrbioGateway,
             Self::OpenGradientPrivate => DoorRoute::OpenGradientPrivate,
-            Self::OpenGradientVerified => DoorRoute::OpenGradientVerified,
+            Self::OpenGradientVerified => DoorRoute::OpenGradientVerified, Self::Phala => DoorRoute::Phala,
             Self::Custom(_) => return None,
         })
     }
@@ -81,14 +82,14 @@ impl ProviderId {
             "orbio_incognito" | "orbioincognito" => Self::OrbioIncognito,
             "orbio_gateway" | "orbiogateway" | "orbio" => Self::OrbioGateway,
             "opengradient" | "opengradient_private" | "opengradientprivate" | "og_ohttp" => Self::OpenGradientPrivate,
-            "opengradient_verified" | "opengradientverified" | "og_x402" => Self::OpenGradientVerified,
+            "opengradient_verified" | "opengradientverified" | "og_x402" => Self::OpenGradientVerified, "phala" => Self::Phala,
             other => Self::Custom(other.to_string()),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub enum ProtocolFamily { LocalLoopback, OpenAiCompat, NearTeeE2ee, VeniceX402, TempoMpp, SurplusX402, ZkapiUnlinkable, ChutesAttestedE2ee, OrbioIncognitoV1, OpenGradientOhttp, OpenGradientX402 }
+pub enum ProtocolFamily { LocalLoopback, OpenAiCompat, NearTeeE2ee, VeniceX402, TempoMpp, SurplusX402, ZkapiUnlinkable, ChutesAttestedE2ee, OrbioIncognitoV1, OpenGradientOhttp, OpenGradientX402, PhalaAciAttested }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub enum ProviderAuthType { None, BearerApiKey, Wallet, KeyOrWallet, ZkTicket, OAuthPkceRotating }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
@@ -334,6 +335,12 @@ mod tests {
         assert!(gw.capabilities.streaming && gw.capabilities.tools);
         assert_eq!(gw.privacy_matrix.verification_status, VerificationStatus::None);
         assert_eq!(gw.privacy_matrix.plaintext_access, PlaintextAccess::GatewayAndServingHost);
+        let phala = reg.for_route(DoorRoute::Phala).unwrap();
+        assert_eq!((phala.protocol, phala.auth_type, phala.door_route), (ProtocolFamily::PhalaAciAttested, ProviderAuthType::BearerApiKey, Some(DoorRoute::Phala)));
+        assert_eq!(phala.privacy_matrix.verification_status, VerificationStatus::HardwareAttestedVerified);
+        assert_eq!(phala.privacy_matrix.retention_policy.kind, RetentionPolicyKind::ZeroRetentionContract);
+        assert!(!phala.capabilities.streaming && ProviderId::parse("phala").door_route() == Some(DoorRoute::Phala));
+        assert!(reg.validate_url("phala", "https://inference.phala.com/v1/chat/completions").is_ok() && reg.validate_url("phala", "https://inference.phala.com/v2/keys").is_err());
     }
     #[test]
     fn origin_validation_and_overlay_guards_fail_closed() {

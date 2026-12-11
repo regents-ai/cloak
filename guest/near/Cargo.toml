@@ -3,7 +3,7 @@ name = "cloak-near"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "The guest's check of NEAR AI Cloud's Intel TDX proof and Intel Trust Authority's verdict on its GPUs, then one chat request encrypted to the checked key"
+description = "The guest's check of NEAR AI Cloud's Intel TDX proof and Intel Trust Authority's verdict on its GPUs, then one chat request encrypted to the checked key; and the proof, chat request and signed receipt of Phala's private inference gateway"
 
 # dcap-qvl checks the Intel quotes, pinned exactly to a version after every
 # advisory it has had, with its pure-Rust crypto and without its collateral
@@ -11,8 +11,10 @@ description = "The guest's check of NEAR AI Cloud's Intel TDX proof and Intel Tr
 # version 2 (curve25519-dalek is the copy dcap-qvl already brings). aws-lc-rs
 # backs rustls (enabling TLS 1.3 X25519MLKEM768 hybrid post-quantum key
 # exchange) and checks Intel Trust Authority's PS384 signatures, and base64
-# (the copy dcap-qvl already brings) reads its tokens. Every other crate is
-# pinned by Cargo.lock, built --locked.
+# (the copy dcap-qvl already brings) reads its tokens. k256 and sha3 recover
+# the secp256k1 signatures (over Keccak-256) of the key-service chain behind
+# Phala's receipt key. Every other crate is pinned by Cargo.lock,
+# built --locked.
 [dependencies]
 aws-lc-rs = "1.19.0"
 base64 = "0.23.1"
@@ -22,10 +24,12 @@ dcap-qvl = { version = "=0.7.1", default-features = false, features = ["std", "r
 der = { version = "0.8.1", default-features = false, features = ["alloc"] }
 hex = { version = "0.4", features = ["serde"] }
 hkdf = "0.13.0"
+k256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
+sha3 = { version = "0.12", default-features = false }
 webpki-roots = "1"
 x509-cert = { version = "0.3.0", default-features = false }
 

@@ -41,8 +41,8 @@ We aim to acknowledge reports within 48 hours and coordinate disclosure once a f
 High-priority security areas include:
 - **Network & Tor isolation:** Any path that leaks user prompts, wallet traffic, or DNS outside Tor when Tor routing is active, or allows the guest VM / Pi agent sandbox to bypass Tor.
 - **VM & sandbox boundaries:** Escapes from the NIC-less Linux microVM (`guest/`), App-Sandboxed inference workers (`llama-worker/`, `vmlx-worker/`), or Cloak Incognito (`127.0.0.1:8742/v1`).
-- **Cryptographic verification & payments:** Flaws in NEAR Intel TDX / NVIDIA GPU attestation or E2EE (`guest/near/`), zkAPI (`guest/pay/`), Boundless/Tempo (`guest/sender/`), Venice x402, or local wallet/chat encryption and Keychain handling (`app/`).
-- **Release & update integrity:** Code signing, Sparkle EdDSA update verification, and pinned build/model hash checks (`reference/models.json`, `reference/sources.json`, `reference/near-pins.json`).
+- **Cryptographic verification & payments:** Flaws in NEAR Intel TDX / NVIDIA GPU attestation or E2EE, or Phala gateway attestation and receipt checks (`guest/near/`), zkAPI (`guest/pay/`), Boundless/Tempo (`guest/sender/`), Venice x402, or local wallet/chat encryption and Keychain handling (`app/`).
+- **Release & update integrity:** Code signing, Sparkle EdDSA update verification, and pinned build/model hash checks (`reference/models.json`, `reference/sources.json`, `reference/near-pins.json`, `reference/phala-pins.json`).
 
 ## Verifying Releases
 

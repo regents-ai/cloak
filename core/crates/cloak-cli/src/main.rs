@@ -545,7 +545,7 @@ fn run_serve(args: ServeArgs) -> CliRes {
     cfg.door_port = args.port;
     if let Some(ref raw) = args.route {
         cfg.default_route = parse_route(raw).ok_or_else(|| {
-            CliErr::fail(format!("cloak serve: invalid --route '{raw}' (expected local|near|venice|tempo|zkapi)"))
+            CliErr::fail(format!("cloak serve: invalid --route '{raw}' (expected local|near|venice|tempo|zkapi|phala)"))
         })?;
     }
     if let Some(ref raw) = args.profile {
@@ -1562,7 +1562,7 @@ fn parse_csv_list(values: &[String]) -> Vec<String> {
 fn parse_route(raw: &str) -> Option<DoorRoute> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "local" => Some(DoorRoute::Local), "near" => Some(DoorRoute::Near), "venice" => Some(DoorRoute::Venice),
-        "tempo" | "boundless" => Some(DoorRoute::Tempo), "zkapi" => Some(DoorRoute::Zkapi), _ => None,
+        "tempo" | "boundless" => Some(DoorRoute::Tempo), "zkapi" => Some(DoorRoute::Zkapi), "phala" => Some(DoorRoute::Phala), _ => None,
     }
 }
 
