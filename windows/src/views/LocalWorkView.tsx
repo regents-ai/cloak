@@ -459,6 +459,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const legalUpdateNotice = (legalStatus?.enforcementActivated || legalDoc?.enforcementActivatedSinceCache) ? `Taskmarket activated legal signing for ${legalStatus?.currentBundleVersion ?? legalDoc?.bundleVersion ?? "latest"}.` : (legalStatus?.versionChanged || legalDoc?.versionChangedSinceCache) ? `Taskmarket updated its legal terms to ${legalStatus?.currentBundleVersion ?? legalDoc?.bundleVersion ?? "a new version"}.` : null;
   const activePin = cfg ? cfg.withdrawalPins[String(cfg.chainId)] : undefined, torRunning = phase3Status?.torState === "running" || Boolean(gate?.torSocksPort || gate?.torSocksUnixPath);
   const liveReviewOp = reviewOp ? (snap?.operations.find((o) => o.opId === reviewOp.opId) ?? reviewOp) : null, balErr = Boolean(balance?.rpcError);
+  const netProfitMicroUsd = (snap?.modelLeaderboard ?? []).reduce((sum, r) => sum + r.totalNetProfitMicroUsd, 0);
   const preferredHarness = cfg?.defaultAgentHarness ? (detectedTools.find((d) => d.id === cfg.defaultAgentHarness) ?? null) : null;
   const handleWorkInPreferred = (task: TaskmarketRichTaskSummaryDto | TaskmarketRichTaskDetailDto) => (preferredHarness ? handleLaunchInAgent(preferredHarness, task) : handleWorkInChat(task));
   const reviewArt = liveReviewOp?.artifactId ? (snap?.artifacts.find((a) => a.artifactId === liveReviewOp.artifactId) ?? null) : null;
@@ -516,8 +517,10 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                 {snap?.hasLegalReceipt ? <StatusPill tone="green">Legal OK</StatusPill> : legalStatus?.acceptanceAvailable === false && legalStatus?.enforcementEnabled === false ? <StatusPill tone="neutral">Legal: Draft</StatusPill> : <StatusPill tone="amber">Legal needed</StatusPill>}
                 {hasVaultKey && <StatusPill tone={osManagedVault ? "green" : "amber"} title={ws?.secretBacking}>{osManagedVault ? ws?.secretBacking : "Local key file (0600)"}</StatusPill>}
                 {hasVaultKey && <span data-testid="cloak-tm-balance-strip" className={`inline-flex items-center gap-1.5 rounded-[6px] bg-subtle px-2 py-0.5 text-[11.5px] font-mono-cloak font-semibold tabular-nums ${balErr ? "text-warn" : ""}`}><Wallet aria-hidden="true" className="h-3.5 w-3.5 text-sec" /><bdi dir="ltr">{!balance ? (isTempoChain(cfg?.chainId) ? "— OUSD" : "— USDC") : balErr ? `Unknown ${balance.stableSymbol}` : `${formatMicroUsd(balance.stableMicroUsd)} ${balance.stableSymbol}`}</bdi></span>}
+                {(snap?.playbookCount ?? 0) > 0 && <StatusPill tone={netProfitMicroUsd >= 0 ? "green" : "amber"}><bdi dir="ltr">Net {netProfitMicroUsd >= 0 ? "+" : "−"}{formatMicroUsd(Math.abs(netProfitMicroUsd))}</bdi></StatusPill>}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {hasVaultKey && balance && !balErr && balance.stableMicroUsd >= 500_000 && <Btn id="cloak-tm-header-send-private" sm title="Move Taskmarket USDC into Private Funds (2-step public transfer + pool shield over Tor)." onClick={() => setSendPrivSource("taskmarket")}>Deposit into Private Funds</Btn>}
                 {!hasVaultKey ? <Btn id="cloak-tm-create-wallet" primary sm disabled={busy} onClick={() => { setTourStep(0); setTourOpen(true); }}>Set Up Wallet…</Btn>
                   : state.securityProfile !== "privateCloud" ? <Btn id="cloak-tm-switch-cloud" primary sm onClick={onOpenGeneral}>Switch to Cloud allowed</Btn>
                   : !cfg?.enabled ? <Btn primary sm disabled={busy} onClick={() => void act("update_config", { enabled: true }, "Taskmarket enabled")}>Enable Taskmarket</Btn>

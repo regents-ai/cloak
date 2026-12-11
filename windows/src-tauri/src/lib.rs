@@ -2924,6 +2924,13 @@ fn get_model_share_status(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Value
 }
 
 #[tauri::command]
+fn show_model_share_install(install_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<(), AppError> {
+    let snap = cloak_model_share::runtime::global_share_runtime().snapshot(&runtime.data_dir).map_err(AppError::Storage)?;
+    let install = snap.coordinator.installs.get(install_id.trim()).ok_or_else(|| AppError::Model("That bundle is no longer on this device.".into()))?;
+    app.opener().reveal_item_in_dir(&install.runtime_view_dir).map_err(|e| { session_log::note("model", format!("could not show shared bundle {}: {e:?}", install.install_id)); AppError::Model("Cloak couldn't open the bundle's folder. Try again.".into()) })
+}
+
+#[tauri::command]
 async fn browse_openface_catalog(
     mirror_url: Option<String>,
     query: Option<String>,
@@ -4348,7 +4355,7 @@ pub fn run() {
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault, get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, resolve_model_matrix, refresh_model_matrix, toggle_pin_local_model, get_user_model_overrides, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
             list_pinned_model_artifacts, pin_model_artifact, remove_pinned_model_artifact, set_active_pinned_model_artifact, inspect_local_gguf, inspect_hf_gguf_repo, search_hf_gguf_repos, run_local_model_smoke_check, install_hf_model_artifact,
-            get_model_share_status, inspect_local_torrent, browse_openface_catalog, start_openface_download, start_model_share_seed, stop_model_share,
+            get_model_share_status, show_model_share_install, inspect_local_torrent, browse_openface_catalog, start_openface_download, start_model_share_seed, stop_model_share,
             get_platform_isolation_posture, run_local_model_extended_eval, compare_local_model_profiles, check_local_offline_readiness, export_model_recipe_bundle, import_model_recipe_bundle, build_owned_device_scope,
             download_gguf_model, pause_gguf_download, cancel_gguf_download, download_unfiltered_adapter, delete_gguf_model, started_commands, show_gguf_model,
             get_managed_llama_status, start_managed_llama, stop_managed_llama, get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,

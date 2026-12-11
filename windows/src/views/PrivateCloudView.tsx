@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, ArrowLeftRight, ArrowUpRight, CheckCircle2, Cloud, Download, FolderOpen, KeyRound, Lock, Play, Plus, QrCode, RefreshCw, ShieldCheck, Slash, Square, Upload, Wallet, XCircle } from "lucide-react";
-import { PROOF_FRESHNESS_OPTS, VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime, type AppStateSnapshot, type ChainBalanceSummaryDto, type CloudPrivacyTag, type EvaluatedPrivacyTaxonomyDto, type FirewallRulePatch, type MemoryDto, type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness, type ProviderCredentialsStatusDto, type ProviderDefinitionDto, type SecretsBrokerSnapshotDto, type VaultExportResultDto, type VaultImportResultDto, type VaultInspectResultDto, type VaultWalletDto, type VaultWalletKind, type VeniceConnectionCheckDto, type VeniceCreditBalanceDto, type VenicePays } from "../types/cloak";
+import { PROOF_FRESHNESS_OPTS, SECURITY_PROFILE_META, VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime, type AppStateSnapshot, type ChainBalanceSummaryDto, type CloudPrivacyTag, type EvaluatedPrivacyTaxonomyDto, type FirewallRulePatch, type MemoryDto, type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness, type ProviderCredentialsStatusDto, type ProviderDefinitionDto, type SecretsBrokerSnapshotDto, type SecurityProfile, type VaultExportResultDto, type VaultImportResultDto, type VaultInspectResultDto, type VaultWalletDto, type VaultWalletKind, type VeniceConnectionCheckDto, type VeniceCreditBalanceDto, type VenicePays } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
 import { errText, formatBytes, formatInt, lastCheckText, memoryDetail, shortMiddle } from "../lib/format";
 import { useAsyncAction, useKeyedAsync, usePolling } from "../lib/hooks";
@@ -121,11 +121,11 @@ function VaultModals({ modal, platform, initialKind, initialLabel, onClose, onCr
 
 export function PrivateCloudView({
   state, chats, phase3Status, requestedTab, onStateUpdated, onPhase3StatusUpdated, onCredentialsUpdated,
-  onUpdateRule, onSetVeniceAllTiers, onSetProofFreshness, onOpenGeneral, onOpenSecretsBroker, onOpenChat, onAnnounce,
+  onUpdateRule, onSetVeniceAllTiers, onSetProofFreshness, onSelectProfile, onOpenGeneral, onOpenSecretsBroker, onOpenChat, onAnnounce,
 }: {
   state: AppStateSnapshot; chats: Chat[]; phase3Status: Phase3RuntimeStatusDto | null; requestedTab?: { tab: CloudProviderTab; seq: number } | null;
   onStateUpdated: (next: AppStateSnapshot) => void; onPhase3StatusUpdated: (next: Phase3RuntimeStatusDto) => void; onCredentialsUpdated: (next: ProviderCredentialsStatusDto) => void;
-  onUpdateRule: (patch: FirewallRulePatch) => Promise<void>; onSetVeniceAllTiers: (on: boolean) => Promise<void>; onSetProofFreshness: (freshness: ProofFreshness) => Promise<void>;
+  onUpdateRule: (patch: FirewallRulePatch) => Promise<void>; onSetVeniceAllTiers: (on: boolean) => Promise<void>; onSetProofFreshness: (freshness: ProofFreshness) => Promise<void>; onSelectProfile: (profile: SecurityProfile) => Promise<void>;
   onOpenGeneral: () => void; onOpenSecretsBroker?: () => void; onOpenChat: (chatId: string) => void; onAnnounce: (msg: string) => void;
 }) {
   const [selectedTab, setSelectedTab] = useState<CloudProviderTab>(requestedTab?.tab ?? "wallets");
@@ -141,6 +141,7 @@ export function PrivateCloudView({
   const [boundlessNote, setBoundlessNote] = useState<{ text: string; error: boolean } | null>(null), [phase3Error, setPhase3Error] = useState<string | null>(null), [memory, setMemory] = useState<MemoryDto | null>(null);
   const [nearModel, setNearModel] = useState(NEAR_DEFAULT_MODEL), [nearProof, setNearProof] = useState<NearAttestationResultDto | null>(null), [veniceCheck, setVeniceCheck] = useState<VeniceConnectionCheckDto | null>(null);
   const [brokerSnap, setBrokerSnap] = useState<SecretsBrokerSnapshotDto | null>(null);
+  const [compatTest, setCompatTest] = useState<{ ok: boolean; text: string } | null>(null), [compatSaving, setCompatSaving] = useState(false), compatTestSeqRef = useRef(0);
   const fw = state.firewallSnapshot, profile = state.securityProfile, termsAccepted = state.walletTermsAccepted;
   const allowedTabs = allowedCloudTabsForProfile(profile), activeTab = resolveCloudTab(selectedTab, profile), daemonAct = useKeyedAsync();
   const balSeqRef = useRef(0), cloudSeqRef = useRef(0);
@@ -169,7 +170,7 @@ export function PrivateCloudView({
   useEffect(() => { void cloakIpc.listProviderDefinitions().then((list) => { if (Array.isArray(list)) setProviderDefs(list); }).catch(() => {}); }, []);
   useEffect(() => { void cloakIpc.getProviderPrivacyTaxonomy().then((t) => { if (t?.providers) setTaxonomy(t); }).catch(() => {}); }, [phase3Status?.torState, fw.tokenTor, fw.nearTor, state.orbioTor, state.primeTor, state.surplusRequireZdr, state.veniceAllTiers, state.openrouterRequireZdr, state.engyRequireZdr, state.primeShowGatewayModels, state.chutesE2eeEnabled]);
   useEffect(() => { if (activeTab === "wallets") void cloakIpc.secretsBrokerAction("status").then(setBrokerSnap, () => {}); }, [activeTab]);
-  useEffect(() => { setCompatNote(null); }, [activeTab]);
+  useEffect(() => { setCompatNote(null); compatTestSeqRef.current += 1; setCompatTest(null); }, [activeTab]);
 
   const readMem = useCallback(() => { void cloakIpc.readMemory().then(setMemory, (e) => setPhase3Error(String(e))); }, []);
   useEffect(() => { if (activeTab === "zkapi") readMem(); }, [activeTab, readMem]);
@@ -192,10 +193,20 @@ export function PrivateCloudView({
     onAnnounce(`${val ? "Saved" : "Cleared"} ${kind === "near" ? "NEAR AI" : "Venice API"} key`);
   };
   const saveCompatKey = async (providerId: CompatTab, val: string | null) => {
-    setCompatNote(null);
-    const next = await cloakIpc.setProviderApiKey(providerId, val);
-    setCreds(next); onCredentialsUpdated(next); onAnnounce(val ? "Provider key saved" : "Provider key cleared");
+    setCompatNote(null); compatTestSeqRef.current += 1; setCompatTest(null); setCompatSaving(true);
+    try { const next = await cloakIpc.setProviderApiKey(providerId, val); setCreds(next); onCredentialsUpdated(next); onAnnounce(val ? "Provider key saved" : "Provider key cleared"); }
+    finally { setCompatSaving(false); }
   };
+  const compatTestAct = useAsyncAction(async (route: CompatTab) => {
+    const seq = ++compatTestSeqRef.current, started = performance.now();
+    setCompatTest(null);
+    try {
+      const raw = await cloakIpc.listProviderModels(route), ms = Math.max(1, Math.trunc(performance.now() - started)), list = (raw as { data?: unknown } | null)?.data;
+      const text = `Connected · ${ms} ms${Array.isArray(list) ? ` · ${plural(list.length, "model", "models")}` : ""}`;
+      if (compatTestSeqRef.current === seq) { setCompatTest({ ok: true, text }); onAnnounce(text); }
+    } catch (err) { if (compatTestSeqRef.current === seq) setCompatTest({ ok: false, text: errText(err) }); }
+  });
+  const enableAllZdr = () => void cloakIpc.updateSettings({ openrouterRequireZdr: true, engyRequireZdr: true, surplusRequireZdr: true }).then((next) => { onStateUpdated(next); onAnnounce("ZDR required for OpenRouter, Engy, and Surplus"); }, (err) => onAnnounce(errText(err)));
 
   const someBalUnavailable = Boolean(balances && (balances.hasUnavailableChains || balances.chains.some((c) => c.unavailable))), allBalUnavailable = Boolean(balances && balances.chains.length > 0 && balances.chains.every((c) => c.unavailable));
   const totalHeadline = balances ? (allBalUnavailable ? "Total: Unknown" : `${balances.isEthOnly ? `Total: ${balances.totalEthText ?? "Unknown"}` : `Total: ${balances.totalFormattedUsd}`}${someBalUnavailable ? " (partial)" : ""}`) : (balError ? "Total: Unknown" : "Loading balances…");
@@ -286,8 +297,9 @@ export function PrivateCloudView({
                         <button key={tag.id} type="button" aria-pressed={on} title={tag.tooltip} onClick={() => toggleTagFilter(tag.id)} className="inline-flex items-center gap-1.5 rounded-[7px] border px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer" style={{ backgroundColor: on ? `${tag.darkHex}24` : undefined, borderColor: on ? `${tag.darkHex}80` : "var(--hairline)", color: on ? "var(--ink)" : "var(--sec)" }}><span aria-hidden="true" className="h-1.5 w-3 rounded-full" style={{ backgroundColor: tag.darkHex }} />{tag.label}</button>); })}
                     </div>
                     {selectedTags.includes("anonNet") && !torRunning && <InlineTorBanner message="Tor is stopped — start Tor to include Tor-routed providers under Anon Net." running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} />}
+                    {selectedTags.includes("zdr") && profile === "privateCloud" && (!state.openrouterRequireZdr || !(state.engyRequireZdr ?? true) || !(state.surplusRequireZdr ?? true)) && <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 p-3 text-[12px] text-sec"><span>ZDR enforcement is off for some providers (OpenRouter, Engy, or Surplus).</span><button type="button" onClick={enableAllZdr} className="cloak-btn-primary shrink-0">Enable ZDR</button></SubtlePanel>}
                     {filteredGalleryProviders.length === 0 ? (
-                      <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 p-3 text-[12px] text-sec"><span>No provider has a single runnable mode enforcing all selected properties.</span><button type="button" onClick={() => setSelectedTags([])} className="cloak-btn-secondary">Show All</button></SubtlePanel>
+                      <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 p-3 text-[12px] text-sec"><span>{profile === "privateCloud" ? "No provider has a single runnable mode enforcing all selected properties." : `No provider matches these tags under ${SECURITY_PROFILE_META[profile].title}. Switch to ${SECURITY_PROFILE_META.privateCloud.title} or clear filters.`}</span><div className="flex flex-wrap items-center gap-2">{profile !== "privateCloud" && <button type="button" onClick={() => void onSelectProfile("privateCloud")} className="cloak-btn-primary">Switch to {SECURITY_PROFILE_META.privateCloud.title}</button>}<button type="button" onClick={() => setSelectedTags([])} className="cloak-btn-secondary">Show All</button></div></SubtlePanel>
                     ) : (
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">{filteredGalleryProviders.map((tab) => {
                         const r = providerRowsByTab[tab], siteUrl = CLOUD_PROVIDER_URLS[tab], dm = displayModeFor(tab), tags = dm?.enforcedTags ?? ["standard" as CloudPrivacyTag];
@@ -458,7 +470,9 @@ export function PrivateCloudView({
                 }>
                 {def && <PrivacyFactMatrix def={def} disclaimer={disclaimer} modes={modesFor(activeTab)} />}
                 {profile === "privateCloud" && activeTab === "prime_inference" && state.primeTor && <InlineTorBanner message="Tor routing is enabled for Prime, but Tor is currently stopped." running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} />}
-                <ProviderApiKeyForm key={activeTab} id={`${activeTab}-api-key`} label={`${def?.displayName ?? activeTab} API key`} hasKey={hasKey} onSave={(k) => saveCompatKey(activeTab, k)} onClear={() => saveCompatKey(activeTab, null)} />
+                <ProviderApiKeyForm key={activeTab} id={`${activeTab}-api-key`} label={`${def?.displayName ?? activeTab} API key`} hasKey={hasKey} onSave={(k) => saveCompatKey(activeTab, k)} onClear={() => saveCompatKey(activeTab, null)}
+                  extra={hasKey ? <button type="button" disabled={compatSaving || compatTestAct.busy} title="Check live API key, transport policy, and model catalog." className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void compatTestAct.run(activeTab)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${compatTestAct.busy ? "animate-spin" : ""}`} />{compatTestAct.busy ? "Testing…" : "Test"}</button> : undefined} />
+                {compatTest && <p role={compatTest.ok ? undefined : "alert"} className={`flex items-start gap-1.5 text-[12px] [overflow-wrap:anywhere] ${compatTest.ok ? "text-ok" : "text-warn"}`}>{compatTest.ok ? <CheckCircle2 aria-hidden="true" className="mt-px h-3.5 w-3.5 shrink-0" /> : <AlertCircle aria-hidden="true" className="mt-px h-3.5 w-3.5 shrink-0" />}<span>{compatTest.text}</span></p>}
                 {compatNote && <p className="text-[12px] text-sec break-all">{compatNote}</p>}
               </ProviderCard>
             );

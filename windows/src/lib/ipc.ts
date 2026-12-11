@@ -185,6 +185,7 @@ export const cloakIpc = {
   searchHfGgufRepos: (query: string, limit = 8): Promise<T.HfSearchResponseDto> => rpc("search_hf_gguf_repos", { query, limit }),
   installHfModelArtifact: (artifact: T.ModelArtifactDto, files: T.ModelFileSpecDto[]): Promise<T.PinnedArtifactStoreDto> => rpc("install_hf_model_artifact", { artifact, files }),
   getModelShareStatus: (): Promise<T.ModelShareStatusDto> => rpc("get_model_share_status"),
+  showModelShareInstall: (installId: string): Promise<void> => rpc("show_model_share_install", { installId }),
   inspectLocalTorrent: (input: string): Promise<T.LocalTorrentInspectDto> => rpc("inspect_local_torrent", { input }),
   browseOpenFaceCatalog: (opts: { mirrorUrl?: string | null; query?: string; health?: string | null; maxSizeBytes?: number | null; safeOnly?: boolean } = {}): Promise<T.OpenFaceBrowseResponseDto> =>
     rpc("browse_openface_catalog", { mirrorUrl: opts.mirrorUrl ?? null, query: opts.query ?? "", health: opts.health ?? null, maxSizeBytes: opts.maxSizeBytes ?? null, safeOnly: Boolean(opts.safeOnly) }),

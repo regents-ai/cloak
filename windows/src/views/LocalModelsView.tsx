@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, BookOpen, CheckCircle2, Copy, Cpu, Download, FileCode2, FolderPlus, Gauge, HardDrive, Hash, Link2, MemoryStick, Pause, Pin, Play, RefreshCw, Search, Server, ShieldAlert, ShieldCheck, Square, Trash2, X } from "lucide-react";
+import { ArrowUpRight, BookOpen, CheckCircle2, Copy, Cpu, Download, FileCode2, FolderOpen, FolderPlus, Gauge, HardDrive, Hash, Link2, MemoryStick, MessageSquare, Pause, Pin, Play, RefreshCw, Search, Server, ShieldAlert, ShieldCheck, Square, Trash2, X } from "lucide-react";
 import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type EvaluatedMatrixModelDto, type ExtendedEvalSummaryDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type HfRepoInspectionDto, type HfSearchResponseDto, type LocalTorrentInspectDto, type ManagedLlamaStatusDto, type ModelArtifactDto, type ModelDownloadProgressEvent, type ModelShareStatusDto, type ModelUpdateInfoDto, type OfflineReadinessReportDto, type OpenFaceAuditedItemDto, type OpenFaceBrowseResponseDto, type PinnedArtifactStoreDto, type PlatformIsolationPostureDto, type ProfileComparisonReportDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
 import { downloadWord, errText, formatBytes, formatBytesProgress, formatGbValue, formatGib, formatInt } from "../lib/format";
 export { downloadWord, formatBytesProgress } from "../lib/format";
@@ -25,9 +25,9 @@ const HfLink = ({ repo, label, className = "" }: { repo: string; label: string; 
 const PauseCancel = ({ name, onPause, onCancel }: { name: string; onPause: () => void; onCancel: () => void }) => (<><button type="button" aria-label={`Pause ${name}`} onClick={onPause} className="cloak-btn-secondary inline-flex items-center gap-1"><Pause aria-hidden="true" className="h-3 w-3" />Pause</button><button type="button" aria-label={`Cancel ${name}`} onClick={onCancel} className="cloak-btn-secondary inline-flex items-center gap-1"><X aria-hidden="true" className="h-3.5 w-3.5" />Cancel</button></>);
 const SettingRow = ({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) => <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0 flex-1"><p className="text-[13px] font-medium">{title}</p><p className="mt-0.5 min-w-0 truncate text-[12px] text-sec" title={subtitle}>{subtitle}</p></div><div className="w-[300px] max-w-full">{children}</div></div>;
 
-export function LocalModelsView({ state, localServers, onRefreshServers, onStateUpdated, onAnnounce, embedded = false }: {
+export function LocalModelsView({ state, localServers, onRefreshServers, onStateUpdated, onOpenLocalChat, onAnnounce, embedded = false }: {
   state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[]; onRefreshServers: () => Promise<DiscoveredLocalServerDto[]>;
-  onStateUpdated: (next: AppStateSnapshot) => void; onAnnounce: (msg: string) => void; embedded?: boolean;
+  onStateUpdated: (next: AppStateSnapshot) => void; onOpenLocalChat: () => void; onAnnounce: (msg: string) => void; embedded?: boolean;
 }) {
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null), [disc, setDisc] = useState({ more: false, candidates: false, advanced: false });
   const [catalog, setCatalog] = useState<GgufCatalogSnapshotDto | null>(null), [loading, setLoading] = useState(true), [llama, setLlama] = useState<ManagedLlamaStatusDto | null>(null);
@@ -129,6 +129,8 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
     const paused = !model.installed && !downloading && (Boolean(model.hasPartials) || model.downloadedBytes > 0), bytes = prog?.downloadedBytes ?? model.downloadedBytes, word = downloadWord(paused ? "paused" : prog?.phase);
     const pinned = isPinned(model), update = updates[model.id], ggufBadges = (model.ggufCapabilities ?? []).filter((c) => c in GGUF_BADGE);
     const deleteModel = () => void catOp.run(`del:${model.id}`, async () => { await cloakIpc.deleteGgufModel(model.id); setProgress((p) => { const n = { ...p }; delete n[model.id]; return n; }); await refreshCatalog(); onAnnounce(`Deleted ${model.name} from this PC`); });
+    const chatWithModel = () => void catOp.run(`chat:${model.id}`, async () => { onStateUpdated(await cloakIpc.setLocalServer(null, model.name)); onAnnounce(`Using built-in model ${model.name}`); onOpenLocalChat(); });
+    const runnable = Boolean(catalog?.llamaServerAvailable) && model.filename.toLowerCase().endsWith(".gguf");
     return (
       <div key={model.id} className={`rounded-[8px] p-3.5 space-y-2.5 border ${running || selected ? "bg-subtle border-strong" : "bg-card border-hairline"}`}>
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -154,11 +156,14 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
                 {running ? (
                   <button type="button" disabled={llamaBusy} onClick={stopLlama} className="cloak-btn-secondary inline-flex items-center gap-1"><Square aria-hidden="true" className="h-3 w-3" />Stop</button>
                 ) : (
-                  <button type="button" aria-label={`Start ${model.name}`} disabled={llamaBusy || !catalog?.llamaServerAvailable || !model.filename.toLowerCase().endsWith(".gguf")}
+                  <button type="button" aria-label={`Start ${model.name}`} disabled={llamaBusy || !runnable}
                     title={catalog?.llamaServerAvailable ? "Run this model on this PC" : "Engine unavailable"} onClick={() => startLlama(model)} className="cloak-btn-primary inline-flex items-center gap-1">
                     <Play aria-hidden="true" className="h-3 w-3" />Start model
                   </button>
                 )}
+                <button type="button" aria-label={`Chat with ${model.name}`} disabled={!runnable || catOp.isBusy(`chat:${model.id}`)} title={catalog?.llamaServerAvailable ? `Select ${model.name} and start a Local Chat.` : "Engine unavailable"} onClick={chatWithModel} className="cloak-btn-secondary inline-flex items-center gap-1">
+                  <MessageSquare aria-hidden="true" className="h-3 w-3" />Chat
+                </button>
                 <button type="button" disabled={deleting || running} aria-label={`Delete ${model.name}`} title={running ? "Stop the model before deleting it" : "Delete from this PC"} onClick={deleteModel} className="cloak-btn-secondary inline-flex items-center gap-1">
                   <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{deleting ? "Deleting…" : "Delete"}
                 </button>
@@ -588,12 +593,12 @@ function ModelStudioSection({ state, localServers, onStateUpdated, onAnnounce }:
         <p>Verified pinned models sync automatically to Connected Apps, paired Regents Mobile App (E2EE LAN/Tailscale), and Taskmarket recommendations.</p>
         {posture && <p><strong>Workspace isolation ({posture.platform}):</strong> {posture.mechanism} — {posture.note}</p>}
       </div>
-      <ModelSharingPanel securityProfile={state.securityProfile} offlineSessionEnforced={Boolean(state.offlineSessionEnforced)} />
+      <ModelSharingPanel platform={state.platform} securityProfile={state.securityProfile} offlineSessionEnforced={Boolean(state.offlineSessionEnforced)} />
     </SectionCard>
   );
 }
 
-function ModelSharingPanel({ securityProfile, offlineSessionEnforced }: { securityProfile: AppStateSnapshot["securityProfile"]; offlineSessionEnforced: boolean }) {
+function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }: { platform: AppStateSnapshot["platform"]; securityProfile: AppStateSnapshot["securityProfile"]; offlineSessionEnforced: boolean }) {
   const [open, setOpen] = useState(false), [status, setStatus] = useState<ModelShareStatusDto | null>(null);
   const [mirrorUrl, setMirrorUrl] = useState("https://openface.co"), [query, setQuery] = useState(""), [health, setHealth] = useState("all"), [safeOnly, setSafeOnly] = useState(true);
   const [browse, setBrowse] = useState<OpenFaceBrowseResponseDto | null>(null), [browsing, setBrowsing] = useState(false);
@@ -742,6 +747,7 @@ function ModelSharingPanel({ securityProfile, offlineSessionEnforced }: { securi
                     <p className="font-semibold truncate" title={inst.repoId ?? inst.installId}>{inst.repoId ?? inst.installId}</p>
                     <p className="font-mono-cloak text-muted truncate tabular-nums" title={inst.installId}>{inst.installId}{inst.licenseSpdx ? ` · ${inst.licenseSpdx}` : ""} · {formatBytes(inst.totalBytes)}</p>
                   </div>
+                  <button type="button" aria-label={`Show ${inst.repoId ?? inst.installId} in ${fileManagerLabel(platform)}`} title={`Show in ${fileManagerLabel(platform)}`} onClick={() => { setErr(null); void cloakIpc.showModelShareInstall(inst.installId).catch((e) => setErr(errText(e))); }} className="cloak-btn-secondary shrink-0"><FolderOpen aria-hidden="true" className="h-3.5 w-3.5" /></button>
                   <button type="button" disabled={!p2pAllowed} onClick={() => setPendingSeedId(inst.installId)} className="cloak-btn-secondary shrink-0 text-[11px]">Seed (1 MiB/s)</button>
                 </SubtlePanel>
               ))}

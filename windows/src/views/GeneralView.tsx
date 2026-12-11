@@ -9,11 +9,14 @@ import { ConfirmModal, Disclosure, SegmentedControl, StatusPill, Switch } from "
 import { KvList, ProgressBar, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
 import { PhoneCompanionCard } from "../components/PhoneCompanionCard";
 import { RegentsAccountCard } from "../components/RegentsAccountCard";
-import { formatBytes, lastCheckText, memoryDetail } from "../lib/format";
+import { errText, formatBytes, lastCheckText, memoryDetail } from "../lib/format";
 import { useAsyncAction, useKeyedAsync, usePolling, useTauriEvent } from "../lib/hooks";
 import { cloakIpc, plural } from "../lib/ipc";
 import { SETTINGS_TABS, type SettingsTab } from "../lib/navigation";
-import { deviceNoun, platformLabel, secretAccountLabel, systemTrayLabel } from "../lib/platform";
+import { deviceNoun, platformLabel, secretAccountLabel, systemTrayLabel, type CloakPlatform } from "../lib/platform";
+import { rpc } from "../lib/rpc";
+import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
+import type { ShieldedWalletStatusDto } from "../types/shieldedWallet";
 
 const CreditsDialog = lazy(() => import("../components/CreditsDialog"));
 const TrustProofsDialog = lazy(() => import("../components/TrustProofsDialog"));
@@ -60,10 +63,37 @@ function LaunchAtLogin({ stamp }: { stamp: AppStateSnapshot }) {
   );
 }
 
+type BackupPill = ["green" | "amber" | "neutral", string];
+
+function WalletBackupsCard({ platform, securityProfile, onOpenFunds, onOpenPrivateFunds }: { platform: CloakPlatform; securityProfile: SecurityProfile; onOpenFunds: () => void; onOpenPrivateFunds: () => void }) {
+  const [status, setStatus] = useState<{ operating: boolean; evm: ShieldedWalletStatusDto; zcash: boolean } | null>(null), [error, setError] = useState<string | null>(null);
+  useEffect(() => { void Promise.all([cloakIpc.listVaultWallets(), shieldedWalletIpc.status(), rpc<{ hasWallet: boolean }>("zcash_wallet_call", { op: "status" })]).then(([wallets, evm, zcash]) => setStatus({ operating: wallets.length > 0, evm, zcash: zcash.hasWallet }), (err) => setError(errText(err))); }, []);
+  const pending: BackupPill = ["neutral", error ? "Unknown" : "Checking…"], device = deviceNoun(platform);
+  const rows: Array<{ title: string; caption: string; pill: BackupPill; label: string; ariaLabel: string; onClick: () => void; blocked: string | null }> = [
+    { title: "Operating Wallets", caption: "Venice, Boundless, Surplus, Arc, Taskmarket · exported via encrypted .cloakvault v1.", pill: status ? (status.operating ? ["green", "Active · .cloakvault"] : ["neutral", "Not set up"]) : pending, label: "Back Up…", ariaLabel: "Back Up Operating Wallets", onClick: onOpenFunds, blocked: securityProfile === "localOnly" ? "Turn on zkAPI only or Cloud allowed above to back up." : null },
+    { title: "Private Funds · EVM", caption: "Separate 12-word seed — never included in .cloakvault v1 backups.", pill: status ? (status.evm.isOpen ? ["amber", "Active · 12-word"] : status.evm.hasWallet ? ["amber", "Locked · 12-word"] : ["neutral", "Not created"]) : pending, label: "Open…", ariaLabel: "Open Private Funds · EVM", onClick: onOpenPrivateFunds, blocked: null },
+    { title: "Private Funds · Zcash", caption: "Isolated 24-word ZIP-32 seed + birthday height — back up with Reveal 24-word Seed.", pill: status ? (status.zcash ? ["amber", "Active · 24-word"] : ["neutral", "Not created"]) : pending, label: "Open…", ariaLabel: "Open Private Funds · Zcash", onClick: onOpenPrivateFunds, blocked: null },
+  ];
+  return (
+    <SectionCard headingId="wallet-backups-heading" title="Wallet Backups" className="p-5 space-y-3">
+      <div className="cloak-subtle divide-y divide-hairline">
+        {rows.map((r) => (
+          <div key={r.title} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+            <div className="min-w-0"><p className="text-[13px] font-medium">{r.title}</p><p className="text-[12px] text-sec">{r.caption}</p>{r.blocked && <p className="text-[12px] text-warn">{r.blocked}</p>}</div>
+            <div className="flex shrink-0 items-center gap-2"><StatusPill tone={r.pill[0]}>{r.pill[1]}</StatusPill><button type="button" aria-label={r.ariaLabel} disabled={r.blocked !== null} onClick={r.onClick} className="cloak-btn-secondary">{r.label}</button></div>
+          </div>
+        ))}
+      </div>
+      {error && <p role="alert" className="text-[12px] text-err">{error}</p>}
+      <p className="text-[12px] text-muted">Cloak keeps keys strictly on this {device} with no cloud sync. Back up each active boundary before erasing or replacing your {device}.</p>
+    </SectionCard>
+  );
+}
+
 export function GeneralView({
   state, phase3Status, requestedTab, saveChatHistory, historyBusy, onStateUpdated, onPhase3StatusUpdated,
   onUpdateSettings, onUpdateRule, onChangeSaveChatHistory, onSelectProfile, onSelectPreset, onOpenAppsFirewall,
-  onOpenQuickBar, onPreviewTripwire, onOpenTour, onRestoreDefaults, onAnnounce, checkUpdates, onUpdatesChecked,
+  onOpenQuickBar, onPreviewTripwire, onOpenTour, onRestoreDefaults, onOpenFunds, onOpenPrivateFunds, onAnnounce, checkUpdates, onUpdatesChecked,
   trustProofsRequestSeq = 0, phonePairRequestSeq = 0,
 }: {
   state: AppStateSnapshot; phase3Status: Phase3RuntimeStatusDto | null; requestedTab?: { tab: SettingsTab; seq: number } | null;
@@ -71,7 +101,7 @@ export function GeneralView({
   onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>; onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
   onChangeSaveChatHistory: (v: boolean) => void; onSelectProfile: (profile: SecurityProfile) => Promise<void>;
   onSelectPreset: (preset: FirewallPreset) => Promise<void>; onOpenAppsFirewall: () => void; onOpenQuickBar: () => Promise<void>;
-  onPreviewTripwire: () => Promise<void>; onOpenTour: () => void; onRestoreDefaults: () => Promise<void>; onAnnounce: (msg: string) => void;
+  onPreviewTripwire: () => Promise<void>; onOpenTour: () => void; onRestoreDefaults: () => Promise<void>; onOpenFunds: () => void; onOpenPrivateFunds: () => void; onAnnounce: (msg: string) => void;
   checkUpdates: boolean; onUpdatesChecked: () => void; trustProofsRequestSeq?: number; phonePairRequestSeq?: number;
 }) {
   const [tab, setTab] = useState<SettingsTab>(requestedTab?.tab ?? "preferences"), [modal, setModal] = useState<null | "credits" | "restore" | "trust">(null);
@@ -138,6 +168,7 @@ export function GeneralView({
           </SectionCard>
 
           <RegentsAccountCard securityProfile={state.securityProfile} onAnnounce={onAnnounce} />
+          <WalletBackupsCard platform={state.platform} securityProfile={state.securityProfile} onOpenFunds={onOpenFunds} onOpenPrivateFunds={onOpenPrivateFunds} />
           <PhoneCompanionCard platform={state.platform} onAnnounce={onAnnounce} openPairModalSeq={phonePairRequestSeq} />
 
           <section aria-labelledby="prefs-heading" className="cloak-card divide-y divide-hairline">

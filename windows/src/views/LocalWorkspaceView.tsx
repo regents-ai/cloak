@@ -97,12 +97,12 @@ function MemoryProjectsSection({ state, folders, onStateUpdated, onUpdateSetting
 }
 
 export default function LocalWorkspaceView({
-  state, localServers, folders, liveGrantCount = 0, refreshServers, refreshFolders, requestedPage, onStateUpdated, onUpdateSettings, onOpenInChat, onOpenAppsTab, onAnnounce,
+  state, localServers, folders, liveGrantCount = 0, refreshServers, refreshFolders, requestedPage, onStateUpdated, onUpdateSettings, onOpenInChat, onOpenLocalChat, onOpenAppsTab, onAnnounce,
 }: {
   state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[]; folders: RagFolderDto[]; liveGrantCount?: number;
   refreshServers: () => Promise<DiscoveredLocalServerDto[]>; refreshFolders: () => Promise<RagFolderDto[]>;
   requestedPage?: { page: LocalPage; seq: number } | null; onStateUpdated: (next: AppStateSnapshot) => void;
-  onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>; onOpenInChat: (text: string) => void;
+  onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>; onOpenInChat: (text: string) => void; onOpenLocalChat: () => void;
   onOpenAppsTab: (tab: "apps" | "activity" | "permissions") => void; onAnnounce: (msg: string) => void;
 }) {
   const [page, setPage] = useState<LocalPage>(requestedPage?.page ?? "models"), [selected, select] = useState(""), [question, setQuestion] = useState(""), [passphrase, setPassphrase] = useState("");
@@ -134,7 +134,7 @@ export default function LocalWorkspaceView({
       </header>
 
       <Suspense fallback={null}>
-        {page === "models" && <LocalModelsView embedded state={state} localServers={localServers} onRefreshServers={refreshServers} onStateUpdated={onStateUpdated} onAnnounce={onAnnounce} />}
+        {page === "models" && <LocalModelsView embedded state={state} localServers={localServers} onRefreshServers={refreshServers} onStateUpdated={onStateUpdated} onOpenLocalChat={onOpenLocalChat} onAnnounce={onAnnounce} />}
         {page === "websites" && <WebsitesView localModel={state.defaultModel} />}
         {page === "voice" && <WindowsWorkspaceTools platform={state.platform} folders={folders} onOpenInChat={onOpenInChat} />}
         {page === "inbox" && <PrivateInboxPanel folders={folders} onPromoted={() => void refreshFolders()} onAnnounce={notify} />}
