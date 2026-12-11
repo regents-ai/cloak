@@ -160,7 +160,7 @@ pub fn build_and_sign_eip1559_tx(
 ) -> Result<SignedPrivacyPoolsTx, Failure> {
     if matches!(req.chain_id, 1 | 8_453) && !req.allow_mainnet_signing {
         return Err(Failure::rejected(
-            "Mainnet Privacy Pools signing is locked fail-closed until Gate 1 & Gate 2 sign-off.",
+            "Privacy Pools signs on Base and Ethereum only after a sync has checked the pool's verifier contracts and its list of approved deposits. Sync, then try again.",
             "pp tx mainnet_locked",
         ));
     }
