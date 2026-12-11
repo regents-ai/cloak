@@ -3,7 +3,7 @@ import { ArrowUpRight, BookOpen, CheckCircle2, Copy, Cpu, Download, FileCode2, F
 import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type EvaluatedMatrixModelDto, type ExtendedEvalSummaryDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type HfRepoInspectionDto, type HfSearchResponseDto, type LocalTorrentInspectDto, type ManagedLlamaStatusDto, type ModelArtifactDto, type ModelDownloadProgressEvent, type ModelShareStatusDto, type ModelUpdateInfoDto, type OfflineReadinessReportDto, type OpenFaceAuditedItemDto, type OpenFaceBrowseResponseDto, type PinnedArtifactStoreDto, type PlatformIsolationPostureDto, type ProfileComparisonReportDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
 import { downloadWord, errText, formatBytes, formatBytesProgress, formatGbValue, formatGib, formatInt } from "../lib/format";
 export { downloadWord, formatBytesProgress } from "../lib/format";
-import { useKeyedAsync, useTauriEvent } from "../lib/hooks";
+import { useKeyedAsync, usePolling, useTauriEvent } from "../lib/hooks";
 import { cloakIpc, isTauriRuntime, pickFolderDialog, pickLocalFile, plural } from "../lib/ipc";
 import { fileManagerLabel } from "../lib/platform";
 import { MODEL_CANDIDATES, candidateResources } from "../lib/modelCandidates";
@@ -608,18 +608,45 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
   const [pendingP2p, setPendingP2p] = useState<OpenFaceAuditedItemDto | null>(null);
   const [pendingSeedId, setPendingSeedId] = useState<string | null>(null);
   const browseSeqRef = useRef(0), inspectSeqRef = useRef(0);
-  const p2pAllowed = securityProfile === "privateCloud" && !offlineSessionEnforced && Boolean(status?.posture.sandboxEnforced);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [stopResult, setStopResult] = useState<string | null>(null);
+  const statusRequest = useRef(0), lastApplied = useRef(0);
+  const sharing = useKeyedAsync();
+  const unavailable = offlineSessionEnforced ? "Peer sharing is off during an offline session."
+    : securityProfile !== "privateCloud" ? "Peer sharing requires All modes."
+    : !status || statusError ? null
+    : !status.posture.sandboxEnforced ? status.posture.detail || "Peer sharing needs a supported sandbox."
+    : !status.workerBinaryAvailable ? "The sharing helper is missing. Reinstall Cloak to use peer sharing." : null;
+  const p2pAllowed = Boolean(status && !statusError && !unavailable);
   const httpsAllowed = !offlineSessionEnforced && securityProfile !== "anonCloud";
-  const refreshStatus = useCallback(() => { void cloakIpc.getModelShareStatus().then(setStatus, () => undefined); }, []);
+  const refreshStatus = useCallback(async () => {
+    const request = ++statusRequest.current;
+    try {
+      const snapshot = await cloakIpc.getModelShareStatus();
+      if (request < lastApplied.current) return;
+      setStatus(snapshot);
+      setStatusError(null);
+    } catch (e) {
+      if (request < lastApplied.current) return;
+      setStatusError(errText(e) || "Try again.");
+    }
+    lastApplied.current = request;
+  }, []);
   const live = status?.liveTransfers ?? [];
-  const hasActive = live.some((t) => t.phase === "downloading" || t.phase === "verifying" || t.phase === "seeding");
-  useEffect(() => { if (open) refreshStatus(); }, [open, refreshStatus]);
-  useEffect(() => { if (!p2pAllowed) { setPendingP2p(null); setPendingSeedId(null); } }, [p2pAllowed]);
-  useEffect(() => {
-    if (!open || !hasActive) return;
-    const t = window.setInterval(refreshStatus, 1500);
-    return () => window.clearInterval(t);
-  }, [open, hasActive, refreshStatus]);
+  const canStop = (phase: string) => ["starting", "downloading", "seeding"].includes(phase);
+  const transferInProgress = (phase: string) => canStop(phase) || phase === "verifying" || phase === "stopping";
+  const ongoing = live.filter((t) => transferInProgress(t.phase));
+  const recent = live.filter((t) => !transferInProgress(t.phase)).slice(0, 12);
+  const seedBlock = (id: string) => {
+    const seed = ongoing.find((t) => t.kind === "seed" && t.installId === id);
+    if (seed?.phase === "stopping") return "Waiting for sharing to stop.";
+    return status?.seedBlocks?.[id] ?? (seed ? "Already sharing this model." : null);
+  };
+  const seedBlocked = !p2pAllowed || Boolean(pendingSeedId && seedBlock(pendingSeedId));
+  useEffect(() => { if (open) void refreshStatus(); }, [open, refreshStatus, securityProfile, offlineSessionEnforced]);
+  useEffect(() => { if (!p2pAllowed) setPendingP2p(null); }, [p2pAllowed]);
+  useEffect(() => { if (seedBlocked) setPendingSeedId(null); }, [seedBlocked]);
+  usePolling(open && (ongoing.length > 0 || sharing.busy), 1500, refreshStatus);
 
   const runBrowse = () => {
     const seq = ++browseSeqRef.current;
@@ -633,13 +660,26 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
       .then(() => { setMsg(`Started ${useP2p ? "confined P2P" : "verified HTTPS"} download for ${item.repoId}.`); refreshStatus(); }, (e) => setErr(errText(e)));
   };
   const startSeed = (installId: string) => {
-    setErr(null); setMsg(null);
-    void cloakIpc.startModelShareSeed({ installId, uploadCapBps: 1_048_576, allowDht: true, explicitSeedConsent: true })
-      .then(() => { setMsg(`Started read-only confined seeding for ${installId} (1 MiB/s cap).`); refreshStatus(); }, (e) => setErr(errText(e)));
+    setErr(null); setMsg(null); setStopResult(null);
+    void sharing.run(`seed:${installId}`, async () => {
+      const started = cloakIpc.startModelShareSeed({ installId, uploadCapBps: 1_048_576, allowDht: true, explicitSeedConsent: true });
+      void refreshStatus();
+      try {
+        await started;
+      } catch (e) {
+        // Stop reports the outcome when it takes over a pending start.
+        if (errText(e) !== "Sharing cancelled.") throw e;
+      } finally {
+        await refreshStatus();
+      }
+    });
   };
   const stopAll = (id?: string) => {
-    setErr(null);
-    void cloakIpc.stopModelShare(id ?? null).then(() => { setMsg("Stopped active model sharing transfer(s)."); refreshStatus(); }, (e) => setErr(errText(e)));
+    setErr(null); setMsg(null); setStopResult(null);
+    void sharing.run(`stop:${id ?? "all"}`, async () => {
+      const { stopped } = await cloakIpc.stopModelShare(id ?? null).finally(refreshStatus);
+      setStopResult(stopped === 0 ? "No transfers stopped." : stopped === 1 ? "Stopped one transfer." : `Stopped ${stopped} transfers.`);
+    });
   };
   const inspect = () => {
     const t = input.trim(); if (!t) return;
@@ -648,21 +688,56 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
     void cloakIpc.inspectLocalTorrent(t).then((r) => { if (inspectSeqRef.current === seq) setResult(r); }, (e) => { if (inspectSeqRef.current === seq) setErr(errText(e)); });
   };
   const installs = Object.values(status?.coordinator.installs ?? {}).sort((a, b) => a.installId.localeCompare(b.installId));
-  const friendlyKind = (k: string) => k === "download-https" ? "HTTPS" : k === "download-p2p" ? "P2P · No-Upload" : k === "seed" ? "Seeding" : k;
+  const friendlyKind = (k: string) => k === "download-https" ? "HTTPS" : k === "download-p2p" ? "P2P · No upload" : k === "seed" ? "Upload" : k;
   return (
     <>
-      <Disclosure title="Model Sharing — OpenFace & ModelTorrent" subtitle={p2pAllowed ? "HTTPS default · P2P & seeding opt-in (verified-first)" : "HTTPS / Offline inspect · P2P requires confined All modes"} open={open} onToggle={() => setOpen((v) => !v)}>
-        <div className="space-y-3 text-[12px]">
+      <Disclosure title="Model Sharing" subtitle="OpenFace & ModelTorrent · Peer sharing is opt-in" open={open} onToggle={() => setOpen((v) => !v)}>
+        <div className="space-y-3 text-[12px] [overflow-wrap:anywhere]">
+          {statusError ? (
+            <div role="alert" className="flex flex-wrap items-center gap-2 text-err">
+              <span>Couldn’t refresh sharing status. {statusError}</span>
+              <button type="button" className="cloak-btn-secondary" onClick={refreshStatus}>Retry</button>
+            </div>
+          ) : !status && <p role="status">Checking sharing status…</p>}
           {status && (
             <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <StatusPill tone={status.posture.sandboxEnforced ? "green" : "amber"}>{status.posture.sandboxEnforced ? `Confined (${status.posture.sandboxMode})` : `P2P Disabled Fail-Closed (${status.posture.sandboxMode})`}</StatusPill>
-                <StatusPill tone="neutral">{status.capabilities.engineName} {status.capabilities.engineVersion} · No-Upload DL · Hybrid v1+v2</StatusPill>
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <StatusPill tone={p2pAllowed ? "green" : "amber"}>{p2pAllowed ? "P2P available" : "P2P unavailable"}</StatusPill>
+                <span className="text-muted">{status.posture.sandboxMode} · {status.capabilities.engineName} {status.capabilities.engineVersion}</span>
               </div>
-              {hasActive && <button type="button" onClick={() => stopAll()} className="cloak-btn-secondary shrink-0 text-err">Stop All</button>}
+              {ongoing.some((t) => canStop(t.phase)) && <button type="button" disabled={sharing.hasBusyPrefix("stop:")} onClick={() => stopAll()} className="cloak-btn-secondary shrink-0 text-err">{sharing.isBusy("stop:all") ? "Stopping…" : "Stop All"}</button>}
             </div>
           )}
-          <p className="text-[11.5px] text-sec">{status?.posture.detail ?? "OpenFace + ModelTorrent unified behind one confined worker. HTTPS stays default; P2P downloads and seeding require All modes, disclose IP exposure, disable upload until full SHA-256 passes, and cap seeding at 1 MiB/s."}</p>
+          {(unavailable || p2pAllowed) && <p className="text-[11.5px] text-sec">{unavailable ?? status?.posture.detail}</p>}
+          {stopResult && <p role="status" className="text-sec">{stopResult}</p>}
+          {sharing.error && <p role="alert" className="text-err">{sharing.error}</p>}
+          {live.length > 0 && (
+            <div className="space-y-1.5 border-t border-hairline pt-2">
+              <p className="font-semibold text-[11.5px]">Transfers</p>
+              {[...ongoing, ...recent].map((t) => {
+                const stopping = sharing.isBusy("stop:all") || sharing.isBusy(`stop:${t.id}`);
+                const reason = t.kind === "seed" && t.phase === "completed" ? status?.coordinator.shares?.[t.id]?.pauseReasons[0] : null;
+                const pct = t.totalBytes > 0 ? Math.min(100, Math.max(0, (t.downloadedBytes / t.totalBytes) * 100)) : 0;
+                return (
+                  <SubtlePanel key={t.id} className="p-2 space-y-1 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-auto">
+                        <strong dir="auto" className="min-w-0">{t.repoId || t.id}</strong>
+                        <span className="text-muted">{friendlyKind(t.kind)}</span>
+                        <StatusPill tone={t.phase === "failed" ? "amber" : t.phase === "completed" ? "green" : "neutral"}>{t.phase}</StatusPill>
+                      </div>
+                      {canStop(t.phase) && <button type="button" disabled={stopping} onClick={() => stopAll(t.id)} className="cloak-btn-secondary shrink-0 text-[11px]">{stopping ? "Stopping…" : "Stop"}</button>}
+                    </div>
+                    {t.kind !== "seed" && t.totalBytes > 0 && (t.phase === "downloading" || t.phase === "verifying") && <ProgressBar percent={pct} label={t.repoId} tone="ok" />}
+                    {t.phase === "verifying" && <p className="text-sec">Download finished. Cloak is checking the files. This step can’t be cancelled.</p>}
+                    {reason && <p className="text-sec">{reason}</p>}
+                    <p dir="ltr" className="tabular-nums text-muted">{t.kind !== "seed" && <>↓{formatBytes(t.downloadedBytes)} / {formatBytes(t.totalBytes)} · </>}↑{formatBytes(t.uploadedBytes)} · {plural(t.livePeers, "peer", "peers")}</p>
+                    {t.error && <p className="text-err [overflow-wrap:anywhere]">{t.error}</p>}
+                  </SubtlePanel>
+                );
+              })}
+            </div>
+          )}
           <div className="space-y-2 border-t border-hairline pt-2.5">
             <form className="flex flex-wrap gap-1.5" onSubmit={(e) => { e.preventDefault(); if (httpsAllowed && !browsing) runBrowse(); }}>
               <input value={query} onChange={(e) => setQuery(e.target.value)} maxLength={160} placeholder="Search OpenFace models (Qwen, Whisper, BGE)…" className="cloak-input min-w-0 flex-1" />
@@ -714,47 +789,28 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
               </div>
             )}
           </div>
-          {live.length > 0 && (
-            <div className="space-y-1.5 border-t border-hairline pt-2">
-              <p className="font-semibold text-[11.5px]">Active Downloads & Seeding</p>
-              {live.slice(0, 12).map((t) => {
-                const active = t.phase === "downloading" || t.phase === "verifying" || t.phase === "seeding";
-                const pct = t.totalBytes > 0 ? Math.min(100, Math.max(0, (t.downloadedBytes / t.totalBytes) * 100)) : 0;
+          {installs.length > 0 && (
+            <div className="space-y-1 border-t border-hairline pt-2">
+              <p className="font-semibold text-[11.5px]">Verified Local Bundles ({installs.length})</p>
+              {installs.slice(0, installsLimit).map((inst) => {
+                const starting = sharing.isBusy(`seed:${inst.installId}`);
+                const reason = seedBlock(inst.installId);
                 return (
-                  <SubtlePanel key={t.id} className="p-2 space-y-1 text-[11px]">
-                    <div className="flex items-center justify-between gap-2 min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                        <strong className="min-w-0 truncate" title={t.repoId}>{t.repoId}</strong>
-                        <span className="shrink-0 text-muted">{friendlyKind(t.kind)}</span>
-                        <StatusPill tone={t.phase === "failed" ? "amber" : t.phase === "completed" ? "green" : "neutral"}>{t.phase}</StatusPill>
-                      </div>
-                      {active && <button type="button" onClick={() => stopAll(t.id)} className="cloak-btn-secondary shrink-0 text-[11px]">Stop</button>}
+                  <SubtlePanel key={inst.installId} className="p-2 flex flex-wrap items-center justify-between gap-2 text-[11px] min-w-0">
+                    <div className="min-w-0 flex-1 basis-48">
+                      <p dir="auto" className="font-semibold">{inst.repoId || inst.installId}</p>
+                      <p dir="ltr" className="font-mono-cloak text-muted tabular-nums">{inst.installId}{inst.licenseSpdx ? ` · ${inst.licenseSpdx}` : ""} · {formatBytes(inst.totalBytes)}</p>
+                      {!starting && reason && <p className="text-sec">{reason}</p>}
                     </div>
-                    {t.kind !== "seed" && t.totalBytes > 0 && (t.phase === "downloading" || t.phase === "verifying") && <ProgressBar percent={pct} label={t.repoId} tone="ok" />}
-                    <p className="tabular-nums text-muted">↓{formatBytes(t.downloadedBytes)} / {formatBytes(t.totalBytes)} · ↑{formatBytes(t.uploadedBytes)} · {plural(t.livePeers, "peer", "peers")}</p>
-                    {t.error && <p className="text-err [overflow-wrap:anywhere]">{t.error}</p>}
+                    <button type="button" aria-label={`Show ${inst.repoId ?? inst.installId} in ${fileManagerLabel(platform)}`} title={`Show in ${fileManagerLabel(platform)}`} onClick={() => { setErr(null); void cloakIpc.showModelShareInstall(inst.installId).catch((e) => setErr(errText(e))); }} className="cloak-btn-secondary shrink-0"><FolderOpen aria-hidden="true" className="h-3.5 w-3.5" /></button>
+                    <button type="button" disabled={!p2pAllowed || starting || Boolean(reason)} onClick={() => setPendingSeedId(inst.installId)} className="cloak-btn-secondary shrink-0 text-[11px]">{starting ? "Starting…" : "Seed (1 MiB/s)"}</button>
                   </SubtlePanel>
                 );
               })}
-            </div>
-          )}
-          {installs.length > 0 && (
-            <div className="space-y-1 border-t border-hairline pt-2">
-              <p className="font-semibold text-[11.5px]">Verified Local Bundles ({plural(installs.length, "bundle", "bundles")} ready for opt-in seeding)</p>
-              {installs.slice(0, installsLimit).map((inst) => (
-                <SubtlePanel key={inst.installId} className="p-2 flex items-center justify-between gap-2 text-[11px] min-w-0">
-                  <div className="min-w-0 flex-1">
-                    <p className="font-semibold truncate" title={inst.repoId ?? inst.installId}>{inst.repoId ?? inst.installId}</p>
-                    <p className="font-mono-cloak text-muted truncate tabular-nums" title={inst.installId}>{inst.installId}{inst.licenseSpdx ? ` · ${inst.licenseSpdx}` : ""} · {formatBytes(inst.totalBytes)}</p>
-                  </div>
-                  <button type="button" aria-label={`Show ${inst.repoId ?? inst.installId} in ${fileManagerLabel(platform)}`} title={`Show in ${fileManagerLabel(platform)}`} onClick={() => { setErr(null); void cloakIpc.showModelShareInstall(inst.installId).catch((e) => setErr(errText(e))); }} className="cloak-btn-secondary shrink-0"><FolderOpen aria-hidden="true" className="h-3.5 w-3.5" /></button>
-                  <button type="button" disabled={!p2pAllowed} onClick={() => setPendingSeedId(inst.installId)} className="cloak-btn-secondary shrink-0 text-[11px]">Seed (1 MiB/s)</button>
-                </SubtlePanel>
-              ))}
               {installs.length > installsLimit && <ShowMoreFooter shown={installsLimit} total={installs.length} onMore={() => setInstallsLimit((n) => n + 12)} />}
             </div>
           )}
-          {msg && <p className="text-[11.5px] text-ok [overflow-wrap:anywhere]">{msg}</p>}
+          {msg && <p role="status" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">{msg}</p>}
           {err && <p role="alert" className="text-[11.5px] text-err [overflow-wrap:anywhere]">{err}</p>}
           <form className="flex gap-1.5 border-t border-hairline pt-2.5" onSubmit={(e) => { e.preventDefault(); inspect(); }}>
             <input value={input} onChange={(e) => setInput(e.target.value)} maxLength={2048} placeholder="Local .torrent (v1 or OpenFace hybrid v2) or magnet: URI (100% offline, zero sockets)…" className="cloak-input font-mono-cloak min-w-0 flex-1" />
@@ -784,7 +840,7 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
               ) : null}
             </SubtlePanel>
           )}
-          <div className="flex flex-wrap gap-3 text-[11px] font-mono-cloak text-muted">
+          <div dir="ltr" className="flex flex-wrap gap-3 text-[11px] font-mono-cloak text-muted">
             <a href="https://openface.co" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://openface.co</a>
             <a href="https://github.com/openface-ai/openface" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/openface-ai/openface</a>
             <a href="https://github.com/TheFreeIntelligenceCompany/modeltorrent" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/TheFreeIntelligenceCompany/modeltorrent</a>
@@ -793,7 +849,7 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
         </div>
       </Disclosure>
       <ConfirmModal open={pendingP2p !== null} title="Join Public BitTorrent Swarm?" confirmLabel="Download via Confined P2P" onClose={() => setPendingP2p(null)} onConfirm={() => { if (pendingP2p) startDl(pendingP2p, true); setPendingP2p(null); }} body={<p className="text-[12.5px] text-sec">Downloading <strong>{pendingP2p?.repoId}</strong> over BitTorrent exposes your IP address to public trackers and peers. Cloak runs the worker inside OS confinement with model-payload upload disabled until every file passes full SHA-256 verification. Seeding stays OFF afterward unless you separately enable it.</p>} />
-      <ConfirmModal open={pendingSeedId !== null} title="Start Read-Only Swarm Seeding?" confirmLabel="Start Seeding (1 MiB/s Cap)" onClose={() => setPendingSeedId(null)} onConfirm={() => { if (pendingSeedId) startSeed(pendingSeedId); setPendingSeedId(null); }} body={<p className="text-[12.5px] text-sec">Seeding serves already-verified public weights read-only from inside Cloak&apos;s confined worker, exposes your IP to public BitTorrent peers/trackers, is capped at 1 MiB/s by default, and stops within 2 seconds if you click Stop or switch out of All modes.</p>} />
+      <ConfirmModal open={pendingSeedId !== null && !seedBlocked} title="Share this model?" confirmLabel="Start Seeding" onClose={() => setPendingSeedId(null)} onConfirm={() => { if (pendingSeedId) startSeed(pendingSeedId); setPendingSeedId(null); }} body={<p className="text-[12.5px] text-sec [overflow-wrap:anywhere]">Cloak will share <strong>{status?.coordinator.installs?.[pendingSeedId ?? ""]?.repoId ?? pendingSeedId}</strong> read-only. Public BitTorrent peers and trackers can see your IP address. Uploads are capped at 1 MiB/s for up to 24 hours or 10 GiB. Click Stop or leave All modes to end sharing. Cloak waits up to three seconds for confirmation and warns you if it can’t confirm.</p>} />
     </>
   );
 }

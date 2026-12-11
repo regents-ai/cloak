@@ -1,6 +1,6 @@
 //! Unified live runtime manager for OpenFace + ModelTorrent verified HTTPS pulls,
 //! confined `cloak-share-worker` verified-first P2P downloads (`disable-upload`),
-//! and separately authorized read-only swarm seeding with `<= 2s` policy revocation.
+//! and separately authorized read-only swarm seeding with bounded stop confirmation.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -46,11 +46,11 @@ const SHARE_BYTE_BUDGET: u64 = 10 << 30;
 
 /// How long a stop waits, across all its targets, for each task to confirm its worker exited.
 const STOP_CONFIRM_BOUND: Duration = Duration::from_secs(3);
-const UNCONFIRMED_STOP: &str = "Could not confirm the transfer stopped.";
+const UNCONFIRMED_STOP: &str = "Could not confirm the transfer stopped. Restart Cloak before trying again.";
 const STOPPED_REASON: &str = "Stopped.";
 
 fn is_active_phase(phase: &str) -> bool {
-    matches!(phase, "downloading" | "verifying" | "seeding")
+    matches!(phase, "starting" | "downloading" | "verifying" | "seeding" | "stopping")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +82,7 @@ pub struct ShareRuntimeSnapshot {
     pub coordinator: CoordinatorJournal,
     pub live_transfers: Vec<LiveTransferStatus>,
     pub worker_binary_available: bool,
+    pub seed_blocks: BTreeMap<String, &'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -125,16 +126,19 @@ async fn unless_stopped<T>(stop: &mut watch::Receiver<bool>, work: impl Future<O
 /// Live transfers a stop took: each with its last uploaded byte count, and those whose exit was not confirmed.
 #[derive(Default)]
 struct StopReport {
-    stopped: Vec<(String, u64)>,
-    unconfirmed: Vec<String>,
+    targets: Vec<(String, u64, bool)>,
 }
 
 impl StopReport {
     fn result(&self) -> Result<usize, String> {
-        if self.unconfirmed.is_empty() {
-            Ok(self.stopped.len())
+        let unconfirmed: Vec<_> = self.targets.iter()
+            .filter(|(_, _, confirmed)| !confirmed)
+            .map(|(id, _, _)| id.as_str())
+            .collect();
+        if unconfirmed.is_empty() {
+            Ok(self.targets.len())
         } else {
-            Err(format!("Could not confirm these transfers stopped: {}", self.unconfirmed.join(", ")))
+            Err(format!("Could not confirm these transfers stopped: {}", unconfirmed.join(", ")))
         }
     }
 }
@@ -205,12 +209,12 @@ fn default_idle_arbiter(upload_cap_bps: Option<u64>) -> cloak_core::ComputeArbit
     })
 }
 
-/// Records in the journal that stopped transfers ended: each still-active share among them ends
-/// with its last uploaded byte count and `reason`. Returns the shares it ended.
-fn settle_stopped(coord: &mut ModelDistributionCoordinator, stopped: &[(String, u64)], reason: &str) -> Result<Vec<String>, CoordinatorError> {
+/// Record each share's exit confirmation alongside its last uploaded byte count.
+fn settle_stopped(coord: &mut ModelDistributionCoordinator, report: &StopReport, reason: &str) -> Result<Vec<String>, CoordinatorError> {
     let mut ended = Vec::new();
-    for (id, uploaded) in stopped {
-        if coord.journal.shares.contains_key(id) && coord.end_share(id, *uploaded, reason)? {
+    for (id, uploaded, confirmed) in &report.targets {
+        let outcome = if *confirmed { Ok(reason) } else { Err(UNCONFIRMED_STOP) };
+        if coord.journal.shares.contains_key(id) && coord.record_share_stop(id, *uploaded, outcome)? {
             ended.push(id.clone());
         }
     }
@@ -285,8 +289,22 @@ impl ShareRuntimeManager {
                 Err(e) => return Err(e.to_string()),
             }
         }
+        let mut live_transfers: Vec<LiveTransferStatus> = self.statuses.lock().map(|m| m.values().cloned().collect()).unwrap_or_default();
+        live_transfers.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         let mut journal = ModelDistributionCoordinator::read_journal(data_dir).map_err(|e| e.to_string())?;
+        let mut seed_blocks: BTreeMap<_, _> = journal.seed_reservations().map(|(id, reason)| (id.to_owned(), reason)).collect();
+        let root = data_dir.join("model-share");
         for (id, inst) in &mut journal.installs {
+            // Display the same stored decision used at launch. Metadata alone never grants permission.
+            if !seed_blocks.contains_key(id) {
+                let allowed = ModelDistributionCoordinator::read_share_permission(&root, inst)
+                    .ok().and_then(|p| p.rights.allows_curated_sharing(&p.artifact).ok());
+                match allowed {
+                    Some(true) => {}
+                    Some(false) => { seed_blocks.insert(id.clone(), "The saved permission allows downloads only."); }
+                    None => { seed_blocks.insert(id.clone(), "Install this model again to save its sharing permission."); }
+                }
+            }
             if inst.repo_id.is_none() || inst.license_spdx.is_none() {
                 let compat_path = data_dir.join("model-share/metainfo").join(format!("{id}.modeltorrent.json"));
                 if let Ok(raw) = fs::read(&compat_path)
@@ -297,8 +315,6 @@ impl ShareRuntimeManager {
                 }
             }
         }
-        let mut live_transfers: Vec<LiveTransferStatus> = self.statuses.lock().map(|m| m.values().cloned().collect()).unwrap_or_default();
-        live_transfers.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         let worker_binary_available = resolve_share_worker_binary(std::env::current_exe().ok().as_deref()).is_some();
         Ok(ShareRuntimeSnapshot {
             posture: probe_worker_sandbox_posture(),
@@ -306,6 +322,7 @@ impl ShareRuntimeManager {
             coordinator: journal,
             live_transfers,
             worker_binary_available,
+            seed_blocks,
         })
     }
 
@@ -596,35 +613,19 @@ impl ShareRuntimeManager {
             return Err(format!("SandboxUnavailable: {}", posture.detail));
         }
 
-        if let Ok(map) = self.statuses.lock()
-            && map.values().any(|s| s.kind == "seed" && is_active_phase(&s.phase) && s.install_id.as_deref() == Some(install_id.as_str()))
-        {
-            return Err(format!("Bundle '{install_id}' is already actively seeding."));
-        }
         let worker_bin = resolve_share_worker_binary(std::env::current_exe().ok().as_deref())
             .ok_or_else(|| "cloak-share-worker binary not found".to_string())?;
         let (inst, share) = self
             .authorize_share(&data_dir, &install_id, upload_cap_bps, posture.sandbox_enforced, profile, offline_session_enforced)
             .map_err(|e| e.to_string())?;
-        let (worker, parsed) = match Self::launch_seed_worker(worker_bin, &inst, &share, allow_dht).await {
-            Ok(launched) => launched,
-            Err(e) => {
-                let ended = self.with_coordinator(&data_dir, |c| c.end_share(&share.share_id, 0, "Could not start sharing."));
-                return Err(match ended {
-                    Ok(_) => e,
-                    Err(journal) => format!("{e} ({journal})"),
-                });
-            }
-        };
-
-        let status = LiveTransferStatus {
+        let mut status = LiveTransferStatus {
             id: share.share_id.clone(),
             kind: "seed".into(),
-            repo_id: inst.repo_id.clone().unwrap_or_else(|| parsed.name.clone()),
+            repo_id: inst.repo_id.clone().unwrap_or_else(|| inst.install_id.clone()),
             install_id: Some(inst.install_id.clone()),
-            infohash_v1: parsed.infohash_v1.clone(),
-            infohash_v2: parsed.infohash_v2.clone(),
-            phase: "seeding".into(),
+            infohash_v1: String::new(),
+            infohash_v2: None,
+            phase: "starting".into(),
             downloaded_bytes: inst.total_bytes,
             uploaded_bytes: 0,
             total_bytes: inst.total_bytes,
@@ -635,9 +636,44 @@ impl ShareRuntimeManager {
             error: None,
             updated_at: Utc::now(),
         };
-        let (handle, signals) = live_signals();
+        // Stop and policy changes must reach a seed even while its helper is starting.
+        let (handle, mut signals) = live_signals();
         self.handles.lock().unwrap_or_else(|e| e.into_inner()).insert(share.share_id.clone(), handle);
         self.upsert_status(status.clone());
+        let (worker, parsed) = match Self::launch_seed_worker(&data_dir, worker_bin, &inst, &share, allow_dht, &mut signals.stop).await {
+            Ok(launched) => launched,
+            Err((mut e, worker)) => {
+                let confirmed = match worker {
+                    Some(handle) => handle.stop_bounded().await.is_ok(),
+                    None => true,
+                };
+                let _ = signals.exited.send(confirmed);
+                if !self.release_handle(&share.share_id) {
+                    // The caller that took the handle records the outcome, including a timeout.
+                    return Err(if confirmed { "Sharing cancelled." } else { UNCONFIRMED_STOP }.into());
+                }
+                let outcome = if confirmed { Ok("Could not start sharing.") } else {
+                    e = format!("{e} {UNCONFIRMED_STOP}");
+                    Err(UNCONFIRMED_STOP)
+                };
+                self.update_status(&share.share_id, |s| {
+                    s.phase = "failed".into();
+                    s.error = Some(e.clone());
+                });
+                let ended = self.with_coordinator(&data_dir, |c| c.record_share_stop(&share.share_id, 0, outcome));
+                return Err(match ended {
+                    Ok(_) => e,
+                    Err(journal) => format!("{e} ({journal})"),
+                });
+            }
+        };
+        status.repo_id = inst.repo_id.unwrap_or(parsed.name);
+        status.infohash_v1 = parsed.infohash_v1;
+        status.infohash_v2 = parsed.infohash_v2;
+        status.phase = "seeding".into();
+        self.update_status(&share.share_id, |s| {
+            if s.phase == "starting" { *s = status.clone(); }
+        });
         let mgr = self.clone();
         tokio::spawn(async move { mgr.run_seed(data_dir, share, worker, signals).await });
         Ok(status)
@@ -678,15 +714,17 @@ impl ShareRuntimeManager {
     }
 
     /// Launches a read-only confined worker seeding `inst` under `share`'s id and upload cap.
-    /// On any failure the worker is stopped before this returns.
+    /// Return any running worker to the caller so it can confirm the exit before recording a stop.
     async fn launch_seed_worker(
+        data_dir: &Path,
         worker_bin: PathBuf,
         inst: &CommittedInstallRecord,
         share: &ActiveShareRecord,
         allow_dht: bool,
-    ) -> Result<(WorkerClientHandle, ParsedTorrentV1), String> {
-        let torrent_bytes = fs::read(&inst.metainfo_path).map_err(|e| format!("missing metainfo: {e}"))?;
-        let parsed = crate::bencode::parse_v1_torrent_bytes(&torrent_bytes).map_err(|e| e.to_string())?;
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<(WorkerClientHandle, ParsedTorrentV1), (String, Option<WorkerClientHandle>)> {
+        let torrent_bytes = fs::read(&inst.metainfo_path).map_err(|e| (format!("missing metainfo: {e}"), None))?;
+        let parsed = crate::bencode::parse_v1_torrent_bytes(&torrent_bytes).map_err(|e| (e.to_string(), None))?;
         let share_id = &share.share_id;
         let mut handle = launch_confined_worker(WorkerLaunchConfig {
             worker_bin,
@@ -695,7 +733,7 @@ impl ShareRuntimeManager {
             readonly_seed_dir: Some(inst.payload_dir.clone()),
         })
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| (e.to_string(), None))?;
 
         let trackers = if !parsed.announce_urls.is_empty() {
             parsed.announce_urls.clone()
@@ -715,16 +753,19 @@ impl ShareRuntimeManager {
             allow_loopback_peers_for_test: false,
         };
         let nonce = handle.nonce().to_string();
-        let failure = match handle.send_request(&WorkerIpcRequest::StartSession { nonce, job_id: share_id.clone(), spec }).await {
-            Ok(WorkerIpcResponse::SessionStarted { .. }) => return Ok((handle, parsed)),
-            Ok(WorkerIpcResponse::Error { code, message }) => format!("{code}: {message}"),
-            Err(e) => e.to_string(),
-            Ok(_) => "unexpected worker response starting seed".to_string(),
+        let start = WorkerIpcRequest::StartSession { nonce, job_id: share_id.clone(), spec };
+        // Policy may have revoked the journal entry between authorization and registration.
+        if !share_is_active(data_dir, share_id) {
+            return Err((REVOKED_BY_POLICY.into(), Some(handle)));
+        }
+        let failure = match unless_stopped(stop, handle.send_request(&start)).await {
+            None => "Sharing cancelled.".to_string(),
+            Some(Ok(WorkerIpcResponse::SessionStarted { .. })) => return Ok((handle, parsed)),
+            Some(Ok(WorkerIpcResponse::Error { code, message })) => format!("{code}: {message}"),
+            Some(Err(e)) => e.to_string(),
+            Some(Ok(_)) => "unexpected worker response starting seed".to_string(),
         };
-        Err(match handle.stop_bounded().await {
-            Ok(_) => failure,
-            Err(_) => format!("{failure} {UNCONFIRMED_STOP}"),
-        })
+        Err((failure, Some(handle)))
     }
 
     /// Owns one seeding session's worker until it ends: watches it, confirms the worker exited,
@@ -732,6 +773,9 @@ impl ShareRuntimeManager {
     async fn run_seed(&self, data_dir: PathBuf, share: ActiveShareRecord, mut worker: WorkerClientHandle, signals: TaskSignals) {
         let TaskSignals { mut stop, exited } = signals;
         let (uploaded, ended) = self.watch_seed(&data_dir, &share, &mut worker, &mut stop).await;
+        self.update_status(&share.share_id, |s| {
+            if s.phase == "seeding" { s.phase = "stopping".into(); }
+        });
         let confirmed = worker.stop_bounded().await.is_ok();
         let _ = exited.send(confirmed);
         // Whoever removes the handle owns the outcome: a stopper that took it settles the share itself.
@@ -742,6 +786,11 @@ impl ShareRuntimeManager {
             SeedEnd::Failed(e) => ("failed", Some(e), "Stopped after an error."),
         };
         let (phase, error) = if confirmed { (phase, error) } else { ("failed", Some(UNCONFIRMED_STOP.to_string())) };
+        let outcome = if confirmed { Ok(reason) } else { Err(UNCONFIRMED_STOP) };
+        let error = match self.with_coordinator(&data_dir, |c| c.record_share_stop(&share.share_id, uploaded, outcome)) {
+            Ok(_) => error,
+            Err(e) => Some(format!("{} Could not save sharing history. {e}", error.as_deref().unwrap_or(reason))),
+        };
         self.update_status(&share.share_id, |s| {
             s.phase = phase.into();
             s.error = error;
@@ -749,9 +798,6 @@ impl ShareRuntimeManager {
             s.upload_speed_bps = 0;
             s.live_peers = 0;
         });
-        if let Err(e) = self.with_coordinator(&data_dir, |c| c.end_share(&share.share_id, uploaded, reason)) {
-            self.update_status(&share.share_id, |s| s.error = Some(e.to_string()));
-        }
     }
 
     /// Polls the worker every 2 s until a stop (`None`), a limit, a revocation or a worker failure.
@@ -862,10 +908,10 @@ impl ShareRuntimeManager {
     /// then ends their shares in the journal. Errs naming any transfer whose worker exit was not confirmed.
     pub async fn stop_transfers(&self, data_dir: &Path, target_id: Option<&str>) -> Result<usize, String> {
         let report = self.stop_live(self.take_handles(|id| target_id.is_none_or(|t| t == id))).await;
-        let settled = if report.stopped.is_empty() {
+        let settled = if report.targets.is_empty() {
             Ok(())
         } else {
-            self.with_coordinator(data_dir, |c| settle_stopped(c, &report.stopped, STOPPED_REASON).map(|_| ()))
+            self.with_coordinator(data_dir, |c| settle_stopped(c, &report, STOPPED_REASON).map(|_| ()))
         };
         let stopped = report.result()?;
         settled.map_err(|e| e.to_string())?;
@@ -888,7 +934,8 @@ impl ShareRuntimeManager {
     /// exited. Never touches the coordinator, so a stop never waits behind a running commit. Only a
     /// confirmed exit shows as "stopped".
     async fn stop_live(&self, targets: Vec<(String, ManagedHandle)>) -> StopReport {
-        for (_, handle) in &targets {
+        for (id, handle) in &targets {
+            self.update_status(id, |s| s.phase = "stopping".into());
             let _ = handle.stop.send(true);
         }
         let deadline = tokio::time::Instant::now() + STOP_CONFIRM_BOUND;
@@ -904,8 +951,7 @@ impl ShareRuntimeManager {
                 s.live_peers = 0;
                 uploaded = s.uploaded_bytes;
             });
-            if !confirmed { report.unconfirmed.push(id.clone()); }
-            report.stopped.push((id, uploaded));
+            report.targets.push((id, uploaded, confirmed));
         }
         report
     }
@@ -927,7 +973,7 @@ impl ShareRuntimeManager {
         }).unwrap_or_default();
         let report = self.stop_live(self.take_handles(|id| to_revoke.iter().any(|r| r == id))).await;
         let (policy_epoch, revoked_jobs, revoked_shares) = self.with_coordinator(data_dir, |coord| {
-            let ended = settle_stopped(coord, &report.stopped, REVOKED_BY_POLICY)?;
+            let ended = settle_stopped(coord, &report, REVOKED_BY_POLICY)?;
             let (epoch, jobs, shares) = coord.sync_policy(profile, offline_session_enforced)?;
             Ok((epoch, jobs, ended.into_iter().chain(shares).collect()))
         }).map_err(|e| e.to_string())?;

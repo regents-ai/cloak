@@ -261,6 +261,21 @@ pub struct CoordinatorJournal {
     pub events: Vec<CoordinatorEvent>,
 }
 
+impl CoordinatorJournal {
+    /// A failed stop keeps the same reservation as a live share until the next owner recovers it.
+    pub(crate) fn seed_reservations(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        self.leases.values().filter(|l| l.kind == LeaseKind::ActiveSeed).filter_map(|lease| {
+            let share = lease.lease_id.strip_prefix("lease-seed-").and_then(|id| self.shares.get(id));
+            let reason = match share.map(|s| s.state) {
+                Some(SharingState::Failed) => "Stop was not confirmed. Restart Cloak before sharing this model again.",
+                Some(SharingState::Stopping) => "Waiting for sharing to stop.",
+                _ => "Already sharing this model.",
+            };
+            Some((lease.install_id.as_deref()?, reason))
+        })
+    }
+}
+
 impl Default for CoordinatorJournal {
     fn default() -> Self {
         Self {
@@ -491,14 +506,13 @@ impl ModelDistributionCoordinator {
             if matches!(share.state, SharingState::Starting | SharingState::Active | SharingState::PausedByPolicy)
                 && check_model_transfer_allowed(profile, offline_session_enforced, ModelTransferSource::P2pSeeding, "Model sharing").is_err()
             {
-                share.state = SharingState::Stopped;
+                // A concurrent Stop or a worker still starting owns the exit confirmation.
+                // Changing policy alone cannot release a model the worker may still be reading.
+                share.state = SharingState::Stopping;
                 share.pause_reasons = vec![REVOKED_BY_POLICY.into()];
                 share.updated_at = Utc::now();
                 revoked_shares.push(sid.clone());
             }
-        }
-        if !revoked_shares.is_empty() {
-            self.journal.leases.retain(|_, l| l.kind != LeaseKind::ActiveSeed);
         }
         self.emit_event(None, "policy_synced", format!("epoch={epoch} profile={profile:?} offline={offline_session_enforced}"));
         self.persist()?;
@@ -845,11 +859,11 @@ impl ModelDistributionCoordinator {
         self.persist()
     }
 
-    fn share_permission_path(&self, artifact_id: &str) -> Result<PathBuf, CoordinatorError> {
+    fn share_permission_path(root: &Path, artifact_id: &str) -> Result<PathBuf, CoordinatorError> {
         let hex = artifact_id.strip_prefix("sha256:")
             .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(|| CoordinatorError::HashMismatch(format!("invalid artifact id '{artifact_id}'")))?;
-        Ok(self.root.join("rights").join(format!("{hex}.json")))
+        Ok(root.join("rights").join(format!("{hex}.json")))
     }
 
     /// Stores the exact artifact and rights decision a verified package is committed with. Callers run it
@@ -858,14 +872,18 @@ impl ModelDistributionCoordinator {
         let artifact_id = artifact.artifact_id().map_err(|e| CoordinatorError::HashMismatch(e.to_string()))?;
         let record = SharePermissionRecord { artifact: artifact.clone(), rights: rights.clone() };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|e| CoordinatorError::StorageIo(e.to_string()))?;
-        write_owner_only_atomically(&self.share_permission_path(&artifact_id)?, &bytes)
+        write_owner_only_atomically(&Self::share_permission_path(&self.root, &artifact_id)?, &bytes)
             .map_err(|e| CoordinatorError::StorageIo(e.to_string()))
     }
 
     /// Loads the stored permission for a committed install. Without one, sharing is refused: the
     /// install must be installed again to be shared.
     pub fn load_share_permission(&self, inst: &CommittedInstallRecord) -> Result<SharePermissionRecord, CoordinatorError> {
-        let raw = fs::read(self.share_permission_path(&inst.artifact_id)?)
+        Self::read_share_permission(&self.root, inst)
+    }
+
+    pub(crate) fn read_share_permission(root: &Path, inst: &CommittedInstallRecord) -> Result<SharePermissionRecord, CoordinatorError> {
+        let raw = fs::read(Self::share_permission_path(root, &inst.artifact_id)?)
             .map_err(|e| CoordinatorError::RightsDenied(format!("no stored sharing permission for this install ({e}); install it again to share it")))?;
         let record: SharePermissionRecord = serde_json::from_slice(&raw)
             .map_err(|e| CoordinatorError::RightsDenied(format!("invalid stored sharing permission: {e}")))?;
@@ -896,6 +914,9 @@ impl ModelDistributionCoordinator {
             .map_err(CoordinatorError::PolicyRevoked)?;
         if !sandbox_enforced {
             return Err(CoordinatorError::SandboxUnavailable("OS worker confinement unavailable — sharing disabled fail-closed".into()));
+        }
+        if let Some((_, reason)) = self.journal.seed_reservations().find(|(id, _)| *id == install_id) {
+            return Err(CoordinatorError::Conflict(reason.into()));
         }
         if !rights.allows_curated_sharing(artifact).map_err(|e| CoordinatorError::RightsDenied(e.to_string()))? {
             return Err(CoordinatorError::RightsDenied("artifact does not hold an approved CuratedPublicSwarm redistribution rights decision".into()));
@@ -935,16 +956,27 @@ impl ModelDistributionCoordinator {
     /// and releases its seed lease while preserving committed model files (`LIFE-02`). Returns `false`,
     /// changing nothing, when the share had already ended.
     pub fn end_share(&mut self, share_id: &str, bytes_uploaded: u64, reason: &str) -> Result<bool, CoordinatorError> {
+        self.record_share_stop(share_id, bytes_uploaded, Ok(reason))
+    }
+
+    /// An unconfirmed worker may still be reading the model. Keep its lease until restart recovery.
+    pub(crate) fn record_share_stop(&mut self, share_id: &str, bytes_uploaded: u64, outcome: Result<&str, &str>) -> Result<bool, CoordinatorError> {
         let share = self.journal.shares.get_mut(share_id).ok_or_else(|| CoordinatorError::NotFound(share_id.into()))?;
         if matches!(share.state, SharingState::Stopped | SharingState::Failed) {
             return Ok(false);
         }
-        share.state = SharingState::Stopped;
+        let (state, reason, event) = match outcome {
+            Ok(reason) => {
+                self.journal.leases.remove(&format!("lease-seed-{share_id}"));
+                (SharingState::Stopped, reason, "share_stopped")
+            }
+            Err(reason) => (SharingState::Failed, reason, "share_stop_unconfirmed"),
+        };
+        share.state = state;
         share.bytes_uploaded = bytes_uploaded;
         share.pause_reasons = vec![reason.to_string()];
         share.updated_at = Utc::now();
-        self.journal.leases.remove(&format!("lease-seed-{share_id}"));
-        self.emit_event(None, "share_stopped", format!("Stopped share {share_id}: {reason}"));
+        self.emit_event(None, event, format!("Share {share_id}: {reason}"));
         self.persist()?;
         Ok(true)
     }

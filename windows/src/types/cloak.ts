@@ -515,9 +515,14 @@ export interface CommittedShareInstallDto {
 export interface ModelShareStatusDto {
   posture: { platform: string; sandboxMode: string; sandboxEnforced: boolean; parentDeathWired: boolean; detail: string };
   capabilities: { protocolVersion: number; engineName: string; engineVersion: string; disableUploadCompiled: boolean; v1ExactMetainfo: boolean; hybridV1V2Interop?: boolean; bep47PaddingSupported?: boolean; upnpDisabledByDefault: boolean; lsdDisabledByDefault: boolean; dhtDisabledInV1Pilot: boolean; readOnlySeedSupported: boolean };
-  coordinator: { policyEpoch: number; securityProfile: SecurityProfile; offlineSessionEnforced: boolean; installs?: Record<string, CommittedShareInstallDto> };
+  coordinator: {
+    policyEpoch: number; securityProfile: SecurityProfile; offlineSessionEnforced: boolean;
+    installs?: Record<string, CommittedShareInstallDto>;
+    shares?: Record<string, { pauseReasons: string[] }>;
+  };
   liveTransfers?: LiveModelShareTransferDto[];
   workerBinaryAvailable?: boolean;
+  seedBlocks?: Record<string, string>;
 }
 export interface OpenFaceAuditedItemDto {
   repoId: string; repoType: string; revision: string; upstreamUrl: string; license: string | null;
