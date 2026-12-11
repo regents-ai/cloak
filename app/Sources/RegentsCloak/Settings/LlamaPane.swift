@@ -191,6 +191,7 @@ struct LlamaPane: View {
 
             if hardware.isM5OrNewer || hardware.canRunInkling2Small { smallQuantsSection(hardware: hardware, guidance: guidance) }
             LocalModelStudioSection(settings: settings, discovered: discovered, freeDiskBytes: freeDiskBytes)
+            ModelSharingSection(settings: settings)
             localServersSection(externalSelection: externalSelection)
 
             Section {
@@ -574,5 +575,95 @@ private struct NewMatrixModelRow: View {
         .padding(.horizontal, 8).padding(.vertical, 5)
         .background(Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.65), lineWidth: 1))
+    }
+}
+
+private struct ModelShareStatusDTO: Decodable {
+    struct Posture: Decodable { let platform, sandboxMode, detail: String; let sandboxEnforced: Bool }
+    struct Caps: Decodable { let engineName, engineVersion: String; let disableUploadCompiled: Bool }
+    struct Coord: Decodable { let policyEpoch: UInt64 }
+    let posture: Posture; let capabilities: Caps; let coordinator: Coord
+}
+private struct LocalTorrentInspectDTO: Decodable {
+    struct Tor: Decodable { let name, infohashV1, rawInfoSha256, totalBytesDecimal, trustBadge: String; let fileCount: Int; let installPermitted: Bool }
+    struct Mag: Decodable { let infohashV1, trustBadge, note: String; let displayName: String? }
+    let kind: String; let torrent: Tor?; let magnet: Mag?
+}
+
+private struct ModelSharingSection: View {
+    @Bindable var settings: AppSettings
+    @State private var expanded = false
+    @State private var status: ModelShareStatusDTO?
+    @State private var inspectInput = ""
+    @State private var inspectResult: LocalTorrentInspectDTO?
+    @State private var inspectError: String?
+
+    var body: some View {
+        Section {
+            DisclosureGroup(isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let st = status {
+                        HStack(spacing: 6) {
+                            StatusPill(st.posture.sandboxEnforced ? "Confined (\(st.posture.sandboxMode))" : "P2P Disabled (Fail-Closed)", st.posture.sandboxEnforced ? .ready : .off)
+                            StatusPill("\(st.capabilities.engineName) \(st.capabilities.engineVersion) · No-Upload DL", .ready)
+                        }
+                        Text("HTTPS remains the default. Public peer-to-peer downloads are opt-in under All modes only, disclose your IP to peers/trackers, prohibit model-payload upload until full SHA-256 verification, and keep sharing off by default (1 MiB/s cap, paused on battery/thermals/foreground chat).")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Loading confined transfer worker posture…").font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 6) {
+                        TextField("Inspect local .torrent path or magnet: URI (offline)", text: $inspectInput).textFieldStyle(.roundedBorder).font(.caption)
+                        Button("Inspect") { runOfflineInspect() }.controlSize(.small).disabled(inspectInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    if let err = inspectError { Text(err).font(.caption).foregroundStyle(.red) }
+                    if let res = inspectResult {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let t = res.torrent {
+                                Text("\(t.name) · \(t.fileCount) file(s) · \(t.totalBytesDecimal) B · Inspect Only").font(.caption.weight(.medium))
+                                Text("infohash_v1: \(t.infohashV1)").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                Text("raw_info_sha256: \(t.rawInfoSha256)").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                            } else if let m = res.magnet {
+                                Text("\(m.displayName ?? "Magnet URI") · Inspect Only").font(.caption.weight(.medium))
+                                Text("infohash_v1: \(m.infohashV1)").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                Text(m.note).font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    HStack(spacing: 12) {
+                        Link("https://github.com/ikatson/rqbit", destination: URL(string: "https://github.com/ikatson/rqbit")!).font(.caption2.monospaced())
+                        Link("https://github.com/TheFreeIntelligenceCompany/modeltorrent", destination: URL(string: "https://github.com/TheFreeIntelligenceCompany/modeltorrent")!).font(.caption2.monospaced())
+                    }
+                }.padding(.vertical, 4)
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Model Sharing & Torrent Inspection")
+                    Spacer()
+                    Text(settings.securityProfile == .privateCloud && !settings.offlineSessionEnforced ? "Opt-in" : "Blocked in mode")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        } header: { Text("Model Sharing (Beta Foundation)") }
+        .onAppear { loadStatus() }
+    }
+
+    private func loadStatus() {
+        let dir = Launch.layout.support.path
+        Task.detached(priority: .utility) {
+            struct Req: Encodable { let dataDir: String }
+            let res: ModelShareStatusDTO? = try? CloakFFI.invoke("models.share_status", params: Req(dataDir: dir))
+            await MainActor.run { status = res }
+        }
+    }
+
+    private func runOfflineInspect() {
+        inspectError = nil; inspectResult = nil
+        let trimmed = inspectInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        struct Req: Encodable { let input: String }
+        do {
+            inspectResult = try CloakFFI.invoke("models.inspect_local_torrent", params: Req(input: trimmed))
+        } catch {
+            inspectError = error.localizedDescription
+        }
     }
 }

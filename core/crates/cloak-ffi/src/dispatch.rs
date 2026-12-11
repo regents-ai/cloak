@@ -21,7 +21,7 @@ use cloak_core::local_models_studio::{ConnectedAppModelSpec, ExecutionProfile, H
 use cloak_core::local_models_workflows::{CompareProfilesRequest, ContextInspectorInput, EscalationBuildRequest, ExtendedEvalRequest, OfflineReadinessInput, OwnedDeviceScope, StagedWorkspaceSession, apply_staged_diff, build_context_inspector_snapshot, build_owned_device_scope_from_regents_account, build_staged_diff_manifest, check_offline_readiness, compare_two_profiles, create_staged_workspace, detect_platform_isolation_posture, export_model_recipe_bundle, export_pinned_models_for_mobile_companion, import_model_recipe_bundle, narrow_owned_device_scope, prepare_cloud_escalation_bundle, run_extended_evaluation};
 use cloak_core::regents_account::RegentsAccountSummary;
 use cloak_core::mcp_firewall::{MCPFirewallEngine, MCPFirewallPolicy};
-use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, download_files_with_cancel, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_all_installed_models, scan_installed_models};
+use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_all_installed_models, scan_installed_models};
 use cloak_core::neural_pii::{NeuralPiiManager, NeuralSpanDetector};
 use cloak_core::opengradient::{OpenGradientError, OpenGradientSettlementMode, service::OpenGradientService};
 use cloak_core::orbio::{
@@ -762,6 +762,55 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
                 }
             }
             Ok(json!({ "policyEpoch": epoch, "securityProfile": p.security_profile, "offlineSessionEnforced": p.offline_session_enforced, "revokedTasks": revoked_tasks }))
+        }
+        "models.share_status" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let coord = cloak_model_share::ModelDistributionCoordinator::open(&dir)
+                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            let posture = cloak_model_share::probe_worker_sandbox_posture();
+            let caps = cloak_model_share::RqbitTransport::capabilities();
+            Ok(json!({ "posture": posture, "capabilities": caps, "coordinator": coord.journal }))
+        }
+        "models.share_sync_policy" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let mut coord = cloak_model_share::ModelDistributionCoordinator::open(&dir)
+                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            let (epoch, revoked_jobs, revoked_shares) = coord
+                .sync_policy(p.security_profile, p.offline_session_enforced)
+                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            Ok(json!({ "policyEpoch": epoch, "revokedJobs": revoked_jobs, "revokedShares": revoked_shares }))
+        }
+        "models.share_stop" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, share_id: String);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let mut coord = cloak_model_share::ModelDistributionCoordinator::open(&dir)
+                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            val(coord.stop_share(&p.share_id).map_err(|e| FfiError::new(e.code(), e.to_string()))?)
+        }
+        "models.share_discard_staging" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, job_id: String);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let mut coord = cloak_model_share::ModelDistributionCoordinator::open(&dir)
+                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            let removed = coord.discard_staging(&p.job_id).map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            Ok(json!({ "removed": removed }))
+        }
+        "models.inspect_local_torrent" => {
+            let p = ffi_params!(params; input: String);
+            let trimmed = p.input.trim();
+            if trimmed.starts_with("magnet:") {
+                let mag = cloak_model_share::inspect_magnet_uri(trimmed, &[])
+                    .map_err(|e| FfiError::failed("inspect_error", e))?;
+                Ok(json!({ "kind": "magnet", "magnet": mag }))
+            } else {
+                let bytes = std::fs::read(PathBuf::from(trimmed))
+                    .map_err(|e| FfiError::failed("io_error", e))?;
+                let tor = cloak_model_share::inspect_local_torrent_bytes(&bytes, &[])
+                    .map_err(|e| FfiError::failed("inspect_error", e))?;
+                Ok(json!({ "kind": "torrent", "torrent": tor }))
+            }
         }
         "models.download_start" => {
             let p = ffi_params!(params; models_dir: PathBuf, model_id: String, files: Option<Vec<ModelFileSpec>>, base_url: Option<String>, reuse_roots: Option<Vec<PathBuf>>, parallel_threshold: Option<u64>, override_path: Option<PathBuf>, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool);

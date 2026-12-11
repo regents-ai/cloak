@@ -324,3 +324,11 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+---
+
+## librqbit (`v9.1.0`) & ModelTorrent Interoperability (`c60bef3`)
+
+- **librqbit:** https://github.com/ikatson/rqbit — Apache License, Version 2.0 (pinned `=9.1.0`, `default-features = false`, `features = ["disable-upload", "rust-tls"]` inside Cloak's confined `cloak-share-worker` helper; no built-in HTTP API or Web UI).
+- **ModelTorrent format interoperability:** https://github.com/TheFreeIntelligenceCompany/modeltorrent (reviewed baseline `c60bef3c26a5ea795f938103a9f0ca8f50ba911b`) — standard BitTorrent v1 `.torrent` and `modeltorrent.json` schema interoperability only; Cloak runs its own confined worker, TUF-ready trust verifier, and redistribution rights gates instead of bundling ModelTorrent's auto-seeding daemon.
+
+

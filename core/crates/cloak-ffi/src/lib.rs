@@ -771,4 +771,37 @@ mod tests {
         assert_eq!(after["result"]["authKind"], "chatSession");
         assert_eq!(after["result"]["accountEmail"], "alice@example.com");
     }
+
+    #[test]
+    fn model_share_ffi_status_offline_inspect_and_policy_sync_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = call("models.share_status", json!({ "dataDir": dir.path() }));
+        assert_eq!(st["ok"], true, "models.share_status failed: {st}");
+        assert_eq!(st["result"]["capabilities"]["disableUploadCompiled"], true);
+        assert_eq!(st["result"]["capabilities"]["engineVersion"], "9.1.0");
+
+        // Offline local .torrent and magnet inspection (zero sockets; unknown external = Inspect Only).
+        let raw = cloak_model_share::build_v1_torrent_bytes("ffi-demo", &[("w.gguf", b"hello-weights")], 16_384, None).unwrap();
+        let tpath = dir.path().join("demo.torrent");
+        std::fs::write(&tpath, &raw).unwrap();
+        let insp = call("models.inspect_local_torrent", json!({ "input": tpath }));
+        assert_eq!(insp["ok"], true);
+        assert_eq!(insp["result"]["kind"], "torrent");
+        assert_eq!(insp["result"]["torrent"]["trustBadge"], "unknownExternalInspectOnly");
+        assert_eq!(insp["result"]["torrent"]["installPermitted"], false);
+        let ih = insp["result"]["torrent"]["infohashV1"].as_str().unwrap();
+        let mag = call("models.inspect_local_torrent", json!({ "input": format!("magnet:?xt=urn:btih:{ih}&dn=demo") }));
+        assert_eq!(mag["ok"], true);
+        assert_eq!(mag["result"]["kind"], "magnet");
+        assert_eq!(mag["result"]["magnet"]["infohashV1"], ih);
+
+        // Policy sync enforces OfflineSession fail-closed on models.download_start.
+        let sync = call("models.sync_policy", json!({ "securityProfile": "localOnly", "offlineSessionEnforced": true }));
+        assert_eq!(sync["ok"], true);
+        let blocked = call("models.download_start", json!({ "modelsDir": dir.path(), "modelId": "smollm2-360m-instruct", "securityProfile": "privateCloud", "offlineSessionEnforced": false }));
+        assert_eq!(blocked["ok"], false);
+        assert_eq!(blocked["error"]["code"], "policy_blocked");
+        // Restore online LocalOnly policy for any subsequent tests in the same process.
+        let _ = call("models.sync_policy", json!({ "securityProfile": "localOnly", "offlineSessionEnforced": false }));
+    }
 }

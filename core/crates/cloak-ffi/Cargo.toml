@@ -15,6 +15,7 @@ base64.workspace = true
 chrono.workspace = true
 cloak-core = { path = "../cloak-core" }
 cloak-door = { path = "../cloak-door" }
+cloak-model-share = { path = "../cloak-model-share" }
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

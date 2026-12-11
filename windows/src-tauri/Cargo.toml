@@ -43,6 +43,7 @@ zeroize = "1"
 
 cloak-core = { path = "../../core/crates/cloak-core" }
 cloak-door = { path = "../../core/crates/cloak-door" }
+cloak-model-share = { path = "../../core/crates/cloak-model-share" }
 tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"
 

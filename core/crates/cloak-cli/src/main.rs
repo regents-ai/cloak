@@ -204,6 +204,10 @@ enum ModelsAction {
     Update { #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] config: Option<PathBuf>, #[arg(long)] base_url: Option<String>, #[arg(long)] json: bool },
     Inspect { path: PathBuf, #[arg(long)] json: bool },
     Overrides { #[arg(long)] path: Option<PathBuf>, #[arg(long)] json: bool },
+    /// Show OS worker confinement posture, verified-first engine capabilities, and distribution coordinator state.
+    ShareStatus { #[arg(long)] data_dir: Option<PathBuf>, #[arg(long)] json: bool },
+    /// Offline-only inspection of a local .torrent file or magnet: URI (zero P2P sockets).
+    InspectTorrent { input: String, #[arg(long)] json: bool },
 }
 
 #[derive(Debug, Subcommand)]
@@ -975,6 +979,31 @@ fn run_models(action: ModelsAction) -> CliRes {
         ModelsAction::Overrides { path, json } => {
             let rep = load_user_model_overrides(&path.unwrap_or_else(default_user_overrides_path));
             Ok(emit_json_or(json, &rep, |r| println!("Overrides: {} model(s), {} diagnostic(s)", r.overrides.len(), r.diagnostics.len())))
+        }
+        ModelsAction::ShareStatus { data_dir, json } => {
+            let dir = data_dir.unwrap_or_else(storage::default_data_dir);
+            let coord = cloak_model_share::ModelDistributionCoordinator::open(&dir).ctx("cloak models share-status")?;
+            let posture = cloak_model_share::probe_worker_sandbox_posture();
+            let caps = cloak_model_share::RqbitTransport::capabilities();
+            let doc = json!({ "posture": posture, "capabilities": caps, "coordinator": coord.journal });
+            Ok(emit_json_or(json, &doc, |_| {
+                println!(
+                    "Model Sharing Posture: {} (enforced={}) · {} {} (disable-upload={})\nPolicy epoch: {} · Installs: {} · Active shares: {}",
+                    posture.sandbox_mode, posture.sandbox_enforced, caps.engine_name, caps.engine_version,
+                    caps.disable_upload_compiled, coord.journal.policy_epoch, coord.journal.installs.len(), coord.journal.shares.len()
+                );
+            }))
+        }
+        ModelsAction::InspectTorrent { input, json } => {
+            let trimmed = input.trim();
+            if trimmed.starts_with("magnet:") {
+                let mag = cloak_model_share::inspect_magnet_uri(trimmed, &[]).ctx("cloak models inspect-torrent")?;
+                Ok(emit_json_or(json, &mag, |m| println!("Magnet infohash_v1={} badge={:?} trackers={}", m.infohash_v1, m.trust_badge, m.tracker_hints.len())))
+            } else {
+                let bytes = fs::read(PathBuf::from(trimmed)).ctx("cloak models inspect-torrent")?;
+                let tor = cloak_model_share::inspect_local_torrent_bytes(&bytes, &[]).ctx("cloak models inspect-torrent")?;
+                Ok(emit_json_or(json, &tor, |t| println!("Torrent '{}' infohash_v1={} files={} bytes={} badge={:?} installPermitted={}", t.name, t.infohash_v1, t.file_count, t.total_bytes_decimal, t.trust_badge, t.install_permitted)))
+            }
         }
     }
 }

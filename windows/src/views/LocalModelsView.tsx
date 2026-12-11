@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, BookOpen, CheckCircle2, Copy, Cpu, Download, FileCode2, FolderPlus, Gauge, HardDrive, Hash, Link2, MemoryStick, Pause, Pin, Play, RefreshCw, Search, Server, ShieldAlert, ShieldCheck, Square, Trash2, X } from "lucide-react";
-import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type EvaluatedMatrixModelDto, type ExtendedEvalSummaryDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type HfRepoInspectionDto, type HfSearchResponseDto, type ManagedLlamaStatusDto, type ModelArtifactDto, type ModelDownloadProgressEvent, type ModelUpdateInfoDto, type OfflineReadinessReportDto, type PinnedArtifactStoreDto, type PlatformIsolationPostureDto, type ProfileComparisonReportDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
+import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type EvaluatedMatrixModelDto, type ExtendedEvalSummaryDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type HfRepoInspectionDto, type HfSearchResponseDto, type LocalTorrentInspectDto, type ManagedLlamaStatusDto, type ModelArtifactDto, type ModelDownloadProgressEvent, type ModelShareStatusDto, type ModelUpdateInfoDto, type OfflineReadinessReportDto, type PinnedArtifactStoreDto, type PlatformIsolationPostureDto, type ProfileComparisonReportDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
 import { downloadWord, errText, formatBytes, formatBytesProgress, formatGbValue, formatGib, formatInt } from "../lib/format";
 export { downloadWord, formatBytesProgress } from "../lib/format";
 import { useKeyedAsync, useTauriEvent } from "../lib/hooks";
@@ -588,7 +588,58 @@ function ModelStudioSection({ state, localServers, onStateUpdated, onAnnounce }:
         <p>Verified pinned models sync automatically to Connected Apps, paired Regents Mobile App (E2EE LAN/Tailscale), and Taskmarket recommendations.</p>
         {posture && <p><strong>Workspace isolation ({posture.platform}):</strong> {posture.mechanism} — {posture.note}</p>}
       </div>
+      <ModelSharingPanel securityProfile={state.securityProfile} offlineSessionEnforced={Boolean(state.offlineSessionEnforced)} />
     </SectionCard>
+  );
+}
+
+function ModelSharingPanel({ securityProfile, offlineSessionEnforced }: { securityProfile: AppStateSnapshot["securityProfile"]; offlineSessionEnforced: boolean }) {
+  const [open, setOpen] = useState(false), [status, setStatus] = useState<ModelShareStatusDto | null>(null);
+  const [input, setInput] = useState(""), [result, setResult] = useState<LocalTorrentInspectDto | null>(null), [err, setErr] = useState<string | null>(null);
+  useEffect(() => { if (open && !status) void cloakIpc.getModelShareStatus().then(setStatus, () => undefined); }, [open, status]);
+  const inspect = () => {
+    const t = input.trim(); if (!t) return;
+    setErr(null); setResult(null);
+    void cloakIpc.inspectLocalTorrent(t).then(setResult, (e) => setErr(errText(e)));
+  };
+  return (
+    <Disclosure title="Model Sharing & Torrent Inspection" subtitle={securityProfile === "privateCloud" && !offlineSessionEnforced ? "HTTPS default · P2P opt-in (verified-first)" : "P2P blocked in current mode · Offline inspect available"} open={open} onToggle={() => setOpen((v) => !v)}>
+      <div className="space-y-2.5 text-[12px]">
+        {status && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusPill tone={status.posture.sandboxEnforced ? "green" : "amber"}>{status.posture.sandboxEnforced ? `Confined (${status.posture.sandboxMode})` : `P2P Disabled Fail-Closed (${status.posture.sandboxMode})`}</StatusPill>
+            <StatusPill tone="neutral">{status.capabilities.engineName} {status.capabilities.engineVersion} · No-Upload DL</StatusPill>
+          </div>
+        )}
+        <p className="text-[11.5px] text-sec">{status?.posture.detail ?? "HTTPS remains default. Public P2P downloads require All modes, expose your IP to peers/trackers, disable model-payload upload until full SHA-256 verification, and keep sharing off by default (1 MiB/s cap, paused on battery/thermals/foreground work)."}</p>
+        <div className="flex gap-1.5">
+          <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Local .torrent file path or magnet: URI (100% offline, zero sockets)…" className="cloak-input font-mono-cloak min-w-0 flex-1" />
+          <button type="button" disabled={!input.trim()} onClick={inspect} className="cloak-btn-secondary shrink-0">Inspect</button>
+        </div>
+        {err && <p role="alert" className="text-[11.5px] text-err">{err}</p>}
+        {result && (
+          <SubtlePanel className="p-2.5 space-y-1 text-[11.5px]">
+            {result.torrent ? (
+              <>
+                <p className="font-semibold">{result.torrent.name} · {result.torrent.fileCount} file(s) · {result.torrent.totalBytesDecimal} B · Inspect Only</p>
+                <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v1: {result.torrent.infohashV1}</p>
+                <p className="font-mono-cloak text-[11px] text-muted break-all">raw_info_sha256: {result.torrent.rawInfoSha256}</p>
+              </>
+            ) : result.magnet ? (
+              <>
+                <p className="font-semibold">{result.magnet.displayName ?? "Magnet URI"} · Inspect Only</p>
+                <p className="font-mono-cloak text-[11px] text-muted break-all">infohash_v1: {result.magnet.infohashV1}</p>
+                <p className="text-[11px] text-sec">{result.magnet.note}</p>
+              </>
+            ) : null}
+          </SubtlePanel>
+        )}
+        <div className="flex flex-wrap gap-3 text-[11px] font-mono-cloak text-muted">
+          <a href="https://github.com/ikatson/rqbit" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/ikatson/rqbit</a>
+          <a href="https://github.com/TheFreeIntelligenceCompany/modeltorrent" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-ink">https://github.com/TheFreeIntelligenceCompany/modeltorrent</a>
+        </div>
+      </div>
+    </Disclosure>
   );
 }
 

@@ -108,6 +108,17 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
   - *Ignore by default:* Two-Mac cluster/pair internals, upstream CI sharding, and model-internal kernel tweaks unless they change CLI flags, capability tags, or local API compatibility.
 - **Boundary:** Separate `--local` (loopback-only, no coordinator contact) from `--me-first` (account-linked browser flow, not anonymous). Activity-aware pausing is Darkbloom's `--me-first` behavior, not a Cloak-managed pause hook. Never run `install.sh`, `darkbloom start`, or account linking during a review. Do not ship Darkbloom publicly without explicit permission per Decision 36.
 
+### ModelTorrent & librqbit (Model Sharing Foundation)
+- **ID:** `model-sharing`
+- **Status:** Active *(Foundation implemented on `feat/model-share-stage0`; HTTPS remains default, unknown torrents/magnets are local inspect-only, and public curated P2P rollout awaits offline production TUF key ceremony & platform qualification)*
+- **User benefit:** Let users verify and optionally obtain or share open-weight model bundles over BitTorrent v1 (`modeltorrent.json` / `.torrent` compatible) without sacrificing Cloak's single-authority verification, privacy profile enforcement, or foreground inference responsiveness.
+- **Cloak baseline & capability evidence:**
+  - **Code (`implemented`, `fixture/unit-tested`):** `core/crates/cloak-model-share/` (`jcs.rs`, `bencode.rs`, `contracts.rs`, `tuf_trust.rs`, `sandbox.rs`, `transport.rs`, `worker_ipc.rs`, `coordinator.rs`, dedicated helper binary `cloak-share-worker`), `core/crates/cloak-core/src/{models,local_models_studio,provider_catalog,model_matrix,security_profile,taskmarket_flywheel}.rs`, `formal/models/ModelDistributionLifecycle.tla` (+ 5 planted-bug configs), `app/build.sh` (`Contents/Helpers/cloak-share-worker`), FFI/CLI/Tauri/SwiftUI inspect surfaces.
+  - **Engine pin (`local-observed` on macOS arm64):** `librqbit = "=9.1.0"` (`default-features = false`, `features = ["disable-upload", "rust-tls"]`, zero HTTP API / Web UI). Verified via loopback adversarial BitTorrent peer wire test (`uploaded_bytes == 0`, zero `Piece` frames sent during `DownloadNoUpload`) and macOS Seatbelt `(deny default)` hostile-worker confinement test (canary read blocked, committed payload write blocked, hung worker killed `< 2s`).
+  - **Pending / `unavailable`:** Offline production TUF root key ceremony (`TR-02`), packaged binary audit after release signing (`TR-03`), Windows AppContainer restricted-token launch qualification (currently fail-closed disabling P2P on Windows until qualified), external mainstream client interop (Transmission/qBittorrent/ModelTorrent CLI), and pilot seed infrastructure deployment.
+- **Primary sources:** [ModelTorrent repository (`c60bef3`)](https://github.com/TheFreeIntelligenceCompany/modeltorrent/tree/c60bef3c26a5ea795f938103a9f0ca8f50ba911b), [rqbit (`v9.1.0`)](https://github.com/ikatson/rqbit/tree/4309d38769ef93f6ee4f01a1ab147009a197fa8f), [TUF specification](https://theupdateframework.github.io/specification/latest/index.html), [RFC 8785 JCS](https://www.rfc-editor.org/rfc/rfc8785.html).
+- **Boundary:** Never bundle ModelTorrent's auto-seeding daemon or default missing licenses to Apache-2.0; never fall back to unsandboxed/in-process P2P when OS confinement is unavailable; never route BitTorrent over Tor.
+
 ### Antseed
 - **ID:** `antseed`
 - **Status:** Watch

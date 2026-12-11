@@ -2904,6 +2904,29 @@ tauri_sync_cmd!(start_openrouter_pkce(callback_port: u16) -> Result<Value, AppEr
 });
 
 #[tauri::command]
+fn get_model_share_status(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Value, AppError> {
+    let coord = cloak_model_share::ModelDistributionCoordinator::open(&runtime.data_dir)
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let posture = cloak_model_share::probe_worker_sandbox_posture();
+    let caps = cloak_model_share::RqbitTransport::capabilities();
+    Ok(json!({ "posture": posture, "capabilities": caps, "coordinator": coord.journal }))
+}
+
+#[tauri::command]
+fn inspect_local_torrent(input: String) -> Result<Value, AppError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() { return Err(AppError::InvalidInput("Enter a .torrent file path or magnet: URI.".into())); }
+    if trimmed.starts_with("magnet:") {
+        let mag = cloak_model_share::inspect_magnet_uri(trimmed, &[]).map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        Ok(json!({ "kind": "magnet", "magnet": mag }))
+    } else {
+        let bytes = fs::read(PathBuf::from(trimmed)).map_err(|e| AppError::Storage(format!("Could not read .torrent file: {e}")))?;
+        let tor = cloak_model_share::inspect_local_torrent_bytes(&bytes, &[]).map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        Ok(json!({ "kind": "torrent", "torrent": tor }))
+    }
+}
+
+#[tauri::command]
 async fn open_user_model_overrides(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<UserModelOverridesReport, AppError> {
     let rt = Arc::clone(&runtime);
     let path = tokio::task::spawn_blocking(move || rt.ensure_user_model_overrides_template()).await??;
@@ -4219,6 +4242,7 @@ pub fn run() {
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault, get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, resolve_model_matrix, refresh_model_matrix, toggle_pin_local_model, get_user_model_overrides, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
             list_pinned_model_artifacts, pin_model_artifact, remove_pinned_model_artifact, set_active_pinned_model_artifact, inspect_local_gguf, inspect_hf_gguf_repo, search_hf_gguf_repos, run_local_model_smoke_check, install_hf_model_artifact,
+            get_model_share_status, inspect_local_torrent,
             get_platform_isolation_posture, run_local_model_extended_eval, compare_local_model_profiles, check_local_offline_readiness, export_model_recipe_bundle, import_model_recipe_bundle, build_owned_device_scope,
             download_gguf_model, pause_gguf_download, cancel_gguf_download, download_unfiltered_adapter, delete_gguf_model, started_commands, show_gguf_model,
             get_managed_llama_status, start_managed_llama, stop_managed_llama, get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,

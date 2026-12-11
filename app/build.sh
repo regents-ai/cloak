@@ -103,8 +103,9 @@ else
 	(cd wallet && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j 2 \
 		--bin cloak-wallet)
 fi
-# Build the shared Rust core staticlib before SwiftPM links RegentsCloak / cloak.
+# Build the shared Rust core staticlib and confined model-share helper before SwiftPM links RegentsCloak / cloak.
 lockf /tmp/cloak-build.lock nice -n 10 ./scripts/build_cloak_ffi.sh release
+(cd core && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j 2 --bin cloak-share-worker)
 # Unquoted: two words or none.
 # shellcheck disable=SC2086
 lockf /tmp/cloak-build.lock nice -n 10 env CLOAK_FFI_PROFILE=release swift build --package-path app -c release -j 2 $darkbloom $wallet_flags
@@ -131,6 +132,8 @@ mkdir -p "$app/Contents/Helpers"
 install -m 0755 wallet/target/release/cloak-wallet "$app/Contents/Helpers/"
 cp wallet/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/Shielded-Wallet-Notices.txt"
 sign "$app/Contents/Helpers/cloak-wallet"
+install -m 0755 core/target/release/cloak-share-worker "$app/Contents/Helpers/"
+sign "$app/Contents/Helpers/cloak-share-worker"
 if [ -n "$dev" ]; then
 	mkdir -p "$app/Contents/Resources/Nanocode-Licenses"
 	install -m 0755 wallet/target/release/cloak-wallet-testchain "$app/Contents/Helpers/"

@@ -497,6 +497,17 @@ export interface SecretsBrokerSnapshotDto {
   secretsSocketPath: string; agentSocketPath: string; baseDir: string; upstreamAgentPath: string; agentInstructionsSnippet: string; statusMessage?: string | null;
 }
 
+export interface ModelShareStatusDto {
+  posture: { platform: string; sandboxMode: string; sandboxEnforced: boolean; parentDeathWired: boolean; detail: string };
+  capabilities: { protocolVersion: number; engineName: string; engineVersion: string; disableUploadCompiled: boolean; v1ExactMetainfo: boolean; upnpDisabledByDefault: boolean; lsdDisabledByDefault: boolean; dhtDisabledInV1Pilot: boolean; readOnlySeedSupported: boolean };
+  coordinator: { policyEpoch: number; securityProfile: SecurityProfile; offlineSessionEnforced: boolean };
+}
+export interface LocalTorrentInspectDto {
+  kind: "torrent" | "magnet";
+  torrent?: { name: string; infohashV1: string; metainfoSha256: string; rawInfoSha256: string; totalBytesDecimal: string; fileCount: number; trustBadge: string; installPermitted: boolean };
+  magnet?: { infohashV1: string; displayName: string | null; trackerHints: string[]; trustBadge: string; note: string };
+}
+
 export function liveActiveGrants(grants: PermissionGrant[], apps: ConnectedAppDto[], doorPaused: boolean): PermissionGrant[] {
   if (doorPaused) return [];
   const activeIds = new Set(apps.filter((a) => !a.paused).map((a) => a.id));

@@ -8,7 +8,7 @@ import os
 public final class NetworkTrafficMonitor {
     public enum TorState: String, Sendable, Equatable { case on, starting, off }
     public enum PolicyVerdict: String, Sendable, Equatable {
-        case quiet, torActive, directActive, authorizedProvisioning, torOnlyDirectLeak, localOnlyLeak, offlineSessionLeak
+        case quiet, torActive, directActive, authorizedProvisioning, authorizedP2pTransfer, authorizedModelSharing, torOnlyDirectLeak, localOnlyLeak, offlineSessionLeak
         public var isAnomaly: Bool { self == .localOnlyLeak || self == .torOnlyDirectLeak || self == .offlineSessionLeak }
     }
     public struct ExternalSocket: Sendable, Equatable, Identifiable {
@@ -26,13 +26,16 @@ public final class NetworkTrafficMonitor {
     public struct PolicyInput: Sendable, Equatable {
         public let profileRaw: String; public let cloudTorRunning, cloudTorStarting, walletTorRunning, walletTorStarting: Bool
         public let knownTorPIDs: Set<pid_t>; public let provisioningActive, offlineSessionEnforced: Bool
+        public let p2pDownloadGrantActive, p2pSharingGrantActive: Bool
         public init(
             profileRaw: String, cloudTorRunning: Bool, cloudTorStarting: Bool, walletTorRunning: Bool,
-            walletTorStarting: Bool, knownTorPIDs: Set<pid_t>, provisioningActive: Bool = false, offlineSessionEnforced: Bool = false
+            walletTorStarting: Bool, knownTorPIDs: Set<pid_t>, provisioningActive: Bool = false, offlineSessionEnforced: Bool = false,
+            p2pDownloadGrantActive: Bool = false, p2pSharingGrantActive: Bool = false
         ) {
             self.profileRaw = profileRaw; self.cloudTorRunning = cloudTorRunning; self.cloudTorStarting = cloudTorStarting
             self.walletTorRunning = walletTorRunning; self.walletTorStarting = walletTorStarting; self.knownTorPIDs = knownTorPIDs
             self.provisioningActive = provisioningActive; self.offlineSessionEnforced = offlineSessionEnforced
+            self.p2pDownloadGrantActive = p2pDownloadGrantActive; self.p2pSharingGrantActive = p2pSharingGrantActive
         }
     }
     public struct Snapshot: Sendable, Equatable {
@@ -144,7 +147,8 @@ public final class NetworkTrafficMonitor {
         let effProvisioning = policy.provisioningActive || customProvisioningCount > 0
         let (verdict, anomaly) = Self.evaluatePolicy(
             profileRaw: policy.profileRaw, torState: torState, torBps: torTxStep &+ torRxStep, directBps: dirTxStep &+ dirRxStep,
-            externalSockets: sockets, provisioningActive: effProvisioning, offlineSessionEnforced: policy.offlineSessionEnforced
+            externalSockets: sockets, provisioningActive: effProvisioning, offlineSessionEnforced: policy.offlineSessionEnforced,
+            p2pDownloadGrantActive: policy.p2pDownloadGrantActive, p2pSharingGrantActive: policy.p2pSharingGrantActive
         )
         if verdict.isAnomaly, let anomaly, snapshot.verdict != verdict {
             logger.warning("network policy alert [\(policy.profileRaw, privacy: .public)]: \(anomaly, privacy: .public)")
@@ -177,7 +181,8 @@ public final class NetworkTrafficMonitor {
 
     public nonisolated static func evaluatePolicy(
         profileRaw: String, torState: TorState, torBps: UInt64, directBps: UInt64, externalSockets: [ExternalSocket],
-        provisioningActive: Bool = false, offlineSessionEnforced: Bool = false
+        provisioningActive: Bool = false, offlineSessionEnforced: Bool = false,
+        p2pDownloadGrantActive: Bool = false, p2pSharingGrantActive: Bool = false
     ) -> (PolicyVerdict, String?) {
         let directSockets = externalSockets.filter { !$0.isTor }
         let anyExternal = torBps > 0 || directBps > 0 || !externalSockets.isEmpty
@@ -190,7 +195,7 @@ public final class NetworkTrafficMonitor {
         }
         if profileRaw == "localOnly" {
             if anyExternal {
-                if provisioningActive { return (.authorizedProvisioning, nil) }
+                if provisioningActive && !p2pDownloadGrantActive && !p2pSharingGrantActive { return (.authorizedProvisioning, nil) }
                 let t = externalSockets.first.map { "\($0.processName) → \($0.remoteAddress):\($0.remotePort)" } ?? "Cloak process tree"
                 return (.localOnlyLeak, "Unexpected external network activity observed while Local Only is enabled (\(t)).")
             }
@@ -203,7 +208,11 @@ public final class NetworkTrafficMonitor {
             }
             return (torState == .on || torBps > 0 || !externalSockets.isEmpty) ? (.torActive, nil) : (.quiet, nil)
         }
-        if directBps > 0 || !directSockets.isEmpty { return (.directActive, nil) }
+        if directBps > 0 || !directSockets.isEmpty {
+            if p2pSharingGrantActive { return (.authorizedModelSharing, nil) }
+            if p2pDownloadGrantActive { return (.authorizedP2pTransfer, nil) }
+            return (.directActive, nil)
+        }
         return (torState == .on || torBps > 0 || !externalSockets.isEmpty) ? (.torActive, nil) : (.quiet, nil)
     }
 

@@ -197,6 +197,10 @@ struct WindowNavigationTests {
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "anonCloud", torState: .on, torBps: 1024, directBps: 0, externalSockets: [torSock]).0 == .torActive)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "anonCloud", torState: .on, torBps: 1024, directBps: 64, externalSockets: [dirSock]).0 == .torOnlyDirectLeak)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 128, externalSockets: [dirSock]).0 == .directActive)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 512, externalSockets: [dirSock], p2pDownloadGrantActive: true).0 == .authorizedP2pTransfer)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 512, externalSockets: [dirSock], p2pSharingGrantActive: true).0 == .authorizedModelSharing)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "localOnly", torState: .off, torBps: 0, directBps: 512, externalSockets: [dirSock], provisioningActive: true, p2pDownloadGrantActive: true).0 == .localOnlyLeak)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 512, externalSockets: [dirSock], offlineSessionEnforced: true, p2pSharingGrantActive: true).0 == .offlineSessionLeak)
     }
 
     @Test("NetworkTrafficMonitor uses in-process NetworkStatistics without spawning nettop")
