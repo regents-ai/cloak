@@ -680,12 +680,7 @@ impl ShareRuntimeManager {
             webseeds: vec![],
             trackers,
             files: packed.files.clone(),
-            security: OpenFaceSecurityAudit {
-                status: if crate::contracts::audit_pickle_paths(packed.files.iter().map(|f| f.path.as_str())).is_empty() { "safe".into() } else { "caution_pickle".into() },
-                has_pickle_files: !crate::contracts::audit_pickle_paths(packed.files.iter().map(|f| f.path.as_str())).is_empty(),
-                pickle_files: crate::contracts::audit_pickle_paths(packed.files.iter().map(|f| f.path.as_str())),
-                notes: "Local audit".into(),
-            },
+            security: OpenFaceSecurityAudit::for_local_paths(packed.files.iter().map(|f| f.path.as_str())),
             attestations: vec![],
             created_at: Utc::now(),
         };
