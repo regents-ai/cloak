@@ -8,18 +8,50 @@ import { SubtlePanel, ToggleRow } from "./primitives";
 import { OutsideLink } from "./Feedback";
 import type { SecurityProfile } from "../types/cloak";
 
-export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecuritySettings, checksAutomatically, updateAvailable, securityProfile = "privateCloud", platform = "windows" }: {
+const releasesUrl = "https://github.com/regents-ai/cloak/releases";
+
+type UpdateProps = {
   checkNow: boolean; onCheckStarted: () => void; onOpenSecuritySettings?: () => void; checksAutomatically: boolean; updateAvailable: string | null; securityProfile?: SecurityProfile; platform?: CloakPlatform;
-}) {
-  const [version, setVersion] = useState(""), [available, setAvailable] = useState(""), [status, setStatus] = useState(""), [busy, setBusy] = useState(false);
-  const mounted = useRef(false), running = useRef(false), candidate = useRef<Update | null>(null), sectionRef = useRef<HTMLElement | null>(null);
+};
+
+export default function WindowsUpdates(props: UpdateProps) {
+  const { platform = "windows", checkNow, onCheckStarted } = props;
+  const [version, setVersion] = useState("");
+  const sectionRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (isTauriRuntime()) void getVersion().then(setVersion).catch(() => {});
+  }, []);
+  const showUpdates = useEffectEvent(() => {
+    onCheckStarted();
+    sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+  useEffect(() => { if (checkNow) showUpdates(); }, [checkNow]);
+
+  return (
+    <section ref={sectionRef} aria-labelledby="windows-updates-heading" className="cloak-card p-5 space-y-3">
+      <h2 id="windows-updates-heading" className="text-[15px] font-semibold">{updatesHeading(platform)}</h2>
+      {version && <p className="text-[13px] [overflow-wrap:anywhere]">Installed version {version}</p>}
+      {platform === "linux" ? (
+        <div dir="auto" className="space-y-2 text-[13px] text-sec [overflow-wrap:anywhere]">
+          <p>Linux updates are manual. Download the latest Linux package for your processor from GitHub Releases, then quit Cloak.</p>
+          <OutsideLink href={releasesUrl} label={releasesUrl} />
+          <p><strong>.deb or .rpm</strong> — Install the downloaded package with your package manager, then reopen Cloak.</p>
+          <p><strong>AppImage (x64)</strong> — Replace the old file, mark the new one executable and open it.</p>
+        </div>
+      ) : <AutomaticUpdates {...props} />}
+    </section>
+  );
+}
+
+function AutomaticUpdates({ checkNow, onOpenSecuritySettings, checksAutomatically, updateAvailable, securityProfile = "privateCloud", platform = "windows" }: UpdateProps) {
+  const [available, setAvailable] = useState(""), [status, setStatus] = useState(""), [busy, setBusy] = useState(false);
+  const mounted = useRef(false), running = useRef(false), candidate = useRef<Update | null>(null);
   const clearnetAllowed = securityProfile === "privateCloud", clearnetAllowedRef = useRef(clearnetAllowed), pausedTitle = updatesPausedTitle(securityProfile);
   clearnetAllowedRef.current = clearnetAllowed;
   const blockedMessage = `Update checks connect directly over clearnet HTTPS and are paused while ${securityProfile === "localOnly" ? "Local PC only" : "zkAPI only"} is active. Switch Allowed connections to Cloud allowed to check for updates.`;
 
   useEffect(() => {
     mounted.current = true;
-    if (isTauriRuntime()) void getVersion().then((v) => mounted.current && setVersion(v)).catch(() => {});
     return () => { mounted.current = false; void candidate.current?.close().catch(() => {}); candidate.current = null; };
   }, []);
   useEffect(() => { if (!clearnetAllowed && candidate.current) { void candidate.current.close().catch(() => {}); candidate.current = null; setAvailable(""); } }, [clearnetAllowed]);
@@ -42,7 +74,7 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecurit
         candidate.current = null;
         if (mounted.current) {
           setAvailable("");
-          setStatus(platform === "linux" ? "Update installed. Local helpers were stopped — quit and reopen Cloak to run the new version." : "Update installed. Restarting Cloak…");
+          setStatus("Update installed. Restarting Cloak…");
         }
       } else {
         setStatus(updatesCheckingLabel(platform));
@@ -59,7 +91,6 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecurit
   }
 
   const startCheck = useEffectEvent(() => {
-    onCheckStarted(); sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     if (!clearnetAllowed) return setStatus(`${pausedTitle}. ${blockedMessage}`);
     if (!candidate.current) void checkOrInstall();
   });
@@ -68,9 +99,7 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecurit
   useEffect(() => { if (updateAvailable) offerFound(); }, [updateAvailable]);
 
   return (
-    <section ref={sectionRef} aria-labelledby="windows-updates-heading" className="cloak-card p-5 space-y-3">
-      <h2 id="windows-updates-heading" className="text-[15px] font-semibold">{updatesHeading(platform)}</h2>
-      {version && <p className="text-[13px]">Installed version {version}</p>}
+    <>
       {!clearnetAllowed && (
         <SubtlePanel className="space-y-1 text-[12px]">
           <p className="font-semibold text-ink">{pausedTitle}</p><p className="text-sec">{blockedMessage}</p>
@@ -78,13 +107,13 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecurit
         </SubtlePanel>
       )}
       <ToggleRow title="Check automatically" checked={checksAutomatically && clearnetAllowed} disabled={!clearnetAllowed && !checksAutomatically}
-        description={`Once a day, straight from this ${deviceNoun(platform)}. Never shares chat data, and installs only when you choose.${platform === "linux" ? " AppImage installs signed updates in place (quit and reopen to apply); .deb and .rpm packages update via your package manager or Releases." : ""}`}
+        description={`Once a day, straight from this ${deviceNoun(platform)}. Never shares chat data, and installs only when you choose.`}
         onChange={(on) => { if (on && !clearnetAllowed) return setStatus(blockedMessage); void cloakIpc.updateSettings({ checkUpdatesAutomatically: on }).then(() => setStatus(""), (err) => setStatus(String(err))); }} />
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="cloak-btn-secondary" disabled={busy || !clearnetAllowed || !isTauriRuntime()} onClick={checkOrInstall}>{available ? (platform === "linux" ? "Install update" : "Install and restart") : "Check for updates"}</button>
-        <OutsideLink href="https://github.com/regents-ai/cloak/releases" label="https://github.com/regents-ai/cloak/releases" />
+        <button type="button" className="cloak-btn-secondary" disabled={busy || !clearnetAllowed || !isTauriRuntime()} onClick={checkOrInstall}>{available ? "Install and restart" : "Check for updates"}</button>
+        <OutsideLink href={releasesUrl} label={releasesUrl} />
       </div>
       <p role="status" aria-live="polite" className="min-h-[1lh] text-[13px]">{status}</p>
-    </section>
+    </>
   );
 }

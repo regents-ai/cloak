@@ -4179,7 +4179,7 @@ fn tray_menu<M: Manager<tauri::Wry>>(manager: &M, c: &TrayContents) -> tauri::Re
     if c.allows_cloud { menu.append_items(&[&sep()?, &if c.tor_on { item("stop_tor", "Stop Tor")? } else { item("start_tor", "Start Tor")? }])?; }
     menu.append_items(&[
         &sep()?, &item("improve_skill", "Improve a Skill")?, &item("tour", "Take a Tour…")?,
-        &item("updates", if c.update_available { "Update Available…" } else { "Check for Updates…" })?, &item("quit", "Quit")?,
+        &item("updates", if cfg!(target_os = "linux") { "Update Cloak Manually…" } else if c.update_available { "Update Available…" } else { "Check for Updates…" })?, &item("quit", "Quit")?,
         &MenuItem::new(manager, manager.package_info().version.to_string(), false, None::<&str>)?,
     ])?;
     Ok(menu)
