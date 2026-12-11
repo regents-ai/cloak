@@ -347,14 +347,13 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     const trayGlance = await page.evaluate(async () =>
       (await window.__TAURI_INTERNALS__.invoke("get_app_state"))?.trayCreditGlance ?? null
     );
-    assert.equal(typeof trayGlance?.kind, "string", `Unexpected tray credit glance: ${JSON.stringify(trayGlance)}`);
-    assert.equal(typeof trayGlance?.headline, "string");
+    // A new user has no deposit, so the tray has no credit line to show.
+    assert.equal(trayGlance, null, `Unexpected tray credit glance: ${JSON.stringify(trayGlance)}`);
     summary.cloudSpendSummary = {
       totalRequests: spendSummary.totalRequests,
       diemCreditsMicroUsd: spendSummary.diemCreditsMicroUsd,
       accountCreditsUsdMicroUsd: spendSummary.accountCreditsUsdMicroUsd,
       walletStablecoinMicroUsd: spendSummary.walletStablecoinMicroUsd,
-      trayGlanceKind: trayGlance.kind,
     };
     await page.screenshot({ path: path.join(proofDir, "private-cloud-071-win11.png") });
     summary.screensWalked.push("Private Cloud (Surplus Intelligence + Cloud Spend & Activity + DIEM/Wallet separation)");
@@ -414,8 +413,7 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
 async function verifyDpapiAndNtfsAclAcrossRestart({ getPage, restart, record }) {
   const dataDir = path.join(process.env.LOCALAPPDATA, "Regents", "Cloak");
   const credentialsPath = path.join(dataDir, "credentials.enc");
-  // Export inside a CloakFriend-owned folder so write_owner_only_atomically's
-  // make_owner_only_dir(parent) succeeds as a standard user and never alters C:\CloakBetaTest\proof ACLs.
+  // A CloakFriend-owned folder the app could write to, so only the Windows Hello check stands in the way.
   const exportDir = path.join(dataDir, "qa-vault-export");
   await fs.mkdir(exportDir, { recursive: true });
   const backupPath = path.join(exportDir, "dpapi-backup.cloakvault");
@@ -442,11 +440,12 @@ async function verifyDpapiAndNtfsAclAcrossRestart({ getPage, restart, record }) 
     "Venice and Surplus wallets must have distinct isolated Base addresses"
   );
 
-  const exported = await invoke("export_cloakvault", {
-    passphrase: vaultPassphrase,
-    destinationPath: backupPath,
-  });
-  assert.ok(exported.entryCount >= 2, `Expected >=2 wallets in .cloakvault export, got ${exported.entryCount}`);
+  // This test PC has no Windows Hello, so the app must refuse the backup and write nothing.
+  await assert.rejects(
+    invoke("export_cloakvault", { passphrase: vaultPassphrase, destinationPath: backupPath }),
+    /Windows Hello isn't set up/
+  );
+  await assert.rejects(fs.access(backupPath), "A wallet backup was written without Windows Hello");
 
   // Verify credentials.enc has real Windows DPAPI header magic bytes.
   const credBytes = await fs.readFile(credentialsPath);
@@ -456,22 +455,12 @@ async function verifyDpapiAndNtfsAclAcrossRestart({ getPage, restart, record }) 
     "credentials.enc does not begin with the Windows DPAPI CryptProtectData header"
   );
 
-  // Verify zero plaintext leakage across %LOCALAPPDATA%\Regents\Cloak and backup .cloakvault.
+  // Verify zero plaintext leakage across %LOCALAPPDATA%\Regents\Cloak.
   const needles = [syntheticNearKey, veniceLabel, surplusLabel, vaultPassphrase];
   const scannedFiles = await scanDirectoryForPlaintext(dataDir, needles);
-  const backupBytes = await fs.readFile(backupPath);
-  for (const needle of [syntheticNearKey, vaultPassphrase]) {
-    for (const enc of ["utf8", "utf16le"]) {
-      assert.ok(
-        !backupBytes.includes(Buffer.from(needle, enc)),
-        `Found plaintext secret (${enc}) inside exported .cloakvault`
-      );
-    }
-  }
 
-  // Verify owner-only protected NTFS DACLs on both credentials.enc and exported .cloakvault.
+  // Verify the owner-only protected NTFS DACL on credentials.enc.
   const credentialsAcl = await inspectNtfsOwnerOnlyAcl(credentialsPath);
-  const backupAcl = await inspectNtfsOwnerOnlyAcl(backupPath);
 
   // Full cold process kill + relaunch to prove real Windows DPAPI CryptUnprotectData reload.
   await restart();
@@ -490,39 +479,19 @@ async function verifyDpapiAndNtfsAclAcrossRestart({ getPage, restart, record }) 
   assert.equal(reloadedVenice.address, veniceWallet.address, "Venice wallet address changed after DPAPI reload");
   assert.equal(reloadedSurplus.address, surplusWallet.address, "Surplus wallet address changed after DPAPI reload");
 
-  const inspected = await invoke("inspect_cloakvault", {
-    sourcePath: backupPath,
-    passphrase: vaultPassphrase,
-  });
-  assert.ok(
-    inspected.entries.some(
-      (e) => e.kind === "venice" && e.address.toLowerCase() === veniceWallet.address.toLowerCase()
-    ),
-    "Exported .cloakvault missing Venice wallet on inspect"
-  );
-  assert.ok(
-    inspected.entries.some(
-      (e) => e.kind === "surplus" && e.address.toLowerCase() === surplusWallet.address.toLowerCase()
-    ),
-    "Exported .cloakvault missing Surplus wallet on inspect"
-  );
-
   // Clean up synthetic API key so the test account does not keep a fake key stored.
   const cleared = await invoke("set_near_api_key", { apiKey: null });
   assert.equal(cleared.hasNearKey, false, "Failed to clear synthetic NEAR key after DPAPI verification");
 
   record(
-    "Windows DPAPI CryptProtectData/CryptUnprotectData and owner-only protected NTFS DACL verified on credentials.enc and .cloakvault across a full process restart with 0 plaintext leaks"
+    "Windows DPAPI CryptProtectData/CryptUnprotectData and owner-only protected NTFS DACL verified on credentials.enc across a full process restart with 0 plaintext leaks; wallet backup refused without Windows Hello"
   );
   return {
     credentialsPath,
     credentialsBytes: credBytes.length,
     dpapiHeaderMatched: true,
-    backupPath,
-    backupEntryCount: exported.entryCount,
     scannedFileCount: scannedFiles.length,
     credentialsAcl,
-    backupAcl,
     reloadedAfterRestart: {
       hasNearKey: reloadedCreds.hasNearKey,
       veniceWalletId: reloadedVenice.id,
