@@ -37,10 +37,13 @@ struct VerifyRecord: ParsableCommand {
         if !["Signed", "Pinned"].contains(check.strength) { throw ExitCode(2) }
     }
 
-    /// The `manifest.json` in the Cloak.app that holds this `cloak`, when it is in one.
+    /// The `manifest.json` in the Cloak.app that holds this `cloak`, when it is in one. Homebrew puts
+    /// `cloak` on the PATH as a link into the app, so the link is followed first.
     private func bundledManifest() -> String? {
-        guard Bundle.main.bundleURL.pathExtension == "app", let resources = Bundle.main.resourceURL else { return nil }
-        let url = resources.appending(path: "manifest.json")
+        guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
+        let contents = executable.deletingLastPathComponent().deletingLastPathComponent()
+        guard contents.lastPathComponent == "Contents", contents.deletingLastPathComponent().pathExtension == "app" else { return nil }
+        let url = contents.appending(path: "Resources/manifest.json")
         return FileManager.default.isReadableFile(atPath: url.path) ? url.path : nil
     }
 }

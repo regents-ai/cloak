@@ -98,16 +98,15 @@ cloak="app/build/Cloak.app/Contents/MacOS/cloak"
 "$cloak" doctor
 "$cloak" start
 "$cloak" status --json
-"$cloak" trust status
 "$cloak" verify-release
 "$cloak" pause
 "$cloak" record verify <job record.json>
 "$cloak" record key
 ```
 
-CLI subcommands include `status`, `start`, `pause`, `resume`, `stop`, `verify`, `doctor`, `verify-release`, `crypto-status`, `trust`, `profile`, `inbox`, `permissions`, `demo`, `scrub`, `mcp-proxy`, and `record`.
+CLI subcommands are `status`, `start`, `pause`, `resume`, `stop`, `verify`, `doctor`, `verify-release`, `crypto-status`, `scrub`, `mcp-proxy`, `taskmarket` and `record`. (`trust`, `profile`, `inbox`, `permissions` and `demo` belong to the Windows and Linux `cloak`.)
 
-`record verify <file> [--manifest <path>] [--json]` checks a job record from `<data folder>/job-records/` offline and prints Signed, Pinned, Altered or Unreadable, the key id and one sentence; it exits 0 for Signed or Pinned, 2 otherwise. With no `--manifest` it uses the `Contents/Resources/manifest.json` of the Cloak.app that holds this `cloak`, so a record this Mac made can say Pinned with no flag. `record key [--data-dir <dir>] [--json]` prints this Mac's record key id from the app's data folder, to compare with the key a record names, or says none exists yet; it never makes one. Both are the same as the Windows and Linux `cloak record` commands (`docs/windows-plan.md`, "Job records").
+`record verify <file> [--manifest <path>] [--json]` checks a job record from `<data folder>/job-records/` offline and prints Signed, Pinned, Altered or Unreadable, the key id and one sentence; it exits 0 for Signed or Pinned, 2 otherwise. With no `--manifest` it uses the `Contents/Resources/manifest.json` of the Cloak.app that holds this `cloak`, following the link Homebrew puts on the PATH, so a record this Mac made can say Pinned with no flag. `record key [--data-dir <dir>] [--json]` prints this Mac's record key id from the app's data folder, to compare with the key a record names, or says none exists yet; it never makes one. Both are the same as the Windows and Linux `cloak record` commands (`docs/windows-plan.md`, "Job records").
 
 AppleScript commands (control & window focus only):
 
