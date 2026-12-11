@@ -6,14 +6,14 @@ import SwiftUI
 let torSymbol = "point.3.connected.trianglepath.dotted"
 
 enum CloudPickerProvider: String, CaseIterable, Identifiable {
-    case zkapi, near, boundless, venice, surplus, chutes, orbioIncognito, orbioGateway, openGradientPrivate, openGradientVerified
+    case zkapi, near, phala, boundless, venice, surplus, chutes, orbioIncognito, orbioGateway, openGradientPrivate, openGradientVerified
     case primeInference, openRouter, engy, deepInfra, akashMl
     var id: Self { self }
-    static let privateGroup: [Self] = [.zkapi, .near, .boundless, .venice, .surplus, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified]
+    static let privateGroup: [Self] = [.zkapi, .near, .phala, .boundless, .venice, .surplus, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified]
     static let otherGroup: [Self] = [.primeInference, .openRouter, .engy, .deepInfra, .akashMl]
     var title: String {
         switch self {
-        case .zkapi: Chat.Kind.v.name; case .near: Chat.Kind.near.name; case .boundless: "Boundless"; case .venice: "Venice"; case .surplus: "Surplus"
+        case .zkapi: Chat.Kind.v.name; case .near: Chat.Kind.near.name; case .phala: "Phala"; case .boundless: "Boundless"; case .venice: "Venice"; case .surplus: "Surplus"
         case .chutes: "Chutes"; case .orbioIncognito: "Orbio Incognito"; case .orbioGateway: "Orbio Gateway"
         case .openGradientPrivate: "OpenGradient Private"; case .openGradientVerified: "OpenGradient Verified"
         case .primeInference: "Prime"; case .openRouter: "OpenRouter"; case .engy: "Engy"; case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"
@@ -21,7 +21,7 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
     }
     var logo: SettingsView.CloudProviderTab {
         switch self {
-        case .zkapi: .zkapi; case .near: .near; case .boundless: .boundless; case .venice: .venice; case .surplus: .surplus
+        case .zkapi: .zkapi; case .near: .near; case .phala: .phala; case .boundless: .boundless; case .venice: .venice; case .surplus: .surplus
         case .chutes: .chutes; case .orbioIncognito, .orbioGateway: .orbio; case .openGradientPrivate, .openGradientVerified: .openGradient
         case .primeInference: .primeInference; case .openRouter: .openRouter; case .engy: .engy; case .deepInfra: .deepInfra; case .akashMl: .akashMl
         }
@@ -29,7 +29,7 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
     var chatKind: Chat.Kind { self == .zkapi ? .v : (self == .near ? .near : .token) }
     var payProvider: PayProvider? {
         switch self {
-        case .zkapi, .near: nil; case .boundless: .boundless; case .venice: .venice; case .surplus: .surplus
+        case .zkapi, .near: nil; case .phala: .phala; case .boundless: .boundless; case .venice: .venice; case .surplus: .surplus
         case .chutes: .chutes; case .orbioIncognito: .orbioIncognito; case .orbioGateway: .orbioGateway
         case .openGradientPrivate: .openGradientPrivate; case .openGradientVerified: .openGradientVerified
         case .primeInference: .primeInference; case .openRouter: .openRouter; case .engy: .engy; case .deepInfra: .deepInfra; case .akashMl: .akashMl
@@ -294,7 +294,7 @@ struct TitlebarModePill: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
-                    if let pay = p.payProvider, pay.isCompat, chat.compatLoading.contains(pay), entries.isEmpty {
+                    if entries.isEmpty, p == .phala ? chat.phalaMode.loadingModels : (p.payProvider.map { $0.isCompat && chat.compatLoading.contains($0) } ?? false) {
                         HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading \(p.title) models…").font(.caption).foregroundStyle(.secondary) }.padding(8)
                     } else if filtered.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
@@ -337,6 +337,12 @@ struct TitlebarModePill: View {
             return (chat.nearMode.standardModels + chat.nearMode.redTeamModels).map {
                 SublistModel(id: $0.id, name: $0.name, detail: $0.compactSummary.isEmpty ? "Sealed hardware" : $0.compactSummary, selected: onThis && $0.id == sel)
             }
+        case .phala:
+            let sel = chat.phalaMode.selectedModelID
+            return (chat.phalaMode.standardModels + chat.phalaMode.uncensoredModels).map { m in
+                let price = m.inputPerMillion.flatMap { i in m.outputPerMillion.map { Self.priceText(i, $0) } }
+                return SublistModel(id: m.id, name: m.name, detail: price ?? "Verified TEE", selected: onThis && m.id == sel)
+            }
         case .venice:
             let sel = target?.venice?.model ?? chat.veniceMode.effectiveChoice?.id
             return chat.veniceMode.offered.filter { !$0.offline }.map {
@@ -378,6 +384,7 @@ struct TitlebarModePill: View {
         case .zkapi: "Start Tor to load Anon Inference models."
         case .boundless: "Load Boundless in Cloud AI to view live pricing."
         case .venice: "Venice models appear once Cloak can reach Venice."
+        case .phala: chat.phalaMode.modelsError ?? "Phala models appear once Cloak can reach Phala."
         case .surplus: chat.surplusMode.listStop?.message ?? "Surplus models appear once Cloak can reach Surplus."
         default: "Configure \(p.title) in Cloud AI or tap Refresh to load its model catalog."
         }
@@ -405,6 +412,7 @@ struct TitlebarModePill: View {
         switch p {
         case .near: if force || chat.nearMode.models.isEmpty { await chat.nearMode.refreshModels(force: force) }
         case .venice: if force || chat.veniceMode.models == nil { await chat.veniceMode.refreshModels() }
+        case .phala: await chat.phalaMode.refreshModels(force: force)
         case .surplus: if force || chat.surplusMode.models == nil { await chat.surplusMode.refreshModels(force: force) }
         case .boundless: if force || chat.wallet.look == nil { await chat.wallet.refresh() }
         case .zkapi:
@@ -472,6 +480,10 @@ struct TitlebarModePill: View {
                 }
             }
             return .init(isReady: false, actionLabel: "Add key", creditsText: "No key", detail: "Add a NEAR AI API key in Cloud AI")
+        case .phala:
+            return chat.phalaMode.hasKey == true
+                ? .init(isReady: true, actionLabel: "Configure", creditsText: "API key", detail: "Phala API key saved")
+                : .init(isReady: false, actionLabel: "Add key", creditsText: "No key", detail: "Add a Phala API key in Cloud AI")
         case .surplus:
             switch chat.settings.surplusPays {
             case .key:

@@ -62,6 +62,7 @@ struct PrivateCloudPane: View {
                         case .venice: tokenRail(.venice, ready: tokenReady) { VeniceFundsSections(venice: veniceMode, settings: settings, running: tokenReady) }
                         #endif
                         case .near: nearSections
+                        case .phala: if let phala = AppDelegate.current?.phalaMode { phalaSections(phala) }
                         case .primeInference: compatSections(providerID: "prime_inference", keychain: .prime, running: running, note: "Prime Hosted vs Prime Gateway provenance is kept separate. Local spend caps apply on this Mac only.")
                         case .openRouter: compatSections(providerID: "openrouter", keychain: .openrouter, running: running, note: "Hard provider allowlist (allow_fallbacks: false), plugins disabled by default, zero attribution headers by default.")
                         case .engy: compatSections(providerID: "engy", keychain: .engy, running: running, note: "Independent Certified ZDR, region, and TOPLOC proof toggles. Fails closed on 503; TOPLOC checks model math, not TEE privacy.")
@@ -80,7 +81,7 @@ struct PrivateCloudPane: View {
                             if !settings.walletTermsAccepted { Section { walletTermsPrompt } }
                             else { if !running { Section { StartRow(supervisor: supervisor, download: download, showDetails: showStatus) } }; VWallet(payer: payer, settings: settings, running: running) }
                         }
-                        if [.boundless, .surplus, .venice, .near, .orbio, .openGradient, .zkapi].contains(activeProvider) {
+                        if [.boundless, .surplus, .venice, .near, .phala, .orbio, .openGradient, .zkapi].contains(activeProvider) {
                             let modes = SettingsView.CloudPrivacyTaxonomy.evaluate(settings: settings, torRunning: running).modes(for: activeProvider)
                             if !modes.isEmpty { Section { ProviderPrivacyModesView(modes: modes) } }
                         }
@@ -118,7 +119,7 @@ struct PrivateCloudPane: View {
         if settings.nearTor && supervisor.torSocket == nil {
             Section { InlineStartTorBanner(message: "NEAR AI is configured to route through Tor. Start Tor or turn off Tor for NEAR below.", supervisor: supervisor, settings: settings) }
         }
-        Section { Row("Key", note: "Your API key from cloud.near.ai, kept in macOS Keychain. NEAR ties requests to your account.") { KeyRow(mode: nearMode) } }
+        Section { Row("Key", note: "Your API key from cloud.near.ai, kept in macOS Keychain. NEAR ties requests to your account.") { KeyRow(mode: nearMode, name: "NEAR AI") } }
             footer: { if nearMode.hasKey != true { Text("Get a free or paid key at [cloud.near.ai](https://cloud.near.ai).") } }
         Section {
             Row("Share traces", note: "Saves the NEAR AI chats you choose to Cloak's Traces folder, to hand on at gateway.near.ai.") {
@@ -175,6 +176,38 @@ struct PrivateCloudPane: View {
         }
     }
 
+    @ViewBuilder private func phalaSections(_ phala: PhalaMode) -> some View {
+        PrivateCloudBrandHeader(spec: .phala, showFunds: showFunds)
+        if settings.tokenTor && supervisor.torSocket == nil {
+            Section { InlineStartTorBanner(message: "Phala goes through Tor, and Tor isn't running.", supervisor: supervisor, settings: settings) }
+        }
+        Section { Row("Key", note: "Your Phala API key, kept in macOS Keychain. Phala ties requests to your account.") { KeyRow(mode: phala, name: "Phala") } }
+            footer: { if phala.hasKey != true { Text("Get a key at [cloud.phala.com](https://cloud.phala.com).") } }
+        Section {
+            HStack(spacing: 6) {
+                SettingsMenuRow("Model", value: phala.selectedModel.name, selection: Binding(get: { phala.selectedModelID }, set: { settings.setCompatModel($0, for: .phala) }), note: "Open models Phala serves on checked hardware.") {
+                    ForEach(phala.standardModels) { Text($0.name).tag($0.id) }
+                    if !phala.uncensoredModels.isEmpty { Divider(); ForEach(phala.uncensoredModels) { Text($0.name).tag($0.id) } }
+                }
+                if phala.loadingModels { ProgressView().controlSize(.small) }
+                else {
+                    Button { Task { await phala.refreshModels(force: true) } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                        .buttonStyle(.borderless).controlSize(.small).accessibilityLabel("Refresh Phala models").disabled(phala.route == nil)
+                }
+            }
+            if let err = phala.modelsError { Text(err).font(.caption).foregroundStyle(.secondary) }
+            Row("Check", note: phala.proof.map { "Code \($0.commit)" } ?? "Checks Phala's gateway hardware and public code now.") {
+                HStack(spacing: 6) {
+                    if phala.checking { ProgressView().controlSize(.small).accessibilityLabel("Checking") }
+                    else if phala.proof != nil { StatusPill("Verified", .ready) }
+                    else if phala.checkStop != nil { StatusPill("Failed", .attention) }
+                    Button("Check") { Task { await phala.check() } }.controlSize(.small).fixedSize().disabled(phala.checking || phala.route == nil)
+                }
+            }
+            LabeledContent("Connection") { Text(settings.tokenTor ? "Tor" : "Direct").foregroundStyle(.secondary) }
+        } footer: { Text("Phala's hardware check proves the gateway and its public code, not the model.") }
+    }
+
     private var tokenTorToggle: some View {
         Toggle(isOn: $settings.tokenTor) {
             VStack(alignment: .leading, spacing: 2) {
@@ -199,6 +232,7 @@ struct PrivateCloudPane: View {
         case .wallets, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: break
         case .boundless: guard settings.walletTermsAccepted else { return }; Task { await wallet.ensureLoaded(); if tokenReady { await wallet.refresh() } }
         case .near: nearMode.traces.refresh(); Task { await nearMode.refreshModels() }
+        case .phala: if let phala = AppDelegate.current?.phalaMode { Task { await phala.refreshModels() } }
         case .surplus: if settings.walletTermsAccepted && tokenReady { Task { await surplusMode.refresh() } }
         case .venice: if settings.walletTermsAccepted && tokenReady { Task { await veniceMode.refresh() } }
         case .zkapi: if settings.walletTermsAccepted && running { payer.follow() }
@@ -332,8 +366,15 @@ private struct CompatKeyRow: View {
     }
 }
 
-private struct KeyRow: View {
-    let mode: NearMode
+@MainActor private protocol KeyMode: AnyObject {
+    var hasKey: Bool? { get }
+    func find() async throws(Keychain.Failure); func save(_ key: String) async throws(Keychain.Failure); func remove() async throws(Keychain.Failure)
+}
+extension NearMode: KeyMode {}
+extension PhalaMode: KeyMode {}
+
+private struct KeyRow<Mode: KeyMode>: View {
+    let mode: Mode; let name: String
     @State private var stage = Stage.reading; @State private var key = ""; @State private var confirmingRemove = false
     enum Stage: Equatable { case reading, unread, shown, replacing, saving, notSaved, removing, notRemoved }
 
@@ -350,7 +391,7 @@ private struct KeyRow: View {
         .task { await read() }
         .onChange(of: key) { if stage == .notSaved { stage = mode.hasKey == true ? .replacing : .shown } }
         .alert("Remove Key", isPresented: $confirmingRemove) { Button("Remove", role: .destructive, action: remove); Button("Cancel", role: .cancel) {} }
-            message: { Text("NEAR AI chats can't send until you save a key again.") }
+            message: { Text("\(name) chats can't send until you save a key again.") }
     }
 
     private var saved: some View {
@@ -363,7 +404,7 @@ private struct KeyRow: View {
 
     private var field: some View {
         HStack(spacing: 6) {
-            SecureField("NEAR key", text: $key, prompt: Text("NEAR key")).labelsHidden().textFieldStyle(.roundedBorder).accessibilityLabel("NEAR API key").frame(minWidth: 110, maxWidth: 220).onSubmit(save).disabled(stage == .saving)
+            SecureField("\(name) key", text: $key, prompt: Text("\(name) key")).labelsHidden().textFieldStyle(.roundedBorder).accessibilityLabel("\(name) API key").frame(minWidth: 110, maxWidth: 220).onSubmit(save).disabled(stage == .saving)
             if stage == .saving { ProgressView().controlSize(.small).accessibilityLabel("Saving") }
             else { if mode.hasKey == true { Button("Cancel") { key = ""; stage = .shown }.fixedSize() }; Button("Save", action: save).fixedSize().disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
         }

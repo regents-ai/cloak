@@ -14,7 +14,8 @@ struct ProviderExpansionTests {
         }
         struct Def: Decodable { let id: String }
         let defs: [Def] = try CloakFFI.invoke("providers.list_definitions")
-        #expect(defs.count == 16)
+        #expect(defs.count == 17)
+        #expect(defs.contains(where: { $0.id == "phala" }))
         #expect(defs.contains(where: { $0.id == "orbio_incognito" }))
         #expect(defs.contains(where: { $0.id == "orbio_gateway" }))
         #expect(defs.contains(where: { $0.id == "opengradient_private" }))

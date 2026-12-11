@@ -6,8 +6,8 @@ import Security
 import Synchronization
 
 public enum NearRoute: Sendable, Equatable {
-    case direct, tor(socket: String, near: String, intel: String)
-    var line: [String: String] { switch self { case .direct: ["via": "direct"]; case .tor(let s, let n, let i): ["via": "tor", "socket": s, "near_identity": n, "intel_identity": i] } }
+    case direct, tor(socket: String, service: String, intel: String)
+    var line: [String: String] { switch self { case .direct: ["via": "direct"]; case .tor(let s, let n, let i): ["via": "tor", "socket": s, "service_identity": n, "intel_identity": i] } }
 }
 
 public enum ProofFreshness: Int, CaseIterable, Identifiable, Sendable { case everyMessage = 0, tenMinutes = 600, oneHour = 3600; public var id: Self { self } }
@@ -125,7 +125,7 @@ public struct NearProof: Sendable, Equatable, Decodable {
 
 public struct NearStop: Error, Sendable, Equatable {
     public enum SignatureFailure: Sendable { case invalid, requiredButUnavailable }
-    public enum Kind: String, Sendable, Decodable { case line, request, fetch, refused, connect, pin, send, status, reply, helper, ended, key }
+    public enum Kind: String, Sendable, Decodable { case line, request, fetch, refused, connect, pin, send, status, reply, receipt, helper, ended, key }
     public let kind: Kind, code: Int?, sent: Bool, text: String
     public var signatureFailure: SignatureFailure? {
         guard kind == .reply else { return nil }
@@ -275,7 +275,7 @@ public actor Near {
         if let proc { Task { await self.dropIfMatching(proc) } }
     }
 
-    private func exchange(asking: Bool, build: () throws(NearStop) -> [String: Any]) throws(NearStop) -> Data {
+    func exchange(asking: Bool, build: () throws(NearStop) -> [String: Any]) throws(NearStop) -> Data {
         let running = try start(), req = try build()
         guard var line = try? JSONSerialization.data(withJSONObject: req, options: .withoutEscapingSlashes) else { throw NearStop(kind: .line, sent: false, text: "cannot build the line") }
         line.append(0x0a)
@@ -284,9 +284,11 @@ public actor Near {
         return ans
     }
 
-    private func answer(_ line: Data, asking: Bool) throws(NearStop) -> Answer {
+    private func answer(_ line: Data, asking: Bool) throws(NearStop) -> Answer { try decoded(line, asking: asking) }
+
+    func decoded<A: Decodable>(_ line: Data, asking: Bool) throws(NearStop) -> A {
         let dec = JSONDecoder(); dec.keyDecodingStrategy = .convertFromSnakeCase; dec.dateDecodingStrategy = .secondsSince1970
-        guard let ans = try? dec.decode(Answer.self, from: line) else { drop(); throw NearStop(kind: .helper, sent: asking, text: "the helper's answer did not read") }
+        guard let ans = try? dec.decode(A.self, from: line) else { drop(); throw NearStop(kind: .helper, sent: asking, text: "the helper's answer did not read") }
         return ans
     }
 

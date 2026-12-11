@@ -29,20 +29,20 @@ final class Chat {
     struct SendStop {
         let reason: Reason; var dismissed = false
         enum Reason: Error {
-            case tempo(RemoteStop), venice(VeniceStop), surplus(SurplusStop), zkapi(PayStop), near(NearStop)
+            case tempo(RemoteStop), venice(VeniceStop), surplus(SurplusStop), zkapi(PayStop), near(NearStop), phala(NearStop)
             case compat(provider: String, message: String, sent: Bool), secretBlocked(String), neuralPIIBlocked(String)
             var code: String {
                 switch self {
                 case .tempo(let s): s.code.rawValue; case .venice(let s): s.kind.rawValue
                 case .surplus(let s): s.kind.rawValue; case .zkapi(let s): s.code.rawValue
-                case .near(let s): s.kind.rawValue; case .compat: "compat_provider_error"
+                case .near(let s): s.kind.rawValue; case .phala(let s): "phala_\(s.kind.rawValue)"; case .compat: "compat_provider_error"
                 case .secretBlocked: "secret_blocked"; case .neuralPIIBlocked: "neural_pii_unavailable"
                 }
             }
             var detail: String {
                 switch self {
                 case .tempo(let s): s.detail; case .venice(let s): s.text; case .surplus(let s): s.text
-                case .zkapi(let s): s.detail; case .near(let s): s.text; case .compat(_, let m, _): m
+                case .zkapi(let s): s.detail; case .near(let s), .phala(let s): s.text; case .compat(_, let m, _): m
                 case .secretBlocked(let d), .neuralPIIBlocked(let d): d
                 }
             }
@@ -50,7 +50,7 @@ final class Chat {
                 switch self {
                 case .tempo(let s): s.code == .answerRefused; case .venice(let s): s.sent; case .surplus(let s): s.sent
                 case .zkapi(let s): [.providerFailed, .answerRefused, .timedOut, .ended].contains(s.code)
-                case .near(let s): s.sent; case .compat(_, _, let sent): sent; case .secretBlocked, .neuralPIIBlocked: false
+                case .near(let s), .phala(let s): s.sent; case .compat(_, _, let sent): sent; case .secretBlocked, .neuralPIIBlocked: false
                 }
             }
         }
@@ -81,7 +81,7 @@ final class Chat {
 
     let supervisor: Supervisor; let settings: AppSettings; let phone = PhoneHandoff(); let agent: Agent; let folder: URL
     let wallet: Wallet; let veniceMode: VeniceMode; let surplusMode: SurplusMode; let arcMode: ArcMode
-    let payer: Payer; let nearMode: NearMode; let downloads: [ModelDownload]; let adapterDownloads: [String: ModelDownload]
+    let payer: Payer; let nearMode: NearMode; let phalaMode: PhalaMode; let downloads: [ModelDownload]; let adapterDownloads: [String: ModelDownload]
     let voice = LocalVoice()
 
     var access = Access.unopened
@@ -175,7 +175,7 @@ final class Chat {
 
     init(
         supervisor: Supervisor, settings: AppSettings, folder: URL, wallet: URL, queue: PayQueue, door: Door,
-        nearMode: NearMode, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:]
+        nearMode: NearMode, phalaMode: PhalaMode, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:]
     ) {
         self.supervisor = supervisor; self.settings = settings; self.folder = folder
         let walletModel = Wallet(supervisor: supervisor, settings: settings, folder: wallet); self.wallet = walletModel
@@ -183,7 +183,7 @@ final class Chat {
         let surplusMode = SurplusMode(supervisor: supervisor, settings: settings); self.surplusMode = surplusMode
         self.arcMode = ArcMode(supervisor: supervisor, settings: settings, walletFolder: wallet)
         let payer = Payer(queue: queue, running: { supervisor.phase == .running }, expiry: settings.depositExpires, keep: { settings.depositExpires = $0 }, chosen: { settings.vModel })
-        self.payer = payer; self.nearMode = nearMode; self.downloads = downloads; self.adapterDownloads = adapterDownloads
+        self.payer = payer; self.nearMode = nearMode; self.phalaMode = phalaMode; self.downloads = downloads; self.adapterDownloads = adapterDownloads
         self.agent = Agent(parts: Agent.Parts(run: { supervisor.run($0) }, pass: { door.pass(for: $0, paying: $1) }, reworded: { door.reworded(for: $0) }))
         self.expiryGuard = ExpiryGuard(payer: payer, settings: settings)
         if let last = settings.lastChatMode.flatMap(Kind.init(rawValue:)), isModeAllowed(last) { kind = last }

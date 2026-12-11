@@ -74,7 +74,7 @@ struct WalletsPane: View {
         default: return .state("Not connected", .off)
         }
     }
-    private static let compatKeychains: [(SettingsView.CloudProviderTab, ProviderKeychain)] = [(.chutes, .chutes), (.primeInference, .prime), (.openRouter, .openrouter), (.engy, .engy), (.deepInfra, .deepinfra), (.akashMl, .akashml)]
+    private static let compatKeychains: [(SettingsView.CloudProviderTab, ProviderKeychain)] = [(.chutes, .chutes), (.primeInference, .prime), (.openRouter, .openrouter), (.engy, .engy), (.deepInfra, .deepinfra), (.akashMl, .akashml), (.phala, .phala)]
     private func compatStatus(_ tab: SettingsView.CloudProviderTab) -> OverviewStatus { switch compatKeys[tab] { case true: .state("Key saved", .ready); case false: .state("Not set", .off); case nil: .state("Checking", .working) } }
     private func refreshCompatKeys() async { var next: [SettingsView.CloudProviderTab: Bool] = [:]; for (tab, kc) in Self.compatKeychains { next[tab] = (try? await kc.has()) ?? false }; compatKeys = next }
     private static func walletState(_ p: WalletPresence) -> OverviewStatus { switch p { case .held: .state("Ready", .ready); case .absent: .state("Not created", .off); case .creating: .state("Creating", .working); case .looking: .state("Checking", .working); case .unreadable: .state("Unavailable", .attention) } }
@@ -279,7 +279,7 @@ struct WalletsPane: View {
 
     private func providerRail(for provider: SettingsView.CloudProviderTab) -> String {
         switch provider {
-        case .wallets: ""; case .zkapi: "Unlinkable ZK ETH proofs over Tor"; case .near: "Hardware-verified TEE · API key"
+        case .wallets: ""; case .zkapi: "Unlinkable ZK ETH proofs over Tor"; case .near: "Hardware-verified TEE · API key"; case .phala: "Verified TEE · API key"
         case .boundless: "Pay per message · Tempo USDC.e"
         case .venice: settings.venicePays == .key ? "DIEM / credits · Private ZDR" : "Base USDC · Private ZDR"
         case .surplus: settings.surplusPays == .key ? "500+ models · Surplus API key" : "500+ models · Base USDC x402"
@@ -296,7 +296,7 @@ struct WalletsPane: View {
         case .wallets: .state("", .off); case .zkapi: zkAPIStatus; case .near: nearStatus; case .boundless: boundlessStatus
         case .venice: veniceStatus; case .surplus: surplusStatus; case .orbio: orbioStatus
         case .openGradient: (AppDelegate.current?.openGradientMode.isPrivateConfigured == true || AppDelegate.current?.openGradientMode.walletAddress != nil) ? .state("Configured", .ready) : .state("Not set up", .off)
-        case .chutes, .primeInference, .openRouter, .engy, .deepInfra, .akashMl: compatStatus(provider)
+        case .chutes, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .phala: compatStatus(provider)
         }
     }
 

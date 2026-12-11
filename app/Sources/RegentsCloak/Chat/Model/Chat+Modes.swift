@@ -212,6 +212,10 @@ extension Chat {
             Task { await loadCompatModels(for: provider) }
             return
         }
+        if provider == .phala {
+            Task { await phalaMode.refreshModels() }
+            return
+        }
         guard changed, settings.walletTermsAccepted, supervisor.phase == .running || !settings.tokenTor else { return }
         Task {
             switch provider {

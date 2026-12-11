@@ -51,6 +51,8 @@ extension Chat {
                 (settings.tokenTor ? "Tor · Surplus Intelligence" : "Direct HTTPS · Surplus Intelligence")
                     + (settings.surplusRequireZDR ? " · ZDR required"
                         : (settings.surplusPrivacyLevel == .default ? " · Trusted sellers" : " · \(settings.surplusPrivacyLevel.shortName)"))
+            } else if activePay == .phala {
+                (settings.tokenTor ? "Tor" : "Direct HTTPS") + " · hardware-checked Phala gateway"
             } else if activePay.isCompat {
                 (tokenUsesTor(for: conversation) ? "Tor · " : "Direct HTTPS · ") + activePay.title
             } else {
@@ -75,6 +77,8 @@ extension Chat {
                 case .key: CloudSpendingSummary(method: "Surplus API key", detail: "Billed to your configured Surplus buyer account (marketplace-checked routing, not client-attested).")
                 case .wallet: CloudSpendingSummary(method: "Base USDC x402 wallet (Surplus)", detail: "Paid per request via gasless EIP-3009 Base USDC (capped at \(Money.dollars(microUSD: surplusMode.effectiveTurnCapMicroUSD()))/turn).")
                 }
+            } else if activePay == .phala {
+                CloudSpendingSummary(method: "Phala API key", detail: "Billed to your Phala account.")
             } else if activePay.isCompat {
                 CloudSpendingSummary(method: activePay.title, detail: activePay.pickerSubtitle)
             } else {
@@ -189,6 +193,11 @@ extension Chat {
                     inputPerMillionUSD: model?.inputPerMillion, outputPerMillionUSD: model?.outputPerMillion,
                     fundingKind: pays == .key ? .accountCredit : .walletPayment,
                     availableCapacityNote: capacity.0, isCapacityWarning: capacity.1)
+            } else if activePayProvider(for: conversation) == .phala {
+                let model = phalaMode.selectedModel, keyed = phalaMode.hasKey == true
+                return CloudCostEstimate.estimate(
+                    wireMessages: wireMessages, inputPerMillionUSD: model.inputPerMillion, outputPerMillionUSD: model.outputPerMillion,
+                    fundingKind: .accountCredit, availableCapacityNote: keyed ? "Phala API key saved" : "No Phala API key saved", isCapacityWarning: !keyed)
             } else if activePayProvider(for: conversation).isCompat {
                 let p = activePayProvider(for: conversation), mid = settings.compatModel(for: p)
                 let meta = compatModels[p]?.first { $0.id == mid }

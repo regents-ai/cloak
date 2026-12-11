@@ -146,7 +146,7 @@ final class AppSettings {
         case .venice: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Venice")
         case .surplus: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Surplus")
         case .tempo: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Boundless")
-        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified:
+        case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified, .phala:
             profile.allowsTokenInference ? nil : profile.refusalMessage(for: route.providerName)
         }
     }
@@ -636,16 +636,16 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
     }
 }
 enum PayProvider: String, CaseIterable, Identifiable, Sendable {
-    case venice, surplus, boundless
+    case venice, surplus, boundless, phala
     case orbioIncognito, orbioGateway, openGradientPrivate, openGradientVerified
     case primeInference, openRouter, engy, deepInfra, akashMl, chutes
     var id: Self { self }
-    var isCompat: Bool { ![.venice, .surplus, .boundless].contains(self) }
+    var isCompat: Bool { ![.venice, .surplus, .boundless, .phala].contains(self) }
     var usesOrbioTor: Bool { self == .orbioIncognito || self == .orbioGateway }
     var usesTokenTor: Bool { !isCompat || self == .openGradientPrivate || self == .openGradientVerified }
     var macRoute: Door.MacRoute {
         switch self {
-        case .venice: .venice; case .surplus: .surplus; case .boundless: .tempo
+        case .venice: .venice; case .surplus: .surplus; case .boundless: .tempo; case .phala: .phala
         case .orbioIncognito: .orbioIncognito; case .orbioGateway: .orbioGateway
         case .openGradientPrivate: .openGradientPrivate; case .openGradientVerified: .openGradientVerified
         case .primeInference: .primeInference; case .openRouter: .openRouter; case .engy: .engy
@@ -654,7 +654,7 @@ enum PayProvider: String, CaseIterable, Identifiable, Sendable {
     }
     var cloudTab: SettingsView.CloudProviderTab {
         switch self {
-        case .venice: .venice; case .surplus: .surplus; case .boundless: .boundless
+        case .venice: .venice; case .surplus: .surplus; case .boundless: .boundless; case .phala: .phala
         case .orbioIncognito, .orbioGateway: .orbio
         case .openGradientPrivate, .openGradientVerified: .openGradient
         case .primeInference: .primeInference; case .openRouter: .openRouter; case .engy: .engy
@@ -664,12 +664,13 @@ enum PayProvider: String, CaseIterable, Identifiable, Sendable {
     var providerKeychain: ProviderKeychain? {
         switch self {
         case .primeInference: .prime; case .openRouter: .openrouter; case .engy: .engy
-        case .deepInfra: .deepinfra; case .akashMl: .akashml; case .chutes: .chutes
+        case .deepInfra: .deepinfra; case .akashMl: .akashml; case .chutes: .chutes; case .phala: .phala
         default: nil
         }
     }
     var defaultModelID: String {
         switch self {
+        case .phala: PhalaModel.defaultID
         case .orbioIncognito: "phala/deepseek/deepseek-v3.2"
         case .orbioGateway: "anthropic/claude-sonnet-4-5"
         case .openGradientPrivate, .openGradientVerified: "anthropic/claude-haiku-4-5"
@@ -684,7 +685,7 @@ enum PayProvider: String, CaseIterable, Identifiable, Sendable {
     }
     var title: String {
         switch self {
-        case .venice: "Venice (Base USDC)"; case .surplus: "Surplus (Base USDC / Key)"; case .boundless: "Boundless (Tempo USDC.e)"
+        case .venice: "Venice (Base USDC)"; case .surplus: "Surplus (Base USDC / Key)"; case .boundless: "Boundless (Tempo USDC.e)"; case .phala: "Phala"
         case .orbioIncognito: "Orbio Incognito (TEE)"; case .orbioGateway: "Orbio Gateway"
         case .openGradientPrivate: "OpenGradient Private (OHTTP)"; case .openGradientVerified: "OpenGradient Verified ($OPG)"
         case .primeInference: "Prime Intellect"; case .openRouter: "OpenRouter"; case .engy: "Engy"
@@ -693,7 +694,7 @@ enum PayProvider: String, CaseIterable, Identifiable, Sendable {
     }
     var shortTitle: String {
         switch self {
-        case .venice: "Venice"; case .surplus: "Surplus"; case .boundless: "Boundless"
+        case .venice: "Venice"; case .surplus: "Surplus"; case .boundless: "Boundless"; case .phala: "Phala"
         case .orbioIncognito: "Orbio Incognito"; case .orbioGateway: "Orbio Gateway"
         case .openGradientPrivate: "OpenGradient Private"; case .openGradientVerified: "OpenGradient Verified"
         case .primeInference: "Prime"; case .openRouter: "OpenRouter"; case .engy: "Engy"
@@ -707,7 +708,7 @@ enum PayProvider: String, CaseIterable, Identifiable, Sendable {
         case .primeInference: "Prime Hosted & Gateway · API key"; case .openRouter: "Allowlisted routing · API key"
         case .engy: "ZDR & TOPLOC toggles · API key"; case .deepInfra: "Direct OpenAI host · API key"
         case .akashMl: "Direct AkashML host · API key"; case .chutes: "HTTPS serving · API key"
-        case .venice: "Zero-retention"; case .surplus: "Order-book"; case .boundless: "Tempo USDC.e"
+        case .venice: "Zero-retention"; case .surplus: "Order-book"; case .boundless: "Tempo USDC.e"; case .phala: "Verified TEE · API key"
         }
     }
 }

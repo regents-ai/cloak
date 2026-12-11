@@ -165,7 +165,7 @@ extension AppDelegate {
                 guard let socket = supervisor.torSocket else {
                     throw LocalServerDiscovery.DiscoveryError.unreachable("Start Cloak to route NEAR AI through Tor.")
                 }
-                nearRoute = .tor(socket: socket, near: Chat.newIdentity(), intel: Chat.newIdentity())
+                nearRoute = .tor(socket: socket, service: Chat.newIdentity(), intel: Chat.newIdentity())
             } else { nearRoute = .direct }
             let defaultModel = settings.nearModel
             let body = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])

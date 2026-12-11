@@ -13,7 +13,7 @@ extension AppDelegate {
             return switch route {
             case .local: true
             case .near: !settings.nearTor
-            case .venice, .surplus, .orbioIncognito, .orbioGateway: !settings.tokenTor
+            case .venice, .surplus, .phala, .orbioIncognito, .orbioGateway: !settings.tokenTor
             case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes, .openGradientPrivate, .openGradientVerified: true
             case .tempo, .zkapi: false
             }

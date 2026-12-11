@@ -151,6 +151,8 @@ extension Chat {
                 return surplusMode.effectiveChoice?.name ?? "Auto"
             case .boundless:
                 return Self.shortModelName(wallet.model)
+            case .phala:
+                return phalaMode.selectedModel.name
             default:
                 let mid = settings.compatModel(for: provider)
                 return compatModels[provider]?.first { $0.id == mid }?.name ?? Self.shortModelName(mid)
@@ -186,6 +188,8 @@ extension Chat {
                 return surplusMode.effectiveChoice.map { "\($0.name) (\($0.id))" } ?? Surplus.defaultModelID
             case .boundless:
                 return wallet.model
+            case .phala:
+                return "\(phalaMode.selectedModel.name) (\(phalaMode.selectedModelID))"
             default:
                 let mid = settings.compatModel(for: provider)
                 return compatModels[provider]?.first { $0.id == mid }.map { "\($0.name) (\($0.id))" } ?? mid
@@ -202,6 +206,7 @@ extension Chat {
         case .orbioIncognito, .orbioGateway: AppDelegate.current?.orbioMode.isConnected == true
         case .openGradientPrivate: AppDelegate.current?.openGradientMode.isPrivateConfigured == true
         case .openGradientVerified: AppDelegate.current?.openGradientMode.walletAddress != nil
+        case .phala: phalaMode.hasKey == true
         default: compatKeyPresent[provider] == true
         }
     }

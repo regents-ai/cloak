@@ -68,7 +68,7 @@ final class NearMode {
     var route: NearRoute? {
         guard settings.securityProfile.allowsNear else { return nil }
         guard settings.nearTor else { return .direct }
-        return supervisor.torSocket.map { .tor(socket: $0, near: nearIdentity, intel: intelIdentity) }
+        return supervisor.torSocket.map { .tor(socket: $0, service: nearIdentity, intel: intelIdentity) }
     }
 
     func clearSensitiveState() { checkGeneration += 1; checks = 0; proofsByModel = [:]; checkStop = nil; checking = nil; keyVerification = .unchecked; cryptoSessions = []; modelsError = nil; hasLoadedLiveModels = false; models = NearModel.defaultCatalog }
@@ -131,7 +131,7 @@ final class NearMode {
                 switch error.kind {
                 case .fetch, .refused, .pin, .helper, .ended: proofsByModel.removeValue(forKey: target); checkStop = error
                 case .key: keyVerification = .rejected
-                case .reply, .line, .request, .connect, .send, .status: break
+                case .reply, .receipt, .line, .request, .connect, .send, .status: break
                 }
             }
             throw error

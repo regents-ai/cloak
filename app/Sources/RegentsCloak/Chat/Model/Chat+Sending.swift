@@ -169,6 +169,30 @@ extension Chat {
                 }
                 return
 
+            case .phala:
+                let modelID = settings.compatModel(for: .phala), route = phalaMode.route
+                stampTokenProvider(.phala, on: &conversation)
+                guard let shielded = prepareAndProtect(turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else { return }
+                let msgs = CloudRequestInspector.wireMessages(from: shielded.wire, targetTurn: turn).map { ["role": $0.role, "content": $0.content] }
+                sendTasks[turn] = Task { [weak self] in
+                    guard let self else { return }
+                    defer { self.sendTasks[turn] = nil }
+                    do {
+                        let body = try JSONSerialization.data(withJSONObject: ["model": modelID, "messages": msgs])
+                        guard let route else { throw NearStop(kind: .connect, sent: false, text: "Tor is not running") }
+                        let answer = try await self.phalaMode.send(body, route: route)
+                        let (rawText, tokens) = Self.parseCompatCompletion(answer.reply)
+                        guard !rawText.isEmpty else { throw NearStop(kind: .reply, sent: true, text: "Phala's reply carried no text") }
+                        self.sentCloudReceipts[turn]?.phala = answer.evidence
+                        self.finish(turn, in: id, .success(self.restoreAnswer(rawText, turn: turn, using: shielded.map)), tokens: tokens)
+                    } catch {
+                        let stop = error as? NearStop ?? NearStop(kind: .request, sent: false, text: error.localizedDescription)
+                        if stop.sent { self.applyUsageReceipt(.unresolvedProvider(rail: "Phala account (API key)", reason: stop.kind.rawValue), for: turn) }
+                        self.finish(turn, in: id, .failure(.phala(stop)))
+                    }
+                }
+                return
+
             default:
                 let provider = settings.payProvider, modelID = settings.compatModel(for: provider)
                 stampTokenProvider(provider, on: &conversation)
@@ -299,7 +323,7 @@ extension Chat {
         case .surplus(let s): [.unreachable, .failed, .torExitBlocked].contains(s.kind)
         case .tempo(let s): [.torDown, .torExitBlocked, .failed].contains(s.code)
         case .zkapi(let s): [.torDown, .providerFailed, .timedOut, .ended, .failed].contains(s.code)
-        case .near, .compat, .secretBlocked, .neuralPIIBlocked: false
+        case .near, .phala, .compat, .secretBlocked, .neuralPIIBlocked: false
         }
     }
 

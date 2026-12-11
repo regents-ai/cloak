@@ -13,8 +13,8 @@ struct NearTests {
     static let cases: [(ProofFreshness, NearRoute, [String: String])] = [
         (.everyMessage, .direct, ["via": "direct"]),
         (
-            .tenMinutes, .tor(socket: "/tmp/cloak-tor.test/socks", near: "near-id", intel: "intel-id"),
-            ["via": "tor", "socket": "/tmp/cloak-tor.test/socks", "near_identity": "near-id", "intel_identity": "intel-id"]
+            .tenMinutes, .tor(socket: "/tmp/cloak-tor.test/socks", service: "near-id", intel: "intel-id"),
+            ["via": "tor", "socket": "/tmp/cloak-tor.test/socks", "service_identity": "near-id", "intel_identity": "intel-id"]
         ),
         (.oneHour, .direct, ["via": "direct"]),
     ]

@@ -70,6 +70,10 @@ extension Chat {
                 if settings.tokenTor && !runningOrCanAutoStart { return "Start Tor to send." }
                 return target.flatMap { surplusMode.sendBlock(for: $0) }
             }
+            if provider == .phala {
+                if settings.tokenTor && !runningOrCanAutoStart { return "Start Tor to send." }
+                return phalaMode.sendBlock
+            }
             if provider.isCompat {
                 if tokenUsesTor(for: target) && !runningOrCanAutoStart { return "Start Tor to send." }
                 if !compatIsReady(provider) {
@@ -117,7 +121,7 @@ extension Chat {
                     ? (surplusMode.hasKey != true || surplusMode.keyAccount?.canSpend == false)
                     : (surplusMode.presence.address == nil || surplusMode.funds?.units == 0)
             }
-            if provider.isCompat { return !compatIsReady(provider) }
+            if provider.isCompat || provider == .phala { return !compatIsReady(provider) }
         }
         return switch block(in: mode, forAgent: agentActive) {
         case .noWallet?, .noFunds?, .closed?: true
