@@ -4,7 +4,10 @@
 pub mod bencode;
 pub mod contracts;
 pub mod jcs;
+pub mod sandbox;
+pub mod transport;
 pub mod tuf_trust;
+pub mod worker_ipc;
 
 pub use bencode::{
     MAX_METAINFO_BYTES, MAX_PATH_COMPONENTS, MAX_PATH_UTF8_BYTES, MAX_TORRENT_FILES,
@@ -20,8 +23,17 @@ pub use contracts::{
     validate_binding_against_torrent,
 };
 pub use jcs::{JcsError, canonical_jcs_bytes, canonical_jcs_string, parse_strict_json_no_dups, parse_uint64_decimal, sha256_prefixed_jcs};
+pub use sandbox::{SandboxConfig, WorkerSandboxPosture, build_macos_seatbelt_profile, probe_worker_sandbox_posture};
+pub use transport::{
+    RqbitTransport, TorrentSessionHandle, TorrentTransferStats, TransferMode, TransferSessionSpec,
+    TransportCapabilities, TransportError,
+};
 pub use tuf_trust::{
     MetadataVerifier, RevocationPolicyV1, TufError, TufKey, TufMetadataStore, TufRoleSpec,
     TufRootMetadata, TufSignedEnvelope, TufSnapshotMetadata, TufTargetHash, TufTargetsMetadata,
     TufTimestampMetadata, TufVerifiedTarget,
+};
+pub use worker_ipc::{
+    WorkerClientHandle, WorkerIpcError, WorkerIpcRequest, WorkerIpcResponse, WorkerLaunchConfig,
+    launch_confined_worker,
 };
