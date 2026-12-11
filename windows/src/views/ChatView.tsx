@@ -33,6 +33,8 @@ import { AttachmentChip, photoForLocalModel } from "../components/ChatAttachment
 import { AnswerText } from "../components/AnswerText";
 import { CloakTileLogo } from "../components/BrandMark";
 import { ChatList } from "../components/ChatList";
+import { CloudProviderPicker } from "../components/CloudProviderPicker";
+import type { CloudProviderTab } from "../lib/navigation";
 import { ContinueDialog, Elapsed, PendingTurnRow, ReviewDialog, SentButton, SentDialog, SignatureLine, SurplusReceiptLine, signatureBorder, type ContinueOption, type ContinueSource } from "../components/ChatTurnDetails";
 import { ConfirmModal, Modal, StatusPill } from "../components/Controls";
 import { AlertBanner, CollapsiblePills, SubtlePanel } from "../components/primitives";
@@ -49,7 +51,7 @@ interface ChatViewProps {
   onRefreshLocalServers: () => Promise<DiscoveredLocalServerDto[]>; onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
   onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>;
   onOpenGeneral: () => void; onOpenConnectedApps: () => void; onOpenLiveTraffic: () => void;
-  onOpenLocalModels: () => void; onOpenPrivateCloud: () => void; onOpenPhonePairing?: () => void;
+  onOpenLocalModels: () => void; onOpenPrivateCloud: (tab?: CloudProviderTab) => void; onOpenPhonePairing?: () => void;
   drawerOpen?: boolean; drawerOverlay?: boolean; onToggleDrawer?: () => void; onStartAgain: (part: StopPart) => Promise<void>;
   onStartCloak: (stop: AbortSignal) => Promise<void>; onAnnounce: (msg: string) => void; openRequest: ChatOpenRequest | null; onOpenRequestHandled: () => void;
 }
@@ -57,7 +59,6 @@ export type ChatOpenRequest = { kind: "new"; route: DoorRoute | null } | { kind:
 type BoxBack = NonNullable<RewordStop["back"]>;
 type ReadyReview = Extract<ChatTurnReview, { state: "ready" }>;
 const COMPAT_ROUTES = ["prime_inference", "openrouter", "engy", "deepinfra", "akashml", "chutes", "orbio_incognito", "orbio_gateway", "opengradient_private", "opengradient_verified"] as const;
-const STANDARD_CLOUD_ROUTES = new Set<DoorRoute>(COMPAT_ROUTES);
 type CompatRoute = (typeof COMPAT_ROUTES)[number];
 interface ModelLists {
   near: NearModel[] | null; venice: VeniceModel[] | null; surplus: SurplusModel[] | null; tempo: BoundlessModel[] | null; zkapi: ZkapiModel[] | null;
@@ -649,11 +650,22 @@ export function ChatView({
         <header className="space-y-2 pb-2 border-b border-hairline">
           <div className="flex flex-wrap items-center gap-2">
             {onToggleDrawer && <button type="button" aria-label={drawerOpen ? "Hide chats sidebar" : "Show chats sidebar"} aria-expanded={drawerOpen} title={`${drawerOpen ? "Hide" : "Show"} chats sidebar (Ctrl+Alt+S)`} onClick={onToggleDrawer} className={`inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[7px] border cursor-pointer transition-colors ${drawerOpen ? "border-strong bg-active text-ink" : "border-hairline bg-card text-sec hover:bg-hover hover:text-ink"}`}><PanelLeft aria-hidden="true" className="h-4 w-4" /></button>}
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5" role="group" aria-label="Chat execution route">
-              {chatModes.map((m, idx) => { const selected = route === m.route, opensChat = chatStarted && !selected && !switchesHere(m.route), isStd = STANDARD_CLOUD_ROUTES.has(m.route), prevStd = idx > 0 && STANDARD_CLOUD_ROUTES.has(chatModes[idx - 1].route); return <span key={m.route} className="inline-flex items-center gap-1.5">{isStd && !prevStd && <span className="ml-1 rounded bg-hover px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">Standard Cloud</span>}<button type="button" disabled={!m.enabled} aria-pressed={selected} title={m.enabled && opensChat ? "Opens a new chat" : m.tooltip} onClick={() => chooseRoute(m.route)} className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${selected ? "bg-cta text-cta-text" : "bg-card border border-hairline text-ink"}`}><span>{m.label}</span>{"badge" in m && m.badge && <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${m.badge === "Live" ? "bg-ok-bg text-ok" : "bg-hover text-muted"}`}>{m.badge}</span>}</button></span>; })}
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <CloudProviderPicker
+                state={state}
+                route={route}
+                chatStarted={chatStarted}
+                switchesHere={switchesHere}
+                tempoAvailable={tempoAvailable}
+                credentialsStatus={credentialsStatus}
+                phase3Status={phase3Status}
+                onSelectRoute={chooseRoute}
+                onConfigureProvider={(tab) => onOpenPrivateCloud(tab)}
+                onOpenLocalModels={onOpenLocalModels}
+              />
             </div>
             <div className="flex flex-wrap shrink-0 items-center gap-1.5">
-              {(threadUsage.totalTokens > 0 || threadUsage.costMicroUsd > 0) && <button type="button" onClick={onOpenPrivateCloud} title="Thread usage summary · Open Private Cloud & Cloud Spend Activity" className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium tabular-nums text-sec cursor-pointer hover:bg-hover">{threadUsage.totalTokens > 0 && <span>{formatInt(threadUsage.totalTokens)} tok</span>}{threadUsage.costMicroUsd > 0 && <span className="text-ink">{formatMicroUsd(threadUsage.costMicroUsd)}</span>}</button>}
+              {(threadUsage.totalTokens > 0 || threadUsage.costMicroUsd > 0) && <button type="button" onClick={() => onOpenPrivateCloud()} title="Thread usage summary · Open Private Cloud & Cloud Spend Activity" className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium tabular-nums text-sec cursor-pointer hover:bg-hover">{threadUsage.totalTokens > 0 && <span>{formatInt(threadUsage.totalTokens)} tok</span>}{threadUsage.costMicroUsd > 0 && <span className="text-ink">{formatMicroUsd(threadUsage.costMicroUsd)}</span>}</button>}
               {route === "near" && nearTraceTurns.length > 0 && <button type="button" disabled={traceBusy} aria-label={chatTraceExported ? "Remove Trace" : "Export Trace"} onClick={() => void handleToggleChatTrace()} title={chatTraceExported ? "Remove this chat's exported trace from the Traces folder" : "Export this NEAR chat as a local trace file"} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Download aria-hidden="true" className="h-3.5 w-3.5" /><span className="hidden @[640px]:inline whitespace-nowrap">{chatTraceExported ? "Remove Trace" : "Export Trace"}</span></button>}
               {onOpenPhonePairing && <button type="button" aria-label={phonePairedName ? "iPhone Paired" : "Pair iPhone"} onClick={onOpenPhonePairing} title={phonePairedName ? `Paired with ${phonePairedName}` : "Pair Regents Mobile on iPhone (optional)"} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Smartphone aria-hidden="true" className={`h-3.5 w-3.5 ${phonePairedName ? "text-ok" : ""}`} /><span className="hidden @[640px]:inline whitespace-nowrap">{phonePairedName ? "iPhone Paired" : "Pair iPhone"}</span></button>}
               <button type="button" onClick={() => setModal("quickstart")} title={quickstartBadge.tooltip} aria-label={`Coding-Agent Protection Quickstart (${quickstartBadge.accessibilityValue})`} data-testid="coding-agent-quickstart-button" className="cloak-quickstart-btn inline-flex min-h-[30px] items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium cursor-pointer shrink-0">{state.completedCodingAgentQuickstart ? <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ok" /> : <Shield aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}<span className="hidden @[640px]:inline whitespace-nowrap">{state.completedCodingAgentQuickstart ? "Agents protected" : "Protect agents"}</span></button>
@@ -807,7 +819,7 @@ export function ChatView({
               <ul className="space-y-2.5">{guarantees.map((item) => <li key={item.label} className="cloak-subtle min-w-0 p-2.5 space-y-0.5"><div className="flex items-center gap-1.5 text-[11px] font-medium text-muted"><CheckCircle2 aria-hidden="true" className={`h-3 w-3 shrink-0 ${item.ok ? "text-ok" : "text-warn"}`} /><span>{item.label}</span></div><p className="text-[12px] font-medium pl-4.5 [overflow-wrap:anywhere]">{item.value}</p></li>)}</ul>
             </div>
             {isLocalProfile ? <SubtlePanel className="p-2.5 space-y-2 text-[11.5px]"><p className="text-sec">Cloud routes are locked off by <strong>Local PC only</strong>.</p><button type="button" onClick={onOpenGeneral} className="cloak-btn-secondary w-full">Change in Settings</button></SubtlePanel>
-              : !cloakRunning && <SubtlePanel className="p-2.5 space-y-2 text-[11.5px]"><p className="min-h-16 leading-snug text-sec">{cloudStop ? waitingWords(cloudStop.part, cloudStop.stop) : "Cloak isn't running. It starts when you send over Tor."}</p>{cloudStop?.stop.startAgain ? <button type="button" disabled={startingAgain} onClick={() => { setStartingAgain(true); void onStartAgain(cloudStop.part).finally(() => setStartingAgain(false)); }} className="cloak-btn-secondary inline-flex w-full items-center justify-center gap-1.5"><Play aria-hidden="true" className="h-3 w-3" />{startingAgain ? "Starting…" : "Start Again"}</button> : <button type="button" onClick={onOpenPrivateCloud} className="cloak-btn-secondary w-full">Open Cloud AI</button>}</SubtlePanel>}
+              : !cloakRunning && <SubtlePanel className="p-2.5 space-y-2 text-[11.5px]"><p className="min-h-16 leading-snug text-sec">{cloudStop ? waitingWords(cloudStop.part, cloudStop.stop) : "Cloak isn't running. It starts when you send over Tor."}</p>{cloudStop?.stop.startAgain ? <button type="button" disabled={startingAgain} onClick={() => { setStartingAgain(true); void onStartAgain(cloudStop.part).finally(() => setStartingAgain(false)); }} className="cloak-btn-secondary inline-flex w-full items-center justify-center gap-1.5"><Play aria-hidden="true" className="h-3 w-3" />{startingAgain ? "Starting…" : "Start Again"}</button> : <button type="button" onClick={() => onOpenPrivateCloud()} className="cloak-btn-secondary w-full">Open Cloud AI</button>}</SubtlePanel>}
           </aside>
         </div>
       </div>

@@ -21,7 +21,6 @@ enum LocalWorkTab: String, CaseIterable, Identifiable {
 
 @MainActor @Observable
 final class MainWindowSelection {
-    private static let drawerKey = "sh.regents.cloak.chatDrawerOpen"
     var nav: CloakNavigationState
     var connectedAppsTab: ConnectedAppsTab = .apps { didSet { if connectedAppsTab != oldValue { Speed.untilDrawn("connected apps tab") } } }
     var localWorkTab: LocalWorkTab = .darkbloom {
@@ -33,23 +32,31 @@ final class MainWindowSelection {
     enum ActiveSheet: String, Identifiable { case credits, trustProofs; var id: Self { self } }
     var activeSheet: ActiveSheet?
     init() {
-        let savedDrawer = UserDefaults.standard.object(forKey: Self.drawerKey) as? Bool ?? true
-        self.nav = CloakNavigationState(sphere: .chat, returnLink: nil, poppedOutConversationID: nil, chatDrawerOpen: savedDrawer)
+        self.nav = CloakNavigationState(sphere: .chat, returnLink: nil, poppedOutConversationID: nil, chatDrawerOpen: true)
     }
     var sphere: CloakSphere {
         get { nav.sphere }
         set {
             guard nav.sphere != newValue else { return }
             Speed.untilDrawn("main sphere \(newValue.rawValue)"); nav.sphere = newValue
+            if newValue == .chat { nav.chatDrawerOpen = true }
             if nav.returnLink?.sphere == newValue { nav.returnLink = nil }
         }
     }
     var returnLink: CloakReturnLink? { get { nav.returnLink } set { nav.returnLink = newValue } }
     var poppedOutConversationID: UUID? { get { nav.poppedOutConversationID } set { nav.poppedOutConversationID = newValue } }
-    var chatDrawerOpen: Bool { get { nav.chatDrawerOpen } set { nav.chatDrawerOpen = newValue; UserDefaults.standard.set(newValue, forKey: Self.drawerKey) } }
+    var chatDrawerOpen: Bool { get { nav.chatDrawerOpen } set { nav.chatDrawerOpen = newValue } }
     func navigate(to destination: CloakSphere, returnTo: CloakReturnLink? = nil) {
         if nav.sphere != destination { Speed.untilDrawn("main sphere \(destination.rawValue)") }
         nav.navigate(to: destination, returnTo: returnTo)
+    }
+    func openChat(returnTo: CloakReturnLink? = nil) {
+        if nav.sphere != .chat { Speed.untilDrawn("main sphere \(CloakSphere.chat.rawValue)") }
+        nav.openChat(returnTo: returnTo)
+    }
+    func handleChatRailClick(isDoubleClick: Bool, enteredChatOnFirstClick: inout Bool) {
+        if !isDoubleClick && nav.sphere != .chat { Speed.untilDrawn("main sphere \(CloakSphere.chat.rawValue)") }
+        nav.handleChatRailClick(isDoubleClick: isDoubleClick, enteredChatOnFirstClick: &enteredChatOnFirstClick)
     }
     @discardableResult func followReturnLink() -> CloakReturnLink? {
         let link = nav.followReturnLink(); if let link { Speed.untilDrawn("return to \(link.sphere.rawValue)") }; return link
@@ -90,7 +97,7 @@ struct MainWorkspaceView: View {
                 case "4": selection.navigate(to: .connectedApps); return true
                 case "5": selection.navigate(to: .privateFunds); return true
                 case "6": selection.navigate(to: .localWork); return true
-                case "s": if selection.sphere != .chat { selection.navigate(to: .chat) }; selection.toggleChatDrawer(); return true
+                case "s": if selection.sphere != .chat { selection.openChat() } else { selection.toggleChatDrawer() }; return true
                 default: break
                 }
             }
@@ -188,6 +195,7 @@ private struct CompactAppRail: View {
     @Bindable var selection: MainWindowSelection; @Bindable var settings: AppSettings; let door: Door; let indicator: MenuBarIndicator; let showSettings: () -> Void
     var onPickSphere: () -> Void = {}
     @Namespace private var railNS; @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var enteredChatOnFirstClick = false
     private var compact: Bool { settings.paneDensity == .compact }
     private var profileShortLabel: String { switch settings.securityProfile { case .localOnly: "Local"; case .anonCloud: "Anon"; case .privateCloud: "All" } }
     private var profileDotColor: Color { switch settings.securityProfile { case .localOnly: .green; case .anonCloud: .purple; case .privateCloud: .accentColor } }
@@ -197,8 +205,31 @@ private struct CompactAppRail: View {
         VStack(spacing: compact ? 3 : 6) {
             Spacer().frame(height: 36)
             ForEach(visibleSpheres) { sphere in
-                RailButton(title: sphere.railLabel, fullTitle: sphere.fullTitle, symbol: sphere.symbol, shortcutHint: "⌘⌥\(sphere.shortcutDigit)", selected: selection.sphere == sphere, badgeCount: sphere == .connectedApps ? (settings.doorPaused ? 0 : door.liveActiveGrants.count) : 0, badgeColor: sphere == .connectedApps ? .green : .accentColor, hasUnreadDot: sphere == .chat && indicator.hasUnreadAnswer, isPoppedOut: sphere == .chat && selection.poppedOutConversationID != nil, selectionNS: railNS) {
-                    withAnimation(reduceMotion ? nil : Motion.quick) { selection.navigate(to: sphere) }
+                RailButton(
+                    title: sphere.railLabel, fullTitle: sphere.fullTitle, symbol: sphere.symbol,
+                    shortcutHint: "⌘⌥\(sphere.shortcutDigit)",
+                    tooltipExtra: sphere == .chat ? " · Double-click to toggle threads" : nil,
+                    selected: selection.sphere == sphere,
+                    badgeCount: sphere == .connectedApps ? (settings.doorPaused ? 0 : door.liveActiveGrants.count) : 0,
+                    badgeColor: sphere == .connectedApps ? .green : .accentColor,
+                    hasUnreadDot: sphere == .chat && indicator.hasUnreadAnswer,
+                    isPoppedOut: sphere == .chat && selection.poppedOutConversationID != nil,
+                    selectionNS: railNS,
+                    onDoubleClick: sphere == .chat ? {
+                        withAnimation(reduceMotion ? nil : Motion.quick) {
+                            selection.handleChatRailClick(isDoubleClick: true, enteredChatOnFirstClick: &enteredChatOnFirstClick)
+                        }
+                        indicator.hasUnreadAnswer = false
+                    } : nil
+                ) {
+                    withAnimation(reduceMotion ? nil : Motion.quick) {
+                        if sphere == .chat {
+                            selection.handleChatRailClick(isDoubleClick: false, enteredChatOnFirstClick: &enteredChatOnFirstClick)
+                        } else {
+                            enteredChatOnFirstClick = false
+                            selection.navigate(to: sphere)
+                        }
+                    }
                     if sphere == .chat { indicator.hasUnreadAnswer = false }
                     onPickSphere()
                 }
@@ -217,10 +248,18 @@ private struct CompactAppRail: View {
 }
 
 private struct RailButton: View {
-    let title, fullTitle, symbol, shortcutHint: String; let selected: Bool; let badgeCount: Int; let badgeColor: Color; let hasUnreadDot, isPoppedOut: Bool; let selectionNS: Namespace.ID?; let action: () -> Void
+    let title, fullTitle, symbol, shortcutHint: String; var tooltipExtra: String? = nil; let selected: Bool; let badgeCount: Int; let badgeColor: Color; let hasUnreadDot, isPoppedOut: Bool; let selectionNS: Namespace.ID?; var onDoubleClick: (() -> Void)? = nil; let action: () -> Void
     @State private var hovering = false; @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        Button(action: action) {
+        Button {
+            let isDoubleClick: Bool = {
+                guard onDoubleClick != nil,
+                      let event = NSApp.currentEvent,
+                      event.type == .leftMouseUp || event.type == .leftMouseDown else { return false }
+                return event.clickCount >= 2 && event.clickCount.isMultiple(of: 2)
+            }()
+            if isDoubleClick, let onDoubleClick { onDoubleClick() } else { action() }
+        } label: {
             VStack(spacing: 3) {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: symbol).font(.system(size: 16, weight: selected ? .semibold : .regular)).foregroundStyle(selected ? Color.accentColor : (hovering ? .primary : .secondary))
@@ -237,7 +276,7 @@ private struct RailButton: View {
                     if let selectionNS { pill.matchedGeometryEffect(id: "railSelection", in: selectionNS) } else { pill }
                 }
             }
-        }.buttonStyle(.tactile(cornerRadius: 10, pressScale: 0.95, hoverOpacity: 0.08, suppressHover: selected)).onHover { hovering = $0 }.tip("\(fullTitle) (\(shortcutHint))").accessibilityLabel(fullTitle).accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(.tactile(cornerRadius: 10, pressScale: 0.95, hoverOpacity: 0.08, suppressHover: selected)).onHover { hovering = $0 }.tip("\(fullTitle) (\(shortcutHint))\(tooltipExtra ?? "")").accessibilityLabel(fullTitle).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

@@ -46,6 +46,7 @@ struct TitlebarModePill: View {
     @State private var inspectedCloud: CloudPickerProvider?
     @State private var modelFilter = ""
     @State private var availDiskText = ""
+    @AppStorage("sh.regents.cloak.pickerShowCredits") private var showCredits = false
     @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .body) private var chevronSize: CGFloat = 9
 
@@ -77,6 +78,20 @@ struct TitlebarModePill: View {
             HStack(alignment: .top, spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
+                        if chat.settings.securityProfile.allowsAnyCloud {
+                            HStack(spacing: 8) {
+                                Text("Models & Providers").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                Spacer(minLength: 4)
+                                Toggle("Show Credits", isOn: $showCredits)
+                                    .toggleStyle(.switch)
+                                    .controlSize(.mini)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .tip("Show funds and account credits for every cloud provider")
+                            }
+                            .padding(.horizontal, 6)
+                            Divider()
+                        }
                         if hasTurnsLocked {
                             Text("Switching between local and cloud opens a new chat so history stays isolated.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
@@ -95,7 +110,7 @@ struct TitlebarModePill: View {
                         }.font(.caption).padding(.horizontal, 4)
                     }.padding(12)
                 }
-                .frame(width: 342)
+                .frame(width: 392)
                 if let inspected = inspectedCloud, chat.settings.securityProfile.allowsAnyCloud {
                     Divider()
                     cloudModelSublist(for: inspected).frame(width: 316)
@@ -107,10 +122,14 @@ struct TitlebarModePill: View {
                 inspectedCloud = activeCloudProvider
                 modelFilter = ""
                 chat.refreshCompatKeyStatuses()
+                if showCredits { await refreshCloudCreditsIfNeeded() }
                 if let p = activeCloudProvider { await loadModels(for: p) }
                 localServerModels = nil
                 let models = await LocalServerDiscovery.discover()
                 if !Task.isCancelled { localServerModels = models }
+            }
+            .onChange(of: showCredits) { _, on in
+                if on { Task { await refreshCloudCreditsIfNeeded() } }
             }
         }
         .tip("Run on \(primaryPlaceLabel) · \(chat.activeModelFullName(for: kind, conversation: target)). Click to choose where this chat runs.")
@@ -199,25 +218,49 @@ struct TitlebarModePill: View {
 
     private func cloudProviderRow(_ p: CloudPickerProvider) -> some View {
         let isActive = activeCloudProvider == p, isInspected = inspectedCloud == p
-        return Button {
-            modelFilter = ""; inspectedCloud = p; Task { await loadModels(for: p) }
-        } label: {
-            HStack(spacing: 8) {
-                CloudProviderLogo(provider: p.logo, size: 15).frame(width: 18, height: 18)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(p.title).font(.callout.weight(isActive ? .semibold : .medium)).foregroundStyle(.primary).lineLimit(1)
-                    Text(providerSubtitle(p)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if let badge = routeBadge(for: p) { StatusPill(badge.text, badge.tone) }
-                if isActive { Image(systemName: "checkmark").font(.caption2.weight(.semibold)).foregroundStyle(Color.accentColor) }
-                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(isInspected ? .primary : .tertiary)
-            }
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            .background((isInspected ? Color.primary.opacity(0.08) : (isActive ? Color.accentColor.opacity(0.09) : .clear)), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        let state = providerState(for: p)
+        return CloudProviderPickerRow(
+            provider: p,
+            subtitle: providerSubtitle(p),
+            state: state,
+            showCredits: showCredits,
+            isActive: isActive,
+            isInspected: isInspected,
+            onSelect: { modelFilter = ""; inspectedCloud = p; Task { await loadModels(for: p) } },
+            onInspect: { if inspectedCloud != p { modelFilter = ""; inspectedCloud = p; Task { await loadModels(for: p) } } },
+            onConfigure: { openConfigure(for: p) }
+        )
+    }
+
+    private func openConfigure(for p: CloudPickerProvider) {
+        chat.showingModelPicker = false
+        AppDelegate.current?.showPrivateCloudSettings(p.logo, returnTo: CloakReturnLink(sphere: .chat, label: "Chat"))
+    }
+
+    private func refreshCloudCreditsIfNeeded() async {
+        guard chat.settings.securityProfile.allowsAnyCloud else { return }
+        chat.refreshCompatKeyStatuses()
+        if let orbio = AppDelegate.current?.orbioMode, orbio.isConnected, orbio.status?.connection.keyInfo == nil {
+            orbio.refreshBalance()
         }
-        .buttonStyle(.plain)
-        .onHover { inside in if inside, inspectedCloud != p { modelFilter = ""; inspectedCloud = p; Task { await loadModels(for: p) } } }
+        if let og = AppDelegate.current?.openGradientMode {
+            if og.walletAddress == nil && og.presence == .looking { await og.findWallet(); og.refreshStatus() }
+            if og.walletAddress != nil && og.opgWallet == nil { og.refreshOpgWalletStatus() }
+        }
+        let torAvailable = !chat.settings.tokenTor || chat.supervisor.phase == .running
+        guard chat.settings.securityProfile.allowsTokenInference && torAvailable else { return }
+        let walletReady = chat.settings.walletTermsAccepted
+        await withTaskGroup(of: Void.self) { group in
+            if walletReady && chat.wallet.look == nil { group.addTask { await chat.wallet.refresh() } }
+            if chat.settings.venicePays == .key && chat.veniceMode.hasKey == true && chat.veniceMode.keyAccount == nil {
+                group.addTask { await chat.veniceMode.refreshKeyAccount() }
+            } else if walletReady && chat.veniceMode.keyAccount == nil && chat.veniceMode.credit == nil && chat.veniceMode.funds == nil {
+                group.addTask { await chat.veniceMode.refresh() }
+            }
+            if walletReady && chat.surplusMode.keyAccount == nil && chat.surplusMode.funds == nil {
+                group.addTask { await chat.surplusMode.refresh() }
+            }
+        }
     }
 
     private func providerSubtitle(_ p: CloudPickerProvider) -> String {
@@ -244,7 +287,7 @@ struct TitlebarModePill: View {
                     Text(providerSubtitle(p)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                Button("Configure…") { chat.showingModelPicker = false; AppDelegate.current?.showPrivateCloudSettings(p.logo) }.controlSize(.mini)
+                Button("Configure…") { openConfigure(for: p) }.controlSize(.mini)
             }
             if entries.count > 6 {
                 TextField("Filter \(entries.count) models…", text: $modelFilter).textFieldStyle(.roundedBorder).controlSize(.small)
@@ -397,63 +440,247 @@ struct TitlebarModePill: View {
         }
     }
 
-    private func routeBadge(for p: CloudPickerProvider) -> (text: String, tone: Tone)? {
+    private func providerState(for p: CloudPickerProvider) -> CloudProviderPickerState {
         switch p {
         case .boundless:
-            if chat.wallet.readStop != nil && chat.wallet.look == nil { return ("Check failed", .attention) }
-            if let d = chat.wallet.look?.deposit, d.gone != true, d.left.units > 0 { return (d.left.text, .ready) }
-            if chat.wallet.rootKeyRetired { return ("Key retired", .attention) }
-            if let b = chat.wallet.look?.balance, b.units > 0 { return (b.text, chat.wallet.lacksFunds ? .attention : .ready) }
-            return chat.wallet.presence == .absent ? ("Add wallet", .off) : (chat.wallet.lacksFunds ? ("Not funded", .attention) : nil)
+            if let d = chat.wallet.look?.deposit, d.gone != true, d.left.units > 0 {
+                if chat.wallet.rootKeyRetired {
+                    return .init(isReady: false, actionLabel: "Configure", creditsText: d.left.text, detail: "Boundless root key retired — reconfigure in Cloud AI")
+                }
+                return .init(isReady: true, actionLabel: "Configure", creditsText: d.left.text, detail: "Ready · \(d.left.text) active deposit")
+            }
+            if chat.wallet.rootKeyRetired {
+                return .init(isReady: false, actionLabel: "Configure", creditsText: chat.wallet.look?.balance.text ?? "$0.00", detail: "Boundless root key retired")
+            }
+            if chat.wallet.readStop != nil && chat.wallet.look == nil {
+                return .init(isReady: false, actionLabel: "Configure", creditsText: "Check failed", detail: "Could not read Boundless balance")
+            }
+            if let b = chat.wallet.look?.balance, b.units > 0 {
+                let funded = !chat.wallet.lacksFunds
+                return .init(isReady: funded, actionLabel: funded ? "Configure" : "Fund", creditsText: b.text, detail: funded ? "Ready · \(b.text) Tempo" : "Low Tempo balance (\(b.text))")
+            }
+            if chat.wallet.presence == .absent {
+                return .init(isReady: false, actionLabel: "Add wallet", creditsText: "No wallet", detail: "Create a Tempo wallet in Cloud AI")
+            }
+            return .init(isReady: false, actionLabel: "Fund", creditsText: chat.wallet.look?.balance.text ?? "$0.00", detail: "Add Tempo USDC.e to use Boundless")
         case .near:
-            if chat.nearMode.hasKey == false { return ("Add key", .attention) }
-            return switch chat.nearMode.keyVerification { case .rejected: ("Key rejected", .blocked); case .verified: ("Ready", .ready); case .unchecked: chat.nearMode.hasKey == true ? ("Key saved", .off) : nil }
+            if chat.nearMode.hasKey == true {
+                switch chat.nearMode.keyVerification {
+                case .rejected: return .init(isReady: false, actionLabel: "Fix key", creditsText: "Key rejected", detail: "NEAR API key was rejected")
+                case .verified: return .init(isReady: true, actionLabel: "Configure", creditsText: "API key", detail: "NEAR API key verified")
+                case .unchecked: return .init(isReady: true, actionLabel: "Configure", creditsText: "API key", detail: "NEAR API key saved")
+                }
+            }
+            return .init(isReady: false, actionLabel: "Add key", creditsText: "No key", detail: "Add a NEAR AI API key in Cloud AI")
         case .surplus:
             switch chat.settings.surplusPays {
             case .key:
-                if chat.surplusMode.hasKey == false { return ("Add key", .off) }
-                if let usd = chat.surplusMode.keyAccount?.usd { return (usd.formatted(.currency(code: "USD")), usd > 0 ? .ready : .attention) }
-                return chat.surplusMode.hasKey == true ? ("Key saved", .off) : nil
+                if chat.surplusMode.hasKey != true {
+                    return .init(isReady: false, actionLabel: "Add key", creditsText: "No key", detail: "Add a Surplus API key in Cloud AI")
+                }
+                if chat.surplusMode.keyAccountStop != nil {
+                    return .init(isReady: false, actionLabel: "Fix key", creditsText: "Key error", detail: "Surplus API key check failed")
+                }
+                if let usd = chat.surplusMode.keyAccount?.usd {
+                    let text = usd.formatted(.currency(code: "USD"))
+                    let ready = usd > 0 && chat.surplusMode.keyAccount?.canSpend != false
+                    return .init(isReady: ready, actionLabel: ready ? "Configure" : "Fund", creditsText: text, detail: ready ? "Ready · \(text) Surplus balance" : "Surplus balance is empty")
+                }
+                return .init(isReady: true, actionLabel: "Configure", creditsText: "API key", detail: "Surplus API key saved")
             case .wallet:
-                if let f = chat.surplusMode.funds, f.units > 0 { return (f.text, .ready) }
-                return chat.surplusMode.presence == .absent ? ("Add wallet", .off) : nil
+                if let f = chat.surplusMode.funds, f.units > 0 {
+                    return .init(isReady: true, actionLabel: "Configure", creditsText: f.usdcText, detail: "Ready · \(f.usdcText) Base")
+                }
+                if chat.surplusMode.presence == .absent {
+                    return .init(isReady: false, actionLabel: "Add wallet", creditsText: "No wallet", detail: "Create a Surplus Base wallet in Cloud AI")
+                }
+                return .init(isReady: false, actionLabel: "Fund", creditsText: chat.surplusMode.funds?.usdcText ?? "$0.00", detail: "Fund Base USDC to use Surplus")
             }
         case .venice:
             switch chat.settings.venicePays {
             case .key:
                 switch chat.veniceMode.accountReadiness(at: .now) {
                 case .ready(let a):
-                    if let d = a.diem { return ("\(VeniceAccountCreditSection.formatDIEM(d)) DIEM", .ready) }
-                    if let u = a.usd { return (u.formatted(.currency(code: "USD")), .ready) }
-                    return ("Ready", .ready)
-                case .zeroCredit: return ("0 credits", .attention); case .expired: return ("Key expired", .blocked)
-                case .accessDenied: return ("Denied", .blocked); case .checkFailed: return ("Check failed", .attention)
-                case .uncheckedSaved: return ("Key saved", .off); case .noKey: return ("Add key", .off); case .keychainUnreadable: return ("Keychain", .attention)
+                    let credits: String = {
+                        if let d = a.diem, d > 0 {
+                            let diem = "\(VeniceAccountCreditSection.formatDIEM(d)) DIEM"
+                            if let u = a.usd, u > 0 { return "\(diem) · \(u.formatted(.currency(code: "USD")))" }
+                            return diem
+                        }
+                        if let u = a.usd, u > 0 { return u.formatted(.currency(code: "USD")) }
+                        if let b = a.bundledCredits, b > 0 { return b.formatted(.currency(code: "USD")) }
+                        return "API key"
+                    }()
+                    return .init(isReady: true, actionLabel: "Configure", creditsText: credits, detail: "Ready · \(credits)")
+                case .zeroCredit: return .init(isReady: false, actionLabel: "Top up", creditsText: "$0.00", detail: "Venice account has 0 credits")
+                case .expired: return .init(isReady: false, actionLabel: "Fix key", creditsText: "Expired", detail: "Venice API key expired")
+                case .accessDenied: return .init(isReady: false, actionLabel: "Fix key", creditsText: "Denied", detail: "Venice API key access denied")
+                case .checkFailed: return .init(isReady: false, actionLabel: "Configure", creditsText: "Check failed", detail: "Could not verify Venice credits")
+                case .uncheckedSaved: return .init(isReady: true, actionLabel: "Configure", creditsText: "API key", detail: "Venice API key saved")
+                case .noKey: return .init(isReady: false, actionLabel: "Add key", creditsText: "No key", detail: "Add a Venice API key in Cloud AI")
+                case .keychainUnreadable: return .init(isReady: false, actionLabel: "Configure", creditsText: "Locked", detail: "Keychain unavailable for Venice key")
                 }
             case .wallet:
-                if let u = chat.veniceMode.credit?.usd, u > 0 { return (u.formatted(.currency(code: "USD")), .ready) }
-                if let f = chat.veniceMode.funds, f.units > 0 { return ("\(f.text) Base", .off) }
-                return chat.veniceMode.presence == .absent ? ("Add wallet", .off) : nil
+                if let u = chat.veniceMode.credit?.usd, u > 0 {
+                    let text = u.formatted(.currency(code: "USD"))
+                    return .init(isReady: true, actionLabel: "Configure", creditsText: text, detail: "Ready · \(text) Venice credit")
+                }
+                if let f = chat.veniceMode.funds, f.units > 0 {
+                    return .init(isReady: true, actionLabel: "Top up", creditsText: "\(f.usdcText) Base", detail: "\(f.usdcText) Base USDC ready")
+                }
+                if chat.veniceMode.presence == .absent {
+                    return .init(isReady: false, actionLabel: "Add wallet", creditsText: "No wallet", detail: "Create a Venice Base wallet in Cloud AI")
+                }
+                return .init(isReady: false, actionLabel: "Fund", creditsText: "$0.00", detail: "Add Venice credit or Base USDC")
             }
         case .zkapi:
             let now = Date.now
-            if chat.payer.closed { return ("Closed", .blocked) }
+            let privGwei = chat.payer.withdrawal?.privateBalance ?? 0
+            let fundGwei = UnifiedBalanceSummary.gwei(fromWeiString: chat.payer.funding?.ethBalance)
+            let ethText = privGwei > 0 ? UnifiedBalanceSummary.formatETH(gwei: privGwei) : (fundGwei > 0 ? "\(UnifiedBalanceSummary.formatETH(gwei: fundGwei)) wallet" : "0 ETH")
+            if chat.payer.closed { return .init(isReady: false, actionLabel: "Configure", creditsText: "Closed", detail: "zkAPI deposit is closed") }
             if let band = chat.payer.band(at: now) {
-                if band == .due { return ("Expired", .blocked) }
-                if band == .near { return (chat.payer.expiryCountdownText(now: now) ?? "Expiring", .attention) }
+                if band == .due { return .init(isReady: false, actionLabel: "Renew", creditsText: "Expired", detail: "zkAPI deposit expired") }
+                if band == .near {
+                    let exp = chat.payer.expiryCountdownText(now: now) ?? "Expiring"
+                    return .init(isReady: false, actionLabel: "Renew", creditsText: privGwei > 0 ? UnifiedBalanceSummary.formatETH(gwei: privGwei) : exp, detail: "zkAPI deposit expiring soon (\(exp))")
+                }
             }
-            if let gwei = chat.payer.withdrawal?.privateBalance ?? chat.payer.funding?.amount, gwei > 0 { return (UnifiedBalanceSummary.formatETH(gwei: gwei), .ready) }
-            return chat.payer.state == .none ? ("Deposit", .off) : nil
+            if privGwei > 0 {
+                return .init(isReady: true, actionLabel: "Configure", creditsText: UnifiedBalanceSummary.formatETH(gwei: privGwei), detail: "Ready · \(UnifiedBalanceSummary.formatETH(gwei: privGwei)) deposit")
+            }
+            if chat.payer.readStop != nil {
+                return .init(isReady: false, actionLabel: "Configure", creditsText: "Check failed", detail: "Could not read zkAPI deposit")
+            }
+            return .init(isReady: false, actionLabel: "Deposit", creditsText: ethText, detail: "Deposit ETH in Cloud AI to use Anon Inference")
         case .orbioIncognito, .orbioGateway:
-            return AppDelegate.current?.orbioMode.isConnected == true ? ("Connected", .ready) : ("Sign in", .off)
+            let orbio = AppDelegate.current?.orbioMode
+            let conn = orbio?.status?.connection
+            let bal = conn?.keyInfo?.balanceUsd
+            if orbio?.isConnected == true {
+                let credits = (bal != nil && bal!.isFinite) ? bal!.formatted(.currency(code: "USD")) : "Connected"
+                let funded = bal.map { $0.isFinite && $0 > 0 } ?? true
+                let workerReady = (p == .orbioGateway) || (orbio?.status?.incognitoWorkerReady != false)
+                if !funded { return .init(isReady: false, actionLabel: "Fund", creditsText: credits, detail: "Orbio balance is $0.00") }
+                if !workerReady { return .init(isReady: false, actionLabel: "Configure", creditsText: credits, detail: orbio?.status?.incognitoWorkerDetail ?? "Orbio Incognito worker not ready") }
+                return .init(isReady: true, actionLabel: "Configure", creditsText: credits, detail: "Ready · \(credits) Orbio")
+            }
+            if orbio?.isRefreshUncertain == true {
+                return .init(isReady: false, actionLabel: "Reconnect", creditsText: "Reconnect", detail: "Orbio session needs reconnection")
+            }
+            return .init(isReady: false, actionLabel: "Sign in", creditsText: "Not signed in", detail: "Sign in to Orbio in Cloud AI")
         case .openGradientPrivate:
-            return AppDelegate.current?.openGradientMode.isPrivateConfigured == true ? ("Ready", .ready) : ("Sign in", .off)
+            let og = AppDelegate.current?.openGradientMode
+            if og?.isPrivateConfigured == true {
+                let kindLabel = og?.status?.authKind == "chatSession" ? "Signed in" : "API key"
+                return .init(isReady: true, actionLabel: "Configure", creditsText: kindLabel, detail: "OpenGradient Private ready (\(kindLabel))")
+            }
+            return .init(isReady: false, actionLabel: "Sign in", creditsText: "Not signed in", detail: "Sign in or add an OpenGradient key in Cloud AI")
         case .openGradientVerified:
-            return AppDelegate.current?.openGradientMode.walletAddress != nil ? ("Wallet", .ready) : ("Add wallet", .off)
+            let og = AppDelegate.current?.openGradientMode
+            guard og?.walletAddress != nil else {
+                return .init(isReady: false, actionLabel: "Add wallet", creditsText: "No wallet", detail: "Create an OpenGradient Base $OPG wallet in Cloud AI")
+            }
+            if og?.status?.paymentUncertainPending == true {
+                return .init(isReady: false, actionLabel: "Configure", creditsText: og?.opgWallet?.opgBalanceDisplay ?? "Pending", detail: "Pending $OPG payment needs verification")
+            }
+            if let w = og?.opgWallet {
+                let funded = !w.opgBalanceWei.isEmpty && w.opgBalanceWei != "0"
+                let disp = w.opgBalanceDisplay.isEmpty ? "0 OPG" : w.opgBalanceDisplay
+                if funded && w.hasMinimumGas {
+                    return .init(isReady: true, actionLabel: "Configure", creditsText: disp, detail: "Ready · \(disp)")
+                }
+                return .init(isReady: false, actionLabel: "Fund", creditsText: disp, detail: funded ? "Needs Base ETH for Permit2 gas" : "Fund Base $OPG wallet in Cloud AI")
+            }
+            return .init(isReady: false, actionLabel: "Configure", creditsText: "Wallet ready", detail: "Check $OPG balance in Cloud AI")
         default:
-            guard let pay = p.payProvider else { return nil }
-            return chat.compatKeyPresent[pay] == true ? ("Key saved", .ready) : ("Add key", .off)
+            let hasKey = p.payProvider.map { chat.compatKeyPresent[$0] == true } ?? false
+            return hasKey
+                ? .init(isReady: true, actionLabel: "Configure", creditsText: "API key", detail: "\(p.title) API key saved")
+                : .init(isReady: false, actionLabel: "Add key", creditsText: "No key", detail: "Add a \(p.title) API key in Cloud AI")
         }
+    }
+}
+
+private struct CloudProviderPickerRow: View {
+    let provider: CloudPickerProvider
+    let subtitle: String
+    let state: CloudProviderPickerState
+    let showCredits: Bool
+    let isActive: Bool
+    let isInspected: Bool
+    let onSelect: () -> Void
+    let onInspect: () -> Void
+    let onConfigure: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onSelect) {
+                HStack(spacing: 8) {
+                    CloudProviderLogo(provider: provider.logo, size: 15).frame(width: 18, height: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(provider.title)
+                            .font(.callout.weight(isActive ? .semibold : .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showCredits {
+                Text(state.creditsText)
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(state.isReady ? Color.secondary : Color.orange)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help(state.detail)
+            }
+
+            if hovering {
+                Button(state.actionLabel, action: onConfigure)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("Open \(provider.title) settings in Cloud AI")
+            }
+
+            Circle()
+                .fill(state.isReady ? Color.green : Color.orange)
+                .frame(width: 7, height: 7)
+                .help(state.detail)
+                .accessibilityLabel(state.isReady ? "\(provider.title): ready" : "\(provider.title): needs setup")
+
+            if isActive {
+                Image(systemName: "checkmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle((isInspected || hovering) ? .primary : .tertiary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            ((isInspected || hovering) ? Color.primary.opacity(0.08) : (isActive ? Color.accentColor.opacity(0.09) : .clear)),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .contentShape(Rectangle())
+        .onHover { inside in
+            hovering = inside
+            if inside { onInspect() }
+        }
+        .accessibilityAction(named: state.actionLabel, onConfigure)
     }
 }
 

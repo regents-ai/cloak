@@ -6,6 +6,7 @@ import {
 } from "../src/lib/navigation.ts";
 import { shortcutFor } from "../src/lib/shortcuts.ts";
 import { IDLE_NETWORK_TELEMETRY, buildWavePath, formatCompactBytes, formatCompactRate, isPolicyAnomaly, sigilPresentation } from "../src/lib/networkTelemetry.ts";
+import { cloudTabForRoute, evaluateCloudProviderState } from "../src/lib/cloudPickerState.ts";
 
 test("operational rail spheres match 6-sphere + bottom Settings layout including Local Work", () => {
   assert.deepEqual(
@@ -137,4 +138,51 @@ test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak aler
   assert.equal(updatesPausedTitle("localOnly"), "Updates paused in Local-only Mode");
   assert.equal(updatesPausedTitle("anonCloud"), "Updates paused in Anon-only mode");
   assert.equal(updatesPausedTitle("privateCloud"), "Updates paused");
+});
+
+test("evaluateCloudProviderState reports green/orange readiness, action buttons, and credits", () => {
+  const base = { state: { platform: "windows" as const, venicePays: "key" as const }, credentialsStatus: null, phase3Status: null, balances: null, veniceCredit: null, orbio: null, og: null, ogOpg: null };
+  // Unconfigured Orbio shows orange dot + Sign in button
+  const orbioOff = evaluateCloudProviderState("orbio_incognito", base);
+  assert.equal(orbioOff.isReady, false);
+  assert.equal(orbioOff.actionLabel, "Sign in");
+  assert.equal(orbioOff.creditsText, "Not signed in");
+  assert.equal(cloudTabForRoute("orbio_incognito"), "orbio");
+  // Connected Orbio with balance > 0 shows green dot + formatted USD + Configure button
+  const orbioFunded = evaluateCloudProviderState("orbio_gateway", {
+    ...base,
+    orbio: {
+      connection: { state: "connected", allowedInCurrentProfile: true, profileNotice: null, clientId: "c", grantedScopes: [], expiresAtUnix: null, keyInfo: { balanceUsd: 42.5, usageUsd: 0, limitUsd: null, appFeeBps: null, label: null, scopes: [], checkedAt: "" }, uncertainReason: null },
+      incognitoWorkerReady: true, incognitoWorkerDetail: "", torQualified: true, recentReceipts: [], unresolvedOperations: 0,
+    },
+  });
+  assert.equal(orbioFunded.isReady, true);
+  assert.equal(orbioFunded.actionLabel, "Configure");
+  assert.equal(orbioFunded.creditsText, "$42.50");
+  // Connected Orbio with $0.00 balance flips orange + Fund button
+  const orbioEmpty = evaluateCloudProviderState("orbio_gateway", {
+    ...base,
+    orbio: {
+      connection: { state: "connected", allowedInCurrentProfile: true, profileNotice: null, clientId: "c", grantedScopes: [], expiresAtUnix: null, keyInfo: { balanceUsd: 0, usageUsd: 0, limitUsd: null, appFeeBps: null, label: null, scopes: [], checkedAt: "" }, uncertainReason: null },
+      incognitoWorkerReady: true, incognitoWorkerDetail: "", torQualified: true, recentReceipts: [], unresolvedOperations: 0,
+    },
+  });
+  assert.equal(orbioEmpty.isReady, false);
+  assert.equal(orbioEmpty.actionLabel, "Fund");
+  assert.equal(orbioEmpty.creditsText, "$0.00");
+  // Venice key mode with DIEM credits shows green dot + DIEM credits; 0 credits shows orange + Top up
+  const veniceReady = evaluateCloudProviderState("venice", {
+    ...base,
+    credentialsStatus: { hasNearKey: false, hasVeniceKey: true, nearSidecarAvailable: true, nearSidecarPath: null, senderSidecarAvailable: true, torSocksAvailable: true, activeLocalServerUrl: null },
+    veniceCredit: { apiKeyUsd: 5, apiKeyDiem: 2.5, apiKeyCanSpend: true, walletCreditUsd: null, walletCreditStop: null, walletBaseUsdcMicro: null, topUpLeastMicroUsd: null, viaTor: true },
+  });
+  assert.equal(veniceReady.isReady, true);
+  assert.equal(veniceReady.creditsText, "2.50 DIEM · $5.00");
+  const veniceEmpty = evaluateCloudProviderState("venice", {
+    ...base,
+    credentialsStatus: { hasNearKey: false, hasVeniceKey: true, nearSidecarAvailable: true, nearSidecarPath: null, senderSidecarAvailable: true, torSocksAvailable: true, activeLocalServerUrl: null },
+    veniceCredit: { apiKeyUsd: 0, apiKeyDiem: 0, apiKeyCanSpend: true, walletCreditUsd: null, walletCreditStop: null, walletBaseUsdcMicro: null, topUpLeastMicroUsd: null, viaTor: true },
+  });
+  assert.equal(veniceEmpty.isReady, false);
+  assert.equal(veniceEmpty.actionLabel, "Top up");
 });

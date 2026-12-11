@@ -125,15 +125,49 @@ public struct CloakNavigationState: Equatable, Sendable {
     }
 
     public mutating func navigate(to destination: CloakSphere, returnTo: CloakReturnLink? = nil) {
+        let enteringChat = destination == .chat && sphere != .chat
         sphere = destination
         returnLink = returnTo
+        if enteringChat { chatDrawerOpen = true }
+    }
+
+    public mutating func openChat(returnTo: CloakReturnLink? = nil) {
+        sphere = .chat
+        returnLink = returnTo
+        chatDrawerOpen = true
+    }
+
+    /// Handles clicking the Chat rail item.
+    /// - Navigating into Chat from another sphere always opens the thread drawer.
+    /// - Double-clicking Chat while already in Chat toggles the thread drawer (same as the sidebar icon).
+    /// - Double-clicking Chat from another sphere switches into Chat and keeps the thread drawer open.
+    public mutating func handleChatRailClick(isDoubleClick: Bool, enteredChatOnFirstClick: inout Bool) {
+        if isDoubleClick {
+            if enteredChatOnFirstClick {
+                enteredChatOnFirstClick = false
+                sphere = .chat
+                chatDrawerOpen = true
+            } else {
+                sphere = .chat
+                chatDrawerOpen.toggle()
+            }
+            return
+        }
+        if sphere != .chat {
+            enteredChatOnFirstClick = true
+            navigate(to: .chat)
+        } else {
+            enteredChatOnFirstClick = false
+        }
     }
 
     @discardableResult
     public mutating func followReturnLink() -> CloakReturnLink? {
         guard let link = returnLink else { return nil }
+        let enteringChat = link.sphere == .chat && sphere != .chat
         returnLink = nil
         sphere = link.sphere
+        if enteringChat { chatDrawerOpen = true }
         return link
     }
 
@@ -147,6 +181,7 @@ public struct CloakNavigationState: Equatable, Sendable {
         poppedOutConversationID = nil
         sphere = .chat
         returnLink = nil
+        chatDrawerOpen = true
         return existing
     }
 
@@ -160,5 +195,20 @@ public struct CloakNavigationState: Equatable, Sendable {
 
     public mutating func toggleChatDrawer() {
         chatDrawerOpen.toggle()
+    }
+}
+
+/// Readiness & balance snapshot for a cloud provider entry in Chat's provider picker.
+public struct CloudProviderPickerState: Equatable, Sendable {
+    public let isReady: Bool
+    public let actionLabel: String
+    public let creditsText: String
+    public let detail: String
+
+    public init(isReady: Bool, actionLabel: String, creditsText: String, detail: String) {
+        self.isReady = isReady
+        self.actionLabel = actionLabel
+        self.creditsText = creditsText
+        self.detail = detail
     }
 }

@@ -176,10 +176,49 @@ struct WindowNavigationTests {
         #expect(returned == threadA)
         #expect(state.poppedOutConversationID == nil)
         #expect(state.sphere == .chat)
+        #expect(state.chatDrawerOpen)
         state.popOutConversation(threadB)
         let closedActive = state.handleDeletedConversation(threadB)
         #expect(closedActive)
         #expect(state.poppedOutConversationID == nil)
+    }
+    @Test("Chat always opens with thread view visible and double-clicking Chat rail toggles threads")
+    func chatAlwaysOpensThreadsAndDoubleClickToggles() {
+        var state = CloakNavigationState()
+        var enteredOnClick1 = false
+        #expect(state.sphere == .chat && state.chatDrawerOpen)
+        // Double-clicking Chat while already on Chat toggles thread drawer closed, then back open.
+        state.handleChatRailClick(isDoubleClick: false, enteredChatOnFirstClick: &enteredOnClick1)
+        #expect(state.chatDrawerOpen)
+        state.handleChatRailClick(isDoubleClick: true, enteredChatOnFirstClick: &enteredOnClick1)
+        #expect(!state.chatDrawerOpen)
+        state.handleChatRailClick(isDoubleClick: false, enteredChatOnFirstClick: &enteredOnClick1)
+        state.handleChatRailClick(isDoubleClick: true, enteredChatOnFirstClick: &enteredOnClick1)
+        #expect(state.chatDrawerOpen)
+        // Collapse drawer, leave Chat, and return — Chat must ALWAYS re-open with threads visible.
+        state.toggleChatDrawer()
+        #expect(!state.chatDrawerOpen)
+        state.navigate(to: .local)
+        state.navigate(to: .chat)
+        #expect(state.sphere == .chat && state.chatDrawerOpen)
+        // Collapse drawer, leave Chat, and double-click Chat rail — must enter Chat with threads OPEN (never immediately collapse).
+        state.toggleChatDrawer()
+        #expect(!state.chatDrawerOpen)
+        state.navigate(to: .cloudAndCredits)
+        state.handleChatRailClick(isDoubleClick: false, enteredChatOnFirstClick: &enteredOnClick1)
+        #expect(state.sphere == .chat && state.chatDrawerOpen && enteredOnClick1)
+        state.handleChatRailClick(isDoubleClick: true, enteredChatOnFirstClick: &enteredOnClick1)
+        #expect(state.sphere == .chat && state.chatDrawerOpen && !enteredOnClick1)
+        // Explicit openChat() always reveals the thread drawer even if already on Chat with drawer hidden.
+        state.toggleChatDrawer()
+        #expect(!state.chatDrawerOpen)
+        state.openChat()
+        #expect(state.sphere == .chat && state.chatDrawerOpen)
+        // Return link back to Chat also opens thread drawer.
+        state.toggleChatDrawer()
+        state.navigate(to: .cloudAndCredits, returnTo: CloakReturnLink(sphere: .chat, label: "Chat"))
+        _ = state.followReturnLink()
+        #expect(state.sphere == .chat && state.chatDrawerOpen)
     }
     @Test("NetworkTrafficMonitor parses nettop rows and flags Local Only and Tor Only leaks")
     func networkTelemetryParsesNettopAndDetectsLeaks() {

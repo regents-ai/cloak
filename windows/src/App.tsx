@@ -34,9 +34,8 @@ type BrowserPreviewKind = null | "quickbar" | "tripwire" | "permission" | "comma
 type ActiveOverlay = null | { kind: "preview"; preview: Exclude<BrowserPreviewKind, null> } | { kind: "tour" } | { kind: "bugReport" };
 type ThemePref = "system" | "light" | "dark";
 interface TabReqs { apps: { tab: AppsViewTab; seq: number } | null; local: { page: LocalPage; seq: number } | null; cloud: { tab: CloudProviderTab; seq: number } | null; localWork: { tab: LocalWorkTab; seq: number } | null; settings: { tab: SettingsTab; seq: number } | null; }
-const DRAWER_KEY = "sh.regents.cloak.chatDrawerOpen", THEME_KEY = "sh.regents.cloak.theme";
+const THEME_KEY = "sh.regents.cloak.theme";
 const SPHERE_ICONS: Record<CloakSphere, typeof MessageSquare> = { chat: MessageSquare, local: Laptop, cloud: Cloud, apps: Cable, privateFunds: Lock, localWork: Briefcase, settings: Settings };
-const readSavedChatDrawer = () => { try { const r = window.localStorage.getItem(DRAWER_KEY); return r === null ? true : r === "true"; } catch { return true; } };
 const readSavedTheme = (): ThemePref => { try { const r = window.localStorage.getItem(THEME_KEY); return r === "dark" || r === "light" || r === "system" ? r : "system"; } catch { return "system"; } };
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
@@ -55,10 +54,10 @@ export function App() {
   return <AppErrorBoundary><Suspense fallback={null}><Win /></Suspense></AppErrorBoundary>;
 }
 
-const RailButton = ({ label, fullTitle, shortcutHint, icon: Icon, active, badgeCount = 0, badgeTone = "ok", onClick }: {
-  label: string; fullTitle: string; shortcutHint: string; icon: typeof MessageSquare; active: boolean; badgeCount?: number; badgeTone?: "ok" | "warn"; onClick: () => void;
+const RailButton = ({ label, fullTitle, shortcutHint, tooltipExtra, icon: Icon, active, badgeCount = 0, badgeTone = "ok", onClick, onDoubleClick }: {
+  label: string; fullTitle: string; shortcutHint: string; tooltipExtra?: string; icon: typeof MessageSquare; active: boolean; badgeCount?: number; badgeTone?: "ok" | "warn"; onClick: () => void; onDoubleClick?: () => void;
 }) => (
-  <button type="button" aria-label={fullTitle} aria-current={active ? "page" : undefined} title={`${fullTitle} (${shortcutHint})`} onClick={onClick}
+  <button type="button" aria-label={fullTitle} aria-current={active ? "page" : undefined} title={`${fullTitle} (${shortcutHint})${tooltipExtra ?? ""}`} onClick={onClick} onDoubleClick={onDoubleClick}
     className={`group relative flex w-full flex-col items-center justify-center gap-0.5 rounded-[10px] py-[7px] px-1 border cursor-pointer active:scale-[0.95] ${active ? "bg-active border-strong text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)]" : "bg-transparent border-transparent text-sec hover:bg-hover hover:text-ink"}`}>
     <span aria-hidden="true" className={`absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[2.5px] rounded-full bg-cta transition-[transform,opacity] duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform ${active ? "scale-y-100 opacity-100" : "scale-y-0 opacity-0"}`} />
     <span className="relative inline-flex h-[22px] w-[26px] items-center justify-center"><Icon aria-hidden="true" className={`h-[17px] w-[17px] transition-transform duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform group-hover:scale-[1.06] ${active ? "text-ink" : "text-sec group-hover:text-ink"}`} strokeWidth={active ? 2 : 1.75} />{badgeCount > 0 && <span aria-hidden="true" className={`absolute -top-1 -right-2 min-w-[14px] rounded-full px-1.5 text-[9px] font-bold leading-[14px] tabular-nums text-center text-cta-text ${badgeTone === "warn" ? "bg-warn" : "bg-ok"}`}>{badgeCount > 99 ? "99+" : badgeCount}</span>}</span>
@@ -68,11 +67,14 @@ const RailButton = ({ label, fullTitle, shortcutHint, icon: Icon, active, badgeC
 
 function MainShell() {
   const [isNarrowViewport, setIsNarrowViewport] = useState(() => typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 767px)").matches));
-  const [sphere, setSphere] = useState<CloakSphere>("chat"), [returnLink, setReturnLink] = useState<ReturnLink | null>(null), [chatDrawerOpen, setChatDrawerOpen] = useState(() => (typeof window !== "undefined" && window.matchMedia?.("(max-width: 767px)").matches ? false : readSavedChatDrawer()));
+  const [sphere, setSphere] = useState<CloakSphere>("chat"), [returnLink, setReturnLink] = useState<ReturnLink | null>(null), [chatDrawerOpen, setChatDrawerOpen] = useState(() => !(typeof window !== "undefined" && window.matchMedia?.("(max-width: 767px)").matches));
+  const sphereRef = useRef<CloakSphere>(sphere);
+  sphereRef.current = sphere;
+  const enteredChatOnClickRef = useRef(false);
   useEffect(() => {
     const mq = typeof window !== "undefined" ? window.matchMedia?.("(max-width: 767px)") : null;
     if (!mq) return;
-    const onChange = (e: MediaQueryListEvent) => { setIsNarrowViewport(e.matches); setChatDrawerOpen(e.matches ? false : readSavedChatDrawer()); };
+    const onChange = (e: MediaQueryListEvent) => { setIsNarrowViewport(e.matches); setChatDrawerOpen(!e.matches); };
     mq.addEventListener?.("change", onChange);
     return () => mq.removeEventListener?.("change", onChange);
   }, []);
@@ -87,7 +89,9 @@ function MainShell() {
   const mainRef = useRef<HTMLElement | null>(null), toastTimerRef = useRef<number | null>(null), toastRafRef = useRef<number | null>(null), cloakStarts = useRef<Promise<unknown>>(Promise.resolve());
   const tourOfferedRef = useRef(false), lastComposeRef = useRef<{ text: string; at: number } | null>(null), lastNewChatRef = useRef<{ route: DoorRoute; at: number } | null>(null);
 
-  const navigateTo = useCallback((next: CloakSphere, opts?: { returnTo?: ReturnLink | null; localPage?: LocalPage; cloudTab?: CloudProviderTab; appsTab?: AppsViewTab; localWorkTab?: LocalWorkTab; settingsTab?: SettingsTab }) => {
+  const navigateTo = useCallback((next: CloakSphere, opts?: { returnTo?: ReturnLink | null; localPage?: LocalPage; cloudTab?: CloudProviderTab; appsTab?: AppsViewTab; localWorkTab?: LocalWorkTab; settingsTab?: SettingsTab; ensureChatDrawer?: boolean }) => {
+    const enteringChat = next === "chat" && sphereRef.current !== "chat";
+    if ((enteringChat || (next === "chat" && opts?.ensureChatDrawer)) && !isNarrowViewport) setChatDrawerOpen(true);
     setSphere(next); setReturnLink(opts?.returnTo ?? null);
     if (opts && (opts.localPage || opts.cloudTab || opts.appsTab || opts.localWorkTab || opts.settingsTab)) {
       setTabReqs((p) => ({
@@ -97,8 +101,8 @@ function MainShell() {
       }));
     }
     mainRef.current?.scrollTo({ top: 0 });
-  }, []);
-  const toggleChatDrawer = useCallback(() => { setChatDrawerOpen((prev) => { const next = !prev; if (!isNarrowViewport) { try { window.localStorage.setItem(DRAWER_KEY, String(next)); } catch { /* ignore */ } } return next; }); }, [isNarrowViewport]);
+  }, [isNarrowViewport]);
+  const toggleChatDrawer = useCallback(() => { setChatDrawerOpen((prev) => !prev); }, []);
   const announce = useCallback((msg: string) => {
     if (toastRafRef.current !== null) window.cancelAnimationFrame(toastRafRef.current);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -181,8 +185,8 @@ function MainShell() {
   const handlePreviewPermissionHud = () => runOrPreview(() => cloakIpc.previewPermissionHud(), "permission");
   const handleTripwireResolved = useCallback((d: TripwireDecision) => { setActiveOverlay(null); announce(`Tripwire decision: ${d}`); }, [announce]);
   const handlePermissionResolved = useCallback((d: ContextPermissionDecision) => { setActiveOverlay(null); announce(d.allowed ? `Permission allowed (${d.duration ?? "once"})` : "Permission denied"); }, [announce]);
-  const openChat = (route: ShortcutRoute | null) => { setChatRequest({ kind: "new", route }); navigateTo("chat"); };
-  const openCompose = (text: string, route?: DoorRoute) => { setChatRequest({ kind: "compose", text, ...(route ? { route } : {}) }); navigateTo("chat"); };
+  const openChat = (route: ShortcutRoute | null) => { setChatRequest({ kind: "new", route }); navigateTo("chat", { ensureChatDrawer: true }); };
+  const openCompose = (text: string, route?: DoorRoute) => { setChatRequest({ kind: "compose", text, ...(route ? { route } : {}) }); navigateTo("chat", { ensureChatDrawer: true }); };
   const goSettings = (from: CloakSphere, label = sphereFullTitle(from)) => navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere: from, label } });
   const openPhonePairing = useCallback(() => { navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere, label: sphereFullTitle(sphere) } }); setPhonePairRequestSeq((n) => n + 1); }, [navigateTo, sphere]);
 
@@ -266,7 +270,7 @@ function MainShell() {
     e.preventDefault();
     if (sc.kind === "settings") navigateTo("settings", { settingsTab: "preferences" });
     else if (sc.kind === "sphere") navigateTo(sc.sphere);
-    else if (sc.kind === "toggleChatDrawer") { if (sphere !== "chat") navigateTo("chat"); toggleChatDrawer(); }
+    else if (sc.kind === "toggleChatDrawer") { if (sphere !== "chat") { navigateTo("chat", { ensureChatDrawer: true }); } else { toggleChatDrawer(); } }
     else if (sc.kind === "tour") setActiveOverlay({ kind: "tour" });
     else if (sc.kind === "sealedVm") void handleToggleSealedVm();
     else { const blocked = sc.route && chatBlockedReason(sc.route, state.securityProfile); if (blocked) announce(blocked); else openChat(sc.route); }
@@ -286,7 +290,7 @@ function MainShell() {
       <aside aria-label="Primary navigation" className="flex w-[72px] shrink-0 flex-col items-center justify-between overflow-y-auto px-1.5 py-3 select-none bg-mica border-e border-hairline">
         <div className="flex w-full flex-col items-center gap-3">
           <div className="flex flex-col items-center gap-0.5 pt-0.5" title={`Regents Cloak v0.10.6 · ${platformLabel(state.platform)}`}><CloakTileLogo size={26} /></div>
-          <nav aria-label="Cloak sections" className="flex w-full flex-col gap-1">{OPERATIONAL_SPHERES.map((item) => <RailButton key={item.id} label={item.railLabel} fullTitle={item.fullTitle} shortcutHint={item.shortcutHint} icon={SPHERE_ICONS[item.id]} active={sphere === item.id} badgeCount={item.id === "apps" ? liveGrantCount : 0} badgeTone="ok" onClick={() => navigateTo(item.id)} />)}</nav>
+          <nav aria-label="Cloak sections" className="flex w-full flex-col gap-1">{OPERATIONAL_SPHERES.map((item) => <RailButton key={item.id} label={item.railLabel} fullTitle={item.fullTitle} shortcutHint={item.shortcutHint} tooltipExtra={item.id === "chat" ? " · Double-click to toggle threads" : undefined} icon={SPHERE_ICONS[item.id]} active={sphere === item.id} badgeCount={item.id === "apps" ? liveGrantCount : 0} badgeTone="ok" onClick={() => { if (item.id === "chat") { enteredChatOnClickRef.current = sphereRef.current !== "chat"; navigateTo("chat"); } else { enteredChatOnClickRef.current = false; navigateTo(item.id); } }} onDoubleClick={item.id === "chat" ? () => { if (enteredChatOnClickRef.current) { enteredChatOnClickRef.current = false; if (!isNarrowViewport) setChatDrawerOpen(true); } else { toggleChatDrawer(); } } : undefined} />)}</nav>
         </div>
         <div className="flex w-full flex-col items-center gap-2 pt-2">
           <button type="button" onClick={() => navigateTo("settings", { settingsTab: "preferences" })} aria-label={statusTooltip} title={statusTooltip} className="inline-flex items-center gap-1 rounded-full bg-subtle px-2 py-0.5 text-[9.5px] font-medium text-sec cursor-pointer transition-colors hover:bg-hover hover:text-ink"><span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${profileDotClass}`} /><span>{profileShortLabel}</span></button>
@@ -315,7 +319,7 @@ function MainShell() {
             {sphere === "settings" && <GeneralView state={state} phase3Status={phase3Status} requestedTab={tabReqs.settings} saveChatHistory={history.saving} historyBusy={history.busy} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onUpdateSettings={handleUpdateSettings} onUpdateRule={handleUpdateRule} onChangeSaveChatHistory={async (v: boolean) => { if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted"); }} onSelectProfile={handleSelectProfile} onSelectPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onOpenAppsFirewall={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "settings", label: "Settings" } })} onOpenQuickBar={handleOpenQuickBar} onPreviewTripwire={handlePreviewTripwire} onRestoreDefaults={async () => { await runState(() => cloakIpc.restoreDefaults(), "Settings restored"); await refreshRagFolders(); }} onOpenTour={() => setActiveOverlay({ kind: "tour" })} onAnnounce={announce} checkUpdates={checkUpdates} onUpdatesChecked={() => setCheckUpdates(false)} trustProofsRequestSeq={trustProofsRequestSeq} phonePairRequestSeq={phonePairRequestSeq} />}
             {sphere === "apps" && <AppsFirewallView state={state} tools={tools} apps={apps} activity={activity} grants={grants} requestedTab={tabReqs.apps} onRefreshAll={refreshAll} onGrantsChanged={refreshGrants} onApplyPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onUpdateRule={handleUpdateRule} onUpdateSpend={(patch: SpendPolicyPatch) => runState(() => cloakIpc.updateSpendPolicy(patch))} onSetPaused={(doorPaused: boolean) => handleUpdateSettings({ doorPaused }, doorPaused ? "Connected apps paused" : "Connected apps resumed")} onSetDefaultRoute={(route: DoorRoute, smartAutoFailover?: boolean) => runState(() => cloakIpc.setDefaultRoute(route, smartAutoFailover))} onPreviewTripwire={handlePreviewTripwire} onPreviewPermissionHud={handlePreviewPermissionHud} onOpenFunds={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "apps", label: "Connected Apps" } })} phase3Status={phase3Status} onStartCloak={handleStartCloak} onAnnounce={announce} />}
             {sphere === "local" && <LocalWorkspaceView state={state} localServers={localServers} folders={ragFolders} liveGrantCount={liveGrantCount} refreshServers={refreshLocalServers} refreshFolders={refreshRagFolders} requestedPage={tabReqs.local} onStateUpdated={setState} onUpdateSettings={handleUpdateSettings} onOpenInChat={openCompose} onOpenAppsTab={(tab: AppsViewTab) => navigateTo("apps", { appsTab: tab, returnTo: { sphere: "local", localPage: "overview", label: "Local" } })} onAnnounce={announce} />}
-            {sphere === "chat" && <ChatView history={history} state={state} localServers={localServers} ragFolders={ragFolders} credentialsStatus={credentialsStatus} phase3Status={phase3Status} drawerOpen={chatDrawerOpen} drawerOverlay={isNarrowViewport} onToggleDrawer={toggleChatDrawer} onRefreshState={refreshAll} onStateUpdated={setState} onRefreshLocalServers={refreshLocalServers} onUpdateRule={handleUpdateRule} onUpdateSettings={handleUpdateSettings} onOpenGeneral={() => goSettings("chat", "Chat")} onOpenConnectedApps={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLiveTraffic={() => navigateTo("apps", { appsTab: "activity", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLocalModels={() => navigateTo("local", { localPage: "models", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPhonePairing={openPhonePairing} onStartAgain={handleStartAgain} onStartCloak={handleStartCloak} onAnnounce={announce} openRequest={chatRequest} onOpenRequestHandled={() => setChatRequest(null)} />}
+            {sphere === "chat" && <ChatView history={history} state={state} localServers={localServers} ragFolders={ragFolders} credentialsStatus={credentialsStatus} phase3Status={phase3Status} drawerOpen={chatDrawerOpen} drawerOverlay={isNarrowViewport} onToggleDrawer={toggleChatDrawer} onRefreshState={refreshAll} onStateUpdated={setState} onRefreshLocalServers={refreshLocalServers} onUpdateRule={handleUpdateRule} onUpdateSettings={handleUpdateSettings} onOpenGeneral={() => goSettings("chat", "Chat")} onOpenConnectedApps={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLiveTraffic={() => navigateTo("apps", { appsTab: "activity", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLocalModels={() => navigateTo("local", { localPage: "models", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPrivateCloud={(tab?: CloudProviderTab) => navigateTo("cloud", { cloudTab: tab ?? "wallets", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPhonePairing={openPhonePairing} onStartAgain={handleStartAgain} onStartCloak={handleStartCloak} onAnnounce={announce} openRequest={chatRequest} onOpenRequestHandled={() => setChatRequest(null)} />}
             {sphere === "privateFunds" && <ShieldedWalletView platform={state.platform} secretBacking={state.secretBacking} termsAccepted={Boolean(state.anonFundsTermsAccepted)} termsAcceptedAt={state.anonFundsTermsAcceptedAt ?? null} onStateUpdated={setState} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "zkapi", returnTo: { sphere: "privateFunds", label: "Private Funds" } })} onStartTor={() => void handleStartAgain("tor")} onOpenGeneral={() => goSettings("privateFunds", "Private Funds")} onAnnounce={announce} />}
             {sphere === "localWork" && <LocalWorkView state={state} phase3Status={phase3Status} requestedTab={tabReqs.localWork} onOpenGeneral={() => goSettings("localWork", "Local Work")} onOpenFunds={() => navigateTo("privateFunds", { returnTo: { sphere: "localWork", label: "Local Work" } })} onOpenInChat={(text: string) => openCompose(text, "local")} onStartTor={() => { void handleStartAgain("tor"); }} onAnnounce={announce} />}
             {sphere === "cloud" && <PrivateCloudView state={state} chats={history.chats} phase3Status={phase3Status} requestedTab={tabReqs.cloud} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onCredentialsUpdated={setCredentialsStatus} onUpdateRule={handleUpdateRule} onSetVeniceAllTiers={(veniceAllTiers: boolean) => handleUpdateSettings({ veniceAllTiers })} onSetProofFreshness={(proofFreshness: AppSettingsPatch["proofFreshness"]) => handleUpdateSettings({ proofFreshness })} onOpenGeneral={() => goSettings("cloud", "Cloud AI")} onOpenSecretsBroker={() => navigateTo("local", { localPage: "secretsBroker", returnTo: { sphere: "cloud", label: "Cloud AI" } })} onOpenChat={(chatId: string) => { history.select(chatId); navigateTo("chat"); }} onAnnounce={announce} />}

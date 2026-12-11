@@ -57,8 +57,8 @@ struct RegentsCloakApp: App {
                         }
                     }.keyboardShortcut("[")
                     Button("Toggle Chat Sidebar") {
-                        if app.mainSelection.sphere != .chat { app.showMain(sphere: .chat) }
-                        app.mainSelection.toggleChatDrawer()
+                        if app.mainSelection.sphere != .chat { app.showChat() }
+                        else { app.mainSelection.toggleChatDrawer() }
                     }.keyboardShortcut("s", modifiers: [.command, .option])
                     Button(app.mainSelection.poppedOutConversationID != nil ? "Return Conversation to Main Window" : "Open Conversation in New Window") {
                         if app.mainSelection.poppedOutConversationID != nil {

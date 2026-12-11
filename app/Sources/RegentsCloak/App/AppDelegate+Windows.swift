@@ -4,19 +4,26 @@ import CloakControl
 
 /// Routing all app destinations cleanly into the Main Window, Settings (⌘,), and Pop-Out Chat.
 extension AppDelegate {
-    func showMainWindow() { mainWindow.show() }
-    func showMain(sphere: CloakSphere, returnTo: CloakReturnLink? = nil) { mainSelection.navigate(to: sphere, returnTo: returnTo); mainWindow.show() }
+    func showMainWindow() {
+        if !mainWindow.isVisible && mainSelection.sphere == .chat { mainSelection.chatDrawerOpen = true }
+        mainWindow.show()
+    }
+    func showMain(sphere: CloakSphere, returnTo: CloakReturnLink? = nil) {
+        if sphere == .chat && (!mainWindow.isVisible || mainSelection.sphere != .chat) { mainSelection.openChat(returnTo: returnTo) }
+        else { mainSelection.navigate(to: sphere, returnTo: returnTo) }
+        mainWindow.show()
+    }
     func openNewChat(mode: Chat.Kind?) {
         if let mode {
             let resolved: Chat.Kind = conversations.isModeAllowed(mode) ? mode : .llama
             if conversations.isOpen { conversations.selectMode(resolved) } else { conversations.kind = resolved }
         } else { conversations.newConversation(choosingModel: true) }
-        showMain(sphere: .chat); menuBarIndicator.hasUnreadAnswer = false; publishWidgetSnapshot()
+        mainSelection.openChat(); mainWindow.show(); menuBarIndicator.hasUnreadAnswer = false; publishWidgetSnapshot()
     }
     func showChat() {
         menuBarIndicator.hasUnreadAnswer = false
         if let popped = mainSelection.poppedOutConversationID, conversations.selection == popped, popoutChat.isVisible { popoutChat.show() }
-        else { showMain(sphere: .chat) }
+        else { mainSelection.openChat(); mainWindow.show() }
     }
     func popOutConversation(_ id: UUID) { conversations.show(id); mainSelection.nav.popOutConversation(id); popoutChat.show() }
     func focusPoppedOutConversation() { guard let id = mainSelection.poppedOutConversationID else { showChat(); return }; conversations.show(id); popoutChat.show() }
