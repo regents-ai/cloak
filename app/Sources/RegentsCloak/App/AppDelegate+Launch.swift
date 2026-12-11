@@ -322,11 +322,12 @@ extension AppDelegate {
 
     private func noticeFinishedDownloads() {
         Task { [unowned self] in
-            var previous = downloads.map(\.state)
-            for await states in Observations({ self.downloads.map(\.state) }) {
-                for (download, old) in zip(downloads, previous) where old != download.state {
+            var previous = downloads.map { ($0.state, $0.isReplacing) }
+            for await states in Observations({ self.downloads.map { ($0.state, $0.isReplacing) } }) {
+                for (download, (old, wasReplacing)) in zip(downloads, previous) where old != download.state {
                     let name = download.model.name
-                    if download.state != .installed {
+                    // Cancel also restores .installed, but only a completed swap verifies the replacement.
+                    if download.state != .installed || (wasReplacing && download.verification != .verified) {
                         menuBarIndicator.finishedModels.remove(name)
                         continue
                     }

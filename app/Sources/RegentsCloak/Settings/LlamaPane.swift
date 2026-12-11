@@ -24,8 +24,8 @@ struct LlamaPane: View {
     @State private var lastScannedAt: Date?
     @State private var showMoreModels = false
     @State private var ggufBadges: [String: [String]] = [:]
-    @State private var updatesByModel: [String: ModelUpdateInfo] = [:]
-    @State private var checkingUpdates = false
+    @State private var updatesByModel: [String: PublisherChange] = [:]
+    @State private var updateCheck: Task<Void, Never>?
     @State private var updateCheckState: UpdateCheckState = .idle
     @State private var refreshingList = false
     @State private var listRefreshState: ListRefreshState = .idle
@@ -90,10 +90,11 @@ struct LlamaPane: View {
                 }
             }
             let pinnedSet = Set(settings.pinnedLocalModels)
-            let installedModels = chatDownloads.filter { $0.state == .installed }
-            let availableModels = Self.ranked(chatDownloads.filter { $0.state != .installed }, prioritizeFeatured: true)
-            let effCheckingUpdates = preview?.checkingUpdates ?? checkingUpdates
-            let effUpdateState = preview?.updateState ?? updateCheckState
+            let installedModels = chatDownloads.filter { $0.state == .installed || ($0.isReplacing && $0.verification != nil) }
+            let installedIDs = Set(installedModels.map(\.model.name))
+            let availableModels = Self.ranked(chatDownloads.filter { !installedIDs.contains($0.model.name) }, prioritizeFeatured: true)
+            let effCheckingUpdates = preview?.checkingUpdates ?? (updateCheck != nil)
+            let effUpdateState = preview?.updateState ?? publisherState(for: installedModels)
             let effRefreshingList = preview?.refreshingList ?? refreshingList
             let effListRefreshState = preview?.listRefreshState ?? listRefreshState
             let effNewIDs = preview?.newModelIDs ?? newlyAddedModelIDs
@@ -125,22 +126,22 @@ struct LlamaPane: View {
                     } else if effUpdateState == .upToDate {
                         HStack(spacing: 3) {
                             Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(.green)
-                            Text("You're up to date").font(.caption).foregroundStyle(.secondary)
+                            Text("No changes reported").font(.caption).foregroundStyle(.secondary)
                         }
                     } else if case .updatesAvailable(let count) = effUpdateState {
                         HStack(spacing: 3) {
-                            Image(systemName: "arrow.down.circle.fill").font(.caption2).foregroundStyle(.orange)
-                            Text(count == 1 ? "Updates available" : "Updates available (\(count))").font(.caption.weight(.medium)).foregroundStyle(.orange)
+                            Image(systemName: "info.circle").font(.caption2)
+                            Text("Publisher changes (\(count))").font(.caption.weight(.medium))
                         }
                     } else if case .failed(let msg) = effUpdateState {
                         Text("Check failed").font(.caption).foregroundStyle(.orange).tip(msg)
                     }
                     Text(currentVersion).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                         .tip("Cloak \(currentVersion)\(matrixResolution.map { " · Catalog \($0.matrixRevision)" } ?? "")")
-                    if settings.securityProfile != .localOnly {
+                    if settings.securityProfile == .privateCloud {
                         Button("Check Updates") { checkModelUpdates(manual: true) }
                             .buttonStyle(.borderless).font(.caption).disabled(effCheckingUpdates || settings.offlineSessionEnforced)
-                            .tip(settings.offlineSessionEnforced ? "Paused while Strict Offline Session is on." : "Check Hugging Face for newer weights for your installed models.")
+                            .tip(settings.offlineSessionEnforced ? "Paused while Strict Offline Session is on." : "Compare the publisher’s files on Hugging Face with the versions in this Cloak release.")
                     }
                 }
             }
@@ -226,6 +227,10 @@ struct LlamaPane: View {
         }
         .onAppear { refresh(); refreshMatrix(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides(); if settings.securityProfile == .privateCloud && !settings.offlineSessionEnforced { checkModelUpdates(manual: false) } }
         .onReturn { refresh(); refreshMatrix(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides() }
+        .onDisappear { clearPublisherCheck() }
+        .onChange(of: settings.securityProfile == .privateCloud && !settings.offlineSessionEnforced) { _, allowed in
+            if !allowed { clearPublisherCheck() }
+        }
         .onChange(of: downloads.map(\.state)) { refresh(); inspectInstalledGGUFs() }
         .onChange(of: Launch.supervisor.runtimePacks.state(for: .vmlx).isBusy) { _, busy in if busy { trackedVmlxDownload = true } }
     }
@@ -510,25 +515,36 @@ struct LlamaPane: View {
             AppDelegate.current?.openNewChat(mode: .llama)
         }, choose: selectModel)
     }
+    private func publisherState(for installed: [ModelDownload]) -> UpdateCheckState {
+        guard !installed.isEmpty, settings.securityProfile == .privateCloud, !settings.offlineSessionEnforced else { return .idle }
+        let count = installed.count { updatesByModel[$0.model.name] != nil }
+        return count == 0 ? updateCheckState : .updatesAvailable(count)
+    }
+    private func clearPublisherCheck() {
+        updateCheck?.cancel()
+        updateCheck = nil
+        updatesByModel = [:]
+        updateCheckState = .idle
+    }
     private func checkModelUpdates(manual: Bool) {
-        guard settings.securityProfile != .localOnly, !settings.offlineSessionEnforced, !checkingUpdates else { return }
-        if settings.securityProfile == .anonCloud { updateCheckState = .failed("Model update checks pause in Anon-only mode."); return }
+        guard settings.securityProfile == .privateCloud, !settings.offlineSessionEnforced, updateCheck == nil else { return }
         let profile = settings.securityProfile.rawValue, modelsDir = Launch.layout.support.appending(path: "models").path, started = ContinuousClock.now
-        checkingUpdates = true
-        Task.detached(priority: .utility) {
-            let outcome: Result<[ModelUpdateInfo], Error> = Result { try CloakFFI.checkModelUpdates(profile: profile, modelsDir: modelsDir) }
+        updatesByModel = [:]; updateCheckState = .idle
+        updateCheck = Task.detached(priority: .utility) {
+            let outcome = Result { try PublisherChange.group(CloakFFI.checkModelUpdates(profile: profile, modelsDir: modelsDir)) }
             if manual {
                 let elapsed = started.duration(to: .now)
                 if elapsed < .milliseconds(450) { try? await Task.sleep(for: .milliseconds(450) - elapsed) }
             }
             await MainActor.run {
+                if Task.isCancelled { return }
+                updateCheck = nil
+                guard settings.securityProfile.rawValue == profile, !settings.offlineSessionEnforced else { return }
                 switch outcome {
-                case .success(let list):
-                    let avail = Dictionary(uniqueKeysWithValues: list.filter(\.updateAvailable).map { ($0.modelId, $0) })
-                    updatesByModel = avail; updateCheckState = avail.isEmpty ? .upToDate : .updatesAvailable(avail.count)
+                case .success(let changes):
+                    updatesByModel = changes; updateCheckState = .upToDate
                 case .failure(let err): updateCheckState = .failed(err.localizedDescription)
                 }
-                checkingUpdates = false
             }
         }
     }

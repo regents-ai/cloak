@@ -1,4 +1,5 @@
 import CloakFFI
+import Darwin
 import Foundation
 import Network
 import Observation
@@ -11,6 +12,7 @@ public final class ModelDownload {
     public enum Stop: Sendable, Equatable { case paused, mismatch(String), failed(Problem) }
     public enum Problem: Sendable, Equatable { case network, status(Int), write, other(String) }
     public enum Block: Sendable, Equatable { case mac, disk(needed: Int, free: Int) }
+    public enum Verification: Sendable, Equatable { case verified, mismatch(Manifest.Model.File) }
 
     public private(set) var state: State {
         didSet {
@@ -20,6 +22,9 @@ public final class ModelDownload {
         }
     }
     public private(set) var bytesPerSecond: Double?
+    public private(set) var isReplacing = false
+    public private(set) var isVerifying = false
+    public private(set) var verification: Verification?
     public var secondsLeft: Double? { bytesPerSecond.flatMap { $0 > 0 ? Double(total - done) / $0 : nil } }
     private var inPlace: Set<String> = []; private var partial: [String: Int] = [:]; private var partialOnDisk: Set<String> = []; private var free: Int?
     public let model: Manifest.Model; public let rewords: Bool; public let fits: Bool; public let total: Int; public let hosts: [String]
@@ -27,7 +32,9 @@ public final class ModelDownload {
     @ObservationIgnored public var onWillStart: (@MainActor () -> Void)?
     @ObservationIgnored public var policyProvider: (@MainActor () -> (profileRaw: String, offlineSessionEnforced: Bool))?
     @ObservationIgnored var fetchOverride: (@MainActor (Manifest.Model.File) async throws -> Void)?
-    @ObservationIgnored private let files: [Manifest.Model.File]; @ObservationIgnored private let folder: URL
+    @ObservationIgnored private let files: [Manifest.Model.File]
+    private let installedFolder, stagingFolder: URL
+    private var folder: URL { isReplacing ? stagingFolder : installedFolder }
     @ObservationIgnored private let reuseRoots: [URL]
     private static let waits: [Duration] = [.seconds(2), .seconds(4), .seconds(8)]; private static let speedWindow = Duration.seconds(5)
     @ObservationIgnored private var work: Task<Void, Never>?; @ObservationIgnored private var watch: Task<Void, Never>?
@@ -41,8 +48,10 @@ public final class ModelDownload {
     public init(model: Manifest.Model, manifest: Manifest, layout: Layout) {
         self.model = model; rewords = model.name == manifest.model; fits = model.memory == 0 ? true : manifest.answerCheck(model, hardware: .current).1 == nil
         // Only committed views are candidates. Both source and copy must match the built-in pin.
-        reuseRoots = [layout.support.appending(path: "model-share/runtime-views")] + LocalWeightCacheReuse.defaultSearchRoots()
-        files = model.files; folder = layout.model(model); total = model.size
+        installedFolder = layout.model(model)
+        stagingFolder = layout.support.appending(path: "model-updates").appending(path: model.name)
+        reuseRoots = [installedFolder, layout.support.appending(path: "model-share/runtime-views")] + LocalWeightCacheReuse.defaultSearchRoots()
+        files = model.files; total = model.size
         hosts = files.compactMap { $0.url.host() }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
         state = .stopped(nil); let s = Self.scanFiles(files: files, folder: folder); inPlace = s.inPlace; partial = s.partial; partialOnDisk = s.partialOnDisk
         if inPlace.count == files.count { state = .installed }; refreshAsync()
@@ -52,17 +61,38 @@ public final class ModelDownload {
     public var done: Int { files.reduce(0) { $0 + (inPlace.contains($1.path) ? $1.size : min(partial[$1.path] ?? 0, $1.size)) } }
     public var hasPartials: Bool { !partialOnDisk.isEmpty || partial.values.contains { $0 > 0 } }
     public var isUnderWay: Bool { switch state { case .downloading, .waitingForNetwork, .retrying: true; case .installed, .stopped: false } }
+    public var sourceURL: URL? {
+        if state == .installed, case .mismatch(let file) = verification { return file.url }
+        return files.first { !inPlace.contains($0.path) }?.url ?? files.first?.url
+    }
     public func installedFilesMatchPins() async throws -> Bool {
-        for f in files { guard Checks.isInPlace(f, in: folder), try await Checks.sha256(folder.appending(path: f.path)) == f.sha256 else { return false } }; return true
+        let mismatch = try await firstMismatch(in: installedFolder)
+        try Task.checkCancellation()
+        if state == .installed { verification = mismatch.map(Verification.mismatch) ?? .verified }
+        return mismatch == nil
+    }
+    public func dismissVerification() { verification = nil }
+    private func firstMismatch(in directory: URL) async throws -> Manifest.Model.File? {
+        guard !files.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        for file in files {
+            try Task.checkCancellation()
+            guard Checks.isInPlace(file, in: directory),
+                  try await Checks.sha256(directory.appending(path: file.path)) == file.sha256 else { return file }
+        }
+        return nil
     }
     public var blocked: Block? {
         guard fits else { return .mac }
-        let rem = files.reduce(0) { $0 + (inPlace.contains($1.path) ? 0 : $1.size - min(partial[$1.path] ?? 0, $1.size)) }
+        let rem: Int
+        if state == .installed, case .mismatch = verification { rem = total }
+        else { rem = total - done }
         return free.flatMap { $0 < rem + Self.diskSpare ? .disk(needed: rem + Self.diskSpare, free: $0) : nil }
     }
 
     private func syncStateFromDisk() {
+        guard !isReplacing else { return }
         let next: State? = inPlace.count == files.count ? .installed : (state == .installed ? .stopped(nil) : nil)
+        if next != .installed { verification = nil }
         if let next, state != next { state = next }
     }
     public func refresh() { guard !isUnderWay else { return }; read(); syncStateFromDisk() }
@@ -104,7 +134,29 @@ public final class ModelDownload {
         }
     }
 
-    public func start() { guard case .stopped = state else { return }; refresh(); guard case .stopped = state, blocked == nil else { return }; onWillStart?(); begin() }
+    public func start() {
+        guard case .stopped = state else { return }
+        refresh()
+        guard case .stopped = state else { return }
+        // A new Cloak release may change the length or names of pinned files.
+        // Keep a previous install separate from the transfer, including on retry.
+        if !isReplacing, needsStaging {
+            isReplacing = true
+            read()
+        }
+        guard blocked == nil else { return }
+        onWillStart?(); begin()
+    }
+    private var needsStaging: Bool {
+        if !hasPartials {
+            return (try? FileManager.default.contentsOfDirectory(atPath: installedFolder.path).isEmpty) == false
+        }
+        // Resume a partially downloaded first install in place, unless doing
+        // that would overwrite a file from a previous version.
+        return files.contains {
+            !inPlace.contains($0.path) && FileManager.default.fileExists(atPath: installedFolder.appending(path: $0.path).path)
+        }
+    }
     public func pause() {
         guard isUnderWay else { return }
         let cancellingTaskID = activeTaskID
@@ -112,15 +164,20 @@ public final class ModelDownload {
         after { d in
             if let tid = cancellingTaskID { await d.waitForFFITaskStop(tid) }
             d.read()
-            if d.inPlace.count == d.files.count { d.state = .installed }
+            d.syncStateFromDisk()
         }
     }
     public func cancel() {
         guard state != .installed else { return }
-        let cancellingTaskID = activeTaskID
+        let cancellingTaskID = activeTaskID, discardReplacement = isReplacing
         work?.cancel(); state = .stopped(nil)
+        if discardReplacement { isReplacing = false; refresh() }
         after { d in
             if let tid = cancellingTaskID { await d.waitForFFITaskStop(tid) }
+            if discardReplacement {
+                try? FileManager.default.removeItem(at: d.stagingFolder)
+                return
+            }
             for f in d.files where !d.inPlace.contains(f.path) {
                 d.removePartial(f)
             }; d.read()
@@ -128,6 +185,8 @@ public final class ModelDownload {
     }
     public func remove() {
         precondition(!rewords, "the model that rewords is never removed")
+        if isReplacing { cancel(); return }
+        verification = nil
         let cancellingTaskID = activeTaskID
         work?.cancel(); state = .stopped(nil)
         after { d in
@@ -139,12 +198,11 @@ public final class ModelDownload {
         }
     }
     public func repair() {
-        let cancellingTaskID = activeTaskID
-        work?.cancel(); state = .stopped(nil)
-        after { d in
-            if let tid = cancellingTaskID { await d.waitForFFITaskStop(tid) }
-            try? FileManager.default.removeItem(at: d.folder); d.read(); if d.blocked == nil { d.state = .downloading; await d.download() }
-        }
+        guard !isUnderWay else { return }
+        isReplacing = FileManager.default.fileExists(atPath: installedFolder.path)
+        state = .stopped(nil)
+        read()
+        if blocked == nil { begin() }
     }
 
     private func begin() { state = .downloading; after { await $0.download() } }
@@ -211,7 +269,32 @@ public final class ModelDownload {
                 state = .stopped(.failed(.other(error.localizedDescription))); return
             }
         }
-        guard !Task.isCancelled else { return }; read(); state = .installed
+        guard !Task.isCancelled else { return }
+        if isReplacing {
+            watch?.cancel(); watch = nil
+            isVerifying = true
+            defer { isVerifying = false }
+            do {
+                let badFile = try await firstMismatch(in: stagingFolder)
+                try Task.checkCancellation()
+                if let badFile {
+                    try FileManager.default.removeItem(at: stagingFolder.appending(path: badFile.path))
+                    read(); state = .stopped(.mismatch(badFile.path)); return
+                }
+                // Swap whole directories in one filesystem operation. A failed
+                // exchange leaves the installed folder in its original location.
+                guard renamex_np(stagingFolder.path, installedFolder.path, UInt32(RENAME_SWAP)) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                isReplacing = false
+                verification = .verified
+                try? FileManager.default.removeItem(at: stagingFolder)
+            } catch {
+                guard !Task.isCancelled else { return }
+                read(); state = .stopped(.failed(.other(error.localizedDescription))); return
+            }
+        }
+        read(); state = .installed
     }
 
     func waitForWork() async { await work?.value }
@@ -230,6 +313,10 @@ public final class ModelDownload {
                 files: [FFile(path: file.path, remotePath: p.remotePath, sourceRepo: p.repo, sourceRevision: p.revision, sha256: file.sha256, size: UInt64(max(0, file.size)))],
                 baseUrl: p.baseURL, reuseRoots: reuseRoots.map(\.path),
                 securityProfile: pol?.profileRaw, offlineSessionEnforced: pol?.offlineSessionEnforced ?? false))
+        } catch let error as CloakFFIError where error.code == "policy_blocked" {
+            // A missing local file needs a user decision. Retrying the same
+            // request cannot change the current offline or privacy setting.
+            throw error
         } catch { throw Fault.problem(.other(error.localizedDescription)) }
         let tid = startRes.taskId
         activeTaskID = tid
