@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
@@ -205,7 +206,7 @@ pub async fn launch_confined_worker(cfg: WorkerLaunchConfig) -> Result<WorkerCli
 
     #[cfg(not(unix))]
     {
-        let _ = child.kill().await;
+        let _ = (child.kill().await, sbpl_profile_path);
         return Err(WorkerIpcError::SandboxUnavailable("Windows AppContainer worker IPC pending qualification".into()));
     }
 
@@ -267,6 +268,11 @@ impl WorkerClientHandle {
             .map_err(|e| WorkerIpcError::Protocol(e.to_string()))?;
         if n == 0 { return Err(WorkerIpcError::Protocol("worker closed IPC".into())); }
         serde_json::from_str(&resp_line).map_err(|e| WorkerIpcError::Protocol(e.to_string()))
+    }
+
+    #[cfg(not(unix))]
+    pub async fn send_request(&mut self, _req: &WorkerIpcRequest) -> Result<WorkerIpcResponse, WorkerIpcError> {
+        Err(WorkerIpcError::SandboxUnavailable("Windows AppContainer worker IPC pending qualification".into()))
     }
 
     /// Graceful stop with hard external kill fallback, guaranteed `<= 2s` even if worker hangs (`NET-02`).

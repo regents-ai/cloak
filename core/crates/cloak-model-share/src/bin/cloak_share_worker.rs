@@ -11,8 +11,11 @@ use std::process::ExitCode;
 
 use clap_free_args::Args;
 use cloak_model_share::sandbox::probe_worker_sandbox_posture;
+#[cfg(unix)]
 use cloak_model_share::transport::{RqbitTransport, TorrentSessionHandle, TransferMode};
+#[cfg(unix)]
 use cloak_model_share::worker_ipc::{WorkerIpcRequest, WorkerIpcResponse};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 mod clap_free_args {
@@ -213,7 +216,7 @@ async fn main() -> ExitCode {
     }
     #[cfg(not(unix))]
     {
-        let _ = (args, expected_nonce, posture);
+        let _ = (&args.ipc_socket, &args.job_id, &args.staging_dir, &args.seed_dir, expected_nonce, posture);
         ExitCode::FAILURE
     }
 }
