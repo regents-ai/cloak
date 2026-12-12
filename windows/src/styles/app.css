@@ -119,6 +119,11 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
   .cloak-toast[data-exiting="true"] { opacity: 0; transform: none; transition: opacity 140ms ease; }
 }
 .answer-text { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.answer-text, .answer-text :is(p,li,h1,h2,h3,h4,h5,h6,th,td) {
+  unicode-bidi: plaintext;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
 .answer-code, .answer-table, .answer-text .katex-display { contain: inline-size; }
 .answer-text > * + * { margin-top: .7em; }
 .answer-text :is(h1,h2,h3,h4,h5,h6) { font-weight: 600; line-height: 1.35; }
@@ -134,7 +139,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 .answer-code button:hover, .answer-code button:focus-visible, .answer-code button[data-copied] { opacity: 1; }
 .answer-table { overflow-x: auto; border: 1px solid var(--border-hairline); border-radius: 8px; }
 .answer-table table { min-width: 100%; border-collapse: collapse; }
-.answer-table :is(th,td) { padding: 6px 10px; text-align: start; overflow-wrap: normal; }
+.answer-table :is(th,td) { padding: 6px 10px; overflow-wrap: normal; }
 .answer-table th { font-weight: 600; background: var(--bg-card-subtle); }
 .answer-table tr + tr, .answer-table thead + tbody tr { border-top: 1px solid var(--border-hairline); }
 .answer-address { color: var(--text-muted); }
