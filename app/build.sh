@@ -215,6 +215,7 @@ if [ -n "$dev" ]; then
 	plutil -replace CFBundleURLTypes.0.CFBundleURLName -string "${dev_bundle_id}.action" "$app/Contents/Info.plist"
 	plutil -replace CFBundleURLTypes.0.CFBundleURLSchemes -json '["cloak-dev"]' "$app/Contents/Info.plist"
 else
+	plutil -insert RegentsBetaFeedURL -string "$(plutil -extract beta_update_feed raw app/release.json)" "$app/Contents/Info.plist"
 	plutil -insert SUFeedURL -string "$(plutil -extract update_feed raw app/release.json)" "$app/Contents/Info.plist"
 	plutil -insert SUPublicEDKey -string "$(plutil -extract update_key raw app/release.json)" "$app/Contents/Info.plist"
 	pq_key=$(plutil -extract pq_release_public_key raw app/release.json 2>/dev/null || true)

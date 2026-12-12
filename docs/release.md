@@ -1,10 +1,10 @@
 # Release plan & historical release log
 
 > **Current Release Status (`v0.10.8 Beta`, build `774` — `2026-12-11`):**
-> The live macOS release pipeline (`app/release.sh` -> `app/publish.sh`) ships **signed, Apple-notarized, and stapled slim `.dmg` builds (~95 MB)** on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), EdDSA-signed Sparkle 2 (`2.8.1`) `appcast.xml` with LZMA binary deltas, automatic `regents-ai/homebrew-tap` cask updates, and **5 SHA-256-pinned on-demand runtime packs** (`vmlx` ~22 MB, `linux_vm` ~134 MB, Apple-notarized `anon_funds_ppv2` ~91 MB, Apple-notarized `anon_funds_zcash` ~6 MB, and Apple-notarized `orbio_incognito` ~44 MB, with `scripts/verify_prod_exclusion.py` enforcing `0` dev/JS/Node/ZK artifacts in `Cloak.app`).
+> Build 774 shipped **signed, Apple-notarized, and stapled slim `.dmg` builds (~109 MB)** on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), EdDSA-signed Sparkle 2 (`2.8.1`) `appcast.xml` with LZMA binary deltas, automatic `regents-ai/homebrew-tap` cask updates, and **5 SHA-256-pinned on-demand runtime packs** (`vmlx` ~22 MB, `linux_vm` ~134 MB, Apple-notarized `anon_funds_ppv2` ~91 MB, Apple-notarized `anon_funds_zcash` ~6 MB, and Apple-notarized `orbio_incognito` ~44 MB, with `scripts/verify_prod_exclusion.py` enforcing `0` dev/JS/Node/ZK artifacts in `Cloak.app`).
 > - **Quality & safety gates active on `main`:** `scripts/check_budgets.py` (`<= 292,000` total / `<= 249,000` prod LOC), `scripts/bench_memory.py --smoke` (`13/13 [OK]`, enforcing `2048 MiB` Sealed VM boot RAM / `512 MiB` idle balloon floor live-verified on Apple Silicon & Windows Hyper-V), `./formal/check.sh --require-prover` (**44 Everystate TLA+ models / 205 configs + 6 OpenShell Z3 checks + 13 Lean 4 `CloakPPv2` theorems**), `scripts/check_release_readiness.py` (enforcing `CHANGELOG.md`, `app/release-notes.md`, and repo docs/formal count freshness), and full downloaded-DMG post-release verification.
-> - **Cross-platform track:** Shared Rust core + Tauri v2 desktop shells (`windows/`), Windows Hyper-V `amd64` guest (`windows-0.10.7-beta.1`), and Linux `.deb`/`.rpm`/`.AppImage` (`linux-0.10.7-beta.1`, `glibc <= 2.39`) ship in lockstep with macOS; Windows & Linux prereleases publish as `--prerelease --latest=false` (`windows-<ver>-beta.N`, `linux-<ver>-beta.N`) without displacing macOS `Latest`.
-> - **Still pending:** Independent third-party security audit, live funded Sepolia/Base dry runs & physical USB Ledger/Trezor checks for Cloak Private Funds, running `app/scripts/setup-pq-release-key.sh` on the release Mac to provision `pq_release_public_key` into `app/release.json` (which immediately activates fail-closed `release.sh`/`publish.sh` ML-DSA-65 co-signing, zero-flag `cloak verify-release`, and Sparkle 2.8.1 3-stage pre-download/pre-install enforcement in `Updates.swift`), and a future Rust FIPS 204 `ml-dsa` verifier crate for Windows/Linux releases (not SLH-DSA). See [CHANGELOG.md](../CHANGELOG.md) for `v0.6.x–v0.10.8` release notes; the sections below preserve the original November 2026 Stage 1–3 release skeleton and early preview evidence.
+> - **Cross-platform track:** Shared Rust core + Tauri v2 desktop shells (`windows/`), Windows Hyper-V `amd64` guest (`windows-0.10.7-beta.1`), and Linux `.deb`/`.rpm`/`.AppImage` (`linux-0.10.7-beta.1`, `glibc <= 2.39`) follow macOS; Windows & Linux prereleases publish as `--prerelease --latest=false` (`windows-<ver>-beta.N`, `linux-<ver>-beta.N`) without displacing macOS `Latest`.
+> - **Still pending:** Independent third-party security audit, live funded Sepolia/Base dry runs & physical USB Ledger/Trezor checks for Cloak Private Funds, and a future Rust FIPS 204 `ml-dsa` verifier crate for Windows/Linux releases (not SLH-DSA). See [CHANGELOG.md](../CHANGELOG.md) for `v0.6.x–v0.10.8` release notes; the sections below preserve the original November 2026 Stage 1–3 release skeleton and early preview evidence.
 
 ## Mandatory Release Gates: Changelog & Changelog-Driven Docs Audit (All Platforms)
 
@@ -362,9 +362,9 @@ Maintainer signing notes, 18 November:
   `Dw2edhocMd1y+8c+Q5Lm0kG15miKI4TX+zj7tYuomjk=`. The private half is
   backed up in a password manager; the temporary file used for the copy
   was deleted.
-- Hosting: this repository, `regents-ai/cloak`, once it is public. The
-  feed is published directly alongside each tagged release at
-  `https://github.com/regents-ai/cloak/releases/latest/download/appcast.xml`.
+- Stable uses `https://github.com/regents-ai/cloak/releases/latest/download/appcast.xml`.
+- Beta uses `https://raw.githubusercontent.com/regents-ai/cloak/main/app/beta-appcast.xml` beginning with the first build that supports separate feeds.
+- Both channels require Developer ID signatures, Apple notarization and stapled tickets for the app and the disk image. Sparkle signs updates with EdDSA. The optional ML-DSA-65 signature covers the checksum files. It is required only when `pq_release_public_key` is configured.
 
 Maintainer release notes, 19 November (initial signed build):
 
@@ -379,10 +379,10 @@ Maintainer release notes, 19 November (initial signed build):
 Then each release, by the chief alone, on this Mac:
 
 1. Raise `release` in `app/release.json` (and `windows/src-tauri/tauri.conf.json` for synchronized desktop cuts), update `CHANGELOG.md` with the complete `## v<VERSION> (Beta) — YYYY-MM-DD` section, audit and update all affected `cloak` docs (`README.md`, `AGENTS.md`, `CLAUDE.md`, `docs/*`, `formal/*`), write concise release notes in `app/release-notes.md` (1–3 plain-English bullets, ≤ 120 chars each and ≤ 360 chars total, no links or implementation jargon — enforced by `scripts/check_release_readiness.py` inside `app/release.sh`), verify `python3 scripts/check_release_readiness.py --platform macos --audit-checklist`, and commit.
-2. Run `app/release.sh`, from a clean tree. It runs `scripts/check_release_readiness.py --platform macos`, builds the app with `app/build.sh` and the Developer ID, enforces `verify_prod_exclusion.py` and all 4 required runtime packs, notarizes and staples the app and DMG, verifies Gatekeeper, and builds Sparkle's `appcast.xml` + LZMA binary deltas in `app/build/release/`.
-3. Run `app/publish.sh` (publishes the GitHub Release, verifies `appcast.xml`, and auto-updates `regents-ai/homebrew-tap`), then sync `regents` (`platform/lib/regents_web/cloak.ex`, `platform/priv/public/changelog.json`, `platform/lib/regents_web/public_documents.ex`, and any `/docs/cloak/**/*.md` pages impacted by the changelog) and verify with `python3 scripts/check_release_readiness.py --regents-dir <path-to-regents>`.
-4. Check from a Mac with the previous release that it finds the update,
-   takes it, and opens Paused.
+2. For a beta, run `app/release.sh --beta` in the clean checkout that was reviewed and pushed to main. This signs and notarizes the app and DMG, checks Gatekeeper and prepares a signed Sparkle update on the beta channel. Running without `--beta` prepares a Stable release and requires separate approval.
+3. Run `app/publish.sh` from the same commit. A beta is a GitHub prerelease. Publication leaves Latest, the Stable feed and Homebrew unchanged. The script verifies the uploaded feed before copying it to `app/beta-appcast.xml`.
+4. Download the tagged DMG. Compare its SHA-256 with the release, verify the Developer ID signature and stapled ticket on the disk image and enclosed app, then check both with Gatekeeper. Verify the beta entry, signed enclosure and versioned URLs before committing and pushing only the updated beta feed. Check that the public beta feed matches it and that Stable still points to the previous release.
+5. Users on 0.10.8 or earlier install the first signed prerelease manually, then select **Settings → General → Update Channel → Beta**. Verify the next update from a beta installation. Switching back to Stable keeps the installed version until a newer Stable release is available. Keep public download links and the changelog accurate for each channel.
 
 The drag-to-install window uses `app/install-window.tiff`, generated at
 standard and Retina resolutions by `app/art.sh`. During packaging,

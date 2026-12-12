@@ -433,7 +433,7 @@ private struct UpdatesSection: View {
     private func statusSubtitle(_ status: UpdateAvailability.Status, lastCheckedAt: Date?, now: Date) -> String {
         switch status {
         case .checking: return "Cloak \(updates.currentVersion)"
-        case .available: return "Installed: Cloak \(updates.currentVersion) · EdDSA & ML-DSA-65 signed"
+        case .available: return "Installed: Cloak \(updates.currentVersion) · \(AppSettings.standard.updateChannel.title) updates"
         case .paused: return "Switch Connections to All modes to check over HTTPS."
         case .devBuild: return "Cloak \(updates.currentVersion) · Release Cloak.app updates independently."
         case .error(let msg): return msg

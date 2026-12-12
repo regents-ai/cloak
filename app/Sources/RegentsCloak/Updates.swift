@@ -204,6 +204,10 @@ final class Updates: NSObject {
 
 extension Updates: @preconcurrency SPUUpdaterDelegate {
     func updaterMayCheck(forUpdates updater: SPUUpdater) -> Bool { updatesEnabled && profileAllowsClearnetUpdates }
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        channel == .beta ? Bundle.main.object(forInfoDictionaryKey: "RegentsBetaFeedURL") as? String : nil
+    }
+
     func allowedChannels(for updater: SPUUpdater) -> Set<String> { AppSettings.standard.updateChannel == .beta ? ["beta"] : [] }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
@@ -234,6 +238,10 @@ extension Updates: @preconcurrency SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) { availability.availableVersion = nil }
 
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate updateItem: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
+        // A check can finish after the user has changed channels.
+        guard acceptsCheckResult, updateItem.channel == (channel == .beta ? "beta" : nil) else {
+            throw CancellationError()
+        }
         try pqGate.validateEndpoint(for: updateItem)
     }
 

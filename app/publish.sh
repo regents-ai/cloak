@@ -4,8 +4,7 @@
 # produced the build. Attaches the signed/notarized disk images (versioned and
 # unversioned Regents-Cloak.dmg for /releases/latest/download/), the Sparkle
 # appcast.xml, SHA256SUMS.txt, and checksums.json atomically to the release
-# with no auto-commits to main, then updates Casks/regents-cloak.rb in
-# regents-ai/homebrew-tap.
+# with no auto-commits to main. Only stable releases update Homebrew.
 #
 # Needs `gh` signed in with write access to regents-ai/cloak and
 # regents-ai/homebrew-tap, and HEAD already pushed to origin/main.
@@ -15,7 +14,17 @@ cd "$(dirname "$0")/.."
 repo=regents-ai/cloak
 out=app/build/release
 tag=$(cat "$out/tag")
-commit=$(git rev-parse HEAD)
+commit=$(cat "$out/commit")
+channel=$(cat "$out/channel")
+if [ "$commit" != "$(git rev-parse HEAD)" ] || [ -n "$(git status --porcelain)" ]; then
+	echo "Publish from the clean checkout used to build $tag ($commit)." >&2
+	exit 1
+fi
+case "$channel" in
+beta) title="Beta" ;;
+stable) title="Stable" ;;
+*) echo "Unknown build channel: $channel" >&2; exit 1 ;;
+esac
 # The tag is <release>-<build>, and the build is a number with no hyphen.
 release=${tag%-*}
 build=${tag##*-}
@@ -36,7 +45,7 @@ notes_out="$out/release-notes-with-checksums.md"
 
 ## Checksums & Verification
 
-Compare these checksums against \`regents.sh/cloak/install\` and Cloak's **Settings → Status** pane:
+Use the checksums for this exact build and compare the installed app in **Settings → Status**.
 
 - **DMG (\`Regents-Cloak-$tag.dmg\` / \`Regents-Cloak.dmg\`) SHA-256:**
   \`$dmg_sha256\`
@@ -49,20 +58,27 @@ Verify independently using macOS built-in tools in Terminal:
 \`\`\`sh
 # 1. Verify downloaded DMG before opening
 shasum -a 256 ~/Downloads/Regents-Cloak-$tag.dmg
+codesign --verify --strict --verbose=2 ~/Downloads/Regents-Cloak-$tag.dmg
+codesign -dvv ~/Downloads/Regents-Cloak-$tag.dmg
+spctl --assess --type open --context context:primary-signature -vv ~/Downloads/Regents-Cloak-$tag.dmg
 
 # 2. Verify installed app binary after dragging to Applications
 shasum -a 256 "/Applications/Cloak.app/Contents/MacOS/RegentsCloak"
 
 # 3. Verify Apple Developer ID signature & CDHash (Team $team_id)
-codesign -dvv --strict "/Applications/Cloak.app"
+codesign --verify --deep --strict --verbose=2 "/Applications/Cloak.app"
+codesign -dvv "/Applications/Cloak.app"
 
 # 4. Verify Apple Notarization & Gatekeeper
 spctl --assess --type execute -vv "/Applications/Cloak.app"
-
-# 5. Verify FIPS 204 ML-DSA-65 release signature (once pq_release_public_key is pinned)
-"/Applications/Cloak.app/Contents/MacOS/cloak" verify-release --checksums ~/Downloads/checksums.json --signature ~/Downloads/checksums.json.mldsa65.sig --dmg ~/Downloads/Regents-Cloak-$tag.dmg
-\`\`\`
 EOF
+	if [ -f "$out/checksums.json.mldsa65.sig" ]; then
+		cat <<EOF
+# 5. Verify the additional ML-DSA-65 checksum signature
+"/Applications/Cloak.app/Contents/MacOS/cloak" verify-release --checksums ~/Downloads/checksums.json --signature ~/Downloads/checksums.json.mldsa65.sig --dmg ~/Downloads/Regents-Cloak-$tag.dmg
+EOF
+	fi
+	echo '```'
 } > "$notes_out"
 
 set -- \
@@ -87,10 +103,22 @@ for pack in "$out"/Cloak-Runtime-*.tar.gz; do
 	[ -f "$pack" ] && set -- "$@" "$pack"
 done
 
+if [ "$channel" = beta ]; then
+	set -- --prerelease --latest=false "$@"
+fi
 gh release create "$tag" "$@" \
 	--repo "$repo" \
 	--target "$commit" \
-	--title "Regents Cloak $release Beta ($build)" --notes-file "$notes_out"
+	--title "Regents Cloak $release $title ($build)" --notes-file "$notes_out"
+
+if [ "$channel" = beta ]; then
+	# Offer the beta only after its versioned assets are available.
+	curl --fail --silent --show-error --location "https://github.com/$repo/releases/download/$tag/appcast.xml" -o "$out/published-appcast.xml"
+	cmp "$out/appcast.xml" "$out/published-appcast.xml"
+	cp "$out/appcast.xml" app/beta-appcast.xml
+	echo "Beta $tag published. Review and push app/beta-appcast.xml to main to enable beta updates."
+	exit 0
+fi
 
 feed=$(plutil -extract update_feed raw app/release.json)
 tries=0

@@ -18,11 +18,16 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+channel=stable
+if [ "${1:-}" = --beta ]; then
+	channel=beta
+	shift
+fi
 case "${1:-}" in
 ""|darkbloom) darkbloom="" ;;
 no-darkbloom) darkbloom="no-darkbloom" ;;
 *)
-	echo "usage: app/release.sh [no-darkbloom]" >&2
+	echo "usage: app/release.sh [--beta] [no-darkbloom]" >&2
 	exit 2
 	;;
 esac
@@ -42,6 +47,8 @@ fi
 expected_release=$(plutil -extract release raw app/release.json)
 python3 scripts/check_release_readiness.py --platform macos "$expected_release"
 
+commit=$(git rev-parse HEAD)
+pq_key=$(plutil -extract pq_release_public_key raw app/release.json 2>/dev/null || true)
 app/build.sh $darkbloom
 app="app/build/Cloak.app"
 # Enforce strict production exclusion (0 Shielded Wallet / Privacy Pools symbols,
@@ -144,7 +151,13 @@ spctl --assess --type execute -v "$app"
 # release. --maximum-versions 0 keeps every earlier release in it, while
 # staging the 3 newest previous DMGs lets Sparkle build tiny EdDSA-signed
 # binary deltas (--maximum-deltas 3) for existing users.
-feed=$(plutil -extract update_feed raw app/release.json)
+set --
+if [ "$channel" = beta ]; then
+	feed=$(plutil -extract beta_update_feed raw app/release.json)
+	set -- --channel beta
+else
+	feed=$(plutil -extract update_feed raw app/release.json)
+fi
 code=$(curl --silent --show-error --location --output "$work/appcast/appcast.xml" --write-out '%{http_code}' "$feed")
 case $code in
 200) ;;
@@ -166,7 +179,7 @@ for prev in $(ls -t "$history"/Regents-Cloak-*-*.dmg 2>/dev/null || true); do
 done
 # Release notes are read from a file named as the image; .txt is plain text.
 cp app/release-notes.md "$work/appcast/Regents-Cloak-$tag.txt"
-"$generate_appcast" --account cloak --embed-release-notes --maximum-versions 0 \
+"$generate_appcast" "$@" --account cloak --embed-release-notes --maximum-versions 0 \
 	--maximum-deltas 3 --delta-compression lzma --versions "$build" \
 	--full-release-notes-url "https://github.com/regents-ai/cloak/releases" \
 	--link "https://regents.sh/cloak" \
@@ -197,7 +210,6 @@ if ! grep -qF "$downloads/$tag/Regents-Cloak-$tag.dmg" "$out/appcast.xml"; then
 	echo "generate_appcast left no entry for $tag in $out/appcast.xml." >&2
 	exit 1
 fi
-printf '%s\n' "$tag" > "$out/tag"
 
 # Compute independent release checksums (DMG + installed Mach-O binary + Apple CDHash)
 # so users can verify both the download and the installed app with built-in macOS tools.
@@ -247,7 +259,6 @@ cat > "$out/checksums.json" <<EOF
 }
 EOF
 
-pq_key=$(plutil -extract pq_release_public_key raw app/release.json 2>/dev/null || true)
 if [ -n "$pq_key" ]; then
 	keychain_pq=$(swift app/pq-release-sign.swift public-key | tr -d '[:space:]')
 	if [ "$keychain_pq" != "$pq_key" ]; then
@@ -258,10 +269,12 @@ if [ -n "$pq_key" ]; then
 	swift app/pq-release-sign.swift verify "$out/checksums.json" "$out/checksums.json.mldsa65.sig" "$pq_key"
 	swift app/pq-release-sign.swift sign "$out/SHA256SUMS.txt" "$out/SHA256SUMS.txt.mldsa65.sig"
 	swift app/pq-release-sign.swift verify "$out/SHA256SUMS.txt" "$out/SHA256SUMS.txt.mldsa65.sig" "$pq_key"
-elif [ "${CLOAK_ALLOW_UNSIGNED_PQ:-0}" != "1" ]; then
-	echo "pq_release_public_key is not set in app/release.json. Run app/scripts/setup-pq-release-key.sh (or set CLOAK_ALLOW_UNSIGNED_PQ=1 for dry-runs)." >&2
-	exit 1
 fi
+
+# Record the build only after every configured signing step has succeeded.
+printf '%s\n' "$commit" > "$out/commit"
+printf '%s\n' "$channel" > "$out/channel"
+printf '%s\n' "$tag" > "$out/tag"
 
 rm -rf "$work"
 

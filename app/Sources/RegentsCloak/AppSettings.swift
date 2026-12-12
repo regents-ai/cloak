@@ -778,7 +778,7 @@ enum UpdateChannel: String, CaseIterable, Identifiable, Sendable {
     var id: Self { self }
     var title: String { self == .stable ? "Stable" : "Beta" }
     var summary: String { self == .stable ? "Releases for everyone." : "Early previews with new models and features." }
-    var detail: String { self == .stable ? "Verified production releases signed with EdDSA + ML-DSA-65." : "Opt-in preview releases from the Sparkle beta channel. Switch back to Stable anytime." }
+    var detail: String { self == .stable ? "Checks the public release feed. Switching back to Stable keeps your installed version until a newer public update is available." : "Checks a separate feed for beta releases. You can switch back to Stable at any time." }
 }
 enum CloakAppIconStyle: String, CaseIterable, Identifiable, Sendable {
     case dynamic, classic, stealth, obsidian

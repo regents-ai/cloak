@@ -137,12 +137,14 @@ cargo test --manifest-path wallet/Cargo.toml --offline --locked -p cloak-wallet
 
 Every macOS, Windows, and Linux release MUST update both `CHANGELOG.md` and `regents` `platform/priv/public/changelog.json` (`/changelog/cloak`) with zero skipped versions, and run a changelog-driven docs audit across both `cloak` and `regents` `/docs/cloak` docs (`python3 scripts/check_release_readiness.py --audit-checklist --regents-dir <path-to-regents>`).
 
-- **macOS (`0.10.8 Beta` pipeline):** Requires a clean git tree pushed to `origin/main`, Developer ID identity (`367G3Z7G3J`), Sparkle EdDSA key (`cloak` in login Keychain), Apple notary profile (`cloak-notary`), standalone arm64 `CLOAK_NODE_BIN` + `wallet/privacy-pools-worker/node_modules` + `workers/orbio-incognito/node_modules` for Packs 3 & 5 (plus `CLOAK_ZCASH_WALLET_BIN` for Pack 4 `anon_funds_zcash`), and concise `app/release-notes.md` (1–3 bullets, ≤120 chars each, ≤360 chars total). `app/release.sh` runs `scripts/check_release_readiness.py --platform macos` and `PROD_EXCLUSION_OK`, Apple-notarizes `Cloak.app`, `cloak-worker-vmlx`, Pack 3/5 `node`/addons, Pack 4 `cloak-zcash-wallet`, and the DMG, and builds Sparkle `appcast.xml` + LZMA deltas from `app/build/release-history/`. `app/publish.sh` publishes the GitHub Release, verifies live `appcast.xml`, and auto-updates `regents-ai/homebrew-tap`.
+- **macOS beta releases.** Requires a clean git tree pushed to `origin/main`, Developer ID identity (`367G3Z7G3J`), Sparkle EdDSA key (`cloak` in login Keychain), Apple notary profile (`cloak-notary`), standalone arm64 `CLOAK_NODE_BIN` + `wallet/privacy-pools-worker/node_modules` + `workers/orbio-incognito/node_modules` for Packs 3 & 5 (plus `CLOAK_ZCASH_WALLET_BIN` for Pack 4 `anon_funds_zcash`), and concise `app/release-notes.md` (1–3 bullets, ≤120 chars each, ≤360 chars total). `app/release.sh` runs `scripts/check_release_readiness.py --platform macos` and `PROD_EXCLUSION_OK`, Apple-notarizes `Cloak.app`, `cloak-worker-vmlx`, Pack 3/5 `node`/addons, Pack 4 `cloak-zcash-wallet`, and the DMG, and builds Sparkle `appcast.xml` + LZMA deltas from `app/build/release-history/`. For beta builds, `app/publish.sh` publishes a GitHub prerelease and verifies the uploaded feed. Stable and Homebrew keep their current versions.
 
 ```bash
 python3 scripts/check_release_readiness.py --platform macos --audit-checklist --regents-dir ../regents
-CLOAK_NODE_BIN=/path/to/standalone-arm64-node ./app/release.sh
+CLOAK_NODE_BIN=/path/to/standalone-arm64-node ./app/release.sh --beta
 ./app/publish.sh
 ```
+
+Review the generated `app/beta-appcast.xml` before committing it to `main`. Check the versioned DMG link, the `beta` channel and the Sparkle signature. Verify both published feeds and the signed download as described in the [release guide](release.md).
 
 - **Windows & Linux prereleases:** Built via `.github/workflows/windows-hyperv-boot.yml` and `.github/workflows/linux-release.yml` (both gated by `scripts/check_release_readiness.py`) and published as `--prerelease --latest=false` (`windows-<ver>-beta.N`, `linux-<ver>-beta.N`) so GitHub's `Latest` feed remains pinned to macOS.
