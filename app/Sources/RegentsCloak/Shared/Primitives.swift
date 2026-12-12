@@ -231,23 +231,6 @@ extension ProofBadgeRow where Trailing == EmptyView {
     }
 }
 
-/// Shared account/rail summary block for wallet and funding views.
-struct RailAccountCard<Actions: View, Body: View>: View {
-    let title: String; var subtitle: String? = nil; var balance: String? = nil; var badge: (text: String, tone: Tone)? = nil
-    @ViewBuilder var actions: () -> Actions; @ViewBuilder var content: () -> Body
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) { Text(title).font(.headline); if let badge { StatusPill(badge.text, badge.tone) } }
-                    if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
-                }; Spacer(minLength: 8)
-                if let balance { Text(balance).font(.title3.weight(.semibold).monospacedDigit()) }; actions()
-            }; content()
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 /// Clean horizontal typographic hairline strip for summary KPIs.
 struct MetricStripItem: Identifiable {
     let id, label, value, detail: String
