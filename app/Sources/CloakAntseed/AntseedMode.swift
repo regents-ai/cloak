@@ -58,7 +58,7 @@ public final class AntseedMode {
 
     public struct Entry: Identifiable, Equatable, Sendable {
         public enum State: Equatable, Sendable { case running, succeeded, failed }
-        public let id: UUID, action: AntseedAction, title: String, startedAt: Date
+        public let id: UUID, action: AntseedAction, title: String, startedAt: Date, owner: Wallet
         public var state: State, lines: [String], transactions: [URL]
     }
 
@@ -66,6 +66,7 @@ public final class AntseedMode {
     public private(set) var setup = Setup.checking; public private(set) var wallet = Wallet.unknown
     public private(set) var market: AntseedMarket?; public private(set) var marketFailure: AntseedFailure?; public private(set) var loadingMarket = false
     public private(set) var buyer = Run.off; public private(set) var buyerStatus: AntseedBuyerStatus?; public private(set) var models: [AntseedModel] = []
+    public private(set) var modelsUnavailable = false
     public private(set) var balanceFailure: AntseedFailure?
     public private(set) var balance: AntseedBalance?; public private(set) var deposit: AntseedDeposits?; public private(set) var reply: Reply?
     public private(set) var seller = Run.off; public private(set) var sellerStatus: AntseedSellerStatus?; public private(set) var sellerConfig: AntseedSellerConfig?
@@ -112,6 +113,7 @@ public final class AntseedMode {
 
     public func owns(_ role: Role) -> Bool { procs[role] != nil }
     public var servingActive: Bool { owns(.seller) }
+    public var restoredSeller: Bool { servingActive && startedAt[.seller] == nil }
     public var canUseWallet: Bool { address != nil && parts.allowsCloud() }
     public func state(of role: Role) -> Run { self[role] }
     public func stop(_ role: Role) async { await halt(role) }
@@ -136,6 +138,10 @@ public final class AntseedMode {
     func tick() async {
         colony.reap()
         reap()
+        if dashboard == .starting, overdue(.dashboard) {
+            dashboard = .failed(AntseedFailure("Dashboard did not open", detail: "Stop it and open it again."))
+        }
+        if seller == .starting, address == nil, overdue(.seller) { seller = .on }
         if parts.allowsServing(), isDue("local", every: .seconds(30)) { await refreshModels() }
         await once("tool", lookUp)
         guard tool != nil, !Task.isCancelled else { return }
@@ -162,7 +168,11 @@ public final class AntseedMode {
     private func adopt() {
         let saved = parts.loadProcesses()
         guard !saved.isEmpty else { return }
-        for role in Role.allCases { if let p = saved[role.rawValue], parts.isAlive(p) { procs[role] = p; self[role] = .on } }
+        for role in Role.allCases {
+            guard let p = saved[role.rawValue], parts.isAlive(p) else { continue }
+            procs[role] = p
+            self[role] = role == .dashboard ? .failed(AntseedFailure("Reopen the dashboard", detail: "Stop the previous process first.")) : .on
+        }
         save()
     }
 
@@ -177,8 +187,11 @@ public final class AntseedMode {
     }
 
     private struct Identity: Decodable { var address: String?; var encrypted: Bool? }
+    public private(set) var readingWallet = true
 
     private func readWallet() async {
+        readingWallet = true
+        defer { readingWallet = false }
         let previous = wallet
         do {
             let first = try await read(["buyer", "identity", "list", "--json"], as: [Identity].self, gated: false).first
@@ -196,8 +209,11 @@ public final class AntseedMode {
 
     private func clearBuyer() {
         cancelQuestion()
+        modelsUnavailable = false
         buyerStatus = nil; models = []; deposit = nil; due["buyer"] = nil
     }
+
+    private func overdue(_ role: Role) -> Bool { (startedAt[role]?.duration(to: .now) ?? .zero) > .seconds(90) }
 
     private func probe() async {
         let child = procs[.buyer]
@@ -209,7 +225,7 @@ public final class AntseedMode {
         } else {
             clearBuyer()
             if buyer == .outside { buyer = .off }
-            else if buyer == .on || (buyer == .starting && (startedAt[.buyer]?.duration(to: .now) ?? .zero) > .seconds(90)) {
+            else if buyer == .on || (buyer == .starting && overdue(.buyer)) {
                 buyer = .failed(AntseedFailure("Buyer not responding", detail: "Stop the buyer and try again."))
             }
         }
@@ -221,7 +237,8 @@ public final class AntseedMode {
         let child = procs[.buyer], owner = wallet
         let list = try? await loopback("/v1/models", as: Models.self)
         guard !Task.isCancelled, parts.allowsCloud(), child == procs[.buyer], buyer == .on || buyer == .outside else { return }
-        models = list?.data ?? []
+        modelsUnavailable = list == nil
+        if let list { models = list.data }
         let result = try? await loopback("/_antseed/deposits/status", as: AntseedDeposits.self)
         guard !Task.isCancelled, parts.allowsCloud(), child == procs[.buyer], wallet == owner, buyer == .on || buyer == .outside else { return }
         deposit = result
@@ -234,7 +251,7 @@ public final class AntseedMode {
         sellerStatus = status
         if status?.health?.running == true { seller = child != nil ? .on : .outside }
         else if seller == .outside { seller = .off }
-        else if (seller == .on && status?.health?.running == false) || (seller == .starting && (startedAt[.seller]?.duration(to: .now) ?? .zero) > .seconds(90)) {
+        else if (seller == .on && status?.health?.running == false) || (seller == .starting && overdue(.seller)) {
             seller = .failed(AntseedFailure("Seller not responding", detail: "Stop the seller and check its log."))
         }
     }
@@ -247,7 +264,14 @@ public final class AntseedMode {
         do {
             let response = try await parts.fetchMarket()
             guard !Task.isCancelled, marketRequest == request, parts.allowsCloud() else { return }
-            market = response; marketFailure = nil
+            if let market, response.updatedAt < market.updatedAt {
+                marketFailure = AntseedFailure("Antscan returned an older snapshot")
+            } else if response.status != "live" || response.updatedAt <= 0 {
+                if market == nil { market = response }
+                marketFailure = AntseedFailure("Antscan could not confirm current offers")
+            } else {
+                market = response; marketFailure = nil
+            }
         } catch {
             if !Task.isCancelled, marketRequest == request, parts.allowsCloud() { marketFailure = error }
         }
@@ -389,6 +413,33 @@ public final class AntseedMode {
         }
     }
 
+    public private(set) var sellerUpdate: Task<Void, Never>?
+    public private(set) var sellerMessage: String?
+    public private(set) var savingPlugin = false
+    public var sellerFailure: AntseedFailure?
+
+    public func changeSeller(_ success: String, plugin: Bool = false, action: @escaping @MainActor () async -> AntseedFailure?) {
+        guard sellerUpdate == nil else { return }
+        savingPlugin = plugin
+        sellerFailure = nil
+        sellerMessage = "Updating seller settings…"
+        sellerUpdate = Task {
+            sellerFailure = await action()
+            sellerMessage = sellerFailure == nil ? success : nil
+            if Task.isCancelled {
+                sellerMessage = "Update interrupted. Check the listed services before retrying."
+                sellerFailure = nil
+            }
+            sellerUpdate = nil
+            savingPlugin = false
+        }
+    }
+
+    public func cancelSellerUpdate() {
+        sellerMessage = "Cancelling…"
+        sellerUpdate?.cancel()
+    }
+
     @discardableResult public func checkReach() async -> AntseedFailure? {
         reach = nil
         do { reach = try await read(["seller", "doctor", "--json"], as: AntseedReach.self, anyStatus: true); return nil } catch { return error }
@@ -441,7 +492,7 @@ public final class AntseedMode {
         let owner = wallet
         if action.movesValue, !(await parts.authorize(reason)) { return }
         guard !Task.isCancelled, parts.allowsCloud(), self.tool == tool, owner == wallet else { return }
-        activity.insert(Entry(id: id, action: action, title: title, startedAt: .now, state: .running, lines: [], transactions: []), at: 0)
+        activity.insert(Entry(id: id, action: action, title: title, startedAt: .now, owner: owner, state: .running, lines: [], transactions: []), at: 0)
         if activity.count > 50 { activity.removeLast(activity.count - 50) }
         let result = await parts.perform(tool, action)
         if let i = activity.firstIndex(where: { $0.id == id }) {

@@ -27,6 +27,7 @@ extension AntseedMarket.Offering {
         let id, seller, peer, service: String
     }
     var key: Key { Key(id: id, seller: sellerAddress, peer: peerId, service: service) }
+    var sellerRoute: String { "\(marketSeller) · \(peerId.suffix(8))" }
     var chat: Bool { protocols.contains("openai-chat-completions") }
     var marketTitle: String {
         let name = serviceDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -40,7 +41,10 @@ extension AntseedMarket.Offering {
 
 private extension Offer {
     var spare: Bool { maxConcurrency > 0 && currentLoad >= 0 && currentLoad < maxConcurrency }
-    var capacity: String { maxConcurrency > 0 && currentLoad >= 0 ? "\(currentLoad) of \(maxConcurrency) slots used" : "Capacity unknown" }
+    var capacity: String {
+        guard maxConcurrency > 0, currentLoad >= 0 else { return "Capacity unknown" }
+        return "\(currentLoad.formatted()) of \(maxConcurrency.formatted()) \(maxConcurrency == 1 ? "slot" : "slots") used"
+    }
     var free: Bool { isFree && (cachedInputUsdPerMillion ?? 0) == 0 }
 }
 
@@ -235,7 +239,11 @@ struct AntseedMarketSection: View {
                 Text("Unpin an offer to add another.").font(.caption).foregroundStyle(.secondary)
             }
             if pins.count != browser.comparison.count {
-                Button("Remove unavailable offers") { browser.comparison = pins.map(\.key) }.controlSize(.small)
+                if mode.marketFailure != nil || mode.loadingMarket {
+                    Text("Missing pins stay here until Network can check them again.").font(.caption)
+                } else {
+                    Button("Remove unavailable offers") { browser.comparison = pins.map(\.key) }.controlSize(.small)
+                }
             }
             ForEach(ordered) { offer in
                 VStack(alignment: .leading, spacing: 4) {
@@ -246,12 +254,12 @@ struct AntseedMarketSection: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(offer.marketTitle).lineLimit(2).truncationMode(.middle)
-                            Text(offer.marketSeller).font(.callout).lineLimit(2)
+                            Text(offer.sellerRoute).font(.callout).lineLimit(2).truncationMode(.middle)
                         }.fixedSize(horizontal: false, vertical: true)
                     }.buttonStyle(.link).multilineTextAlignment(.leading)
                     let remove = Button { browser.comparison.removeAll { $0 == offer.key } } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }.buttonStyle(.plain).accessibilityLabel("Remove \(offer.marketTitle) from \(offer.marketSeller)")
+                    }.buttonStyle(.plain).accessibilityLabel("Remove \(offer.marketTitle) from \(offer.sellerRoute)")
                     ViewThatFits(in: .horizontal) {
                         HStack { label; Spacer(); price(offer); remove }
                         VStack(alignment: .leading) {
@@ -409,7 +417,7 @@ struct AntseedMarketSection: View {
                     let indicator = Image(systemName: selected ? "chevron.down" : "chevron.right").font(.caption).foregroundStyle(.secondary)
                     let names = VStack(alignment: .leading, spacing: 4) {
                         Text(offer.marketTitle).fontWeight(.semibold).lineLimit(selected ? nil : 2).truncationMode(.middle)
-                        Text(offer.marketSeller).font(.callout).foregroundStyle(.secondary).lineLimit(selected ? nil : 2)
+                        Text(offer.sellerRoute).font(.callout).foregroundStyle(.secondary).lineLimit(selected ? nil : 2).truncationMode(.middle)
                     }.fixedSize(horizontal: false, vertical: true)
                     let capacity = Label(offer.capacity, systemImage: offer.spare ? "circle.fill" : "circle")
                         .font(.caption).foregroundStyle(.secondary)
@@ -436,7 +444,7 @@ struct AntseedMarketSection: View {
                 } label: {
                     Image(systemName: pinned ? "pin.fill" : "pin").frame(width: 24, height: 24)
                 }.buttonStyle(.borderless).disabled(!pinned && browser.comparison.count >= 3)
-                    .accessibilityLabel(pinned ? "Unpin \(offer.marketTitle)" : "Compare \(offer.marketTitle)")
+                    .accessibilityLabel("\(pinned ? "Unpin" : "Compare") \(offer.marketTitle) from \(offer.sellerRoute)")
                     .help(pinned ? "Remove from comparison" : browser.comparison.count >= 3 ? "Unpin an offer first" : "Compare up to three offers")
             }
             if selected { details(offer) }
@@ -446,14 +454,9 @@ struct AntseedMarketSection: View {
     private func details(_ offer: Offer) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if !offer.hasPricedUnits {
-                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 4) {
-                    GridRow { Text("Input"); Text("Cached"); Text("Output") }.foregroundStyle(.secondary)
-                    GridRow {
-                        Text(usd(offer.inputUsdPerMillion))
-                        Text(offer.cachedInputUsdPerMillion.map(usd) ?? "—")
-                        Text(usd(offer.outputUsdPerMillion))
-                    }.monospacedDigit()
-                }
+                LabeledContent("Input", value: usd(offer.inputUsdPerMillion)).monospacedDigit()
+                LabeledContent("Cached", value: offer.cachedInputUsdPerMillion.map(usd) ?? "—").monospacedDigit()
+                LabeledContent("Output", value: usd(offer.outputUsdPerMillion)).monospacedDigit()
                 Text("Per million tokens, before fees.").foregroundStyle(.secondary)
             }
             LabeledContent("Reputation", value: offer.sellerOnChainReputationScore?.formatted(.number.precision(.fractionLength(0...2))) ?? "Unrated")

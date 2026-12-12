@@ -58,7 +58,7 @@ struct AntseedView: View {
                         views.pickerStyle(.menu)
                     }
                     if tab != .colony && tab != .market && ready {
-                        LabeledContent("Wallet") { AntseedWalletValue(wallet: mode.wallet) }
+                        LabeledContent("Wallet") { AntseedWalletValue(mode: mode) }
                     }
                 }
             }
@@ -88,6 +88,7 @@ struct AntseedView: View {
             } else if allowed && tab == .market {
                 AntseedMarketSection(mode: mode, choose: { offer in
                     navigation.selection = offer
+                    refreshID = UUID()
                     navigation.tab = .use
                 }, browser: $navigation.network, refresh: { refreshID = UUID() })
             } else if allowed && tab == .use {
@@ -107,6 +108,9 @@ struct AntseedView: View {
         .onDisappear { confirming = nil; mode.close() }
         .onChange(of: tab) { confirming = nil }
         .onChange(of: mode.wallet) { confirming = nil }
+        .onChange(of: mode.positions) { if tab == .ants { confirming = nil } }
+        .onChange(of: mode.pools) { if tab == .ants { confirming = nil } }
+        .onChange(of: mode.ants?.wallet) { if tab == .ants { confirming = nil } }
         .onChange(of: mode.setup) { confirming = nil }
         .onChange(of: settings.securityProfile) { confirming = nil }
         .task(id: allowed && tab == .colony) {
@@ -196,14 +200,16 @@ struct AntseedSetupSection: View {
 }
 
 private struct AntseedWalletValue: View {
-    let wallet: AntseedMode.Wallet
+    let mode: AntseedMode
     var body: some View {
-        switch wallet {
+        switch mode.wallet {
         case .ready(let address):
             HStack(spacing: 4) { Text(ShieldedWalletAddress.short(address)).monospaced().tip(address).accessibilityLabel(address); CopyButton("Copy Address", text: address) }
         case .missing: note(Text("No wallet yet"), "Antseed makes one when you first press Start.")
         case .locked: note(StatusPill("Locked", .attention), "This wallet has a passphrase or belongs to Antseed Desktop. Cloak can't sign with it. Use Antseed Desktop or Terminal to pay with it.")
-        case .unknown: ProgressView().controlSize(.small).accessibilityLabel("Reading wallet")
+        case .unknown:
+            if mode.readingWallet { ProgressView().controlSize(.small).accessibilityLabel("Reading wallet") }
+            else { AntseedFailureRow(failure: AntseedFailure("Couldn’t read wallet")) { Task { await mode.recheck() } } }
         }
     }
 
@@ -218,6 +224,7 @@ private struct AntseedActivitySection: View {
         Section("Activity") {
             ForEach(entries) { entry in
                 VStack(alignment: .leading, spacing: 4) {
+                    if case .ready(let owner) = entry.owner { Text(ShieldedWalletAddress.short(owner)).font(.caption).tip(owner) }
                     if entry.lines.isEmpty { label(entry) } else {
                         DisclosureGroup {
                             Text(entry.lines.joined(separator: "\n")).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -255,7 +262,37 @@ extension StatusPill {
 /// The newest matching press, shown beside the button that started it.
 struct AntseedPressPill: View {
     let mode: AntseedMode; let matches: (AntseedAction) -> Bool
-    var body: some View { if let entry = mode.activity.first(where: { matches($0.action) }) { StatusPill(entry.state) } }
+    var body: some View { if let entry = mode.activity.first(where: { $0.owner == mode.wallet && matches($0.action) }) { StatusPill(entry.state) } }
+}
+
+struct AntseedProcessRow: View {
+    let mode: AntseedMode
+    let role: AntseedMode.Role
+    var canStart = true
+    let start: () -> Void
+
+    var body: some View {
+        let state = mode.state(of: role)
+        let verb = role == .dashboard ? "Open" : "Start"
+        LabeledContent(role == .dashboard ? "Dashboard" : "Antseed") {
+            TMFlowLayout(spacing: 8) {
+                if role == .seller && state == .on && mode.sellerStatus?.health?.running != true {
+                    StatusPill("Process only", .attention)
+                } else { StatusPill(state) }
+                if role == .seller && mode.servingActive && mode.sellerPaymentsOff { StatusPill("Payments off", .off) }
+                switch state {
+                case .off: Button(verb, action: start).buttonStyle(.cloakProminent).disabled(!canStart)
+                case .starting, .on: Button("Stop") { Task { await mode.stop(role) } }
+                case .stopping, .outside, .failed: EmptyView()
+                }
+            }.controlSize(.small)
+        }
+        if case .failed(let failure) = state {
+            if mode.owns(role) {
+                AntseedFailureRow(failure: failure, action: "Retry Stop") { Task { await mode.stop(role) } }
+            } else { AntseedFailureRow(failure: failure, action: verb + " Again", retry: start).disabled(!canStart) }
+        }
+    }
 }
 
 struct AntseedFailureRow: View {

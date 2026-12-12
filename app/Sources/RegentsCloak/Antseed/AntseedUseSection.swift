@@ -40,7 +40,9 @@ struct AntseedUseSection: View {
         Copyable(text: offer.route)
         if case .ready = mode.setup {
             let match = mode.models.first { $0.id == offer.route } ?? mode.models.first { $0.id == offer.service }
-            if running, let match {
+            if running, mode.modelsUnavailable {
+                Text("Refresh the buyer’s models in Try to check this route.")
+            } else if running, let match {
                 if match.id != offer.route {
                     Text("The buyer lists this model without a fixed provider. The seller and price can change.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -57,23 +59,7 @@ struct AntseedUseSection: View {
 
     @ViewBuilder private var buyer: some View {
         Section("Status") {
-            LabeledContent("Antseed") {
-                HStack(spacing: 8) {
-                    StatusPill(mode.buyer)
-                    switch mode.buyer {
-                    case .off: Button("Start") { mode.startBuyer() }.buttonStyle(.cloakProminent).controlSize(.small)
-                    case .starting, .on: Button("Stop") { Task { await mode.stopBuyer() } }.controlSize(.small)
-                    case .stopping, .outside, .failed: EmptyView()
-                    }
-                }
-            }
-            if case .failed(let failure) = mode.buyer {
-                if mode.owns(.buyer) {
-                    AntseedFailureRow(failure: failure, action: "Retry Stop") { Task { await mode.stopBuyer() } }
-                } else {
-                    AntseedFailureRow(failure: failure, action: "Start Again") { mode.startBuyer() }
-                }
-            }
+            AntseedProcessRow(mode: mode, role: .buyer, start: mode.startBuyer)
             if mode.buyer == .outside { Text("Antseed is already running outside Cloak. Cloak leaves it alone.").font(.callout).foregroundStyle(.secondary) }
             if running {
                 LabeledContent("Peers") { Text(mode.buyerStatus?.peerCount?.formatted() ?? "—").monospacedDigit() }
@@ -90,14 +76,17 @@ struct AntseedUseSection: View {
 
     private var tryBox: some View {
         Section("Try") {
-            if mode.models.isEmpty {
+            if mode.modelsUnavailable {
+                AntseedFailureRow(failure: AntseedFailure("Couldn’t read buyer models")) { Task { await mode.recheck() } }
+            } else if mode.models.isEmpty {
                 Text("No models yet. Antseed is still finding sellers.").font(.callout).foregroundStyle(.secondary)
-            } else {
+            }
+            if !mode.models.isEmpty {
                 Picker("Model", selection: $model) {
                     Text("Choose").tag("")
                     ForEach(mode.models) { Text(label($0)).tag($0.id) }
                 }
-                .disabled(asking)
+                .disabled(asking || mode.modelsUnavailable)
                 if let chosen = mode.models.first(where: { $0.id == model }) {
                     Text(label(chosen)).font(.callout).fixedSize(horizontal: false, vertical: true)
                     Text(chosen.id).font(.caption.monospaced()).textSelection(.enabled)
@@ -112,7 +101,7 @@ struct AntseedUseSection: View {
                         Button("Cancel") { mode.cancelQuestion() }
                     } else {
                         Button("Ask") { mode.ask(model: model, prompt: prompt) }.buttonStyle(.cloakProminent).controlSize(.small)
-                            .disabled(!mode.models.contains { $0.id == model } || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(mode.modelsUnavailable || !mode.models.contains { $0.id == model } || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
                 switch mode.reply {
@@ -174,7 +163,7 @@ struct AntseedUseSection: View {
                     confirm(AntseedConfirm(title: "Allow withdrawals?", message: "A one-time step before your first withdrawal. It is a transaction on Base, paid with a little ETH.", button: "Allow Withdrawals", action: .authorizeSelf, reason: "Authenticate to allow withdrawals from Antseed."))
                 }.controlSize(.small)
             }
-        }
+        }.onChange(of: mode.wallet) { amount = "" }
     }
 
     private func label(_ model: AntseedModel) -> String {
