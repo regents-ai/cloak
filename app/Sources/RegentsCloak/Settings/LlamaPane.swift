@@ -10,8 +10,8 @@ struct LlamaPane: View {
     let downloads: [ModelDownload]
     let adapterDownloads: [String: ModelDownload]
     let rewording: Manifest.Model
-    enum UpdateCheckState: Equatable { case idle, upToDate, updatesAvailable(Int), failed(String) }
-    enum ListRefreshState: Equatable { case idle, upToDate, added(Int) }
+    enum UpdateCheckState: Equatable { case idle, upToDate, updatesAvailable(Int), incomplete, failed }
+    enum ListRefreshState: Equatable { case idle, upToDate, added(Int), notice(String) }
     struct PreviewState {
         var checkingUpdates = false, updateState: UpdateCheckState = .idle
         var refreshingList = false, listRefreshState: ListRefreshState = .idle
@@ -133,18 +133,22 @@ struct LlamaPane: View {
                             Image(systemName: "info.circle").font(.caption2)
                             Text("Publisher changes (\(count))").font(.caption.weight(.medium))
                         }
-                    } else if case .failed(let msg) = effUpdateState {
-                        Text("Check failed").font(.caption).foregroundStyle(.orange).tip(msg)
+                    } else if effUpdateState == .incomplete {
+                        Text("Check incomplete").font(.caption).foregroundStyle(.orange)
+                            .tip("Publisher file hashes were unavailable for some files.")
+                    } else if effUpdateState == .failed {
+                        Text("Check failed").font(.caption).foregroundStyle(.orange)
+                            .tip("Couldn’t check publisher information. Try Check Updates again.")
                     }
                     Text(currentVersion).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                         .tip("Cloak \(currentVersion)\(matrixResolution.map { " · Catalog \($0.matrixRevision)" } ?? "")")
                     if settings.securityProfile == .privateCloud {
                         Button("Check Updates") { checkModelUpdates(manual: true) }
-                            .buttonStyle(.borderless).font(.caption).disabled(effCheckingUpdates || settings.offlineSessionEnforced)
+                            .buttonStyle(.borderless).font(.caption).disabled(installedModels.isEmpty || effCheckingUpdates || settings.offlineSessionEnforced)
                             .tip(settings.offlineSessionEnforced ? "Paused while Strict Offline Session is on." : "Compare the publisher’s files on Hugging Face with the versions in this Cloak release.")
                     }
                 }
-            }
+            }.onChange(of: installedIDs) { clearPublisherCheck() }
 
             if !availableModels.isEmpty || !extraMatrixModels.isEmpty {
                 let newlyAddedDownloads = effNewIDs.compactMap { id in availableModels.first { $0.model.name == id } }
@@ -177,16 +181,16 @@ struct LlamaPane: View {
                         .tip("Check for newly approved models compatible with this Mac.")
                         if !effRefreshingList {
                             if effListRefreshState == .upToDate {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(.green)
-                                    Text("Up to date").font(.caption).foregroundStyle(.secondary)
-                                }
+                                Label("List unchanged", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
                             } else if case .added(let count) = effListRefreshState {
                                 Text("+\(count) new").font(.caption.weight(.medium)).foregroundStyle(.tint)
                             }
                         }
                         Spacer(minLength: 6)
                         Text("Ranked for \(hardware.summaryBadge)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    if !effRefreshingList, case .notice(let message) = effListRefreshState {
+                        Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 } footer: {
                     HStack(spacing: 4) {
@@ -518,7 +522,7 @@ struct LlamaPane: View {
     private func publisherState(for installed: [ModelDownload]) -> UpdateCheckState {
         guard !installed.isEmpty, settings.securityProfile == .privateCloud, !settings.offlineSessionEnforced else { return .idle }
         let count = installed.count { updatesByModel[$0.model.name] != nil }
-        return count == 0 ? updateCheckState : .updatesAvailable(count)
+        return count == 0 || updateCheckState == .incomplete ? updateCheckState : .updatesAvailable(count)
     }
     private func clearPublisherCheck() {
         updateCheck?.cancel()
@@ -531,7 +535,11 @@ struct LlamaPane: View {
         let profile = settings.securityProfile.rawValue, modelsDir = Launch.layout.support.appending(path: "models").path, started = ContinuousClock.now
         updatesByModel = [:]; updateCheckState = .idle
         updateCheck = Task.detached(priority: .utility) {
-            let outcome = Result { try PublisherChange.group(CloakFFI.checkModelUpdates(profile: profile, modelsDir: modelsDir)) }
+            let outcome = Result {
+                let reports = try CloakFFI.checkModelUpdates(profile: profile, modelsDir: modelsDir)
+                let incomplete = reports.isEmpty || reports.contains { $0.upstreamSha256.isEmpty }
+                return (changes: try PublisherChange.group(reports), incomplete: incomplete)
+            }
             if manual {
                 let elapsed = started.duration(to: .now)
                 if elapsed < .milliseconds(450) { try? await Task.sleep(for: .milliseconds(450) - elapsed) }
@@ -541,9 +549,10 @@ struct LlamaPane: View {
                 updateCheck = nil
                 guard settings.securityProfile.rawValue == profile, !settings.offlineSessionEnforced else { return }
                 switch outcome {
-                case .success(let changes):
-                    updatesByModel = changes; updateCheckState = .upToDate
-                case .failure(let err): updateCheckState = .failed(err.localizedDescription)
+                case .success(let result):
+                    updatesByModel = result.changes
+                    updateCheckState = result.incomplete ? .incomplete : .upToDate
+                case .failure: updateCheckState = .failed
                 }
             }
         }
@@ -573,9 +582,14 @@ struct LlamaPane: View {
                     withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) {
                         if !newBuiltIn.isEmpty { newlyAddedModelIDs.insert(contentsOf: newBuiltIn, at: 0) }
                         if !newExtra.isEmpty { extraMatrixModels.insert(contentsOf: newExtra, at: 0) }
-                        listRefreshState = totalNew > 0 ? .added(totalNew) : .upToDate
+                        listRefreshState = switch res.status {
+                        case "offline": .notice("Offline · Using local list")
+                        case "updated": totalNew > 0 ? .added(totalNew) : .notice("List updated")
+                        case "upToDate": .upToDate
+                        default: .notice("Refresh unavailable · Using local list")
+                        }
                     }
-                } else { listRefreshState = .upToDate }
+                } else { listRefreshState = .notice("Refresh unavailable · Using local list") }
                 refreshingList = false
             }
         }
