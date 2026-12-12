@@ -120,7 +120,7 @@ struct TaskmarketView: View {
     @State private var store: TaskmarketStore
     @State private var showAllInterrupted = false; @State private var showAdvanced = false; @State private var recoveryCopied = false; @State private var overlapConfirmedOpID: String?
     @State private var browseLimit = 50; @State private var artifactLimit = 50; @State private var leaderboardLimit = 50; @State private var opsLimit = 50; @State private var actionQueueLimit = 50; @State private var eventsLimit = 50; @State private var submissionsLimit = 50
-    @State private var inspectorChecksLimit = 50; @State private var manifestArtifactsLimit = 50; @State private var holdoutResultsLimit = 50; @State private var diffChangesLimit = 50; @State private var advisoryConcernsLimit = 50; @State private var hasLoadedSubmissions = false
+    @State private var inspectorChecksLimit = 50; @State private var manifestArtifactsLimit = 50; @State private var holdoutResultsLimit = 50; @State private var diffChangesLimit = 50; @State private var advisoryConcernsLimit = 50
     init(settings: AppSettings, supervisor: Supervisor) { self.settings = settings; self.supervisor = supervisor; self._store = State(initialValue: TaskmarketStore(settings: settings, supervisor: supervisor)) }
     var body: some View {
         @Bindable var store = store
@@ -1134,25 +1134,25 @@ struct TaskmarketView: View {
             VStack(alignment: .leading, spacing: 12) {
                 sheetErrorBanner
                 HStack(spacing: 8) {
-                    TextField("Task ID", text: $store.reviewTaskID, prompt: Text("Task ID")).labelsHidden().textFieldStyle(.roundedBorder)
+                    TextField("Task ID", text: $store.reviewTaskID, prompt: Text("Task ID")).labelsHidden().textFieldStyle(.roundedBorder).disabled(store.isBusy)
                     Button("Load Submissions") {
-                        submissionsLimit = 50; manifestArtifactsLimit = 50; holdoutResultsLimit = 50; diffChangesLimit = 50; hasLoadedSubmissions = false
-                        Task { await store.loadSubmissions(); hasLoadedSubmissions = true }
+                        submissionsLimit = 50; manifestArtifactsLimit = 50; holdoutResultsLimit = 50; diffChangesLimit = 50
+                        Task { await store.loadSubmissions() }
                     }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
                         .disabled(store.reviewTaskID.trimmingCharacters(in: .whitespaces).isEmpty || store.isBusy)
                 }
-                if store.reviewSubmissions.isEmpty {
+                if store.reviewList?.submissions.isEmpty != false {
                     if store.isBusy {
-                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading submissions over Tor…").font(.caption).foregroundStyle(.secondary) }
+                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading submissions…").font(.caption).foregroundStyle(.secondary) }
                     } else {
-                        Text(hasLoadedSubmissions ? "No submissions for this task." : "Enter a Task ID and click Load Submissions.")
+                        Text(store.reviewList != nil ? "No submissions for this task." : "Enter a Task ID and click Load Submissions.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
-                } else {
+                } else if let list = store.reviewList {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
-                            ForEach(store.reviewSubmissions.prefix(submissionsLimit)) { sub in
+                            ForEach(list.submissions.prefix(submissionsLimit)) { sub in
                                 let sel = store.selectedSubmission?.id == sub.id
                                 let sidClean = sub.submissionId?.trimmingCharacters(in: .whitespacesAndNewlines)
                                 let sidLabel = (sidClean?.isEmpty == false) ? sidClean! : nil
@@ -1175,12 +1175,12 @@ struct TaskmarketView: View {
                                     Button(sel ? "Reload Manifest" : "Inspect Manifest") {
                                         manifestArtifactsLimit = 50; holdoutResultsLimit = 50; diffChangesLimit = 50
                                         store.selectedSubmission = sub
-                                        if let sid = sidLabel { Task { await store.loadSubmissionManifest(taskID: store.reviewTaskID, submissionID: sid) } }
+                                        if let sid = sidLabel { Task { await store.loadSubmissionManifest(taskID: list.taskId, submissionID: sid) } }
                                     }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy).fixedSize()
                                 }.padding(8).background(sel ? Color.accentColor.opacity(0.1) : Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
                             }
-                            if store.reviewSubmissions.count > submissionsLimit {
-                                let rem = store.reviewSubmissions.count - submissionsLimit
+                            if list.submissions.count > submissionsLimit {
+                                let rem = list.submissions.count - submissionsLimit
                                 Button("Show \(TaskmarketHelpers.formatCount(min(50, rem))) more (\(TaskmarketHelpers.formatCount(rem)) remaining)") { submissionsLimit += 50 }
                                     .buttonStyle(.cloakPush).controlSize(.small).fixedSize()
                             }
@@ -1222,14 +1222,17 @@ struct TaskmarketView: View {
                                         }
                                         if let sid = selSid {
                                             TMFlowLayout(spacing: 8) {
-                                                Button("Quarantined Inspect & Holdout Grade") { holdoutResultsLimit = 50; Task { await store.inspectSubmissionQuarantined(taskID: store.reviewTaskID, submissionID: sid) } }
+                                                Button("Quarantined Inspect & Holdout Grade") { holdoutResultsLimit = 50; Task { await store.inspectSubmissionQuarantined(taskID: list.taskId, submissionID: sid) } }
                                                     .buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy).fixedSize()
-                                                let hasCleanRoom = (store.snap?.cleanRooms ?? []).contains(where: { $0.taskId == store.reviewTaskID || $0.cleanRoomId == store.reviewTaskID })
+                                                let hasCleanRoom = (store.snap?.cleanRooms ?? []).contains(where: { $0.taskId == list.taskId || $0.cleanRoomId == list.taskId })
                                                 if hasCleanRoom {
                                                     Button("Pick Project Folder…") { store.pickReintegrationProjectFolder() }.buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy).fixedSize()
-                                                    Button("De-Abstract & Stage Diff") { diffChangesLimit = 50; Task { await store.deabstractReviewedSubmission(taskID: store.reviewTaskID, submissionID: sid) } }
+                                                    Button("De-Abstract & Stage Diff") { diffChangesLimit = 50; Task { await store.deabstractReviewedSubmission(taskID: list.taskId, submissionID: sid) } }
                                                         .buttonStyle(.cloakPush).controlSize(.small).disabled(store.isBusy).fixedSize()
                                                 }
+                                            }
+                                            if !store.deabstractProjectRoot.isEmpty {
+                                                Text(store.deabstractProjectRoot).font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                             }
                                             if let q = store.quarantinedReport, q.submissionId == sid {
                                                 VStack(alignment: .leading, spacing: 6) {
@@ -1299,13 +1302,13 @@ struct TaskmarketView: View {
                                         }
                                         TMFlowLayout(spacing: 8) {
                                             let w = sub.workerAddress ?? "", sid = selSid ?? ""
-                                            Button("Pay This Worker for This Task") { Task { await store.prepareOp(kind: "acceptSubmission", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"worker\":\(TaskmarketHelpers.jsonString(w)),\"submissionId\":\(TaskmarketHelpers.jsonString(sid))}", escrowMicro: TaskmarketHelpers.parseMicro(store.reviewEscrowUSD), feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
+                                            Button("Pay This Worker for This Task") { Task { await store.prepareOp(kind: "acceptSubmission", taskID: TaskmarketHelpers.nonEmpty(list.taskId), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"worker\":\(TaskmarketHelpers.jsonString(w)),\"submissionId\":\(TaskmarketHelpers.jsonString(sid))}", escrowMicro: TaskmarketHelpers.parseMicro(store.reviewEscrowUSD), feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
                                                 .buttonStyle(.cloakProminent).disabled(w.isEmpty || sid.isEmpty || sub.rejected || store.isBusy).fixedSize()
-                                            Button("Request Revision") { Task { await store.prepareOp(kind: "requestRevision", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"feedback\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
+                                            Button("Request Revision") { Task { await store.prepareOp(kind: "requestRevision", taskID: TaskmarketHelpers.nonEmpty(list.taskId), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"feedback\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
                                                 .buttonStyle(.cloakPush).disabled(sid.isEmpty || sub.rejected || store.isBusy).fixedSize()
-                                            Button("Reject Delivery (Claim)") { Task { await store.prepareOp(kind: "rejectDelivery", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"reason\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
+                                            Button("Reject Delivery (Claim)") { Task { await store.prepareOp(kind: "rejectDelivery", taskID: TaskmarketHelpers.nonEmpty(list.taskId), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"reason\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
                                                 .buttonStyle(.cloakPush).tint(.red).disabled(sid.isEmpty || sub.rejected || store.isBusy).fixedSize()
-                                            Button("Reject Entry (Bounty)") { Task { await store.prepareOp(kind: "rejectSubmission", taskID: TaskmarketHelpers.nonEmpty(store.reviewTaskID), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"worker\":\(TaskmarketHelpers.jsonString(w)),\"reason\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
+                                            Button("Reject Entry (Bounty)") { Task { await store.prepareOp(kind: "rejectSubmission", taskID: TaskmarketHelpers.nonEmpty(list.taskId), worker: TaskmarketHelpers.nonEmpty(w), submissionID: TaskmarketHelpers.nonEmpty(sid), artifactID: nil, bodyJSON: "{\"worker\":\(TaskmarketHelpers.jsonString(w)),\"reason\":\(TaskmarketHelpers.jsonString(store.reviewFeedback))}", escrowMicro: 0, feeMicro: TaskmarketHelpers.parseMicro(store.reviewFeeUSD)) } }
                                                 .buttonStyle(.cloakPush).tint(.red).disabled(w.isEmpty || sub.rejected || store.isBusy).fixedSize()
                                         }
                                     }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
@@ -1321,9 +1324,6 @@ struct TaskmarketView: View {
             Button("Close") { store.activeSheet = nil }.keyboardShortcut(.cancelAction).disabled(store.isBusy).fixedSize()
         }
         .modalEditingGuard(store.isBusy || hasFeedback)
-        .onChange(of: store.isBusy) { old, new in if old && !new { hasLoadedSubmissions = true } }
-        .onChange(of: store.reviewTaskID) { _, _ in hasLoadedSubmissions = false }
-        .onDisappear { hasLoadedSubmissions = false }
         .accessibilityElement(children: .contain).accessibilityIdentifier("cloak.taskmarket.reviewSubmissions")
     }
     private var legalConsentSheet: some View {

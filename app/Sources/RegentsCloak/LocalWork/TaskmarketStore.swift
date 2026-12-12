@@ -41,7 +41,25 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     var cleanRoomAliasText = ""; var cleanRoomStripComments = true; var cleanRoomOriginalBackup: String?; var cleanRoomResult: TMCleanRoomAbstractResult?
     var holdoutItems: [TMHoldoutDraftItem] = []; var holdoutThresholdPct = "100"; var newHoldoutKind = "jsonPointerEquals"; var newHoldoutLabel = ""; var newHoldoutTarget = "/metrics/score"; var newHoldoutExpected = ""; var newHoldoutMax = ""; var newHoldoutGlob = ""
     // Review submissions draft + Quarantined Holdout / Clean-Room De-Abstraction
-    var reviewTaskID = ""; var reviewSubmissions: [TMSubmissionSummary] = []; var selectedSubmission: TMSubmissionSummary?; var reviewedManifest: TMSubmissionManifest?; var quarantinedReport: TMQuarantinedReport?; var deabstractProjectRoot = ""; var deabstractResult: TMCleanRoomDeabstractResult?; var reintegrationOutcome: TMStagedApplyOutcome?; var reviewEscrowUSD = "1.00"; var reviewFeeUSD = "0.05"; var reviewFeedback = ""
+    var reviewTaskID = "" { didSet { resetReview() } }
+    private(set) var reviewList: TMSubmissionsRes?
+    var selectedSubmission: TMSubmissionSummary? {
+        didSet {
+            if oldValue?.id != selectedSubmission?.id { reviewFeedback = "" }
+            reviewedManifest = nil; quarantinedReport = nil
+            clearPreview()
+        }
+    }
+    var reviewedManifest: TMSubmissionManifest?
+    var quarantinedReport: TMQuarantinedReport?
+    var deabstractProjectRoot = "" {
+        didSet { if oldValue != deabstractProjectRoot { clearPreview() } }
+    }
+    var deabstractResult: TMCleanRoomDeabstractResult?
+    var reintegrationOutcome: TMStagedApplyOutcome?
+    var reviewEscrowUSD = "1.00"; var reviewFeeUSD = "0.05"; var reviewFeedback = ""
+    // A task, submission or folder can change back to its old value during a read.
+    private var reviewVersion = UUID()
     // Manual operation & artifact staging draft
     var manualAction: TaskmarketManualAction = .claimTask; var actionTaskID = ""; var actionWorker = ""; var actionNote = ""; var actionArtifactID = ""; var actionEscrowUSD = "0.00"; var actionFeeUSD = "0.05"; var stageTaskID = ""; var stageCheckKind = "nonEmptyText"; var stageRole: TaskmarketArtifactRole = .final; var stageScrubMetadata = true
     // Playbook outcome draft + Wave 3 LoRA Flywheel & Anti-Basin Dead-End state
@@ -194,6 +212,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         let contextChanged = prevChain != s.config.chainId || prevProfile != s.config.securityProfile
         if contextChanged || wasAllowed != s.networkGate.allowed {
             invalidateEarnReads()
+            resetReview()
             clearBrowse()
             highlightedTasks = []; highlightedRawById = [:]; highlightedError = nil; actionQueue = []
             if !s.networkGate.allowed, case .inspector = activeSheet { activeSheet = nil }
@@ -540,37 +559,61 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         let payload = Body(description: desc, reward: String(rewardMicro), mode: postMode, termsPreset: postTermsPreset.rawValue, duration: durSecs, chainId: postChain.rawValue, tags: effTags); let bodyJSON = (try? String(data: JSONEncoder().encode(payload), encoding: .utf8)) ?? "{}"
         await prepareOp(kind: "createTask", taskID: nil, worker: nil, submissionID: nil, artifactID: nil, bodyJSON: bodyJSON, escrowMicro: rewardMicro, feeMicro: feeMicro)
     }
+    private func resetReview() {
+        reviewList = nil; selectedSubmission = nil
+        deabstractProjectRoot = ""
+        reviewEscrowUSD = "1.00"; reviewFeeUSD = "0.05"
+    }
+    private func clearPreview() {
+        reviewVersion = UUID()
+        deabstractResult = nil; reintegrationOutcome = nil
+    }
     func openReviewSubmissions(taskID: String, rewardMicro: UInt64?) {
-        reviewTaskID = taskID; reviewSubmissions = []; selectedSubmission = nil; reviewedManifest = nil; quarantinedReport = nil; deabstractResult = nil; reintegrationOutcome = nil; reviewFeedback = ""
+        reviewTaskID = taskID
         if let r = rewardMicro, r > 0 { reviewEscrowUSD = String(format: "%.2f", Double(r) / 1_000_000) }
         activeSheet = .reviewSubmissions
         if !taskID.trimmingCharacters(in: .whitespaces).isEmpty { Task { await loadSubmissions() } }
     }
     func loadSubmissions() async {
         let dir = dataDir, tid = reviewTaskID.trimmingCharacters(in: .whitespaces)
+        reviewList = nil; selectedSubmission = nil
         guard !tid.isEmpty else { return }
+        let version = reviewVersion
         await runFFI {
             struct P: Encodable { let dataDir, taskId: String }
             return try CloakFFI.invoke("taskmarket.list_submissions", params: P(dataDir: dir, taskId: tid)) as TMSubmissionsRes
         } onSuccess: { res in
-            reviewSubmissions = res.submissions; selectedSubmission = res.submissions.first; reviewedManifest = nil; quarantinedReport = nil; deabstractResult = nil; reintegrationOutcome = nil
+            guard reviewVersion == version, case .reviewSubmissions = activeSheet else { return }
+            guard res.taskId == tid else { errorText = "The submission list belongs to another task. Reload to retry."; return }
+            reviewList = res; selectedSubmission = res.submissions.first
             if let sid = res.submissions.first?.submissionId { await loadSubmissionManifest(taskID: tid, submissionID: sid) }
         }
     }
     func loadSubmissionManifest(taskID: String, submissionID: String) async {
         let dir = dataDir, tid = taskID.trimmingCharacters(in: .whitespaces)
+        guard reviewList?.taskId == tid, selectedSubmission?.submissionId == submissionID else { return }
+        let version = reviewVersion
         await runFFI {
             struct P: Encodable { let dataDir, taskId, submissionId: String }
             return try CloakFFI.invoke("taskmarket.get_submission_manifest", params: P(dataDir: dir, taskId: tid, submissionId: submissionID)) as TMSubmissionManifest
-        } onSuccess: { reviewedManifest = $0 }
+        } onSuccess: { manifest in
+            guard reviewVersion == version else { return }
+            guard manifest.taskId == tid, manifest.submissionId == submissionID else { errorText = "The manifest does not match this submission."; return }
+            reviewedManifest = manifest
+        }
     }
     func inspectSubmissionQuarantined(taskID: String, submissionID: String) async {
         let dir = dataDir, tid = taskID.trimmingCharacters(in: .whitespaces)
-        guard !tid.isEmpty, !submissionID.isEmpty else { return }
+        guard reviewList?.taskId == tid, selectedSubmission?.submissionId == submissionID, !submissionID.isEmpty else { return }
+        quarantinedReport = nil
+        clearPreview()
+        let version = reviewVersion
         await runFFI {
             struct P: Encodable { let dataDir, taskId, submissionId: String }
             return try CloakFFI.invoke("taskmarket.inspect_submission_quarantined", params: P(dataDir: dir, taskId: tid, submissionId: submissionID)) as TMQuarantinedReport
         } onSuccess: { rep in
+            guard reviewVersion == version else { return }
+            guard rep.taskId == tid, rep.submissionId == submissionID else { errorText = "The inspection does not match this submission."; return }
             quarantinedReport = rep
             if let hr = rep.holdoutReport { notice = "Quarantined inspect complete · Private Holdout \(hr.passedCount)/\(hr.totalCount) (\(hr.scorePct)%)." }
             else { notice = "Quarantined inspect complete (\(rep.files.count) file(s))." }
@@ -584,12 +627,15 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     func deabstractReviewedSubmission(taskID: String, submissionID: String) async {
         let dir = dataDir, tid = taskID.trimmingCharacters(in: .whitespaces)
         let root = deabstractProjectRoot.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !tid.isEmpty, !submissionID.isEmpty else { return }
+        guard reviewList?.taskId == tid, selectedSubmission?.submissionId == submissionID, !submissionID.isEmpty else { return }
+        clearPreview()
+        let version = reviewVersion
         await runFFI {
             struct P: Encodable { let dataDir, cleanRoomOrTaskId, taskId, submissionId: String; let projectRoot: String? }
             return try CloakFFI.invoke("taskmarket.deabstract_submission", params: P(dataDir: dir, cleanRoomOrTaskId: tid, taskId: tid, submissionId: submissionID, projectRoot: root.isEmpty ? nil : root)) as TMCleanRoomDeabstractResult
         } onSuccess: { res in
-            deabstractResult = res; reintegrationOutcome = nil
+            guard reviewVersion == version else { return }
+            deabstractResult = res
             notice = res.stagedDiffManifest != nil ? "De-abstracted (\(res.totalRestored) term(s) restored) and staged drift-guarded diff preview." : "De-abstracted \(res.files.count) file(s) (\(res.totalRestored) term(s) restored)."
         }
     }
@@ -600,6 +646,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             struct P: Encodable { let dataDir, sessionId, approvedManifestSha256: String }
             return try CloakFFI.invoke("taskmarket.apply_reintegration", params: P(dataDir: dir, sessionId: sess, approvedManifestSha256: sha)) as TMStagedApplyOutcome
         } onSuccess: { out in
+            guard deabstractResult?.stagedSessionId == sess else { return }
             reintegrationOutcome = out
             notice = "Applied de-abstracted diff to \(out.appliedPaths.count) file(s) with drift protection."
         }
