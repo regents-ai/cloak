@@ -56,7 +56,7 @@ final class QuickPrompt {
     private(set) var refusal: String?
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let hotKey = HotKey()
-    @ObservationIgnored private var madePanel: QuickBarPanel?
+    @ObservationIgnored private var madePanel: PromptPanel?
     @ObservationIgnored private var madeHosting: NSHostingController<QuickBarView>?
     @ObservationIgnored private var lastRestingSize: NSSize?
     @ObservationIgnored private let state = QuickBarState()
@@ -71,7 +71,7 @@ final class QuickPrompt {
     @ObservationIgnored private var resizeTask: Task<Void, Never>?
     @ObservationIgnored private var presentedAt: ContinuousClock.Instant?
 
-    private var panel: QuickBarPanel { ensurePanel().0 }
+    private var panel: PromptPanel { ensurePanel().0 }
     private var hosting: NSHostingController<QuickBarView> { ensurePanel().1 }
 
     init(
@@ -88,9 +88,9 @@ final class QuickPrompt {
         }
     }
 
-    private func ensurePanel() -> (QuickBarPanel, NSHostingController<QuickBarView>) {
+    private func ensurePanel() -> (PromptPanel, NSHostingController<QuickBarView>) {
         if let madePanel, let madeHosting { return (madePanel, madeHosting) }
-        let panel = QuickBarPanel()
+        let panel = PromptPanel(.quick)
         let hosting = NSHostingController(rootView: QuickBarView(
             state: state, voice: voice,
             onSubmitInline: { [weak self] in self?.submit(openInChat: false) },
@@ -406,28 +406,6 @@ private final class HotKey {
         clear(); registered = made; return true
     }
     func clear() { if let registered { UnregisterEventHotKey(registered) }; registered = nil }
-}
-
-private final class QuickBarPanel: NSPanel {
-    var onResignKey: (() -> Void)?; var onEscape: (() -> Void)?
-    init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 640, height: 100), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        isFloatingPanel = true; level = .floating; collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        hidesOnDeactivate = false; isReleasedWhenClosed = false; isOpaque = false; backgroundColor = .clear; hasShadow = false
-    }
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-    override func resignKey() { super.resignKey(); onResignKey?() }
-    override func cancelOperation(_ sender: Any?) { onEscape?() }
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard let key = event.charactersIgnoringModifiers?.lowercased() else { return super.performKeyEquivalent(with: event) }
-        if flags == .command {
-            let sel: Selector? = switch key { case "v": #selector(NSText.paste(_:)); case "c": #selector(NSText.copy(_:)); case "x": #selector(NSText.cut(_:)); case "a": #selector(NSText.selectAll(_:)); case "z": Selector(("undo:")); default: nil }
-            if let sel { return NSApp.sendAction(sel, to: nil, from: self) }
-        } else if flags == [.command, .shift], key == "z" { return NSApp.sendAction(Selector(("redo:")), to: nil, from: self) }
-        return super.performKeyEquivalent(with: event)
-    }
 }
 
 private struct QuickBarView: View {

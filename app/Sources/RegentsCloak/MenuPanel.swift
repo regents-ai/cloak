@@ -26,8 +26,8 @@ final class MenuPanelController: NSObject {
     private let supervisor: Supervisor; private let download: ModelDownload; private let settings: AppSettings
     private let door: Door; private let indicator: MenuBarIndicator; private let updateAvailability: UpdateAvailability; private let actions: Actions
     private let state = PanelState()
-    private var madePanel: MenuBarPanel?; private var madeHosting: NSHostingController<MenuPanelView>?
-    private var panel: MenuBarPanel { ensurePanel().0 }; private var hosting: NSHostingController<MenuPanelView> { ensurePanel().1 }
+    private var madePanel: PromptPanel?; private var madeHosting: NSHostingController<MenuPanelView>?
+    private var panel: PromptPanel { ensurePanel().0 }; private var hosting: NSHostingController<MenuPanelView> { ensurePanel().1 }
     private var cancelSession: (() -> Void)?; private weak var anchorButtonWindow: NSWindow?
     private var globalClickMonitor: Any?; private var localMouseMonitor: Any?; private var localKeyMonitor: Any?
     private var resizeTask: Task<Void, Never>?; private var isShowing = false; private var hideGeneration: UInt64 = 0
@@ -37,9 +37,9 @@ final class MenuPanelController: NSObject {
         self.door = door; self.indicator = indicator; self.updateAvailability = updateAvailability; self.actions = actions
         super.init()
     }
-    private func ensurePanel() -> (MenuBarPanel, NSHostingController<MenuPanelView>) {
+    private func ensurePanel() -> (PromptPanel, NSHostingController<MenuPanelView>) {
         if let madePanel, let madeHosting { return (madePanel, madeHosting) }
-        let panel = MenuBarPanel()
+        let panel = PromptPanel(.menu)
         let hosting = NSHostingController(rootView: MenuPanelView(supervisor: supervisor, download: download, settings: settings, door: door, indicator: indicator, updateAvailability: updateAvailability, state: state, actions: actions, dismiss: { [weak self] in self?.requestDismiss() }))
         hosting.sizingOptions = [.preferredContentSize]; hosting.view.wantsLayer = true; hosting.view.layer?.backgroundColor = NSColor.clear.cgColor
         let glass = NSGlassEffectView(); glass.cornerRadius = 18; glass.wantsLayer = true; glass.layer?.cornerRadius = 18; glass.layer?.cornerCurve = .continuous; glass.layer?.masksToBounds = true
@@ -126,15 +126,30 @@ final class MenuPanelController: NSObject {
     }
 }
 
-private final class MenuBarPanel: NSPanel {
-    var onResignKey: (() -> Void)?; var onEscape: (() -> Void)?
-    init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 320, height: 420), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        isFloatingPanel = true; level = .popUpMenu; collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        hidesOnDeactivate = false; isReleasedWhenClosed = false; isOpaque = false; backgroundColor = .clear; hasShadow = false
+final class PromptPanel: NSPanel {
+    enum Kind { case menu, quick }
+    var onResignKey: (() -> Void)?
+    var onEscape: (() -> Void)?
+
+    init(_ kind: Kind) {
+        let menu = kind == .menu
+        let size = menu ? NSSize(width: 320, height: 420) : NSSize(width: 640, height: 100)
+        super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        isFloatingPanel = true
+        level = menu ? .popUpMenu : .floating
+        let spaces: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = menu ? spaces.union(.transient) : spaces
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
     }
-    override var canBecomeKey: Bool { true }; override var canBecomeMain: Bool { false }
-    override func resignKey() { super.resignKey(); onResignKey?() }; override func cancelOperation(_ sender: Any?) { onEscape?() }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func resignKey() { super.resignKey(); onResignKey?() }
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard let key = event.charactersIgnoringModifiers?.lowercased() else { return super.performKeyEquivalent(with: event) }
