@@ -299,7 +299,11 @@ struct AntseedFailureRow: View {
     let failure: AntseedFailure; var action = "Try Again"; let retry: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) { StatusPill(failure.words, .blocked); Spacer(minLength: 8); Button(action, action: retry).controlSize(.small) }
+            let button = Button(action, action: retry).controlSize(.small)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { StatusPill(failure.words, .blocked); Spacer(minLength: 8); button }
+                HStack(spacing: 8) { Text(failure.words).fixedSize(horizontal: false, vertical: true); button }
+            }
             if let detail = failure.detail { Text(detail).font(.caption.monospaced()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
     }

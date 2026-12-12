@@ -177,13 +177,15 @@ struct AntseedServeSection: View {
             }
             if let checkFailure, check == nil { AntseedFailureRow(failure: checkFailure, action: "Dismiss") { self.checkFailure = nil } }
             if mode.reach?.publiclyRoutable == false { Text("Set a public address, or forward a port on your router to this Mac.").font(.caption).foregroundStyle(.secondary) }
-            HStack(spacing: 8) {
-                TextField("Public address", text: $publicAddress, prompt: Text(mode.sellerConfig?.publicAddress ?? "example.com:8080"), axis: .vertical)
-                Button("Save") {
-                    let address = publicAddress
-                    checkFailure = nil
-                    mode.changeSeller("Saved the public address.") { await mode.setPublicAddress(address) }
-                }.controlSize(.small).disabled(!AntseedMode.validPublicAddress(publicAddress) || saving || check != nil)
+            LabeledContent("Public address") {
+                HStack(spacing: 8) {
+                    TextField("Public address", text: $publicAddress, prompt: Text(mode.sellerConfig?.publicAddress ?? "example.com:8080"), axis: .vertical).labelsHidden()
+                    Button("Save") {
+                        let address = publicAddress
+                        checkFailure = nil
+                        mode.changeSeller("Saved the public address.") { await mode.setPublicAddress(address) }
+                    }.controlSize(.small).disabled(!AntseedMode.validPublicAddress(publicAddress) || saving || check != nil)
+                }
             }
             if !AntseedMode.validPublicAddress(publicAddress) {
                 Text("Enter a host and port from 1 to 65535.").font(.caption).foregroundStyle(.secondary)
