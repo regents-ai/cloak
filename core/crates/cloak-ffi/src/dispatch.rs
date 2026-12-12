@@ -994,8 +994,8 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.pin_artifact" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact: ModelArtifact, profile: Option<ExecutionProfile>, engine_build: Option<String>, backend: Option<String>);
             let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
-            let prof = p.profile.unwrap_or_else(|| ExecutionProfile::default_for_artifact(&p.artifact, p.engine_build.unwrap_or_else(|| "built-in".into()), p.backend.unwrap_or_else(|| format!("{:?}", detect_gpu_backend()).to_ascii_lowercase())));
-            let added = store.pin_side_by_side(p.artifact, prof).map_err(|e| FfiError::failed("studio_error", e))?;
+            let added = store.pin_artifact(p.artifact, p.profile, p.engine_build, p.backend)
+                .map_err(|e| FfiError::failed("studio_error", e))?;
             Ok(json!({ "addedSideBySide": added, "store": store.data }))
         }
         "models.remove_pinned_artifact" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact_id: String); let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)); let removed = store.remove_artifact(&p.artifact_id).map_err(|e| FfiError::failed("studio_error", e))?; Ok(json!({ "removed": removed, "store": store.data })) }
@@ -1003,10 +1003,7 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
         "models.smoke_check_loopback" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, base_url: String, model_id: String, artifact_id: String, profile: Option<ExecutionProfile>, hardware_summary: Option<String>, #[serde(default)] cold_load: bool, timeout_secs: Option<u64>, #[serde(default)] run_json_fixture: bool, #[serde(default = "default_true")] persist: bool);
             let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
-            let profile = p.profile.or_else(|| store.data.profiles.iter().find(|pr| pr.artifact_id == p.artifact_id).cloned()).unwrap_or_else(|| {
-                let mut pr = ExecutionProfile { profile_id: format!("prof-{}", &p.artifact_id[..p.artifact_id.len().min(20)]), artifact_id: p.artifact_id.clone(), engine_name: "llama.cpp".into(), engine_build: "built-in".into(), backend: format!("{:?}", detect_gpu_backend()).to_ascii_lowercase(), context_length: 8_192, kv_cache_type_k: "q8_0".into(), kv_cache_type_v: "q8_0".into(), gpu_offload_layers: Some(-1), parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None, chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95), seed: None, fingerprint: String::new() };
-                pr.refresh_fingerprint(); pr
-            });
+            let profile = p.profile.unwrap_or_else(|| store.evaluation_profile(&p.artifact_id));
             let run = ffi_runtime().block_on(run_loopback_smoke_check(SmokeCheckRequest { base_url: p.base_url, model_id: p.model_id, artifact_id: p.artifact_id.clone(), profile, hardware_summary: p.hardware_summary.unwrap_or_else(|| "This device".into()), cold_load: p.cold_load, timeout_secs: p.timeout_secs, run_json_fixture: p.run_json_fixture })).map_err(|e| FfiError::failed("studio_error", e))?;
             if p.persist { store.record_evaluation(run.clone()).map_err(|e| FfiError::failed("studio_error", e))?; }
             Ok(json!({ "run": run, "connectedAppSpec": store.export_connected_app_spec(&p.artifact_id) }))
@@ -1023,7 +1020,13 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
             let cfg = HfInspectConfig { security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly), offline_session_enforced: p.offline_session_enforced, base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()), ..Default::default() };
             val(ffi_runtime().block_on(search_hf_mlx_repos(&p.query, p.limit.unwrap_or(10), &cfg)).map_err(|e| FfiError::failed("studio_error", e))?)
         }
-        "models.extended_eval" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] req: ExtendedEvalRequest, #[serde(default = "default_true")] persist: bool); let summary = ffi_runtime().block_on(run_extended_evaluation(p.req)).map_err(|e| FfiError::failed("studio_error", e))?; if p.persist { PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)).record_evaluation(summary.run.clone()).map_err(|e| FfiError::failed("studio_error", e))?; } val(summary) }
+        "models.extended_eval" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] req: ExtendedEvalRequest, #[serde(default = "default_true")] persist: bool);
+            let store = p.persist.then(|| PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)));
+            let summary = ffi_runtime().block_on(run_extended_evaluation(p.req)).map_err(|e| FfiError::failed("studio_error", e))?;
+            if let Some(mut store) = store { store.record_evaluation(summary.run.clone()).map_err(|e| FfiError::failed("studio_error", e))?; }
+            val(summary)
+        }
         "models.compare_profiles" => val(ffi_runtime().block_on(compare_two_profiles(parse_params::<CompareProfilesRequest>(params)?)).map_err(|e| FfiError::failed("studio_error", e))?),
         "models.context_inspector" => val(build_context_inspector_snapshot(&parse_params::<ContextInspectorInput>(params)?)),
         "models.platform_isolation_posture" => val(detect_platform_isolation_posture()),

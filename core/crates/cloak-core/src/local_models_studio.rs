@@ -142,14 +142,34 @@ pub fn all_required_files_hashed(files: &[ArtifactFileEntry]) -> bool {
     pub chat_template_hash: Option<String>, pub temperature: Option<f32>, pub top_p: Option<f32>, pub seed: Option<u64>, pub fingerprint: String, }
 impl ExecutionProfile {
     pub fn default_for_artifact(artifact: &ModelArtifact, engine_build: impl Into<String>, backend: impl Into<String>) -> Self {
-        let is_mlx = artifact.format == ArtifactFormat::MlxSnapshot; let ctx = artifact.gguf_metadata.as_ref().and_then(|m| m.context_length)
-            .or_else(|| artifact.mlx_metadata.as_ref().and_then(|m| m.max_position_embeddings)).unwrap_or(8_192).clamp(2_048, 32_768); let mut profile = Self {
-            profile_id: format!("prof-{}", &artifact.artifact_id[..artifact.artifact_id.len().min(20)]), artifact_id: artifact.artifact_id.clone(),
-            engine_name: if is_mlx { "vmlx-swift".into() } else { "llama.cpp".into() }, engine_build: engine_build.into(),
-            backend: if is_mlx { "metal".into() } else { backend.into() }, context_length: ctx, kv_cache_type_k: if is_mlx { "ram_paged".into() } else { "q8_0".into() },
-            kv_cache_type_v: if is_mlx { "ram_paged".into() } else { "q8_0".into() }, gpu_offload_layers: Some(-1), parallel_slots: 1, adapter_paths: Vec::new(),
-            speculative_draft_id: None, chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95), seed: None, fingerprint: String::new(), };
-        profile.fingerprint = profile.compute_fingerprint(); profile }
+        let context = artifact.gguf_metadata.as_ref().and_then(|m| m.context_length)
+            .or_else(|| artifact.mlx_metadata.as_ref().and_then(|m| m.max_position_embeddings));
+        Self::defaults(&artifact.artifact_id, artifact.format, context, engine_build, backend)
+    }
+
+    fn defaults(
+        artifact_id: &str, format: ArtifactFormat, context: Option<u32>,
+        engine_build: impl Into<String>, backend: impl Into<String>,
+    ) -> Self {
+        let (engine, backend, cache) = match format {
+            ArtifactFormat::Gguf => ("llama.cpp", backend.into(), "q8_0"),
+            ArtifactFormat::MlxSnapshot => ("vmlx-swift", "metal".into(), "ram_paged"),
+        };
+        let mut end = artifact_id.len().min(20);
+        while !artifact_id.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut profile = Self {
+            profile_id: format!("prof-{}", &artifact_id[..end]), artifact_id: artifact_id.to_owned(),
+            engine_name: engine.into(), engine_build: engine_build.into(), backend,
+            context_length: context.unwrap_or(8_192).clamp(2_048, 32_768),
+            kv_cache_type_k: cache.into(), kv_cache_type_v: cache.into(), gpu_offload_layers: Some(-1),
+            parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None,
+            chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95), seed: None, fingerprint: String::new(),
+        };
+        profile.refresh_fingerprint();
+        profile
+    }
     /// Deterministic hash over every behavior-affecting field; any change invalidates/re-scopes prior evaluation evidence.
     pub fn compute_fingerprint(&self) -> String { let mut h = Sha256::new(); for part in [self.artifact_id.as_str(), &self.engine_name, &self.engine_build, &self.backend,
             &self.context_length.to_string(), &self.kv_cache_type_k, &self.kv_cache_type_v, &self.gpu_offload_layers.map(|n| n.to_string()).unwrap_or_default(),
@@ -176,18 +196,86 @@ impl EvaluationRun {
 pub struct PinnedArtifactStore { path: PathBuf, pub data: PinnedArtifactStoreData, }
 impl PinnedArtifactStore {
     pub fn default_path(data_dir: &Path) -> PathBuf { data_dir.join("local-model-pins.json") }
-    pub fn open(data_dir: &Path) -> Self { let path = Self::default_path(data_dir);
-        let data = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(); Self { path, data } }
+    fn read(path: &Path) -> Result<PinnedArtifactStoreData, StudioError> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn open(data_dir: &Path) -> Self {
+        let path = Self::default_path(data_dir);
+        Self { data: Self::read(&path).unwrap_or_default(), path }
+    }
+    pub fn evaluation_profile(&self, artifact_id: &str) -> ExecutionProfile {
+        if let Some(profile) = self.data.profiles.iter().find(|p| p.artifact_id == artifact_id) {
+            return profile.clone();
+        }
+        let backend = format!("{:?}", detect_gpu_backend()).to_ascii_lowercase();
+        ExecutionProfile::defaults(artifact_id, ArtifactFormat::Gguf, None, "built-in", backend)
+    }
+    // Keep inference outside the lock. Only the final edit may write the latest on-disk state.
+    fn with_latest<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T, StudioError>) -> Result<T, StudioError> {
+        storage::with_file_lock(&self.path, || {
+            let mut latest = Self { path: self.path.clone(), data: Self::read(&self.path)? };
+            let result = edit(&mut latest)?;
+            self.data = latest.data;
+            Ok(result)
+        })
+    }
     pub fn save(&self) -> Result<(), StudioError> { let bytes = serde_json::to_vec_pretty(&self.data)?; storage::write_owner_only_atomically(&self.path, &bytes)?; Ok(()) }
     /// Pins a model side-by-side without silently overwriting a different pinned revision or quant.
-    pub fn pin_side_by_side(&mut self, mut artifact: ModelArtifact, mut profile: ExecutionProfile) -> Result<bool, StudioError> {
-        artifact.display_name = artifact.display_name.trim().chars().take(180).collect(); profile.artifact_id = artifact.artifact_id.clone();
-        profile.refresh_fingerprint(); let replaced_same = if let Some(slot) = self.data.artifacts.iter_mut().find(|a| a.artifact_id == artifact.artifact_id) {
-            *slot = artifact.clone(); true
-        } else { if self.data.artifacts.len() >= 200 { return Err(StudioError::InvalidRef("maximum of 200 pinned models reached".into())); } self.data.artifacts.push(artifact.clone()); false };
-        let existing = self.data.profiles.iter_mut().find(|p| p.artifact_id == profile.artifact_id && p.profile_id == profile.profile_id);
-        if let Some(slot) = existing { *slot = profile; } else { self.data.profiles.push(profile); }
-        if self.data.active_artifact_id.is_none() { self.data.active_artifact_id = Some(artifact.artifact_id); } self.save()?; Ok(!replaced_same) }
+    pub fn pin_side_by_side(&mut self, artifact: ModelArtifact, profile: ExecutionProfile) -> Result<bool, StudioError> {
+        self.pin_artifact(artifact, Some(profile), None, None)
+    }
+    pub fn pin_artifact(
+        &mut self, mut artifact: ModelArtifact, profile: Option<ExecutionProfile>,
+        engine_build: Option<String>, backend: Option<String>,
+    ) -> Result<bool, StudioError> {
+        artifact.display_name = artifact.display_name.trim().chars().take(180).collect();
+        let plain_import = profile.is_none() && engine_build.is_none() && backend.is_none();
+        let profile = if let Some(mut profile) = profile {
+            profile.artifact_id = artifact.artifact_id.clone();
+            profile.refresh_fingerprint();
+            profile
+        } else {
+            ExecutionProfile::default_for_artifact(
+                &artifact,
+                engine_build.unwrap_or_else(|| "built-in".into()),
+                backend.unwrap_or_else(|| format!("{:?}", detect_gpu_backend()).to_ascii_lowercase()),
+            )
+        };
+        self.with_latest(|store| {
+            let data = &mut store.data;
+            let added = if let Some(slot) = data.artifacts.iter_mut().find(|a| a.artifact_id == artifact.artifact_id) {
+                if plain_import && artifact.files_verified && all_required_files_hashed(&artifact.files)
+                    && data.profiles.iter().any(|p| p.artifact_id == artifact.artifact_id)
+                {
+                    // Reinspection refreshes the timestamp and host estimates even for identical files.
+                    let mut previous = slot.clone();
+                    previous.installed_at = artifact.installed_at;
+                    previous.resource_estimate = artifact.resource_estimate.clone();
+                    if previous == artifact {
+                        return Ok(false);
+                    }
+                }
+                *slot = artifact; false
+            } else {
+                if data.artifacts.len() >= 200 { return Err(StudioError::InvalidRef("maximum of 200 pinned models reached".into())); }
+                data.artifacts.push(artifact); true
+            };
+            if data.active_artifact_id.is_none() { data.active_artifact_id = Some(profile.artifact_id.clone()); }
+            if let Some(slot) = data.profiles.iter_mut().find(|p| {
+                p.artifact_id == profile.artifact_id && p.profile_id == profile.profile_id
+            }) {
+                *slot = profile;
+            } else {
+                data.profiles.push(profile);
+            }
+            store.save()?;
+            Ok(added)
+        })
+    }
     /// Commits a downloaded artifact ONLY with a trusted `VerifiedInstallReceipt` minted by `cloak-core`.
     pub fn pin_verified_download(&mut self, mut artifact: ModelArtifact, profile: ExecutionProfile, receipt: &VerifiedInstallReceipt) -> Result<bool, StudioError> {
         if receipt.target_id != artifact.artifact_id || receipt.files.is_empty() {
@@ -205,16 +293,45 @@ impl PinnedArtifactStore {
         }
         self.pin_side_by_side(artifact, profile)
     }
-    pub fn remove_artifact(&mut self, artifact_id: &str) -> Result<bool, StudioError> { let before = self.data.artifacts.len();
-        self.data.artifacts.retain(|a| a.artifact_id != artifact_id); self.data.profiles.retain(|p| p.artifact_id != artifact_id);
-        self.data.evaluations.retain(|e| e.artifact_id != artifact_id); if self.data.active_artifact_id.as_deref() == Some(artifact_id) {
-            self.data.active_artifact_id = self.data.artifacts.first().map(|a| a.artifact_id.clone()); } let removed = self.data.artifacts.len() < before;
-        if removed { self.save()?; } Ok(removed) }
+    pub fn remove_artifact(&mut self, artifact_id: &str) -> Result<bool, StudioError> {
+        self.with_latest(|store| {
+            let data = &mut store.data;
+            let before = data.artifacts.len();
+            data.artifacts.retain(|a| a.artifact_id != artifact_id);
+            if data.artifacts.len() == before { return Ok(false); }
+            data.profiles.retain(|p| p.artifact_id != artifact_id);
+            data.evaluations.retain(|e| e.artifact_id != artifact_id);
+            if data.active_artifact_id.as_deref() == Some(artifact_id) {
+                data.active_artifact_id = data.artifacts.first().map(|a| a.artifact_id.clone());
+            }
+            store.save()?;
+            Ok(true)
+        })
+    }
     pub fn set_active(&mut self, artifact_id: Option<String>) -> Result<(), StudioError> {
-        if let Some(id) = &artifact_id && !self.data.artifacts.iter().any(|a| &a.artifact_id == id) {
-            return Err(StudioError::InvalidRef(format!("pinned artifact '{id}' not found"))); } self.data.active_artifact_id = artifact_id; self.save() }
-    pub fn record_evaluation(&mut self, run: EvaluationRun) -> Result<(), StudioError> { self.data.evaluations.push(run); if self.data.evaluations.len() > 200 {
-            let drain = self.data.evaluations.len() - 200; self.data.evaluations.drain(..drain); } self.save() }
+        self.with_latest(|store| {
+            if let Some(id) = &artifact_id && !store.data.artifacts.iter().any(|a| &a.artifact_id == id) {
+                return Err(StudioError::InvalidRef(format!("pinned artifact '{id}' not found")));
+            }
+            store.data.active_artifact_id = artifact_id;
+            store.save()
+        })
+    }
+    pub fn record_evaluation(&mut self, run: EvaluationRun) -> Result<(), StudioError> {
+        let pinned = |data: &PinnedArtifactStoreData, run: &EvaluationRun| data.artifacts.iter().any(|a| a.artifact_id == run.artifact_id);
+        let matches_profile = |data: &PinnedArtifactStoreData, run: &EvaluationRun| data.profiles.iter().any(|p|
+            p.artifact_id == run.artifact_id && p.compute_fingerprint() == run.profile_fingerprint);
+        let was_pinned = pinned(&self.data, &run);
+        let was_current = matches_profile(&self.data, &run);
+        self.with_latest(|store| {
+            // Unpinned and custom checks are valid. Discard only bindings lost during the check.
+            if (was_pinned && !pinned(&store.data, &run)) || (was_current && !matches_profile(&store.data, &run)) { return Ok(()); }
+            let runs = &mut store.data.evaluations;
+            runs.push(run);
+            if runs.len() > 200 { runs.drain(..runs.len() - 200); }
+            store.save()
+        })
+    }
     /// Returns only evaluations whose recorded `profile_fingerprint` still matches the given profile.
     pub fn valid_evaluations_for<'a>(&'a self, profile: &ExecutionProfile) -> Vec<&'a EvaluationRun> { let fp = profile.compute_fingerprint();
         self.data.evaluations.iter().filter(|e| e.artifact_id == profile.artifact_id && e.profile_fingerprint == fp).collect() }

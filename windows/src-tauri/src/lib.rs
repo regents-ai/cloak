@@ -2600,8 +2600,7 @@ rt_cmds! { blocking
     list_pinned_model_artifacts() -> cloak_core::PinnedArtifactStoreData, |rt| Ok(cloak_core::PinnedArtifactStore::open(&rt.data_dir).data);
     pin_model_artifact(artifact: cloak_core::ModelArtifact) -> cloak_core::PinnedArtifactStoreData, |rt| {
         let mut store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
-        let prof = cloak_core::ExecutionProfile::default_for_artifact(&artifact, "built-in", format!("{:?}", cloak_core::detect_gpu_backend()).to_ascii_lowercase());
-        store.pin_side_by_side(artifact, prof).map_err(|e| AppError::Storage(e.to_string()))?;
+        store.pin_artifact(artifact, None, None, None).map_err(|e| AppError::Storage(e.to_string()))?;
         Ok(store.data)
     };
     remove_pinned_model_artifact(artifact_id: String) -> cloak_core::PinnedArtifactStoreData, |rt| {
@@ -2859,18 +2858,7 @@ rt_cmds! { async
     };
     run_local_model_smoke_check(base_url: String, model_id: String, artifact_id: String, run_json_fixture: Option<bool>) -> cloak_core::EvaluationRun, |rt| {
         let mut store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
-        let profile = store.data.profiles.iter().find(|p| p.artifact_id == artifact_id).cloned().unwrap_or_else(|| {
-            let mut pr = cloak_core::ExecutionProfile {
-                profile_id: format!("prof-{}", &artifact_id[..artifact_id.len().min(20)]),
-                artifact_id: artifact_id.clone(), engine_name: "llama.cpp".into(), engine_build: "built-in".into(),
-                backend: format!("{:?}", cloak_core::detect_gpu_backend()).to_ascii_lowercase(), context_length: 8_192,
-                kv_cache_type_k: "q8_0".into(), kv_cache_type_v: "q8_0".into(), gpu_offload_layers: Some(-1),
-                parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None,
-                chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95), seed: None, fingerprint: String::new(),
-            };
-            pr.refresh_fingerprint();
-            pr
-        });
+        let profile = store.evaluation_profile(&artifact_id);
         let run = cloak_core::run_loopback_smoke_check(cloak_core::SmokeCheckRequest {
             base_url, model_id, artifact_id, profile, hardware_summary: platform_io::platform_wire_name().into(),
             cold_load: false, timeout_secs: None, run_json_fixture: run_json_fixture.unwrap_or(true),
@@ -2880,18 +2868,7 @@ rt_cmds! { async
     };
     run_local_model_extended_eval(base_url: String, model_id: String, artifact_id: String) -> cloak_core::ExtendedEvalSummary, |rt| {
         let mut store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
-        let profile = store.data.profiles.iter().find(|p| p.artifact_id == artifact_id).cloned().unwrap_or_else(|| {
-            let mut pr = cloak_core::ExecutionProfile {
-                profile_id: format!("prof-{}", &artifact_id[..artifact_id.len().min(20)]),
-                artifact_id: artifact_id.clone(), engine_name: "llama.cpp".into(), engine_build: "built-in".into(),
-                backend: format!("{:?}", cloak_core::detect_gpu_backend()).to_ascii_lowercase(), context_length: 8_192,
-                kv_cache_type_k: "q8_0".into(), kv_cache_type_v: "q8_0".into(), gpu_offload_layers: Some(-1),
-                parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None,
-                chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95), seed: None, fingerprint: String::new(),
-            };
-            pr.refresh_fingerprint();
-            pr
-        });
+        let profile = store.evaluation_profile(&artifact_id);
         let summary = cloak_core::run_extended_evaluation(cloak_core::ExtendedEvalRequest {
             base_url, model_id, artifact_id, profile, hardware_summary: platform_io::platform_wire_name().into(),
             warmup_runs: 1, sample_runs: 3, timeout_secs: None, run_json_fixture: true, run_tool_fixture: true, personal_prompts: Vec::new(),
