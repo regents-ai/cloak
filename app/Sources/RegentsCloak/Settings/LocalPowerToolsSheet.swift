@@ -4,7 +4,34 @@ import CloakControl
 import CloakFFI
 import CloakSupervisor
 import SwiftUI
-import Synchronization
+
+// A dismissed sheet may still be waiting for its trainer to exit.
+@MainActor @Observable private final class LoraTrainer {
+    static let shared = LoraTrainer()
+    private(set) var run: (owner: UUID, process: Process)?
+    private(set) var stopping = false
+
+    func start(_ process: Process, owner: UUID) throws -> Bool {
+        if run != nil { return false }
+        try process.run()
+        run = (owner, process)
+        return true
+    }
+
+    func stop(_ owner: UUID) {
+        if let run, run.owner == owner, !stopping, run.process.isRunning {
+            stopping = true
+            run.process.terminate()
+        }
+    }
+
+    func finish(_ process: Process) {
+        if run?.process === process {
+            run = nil
+            stopping = false
+        }
+    }
+}
 
 /// Minimal Apple-like Local AI Power Tools sheet (#7 Adopt, #9 MLX LoRA Train, #10 Routines, #11 Draft Speed).
 /// Function over text: tooltips carry technical explanations; every tool is also MCP-drivable via Cloak Incognito.
@@ -19,7 +46,12 @@ struct LocalPowerToolsSheet: View {
     @State private var tab: Tab = .adopt; @State private var adoptables: [AdoptableWeightCandidateDTO] = []; @State private var busy = false
     @State private var statusText: String?; @State private var errorText: String?; @State private var loraBase = "mlx-community/Qwen3.5-4B-MLX-4bit"
     @State private var loraDataDir = ""; @State private var loraIters = 100; @State private var loraMetrics: [LoraMetricsPointDTO] = []
-    @State private var loraRunning = false; @State private var loraProc: Process?; @State private var routines: [LocalRoutineSpecDTO] = []
+    @State private var routines: [LocalRoutineSpecDTO] = []
+    @State private var sheetID = UUID()
+    @State private var loraTotal: Int?
+    @State private var thermal = ProcessInfo.processInfo.thermalState
+    private let trainer = LoraTrainer.shared
+    private var loraRunning: Bool { trainer.run?.owner == sheetID }
     @State private var newRoutineTitle = ""; @State private var newRoutineCron = "0 8 * * *"; @State private var newRoutinePrompt = ""
     @State private var newRoutineWeb = false; @State private var lastPlan: RoutineExecutionPlanDTO?; @State private var adoptLimit = 12
     @State private var routinesLimit = 20; @State private var routineFilter = ""; @State private var draftModelID = ""
@@ -85,7 +117,7 @@ struct LocalPowerToolsSheet: View {
         } footer: {
             let doneBtn = Button("Done") { if !isCloseBlocked { onClose() } }
                 .keyboardShortcut(.cancelAction).disabled(isCloseBlocked).fixedSize()
-                .help(loraRunning ? "Stop the active LoRA run before closing." : "Close Local AI Tools")
+                .help(loraRunning ? (trainer.stopping ? "Waiting for LoRA to stop." : "Stop the active LoRA run before closing.") : "Close Local AI Tools")
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     Text("Agent-drivable via Cloak Context MCP").font(.caption2).foregroundStyle(.tertiary).fixedSize()
@@ -112,7 +144,10 @@ struct LocalPowerToolsSheet: View {
             #endif
             scanAdoptables(); loadRoutines()
         }
-        .onDisappear { if loraRunning, let proc = loraProc, proc.isRunning { proc.terminate(); loraRunning = false } }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification).receive(on: RunLoop.main)) { _ in
+            thermal = ProcessInfo.processInfo.thermalState
+        }
+        .onDisappear { trainer.stop(sheetID) }
     }
 
     @ViewBuilder private var adoptTab: some View {
@@ -151,21 +186,22 @@ struct LocalPowerToolsSheet: View {
 
     @ViewBuilder private var loraTab: some View {
         Section {
-            TextField("Base MLX model", text: $loraBase, prompt: Text("mlx-community/Qwen3.5-4B-MLX-4bit")).textFieldStyle(.roundedBorder)
+            TextField("Base MLX model", text: $loraBase, prompt: Text("mlx-community/Qwen3.5-4B-MLX-4bit")).textFieldStyle(.roundedBorder).disabled(loraRunning)
             LabeledContent("Scrubbed JSONL folder") {
                 HStack(spacing: 6) {
                     TextField("Scrubbed JSONL folder", text: $loraDataDir, prompt: Text("/path/to/jsonl")).labelsHidden().textFieldStyle(.roundedBorder)
-                    Button("Choose…") { pickFolder { loraDataDir = $0 } }.controlSize(.small).fixedSize().disabled(loraRunning)
+                    Button("Choose…") { pickFolder { loraDataDir = $0 } }.controlSize(.small).fixedSize()
                 }
-            }
+            }.disabled(loraRunning)
             Stepper("Iterations: \(loraIters.formatted())", value: $loraIters, in: 20...1000, step: 20).monospacedDigit()
-                .tip("Trains via supervised mlx_lm.lora with gradient checkpointing; pauses automatically under high thermal pressure.")
-            let thermal = ProcessInfo.processInfo.thermalState
-            let thermalPill = StatusPill(thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? "Thermal Pause" : "Thermal OK",
-                                         thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? .attention : .ready)
-                .fixedSize().tip("Respects macOS thermal state so your Mac stays responsive.")
+                .disabled(loraRunning).tip("Trains with mlx_lm.lora and gradient checkpointing.")
+            let hot = thermal == .serious || thermal == .critical
+            let thermalPill = StatusPill(hot ? "High thermal pressure" : "Thermal OK", hot ? .attention : .ready)
+                .fixedSize().tip("macOS reports thermal pressure. Cloak doesn’t pause training automatically.")
             let trainAction = Group {
-                if loraRunning { Button("Stop") { loraProc?.terminate(); loraRunning = false }.controlSize(.small).fixedSize() }
+                if trainer.stopping { Text("Stopping…") }
+                else if loraRunning { Button("Stop") { trainer.stop(sheetID) }.controlSize(.small).fixedSize() }
+                else if trainer.run != nil { Text("Training in another window").fixedSize(horizontal: false, vertical: true) }
                 else {
                     Button("Train on This Mac") { startLoraRun() }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
                         .disabled(busy || loraDataDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -177,11 +213,11 @@ struct LocalPowerToolsSheet: View {
                 VStack(alignment: .leading, spacing: 6) { thermalPill; HStack { Spacer(minLength: 0); trainAction } }
             }
             if let latest = effLoraMetrics.last {
-                let total = max(loraIters, Int(latest.iter))
+                let total = max(loraTotal ?? loraIters, Int(latest.iter))
                 TMFlowLayout(spacing: 10) {
                     Text("Iter \(latest.iter.formatted())/\(total.formatted())").font(.caption.monospacedDigit())
                     if let l = latest.trainLoss, l.isFinite { Text("Loss \(l.formatted(.number.precision(.fractionLength(3))))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                    if let eta = latest.etaSeconds { Text("ETA \(Duration.seconds(eta).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .abbreviated)))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                    if let eta = latest.etaSeconds, !trainer.stopping && (loraRunning || loraTotal == nil) { Text("ETA \(Duration.seconds(eta).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .abbreviated)))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 }
             }
         }
@@ -323,22 +359,43 @@ struct LocalPowerToolsSheet: View {
     private func startLoraRun() {
         let outDir = URL(fileURLWithPath: dataDir).appending(path: "adapters/\(UUID().uuidString.prefix(8))").path
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["python3", "-m", "mlx_lm.lora", "--model", loraBase, "--train", "--data", loraDataDir, "--adapter-path", outDir, "--iters", "\(loraIters)", "--grad-checkpoint"]
+        p.arguments = ["python3", "-u", "-m", "mlx_lm.lora", "--model", loraBase, "--train", "--data", loraDataDir, "--adapter-path", outDir, "--iters", "\(loraIters)", "--grad-checkpoint"]
         let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
-        loraMetrics = []; loraRunning = true; loraProc = p; errorText = nil; statusText = "Started MLX LoRA -> \(outDir)"
-        let total = UInt32(loraIters); let step1Ms = Mutex<UInt64?>(nil)
-        pipe.fileHandleForReading.readabilityHandler = { fh in
-            guard let chunk = String(data: fh.availableData, encoding: .utf8), !chunk.isEmpty else { return }
-            let now = UInt64(Date().timeIntervalSince1970 * 1000)
-            for line in chunk.split(separator: "\n") {
-                if let pt = try? CloakFFI.parseLoraMetricLine(String(line), totalIters: total, step1StartedMs: step1Ms.withLock { $0 }, nowMs: now) {
-                    if pt.iter == 1 { step1Ms.withLock { if $0 == nil { $0 = now } } }
-                    Task { @MainActor in loraMetrics = [pt] }
+        let (exits, exit) = AsyncStream.makeStream(of: Int32.self)
+        p.terminationHandler = { exit.yield($0.terminationStatus); exit.finish() }
+        do {
+            if try !trainer.start(p, owner: sheetID) { return }
+        } catch {
+            loraMetrics = []; statusText = nil; errorText = error.localizedDescription
+            return
+        }
+        loraMetrics = []; errorText = nil
+        loraTotal = loraIters
+        statusText = "Started MLX LoRA → \(outDir)"
+        let total = UInt32(loraIters)
+        Task.detached {
+            var step1Ms: UInt64?
+            do {
+                for try await line in pipe.fileHandleForReading.bytes.lines {
+                    let now = UInt64(Date().timeIntervalSince1970 * 1000)
+                    if let pt = try? CloakFFI.parseLoraMetricLine(line, totalIters: total, step1StartedMs: step1Ms, nowMs: now) {
+                        if pt.iter == 1, step1Ms == nil { step1Ms = now }
+                        await MainActor.run { if trainer.run?.process === p { loraMetrics = [pt] } }
+                    }
+                }
+            } catch {
+                await MainActor.run { if trainer.run?.process === p { errorText = "Couldn’t read all training progress." } }
+            }
+            for await status in exits {
+                await MainActor.run {
+                    if trainer.run?.process !== p { return }
+                    if trainer.stopping { statusText = "LoRA stopped." }
+                    else if status == 0 { statusText = "LoRA finished: \(outDir)" }
+                    else { statusText = "LoRA exited (\(status))." }
+                    trainer.finish(p)
                 }
             }
         }
-        p.terminationHandler = { proc in pipe.fileHandleForReading.readabilityHandler = nil; Task { @MainActor in loraRunning = false; loraProc = nil; statusText = proc.terminationStatus == 0 ? "LoRA finished: \(outDir)" : "LoRA exited (\(proc.terminationStatus))." } }
-        do { try p.run() } catch { loraRunning = false; loraProc = nil; errorText = error.localizedDescription }
     }
     private func runSpecQualify(_ target: DiscoveredLocalModel) {
         busy = true; errorText = nil; let base = target.baseURL.absoluteString, m = target.modelID, d = draftModelID
