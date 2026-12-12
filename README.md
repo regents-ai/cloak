@@ -177,13 +177,15 @@ On Mac 0.10.9 Beta, open **Work** in **All modes**. Taskmarket starts disabled o
 - **Taskmarket → Earn** starts on **All**, including bounties. Find **Highlighted Tasks** above Live Tasks. To open a brief, paste `taskmarket.dev/tasks/<id>` into **Search** and press Return. You can include `https://`. Keep the site name and full task ID. Switch to the task’s network before working on it. Only eligible, open Claim tasks can be claimed.
 - **[Arkhai SCM](INTEGRATIONS.md#arkhai-scm)** compares up to three quotes you enter (4,096 bytes total) for a fixed-term GPU rental. Use the price for the whole VM per hour, total fees and a UTC expiry. My deals keeps a local review. Sell estimates gross revenue. Agents & activity prepares an unsent Local Chat brief. Review any existing text in Chat before sending. Cloak makes no reservation, listing or payment.
 
-### Local model recipes on Mac
+### Local models on Mac beta 878
 
-In **Import & Pin Local Models (GGUF & MLX)**, choose **Copy Recipe** on a pin. Paste the configuration into a private file and save it before adding another variant. Keep the model files separately.
+In **Import & Pin Local Models (GGUF & MLX)**, take these precautions on build 878.
 
-**Mac 0.10.9 Beta (878)** can lose a saved profile when two model IDs share the same first 20 bytes. This can affect two variants from one repository. Both pins can still appear, but **Copy Recipe** can fail for the first one. The [fix](CHANGELOG.md#unreleased) is pending. It cannot reconstruct settings that were already lost.
+1. **Save settings before pinning or importing.** Choose **Copy Recipe** on each pin you want to keep. Check the pasted text and save each recipe in a separate private file. If a copy fails, stop. Recipes exclude model files and cannot recover settings already lost.
+2. **Avoid overwriting a profile.** Importing a local model saves it immediately with default settings. Reimporting can reset that model’s profile. Pinning or importing another variant can also replace an existing profile when the internal pin IDs share their first 20 bytes. Both pins can still appear.
+3. **Check the download before trying again.** If Cloak reports a missing `repo_id`, look in `~/Library/Application Support/Regents Cloak/models/`. Only import a complete copy. For **GGUF**, keep all parts together and choose **Import GGUF…** on a model file. For **Apple Silicon MLX**, choose **Import MLX…** on the folder with `config.json` and all weights. Keep the files in place. A local pin loses the link to the original Hugging Face revision.
 
-If build 878 reports a missing `repo_id` after a Hugging Face download, check for the files before downloading again. For a complete local copy, choose **Import GGUF…** for the file or **Import MLX…** for the snapshot folder.
+**Check which model answered.** Quick Smoke Check and Extended Bench use the first model in Cloak’s discovery list, which can differ from the pin you clicked. With only one model, Run Comparison on Loopback can send both requests to it under different pin names. Try the same non-sensitive prompt directly in each model’s server, one model at a time. Confirm the model ID in the server before relying on results for Connected Apps or Taskmarket.
 
 ### Mac providers
 
