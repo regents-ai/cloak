@@ -34,6 +34,8 @@ brew install --cask regents-ai/tap/regents-cloak
 
 **Five SHA-256-pinned on-demand runtime packs** (4 core + Apple-notarized **Zcash Testnet Beta**) download only when needed — with full clickable GitHub source URLs shown inline — and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
 
+In the next Mac beta, open **Settings → General → Runtime Pack Updates** when a pack needs attention. Use **Cancel** during download or verification. If installation fails, read the message before selecting **Retry**. If Cloak names a backup folder, keep it until the pack is working again.
+
 | Runtime Pack | Archive | Size | Role |
 | --- | --- | :---: | --- |
 | **Apple Silicon MLX Engine (`vmlx`)** | `Cloak-Runtime-vmlx-*.tar.gz` | ~22 MB | Apple-notarized pure-Swift MLX + vision worker (`cloak-worker-vmlx`) |
