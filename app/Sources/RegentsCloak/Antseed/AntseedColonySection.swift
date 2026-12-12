@@ -10,6 +10,7 @@ struct AntseedColonySection: View {
     @State private var refreshing = false
     @State private var probe: Task<Void, Never>?
     @State private var probeResult: String?
+    @State private var chatHandoff: Task<Void, Never>?
     private var worker: ColonyWorker { mode.colony }
     private var chosen: AntseedLocalModel? { mode.localModels.first { $0.id == worker.plan.modelID } }
     private var chat: AntseedLocalModel? { mode.localModels.first { $0.id == chatModelID } }
@@ -41,7 +42,7 @@ struct AntseedColonySection: View {
                 }
                 if worker.phase == .retrying { note("The worker is retrying. Stop to edit the pool address.") }
             }
-        }
+        }.onDisappear { chatHandoff?.cancel() }
         if !worker.active || worker.installation != nil { setup }
         if !worker.active {
             model
@@ -60,9 +61,9 @@ struct AntseedColonySection: View {
             } else {
                 if worker.phase == .sharing, let chat, worker.session?.model == chat {
                     Button("Stop and Chat") {
-                        Task {
+                        chatHandoff = Task {
                             await worker.stop()
-                            if worker.phase == .stopped { openChat() }
+                            if !Task.isCancelled, worker.phase == .stopped { openChat() }
                         }
                     }.help("Stop Colony and return to this model in Cloak Chat.")
                 }
@@ -248,7 +249,7 @@ struct AntseedColonySection: View {
         guard let url = URL(string: model.baseURL) else { return }
         probeResult = nil
         probe = Task {
-            let request = Data(#"{"messages":[{"role":"user","content":"Reply OK"}],"max_tokens":8}"#.utf8)
+            let request = Data(#"{"messages":[{"role":"user","content":"Reply OK"}],"max_tokens":128}"#.utf8)
             let start = Date()
             let data = try? await LocalServerDiscovery.complete(baseURL: url, modelID: model.model, body: request, timeout: 45)
             guard !Task.isCancelled else { return }
@@ -261,7 +262,7 @@ struct AntseedColonySection: View {
             }
             guard let data, let reply = try? JSONDecoder().decode(Answer.self, from: data),
                   reply.choices.first?.message.content.isEmpty == false else {
-                probeResult = "No chat reply. Check the server and loaded model, then retry."
+                probeResult = "No visible reply within 128 tokens and 45 seconds. Reasoning models may need more. Check the server and retry."
                 return
             }
             let timing = Date().timeIntervalSince(start).formatted(.number.precision(.fractionLength(1)))

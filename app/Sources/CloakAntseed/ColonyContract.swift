@@ -6,7 +6,10 @@ public struct ColonyPlan: Codable, Equatable, Sendable {
         case base = "base-mainnet", test = "base-sepolia"
     }
 
-    public var pool = "", service = "", modelID = "", pin = ""
+    public var pool = "", service = "", pin = ""
+    public var modelID = "" {
+        didSet { if modelID != oldValue { pin = "" } }
+    }
     public var chain = Chain.base
     public var freePerHour = 0
 
