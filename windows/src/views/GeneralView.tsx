@@ -167,6 +167,8 @@ export function GeneralView({
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1"><p className="text-[12px] text-muted">Your local files and notes never leave this {deviceNoun(state.platform)}.</p><button type="button" onClick={onOpenAppsFirewall} className="cloak-btn-secondary">Firewall Rules…</button></div>
           </SectionCard>
 
+          <WindowsUpdates onStateUpdated={onStateUpdated} checkNow={checkUpdates} onCheckStarted={onUpdatesChecked} onOpenSecuritySettings={() => document.getElementById("rule-1-heading")?.scrollIntoView({ behavior: "smooth", block: "start" })} checksAutomatically={state.checkUpdatesAutomatically} updateAvailable={state.updateAvailable} securityProfile={state.securityProfile} platform={state.platform} />
+
           <RegentsAccountCard securityProfile={state.securityProfile} onAnnounce={onAnnounce} />
           <WalletBackupsCard platform={state.platform} securityProfile={state.securityProfile} onOpenFunds={onOpenFunds} onOpenPrivateFunds={onOpenPrivateFunds} />
           <PhoneCompanionCard platform={state.platform} onAnnounce={onAnnounce} openPairModalSeq={phonePairRequestSeq} />
@@ -188,8 +190,6 @@ export function GeneralView({
             <ToggleRow title="Read replies aloud automatically" checked={state.localVoiceAutoSpeak} description={`Reads new answers aloud on this ${deviceNoun(state.platform)}. Dictation and read-aloud work offline.`} onChange={(v) => void onUpdateSettings({ localVoiceAutoSpeak: v }, v ? "New replies will be read aloud" : "New replies won’t be read aloud")} />
             <OfflineVoiceRow useDownloadedVoice={Boolean(state.localUseDownloadedVoice)} onAnnounce={onAnnounce} onStateUpdated={onStateUpdated} />
           </SectionCard>
-
-          <WindowsUpdates checkNow={checkUpdates} onCheckStarted={onUpdatesChecked} onOpenSecuritySettings={() => document.getElementById("rule-1-heading")?.scrollIntoView({ behavior: "smooth", block: "start" })} checksAutomatically={state.checkUpdatesAutomatically} updateAvailable={state.updateAvailable} securityProfile={state.securityProfile} platform={state.platform} />
         </div>
       )}
 

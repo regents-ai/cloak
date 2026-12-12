@@ -141,6 +141,14 @@ export function PrivateCloudView({
   const [boundlessNote, setBoundlessNote] = useState<{ text: string; error: boolean } | null>(null), [phase3Error, setPhase3Error] = useState<string | null>(null), [memory, setMemory] = useState<MemoryDto | null>(null);
   const [nearModel, setNearModel] = useState(NEAR_DEFAULT_MODEL), [nearProof, setNearProof] = useState<NearAttestationResultDto | null>(null), [veniceCheck, setVeniceCheck] = useState<VeniceConnectionCheckDto | null>(null);
   const [brokerSnap, setBrokerSnap] = useState<SecretsBrokerSnapshotDto | null>(null);
+  const brokerSeq = useRef(0);
+  const brokerAct = useAsyncAction(async (action: "status" | "start_tunnel" | "stop_tunnel") => {
+    const seq = ++brokerSeq.current;
+    const next = await cloakIpc.secretsBrokerAction(action, action === "start_tunnel" ? { host: brokerSnap?.remoteHost } : {});
+    if (seq === brokerSeq.current) setBrokerSnap(next);
+  });
+  const tunnel = brokerSnap?.tunnelState;
+  const tunnelActive = tunnel?.state === "running" || tunnel?.state === "connecting" || tunnel?.state === "retrying";
   const [phalaModels, setPhalaModels] = useState<{ ids: string[]; error: string | null }>({ ids: [], error: null }), [phalaCheck, setPhalaCheck] = useState<PhalaCheckResultDto | null>(null);
   const [compatTest, setCompatTest] = useState<{ ok: boolean; text: string } | null>(null), [compatSaving, setCompatSaving] = useState(false), compatTestSeqRef = useRef(0);
   const fw = state.firewallSnapshot, profile = state.securityProfile, termsAccepted = state.walletTermsAccepted;
@@ -170,7 +178,8 @@ export function PrivateCloudView({
   useEffect(() => { void refreshCloudState(); }, [refreshCloudState, profile, termsAccepted]);
   useEffect(() => { void cloakIpc.listProviderDefinitions().then((list) => { if (Array.isArray(list)) setProviderDefs(list); }).catch(() => {}); }, []);
   useEffect(() => { void cloakIpc.getProviderPrivacyTaxonomy().then((t) => { if (t?.providers) setTaxonomy(t); }).catch(() => {}); }, [phase3Status?.torState, fw.tokenTor, fw.nearTor, state.orbioTor, state.primeTor, state.surplusRequireZdr, state.veniceAllTiers, state.openrouterRequireZdr, state.engyRequireZdr, state.primeShowGatewayModels, state.chutesE2eeEnabled]);
-  useEffect(() => { if (activeTab === "wallets") void cloakIpc.secretsBrokerAction("status").then(setBrokerSnap, () => {}); }, [activeTab]);
+  useEffect(() => { if (activeTab === "wallets") void brokerAct.run("status"); }, [activeTab, profile, brokerAct.run]);
+  usePolling(activeTab === "wallets" && tunnelActive && !brokerAct.busy && !brokerAct.error, 10_000, () => brokerAct.run("status"));
   useEffect(() => { setCompatNote(null); compatTestSeqRef.current += 1; setCompatTest(null); }, [activeTab]);
 
   const readMem = useCallback(() => { void cloakIpc.readMemory().then(setMemory, (e) => setPhase3Error(String(e))); }, []);
@@ -333,16 +342,19 @@ export function PrivateCloudView({
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[13px] font-medium">Secrets &amp; SSH Broker</span>
-                              {(() => { const ts = brokerSnap?.tunnelState.state; const active = ts === "running" || ts === "connecting" || ts === "retrying"; return <StatusPill tone={ts === "running" ? "green" : active ? "amber" : brokerSnap?.isRunning ? "green" : "neutral"}>{ts === "running" ? "Connected" : ts === "connecting" ? "Connecting…" : ts === "retrying" ? "Reconnecting…" : brokerSnap?.isRunning ? "Local Ready" : "Stopped"}</StatusPill>; })()}
+                              <StatusPill tone={tunnel?.state === "running" ? "neutral" : tunnelActive || tunnel?.state === "error" ? "amber" : brokerSnap?.isRunning ? "green" : "neutral"}>
+                                {tunnel?.state === "running" ? "SSH running" : tunnel?.state === "connecting" ? "Connecting…" : tunnel?.state === "retrying" ? "Reconnecting…" : tunnel?.state === "error" ? "Tunnel error" : brokerSnap?.isRunning ? "Local Ready" : brokerSnap ? "Stopped" : brokerAct.busy ? "Checking…" : "Unavailable"}
+                              </StatusPill>
                             </div>
+                            {brokerAct.error && <p role="alert" className="text-[12px] text-err">{brokerAct.error}</p>}
                             <p className="text-[12px] text-sec">{state.platform === "windows" ? "Windows Hello" : "Linux Polkit"} approval for 1Password secrets &amp; hostbound SSH keys on remote Linux cloud VMs or local agents (credited to nearai/op-broker, MIT).</p>
                           </div>
                         </div>
                         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                          {brokerSnap && ["running", "connecting", "retrying"].includes(brokerSnap.tunnelState.state) ? (
-                            <button type="button" onClick={() => void cloakIpc.secretsBrokerAction("stop_tunnel").then(setBrokerSnap, () => {})} className="cloak-btn-secondary">Stop Tunnel</button>
+                          {tunnelActive ? (
+                            <button type="button" disabled={brokerAct.busy} onClick={() => void brokerAct.run("stop_tunnel")} className="cloak-btn-secondary">Stop Tunnel</button>
                           ) : brokerSnap?.remoteHost.trim() ? (
-                            <button type="button" onClick={() => void cloakIpc.secretsBrokerAction("start_tunnel", { host: brokerSnap.remoteHost }).then(setBrokerSnap, () => {})} className="cloak-btn-secondary">Start Tunnel</button>
+                            <button type="button" disabled={brokerAct.busy} onClick={() => void brokerAct.run("start_tunnel")} className="cloak-btn-secondary">Start Tunnel</button>
                           ) : null}
                           <button type="button" onClick={onOpenSecretsBroker} className="cloak-btn-secondary">Manage…</button>
                         </div>

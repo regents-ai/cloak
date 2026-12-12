@@ -171,13 +171,21 @@ public final class PrivateInboxStore: @unchecked Sendable {
         _ = try profileStore.stageCandidates([c]); try recordPromotion(id: item.id, destination: "AI Profile (\(category.title))"); return c
     }
 
+    public struct MemoryPromotionError: LocalizedError {
+        let reason: String
+        public var errorDescription: String? { "Memory saved. Couldn’t update Private Inbox. \(reason)" }
+    }
+
     public func appendToMemory(item: PrivateInboxItem, noteLine: String, memoryStore: LocalMemoryStore = LocalMemoryStore(), syncHermes: Bool = false) throws {
         let clean = noteLine.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { throw PrivateInboxError("Enter a concise memory bullet first.") }
         var current = memoryStore.load(syncHermes: syncHermes); let existing = current.memory.trimmingCharacters(in: .whitespacesAndNewlines)
         let next = existing.isEmpty ? "- \(clean)" : "\(existing)\n- \(clean)"
         guard next.count <= LocalMemoryStore.memoryLimit else { throw PrivateInboxError("MEMORY.md is near its \(LocalMemoryStore.memoryLimit)-character Hermes limit. Trim older lines in Memory & Projects first.") }
-        current.memory = next; try memoryStore.save(current, syncHermes: syncHermes); try recordPromotion(id: item.id, destination: "Memory")
+        current.memory = next
+        try memoryStore.save(current, syncHermes: syncHermes)
+        do { try recordPromotion(id: item.id, destination: "Memory") }
+        catch { throw MemoryPromotionError(reason: error.localizedDescription) }
     }
 
     @discardableResult

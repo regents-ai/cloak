@@ -145,8 +145,8 @@ struct SecretsBrokerPane: View {
                         .tip("Installs op-remote, op symlink, and git-ssh-sign into ~/.local/bin on the remote host.")
                 }
                 switch service.tunnelState {
-                case .running(let host, let id):
-                    Text("Tunnel up to \(host) (\(id)) · forwarding secrets.sock & ssh-agent.sock only.").font(.caption).foregroundStyle(.secondary)
+                case .running(let host, _):
+                    Text("SSH started for \(host). Cloak hasn’t verified the connection.").font(.caption).foregroundStyle(.secondary)
                 case .retrying(let host, let detail):
                     Text("\(host): \(detail)").font(.caption).foregroundStyle(.orange)
                 case .error(let msg):

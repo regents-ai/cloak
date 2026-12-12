@@ -16,8 +16,8 @@ final class SecretsBrokerService {
     enum TunnelState: Equatable {
         case stopped, connecting(String), running(host: String, id: String), retrying(host: String, detail: String), error(String)
         var isActive: Bool { switch self { case .connecting, .running, .retrying: true; case .stopped, .error: false } }
-        var badgeTitle: String { switch self { case .stopped: "Stopped"; case .connecting: "Connecting…"; case .running: "Connected"; case .retrying: "Reconnecting…"; case .error: "Error" } }
-        var badgeTone: Tone { switch self { case .stopped: .off; case .connecting, .retrying: .working; case .running: .ready; case .error: .attention } }
+        var badgeTitle: String { switch self { case .stopped: "Stopped"; case .connecting: "Connecting…"; case .running: "SSH running"; case .retrying: "Reconnecting…"; case .error: "Error" } }
+        var badgeTone: Tone { switch self { case .stopped: .off; case .connecting, .retrying, .running: .working; case .error: .attention } }
     }
 
     private static let remoteHostKey = "sh.regents.cloak.secretsBroker.remoteHost"
@@ -171,6 +171,7 @@ final class SecretsBrokerService {
                 guard let self else { break }
                 if resolvedRDir == nil {
                     let r = await Task.detached(priority: .utility) { Self.runCommand("/usr/bin/ssh", args: Self.sshSafeOpts + [host, #"mkdir -p "$HOME/.op-broker" && chmod 700 "$HOME/.op-broker" && printf "%s/.op-broker\n" "$HOME""#], env: Self.tunnelEnv()) }.value
+                    if Task.isCancelled { break }
                     let dir = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
                     if r.code != 0 || dir.isEmpty || !dir.hasPrefix("/") {
                         self.tunnelState = .retrying(host: host, detail: "Cannot reach \(host); retrying in \(backoff)s")
@@ -178,7 +179,7 @@ final class SecretsBrokerService {
                     }
                     resolvedRDir = dir
                 }
-                guard !Task.isCancelled, let rdir = resolvedRDir else { break }
+                guard let rdir = resolvedRDir else { break }
                 let id = "\(Int(Date().timeIntervalSince1970))-\(ProcessInfo.processInfo.processIdentifier)", qRdir = Self.shellQuote(rdir)
                 let remoteCmd = "cd -- \(qRdir) && ln -sfn 'secrets-\(id).sock' secrets.sock && ln -sfn 'agent-\(id).sock' ssh-agent.sock && find . -maxdepth 1 -type s ! -name '*-\(id).sock' -delete && { exec sleep infinity 2>/dev/null || while :; do sleep 3600; done; }"
                 let args = Self.sshSafeOpts + ["-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-R", "\(rdir)/secrets-\(id).sock:\(secretsSock)", "-R", "\(rdir)/agent-\(id).sock:\(agentSock)", host, remoteCmd]
@@ -187,7 +188,8 @@ final class SecretsBrokerService {
                 do {
                     try proc.run(); self.tunnelProcess = proc; self.tunnelState = .running(host: host, id: id)
                     let exitCode: Int32 = await Task.detached(priority: .utility) { proc.waitUntilExit(); return proc.terminationStatus }.value
-                    self.tunnelProcess = nil; if Task.isCancelled { break }
+                    if Task.isCancelled || self.tunnelProcess !== proc { break }
+                    self.tunnelProcess = nil
                     backoff = Date().timeIntervalSince(startTime) > 120 ? 5 : min(backoff * 2, 300)
                     let errStr = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                     self.tunnelState = .retrying(host: host, detail: "\(errStr.split(separator: "\n").last.map(String.init) ?? "exit \(exitCode)") · retry in \(backoff)s")

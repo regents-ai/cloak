@@ -1,16 +1,18 @@
 // Cloak Secrets & SSH Broker UI (Windows & Linux), built on nearai/op-broker (MIT): https://github.com/nearai/op-broker.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, KeyRound, RefreshCw, Signature, Trash2, X } from "lucide-react";
 import type { AppStateSnapshot, SecretsBrokerPolicyDto, SecretsBrokerSnapshotDto } from "../types/cloak";
 import { errText } from "../lib/format";
+import { useCopyText, usePolling } from "../lib/hooks";
 import { cloakIpc } from "../lib/ipc";
 import { deviceNoun } from "../lib/platform";
 import { CopySnippet, Disclosure, StatusPill } from "./Controls";
 import { AlertBanner, SectionCard } from "./primitives";
 
 const OP_BROKER_URL = "https://github.com/nearai/op-broker";
+const EMPTY_HOST = { alias: "", address: "", port: "", replace: false };
 const TUNNEL_META: Record<string, { label: string; tone: "green" | "amber" | "red" | "neutral"; active: boolean }> = {
-  running: { label: "Connected", tone: "green", active: true }, connecting: { label: "Connecting…", tone: "amber", active: true },
+  running: { label: "SSH running", tone: "neutral", active: true }, connecting: { label: "Connecting…", tone: "amber", active: true },
   retrying: { label: "Reconnecting…", tone: "amber", active: true }, error: { label: "Error", tone: "red", active: false },
 };
 const auditTone = (d: string): "green" | "amber" | "red" | "neutral" => d === "approved" ? "green" : d === "ended" ? "neutral" : d.startsWith("blocked") ? "red" : "amber";
@@ -20,21 +22,52 @@ export function SecretsBrokerPane({ state, onAnnounce }: { state: AppStateSnapsh
   const [snap, setSnap] = useState<SecretsBrokerSnapshotDto | null>(null), [busy, setBusy] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null), [errMsg, setErrMsg] = useState<string | null>(null);
   const [hostDraft, setHostDraft] = useState(""), [newVault, setNewVault] = useState(""), [newKey, setNewKey] = useState("");
-  const [alias, setAlias] = useState(""), [address, setAddress] = useState(""), [port, setPort] = useState(""), [replace, setReplace] = useState(false);
-  const [showSockets, setShowSockets] = useState(false), [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [newHost, setNewHost] = useState(EMPTY_HOST);
+  const [showSockets, setShowSockets] = useState(false), [manualCopy, setManualCopy] = useState(false);
+  const { copiedKey, copy } = useCopyText(onAnnounce);
+  const [draft, setDraft] = useState<SecretsBrokerPolicyDto | null>(null);
+  const [failedSave, setFailedSave] = useState<SecretsBrokerPolicyDto | null>(null);
+  const writes = useRef(Promise.resolve()), revision = useRef(0), pending = useRef(0);
+  const announce = useRef(onAnnounce);
+  announce.current = onAnnounce;
   const remoteAllowed = state.securityProfile !== "localOnly", dev = deviceNoun(state.platform);
-  const run = useCallback(async (action: string, params: Record<string, unknown> = {}, busyLabel?: string) => {
-    setErrMsg(null); if (busyLabel) setBusy(busyLabel);
+  const run = useCallback(async (action: string, params: Record<string, unknown> = {}, busyLabel?: string, background = false) => {
+    const id = ++revision.current;
+    pending.current++;
+    if (!background) { setErrMsg(null); setStatusMsg(null); }
+    if (busyLabel) setBusy(busyLabel);
     try {
-      const next = await cloakIpc.secretsBrokerAction(action, params); setSnap(next);
-      if (action === "status") setHostDraft((cur) => cur || next.remoteHost);
-      if (next.statusMessage) { setStatusMsg(next.statusMessage); onAnnounce(next.statusMessage); }
-    } catch (e) { setErrMsg(errText(e)); } finally { if (busyLabel) setBusy(null); }
-  }, [onAnnounce]);
+      if (action === "status") await writes.current;
+      const next = await cloakIpc.secretsBrokerAction(action, params);
+      if (id === revision.current) {
+        setSnap(next);
+        if (action === "status" && !background) setHostDraft((cur) => cur || next.remoteHost);
+        if (next.statusMessage) { setStatusMsg(next.statusMessage); announce.current(next.statusMessage); }
+      }
+      return next;
+    } catch (e) {
+      if (!background) setErrMsg(errText(e));
+    } finally {
+      pending.current--;
+      if (busyLabel) setBusy(null);
+    }
+  }, []);
   useEffect(() => { void run("status"); }, [run]);
-  useEffect(() => { const id = window.setInterval(() => { void cloakIpc.secretsBrokerAction("status").then(setSnap, () => {}); }, 10_000); return () => window.clearInterval(id); }, []);
+  usePolling(true, 10_000, () => { if (!pending.current) void run("status", {}, undefined, true); });
 
-  const policy = snap?.policy, savePolicy = (next: SecretsBrokerPolicyDto) => void run("save_policy", { policy: next });
+  const policy = draft ?? snap?.policy;
+  const savePolicy = (next: SecretsBrokerPolicyDto) => {
+    // Each write replaces the entire policy. Edit the latest draft while prior writes finish.
+    setDraft(next);
+    setFailedSave(null);
+    writes.current = writes.current.then(async () => {
+      const saved = await run("save_policy", { policy: next });
+      if (saved) {
+        setSnap((cur) => cur && { ...cur, policy: saved.policy });
+        setDraft((cur) => cur === next ? null : cur);
+      } else setFailedSave(next);
+    });
+  };
   const tm = TUNNEL_META[snap?.tunnelState.state ?? ""] ?? { label: "Stopped", tone: "neutral" as const, active: false };
   const authLabel = snap?.biometricsLabel ?? (state.platform === "windows" ? "Windows Hello" : "Linux Polkit");
 
@@ -65,9 +98,15 @@ export function SecretsBrokerPane({ state, onAnnounce }: { state: AppStateSnapsh
           <div className="min-w-0 flex-1"><p className="text-[13px] font-medium">Local Agents on This {dev}</p><p className="text-[12px] text-sec">Installs <code className="font-mono-cloak">op-remote</code> and <code className="font-mono-cloak">git-ssh-sign</code> into <code className="font-mono-cloak">~/.local/bin</code> without shadowing <code className="font-mono-cloak">op</code>. Works offline in Local-only mode.</p></div>
           <div className="flex shrink-0 flex-wrap gap-1.5">
             <button type="button" onClick={() => void run("install_local_cli")} className="cloak-btn-secondary">{snap?.localCliInstalled ? "Reinstall Local CLI" : "Install Local CLI"}</button>
-            <button type="button" onClick={() => { if (snap?.agentInstructionsSnippet) { void navigator.clipboard?.writeText(snap.agentInstructionsSnippet).catch(() => {}); setCopiedSnippet(true); onAnnounce("Copied op-broker agent prompt snippet"); window.setTimeout(() => setCopiedSnippet(false), 1500); } }} className="cloak-btn-secondary">{copiedSnippet ? "Copied" : "Copy Agent Prompt"}</button>
+            {snap?.agentInstructionsSnippet
+              ? <button type="button" onClick={async () => setManualCopy(!(await copy(snap.agentInstructionsSnippet, "agent prompt")))} className="cloak-btn-secondary">{copiedKey && !manualCopy ? "Copied" : "Copy Agent Prompt"}</button>
+              : <span className="text-[12px] text-sec">Agent prompt unavailable. Refresh broker status.</span>}
           </div>
         </div>
+        {manualCopy && snap?.agentInstructionsSnippet && <div>
+          <p role="alert" className="text-[12px] text-warn">Couldn’t copy automatically. Select and copy the prompt below.</p>
+          <pre className="select-all whitespace-pre-wrap [overflow-wrap:anywhere] text-[12px]">{snap.agentInstructionsSnippet}</pre>
+        </div>}
         <div className="space-y-2 border-t border-hairline pt-3">
           <div className="flex flex-wrap items-center gap-2"><p className="text-[13px] font-medium">Remote Linux / Cloud VM (Reverse SSH Tunnel)</p><StatusPill tone={tm.tone}>{tm.label}</StatusPill></div>
           <div className="flex flex-wrap items-center gap-2">
@@ -76,7 +115,7 @@ export function SecretsBrokerPane({ state, onAnnounce }: { state: AppStateSnapsh
               : <button type="button" disabled={!remoteAllowed || !hostDraft.trim()} onClick={() => void run("start_tunnel", { host: hostDraft })} className="cloak-btn-primary">Start Tunnel</button>}
             <button type="button" disabled={!remoteAllowed || busy !== null || !hostDraft.trim()} onClick={() => void run("install_remote_cli", { host: hostDraft }, `Installing op-remote on ${hostDraft.trim()}…`)} className="cloak-btn-secondary">Install Remote CLI…</button>
           </div>
-          {snap?.tunnelState.state === "running" && <p className="text-[11.5px] text-sec">Tunnel up to {snap.tunnelState.host} ({snap.tunnelState.id}) · forwarding secrets.sock &amp; ssh-agent.sock only.</p>}
+          {snap?.tunnelState.state === "running" && <p className="text-[11.5px] text-sec">SSH started for {snap.tunnelState.host}. Cloak hasn’t verified the connection.</p>}
           {(snap?.tunnelState.state === "retrying" || snap?.tunnelState.state === "error") && <p className="text-[11.5px] text-warn">{snap.tunnelState.host ? `${snap.tunnelState.host}: ` : ""}{snap.tunnelState.detail}</p>}
           {!remoteAllowed && snap?.tunnelState.state === "stopped" && <p className="text-[11.5px] text-sec">Remote SSH tunnels pause in Local-only mode. Local agents on this {dev} remain available.</p>}
         </div>
@@ -85,7 +124,12 @@ export function SecretsBrokerPane({ state, onAnnounce }: { state: AppStateSnapsh
       {policy && (
         <SectionCard headingId="secrets-broker-policy" title="Policy (policy.json)" subtitle="Hot-reloaded and strictly validated on every request. Invalid or missing policy fails closed." className="p-5 space-y-3.5"
           actions={<><button type="button" onClick={() => void run("open_policy")} className="cloak-btn-secondary">Edit policy.json</button><button type="button" onClick={() => void run("status")} className="cloak-btn-secondary">Reload Policy</button></>}>
-          <div className="flex flex-wrap items-center justify-between gap-2"><label htmlFor="sb-host-label" className="text-[12.5px] font-medium">Host label in prompts</label><input id="sb-host-label" defaultValue={policy.host_label} onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== policy.host_label) savePolicy({ ...policy, host_label: v }); }} className="cloak-input w-[180px]" /></div>
+          {draft && (failedSave === draft
+            ? <div role="alert" className="flex flex-wrap items-center gap-2 text-[12px] text-warn">Policy changes weren’t saved.
+                <button type="button" className="cloak-btn-secondary" onClick={() => savePolicy(draft)}>Retry Save</button>
+              </div>
+            : <p role="status" className="text-[12px] text-sec">Saving policy…</p>)}
+          <div className="flex flex-wrap items-center justify-between gap-2"><label htmlFor="sb-host-label" className="text-[12.5px] font-medium">Host label in prompts</label><input id="sb-host-label" key={policy.host_label} defaultValue={policy.host_label} onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== policy.host_label) savePolicy({ ...policy, host_label: v }); }} className="cloak-input w-[180px]" /></div>
           <div className="space-y-1.5 border-t border-hairline pt-3">
             <p className="text-[12.5px] font-medium">Allowed 1Password vaults</p>
             {!policy.allowed_vaults.length ? <p className="text-[11.5px] text-sec">None (fail-closed). Add a vault name such as Agents.</p>
@@ -109,7 +153,17 @@ export function SecretsBrokerPane({ state, onAnnounce }: { state: AppStateSnapsh
       <SectionCard headingId="secrets-broker-hosts" title="Pinned SSH Hosts (known_hosts)" subtitle="Timed SSH approvals bind cryptographically to these host keys via OpenSSH 8.9+ publickey-hostbound-v00@openssh.com." className="p-5 space-y-3">
         {!snap?.knownHosts.length ? <p className="text-[12px] text-sec">No pinned hosts yet. Pin ED25519 host keys here to allow hostbound timed SSH approvals (<code className="font-mono-cloak">op ssh-request</code>).</p>
           : <div className="space-y-1.5">{snap.knownHosts.map((h) => <div key={h.id} className="flex items-center justify-between gap-2 rounded-[7px] border border-hairline bg-subtle px-3 py-2"><div className="min-w-0"><p className="text-[12.5px] font-medium truncate">{h.alias}</p><p className="font-mono-cloak text-[11px] text-sec truncate">{h.keyType} · {h.fingerprint}</p></div><button type="button" aria-label={`Remove pinned host ${h.alias}`} onClick={() => void run("remove_known_host", { alias: h.alias })} className="text-muted hover:text-err cursor-pointer"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" /></button></div>)}</div>}
-        <form className="flex flex-wrap items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); void run("add_known_host", { alias, address, port, replace }, `Scanning ED25519 host key for ${alias}…`); setAlias(""); setAddress(""); setPort(""); }}><input value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="Alias (e.g. web01)" className="cloak-input w-[135px]" /><input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Host or IP" className="cloak-input min-w-[140px] flex-1" /><input value={port} onChange={(e) => setPort(e.target.value)} placeholder="22" className="cloak-input w-[64px] tabular-nums" /><label className="inline-flex items-center gap-1 text-[11.5px] text-sec cursor-pointer"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />Replace</label><button type="submit" disabled={!alias.trim() || !address.trim() || busy !== null} className="cloak-btn-secondary">Scan &amp; Pin</button></form>
+        <form className="flex flex-wrap items-center gap-1.5" onSubmit={async (e) => {
+          e.preventDefault();
+          const saved = await run("add_known_host", newHost, `Scanning ED25519 host key for ${newHost.alias}…`);
+          if (saved) setNewHost((current) => current === newHost ? EMPTY_HOST : current);
+        }}>
+          <input aria-label="Host alias" value={newHost.alias} onChange={(e) => setNewHost({ ...newHost, alias: e.target.value })} placeholder="Alias (e.g. web01)" className="cloak-input w-[135px]" />
+          <input aria-label="Host or IP" value={newHost.address} onChange={(e) => setNewHost({ ...newHost, address: e.target.value })} placeholder="Host or IP" className="cloak-input min-w-[140px] flex-1" />
+          <input aria-label="Port" value={newHost.port} onChange={(e) => setNewHost({ ...newHost, port: e.target.value })} placeholder="22" className="cloak-input w-[64px] tabular-nums" />
+          <label className="inline-flex items-center gap-1 text-[11.5px] text-sec cursor-pointer"><input type="checkbox" checked={newHost.replace} onChange={(e) => setNewHost({ ...newHost, replace: e.target.checked })} />Replace</label>
+          <button type="submit" disabled={!newHost.alias.trim() || !newHost.address.trim() || busy !== null} className="cloak-btn-secondary">Scan &amp; Pin</button>
+        </form>
       </SectionCard>
 
       <SectionCard headingId="secrets-broker-approvals" title="Active Timed SSH Approvals" className="p-5 space-y-2.5">

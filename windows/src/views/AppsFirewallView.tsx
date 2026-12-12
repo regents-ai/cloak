@@ -41,7 +41,7 @@ const CtrlRow = ({ id, label, desc, extra, bordered = false, children }: { id?: 
 );
 
 const matchedToolFor = (app: ConnectedAppDto, tools: DetectedCodingTool[]) =>
-  tools.find((t) => t.linkedAppId === app.id) ?? tools.find((t) => t.wired && t.name.toLowerCase() === app.name.toLowerCase()) ?? tools.find((t) => t.name.toLowerCase() === app.name.toLowerCase()) ?? null;
+  tools.find((t) => t.linkedAppId === app.id) ?? tools.find((t) => !t.linkedAppId && t.name.toLowerCase() === app.name.toLowerCase()) ?? null;
 const healthLine = (c: DoorConnectionCheck, fwOn: boolean) =>
   !c.ok ? c.summary : ["Working", `${c.latencyMs}ms`, (c.modelCount ?? 0) > 0 ? plural(c.modelCount!, "model", "models") : null, fwOn ? "Firewall on" : "Firewall off"].filter(Boolean).join(" · ");
 const useSummary = (app: ConnectedAppDto) => !app.requests ? "No requests yet" : `${plural(app.requests, "request", "requests")}${app.lastUsed ? ` · ${formatRelativeTime(app.lastUsed)}` : ""}`;
@@ -59,7 +59,8 @@ export function AppsFirewallView({
   onOpenFunds: () => void; phase3Status: Phase3RuntimeStatusDto | null; onStartCloak: () => Promise<void>; onAnnounce: (msg: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<AppsViewTab>(requestedTab?.tab ?? "apps");
-  const [wslOnly, setWslOnly] = useState(false), [healthMap, setHealthMap] = useState<Record<string, DoorConnectionCheck>>({}), [probingMap, setProbingMap] = useState<Record<string, boolean>>({});
+  const [wslOnly, setWslOnly] = useState(false);
+  const [healthMap, setHealthMap] = useState<Record<string, { check?: DoorConnectionCheck }>>({});
   const [lastWire, setLastWire] = useState<WireOutcome | null>(null), [lastMcp, setLastMcp] = useState<ContextMcpWireOutcome | null>(null), [connecting, setConnecting] = useState(false);
   const [inspecting, setInspecting] = useState<ActivityEntryDto | null>(null), [rulesAppId, setRulesAppId] = useState<string | null>(null);
   const [disc, setDisc] = useState({ route: false, spend: false, rules: false, hermes: false, advanced: state.door.state === "refused" });
@@ -72,6 +73,8 @@ export function AppsFirewallView({
   const [hermesRemote, setHermesRemote] = useState<HermesRemoteMcpStatusDto | null>(null);
   const [hermesLeaseCreated, setHermesLeaseCreated] = useState<HermesRemoteMcpCreateOutcomeDto | null>(null);
   const [hermesRemoteOpts, setHermesRemoteOpts] = useState({ label: "Cloud Agent", ttlMinutes: 60, allowContextRead: true, allowMemory: false, allowWriteDraft: false, allowTaskmarketRead: false, allowTaskmarketPropose: false });
+  const hasCapability = hermesRemoteOpts.allowContextRead || hermesRemoteOpts.allowMemory || hermesRemoteOpts.allowWriteDraft
+    || hermesRemoteOpts.allowTaskmarketRead || hermesRemoteOpts.allowTaskmarketPropose;
   const [hermesMsg, setHermesMsg] = useState<string | null>(null);
   const initDrafts = () => ({ words: state.privateWords, model: state.doorModel, port: String(state.doorPort), daily: formatMicroUsdInput(state.spendPolicy.dailyLimitMicroUsd), monthly: state.spendPolicy.monthlyLimitMicroUsd !== null ? formatMicroUsdInput(state.spendPolicy.monthlyLimitMicroUsd) : "", perCall: formatMicroUsdInput(state.spendPolicy.perCallLimitMicroUsd) });
   const [drafts, setDrafts] = useState(initDrafts), dirtyDraftsRef = useRef(new Set<keyof ReturnType<typeof initDrafts>>()), [spendErr, setSpendErr] = useState<string | null>(null), [doorCheck, setDoorCheck] = useState<DoorConnectionCheck | null>(null);
@@ -116,35 +119,36 @@ export function AppsFirewallView({
   const setDraft = (p: Partial<typeof drafts>) => { (Object.keys(p) as Array<keyof typeof drafts>).forEach((k) => dirtyDraftsRef.current.add(k)); setDrafts((d) => ({ ...d, ...p })); }, toggleDisc = (k: keyof typeof disc) => setDisc((p) => ({ ...p, [k]: !p[k] }));
   const rulesApp = apps.find((a) => a.id === rulesAppId) ?? null, fw = state.firewallSnapshot, firewallOn = fw.blockSecrets || fw.maskEntities, cloudStop = phase3Status ? (firstStop(phase3Status)?.stop ?? null) : null;
   const activePreset: FirewallPreset | null = state.firewallLevel === "custom" ? null : state.firewallLevel, activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId);
-  const matchedEntries = apps.map((app) => ({ app, tool: matchedToolFor(app, tools) }));
+  // The host connector cannot configure installations detected inside WSL.
+  const hostTools = tools.filter((t) => !t.wsl);
+  const matchedEntries = apps.map((app) => ({ app, tool: matchedToolFor(app, hostTools) }));
   const matchedToolIds = new Set(matchedEntries.map((e) => e.tool?.id).filter((id): id is string => Boolean(id)));
-  const orphanWiredTools = tools.filter((t) => t.wired && !matchedToolIds.has(t.id));
-  const unconnectedTools = tools.filter((t) => !t.wired && !matchedToolIds.has(t.id));
-  const shownUnconnected = wslOnly ? unconnectedTools.filter((t) => t.wsl) : unconnectedTools;
+  const orphanWiredTools = hostTools.filter((t) => t.wired && !matchedToolIds.has(t.id));
+  const unconnectedTools = tools.filter((t) => t.wsl || (!t.wired && !matchedToolIds.has(t.id)));
+  const wslTools = unconnectedTools.filter((t) => t.wsl);
+  const shownUnconnected = wslOnly && wslTools.length ? wslTools : unconnectedTools;
+  const openPort = state.door.state === "open" && !state.doorPaused ? state.door.port : null;
   const probeTarget = useCallback(async (key: string, appId: string | null, toolId: string | null) => {
-    setProbingMap((p) => ({ ...p, [key]: true }));
-    try {
-      const check = await cloakIpc.probeConnectedApp(appId, toolId);
-      setHealthMap((p) => ({ ...p, [key]: check }));
-    } catch (err) {
-      setHealthMap((p) => ({ ...p, [key]: { ok: false, latencyMs: 0, summary: errText(err) } }));
-    } finally {
-      setProbingMap((p) => ({ ...p, [key]: false }));
-    }
+    const pending = {};
+    setHealthMap((prev) => ({ ...prev, [key]: pending }));
+    const check = await cloakIpc.probeConnectedApp(appId, toolId).catch((err) => ({
+      ok: false, latencyMs: 0, summary: errText(err),
+    }));
+    // A new check or a change of targets replaces the pending entry.
+    setHealthMap((prev) => prev[key] === pending ? { ...prev, [key]: { check } } : prev);
   }, []);
-  const appsProbeSig = apps.map((a) => `${a.id}:${a.paused}`).join(","), toolsProbeSig = tools.map((t) => `${t.id}:${t.wired}:${t.linkedAppId ?? ""}`).join(",");
+  const appsProbeSig = apps.map((a) => `${a.id}:${a.paused}`).join(","), toolsProbeSig = hostTools.map((t) => `${t.id}:${t.wired}:${t.linkedAppId ?? ""}`).join(",");
   useEffect(() => {
-    if (activeTab !== "apps" || state.door.state !== "open" || state.doorPaused) return;
+    setHealthMap({});
+    if (activeTab !== "apps" || openPort === null) return;
     const targets: Array<[string, string | null, string | null]> = [];
-    for (const app of apps) {
+    for (const { app, tool } of matchedEntries) {
       if (app.paused) continue;
-      const t = matchedToolFor(app, tools);
-      targets.push([app.id, app.id, t?.wired ? t.id : null]);
+      targets.push([app.id, app.id, tool?.wired ? tool.id : null]);
     }
-    const ids = new Set(apps.map((a) => matchedToolFor(a, tools)?.id).filter(Boolean));
-    for (const t of tools) if (t.wired && !ids.has(t.id)) targets.push([`tool:${t.id}`, null, t.id]);
+    for (const t of orphanWiredTools) targets.push([`tool:${t.id}`, null, t.id]);
     if (targets.length) void Promise.all(targets.map(([k, aid, tid]) => probeTarget(k, aid, tid)));
-  }, [activeTab, state.door.state, state.doorPaused, appsProbeSig, toolsProbeSig, probeTarget]);
+  }, [activeTab, openPort, appsProbeSig, toolsProbeSig, probeTarget]);
   const runNeuralModel = (op: () => Promise<NeuralPiiStatusSnapshot>, msg: string) => void neuralAct.run(async () => { try { setNeural(await op()); await onRefreshAll(); onAnnounce(msg); } catch (err) { await refreshNeural(); throw err; } });
   const toggleNeural = (on: boolean) => (on && neural && !neural.isInstalledOnDisk) ? runNeuralModel(cloakIpc.downloadNeuralPiiModel, "Smart masking model downloaded and loaded") : void neuralAct.run(async () => { await onUpdateRule({ neuralPii: on }); await refreshNeural(); onAnnounce(on ? "Smart masking enabled" : "Smart masking turned off"); });
   const runTool = (tool: DetectedCodingTool, wire: boolean, linkedAppId?: string | null) => void wireOp.run(`wire:${tool.id}`, async () => {
@@ -230,11 +234,13 @@ export function AppsFirewallView({
               <div className="space-y-2">
                 {matchedEntries.slice(0, appLimit).map(({ app, tool }) => {
                   const rs = resolveAppRouteStatus(app, state.securityProfile, state.defaultRoute, state.smartAutoFailover);
-                  const toolWired = Boolean(tool?.wired), effPaused = state.doorPaused || app.paused, health = healthMap[app.id], probing = Boolean(probingMap[app.id]);
+                  const toolWired = Boolean(tool?.wired), effPaused = state.doorPaused || app.paused;
+                  const probe = openPort !== null && !effPaused ? healthMap[app.id] : undefined;
+                  const health = probe?.check, probing = Boolean(probe && !health);
                   const disconnecting = Boolean(tool && wireOp.isBusy(`wire:${tool.id}`)), mcpBusy = Boolean(tool && wireOp.isBusy(`mcp:${tool.id}`)), appBusy = miscOp.isBusy(`app:${app.id}`);
                   const appGrants = grants.filter((g) => g.appId === app.id), activeGrants = effPaused ? 0 : appGrants.length, pausedGrants = effPaused ? appGrants.length : 0;
                   const canMcp = Boolean(tool && toolWired && tool.supportsContextMcp), mcpWired = Boolean(tool?.contextMcpWired);
-                  const [stText, stTone]: [string, "green" | "amber" | "neutral"] = disconnecting ? ["Disconnecting", "amber"] : effPaused ? ["Paused", "amber"] : health && !health.ok ? ["Check failed", "amber"] : state.door.state === "open" ? [toolWired ? "Connected" : "Ready", "green"] : ["Waiting", "neutral"];
+                  const [stText, stTone]: [string, "green" | "amber" | "neutral"] = disconnecting ? ["Disconnecting", "amber"] : effPaused ? ["Paused", "amber"] : probing ? ["Checking", "neutral"] : health && !health.ok ? ["Check failed", "amber"] : state.door.state === "open" ? [toolWired ? "Connected" : "Ready", "green"] : ["Waiting", "neutral"];
                   const projName = app.projectId ? state.projectProfiles.find((p) => p.id === app.projectId)?.name ?? "Project" : null;
                   const summary = [projName ? `${destLabel(app, rs)} · ${projName}` : destLabel(app, rs), appSpend(app, rs), !app.localOnly && app.allowedAlternatives.length > 0 ? `+${plural(app.allowedAlternatives.length, "backup route", "backup routes")}` : null, useSummary(app)].filter(Boolean).join(" · ");
                   return (
@@ -244,7 +250,6 @@ export function AppsFirewallView({
                           <span aria-hidden="true" className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] ${effPaused ? "bg-hover text-muted" : "bg-active text-ink"}`}>{tool ? <Terminal className="h-3.5 w-3.5" /> : <Cable className="h-3.5 w-3.5" />}</span>
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                             <span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-semibold" title={tool ? `${app.name} — ${tool.path}` : app.name}>{app.name}</span>
-                            {tool?.wsl && <span className="rounded-[4px] border border-strong bg-hover px-1.5 py-0.5 text-[10px] font-semibold text-sec">WSL2</span>}
                             <StatusPill tone={stTone}>{stText}</StatusPill>
                             {!toolWired && <code className="font-mono-cloak text-[11px] text-muted">{app.keyPrefix}</code>}
                           </div>
@@ -266,7 +271,7 @@ export function AppsFirewallView({
                             : health ? (<>{health.ok ? <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ok" /> : <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-warn" />}<span className={health.ok ? "text-sec" : "text-warn"}>{healthLine(health, firewallOn)}</span></>)
                             : probing ? (<><RefreshCw aria-hidden="true" className="h-3 w-3 shrink-0 animate-spin text-sec" /><span className="text-sec">Checking connection…</span></>)
                             : (<><CircleDashed aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" /><span className="text-sec">Waiting for Cloak Incognito</span></>)}
-                          {!effPaused && <button type="button" disabled={probing} aria-label={`Re-test ${app.name}`} title="Re-check connection and Firewall without spending anything." onClick={() => void probeTarget(app.id, app.id, toolWired && tool ? tool.id : null)} className="inline-flex h-5 w-5 items-center justify-center rounded text-muted hover:bg-hover hover:text-ink cursor-pointer disabled:opacity-45"><RefreshCw aria-hidden="true" className={`h-3 w-3 ${probing ? "animate-spin" : ""}`} /></button>}
+                          {!effPaused && openPort !== null && <button type="button" disabled={probing} aria-label={`Re-test ${app.name}`} title="Re-check connection and Firewall without spending anything." onClick={() => void probeTarget(app.id, app.id, toolWired && tool ? tool.id : null)} className="inline-flex h-5 w-5 items-center justify-center rounded text-muted hover:bg-hover hover:text-ink cursor-pointer disabled:opacity-45"><RefreshCw aria-hidden="true" className={`h-3 w-3 ${probing ? "animate-spin" : ""}`} /></button>}
                         </div>
                         <p className="text-[11.5px] tabular-nums text-sec [overflow-wrap:anywhere]">{summary}</p>
                       </div>
@@ -285,11 +290,11 @@ export function AppsFirewallView({
                 })}
                 <ShowMoreFooter shown={appLimit} total={matchedEntries.length} onMore={() => setAppLimit((n) => n + 50)} />
                 {orphanWiredTools.map((tool) => {
-                  const busy = wireOp.isBusy(`wire:${tool.id}`), mcpBusy = wireOp.isBusy(`mcp:${tool.id}`), health = healthMap[`tool:${tool.id}`];
+                  const busy = wireOp.isBusy(`wire:${tool.id}`), mcpBusy = wireOp.isBusy(`mcp:${tool.id}`), health = openPort !== null ? healthMap[`tool:${tool.id}`]?.check : undefined;
                   return (
                     <div key={`orphan-${tool.id}`} className="rounded-[10px] border border-strong/70 bg-subtle p-3 space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5"><span aria-hidden="true" className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-active text-ink"><Terminal className="h-3.5 w-3.5" /></span><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-semibold" title={tool.path}>{tool.name}</span><StatusPill tone={busy ? "amber" : "green"}>{busy ? "Disconnecting" : "Connected"}</StatusPill></div>
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5"><span aria-hidden="true" className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-active text-ink"><Terminal className="h-3.5 w-3.5" /></span><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-semibold" title={tool.path}>{tool.name}</span><StatusPill tone={busy || (health && !health.ok) ? "amber" : health ? "green" : "neutral"}>{busy ? "Disconnecting" : state.doorPaused ? "Paused" : openPort === null ? "Waiting" : !health ? "Checking" : health.ok ? "Connected" : "Check failed"}</StatusPill></div>
                         <div className="flex flex-wrap shrink-0 items-center gap-1.5">
                           {tool.supportsContextMcp && <button type="button" disabled={busy || mcpBusy} onClick={() => toggleContextMcp(tool, Boolean(tool.contextMcpWired))} className="cloak-btn-secondary">{mcpBusy ? "Updating…" : tool.contextMcpWired ? "Remove MCP" : "Wire Context MCP"}</button>}
                           <button type="button" disabled={busy} onClick={() => runTool(tool, false, null)} className="cloak-btn-secondary">Disconnect</button>
@@ -306,23 +311,24 @@ export function AppsFirewallView({
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-[12px] font-semibold text-sec">Detected on This {deviceNoun(state.platform)}</h3>
-                  {supportsWsl2(state.platform) && unconnectedTools.some((t) => t.wsl) && (
-                    <button type="button" onClick={() => setWslOnly((v) => !v)} className={`rounded-[5px] px-2 py-0.5 text-[11px] font-medium cursor-pointer ${wslOnly ? "bg-cta text-cta-text" : "bg-hover text-sec"}`}>WSL2 only</button>
+                  {supportsWsl2(state.platform) && wslTools.length > 0 && (
+                    <button type="button" aria-pressed={wslOnly} onClick={() => setWslOnly((v) => !v)} className={`rounded-[5px] px-2 py-0.5 text-[11px] font-medium cursor-pointer ${wslOnly ? "bg-cta text-cta-text" : "bg-hover text-sec"}`}>WSL2 only</button>
                   )}
                 </div>
                 <div className="space-y-1.5">
                   {shownUnconnected.map((tool) => {
-                    const busy = wireOp.isBusy(`wire:${tool.id}`);
+                    const busy = !tool.wsl && wireOp.isBusy(`wire:${tool.id}`);
                     return (
-                      <div key={tool.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-hairline bg-card/70 px-3 py-2">
+                      <div key={`${tool.id}:${tool.wsl}`} className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-hairline bg-card/70 px-3 py-2">
                         <div className="flex min-w-0 flex-1 items-center gap-2.5">
                           <Terminal aria-hidden="true" className="h-4 w-4 shrink-0 text-muted" />
                           <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5"><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium" title={tool.path}>{tool.name}</span>{tool.wsl && <span className="rounded-[4px] border border-strong bg-hover px-1.5 py-0.5 text-[10px] font-semibold text-sec">WSL2</span>}<StatusPill tone={busy ? "amber" : "neutral"}>{busy ? "Connecting" : "Not connected"}</StatusPill></div>
+                            <div className="flex flex-wrap items-center gap-1.5"><span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium" title={tool.path}>{tool.name}</span>{tool.wsl && <span className="rounded-[4px] border border-strong bg-hover px-1.5 py-0.5 text-[10px] font-semibold text-sec">WSL2</span>}<StatusPill tone={busy ? "amber" : "neutral"}>{tool.wsl ? "Detected" : busy ? "Connecting…" : "Not connected"}</StatusPill></div>
                             <p className="font-mono-cloak truncate text-[11px] text-muted" title={tool.path}>{shortMiddle(tool.path, 20, 18)}</p>
                           </div>
                         </div>
-                        <button type="button" disabled={busy} onClick={() => runTool(tool, true)} className="cloak-btn-primary shrink-0">{busy ? "Connecting…" : "Connect"}</button>
+                        {tool.wsl ? <span className="text-[12px] text-sec">WSL2 requires manual setup.</span>
+                          : <button type="button" disabled={busy} onClick={() => runTool(tool, true)} className="cloak-btn-primary shrink-0">{busy ? "Connecting…" : "Connect"}</button>}
                       </div>
                     );
                   })}
@@ -450,7 +456,8 @@ export function AppsFirewallView({
                         <label className="inline-flex items-center gap-1"><input type="checkbox" checked={hermesRemoteOpts.allowWriteDraft} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, allowWriteDraft: e.target.checked }))} />Drafts</label>
                         <label className="inline-flex items-center gap-1"><input type="checkbox" checked={hermesRemoteOpts.allowTaskmarketRead} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, allowTaskmarketRead: e.target.checked }))} />TM Scout</label>
                         <label className="inline-flex items-center gap-1"><input type="checkbox" checked={hermesRemoteOpts.allowTaskmarketPropose} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, allowTaskmarketPropose: e.target.checked }))} />TM Propose</label>
-                        <button type="button" disabled={miscOp.isBusy("hermes-rmcp")} className="cloak-btn-primary" onClick={() => void miscOp.run("hermes-rmcp", async () => { const c = await cloakIpc.createHermesRemoteMcpLease({ ...hermesRemoteOpts, label: hermesRemoteOpts.label.trim() || "Cloud Agent" }); setHermesLeaseCreated(c); await refreshHermes(); onAnnounce("Issued Remote MCP Bridge token"); })}>Issue Token</button>
+                        {!hasCapability && <span role="status" className="text-sec">Select at least one capability to issue a token.</span>}
+                        <button type="button" disabled={!hasCapability || miscOp.isBusy("hermes-rmcp")} className="cloak-btn-primary" onClick={() => void miscOp.run("hermes-rmcp", async () => { const c = await cloakIpc.createHermesRemoteMcpLease({ ...hermesRemoteOpts, label: hermesRemoteOpts.label.trim() || "Cloud Agent" }); setHermesLeaseCreated(c); await refreshHermes(); onAnnounce("Issued Remote MCP Bridge token"); })}>Issue Token</button>
                       </div>
                       {hermesLeaseCreated && (
                         <div className="space-y-1.5 rounded-[8px] border border-hairline bg-input p-2.5">

@@ -16,12 +16,13 @@ const SSH_SAFE_OPTS: &[&str] = &["-T", "-a", "-x", "-o", "BatchMode=yes", "-o", 
 pub struct TunnelStateDto { pub state: String, #[serde(skip_serializing_if = "Option::is_none")] pub host: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pub id: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pub detail: Option<String> }
 impl TunnelStateDto {
     fn stopped() -> Self { Self { state: "stopped".into(), host: None, id: None, detail: None } }
-    fn is_active(&self) -> bool { matches!(self.state.as_str(), "connecting" | "running" | "retrying") }
 }
 
 pub struct SecretsBrokerManager {
     pub broker: Arc<SecretsBroker>, home_dir: PathBuf, state_path: PathBuf, app_handle: Arc<OnceLock<AppHandle>>,
-    remote_host: Mutex<String>, tunnel_state: Mutex<TunnelStateDto>, tunnel_stop: Mutex<Option<watch::Sender<bool>>>,
+    remote_host: Mutex<String>,
+    // Only the current attempt has a receiver. Replacing or dropping it cancels the old task.
+    tunnel: Mutex<Option<watch::Receiver<TunnelStateDto>>>,
 }
 impl SecretsBrokerManager {
     pub fn new(data_dir: &Path, home_dir: &Path) -> Self {
@@ -34,7 +35,7 @@ impl SecretsBrokerManager {
         });
         let state_path = data_dir.join("secrets-broker.json");
         let saved = platform_io::read_json::<Value>(&state_path).and_then(|v| v.get("remoteHost").and_then(Value::as_str).map(String::from)).unwrap_or_default();
-        Self { broker: Arc::new(SecretsBroker::new(home_dir, approver, None)), home_dir: home_dir.into(), state_path, app_handle, remote_host: Mutex::new(saved), tunnel_state: Mutex::new(TunnelStateDto::stopped()), tunnel_stop: Mutex::new(None) }
+        Self { broker: Arc::new(SecretsBroker::new(home_dir, approver, None)), home_dir: home_dir.into(), state_path, app_handle, remote_host: Mutex::new(saved), tunnel: Mutex::new(None) }
     }
     pub fn attach_app_handle(&self, app: AppHandle) { let _ = self.app_handle.set(app); }
     fn remote_host(&self) -> String { self.remote_host.lock().map(|g| g.clone()).unwrap_or_default() }
@@ -42,10 +43,9 @@ impl SecretsBrokerManager {
         let t = host.trim().to_string(); if let Ok(mut g) = self.remote_host.lock() { *g = t.clone(); }
         let _ = platform_io::write_json(&self.state_path, &json!({ "remoteHost": t }));
     }
-    fn set_tunnel_state(&self, next: TunnelStateDto) { if let Ok(mut g) = self.tunnel_state.lock() { *g = next; } }
-    pub fn on_profile_changed(&self, allows_cloud: bool) { if !allows_cloud && self.tunnel_state.lock().is_ok_and(|g| g.is_active()) { self.stop_tunnel(); } }
+    pub fn on_profile_changed(&self, allows_cloud: bool) { if !allows_cloud { self.stop_tunnel(); } }
     pub fn shutdown(&self) { self.stop_tunnel(); self.broker.stop(); }
-    pub fn stop_tunnel(&self) { if let Ok(mut g) = self.tunnel_stop.lock() && let Some(tx) = g.take() { let _ = tx.send(true); } self.set_tunnel_state(TunnelStateDto::stopped()); }
+    pub fn stop_tunnel(&self) { if let Ok(mut tunnel) = self.tunnel.lock() { *tunnel = None; } }
     fn local_bin_dir(&self) -> PathBuf { self.home_dir.join(".local").join("bin") }
     fn local_cli_installed(&self) -> bool { let b = self.local_bin_dir(); if cfg!(windows) { b.join("op-remote.cmd").is_file() && b.join("git-ssh-sign.cmd").is_file() } else { b.join("op-remote").is_file() && b.join("git-ssh-sign").is_file() } }
     fn auth_label(&self) -> &'static str {
@@ -56,7 +56,7 @@ impl SecretsBrokerManager {
     pub fn snapshot(&self) -> Value {
         let rh = self.remote_host();
         let policy = if self.broker.policy_path().exists() { self.broker.load_policy() } else { SecretsBrokerPolicy::starter(if rh.is_empty() { "devbox" } else { &rh }) };
-        let ts = self.tunnel_state.lock().map(|g| g.clone()).unwrap_or_else(|_| TunnelStateDto::stopped());
+        let ts = self.tunnel.lock().ok().and_then(|t| t.as_ref().map(|rx| rx.borrow().clone())).unwrap_or_else(TunnelStateDto::stopped);
         json!({ "isRunning": self.broker.is_running(), "policy": policy, "knownHosts": self.broker.list_known_hosts(), "activeApprovals": self.broker.active_timed_approvals(), "recentAudit": self.broker.recent_audit_entries(16), "opCliPath": secrets_broker::resolve_op_path(&policy.op_path), "onePasswordAgentAvailable": Path::new(&self.broker.upstream_agent_path).exists(), "biometricsLabel": self.auth_label(), "localCliInstalled": self.local_cli_installed(), "remoteHost": rh, "tunnelState": ts, "secretsSocketPath": self.broker.secrets_socket_path().to_string_lossy(), "agentSocketPath": self.broker.agent_socket_path().to_string_lossy(), "baseDir": self.broker.base_dir.to_string_lossy(), "upstreamAgentPath": self.broker.upstream_agent_path, "agentInstructionsSnippet": AGENT_INSTRUCTIONS_SNIPPET })
     }
     fn link_local_compat(&self) {
@@ -80,22 +80,25 @@ impl SecretsBrokerManager {
             Ok(format!("Installed op-remote.cmd & git-ssh-sign.cmd into {}.", bin.display()))
         }
     }
-    fn start_tunnel(self: &Arc<Self>, rt: &CloakRuntime) -> Result<(), AppError> {
+    fn start_tunnel(&self, rt: &CloakRuntime) -> Result<(), AppError> {
         if !rt.door_state.config().security_profile().allows_any_cloud() { return Err(AppError::SecurityProfileBlocked("Remote SSH tunnels are disabled in Local-only mode.".into())); }
         let host = self.remote_host(); if host.is_empty() || host.starts_with('-') { return Err(AppError::InvalidInput("Enter a valid SSH host alias from ~/.ssh/config first.".into())); }
         if !self.broker.is_running() { self.broker.start(&host).map_err(AppError::Runtime)?; self.link_local_compat(); }
-        self.stop_tunnel(); let (tx, mut rx) = watch::channel(false); if let Ok(mut g) = self.tunnel_stop.lock() { *g = Some(tx); }
-        self.set_tunnel_state(TunnelStateDto { state: "connecting".into(), host: Some(host.clone()), id: None, detail: None });
-        let (mgr, s_sock, a_sock, up) = (Arc::clone(self), self.broker.secrets_socket_path().to_string_lossy().into_owned(), self.broker.agent_socket_path().to_string_lossy().into_owned(), self.broker.upstream_agent_path.clone());
+        let (tx, rx) = watch::channel(TunnelStateDto { state: "connecting".into(), host: Some(host.clone()), id: None, detail: None });
+        *self.tunnel.lock().map_err(|_| AppError::Runtime("Tunnel status unavailable.".into()))? = Some(rx);
+        let (s_sock, a_sock, up) = (self.broker.secrets_socket_path().to_string_lossy().into_owned(), self.broker.agent_socket_path().to_string_lossy().into_owned(), self.broker.upstream_agent_path.clone());
         tauri::async_runtime::spawn(async move {
             let (mut backoff, mut rdir) = (5u64, None::<String>);
-            while !*rx.borrow() {
+            while !tx.is_closed() {
                 if rdir.is_none() {
                     let mut cmd = ssh_cmd(&up); cmd.args(SSH_SAFE_OPTS).arg(&host).arg(r#"mkdir -p "$HOME/.op-broker" && chmod 700 "$HOME/.op-broker" && printf "%s/.op-broker\n" "$HOME""#);
-                    if let Ok(o) = cmd.output().await && o.status.success() { let d = String::from_utf8_lossy(&o.stdout).trim().to_string(); if d.starts_with('/') { rdir = Some(d); } }
+                    cmd.kill_on_drop(true);
+                    let output = tokio::select! { _ = tx.closed() => break, result = cmd.output() => result };
+                    if tx.is_closed() { break; }
+                    if let Ok(o) = output && o.status.success() { let d = String::from_utf8_lossy(&o.stdout).trim().to_string(); if d.starts_with('/') { rdir = Some(d); } }
                     if rdir.is_none() {
-                        mgr.set_tunnel_state(TunnelStateDto { state: "retrying".into(), host: Some(host.clone()), id: None, detail: Some(format!("Cannot reach {host}; retrying in {backoff}s")) });
-                        tokio::select! { _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}, _ = rx.changed() => break }
+                        tx.send_replace(TunnelStateDto { state: "retrying".into(), host: Some(host.clone()), id: None, detail: Some(format!("Cannot reach {host}; retrying in {backoff}s")) });
+                        tokio::select! { _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}, _ = tx.closed() => break }
                         backoff = (backoff * 2).min(300); continue;
                     }
                 }
@@ -109,19 +112,18 @@ impl SecretsBrokerManager {
                 match cmd.spawn() {
                     Ok(mut child) => {
                         let mut err_pipe = child.stderr.take();
-                        mgr.set_tunnel_state(TunnelStateDto { state: "running".into(), host: Some(host.clone()), id: Some(id), detail: None });
-                        let waited = tokio::select! { st = child.wait() => Some(st), _ = rx.changed() => { let _ = child.kill().await; None } };
-                        let Some(res) = waited else { break }; if *rx.borrow() { break; }
+                        tx.send_replace(TunnelStateDto { state: "running".into(), host: Some(host.clone()), id: Some(id), detail: None });
+                        let waited = tokio::select! { st = child.wait() => Some(st), _ = tx.closed() => { let _ = child.kill().await; None } };
+                        let Some(res) = waited else { break }; if tx.is_closed() { break; }
                         backoff = if started.elapsed() > Duration::from_secs(120) { 5 } else { (backoff * 2).min(300) };
                         let mut err_buf = Vec::new(); if let Some(mut p) = err_pipe.take() { let _ = tokio::io::AsyncReadExt::read_to_end(&mut p, &mut err_buf).await; }
                         let short = String::from_utf8_lossy(&err_buf).lines().rev().find(|l| !l.trim().is_empty()).map(str::trim).map(String::from).unwrap_or_else(|| res.ok().map_or_else(|| "disconnected".into(), |s| format!("exit {:?}", s.code())));
-                        mgr.set_tunnel_state(TunnelStateDto { state: "retrying".into(), host: Some(host.clone()), id: None, detail: Some(format!("{short} · retry in {backoff}s")) });
-                        tokio::select! { _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}, _ = rx.changed() => break }
+                        tx.send_replace(TunnelStateDto { state: "retrying".into(), host: Some(host.clone()), id: None, detail: Some(format!("{short} · retry in {backoff}s")) });
+                        tokio::select! { _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}, _ = tx.closed() => break }
                     }
-                    Err(e) => { mgr.set_tunnel_state(TunnelStateDto { state: "error".into(), host: Some(host.clone()), id: None, detail: Some(format!("Failed to launch ssh: {e}")) }); break; }
+                    Err(e) => { tx.send_replace(TunnelStateDto { state: "error".into(), host: Some(host.clone()), id: None, detail: Some(format!("Failed to launch ssh: {e}")) }); break; }
                 }
             }
-            if *rx.borrow() { mgr.set_tunnel_state(TunnelStateDto::stopped()); }
         }); Ok(())
     }
 }
