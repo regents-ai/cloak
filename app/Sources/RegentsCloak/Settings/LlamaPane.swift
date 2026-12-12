@@ -710,6 +710,7 @@ private struct ModelShareStatusDTO: Decodable {
         let installId, artifactId, groupId, runtimeViewDir: String
         let repoId, licenseSpdx: String?; let totalBytes: UInt64
         var id: String { installId }
+        var identity: String { [repoId, installId].compactMap { $0 }.joined(separator: "\n") }
     }
     struct Coord: Decodable { let policyEpoch: UInt64; let installs: [String: Install]? }
     struct Transfer: Decodable, Identifiable {
@@ -796,7 +797,7 @@ struct ModelSharingSection: View {
     @State private var dismissed = Set<String>()
     @State private var verifyingChat: String?
     @State private var failedChat: String?
-    @State private var pendingSeedInstallID: String?
+    @State private var pendingSeed: ModelShareStatusDTO.Install?
     #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
     @State private var breakUIMode: BreakUIFixtureMode
     init(settings: AppSettings, chatDownloads: [ModelDownload] = [], initialExpanded: Bool = false, initialBreakUIMode: BreakUIFixtureMode = .live) {
@@ -844,7 +845,7 @@ struct ModelSharingSection: View {
     private func plural(_ n: UInt64, _ s: String, _ p: String) -> String { "\(n.formatted()) \(n == 1 ? s : p)" }
     private func pluralInt(_ n: Int, _ s: String, _ p: String) -> String { "\(n.formatted()) \(n == 1 ? s : p)" }
     private func friendlyKind(_ kind: String) -> String {
-        switch kind { case "download-https": "HTTPS"; case "download-p2p": "P2P · No-Upload"; case "seed": "P2P · Read-Only"; default: kind }
+        switch kind { case "download-https": "HTTPS"; case "download-p2p": "P2P · No-Upload"; case "seed": "P2P upload · read-only copy"; default: kind }
     }
 
     private var peerIssue: String? {
@@ -1035,8 +1036,11 @@ struct ModelSharingSection: View {
                     let pct = t.totalBytes > 0 ? min(1.0, max(0.0, Double(t.downloadedBytes) / Double(t.totalBytes))) : 0.0
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: t.repoId).font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                        if t.kind == "seed", let id = t.installId, id != t.repoId {
+                            Text(verbatim: id).font(.caption2.monospaced()).fixedSize(horizontal: false, vertical: true)
+                        }
                         HStack(spacing: 6) {
-                            Text(friendlyKind(t.kind)).font(.caption2).foregroundStyle(.secondary).fixedSize()
+                            Text(friendlyKind(t.kind)).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 4)
                             StatusPill(t.phase == "verifying" ? "Verifying SHA-256…" : t.phase == "completed" && t.kind != "seed" ? "Verified" : t.phase.capitalized, (t.phase == "failed" || t.phase == "stopped") ? .off : (t.phase == "completed" ? .ready : .working)).fixedSize()
                             if active { Button("Stop") { stopTransfer(id: t.id) }.controlSize(.mini).fixedSize() }
@@ -1059,7 +1063,8 @@ struct ModelSharingSection: View {
                         if t.kind != "seed" && t.totalBytes > 0 && (t.phase == "downloading" || t.phase == "verifying") {
                             ProgressView(value: pct).controlSize(.mini)
                         }
-                        Text("↓\(fmtBytes(t.downloadedBytes)) / \(fmtBytes(t.totalBytes)) · ↑\(fmtBytes(t.uploadedBytes)) · \(pluralInt(t.livePeers, "peer", "peers"))")
+                        let bytes = t.kind == "seed" ? "\(fmtBytes(t.uploadedBytes)) uploaded" : "↓\(fmtBytes(t.downloadedBytes)) / \(fmtBytes(t.totalBytes)) · ↑\(fmtBytes(t.uploadedBytes))"
+                        Text("\(bytes) · \(pluralInt(t.livePeers, "peer", "peers"))")
                             .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         if let err = t.error, !err.isEmpty {
                             Text(err).font(.caption2).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -1075,18 +1080,16 @@ struct ModelSharingSection: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Verified local bundles · \(sorted.count)").font(.caption.weight(.semibold))
                 ForEach(sorted.prefix(shown)) { inst in
-                    HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(inst.repoId ?? inst.installId).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle).help(inst.repoId ?? inst.installId)
-                            Text("\(inst.installId)\(inst.licenseSpdx.map { " · \($0)" } ?? "") · \(fmtBytes(inst.totalBytes))")
-                                .font(.caption2.monospaced()).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(inst.installId)
-                        }.layoutPriority(1)
-                        Spacer(minLength: 4)
+                    LabeledContent {
                         Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: inst.runtimeViewDir) } label: {
                             Image(systemName: "folder")
                         }.buttonStyle(.borderless).controlSize(.mini).help("Reveal verified runtime folder in Finder")
-                        Button("Seed (1 MiB/s)") { pendingSeedInstallID = inst.installId }.controlSize(.mini).fixedSize().disabled(!canSeed)
-                    }
+                        Button("Seed (1 MiB/s)") { pendingSeed = inst }.controlSize(.mini).fixedSize().disabled(!canSeed)
+                            .accessibilityLabel("Seed \(inst.identity) at up to 1 MiB/s")
+                    } label: {
+                        Text(verbatim: inst.identity).font(.caption.weight(.medium)).textSelection(.enabled)
+                        Text([inst.licenseSpdx, fmtBytes(inst.totalBytes)].compactMap { $0 }.joined(separator: " · "))
+                    }.fixedSize(horizontal: false, vertical: true)
                 }
                 if sorted.count > shown {
                     Button("Show more bundles (\(sorted.count - shown) remaining)") { installsLimit += 12 }.buttonStyle(.borderless).font(.caption2)
@@ -1184,7 +1187,7 @@ struct ModelSharingSection: View {
         .onChange(of: healthFilter) { invalidateBrowse() }
         .onChange(of: safeOnly) { invalidateBrowse() }
         .onChange(of: expanded) { _, isOpen in if isOpen { loadStatus() } }
-        .onChange(of: p2pModeAllowed) { _, allowed in if !allowed { pendingP2PItem = nil; pendingSeedInstallID = nil } }
+        .onChange(of: p2pModeAllowed) { _, allowed in if !allowed { pendingP2PItem = nil; pendingSeed = nil } }
         .task(id: "\(expanded):\(hasActiveTransfers)") {
             guard expanded && hasActiveTransfers else { return }
             loadStatus()
@@ -1203,14 +1206,11 @@ struct ModelSharingSection: View {
         } message: {
             Text("Downloading \(pendingP2PItem?.repoId ?? "") at \(pendingP2PItem?.revision ?? "") from \(pendingP2PItem?.mirrorUrl ?? "") over BitTorrent exposes your IP address to public trackers and peers. Cloak runs the worker inside OS confinement with model-payload upload disabled until every file passes full SHA-256 verification. Seeding stays OFF afterward unless you separately enable it.")
         }
-        .alert("Start Read-Only Swarm Seeding?", isPresented: Binding(get: { pendingSeedInstallID != nil }, set: { if !$0 { pendingSeedInstallID = nil } })) {
-            Button("Cancel", role: .cancel) { pendingSeedInstallID = nil }
-            Button("Start Seeding (1 MiB/s Cap)") {
-                if let id = pendingSeedInstallID { startSeed(installID: id) }
-                pendingSeedInstallID = nil
-            }
-        } message: {
-            Text("Seeding serves already-verified public weights read-only from inside Cloak's confined worker, exposes your IP to public BitTorrent peers/trackers, is capped at 1 MiB/s by default, and stops within 2 seconds if you click Stop or switch out of All modes.")
+        .alert("Upload this verified model?", isPresented: Binding(get: { pendingSeed != nil }, set: { if !$0 { pendingSeed = nil } }), presenting: pendingSeed) { install in
+            Button("Cancel", role: .cancel) {}
+            Button("Start Seeding (1 MiB/s Cap)") { startSeed(installID: install.installId) }
+        } message: { install in
+            Text("\(install.identity)\n\nCloak’s confined worker uploads these public model files from a read-only copy at up to 1 MiB/s. Public BitTorrent peers and trackers can see your IP address. Click Stop or leave All modes to stop within 2 seconds.")
         }
     }
 
@@ -1291,7 +1291,7 @@ struct ModelSharingSection: View {
             struct Req: Encodable { let dataDir, installId, securityProfile: String; let uploadCapBps: UInt64; let allowDht, offlineSessionEnforced, explicitSeedConsent: Bool }
             do {
                 let _: ModelShareStatusDTO.Transfer = try CloakFFI.invoke("models.share_start_seed", params: Req(dataDir: dir, installId: installID, securityProfile: prof, uploadCapBps: 1_048_576, allowDht: true, offlineSessionEnforced: off, explicitSeedConsent: true))
-                await MainActor.run { actionMessage = "Started read-only confined seeding for \(installID) (1 MiB/s cap)."; loadStatus() }
+                await MainActor.run { actionMessage = "Started seeding \(installID). Uploads use a read-only copy (1 MiB/s cap)."; loadStatus() }
             } catch {
                 await MainActor.run { actionError = error.localizedDescription }
             }
