@@ -19,18 +19,18 @@ set -eu
 cd "$(dirname "$0")/.."
 
 channel=stable
-if [ "${1:-}" = --beta ]; then
-	channel=beta
-	shift
-fi
-case "${1:-}" in
-""|darkbloom) darkbloom="" ;;
-no-darkbloom) darkbloom="no-darkbloom" ;;
-*)
-	echo "usage: app/release.sh [--beta] [no-darkbloom]" >&2
-	exit 2
-	;;
-esac
+darkbloom=""
+for option in "$@"; do
+	case "$option" in
+	--beta) channel=beta ;;
+	darkbloom) darkbloom="" ;;
+	no-darkbloom) darkbloom=no-darkbloom ;;
+	*)
+		echo "usage: app/release.sh [--beta] [no-darkbloom]" >&2
+		exit 2
+		;;
+	esac
+done
 
 identity=$(plutil -extract identity raw app/release.json)
 downloads=https://github.com/regents-ai/cloak/releases/download
@@ -201,15 +201,33 @@ cp "$work/appcast/appcast.xml" "$out/appcast.xml"
 for delta in "$work/appcast"/*.delta; do
 	[ -f "$delta" ] && cp "$delta" "$out/"
 done
+# Check the exact enclosure against the key that ships in the app. Sparkle can
+# warn about a signing mismatch and still return success.
+public_key=$(plutil -extract SUPublicEDKey raw "$app/Contents/Info.plist")
+swift - "$out/appcast.xml" "$dmg" "$downloads/$tag/$(basename "$dmg")" "$channel" "$public_key" <<'SWIFT'
+import Foundation
+import CryptoKit
+
+let args = CommandLine.arguments
+let feed = try XMLDocument(contentsOf: URL(fileURLWithPath: args[1]), options: .nodeLoadExternalEntitiesNever)
+let items = try feed.nodes(forXPath: "/rss/channel/item[enclosure/@url='\(args[3])']")
+guard items.count == 1, let item = items.first as? XMLElement,
+      item.elements(forName: "sparkle:channel").first?.stringValue == (args[4] == "beta" ? "beta" : nil),
+      let enclosure = item.elements(forName: "enclosure").first,
+      let signature = enclosure.attribute(forName: "sparkle:edSignature")?.stringValue,
+      let bytes = Data(base64Encoded: signature), let key = Data(base64Encoded: args[5]),
+      try Curve25519.Signing.PublicKey(rawRepresentation: key).isValidSignature(
+          bytes, for: Data(contentsOf: URL(fileURLWithPath: args[2]), options: .mappedIfSafe)) else {
+    fputs("Sparkle channel, enclosure URL or DMG signature does not match this build.\n", stderr)
+    exit(1)
+}
+SWIFT
+
 # Keep this DMG in local release history (pruned to newest 5) for future deltas.
 ln -f "$dmg" "$history/Regents-Cloak-$tag.dmg"
 ls -t "$history"/Regents-Cloak-*-*.dmg 2>/dev/null | tail -n +6 | while IFS= read -r stale; do
 	rm -f "$stale"
 done
-if ! grep -qF "$downloads/$tag/Regents-Cloak-$tag.dmg" "$out/appcast.xml"; then
-	echo "generate_appcast left no entry for $tag in $out/appcast.xml." >&2
-	exit 1
-fi
 
 # Compute independent release checksums (DMG + installed Mach-O binary + Apple CDHash)
 # so users can verify both the download and the installed app with built-in macOS tools.

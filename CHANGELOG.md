@@ -30,6 +30,7 @@ All notable changes to Cloak are documented in this file.
 
 ### Desktop fixes
 
+- **Taskmarket review (macOS, Windows and Linux).** Changing tasks, submissions or project folders clears the previous preview. Delayed replies cannot restore it. Review the new preview before applying it.
 - **Taskmarket search (Windows and Linux).** Refresh updates results for your last search without losing edits. Changing the search or network clears the old task brief.
 - **Feedback (macOS, Windows and Linux).** Editing a report during Send keeps your newer draft. Cloak keeps the full draft when only the first 8,000 characters fit. The attachment limit includes the screen image.
 - **Settings (macOS).** Back, Forward and direct links open the requested pane during a search. Each host has its own progress and clears outdated model results. SSH offers Copy SSH Command. The Incognito menu explains connection problems. Changing a sample, its text or its rules clears outdated results.
