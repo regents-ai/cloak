@@ -185,7 +185,8 @@ These additional Work providers are available only in the Mac candidate. Public 
 ### Desktop changes
 
 - **OpenFace** shows the exact revision and files before downloading on all three platforms. HTTPS is the default. Optional peer transfers require the sharing helper on Mac and Linux. Linux also needs Landlock ABI 4 or later. Windows uses HTTPS. See [model sharing requirements](INTEGRATIONS.md#openface-modeltorrent--librqbit-unified-model-sharing).
-- **Mac** groups publisher changes into one notice per built-in model. Verify checks your files against the version in Cloak. Repair keeps your installed copy until every replacement file passes. You can cancel or retry a failed repair.
+- **Local Models** keeps the saved list available if Refresh List fails. Check Updates groups publisher changes by model. If a publisher omits file hashes, Cloak says the check is incomplete. On Mac, Verify checks your files against the version in Cloak. Repair keeps your installed copy until every replacement file passes. You can cancel or retry a failed repair.
+- **Mac Local Access** opens Library for folder search. If you type while Memory loads or restore a checkpoint with unsaved edits, review your draft before choosing Save Memory. Time Machine can back up these files.
 - **Phala** joins Private Cloud on all three platforms with your own key. Cloak checks the gateway proof and signed reply receipt. A failed receipt check hides the reply even if the provider has already charged for it. Paid exchanges remain unverified. [Phala integration](INTEGRATIONS.md#phala-private-ai-gateway)
 - **Updates** on Windows show your saved check preference. On Linux, Settings and the tray point to manual update instructions. On Mac, changing channels clears the previous result and checks the new channel.
 

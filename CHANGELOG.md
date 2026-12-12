@@ -16,6 +16,7 @@ All notable changes to Cloak are documented in this file.
 
 ### Models
 
+- **Model checks (macOS, Windows and Linux).** Keep using the saved catalog after a failed refresh. Check Updates groups publisher changes by model and identifies incomplete comparisons.
 - **Local Models (macOS).** Open downloads from the menu to pause, resume or retry. Cancel keeps completed files. The picker distinguishes Installed, Loading and Ready. Changing the model or adapter returns a queued question to your draft.
 - **Model repairs (macOS).** Publisher changes appear once per built-in model. Verify checks installed files against this release. Repair keeps your current files until the entire replacement passes verification. You can retry a failed replacement or cancel it without an installation notice.
 - **OpenFace (macOS, Windows and Linux).** Review the source, full revision and files before downloading. If the listing changes, browse again. On Mac, reuse matching files from a verified archive. Use for Chat checks the installed copy before selecting it.
@@ -30,6 +31,8 @@ All notable changes to Cloak are documented in this file.
 
 ### Desktop fixes
 
+- **Antseed (macOS).** Refresh a stale listing before reviewing it. Return to Serve to check an update in progress. Changing the Colony model clears its earlier revision.
+- **Local Access (macOS).** Open Library now goes to folder search. The index catches up after you change folders, and loading or restoring Memory preserves unsaved edits.
 - **Memory (macOS).** Local Access and Memory & Projects now explain that Time Machine can back up Memory files. Backup behavior is unchanged.
 - **Taskmarket review (macOS, Windows and Linux).** Changing tasks, submissions or project folders clears the previous preview. Delayed replies cannot restore it. Review the new preview before applying it.
 - **Taskmarket search (Windows and Linux).** Refresh updates results for your last search without losing edits. Changing the search or network clears the old task brief.
