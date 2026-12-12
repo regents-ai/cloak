@@ -42,7 +42,7 @@ struct LocalAccessPane: View {
                         Switch("Apple Foundation Models", isOn: $settings.localUseAppleFoundationModels)
                     }
                 }
-                Row("Memory", note: "Hermes-compatible memory (USER.md and MEMORY.md), readable only by you on this Mac and kept out of Spotlight and Time Machine. Only Local uses it.") {
+                Row("Memory", note: LocalMemoryStore.storageNotice) {
                     Switch("Memory", isOn: $settings.localUseMemory)
                 }
 

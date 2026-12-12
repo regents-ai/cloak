@@ -103,6 +103,7 @@ Controlled in **Settings → General → Connections** (`app/Sources/CloakChat/S
 - **Per-thread context only:** Every request constructs messages strictly from the active `Conversation`'s own turns; no model can read across threads.
 - **Mode locked on first turn:** First turn stamps `Conversation.kind` (`.llama`, `.near`, `.token`, `.v`) permanently.
 - **Offline-only Local Access & RAG boundary:** Local Access (Mac snapshot, Hermes-compatible `USER.md`/`MEMORY.md`, Approved Folders, attachments, Calendar/Reminders/Contacts), SQLite FTS5 Folder RAG, and Local Voice Notes are wired **exclusively** inside `Chat.ask(_:in:)` for Local. Cloud modes, Agent, and Cloak Incognito have zero code path to them.
+- **Mac Memory backups.** Cloak restricts `USER.md` and `MEMORY.md` to the current Mac account and keeps the memory folder out of Spotlight. Time Machine can back up these files, including copies saved by Hermes sync. Your Mac’s backup settings determine what gets copied.
 
 ---
 

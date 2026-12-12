@@ -30,6 +30,7 @@ All notable changes to Cloak are documented in this file.
 
 ### Desktop fixes
 
+- **Memory (macOS).** Local Access and Memory & Projects now explain that Time Machine can back up Memory files. Backup behavior is unchanged.
 - **Taskmarket review (macOS, Windows and Linux).** Changing tasks, submissions or project folders clears the previous preview. Delayed replies cannot restore it. Review the new preview before applying it.
 - **Taskmarket search (Windows and Linux).** Refresh updates results for your last search without losing edits. Changing the search or network clears the old task brief.
 - **Feedback (macOS, Windows and Linux).** Editing a report during Send keeps your newer draft. Cloak keeps the full draft when only the first 8,000 characters fit. The attachment limit includes the screen image.

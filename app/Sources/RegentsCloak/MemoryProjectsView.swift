@@ -2,6 +2,10 @@ import AppKit
 import CloakChat
 import SwiftUI
 
+extension LocalMemoryStore {
+    static let storageNotice = "Time Machine can back up USER.md and MEMORY.md. Cloak limits file access to your Mac account and keeps Memory out of Spotlight and cloud chats."
+}
+
 /// Unified Memory (`USER.md` / `MEMORY.md` + Hermes sync), Saved Projects, and Version History inside Library.
 struct MemoryProjectsView: View {
     @Bindable var settings: AppSettings
@@ -128,7 +132,7 @@ struct MemoryProjectsView: View {
             Toggle("Use in Local Chat", isOn: $settings.localUseMemory).toggleStyle(.switch).controlSize(.small)
             Toggle("Hermes sync", isOn: $settings.localSyncHermesMemory).toggleStyle(.switch).controlSize(.small)
         } content: {
-            Text("Hermes-compatible USER.md and MEMORY.md, stored owner-only on this Mac and excluded from Spotlight and Time Machine. Cloud modes never read them.").font(.caption).foregroundStyle(.secondary)
+            Text(LocalMemoryStore.storageNotice).font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 10) {
                 memoryEditor("About You (USER.md)", text: $userMemory, limit: LocalMemoryStore.userLimit, minH: 84, maxH: 120)
                 memoryEditor("Notes (MEMORY.md)", text: $notesMemory, limit: LocalMemoryStore.memoryLimit, minH: 100, maxH: 160)
