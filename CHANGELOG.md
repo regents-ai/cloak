@@ -30,9 +30,10 @@ All notable changes to Cloak are documented in this file.
 
 ### Desktop fixes
 
-- **Feedback (macOS).** Edits and images added during Send stay in your draft. Cloak keeps the full draft when only the first 8,000 characters fit. The screen image button counts all outgoing images and explains how to save a larger report.
+- **Taskmarket search (Windows and Linux).** Refresh updates results for your last search without losing edits. Changing the search or network clears the old task brief.
+- **Feedback (macOS, Windows and Linux).** Editing a report during Send keeps your newer draft. Cloak keeps the full draft when only the first 8,000 characters fit. The attachment limit includes the screen image.
 - **Settings (macOS).** Back, Forward and direct links open the requested pane during a search. Each host has its own progress and clears outdated model results. SSH offers Copy SSH Command. The Incognito menu explains connection problems. Changing a sample, its text or its rules clears outdated results.
-- **Updates (macOS).** Changing channels clears the old version and checks the selected channel. General keeps the completion notice for a runtime pack already downloading when you opened the pane. Model downloads and sharing receive connection settings in order.
+- **Updates (macOS).** Beta and Stable use separate update feeds. Switching channels clears the previous result and checks the selected feed. Both the disk image and app remain signed and notarized. General keeps the completion notice for a runtime pack already downloading when you opened the pane. Model downloads and sharing receive connection settings in order.
 - **Updates (Windows and Linux).** Windows reflects the saved automatic check preference and explains installation failures. Linux updates remain manual. Settings and both tray menus point to instructions for your package.
 - **Connected Apps (Windows and Linux).** Windows separates WSL2 tools and explains manual setup. The filter resets when the last WSL2 entry disappears. Connection checks clear when Cloak Incognito stops or pauses. The remote bridge explains why it needs at least one capability.
 - **Secrets & SSH Broker (macOS, Windows and Linux).** An old tunnel can no longer overwrite the next attempt’s status. Cloak distinguishes SSH startup from a verified connection. Windows and Linux save edits in order, preserve entries on failed host scans and confirm copying only after the clipboard accepts the prompt.

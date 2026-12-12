@@ -30,7 +30,7 @@
 brew install --cask regents-ai/tap/regents-cloak
 ```
 
-**Or download the DMG directly:** grab `Regents-Cloak-0.10.8-774.dmg` (~95 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
+**Or download the DMG directly:** grab `Regents-Cloak-0.10.8-774.dmg` (~109 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
 
 **Five SHA-256-pinned on-demand runtime packs** (4 core + Apple-notarized **Zcash Testnet Beta**) download only when needed — with full clickable GitHub source URLs shown inline — and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
 
@@ -45,12 +45,18 @@ brew install --cask regents-ai/tap/regents-cloak
 Verify any macOS download independently against `SHA256SUMS.txt` / `checksums.json` on GitHub Releases, [regents.sh/cloak/install#verify](https://regents.sh/cloak/install#verify), and **Settings → General → Status**:
 
 ```sh
-shasum -a 256 ~/Downloads/Regents-Cloak-*.dmg
-codesign -dvv --strict "/Applications/Cloak.app"
+dmg="$HOME/Downloads/Regents-Cloak-0.10.8-774.dmg"
+shasum -a 256 "$dmg"
+codesign --verify --strict --verbose=2 "$dmg"
+codesign -dvv "$dmg"
+spctl --assess --type open --context context:primary-signature -vv "$dmg"
+# After installation
+codesign --verify --deep --strict --verbose=2 "/Applications/Cloak.app"
+codesign -dvv "/Applications/Cloak.app"
 spctl --assess --type execute -vv "/Applications/Cloak.app"
 ```
 
-*Signing & post-quantum status:* Published macOS releases are verified with **Apple Developer ID notarization** (`367G3Z7G3J`) and **Sparkle Ed25519 (`SUPublicEDKey`)**. Native CryptoKit **FIPS 204 `ML-DSA-65`** release co-signing (`app/pq-release-sign.swift`, `PostQuantumReleaseSignature.swift`) is implemented in the release pipeline and activates automatically once `pq_release_public_key` is provisioned in `app/release.json`.
+Both the DMG and `Cloak.app` are signed with Apple Developer ID (team `367G3Z7G3J`) and notarized. Sparkle verifies update signatures with Ed25519. A separate ML-DSA-65 signature on checksum files is optional and inactive for 0.10.8.
 
 ### Windows 11 & Linux
 

@@ -11,7 +11,8 @@ Enforces on every macOS, Windows, and Linux release (and in CI):
   4. Optional cross-repo `regents` verification (`--regents-dir` or
      `CLOAK_REGENTS_DIR`): verifies `/changelog/cloak` (`changelog.json`) includes
      `<VERSION>` with zero skipped `v0.10+` versions, `@cloak_docs_release`
-     matches `<VERSION>`, and every `/docs/cloak` page stamps `{{cloak_docs_release}}`.
+     tracks macOS, Windows and Linux match their own download metadata, and every
+     `/docs/cloak` page stamps `{{cloak_docs_release}}`.
   5. `--audit-checklist` prints every bullet in `CHANGELOG.md` for `<VERSION>`
      alongside the exact `cloak` and `regents` docs files to inspect and update.
 
@@ -155,7 +156,7 @@ def check_cloak_docs_and_formal(version: str) -> list[str]:
     return errors
 
 
-def check_regents_sync(regents_dir: Path, version: str) -> list[str]:
+def check_regents_sync(regents_dir: Path, version: str, platform: str) -> list[str]:
     errors: list[str] = []
     changelog_path = regents_dir / "platform/priv/public/changelog.json"
     pub_docs_path = regents_dir / "platform/lib/regents_web/public_documents.ex"
@@ -177,11 +178,20 @@ def check_regents_sync(regents_dir: Path, version: str) -> list[str]:
         if not any(ver in v for v in versions_text):
             errors.append(f"regents changelog.json (/changelog/cloak): skipped Cloak version {ver!r}.")
 
+    # The shared guide follows macOS. The two Tauri downloads can ship later.
+    guide_version = version
+    if platform in ("windows", "linux"):
+        guide_version = load_release_version("macos", None)
+        downloads = pub_docs_path.with_name("cloak.ex").read_text("utf-8")
+        release = re.search(rf'@{platform}_beta_release\s+%\{{\s*version:\s*"([^"]+)"', downloads)
+        if not release or release[1] != version:
+            errors.append(f"regents cloak.ex: {platform} download version is not {version!r}.")
+
     if pub_docs_path.is_file():
         pub_src = pub_docs_path.read_text("utf-8")
-        if f'@cloak_docs_release "{version}"' not in pub_src:
+        if f'@cloak_docs_release "{guide_version}"' not in pub_src:
             errors.append(
-                f"regents public_documents.ex: @cloak_docs_release is not {version!r}."
+                f"regents public_documents.ex: @cloak_docs_release is not {guide_version!r}."
             )
 
     if cloak_docs_dir.is_dir():
@@ -241,7 +251,7 @@ def main() -> int:
 
     regents_path = Path(args.regents_dir).expanduser().resolve() if args.regents_dir else None
     if regents_path:
-        errors.extend(check_regents_sync(regents_path, version))
+        errors.extend(check_regents_sync(regents_path, version, platform))
 
     if args.audit_checklist:
         print_audit_checklist(version, date_str, bullets, regents_path)
