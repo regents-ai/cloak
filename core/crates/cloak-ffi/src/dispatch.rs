@@ -705,6 +705,7 @@ fn dispatch_local_ai(op: &str, params: Value) -> FfiResult {
         "local_ai.lora_evaluate_promotion" => { let p = ffi_params!(params; base_pass_pct: f64, adapter_pass_pct: f64, base_tps: f64, adapter_tps: f64); val(cloak_core::evaluate_lora_promotion(p.base_pass_pct, p.adapter_pass_pct, p.base_tps, p.adapter_tps)) }
         "local_ai.speculative_qualify" => { let p = ffi_params!(params; base_url: String, target_model: String, draft_model: String); val(ffi_runtime().block_on(cloak_core::qualify_speculative_loopback(&p.base_url, &p.target_model, &p.draft_model)).map_err(|e| FfiError::failed("speculative_error", e))?) }
         "local_ai.mcp_tool_defs" => val(cloak_core::local_ai_mcp_tool_definitions()),
+        "local_ai.valid_routine_schedule" => val(cloak_core::local_ai_wave2::is_valid_cron_5field(&ffi_params!(params; schedule: String).schedule)),
         "local_ai.mcp_dispatch" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, home_dir: Option<PathBuf>, name: String, #[serde(default)] arguments: Value, profile: Option<SecurityProfile>);
             let dir = p.data_dir.unwrap_or_else(default_data_dir);

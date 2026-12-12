@@ -34,10 +34,6 @@ brew install --cask regents-ai/tap/regents-cloak
 
 **Five SHA-256-pinned on-demand runtime packs** (4 core + Apple-notarized **Zcash Testnet Beta**) download only when needed — with full clickable GitHub source URLs shown inline — and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
 
-In the next Mac beta, open **Power Tools… → Routines** and choose **Reload routines** after restoring an unreadable list. Your draft stays in place. In **LoRA Train**, choose **Stop** in the window that started the run and wait for it to finish before starting another.
-
-For runtime packs in the same beta, open **Settings → General → Runtime Pack Updates**. Use **Cancel** during download or verification. If installation fails, read the message before selecting **Retry**. If Cloak names a backup folder, keep it until the pack is working again.
-
 | Runtime Pack | Archive | Size | Role |
 | --- | --- | :---: | --- |
 | **Apple Silicon MLX Engine (`vmlx`)** | `Cloak-Runtime-vmlx-*.tar.gz` | ~22 MB | Apple-notarized pure-Swift MLX + vision worker (`cloak-worker-vmlx`) |
@@ -185,6 +181,12 @@ These additional Work providers are available only in the Mac candidate. Public 
 - **[Antseed](INTEGRATIONS.md#antseed)** lets you browse Network without installing the Antseed command-line tool. Pin up to three offers and compare prices for the same workload. Switch Work providers and return to your comparison. When you return to **Use**, Cloak rechecks the selected route. **Cancel** stops waiting for a reply. A sent request may still incur charges. Colony requires a separate pool worker and a pool you choose. **Get Report** signs a separate request for pool estimates.
 - **[POIDH](INTEGRATIONS.md#poidh)** lets you pin a proof bounty and compare it with another across Ethereum, Base and Arbitrum. If Chat is closed, open it and return to your review. Choose **Open unsent brief in Chat** to prepare a checklist request. Cloak submits no proof.
 - **[IMD](INTEGRATIONS.md#imd)** shows public workers, jobs and goals. Refresh to see changes or check the time of the last known result. Draft in Chat prepares a status review without starting a job.
+
+### Mac Power Tools and runtime packs
+
+- In **Power Tools… → Routines**, enter a title, schedule and prompt, then choose **Save**. For a daily plan at 8 AM, enter `0 8 * * *`. Choose **Preview** to see the network mode and redactions. Routines don’t run automatically.
+- If the list won’t open, restore a readable copy and choose **Reload routines**. Your draft stays in place. In **LoRA Train**, choose **Stop** in the window that started the run and wait for it to finish before starting another.
+- In **Settings → General → Runtime Pack Updates**, use **Cancel** during download or verification. If installation fails, read the message before selecting **Retry**. If Cloak names a backup folder, keep it until the pack is working again.
 
 ### Desktop changes
 

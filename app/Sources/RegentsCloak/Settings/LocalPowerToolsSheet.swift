@@ -72,7 +72,7 @@ struct LocalPowerToolsSheet: View {
     private var effAdoptables: [AdoptableWeightCandidateDTO] { BreakUIStore.shared.powerToolsOverlay?.adoptables ?? adoptables }
     private var effLoraMetrics: [LoraMetricsPointDTO] { BreakUIStore.shared.powerToolsOverlay?.loraMetrics ?? loraMetrics }
     private var effRoutines: [LocalRoutineSpecDTO] { BreakUIStore.shared.powerToolsOverlay?.routines ?? routines }
-    private var effLastPlan: RoutineExecutionPlanDTO? { BreakUIStore.shared.powerToolsOverlay?.plan ?? lastPlan }
+    private var effLastPlan: RoutineExecutionPlanDTO? { BreakUIStore.shared.isActive ? BreakUIStore.shared.powerToolsOverlay?.plan : lastPlan }
     private var effSpecReport: SpeculativeQualificationReportDTO? { BreakUIStore.shared.powerToolsOverlay?.spec ?? specReport }
     private var effDiscovered: [DiscoveredLocalModel] { BreakUIStore.shared.powerToolsOverlay?.discovered ?? discovered }
     #else
@@ -253,15 +253,12 @@ struct LocalPowerToolsSheet: View {
     private static func routineModeLabel(_ mode: String) -> String {
         switch mode { case "local_only": "Offline only"; case "tor_redacted_web": "Tor redacted web"; case "clearnet_redacted_web": "Redacted web"; default: mode }
     }
-    private static func isValidCron(_ raw: String) -> Bool {
-        let parts = raw.split(whereSeparator: \.isWhitespace)
-        return parts.count == 5 && parts.allSatisfy { $0.allSatisfy { $0.isNumber || "*/,-".contains($0) } }
-    }
 
     @ViewBuilder private var routinesTab: some View {
         Section {
+            Text("Save and preview plans. Routines don’t run automatically.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             let titleField = TextField("Routine title", text: $newRoutineTitle, prompt: Text("Title (e.g. Morning Brief)")).labelsHidden().textFieldStyle(.roundedBorder)
-            let cronField = TextField("Cron schedule", text: $newRoutineCron, prompt: Text("0 8 * * *")).labelsHidden().textFieldStyle(.roundedBorder).font(.caption.monospaced())
+            let cronField = TextField("Cron schedule", text: $newRoutineCron, prompt: Text("Cron schedule")).labelsHidden().textFieldStyle(.roundedBorder).font(.caption.monospaced())
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
                     titleField.frame(minWidth: 150)
@@ -269,15 +266,17 @@ struct LocalPowerToolsSheet: View {
                 }
                 VStack(alignment: .leading, spacing: 6) { titleField; cronField }
             }
-            TextField("Prompt", text: $newRoutinePrompt, prompt: Text("What this routine should check or summarize…"), axis: .vertical)
+            TextField("Prompt", text: $newRoutinePrompt, prompt: Text("Check or summarize…"), axis: .vertical)
                 .lineLimit(2...5).textFieldStyle(.roundedBorder)
             let trimTitle = newRoutineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimPrompt = newRoutinePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cronValid = Self.isValidCron(newRoutineCron)
+            let cronValid: Bool = (try? CloakFFI.invoke("local_ai.valid_routine_schedule", params: ["schedule": newRoutineCron])) ?? false
             let canAdd = !busy && !loadingRoutines && routineLoadError == nil
                 && !trimTitle.isEmpty && trimTitle.count <= 120 && !trimPrompt.isEmpty && trimPrompt.count <= 8000 && cronValid
-            if !newRoutineCron.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !cronValid {
-                Text("Cron must have 5 fields (minute hour day month weekday), e.g. 0 8 * * *.").font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            if newRoutineCron.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("Enter a schedule, such as 0 8 * * * for 8 AM daily.").font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if !cronValid {
+                Text("Use five fields (minute 0–59, hour 0–23, day 1–31, month 1–12, weekday 0–7). Steps must be positive.").font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             } else if trimTitle.count > 120 {
                 Text("Title must be 120 characters or fewer (\(trimTitle.count.formatted()) / 120).").font(.caption2).foregroundStyle(.orange).monospacedDigit().fixedSize(horizontal: false, vertical: true)
             } else if trimPrompt.count > 8000 {
@@ -287,23 +286,18 @@ struct LocalPowerToolsSheet: View {
                 Toggle("Allow redacted web", isOn: $newRoutineWeb)
                     .tip("Disabled in Local Only mode. In Anon Only, scrubs PII/secrets and routes over Tor.")
                 Spacer()
-                Button("Add") { addRoutine() }.controlSize(.small).fixedSize().disabled(!canAdd)
+                Button("Save") { addRoutine() }.controlSize(.small).fixedSize().disabled(!canAdd)
                     .tip("Requires title (≤120 chars), 5-field cron (e.g. 0 8 * * *), and prompt (≤8,000 chars).")
             }
             if loadingRoutines {
                 ProgressView("Loading routines…").controlSize(.small)
             } else if let routineLoadError {
-                Label(routineLoadError, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Reload routines") { loadRoutines() }.disabled(busy).fixedSize()
-                    if hasRoutineDraft {
-                        Text("Reload before adding. Your draft stays here.")
-                            .font(.caption).fixedSize(horizontal: false, vertical: true)
-                    }
+                let message = hasRoutineDraft ? "\(routineLoadError) Your draft stays here." : routineLoadError
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                    Button("Reload routines") { loadRoutines() }.controlSize(.small).disabled(busy)
                 }
-            } else if effRoutines.isEmpty {
-                Text("No scheduled routines yet. Add a title, 5-field cron schedule, and prompt above.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 let q = effRoutines.count > 20 ? routineFilter.trimmingCharacters(in: .whitespacesAndNewlines) : ""
                 let qLower = q.lowercased()
@@ -313,7 +307,7 @@ struct LocalPowerToolsSheet: View {
                         .labelsHidden().textFieldStyle(.roundedBorder).controlSize(.small)
                 }
                 if visible.isEmpty {
-                    Text("No routines match “\(q)”.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(q.isEmpty ? "No saved routines yet. All three fields are required." : "No routines match “\(q)”.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else {
                     ForEach(visible.prefix(routinesLimit)) { r in
                         let cron = r.scheduleCron.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -322,15 +316,13 @@ struct LocalPowerToolsSheet: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(r.title).font(.callout.weight(.medium)).lineLimit(2).tip("\(r.title)\n\(r.prompt)")
                                 HStack(spacing: 4) {
-                                    if !cron.isEmpty {
-                                        Text(cron).font(.caption2.monospaced()).foregroundStyle(.secondary)
-                                        Text("·").font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                    Text(modeStr).font(.caption2).foregroundStyle(.secondary)
-                                }
+                                    Text(cron.isEmpty ? "No schedule" : cron).monospaced()
+                                    Text("·")
+                                    Text(modeStr)
+                                }.font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 6)
-                            Button("Plan") { previewRoutine(r.id) }.controlSize(.mini).fixedSize().disabled(busy).tip("Dry-run SecurityProfile & Privacy Shield query redaction.")
+                            Button("Preview") { previewRoutine(r.id) }.controlSize(.mini).fixedSize().disabled(busy).tip("Preview privacy settings and redactions without running the routine.")
                             Button(role: .destructive) { removeRoutine(r.id) } label: { Image(systemName: "trash") }
                                 .buttonStyle(.borderless).controlSize(.mini).fixedSize().disabled(busy)
                                 .accessibilityLabel("Delete \(r.title)").help("Delete routine")

@@ -60,7 +60,7 @@ Mac beta candidate. Windows and Linux updates are separate. Check [GitHub Releas
 
 ### Desktop fixes
 
-- **Local AI Tools (macOS).** Reload an unreadable routine list without losing your draft. Edits made during a save stay in place. You can start another training run once the first has stopped.
+- **Local AI Tools (macOS).** Routines now reject out-of-range schedule fields and zero steps. Preview shows the plan without running it. Reloading the list or finishing a save keeps your latest edits. You can start another training run once the first has stopped.
 - **Runtime packs (macOS).** A late check no longer restores a removed pack. Cancel during download or verification keeps the previous installation. After a failed download, Settings → Status & Proofs → Runtimes shows Retry with the pack size. Cloak tries to restore previous files if replacement fails. Keep any backup named in the error.
 - **Antseed (macOS).** The Network refresh warning and Public address example fit in narrow windows. After a failed refresh, choose Refresh offers before Review in Use. Return to Serve to check an update in progress. Changing the Colony model clears its previous revision.
 - **Local Access (macOS).** Open Library… now goes to folder search. The index catches up after you change folders, and loading or restoring Memory preserves unsaved edits.

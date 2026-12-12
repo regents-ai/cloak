@@ -326,8 +326,18 @@ pub const MAX_ROUTINE_TITLE_CHARS: usize = 120;
 pub const MAX_ROUTINE_PROMPT_CHARS: usize = 8_000;
 pub const MAX_ROUTINE_COUNT: usize = 200;
 pub fn is_valid_cron_5field(raw: &str) -> bool {
-    let parts: Vec<&str> = raw.split_whitespace().collect();
-    parts.len() == 5 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'*' | b'/' | b',' | b'-')))
+    let mut fields = raw.split_whitespace();
+    let bounds = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)];
+    bounds.into_iter().all(|(min, max)| {
+        let Some(field) = fields.next() else { return false };
+        field.split(',').all(|item| {
+            let (base, step) = item.split_once('/').unwrap_or((item, "1"));
+            if item.contains('+') || !matches!(step.parse::<u32>(), Ok(1..)) { return false; }
+            if base == "*" { return true; }
+            let (start, end) = base.split_once('-').unwrap_or((base, base));
+            matches!((start.parse::<u8>(), end.parse::<u8>()), (Ok(a), Ok(b)) if min <= a && a <= b && b <= max)
+        })
+    }) && fields.next().is_none()
 }
 pub struct LocalRoutineStore { path: PathBuf }
 impl LocalRoutineStore {
