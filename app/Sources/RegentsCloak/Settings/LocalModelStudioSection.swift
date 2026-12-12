@@ -303,19 +303,25 @@ struct LocalModelStudioSection: View {
     @ViewBuilder
     private func pinnedArtifactRow(_ art: ModelArtifactDTO, store: PinnedArtifactStoreDTO) -> some View {
         let isActive = store.activeArtifactId == art.artifactId
+        let sameName = store.artifacts.contains { $0.displayName == art.displayName && $0.artifactId != art.artifactId }
+        let pinLabel = sameName ? "\(art.displayName)\n\(art.artifactId)" : art.displayName
         let profile = store.profiles.first { $0.artifactId == art.artifactId }
         let validRuns = store.evaluations.filter { $0.artifactId == art.artifactId && (profile == nil || $0.profileFingerprint == profile?.fingerprint) }
         let latestRun = validRuns.last
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .top, spacing: 6) {
-                Text(art.displayName).font(.callout.weight(isActive ? .semibold : .medium)).lineLimit(2).tip(art.displayName).frame(maxWidth: .infinity, alignment: .leading)
-                Button(role: .destructive) { removePin(art.artifactId) } label: { Image(systemName: "trash") }
+                Text(pinLabel).font(.callout.weight(isActive ? .semibold : .medium)).lineLimit(sameName ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true).tip(pinLabel).frame(maxWidth: .infinity, alignment: .leading)
+                Button(role: .destructive) { removePin(art.artifactId) } label: { Label("Remove pin \(pinLabel)", systemImage: "trash").labelStyle(.iconOnly) }
                     .controlSize(.mini).buttonStyle(.borderless).fixedSize().help("Remove pinned configuration")
             }
             TMFlowLayout(spacing: 6) {
                 verdictPill(art.compatibility).fixedSize()
                 if isActive { StatusPill("Active for Connected Apps", .ready).fixedSize() }
-                if !isActive { Button("Set Active") { setActivePin(art.artifactId) }.controlSize(.mini).fixedSize() }
+                if !isActive {
+                    Button("Set Active") { setActivePin(art.artifactId) }.controlSize(.mini).fixedSize()
+                        .accessibilityLabel("Set Active, \(pinLabel)")
+                }
                 Button(smokeRunningID == art.artifactId ? "Checking…" : "Quick Smoke Check") { runLoopbackEval(art, profile: nil) }
                     .controlSize(.mini).fixedSize().disabled(smokeRunningID != nil || discovered.isEmpty)
                 if let profile {
@@ -323,6 +329,7 @@ struct LocalModelStudioSection: View {
                         .controlSize(.mini).fixedSize().disabled(smokeRunningID != nil || discovered.isEmpty)
                 }
                 Button("Copy Recipe") { copyRecipeToClipboard(art) }.controlSize(.mini).fixedSize()
+                    .accessibilityLabel("Copy Recipe for \(pinLabel)")
             }
             Text(art.badgeText).font(.caption2.weight(.medium)).foregroundStyle(art.filesVerified ? .green : .secondary)
             Text(art.resourceEstimate.fitSummary).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
