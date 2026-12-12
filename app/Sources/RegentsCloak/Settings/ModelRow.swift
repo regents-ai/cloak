@@ -39,6 +39,7 @@ struct ModelRow: View {
     var ggufBadges: [String] = []
     var updateInfo: PublisherChange? = nil
     var isNew = false
+    var chatRequirement: String? = nil
     var onOpenChat: (() -> Void)? = nil
     let choose: () -> Void
     @State private var removing = false
@@ -105,7 +106,7 @@ struct ModelRow: View {
                         }
                         if checkError == nil {
                             Button("Chat", action: onOpenChat).disabled(chatRequirement != nil)
-                                .tip("Select \(label) and open Local Chat.")
+                                .tip(chatRequirement ?? "Select \(label) and open Local Chat.")
                         }
                     }
                 } else {
@@ -179,19 +180,6 @@ struct ModelRow: View {
             Button("Remove", role: .destructive) { download.remove() }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Its files are deleted from this Mac. You can download it again.") }
-    }
-
-    private var chatRequirement: String? {
-        if !download.fits || !selectable { return nil }
-        if download.model.engine == .vmlx, Launch.supervisor.manifest.pack(.vmlx) != nil,
-           !Launch.supervisor.runtimePacks.state(for: .vmlx).isReady {
-            return "Finish installing the Apple Silicon MLX engine above to chat."
-        }
-        if AppSettings.standard.unfilteredLocal, let adapter = download.model.unfilteredLora,
-           AppDelegate.current?.adapterDownloads[adapter.name]?.state != .installed {
-            return "Select this model, then install its adapter or turn off Unfiltered under Behavior."
-        }
-        return nil
     }
 
     private var subtitle: String? {

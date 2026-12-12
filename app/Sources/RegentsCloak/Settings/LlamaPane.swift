@@ -34,6 +34,7 @@ struct LlamaPane: View {
     @State private var baselineMatrixModelIDs: Set<String> = []
     @State private var overridesReport: UserModelOverridesReport?
     @State private var trackedVmlxDownload = false
+    @State private var requestedModel: String?
     @State private var freeDiskBytes: UInt64? = MacHardwareProfile.availableDiskBytes(at: Launch.layout.support)
     @State private var matrixResolution: MachineMatrixResolutionDTO?
     @ScaledMetric(relativeTo: .body) private var roleSymbolWidth: CGFloat = 16
@@ -85,8 +86,8 @@ struct LlamaPane: View {
             let hasMLXActivity = chatDownloads.contains { $0.model.engine == .vmlx && ($0.state == .installed || $0.isUnderWay) }
             if let vmlxPack = Launch.supervisor.manifest.pack(.vmlx) {
                 let vmlxState = Launch.supervisor.runtimePacks.state(for: .vmlx)
-                if (!vmlxState.isReady && (hasMLXActivity || vmlxState.isBusy)) || (vmlxState.isReady && trackedVmlxDownload) {
-                    vmlxRuntimeBanner(pack: vmlxPack, state: vmlxState)
+                if vmlxState.isBusy || trackedVmlxDownload || (hasMLXActivity && !vmlxState.isReady) {
+                    vmlxRuntimeBanner(pack: vmlxPack, state: vmlxState, hasModel: hasMLXActivity)
                 }
             }
             let pinnedSet = Set(settings.pinnedLocalModels)
@@ -236,7 +237,7 @@ struct LlamaPane: View {
             if !allowed { clearPublisherCheck() }
         }
         .onChange(of: downloads.map(\.state)) { refresh(); inspectInstalledGGUFs() }
-        .onChange(of: Launch.supervisor.runtimePacks.state(for: .vmlx).isBusy) { _, busy in if busy { trackedVmlxDownload = true } }
+        .onChange(of: Launch.supervisor.runtimePacks.state(for: .vmlx).isBusy, initial: true) { _, busy in if busy { trackedVmlxDownload = true } }
     }
 
     private func tasksSection(
@@ -268,6 +269,7 @@ struct LlamaPane: View {
                 ForEach(LocalModelCatalog.recommendedList(for: role, memoryGiB: hardware.memoryGiB, chipTier: chipTier, chipGeneration: hardware.generation)) { rec in
                     let matching = rec.builtInModelName.flatMap { name in chatDownloads.first { $0.model.name == name } }
                     let isSelected = externalSelection == nil && matching?.model.name == chosenBuiltIn
+                    let requirement = matching.flatMap { chatRequirement(for: $0, selected: isSelected) }
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: role.symbol).foregroundStyle(.tint).frame(width: roleSymbolWidth).padding(.top, 2).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
@@ -280,6 +282,12 @@ struct LlamaPane: View {
                                 } else { Self.statusPill(rec.status) }
                             }
                             Text(rec.resourceSummary).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            if let requirement {
+                                Text(requirement).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            } else if let matching, matching.fits, case .stopped = matching.state,
+                               let reason = matching.blocked.map(DownloadSection.text) ?? DownloadSection.note(matching) {
+                                Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
                             if !rec.capabilities.badges.isEmpty {
                                 HStack(spacing: 4) {
                                     ForEach(rec.capabilities.badges, id: \.self) { pill in
@@ -290,29 +298,27 @@ struct LlamaPane: View {
                         }
                         Spacer(minLength: 6)
                         if let matching, matching.fits {
-                            if isSelected && matching.state == .installed {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "checkmark").font(.callout.weight(.semibold)).foregroundStyle(.tint).accessibilityLabel("Installed and selected")
-                                    Button("Chat") { AppDelegate.current?.openNewChat(mode: .llama) }.controlSize(.small)
-                                }
-                            } else if matching.state == .installed {
-                                HStack(spacing: 6) {
-                                    Button("Use") { settings.selectExternalLocal(nil); settings.answerModel = matching.model.name }.controlSize(.small)
+                            if matching.state == .installed {
+                                if case .mismatch = matching.verification {
+                                    StatusPill("Repair below", .blocked)
+                                } else {
+                                    if isSelected {
+                                        Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityLabel("Installed and selected")
+                                    } else {
+                                        Button("Use") { selectModel(matching.model.name) }.controlSize(.small)
+                                    }
                                     Button("Chat") {
-                                        settings.selectExternalLocal(nil); settings.answerModel = matching.model.name
+                                        if isSelected { requestedModel = nil }
+                                        else { selectModel(matching.model.name) }
                                         AppDelegate.current?.openNewChat(mode: .llama)
-                                    }.controlSize(.small).buttonStyle(.cloakProminent)
+                                    }.controlSize(.small).disabled(requirement != nil)
+                                        .tip(requirement ?? "Open Local Chat with \(rec.name).")
                                 }
                             } else if matching.isUnderWay {
-                                StatusPill("Downloading", .working)
+                                StatusPill(matching.stateWord.text, matching.stateWord.tone)
                             } else {
-                                Button("Install") {
-                                    settings.selectExternalLocal(nil); settings.answerModel = matching.model.name
-                                    matching.start()
-                                    if matching.model.engine == .vmlx, Launch.supervisor.manifest.pack(.vmlx) != nil, !Launch.supervisor.runtimePacks.state(for: .vmlx).isReady, settings.securityProfile != .localOnly {
-                                        Launch.supervisor.runtimePacks.startDownload(.vmlx)
-                                    }
-                                }.controlSize(.small).buttonStyle(.cloakProminent).disabled(matching.blocked != nil)
+                                Button(matching.hasTransfer ? matching.resumeTitle : "Install") { installRecommendation(matching) }
+                                    .controlSize(.small).buttonStyle(.cloakProminent).disabled(matching.blocked != nil)
                             }
                         } else if let url = rec.repositoryURL {
                             Link(destination: url) { Label("Open on Hugging Face", systemImage: "arrow.up.right.square").labelStyle(.iconOnly) }.help("View \(rec.repo) on Hugging Face")
@@ -464,7 +470,23 @@ struct LlamaPane: View {
             let result = found; await MainActor.run { ggufBadges = result }
         }
     }
-    private func vmlxRuntimeBanner(pack: Manifest.RuntimePack, state: RuntimePackManager.PackState) -> some View {
+    private func installRecommendation(_ download: ModelDownload) {
+        let name = download.model.name, previous = settings.answerModel, external = settings.externalLocalSelection
+        requestedModel = name
+        download.start {
+            if requestedModel == name && settings.answerModel == previous && settings.externalLocalSelection == external {
+                selectModel(name)
+            }
+        }
+    }
+
+    private func selectModel(_ name: String) {
+        requestedModel = nil
+        settings.selectExternalLocal(nil)
+        settings.answerModel = name
+    }
+
+    private func vmlxRuntimeBanner(pack: Manifest.RuntimePack, state: RuntimePackManager.PackState, hasModel: Bool) -> some View {
         let offline = settings.securityProfile == .localOnly
         let sizeText = ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file)
         let isStale: Bool = if case .stalePin = state { true } else { false }
@@ -480,15 +502,25 @@ struct LlamaPane: View {
                         } else {
                             Label(isStale ? "Apple Silicon MLX runtime update required" : "Apple Silicon MLX runtime required", systemImage: state.isBusy ? "arrow.down.circle" : "cpu")
                                 .font(.callout.weight(.medium)).foregroundStyle(state.isBusy ? Color.primary : .orange)
-                            Text(isStale ? "Installed MLX engine matches an earlier Cloak release. Update to match this build's verified SHA-256 pin." : "MLX models need the signed vmlx engine (\(sizeText)). Downloads automatically alongside MLX models.")
+                            Text(isStale ? "Update the MLX engine to match this Cloak release." : "MLX models need the signed vMLX engine (\(sizeText)) to chat.")
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            if offline && !state.isBusy { Text("Local only blocks engine downloads.").font(.caption) }
                         }
                         DownloadSourceLink(url: pack.archiveURL)
                     }
                     Spacer(minLength: 8)
-                    if state.isReady { Button("Dismiss") { trackedVmlxDownload = false }.controlSize(.small) }
-                    else if state.isBusy { Button("Cancel") { Launch.supervisor.runtimePacks.cancel(.vmlx) }.controlSize(.small) }
-                    else { Button(isStale ? "Update \(sizeText)" : "Install \(sizeText)") { trackedVmlxDownload = true; Launch.supervisor.runtimePacks.startDownload(.vmlx) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(offline) }
+                    if state.isBusy {
+                        Button("Cancel") { Launch.supervisor.runtimePacks.cancel(.vmlx) }.controlSize(.small)
+                    } else {
+                        if state.isReady || !hasModel { Button("Dismiss") { trackedVmlxDownload = false }.controlSize(.small) }
+                        if !state.isReady {
+                            let action = if case .failed = state { "Retry" } else { isStale ? "Update" : "Install" }
+                            Button("\(action) \(sizeText)") {
+                                trackedVmlxDownload = true
+                                Launch.supervisor.runtimePacks.startDownload(.vmlx)
+                            }.buttonStyle(.cloakProminent).controlSize(.small).disabled(offline)
+                        }
+                    }
                 }
                 if case .downloading(let done, let total) = state {
                     if total > 0 {
@@ -509,13 +541,29 @@ struct LlamaPane: View {
         } header: { Text("Apple Silicon MLX Engine") }
     }
 
+    private func chatRequirement(for download: ModelDownload, selected: Bool) -> String? {
+        if !download.fits || download.state != .installed { return nil }
+        if case .mismatch = download.verification { return nil }
+        if download.model.engine == .vmlx, Launch.supervisor.manifest.pack(.vmlx) != nil,
+           !Launch.supervisor.runtimePacks.state(for: .vmlx).isReady {
+            return "Finish installing the Apple Silicon MLX engine to chat."
+        }
+        if settings.unfilteredLocal, let adapter = download.model.unfilteredLora,
+           adapterDownloads[adapter.name]?.state != .installed {
+            let instruction = "In Behavior, install the adapter or turn off Unfiltered."
+            return selected ? instruction : "Select this model first. " + instruction
+        }
+        return nil
+    }
+
     private func modelRow(_ download: ModelDownload, chosenBuiltIn: String?, externalSelection: AppSettings.ExternalLocalSelection?, best: String?, pinned: Bool, isNew: Bool) -> some View {
-        let selectModel = { settings.selectExternalLocal(nil); settings.answerModel = download.model.name }
-        return ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: pinned, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name], isNew: isNew, onOpenChat: {
+        let selected = externalSelection == nil && download.model.name == chosenBuiltIn
+        let selectModel = { self.selectModel(download.model.name) }
+        return ModelRow(download: download, chosen: selected, best: download.model.name == best,
+                        pinned: pinned, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) },
+                        ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name],
+                        isNew: isNew, chatRequirement: chatRequirement(for: download, selected: selected), onOpenChat: {
             selectModel()
-            if download.model.engine == .vmlx, Launch.supervisor.manifest.pack(.vmlx) != nil, !Launch.supervisor.runtimePacks.state(for: .vmlx).isReady, settings.securityProfile != .localOnly {
-                Launch.supervisor.runtimePacks.startDownload(.vmlx)
-            }
             AppDelegate.current?.openNewChat(mode: .llama)
         }, choose: selectModel)
     }

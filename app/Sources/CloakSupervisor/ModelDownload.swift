@@ -17,6 +17,7 @@ public final class ModelDownload {
     public private(set) var state: State {
         didSet {
             guard state != oldValue else { return }
+            if case .stopped = state { pendingStart = nil }
             logger.info("\(String(describing: oldValue), privacy: .public) --> \(String(describing: self.state), privacy: .public)")
             if state != .downloading { followNetwork(); resetSpeed() }
         }
@@ -29,7 +30,8 @@ public final class ModelDownload {
     private var inPlace: Set<String> = []; private var partial: [String: Int] = [:]; private var partialOnDisk: Set<String> = []; private var free: Int?
     public let model: Manifest.Model; public let rewords: Bool; public let fits: Bool; public let total: Int; public let hosts: [String]
     static let diskSpare = 1 << 30
-    @ObservationIgnored public var onWillStart: (@MainActor () -> Void)?
+    @ObservationIgnored public var onTransferStarted: (@MainActor () -> Void)?
+    @ObservationIgnored private var pendingStart: (@MainActor (_ transferring: Bool) -> Void)?
     @ObservationIgnored public var policyProvider: (@MainActor () -> (profileRaw: String, offlineSessionEnforced: Bool))?
     @ObservationIgnored var fetchOverride: (@MainActor (Manifest.Model.File) async throws -> Void)?
     @ObservationIgnored private let files: [Manifest.Model.File]
@@ -134,7 +136,7 @@ public final class ModelDownload {
         }
     }
 
-    public func start() {
+    public func start(onAccepted: (@MainActor () -> Void)? = nil) {
         guard case .stopped = state else { return }
         refresh()
         guard case .stopped = state else { return }
@@ -145,7 +147,17 @@ public final class ModelDownload {
             read()
         }
         guard blocked == nil else { return }
-        onWillStart?(); begin()
+        // A local import can finish without ever requesting a network transfer.
+        pendingStart = { [onTransferStarted] transferring in
+            if transferring { onTransferStarted?() }
+            onAccepted?()
+        }
+        begin()
+    }
+    private func acceptStart(transferring: Bool) {
+        let action = pendingStart
+        pendingStart = nil
+        action?(transferring)
     }
     private var needsStaging: Bool {
         if !hasPartials {
@@ -295,6 +307,7 @@ public final class ModelDownload {
             }
         }
         read(); state = .installed
+        acceptStart(transferring: false)
     }
 
     func waitForWork() async { await work?.value }
@@ -320,6 +333,7 @@ public final class ModelDownload {
         } catch { throw Fault.problem(.other(error.localizedDescription)) }
         let tid = startRes.taskId
         activeTaskID = tid
+        acceptStart(transferring: true)
         defer { if activeTaskID == tid { activeTaskID = nil } }
         try await withTaskCancellationHandler {
             while true {
