@@ -35,6 +35,8 @@ All notable changes to Cloak are documented in this file.
 
 [Mac 0.10.9 Beta (878)](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878) ships as a signed and notarized disk image. [Install it manually once](docs/release.md#updating-cloak-on-macos) to join Beta from 0.10.8 or earlier. Stable remains at 0.10.8 (774). Windows and Linux updates follow separately.
 
+**Known issues in build 878.** Pinning or importing can replace saved settings. Save a recipe for each pin first. Model checks can credit a different model, and a Hugging Face download can finish without a pin. See [Local models on Mac beta 878](README.md#local-models-on-mac-beta-878) for recovery steps.
+
 ### Work
 
 - **Taskmarket Earn (macOS).** Earn starts on All, including bounties. Look above Live Tasks for Highlighted Tasks. Paste `taskmarket.dev/tasks/<full-id>` with or without `https://` into Search and press Return. If no task is found, the link stays in Search so you can correct it. Switch to the task’s network before working. Prepare Claim is available for eligible open Claim tasks. Switching networks keeps your last submitted text search. Late replies no longer replace newer results.
