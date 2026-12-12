@@ -370,20 +370,20 @@ private struct UpdatesSection: View {
                     }.accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(statusTitle(avail.status)).font(.callout.weight(.semibold))
-                        Text(statusSubtitle(avail.status, lastCheckedAt: avail.lastCheckedAt, now: ctx.date)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        Text(statusSubtitle(avail.status, lastCheckedAt: avail.lastCheckedAt, now: ctx.date)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
                     switch avail.status {
-                    case .checking:
+                    case .checking, .switching:
                         ProgressView().controlSize(.small)
                     case .available:
                         HStack(spacing: 6) {
-                            Button("Install Update") { updates.installAvailableUpdate() }.buttonStyle(.cloakProminent).controlSize(.small)
+                            Button("Install Update") { updates.installAvailableUpdate() }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
                             SymbolButton("Check Again", symbol: "arrow.clockwise") { updates.checkInline() }.overhanging()
                         }
                     default:
                         Button("Check Now") { updates.checkInline() }
-                            .controlSize(.small).buttonStyle(.bordered).clipShape(Capsule())
+                            .controlSize(.small).buttonStyle(.bordered).clipShape(Capsule()).fixedSize()
                             .disabled(disabledReason != nil)
                             .tip(disabledReason ?? "Check for signed Cloak updates.")
                     }
@@ -415,7 +415,7 @@ private struct UpdatesSection: View {
 
     @ViewBuilder private func statusBadge(_ status: UpdateAvailability.Status) -> some View {
         switch status {
-        case .checking: Circle().fill(Color(nsColor: .windowBackgroundColor)).frame(width: 16, height: 16).overlay(ProgressView().controlSize(.mini).scaleEffect(0.62)).overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+        case .checking, .switching: Circle().fill(Color(nsColor: .windowBackgroundColor)).frame(width: 16, height: 16).overlay(ProgressView().controlSize(.mini).scaleEffect(0.62)).overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
         case .upToDate: Circle().fill(Color.green).frame(width: 16, height: 16).overlay(Image(systemName: "checkmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.white))
         case .available: Circle().fill(Color.accentColor).frame(width: 16, height: 16).overlay(Image(systemName: "arrow.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.white))
         case .paused, .devBuild: Circle().fill(Color.secondary).frame(width: 16, height: 16).overlay(Image(systemName: "pause.fill").font(.system(size: 7.5, weight: .bold)).foregroundStyle(.white))
@@ -425,15 +425,17 @@ private struct UpdatesSection: View {
     }
     private func statusTitle(_ status: UpdateAvailability.Status) -> String {
         switch status {
-        case .checking: "Checking for updates…"; case .upToDate: "Cloak is up to date"; case .available(let v): "Cloak \(v) is available"
+        case .switching: "Switching to \(AppSettings.standard.updateChannel.title)…"
+        case .checking: "Checking for updates…"; case .upToDate: "Cloak is up to date"; case .available(let v, _): "Cloak \(v) is available"
         case .paused(let p): "Updates paused under \(p)"; case .devBuild: "Updates disabled in Cloak Dev"
         case .error: "Update check failed"; case .idle: "Cloak \(updates.currentVersion)"
         }
     }
     private func statusSubtitle(_ status: UpdateAvailability.Status, lastCheckedAt: Date?, now: Date) -> String {
         switch status {
+        case .switching: return "Waiting for the previous update to finish before checking again."
         case .checking: return "Cloak \(updates.currentVersion)"
-        case .available: return "Installed: Cloak \(updates.currentVersion) · \(AppSettings.standard.updateChannel.title) updates"
+        case .available(_, let channel): return "Installed: Cloak \(updates.currentVersion) · \(channel.title) updates"
         case .paused: return "Switch Connections to All modes to check over HTTPS."
         case .devBuild: return "Cloak \(updates.currentVersion) · Release Cloak.app updates independently."
         case .error(let msg): return msg
