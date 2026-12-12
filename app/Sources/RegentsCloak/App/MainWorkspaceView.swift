@@ -17,6 +17,16 @@ enum ConnectedAppsTab: String, CaseIterable, Identifiable {
 enum LocalWorkTab: String, CaseIterable, Identifiable {
     case darkbloom = "Darkbloom", antseed = "Antseed", taskmarket = "Taskmarket", poidh = "POIDH", imd = "IMD", arkhai = "Arkhai SCM"
     var id: Self { self }
+    var button: (symbol: String, accessibilityID: String) {
+        switch self {
+        case .darkbloom: ("bolt.fill", "cloak.localWork.tab.darkbloom")
+        case .antseed: ("leaf.fill", "cloak.localWork.tab.antseed")
+        case .taskmarket: ("briefcase.fill", "cloak.localWork.tab.taskmarket")
+        case .poidh: ("photo.badge.checkmark", "cloak.localWork.tab.poidh")
+        case .imd: ("point.3.connected.trianglepath.dotted", "cloak.localWork.tab.imd")
+        case .arkhai: ("server.rack", "cloak.localWork.tab.arkhai")
+        }
+    }
 }
 
 @MainActor @Observable

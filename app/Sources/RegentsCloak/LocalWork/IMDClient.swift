@@ -23,20 +23,10 @@ enum IMDConnection: Equatable {
             configuration.proxyConfigurations = [proxy]
         case .direct: configuration.proxyConfigurations = []
         }
-        configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 25
-        return URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
-    }
-
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
+        return publicWorkSession(configuration)
     }
 }
 

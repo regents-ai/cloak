@@ -24,8 +24,9 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     // Browse & recommendations
     var browseModeFilter = "" { didSet { cancelBrief() } }
     var browseSearchQuery = "" { didSet { cancelBrief() } }
-    var browseTasks: [TMRichTaskSummary] = []; var browseRawById: [String: String] = [:]; var browsedFilter: TMBrowseFilter?; var recommendations: [String: TMModelRec] = [:]
-    var highlightedTasks: [TMRichTaskSummary] = []; var highlightedRawById: [String: String] = [:]; var highlightedError: String?
+    private(set) var browseResult: TMBrowseResult?
+    private(set) var highlightedTasks: [TMTaskListing] = []
+    private(set) var highlightedError: String?
     // A page link opens a brief. Only submitted text belongs to the live list.
     private var submittedQuery = ""
     private var browseRequest: UUID?
@@ -98,7 +99,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             if s.networkGate.allowed {
                 if walletAddr != nil { await refreshWalletBalance() }
                 await loadLegalStatusQuietly()
-                await refreshEarn(on: s.config.chainId, browse: s.config.enabled && (refresh || browsedFilter == nil))
+                await refreshEarn(on: s.config.chainId, browse: s.config.enabled && (refresh || browseResult == nil))
             }
             maybePresentFirstTimeTour()
         }
@@ -213,8 +214,8 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         if contextChanged || wasAllowed != s.networkGate.allowed {
             invalidateEarnReads()
             resetReview()
-            clearBrowse()
-            highlightedTasks = []; highlightedRawById = [:]; highlightedError = nil; actionQueue = []
+            browseResult = nil; browseError = nil
+            highlightedTasks = []; highlightedError = nil; actionQueue = []
             if !s.networkGate.allowed, case .inspector = activeSheet { activeSheet = nil }
         }
         if contextChanged {
@@ -310,42 +311,33 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     func invalidateEarnReads() {
         browseRequest = nil; highlightRequest = nil; cancelBrief()
     }
-    private func clearBrowse() {
-        browseTasks = []; browseRawById = [:]; recommendations = [:]; browsedFilter = nil; browseError = nil
+    nonisolated private static func recommendation(for json: String, in dir: String, ram: UInt64, installed: [String]) -> TMModelRec? {
+        struct Request: Encodable { let dataDir: String; let rawTask: CloakFFIRawValue; let hostRamGib: UInt64; let installedModels: [String] }
+        let request = Request(dataDir: dir, rawTask: CloakFFIRawValue(json), hostRamGib: ram, installedModels: installed)
+        return try? CloakFFI.invoke("taskmarket.recommend_model", params: request)
     }
     func browsePublicTasks() async {
         let request = UUID()
         browseRequest = request
         defer { if browseRequest == request { browseRequest = nil } }
-        clearBrowse()
+        browseResult = nil; browseError = nil
         let dir = dataDir, cid = activeChainID, mode = browseModeFilter, query = submittedQuery, ram = hostRamGiB, installed = installedModelIDs
         let modePart = mode.isEmpty ? "" : ",\"mode\":\(TaskmarketHelpers.jsonString(mode))"
         let queryPart = query.isEmpty ? "" : ",\"q\":\(TaskmarketHelpers.jsonString(query))"
         let raw = "{\"dataDir\":\(TaskmarketHelpers.jsonString(dir)),\"filter\":{\"chainId\":\(cid),\"status\":\"open\"\(modePart)\(queryPart),\"limit\":50}}"
         do {
-            let (tasks, rawMap, recs) = try await ffi.run { () -> ([TMRichTaskSummary], [String: String], [String: TMModelRec]) in
+            let result = try await ffi.run {
                 let data = try CloakFFI.invokeRawJSONData("taskmarket.browse_tasks", rawParamsJSON: raw)
-                struct BrowseOut: Decodable { let tasks: [TMRichTaskSummary] }
-                let decoded = try JSONDecoder().decode(BrowseOut.self, from: data); var rawMap: [String: String] = [:]
-                if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    let rawRoot = root["raw"]; let rawList = (rawRoot as? [[String: Any]])
-                        ?? ((rawRoot as? [String: Any])?["tasks"] as? [[String: Any]])
-                        ?? ((rawRoot as? [String: Any])?["data"] as? [[String: Any]])
-                        ?? ((rawRoot as? [String: Any])?["items"] as? [[String: Any]]) ?? []
-                    rawMap = Self.rawTaskJSONByID(rawList)
-                }
-                struct RecP: Encodable { let dataDir: String; let rawTask: CloakFFIRawValue; let hostRamGib: UInt64; let installedModels: [String] }
+                let tasks = try TMTaskListing.decode(data)
                 var recs: [String: TMModelRec] = [:]
-                for t in decoded.tasks.prefix(12) {
+                for task in tasks.prefix(12) {
                     if Task.isCancelled { break }
-                    let rj = rawMap[t.id] ?? ((try? String(data: JSONEncoder().encode(t), encoding: .utf8)) ?? "{}")
-                    if let r: TMModelRec = try? CloakFFI.invoke("taskmarket.recommend_model", params: RecP(dataDir: dir, rawTask: CloakFFIRawValue(rj), hostRamGib: ram, installedModels: installed)) { recs[t.id] = r }
+                    let json = task.rawJSON ?? (try? String(decoding: JSONEncoder().encode(task.summary), as: UTF8.self)) ?? "{}"
+                    if let rec = Self.recommendation(for: json, in: dir, ram: ram, installed: installed) { recs[task.id] = rec }
                 }
-                return (decoded.tasks, rawMap, recs)
+                return TMBrowseResult(mode: mode, query: query, tasks: tasks, recommendations: recs)
             }
-            if browseRequest == request && !Task.isCancelled && mode == browseModeFilter {
-                browseTasks = tasks; browseRawById = rawMap; recommendations = recs; browsedFilter = TMBrowseFilter(mode: mode, query: query)
-            }
+            if browseRequest == request && !Task.isCancelled && mode == browseModeFilter { browseResult = result }
         } catch {
             if browseRequest == request && !Task.isCancelled { browseError = error.localizedDescription }
         }
@@ -364,27 +356,18 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     func loadHighlightedTasks() async {
         let request = UUID()
         highlightRequest = request
-        highlightedTasks = []; highlightedRawById = [:]; highlightedError = nil
+        highlightedTasks = []; highlightedError = nil
         defer { if highlightRequest == request { highlightRequest = nil } }
         let req = "{\"dataDir\":\(TaskmarketHelpers.jsonString(dataDir))}"
         do {
-            let (tasks, rawMap) = try await ffi.run { () -> ([TMRichTaskSummary], [String: String]) in
+            let tasks = try await ffi.run {
                 let data = try CloakFFI.invokeRawJSONData("taskmarket.highlighted_tasks", rawParamsJSON: req)
-                struct Out: Decodable { let tasks: [TMRichTaskSummary] }
-                let rawList = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["raw"] as? [[String: Any]] ?? []
-                return (try JSONDecoder().decode(Out.self, from: data).tasks, Self.rawTaskJSONByID(rawList))
+                return try TMTaskListing.decode(data)
             }
-            if highlightRequest == request && !Task.isCancelled { highlightedTasks = tasks; highlightedRawById = rawMap }
+            if highlightRequest == request && !Task.isCancelled { highlightedTasks = tasks }
         } catch {
             if highlightRequest == request && !Task.isCancelled { highlightedError = error.localizedDescription }
         }
-    }
-    nonisolated private static func rawTaskJSONByID(_ list: [[String: Any]]) -> [String: String] {
-        var out: [String: String] = [:]
-        for item in list {
-            if let id = (item["id"] ?? item["taskId"] ?? item["task_id"]) as? String, let jd = try? JSONSerialization.data(withJSONObject: item, options: [.prettyPrinted, .sortedKeys]), let js = String(data: jd, encoding: .utf8) { out[id] = js }
-        }
-        return out
     }
     func inspectTask(_ taskID: String) async { await inspect(op: "taskmarket.get_task", key: "taskId", value: taskID) }
     /// Reads a task from its Taskmarket page link, through the API serving that page (it may be on another network).
@@ -398,8 +381,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             let result = try await ffi.run { () -> TMInspectState in
                 let data = try CloakFFI.invokeRawJSONData(op, rawParamsJSON: req); let detail = try JSONDecoder().decode(TMRichTaskDetail.self, from: data)
                 let pretty = (try? JSONSerialization.jsonObject(with: data)).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.prettyPrinted, .sortedKeys]) }.flatMap { String(data: $0, encoding: .utf8) } ?? String(decoding: data, as: UTF8.self)
-                struct RecP: Encodable { let dataDir: String; let rawTask: CloakFFIRawValue; let hostRamGib: UInt64; let installedModels: [String] }
-                let rec: TMModelRec? = try? CloakFFI.invoke("taskmarket.recommend_model", params: RecP(dataDir: dir, rawTask: CloakFFIRawValue(pretty), hostRamGib: ram, installedModels: installed))
+                let rec = Self.recommendation(for: pretty, in: dir, ram: ram, installed: installed)
                 struct MatchP: Encodable { let dataDir, category: String; let tags: [String]; let limit: Int }
                 let matched: TMMatchPlaybookRes? = try? CloakFFI.invoke("taskmarket.match_playbook", params: MatchP(dataDir: dir, category: detail.summary.category ?? "general", tags: detail.summary.tags, limit: 3)); return TMInspectState(detail: detail, rawJSON: pretty, recommendation: rec, playbookMatches: matched?.matches ?? [])
             }
@@ -420,20 +402,19 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
         else { await workInIsolatedChat(taskID: taskID, rawJSON: rawJSON) }
     }
     private func registerMarginBudgetIfKnown(taskID: String, harnessID: String?) {
-        guard let reward = browseTasks.first(where: { $0.id == taskID })?.netRewardMicroUsd, reward > 0 else { return }
+        guard let reward = browseResult?.tasks.first(where: { $0.id == taskID })?.summary.netRewardMicroUsd, reward > 0 else { return }
         let dir = dataDir, capBps = snap?.config.workerMarginCapBps ?? 5000
         Task.detached(priority: .utility) { try? CloakFFI.registerTaskMarginBudget(dataDir: dir, taskID: taskID, rewardMicroUSD: reward, marginCapBps: capBps, harnessID: harnessID) }
+    }
+    nonisolated private static func isolatedWorkspace(in dir: String, taskID: String, rawJSON: String?) throws -> TMIsolatedWorkspace {
+        struct Request: Encodable { let dataDir: String; let taskId: String?; let rawTask: CloakFFIRawValue? }
+        let request = Request(dataDir: dir, taskId: rawJSON == nil ? taskID : nil, rawTask: rawJSON.map(CloakFFIRawValue.init))
+        return try CloakFFI.invoke("taskmarket.create_isolated_workspace", params: request)
     }
     func workInIsolatedChat(taskID: String, rawJSON: String?) async {
         let dir = dataDir
         await runFFI {
-            if let rawJSON {
-                struct P: Encodable { let dataDir: String; let rawTask: CloakFFIRawValue }
-                return try CloakFFI.invoke("taskmarket.create_isolated_workspace", params: P(dataDir: dir, rawTask: CloakFFIRawValue(rawJSON))) as TMIsolatedWorkspace
-            } else {
-                struct P: Encodable { let dataDir, taskId: String }
-                return try CloakFFI.invoke("taskmarket.create_isolated_workspace", params: P(dataDir: dir, taskId: taskID)) as TMIsolatedWorkspace
-            }
+            try Self.isolatedWorkspace(in: dir, taskID: taskID, rawJSON: rawJSON)
         } onSuccess: { ws in
             registerMarginBudgetIfKnown(taskID: ws.taskId, harnessID: "cloak-chat")
             activeSheet = nil; notice = "Prepared isolated workspace at \(ws.workspacePath)."; AppDelegate.current?.openLocalChatWithDraft(ws.promptSeed)
@@ -442,14 +423,7 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
     func launchTaskInAgent(_ tool: DetectedCodingTool, taskID: String, rawJSON: String?) async {
         let dir = dataDir, port = UInt16(settings.doorPort)
         await runFFI { () -> (TMIsolatedWorkspace, HarnessLaunchPlanDTO) in
-            let ws: TMIsolatedWorkspace
-            if let rawJSON {
-                struct P: Encodable { let dataDir: String; let rawTask: CloakFFIRawValue }
-                ws = try CloakFFI.invoke("taskmarket.create_isolated_workspace", params: P(dataDir: dir, rawTask: CloakFFIRawValue(rawJSON)))
-            } else {
-                struct P: Encodable { let dataDir, taskId: String }
-                ws = try CloakFFI.invoke("taskmarket.create_isolated_workspace", params: P(dataDir: dir, taskId: taskID))
-            }
+            let ws = try Self.isolatedWorkspace(in: dir, taskID: taskID, rawJSON: rawJSON)
             let plan = try CloakFFI.buildHarnessLaunchPlan(toolID: tool.id, toolName: tool.name, toolPath: tool.path, workspacePath: ws.workspacePath, promptSeed: ws.promptSeed, taskID: ws.taskId, doorPort: port)
             return (ws, plan)
         } onSuccess: { ws, plan in
@@ -466,7 +440,6 @@ private actor TaskmarketFFIExecutor { func run<T: Sendable>(_ work: @Sendable ()
             }
         }
     }
-    func openPostTaskSheet() { postChain = TaskmarketNetwork(rawValue: activeChainID) ?? .base; activeSheet = .postTask }
     func compileCleanRoomBrief() async {
         let brief = postDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !brief.isEmpty else { errorText = "Enter a task description before running the Clean-Room Abstraction Compiler."; return }
