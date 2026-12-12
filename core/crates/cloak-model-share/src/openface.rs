@@ -974,39 +974,47 @@ struct FileHashOutput {
     v1_pieces: Vec<u8>,
 }
 
+fn push_piece_root(roots: &mut Vec<[u8; 32]>, piece: &[u8], blocks_per_piece: usize) {
+    let mut leaves: Vec<[u8; 32]> = piece
+        .chunks(BEP52_BLOCK_SIZE)
+        .map(|block| Sha256::digest(block).into())
+        .collect();
+    // A short first piece is the entire file. Only a later short piece needs a full subtree.
+    if !roots.is_empty() {
+        leaves.resize(blocks_per_piece, [0; 32]);
+    }
+    roots.push(fold_balanced_merkle(&leaves, [0; 32]));
+}
+
+fn finish_file_hashes(
+    sha256_hex: String,
+    roots: &[[u8; 32]],
+    blocks_per_piece: usize,
+    v1_pieces: Vec<u8>,
+) -> FileHashOutput {
+    let (pieces_root, piece_layer) = match roots {
+        [] => (None, None),
+        [root] => (Some(*root), None),
+        _ => {
+            let mut piece_pad = [0; 32];
+            let mut stride = 1;
+            while stride < blocks_per_piece {
+                piece_pad = sha256_pair(piece_pad, piece_pad);
+                stride <<= 1;
+            }
+            (Some(fold_balanced_merkle(roots, piece_pad)), Some(roots.concat()))
+        }
+    };
+    FileHashOutput { sha256_hex, pieces_root, piece_layer, v1_pieces }
+}
+
 fn hash_file_bep52_and_v1(data: &[u8], piece_length: u64, pad_final_piece: bool) -> FileHashOutput {
-    let sha256_hex = hex::encode(Sha256::digest(data));
     let pl = piece_length as usize;
     let blocks_per_piece = pl / BEP52_BLOCK_SIZE;
-    let zero = [0u8; 32];
-
-    // BEP-52 Merkle tree
-    let (pieces_root, piece_layer) = if data.is_empty() {
-        (None, None)
-    } else if data.len() <= pl {
-        let leaves: Vec<[u8; 32]> = data.chunks(BEP52_BLOCK_SIZE).map(|b| Sha256::digest(b).into()).collect();
-        (Some(fold_balanced_merkle(&leaves, zero)), None)
-    } else {
-        let mut piece_hashes = Vec::new();
-        for piece in data.chunks(pl) {
-            let mut leaves: Vec<[u8; 32]> = piece.chunks(BEP52_BLOCK_SIZE).map(|b| Sha256::digest(b).into()).collect();
-            leaves.resize(blocks_per_piece, zero);
-            piece_hashes.push(fold_balanced_merkle(&leaves, zero));
-        }
-        let mut layer_bytes = Vec::with_capacity(piece_hashes.len() * 32);
-        for ph in &piece_hashes { layer_bytes.extend_from_slice(ph); }
-        let mut piece_pad = zero;
-        let mut stride = 1usize;
-        while stride < blocks_per_piece {
-            piece_pad = sha256_pair(piece_pad, piece_pad);
-            stride <<= 1;
-        }
-        (Some(fold_balanced_merkle(&piece_hashes, piece_pad)), Some(layer_bytes))
-    };
-
-    // Hybrid v1 SHA-1 pieces (zero-padded to piece_length if pad_final_piece)
+    let mut roots = Vec::new();
     let mut v1_pieces = Vec::new();
     for piece in data.chunks(pl) {
+        push_piece_root(&mut roots, piece, blocks_per_piece);
         if pad_final_piece && piece.len() < pl {
             let mut buf = vec![0u8; pl];
             buf[..piece.len()].copy_from_slice(piece);
@@ -1015,7 +1023,12 @@ fn hash_file_bep52_and_v1(data: &[u8], piece_length: u64, pad_final_piece: bool)
             v1_pieces.extend_from_slice(&hex::decode(sha1_hex(piece)).expect("valid sha1"));
         }
     }
-    FileHashOutput { sha256_hex, pieces_root, piece_layer, v1_pieces }
+    finish_file_hashes(
+        hex::encode(Sha256::digest(data)),
+        &roots,
+        blocks_per_piece,
+        v1_pieces,
+    )
 }
 
 fn benc_bytes(out: &mut Vec<u8>, b: &[u8]) {
@@ -1034,11 +1047,16 @@ enum FileTreeNode {
     File { length: u64, pieces_root: Option<[u8; 32]> },
 }
 
-fn insert_file_tree(root: &mut BTreeMap<String, FileTreeNode>, segs: &[&str], length: u64, pieces_root: Option<[u8; 32]>) {
+fn insert_file_tree(
+    root: &mut BTreeMap<String, FileTreeNode>,
+    segs: &[String],
+    length: u64,
+    pieces_root: Option<[u8; 32]>,
+) {
     if segs.len() == 1 {
-        root.insert(segs[0].to_string(), FileTreeNode::File { length, pieces_root });
+        root.insert(segs[0].clone(), FileTreeNode::File { length, pieces_root });
     } else if let Some((first, rest)) = segs.split_first() {
-        let entry = root.entry((*first).to_string()).or_insert_with(|| FileTreeNode::Dir(BTreeMap::new()));
+        let entry = root.entry(first.clone()).or_insert_with(|| FileTreeNode::Dir(BTreeMap::new()));
         if let FileTreeNode::Dir(map) = entry {
             insert_file_tree(map, rest, length, pieces_root);
         }
@@ -1093,6 +1111,55 @@ pub struct PackedOpenFaceHybrid {
     pub files: Vec<OpenFaceFileEntry>,
 }
 
+/// Streaming single-pass BEP-52 Merkle + SHA-256 + Hybrid v1 SHA-1 file hasher (`O(numPieces)` RAM, `SM-10`).
+fn hash_file_streaming(path: &Path, piece_length: u64, pad_final_piece: bool) -> Result<(u64, FileHashOutput), OpenFaceError> {
+    let mut file = fs::File::open(path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
+    let pl = piece_length as usize;
+    let blocks_per_piece = pl / BEP52_BLOCK_SIZE;
+
+    let mut file_sha = Sha256::new();
+    let mut total_bytes: u64 = 0;
+    let mut piece_buf = Vec::with_capacity(pl.min(1024 * 1024));
+    let mut piece_hashes: Vec<[u8; 32]> = Vec::new();
+    let mut v1_pieces = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+
+    loop {
+        let n = file.read(&mut chunk).map_err(|e| OpenFaceError::Io(e.to_string()))?;
+        if n == 0 { break; }
+        let mut slice = &chunk[..n];
+        file_sha.update(slice);
+        total_bytes = total_bytes.saturating_add(n as u64);
+        while !slice.is_empty() {
+            let need = pl - piece_buf.len();
+            let take = slice.len().min(need);
+            piece_buf.extend_from_slice(&slice[..take]);
+            slice = &slice[take..];
+            if piece_buf.len() == pl {
+                push_piece_root(&mut piece_hashes, &piece_buf, blocks_per_piece);
+                v1_pieces.extend_from_slice(&hex::decode(sha1_hex(&piece_buf)).expect("valid sha1"));
+                piece_buf.clear();
+            }
+        }
+    }
+
+    if !piece_buf.is_empty() {
+        push_piece_root(&mut piece_hashes, &piece_buf, blocks_per_piece);
+        if pad_final_piece && piece_buf.len() < pl {
+            piece_buf.resize(pl, 0);
+        }
+        v1_pieces.extend_from_slice(&hex::decode(sha1_hex(&piece_buf)).expect("valid sha1"));
+    }
+
+    let hashes = finish_file_hashes(
+        hex::encode(file_sha.finalize()),
+        &piece_hashes,
+        blocks_per_piece,
+        v1_pieces,
+    );
+    Ok((total_bytes, hashes))
+}
+
 /// Packs `(relative_path, bytes)` into a deterministic OpenFace Spec v1 Hybrid BitTorrent v1+v2
 /// `.torrent` with BEP-52 SHA-256 Merkle roots and BEP-47 `.pad/<len>` alignment.
 pub fn pack_openface_hybrid_bytes(
@@ -1102,31 +1169,93 @@ pub fn pack_openface_hybrid_bytes(
     trackers: &[String],
     webseeds: &[String],
 ) -> Result<PackedOpenFaceHybrid, OpenFaceError> {
+    let sources = entries.iter().map(|&(rel, data)| (rel, PackSource::Bytes(data)));
+    pack_openface_hybrid(name, sources, piece_length_override, trackers, webseeds)
+}
+
+/// Streams files from disk in fixed RAM (`<= 16 MiB` buffer) to build a deterministic OpenFace
+/// Spec v1 Hybrid BitTorrent v1+v2 `.torrent` (`SM-10`).
+pub fn pack_openface_hybrid_files(
+    name: &str,
+    entries: &[(String, PathBuf, u64)],
+    piece_length_override: Option<u64>,
+    trackers: &[String],
+    webseeds: &[String],
+) -> Result<PackedOpenFaceHybrid, OpenFaceError> {
+    let sources = entries.iter()
+        .map(|(rel, path, len)| (rel.as_str(), PackSource::File(path, *len)));
+    pack_openface_hybrid(name, sources, piece_length_override, trackers, webseeds)
+}
+
+enum PackSource<'a> {
+    Bytes(&'a [u8]),
+    File(&'a Path, u64),
+}
+
+fn pack_openface_hybrid<'a>(
+    name: &str,
+    sources: impl Iterator<Item = (&'a str, PackSource<'a>)>,
+    piece_length_override: Option<u64>,
+    trackers: &[String],
+    webseeds: &[String],
+) -> Result<PackedOpenFaceHybrid, OpenFaceError> {
     validate_safe_relative_path(name).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-    if entries.is_empty() { return Err(OpenFaceError::InvalidPayload("cannot pack empty file set".into())); }
-    let mut sorted: Vec<(&str, &[u8])> = entries.to_vec();
+    let mut sorted: Vec<_> = sources.collect();
+    if sorted.is_empty() {
+        return Err(OpenFaceError::InvalidPayload("cannot pack empty file set".into()));
+    }
     sorted.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-    let total_bytes: u64 = sorted.iter().map(|(_, d)| d.len() as u64).sum();
-    let piece_length = piece_length_override.unwrap_or_else(|| canonical_openface_piece_length(total_bytes));
+
+    // Supplied sizes choose the piece length. Fresh sizes determine alignment and detect changes.
+    let mut sizes: Vec<u64> = sorted.iter()
+        .map(|(_, source)| match source {
+            PackSource::Bytes(data) => data.len() as u64,
+            PackSource::File(_, len) => *len,
+        })
+        .collect();
+    let declared_bytes = sizes.iter().sum();
+    let piece_length = piece_length_override
+        .unwrap_or_else(|| canonical_openface_piece_length(declared_bytes));
     if piece_length < BEP52_BLOCK_SIZE as u64 || !piece_length.is_power_of_two() {
         return Err(OpenFaceError::InvalidPayload("piece_length must be a power of 2 >= 16384".into()));
     }
+    for ((_, source), size) in sorted.iter().zip(&mut sizes) {
+        if let PackSource::File(path, _) = source {
+            *size = fs::metadata(path).map_err(|e| OpenFaceError::Io(e.to_string()))?.len();
+        }
+    }
+    let pad_lens = bep47_pad_lengths(&sizes, piece_length);
 
     let mut file_tree: BTreeMap<String, FileTreeNode> = BTreeMap::new();
     let mut piece_layers: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
     let mut v1_pieces = Vec::new();
     let mut v1_files_enc = vec![b'l'];
     let mut out_files = Vec::with_capacity(sorted.len());
-    let sizes: Vec<u64> = sorted.iter().map(|(_, d)| d.len() as u64).collect();
+    let mut total_bytes = 0u64;
 
-    for ((rel, data), pad_len) in sorted.iter().zip(bep47_pad_lengths(&sizes, piece_length)) {
-        validate_safe_relative_path(rel).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-        let len = data.len() as u64;
-        let FileHashOutput { sha256_hex, pieces_root: root, piece_layer: layer, v1_pieces: f_v1 } = hash_file_bep52_and_v1(data, piece_length, pad_len > 0);
-        v1_pieces.extend_from_slice(&f_v1);
-        if let (Some(r), Some(l)) = (root, layer) { piece_layers.insert(r, l); }
-        let segs: Vec<&str> = rel.split('/').collect();
-        insert_file_tree(&mut file_tree, &segs, len, root);
+    for (idx, (rel, source)) in sorted.into_iter().enumerate() {
+        let segs = validate_safe_relative_path(rel)
+            .map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
+        let (len, pad_len) = (sizes[idx], pad_lens[idx]);
+        let hashes = match source {
+            PackSource::Bytes(data) => {
+                total_bytes += len;
+                hash_file_bep52_and_v1(data, piece_length, pad_len > 0)
+            }
+            PackSource::File(path, _) => {
+                let (read, hashes) = hash_file_streaming(path, piece_length, pad_len > 0)?;
+                if read != len {
+                    return Err(OpenFaceError::InvalidPayload(format!("file '{rel}' changed size during packing")));
+                }
+                total_bytes = total_bytes.saturating_add(read);
+                hashes
+            }
+        };
+        v1_pieces.extend_from_slice(&hashes.v1_pieces);
+        if let (Some(root), Some(layer)) = (hashes.pieces_root, hashes.piece_layer) {
+            piece_layers.insert(root, layer);
+        }
+        insert_file_tree(&mut file_tree, &segs, len, hashes.pieces_root);
 
         // Emit real file entry in v1 `files` list.
         v1_files_enc.push(b'd');
@@ -1148,10 +1277,10 @@ pub fn pack_openface_hybrid_bytes(
 
         let fmt = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("raw").to_ascii_lowercase();
         out_files.push(OpenFaceFileEntry {
-            path: (*rel).to_string(),
+            path: rel.to_string(),
             size_bytes: len,
-            sha256: sha256_hex,
-            pieces_root: root.map(hex::encode).unwrap_or_default(),
+            sha256: hashes.sha256_hex,
+            pieces_root: hashes.pieces_root.map(hex::encode).unwrap_or_default(),
             format: fmt,
         });
     }
@@ -1209,214 +1338,6 @@ pub fn pack_openface_hybrid_bytes(
         name: name.to_string(),
         piece_length,
         total_bytes,
-        infohash_v1,
-        infohash_v2,
-        magnet_uri: magnet,
-        torrent_bytes,
-        files: out_files,
-    })
-}
-
-/// Streaming single-pass BEP-52 Merkle + SHA-256 + Hybrid v1 SHA-1 file hasher (`O(numPieces)` RAM, `SM-10`).
-fn hash_file_streaming(path: &Path, piece_length: u64, pad_final_piece: bool) -> Result<(u64, FileHashOutput), OpenFaceError> {
-    let mut file = fs::File::open(path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
-    let pl = piece_length as usize;
-    let blocks_per_piece = pl / BEP52_BLOCK_SIZE;
-    let zero = [0u8; 32];
-
-    let mut file_sha = Sha256::new();
-    let mut total_bytes: u64 = 0;
-    let mut piece_buf = Vec::with_capacity(pl.min(1024 * 1024));
-    let mut piece_hashes: Vec<[u8; 32]> = Vec::new();
-    let mut single_piece_leaves: Vec<[u8; 32]> = Vec::new();
-    let mut v1_pieces = Vec::new();
-    let mut chunk = vec![0u8; 64 * 1024];
-
-    loop {
-        let n = file.read(&mut chunk).map_err(|e| OpenFaceError::Io(e.to_string()))?;
-        if n == 0 { break; }
-        let mut slice = &chunk[..n];
-        file_sha.update(slice);
-        total_bytes = total_bytes.saturating_add(n as u64);
-        while !slice.is_empty() {
-            let need = pl - piece_buf.len();
-            let take = slice.len().min(need);
-            piece_buf.extend_from_slice(&slice[..take]);
-            slice = &slice[take..];
-            if piece_buf.len() == pl {
-                let leaves: Vec<[u8; 32]> = piece_buf.chunks(BEP52_BLOCK_SIZE).map(|b| Sha256::digest(b).into()).collect();
-                piece_hashes.push(fold_balanced_merkle(&leaves, zero));
-                v1_pieces.extend_from_slice(&hex::decode(sha1_hex(&piece_buf)).expect("valid sha1"));
-                piece_buf.clear();
-            }
-        }
-    }
-
-    if !piece_buf.is_empty() {
-        let mut leaves: Vec<[u8; 32]> = piece_buf.chunks(BEP52_BLOCK_SIZE).map(|b| Sha256::digest(b).into()).collect();
-        if total_bytes <= piece_length {
-            single_piece_leaves = leaves;
-        } else {
-            leaves.resize(blocks_per_piece, zero);
-            piece_hashes.push(fold_balanced_merkle(&leaves, zero));
-        }
-        if pad_final_piece && piece_buf.len() < pl {
-            piece_buf.resize(pl, 0);
-        }
-        v1_pieces.extend_from_slice(&hex::decode(sha1_hex(&piece_buf)).expect("valid sha1"));
-    }
-
-    let (pieces_root, piece_layer) = if total_bytes == 0 {
-        (None, None)
-    } else if total_bytes <= piece_length {
-        if piece_hashes.len() == 1 {
-            (Some(piece_hashes[0]), None)
-        } else {
-            (Some(fold_balanced_merkle(&single_piece_leaves, zero)), None)
-        }
-    } else {
-        let mut layer_bytes = Vec::with_capacity(piece_hashes.len() * 32);
-        for ph in &piece_hashes { layer_bytes.extend_from_slice(ph); }
-        let mut piece_pad = zero;
-        let mut stride = 1usize;
-        while stride < blocks_per_piece {
-            piece_pad = sha256_pair(piece_pad, piece_pad);
-            stride <<= 1;
-        }
-        (Some(fold_balanced_merkle(&piece_hashes, piece_pad)), Some(layer_bytes))
-    };
-
-    Ok((total_bytes, FileHashOutput {
-        sha256_hex: hex::encode(file_sha.finalize()),
-        pieces_root,
-        piece_layer,
-        v1_pieces,
-    }))
-}
-
-/// Streams files from disk in fixed RAM (`<= 16 MiB` buffer) to build a deterministic OpenFace
-/// Spec v1 Hybrid BitTorrent v1+v2 `.torrent` (`SM-10`).
-pub fn pack_openface_hybrid_files(
-    name: &str,
-    entries: &[(String, PathBuf, u64)],
-    piece_length_override: Option<u64>,
-    trackers: &[String],
-    webseeds: &[String],
-) -> Result<PackedOpenFaceHybrid, OpenFaceError> {
-    validate_safe_relative_path(name).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-    if entries.is_empty() { return Err(OpenFaceError::InvalidPayload("cannot pack empty file set".into())); }
-    let mut sorted: Vec<&(String, PathBuf, u64)> = entries.iter().collect();
-    sorted.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-    let total_bytes: u64 = sorted.iter().map(|(_, _, len)| *len).sum();
-    let piece_length = piece_length_override.unwrap_or_else(|| canonical_openface_piece_length(total_bytes));
-    if piece_length < BEP52_BLOCK_SIZE as u64 || !piece_length.is_power_of_two() {
-        return Err(OpenFaceError::InvalidPayload("piece_length must be a power of 2 >= 16384".into()));
-    }
-
-    let mut file_tree: BTreeMap<String, FileTreeNode> = BTreeMap::new();
-    let mut piece_layers: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
-    let mut v1_pieces = Vec::new();
-    let mut v1_files_enc = vec![b'l'];
-    let mut out_files = Vec::with_capacity(sorted.len());
-    let mut actual_total: u64 = 0;
-    let sizes: Vec<u64> = sorted.iter()
-        .map(|(_, path, _)| fs::metadata(path).map(|m| m.len()))
-        .collect::<Result<_, _>>()
-        .map_err(|e| OpenFaceError::Io(e.to_string()))?;
-    let pad_lens = bep47_pad_lengths(&sizes, piece_length);
-
-    for (idx, (rel, path, _)) in sorted.iter().enumerate() {
-        validate_safe_relative_path(rel).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-        let (meta_len, pad_len) = (sizes[idx], pad_lens[idx]);
-        let (len, FileHashOutput { sha256_hex, pieces_root: root, piece_layer: layer, v1_pieces: f_v1 }) =
-            hash_file_streaming(path, piece_length, pad_len > 0)?;
-        if len != meta_len {
-            return Err(OpenFaceError::InvalidPayload(format!("file '{rel}' changed size during packing")));
-        }
-        actual_total = actual_total.saturating_add(len);
-        v1_pieces.extend_from_slice(&f_v1);
-        if let (Some(r), Some(l)) = (root, layer) { piece_layers.insert(r, l); }
-        let segs: Vec<&str> = rel.split('/').collect();
-        insert_file_tree(&mut file_tree, &segs, len, root);
-
-        v1_files_enc.push(b'd');
-        benc_bytes(&mut v1_files_enc, b"length"); benc_int(&mut v1_files_enc, len);
-        benc_bytes(&mut v1_files_enc, b"path"); v1_files_enc.push(b'l');
-        for seg in &segs { benc_bytes(&mut v1_files_enc, seg.as_bytes()); }
-        v1_files_enc.push(b'e'); v1_files_enc.push(b'e');
-
-        if pad_len > 0 {
-            let pad_name = pad_len.to_string();
-            v1_files_enc.push(b'd');
-            benc_bytes(&mut v1_files_enc, b"attr"); benc_bytes(&mut v1_files_enc, b"p");
-            benc_bytes(&mut v1_files_enc, b"length"); benc_int(&mut v1_files_enc, pad_len);
-            benc_bytes(&mut v1_files_enc, b"path"); v1_files_enc.push(b'l');
-            benc_bytes(&mut v1_files_enc, b".pad"); benc_bytes(&mut v1_files_enc, pad_name.as_bytes());
-            v1_files_enc.push(b'e'); v1_files_enc.push(b'e');
-        }
-
-        let fmt = Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("raw").to_ascii_lowercase();
-        out_files.push(OpenFaceFileEntry {
-            path: rel.clone(),
-            size_bytes: len,
-            sha256: sha256_hex,
-            pieces_root: root.map(hex::encode).unwrap_or_default(),
-            format: fmt,
-        });
-    }
-    v1_files_enc.push(b'e');
-
-    let mut info_enc = vec![b'd'];
-    benc_bytes(&mut info_enc, b"file tree"); encode_file_tree(&mut info_enc, &file_tree);
-    benc_bytes(&mut info_enc, b"files"); info_enc.extend_from_slice(&v1_files_enc);
-    benc_bytes(&mut info_enc, b"meta version"); benc_int(&mut info_enc, 2);
-    benc_bytes(&mut info_enc, b"name"); benc_bytes(&mut info_enc, name.as_bytes());
-    benc_bytes(&mut info_enc, b"piece length"); benc_int(&mut info_enc, piece_length);
-    benc_bytes(&mut info_enc, b"pieces"); benc_bytes(&mut info_enc, &v1_pieces);
-    info_enc.push(b'e');
-
-    let infohash_v1 = sha1_hex(&info_enc);
-    let infohash_v2 = hex::encode(Sha256::digest(&info_enc));
-
-    let mut root_map: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    if let Some(first) = trackers.first() {
-        let mut v = Vec::new(); benc_bytes(&mut v, first.as_bytes()); root_map.insert(b"announce".to_vec(), v);
-    }
-    if !trackers.is_empty() {
-        let mut al = vec![b'l'];
-        for t in trackers { al.push(b'l'); benc_bytes(&mut al, t.as_bytes()); al.push(b'e'); }
-        al.push(b'e');
-        root_map.insert(b"announce-list".to_vec(), al);
-    }
-    let mut cb = Vec::new(); benc_bytes(&mut cb, b"RegentsCloak-OpenFace/0.10");
-    root_map.insert(b"created by".to_vec(), cb);
-    root_map.insert(b"info".to_vec(), info_enc);
-    let mut pl_dict = vec![b'd'];
-    for (root_h, layer) in piece_layers {
-        benc_bytes(&mut pl_dict, &root_h);
-        benc_bytes(&mut pl_dict, &layer);
-    }
-    pl_dict.push(b'e');
-    root_map.insert(b"piece layers".to_vec(), pl_dict);
-    if !webseeds.is_empty() {
-        let mut ws = vec![b'l'];
-        for u in webseeds { benc_bytes(&mut ws, u.as_bytes()); }
-        ws.push(b'e');
-        root_map.insert(b"url-list".to_vec(), ws);
-    }
-
-    let mut torrent_bytes = vec![b'd'];
-    for (k, v) in root_map { benc_bytes(&mut torrent_bytes, &k); torrent_bytes.extend_from_slice(&v); }
-    torrent_bytes.push(b'e');
-
-    let mut magnet = format!("magnet:?xt=urn:btmh:1220{infohash_v2}&xt=urn:btih:{infohash_v1}&dn={name}");
-    for t in trackers { magnet.push_str("&tr="); magnet.push_str(t); }
-    for w in webseeds { magnet.push_str("&ws="); magnet.push_str(w); }
-
-    Ok(PackedOpenFaceHybrid {
-        name: name.to_string(),
-        piece_length,
-        total_bytes: actual_total,
         infohash_v1,
         infohash_v2,
         magnet_uri: magnet,
