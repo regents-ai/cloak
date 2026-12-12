@@ -695,7 +695,7 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
     void cloakIpc.startOpenFaceDownload({ selection, useP2p, allowDht: true, explicitP2pConsent: useP2p })
       .then(() => setMsg(`Started ${useP2p ? "P2P" : "HTTPS"} for ${selection.repoId}.`), e => {
         setErr(`${selection.repoId} · ${errText(e)}`);
-        setBrowse(page => page?.items.some(row => row.selection.id === selection.id) ? null : page);
+        setBrowse(page => page === browse && page?.items.some(row => row.selection.id === selection.id) ? null : page);
       })
       .finally(() => { setChecking(prev => prev.filter(c => c.id !== selection.id)); refreshStatus(); });
   };
@@ -791,16 +791,16 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
           )}
           <div className="space-y-2 border-t border-hairline pt-2.5">
             <form className="flex flex-wrap gap-1.5" onSubmit={(e) => { e.preventDefault(); if (httpsAllowed && !browsing) runBrowse(); }}>
-              <input value={query} onChange={(e) => { invalidateBrowse(); setQuery(e.target.value); }} maxLength={160} placeholder="Search OpenFace models (Qwen, Whisper, BGE)…" className="cloak-input min-w-0 flex-1" />
+              <input value={query} onChange={(e) => { invalidateBrowse(); setQuery(e.target.value); }} maxLength={160} placeholder="Search OpenFace models (Qwen, Whisper, BGE)…" className="cloak-input min-w-0 flex-auto" />
               <select value={health} onChange={(e) => { invalidateBrowse(); setHealth(e.target.value); }} className="cloak-input w-28 shrink-0">
                 <option value="all">All health</option><option value="endangered">Endangered</option><option value="vulnerable">Vulnerable</option>
               </select>
               <label className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-sec"><input type="checkbox" checked={safeOnly} onChange={(e) => { invalidateBrowse(); setSafeOnly(e.target.checked); }} />Hide pickle files</label>
               <button type="submit" disabled={browsing || !httpsAllowed} className="cloak-btn-secondary shrink-0">{browsing ? "Loading…" : "Browse OpenFace"}</button>
             </form>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="shrink-0 text-[11px] text-muted">Mirror:</span>
-              <input value={mirrorUrl} onChange={(e) => { invalidateBrowse(); setMirrorUrl(e.target.value); }} maxLength={256} className="cloak-input font-mono-cloak text-[11px] min-w-0 flex-1" />
+              <input dir="ltr" value={mirrorUrl} onChange={(e) => { invalidateBrowse(); setMirrorUrl(e.target.value); }} maxLength={256} className="cloak-input font-mono-cloak text-[11px] min-w-0 flex-auto" />
               {mirrorUrl.trim() !== "https://openface.co" && <button type="button" onClick={() => { invalidateBrowse(); setMirrorUrl("https://openface.co"); }} className="cloak-btn-secondary shrink-0 text-[11px]">Reset</button>}
             </div>
             {!httpsAllowed && <p>Browsing requires Local-only or All modes with Offline off.</p>}
@@ -821,7 +821,7 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
                         <SubtlePanel key={selection.id} className="p-2.5 space-y-1">
                           <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                             <span className="font-semibold [overflow-wrap:anywhere]">{item.repoId}</span>
-                            <div className="flex shrink-0 items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[11px] tabular-nums text-muted">{formatBytes(item.totalSizeBytes)}</span>
                               <button type="button" disabled={active || !!downloadIssue || !httpsAllowed} onClick={() => startDl(selection, false)} className="cloak-btn-secondary text-[11px]">HTTPS</button>
                               <button type="button" disabled={active || !!downloadIssue || !!peerIssue} onClick={() => setPendingP2p(selection)} className="cloak-btn-secondary text-[11px]" title={p2pAllowed ? "Join confined verified-first swarm (0 B upload until SHA-256)" : "Requires All modes + OS worker confinement"}>P2P</button>
@@ -915,7 +915,7 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
           </div>
         </div>
       </Disclosure>
-      <ConfirmModal open={pendingP2p !== null} title="Join Public BitTorrent Swarm?" confirmLabel="Download via Confined P2P" onClose={() => setPendingP2p(null)} onConfirm={() => { if (pendingP2p) startDl(pendingP2p, true); setPendingP2p(null); }} body={<p className="text-[12.5px] text-sec">Downloading <strong>{pendingP2p?.repoId} at {pendingP2p?.revision}</strong> from {pendingP2p?.mirrorUrl} over BitTorrent exposes your IP address to public trackers and peers. Cloak runs the worker inside OS confinement with model-payload upload disabled until every file passes full SHA-256 verification. Seeding stays OFF afterward unless you separately enable it.</p>} />
+      <ConfirmModal open={pendingP2p !== null} title="Join Public BitTorrent Swarm?" confirmLabel="Download via Confined P2P" onClose={() => setPendingP2p(null)} onConfirm={() => { if (pendingP2p) startDl(pendingP2p, true); setPendingP2p(null); }} body={<p className="text-[12.5px] text-sec [overflow-wrap:anywhere]">Downloading <strong>{pendingP2p?.repoId} at {pendingP2p?.revision}</strong> from {pendingP2p?.mirrorUrl} over BitTorrent exposes your IP address to public trackers and peers. Cloak runs the worker inside OS confinement with model-payload upload disabled until every file passes full SHA-256 verification. Seeding stays OFF afterward unless you separately enable it.</p>} />
       <ConfirmModal open={pendingSeedId !== null && !seedBlocked} title="Share this model?" confirmLabel="Start Seeding" onClose={() => setPendingSeedId(null)} onConfirm={() => { if (pendingSeedId) startSeed(pendingSeedId); setPendingSeedId(null); }} body={<p className="text-[12.5px] text-sec [overflow-wrap:anywhere]">Cloak will share <strong>{status?.coordinator.installs?.[pendingSeedId ?? ""]?.repoId ?? pendingSeedId}</strong> read-only. Public BitTorrent peers and trackers can see your IP address. Uploads are capped at 1 MiB/s for up to 24 hours or 10 GiB. Click Stop or leave All modes to end sharing. Cloak waits up to three seconds for confirmation and warns you if it can’t confirm.</p>} />
     </>
   );
