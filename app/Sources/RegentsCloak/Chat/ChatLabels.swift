@@ -3,7 +3,9 @@ import CloakSupervisor
 
 extension ModelDownload {
     var stateWord: (text: String, tone: Tone) {
-        switch state {
+        if isVerifying { return ("Verifying", .working) }
+        if state == .installed, case .mismatch = verification { return ("File mismatch", .blocked) }
+        return switch state {
         case .installed: ("Installed", .off)
         case .stopped(nil) where !hasTransfer: ("Not downloaded", .off)
         default: (DownloadSection.status(state), DownloadSection.tone(state))
@@ -13,7 +15,7 @@ extension ModelDownload {
     var hasTransfer: Bool {
         switch state {
         case .installed: false
-        case .stopped(nil): hasPartials || done > 0
+        case .stopped(nil): isReplacing || hasPartials || done > 0
         default: true
         }
     }
@@ -28,6 +30,7 @@ extension ModelDownload {
 
     func chatStatus(_ supervisor: Supervisor, unfiltered: Bool) -> (text: String, tone: Tone) {
         guard state == .installed else { return stateWord }
+        if case .mismatch = verification { return stateWord }
         let adapter = unfiltered ? model.unfilteredLora : nil
         if supervisor.isLocalModelLoading(model, lora: adapter) { return ("Loading", .working) }
         if supervisor.isLocalModelWarm(model, lora: adapter) { return ("Ready", .ready) }

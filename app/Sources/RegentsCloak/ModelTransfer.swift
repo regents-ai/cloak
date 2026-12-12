@@ -36,7 +36,7 @@ struct ModelTransferRow: View {
             .buttonStyle(.plain).accessibilityHint("Show all downloads in Local Models")
             if item.state != .installed {
                 ModelProgress(download: item)
-                if let url = item.model.files.first?.url { DownloadSourceLink(url: url) }
+                if let url = item.sourceURL { DownloadSourceLink(url: url) }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -61,12 +61,12 @@ struct ModelSources: View {
     let download: ModelDownload
 
     var body: some View {
-        let files = download.model.files
-        if let first = files.first {
-            DownloadSourceLink(url: first.url)
-            if files.count > 1 {
+        if let source = download.sourceURL {
+            DownloadSourceLink(url: source)
+            let others = download.model.files.filter { $0.url != source }
+            if !others.isEmpty {
                 DisclosureGroup("More source files") {
-                    ForEach(files.dropFirst(), id: \.path) { file in DownloadSourceLink(url: file.url) }
+                    ForEach(others, id: \.path) { file in DownloadSourceLink(url: file.url) }
                 }.font(.caption)
             }
         }

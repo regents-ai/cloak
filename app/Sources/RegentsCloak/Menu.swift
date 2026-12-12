@@ -23,6 +23,19 @@ final class MenuBarIndicator {
     }
 }
 
+extension Door.State {
+    func menuStatus(paused: Bool) -> (label: String, tone: Tone) {
+        if paused { return ("Paused", .attention) }
+        switch self {
+        case .closed: return ("Off", .off)
+        case .open: return ("On", .ready)
+        case .refused(.appsUnread): return ("Can’t read app list", .attention)
+        case .refused(.address): return ("Address unavailable", .attention)
+        case .refused(.portTaken(let port)): return ("Port \(port) in use", .attention)
+        }
+    }
+}
+
 /// Presentation shared by the expanded panel and the macOS 26 status menu.
 struct PinnedAppCloud {
     let enabled, canSwitch, needsProvider: Bool; let detail: String; let tone: Tone
@@ -44,13 +57,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let supervisor: Supervisor; private let download: ModelDownload; private let settings: AppSettings; private let door: Door
     private let indicator: MenuBarIndicator; private let updateAvailability: UpdateAvailability
     private let showChat, showLocalWork, showConnectedApps, showLocalWorkspace, showShieldedWallet, showFunds, showTour, showDetails, showSettings, showCommandWheel, checkForUpdates, refreshUpdateAvailability: () -> Void
-    private let menuStatusSnapshot: () -> CloakMenuStatus.Snapshot
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength), menu = NSMenu(), header = NSMenuItem(), headerView = MenuHeaderView()
     private var panelController: MenuPanelController?; private var rightClickMonitor: Any?; private var bloomAnimationTask: Task<Void, Never>?; private var bloomFrame = 0; private var open = false
 
     private struct Watched: Equatable {
         var phase: Phase; var startStep: Supervisor.StartStep?; var resting: Bool; var download: ModelDownload.State
-        var nearTor: Bool; var securityProfile: SecurityProfile; var doorPaused: Bool; var unread: Bool; var darkbloomServing: Bool
+        var nearTor: Bool; var securityProfile: SecurityProfile; var doorPaused: Bool; var doorState: Door.State
+        var availableVersion: String?; var unread: Bool; var darkbloomServing: Bool
         var transfer: String?; var loading: String?; var loaded: Supervisor.LoadedLocalModel?
     }
 
@@ -69,7 +82,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         self.showChat = showChat; self.showLocalWork = showLocalWork; self.showConnectedApps = showConnectedApps; self.showLocalWorkspace = showLocalWorkspace
         self.showShieldedWallet = showShieldedWallet; self.showFunds = showFunds; self.showTour = showTour
         self.showDetails = showDetails; self.showSettings = showSettings; self.showCommandWheel = showCommandWheel; self.checkForUpdates = checkForUpdates; self.refreshUpdateAvailability = refreshUpdateAvailability
-        self.menuStatusSnapshot = menuStatusSnapshot
         super.init()
         header.view = headerView
         headerView.act = { [unowned self] fix in
@@ -102,7 +114,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         Task { for await vis in Observations({ settings.appIconVisibility }) { self.item.isVisible = vis != .dockOnly } }
         Task {
             for await watched in Observations({
-                Watched(phase: supervisor.phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download.state, nearTor: settings.nearTor, securityProfile: settings.securityProfile, doorPaused: settings.doorPaused, unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isDarkbloomServing,
+                Watched(phase: supervisor.phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download.state,
+                        nearTor: settings.nearTor, securityProfile: settings.securityProfile, doorPaused: settings.doorPaused, doorState: door.state,
+                        availableVersion: updateAvailability.availableVersion, unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isDarkbloomServing,
                         transfer: indicator.modelTransfer?.title, loading: supervisor.loadingLocalModel, loaded: supervisor.loadedLocalModel)
             }) {
                 self.syncBloomAnimation(serving: watched.darkbloomServing); self.renderIcon(); if open { rebuild() }
@@ -177,8 +191,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     private func rebuild() {
-        let phase = supervisor.phase, shown = MenuHeader(phase: phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download), status = CloakMenuStatus.resolve(menuStatusSnapshot())
-        let doorStatus = settings.doorPaused ? "Paused" : (door.state == .open ? "On" : status.title)
+        let phase = supervisor.phase, shown = MenuHeader(phase: phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download)
+        let doorStatus = door.state.menuStatus(paused: settings.doorPaused).label
         let doorItem = NSMenuItem(title: "Cloak Incognito · \(doorStatus)", action: nil, keyEquivalent: ""), endpointsMenu = NSMenu()
         let modelStatus = supervisor.loadingLocalModel.map { "\($0) · Loading" } ?? supervisor.loadedLocalModel.map { "\($0.label) · Ready" } ?? "Off"
         let modelItem = NSMenuItem(title: "Model · \(modelStatus)", action: nil, keyEquivalent: ""); modelItem.isEnabled = false

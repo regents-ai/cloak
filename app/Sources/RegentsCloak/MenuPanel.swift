@@ -74,7 +74,12 @@ final class MenuPanelController: NSObject {
     private func startResizeObserver() {
         resizeTask?.cancel()
         resizeTask = Task { [weak self, supervisor, download, door, indicator, state] in
-            for await _ in Observations({ (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.loadingLocalModel, supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count, indicator.isDarkbloomServing, indicator.modelTransfer?.title, state.choosingCloudFor, state.showEndpoints) }) {
+            for await _ in Observations({
+                (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.loadingLocalModel,
+                 supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.state,
+                 door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count, indicator.isDarkbloomServing,
+                 indicator.modelTransfer?.title, state.choosingCloudFor, state.showEndpoints)
+            }) {
                 guard let self, self.isShowing else { break }; await Task.yield(); guard self.isShowing else { break }; self.updateHeightPinnedToTop()
             }
         }
@@ -159,12 +164,12 @@ struct MenuPanelView: View {
     }
     private static func usd(_ microUSD: UInt64) -> String { String(format: "$%.2f", Double(microUSD) / 1_000_000.0) }
     private var gatewayStatus: (label: String, color: Color) {
-        if settings.doorPaused { return ("Apps Paused", .orange) }
-        if case .needsAttention = supervisor.phase { return ("Needs Attention", .orange) }
-        if supervisor.phase.state == .preparing { return (supervisor.startStep?.menuTitle ?? "Starting Tor…", .blue) }
-        if door.state == .open { return (supervisor.torSocket != nil ? "Running · Tor" : "Running", .green) }
-        if case .refused = door.state { return ("Port Conflict", .orange) }
-        return ("Ready", .secondary)
+        let status = door.state.menuStatus(paused: settings.doorPaused)
+        switch status.tone {
+        case .ready: return (supervisor.torSocket != nil ? "Running · Tor" : "Running", .green)
+        case .off: return ("Incognito Off", .secondary)
+        default: return (settings.doorPaused ? "Apps Paused" : status.label, status.tone.color)
+        }
     }
     private var incognitoAddress: String { "127.0.0.1:\(door.port) · \(supervisor.torSocket != nil ? "Tor" : "Local")" }
     private var incognitoState: (String, Tone) { settings.doorPaused ? ("Paused", .attention) : (door.state == .open ? ("On", .ready) : ("Off", .off)) }
@@ -229,7 +234,7 @@ struct MenuPanelView: View {
                         Text("Cloak").font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                         HStack(spacing: 5) {
                             Circle().fill(status.color).frame(width: 7, height: 7).accessibilityHidden(true)
-                            Text(status.label).font(.caption).foregroundStyle(settings.doorPaused ? .orange : .secondary).lineLimit(1)
+                            Text(status.label).font(.caption).foregroundStyle(settings.doorPaused ? .orange : .secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer(minLength: 4)

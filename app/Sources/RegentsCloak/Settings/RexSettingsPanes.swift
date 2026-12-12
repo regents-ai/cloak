@@ -9,8 +9,8 @@ import SwiftUI
 
 struct RemoteHostsPane: View {
     @Bindable var settings: AppSettings
-    @State private var addingHost = false; @State private var probingID: UUID?
-    @State private var probeNote: (id: UUID, ok: Bool, text: String)?; @State private var confirmExternalURL: URL?; @State private var showingPhonePairing = false
+    @State private var addingHost = false
+    @State private var confirmExternalURL: URL?; @State private var showingPhonePairing = false
     private static let installGuideURL = URL(string: "https://cloak.regents.sh/download")!
 
     var body: some View {
@@ -23,7 +23,7 @@ struct RemoteHostsPane: View {
                         actionTitle: "Add Remote Host…"
                     ) { addingHost = true }
                 } else {
-                    ForEach(settings.remoteHosts) { hostRow($0) }
+                    ForEach(settings.remoteHosts) { RemoteHostRow(settings: settings, host: $0) }
                     HStack { Spacer(); Button("Add Remote Host…") { addingHost = true }.controlSize(.small).buttonStyle(.bordered).clipShape(Capsule()) }
                 }
             }
@@ -44,13 +44,6 @@ struct RemoteHostsPane: View {
                     }.frame(maxWidth: .infinity).padding(.vertical, 14)
                 }
             }
-            Section("SSH") {
-                LabeledContent {
-                    Picker("SSH agent", selection: $settings.remoteSSHAgent) { ForEach(RemoteSSHAgent.allCases) { Text($0.title).tag($0) } }.labelsHidden().pickerStyle(.menu).fixedSize()
-                } label: {
-                    VStack(alignment: .leading, spacing: 1) { Text("SSH agent"); Text("Where ssh finds keys for ssh:// tunnel hosts.").font(.caption).foregroundStyle(.secondary) }
-                }
-            }
         }
         .sheet(isPresented: $addingHost) { AddRemoteHostSheet(existingHosts: settings.remoteHosts) { host in var list = settings.remoteHosts; list.append(host); settings.remoteHosts = list } }
         .sheet(isPresented: $showingPhonePairing) { if let chat = AppDelegate.current?.conversations { PhoneHandoffView(chat: chat).frame(minWidth: 480, minHeight: 440) } }
@@ -58,54 +51,91 @@ struct RemoteHostsPane: View {
             ExternalBrowserConfirmSheet(url: item.url, onConfirm: { NSWorkspace.shared.open(item.url) }, onClose: { confirmExternalURL = nil })
         }
     }
+}
 
-    @ViewBuilder private func hostRow(_ host: RemoteHost) -> some View {
-        let isActiveLoopback = settings.externalLocalSelection?.baseURL.absoluteString == host.normalizedURL?.absoluteString
+private struct RemoteHostRow: View {
+    let settings: AppSettings
+    let host: RemoteHost
+    @State private var probing = false
+    @State private var note: (text: String, color: Color)?
+
+    var body: some View {
+        let selected = settings.externalLocalSelection
+        let isSelected = selected != nil && selected?.baseURL == host.normalizedURL && selected?.modelID == host.lastModelID
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 RexSquircleIcon(host.kind == .ssh ? "terminal.fill" : "server.rack", host.kind == .ssh ? .green : .purple, size: 26)
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) { Text(host.name).font(.callout.weight(.semibold)); StatusPill(host.kind.title, .off); if isActiveLoopback { StatusPill("Active", .ready) } }
-                    Text(host.address).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(host.name).font(.callout.weight(.semibold)).lineLimit(1).help(host.name)
+                        StatusPill(host.kind.title, .off)
+                        if isSelected { StatusPill("Selected", .off) }
+                    }
+                    Text(host.address).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(host.address)
                 }
                 Spacer(minLength: 8)
-                if probingID == host.id { ProgressView().controlSize(.small) }
-                Button("Test") { Task { await probe(host) } }.controlSize(.small).buttonStyle(.bordered).clipShape(Capsule()).disabled(probingID == host.id)
-                if let url = host.normalizedURL, LocalServerDiscovery.isLoopback(url), let model = host.lastModelID {
-                    Button(isActiveLoopback ? "Active" : "Use") {
+                if probing { ProgressView().controlSize(.small).accessibilityLabel("Checking \(host.name)") }
+                if host.kind == .ssh {
+                    Button("Copy SSH Command") { copyCommand() }.controlSize(.small).fixedSize()
+                } else {
+                    Button("Test") {
+                        note = nil
+                        saveModels(count: nil, firstID: nil)
+                        probing = true
+                    }.controlSize(.small).disabled(probing)
+                }
+                if !isSelected, host.kind != .ssh, let url = host.normalizedURL, LocalServerDiscovery.isLoopback(url),
+                   let model = host.lastModelID, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button("Use") {
                         let kind: DiscoveredLocalModel.ServerKind = switch url.port { case 1234: .lmStudio; case 8000: .splash; case 11234: .mlxServe; case 8080: .tensorFold; default: .ollama }
                         settings.selectExternalLocal(DiscoveredLocalModel(server: kind, baseURL: url, modelID: model))
-                    }.controlSize(.small).buttonStyle(.bordered).clipShape(Capsule()).disabled(isActiveLoopback)
+                    }.controlSize(.small).buttonStyle(.bordered).clipShape(Capsule())
                 }
                 Button(role: .destructive) { settings.remoteHosts = settings.remoteHosts.filter { $0.id != host.id } } label: { Image(systemName: "trash").font(.caption) }.buttonStyle(.borderless).help("Remove host")
             }
-            if let note = probeNote, note.id == host.id { Text(note.text).font(.caption).foregroundStyle(note.ok ? .green : .orange).textSelection(.enabled) }
+            if let note { Text(note.text).font(.caption).foregroundStyle(note.color).textSelection(.enabled) }
             else if let count = host.lastModelCount { Text("\(count) \(count == 1 ? "model" : "models") detected\(host.lastModelID.map { " · \($0)" } ?? "")").font(.caption).foregroundStyle(.secondary) }
         }.padding(.vertical, 2)
+        .task(id: probing) { if probing { await probe() } }
+        .onDisappear { probing = false }
     }
 
-    private func probe(_ host: RemoteHost) async {
-        probingID = host.id; defer { probingID = nil }
-        if host.kind == .ssh {
-            let cmd = "ssh -N -L 11434:127.0.0.1:11434 \(host.address.replacingOccurrences(of: "ssh://", with: ""))"
-            Clipboard.copy(cmd); probeNote = (host.id, true, "Copied SSH tunnel command: \(cmd) — then add http://127.0.0.1:11434 to use in Local Chat."); return
+    private func copyCommand() {
+        let cmd = "ssh -N -L 11434:127.0.0.1:11434 \(host.address.replacingOccurrences(of: "ssh://", with: ""))"
+        Clipboard.copy(cmd)
+        note = ("Command copied. After starting the tunnel, add http://127.0.0.1:11434 for Local Chat.", .secondary)
+    }
+
+    private func saveModels(count: Int?, firstID: String?) {
+        var hosts = settings.remoteHosts
+        if let i = hosts.firstIndex(where: { $0.id == host.id }) {
+            hosts[i].lastModelCount = count
+            hosts[i].lastModelID = firstID
+            hosts[i].lastCheckedAt = count == nil ? nil : .now
+            settings.remoteHosts = hosts
         }
-        guard let url = host.normalizedURL else { probeNote = (host.id, false, "Enter a valid HTTP or HTTPS URL."); return }
+    }
+
+    private func probe() async {
+        defer { if !Task.isCancelled { probing = false } }
+        guard let url = host.normalizedURL else { note = ("Enter a valid HTTP or HTTPS URL.", .orange); return }
         guard LocalServerDiscovery.isLoopback(url) || settings.securityProfile == .privateCloud else {
-            probeNote = (host.id, false, "Non-loopback hosts require All modes in Settings → General (or tunnel via 127.0.0.1)."); return
+            note = ("Non-loopback hosts require All modes in Settings → General (or tunnel via 127.0.0.1).", .orange); return
         }
         var req = URLRequest(url: url.appending(path: "v1/models")); req.timeoutInterval = 4
         let session = URLSession(configuration: .ephemeral); defer { session.invalidateAndCancel() }
         do {
             let (data, resp) = try await session.data(for: req)
+            try Task.checkCancellation()
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard code == 200, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let arr = json["data"] as? [[String: Any]] else {
-                probeNote = (host.id, false, "Host responded with HTTP \(code) (expected OpenAI /v1/models)."); return
+                note = ("Host responded with HTTP \(code) (expected OpenAI /v1/models).", .orange); return
             }
-            let firstID = arr.first?["id"] as? String; var updated = settings.remoteHosts
-            if let i = updated.firstIndex(where: { $0.id == host.id }) { updated[i].lastModelCount = arr.count; updated[i].lastModelID = firstID; updated[i].lastCheckedAt = .now; settings.remoteHosts = updated }
-            probeNote = (host.id, true, "Connected — \(arr.count) \(arr.count == 1 ? "model" : "models") ready\(firstID.map { " (\($0))" } ?? "").")
-        } catch { probeNote = (host.id, false, "Could not reach host: \(error.localizedDescription)") }
+            let models = arr.compactMap { $0["id"] as? String }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            saveModels(count: models.count, firstID: models.first)
+        } catch {
+            if !Task.isCancelled { note = ("Could not reach host: \(error.localizedDescription)", .orange) }
+        }
     }
 }
 

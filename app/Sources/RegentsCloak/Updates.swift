@@ -39,6 +39,8 @@ final class Updates: NSObject {
     private static let lastCheckedAtKey = "cloak.updates.lastCheckedAt"
     private static let silentCheckInterval: TimeInterval = 1_800
     private var updaterStarted = false
+    private var channel = AppSettings.standard.updateChannel
+    private var pendingChannelCheck: NSKeyValueObservation?
     private var lastSilentCheck: Date?
     private var deferredCheckTask: Task<Void, Never>?
     private var profileObserver: NSObjectProtocol?
@@ -98,6 +100,42 @@ final class Updates: NSObject {
             updater.automaticallyChecksForUpdates = false
             if updaterStarted { userDriver.dismissUpdateInstallation() }
         }
+        // Restoring defaults resets the channel and posts the profile change notification.
+        refreshChannelIfChanged()
+    }
+
+    func selectChannel(_ selection: UpdateChannel) {
+        AppSettings.standard.updateChannel = selection
+        refreshChannelIfChanged()
+    }
+
+    private func refreshChannelIfChanged() {
+        let selection = AppSettings.standard.updateChannel
+        if channel == selection { return }
+        channel = selection
+        availability.availableVersion = nil
+        if profileAllowsClearnetUpdates { availability.status = .idle }
+        availability.lastCheckedAt = nil
+        UserDefaults.standard.removeObject(forKey: Self.lastCheckedAtKey)
+        lastSilentCheck = nil
+        pendingChannelCheck = nil
+        if updaterStarted && updater.sessionInProgress {
+            // Scheduling and permission prompts also occupy Sparkle without finishing an update check.
+            if profileAllowsClearnetUpdates { availability.status = .checking }
+            pendingChannelCheck = updater.observe(\.sessionInProgress) { [weak self] _, _ in
+                // Let Sparkle deliver the previous session's final callbacks first.
+                Task { @MainActor [weak self] in
+                    if let self, self.pendingChannelCheck != nil, !self.updater.sessionInProgress {
+                        self.pendingChannelCheck = nil
+                        self.checkInline()
+                    }
+                }
+            }
+        } else { checkInline() }
+    }
+
+    private var acceptsCheckResult: Bool {
+        pendingChannelCheck == nil && profileAllowsClearnetUpdates && channel == AppSettings.standard.updateChannel
     }
 
     /// Headless appcast check in Cloud mode (`All modes`) driving both the menu badge dot and Settings row.
@@ -110,7 +148,7 @@ final class Updates: NSObject {
         }
         if !force, let last = lastSilentCheck, Date().timeIntervalSince(last) < Self.silentCheckInterval { return }
         startUpdaterIfNeeded()
-        guard updaterStarted, updater.canCheckForUpdates else { return }
+        guard updaterStarted, pendingChannelCheck == nil, updater.canCheckForUpdates, !updater.sessionInProgress else { return }
         lastSilentCheck = Date()
         if force || availability.status == .idle { availability.status = .checking }
         updater.checkForUpdateInformation()
@@ -124,7 +162,7 @@ final class Updates: NSObject {
         }
         startUpdaterIfNeeded()
         guard updaterStarted else { availability.status = .error("Update engine could not start."); return }
-        guard updater.canCheckForUpdates else { return }
+        guard updater.canCheckForUpdates, !updater.sessionInProgress else { return }
         availability.status = .checking
         lastSilentCheck = Date()
         updater.checkForUpdateInformation()
@@ -169,19 +207,21 @@ extension Updates: @preconcurrency SPUUpdaterDelegate {
     func allowedChannels(for updater: SPUUpdater) -> Set<String> { AppSettings.standard.updateChannel == .beta ? ["beta"] : [] }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        if !acceptsCheckResult { return }
         recordCheckedNow()
-        guard profileAllowsClearnetUpdates else { availability.availableVersion = nil; return }
         availability.availableVersion = item.displayVersionString
         availability.status = .available(item.displayVersionString)
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        if !acceptsCheckResult { return }
         recordCheckedNow()
         availability.availableVersion = nil
         availability.status = .upToDate
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
+        if !acceptsCheckResult { return }
         recordCheckedNow()
         availability.availableVersion = nil
         let nsError = error as NSError
@@ -201,6 +241,7 @@ extension Updates: @preconcurrency SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
         pqGate.reset()
+        if !acceptsCheckResult { return }
         let nsError = error as NSError
         if nsError.domain == SUSparkleErrorDomain && nsError.code == Int(SUError.noUpdateError.rawValue) {
             recordCheckedNow(); availability.availableVersion = nil; availability.status = .upToDate; return
