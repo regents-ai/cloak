@@ -274,7 +274,8 @@ struct LocalPowerToolsSheet: View {
             let trimTitle = newRoutineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimPrompt = newRoutinePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let cronValid = Self.isValidCron(newRoutineCron)
-            let canAdd = !busy && !loadingRoutines && !trimTitle.isEmpty && trimTitle.count <= 120 && !trimPrompt.isEmpty && trimPrompt.count <= 8000 && cronValid
+            let canAdd = !busy && !loadingRoutines && routineLoadError == nil
+                && !trimTitle.isEmpty && trimTitle.count <= 120 && !trimPrompt.isEmpty && trimPrompt.count <= 8000 && cronValid
             if !newRoutineCron.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !cronValid {
                 Text("Cron must have 5 fields (minute hour day month weekday), e.g. 0 8 * * *.").font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             } else if trimTitle.count > 120 {
@@ -294,7 +295,13 @@ struct LocalPowerToolsSheet: View {
             } else if let routineLoadError {
                 Label(routineLoadError, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
-                Button("Reload routines") { loadRoutines() }.disabled(busy)
+                HStack {
+                    Button("Reload routines") { loadRoutines() }.disabled(busy).fixedSize()
+                    if hasRoutineDraft {
+                        Text("Reload before adding. Your draft stays here.")
+                            .font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             } else if effRoutines.isEmpty {
                 Text("No scheduled routines yet. Add a title, 5-field cron schedule, and prompt above.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
@@ -430,21 +437,18 @@ struct LocalPowerToolsSheet: View {
         }
     }
     private func addRoutine() {
-        let title = newRoutineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cron = newRoutineCron.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prompt = newRoutinePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let web = newRoutineWeb
+        let draft = (newRoutineTitle, newRoutineCron, newRoutinePrompt, newRoutineWeb)
+        let r: [String: Any] = ["id": UUID().uuidString, "title": newRoutineTitle, "scheduleCron": newRoutineCron,
+                                "prompt": newRoutinePrompt, "allowWebResearch": newRoutineWeb, "enabled": true]
         busy = true; errorText = nil; statusText = nil
         Task { @MainActor in
             defer { busy = false }
-            let r: [String: Any] = ["id": UUID().uuidString, "title": title, "scheduleCron": cron, "prompt": prompt, "allowWebResearch": web, "enabled": true]
-            switch await dispatchRoutinesMCP(["action": "upsert", "routine": r]) {
-            case .success:
+            let result = await dispatchRoutinesMCP(["action": "upsert", "routine": r])
+            if case .success = result, draft == (newRoutineTitle, newRoutineCron, newRoutinePrompt, newRoutineWeb) {
                 newRoutineTitle = ""; newRoutinePrompt = ""
-                await refreshRoutines()
-            case .failure(let err):
-                errorText = err.localizedDescription == routineLoadError ? nil : err.localizedDescription
             }
+            await refreshRoutines()
+            if case .failure(let err) = result, routineLoadError == nil { errorText = err.localizedDescription }
         }
     }
     private func removeRoutine(_ id: String) {
