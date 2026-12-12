@@ -458,7 +458,7 @@ pub async fn check_model_updates(profile: SecurityProfile, installed: &[Installe
         .user_agent("regents-cloak/0.10").build().map_err(|e| ModelError::Download { path: "updates".into(), detail: e.to_string() })?;
     #[derive(Deserialize)] struct HfResp { #[serde(default)] sha: Option<String>, #[serde(default)] siblings: Vec<HfSib> }
     #[derive(Deserialize)] struct HfSib { rfilename: String, #[serde(default)] size: Option<u64>, #[serde(default)] lfs: Option<HfLfs> }
-    #[derive(Deserialize)] struct HfLfs { sha256: String, #[serde(default)] size: Option<u64> }
+    #[derive(Deserialize)] struct HfLfs { sha256: Option<String>, #[serde(default)] size: Option<u64> }
     let (mut cache, mut updates) = (HashMap::<String, (Option<String>, Vec<HfSib>)>::new(), Vec::new());
     for st in installed.iter().filter(|m| m.installed) { let before = updates.len();
         for file in &st.spec.files { if !cache.contains_key(&file.source_repo) {
@@ -467,12 +467,21 @@ pub async fn check_model_updates(profile: SecurityProfile, installed: &[Installe
                 if !resp.status().is_success() { return Err(ModelError::Download { path: file.source_repo.clone(), detail: format!("HTTP {}", resp.status()) }); }
                 let parsed: HfResp = resp.json().await.map_err(|e| ModelError::Download { path: file.source_repo.clone(), detail: e.to_string() })?;
                 cache.insert(file.source_repo.clone(), (parsed.sha, parsed.siblings)); }
-            if let Some((_, sibs)) = cache.get(&file.source_repo) && let Some(sib) = sibs.iter().find(|x| x.rfilename == file.remote_path) && let Some(lfs) = &sib.lfs {
-                let (inst, up) = (file.sha256.to_ascii_lowercase(), lfs.sha256.trim().to_ascii_lowercase()); let avail = up.len() == 64 && up != inst;
-                updates.push(ModelUpdateInfo { model_id: st.spec.id.clone(), repo: file.source_repo.clone(), file_path: file.path.clone(),
-                    installed_sha256: inst, upstream_sha256: up, update_available: avail, delta_bytes: if avail { lfs.size.or(sib.size).unwrap_or(file.size) } else { 0 }, }); } }
-        if updates.len() == before && let Some((Some(up_sha), _)) = cache.get(&st.spec.repo) {
-            let (inst, up) = (st.spec.revision.to_ascii_lowercase(), up_sha.trim().to_ascii_lowercase()); let avail = up.len() == 40 && up != inst;
+            let sibling = cache[&file.source_repo].1.iter().find(|x| x.rfilename == file.remote_path);
+            let lfs = sibling.and_then(|s| s.lfs.as_ref());
+            let inst = file.sha256.to_ascii_lowercase();
+            // Keep missing comparisons visible to clients, distinct from an empty install list.
+            let up = lfs.and_then(|f| f.sha256.as_deref()).map(str::trim)
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or_default().to_ascii_lowercase();
+            let avail = !up.is_empty() && up != inst;
+            let size = lfs.and_then(|f| f.size).or_else(|| sibling.and_then(|s| s.size)).unwrap_or(file.size);
+            updates.push(ModelUpdateInfo { model_id: st.spec.id.clone(), repo: file.source_repo.clone(), file_path: file.path.clone(),
+                installed_sha256: inst, upstream_sha256: up, update_available: avail, delta_bytes: if avail { size } else { 0 } });
+        }
+        if updates[before..].iter().all(|u| u.upstream_sha256.is_empty())
+            && let Some((Some(up_sha), _)) = cache.get(&st.spec.repo)
+            && up_sha.trim().len() == 40 && up_sha.trim().bytes().all(|b| b.is_ascii_hexdigit()) {
+            let (inst, up) = (st.spec.revision.to_ascii_lowercase(), up_sha.trim().to_ascii_lowercase()); let avail = up != inst;
             updates.push(ModelUpdateInfo { model_id: st.spec.id.clone(), repo: st.spec.repo.clone(), file_path: "revision".into(),
                 installed_sha256: inst, upstream_sha256: up, update_available: avail, delta_bytes: 0 }); } }
     Ok(updates) }

@@ -173,13 +173,21 @@ impl ModelMatrixStore {
     pub fn verify_and_store(&self, allowed_json: &[u8], allowed_sig: &[u8], rec_json: &[u8], rec_sig: &[u8],
     ) -> Result<(AllowedModelMatrix, RecommendedModelMatrix), String> { self.verify_and_store_at(allowed_json, allowed_sig, rec_json, rec_sig, Utc::now()) }
     pub fn verify_and_store_at(&self, allowed_json: &[u8], allowed_sig: &[u8], rec_json: &[u8], rec_sig: &[u8], now: DateTime<Utc>,
-    ) -> Result<(AllowedModelMatrix, RecommendedModelMatrix), String> { let (cur_a, _) = self.load_verified_at(now);
+    ) -> Result<(AllowedModelMatrix, RecommendedModelMatrix), String> {
+        self.refresh_at(allowed_json, allowed_sig, rec_json, rec_sig, now)?
+            .ok_or_else(|| "matrix rollback rejected: revision already installed".into())
+    }
+    fn refresh_at(&self, allowed_json: &[u8], allowed_sig: &[u8], rec_json: &[u8], rec_sig: &[u8], now: DateTime<Utc>,
+    ) -> Result<Option<(AllowedModelMatrix, RecommendedModelMatrix)>, String> {
+        let (cur_a, cur_r) = self.load_verified_at(now);
         let floor = self.effective_min_revision(&cur_a.matrix_revision);
         let a: AllowedModelMatrix = verify_signed_matrix_bytes(allowed_json, allowed_sig, &self.pubkeys)?;
         let r: RecommendedModelMatrix = verify_signed_matrix_bytes(rec_json, rec_sig, &self.pubkeys)?;
         check_matrix_freshness(&a.expires_at, now)?;
         check_matrix_freshness(&r.expires_at, now)?;
         if a.matrix_revision != r.matrix_revision { return Err("allowed/recommended matrixRevision mismatch".into()); }
+        // A verified, identical pair is a completed check, never a write or a lower revision.
+        if a.matrix_revision == floor && a == cur_a && r == cur_r { return Ok(None); }
         if compare_catalog_revisions(&a.matrix_revision, &floor) != Ordering::Greater {
             return Err(format!("matrix rollback rejected: '{}' <= '{}'", a.matrix_revision, floor)); }
         validate_matrix_pair(&a, &r)?; make_owner_only_dir(&self.dir).map_err(|e| e.to_string())?;
@@ -194,7 +202,7 @@ impl ModelMatrixStore {
         let bundle_bytes = serde_json::to_vec(&bundle).map_err(|e| e.to_string())?;
         write_owner_only_atomically(&self.bundle_path(), &bundle_bytes).map_err(|e| e.to_string())?;
         write_owner_only_atomically(&self.min_revision_path(), a.matrix_revision.as_bytes()).map_err(|e| e.to_string())?;
-        Ok((a, r)) } }
+        Ok(Some((a, r))) } }
 pub fn resolve_machine_model_matrix(allowed: &AllowedModelMatrix, recommended: &RecommendedModelMatrix, query: &MachineSpecQuery,
 ) -> MachineMatrixResolution { let plat = query.platform.trim().to_ascii_lowercase();
     let backend = query.backend.as_deref().unwrap_or(if plat == "macos" || plat == "ios" { "metal" } else if plat == "android" { "litert" } else { "cpu" }).to_ascii_lowercase();
@@ -242,19 +250,23 @@ pub fn resolve_machine_model_matrix(allowed: &AllowedModelMatrix, recommended: &
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct ModelMatrixRefreshResult { pub status: String, pub matrix_revision: String, pub added_model_ids: Vec<String>, pub resolution: MachineMatrixResolution }
 pub async fn refresh_model_matrix_ota(store: &ModelMatrixStore, profile: SecurityProfile, offline_session: bool, query: &MachineSpecQuery, known_model_ids: &[String], base_url: Option<&str>) -> ModelMatrixRefreshResult {
-    let mut updated_ota = false; let offline = !matches!(profile, SecurityProfile::PrivateCloud) || offline_session;
+    let offline = !matches!(profile, SecurityProfile::PrivateCloud) || offline_session;
+    let mut status = if offline { "offline" } else { "unavailable" };
     if !offline && let Ok(client) = reqwest::Client::builder().connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(6)).user_agent("regents-cloak/0.10").build() {
         let base = base_url.unwrap_or(DEFAULT_MODEL_MATRIX_BASE_URL).trim_end_matches('/');
         let fetch = |name: &str| { let c = client.clone(); let u = format!("{base}/{name}"); async move {
             let r = c.get(&u).send().await.ok()?; if !r.status().is_success() { return None; }
             let b = r.bytes().await.ok()?; (b.len() <= MAX_MATRIX_BYTES).then(|| b.to_vec()) } };
         let (ab, asb, rb, rsb) = tokio::join!(fetch("model-matrix-allowed.v1.json"), fetch("model-matrix-allowed.v1.sig"), fetch("model-matrix-recommended.v1.json"), fetch("model-matrix-recommended.v1.sig"));
-        if let (Some(a), Some(asig), Some(r), Some(rsig)) = (ab, asb, rb, rsb) && store.verify_and_store(&a, &asig, &r, &rsig).is_ok() { updated_ota = true; } }
+        if let (Some(a), Some(asig), Some(r), Some(rsig)) = (ab, asb, rb, rsb)
+            && let Ok(change) = store.refresh_at(&a, &asig, &r, &rsig, Utc::now()) {
+            status = if change.is_some() { "updated" } else { "upToDate" };
+        }
+    }
     let (allowed, recommended) = store.load_verified();
     let res = resolve_machine_model_matrix(&allowed, &recommended, query);
     let known: HashSet<&str> = known_model_ids.iter().map(String::as_str).collect();
     let added: Vec<String> = res.allowed_models.iter().filter(|m| m.fits_ram && m.fits_vram && !known.contains(m.model.id.as_str()) && m.model.built_in_model_name.as_deref().is_none_or(|b| !known.contains(b))).map(|m| m.model.id.clone()).collect();
-    let status = if offline { "offline" } else if updated_ota || !added.is_empty() { "updated" } else { "upToDate" };
     ModelMatrixRefreshResult { status: status.into(), matrix_revision: res.matrix_revision.clone(), added_model_ids: added, resolution: res } }
 #[cfg(test)]
 mod tests { use super::*;

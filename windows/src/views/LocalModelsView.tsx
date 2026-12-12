@@ -32,7 +32,8 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null), [disc, setDisc] = useState({ more: false, candidates: false, advanced: false });
   const [catalog, setCatalog] = useState<GgufCatalogSnapshotDto | null>(null), [loading, setLoading] = useState(true), [llama, setLlama] = useState<ManagedLlamaStatusDto | null>(null);
   const [progress, setProgress] = useState<Record<string, ModelDownloadProgressEvent>>({}), [cancelling, setCancelling] = useState<{ id: string; name: string } | null>(null);
-  const [rewording, setRewording] = useState<RewordingModelDto | null>(null), [updates, setUpdates] = useState<Record<string, ModelUpdateInfoDto>>({}), [updateState, setUpdateState] = useState<{ kind: "idle" | "upToDate" | "updates" | "error"; text: string }>({ kind: "idle", text: "" });
+  const [rewording, setRewording] = useState<RewordingModelDto | null>(null), [updates, setUpdates] = useState<Record<string, ModelUpdateInfoDto>>({});
+  const [updateState, setUpdateState] = useState(""), checkSeq = useRef(0);
   const [matrixAdded, setMatrixAdded] = useState<EvaluatedMatrixModelDto[]>([]), [matrixMsg, setMatrixMsg] = useState<string | null>(null), autoCheckedRef = useRef(false);
   const [meta, setMeta] = useState<{ rec: string[]; pin: string[]; ovr: UserModelOverridesReportDto | null; kv: EncryptedKvCacheStatusDto | null }>({ rec: [], pin: [], ovr: null, kv: null });
   const catOp = useKeyedAsync(), srvOp = useKeyedAsync(), rewOp = useKeyedAsync();
@@ -67,37 +68,54 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
   const availableMain = sortAvailable(availableAll.filter((m) => m.role !== "specialist" || isPinned(m)));
   const specialistModels = availableAll.filter((m) => m.role === "specialist" && !isPinned(m));
   const canCheckUpdates = state.securityProfile === "privateCloud" && !state.offlineSessionEnforced, activeDl = new Set<string>(catalog?.activeDownloads ?? []);
-  const runUpdateCheck = useCallback((announceResult: boolean) => {
-    if (!canCheckUpdates) return;
-    void catOp.run("updates", async () => {
-      try {
-        const map: Record<string, ModelUpdateInfoDto> = {};
-        for (const u of await cloakIpc.checkLocalModelUpdates()) if (u.updateAvailable) map[u.modelId] = u;
-        setUpdates(map);
-        const c = Object.keys(map).length;
-        const text = c ? `Updates available (${c})` : "You're up to date · v0.10.7";
-        setUpdateState({ kind: c ? "updates" : "upToDate", text });
-        if (announceResult) onAnnounce(c ? `${plural(c, "model update", "model updates")} available` : "All installed models match upstream SHA-256.");
-      } catch (err) {
-        setUpdateState({ kind: "error", text: `Check failed: ${errText(err)}` });
-        if (announceResult) throw err;
-      }
-    });
-  }, [canCheckUpdates, onAnnounce]);
+  const installedIds = installedModels.filter(m => !m.isUserOverride).map(m => m.id).sort().join("\n");
   useEffect(() => {
-    if (!loading && canCheckUpdates && !autoCheckedRef.current) { autoCheckedRef.current = true; runUpdateCheck(false); }
-  }, [loading, canCheckUpdates, runUpdateCheck]);
+    setUpdates({});
+    setUpdateState("");
+    return () => { checkSeq.current++; };
+  }, [canCheckUpdates, installedIds]);
+  const runUpdateCheck = useCallback((announceResult: boolean) => {
+    if (!canCheckUpdates || !installedIds) return;
+    void catOp.run("updates", async () => {
+      const seq = ++checkSeq.current;
+      setUpdates({});
+      setUpdateState("");
+      const reports = await cloakIpc.checkLocalModelUpdates().catch(() => null);
+      if (seq !== checkSeq.current) return;
+      let text = "Check failed · Try again";
+      if (reports) {
+        const map: Record<string, ModelUpdateInfoDto> = {};
+        for (const u of reports) if (u.updateAvailable) {
+          map[u.modelId] = { ...u, deltaBytes: u.deltaBytes + (map[u.modelId]?.deltaBytes ?? 0) };
+        }
+        setUpdates(map);
+        const count = Object.keys(map).length;
+        const incomplete = !reports.length || reports.some(u => !u.upstreamSha256);
+        text = count ? `Publisher changes (${count})` : incomplete ? "Check incomplete" : "No changes reported";
+        if (incomplete) text += " · Some publisher file hashes unavailable";
+      }
+      setUpdateState(text);
+      if (announceResult) onAnnounce(text);
+    });
+  }, [canCheckUpdates, installedIds, onAnnounce]);
+  useEffect(() => {
+    if (!loading && canCheckUpdates && installedIds && !autoCheckedRef.current) { autoCheckedRef.current = true; runUpdateCheck(false); }
+  }, [loading, canCheckUpdates, installedIds, runUpdateCheck]);
   const refreshMatrixList = () => void catOp.run("matrix", async () => {
     const started = performance.now(), known = allModels.map((m) => m.id);
-    const res = await cloakIpc.refreshModelMatrix(known);
+    setMatrixMsg(null);
+    const res = await cloakIpc.refreshModelMatrix(known).catch(() => null);
     const elapsed = performance.now() - started;
     if (elapsed < 450) await new Promise((r) => window.setTimeout(r, 450 - elapsed));
-    const addedSet = new Set(res.addedModelIds ?? []);
-    const newly = (res.resolution?.allowedModels ?? []).filter((m) => addedSet.has(m.model.id));
-    setMatrixAdded(newly);
-    const msg = res.status === "offline" ? "Offline · using bundled list" : newly.length > 0 ? `+${newly.length} new` : "Up to date";
+    if (res) {
+      const addedSet = new Set(res.addedModelIds);
+      setMatrixAdded(res.resolution.allowedModels.filter(m => addedSet.has(m.model.id)));
+    }
+    const msg = res?.status === "offline" ? "Offline · Using local list"
+      : res?.status === "upToDate" ? "List unchanged"
+      : res?.status === "updated" ? "List updated" : "Refresh unavailable · Using local list";
     setMatrixMsg(msg);
-    onAnnounce(newly.length > 0 ? `Found ${plural(newly.length, "new model", "new models")} in matrix ${res.matrixRevision}` : `Model list ${msg.toLowerCase()} (${res.matrixRevision})`);
+    onAnnounce(msg);
   });
   for (const k of catOp.busyKeys) if (k.startsWith("dl:")) activeDl.add(k.slice(3));
   for (const [id, ev] of Object.entries(progress)) ev.phase === "downloading" || ev.phase === "verifying" ? activeDl.add(id) : ["complete", "paused", "cancelled", "failed"].includes(ev.phase) && activeDl.delete(id);
@@ -139,7 +157,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
               <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted">{ROLE_LABELS[model.role] ?? model.role}</span><span className="text-[13.5px] font-semibold [overflow-wrap:anywhere]">{model.name}</span>
               {(model.recommended || model.hardwareRecommended || recSet.has(model.id)) && <StatusPill tone="green">Recommended</StatusPill>}
               {model.isUserOverride && <StatusPill tone="neutral">models.user.toml</StatusPill>}
-              {update?.updateAvailable && <StatusPill tone="amber">Update available · {formatBytes(update.deltaBytes)}</StatusPill>}
+              {update?.updateAvailable && <StatusPill tone="amber">Publisher change{update.deltaBytes > 0 && " · " + formatBytes(update.deltaBytes)}</StatusPill>}
               {catalog?.memoryGb != null && catalog.memoryGb < model.needsMemoryGb && <span className="inline-flex" title="Needs more memory than this PC has"><StatusPill tone="amber">Needs {formatGbValue(model.needsMemoryGb)} RAM</StatusPill></span>}
               {running ? <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>Serving</StatusPill> : model.installed && <StatusPill tone="neutral">Installed</StatusPill>}
             </div>
@@ -200,8 +218,8 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
         {catalog?.memoryGb != null && <StatusPill tone="neutral" icon={<MemoryStick aria-hidden="true" className="h-3 w-3" />}>{catalog.memoryGb} GB RAM</StatusPill>}
         {catalog?.freeDiskBytes != null && <StatusPill tone="neutral" icon={<HardDrive aria-hidden="true" className="h-3 w-3" />}>{formatGib(catalog.freeDiskBytes)} Disk Free</StatusPill>}
         <StatusPill tone={catalog?.llamaServerAvailable ? "green" : "amber"}>{catalog?.llamaServerAvailable ? "Engine ready" : "Engine unavailable"}</StatusPill>
-        <button type="button" disabled={!canCheckUpdates || catOp.isBusy("updates")}
-          title={canCheckUpdates ? "Check Hugging Face blob SHA-256 for updates" : state.offlineSessionEnforced ? "Disabled during an offline session" : "Blocked in LocalOnly / zkAPI-only security profile"}
+        <button type="button" disabled={!canCheckUpdates || !installedIds || catOp.isBusy("updates")}
+          title="Compare the publisher’s files on Hugging Face with the versions in this Cloak release."
           onClick={() => runUpdateCheck(true)} className="cloak-btn-secondary inline-flex items-center gap-1">
           <RefreshCw aria-hidden="true" className={`h-3 w-3 ${catOp.isBusy("updates") ? "animate-spin" : ""}`} />{catOp.isBusy("updates") ? "Checking…" : "Check Updates"}
         </button>
@@ -219,8 +237,8 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
         <SettingRow title="Free Memory" subtitle="Unloads the model after idle time. Applies from its next start."><SegmentedControl<FreeMemory> ariaLabel="Free memory" value={state.freeMemory} onChange={(next) => void cloakIpc.updateSettings({ freeMemory: next }).then(onStateUpdated, (e) => catOp.setError(errText(e)))} options={FREE_MEMORY_OPTS} /></SettingRow>
         {unfilteredModel?.unfiltered && renderUnfiltered(unfilteredModel, unfilteredModel.unfiltered)}
         {catOp.error && <p role="alert" className="text-[12.5px] text-err">{catOp.error}</p>}
-        {!canCheckUpdates && <p className="text-[11.5px] text-muted">Model update checks are disabled {state.offlineSessionEnforced ? "during an offline session" : `under ${state.securityProfile === "localOnly" ? "LocalOnly" : "zkAPI only"} profile`}.</p>}
-        {updateState.kind !== "idle" && <p className={`text-[12px] ${updateState.kind === "error" ? "text-err" : updateState.kind === "updates" ? "text-warn font-medium" : "text-sec"}`}>{updateState.text}</p>}
+        {!canCheckUpdates && <p className="text-[11.5px] text-muted">Publisher checks require Cloud allowed with Strict Offline Session off.</p>}
+        {canCheckUpdates && !loading && catalog && (updateState || !installedIds) && <p className="text-[12px] text-sec">{installedIds ? updateState : "No installed built-in models to check"}</p>}
         {loading ? <div className="space-y-2.5" aria-busy="true">{[1, 2, 3].map((k) => <div key={k} className="cloak-subtle h-[88px]" />)}</div> : (<>
           {installedModels.length > 0 && (
             <div className="space-y-2.5">
@@ -232,8 +250,8 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-muted">Available to Install ({formatInt(availableMain.length)})</p>
-              <div className="flex items-center gap-2">
-                {matrixMsg && <span className={`text-[11.5px] font-medium ${matrixMsg.startsWith("+") ? "text-info" : "text-sec"}`}>{matrixMsg}</span>}
+              <div className="flex flex-wrap items-center gap-2">
+                {matrixMsg && <span className="text-[11.5px] font-medium text-sec">{matrixMsg}</span>}
                 <button type="button" disabled={catOp.isBusy("matrix")} onClick={refreshMatrixList} className="cloak-btn-secondary inline-flex items-center gap-1 py-0.5 px-2 text-[11.5px]">
                   <RefreshCw aria-hidden="true" className={`h-3 w-3 ${catOp.isBusy("matrix") ? "animate-spin" : ""}`} />{catOp.isBusy("matrix") ? "Refreshing…" : "Refresh List"}
                 </button>
