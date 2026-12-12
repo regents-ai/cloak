@@ -1,5 +1,7 @@
 # Release plan & historical release log
 
+**Mac 0.10.9 beta candidate.** To join Beta from 0.10.8 or earlier, install the first signed preview manually. Check the [migration instructions](#updating-cloak-on-macos) before testing the channel switch.
+
 > **Current Release Status (`v0.10.8 Beta`, build `774` — `2026-12-11`):**
 > Build 774 shipped **signed, Apple-notarized, and stapled slim `.dmg` builds (~109 MB)** on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), EdDSA-signed Sparkle 2 (`2.8.1`) `appcast.xml` with LZMA binary deltas, automatic `regents-ai/homebrew-tap` cask updates, and **5 SHA-256-pinned on-demand runtime packs** (`vmlx` ~22 MB, `linux_vm` ~134 MB, Apple-notarized `anon_funds_ppv2` ~91 MB, Apple-notarized `anon_funds_zcash` ~6 MB, and Apple-notarized `orbio_incognito` ~44 MB, with `scripts/verify_prod_exclusion.py` enforcing `0` dev/JS/Node/ZK artifacts in `Cloak.app`).
 > - **Quality & safety gates active on `main`:** `scripts/check_budgets.py` (`<= 292,000` total / `<= 249,000` prod LOC), `scripts/bench_memory.py --smoke` (`13/13 [OK]`, enforcing `2048 MiB` Sealed VM boot RAM / `512 MiB` idle balloon floor live-verified on Apple Silicon & Windows Hyper-V), `./formal/check.sh --require-prover` (**44 Everystate TLA+ models / 205 configs + 6 OpenShell Z3 checks + 13 Lean 4 `CloakPPv2` theorems**), `scripts/check_release_readiness.py` (enforcing `CHANGELOG.md`, `app/release-notes.md`, and repo docs/formal count freshness), and full downloaded-DMG post-release verification.

@@ -1,5 +1,5 @@
-Cloak 0.10.8 Beta for Mac
+Cloak 0.10.9 Beta for Mac
 
-- Inkling 2 Mini (Fast) loads again, and a model Cloak can't open now says so plainly.
-- The menu bar panel is titled Cloak and shows the local model and Cloak Incognito.
-- Cloak Door is now Cloak Incognito, plus clipboard warning and Rewritten light fixes.
+- Find Highlighted Tasks and bounties in Taskmarket Earn. Paste a task page link with the site name and full ID.
+- Compare Antseed offers and Arkhai GPU quotes, review POIDH bounties and follow IMD jobs in Work.
+- Beta updates now use a separate feed. Stay on Stable for public updates.

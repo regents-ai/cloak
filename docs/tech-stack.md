@@ -1,5 +1,7 @@
 # Regents Cloak — Architecture & Tech Stack Reference
 
+**Mac 0.10.9 candidate.** Work adds public lookups and local review drafts. See [the integration guide](../INTEGRATIONS.md) for the data each provider receives. Beta and Stable use separate Sparkle feeds.
+
 > **Release scope:** `v0.10.8` Beta (`0.10.8-774` macOS, `windows-0.10.7-beta.1`, `linux-0.10.7-beta.1`, `regents-ai/cloak`, MIT license).  
 > **Last verified against source:** `2026-12-11`.  
 > **Audit status:** Beta software. Cloak includes bounded formal checks (`formal/`: **44 Everystate TLA+ models / 205 configs** + **6 OpenShell Z3 SMT checks** + **13 Lean 4 `CloakPPv2` theorems**), `scripts/check_budgets.py` (`<= 292,000` total / `<= 249,000` prod LOC), and `scripts/bench_memory.py --smoke` (`13/13 [OK]`), but its full implementation has not yet undergone an independent third-party security audit.

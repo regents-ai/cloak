@@ -1,5 +1,7 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
+For the Mac 0.10.9 beta candidate, use the [beta release procedure](release.md#updating-cloak-on-macos). Keep the Windows and Linux package versions independent.
+
 This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (`0.10.8 Beta` on macOS, `0.10.7 Beta` on Windows and Linux Tauri v2).
 
 - Product overview & user guide: [README.md](../README.md)
