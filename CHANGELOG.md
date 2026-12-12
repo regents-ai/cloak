@@ -20,15 +20,9 @@ All notable changes to Cloak are documented in this file.
 - **Model Check (Windows and Linux command line).** `cloak models check <file.gguf>` reports Verified for a matching file fingerprint. For other files it reports Flagged or Unsigned and explains any checks it skipped. This advisory scan does not block loading.
 - **Phala (Windows and Linux).** Use your own Phala key in Private Cloud. Cloak checks the gateway proof before sending and the signed receipt before showing a reply. It follows the paid-provider Tor setting. If the receipt check fails, the reply stays hidden and the provider may already have charged for the request. Paid exchanges remain unverified.
 - **LM Studio add-on.** The optional [add-on](lmstudio-plugin/README.md) routes text chats through Cloak Incognito on the same computer. Replies arrive in one piece. Only local stand-ins have been exercised.
-- **Pinned models (macOS).** Pinning a second model now keeps the first model’s settings even when their IDs start with the same text. Updating can’t recover a lost profile. Pin the same variant from the original source again for default settings, or import a recipe saved before the loss.
-- **Pinned model settings (macOS).** Reimporting an unchanged, fully verified GGUF from the same location keeps your settings. A check that finishes late no longer brings back a removed pin or overwrites newer settings.
-- **Local Model Studio (macOS).** Pins with the same name show their full IDs. Cloak warns when reusing a pin can replace settings. Copy Recipe reports a failed copy so you can retry before changing the pin.
-- **Recommended models (macOS).** Declining an install keeps your previous selection. Recommended and Installed Models explain when Chat needs the MLX engine or an adapter.
-- **Hugging Face (macOS).** Local Model Studio keeps the repository ID and link when saving a GGUF model or MLX snapshot. This fixes a missing `repo_id` error that could prevent pinning after a download.
 
 ### Desktop fixes
 
-- **Taskmarket (Mac CLI and MCP).** The `inspect` and `workspace` commands, the `cloak_tm_get_task` tool, pasted links and highlighted tasks now reject results with a missing or different task ID.
 - **Taskmarket review (Windows and Linux).** Changing tasks, submissions or project folders clears the previous preview. Delayed replies cannot restore it. Review the new preview before applying it.
 - **Taskmarket search (Windows and Linux).** Refresh updates results for your last search without losing edits. Changing the search or network clears the old task brief.
 - **Feedback (Windows and Linux).** Editing a report during Send keeps your newer draft. Cloak keeps the full draft when only the first 8,000 characters fit. The attachment limit includes the screen image.
@@ -36,6 +30,19 @@ All notable changes to Cloak are documented in this file.
 - **Connected Apps (Windows and Linux).** Windows separates WSL2 tools and explains manual setup. The filter resets when the last WSL2 entry disappears. Connection checks clear when Cloak Incognito stops or pauses. The remote bridge explains why it needs at least one capability.
 - **Secrets & SSH Broker (Windows and Linux).** An old tunnel can no longer overwrite the next attempt’s status. Cloak distinguishes SSH startup from a verified connection. Windows and Linux save edits in order, preserve entries on failed host scans and confirm copying only after the clipboard accepts the prompt.
 - **Cloak Incognito (Windows and Linux).** The app, command help, status output and connected-app errors use the gateway’s new name. The Hermes provider accepts `cloak`, `regents-cloak` and `cloak-incognito`.
+
+## v0.10.10 (Mac Beta candidate) — 2026-12-12
+
+This build is in review. [Mac 0.10.9 Beta (878)](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878) remains available. Stable, Windows and Linux downloads are unchanged.
+
+### Fixes
+
+- **Pinned models (macOS).** Pinning a second model now keeps the first model’s settings even when their IDs start with the same text. Updating can’t recover a lost profile. Pin the same variant from the original source again for default settings, or import a recipe saved before the loss.
+- **Pinned model settings (macOS).** Reimporting a fully verified GGUF keeps your settings when the location and all detected files, including the vision projector, match. A check that finishes late no longer brings back a removed pin or overwrites newer settings.
+- **Local Model Studio (macOS).** Pins with the same name show their full IDs. Cloak warns when reusing a pin can replace settings. Copy Recipe reports a failed copy so you can retry before changing the pin.
+- **Recommended models (macOS).** Declining an install keeps your previous selection. Recommended and Installed Models explain when Chat needs the MLX engine or an adapter.
+- **Hugging Face (macOS).** Local Model Studio keeps the repository ID and link when saving a GGUF model or MLX snapshot. This fixes a missing `repo_id` error that could prevent pinning after a download.
+- **Taskmarket (Mac CLI and MCP).** The `inspect` and `workspace` commands, the `cloak_tm_get_task` tool, pasted links and highlighted tasks now reject results with a missing or different task ID.
 
 ## v0.10.9 (Beta) — 2026-12-12
 

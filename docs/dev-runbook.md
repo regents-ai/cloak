@@ -1,6 +1,6 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
-For Mac 0.10.9 Beta (878), see [update channels](release.md#updating-cloak-on-macos). Keep the Windows and Linux package versions independent.
+For the Mac 0.10.10 Beta candidate, check that an incomplete Taskmarket ID fails before creating files. Retry with the full ID in a disposable workspace. See [update channels](release.md#updating-cloak-on-macos). Keep the Windows and Linux package versions independent.
 
 This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (Mac Beta `0.10.9-878`, Mac Stable `0.10.8-774`, `0.10.7 Beta` on Windows and Linux Tauri v2).
 

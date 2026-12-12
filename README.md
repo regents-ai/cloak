@@ -179,6 +179,8 @@ On Mac 0.10.9 Beta, open **Work** in **All modes**. Taskmarket starts disabled o
 
 **Mac beta 878 can show a missing task as eligible.** If you use the CLI or MCP, inspect the task before creating a workspace. With Taskmarket enabled, run `cloak taskmarket inspect --task-id <id>` using the full ID from the task page. A folder name can omit the last characters. If you installed the disk image in Applications, the bundled command is `/Applications/Cloak.app/Contents/MacOS/cloak`. Stop if `task.id` is missing, `unknown` or different, or if `task.chainId` doesn’t match your network. Reopen the full link in **Earn** before retrying.
 
+**Switching local servers with photos.** Mac beta 878 and Windows and Linux 0.10.7-beta.1 can infer image support from a model’s name. When you send a message, Cloak can include photos from earlier turns in the request to the selected local server. If you want to leave earlier photos behind, start a new chat before sending. Confirm image support in the server before attaching new photos.
+
 ### Local models on Mac beta 878
 
 In **Import & Pin Local Models (GGUF & MLX)**, take these precautions on build 878.
@@ -189,14 +191,18 @@ In **Import & Pin Local Models (GGUF & MLX)**, take these precautions on build 8
 
 **Check which model answered.** Quick Smoke Check and Extended Bench use the first model in Cloak’s discovery list, which can differ from the pin you clicked. With only one model, Run Comparison on Loopback can send both requests to it under different pin names. Try the same non-sensitive prompt directly in each model’s server, one model at a time. Confirm the model ID in the server before relying on results for Connected Apps or Taskmarket.
 
-### Local models in the next Mac beta
+### Mac 0.10.10 Beta candidate
 
-These changes are unreleased. For build 878, follow the instructions above.
+These changes are in review. For the available Mac beta, follow the build 878 instructions above.
+
+**Taskmarket.** The CLI checks the full task ID on `inspect` and `workspace`. The `cloak_tm_get_task` tool, highlighted tasks and pasted links also reject a missing or different ID. In the app, check the task ID and network before starting work. If a lookup fails, copy the full ID from the task page before retrying.
+
+**Local models.** Open **Local → Models → Import & Pin Local Models (GGUF & MLX)**. Studio keeps the Hugging Face repository ID and link when you pin a download. New pins with similar IDs keep separate settings. Updating cannot recover an overwritten profile.
 
 - If two pins share a name, check the full ID below the name before you copy, activate or remove one.
 - Before changing a pin, choose **Copy Recipe**. Check the pasted text and save it privately. It can include device details and an earlier check result. Keep the model files separately.
 - If Cloak says “Couldn’t copy the recipe,” retry **Copy Recipe**. If export fails because the profile is missing, retrying won’t recover it. Pin the same variant from the original source again for default settings, or restore a previously saved recipe.
-- **Import GGUF** keeps your settings when Cloak verifies that the pin, its location and all its files are unchanged. If anything changed or verification is incomplete, importing again can reset your settings.
+- **Import GGUF** keeps your settings when Cloak verifies that the pin, its location and all its files are unchanged. If verification is incomplete or the files change, importing again can reset your settings. Keep only the intended vision projector (`mmproj`) in the model folder. With several present, the Mac importer can pick a different one.
 - To restore one saved profile, choose **Recipe…**, paste the saved JSON and choose **Import Recipe**. This replaces matching pin details and settings and clears the pin’s installation and verification status. Files stay in place. Importing the GGUF again can reset the restored settings.
 - Declining a recommended install keeps your current model. If **Chat** is unavailable, check the message beside the model. Install a missing MLX engine in Local Models. **Local only** blocks engine downloads. If **Unfiltered** needs an adapter, select the model, open **Behavior** and install the adapter or turn off **Unfiltered**.
 

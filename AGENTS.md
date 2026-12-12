@@ -1,6 +1,6 @@
 # Regents Cloak: agent instructions
 
-Mac 0.10.9 (878) is available on Beta only. Verify the separate feed, notarized app and disk image, and Sparkle signature before offering the update.
+Mac 0.10.10 targets Beta only. Build 878 is the previous beta. Verify the separate feed, notarized app and disk image, and Sparkle signature before offering the update.
 
 `regents-ai/cloak` is a **public MIT-licensed** repository. Never commit secrets, personal filesystem paths (`/Users/...`), `.env*` contents, or unaudited claims.
 

@@ -1,5 +1,7 @@
 # Release plan & historical release log
 
+**Mac 0.10.10 Beta is in review.** Verify updates from Beta 878 and confirm that Stable 774 still sees only the Stable feed. Keep the signed 878 download available for recovery.
+
 **[Mac 0.10.9 Beta (878)](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878) shipped on 12 December 2026.** The app and disk image are signed and notarized. [Join Beta](#updating-cloak-on-macos) with a one-time manual install from 0.10.8 or earlier.
 
 > **Stable channel · 0.10.8 (774) · 11 December 2026**

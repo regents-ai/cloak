@@ -1,5 +1,7 @@
 # Regents Cloak — Architecture & Tech Stack Reference
 
+**Mac 0.10.10 Beta candidate.** Local Model Studio retains a pin’s settings on GGUF reimport only when the existing installation, location and files still match. A late evaluation cannot recreate a deleted pin.
+
 **Mac 0.10.9 Beta (878).** Work adds public lookups and local review drafts. See [the integration guide](../INTEGRATIONS.md) for the data each provider receives. Beta and Stable use separate Sparkle feeds.
 
 > **Release scope:** Mac Beta `0.10.9-878`, Mac Stable `0.10.8-774`, `windows-0.10.7-beta.1`, `linux-0.10.7-beta.1`, `regents-ai/cloak`, MIT license.
