@@ -8,10 +8,16 @@ struct AntseedView: View {
     enum Tab: String, CaseIterable, Identifiable { case colony = "Colony", market = "Network", use = "Use", serve = "Serve", ants = "ANTS"; var id: Self { self } }
     private struct LoadKey: Equatable { var tab: Tab?; var wallet: AntseedMode.Wallet }
 
-    let mode: AntseedMode; let settings: AppSettings; var isVisible = true
-    @State private var tab = Tab.colony; @State private var confirming: AntseedConfirm?
-    @State private var network = AntseedMarketSection.Browser()
-    @State private var selection: AntseedMarket.Offering?
+    struct Navigation {
+        var tab = Tab.colony
+        var network = AntseedMarketSection.Browser()
+        var selection: AntseedMarket.Offering.Key?
+    }
+
+    let mode: AntseedMode; let settings: AppSettings
+    @Binding var navigation: Navigation
+    @State private var confirming: AntseedConfirm?
+    @State private var refreshID = UUID()
 
     private var allowed: Bool { settings.securityProfile.allowsCloudIntegrations }
     private var ready: Bool { if case .ready = mode.setup { true } else { false } }
@@ -22,6 +28,8 @@ struct AntseedView: View {
     }
 
     var body: some View {
+        let tab = navigation.tab
+        let browsing = allowed && (tab == .market || (tab == .use && navigation.selection != nil))
         Form {
             AntseedHeader()
             if Places.isDev {
@@ -42,7 +50,7 @@ struct AntseedView: View {
             }
             if allowed {
                 Section {
-                    let views = Picker("View", selection: $tab) {
+                    let views = Picker("View", selection: $navigation.tab) {
                         ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
                     }.accessibilityIdentifier("antseed.tabs")
                     ViewThatFits(in: .horizontal) {
@@ -79,44 +87,36 @@ struct AntseedView: View {
                 })
             } else if allowed && tab == .market {
                 AntseedMarketSection(mode: mode, choose: { offer in
-                    selection = offer
-                    tab = .use
-                }, browser: $network)
+                    navigation.selection = offer
+                    navigation.tab = .use
+                }, browser: $navigation.network, refresh: { refreshID = UUID() })
+            } else if allowed && tab == .use {
+                AntseedUseSection(mode: mode, selection: $navigation.selection, back: { navigation.tab = .market }) { confirming = $0 }
             } else if allowed && !ready {
-                if tab == .use, let offer = selection {
-                    Section("Network offer") {
-                        LabeledContent(offer.marketTitle, value: offer.marketSeller)
-                        Copyable(text: offer.route)
-                        Text("Finish setup to check availability. Your comparison stays in Network.")
-                            .font(.callout).foregroundStyle(.secondary)
-                        Button("Back to Network") { tab = .market }.controlSize(.small)
-                    }
-                }
                 AntseedSetupSection(mode: mode)
-            } else if allowed {
-                switch tab {
-                case .colony, .market: EmptyView()
-                case .use: AntseedUseSection(mode: mode, selection: $selection, back: { tab = .market }) { confirming = $0 }
-                case .serve: AntseedServeSection(mode: mode) { confirming = $0 }
-                case .ants: AntseedAntsSection(mode: mode) { confirming = $0 }
-                }
+            } else if allowed && tab == .serve {
+                AntseedServeSection(mode: mode) { confirming = $0 }
+            } else if allowed && tab == .ants {
+                AntseedAntsSection(mode: mode) { confirming = $0 }
             }
             if !mode.activity.isEmpty { AntseedActivitySection(entries: mode.activity) }
         }
         .formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent)
         .textSelection(.enabled)
-        .onChange(of: isVisible, initial: true) { _, visible in if visible { mode.open() } else { mode.close() } }
-        .onDisappear { mode.close() }
+        .onAppear { mode.open() }
+        .onDisappear { confirming = nil; mode.close() }
+        .onChange(of: tab) { confirming = nil }
         .onChange(of: mode.wallet) { confirming = nil }
-        .onChange(of: allowed) { if !allowed { confirming = nil } }
-        .task(id: isVisible && allowed && tab == .colony) {
-            if isVisible && allowed && tab == .colony { await mode.colony.checkInstallation() }
+        .onChange(of: mode.setup) { confirming = nil }
+        .onChange(of: settings.securityProfile) { confirming = nil }
+        .task(id: allowed && tab == .colony) {
+            if allowed && tab == .colony { await mode.colony.checkInstallation() }
         }
-        .task(id: isVisible && allowed && tab == .market) {
-            if isVisible && allowed && tab == .market && mode.market == nil { await mode.refreshMarket() }
+        .task(id: browsing ? refreshID : nil) {
+            if browsing { await mode.refreshMarket() }
         }
-        .task(id: LoadKey(tab: ready && allowed && isVisible ? tab : nil, wallet: mode.wallet)) {
-            switch ready && allowed && isVisible ? tab : nil {
+        .task(id: LoadKey(tab: ready && allowed ? tab : nil, wallet: mode.wallet)) {
+            switch ready && allowed ? tab : nil {
             case .use: await mode.refreshBalance()
             case .ants: await mode.refreshAnts()
             case .market, .colony, .serve, nil: break
@@ -161,7 +161,7 @@ private struct AntseedHeader: View {
     }
 }
 
-private struct AntseedSetupSection: View {
+struct AntseedSetupSection: View {
     let mode: AntseedMode
     var body: some View {
         Section("Setup") {

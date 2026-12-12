@@ -12,6 +12,7 @@ import SwiftUI
 struct LocalWorkWorkspaceView: View {
     let settings: AppSettings, supervisor: Supervisor; @Bindable var selection: MainWindowSelection
     @State private var imd = IMDStore()
+    @State private var antseedNavigation = AntseedView.Navigation()
     let antseed: @MainActor () -> AntseedMode
     #if DARKBLOOM
     let darkbloom: @MainActor () -> DarkbloomMode
@@ -31,7 +32,7 @@ struct LocalWorkWorkspaceView: View {
             #endif
             Group {
                 switch selection.localWorkTab {
-                case .antseed: AntseedView(mode: seed, settings: settings, isVisible: isVisible)
+                case .antseed: if isVisible { AntseedView(mode: seed, settings: settings, navigation: $antseedNavigation) }
                 case .darkbloom:
                     #if DARKBLOOM
                     // The pane deck opens and closes Darkbloom on sphere changes.

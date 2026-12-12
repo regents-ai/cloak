@@ -4,8 +4,8 @@ import SwiftUI
 /// Buying inference: run Antseed's buyer, try a model, and move USDC in and out of Antseed credits.
 struct AntseedUseSection: View {
     let mode: AntseedMode
-    @Binding var selection: AntseedMarket.Offering?
-    var back: (() -> Void)? = nil
+    @Binding var selection: AntseedMarket.Offering.Key?
+    let back: () -> Void
     let confirm: (AntseedConfirm) -> Void
     @State private var model = ""; @State private var prompt = ""; @State private var amount = ""
 
@@ -15,27 +15,47 @@ struct AntseedUseSection: View {
     private var asking: Bool { mode.reply == .asking }
 
     var body: some View {
-        if let offer = selection {
+        if let pending = selection {
             Section("Network offer") {
-                LabeledContent(offer.marketTitle, value: offer.marketSeller)
-                Copyable(text: offer.route)
-                let match = mode.models.first { $0.id == offer.route } ?? mode.models.first { $0.id == offer.service }
-                if running, let match {
-                    if match.id != offer.route {
-                        Text("The buyer lists this model without a fixed provider. The seller and price can change.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                    Button("Select in Try") { model = match.id; selection = nil }.disabled(asking)
+                if mode.loadingMarket {
+                    ProgressView("Checking offer…").controlSize(.small)
+                } else if mode.marketFailure != nil {
+                    Text("Couldn’t check this offer. Refresh Network to try again.")
+                } else if let offer = mode.market?.offerings.first(where: { $0.key == pending && $0.chat }) {
+                    review(offer)
                 } else {
-                    Text(running ? "This model hasn’t appeared in the buyer’s list." : "Start the buyer to check availability. No prompt will be sent.")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Text("This chat route is no longer listed. Choose another offer in Network.")
                 }
                 HStack {
-                    if let back { Button("Back to Network", action: back) }
+                    Button("Back to Network", action: back)
                     Button("Dismiss") { selection = nil }
                 }.controlSize(.small)
             }
         }
+        if case .ready = mode.setup { buyer } else { AntseedSetupSection(mode: mode) }
+    }
+
+    @ViewBuilder private func review(_ offer: AntseedMarket.Offering) -> some View {
+        LabeledContent(offer.marketTitle, value: offer.marketSeller)
+        Copyable(text: offer.route)
+        if case .ready = mode.setup {
+            let match = mode.models.first { $0.id == offer.route } ?? mode.models.first { $0.id == offer.service }
+            if running, let match {
+                if match.id != offer.route {
+                    Text("The buyer lists this model without a fixed provider. The seller and price can change.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Button("Select in Try") { model = match.id; selection = nil }.disabled(asking)
+            } else {
+                Text(running ? "This model hasn’t appeared in the buyer’s list." : "Start the buyer to check availability. No prompt will be sent.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        } else {
+            Text("Finish setup to check availability. Your comparison stays in Network.").font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var buyer: some View {
         Section("Status") {
             LabeledContent("Antseed") {
                 HStack(spacing: 8) {
