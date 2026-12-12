@@ -13,9 +13,11 @@
 
 ![Regents Cloak](docs/media/cloak-hero.jpg)
 
-> **Release & audit status (`0.10.8 Beta`, build `774`):**
-> - **macOS (`0.10.8-774` — live):** Signed, Apple-notarized, and stapled `.dmg` (~95 MB base download with 5 Apple-notarized/SHA-256-pinned on-demand runtime packs including Zcash Testnet Beta) published on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), Sparkle auto-update (`appcast.xml` with LZMA deltas), and Homebrew.
-> - **Windows & Linux (`0.10.7 Beta` — prerelease track):** Shared Rust core + Tauri v2 shells (`windows/`), Windows Hyper-V `amd64` guest (`windows-0.10.7-beta.1`), and Linux `.deb`/`.rpm`/`.AppImage` (`linux-0.10.7-beta.1`, `glibc <= 2.39`, `bubblewrap`/Landlock, `systemd --user`) publish in lockstep with macOS without displacing the macOS `Latest` Sparkle feed.
+> **Published betas**
+> - **macOS** [0.10.8-774](https://github.com/regents-ai/cloak/releases/tag/0.10.8-774) is available as a signed, notarized DMG, through Sparkle and via Homebrew.
+> - **Windows 11** [windows-0.10.7-beta.1](https://github.com/regents-ai/cloak/releases/tag/windows-0.10.7-beta.1) includes Setup and MSI installers.
+> - **Linux** [linux-0.10.7-beta.1](https://github.com/regents-ai/cloak/releases/tag/linux-0.10.7-beta.1) includes DEB and RPM packages for x64 and arm64, plus an x64 AppImage.
+> - **Fast-follow releases** keep Windows and Linux close behind each Mac release. Each follows promptly once its own checks pass. Both use GitHub prereleases so the Mac updater keeps its Latest feed. Check your platform’s tag before relying on a feature in [Unreleased](CHANGELOG.md#unreleased).
 > - **Security & beta notice:** Regents Cloak is **beta software** and has not yet undergone an independent third-party security audit. Formal verification (`formal/`) runs **44 Everystate TLA+ models (205 configs)**, **6 decisive OpenShell Z3 containment checks**, and **13 Lean 4 `CloakPPv2` theorems (`0` `sorryAx`)** during development/CI (not at runtime and not a substitute for an external audit). Keep wallet balances small, back up or withdraw funds before wiping your machine, and read [Wallet Security, Recovery & 30-Day zkAPI Limit](docs/wallet-security.md) ([web copy](https://regents.sh/docs/cloak/wallets)).
 
 ## Install
@@ -52,7 +54,9 @@ spctl --assess --type execute -vv "/Applications/Cloak.app"
 
 ### Windows 11 & Linux
 
-Windows 11 (`NSIS`/`.msi` + Hyper-V `amd64` Sealed VM) and Linux (`x64` `.deb`/`.rpm`/`.AppImage`, `arm64` `.deb`/`.rpm`, `glibc <= 2.39`, Vulkan + CPU `llama-server`, `bubblewrap`/Landlock) share the Rust core (`core/`) and Tauri v2 shell (`windows/`). See [GitHub Releases](https://github.com/regents-ai/cloak/releases) for published prereleases and [docs/windows-plan.md](docs/windows-plan.md) for platform status.
+For Windows, choose Setup or MSI from the [Windows beta](https://github.com/regents-ai/cloak/releases/tag/windows-0.10.7-beta.1). On Linux, download the [Linux package](https://github.com/regents-ai/cloak/releases/tag/linux-0.10.7-beta.1) for your processor. Linux updates are manual. Quit Cloak, install the new DEB or RPM with your package manager, or replace the x64 AppImage and mark it executable. Reopen Cloak.
+
+See the [desktop platform guide](docs/windows-plan.md) for system requirements.
 
 ## Cost & Payment Methods
 
@@ -84,7 +88,7 @@ Regents Cloak lives in your menu bar (or system tray on Windows/Linux) and start
 
 When you press **Start** (or run `cloak start`), Cloak launches bundled Tor (`0.4.9.16`), a sandboxed local prompt rewriter (`Qwen 3.5 9B`), and an ephemeral, NIC-less Linux microVM (`Virtualization.framework` on macOS arm64; Hyper-V HCS `AF_HYPERV` on Windows `amd64`). Outbound traffic from the VM (Tor-routed Private Cloud via `vsock:8020`, zkAPI via `vsock:8021`, and built-in Pi agent via `vsock:8030`) can only exit through Tor over `vsock:9050`.
 
-- **Sealed VM RAM discipline (live-verified on Apple Silicon & Windows Hyper-V):** Boots with **`2048 MiB`** demand-paged RAM so Linux's 50%-RAM `tmpfs` ceiling (`1024 MiB`) cleanly accommodates extracting and copying the uncompressed initramfs (~285 MiB arm64) during `/init` `switch_root`, then reclaims unused pages via `VZVirtioTraditionalMemoryBalloonDevice` down to **`512 MiB`** immediately after startup verification and while idle (matched by `2048 MiB` overcommit boot / `512 MiB` idle / `256 MiB` min on Windows Hyper-V).
+- **Sealed VM RAM discipline (Apple Silicon and Windows Hyper-V):** Boots with **`2048 MiB`** demand-paged RAM so Linux's 50%-RAM `tmpfs` ceiling (`1024 MiB`) cleanly accommodates extracting and copying the uncompressed initramfs (~285 MiB arm64) during `/init` `switch_root`, then reclaims unused pages via `VZVirtioTraditionalMemoryBalloonDevice` down to **`512 MiB`** immediately after startup verification and while idle (matched by `2048 MiB` overcommit boot / `512 MiB` idle / `256 MiB` min on Windows Hyper-V).
 - **Local RAM & disk discipline:** `MemoryGovernor` enforces `2m` default idle eviction, strict heavy-model mutual exclusion, `mmap` + `q8_0` KV cache, zero-copy APFS `clonefile(2)` weight reuse from HuggingFace / LM Studio / Ollama caches, and automatic unload under macOS memory pressure.
 
 <p>
@@ -108,11 +112,10 @@ Each conversation locks its mode on turn 1. The **Guarantees** pill at the botto
 ## Features
 
 - **Best Local Models, Local Model Studio, `Qwen4-35B-A3B` & Cloak Mesh** — Hardware-matched **Best Local Models** onboarding (`Qwen4-35B-A3B` Everyday MoE, `Inkling 2 Mini`, `Qwen 3.8 Flash Next`), Local Model Studio (bounded HTTP `Range` Hugging Face inspection, Pareto GGUF ranking, side-by-side pinning & evals, Apple Silicon QLoRA planner, scrubbed JSONL data recipes), 8-way parallel downloads, AEAD-encrypted KV prefix cache, pure-Swift MLX (`vmlx-swift` + `MLXVLM`), `nanoattention` DFlash 2, Metal/CUDA/Vulkan `llama.cpp` + `libmtmd` vision, loopback `127.0.0.1` auto-discovery (**Splash**, **TensorFold**, **mlx-serve**, **LM Studio**, **Ollama**, **Darkbloom Local**), and `Cloak Mesh` SSE streaming & mobile companion pairing (`handoff/`).
-- **14 Cloud AI Providers, 4-Column Gallery & 2-Part Chat Picker** — Responsive 4-column **Cloud Providers** gallery with multi-type notch filters (`Private Cloud`, `ZK`, `Direct`, `Gateway`), real company marks (`ProviderMarks` / `ProviderLogos`) + circle-framed ETH mark for `zkAPI`, and 2-part Chat Provider + Model picker covering **Anon Inference (`zkAPI`)**, **NEAR AI TEE**, **Phala** (Intel TDX gateway proof checked by Cloak + signed per-reply receipts), **Boundless (Tempo MPP)**, **Venice**, **Surplus (`:zdr`)**, **Orbio Suite** (`Incognito` E2EE + 737-model `Gateway`, sealed PKCE), **OpenGradient** (OHTTP + Base `$OPG` x402), **Chutes** (attested `ML-KEM-768` E2EE, macOS/Linux), **Prime Intellect**, **OpenRouter**, **Engy**, **DeepInfra**, and **AkashML**, plus offline EVM wallet creation/import and 12-pair Cross-Rail Bridging.
+- **Cloud providers** — Responsive 4-column **Cloud Providers** gallery with multi-type notch filters (`Private Cloud`, `ZK`, `Direct`, `Gateway`), real company marks (`ProviderMarks` / `ProviderLogos`) + circle-framed ETH mark for `zkAPI`, and 2-part Chat Provider + Model picker covering **Anon Inference (`zkAPI`)**, **NEAR AI TEE**, **Boundless (Tempo MPP)**, **Venice**, **Surplus (`:zdr`)**, **Orbio Suite** (`Incognito` E2EE + 737-model `Gateway`, sealed PKCE), **OpenGradient** (OHTTP + Base `$OPG` x402), **Chutes** (attested `ML-KEM-768` E2EE, macOS/Linux), **Prime Intellect**, **OpenRouter**, **Engy**, **DeepInfra**, and **AkashML**, plus offline EVM wallet creation/import and 12-pair Cross-Rail Bridging.
 - **Native Secrets & SSH Broker (`nearai/op-broker`, MIT)** — Cross-OS biometric broker across macOS (Touch ID/Login Password), Windows (Named Pipes + Windows Hello), and Linux (`SO_PEERCRED` Unix sockets + Polkit/PAM) for 1Password secrets (`op-remote`), Git commit signing (`git-ssh-sign`), OpenSSH 8.9+ hostbound timed SSH approvals, and hardened reverse SSH tunnels to cloud VMs — zero static `.env` secrets or private SSH keys on agent disks.
 - **Cloak Private Funds *(beta / dev-gated components)*** — Unified **EVM Shielded** and **Zcash (ZEC, Testnet Beta)** private wallet with `SM-1`–`SM-7` anti-footgun guardrails. Privacy Pools v2 (Base, Ethereum, Sepolia) ships behind a local Beta Terms gate + on-demand Apple-notarized `anon_funds_ppv2` Runtime Pack with an interactive Pool Explorer, live privacy advisor, incremental `.state2` checkpoints, bulk-only ASP firewall over fresh per-tx rotating Tor circuits, inbound note discovery, unified ETH recovery, and per-feed Chainlink oracle heartbeats (`1h` `ETH/USD`, `24h` `USDC/USD`). **Zcash Private Funds** ([guide](docs/zcash-wallet.md)) adds an isolated 24-word ZIP-32 shielded-only wallet (`utest1…` Unified Addresses, SQLCipher DB encryption, Tor-first `lightwalletd`/`Zaino` routing, durable pre-broadcast journal + `outcomeUnknown` reconciliation, and inert plain-text memos via on-demand `anon_funds_zcash`; Mainnet compile-time locked until Phase 4 audit). **Honest scope:** full RAILGUN flows, `cloak-wallet-testchain`, and experimental PQ-Frames / LeanPCS prototypes remain strictly dev-gated (`-DCLOAK_SHIELDED_WALLET_DEV`, `0` symbols in production `Cloak.app`), and Cloak Private Funds still awaits live funded Sepolia/Base dry runs, physical Ledger/Trezor USB verification, and an independent external security audit.
-- **Local Work (`Darkbloom` + `Antseed` + `Taskmarket` + `POIDH`)** — Idle Apple Silicon serving via **Darkbloom Earn** (`macOS 27+`, `0%` Cloak cut, `--me-first` Instant Handoff, event-driven QoS); an **[Antseed](https://antseed.com)** tab (macOS only) that drives your own installed `antseed` tool to browse the peer-to-peer inference market, buy and try inference through a loopback proxy, serve an Ollama or LM Studio model, and stake ANTS, with every transfer signed by Antseed's wallet after Touch ID (see [INTEGRATIONS.md](INTEGRATIONS.md#antseed)); alongside Cloak's native desktop & privacy companion for **[Daydreams Taskmarket](https://taskmarket.dev)** (`Earn` + `Request`, **Base Mainnet `8453`** default with Base Sepolia toggle, First-Time Setup Tour, offline-cached combined 4-policy SHA-256 Legal ToS, propose-only `cloak_tm_*` MCP tools, default agent harness launcher, **Margin Guard**, **3-layer Two-Way Disclosure Firewall**, **Submission Quarantine**, Wave 2 **Clean-Room Abstraction Compiler** + **Private Local Holdout Verifier**, Wave 3 **Specialist LoRA Flywheel** + `cloak-auto-economy` + **Dead-End Bus** + **Cloud Scout**, and 2-step gasless Tor Deposit into Private Funds — see [INTEGRATIONS.md](INTEGRATIONS.md#daydreams-taskmarket-active-desktop--privacy-companion--updated-2026-12-11-at-v0106) and [regents.sh/docs/cloak/work/taskmarket](https://regents.sh/docs/cloak/work/taskmarket)).
-- **[POIDH](INTEGRATIONS.md#poidh) in Work (macOS, unreleased).** In All modes with Strict Offline Session off, load recent proof bounties or look up a POIDH link. Pin a listing, search for another and choose Compare. Search, comparison and opening an unsent local Chat draft use the loaded data. Loading the list or individual details connects directly to poidh.xyz. Individual records include issuer comments. Status and amounts come from the index and carry no chain confirmation.
+- **Work** includes [Taskmarket](https://regents.sh/docs/cloak/work/taskmarket) for finding and requesting tasks. Darkbloom Earn uses idle Apple Silicon on macOS 27 or later.
 - **Connected Apps (Cloak Incognito), Private Data Mask, Hermes 1.0, Yukon & Rex Settings** — Localhost (`127.0.0.1:8742`) gateway with unified app containers, automatic non-polluting health checks, live-only grant badges, 1-Click Connect across 14+ tools (Claude Code, Codex, Hermes 1.0 Phases 1–2, Prime Agent, Grok Build, OpenCode, Goose, Pi, Antigravity, Aider, Cline, Continue, Zed, `fx`), **Private Data Mask** (formerly Secret Tripwire) + fail-closed `NewmeanPII`, corrupt-ledger-quarantining **Spend Guardrails** & **Shielded Grant Ledger**, **Compete on Yukon** (`mlx.fast`), 10-pane Rex-style Settings (Search Settings, theme galleries + Ghostty/iTerm2 import), Rex menu bar/tray panel, 2-Ring Radial Command Wheel, Quick Bar (`⌥Space`), and direct redacted Sentinel feedback.
 - **Formal Verification & Trust Proofs (`formal/`)** — **44 Everystate TLA+ state-machine models (205 configs)** with safety invariants, temporal liveness, and planted-bug checks, **6 decisive OpenShell Z3 containment checks** (`0` undecided), and **13 Lean 4 `CloakPPv2` theorems** (`0` `sorryAx`), surfaced in **Settings → Status & Proofs** and `cloak trust status` / `cloak trust verify`.
 
@@ -152,7 +155,33 @@ curl http://127.0.0.1:8742/v1/chat/completions \
 
 ## LM Studio Add-on
 
-The add-on in [`lmstudio-plugin/`](lmstudio-plugin/README.md) puts Cloak in LM Studio's model picker and sends each LM Studio chat to Cloak Incognito on the same computer with a Connected Apps key, so the Firewall, the app's Rules and spending limits apply. Text only; checked against stand-ins, not yet inside the LM Studio app, and not listed on LM Studio's Hub. Setup and settings: [lmstudio-plugin/README.md](lmstudio-plugin/README.md).
+The unreleased [LM Studio add-on](lmstudio-plugin/README.md) routes text chats through Cloak Incognito on the same computer. Replies arrive in one piece. The add-on has been checked with local stand-ins. Use inside LM Studio remains unverified.
+
+## Unreleased
+
+These features are in the [source changes](CHANGELOG.md#unreleased) after the published builds above.
+
+### Work
+
+These changes apply to Mac, Windows and Linux.
+
+- **Taskmarket → Earn** starts with all open tasks. Check Highlighted Tasks or paste a task link into search. If the task is on another network, use Switch before working on it. Only eligible Claim tasks offer Claim.
+- **[Arkhai SCM](INTEGRATIONS.md#arkhai-scm)** compares up to three quotes you enter (4,096 bytes total) for a fixed-term GPU rental. Use the price for the whole VM per hour, total fees and a UTC expiry. My deals keeps a local review. Sell estimates gross revenue. Agents & activity prepares an unsent Local Chat brief. Review any existing text in Chat before sending. Cloak makes no reservation, listing or payment.
+
+### Mac providers
+
+These additional Work providers are available only in the Mac candidate. Public reads require **All modes**.
+
+- **[Antseed](INTEGRATIONS.md#antseed)** lets you browse Network without installing the Antseed command-line tool. Pin up to three offers and compare prices for the same workload. Switch Work providers and return to your comparison. When you return to **Use**, Cloak rechecks the selected route. Colony requires a separate pool worker and a pool you choose.
+- **[POIDH](INTEGRATIONS.md#poidh)** lets you pin a proof bounty and compare it with another across Ethereum, Base and Arbitrum. If Chat is closed, open it and return to your review. Choose **Open unsent brief in Chat** to prepare a checklist request. Cloak submits no proof.
+- **[IMD](INTEGRATIONS.md#imd)** shows public workers, jobs and goals. Refresh to see changes or check the time of the last known result. Draft in Chat prepares a status review without starting a job.
+
+### Desktop changes
+
+- **OpenFace** shows the exact revision and files before downloading on all three platforms. HTTPS is the default. Optional peer transfers require the sharing helper on Mac and Linux. Linux also needs Landlock ABI 4 or later. Windows uses HTTPS. See [model sharing requirements](INTEGRATIONS.md#openface-modeltorrent--librqbit-unified-model-sharing).
+- **Mac** groups publisher changes into one notice per built-in model. Verify checks your files against the version in Cloak. Repair keeps your installed copy until every replacement file passes. You can cancel or retry a failed repair.
+- **Phala** joins Private Cloud on all three platforms with your own key. Cloak checks the gateway proof and signed reply receipt. A failed receipt check hides the reply even if the provider has already charged for it. Paid exchanges remain unverified. [Phala integration](INTEGRATIONS.md#phala-private-ai-gateway)
+- **Updates** on Windows show your saved check preference. On Linux, Settings and the tray point to manual update instructions. On Mac, changing channels clears the previous result and checks the new channel.
 
 ## Build from source
 
