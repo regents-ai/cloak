@@ -103,8 +103,8 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 .cloak-hold-overlay { position: absolute; inset: 0; pointer-events: none; background: color-mix(in srgb, var(--status-red) 28%, transparent); clip-path: inset(0 100% 0 0); transition: clip-path 200ms var(--ease-out); }
 :dir(rtl) .cloak-hold-overlay { clip-path: inset(0 0 0 100%); }
 .cloak-hold-btn[data-holding="true"] .cloak-hold-overlay { clip-path: inset(0 0 0 0); transition: clip-path 1500ms linear; }
-.skip-link { position: absolute; left: -9999px; top: 8px; z-index: 100; padding: 8px 14px; border-radius: 6px; background: var(--cta-bg); color: var(--cta-text); font-weight: 600; text-decoration: none; }
-.skip-link:focus { left: 12px; }
+.skip-link { position: absolute; left: 12px; top: 8px; max-width: calc(100% - 24px); z-index: 100; padding: 8px 14px; border-radius: 6px; background: var(--cta-bg); color: var(--cta-text); font-weight: 600; text-decoration: none; }
+.skip-link:not(:focus) { clip-path: inset(50%); }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
