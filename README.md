@@ -177,6 +177,12 @@ On Mac 0.10.9 Beta, open **Work** in **All modes**. Taskmarket starts disabled o
 - **Taskmarket → Earn** starts on **All**, including bounties. Find **Highlighted Tasks** above Live Tasks. To open a brief, paste `taskmarket.dev/tasks/<id>` into **Search** and press Return. You can include `https://`. Keep the site name and full task ID. Switch to the task’s network before working on it. Only eligible, open Claim tasks can be claimed.
 - **[Arkhai SCM](INTEGRATIONS.md#arkhai-scm)** compares up to three quotes you enter (4,096 bytes total) for a fixed-term GPU rental. Use the price for the whole VM per hour, total fees and a UTC expiry. My deals keeps a local review. Sell estimates gross revenue. Agents & activity prepares an unsent Local Chat brief. Review any existing text in Chat before sending. Cloak makes no reservation, listing or payment.
 
+### Local model recipes on Mac
+
+In **Import & Pin Local Models (GGUF & MLX)**, choose **Copy Recipe** on a pin. Paste the configuration into a private file and save it before adding another variant. Keep the model files separately.
+
+**Mac 0.10.9 Beta (878)** can lose a saved profile when two model IDs share the same first 20 bytes. This can affect two variants from one repository. Both pins can still appear, but **Copy Recipe** can fail for the first one. The [fix](CHANGELOG.md#unreleased) is pending. It cannot reconstruct settings that were already lost.
+
 ### Mac providers
 
 These additional Work providers are available only in the Mac beta. Public reads require **All modes**.
