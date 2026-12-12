@@ -3,38 +3,12 @@ import CloakChat
 import CloakControl
 import SwiftUI
 
-/// An untouched field inherits the disk value, even when the other field was edited before loading.
-struct LocalMemoryDraft {
-    let id = UUID()
-    var loaded: LocalMemoryStore.Contents?
-    private var editedUser: String?, editedNotes: String?
-
-    init(_ loaded: LocalMemoryStore.Contents? = nil) { self.loaded = loaded }
-    var isDirty: Bool { editedUser != nil || editedNotes != nil }
-    var user: String {
-        get { editedUser ?? loaded?.user ?? "" }
-        set { editedUser = newValue }
-    }
-    var notes: String {
-        get { editedNotes ?? loaded?.memory ?? "" }
-        set { editedNotes = newValue }
-    }
-
-    mutating func save(to store: LocalMemoryStore, syncHermes: Bool) throws {
-        if loaded == nil { loaded = store.load(syncHermes: syncHermes) }
-        let contents = LocalMemoryStore.Contents(user: user, memory: notes)
-        try store.save(contents, syncHermes: syncHermes)
-        self = LocalMemoryDraft(contents)
-    }
-}
-
 /// Opt-in offline context and macOS Personal Data connectors, used only by Local.
 struct LocalAccessPane: View {
     @Bindable var settings: AppSettings
     private let memoryStore = LocalMemoryStore()
 
     @State private var memory = LocalMemoryDraft()
-    @State private var memoryStatus: (text: String, tone: Tone)?
     @State private var ragStats = LocalFolderRAGStats.empty; @State private var isReindexingRAG = false
     @State private var statsRead: Task<Void, Never>?
     @State private var confirmingClearIndex = false
@@ -76,17 +50,9 @@ struct LocalAccessPane: View {
                     Row("Hermes sync", note: "Mirrors USER.md and MEMORY.md with ~/.hermes/memories, so Hermes Agent and Local share the same memory.") {
                         Switch("Hermes sync", isOn: $settings.localSyncHermesMemory)
                     }
-                    VStack(alignment: .leading, spacing: 10) {
-                        memoryEditor(title: "About You", text: $memory.user, limit: LocalMemoryStore.userLimit, minH: 74, maxH: 110)
-                        memoryEditor(title: "Notes", text: $memory.notes, limit: LocalMemoryStore.memoryLimit, minH: 90, maxH: 140)
-                        HStack(spacing: 8) {
-                            Button("Save Memory", action: saveMemory).buttonStyle(.cloakProminent).controlSize(.small).disabled(!memory.isDirty)
-                            if hasHermesMemories { Button("Import Hermes", action: importHermes).controlSize(.small) }
-                            Button("Open Folder", action: openMemoryFolder).controlSize(.small)
-                            Spacer()
-                            if let memoryStatus { StatusPill(memoryStatus.text, memoryStatus.tone) }
-                        }
-                    }.padding(.vertical, 4)
+                    LocalMemoryEditor(settings: settings, store: memoryStore, draft: $memory,
+                                      compact: true, cachedHermesAvailability: hasHermesMemories)
+                        .padding(.vertical, 4)
                 }
             }
 
@@ -144,18 +110,6 @@ struct LocalAccessPane: View {
         } message: { Text("Removes cached search passages from Cloak's local database. Your files stay untouched and can be re-indexed anytime.") }
     }
 
-    private func memoryEditor(title: String, text: Binding<String>, limit: Int, minH: CGFloat, maxH: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title).font(.caption.weight(.semibold)); Spacer()
-                Text("\(text.wrappedValue.count) / \(limit)").font(.caption.monospacedDigit()).foregroundStyle(text.wrappedValue.count >= limit ? .orange : .secondary)
-            }
-            TextEditor(text: Binding(get: { text.wrappedValue }, set: { text.wrappedValue = LocalMemoryStore.clamped($0, limit: limit); memoryStatus = nil }))
-                .font(.system(.caption, design: .monospaced)).frame(minHeight: minH, maxHeight: maxH).padding(4)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
-        }
-    }
-
     private func connectorRow(title: String, note: String, status: PersonalDataConnectors.AccessStatus, privacyPane: String, isOn: Binding<Bool>) -> some View {
         Row(title, note: note) {
             VStack(alignment: .trailing, spacing: 4) {
@@ -178,31 +132,6 @@ struct LocalAccessPane: View {
         if Task.isCancelled { return }
         hasHermesMemories = hermes
         if memory.id == draft { memory.loaded = loaded }
-    }
-
-    private func saveMemory() {
-        do {
-            KnowledgeSnapshotCoordinator.capture(reason: "Before editing Memory", settings: settings)
-            try memory.save(to: memoryStore, syncHermes: settings.localSyncHermesMemory)
-            KnowledgeSnapshotCoordinator.capture(reason: "Saved Memory", settings: settings)
-            memoryStatus = (settings.localSyncHermesMemory ? "Synced" : "Saved", .ready)
-        } catch { memoryStatus = ("Not saved", .attention) }
-    }
-
-    private func importHermes() {
-        do {
-            KnowledgeSnapshotCoordinator.capture(reason: "Before importing Hermes Memory", settings: settings)
-            if let imported = try memoryStore.importFromHermes() {
-                memory = LocalMemoryDraft(imported)
-                KnowledgeSnapshotCoordinator.capture(reason: "Imported Hermes Memory", settings: settings)
-                memoryStatus = ("Imported", .ready)
-            } else { memoryStatus = ("No Hermes files", .off) }
-        } catch { memoryStatus = ("Import failed", .attention) }
-    }
-
-    private func openMemoryFolder() {
-        try? FileManager.default.createDirectory(at: memoryStore.folder, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(memoryStore.folder)
     }
 
     private func refreshRAGStats() {
