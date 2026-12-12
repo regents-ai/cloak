@@ -31,9 +31,9 @@ All notable changes to Cloak are documented in this file.
 - **Secrets & SSH Broker (Windows and Linux).** An old tunnel can no longer overwrite the next attempt’s status. Cloak distinguishes SSH startup from a verified connection. Windows and Linux save edits in order, preserve entries on failed host scans and confirm copying only after the clipboard accepts the prompt.
 - **Cloak Incognito (Windows and Linux).** The app, command help, status output and connected-app errors use the gateway’s new name. The Hermes provider accepts `cloak`, `regents-cloak` and `cloak-incognito`.
 
-## v0.10.10 (Mac Beta candidate) — 2026-12-12
+## v0.10.10 (Mac Beta) — 2026-12-12
 
-This build is in review. [Mac 0.10.9 Beta (878)](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878) remains available. Stable, Windows and Linux downloads are unchanged.
+[Mac 0.10.10 Beta (919)](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919) is available as a signed and notarized disk image. On build 878, choose Beta and check for updates. On 0.10.8 or earlier, [install the beta manually once](docs/release.md#updating-cloak-on-macos). Stable remains on 0.10.8 (774). Windows and Linux downloads are unchanged.
 
 ### Fixes
 

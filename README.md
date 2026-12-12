@@ -14,7 +14,7 @@
 ![Regents Cloak](docs/media/cloak-hero.jpg)
 
 > **Published desktop builds**
-> - **macOS Beta** [0.10.9 (878)](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878) adds Highlighted Tasks and task links in Work → Taskmarket → Earn. [Install the signed beta once](docs/release.md#updating-cloak-on-macos), then confirm **Settings → General → Update Channel → Beta** in **All modes** for future previews.
+> - **macOS Beta** [0.10.10 (919)](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919) preserves settings for verified GGUF reimports and checks Taskmarket IDs. On 0.10.8 or earlier, [install the signed beta once](docs/release.md#updating-cloak-on-macos).
 > - **macOS Stable** [0.10.8-774](https://github.com/regents-ai/cloak/releases/tag/0.10.8-774) is available as a signed, notarized DMG, through Sparkle and via Homebrew.
 > - **Windows 11** [windows-0.10.7-beta.1](https://github.com/regents-ai/cloak/releases/tag/windows-0.10.7-beta.1) includes Setup and MSI installers.
 > - **Linux** [linux-0.10.7-beta.1](https://github.com/regents-ai/cloak/releases/tag/linux-0.10.7-beta.1) includes DEB and RPM packages for x64 and arm64, plus an x64 AppImage.
@@ -33,7 +33,7 @@ brew install --cask regents-ai/tap/regents-cloak
 
 **Stable via disk image.** Download `Regents-Cloak-0.10.8-774.dmg` (~109 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
 
-**Beta via disk image.** Download `Regents-Cloak-0.10.9-878.dmg` from [Mac 0.10.9 Beta](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878). Check [the build 878 checksums](https://github.com/regents-ai/cloak/releases/download/0.10.9-878/SHA256SUMS.txt) before installing. Versions through 0.10.8 check only the Stable feed, even with Beta selected. After the manual install, confirm **Settings → General → Update Channel → Beta** in **All modes**. If Beta is already selected, leave it selected.
+**Beta via disk image.** Download `Regents-Cloak-0.10.10-919.dmg` from [Mac 0.10.10 Beta](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919). Check [the build 919 checksums](https://github.com/regents-ai/cloak/releases/download/0.10.10-919/SHA256SUMS.txt) before installing. Versions through 0.10.8 check only the Stable feed, even with Beta selected. After the manual install, confirm **Settings → General → Update Channel → Beta** in **All modes**. If Beta is already selected, leave it selected.
 
 **Five SHA-256-pinned on-demand runtime packs** (4 core + Apple-notarized **Zcash Testnet Beta**) download only when needed — with full clickable GitHub source URLs shown inline — and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
 
@@ -45,7 +45,7 @@ brew install --cask regents-ai/tap/regents-cloak
 | **Zcash Shielded Wallet Runtime (`anon_funds_zcash`)** | `Cloak-Runtime-anon-funds-zcash-*.tar.gz` | ~6 MB | Apple-notarized standalone arm64 Rust Zcash worker (`cloak-zcash-wallet`, isolated 24-word ZIP-32 custody, SQLCipher + Orchard/Sapling) downloaded inline over Tor for **Zcash Private Funds (Testnet Beta)** (never bundled inside `Cloak.app`) |
 | **Orbio Incognito Runtime (`orbio_incognito`)** | `Cloak-Runtime-orbio-incognito-*.tar.gz` | ~44 MB | Apple-notarized sandboxed zero-network worker for attested Orbio Incognito E2EE inference (never bundled inside `Cloak.app`; `PROD_EXCLUSION_OK` enforced) |
 
-Match the image to `SHA256SUMS.txt` for your exact release. The example uses Stable 774. For Beta 878, change the filename to `Regents-Cloak-0.10.9-878.dmg`. After installation, compare **Fingerprint** and **Apple Signature** in **Settings → Status & Proofs** with the app binary hash and CDHash in that release’s `checksums.json`.
+Match the image to `SHA256SUMS.txt` for your exact release. The example uses Stable 774. For Beta 919, change the filename to `Regents-Cloak-0.10.10-919.dmg`. After installation, compare **Fingerprint** and **Apple Signature** in **Settings → Status & Proofs** with the app binary hash and CDHash in that release’s `checksums.json`.
 
 ```sh
 dmg="$HOME/Downloads/Regents-Cloak-0.10.8-774.dmg"
@@ -172,14 +172,14 @@ The unreleased [LM Studio add-on](lmstudio-plugin/README.md) routes text chats t
 
 ### Work
 
-On Mac 0.10.9 Beta, open **Work** in **All modes**. Taskmarket starts disabled on a fresh installation. Check the status above **Earn** before searching. The Windows and Linux updates are in development.
+On Mac betas 878 and 919, open **Work** in **All modes**. Taskmarket starts disabled on a fresh installation. Check the status above **Earn** before searching. The Windows and Linux updates are in development.
 
 - **Taskmarket → Earn** starts on **All**, including bounties. Find **Highlighted Tasks** above Live Tasks. To open a brief, paste `taskmarket.dev/tasks/<id>` into **Search** and press Return. You can include `https://`. Keep the site name and full task ID. Switch to the task’s network before working on it. Only eligible, open Claim tasks can be claimed.
 - **[Arkhai SCM](INTEGRATIONS.md#arkhai-scm)** compares up to three quotes you enter (4,096 bytes total) for a fixed-term GPU rental. Use the price for the whole VM per hour, total fees and a UTC expiry. My deals keeps a local review. Sell estimates gross revenue. Agents & activity prepares an unsent Local Chat brief. Review any existing text in Chat before sending. Cloak makes no reservation, listing or payment.
 
 **Mac beta 878 can show a missing task as eligible.** If you use the CLI or MCP, inspect the task before creating a workspace. With Taskmarket enabled, run `cloak taskmarket inspect --task-id <id>` using the full ID from the task page. A folder name can omit the last characters. If you installed the disk image in Applications, the bundled command is `/Applications/Cloak.app/Contents/MacOS/cloak`. Stop if `task.id` is missing, `unknown` or different, or if `task.chainId` doesn’t match your network. Reopen the full link in **Earn** before retrying.
 
-**Switching local servers with photos.** Mac beta 878 and Windows and Linux 0.10.7-beta.1 can infer image support from a model’s name. When you send a message, Cloak can include photos from earlier turns in the request to the selected local server. If you want to leave earlier photos behind, start a new chat before sending. Confirm image support in the server before attaching new photos.
+**Switching local servers with photos.** Mac betas 878 and 919, Windows 0.10.7-beta.1 and Linux 0.10.7-beta.1 can infer image support from a model’s name. When you send a message, Cloak can include photos from earlier turns in the request to the selected local server. If you want to leave earlier photos behind, start a new chat before sending. Confirm image support in the server before attaching new photos.
 
 ### Local models on Mac beta 878
 
@@ -191,9 +191,9 @@ In **Import & Pin Local Models (GGUF & MLX)**, take these precautions on build 8
 
 **Check which model answered.** Quick Smoke Check and Extended Bench use the first model in Cloak’s discovery list, which can differ from the pin you clicked. With only one model, Run Comparison on Loopback can send both requests to it under different pin names. Try the same non-sensitive prompt directly in each model’s server, one model at a time. Confirm the model ID in the server before relying on results for Connected Apps or Taskmarket.
 
-### Mac 0.10.10 Beta candidate
+### Mac 0.10.10 Beta (919)
 
-These changes are in review. For the available Mac beta, follow the build 878 instructions above.
+On build 878, choose **Beta** in **Settings → General → Update Channel**, then choose **Check Now**.
 
 **Taskmarket.** The CLI checks the full task ID on `inspect` and `workspace`. The `cloak_tm_get_task` tool, highlighted tasks and pasted links also reject a missing or different ID. In the app, check the task ID and network before starting work. If a lookup fails, copy the full ID from the task page before retrying.
 
@@ -206,7 +206,7 @@ These changes are in review. For the available Mac beta, follow the build 878 in
 - To restore one saved profile, choose **Recipe…**, paste the saved JSON and choose **Import Recipe**. This replaces matching pin details and settings and clears the pin’s installation and verification status. Files stay in place. Importing the GGUF again can reset the restored settings.
 - Declining a recommended install keeps your current model. If **Chat** is unavailable, check the message beside the model. Install a missing MLX engine in Local Models. **Local only** blocks engine downloads. If **Unfiltered** needs an adapter, select the model, open **Behavior** and install the adapter or turn off **Unfiltered**.
 
-The **Check which model answered** warning above still applies to this preview, including loopback comparisons.
+The **Check which model answered** warning above still applies to build 919, including loopback comparisons.
 
 ### Windows and Linux 0.10.7-beta.1
 

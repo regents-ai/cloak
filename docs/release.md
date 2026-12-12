@@ -1,6 +1,6 @@
 # Release plan & historical release log
 
-**Mac 0.10.10 Beta is in review.** Verify updates from Beta 878 and confirm that Stable 774 still sees only the Stable feed. Keep the signed 878 download available for recovery.
+**[Mac 0.10.10 Beta (919)](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919) shipped on 12 December 2026.** The public Beta feed offers 919. The downloaded app and disk image passed Developer ID and notarization checks. The signed updates from 878, 774 and 743 each reconstructed the same files as the full download. Builds through 774 still require manual installation to join Beta.
 
 **[Mac 0.10.9 Beta (878)](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878) shipped on 12 December 2026.** The app and disk image are signed and notarized. [Join Beta](#updating-cloak-on-macos) with a one-time manual install from 0.10.8 or earlier.
 
@@ -8,7 +8,7 @@
 > Build 774 shipped **signed, Apple-notarized, and stapled slim `.dmg` builds (~109 MB)** on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), EdDSA-signed Sparkle 2 (`2.8.1`) `appcast.xml` with LZMA binary deltas, automatic `regents-ai/homebrew-tap` cask updates, and **5 SHA-256-pinned on-demand runtime packs** (`vmlx` ~22 MB, `linux_vm` ~134 MB, Apple-notarized `anon_funds_ppv2` ~91 MB, Apple-notarized `anon_funds_zcash` ~6 MB, and Apple-notarized `orbio_incognito` ~44 MB, with `scripts/verify_prod_exclusion.py` enforcing `0` dev/JS/Node/ZK artifacts in `Cloak.app`).
 > - **Quality & safety gates active on `main`:** `scripts/check_budgets.py` (`<= 292,000` total / `<= 249,000` prod LOC), `scripts/bench_memory.py --smoke` (`13/13 [OK]`, enforcing `2048 MiB` Sealed VM boot RAM / `512 MiB` idle balloon floor live-verified on Apple Silicon & Windows Hyper-V), `./formal/check.sh --require-prover` (**44 Everystate TLA+ models / 205 configs + 6 OpenShell Z3 checks + 13 Lean 4 `CloakPPv2` theorems**), `scripts/check_release_readiness.py` (enforcing `CHANGELOG.md`, `app/release-notes.md`, and repo docs/formal count freshness), and full downloaded-DMG post-release verification.
 > - **Cross-platform track:** Shared Rust core + Tauri v2 desktop shells (`windows/`), Windows Hyper-V `amd64` guest (`windows-0.10.7-beta.1`), and Linux `.deb`/`.rpm`/`.AppImage` (`linux-0.10.7-beta.1`, `glibc <= 2.39`) follow macOS; Windows & Linux prereleases publish as `--prerelease --latest=false` (`windows-<ver>-beta.N`, `linux-<ver>-beta.N`) without displacing macOS `Latest`.
-> - **Still pending:** Independent third-party security audit, live funded Sepolia/Base dry runs & physical USB Ledger/Trezor checks for Cloak Private Funds, and a future Rust FIPS 204 `ml-dsa` verifier crate for Windows/Linux releases (not SLH-DSA). See [CHANGELOG.md](../CHANGELOG.md) for `v0.6.x–v0.10.8` release notes; the sections below preserve the original November 2026 Stage 1–3 release skeleton and early preview evidence.
+> - **Still pending:** Independent third-party security audit, live funded Sepolia/Base dry runs & physical USB Ledger/Trezor checks for Cloak Private Funds, and a future Rust FIPS 204 `ml-dsa` verifier crate for Windows/Linux releases (not SLH-DSA). See [CHANGELOG.md](../CHANGELOG.md) for `v0.6.x–v0.10.10` release notes; the sections below preserve the original November 2026 Stage 1–3 release skeleton and early preview evidence.
 
 ## Mandatory Release Gates: Changelog & Changelog-Driven Docs Audit (All Platforms)
 
@@ -334,7 +334,9 @@ review an available update. Checks require **Connections → All modes**.
 
 **Stable** and **Beta** now have separate feeds. Stay on Stable for public updates. GitHub Latest and Homebrew still offer build 774, even though the original release title includes “Beta”.
 
-**Joining Beta from 0.10.8 or earlier?** Those versions check only the Stable feed, even if you selected Beta. Download `Regents-Cloak-0.10.9-878.dmg` from [Mac 0.10.9 Beta](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878). Check [the build 878 checksums](https://github.com/regents-ai/cloak/releases/download/0.10.9-878/SHA256SUMS.txt), then install the app from the disk image. In **All modes**, confirm **Settings → General → Update Channel → Beta** to receive future previews. If Beta is already selected, leave it selected. Choose **Check Now** to check immediately.
+**Joining Beta from 0.10.8 or earlier?** Those versions check only the Stable feed, even if you selected Beta. Download `Regents-Cloak-0.10.10-919.dmg` from [Mac 0.10.10 Beta](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919). Check [the build 919 checksums](https://github.com/regents-ai/cloak/releases/download/0.10.10-919/SHA256SUMS.txt), then install the app from the disk image. In **All modes**, confirm **Settings → General → Update Channel → Beta** to receive future previews. If Beta is already selected, leave it selected. Choose **Check Now** to check immediately.
+
+**Already on build 878?** In **All modes**, check that **Settings → General → Update Channel** shows **Beta**, then choose **Check Now**.
 
 You can switch during a check. Cloak closes the old
 offer and checks the new channel when the previous session ends. Keep Cloak
