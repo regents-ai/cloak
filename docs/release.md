@@ -315,14 +315,35 @@ now. Choosing and paying them is Sean's.
   and never mixed up with the route prompts take.
 - First run in steps, in plain words.
 
-**Signed updates (prepared 18 November, on since 19 November).** The app
-carries Sparkle 2.8.1. `update_feed` in `app/release.json` names the
-feed, `appcast.xml` on the main branch of `regents-ai/cloak-releases`,
-and `update_key` the update key's public half; `app/build.sh` writes both
-into every build, the development build included. The app has Check for
-Updates… in its menu and an Updates switch in Settings, General (off
-until the person answers Sparkle's question on the second launch, or
-turns it on).
+#### Updating Cloak on macOS
+
+In **Settings → General**, choose **Check Now**, then **Install Update** to
+review an available update. Checks require **Connections → All modes**.
+
+- **Remind Me Later** defers the offer. Cloak keeps any completed download.
+- At **Ready to Install**, choose **Install and Relaunch** to restart Cloak
+  now. To postpone the restart, leave Cloak open.
+- If you see **Install on Quit**, the update is already queued. Choosing
+  that button or closing the prompt leaves it set to install when you quit.
+- **Skip This Version**, when shown, declines that version and cancels its
+  scheduled installation.
+
+**Separate Stable and Beta feeds are coming.** Stay on **Stable** for public
+updates. No manual install is needed.
+
+**Joining Beta from 0.10.8 or earlier?** These versions can’t see the new
+Beta feed. Once the first signed Mac prerelease with separate feeds is
+available, install it from [GitHub Releases](https://github.com/regents-ai/cloak/releases)
+using its DMG. Then select **Settings → General → Update Channel → Beta**.
+
+Once the feeds split, you can switch during a check. Cloak closes the old
+offer and checks the new channel when the previous session ends. Keep Cloak
+open until the new check finishes, especially if an update was queued for
+quit. If the previous update is still closing, wait a moment and choose
+**Check Now**. Switching back to **Stable** won’t undo an installation or
+downgrade Cloak. You’ll get the next public build newer than yours.
+
+#### Signing and release history
 
 What Sean supplies and decides first:
 
@@ -382,7 +403,7 @@ Then each release, by the chief alone, on this Mac:
 2. For a beta, run `app/release.sh --beta` in the clean checkout that was reviewed and pushed to main. This signs and notarizes the app and DMG, checks Gatekeeper and prepares a signed Sparkle update on the beta channel. Running without `--beta` prepares a Stable release and requires separate approval.
 3. Run `app/publish.sh` from the same commit. A beta is a GitHub prerelease. Publication leaves Latest, the Stable feed and Homebrew unchanged. The script verifies the uploaded feed before copying it to `app/beta-appcast.xml`.
 4. Download the tagged DMG. Compare its SHA-256 with the release, verify the Developer ID signature and stapled ticket on the disk image and enclosed app, then check both with Gatekeeper. Verify the beta entry, signed enclosure and versioned URLs before committing and pushing only the updated beta feed. Check that the public beta feed matches it and that Stable still points to the previous release.
-5. Users on 0.10.8 or earlier install the first signed prerelease manually, then select **Settings → General → Update Channel → Beta**. Verify the next update from a beta installation. Switching back to Stable keeps the installed version until a newer Stable release is available. Keep public download links and the changelog accurate for each channel.
+5. Verify the [Mac update choices](#updating-cloak-on-macos) on a beta installation, including the next beta update and switching back to Stable. Keep public download links and the changelog accurate for each channel.
 
 The drag-to-install window uses `app/install-window.tiff`, generated at
 standard and Retina resolutions by `app/art.sh`. During packaging,
