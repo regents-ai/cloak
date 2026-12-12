@@ -177,6 +177,8 @@ On Mac 0.10.9 Beta, open **Work** in **All modes**. Taskmarket starts disabled o
 - **Taskmarket → Earn** starts on **All**, including bounties. Find **Highlighted Tasks** above Live Tasks. To open a brief, paste `taskmarket.dev/tasks/<id>` into **Search** and press Return. You can include `https://`. Keep the site name and full task ID. Switch to the task’s network before working on it. Only eligible, open Claim tasks can be claimed.
 - **[Arkhai SCM](INTEGRATIONS.md#arkhai-scm)** compares up to three quotes you enter (4,096 bytes total) for a fixed-term GPU rental. Use the price for the whole VM per hour, total fees and a UTC expiry. My deals keeps a local review. Sell estimates gross revenue. Agents & activity prepares an unsent Local Chat brief. Review any existing text in Chat before sending. Cloak makes no reservation, listing or payment.
 
+**Before creating a Taskmarket workspace on Mac beta 878**, run `cloak taskmarket inspect --task-id <id>` with the full ID from the task page. A workspace folder name can omit the last characters. Check that `task.id` matches exactly and `task.chainId` matches the network you chose. If the CLI or MCP reports `unknown`, stop even if the task appears eligible. Reopen the full link in **Earn** and check the network before retrying.
+
 ### Local models on Mac beta 878
 
 In **Import & Pin Local Models (GGUF & MLX)**, take these precautions on build 878.

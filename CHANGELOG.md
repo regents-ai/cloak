@@ -28,6 +28,7 @@ All notable changes to Cloak are documented in this file.
 
 ### Desktop fixes
 
+- **Taskmarket (Mac CLI and MCP).** If a lookup returns a missing or different task ID, Cloak now asks you to check the full ID before it saves the brief or creates a workspace.
 - **Taskmarket review (Windows and Linux).** Changing tasks, submissions or project folders clears the previous preview. Delayed replies cannot restore it. Review the new preview before applying it.
 - **Taskmarket search (Windows and Linux).** Refresh updates results for your last search without losing edits. Changing the search or network clears the old task brief.
 - **Feedback (Windows and Linux).** Editing a report during Send keeps your newer draft. Cloak keeps the full draft when only the first 8,000 characters fit. The attachment limit includes the screen image.
