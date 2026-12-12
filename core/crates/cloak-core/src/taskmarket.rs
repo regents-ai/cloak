@@ -1161,8 +1161,9 @@ fn parse_task_checks(raw: &Value) -> Vec<TaskCheckSpec> {
             }
         }).collect()
 }
+fn task_id(raw: &Value) -> Option<String> { j_str(raw, &["id", "taskId", "task_id"]) }
 pub fn parse_rich_task_summary(raw: &Value, now: DateTime<Utc>) -> RichTaskSummary {
-    let id = j_str(raw, &["id", "taskId", "task_id"]).unwrap_or_else(|| "unknown".into()); let reference_code = j_str(raw, &["referenceCode", "reference_code", "code"]); let chain_id = j_u64(raw, &["chainId", "chain_id"]); let web_origin = chain_id.and_then(network_spec_for_chain).map(|s| s.web_origin).unwrap_or("https://taskmarket.dev");
+    let id = task_id(raw).unwrap_or_else(|| "unknown".into()); let reference_code = j_str(raw, &["referenceCode", "reference_code", "code"]); let chain_id = j_u64(raw, &["chainId", "chain_id"]); let web_origin = chain_id.and_then(network_spec_for_chain).map(|s| s.web_origin).unwrap_or("https://taskmarket.dev");
     let web_url = format!("{web_origin}/tasks/{id}"); let desc = j_str(raw, &["description", "prompt", "brief"]).unwrap_or_default(); let fb = j_str(raw, &["feedback", "reviewFeedback", "rejectionReason"]); let title = j_str(raw, &["title", "name"]).unwrap_or_else(|| desc.lines().next().unwrap_or(&id).chars().take(80).collect()); let description_preview: String = desc.chars().take(220).collect();
     let tags = match j_val(raw, &["tags", "capabilities"]) { Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect(), Some(Value::String(s)) => s.split(',').map(|x| x.trim().to_string()).filter(|s| !s.is_empty()).collect(), _ => Vec::new() };
     let reward_micro_usd = j_u64(raw, &["rewardMicroUsd", "reward_micro_usd", "reward"]).unwrap_or(0); let (platform_fee_bps, evaluator_fee_bps) = (j_u64(raw, &["platformFeeBps", "platform_fee_bps"]).unwrap_or(0), j_u64(raw, &["evaluatorFeeBps", "evaluator_fee_bps"]).unwrap_or(0),);
@@ -1788,7 +1789,9 @@ impl TaskmarketController {
     pub async fn get_task_by_link(&self, link: &str, provided: Option<&CallerAuth>) -> Result<Value, TaskmarketError> {
         let (base, id) = task_link_target(link).ok_or_else(|| TaskmarketError::InvalidState(format!("{link} is not a Taskmarket task link")))?;
         let adp = DirectApiAdapter::new_with_unix(base, self.config.security_profile, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(), self.config.require_tor)?;
-        adp.get_task(&id, self.resolve_read_auth(provided).as_ref()).await
+        let raw = adp.get_task(&id, self.resolve_read_auth(provided).as_ref()).await?;
+        task_id(raw.get("task").unwrap_or(&raw)).map(|_| raw)
+            .ok_or_else(|| TaskmarketError::InvalidState("Task not found. Check the full task link and try again.".into()))
     }
     /// Bug 15.4 & 15.5: Paginates `GET /tasks/{id}/submissions` up to 10 pages and reads `rejectedAt`
     /// so rejected submissions are never displayed as active `"submitted"`.
