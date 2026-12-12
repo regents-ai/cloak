@@ -24,6 +24,8 @@ struct LocalPowerToolsSheet: View {
     @State private var newRoutineWeb = false; @State private var lastPlan: RoutineExecutionPlanDTO?; @State private var adoptLimit = 12
     @State private var routinesLimit = 20; @State private var routineFilter = ""; @State private var draftModelID = ""
     @State private var specReport: SpeculativeQualificationReportDTO?
+    @State private var loadingRoutines = false
+    @State private var routineLoadError: String?
 
     enum Tab: String, CaseIterable, Identifiable {
         case adopt = "Adopt", lora = "LoRA Train", draft = "Draft Speed", routines = "Routines"
@@ -236,7 +238,7 @@ struct LocalPowerToolsSheet: View {
             let trimTitle = newRoutineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimPrompt = newRoutinePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let cronValid = Self.isValidCron(newRoutineCron)
-            let canAdd = !busy && !trimTitle.isEmpty && trimTitle.count <= 120 && !trimPrompt.isEmpty && trimPrompt.count <= 8000 && cronValid
+            let canAdd = !busy && !loadingRoutines && !trimTitle.isEmpty && trimTitle.count <= 120 && !trimPrompt.isEmpty && trimPrompt.count <= 8000 && cronValid
             if !newRoutineCron.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !cronValid {
                 Text("Cron must have 5 fields (minute hour day month weekday), e.g. 0 8 * * *.").font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             } else if trimTitle.count > 120 {
@@ -251,10 +253,16 @@ struct LocalPowerToolsSheet: View {
                 Button("Add") { addRoutine() }.controlSize(.small).fixedSize().disabled(!canAdd)
                     .tip("Requires title (≤120 chars), 5-field cron (e.g. 0 8 * * *), and prompt (≤8,000 chars).")
             }
-            if effRoutines.isEmpty {
+            if loadingRoutines {
+                ProgressView("Loading routines…").controlSize(.small)
+            } else if let routineLoadError {
+                Label(routineLoadError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+                Button("Reload routines") { loadRoutines() }.disabled(busy)
+            } else if effRoutines.isEmpty {
                 Text("No scheduled routines yet. Add a title, 5-field cron schedule, and prompt above.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                let q = routineFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+                let q = effRoutines.count > 20 ? routineFilter.trimmingCharacters(in: .whitespacesAndNewlines) : ""
                 let qLower = q.lowercased()
                 let visible = qLower.isEmpty ? effRoutines : effRoutines.filter { $0.title.lowercased().contains(qLower) }
                 if effRoutines.count > 20 {
@@ -349,9 +357,19 @@ struct LocalPowerToolsSheet: View {
         }.value
     }
     private func loadRoutines() {
-        Task { @MainActor in
-            if case .success(let d) = await dispatchRoutinesMCP(["action": "list"]),
-               let list = try? JSONDecoder().decode([LocalRoutineSpecDTO].self, from: d) { routines = list }
+        Task { await refreshRoutines() }
+    }
+    private func refreshRoutines() async {
+        loadingRoutines = true
+        defer { loadingRoutines = false }
+        do {
+            let data = try await dispatchRoutinesMCP(["action": "list"]).get()
+            routines = try JSONDecoder().decode([LocalRoutineSpecDTO].self, from: data)
+            routineLoadError = nil
+            if let lastPlan, !routines.contains(where: { $0.id == lastPlan.routineId }) { self.lastPlan = nil }
+        } catch {
+            routineLoadError = error.localizedDescription
+            lastPlan = nil
         }
     }
     private func addRoutine() {
@@ -366,10 +384,9 @@ struct LocalPowerToolsSheet: View {
             switch await dispatchRoutinesMCP(["action": "upsert", "routine": r]) {
             case .success:
                 newRoutineTitle = ""; newRoutinePrompt = ""
-                if case .success(let d) = await dispatchRoutinesMCP(["action": "list"]),
-                   let list = try? JSONDecoder().decode([LocalRoutineSpecDTO].self, from: d) { routines = list }
+                await refreshRoutines()
             case .failure(let err):
-                errorText = err.localizedDescription
+                errorText = err.localizedDescription == routineLoadError ? nil : err.localizedDescription
             }
         }
     }
@@ -379,8 +396,7 @@ struct LocalPowerToolsSheet: View {
             defer { busy = false }
             switch await dispatchRoutinesMCP(["action": "remove", "id": id]) {
             case .success:
-                if case .success(let d) = await dispatchRoutinesMCP(["action": "list"]),
-                   let list = try? JSONDecoder().decode([LocalRoutineSpecDTO].self, from: d) { routines = list }
+                await refreshRoutines()
             case .failure(let err):
                 errorText = err.localizedDescription
             }
