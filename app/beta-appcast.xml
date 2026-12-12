@@ -3,6 +3,28 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.10.10</title>
+            <pubDate>Sat, 12 Dec 2026 11:12:19 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>919</sparkle:version>
+            <sparkle:shortVersionString>0.10.10</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.10.10 Beta for Mac
+
+- Reimport a local GGUF in place and keep its settings when all verified files and pin details match.
+- Check the full ID when pinned models share a name. Copy Recipe tells you if the copy fails.
+- Taskmarket rejects missing or mismatched IDs in pasted links and CLI lookups.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.10.10-919/Regents-Cloak-0.10.10-919.dmg" length="111731677" type="application/octet-stream" sparkle:edSignature="RVWNkfTQVaiBA3fqzQaXRvfIpxFxJIfYgyLE9NmQE6pYYY6CF9ns3PnqzTxlCSNwpRVsAwIawxmrTQxa6nZoCA=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.10.10-919/Cloak919-878.delta" sparkle:deltaFrom="878" length="9065526" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="860528" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="5m8lxdCyMJCHXNuk+0pyrhZkC2oc86TnnVFEanTIwbXpqMnfQDwjW4ThM3Lz2XKMl+9Iv7UhLuQYeLQnu6UTBw=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.10.10-919/Cloak919-774.delta" sparkle:deltaFrom="774" length="18154170" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="860528" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="N7pYZ1uy2oEXIHFMhNg6TWEN8mbmZ21xZ10IEgl8pT3cVy0Y+BO3H7o3xoL8ljCOY1RYyNHRUSThRRZJbAFkAw=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.10.10-919/Cloak919-743.delta" sparkle:deltaFrom="743" length="18452626" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="860528" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="B/hk0US/lFNrg89KhEmO08ig7hIHsoUW/HgFa/FWF6d+rP0SgUNWZIhXSet9QW0BdK+HnV+BHTKhJP1be/W5BQ=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>0.10.9</title>
             <pubDate>Sat, 12 Dec 2026 05:54:48 -0500</pubDate>
             <link>https://regents.sh/cloak</link>
