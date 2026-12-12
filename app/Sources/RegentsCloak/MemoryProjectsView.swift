@@ -2,17 +2,12 @@ import AppKit
 import CloakChat
 import SwiftUI
 
-extension LocalMemoryStore {
-    static let storageNotice = "Time Machine can back up USER.md and MEMORY.md. Cloak limits file access to your Mac account and keeps Memory out of Spotlight and cloud chats."
-}
-
 /// Unified Memory (`USER.md` / `MEMORY.md` + Hermes sync), Saved Projects, and Version History inside Library.
 struct MemoryProjectsView: View {
     @Bindable var settings: AppSettings
     private let memoryStore = LocalMemoryStore()
 
     @State private var memory = LocalMemoryDraft()
-    @State private var memoryStatus: (text: String, tone: Tone)?
     @State private var recentSnapshots: [LocalKnowledgeSnapshot] = []
     @State private var editingProfile: ProjectProfile?; @State private var creatingProject = false
     @State private var deletingProfile: ProjectProfile?; @State private var showingHistory = false
@@ -75,9 +70,9 @@ struct MemoryProjectsView: View {
             Button("Save Checkpoint") {
                 if KnowledgeSnapshotCoordinator.capture(reason: "Manual checkpoint", settings: settings, force: true) != nil {
                     checkpointNotice = "Saved · \(Date.now.formatted(date: .omitted, time: .standard))"
-                    memoryStatus = ("Checkpoint saved", .ready)
+                    memory.status = ("Checkpoint saved", .ready)
                 } else {
-                    memoryStatus = ("Checkpoint failed", .attention)
+                    memory.status = ("Checkpoint failed", .attention)
                 }
             }
             Button("History…") { showingHistory = true }.buttonStyle(.cloakProminent)
@@ -129,29 +124,10 @@ struct MemoryProjectsView: View {
             Toggle("Hermes sync", isOn: $settings.localSyncHermesMemory).toggleStyle(.switch).controlSize(.small)
         } content: {
             Text(LocalMemoryStore.storageNotice).font(.caption).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 10) {
-                memoryEditor("About You (USER.md)", text: $memory.user, limit: LocalMemoryStore.userLimit, minH: 84, maxH: 120)
-                memoryEditor("Notes (MEMORY.md)", text: $memory.notes, limit: LocalMemoryStore.memoryLimit, minH: 100, maxH: 160)
-                HStack(spacing: 8) {
-                    Button("Save Memory", action: saveMemory).buttonStyle(.cloakProminent).controlSize(.small).disabled(!memory.isDirty)
-                    if memoryStore.hasHermesMemories { Button("Import Hermes", action: importHermes).controlSize(.small) }
-                    Button("Open Folder", action: openMemoryFolder).controlSize(.small)
-                    Spacer()
-                    if let memoryStatus { StatusPill(memoryStatus.text, memoryStatus.tone) }
-                }
-            }.padding(10).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
-        }
-    }
-
-    private func memoryEditor(_ title: String, text: Binding<String>, limit: Int, minH: CGFloat, maxH: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title).font(.caption.weight(.semibold)); Spacer()
-                Text("\(text.wrappedValue.count) / \(limit)").font(.caption.monospacedDigit()).foregroundStyle(text.wrappedValue.count >= limit ? .orange : .secondary)
+            LocalMemoryEditor(settings: settings, store: memoryStore, draft: $memory, compact: false) {
+                reloadAll(includeMemory: false)
             }
-            TextEditor(text: Binding(get: { text.wrappedValue }, set: { text.wrappedValue = LocalMemoryStore.clamped($0, limit: limit); memoryStatus = nil }))
-                .font(.system(.caption, design: .monospaced)).frame(minHeight: minH, maxHeight: maxH).padding(4)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+            .padding(10).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
         }
     }
 
@@ -194,41 +170,14 @@ struct MemoryProjectsView: View {
         }
     }
 
-    private func saveMemory() {
-        do {
-            KnowledgeSnapshotCoordinator.capture(reason: "Before editing Memory", settings: settings)
-            try memory.save(to: memoryStore, syncHermes: settings.localSyncHermesMemory)
-            KnowledgeSnapshotCoordinator.capture(reason: "Saved Memory", settings: settings)
-            reloadAll(includeMemory: false)
-            memoryStatus = (settings.localSyncHermesMemory ? "Synced" : "Saved", .ready)
-        } catch { memoryStatus = ("Not saved", .attention) }
-    }
-
-    private func importHermes() {
-        do {
-            KnowledgeSnapshotCoordinator.capture(reason: "Before importing Hermes Memory", settings: settings)
-            if let imported = try memoryStore.importFromHermes() {
-                memory = LocalMemoryDraft(imported)
-                KnowledgeSnapshotCoordinator.capture(reason: "Imported Hermes Memory", settings: settings)
-                reloadAll(includeMemory: false)
-                memoryStatus = ("Imported", .ready)
-            } else { memoryStatus = ("No Hermes files", .off) }
-        } catch { memoryStatus = ("Import failed", .attention) }
-    }
-
     private func showRestoredMemory(_ snapshot: LocalKnowledgeSnapshot) {
         memory.loaded = snapshot.memoryContents
-        memoryStatus = memory.isDirty ? ("Unsaved edits kept", .attention) : ("Restored", .ready)
+        memory.status = memory.isDirty ? ("Unsaved edits kept", .attention) : ("Restored", .ready)
         reloadAll(includeMemory: false)
     }
 
     private func restoreSnapshot(_ snap: LocalKnowledgeSnapshot) {
         do { showRestoredMemory(try KnowledgeSnapshotCoordinator.restore(snapshotID: snap.id, settings: settings)) }
-        catch { memoryStatus = ("Restore failed", .blocked) }
-    }
-
-    private func openMemoryFolder() {
-        try? FileManager.default.createDirectory(at: memoryStore.folder, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(memoryStore.folder)
+        catch { memory.status = ("Restore failed", .blocked) }
     }
 }
