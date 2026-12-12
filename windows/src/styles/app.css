@@ -125,6 +125,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
   text-align: match-parent;
 }
 .answer-code, .answer-table, .answer-text .katex-display { contain: inline-size; }
+.answer-text :is(pre, code, .katex-display, .katex) { direction: ltr; unicode-bidi: isolate; }
 .answer-text > * + * { margin-top: .7em; }
 .answer-text :is(h1,h2,h3,h4,h5,h6) { font-weight: 600; line-height: 1.35; }
 .answer-text h1 { font-size: 1.35em; } .answer-text h2 { font-size: 1.2em; } .answer-text h3 { font-size: 1.07em; }
@@ -135,6 +136,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 .answer-text :not(pre) > code { font-family: var(--font-mono); font-size: .92em; padding: .1em .35em; border-radius: 4px; background: var(--bg-hover); }
 .answer-code { position: relative; }
 .answer-code pre { overflow-x: auto; padding-block: 10px; padding-inline: 12px 44px; border-radius: 8px; border: 1px solid var(--border-hairline); background: var(--bg-card-subtle); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; overflow-wrap: normal; }
+.answer-code pre:dir(rtl) { padding-inline: 80px 12px; text-align: start; }
 .answer-code button { position: absolute; top: 6px; inset-inline-end: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--text-secondary); background: var(--bg-card); border: 1px solid var(--border-hairline); opacity: .45; cursor: pointer; transition: opacity 150ms ease; }
 .answer-code button:hover, .answer-code button:focus-visible, .answer-code button[data-copied] { opacity: 1; }
 .answer-table { overflow-x: auto; border: 1px solid var(--border-hairline); border-radius: 8px; }
