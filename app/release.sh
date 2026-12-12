@@ -248,7 +248,6 @@ cat > "$out/SHA256SUMS.txt" <<EOF
 # Apple Developer ID Team: $team_id
 # App Code Directory Hash (CDHash): $cdhash
 # Installed App Binary SHA-256: $app_bin_sha256  Cloak.app/Contents/MacOS/RegentsCloak
-
 $dmg_sha256  Regents-Cloak-$tag.dmg
 $dmg_sha256  Regents-Cloak.dmg
 EOF
