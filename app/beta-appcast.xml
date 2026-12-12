@@ -1,0 +1,28 @@
+<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Cloak</title>
+        <item>
+            <title>0.10.9</title>
+            <pubDate>Sat, 12 Dec 2026 05:54:48 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>878</sparkle:version>
+            <sparkle:shortVersionString>0.10.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.10.9 Beta for Mac
+
+- Find Highlighted Tasks and bounties in Taskmarket Earn. Paste a task page link with the site name and full ID.
+- Compare Antseed offers and Arkhai GPU quotes, review POIDH bounties and follow IMD jobs in Work.
+- Beta updates now use a separate feed. Stay on Stable for public updates.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.10.9-878/Regents-Cloak-0.10.9-878.dmg" length="111688664" type="application/octet-stream" sparkle:edSignature="VZAfFPU/WBZ071V761nJavtjn+AbLhXqeDXpi9MeAR4ahQnOs/ogORsK+ceIQjE8Q9NsHEFcl7++3xjaqunVAQ=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.10.9-878/Cloak878-774.delta" sparkle:deltaFrom="774" length="17713502" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="860528" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="6RLbRhLcS4qDmggXwDOS8q9iAJbLAWjxk4uh1q/fJC1OL20m3Ihl5WHN0VoOVeh5K2sp6Tz1wf5C0wfbS5HgBg=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.10.9-878/Cloak878-743.delta" sparkle:deltaFrom="743" length="18119222" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="860528" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="D3CfN7mECz4o4Ey38MtwFkNoz/P/GPvx9wxNS+9+ALOOsjDQoIeftaWdcHUtUQt6X7Ej7dUKxqJiVJS/hxaqBw=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.10.9-878/Cloak878-728.delta" sparkle:deltaFrom="728" length="26244246" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="860528" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="ecE5n1Na0AivmW0tnnPSvvygIOcLLhxhiUMR9gbPmGYID5m79mXQRmFS79x6BPWa4PSXBu65jKQlrcuKGAU4Dw=="/>
+            </sparkle:deltas>
+        </item>
+    </channel>
+</rss>
