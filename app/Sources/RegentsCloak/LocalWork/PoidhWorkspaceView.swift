@@ -3,7 +3,8 @@ import SwiftUI
 
 struct PoidhWorkspaceView: View {
     let settings: AppSettings
-    let isVisible: Bool
+    let isVisible, chatAvailable: Bool
+    let openChat: (PoidhID, String?) -> Void
     @State private var store = PoidhStore()
 
     private var networkNotice: String? {
@@ -14,23 +15,22 @@ struct PoidhWorkspaceView: View {
 
     var body: some View {
         let activeRead = isVisible && networkNotice == nil ? store.request : nil
-        PoidhBrowser(store: store, networkNotice: networkNotice) { brief in
-            AppDelegate.current.openLocalChatWithDraft(brief)
-        }
-        .task(id: activeRead) {
-            if let activeRead { await store.load(activeRead) }
-        }
-        .onChange(of: isVisible && networkNotice == nil) { _, allowed in
-            if !allowed { store.request = nil }
-        }
-        .onDisappear { store.request = nil }
+        PoidhBrowser(store: store, networkNotice: networkNotice, chatAvailable: chatAvailable, openChat: openChat)
+            .task(id: activeRead) {
+                if let activeRead { await store.load(activeRead) }
+            }
+            .onChange(of: isVisible && networkNotice == nil) { _, allowed in
+                if !allowed { store.request = nil }
+            }
+            .onDisappear { store.request = nil }
     }
 }
 
 struct PoidhBrowser: View {
     @Bindable var store: PoidhStore
     let networkNotice: String?
-    let openDraft: (String) -> Void
+    let chatAvailable: Bool
+    let openChat: (PoidhID, String?) -> Void
     private var busy: Bool { store.request != nil }
 
     var body: some View {
@@ -298,11 +298,18 @@ struct PoidhBrowser: View {
             if bounty.detailUnavailable {
                 Text("Details unavailable. Refresh details before drafting.").foregroundStyle(.secondary)
             } else if let brief = bounty.brief {
-                Button("Open unsent brief in Chat") { openDraft(brief) }
+                Button("Open unsent brief in Chat") { openChat(bounty.id, brief) }
                     .help("Add these requirements to the local Chat draft. Review the draft before sending.")
-                    .buttonStyle(.cloakProminent).disabled(busy)
+                    .buttonStyle(.cloakProminent).disabled(busy || !chatAvailable)
                     .accessibilityIdentifier("cloak.poidh.brief.\(bounty.id.network.slug).\(bounty.id.number)")
                     .accessibilityLabel("Open unsent \(bounty.id.label) proof brief in local Chat")
+                if !chatAvailable {
+                    HStack {
+                        Button("Open Chat") { openChat(bounty.id, nil) }.buttonStyle(.link).disabled(busy)
+                            .accessibilityLabel("Open Chat without drafting for \(bounty.id.label)")
+                        Text("Then return here to draft.").foregroundStyle(.secondary)
+                    }.font(.callout)
+                }
             } else {
                 Text(bounty.stage == .open ? "No proof description listed." : "Closed to new submissions.")
                     .foregroundStyle(.secondary)

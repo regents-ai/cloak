@@ -40,7 +40,15 @@ struct LocalWorkWorkspaceView: View {
                     ContentUnavailableView("Darkbloom Unavailable", systemImage: "bolt.slash", description: Text("This build does not include the Darkbloom Earn runtime."))
                     #endif
                 case .taskmarket: TaskmarketView(settings: settings, supervisor: supervisor)
-                case .poidh: PoidhWorkspaceView(settings: settings, isVisible: isVisible)
+                case .poidh:
+                    PoidhWorkspaceView(settings: settings, isVisible: isVisible, chatAvailable: AppDelegate.current?.conversations.isOpen == true) { id, brief in
+                        let link = CloakReturnLink(sphere: .localWork, label: "POIDH \(id.label)")
+                        if brief == nil { selection.openChat(returnTo: link) }
+                        else if let brief, let app = AppDelegate.current, app.conversations.isOpen, selection.sphere == .localWork {
+                            app.openLocalChatWithDraft(brief)
+                            selection.returnLink = link
+                        }
+                    }
                 case .imd:
                     let route = IMDConnection.route(visible: isVisible, offline: settings.offlineSessionEnforced,
                         allowed: settings.securityProfile.allowsCloudIntegrations, requireTor: settings.tokenTor, socket: supervisor.torSocket)
