@@ -36,35 +36,40 @@ struct LocalWorkWorkspaceView: View {
                 case .darkbloom:
                     #if DARKBLOOM
                     // The pane deck opens and closes Darkbloom on sphere changes.
-                    DarkbloomView(mode: darkbloom(), settings: settings, embedded: true)
+                    DarkbloomView(mode: db, settings: settings, embedded: true)
                     #else
                     ContentUnavailableView("Darkbloom Unavailable", systemImage: "bolt.slash", description: Text("This build does not include the Darkbloom Earn runtime."))
                     #endif
                 case .taskmarket: TaskmarketView(settings: settings, supervisor: supervisor)
                 case .poidh:
-                    PoidhWorkspaceView(settings: settings, isVisible: isVisible, chatAvailable: AppDelegate.current?.conversations.isOpen == true) { id, brief in
-                        let link = CloakReturnLink(sphere: .localWork, label: "POIDH \(id.label)")
-                        if brief == nil { selection.openChat(returnTo: link) }
-                        else if let brief, let app = AppDelegate.current, app.conversations.isOpen, selection.sphere == .localWork {
-                            app.openLocalChatWithDraft(brief)
-                            selection.returnLink = link
+                    PoidhWorkspaceView(settings: settings, isVisible: isVisible, chatAvailable: chatAvailable) { id, brief in
+                        let label = "POIDH \(id.label)"
+                        if brief == nil {
+                            selection.openChat(returnTo: .init(sphere: .localWork, label: label))
+                        } else if let brief, chatAvailable, selection.sphere == .localWork {
+                            openDraft(brief, from: label)
                         }
                     }
                 case .imd:
                     let route = IMDConnection.route(visible: isVisible, offline: settings.offlineSessionEnforced,
                         allowed: settings.securityProfile.allowsCloudIntegrations, requireTor: settings.tokenTor, socket: supervisor.torSocket)
-                    IMDWorkspaceView(store: imd, connection: route, chatAvailable: AppDelegate.current?.conversations.isOpen == true) { draft in
-                        AppDelegate.current?.openLocalChatWithDraft(draft)
-                        selection.returnLink = CloakReturnLink(sphere: .localWork, label: "IMD")
+                    IMDWorkspaceView(store: imd, connection: route, chatAvailable: chatAvailable) { draft in
+                        openDraft(draft, from: LocalWorkTab.imd.rawValue)
                     }
                 case .arkhai:
-                    ArkhaiView(settings: settings, chatAvailable: AppDelegate.current?.conversations.isOpen == true) { brief in
-                        AppDelegate.current?.openLocalChatWithDraft(brief)
-                        selection.returnLink = CloakReturnLink(sphere: .localWork, label: "Arkhai SCM")
+                    ArkhaiView(settings: settings, chatAvailable: chatAvailable) { brief in
+                        openDraft(brief, from: LocalWorkTab.arkhai.rawValue)
                     }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private var chatAvailable: Bool { AppDelegate.current?.conversations.isOpen == true }
+
+    private func openDraft(_ text: String, from label: String) {
+        AppDelegate.current?.openLocalChatWithDraft(text)
+        selection.returnLink = .init(sphere: .localWork, label: label)
     }
 }
 private struct LocalWorkTabBar: View {
@@ -74,12 +79,7 @@ private struct LocalWorkTabBar: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 let tabs = HStack(spacing: 3) {
-                    tabButton(.darkbloom, symbol: "bolt.fill", axID: "cloak.localWork.tab.darkbloom")
-                    tabButton(.antseed, symbol: "leaf.fill", axID: "cloak.localWork.tab.antseed")
-                    tabButton(.taskmarket, symbol: "briefcase.fill", axID: "cloak.localWork.tab.taskmarket")
-                    tabButton(.poidh, symbol: "photo.badge.checkmark", axID: "cloak.localWork.tab.poidh")
-                    tabButton(.imd, symbol: "point.3.connected.trianglepath.dotted", axID: "cloak.localWork.tab.imd")
-                    tabButton(.arkhai, symbol: "server.rack", axID: "cloak.localWork.tab.arkhai")
+                    ForEach(LocalWorkTab.allCases, content: tabButton)
                 }
                 ViewThatFits(in: .horizontal) {
                     tabs.fixedSize()
@@ -104,7 +104,8 @@ private struct LocalWorkTabBar: View {
             Divider()
         }
     }
-    private func tabButton(_ tab: LocalWorkTab, symbol: String, axID: String) -> some View {
+    private func tabButton(_ tab: LocalWorkTab) -> some View {
+        let (symbol, axID) = tab.button
         let active = selection == tab
         return Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection = tab } } label: {
             Label(tab.rawValue, systemImage: symbol).font(.callout.weight(active ? .semibold : .medium)).padding(.horizontal, 12).padding(.vertical, 4.5)
@@ -162,7 +163,7 @@ struct TaskmarketView: View {
         .onReceive(NotificationCenter.default.publisher(for: .cloakTaskmarketProposalQueued)) { _ in Task { await store.syncProfileAndLoad() } }
         .sheet(item: $store.activeSheet) { sheet in
             switch sheet {
-            case .approval(let op): approvalSheet(op); case .inspector(let state): taskInspectorSheet(state); case .postTask: postTaskSheet; case .reviewSubmissions: reviewSubmissionsSheet
+            case .approval(let op): approvalSheet(op); case .inspector(let state): taskInspectorSheet(state); case .reviewSubmissions: reviewSubmissionsSheet
             case .legalConsent: legalConsentSheet; case .tour: TaskmarketTourSheet(store: store); case .sendToPrivate: SendToPrivateWalletSheet(initialSourceKind: .taskmarket); case .recoveryCode(let info): recoveryCodeSheet(info); case .withdraw: withdrawSheet
             }
         }
@@ -364,14 +365,15 @@ struct TaskmarketView: View {
             if !store.actionQueue.isEmpty { actionQueueBox }
             if store.loadingDetail { ProgressView("Opening brief…").controlSize(.small) }
             if let error = store.detailError { InlineNoticeBanner(error, tone: .blocked) }
+            let tasks = store.browseResult?.tasks ?? []
             if store.loadingBrowse { ProgressView("Loading tasks…").controlSize(.small) }
             else if let error = store.browseError {
                 InlineNoticeBanner(text: error, tone: .blocked) { Button("Retry") { Task { await store.browsePublicTasks() } } }
             }
-            else if store.browseTasks.isEmpty && store.snap?.networkGate.allowed == true { Text(browseEmptyText).font(.caption).foregroundStyle(.secondary) }
+            else if tasks.isEmpty && store.snap?.networkGate.allowed == true { Text(browseEmptyText).font(.caption).foregroundStyle(.secondary) }
             else {
-                ForEach(store.browseTasks.prefix(browseLimit)) { richTaskCard($0, rawJSON: store.browseRawById[$0.id]) }
-                if store.browseTasks.count > browseLimit { Button("Show \(TaskmarketHelpers.formatCount(min(50, store.browseTasks.count - browseLimit))) more (\(TaskmarketHelpers.formatCount(store.browseTasks.count - browseLimit)) remaining)") { browseLimit += 50 }.buttonStyle(.cloakPush).controlSize(.small) }
+                ForEach(tasks.prefix(browseLimit)) { richTaskCard($0) }
+                if tasks.count > browseLimit { Button("Show \(TaskmarketHelpers.formatCount(min(50, tasks.count - browseLimit))) more (\(TaskmarketHelpers.formatCount(tasks.count - browseLimit)) remaining)") { browseLimit += 50 }.buttonStyle(.cloakPush).controlSize(.small) }
             }
         }
         Section("Stage Deliverable & Pre-Send Leak Check") {
@@ -725,7 +727,7 @@ struct TaskmarketView: View {
                 } else if store.highlightedTasks.isEmpty {
                     HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading…").font(.caption).foregroundStyle(.secondary) }
                 }
-                ForEach(store.highlightedTasks) { richTaskCard($0, rawJSON: store.highlightedRawById[$0.id]) }
+                ForEach(store.highlightedTasks) { richTaskCard($0) }
             }
         }
     }
@@ -734,12 +736,13 @@ struct TaskmarketView: View {
         Task { await store.searchTasks() }
     }
     private var browseEmptyText: String {
-        guard let f = store.browsedFilter else { return "Search to see open tasks." }
+        guard let f = store.browseResult else { return "Search to see open tasks." }
         let network = TaskmarketNetwork(rawValue: store.activeChainID)?.name ?? "this network"
         return "No open \(f.mode == "claim" ? "claim " : "")tasks on \(network)\(f.query.isEmpty ? "" : " match “\(f.query)”")."
     }
-    private func richTaskCard(_ t: TMRichTaskSummary, rawJSON: String?) -> some View {
-        let rec = t.chainId == store.activeChainID ? store.recommendations[t.id] : nil
+    private func richTaskCard(_ task: TMTaskListing) -> some View {
+        let t = task.summary, rawJSON = task.rawJSON
+        let rec = t.chainId == store.activeChainID ? store.browseResult?.recommendations[t.id] : nil
         return VStack(alignment: .leading, spacing: 6) {
             TMFlowLayout(spacing: 6) {
                 Text(t.displayTitle).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
@@ -1073,59 +1076,6 @@ struct TaskmarketView: View {
         }
         .modalEditingGuard(store.isBusy)
         .onAppear { inspectorChecksLimit = 50 }
-    }
-    private var postTaskSheet: some View {
-        @Bindable var store = store
-        let rewardMicro = TaskmarketHelpers.parseMicro(store.postRewardUSD), durSecs = TaskmarketHelpers.parseDurationSeconds(store.postDurationHours)
-        let hasDraft = !store.postDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let postDisabledReason: String? = store.isBusy ? "Preparing task…"
-            : (!hasDraft ? "Enter a task description first."
-            : (rewardMicro == 0 ? "Enter a reward amount greater than $0."
-            : (durSecs == nil ? "Enter a valid positive duration in hours." : nil)))
-        return ActionSheetChrome(title: "Post a Taskmarket Task", symbol: "paperplane.fill", width: 660, minHeight: 360, height: 480, onDismissRequest: { if !store.isBusy && !hasDraft { store.activeSheet = nil } }) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    sheetErrorBanner
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Description & acceptance criteria").font(.caption2).foregroundStyle(.secondary)
-                        TextEditor(text: $store.postDescription).font(.callout).frame(minHeight: 96, maxHeight: 200)
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
-                            .accessibilityLabel("Task description and acceptance criteria")
-                    }
-                    TMFlowLayout(spacing: 10) {
-                        labeledInput("Reward (\(store.postChain.stableSymbol))", text: $store.postRewardUSD, placeholder: "1.00", width: 110)
-                        labeledInput("Fee Ceiling", text: $store.postFeeUSD, placeholder: "0.05", width: 95)
-                        labeledInput("Duration (hrs)", text: $store.postDurationHours, placeholder: "24", width: 95)
-                    }
-                    LabeledContent("Tags") {
-                        TextField("Tags", text: $store.postTags, prompt: Text("data-cleaning, json-extraction"))
-                            .labelsHidden().textFieldStyle(.roundedBorder)
-                    }
-                    TMFlowLayout(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Chain").font(.caption2).foregroundStyle(.secondary)
-                            Picker("Chain", selection: $store.postChain) { ForEach(TaskmarketNetwork.allCases) { Text($0.displayLabel).tag($0) } }.labelsHidden()
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Mode").font(.caption2).foregroundStyle(.secondary)
-                            Picker("Mode", selection: $store.postMode) { Text("claim").tag("claim"); Text("bounty").tag("bounty") }.labelsHidden()
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Terms").font(.caption2).foregroundStyle(.secondary)
-                            Picker("Terms", selection: $store.postTermsPreset) { ForEach(TaskmarketTermsPreset.allCases) { Text($0.rawValue).tag($0) } }.labelsHidden()
-                        }
-                    }
-                }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } footer: {
-            Button("Cancel") { store.activeSheet = nil }.keyboardShortcut(.cancelAction).disabled(store.isBusy).fixedSize()
-            if store.isBusy { ProgressView().controlSize(.small) }
-            Spacer(minLength: 0)
-            Button("Prepare & Review Approval…") { Task { await store.submitPostTaskDraft() } }
-                .buttonStyle(.cloakProminent).disabled(postDisabledReason != nil).tip(postDisabledReason ?? "Prepare task draft for review and approval.").fixedSize()
-        }
-        .modalEditingGuard(store.isBusy || hasDraft)
-        .accessibilityElement(children: .contain).accessibilityIdentifier("cloak.taskmarket.postTask")
     }
     private var reviewSubmissionsSheet: some View {
         @Bindable var store = store

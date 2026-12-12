@@ -21,20 +21,10 @@ enum PoidhRead: Hashable, Sendable {
         case detail(PoidhBounty)
     }
 
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
-    }
-
     static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
         config.timeoutIntervalForResource = 20
-        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        return publicWorkSession(config)
     }()
 
     @concurrent func fetch(using session: URLSession) async throws -> Response {

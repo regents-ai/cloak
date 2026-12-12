@@ -12,8 +12,6 @@ enum TaskmarketNetwork: UInt64, CaseIterable, Identifiable, Sendable {
     var stableSymbol: String { switch self { case .tempo, .tempoModerato: "OUSD"; case .base, .baseSepolia: "USDC" } }
     static func badge(for chainID: UInt64) -> String { TaskmarketNetwork(rawValue: chainID)?.badgeLabel ?? "Chain \(chainID)" }
 }
-/// The mode and search text of the last completed browse, so an empty list can say what was searched.
-struct TMBrowseFilter: Equatable, Sendable { let mode, query: String }
 struct ExistingCloakBaseWallet: Identifiable, Sendable, Equatable { enum Kind: String, Sendable { case venice, surplus, openGradient }; let id, label, address: String; let kind: Kind }
 enum TaskmarketTermsPreset: String, CaseIterable, Identifiable, Sendable { case standard, fast, flexible; var id: String { rawValue } }
 enum TaskmarketArtifactRole: String, CaseIterable, Identifiable, Sendable { case final, attachment, preview, source; var id: String { rawValue } }
@@ -21,7 +19,6 @@ enum TaskmarketGrantExpiryPreset: String, CaseIterable, Identifiable, Sendable {
 enum TaskmarketSubTab: String, CaseIterable, Identifiable, Sendable {
     case earn = "Earn", request = "Request", agents = "Agents & Activity", settings = "Wallet & Settings"
     var id: String { rawValue }
-    var symbol: String { switch self { case .earn: "sparkles"; case .request: "paperplane"; case .agents: "cpu"; case .settings: "wallet.bifold" } }
 }
 enum PrivateDepositRailChoice: String, CaseIterable, Identifiable, Sendable {
     case privacyPoolsV2 = "ppv2", railgun = "railgun"; var id: Self { self }
@@ -32,8 +29,8 @@ enum PrivateDepositRailChoice: String, CaseIterable, Identifiable, Sendable {
     static var saved: Self { get { UserDefaults.standard.string(forKey: prefKey).flatMap(Self.init(rawValue:)) ?? .privacyPoolsV2 } set { UserDefaults.standard.set(newValue.rawValue, forKey: prefKey) } }
 }
 enum TaskmarketSheet: Identifiable {
-    case approval(TMOp), inspector(TMInspectState), postTask, reviewSubmissions, legalConsent, tour, sendToPrivate, recoveryCode(TMRecoveryCodeInfo), withdraw
-    var id: String { switch self { case .approval(let op): "approval-\(op.opId)"; case .inspector(let st): "inspector-\(st.id)"; case .postTask: "postTask"; case .reviewSubmissions: "reviewSubmissions"; case .legalConsent: "legalConsent"; case .tour: "tour"; case .sendToPrivate: "sendToPrivate"; case .recoveryCode(let info): "recoveryCode-\(info.chainID)-\(info.address)"; case .withdraw: "withdraw" } }
+    case approval(TMOp), inspector(TMInspectState), reviewSubmissions, legalConsent, tour, sendToPrivate, recoveryCode(TMRecoveryCodeInfo), withdraw
+    var id: String { switch self { case .approval(let op): "approval-\(op.opId)"; case .inspector(let st): "inspector-\(st.id)"; case .reviewSubmissions: "reviewSubmissions"; case .legalConsent: "legalConsent"; case .tour: "tour"; case .sendToPrivate: "sendToPrivate"; case .recoveryCode(let info): "recoveryCode-\(info.chainID)-\(info.address)"; case .withdraw: "withdraw" } }
 }
 struct TMRecoveryCodeInfo: Sendable, Equatable { let chainID: UInt64; let address: String; let code: String }
 /// Encodes Cloak's real user `SpendPolicy` into Rust `cloak_core::spend_guard::SpendPolicy`.
@@ -207,6 +204,36 @@ struct TMRichTaskSummary: Codable, Identifiable, Sendable {
     let id: String; let referenceCode, category, mode, status, phase, claimedBy: String?; let title, descriptionPreview: String; let chainId: UInt64?; let tags: [String]; let rewardMicroUsd, netRewardMicroUsd, platformFeeBps, evaluatorFeeBps: UInt64; let netRewardUnknown: Bool?; let estimatedWorkerUsdBonus, estimatedWorkerDreamsBonus: UInt64
     let hasSponsoredRewards: Bool; let submissionCount, pitchCount, auctionBidCount, awardCount: UInt64; let currentAuctionPrice: UInt64?; let submissionWindowOpen: Bool; let expiryRemainingSecs: Int64?; let eligibility: TMEligibility; let settlement: TMSettlement; let briefSafety: TMBriefSafety
 }
+/// Keep each task paired with the original brief used to start work.
+struct TMTaskListing: Identifiable, Sendable {
+    let summary: TMRichTaskSummary
+    let rawJSON: String?
+    var id: String { summary.id }
+
+    static func decode(_ data: Data) throws -> [Self] {
+        struct Page: Decodable { let tasks: [TMRichTaskSummary] }
+        let page = try JSONDecoder().decode(Page.self, from: data)
+        let raw = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["raw"]
+        let wrapper = raw as? [String: Any]
+        let rows = raw as? [[String: Any]] ?? wrapper?["tasks"] as? [[String: Any]]
+            ?? wrapper?["data"] as? [[String: Any]] ?? wrapper?["items"] as? [[String: Any]] ?? []
+        var byID: [String: String] = [:]
+        for row in rows {
+            if let id = (row["id"] ?? row["taskId"] ?? row["task_id"]) as? String,
+               let json = try? JSONSerialization.data(withJSONObject: row, options: [.prettyPrinted, .sortedKeys]) {
+                byID[id] = String(decoding: json, as: UTF8.self)
+            }
+        }
+        return page.tasks.map { Self(summary: $0, rawJSON: byID[$0.id]) }
+    }
+}
+
+struct TMBrowseResult: Sendable {
+    let mode, query: String
+    let tasks: [TMTaskListing]
+    let recommendations: [String: TMModelRec]
+}
+
 struct TMTaskCheckSpec: Codable, Identifiable, Sendable {
     let kind: String; let keys, expectedHeaders: [String]?; let minRows, maxRows: Int?; let minBytes, maxBytes: UInt64?; let command: String?; var id: String { "\(kind)-\(command ?? keys?.joined() ?? expectedHeaders?.joined() ?? "")-\(minRows ?? 0)-\(maxBytes ?? 0)" }
     var summaryLine: String {
@@ -332,9 +359,4 @@ enum TaskmarketHelpers {
         return parts.joined(separator: " · ")
     }
     static func jsonString(_ s: String) -> String { (try? String(data: JSONEncoder().encode(s), encoding: .utf8)) ?? "\"\"" }
-    static func encodePrettyJSON<T: Encodable>(_ value: T) -> String {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return (try? String(data: enc.encode(value), encoding: .utf8)) ?? "{}"
-    }
 }
