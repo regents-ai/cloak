@@ -3,14 +3,40 @@ import CloakChat
 import CloakControl
 import SwiftUI
 
+/// An untouched field inherits the disk value, even when the other field was edited before loading.
+struct LocalMemoryDraft {
+    let id = UUID()
+    var loaded: LocalMemoryStore.Contents?
+    private var editedUser: String?, editedNotes: String?
+
+    init(_ loaded: LocalMemoryStore.Contents? = nil) { self.loaded = loaded }
+    var isDirty: Bool { editedUser != nil || editedNotes != nil }
+    var user: String {
+        get { editedUser ?? loaded?.user ?? "" }
+        set { editedUser = newValue }
+    }
+    var notes: String {
+        get { editedNotes ?? loaded?.memory ?? "" }
+        set { editedNotes = newValue }
+    }
+
+    mutating func save(to store: LocalMemoryStore, syncHermes: Bool) throws {
+        if loaded == nil { loaded = store.load(syncHermes: syncHermes) }
+        let contents = LocalMemoryStore.Contents(user: user, memory: notes)
+        try store.save(contents, syncHermes: syncHermes)
+        self = LocalMemoryDraft(contents)
+    }
+}
+
 /// Opt-in offline context and macOS Personal Data connectors, used only by Local.
 struct LocalAccessPane: View {
     @Bindable var settings: AppSettings
     private let memoryStore = LocalMemoryStore()
 
-    @State private var userMemory = ""; @State private var notesMemory = ""
-    @State private var memoryDirty = false; @State private var memoryStatus: (text: String, tone: Tone)?
+    @State private var memory = LocalMemoryDraft()
+    @State private var memoryStatus: (text: String, tone: Tone)?
     @State private var ragStats = LocalFolderRAGStats.empty; @State private var isReindexingRAG = false
+    @State private var statsRead: Task<Void, Never>?
     @State private var confirmingClearIndex = false
     @State private var hasHermesMemories = false
     @State private var calendarStatus: PersonalDataConnectors.AccessStatus = .notDetermined
@@ -24,7 +50,7 @@ struct LocalAccessPane: View {
                     Label("Only Local chats use what you turn on here. NEAR AI, Private Cloud and Anon Inference never read it.", systemImage: "checkmark.shield.fill")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Open Library…") { AppDelegate.current?.showLocalWorkspace(page: .localAccess) }.controlSize(.small)
+                    Button("Open Library…") { AppDelegate.current?.showLocalWorkspace(page: .library) }.controlSize(.small)
                 }
             }
 
@@ -51,10 +77,10 @@ struct LocalAccessPane: View {
                         Switch("Hermes sync", isOn: $settings.localSyncHermesMemory)
                     }
                     VStack(alignment: .leading, spacing: 10) {
-                        memoryEditor(title: "About You", text: $userMemory, limit: LocalMemoryStore.userLimit, minH: 74, maxH: 110)
-                        memoryEditor(title: "Notes", text: $notesMemory, limit: LocalMemoryStore.memoryLimit, minH: 90, maxH: 140)
+                        memoryEditor(title: "About You", text: $memory.user, limit: LocalMemoryStore.userLimit, minH: 74, maxH: 110)
+                        memoryEditor(title: "Notes", text: $memory.notes, limit: LocalMemoryStore.memoryLimit, minH: 90, maxH: 140)
                         HStack(spacing: 8) {
-                            Button("Save Memory", action: saveMemory).buttonStyle(.cloakProminent).controlSize(.small).disabled(!memoryDirty)
+                            Button("Save Memory", action: saveMemory).buttonStyle(.cloakProminent).controlSize(.small).disabled(!memory.isDirty)
                             if hasHermesMemories { Button("Import Hermes", action: importHermes).controlSize(.small) }
                             Button("Open Folder", action: openMemoryFolder).controlSize(.small)
                             Spacer()
@@ -75,13 +101,13 @@ struct LocalAccessPane: View {
                 HStack {
                     Button("Add Folder…") {
                         pickLocalFolders(title: "Add Folder", message: "Cloak reads text, PDFs and code in this folder on this Mac. Nothing is uploaded.", existing: settings.localApprovedFolders) {
-                            settings.localApprovedFolders = $0; reindexApprovedFolders()
+                            settings.localApprovedFolders = $0
                         }
                     }
                     Spacer()
                     Text("Hidden files and private keys are always skipped.").font(.caption).foregroundStyle(.secondary)
                 }
-                if !settings.localApprovedFolders.isEmpty || ragStats.chunkCount > 0 {
+                if isReindexingRAG || !settings.localApprovedFolders.isEmpty || ragStats.chunkCount > 0 {
                     HStack(spacing: 8) {
                         if isReindexingRAG { StatusPill("Indexing", .working) }
                         else {
@@ -89,7 +115,7 @@ struct LocalAccessPane: View {
                                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         }
                         Spacer()
-                        Button("Re-index", action: reindexApprovedFolders).controlSize(.small).disabled(isReindexingRAG || settings.localApprovedFolders.isEmpty)
+                        Button("Re-index") { updateIndex() }.controlSize(.small).disabled(isReindexingRAG || settings.localApprovedFolders.isEmpty)
                         if ragStats.chunkCount > 0 { Button("Clear Index") { confirmingClearIndex = true }.controlSize(.small).disabled(isReindexingRAG) }
                     }
                 }
@@ -108,11 +134,12 @@ struct LocalAccessPane: View {
                 Text("You can also attach files, photos, audio and video to a Local chat.").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .onAppear { loadMemory(); refreshStatuses(); refreshRAGStats() }
+        .task { await loadMemory() }
+        .onAppear { refreshStatuses(); refreshRAGStats() }
         .onReturn { refreshStatuses(); refreshRAGStats() }
-        .onChange(of: settings.localApprovedFolders) { reindexApprovedFolders() }
+        .onChange(of: settings.localApprovedFolders) { updateIndex() }
         .confirmationDialog("Clear Local Search Index?", isPresented: $confirmingClearIndex) {
-            Button("Clear Index", role: .destructive, action: clearRAGIndex)
+            Button("Clear Index", role: .destructive) { updateIndex(clear: true) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Removes cached search passages from Cloak's local database. Your files stay untouched and can be re-indexed anytime.") }
     }
@@ -123,7 +150,7 @@ struct LocalAccessPane: View {
                 Text(title).font(.caption.weight(.semibold)); Spacer()
                 Text("\(text.wrappedValue.count) / \(limit)").font(.caption.monospacedDigit()).foregroundStyle(text.wrappedValue.count >= limit ? .orange : .secondary)
             }
-            TextEditor(text: Binding(get: { text.wrappedValue }, set: { text.wrappedValue = LocalMemoryStore.clamped($0, limit: limit); memoryDirty = true; memoryStatus = nil }))
+            TextEditor(text: Binding(get: { text.wrappedValue }, set: { text.wrappedValue = LocalMemoryStore.clamped($0, limit: limit); memoryStatus = nil }))
                 .font(.system(.caption, design: .monospaced)).frame(minHeight: minH, maxHeight: maxH).padding(4)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
         }
@@ -145,19 +172,18 @@ struct LocalAccessPane: View {
         }
     }
 
-    private func loadMemory() {
-        let store = memoryStore, syncHermes = settings.localSyncHermesMemory
-        Task {
-            let (loaded, hermes) = await Task.detached(priority: .userInitiated) { (store.load(syncHermes: syncHermes), store.hasHermesMemories) }.value
-            userMemory = loaded.user; notesMemory = loaded.memory; hasHermesMemories = hermes; memoryDirty = false
-        }
+    private func loadMemory() async {
+        let store = memoryStore, syncHermes = settings.localSyncHermesMemory, draft = memory.id
+        let (loaded, hermes) = await Task.detached(priority: .userInitiated) { (store.load(syncHermes: syncHermes), store.hasHermesMemories) }.value
+        if Task.isCancelled { return }
+        hasHermesMemories = hermes
+        if memory.id == draft { memory.loaded = loaded }
     }
 
     private func saveMemory() {
         do {
             KnowledgeSnapshotCoordinator.capture(reason: "Before editing Memory", settings: settings)
-            try memoryStore.save(.init(user: userMemory, memory: notesMemory), syncHermes: settings.localSyncHermesMemory)
-            memoryDirty = false
+            try memory.save(to: memoryStore, syncHermes: settings.localSyncHermesMemory)
             KnowledgeSnapshotCoordinator.capture(reason: "Saved Memory", settings: settings)
             memoryStatus = (settings.localSyncHermesMemory ? "Synced" : "Saved", .ready)
         } catch { memoryStatus = ("Not saved", .attention) }
@@ -167,7 +193,7 @@ struct LocalAccessPane: View {
         do {
             KnowledgeSnapshotCoordinator.capture(reason: "Before importing Hermes Memory", settings: settings)
             if let imported = try memoryStore.importFromHermes() {
-                userMemory = imported.user; notesMemory = imported.memory; memoryDirty = false
+                memory = LocalMemoryDraft(imported)
                 KnowledgeSnapshotCoordinator.capture(reason: "Imported Hermes Memory", settings: settings)
                 memoryStatus = ("Imported", .ready)
             } else { memoryStatus = ("No Hermes files", .off) }
@@ -180,21 +206,29 @@ struct LocalAccessPane: View {
     }
 
     private func refreshRAGStats() {
-        Task { ragStats = await Task.detached(priority: .utility) { LocalFolderRAGIndex.shared.stats() }.value }
-    }
-
-    private func reindexApprovedFolders() {
-        let folders = settings.localApprovedFolders
-        guard !isReindexingRAG else { return }
-        isReindexingRAG = true
-        Task {
-            ragStats = await Task.detached(priority: .utility) { LocalFolderRAGIndex.shared.index(folders: folders) }.value
-            isReindexingRAG = false
+        if isReindexingRAG { return }
+        statsRead?.cancel()
+        statsRead = Task {
+            let stats = await Task.detached(priority: .utility) { LocalFolderRAGIndex.shared.stats() }.value
+            if !Task.isCancelled { ragStats = stats }
         }
     }
 
-    private func clearRAGIndex() {
-        Task { await Task.detached(priority: .utility) { LocalFolderRAGIndex.shared.clear() }.value; ragStats = .empty }
+    private func updateIndex(clear: Bool = false) {
+        guard !isReindexingRAG else { return }
+        statsRead?.cancel()
+        isReindexingRAG = true
+        let folders = settings.localApprovedFolders
+        Task {
+            let stats = await Task.detached(priority: .utility) {
+                let index = LocalFolderRAGIndex.shared
+                if clear { index.clear(); return LocalFolderRAGStats.empty }
+                return index.index(folders: folders)
+            }.value
+            isReindexingRAG = false
+            if settings.localApprovedFolders == folders { ragStats = stats }
+            else { updateIndex() }
+        }
     }
 
     private func permissionBinding(_ keyPath: ReferenceWritableKeyPath<AppSettings, Bool>, request: @escaping @Sendable () async -> Bool, refresh: @escaping @MainActor () -> Void) -> Binding<Bool> {
