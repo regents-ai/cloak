@@ -90,6 +90,8 @@ All notable changes to Cloak are documented in this file.
 
 ## v0.10.7 (Beta) — 2026-12-11
 
+**Taskmarket in Windows and Linux 0.10.7-beta.1.** [Open the brief before starting work](README.md#windows-and-linux-0107-beta1). Starting from a list card can truncate the description and omit checks.
+
 **Known issues in Windows and Linux 0.10.7-beta.1.** Check the pasted settings for each pin before making changes. Imports can replace settings, and Compare sends both requests to the same model. See [backup and recovery steps](README.md#windows-and-linux-0107-beta1).
 
 - **Unified OpenFace & ModelTorrent Model Sharing (`cloak-model-share`, `cloak-share-worker`, `ModelDistributionLifecycle.tla`).** Added opt-in confined P2P model distribution alongside verified HTTPS across both **OpenFace** (Hybrid BitTorrent v1+v2 BEP-52 + BEP-47 `.pad` + Ed25519 witness-verified forkable catalogs) and **ModelTorrent** (`modeltorrent.json` / BitTorrent v1) backed by pinned `librqbit = "=9.1.0"` (`disable-upload`), a dedicated macOS Seatbelt-confined `cloak-share-worker` helper (`Contents/Helpers/cloak-share-worker`), dual-view zero-duplicate storage transactions, TUF trust verification & atomic catalog floors, ComputeArbiter QoS seeding controls, `NetworkTrafficMonitor` P2P telemetry verdicts, CLI/FFI/Tauri/SwiftUI Local Models inspection & sharing surfaces, state-machine hardening (`SM-01`–`SM-14`), and `ModelDistributionLifecycle.tla` (+ 5 planted-bug configs, bringing formal verification to **44 Everystate TLA+ models / 205 configs**).
