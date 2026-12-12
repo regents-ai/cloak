@@ -31,9 +31,9 @@ All notable changes to Cloak are documented in this file.
 - **Secrets & SSH Broker (Windows and Linux).** An old tunnel can no longer overwrite the next attempt’s status. Cloak distinguishes SSH startup from a verified connection. Windows and Linux save edits in order, preserve entries on failed host scans and confirm copying only after the clipboard accepts the prompt.
 - **Cloak Incognito (Windows and Linux).** The app, command help, status output and connected-app errors use the gateway’s new name. The Hermes provider accepts `cloak`, `regents-cloak` and `cloak-incognito`.
 
-## v0.10.10 (Mac Beta) — 2026-12-12
+## v0.10.10 (Mac Stable and Beta) — 2026-12-12
 
-[Mac 0.10.10 Beta (919)](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919) is available as a signed and notarized disk image. On build 878, choose Beta and check for updates. On 0.10.8 or earlier, [install the beta manually once](docs/release.md#updating-cloak-on-macos). Stable remains on 0.10.8 (774). Windows and Linux downloads are unchanged.
+[Mac 0.10.10 (919)](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919) first shipped on Beta. The Stable update uses the same signed and notarized build. On 0.10.8 (774), choose **Check for Updates…** in the Cloak menu in **All modes**. Already on 919? Keep **Beta** selected for [future previews](docs/release.md#updating-cloak-on-macos) or choose **Stable** for public releases. The Homebrew tap stays at 774. Windows and Linux downloads are unchanged.
 
 ### Fixes
 
@@ -46,7 +46,7 @@ All notable changes to Cloak are documented in this file.
 
 ## v0.10.9 (Beta) — 2026-12-12
 
-[Mac 0.10.9 Beta (878)](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878) ships as a signed and notarized disk image. [Install it manually once](docs/release.md#updating-cloak-on-macos) to join Beta from 0.10.8 or earlier. Stable remains at 0.10.8 (774). Windows and Linux updates follow separately.
+[Mac 0.10.9 Beta (878)](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878) introduced the separate Beta feed. At launch, Stable was 0.10.8 (774) and joining Beta from that version required a one-time manual install. See [current Mac update instructions](docs/release.md#updating-cloak-on-macos).
 
 **Known issues in build 878.** Pinning or importing can replace saved settings. Save a recipe for each pin first. Model checks can credit a different model, and a Hugging Face download can finish without a pin. See [Local models on Mac beta 878](README.md#local-models-on-mac-beta-878) for recovery steps.
 
@@ -84,7 +84,7 @@ All notable changes to Cloak are documented in this file.
 - **Download verification (macOS).** Checking the disk image against `SHA256SUMS.txt` no longer produces a formatting warning in `shasum`.
 - **Feedback (macOS).** Draft attachments can total 25 MB. Send allows four images including the screen image, up to 4 MB each and 10 MB total. It sends up to 8,000 characters. Cloak keeps longer drafts and edits made while sending.
 - **Settings (macOS).** Back, Forward and direct links clear Search Settings. In Remote Hosts, SSH offers Copy SSH Command. HTTP and HTTPS hosts offer Test. Each host has its own progress and clears outdated model results. The Incognito menu explains connection problems. Firewall Test clears stale results when inputs change.
-- **Updates (macOS).** Stable and Beta use separate feeds. From 0.10.8 or earlier, install the signed beta first. In All modes, choose [Settings → General → Update Channel → Beta](docs/release.md#updating-cloak-on-macos). Settings shows the build number. If Install on Quit appears, keep Cloak open until the channel check finishes. Reopen Runtime Pack Updates to check a pack download.
+- **Updates (macOS).** Build 878 separated the Stable and Beta feeds and added the build number in Settings. If Install on Quit appears, keep Cloak open until the channel check finishes. Reopen Runtime Pack Updates to check a pack download.
 - **Secrets & SSH Broker (macOS).** An old tunnel can no longer overwrite the next attempt’s status. After Start Tunnel, Cloak reports when SSH starts. The connection remains unverified.
 - **Private Inbox (macOS).** If Memory saved but the Inbox did not update, choose Retry Inbox Update. Cloak updates the Inbox without adding the note again. A separate warning tells you if a snapshot failed.
 - **Job records (macOS).** Mac can save a signed Sealed VM job record with fingerprints of its input and output. If recording fails, the job result stands. To check a saved record offline, run `cloak record verify <file>` with the path to the JSON file.

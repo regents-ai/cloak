@@ -1,10 +1,10 @@
 # Cloak Wallet Security, Recovery & 30-Day zkAPI Limit
 
-**Mac 0.10.10 Beta (919).** Taskmarket checks the returned task ID before preparing a workspace through the CLI. Creating a workspace saves local files. It does not claim the task or authorize a payment.
+**Mac 0.10.10 (919).** Taskmarket checks the returned task ID before preparing a workspace through the CLI. Creating a workspace saves local files. It does not claim the task or authorize a payment.
 
 **Mac 0.10.9 Beta (878).** IMD and POIDH lookups are public reads. Drafting a review in Chat does not authorize any transaction. Arkhai SCM compares quotes locally and cannot reserve capacity.
 
-> **Beta software** — Mac Beta 0.10.10, Mac Stable 0.10.8, Windows and Linux 0.10.7. Cloak is public beta software and has not yet undergone an independent third-party security audit. Treat Cloak wallets as **small working balances only** (e.g., $5–$20), not long-term storage.
+> **Beta software** — Mac Stable and Beta 0.10.10 (919), Homebrew 0.10.8 (774), Windows and Linux 0.10.7-beta.1. Cloak is public beta software and has not yet undergone an independent third-party security audit. Treat Cloak wallets as **small working balances only** (e.g., $5–$20), not long-term storage.
 
 Cloak never requires a Regents account and never holds custody of your keys or funds. Every crypto payment rail in Cloak generates a local key on your device, isolated per rail, and **never synced to iCloud** (or cloud backup).
 

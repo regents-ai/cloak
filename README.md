@@ -13,9 +13,9 @@
 
 ![Regents Cloak](docs/media/cloak-hero.jpg)
 
-> **Published desktop builds**
-> - **macOS Beta** [0.10.10 (919)](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919) preserves settings for verified GGUF reimports and checks Taskmarket IDs. On 0.10.8 or earlier, [install the signed beta once](docs/release.md#updating-cloak-on-macos).
-> - **macOS Stable** [0.10.8-774](https://github.com/regents-ai/cloak/releases/tag/0.10.8-774) is available as a signed, notarized DMG, through Sparkle and via Homebrew.
+> **Desktop releases**
+> - **macOS** [0.10.10 (919)](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919) is the same build for Stable and Beta. It preserves settings for verified GGUF reimports and checks Taskmarket IDs.
+> - **Upgrading from 0.10.8 (774)?** In **All modes**, choose **Check for Updates…** in the Cloak menu. See [Mac update instructions](docs/release.md#updating-cloak-on-macos) for offline installation and future previews.
 > - **Windows 11** [windows-0.10.7-beta.1](https://github.com/regents-ai/cloak/releases/tag/windows-0.10.7-beta.1) includes Setup and MSI installers.
 > - **Linux** [linux-0.10.7-beta.1](https://github.com/regents-ai/cloak/releases/tag/linux-0.10.7-beta.1) includes DEB and RPM packages for x64 and arm64, plus an x64 AppImage.
 > - **Fast-follow releases** keep Windows and Linux close behind each Mac release. Each follows promptly once its own checks pass. Both use GitHub prereleases so the Mac updater keeps its Latest feed. Check your platform’s tag before relying on a feature in [Unreleased](CHANGELOG.md#unreleased).
@@ -25,15 +25,19 @@
 
 ### macOS (Apple Silicon, macOS 26+; macOS 27+ for optional Darkbloom Earn)
 
-**Stable via Homebrew** installs `Cloak.app` and puts the `cloak` CLI on `PATH`.
+**Update Cloak on Mac.** If **Connections** is set to **All modes**, choose **Check for Updates…** in the Cloak menu. Build 774 checks Stable with either channel selected. When offered **0.10.10**, choose **Install Update**, then **Install and Relaunch**. If you already have build 919, you can skip installation.
+
+**Future previews.** In **All modes**, open **Settings → General → Update Channel**. Select **Beta** or leave it selected. Choose **Stable** for public releases. See [how to confirm your build](docs/release.md#updating-cloak-on-macos).
+
+**Homebrew** still installs [0.10.8 (774)](https://github.com/regents-ai/cloak/releases/tag/0.10.8-774) and puts the `cloak` CLI on `PATH`.
 
 ```sh
 brew install --cask regents-ai/tap/regents-cloak
 ```
 
-**Stable via disk image.** Download `Regents-Cloak-0.10.8-774.dmg` (~109 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
+**Disk image for 919.** Get `Regents-Cloak-0.10.10-919.dmg` from the [Mac release](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919). If you use the [Cloak download page](https://regents.sh/cloak/download/mac), confirm the build before installing. Compare the image’s SHA-256 with the [build 919 checksums](https://github.com/regents-ai/cloak/releases/download/0.10.10-919/SHA256SUMS.txt). Quit Cloak, drag **Cloak** into `/Applications`, then open it.
 
-**Beta via disk image.** Download `Regents-Cloak-0.10.10-919.dmg` from [Mac 0.10.10 Beta](https://github.com/regents-ai/cloak/releases/tag/0.10.10-919). Check [the build 919 checksums](https://github.com/regents-ai/cloak/releases/download/0.10.10-919/SHA256SUMS.txt) before installing. Versions through 0.10.8 check only the Stable feed, even with Beta selected. After the manual install, confirm **Settings → General → Update Channel → Beta** in **All modes**. If Beta is already selected, leave it selected.
+**Offline installation.** **Local only** and **Anon only** pause in-app update checks. To keep your connection profile, transfer the disk image and checksum from a connected Mac and verify the image before opening it. **Strict Offline Session** in Local Models is a separate control and does not pause app updates.
 
 **Five SHA-256-pinned on-demand runtime packs** (4 core + Apple-notarized **Zcash Testnet Beta**) download only when needed — with full clickable GitHub source URLs shown inline — and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
 
@@ -45,10 +49,10 @@ brew install --cask regents-ai/tap/regents-cloak
 | **Zcash Shielded Wallet Runtime (`anon_funds_zcash`)** | `Cloak-Runtime-anon-funds-zcash-*.tar.gz` | ~6 MB | Apple-notarized standalone arm64 Rust Zcash worker (`cloak-zcash-wallet`, isolated 24-word ZIP-32 custody, SQLCipher + Orchard/Sapling) downloaded inline over Tor for **Zcash Private Funds (Testnet Beta)** (never bundled inside `Cloak.app`) |
 | **Orbio Incognito Runtime (`orbio_incognito`)** | `Cloak-Runtime-orbio-incognito-*.tar.gz` | ~44 MB | Apple-notarized sandboxed zero-network worker for attested Orbio Incognito E2EE inference (never bundled inside `Cloak.app`; `PROD_EXCLUSION_OK` enforced) |
 
-Match the image to `SHA256SUMS.txt` for your exact release. The example uses Stable 774. For Beta 919, change the filename to `Regents-Cloak-0.10.10-919.dmg`. After installation, compare **Fingerprint** and **Apple Signature** in **Settings → Status & Proofs** with the app binary hash and CDHash in that release’s `checksums.json`.
+Match the image to `SHA256SUMS.txt` for your exact release. The example uses the versioned 919 disk image. After installation, compare **Fingerprint** and **Apple Signature** in **Settings → Status & Proofs** with the app binary hash and CDHash in that release’s `checksums.json`.
 
 ```sh
-dmg="$HOME/Downloads/Regents-Cloak-0.10.8-774.dmg"
+dmg="$HOME/Downloads/Regents-Cloak-0.10.10-919.dmg"
 shasum -a 256 "$dmg"
 codesign --verify --strict --verbose=2 "$dmg"
 codesign -dvv "$dmg"
@@ -166,20 +170,20 @@ curl http://127.0.0.1:8742/v1/chat/completions \
 
 The unreleased [LM Studio add-on](lmstudio-plugin/README.md) routes text chats through Cloak Incognito on the same computer. Replies arrive in one piece. The add-on has been checked with local stand-ins. Use inside LM Studio remains unverified.
 
-## Desktop previews
+## Desktop release notes
 
-[Mac 0.10.9 Beta](CHANGELOG.md#v0109-beta--2026-12-12) separates Beta from Stable. See [update instructions](docs/release.md#updating-cloak-on-macos) for how to join. Windows and Linux follow separately.
+[Mac 0.10.9 Beta](CHANGELOG.md#v0109-beta--2026-12-12) introduced separate update feeds. [Check your channel](docs/release.md#updating-cloak-on-macos) before the next preview. Windows and Linux follow separately.
 
 ### Work
 
-On Mac betas 878 and 919, open **Work** in **All modes**. Taskmarket starts disabled on a fresh installation. Check the status above **Earn** before searching. The Windows and Linux updates are in development.
+On Mac builds 878 and 919, open **Work** in **All modes**. Taskmarket starts disabled on a fresh installation. Check the status above **Earn** before searching. The Windows and Linux updates are in development.
 
 - **Taskmarket → Earn** starts on **All**, including bounties. Find **Highlighted Tasks** above Live Tasks. To open a brief, paste `taskmarket.dev/tasks/<id>` into **Search** and press Return. You can include `https://`. Keep the site name and full task ID. Switch to the task’s network before working on it. Only eligible, open Claim tasks can be claimed.
 - **[Arkhai SCM](INTEGRATIONS.md#arkhai-scm)** compares up to three quotes you enter (4,096 bytes total) for a fixed-term GPU rental. Use the price for the whole VM per hour, total fees and a UTC expiry. My deals keeps a local review. Sell estimates gross revenue. Agents & activity prepares an unsent Local Chat brief. Review any existing text in Chat before sending. Cloak makes no reservation, listing or payment.
 
 **Mac beta 878 can show a missing task as eligible.** If you use the CLI or MCP, inspect the task before creating a workspace. With Taskmarket enabled, run `cloak taskmarket inspect --task-id <id>` using the full ID from the task page. A folder name can omit the last characters. If you installed the disk image in Applications, the bundled command is `/Applications/Cloak.app/Contents/MacOS/cloak`. Stop if `task.id` is missing, `unknown` or different, or if `task.chainId` doesn’t match your network. Reopen the full link in **Earn** before retrying.
 
-**Switching local servers with photos.** Mac betas 878 and 919, Windows 0.10.7-beta.1 and Linux 0.10.7-beta.1 can infer image support from a model’s name. When you send a message, Cloak can include photos from earlier turns in the request to the selected local server. If you want to leave earlier photos behind, start a new chat before sending. Confirm image support in the server before attaching new photos.
+**Switching local servers with photos.** Mac builds 878 and 919, Windows 0.10.7-beta.1 and Linux 0.10.7-beta.1 can infer image support from a model’s name. When you send a message, Cloak can include photos from earlier turns in the request to the selected local server. If you want to leave earlier photos behind, start a new chat before sending. Confirm image support in the server before attaching new photos.
 
 ### Local models on Mac beta 878
 
@@ -191,9 +195,9 @@ In **Import & Pin Local Models (GGUF & MLX)**, take these precautions on build 8
 
 **Check which model answered.** Quick Smoke Check and Extended Bench use the first model in Cloak’s discovery list, which can differ from the pin you clicked. With only one model, Run Comparison on Loopback can send both requests to it under different pin names. Try the same non-sensitive prompt directly in each model’s server, one model at a time. Confirm the model ID in the server before relying on results for Connected Apps or Taskmarket.
 
-### Mac 0.10.10 Beta (919)
+### Mac 0.10.10 (919)
 
-On build 878, choose **Beta** in **Settings → General → Update Channel**, then choose **Check Now**.
+Build 919 first shipped on Beta. [Check your channel after updating from 774 or 878](docs/release.md#updating-cloak-on-macos).
 
 **Taskmarket.** The CLI checks the full task ID on `inspect` and `workspace`. The `cloak_tm_get_task` tool, highlighted tasks and pasted links also reject a missing or different ID. In the app, check the task ID and network before starting work. If a lookup fails, copy the full ID from the task page before retrying.
 
@@ -226,7 +230,7 @@ For model settings, open **Local → Models → Import & Pin GGUF Models**.
 
 ### Mac providers
 
-These additional Work providers are available only in the Mac beta. Public reads require **All modes**.
+These additional Work providers are available on Mac builds 878 and 919. Public reads require **All modes**.
 
 - **[Antseed](INTEGRATIONS.md#antseed)** lets you browse Network without installing the Antseed command-line tool. Pin up to three offers and compare prices for the same workload. Switch Work providers and return to your comparison. When you return to **Use**, Cloak rechecks the selected route. **Cancel** stops waiting for a reply. A sent request may still incur charges. Colony requires a separate pool worker and a pool you choose. **Get Report** signs a separate request for pool estimates.
 - **[POIDH](INTEGRATIONS.md#poidh)** lets you pin a proof bounty and compare it with another across Ethereum, Base and Arbitrum. If Chat is closed, open it and return to your review. Choose **Open unsent brief in Chat** to prepare a checklist request. Cloak submits no proof.
@@ -240,12 +244,12 @@ These additional Work providers are available only in the Mac beta. Public reads
 
 ### Desktop changes
 
-These notes cover the Mac beta and upcoming Windows and Linux updates. For the versions available today, see [GitHub Releases](https://github.com/regents-ai/cloak/releases).
+These notes cover Mac 0.10.10 and upcoming Windows and Linux updates. For the versions available today, see [GitHub Releases](https://github.com/regents-ai/cloak/releases).
 
 - **OpenFace** shows the exact revision and files before downloading on all three platforms. HTTPS is the default. Optional peer transfers require the sharing helper on Mac and Linux. On Mac, check the name and full bundle ID before confirming an upload. Linux sharing requires Landlock ABI 4 or later. Windows uses HTTPS. See [model sharing requirements](INTEGRATIONS.md#openface-modeltorrent--librqbit-unified-model-sharing).
 - **Local Models** keeps the saved list available if Refresh List fails. Check Updates groups publisher changes by model. If a publisher omits file hashes, Cloak says the check is incomplete. On Mac, Verify checks your files against the version in Cloak. Repair keeps your installed copy until every replacement file passes. You can cancel or retry a failed repair.
 - **Mac Local Access** opens Library for folder search. If you type while Memory loads or restore a checkpoint with unsaved edits, review your draft before choosing Save Memory. Time Machine can back up these files.
-- **Phala** accepts your own key. In the Mac beta, open **Cloud → Phala** in All modes. **Check** verifies the gateway and its public code. It cannot verify the model. Cloak checks the gateway proof and signed reply receipt. A failed receipt check hides the reply even if the provider has already charged for it. Paid exchanges remain unverified. [Phala integration](INTEGRATIONS.md#phala-private-ai-gateway)
+- **Phala** accepts your own key. On Mac 0.10.10, open **Cloud → Phala** in All modes. **Check** verifies the gateway and its public code. It cannot verify the model. Cloak checks the gateway proof and signed reply receipt. A failed receipt check hides the reply even if the provider has already charged for it. Paid exchanges remain unverified. [Phala integration](INTEGRATIONS.md#phala-private-ai-gateway)
 - **Updates** on Windows show your saved check preference. On Linux, Settings and the tray point to manual update instructions. On Mac, changing channels clears the previous result and checks the new channel. If a restart is queued, keep Cloak open until the channel change finishes.
 
 ## Build from source

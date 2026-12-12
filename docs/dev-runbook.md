@@ -1,8 +1,10 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
-On Mac 0.10.10 Beta (919), check that an incomplete Taskmarket ID fails before creating files. Retry with the full ID in a disposable workspace. See [update channels](release.md#updating-cloak-on-macos). Keep the Windows and Linux package versions independent.
+On Mac 0.10.10 (919), check that an incomplete Taskmarket ID fails before creating files. Retry with the full ID in a disposable workspace. See [update channels](release.md#updating-cloak-on-macos). Keep the Windows and Linux package versions independent.
 
-This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (Mac Beta `0.10.10-919`, Mac Stable `0.10.8-774`, `0.10.7 Beta` on Windows and Linux Tauri v2).
+This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (Mac Stable and Beta `0.10.10-919`, Homebrew `0.10.8-774`, `0.10.7-beta.1` on Windows and Linux Tauri v2).
+
+For the Mac Stable offer, choose **Check for Updates…** on build 774 in **All modes** with each saved channel. Confirm that relaunch opens **0.10.10 (919)** and retains the chosen channel. On 919, neither feed should offer the same build again. Check the separate Beta feed and the unchanged Homebrew cask independently.
 
 - Product overview & user guide: [README.md](../README.md)
 - Desktop architecture map: [docs/tech-stack.md](tech-stack.md)

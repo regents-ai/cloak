@@ -1,6 +1,6 @@
 # Regents Cloak Formal State-Machine & Policy Checks (`Everystate` + `OpenShell Z3`)
 
-**Mac 0.10.10 Beta (919).** The model suite is unchanged. Check Taskmarket lookup recovery and model reimport separately in the app. A passing suite does not establish that a packaged app has been notarized or offered through the correct update feed.
+**Mac 0.10.10 (919).** The model suite is unchanged. Check Taskmarket lookup recovery and model reimport separately in the app. A passing suite does not establish that a packaged app has been notarized or offered through the correct update feed.
 
 Bounded TLA+ specifications (safety invariants and temporal liveness properties) and
 JSONL trace-conformance fixtures for Regents Cloak’s money, key, privacy, isolation,
@@ -8,7 +8,7 @@ and filesystem state machines, checked with
 [Everystate](https://github.com/mattzcarey/everystate) (`everystate@0.4.4`, MIT, native Rust, zero JVM),
 paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 
-> **Scope (`spec A19`, 2026-12-11)** — The published betas are Mac 0.10.8 and Windows and Linux 0.10.7.
+> **Scope (`spec A19`, 2026-12-11)** — The release snapshot covered Mac 0.10.8 and Windows and Linux 0.10.7. See [current desktop releases](../README.md#install).
 > Bounded TLA+ model checking, Lean 4 protocol models, and Z3 SMT policy checks
 > verify the stated safety invariants and temporal liveness properties inside each
 > specification’s stated bounds and check recorded traces against those models. They are
