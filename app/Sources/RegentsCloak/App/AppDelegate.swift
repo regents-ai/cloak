@@ -21,7 +21,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let downloads: [ModelDownload] = Launch.manifest.answerModels.map { model in
         let item = ModelDownload(model: model, manifest: Launch.manifest, layout: Launch.layout)
         item.policyProvider = { (AppSettings.standard.securityProfile.rawValue, AppSettings.standard.offlineSessionEnforced) }
-        if model.engine == .vmlx { item.onWillStart = { Launch.supervisor.runtimePacks.startDownload(.vmlx) } }
+        if model.engine == .vmlx {
+            item.onTransferStarted = {
+                if AppSettings.standard.securityProfile != .localOnly { Launch.supervisor.runtimePacks.startDownload(.vmlx) }
+            }
+        }
         return item
     }
     let adapterDownloads: [String: ModelDownload] = {

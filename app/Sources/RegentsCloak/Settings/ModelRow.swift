@@ -29,6 +29,13 @@ struct PublisherChange: Sendable {
     }
 }
 
+extension ModelDownload {
+    var needsMLXEngine: Bool {
+        model.engine == .vmlx && Launch.supervisor.manifest.pack(.vmlx) != nil &&
+            !Launch.supervisor.runtimePacks.state(for: .vmlx).isReady
+    }
+}
+
 struct ModelRow: View {
     let download: ModelDownload
     let chosen: Bool
@@ -183,8 +190,7 @@ struct ModelRow: View {
 
     private var chatRequirement: String? {
         if !download.fits || !selectable { return nil }
-        if download.model.engine == .vmlx, Launch.supervisor.manifest.pack(.vmlx) != nil,
-           !Launch.supervisor.runtimePacks.state(for: .vmlx).isReady {
+        if download.needsMLXEngine {
             return "Finish installing the Apple Silicon MLX engine above to chat."
         }
         if AppSettings.standard.unfilteredLocal, let adapter = download.model.unfilteredLora,
