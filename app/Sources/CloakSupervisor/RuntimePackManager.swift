@@ -11,7 +11,7 @@ private final class LoopbackUnixRelay: Sendable {
     let port: UInt16; private let listener: NWListener
     private static let queue = DispatchQueue(label: "sh.regents.cloak.runtime-pack.tor-bridge")
     private init(port: UInt16, listener: NWListener) { self.port = port; self.listener = listener }
-    static func startAsync(unixSocketPath: String) async throws(Failure) -> LoopbackUnixRelay {
+    private static func makeListener(unixSocketPath: String) throws(Failure) -> NWListener {
         guard FileManager.default.fileExists(atPath: unixSocketPath) else { throw Failure(.partMissing, "Tor SOCKS5 socket unavailable; refusing clearnet runtime pack download.") }
         let params = NWParameters.tcp; params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener: NWListener; do { listener = try NWListener(using: params) } catch { throw Failure(.partMissing, "Could not bind Tor loopback bridge.") }
@@ -24,6 +24,10 @@ private final class LoopbackUnixRelay: Sendable {
             }
             upstream.start(queue: Self.queue)
         }
+        return listener
+    }
+    static func startAsync(unixSocketPath: String) async throws(Failure) -> LoopbackUnixRelay {
+        let listener = try makeListener(unixSocketPath: unixSocketPath)
         let port: UInt16? = await withCheckedContinuation { cont in
             let resumed = OSAllocatedUnfairLock(initialState: false)
             let finish: @Sendable (UInt16?) -> Void = { value in
@@ -45,18 +49,7 @@ private final class LoopbackUnixRelay: Sendable {
         return LoopbackUnixRelay(port: port, listener: listener)
     }
     init(unixSocketPath: String) throws(Failure) {
-        guard FileManager.default.fileExists(atPath: unixSocketPath) else { throw Failure(.partMissing, "Tor SOCKS5 socket unavailable; refusing clearnet runtime pack download.") }
-        let params = NWParameters.tcp; params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        let listener: NWListener; do { listener = try NWListener(using: params) } catch { throw Failure(.partMissing, "Could not bind Tor loopback bridge.") }
-        listener.newConnectionHandler = { client in
-            client.start(queue: Self.queue)
-            let upstream = NWConnection(to: .unix(path: unixSocketPath), using: .tcp)
-            upstream.stateUpdateHandler = { state in
-                if case .ready = state { upstream.stateUpdateHandler = nil; Self.pump(client, upstream); Self.pump(upstream, client) }
-                else if case .failed = state { client.cancel(); upstream.cancel() }
-            }
-            upstream.start(queue: Self.queue)
-        }
+        let listener = try Self.makeListener(unixSocketPath: unixSocketPath)
         let sem = DispatchSemaphore(value: 0), portBox = OSAllocatedUnfairLock<UInt16?>(initialState: nil)
         listener.stateUpdateHandler = { state in
             switch state {
@@ -89,9 +82,8 @@ public final class RuntimePackManager {
     public let manifest: Manifest; public let layout: Layout
     public private(set) var states: [Manifest.RuntimePackID: PackState] = [:]
     @ObservationIgnored public var fundsTransportProvider: (@MainActor @Sendable (Manifest.RuntimePackID) async throws -> PackDownloadTransport)?
-    @ObservationIgnored private var inflight: [Manifest.RuntimePackID: Task<Void, any Error>] = [:]
-    @ObservationIgnored private var inflightTokens: [Manifest.RuntimePackID: UUID] = [:]
-    @ObservationIgnored private var priorStates: [Manifest.RuntimePackID: PackState] = [:]
+    @ObservationIgnored private var inflight: [Manifest.RuntimePackID: (task: Task<Void, any Error>, prior: PackState)] = [:]
+    @ObservationIgnored private var versions: [Manifest.RuntimePackID: UUID] = [:]
     @ObservationIgnored private let session: URLSession; @ObservationIgnored private let injectedSession: Bool
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "runtime-packs")
     public init(manifest: Manifest, layout: Layout, session: URLSession? = nil, fundsTransportProvider: (@MainActor @Sendable (Manifest.RuntimePackID) async throws -> PackDownloadTransport)? = nil) {
@@ -121,18 +113,12 @@ public final class RuntimePackManager {
         }
     }
     public nonisolated static func makeSessionAsync(for transport: PackDownloadTransport, protocolClasses: [AnyClass]? = nil) async throws(Failure) -> (session: URLSession, cleanup: @Sendable () -> Void) {
-        let cfg = URLSessionConfiguration.ephemeral; cfg.waitsForConnectivity = false; cfg.timeoutIntervalForRequest = 45; cfg.timeoutIntervalForResource = 3600
-        if let protocolClasses { cfg.protocolClasses = protocolClasses }
-        switch transport {
-        case .offline: throw Failure(.partMissing, "Local only blocks runtime pack downloads. Saved data remains available offline.")
-        case .torRequiredUnavailable(let reason): throw Failure(.partMissing, reason)
-        case .torSocks5, .torHTTPConnectProxy: cfg.connectionProxyDictionary = proxyDictionary(for: transport); let s = URLSession(configuration: cfg); return (s, { s.finishTasksAndInvalidate() })
-        case .torUnixSocket(let path):
+        if case .torUnixSocket(let path) = transport {
             let relay = try await LoopbackUnixRelay.startAsync(unixSocketPath: path)
-            cfg.connectionProxyDictionary = proxyDictionary(for: .torSocks5(host: "127.0.0.1", port: relay.port))
-            let s = URLSession(configuration: cfg); return (s, { s.finishTasksAndInvalidate(); relay.stop() })
-        case .direct: let s = URLSession(configuration: cfg); return (s, { s.finishTasksAndInvalidate() })
+            let built = try makeSession(for: .torSocks5(host: "127.0.0.1", port: relay.port), protocolClasses: protocolClasses)
+            return (built.session, { built.cleanup(); relay.stop() })
         }
+        return try makeSession(for: transport, protocolClasses: protocolClasses)
     }
     public func state(for id: Manifest.RuntimePackID) -> PackState { states[id] ?? computeLocalState(for: id) }
     public var activeDownload: (pack: Manifest.RuntimePack, state: PackState)? {
@@ -145,36 +131,44 @@ public final class RuntimePackManager {
     }
     public func refreshAsync() { Task { [weak self] in await self?.refreshVerified() } }
     func refreshVerified() async {
-        let packs = manifest.runtimePacks, manifest = self.manifest, layout = self.layout
-        let computed = await Task.detached(priority: .utility) {
-            var out: [Manifest.RuntimePackID: PackState] = [:]
-            for pack in packs {
-                var st = Self.inspectLocalState(pack: pack, manifest: manifest, layout: layout)
-                if case .installed(let bytes) = st, !(await Self.allPinsVerified(pack.parts.compactMap { manifest.pin(for: $0) }, layout: layout)) { st = .stalePin(bytesOnDisk: bytes) }
-                out[pack.id] = st
-            }
-            return out
-        }.value
-        for (id, st) in computed where self.inflight[id] == nil {
-            if case .failed = self.states[id], !st.isReady { continue }
-            self.states[id] = st
+        for pack in manifest.runtimePacks where states[pack.id]?.isBusy != true {
+            let id = pack.id, version = versions[id]
+            let st = await Task.detached(priority: .utility) { [manifest, layout] in
+                let local = Self.inspectLocalState(pack: pack, manifest: manifest, layout: layout)
+                if case .installed(let bytes) = local, !(await Self.allPinsVerified(pack.parts.compactMap { manifest.pin(for: $0) }, layout: layout)) { return PackState.stalePin(bytesOnDisk: bytes) }
+                return local
+            }.value
+            if version != versions[id] { continue }
+            if case .failed = states[id], !st.isReady { continue }
+            states[id] = st
         }
     }
-    public func startDownload(_ id: Manifest.RuntimePackID, transport: PackDownloadTransport? = nil) { guard !state(for: id).isReady, inflight[id] == nil else { return }; _ = launchInstallTask(for: id, explicitTransport: transport) }
+    public func startDownload(_ id: Manifest.RuntimePackID, transport: PackDownloadTransport? = nil) {
+        if let pack = manifest.pack(id), !state(for: id).isReady, !state(for: id).isBusy { _ = launchInstallTask(pack, explicitTransport: transport) }
+    }
     public func ensureInstalled(_ id: Manifest.RuntimePackID, transport: PackDownloadTransport? = nil) async throws(Failure) {
-        let pins = pinsForPack(id); if !pins.isEmpty, await Self.allPinsVerified(pins, layout: layout) { states[id] = computeLocalState(for: id); return }
-        guard manifest.pack(id) != nil else { throw Failure(.partMissing, "\(id.rawValue): runtime pack is not configured in manifest and its files are missing") }
-        let task = inflight[id] ?? launchInstallTask(for: id, explicitTransport: transport)
+        let pins = pinsForPack(id), version = versions[id]
+        let verified = !pins.isEmpty && states[id]?.isBusy != true ? await Self.allPinsVerified(pins, layout: layout) : false
+        let task: Task<Void, any Error>
+        if let active = inflight[id]?.task, !active.isCancelled { task = active }
+        else if Task.isCancelled || version != versions[id] { throw Failure(.partMissing, "\(id.rawValue): runtime check interrupted. Try again.") }
+        else if verified { states[id] = computeLocalState(for: id); return }
+        else if let pack = manifest.pack(id) { task = launchInstallTask(pack, explicitTransport: transport) }
+        else { throw Failure(.partMissing, "\(id.rawValue): runtime pack is not configured in manifest and its files are missing") }
         do { try await task.value } catch let f as Failure { throw f } catch is CancellationError { throw Failure(.partMissing, "\(id.rawValue): runtime download cancelled") } catch { throw Failure(.partMissing, "\(id.rawValue): \(error.localizedDescription)") }
     }
     public func cancel(_ id: Manifest.RuntimePackID) {
-        inflight[id]?.cancel(); inflight[id] = nil; inflightTokens[id] = nil; try? FileManager.default.removeItem(at: partialArchiveURL(for: id))
-        let prior = priorStates.removeValue(forKey: id), local = computeLocalState(for: id)
-        if case .stalePin = prior, case .installed = local { states[id] = prior; refreshAsync() } else { states[id] = local }
+        if let active = inflight[id], !active.task.isCancelled {
+            active.task.cancel()
+            states[id] = active.prior
+        }
     }
     public func remove(_ id: Manifest.RuntimePackID) {
-        priorStates[id] = nil; cancel(id); guard let pack = manifest.pack(id) else { return }
-        let pins = pack.parts.compactMap { manifest.pin(for: $0) }; guard !pins.allSatisfy({ layout.isBundled($0) }) else { return }
+        cancel(id)
+        versions[id] = UUID()
+        try? FileManager.default.removeItem(at: partialArchiveURL(for: id))
+        let pins = pinsForPack(id)
+        guard manifest.pack(id) != nil, !pins.allSatisfy({ layout.isBundled($0) }) else { return }
         if id.isDirectoryPack { try? FileManager.default.removeItem(at: layout.runtimePacksRoot.appending(path: id.rawValue)) } else { for pin in pins { try? FileManager.default.removeItem(at: layout.installedRuntimeURL(pin)) } }
         if id == .vmlx { try? FileManager.default.removeItem(at: layout.vmlxWorker); try? FileManager.default.removeItem(at: layout.vmlxMetallib.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()) }
         states[id] = computeLocalState(for: id); logger.notice("removed on-demand runtime pack \(id.rawValue, privacy: .public)")
@@ -202,16 +196,22 @@ public final class RuntimePackManager {
         var sum: Int64 = 0; for case let url as URL in it { if let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), v.isRegularFile == true { sum += Int64(v.fileSize ?? 0) } }; return sum
     }
     private func partialArchiveURL(for id: Manifest.RuntimePackID) -> URL { layout.runtimes.appending(path: ".\(id.rawValue).tar.gz.part") }
-    private func launchInstallTask(for id: Manifest.RuntimePackID, explicitTransport: PackDownloadTransport?) -> Task<Void, any Error> {
-        let token = UUID(), prior = states[id]; priorStates[id] = prior; inflightTokens[id] = token
-        let task = Task<Void, any Error> { [weak self] in
-            guard let self else { return }
-            defer { if self.inflightTokens[id] == token { self.inflight[id] = nil; self.inflightTokens[id] = nil; self.priorStates[id] = nil } }
-            guard let pack = self.manifest.pack(id) else { throw Failure(.partMissing, "\(id.rawValue): missing pack descriptor") }
-            let pins = pack.parts.compactMap { self.manifest.pin(for: $0) }; guard pins.count == pack.parts.count else { throw Failure(.partMissing, "\(id.rawValue): manifest missing one or more part pins") }
-            let partURL = self.partialArchiveURL(for: id); self.states[id] = .downloading(bytesDone: 0, totalBytes: Int64(pack.archiveSize))
-            self.logger.notice("downloading runtime pack \(id.rawValue, privacy: .public) (\(pack.archiveSize) bytes)")
+    private func launchInstallTask(_ pack: Manifest.RuntimePack, explicitTransport: PackDownloadTransport?) -> Task<Void, any Error> {
+        let id = pack.id, token = UUID(), previous = inflight[id]?.task, partURL = partialArchiveURL(for: id)
+        let pins = pinsForPack(id), prior: PackState
+        if case .installed(let bytes) = states[id] { prior = .stalePin(bytesOnDisk: bytes) } else { prior = state(for: id) }
+        versions[id] = token
+        states[id] = .downloading(bytesDone: 0, totalBytes: Int64(pack.archiveSize))
+        let task = Task<Void, any Error> { [self] in
+            // A cancelled writer must release the shared partial archive before retry.
+            _ = await previous?.result
+            defer {
+                if Task.isCancelled { try? FileManager.default.removeItem(at: partURL) }
+                if versions[id] == token { inflight[id] = nil }
+            }
             do {
+                try Task.checkCancellation()
+                guard pins.count == pack.parts.count else { throw Failure(.partMissing, "\(id.rawValue): manifest missing one or more part pins") }
                 let resolvedTransport: PackDownloadTransport?
                 if let explicitTransport { resolvedTransport = explicitTransport }
                 else if id.isFundsPack, let provider = self.fundsTransportProvider { resolvedTransport = try await provider(id) }
@@ -220,30 +220,32 @@ public final class RuntimePackManager {
                 let dlSession: URLSession; let cleanup: @Sendable () -> Void
                 if let resolvedTransport { let built = try await Self.makeSessionAsync(for: resolvedTransport, protocolClasses: self.injectedSession ? self.session.configuration.protocolClasses : nil); dlSession = built.session; cleanup = built.cleanup } else { dlSession = self.session; cleanup = {} }
                 defer { cleanup() }
+                try Task.checkCancellation()
                 try await Self.downloadAndVerifyArchive(pack: pack, partURL: partURL, session: dlSession) { [weak self] done, total in
-                    Task { @MainActor in guard let self, self.inflightTokens[id] == token, case .downloading = self.states[id] else { return }; self.states[id] = .downloading(bytesDone: done, totalBytes: total) }
+                    Task { @MainActor in guard let self, self.versions[id] == token, case .downloading(let current, _) = self.states[id], done >= current else { return }; self.states[id] = .downloading(bytesDone: done, totalBytes: total) }
                 }
-                try Task.checkCancellation(); guard self.inflightTokens[id] == token else { throw CancellationError() }
-                self.states[id] = .extracting
-                let installedBytes = try await Self.extractAndInstall(pack: pack, pins: pins, archiveURL: partURL, layout: self.layout)
-                try Task.checkCancellation(); guard self.inflightTokens[id] == token else { throw CancellationError() }
-                try? FileManager.default.removeItem(at: partURL); self.states[id] = .installed(bytesOnDisk: installedBytes)
-                self.logger.notice("installed verified runtime pack \(id.rawValue, privacy: .public) (\(installedBytes) bytes)")
-            } catch is CancellationError {
-                if self.inflightTokens[id] == token {
-                    let local = self.computeLocalState(for: id)
-                    if case .stalePin = prior, case .installed = local { self.states[id] = prior; self.refreshAsync() } else { self.states[id] = local }
-                }
-                throw CancellationError()
-            } catch let failure as Failure {
-                if self.inflightTokens[id] == token { self.states[id] = .failed(failure.detail) }
-                self.logger.error("runtime pack \(id.rawValue, privacy: .public) failed: \(failure.detail, privacy: .public)"); throw failure
+                try Task.checkCancellation()
+                states[id] = .extracting
+                let staging = layout.runtimes.appending(path: ".staging-\(token)")
+                var keepBackup = false
+                defer { if !keepBackup { Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: staging) } } }
+                let bytes = try await Self.extract(pack: pack, pins: pins, archiveURL: partURL, staging: staging)
+                // No suspension between the last cancellable point, publication and Installed.
+                try Task.checkCancellation()
+                try publish(pack, pins: pins, staging: staging, keepBackup: &keepBackup)
+                states[id] = .installed(bytesOnDisk: bytes)
+                try? FileManager.default.removeItem(at: partURL)
+                logger.notice("installed verified runtime pack \(id.rawValue, privacy: .public) (\(bytes) bytes)")
             } catch {
-                let msg = error.localizedDescription; if self.inflightTokens[id] == token { self.states[id] = .failed(msg) }
-                self.logger.error("runtime pack \(id.rawValue, privacy: .public) failed: \(msg, privacy: .public)"); throw Failure(.partMissing, "\(id.rawValue): \(msg)")
+                try Task.checkCancellation()
+                let failure = error as? Failure ?? Failure(.partMissing, "\(id.rawValue): \(error.localizedDescription)")
+                states[id] = .failed(failure.detail)
+                logger.error("runtime pack \(id.rawValue, privacy: .public) failed: \(failure.detail, privacy: .public)")
+                throw failure
             }
         }
-        inflight[id] = task; return task
+        inflight[id] = (task, prior)
+        return task
     }
     @concurrent private static func allPinsVerified(_ pins: [Manifest.Pin], layout: Layout) async -> Bool {
         for pin in pins { guard (try? await Checks.sha256(layout.url(pin))) == pin.sha256 else { return false } }; return true
@@ -273,35 +275,39 @@ public final class RuntimePackManager {
         let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         guard written == total, digest == pack.archiveSHA256 else { try? fm.removeItem(at: partURL); throw Failure(.partChanged, "\(pack.id.rawValue): archive verification failed (expected \(pack.archiveSize) bytes / \(pack.archiveSHA256.prefix(12)), got \(written) bytes / \(digest.prefix(12)))") }
     }
-    @concurrent private static func extractAndInstall(pack: Manifest.RuntimePack, pins: [Manifest.Pin], archiveURL: URL, layout: Layout) async throws -> Int64 {
+    @concurrent private static func extract(pack: Manifest.RuntimePack, pins: [Manifest.Pin], archiveURL: URL, staging: URL) async throws -> Int64 {
         let fm = FileManager.default
         for line in try runTar(["-tvzf", archiveURL.path]).split(separator: "\n") { guard let ch = line.first else { continue }; guard ch == "-" || ch == "d" else { throw Failure(.partChanged, "\(pack.id.rawValue): archive contains disallowed non-regular entry: \(line)") } }
         for entry in try runTar(["-tzf", archiveURL.path]).split(separator: "\n") { if entry.hasPrefix("/") || entry.split(separator: "/").contains("..") { throw Failure(.partChanged, "\(pack.id.rawValue): archive contains unsafe path: \(entry)") } }
-        let staging = layout.runtimes.appending(path: ".staging-\(UUID().uuidString)"); try fm.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); defer { try? fm.removeItem(at: staging) }
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         _ = try runTar(["-xzf", archiveURL.path, "-C", staging.path, "--no-same-owner", "--no-same-permissions"])
         var totalBytes: Int64 = 0
         for pin in pins {
             let staged = staging.appending(path: pin.path), attrs = try fm.attributesOfItem(atPath: staged.path)
             guard attrs[.type] as? FileAttributeType == .typeRegular else { throw Failure(.partChanged, "\(pin.part.rawValue): extracted entry is not a regular file") }
             let digest = try await Checks.sha256(staged); guard digest == pin.sha256 else { throw Failure(.partChanged, "\(pin.part.rawValue): extracted sha256 \(digest) differs from pinned \(pin.sha256)") }
+            try fm.setAttributes([.posixPermissions: pin.part.installPermissions], ofItemAtPath: staged.path)
             totalBytes += (attrs[.size] as? NSNumber)?.int64Value ?? 0
         }
-        if pack.id.isDirectoryPack {
-            for pin in pins { try fm.setAttributes([.posixPermissions: pin.part.installPermissions], ofItemAtPath: staging.appending(path: pin.path).path) }
-            let srcDir = staging.appending(path: pack.id.rawValue), dstDir = layout.runtimePacksRoot.appending(path: pack.id.rawValue); try fm.createDirectory(at: layout.runtimePacksRoot, withIntermediateDirectories: true)
-            let tmpDir = layout.runtimePacksRoot.appending(path: ".\(pack.id.rawValue)-\(UUID().uuidString).new"), oldDir = layout.runtimePacksRoot.appending(path: ".\(pack.id.rawValue)-\(UUID().uuidString).old")
-            try fm.moveItem(at: srcDir, to: tmpDir); let hadExisting = fm.fileExists(atPath: dstDir.path)
-            if hadExisting, rename(dstDir.path, oldDir.path) != 0 { let err = errno; try? fm.removeItem(at: tmpDir); throw Failure(.partMissing, "\(pack.id.rawValue): backup rename failed (errno \(err))") }
-            if rename(tmpDir.path, dstDir.path) != 0 { let err = errno; if hadExisting { _ = rename(oldDir.path, dstDir.path) }; try? fm.removeItem(at: tmpDir); throw Failure(.partMissing, "\(pack.id.rawValue): atomic directory install failed (errno \(err))") }
-            if hadExisting { try? fm.removeItem(at: oldDir) }; return max(totalBytes, directoryBytes(dstDir))
+        return pack.id.isDirectoryPack ? max(totalBytes, directoryBytes(staging.appending(path: pack.id.rawValue))) : totalBytes
+    }
+    private func publish(_ pack: Manifest.RuntimePack, pins: [Manifest.Pin], staging: URL, keepBackup: inout Bool) throws {
+        let fm = FileManager.default
+        let files = pack.id.isDirectoryPack ? [(staging.appending(path: pack.id.rawValue), layout.runtimePacksRoot.appending(path: pack.id.rawValue))]
+            : pins.map { (staging.appending(path: $0.path), layout.installedRuntimeURL($0)) }
+        var changes: [(URL, URL, UInt32)] = []
+        for (_, dst) in files { try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        for (src, dst) in files {
+            var directory = ObjCBool(false)
+            let mode = UInt32(fm.fileExists(atPath: dst.path, isDirectory: &directory) && directory.boolValue == pack.id.isDirectoryPack ? RENAME_SWAP : RENAME_EXCL)
+            if renamex_np(src.path, dst.path, mode) != 0 {
+                let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                for (old, live, mode) in changes.reversed() where renamex_np(live.path, old.path, mode) != 0 { keepBackup = true }
+                if keepBackup { throw Failure(.partMissing, "Couldn’t restore the previous runtime. Backup kept in \(staging.lastPathComponent).") }
+                throw error
+            }
+            changes.append((src, dst, mode))
         }
-        for pin in pins {
-            let staged = staging.appending(path: pin.path), dst = layout.installedRuntimeURL(pin), parent = dst.deletingLastPathComponent()
-            try fm.createDirectory(at: parent, withIntermediateDirectories: true); try fm.setAttributes([.posixPermissions: pin.part.installPermissions], ofItemAtPath: staged.path)
-            let tmp = parent.appending(path: ".\(UUID().uuidString).install"); try fm.moveItem(at: staged, to: tmp)
-            if rename(tmp.path, dst.path) != 0 { let err = errno; try? fm.removeItem(at: tmp); throw Failure(.partMissing, "\(pin.part.rawValue): atomic install failed (errno \(err))") }
-        }
-        return totalBytes
     }
     private nonisolated static func runTar(_ arguments: [String]) throws -> String {
         let p = Process(), out = Pipe(), err = Pipe()
