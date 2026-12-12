@@ -192,10 +192,13 @@ In **Import & Pin Local Models (GGUF & MLX)**, take these precautions on build 8
 These changes are unreleased. For build 878, follow the instructions above.
 
 - If two pins share a name, check the full ID below the name before you copy, activate or remove one.
-- Before changing a pin, choose **Copy Recipe**. If copying fails, retry before changing the pin. Check the pasted text and save it privately. It can include device details and an earlier check result. Keep the model files separately.
+- Before changing a pin, choose **Copy Recipe**. Check the pasted text and save it privately. It can include device details and an earlier check result. Keep the model files separately.
+- If Cloak says “Couldn’t copy the recipe,” retry **Copy Recipe**. If export fails because the profile is missing, retrying won’t recover it. Pin the same variant from the original source again for default settings, or restore a previously saved recipe.
 - **Import GGUF** keeps your settings when Cloak verifies that the pin, its location and all its files are unchanged. If anything changed or verification is incomplete, importing again can reset your settings.
-- **Import Recipe** replaces matching settings and clears the pin’s installation and verification status. The files stay on disk.
-- Declining a recommended install keeps your current model. If **Chat** is unavailable, check the message beside the model. For a missing MLX engine, finish installing the engine in Local Models. If you selected an optional adapter, select the model and check **Behavior**.
+- To restore one saved profile, choose **Recipe…**, paste the saved JSON and choose **Import Recipe**. This replaces matching pin details and settings and clears the pin’s installation and verification status. Files stay in place. Importing the GGUF again can reset the restored settings.
+- Declining a recommended install keeps your current model. If **Chat** is unavailable, check the message beside the model. Install a missing MLX engine in Local Models. **Local only** blocks engine downloads. If **Unfiltered** needs an adapter, select the model, open **Behavior** and install the adapter or turn off **Unfiltered**.
+
+The **Check which model answered** warning above still applies to this preview, including loopback comparisons.
 
 ### Mac providers
 
