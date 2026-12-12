@@ -21,6 +21,7 @@ All notable changes to Cloak are documented in this file.
 - **Phala (Windows and Linux).** Use your own Phala key in Private Cloud. Cloak checks the gateway proof before sending and the signed receipt before showing a reply. It follows the paid-provider Tor setting. If the receipt check fails, the reply stays hidden and the provider may already have charged for the request. Paid exchanges remain unverified.
 - **LM Studio add-on.** The optional [add-on](lmstudio-plugin/README.md) routes text chats through Cloak Incognito on the same computer. Replies arrive in one piece. Only local stand-ins have been exercised.
 - **Pinned models (macOS).** Pinning a second model now keeps the first model’s settings even when their IDs start with the same text. If you already lost a profile, pin that model again after updating and reapply your custom settings.
+- **Hugging Face (macOS).** Local Model Studio keeps the repository ID and link when saving a GGUF model or MLX snapshot. This fixes a missing `repo_id` error that could prevent pinning after a download.
 
 ### Desktop fixes
 

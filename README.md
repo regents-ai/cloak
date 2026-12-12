@@ -183,6 +183,8 @@ In **Import & Pin Local Models (GGUF & MLX)**, choose **Copy Recipe** on a pin. 
 
 **Mac 0.10.9 Beta (878)** can lose a saved profile when two model IDs share the same first 20 bytes. This can affect two variants from one repository. Both pins can still appear, but **Copy Recipe** can fail for the first one. The [fix](CHANGELOG.md#unreleased) is pending. It cannot reconstruct settings that were already lost.
 
+If build 878 reports a missing `repo_id` after a Hugging Face download, check for the files before downloading again. For a complete local copy, choose **Import GGUF…** for the file or **Import MLX…** for the snapshot folder.
+
 ### Mac providers
 
 These additional Work providers are available only in the Mac beta. Public reads require **All modes**.
