@@ -2,7 +2,7 @@ import type { SecurityProfile } from "../types/cloak";
 
 export type CloakSphere = "chat" | "local" | "cloud" | "apps" | "privateFunds" | "localWork" | "settings";
 export type OperationalSphere = Exclude<CloakSphere, "settings">;
-export type LocalWorkTab = "darkbloom" | "taskmarket";
+export type LocalWorkTab = "darkbloom" | "taskmarket" | "arkhai";
 export type LocalPillar = "models" | "files" | "voiceMedia" | "inboxProfile" | "secretsBroker" | "offlinePacks";
 export type LocalPage = "models" | "library" | "websites" | "voice" | "inbox" | "aiProfile" | "memoryProjects" | "secretsBroker" | "datasets" | "archive" | "localAccess" | "overview";
 export type CloudProviderTab = "wallets" | "near" | "phala" | "boundless" | "venice" | "surplus" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "orbio" | "opengradient" | "zkapi";
@@ -91,6 +91,7 @@ const SCREEN_ROUTES: Record<string, ScreenDestination> = {
   cloud: { sphere: "cloud", cloudTab: "wallets" }, zkapi: { sphere: "cloud", cloudTab: "zkapi" },
   apps: { sphere: "apps", appsTab: "apps" }, activity: { sphere: "apps", appsTab: "activity" }, permissions: { sphere: "apps", appsTab: "permissions" },
   privateFunds: PRIVATE_FUNDS, shieldedWallet: PRIVATE_FUNDS,
+  arkhai: { sphere: "localWork", localWorkTab: "arkhai" },
   "local-work": { sphere: "localWork" }, darkbloom: { sphere: "localWork", localWorkTab: "darkbloom" }, taskmarket: { sphere: "localWork", localWorkTab: "taskmarket" },
   general: PREFS, settings: PREFS, updates: { sphere: "settings", settingsTab: "preferences", checkUpdates: true },
   status: { sphere: "settings", settingsTab: "status" }, "trust-proofs": { sphere: "settings", settingsTab: "status", openTrustProofs: true },

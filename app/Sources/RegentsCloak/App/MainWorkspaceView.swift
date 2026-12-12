@@ -15,7 +15,7 @@ enum ConnectedAppsTab: String, CaseIterable, Identifiable {
 }
 
 enum LocalWorkTab: String, CaseIterable, Identifiable {
-    case darkbloom = "Darkbloom", antseed = "Antseed", taskmarket = "Taskmarket", poidh = "POIDH", imd = "IMD"
+    case darkbloom = "Darkbloom", antseed = "Antseed", taskmarket = "Taskmarket", poidh = "POIDH", imd = "IMD", arkhai = "Arkhai SCM"
     var id: Self { self }
 }
 
@@ -127,7 +127,11 @@ struct MainWorkspaceView: View {
                     Divider()
                 }
                 VStack(spacing: 0) {
-                    if let link = selection.returnLink { ReturnBreadcrumbBar(label: link.label, onReturn: followReturn, onDismiss: { selection.returnLink = nil }); Divider() }
+                    if let link = selection.returnLink {
+                        ReturnBreadcrumbBar(label: link.label, onReturn: followReturn, onDismiss: { selection.returnLink = nil })
+                            .padding(.leading, narrowCollapse && (link.sphere == .localWork || selection.sphere == .localWork) ? 32 : 0)
+                        Divider()
+                    }
                     AppKitPaneDeck(selection: selection.sphere, onVisibilityChange: { sphere, visible in
                         if sphere == .privateFunds { ShieldedWallet.shared.setPaneVisible(visible && settings.anonFundsTermsAccepted) }
                         if sphere == .localWork, !visible { AppDelegate.current?.madeAntseedMode?.close() }
@@ -135,6 +139,7 @@ struct MainWorkspaceView: View {
                         if sphere == .localWork { if visible && selection.localWorkTab == .darkbloom { darkbloom().open() } else { AppDelegate.current?.madeDarkbloomMode?.close() } }
                         #endif
                     }) { AnyView(sphereContent(for: $0)) }.frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                        .padding(.leading, narrowCollapse && selection.sphere == .localWork && selection.returnLink == nil ? 32 : 0)
                 }
                 .overlay(alignment: .topLeading) {
                     if narrowCollapse {
@@ -183,9 +188,9 @@ struct MainWorkspaceView: View {
                 .formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent).textSelection(.enabled).frame(maxWidth: .infinity, maxHeight: .infinity)
         case .localWork:
             #if DARKBLOOM
-            LocalWorkWorkspaceView(settings: settings, supervisor: supervisor, selection: selection, isVisible: selection.sphere == .localWork, antseed: { AppDelegate.current.antseedMode }, darkbloom: darkbloom)
+            LocalWorkWorkspaceView(settings: settings, supervisor: supervisor, selection: selection, antseed: { AppDelegate.current.antseedMode }, darkbloom: darkbloom)
             #else
-            LocalWorkWorkspaceView(settings: settings, supervisor: supervisor, selection: selection, isVisible: selection.sphere == .localWork, antseed: { AppDelegate.current.antseedMode })
+            LocalWorkWorkspaceView(settings: settings, supervisor: supervisor, selection: selection, antseed: { AppDelegate.current.antseedMode })
             #endif
         }
     }

@@ -10,7 +10,7 @@ import CloakSupervisor
 import SwiftUI
 /// Top-level Work providers.
 struct LocalWorkWorkspaceView: View {
-    let settings: AppSettings, supervisor: Supervisor; @Bindable var selection: MainWindowSelection; let isVisible: Bool
+    let settings: AppSettings, supervisor: Supervisor; @Bindable var selection: MainWindowSelection
     @State private var imd = IMDStore()
     let antseed: @MainActor () -> AntseedMode
     #if DARKBLOOM
@@ -18,6 +18,8 @@ struct LocalWorkWorkspaceView: View {
     #endif
     var body: some View {
         VStack(spacing: 0) {
+            // The pane deck keeps this view alive when Work is hidden.
+            let isVisible = selection.sphere == .localWork
             let seed = antseed()
             let stopAntseed: (() -> Void)? = (seed.servingActive || seed.colony.active) ? { Task { await seed.stopServing() } } : nil
             #if DARKBLOOM
@@ -29,21 +31,27 @@ struct LocalWorkWorkspaceView: View {
             #endif
             Group {
                 switch selection.localWorkTab {
-                case .antseed: AntseedView(mode: seed, settings: settings, isVisible: isVisible && selection.localWorkTab == .antseed)
+                case .antseed: AntseedView(mode: seed, settings: settings, isVisible: isVisible)
                 case .darkbloom:
                     #if DARKBLOOM
-                    DarkbloomView(mode: darkbloom(), settings: settings, embedded: true, isVisible: isVisible && selection.localWorkTab == .darkbloom)
+                    // The pane deck opens and closes Darkbloom on sphere changes.
+                    DarkbloomView(mode: darkbloom(), settings: settings, embedded: true)
                     #else
                     ContentUnavailableView("Darkbloom Unavailable", systemImage: "bolt.slash", description: Text("This build does not include the Darkbloom Earn runtime."))
                     #endif
                 case .taskmarket: TaskmarketView(settings: settings, supervisor: supervisor)
                 case .poidh: PoidhWorkspaceView(settings: settings, isVisible: isVisible)
                 case .imd:
-                    let route = IMDConnection.route(visible: selection.sphere == .localWork, offline: settings.offlineSessionEnforced,
+                    let route = IMDConnection.route(visible: isVisible, offline: settings.offlineSessionEnforced,
                         allowed: settings.securityProfile.allowsCloudIntegrations, requireTor: settings.tokenTor, socket: supervisor.torSocket)
                     IMDWorkspaceView(store: imd, connection: route, chatAvailable: AppDelegate.current?.conversations.isOpen == true) { draft in
                         AppDelegate.current?.openLocalChatWithDraft(draft)
                         selection.returnLink = CloakReturnLink(sphere: .localWork, label: "IMD")
+                    }
+                case .arkhai:
+                    ArkhaiView(settings: settings, chatAvailable: AppDelegate.current?.conversations.isOpen == true) { brief in
+                        AppDelegate.current?.openLocalChatWithDraft(brief)
+                        selection.returnLink = CloakReturnLink(sphere: .localWork, label: "Arkhai SCM")
                     }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -62,24 +70,27 @@ private struct LocalWorkTabBar: View {
                     tabButton(.taskmarket, symbol: "briefcase.fill", axID: "cloak.localWork.tab.taskmarket")
                     tabButton(.poidh, symbol: "photo.badge.checkmark", axID: "cloak.localWork.tab.poidh")
                     tabButton(.imd, symbol: "point.3.connected.trianglepath.dotted", axID: "cloak.localWork.tab.imd")
+                    tabButton(.arkhai, symbol: "server.rack", axID: "cloak.localWork.tab.arkhai")
                 }
                 ViewThatFits(in: .horizontal) {
-                    tabs
-                    tabs.labelStyle(.titleOnly)
+                    tabs.fixedSize()
+                    tabs.labelStyle(.titleOnly).fixedSize()
                     Picker("Work", selection: $selection) {
                         ForEach(LocalWorkTab.allCases) { tab in Text(tab.rawValue).tag(tab) }
-                    }.labelsHidden().fixedSize()
+                    }.pickerStyle(.menu).labelsHidden().fixedSize().accessibilityIdentifier("cloak.localWork.provider")
                 }.padding(3).background(Color.primary.opacity(0.055), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
                 Spacer(minLength: 8)
-                if let stopDarkbloom {
-                    Button(role: .destructive, action: stopDarkbloom) { Label("Stop Darkbloom", systemImage: "stop.circle.fill") }
-                        .controlSize(.small).tip("Immediately stop Darkbloom compute serving.")
-                }
-                if let stopAntseed {
-                    Button(role: .destructive, action: stopAntseed) { Label("Stop Antseed", systemImage: "stop.circle.fill") }
-                        .controlSize(.small).tip("Stop Colony and seller sharing started by Cloak.")
-                }
-                NetworkTrafficSigil()
+                TMFlowLayout(spacing: 8) {
+                    if let stopDarkbloom {
+                        Button(role: .destructive, action: stopDarkbloom) { Label("Stop Darkbloom", systemImage: "stop.circle.fill") }
+                            .controlSize(.small).fixedSize().tip("Immediately stop Darkbloom compute serving.")
+                    }
+                    if let stopAntseed {
+                        Button(role: .destructive, action: stopAntseed) { Label("Stop Antseed", systemImage: "stop.circle.fill") }
+                            .controlSize(.small).fixedSize().tip("Stop Colony and seller sharing started by Cloak.")
+                    }
+                    NetworkTrafficSigil()
+                }.layoutPriority(1)
             }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity).background(.bar)
             Divider()
         }

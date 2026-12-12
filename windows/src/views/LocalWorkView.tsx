@@ -5,6 +5,7 @@ import { onSignal } from "../lib/rpc";
 import { errText, formatBytes, formatCountdown, formatDateTime, shortMiddle } from "../lib/format";
 import { useAsyncAction, useCopyText } from "../lib/hooks";
 import { platformLabel } from "../lib/platform";
+import { ArkhaiView } from "./ArkhaiView";
 import type { LocalWorkTab } from "../lib/navigation";
 import {
   formatCompactCount, formatCount, formatMicroUsd, formatSignedUsd, parseUsdToMicro,
@@ -140,15 +141,15 @@ const LabeledInput = ({ label, value, placeholder, testId, cls = "", type = "tex
   );
 };
 
-export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral, onOpenFunds, onOpenInChat, onStartTor, onAnnounce }: {
+export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatAvailable, onOpenGeneral, onOpenFunds, onOpenInChat, onStartTor, onAnnounce }: {
   state: AppStateSnapshot; phase3Status: Phase3RuntimeStatusDto | null; requestedTab?: { tab: LocalWorkTab; seq: number } | null;
+  setTab: (tab: LocalWorkTab) => void; chatAvailable: boolean;
   onOpenGeneral: () => void; onOpenFunds: () => void; onOpenInChat: (promptSeed: string) => void; onStartTor: () => void; onAnnounce: (msg: string) => void;
 }) {
-  const [tab, setTab] = useState<LocalWorkTab>(requestedTab?.tab ?? "taskmarket");
+  const tab = requestedTab?.tab ?? "taskmarket";
   const [subTab, setSubTab] = useState<TmSubTab>("earn");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showRecordOutcome, setShowRecordOutcome] = useState(false);
-  useEffect(() => { if (requestedTab) setTab(requestedTab.tab); }, [requestedTab]);
   const runner = useAsyncAction(async (fn: () => Promise<unknown>) => fn()), { busy, error, setError } = runner, run = <T,>(fn: () => Promise<T>) => runner.run(fn) as Promise<T | undefined>;
   const { copy } = useCopyText(onAnnounce);
 
@@ -606,10 +607,15 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     <div className="mx-auto max-w-4xl space-y-4 pb-10">
       <Row cls="gap-3">
         <div className="min-w-0"><h1 className="flex items-center gap-2 text-[19px] font-semibold tracking-tight"><Briefcase aria-hidden="true" className="h-5 w-5 shrink-0" />Local Work</h1><p dir="auto" className="text-[12.5px] text-sec">Unified local earning, supervised tasks, and local agent harness workflows.</p></div>
-        <div role="tablist" aria-label="Local Work modules" className="flex flex-wrap items-center gap-1 rounded-[8px] border border-hairline bg-subtle p-1">
+        <div role="tablist" aria-label="Local Work modules" className="flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-[8px] border border-hairline bg-subtle p-1">
           {tabBtn("darkbloom", "Darkbloom")}<button type="button" disabled aria-disabled="true" className="inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium text-sec opacity-45 cursor-not-allowed select-none">Antseed <span className="rounded bg-hover px-1.5 py-0.5 text-[10px] font-semibold uppercase">Mac only</span></button>{tabBtn("taskmarket", "Taskmarket")}
+          {tabBtn("arkhai", "Arkhai SCM")}
         </div>
       </Row>
+
+      {tab === "arkhai" && (
+        <ArkhaiView state={state} chatAvailable={chatAvailable} openChat={onOpenInChat} onAnnounce={onAnnounce} />
+      )}
 
       {tab === "darkbloom" && (
         <SectionCard title="Darkbloom Idle Earn" subtitle="Apple Silicon MLX idle compute — macOS only" badge={<StatusPill tone="amber">Apple Silicon Mac required</StatusPill>}>
