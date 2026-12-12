@@ -54,10 +54,6 @@ extension Chat {
         return ordered
     }
 
-    var firstLocalDownload: ModelDownload {
-        downloads.first { $0.fits && $0.model.name == Self.starterModelName } ?? recommendedLocalDownload
-    }
-
     static let starterModelName = "qwen35-4b-vmlx"
 
     var neededLocalDownload: ModelDownload? {

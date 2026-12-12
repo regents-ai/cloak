@@ -67,18 +67,6 @@ extension Chat {
             profile: settings.securityProfile, health: SmartRouterHealthTracker.shared.snapshot())
     }
 
-    func applySmartPrivate(_ preset: SmartPrivatePreset, inPopout: Bool = false) {
-        settings.smartPrivatePreset = preset
-        agentOn = false
-        switch smartPrivateDecision(for: preset).rail {
-        case .near: selectMode(.near, inPopout: inPopout)
-        case .venice: selectMode(.token, inPopout: inPopout); selectPayProvider(.venice)
-        case .surplus: selectMode(.token, inPopout: inPopout); selectPayProvider(.surplus)
-        case .boundless: selectMode(.token, inPopout: inPopout); selectPayProvider(.boundless)
-        case .zkapi: selectMode(.v, inPopout: inPopout)
-        }
-    }
-
     func selectProjectProfile(_ id: UUID?) {
         settings.activateProjectProfile(id)
         guard let profile = settings.activeProjectProfile else { return }
