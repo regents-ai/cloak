@@ -132,7 +132,6 @@ extension Chat {
         pendingDelete = PendingDelete(id: id, unreadable: false, inPopout: inPopout)
     }
     func confirmPendingDelete() { guard let t = pendingDelete else { return }; pendingDelete = nil; if t.unreadable { deleteUnreadable(t.id) } else { delete(t.id) } }
-    func deleteSelected() { requestDeleteSelected() }
 
     func delete(_ id: UUID) {
         guard case .open(let store) = access, let removedIndex = conversations.firstIndex(where: { $0.id == id }) else { return }

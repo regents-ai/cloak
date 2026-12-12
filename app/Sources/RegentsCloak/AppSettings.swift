@@ -251,7 +251,6 @@ final class AppSettings {
         get { access(keyPath: \.pinnedLocalModels); return defaults.stringArray(forKey: Key.pinnedLocalModels.rawValue) ?? [] }
         set { write(\.pinnedLocalModels, .pinnedLocalModels, (Array(NSOrderedSet(array: newValue)) as? [String]) ?? newValue) }
     }
-    func isLocalModelPinned(_ id: String) -> Bool { pinnedLocalModels.contains(id) }
     func togglePinnedLocalModel(_ id: String) {
         var list = pinnedLocalModels
         if let idx = list.firstIndex(of: id) { list.remove(at: idx) } else { list.append(id) }
