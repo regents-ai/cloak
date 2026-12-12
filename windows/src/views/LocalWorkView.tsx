@@ -387,6 +387,11 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
       setWiredAgents((p) => ({ ...p, [toolId]: r.configPath })); onAnnounce(`Connected ${label} to Taskmarket MCP (${r.configPath})`);
     } catch (e) { setError(errText(e)); } finally { setWiringAgent(null); }
   };
+  // Provider changes can leave Work mounted, including its review drawer.
+  useEffect(() => {
+    subsSeqRef.current += 1;
+    setSubs(null);
+  }, [tab, chainId, state.securityProfile, gate?.allowed]);
   const openSubmissions = (taskId: string, escrowMicro?: number) => {
     const tid = taskId.trim(); if (!tid) return setError("Enter a task ID to review submissions.");
     const seq = ++subsSeqRef.current, known = escrowMicro ?? tasks.find((t) => t.id === tid)?.rewardMicroUsd ?? null;
@@ -394,10 +399,55 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
     return run(async () => {
       const [list, detail] = await Promise.all([cloakIpc.taskmarketAction<TaskmarketSubmissionListDto>("list_submissions", { taskId: tid }), known === null ? cloakIpc.taskmarketAction<TaskmarketRichTaskDetailDto>("get_task", { taskId: tid }).catch(() => null) : Promise.resolve(null)]);
       if (subsSeqRef.current !== seq) return;
+      if (list.taskId !== tid) throw new Error("The submission list belongs to another task. Refresh to retry.");
       const firstId = list.submissions[0]?.submissionId, resolvedEscrow = known ?? detail?.rewardMicroUsd ?? null;
-      const manifest = firstId ? await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId: tid, submissionId: firstId }).catch(() => null) : null;
-      if (subsSeqRef.current !== seq) return;
-      setSubs((p) => (p && p.taskId === tid ? { ...p, escrowMicro: resolvedEscrow, list, manifest } : p));
+      setSubs((p) => p && { ...p, escrowMicro: resolvedEscrow, list });
+      if (firstId) await inspectManifest(tid, firstId, seq);
+    });
+  };
+  const inspectManifest = async (taskId: string, submissionId: string, seq: number) => {
+    const manifest = await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId, submissionId });
+    if (seq !== subsSeqRef.current) return;
+    if (manifest.taskId !== taskId || manifest.submissionId !== submissionId) throw new Error("The manifest does not match this submission.");
+    setSubs((p) => p && { ...p, manifest });
+  };
+  const inspectSubmission = (submissionId: string, kind: "manifest" | "quarantine") => {
+    if (!subs) return;
+    const { taskId } = subs, seq = ++subsSeqRef.current;
+    setSubs((p) => p && {
+      ...p,
+      manifest: kind === "quarantine" && p.manifest?.submissionId === submissionId ? p.manifest : null,
+      quarantined: kind === "manifest" && p.quarantined?.submissionId === submissionId ? p.quarantined : null,
+      deabstract: null, reintegration: null,
+    });
+    return run(async () => {
+      if (kind === "manifest") return inspectManifest(taskId, submissionId, seq);
+      const quarantined = await cloakIpc.taskmarketAction<TaskmarketQuarantinedReportDto>("inspect_submission_quarantined", { taskId, submissionId });
+      if (seq !== subsSeqRef.current) return;
+      if (quarantined.taskId !== taskId || quarantined.submissionId !== submissionId) throw new Error("The inspection does not match this submission.");
+      setSubs((p) => p && { ...p, quarantined });
+    });
+  };
+  const stageDiff = () => {
+    if (!subs?.quarantined) return;
+    const { taskId, quarantined, projectRoot } = subs, seq = ++subsSeqRef.current;
+    setSubs((p) => p && { ...p, deabstract: null, reintegration: null });
+    return run(async () => {
+      const deabstract = await cloakIpc.taskmarketAction<TaskmarketCleanRoomDeabstractResultDto>("deabstract_submission", {
+        cleanRoomOrTaskId: taskId, taskId, submissionId: quarantined.submissionId, projectRoot: projectRoot?.trim() || null,
+      });
+      if (seq === subsSeqRef.current) setSubs((p) => p && { ...p, deabstract });
+    });
+  };
+  const applyStagedDiff = () => {
+    const sessionId = subs?.deabstract?.stagedSessionId, approvedManifestSha256 = subs?.deabstract?.stagedDiffManifest?.manifestSha256;
+    if (!sessionId || !approvedManifestSha256) return;
+    const seq = ++subsSeqRef.current;
+    return run(async () => {
+      const out = await cloakIpc.taskmarketAction<TaskmarketStagedApplyOutcomeDto>("apply_reintegration", { sessionId, approvedManifestSha256 });
+      if (seq !== subsSeqRef.current) return;
+      setSubs((p) => p && { ...p, reintegration: out });
+      onAnnounce(`Applied de-abstracted diff to ${out.appliedPaths.length} file(s)`);
     });
   };
   const parsedPostReward = parseUsdToMicro(form.escrowUsd), parsedPostHours = Number(form.postHours.trim());
@@ -1220,17 +1270,17 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
         )}
       </Modal>
 
-      <Modal variant="drawer" maxWidth="max-w-2xl" open={Boolean(subs)} title={`Review Submissions · ${subs?.taskId ?? ""}`} subtitle="Verify worker artifact SHA-256 & keccak256 manifest commitments before settling." onClose={() => { subsSeqRef.current += 1; setSubs(null); }}>
+      <Modal variant="drawer" maxWidth="max-w-2xl" open={Boolean(subs)} busy={busy} title={`Review Submissions · ${subs?.taskId ?? ""}`} subtitle="Verify worker artifact SHA-256 & keccak256 manifest commitments before settling." onClose={() => { subsSeqRef.current += 1; setSubs(null); }}>
         {subs && (
           <div data-testid="cloak-tm-review-submissions" className="space-y-3 text-[12.5px]">
             {error && <AlertBanner tone="err" title="Submissions error"><p dir="auto">{error}</p></AlertBanner>}
-            <Row><span className="text-sec tabular-nums">{subs.list ? `${formatCount(subs.list.count)} ${subs.list.count === 1 ? "submission" : "submissions"} fetched` : "Loading submissions…"} · Escrow: <bdi dir="ltr">{subs.escrowMicro !== null ? formatMicroUsd(subs.escrowMicro) : "Unknown"}</bdi></span><Btn sm disabled={busy} onClick={() => void openSubmissions(subs.taskId, subs.escrowMicro ?? undefined)}><RefreshCw className="mr-1 inline h-3 w-3" />Refresh</Btn></Row>
+            <Row><span className="text-sec tabular-nums">{subs.list ? `${formatCount(subs.list.count)} ${subs.list.count === 1 ? "submission" : "submissions"} fetched` : busy ? "Loading submissions…" : "Submissions unavailable"} · Escrow: <bdi dir="ltr">{subs.escrowMicro !== null ? formatMicroUsd(subs.escrowMicro) : "Unknown"}</bdi></span><Btn sm disabled={busy} onClick={() => void openSubmissions(subs.taskId, subs.escrowMicro ?? undefined)}><RefreshCw className="mr-1 inline h-3 w-3" />Refresh</Btn></Row>
             <AlertBanner tone="info" title="Payment acceptance scope"><p dir="auto">Accepting confirms <strong>“Pay this worker for this task”</strong> and saves the reviewed submission ID &amp; artifact digests as evidence without falsely promising atomic submission-ID binding.</p></AlertBanner>
             <label className="flex flex-col gap-1 text-[11.5px]"><span className="font-medium text-sec">Revision feedback or rejection reason (optional)</span><input className="cloak-input w-full text-[12px]" placeholder="Sent to worker on revision or rejection" value={subs.note} onChange={(e) => setSubs((p) => (p ? { ...p, note: e.target.value } : p))} /></label>
             {subs.list && !subs.list.submissions.length && <p className="text-sec">No submissions found for this task yet.</p>}
             {subs.list?.submissions.slice(0, subLimit).map((s, idx) => { const sid = s.submissionId ?? `sub-${idx}`, isRejected = Boolean(s.isRejected || s.rejectedAt), base = { taskId: subs.taskId, workerAddress: s.workerAddress ?? undefined, submissionId: s.submissionId ?? undefined }; return (
               <SubtlePanel key={sid} className="space-y-2 min-w-0">
-                <Row><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-1.5"><bdi dir="ltr" className="font-mono-cloak text-[12px] font-semibold break-all">{s.workerAddress ?? "Unknown worker"}</bdi>{isRejected && <StatusPill tone="red">Rejected</StatusPill>}</div><p className="text-[11px] text-sec break-all">ID: <bdi dir="ltr">{sid}</bdi> · {s.status ?? "submitted"} · {formatCount(s.artifactCount)} {s.artifactCount === 1 ? "artifact" : "artifacts"}</p></div>{s.submissionId && <div className="flex flex-wrap gap-1.5 shrink-0"><Btn sm disabled={busy} onClick={() => void run(async () => { const manifest = await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId: subs.taskId, submissionId: s.submissionId! }); setSubs((p) => (p ? { ...p, manifest } : p)); })}>Inspect Manifest</Btn><Btn sm primary disabled={busy} onClick={() => void run(async () => { const quarantined = await cloakIpc.taskmarketAction<TaskmarketQuarantinedReportDto>("inspect_submission_quarantined", { taskId: subs.taskId, submissionId: s.submissionId! }); setSubs((p) => (p ? { ...p, quarantined } : p)); })}>Quarantined Inspect &amp; Holdouts</Btn></div>}</Row>
+                <Row><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-1.5"><bdi dir="ltr" className="font-mono-cloak text-[12px] font-semibold break-all">{s.workerAddress ?? "Unknown worker"}</bdi>{isRejected && <StatusPill tone="red">Rejected</StatusPill>}</div><p className="text-[11px] text-sec break-all">ID: <bdi dir="ltr">{sid}</bdi> · {s.status ?? "submitted"} · {formatCount(s.artifactCount)} {s.artifactCount === 1 ? "artifact" : "artifacts"}</p></div>{s.submissionId && <div className="flex flex-wrap gap-1.5 shrink-0"><Btn sm disabled={busy} onClick={() => void inspectSubmission(sid, "manifest")}>Inspect Manifest</Btn><Btn sm primary disabled={busy} onClick={() => void inspectSubmission(sid, "quarantine")}>Quarantined Inspect &amp; Holdouts</Btn></div>}</Row>
                 <div className="flex flex-wrap gap-1.5">
                   <Btn id={`cloak-tm-accept-${sid}`} primary sm title="Pay this worker for this task" disabled={busy || isRejected || !s.workerAddress} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "acceptSubmission", body: { worker: s.workerAddress, submissionId: s.submissionId }, escrowMicroUsd: subs.escrowMicro ?? 0, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 10000 }); }}>Pay This Worker for This Task</Btn>
                   <Btn id={`cloak-tm-revision-${sid}`} sm disabled={busy || isRejected} onClick={() => { setSubs(null); void prepareAndReview({ ...base, kind: "requestRevision", body: { feedback: subs.note.trim() || "Please revise deliverable per checks." }, escrowMicroUsd: 0, feeCeilingMicroUsd: parseUsdToMicro(form.feeCeilUsd) ?? 5000 }); }}>Request Revision</Btn>
@@ -1243,6 +1293,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
             {subs.manifest && <SubtlePanel className="space-y-1.5 min-w-0"><Row><span className="font-semibold [overflow-wrap:anywhere]">Artifact Manifest (<bdi dir="ltr">{subs.manifest.submissionId}</bdi>)</span><div className="flex flex-wrap gap-1.5">{subs.manifest.commitmentVerified && <StatusPill tone="green">Chain Commitment Verified ({subs.manifest.hashFunction ?? "keccak256"})</StatusPill>}<StatusPill tone={subs.manifest.allArtifactsHaveSha256 ? "green" : "amber"}>{subs.manifest.allArtifactsHaveSha256 ? "All SHA-256 Verified" : "Unverified Digest"}</StatusPill></div></Row>{subs.manifest.artifacts.map((a, i) => <Row key={a.key ?? i} cls="rounded border border-hairline bg-card px-2 py-1 text-[11.5px]"><span dir="auto" className="min-w-0 flex-1 [overflow-wrap:anywhere]">{a.fileName ?? a.key ?? "artifact"}{a.sizeBytes != null ? ` (${formatBytes(a.sizeBytes)})` : ""}</span><StatusPill tone={a.hasSha256 ? "green" : "amber"} title={a.sha256 ?? undefined}>{a.sha256 ? `sha256:${a.sha256.slice(0, 12)}…` : "Missing SHA-256"}</StatusPill></Row>)}</SubtlePanel>}
             {subs.quarantined && (
               <SubtlePanel className="space-y-2 min-w-0">
+                <p className="font-semibold [overflow-wrap:anywhere]">Quarantined inspection (<bdi dir="ltr">{subs.quarantined.submissionId}</bdi>)</p>
                 <div className="flex flex-wrap gap-1.5">
                   <StatusPill tone={subs.quarantined.allChecksPassed ? "green" : "red"}>{subs.quarantined.allChecksPassed ? "Public Checks Passed" : "Public Checks Failed"}</StatusPill>
                   {subs.quarantined.holdoutReport ? (
@@ -1260,10 +1311,14 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
                 )}
                 {(snap?.cleanRooms ?? []).some((cr) => cr.taskId === subs.taskId || cr.cleanRoomId === subs.taskId) && (
                   <div className="space-y-2 border-t border-hairline pt-2">
-                    <div className="flex flex-wrap items-end gap-2">
-                      <LabeledInput label="Local project root (optional for drift-guarded diff)" placeholder="/path/to/repo" cls="flex-1 min-w-[160px]" value={subs.projectRoot ?? ""} onChange={(v) => setSubs((p) => (p ? { ...p, projectRoot: v } : p))} />
-                      <Btn sm disabled={busy} onClick={() => void run(async () => { const deabstract = await cloakIpc.taskmarketAction<TaskmarketCleanRoomDeabstractResultDto>("deabstract_submission", { cleanRoomOrTaskId: subs.taskId, taskId: subs.taskId, submissionId: subs.quarantined!.submissionId, projectRoot: subs.projectRoot?.trim() || null }); setSubs((p) => (p ? { ...p, deabstract, reintegration: null } : p)); })}>De-Abstract &amp; Stage Diff</Btn>
-                    </div>
+                    <fieldset disabled={busy} className="flex min-w-0 flex-wrap items-end gap-2">
+                      <LabeledInput label="Local project root (optional for drift-guarded diff)" placeholder="/path/to/repo" cls="flex-1 min-w-[160px]" value={subs.projectRoot ?? ""}
+                        onChange={(projectRoot) => {
+                          subsSeqRef.current += 1;
+                          setSubs((p) => p && { ...p, projectRoot, deabstract: null, reintegration: null });
+                        }} />
+                      <Btn sm disabled={busy} onClick={() => void stageDiff()}>De-Abstract &amp; Stage Diff</Btn>
+                    </fieldset>
                     {subs.deabstract && (
                       <div className="space-y-1.5 text-[11.5px]">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1271,7 +1326,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
                           {subs.deabstract.stagedDiffManifest && (
                             <>
                               <StatusPill tone="blue">Staged diff: {subs.deabstract.stagedDiffManifest.changes.length} file(s)</StatusPill>
-                              <Btn sm primary disabled={busy} onClick={() => void run(async () => { const out = await cloakIpc.taskmarketAction<TaskmarketStagedApplyOutcomeDto>("apply_reintegration", { sessionId: subs.deabstract!.stagedSessionId!, approvedManifestSha256: subs.deabstract!.stagedDiffManifest!.manifestSha256 }); setSubs((p) => (p ? { ...p, reintegration: out } : p)); onAnnounce(`Applied de-abstracted diff to ${out.appliedPaths.length} file(s)`); })}>Apply Staged Diff to Project</Btn>
+                              <Btn sm primary disabled={busy || !subs.deabstract.stagedSessionId || !subs.deabstract.stagedDiffManifest.manifestSha256} onClick={() => void applyStagedDiff()}>Apply Staged Diff to Project</Btn>
                             </>
                           )}
                         </div>
