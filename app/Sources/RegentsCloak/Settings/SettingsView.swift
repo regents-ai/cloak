@@ -417,7 +417,4 @@ extension View {
     fileprivate func settingsPaneStyle() -> some View {
         self.formStyle(.grouped).scrollContentBackground(.hidden).contentMargins(.top, 8, for: .scrollContent).textSelection(.enabled).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    func keepAliveActive(_ active: Bool) -> some View {
-        self.opacity(active ? 1 : 0).allowsHitTesting(active).accessibilityHidden(!active).zIndex(active ? 1 : 0)
-    }
 }
