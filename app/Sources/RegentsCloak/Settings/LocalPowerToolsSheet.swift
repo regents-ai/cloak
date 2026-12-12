@@ -253,10 +253,6 @@ struct LocalPowerToolsSheet: View {
     private static func routineModeLabel(_ mode: String) -> String {
         switch mode { case "local_only": "Offline only"; case "tor_redacted_web": "Tor redacted web"; case "clearnet_redacted_web": "Redacted web"; default: mode }
     }
-    private static func isValidCron(_ raw: String) -> Bool {
-        let parts = raw.split(whereSeparator: \.isWhitespace)
-        return parts.count == 5 && parts.allSatisfy { $0.allSatisfy { $0.isNumber || "*/,-".contains($0) } }
-    }
 
     @ViewBuilder private var routinesTab: some View {
         Section {
@@ -273,11 +269,11 @@ struct LocalPowerToolsSheet: View {
                 .lineLimit(2...5).textFieldStyle(.roundedBorder)
             let trimTitle = newRoutineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimPrompt = newRoutinePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cronValid = Self.isValidCron(newRoutineCron)
+            let cronValid: Bool = (try? CloakFFI.invoke("local_ai.valid_routine_schedule", params: ["schedule": newRoutineCron])) ?? false
             let canAdd = !busy && !loadingRoutines && routineLoadError == nil
                 && !trimTitle.isEmpty && trimTitle.count <= 120 && !trimPrompt.isEmpty && trimPrompt.count <= 8000 && cronValid
             if !newRoutineCron.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !cronValid {
-                Text("Cron must have 5 fields (minute hour day month weekday), e.g. 0 8 * * *.").font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text("Use five fields (minute 0–59, hour 0–23, day 1–31, month 1–12, weekday 0–7). Steps must be positive.").font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             } else if trimTitle.count > 120 {
                 Text("Title must be 120 characters or fewer (\(trimTitle.count.formatted()) / 120).").font(.caption2).foregroundStyle(.orange).monospacedDigit().fixedSize(horizontal: false, vertical: true)
             } else if trimPrompt.count > 8000 {
