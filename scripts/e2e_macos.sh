@@ -178,12 +178,12 @@ verify_isolated_ui_perfbench() {
   python3 - "$perf_json" "$PERF_STRICT" <<'PY'
 import json, math, sys
 data, strict_flag = json.load(open(sys.argv[1])), sys.argv[2] == "1"
-required = ("menu_bar_ready_ms", "chat_first_open_ms", "chat_reopen_ms", "chat_switch_empty_ms", "chat_switch_50turns_local_a_ms", "chat_switch_50turns_local_b_ms", "chat_switch_30turns_worddiff_ms", "chat_mode_switch_near_ms", "chat_mode_switch_local_ms", "chat_stream_40steps_avg_ms", "chat_stream_40steps_max_ms", "settings_first_open_ms", "settings_reopen_ms", "settings_pane_llama_warm_ms", "settings_pane_general_warm_ms", "settings_pane_apps_warm_ms", "workspace_first_open_ms", "workspace_reopen_ms", "quickbar_first_open_ms", "quickbar_reopen_ms")
+required = ("menu_bar_ready_ms", "chat_first_open_ms", "chat_reopen_ms", "chat_switch_empty_ms", "chat_switch_50turns_local_a_ms", "chat_switch_50turns_local_b_ms", "chat_switch_30turns_worddiff_ms", "chat_mode_switch_near_ms", "chat_mode_switch_local_ms", "chat_stream_40steps_avg_ms", "chat_stream_40steps_max_ms", "settings_first_open_ms", "settings_reopen_ms", "main_sphere_local_warm_ms", "general_tab_preferences_warm_ms", "main_sphere_apps_warm_ms", "workspace_first_open_ms", "workspace_reopen_ms", "quickbar_first_open_ms", "quickbar_reopen_ms")
 for k in required: assert k in data and isinstance(data[k], (int, float)) and math.isfinite(data[k]) and data[k] >= 0, f"invalid {k}"
 print(f"UI Action Matrix verified ({len(data)} metrics):")
-for k in ("menu_bar_ready_ms", "chat_stream_40steps_avg_ms", "chat_stream_40steps_max_ms", "chat_switch_30turns_worddiff_ms", "settings_pane_llama_warm_ms", "workspace_reopen_ms"): print(f"  {k}: {data[k]:.2f}ms")
+for k in ("menu_bar_ready_ms", "chat_stream_40steps_avg_ms", "chat_stream_40steps_max_ms", "chat_switch_30turns_worddiff_ms", "main_sphere_local_warm_ms", "workspace_reopen_ms"): print(f"  {k}: {data[k]:.2f}ms")
 if strict_flag:
-    budgets = {"chat_stream_40steps_avg_ms": 16.6, "chat_switch_30turns_worddiff_ms": 250.0, "settings_pane_llama_warm_ms": 25.0, "settings_pane_general_warm_ms": 25.0, "workspace_reopen_ms": 25.0, "chat_reopen_ms": 25.0}
+    budgets = {"chat_stream_40steps_avg_ms": 16.6, "chat_switch_30turns_worddiff_ms": 250.0, "main_sphere_local_warm_ms": 25.0, "general_tab_preferences_warm_ms": 25.0, "workspace_reopen_ms": 25.0, "chat_reopen_ms": 25.0}
     breaches = [f"{k}={data[k]:.2f}ms > {lim:.2f}ms" for k, lim in budgets.items() if data[k] > lim]
     if breaches: raise SystemExit("PerfBench strict budget exceeded: " + ", ".join(breaches))
 PY
