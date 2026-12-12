@@ -629,6 +629,7 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
   const [mirrorUrl, setMirrorUrl] = useState("https://openface.co"), [query, setQuery] = useState(""), [health, setHealth] = useState("all"), [safeOnly, setSafeOnly] = useState(true);
   const [browse, setBrowse] = useState<OpenFaceBrowseResponseDto | null>(null), [browsing, setBrowsing] = useState(false);
   const [browseLimit, setBrowseLimit] = useState(8), [installsLimit, setInstallsLimit] = useState(8);
+  const [downloadError, setDownloadError] = useState<{ attempt: string; reason: string; earlier: boolean } | null>(null);
   const [msg, setMsg] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
   const [input, setInput] = useState(""), [result, setResult] = useState<LocalTorrentInspectDto | null>(null);
   const [pendingP2p, setPendingP2p] = useState<OpenFaceSelectionDto | null>(null);
@@ -685,17 +686,22 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
   const runBrowse = () => {
     invalidateBrowse();
     const seq = browseSeqRef.current;
-    setBrowsing(true); setErr(null); setBrowseLimit(8);
+    setBrowsing(true); setErr(null); setDownloadError(null); setBrowseLimit(8);
     void cloakIpc.browseOpenFaceCatalog({ mirrorUrl, query, health: health === "all" ? null : health, safeOnly })
-      .then((r) => { if (browseSeqRef.current === seq) { setBrowse(r); setBrowsing(false); } }, (e) => { if (browseSeqRef.current === seq) { setErr(errText(e)); setBrowsing(false); } });
+      .then((r) => { if (browseSeqRef.current === seq) { setBrowse(r); setBrowsing(false); } }, (e) => { if (browseSeqRef.current === seq) { setErr(`OpenFace search failed. ${errText(e)}`); setBrowsing(false); } });
   };
   const startDl = (selection: OpenFaceSelectionDto, useP2p: boolean) => {
-    setErr(null); setMsg(null);
+    const seq = browseSeqRef.current;
+    setDownloadError(null); setMsg(null);
     setChecking(prev => [...prev, selection]);
     void cloakIpc.startOpenFaceDownload({ selection, useP2p, allowDht: true, explicitP2pConsent: useP2p })
       .then(() => setMsg(`Started ${useP2p ? "P2P" : "HTTPS"} for ${selection.repoId}.`), e => {
-        setErr(`${selection.repoId} · ${errText(e)}`);
-        setBrowse(page => page === browse && page?.items.some(row => row.selection.id === selection.id) ? null : page);
+        const current = seq === browseSeqRef.current && browse?.items.some(row => row.selection.id === selection.id);
+        const { repoId, revision, subset, partIndex, partTotal, mirrorUrl } = selection;
+        const part = partTotal > 0 ? ` · Part ${partIndex} of ${partTotal}` : "";
+        const attempt = `${useP2p ? "P2P" : "HTTPS"} download failed for ${repoId} at ${revision} ${subset}${part} from ${mirrorUrl}.`;
+        setDownloadError({ attempt, reason: errText(e), earlier: !current });
+        if (current) setBrowse(null);
       })
       .finally(() => { setChecking(prev => prev.filter(c => c.id !== selection.id)); refreshStatus(); });
   };
@@ -852,7 +858,7 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
                     <ShowMoreFooter shown={Math.min(browseLimit, browse.items.length)} total={browse.items.length} onMore={() => setBrowseLimit((n) => n + 12)} />
                   </>
                 )}
-                <p className="text-[11px] text-muted">{browse.note}</p>
+                <p dir="auto" className="text-[11px] text-muted">{browse.note}</p>
               </div>
             )}
           </div>
@@ -877,8 +883,14 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
               {installs.length > installsLimit && <ShowMoreFooter shown={installsLimit} total={installs.length} onMore={() => setInstallsLimit((n) => n + 12)} />}
             </div>
           )}
-          {msg && <p role="status" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">{msg}</p>}
-          {err && <p role="alert" className="text-[11.5px] text-err [overflow-wrap:anywhere]">{err}</p>}
+          {msg && <p dir="auto" role="status" className="text-[11.5px] text-sec [overflow-wrap:anywhere]">{msg}</p>}
+          {err && <p dir="auto" role="alert" className="text-[11.5px] text-err [overflow-wrap:anywhere]">{err}</p>}
+          {downloadError && <div dir="ltr" role="alert" className="text-[11.5px] text-err [overflow-wrap:anywhere]">
+            {downloadError.earlier ? <>
+              Earlier {downloadError.attempt} Review the latest listing before retrying.
+              <details><summary>Original download error</summary>{downloadError.reason}</details>
+            </> : <>{downloadError.attempt} {downloadError.reason}</>}
+          </div>}
           <form className="flex gap-1.5 border-t border-hairline pt-2.5" onSubmit={(e) => { e.preventDefault(); inspect(); }}>
             <input value={input} onChange={(e) => setInput(e.target.value)} maxLength={2048} placeholder="Local .torrent (v1 or OpenFace hybrid v2) or magnet: URI (100% offline, zero sockets)…" className="cloak-input font-mono-cloak min-w-0 flex-1" />
             <button type="submit" disabled={!input.trim()} className="cloak-btn-secondary shrink-0">Inspect</button>
@@ -915,7 +927,7 @@ function ModelSharingPanel({ platform, securityProfile, offlineSessionEnforced }
           </div>
         </div>
       </Disclosure>
-      <ConfirmModal open={pendingP2p !== null} title="Join Public BitTorrent Swarm?" confirmLabel="Download via Confined P2P" onClose={() => setPendingP2p(null)} onConfirm={() => { if (pendingP2p) startDl(pendingP2p, true); setPendingP2p(null); }} body={<p className="text-[12.5px] text-sec [overflow-wrap:anywhere]">Downloading <strong>{pendingP2p?.repoId} at {pendingP2p?.revision}</strong> from {pendingP2p?.mirrorUrl} over BitTorrent exposes your IP address to public trackers and peers. Cloak runs the worker inside OS confinement with model-payload upload disabled until every file passes full SHA-256 verification. Seeding stays OFF afterward unless you separately enable it.</p>} />
+      <ConfirmModal open={pendingP2p !== null} title="Join Public BitTorrent Swarm?" confirmLabel="Download via Confined P2P" onClose={() => setPendingP2p(null)} onConfirm={() => { if (pendingP2p) startDl(pendingP2p, true); setPendingP2p(null); }} body={<p dir="ltr" className="text-[12.5px] text-sec [overflow-wrap:anywhere]">Downloading <strong>{pendingP2p?.repoId} at {pendingP2p?.revision}</strong> from {pendingP2p?.mirrorUrl} over BitTorrent exposes your IP address to public trackers and peers. Cloak runs the worker inside OS confinement with model-payload upload disabled until every file passes full SHA-256 verification. Seeding stays OFF afterward unless you separately enable it.</p>} />
       <ConfirmModal open={pendingSeedId !== null && !seedBlocked} title="Share this model?" confirmLabel="Start Seeding" onClose={() => setPendingSeedId(null)} onConfirm={() => { if (pendingSeedId) startSeed(pendingSeedId); setPendingSeedId(null); }} body={<p className="text-[12.5px] text-sec [overflow-wrap:anywhere]">Cloak will share <strong>{status?.coordinator.installs?.[pendingSeedId ?? ""]?.repoId ?? pendingSeedId}</strong> read-only. Public BitTorrent peers and trackers can see your IP address. Uploads are capped at 1 MiB/s for up to 24 hours or 10 GiB. Click Stop or leave All modes to end sharing. Cloak waits up to three seconds for confirmation and warns you if it can’t confirm.</p>} />
     </>
   );
