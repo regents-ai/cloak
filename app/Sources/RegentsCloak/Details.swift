@@ -164,7 +164,9 @@ struct DetailsView: View {
                 .tip(offline ? "Switch Connections out of Local only to update runtime packs." : "Download verified update from GitHub.")
         case .notInstalled, .failed:
             let offline = AppSettings.standard.securityProfile == .localOnly
-            Button("Download \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") { supervisor.runtimePacks.startDownload(pack.id) }.controlSize(.small).disabled(offline)
+            let action = state == .notInstalled ? "Download" : "Retry"
+            let size = ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file)
+            Button("\(action) \(size)") { supervisor.runtimePacks.startDownload(pack.id) }.controlSize(.small).disabled(offline)
                 .tip(offline ? "Switch Connections out of Local only to download runtime packs." : "Download verified runtime pack from GitHub.")
         case .downloading, .extracting:
             Button("Cancel") { supervisor.runtimePacks.cancel(pack.id) }.controlSize(.small)
