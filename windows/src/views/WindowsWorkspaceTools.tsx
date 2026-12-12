@@ -95,11 +95,13 @@ function Translate() {
   const act = useAsyncAction(async () => { show(""); show(isTauriRuntime() ? await rpc<string>("translate_workspace_text", { text, from, to }) : `[${from} → ${to} preview] ${text}`); });
   return (
     <section aria-label="Offline translation" className="space-y-3">
-      <h2 className="text-xl font-semibold">Offline translation</h2><p>Uses the instruction model running in Local Models.</p>
+      <h2 className="text-xl font-semibold">Offline translation</h2>
+      <p><bdi>Uses the instruction model running in Local Models.</bdi></p>
       <div className="flex flex-wrap gap-3">{(["From", "To"] as const).map((k) => <FormRow key={k} label={k} htmlFor={`tr-${k}`}><select id={`tr-${k}`} className="cloak-input block" disabled={act.busy} value={k === "From" ? from : to} onChange={(e) => { (k === "From" ? setFrom : setTo)(e.target.value); show(""); act.clearError(); }}>{LANGUAGES.map((l) => <option key={l}>{l}</option>)}</select></FormRow>)}</div>
-      <FormRow label="Text to translate" htmlFor="tr-text"><textarea id="tr-text" className="cloak-input w-full" rows={4} disabled={act.busy} value={text} onChange={(e) => { edit(e.target.value); show(""); act.clearError(); }} /></FormRow>
-      <button className="cloak-btn-primary" disabled={act.busy || !text.trim() || from === to} onClick={() => void act.run()}>{act.busy ? "Translating…" : "Translate offline"}</button>
-      {result && <section aria-label="Translation" className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded border p-3">{result}</section>}{act.error && <p role="alert">{act.error}</p>}
+      <FormRow label="Text to translate" htmlFor="tr-text"><textarea id="tr-text" dir="auto" className="cloak-input w-full" rows={4} disabled={act.busy} value={text} onChange={(e) => { edit(e.target.value); show(""); act.clearError(); }} /></FormRow>
+      <button dir="auto" className="cloak-btn-primary" disabled={act.busy || !text.trim() || from === to} onClick={() => void act.run()}>{act.busy ? "Translating…" : "Translate offline"}</button>
+      {result && <section aria-label="Translation" dir="auto" className="whitespace-pre-wrap [unicode-bidi:plaintext] [overflow-wrap:anywhere] rounded border p-3">{result}</section>}
+      {act.error && <p role="alert"><bdi>{act.error}</bdi></p>}
     </section>
   );
 }
