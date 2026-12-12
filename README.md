@@ -200,6 +200,18 @@ These changes are unreleased. For build 878, follow the instructions above.
 
 The **Check which model answered** warning above still applies to this preview, including loopback comparisons.
 
+### Windows and Linux 0.10.7-beta.1
+
+Open **Work → Taskmarket → Earn**. If **Set Up Taskmarket** appears, **Skip** closes the tour. Live browsing requires **Cloud allowed** and Tor if configured. Under **Browse Live Tasks**, enter keywords, choose **Browse Tasks**, then **Inspect Brief** on a result. Mac beta 878 also supports **Highlighted Tasks** and opening a task link in search.
+
+For model settings, open **Local → Models → Import & Pin GGUF Models**.
+
+1. **Back up each pin.** Wait for model checks to finish. A late result can undo changes. Under **Pinned Configurations**, copy a harmless word to the clipboard before choosing **Recipe** for each pin. A failed copy can still show “Copied.” A missing profile can’t be exported. Check the pasted model and settings, save each recipe privately and keep the model files. Stop if you can’t verify a fresh copy.
+2. **Watch for resets.** Importing a local GGUF saves default settings immediately. Reimporting or pinning a variant can replace another pin’s settings. If two models’ saved recipes have the same `profile.profileId`, importing either can overwrite the other profile. Keep both backups and avoid restoring them on this version.
+3. **Restore from a backup.** For a nonconflicting profile, choose **Import Recipe**, paste the JSON and select **Pin Side-by-Side**. This replaces matching settings and clears the pin’s installation and verification status. Files stay on disk. Importing the GGUF again can reset the restored settings.
+
+**Check which model answered.** Quick Smoke Check and Extended Bench use the first model on the server Cloak picks, which can differ from the pin you clicked. **Compare** sends both requests to that same model. Check the model ID on each server and try the same non-sensitive prompt directly on each one.
+
 ### Mac providers
 
 These additional Work providers are available only in the Mac beta. Public reads require **All modes**.
