@@ -1,6 +1,6 @@
 # Regents Cloak Formal State-Machine & Policy Checks (`Everystate` + `OpenShell Z3`)
 
-**Mac 0.10.9 candidate.** The model suite is unchanged. A passing suite does not establish that a packaged app has been notarized or offered through the correct update feed.
+**Mac 0.10.9 Beta (878).** The model suite is unchanged. A passing suite does not establish that a packaged app has been notarized or offered through the correct update feed.
 
 Bounded TLA+ specifications (safety invariants and temporal liveness properties) and
 JSONL trace-conformance fixtures for Regents Cloak’s money, key, privacy, isolation,

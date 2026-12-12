@@ -45,7 +45,7 @@ notes_out="$out/release-notes-with-checksums.md"
 
 ## Checksums & Verification
 
-Use the checksums for this exact build and compare the installed app in **Settings → Status**.
+Use the checksums for this build. In **Settings → Status & Proofs**, compare **Fingerprint** with the app binary SHA-256 and **Apple Signature** with the CDHash.
 
 - **DMG (\`Regents-Cloak-$tag.dmg\` / \`Regents-Cloak.dmg\`) SHA-256:**
   \`$dmg_sha256\`

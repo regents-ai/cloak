@@ -1,11 +1,11 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
-For the Mac 0.10.9 beta candidate, use the [beta release procedure](release.md#updating-cloak-on-macos). Keep the Windows and Linux package versions independent.
+For Mac 0.10.9 Beta (878), see [update channels](release.md#updating-cloak-on-macos). Keep the Windows and Linux package versions independent.
 
-This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (`0.10.8 Beta` on macOS, `0.10.7 Beta` on Windows and Linux Tauri v2).
+This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (Mac Beta `0.10.9-878`, Mac Stable `0.10.8-774`, `0.10.7 Beta` on Windows and Linux Tauri v2).
 
 - Product overview & user guide: [README.md](../README.md)
-- Full `v0.10.8 Beta` architecture map: [docs/tech-stack.md](tech-stack.md)
+- Desktop architecture map: [docs/tech-stack.md](tech-stack.md)
 - Formal verification (`44` TLA+ models / `205` configs + `6` Z3 checks + `13` Lean 4 theorems): [formal/README.md](../formal/README.md)
 - Windows & Linux parity contract: [docs/windows-plan.md](windows-plan.md)
 - Product specification & gates: [docs/spec-v0.4.md](spec-v0.4.md) · [docs/plan.md](plan.md)

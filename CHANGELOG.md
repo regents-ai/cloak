@@ -33,7 +33,7 @@ All notable changes to Cloak are documented in this file.
 
 ## v0.10.9 (Beta) — 2026-12-12
 
-Mac beta candidate. Windows and Linux updates are separate. Check [GitHub Releases](https://github.com/regents-ai/cloak/releases) for availability.
+[Mac 0.10.9 Beta (878)](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878) ships as a signed and notarized disk image. [Install it manually once](docs/release.md#updating-cloak-on-macos) to join Beta from 0.10.8 or earlier. Stable remains at 0.10.8 (774). Windows and Linux updates follow separately.
 
 ### Work
 

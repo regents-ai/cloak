@@ -1,8 +1,8 @@
 # Release plan & historical release log
 
-**Mac 0.10.9 beta candidate.** To join Beta from 0.10.8 or earlier, install the first signed preview manually. Check the [migration instructions](#updating-cloak-on-macos) before testing the channel switch.
+**[Mac 0.10.9 Beta (878)](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878) shipped on 12 December 2026.** The app and disk image are signed and notarized. [Join Beta](#updating-cloak-on-macos) with a one-time manual install from 0.10.8 or earlier.
 
-> **Current Release Status (`v0.10.8 Beta`, build `774` — `2026-12-11`):**
+> **Stable channel · 0.10.8 (774) · 11 December 2026**
 > Build 774 shipped **signed, Apple-notarized, and stapled slim `.dmg` builds (~109 MB)** on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), EdDSA-signed Sparkle 2 (`2.8.1`) `appcast.xml` with LZMA binary deltas, automatic `regents-ai/homebrew-tap` cask updates, and **5 SHA-256-pinned on-demand runtime packs** (`vmlx` ~22 MB, `linux_vm` ~134 MB, Apple-notarized `anon_funds_ppv2` ~91 MB, Apple-notarized `anon_funds_zcash` ~6 MB, and Apple-notarized `orbio_incognito` ~44 MB, with `scripts/verify_prod_exclusion.py` enforcing `0` dev/JS/Node/ZK artifacts in `Cloak.app`).
 > - **Quality & safety gates active on `main`:** `scripts/check_budgets.py` (`<= 292,000` total / `<= 249,000` prod LOC), `scripts/bench_memory.py --smoke` (`13/13 [OK]`, enforcing `2048 MiB` Sealed VM boot RAM / `512 MiB` idle balloon floor live-verified on Apple Silicon & Windows Hyper-V), `./formal/check.sh --require-prover` (**44 Everystate TLA+ models / 205 configs + 6 OpenShell Z3 checks + 13 Lean 4 `CloakPPv2` theorems**), `scripts/check_release_readiness.py` (enforcing `CHANGELOG.md`, `app/release-notes.md`, and repo docs/formal count freshness), and full downloaded-DMG post-release verification.
 > - **Cross-platform track:** Shared Rust core + Tauri v2 desktop shells (`windows/`), Windows Hyper-V `amd64` guest (`windows-0.10.7-beta.1`), and Linux `.deb`/`.rpm`/`.AppImage` (`linux-0.10.7-beta.1`, `glibc <= 2.39`) follow macOS; Windows & Linux prereleases publish as `--prerelease --latest=false` (`windows-<ver>-beta.N`, `linux-<ver>-beta.N`) without displacing macOS `Latest`.
@@ -330,15 +330,11 @@ review an available update. Checks require **Connections → All modes**.
 - **Skip This Version**, when shown, declines that version and cancels its
   scheduled installation.
 
-**Separate Stable and Beta feeds are coming.** Stay on **Stable** for public
-updates. No manual install is needed.
+**Stable** and **Beta** now have separate feeds. Stay on Stable for public updates. GitHub Latest and Homebrew still offer build 774, even though the original release title includes “Beta”.
 
-**Joining Beta from 0.10.8 or earlier?** These versions can’t see the new
-Beta feed. Once the first signed Mac prerelease with separate feeds is
-available, install it from [GitHub Releases](https://github.com/regents-ai/cloak/releases)
-using its DMG. Then select **Settings → General → Update Channel → Beta**.
+**Joining Beta from 0.10.8 or earlier?** Those versions check only the Stable feed, even if you selected Beta. Download `Regents-Cloak-0.10.9-878.dmg` from [Mac 0.10.9 Beta](https://github.com/regents-ai/cloak/releases/tag/0.10.9-878). Check [the build 878 checksums](https://github.com/regents-ai/cloak/releases/download/0.10.9-878/SHA256SUMS.txt), then install the app from the disk image. In **All modes**, confirm **Settings → General → Update Channel → Beta** to receive future previews. If Beta is already selected, leave it selected. Choose **Check Now** to check immediately.
 
-Once the feeds split, you can switch during a check. Cloak closes the old
+You can switch during a check. Cloak closes the old
 offer and checks the new channel when the previous session ends. Keep Cloak
 open until the new check finishes, especially if an update was queued for
 quit. If the previous update is still closing, wait a moment and choose
@@ -386,7 +382,7 @@ Maintainer signing notes, 18 November:
   backed up in a password manager; the temporary file used for the copy
   was deleted.
 - Stable uses `https://github.com/regents-ai/cloak/releases/latest/download/appcast.xml`.
-- Beta uses `https://raw.githubusercontent.com/regents-ai/cloak/main/app/beta-appcast.xml` beginning with the first build that supports separate feeds.
+- Beta uses `https://raw.githubusercontent.com/regents-ai/cloak/main/app/beta-appcast.xml` starting with Mac 0.10.9 (878).
 - Both channels require Developer ID signatures, Apple notarization and stapled tickets for the app and the disk image. Sparkle signs updates with EdDSA. The optional ML-DSA-65 signature covers the checksum files. It is required only when `pq_release_public_key` is configured.
 
 Maintainer release notes, 19 November (initial signed build):
