@@ -387,7 +387,7 @@ pub fn export_model_recipe_bundle(store: &PinnedArtifactStore, artifact_id: &str
     artifact.local_dir = None; if let ArtifactProvenance::LocalFile { ref mut path } = artifact.provenance {
         let fname = Path::new(path.as_str()).file_name().and_then(|n| n.to_str()).unwrap_or("local.gguf").to_string(); *path = fname; } Ok(LocalModelRecipeBundle {
         schema_version: 1, exported_at: Utc::now(), source_device_label: source_device_label.into(), artifact, profile, latest_evaluation,
-        notice: "Portable Cloak local model recipe (zero weights, zero prompts, zero secrets). Import side-by-side on another Cloak device to reproduce this exact pinned revision and execution profile.".into(),
+        notice: "Keep this recipe private. It includes model and device details, one profile and, when available, the latest check result. It contains no model files. Import replaces a matching pin’s details and any matching profile. It clears the pin’s install and verification status.".into(),
     }) }
 pub fn import_model_recipe_bundle(store: &mut PinnedArtifactStore, raw_json: &str,) -> Result<ModelArtifact, StudioError> {
     let bundle: LocalModelRecipeBundle = serde_json::from_str(raw_json)?; if bundle.schema_version != 1 {

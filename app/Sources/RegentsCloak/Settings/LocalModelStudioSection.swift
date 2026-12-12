@@ -506,10 +506,14 @@ struct LocalModelStudioSection: View {
     }
 
     private func copyRecipeToClipboard(_ art: ModelArtifactDTO) {
+        statusText = nil
         do {
             let json = try CloakFFI.exportModelRecipeJSON(artifactID: art.artifactId, sourceDeviceLabel: MacHardwareProfile.current.summaryBadge, dataDir: dataDirPath)
-            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(json, forType: .string); statusText = "Paste the recipe for \(art.displayName) into a private file. Check it before saving. It includes one profile and no model files."
-        } catch { errorText = error.localizedDescription }
+            NSPasteboard.general.clearContents()
+            let copied = NSPasteboard.general.setString(json, forType: .string)
+            errorText = copied ? nil : "Couldn’t copy the recipe. Try Copy Recipe again before changing the pin."
+            if copied { statusText = "Paste the recipe for \(art.displayName) into a private file. Check it before saving. It includes one profile and no model files." }
+        } catch { errorText = "Couldn’t export the recipe. \(error.localizedDescription)" }
     }
     private func importRecipeJSON() {
         let raw = recipeDraft.trimmingCharacters(in: .whitespacesAndNewlines); guard !raw.isEmpty else { return }
