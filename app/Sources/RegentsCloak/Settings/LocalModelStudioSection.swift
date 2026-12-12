@@ -43,13 +43,15 @@ struct LocalModelStudioSection: View {
                     Button("Readiness") { runOfflineReadinessCheck() }.controlSize(.small).fixedSize()
                         .tip("Verify offline readiness across installed model, engine, Library folders, and datasets.")
                 }
+                Text("Reusing a pin can reset custom settings. Choose Copy Recipe on that pin. Paste it into a private file, check it and save it before continuing. Keep model files separately.")
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
                 TMFlowLayout(spacing: 6) {
                     Button { pickAndInspectLocal(isMLX: studioFormat == .mlx) } label: {
                         Label(studioFormat == .gguf ? "Import GGUF…" : "Import MLX…", systemImage: studioFormat == .gguf ? "doc.badge.plus" : "folder.badge.plus")
                     }.controlSize(.small).fixedSize().disabled(busyAction != nil)
-                        .tip("Import and verify a local model offline without copying weights.")
+                        .tip("Inspect and pin the selected file or folder in place. Keep the original files there.")
                     Button("Recipe…") { showImportRecipe.toggle() }.controlSize(.small).fixedSize()
-                        .tip("Import a portable model recipe JSON from another Cloak device.")
+                        .tip("Paste a saved recipe to import model details and one profile.")
                     Button { showingDataRecipe = true } label: { Label("Datasets…", systemImage: "cylinder.split.1x2") }.controlSize(.small).fixedSize()
                         .tip("Build Privacy-Shield-scrubbed ChatML, ShareGPT, DPO, or GRPO training JSONL from local chats, files, agent sessions, and playbooks.")
                     Button { showingPowerTools = true } label: { Label("Power Tools…", systemImage: "wand.and.stars") }.controlSize(.small).fixedSize()
@@ -59,11 +61,12 @@ struct LocalModelStudioSection: View {
 
             if showImportRecipe {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Import Portable Model Recipe (zero weights, zero prompts — from another Cloak Mac/PC)").font(.caption.weight(.semibold))
+                    Text("Paste the recipe JSON. Import replaces a matching pin’s details and any matching profile. It clears the pin’s install and verification status. Model files stay in place.")
+                        .font(.caption).fixedSize(horizontal: false, vertical: true)
                     TextEditor(text: $recipeDraft).font(.system(size: 11, design: .monospaced)).frame(height: 64)
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
                     HStack {
-                        Button("Import Side-by-Side") { importRecipeJSON() }.controlSize(.small).disabled(recipeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Import Recipe") { importRecipeJSON() }.controlSize(.small).disabled(recipeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         Button("Cancel") { showImportRecipe = false; recipeDraft = "" }.controlSize(.small)
                     }
                 }.padding(8).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
@@ -89,10 +92,10 @@ struct LocalModelStudioSection: View {
                         .disabled(!onlineAllowed || busyAction != nil || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if settings.offlineSessionEnforced {
-                    Label("Offline Session is enabled. Turn it off above to inspect or search Hugging Face; local GGUF import remains available.", systemImage: "airplane.circle")
+                    Label("Offline Session is on. Import a GGUF file or MLX folder. Turn off Offline Session for Hugging Face lookups.", systemImage: "airplane.circle")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if settings.securityProfile == .anonCloud {
-                    Label("Direct Hugging Face lookups are paused under Anon only. Switch to Local only or All modes, or import a local GGUF.", systemImage: "hand.raised")
+                    Label("Hugging Face lookups are paused in Anon only. Switch to Local only or All modes, or import a GGUF file or MLX folder.", systemImage: "hand.raised")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("Direct HTTPS lookup to huggingface.co. Chat prompts are never sent.")
@@ -145,7 +148,7 @@ struct LocalModelStudioSection: View {
             if let snap = downloadProgress, downloadTaskID != nil {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("Installing pinned GGUF (\(snap.status))…").font(.caption.weight(.semibold))
+                        Text("Installing model (\(snap.status))…").font(.caption.weight(.semibold))
                         Spacer()
                         Button("Cancel") { cancelActiveDownload() }.controlSize(.mini)
                     }
@@ -164,7 +167,7 @@ struct LocalModelStudioSection: View {
                     HStack {
                         Text("Pinned Configurations (\(store.artifacts.count.formatted()))").font(.caption.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
                         Spacer(minLength: 6)
-                        Text("Synced to Connected Apps, Taskmarket & paired Regents Mobile").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                        Text("On this Mac").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                     if store.artifacts.count > 20 {
                         TextField("", text: $pinnedFilter, prompt: Text("Filter \(store.artifacts.count.formatted()) pinned configurations…"))
@@ -210,7 +213,7 @@ struct LocalModelStudioSection: View {
         } header: {
             Text("Import & Pin Local Models (GGUF & MLX)")
         } footer: {
-            Text("Pinning installs each revision side-by-side without replacing your working configuration. Verified pins automatically export accurate limits to Connected Apps, Taskmarket, and paired Regents Mobile over E2EE LAN/Tailscale.")
+            Text("Connected Apps can use the active pin’s limits at setup. A paired phone can list details for pins marked “Files verified”. Taskmarket can suggest those that fit your Mac and task. Pinning sends no model files.")
         }
         .onAppear { loadPinnedStore(); isolationPosture = try? CloakFFI.platformIsolationPosture() }
         .sheet(isPresented: $showingDataRecipe) {
@@ -283,11 +286,11 @@ struct LocalModelStudioSection: View {
                 }
                 HStack(spacing: 8) {
                     if let cand = insp.candidates.first(where: { $0.id == (selectedCandidateID ?? insp.selectedCandidateId) }), !cand.downloadSpecs.isEmpty, insp.compatibility.isInstallable, !insp.gated {
-                        Button("Install & Pin Side-by-Side") { startInstallAndPin(artifact: art, specs: cand.downloadSpecs) }
+                        Button("Install & Pin GGUF") { startInstallAndPin(artifact: art, specs: cand.downloadSpecs) }
                             .controlSize(.small).buttonStyle(.borderedProminent)
                             .disabled(downloadTaskID != nil || !onlineAllowed)
                     } else if insp.compatibility.isInstallable {
-                        Button("Pin Metadata Side-by-Side") { pinArtifactOnly(art) }
+                        Button("Pin Metadata Only") { pinArtifactOnly(art) }
                             .controlSize(.small)
                     }
                 }
@@ -365,7 +368,7 @@ struct LocalModelStudioSection: View {
 
     private func pickAndInspectLocal(isMLX: Bool) {
         let panel = NSOpenPanel()
-        panel.title = isMLX ? "Import Local Apple Silicon MLX Snapshot Folder" : "Import Local GGUF Model"
+        panel.title = isMLX ? "Inspect and Pin an MLX Folder" : "Inspect and Pin a GGUF File"
         panel.canChooseFiles = !isMLX; panel.canChooseDirectories = isMLX; panel.allowsMultipleSelection = false
         if !isMLX, let ggufType = UTType(filenameExtension: "gguf") { panel.allowedContentTypes = [ggufType] }
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -374,7 +377,7 @@ struct LocalModelStudioSection: View {
             let art = isMLX ? try CloakFFI.inspectLocalMLX(dir: url.path, hostRamBytes: ram, hostFreeDiskBytes: free)
                             : try CloakFFI.inspectLocalGGUF(at: url.path, hostRamBytes: ram, hostFreeDiskBytes: free)
             return (art, try CloakFFI.pinArtifact(art, dataDir: dir))
-        } onSuccess: { art, store in pinnedStore = store; statusText = "Pinned \(isMLX ? "MLX snapshot " : "")\(art.displayName) side-by-side (verified offline)." }
+        } onSuccess: { art, store in pinnedStore = store; statusText = "Inspected and pinned \(art.displayName). Keep the original files in place." }
     }
 
     private func inspectHFRepo(preferredFile: String? = nil) {
@@ -419,10 +422,10 @@ struct LocalModelStudioSection: View {
                 appleSiliconLoraPlanDisclosure(weightBytes: art.resourceEstimate.downloadBytesKnown ?? (4 * 1_073_741_824), contextLen: art.mlxMetadata?.maxPositionEmbeddings ?? 4096)
                 HStack(spacing: 8) {
                     if !insp.downloadSpecs.isEmpty && insp.compatibility.isInstallable && !insp.gated {
-                        Button("Install & Pin MLX Side-by-Side") { startInstallAndPin(artifact: art, specs: insp.downloadSpecs) }
+                        Button("Install & Pin MLX") { startInstallAndPin(artifact: art, specs: insp.downloadSpecs) }
                             .controlSize(.small).buttonStyle(.borderedProminent).disabled(downloadTaskID != nil || !onlineAllowed)
                     } else if insp.compatibility.isInstallable {
-                        Button("Pin MLX Metadata") { pinArtifactOnly(art) }.controlSize(.small)
+                        Button("Pin Metadata Only") { pinArtifactOnly(art) }.controlSize(.small)
                     }
                 }
             }
@@ -503,18 +506,22 @@ struct LocalModelStudioSection: View {
     }
 
     private func copyRecipeToClipboard(_ art: ModelArtifactDTO) {
+        statusText = nil
         do {
             let json = try CloakFFI.exportModelRecipeJSON(artifactID: art.artifactId, sourceDeviceLabel: MacHardwareProfile.current.summaryBadge, dataDir: dataDirPath)
-            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(json, forType: .string); statusText = "Copied secret-free portable recipe for \(art.displayName) (import on any other Cloak Mac/PC)."
-        } catch { errorText = error.localizedDescription }
+            NSPasteboard.general.clearContents()
+            let copied = NSPasteboard.general.setString(json, forType: .string)
+            errorText = copied ? nil : "Couldn’t copy the recipe. Try Copy Recipe again before changing the pin."
+            if copied { statusText = "Paste the recipe for \(art.displayName) into a private file. Check it before saving. It includes one profile and no model files." }
+        } catch { errorText = "Couldn’t export the recipe. \(error.localizedDescription)" }
     }
     private func importRecipeJSON() {
         let raw = recipeDraft.trimmingCharacters(in: .whitespacesAndNewlines); guard !raw.isEmpty else { return }
-        do { pinnedStore = try CloakFFI.importModelRecipeJSON(raw, dataDir: dataDirPath); showImportRecipe = false; recipeDraft = ""; statusText = "Imported portable model recipe side-by-side." }
+        do { pinnedStore = try CloakFFI.importModelRecipeJSON(raw, dataDir: dataDirPath); showImportRecipe = false; recipeDraft = ""; statusText = "Imported model details and one profile. Model files are unchanged." }
         catch { errorText = error.localizedDescription }
     }
     private func pinArtifactOnly(_ artifact: ModelArtifactDTO) {
-        let dir = dataDirPath; runStudioTask(clearMessages: false) { try CloakFFI.pinArtifact(artifact, dataDir: dir) } onSuccess: { pinnedStore = $0; statusText = "Pinned \(artifact.displayName) side-by-side." }
+        let dir = dataDirPath; runStudioTask(clearMessages: false) { try CloakFFI.pinArtifact(artifact, dataDir: dir) } onSuccess: { pinnedStore = $0; statusText = "Pinned metadata for \(artifact.displayName). No model files downloaded." }
     }
 
     private func startInstallAndPin(artifact: ModelArtifactDTO, specs: [ModelFileSpecDTO]) {
@@ -534,7 +541,7 @@ struct LocalModelStudioSection: View {
                     if snap.status == "completed" {
                         let installed = artifact.markedInstalled(localDir: URL(filePath: mdir).appending(path: artifact.artifactId).path, installedAt: ISO8601DateFormatter().string(from: .now))
                         let store = try CloakFFI.pinArtifact(installed, dataDir: ddir)
-                        await MainActor.run { pinnedStore = store; downloadTaskID = nil; downloadProgress = nil; statusText = "Installed & verified \(artifact.displayName) side-by-side." }
+                        await MainActor.run { pinnedStore = store; downloadTaskID = nil; downloadProgress = nil; statusText = "Pinned \(artifact.displayName) with its installed files." }
                         break
                     } else if snap.status == "cancelled" || snap.status == "failed" {
                         await MainActor.run { downloadTaskID = nil; downloadProgress = nil; errorText = snap.error ?? (snap.status == "cancelled" ? "Download cancelled." : "Download failed.") }
@@ -547,7 +554,7 @@ struct LocalModelStudioSection: View {
 
     private func cancelActiveDownload() { if let tid = downloadTaskID { _ = try? CloakFFI.cancelCustomModelDownload(taskID: tid) } }
 
-    private func setActivePin(_ id: String) { let dir = dataDirPath; runStudioTask(clearMessages: false) { try CloakFFI.setActivePinnedArtifact(id: id, dataDir: dir) } onSuccess: { pinnedStore = $0; statusText = "Updated active pinned model for Connected Apps." } }
+    private func setActivePin(_ id: String) { let dir = dataDirPath; runStudioTask(clearMessages: false) { try CloakFFI.setActivePinnedArtifact(id: id, dataDir: dir) } onSuccess: { pinnedStore = $0; statusText = "Selected the active pin for Connected Apps setup. Choose your Chat model separately." } }
     private func removePin(_ id: String) { let dir = dataDirPath; runStudioTask(clearMessages: false) { try CloakFFI.removePinnedArtifact(id: id, dataDir: dir) } onSuccess: { pinnedStore = $0 } }
 
     private func formatBytes(_ bytes: UInt64) -> String { bytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file) }
