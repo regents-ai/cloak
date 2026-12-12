@@ -204,6 +204,10 @@ The **Check which model answered** warning above still applies to this preview, 
 
 Open **Work → Taskmarket → Earn**. If **Set Up Taskmarket** appears, **Skip** closes the tour. Live browsing requires **Cloud allowed** and Tor if configured. Under **Browse Live Tasks**, enter keywords, choose **Browse Tasks**, then **Inspect Brief** on a result. Mac beta 878 also supports **Highlighted Tasks** and opening a task link in search.
 
+**Start work from the open brief.** Choosing a tool directly on a list card can give the agent just the first 220 characters of the description and omit the task’s checks. Use **Copy JSON** on the card to confirm `id` and `chainId`. Choose **Inspect Brief**, then choose Chat or your tool inside the brief.
+
+**If you already started from the list**, pause the agent and back up your edits. Opening the brief alone leaves the files unchanged. Starting work from that brief rewrites `TASK_BRIEF.md` and `CHECKS.json` in the same folder. Verify the full task ID and network before doing this. Discard the old draft or command, check both files against the task and have the agent reread them.
+
 For model settings, open **Local → Models → Import & Pin GGUF Models**.
 
 1. **Back up each pin.** Wait for model checks to finish. A late result can undo changes. Under **Pinned Configurations**, copy a harmless word to the clipboard before choosing **Recipe** for each pin. A failed copy can still show “Copied.” A missing profile can’t be exported. Check the pasted model and settings, save each recipe privately and keep the model files. Stop if you can’t verify a fresh copy.
