@@ -31,8 +31,8 @@ All notable changes to Cloak are documented in this file.
 
 ### Desktop fixes
 
-- **Runtime packs (macOS).** Removing a pack now clears its status even if an earlier check finishes later. Cancel keeps the previous installation. If an update fails while replacing files, Cloak rolls back the changes and tells you if it needs to keep a backup.
-- **Antseed (macOS).** Refresh a stale listing before reviewing it. Return to Serve to check an update in progress. Changing the Colony model clears its earlier revision.
+- **Runtime packs (macOS).** Removing a pack now clears its status even if an earlier check finishes later. Cancel keeps the previous installation. After a failed download, Details shows Retry and the download size. If an update fails while replacing files, Cloak rolls back the changes and tells you if it needs to keep a backup.
+- **Antseed (macOS).** The full warning and the public address example now fit in narrow windows. Refresh a stale listing before reviewing it. Return to Serve to check an update in progress. Changing the Colony model clears its earlier revision.
 - **Local Access (macOS).** Open Library now goes to folder search. The index catches up after you change folders, and loading or restoring Memory preserves unsaved edits.
 - **Memory (macOS).** Local Access and Memory & Projects now explain that Time Machine can back up Memory files. Backup behavior is unchanged.
 - **Taskmarket review (macOS, Windows and Linux).** Changing tasks, submissions or project folders clears the previous preview. Delayed replies cannot restore it. Review the new preview before applying it.
