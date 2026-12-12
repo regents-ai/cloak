@@ -2,15 +2,17 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { useAsyncAction } from "../lib/hooks";
 import { updatesPausedTitle } from "../lib/navigation";
 import { deviceNoun, updatesCheckingLabel, updatesHeading, type CloakPlatform } from "../lib/platform";
 import { SubtlePanel, ToggleRow } from "./primitives";
 import { OutsideLink } from "./Feedback";
-import type { SecurityProfile } from "../types/cloak";
+import type { AppStateSnapshot, SecurityProfile } from "../types/cloak";
 
 const releasesUrl = "https://github.com/regents-ai/cloak/releases";
 
 type UpdateProps = {
+  onStateUpdated: (next: AppStateSnapshot) => void;
   checkNow: boolean; onCheckStarted: () => void; onOpenSecuritySettings?: () => void; checksAutomatically: boolean; updateAvailable: string | null; securityProfile?: SecurityProfile; platform?: CloakPlatform;
 };
 
@@ -23,12 +25,13 @@ export default function WindowsUpdates(props: UpdateProps) {
   }, []);
   const showUpdates = useEffectEvent(() => {
     onCheckStarted();
-    sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    sectionRef.current?.focus({ preventScroll: true });
+    sectionRef.current?.scrollIntoView({ block: "start" });
   });
   useEffect(() => { if (checkNow) showUpdates(); }, [checkNow]);
 
   return (
-    <section ref={sectionRef} aria-labelledby="windows-updates-heading" className="cloak-card p-5 space-y-3">
+    <section ref={sectionRef} tabIndex={-1} aria-labelledby="windows-updates-heading" className="cloak-card scroll-mt-4 p-5 space-y-3">
       <h2 id="windows-updates-heading" className="text-[15px] font-semibold">{updatesHeading(platform)}</h2>
       {version && <p className="text-[13px] [overflow-wrap:anywhere]">Installed version {version}</p>}
       {platform === "linux" ? (
@@ -43,8 +46,9 @@ export default function WindowsUpdates(props: UpdateProps) {
   );
 }
 
-function AutomaticUpdates({ checkNow, onOpenSecuritySettings, checksAutomatically, updateAvailable, securityProfile = "privateCloud", platform = "windows" }: UpdateProps) {
+function AutomaticUpdates({ checkNow, onStateUpdated, onOpenSecuritySettings, checksAutomatically, updateAvailable, securityProfile = "privateCloud", platform = "windows" }: UpdateProps) {
   const [available, setAvailable] = useState(""), [status, setStatus] = useState(""), [busy, setBusy] = useState(false);
+  const preference = useAsyncAction(async (on: boolean) => onStateUpdated(await cloakIpc.updateSettings({ checkUpdatesAutomatically: on })));
   const mounted = useRef(false), running = useRef(false), candidate = useRef<Update | null>(null);
   const clearnetAllowed = securityProfile === "privateCloud", clearnetAllowedRef = useRef(clearnetAllowed), pausedTitle = updatesPausedTitle(securityProfile);
   clearnetAllowedRef.current = clearnetAllowed;
@@ -54,7 +58,14 @@ function AutomaticUpdates({ checkNow, onOpenSecuritySettings, checksAutomaticall
     mounted.current = true;
     return () => { mounted.current = false; void candidate.current?.close().catch(() => {}); candidate.current = null; };
   }, []);
-  useEffect(() => { if (!clearnetAllowed && candidate.current) { void candidate.current.close().catch(() => {}); candidate.current = null; setAvailable(""); } }, [clearnetAllowed]);
+  useEffect(() => {
+    if (!clearnetAllowed) {
+      void candidate.current?.close().catch(() => {});
+      candidate.current = null;
+      setAvailable("");
+      setStatus("");
+    }
+  }, [clearnetAllowed]);
 
   async function checkOrInstall() {
     if (!clearnetAllowed) return setStatus(blockedMessage);
@@ -79,24 +90,20 @@ function AutomaticUpdates({ checkNow, onOpenSecuritySettings, checksAutomaticall
       } else {
         setStatus(updatesCheckingLabel(platform));
         const next = await check({ timeout: 15000 });
-        if (!mounted.current) { await next?.close(); return; }
+        if (!mounted.current || !clearnetAllowedRef.current) { await next?.close(); return; }
         candidate.current = next; setAvailable(next?.version ?? "");
         setStatus(next ? `Version ${next.version} is available.` : "You’re up to date.");
       }
     } catch {
-      if (!mounted.current) return;
+      if (!mounted.current || (!update && !clearnetAllowedRef.current)) return;
       if (update) { await update.close().catch(() => {}); candidate.current = null; setAvailable(""); }
       setStatus(update ? (helpersStopped ? "Cloak couldn’t verify or install the update. Local helpers (Tor, VM, local models) were stopped — restart them or reopen Cloak." : "Cloak couldn’t download the update. Running services weren’t stopped; you can check again.") : "Cloak couldn’t check for updates. Check your connection and try again.");
     } finally { running.current = false; if (mounted.current) setBusy(false); }
   }
 
-  const startCheck = useEffectEvent(() => {
-    if (!clearnetAllowed) return setStatus(`${pausedTitle}. ${blockedMessage}`);
-    if (!candidate.current) void checkOrInstall();
-  });
+  const startCheck = useEffectEvent(() => { if (clearnetAllowed && isTauriRuntime() && !candidate.current) void checkOrInstall(); });
   useEffect(() => { if (checkNow) startCheck(); }, [checkNow]);
-  const offerFound = useEffectEvent(() => { if (clearnetAllowed && isTauriRuntime() && !candidate.current) void checkOrInstall(); });
-  useEffect(() => { if (updateAvailable) offerFound(); }, [updateAvailable]);
+  useEffect(() => { if (updateAvailable) startCheck(); }, [updateAvailable]);
 
   return (
     <>
@@ -106,9 +113,11 @@ function AutomaticUpdates({ checkNow, onOpenSecuritySettings, checksAutomaticall
           {onOpenSecuritySettings && <button type="button" onClick={onOpenSecuritySettings} className="text-[12px] font-medium text-info underline underline-offset-2 cursor-pointer hover:opacity-80">Settings</button>}
         </SubtlePanel>
       )}
-      <ToggleRow title="Check automatically" checked={checksAutomatically && clearnetAllowed} disabled={!clearnetAllowed && !checksAutomatically}
-        description={`Once a day, straight from this ${deviceNoun(platform)}. Never shares chat data, and installs only when you choose.`}
-        onChange={(on) => { if (on && !clearnetAllowed) return setStatus(blockedMessage); void cloakIpc.updateSettings({ checkUpdatesAutomatically: on }).then(() => setStatus(""), (err) => setStatus(String(err))); }} />
+      <ToggleRow title="Check automatically" checked={checksAutomatically} disabled={preference.busy || (!clearnetAllowed && !checksAutomatically)}
+        description={clearnetAllowed ? `Once a day, straight from this ${deviceNoun(platform)}. Never shares chat data, and installs only when you choose.` : "This preference applies only when Cloud allowed is active."}
+        onChange={(on) => void preference.run(on)} />
+      {preference.busy && <p role="status" className="text-[12px] text-sec">Saving preference…</p>}
+      {preference.error && <p role="alert" className="text-[12px] text-err">{preference.error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="cloak-btn-secondary" disabled={busy || !clearnetAllowed || !isTauriRuntime()} onClick={checkOrInstall}>{available ? "Install and restart" : "Check for updates"}</button>
         <OutsideLink href={releasesUrl} label={releasesUrl} />
