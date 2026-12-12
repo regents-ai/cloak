@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Briefcase, CheckCircle2, ChevronDown, ChevronRight, Copy, Cpu, Download, ExternalLink, FileCheck2, MessageSquare, RefreshCw, Scale, ShieldAlert, ShieldCheck, Sparkles, Wallet, XCircle } from "lucide-react";
 import { cloakIpc, pickLocalFile, plural } from "../lib/ipc";
 import { onSignal } from "../lib/rpc";
@@ -164,6 +164,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
   const [advisoryBusy, setAdvisoryBusy] = useState(false);
   const [balance, setBalance] = useState<TaskmarketWalletBalanceDto | null>(null), [balLoading, setBalLoading] = useState(false);
   const [filter, setFilter] = useState<{ mode: string; q: string } | null>(null);
+  const [earnRefresh, setEarnRefresh] = useState(0);
   const [live, setLive] = useState<TaskList | null>(null), [highlights, setHighlights] = useState<TaskList | null>(null);
   const [highlightRetry, setHighlightRetry] = useState(0);
   const [taskRecs, setTaskRecs] = useState<Record<string, TaskmarketModelRecommendationDto>>({});
@@ -222,11 +223,14 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
       return changed ? next : p;
     });
   }, []);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (reloadEarn = false) => {
     const seq = ++snapshotSeq.current;
     try {
       const next = await cloakIpc.taskmarketAction<TaskmarketSnapshotDto>("snapshot");
-      if (seq === snapshotSeq.current) { syncSnap(next); setError(null); }
+      if (seq === snapshotSeq.current) {
+        syncSnap(next); setError(null);
+        if (reloadEarn) setEarnRefresh((n) => n + 1);
+      }
     } catch (e) { if (seq === snapshotSeq.current) setError(errText(e)); }
   }, [syncSnap, setError]);
   const refreshBalance = useCallback(async (addr?: string | null, chainId?: number) => {
@@ -267,12 +271,12 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
 
   const act = <T,>(action: string, params: Record<string, unknown> = {}, notice?: string) => run(async () => {
     const res = await cloakIpc.taskmarketAction<T>(action, params);
-    if (action === "update_config" || action === "update_grant" || action === "snapshot" || action === "reset_corrupt_spend_ledger") syncSnap(res as TaskmarketSnapshotDto); else await refresh();
+    if (action === "update_config" || action === "update_grant" || action === "reset_corrupt_spend_ledger") syncSnap(res as TaskmarketSnapshotDto); else await refresh();
     if (notice) onAnnounce(notice); return res;
   });
   const prepareAndReview = async (params: Record<string, unknown>, notice?: string) => { const op = await act<TaskmarketOperationDto>("prepare_op", params, notice); if (op) setReviewOp(op); };
-  // Keep these reads independent. A superseded request can finish in Tauri, but cannot update this view.
-  useEffect(() => {
+  // Clear old rows before paint. The bridge can finish after a network or query change.
+  useLayoutEffect(() => {
     setHighlights(null);
     if (!canRead) return;
     let current = true;
@@ -281,43 +285,56 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
       (e) => { if (current) setHighlights({ tasks: [], error: errText(e) }); },
     );
     return () => { current = false; };
-  }, [canRead, chainId, walletAddr, highlightRetry]);
+  }, [canRead, chainId, walletAddr, earnRefresh, highlightRetry]);
 
   const browseEnabled = canRead && (cfg?.enabled || filter !== null);
+  const submittedQuery = filter?.q ?? "";
   const tasks = live?.tasks ?? [];
-  useEffect(() => {
+  useLayoutEffect(() => {
     setLive(null); setTaskRecs({}); setTaskLimit(50);
     if (!browseEnabled) return;
     let current = true;
     const request = { chainId, status: "open", mode: filter?.mode || undefined, q: filter?.q || undefined, limit: 50 };
     void cloakIpc.taskmarketAction<TaskList>("browse_tasks", { filter: request }).then(async (result) => {
       if (!current) return;
-      setLive(result);
-      const recs = await Promise.all(result.tasks.slice(0, 12).map(async (t) => {
+      const rows = result.tasks.filter((t) => (t.chainId == null || t.chainId === chainId)
+        && (t.status == null || t.status === "open") && (!filter?.mode || t.mode === filter.mode));
+      setLive({ tasks: rows, error: result.error });
+      const recs = await Promise.all(rows.slice(0, 12).map(async (t) => {
         try { return [t.id, await cloakIpc.taskmarketAction<TaskmarketModelRecommendationDto>("recommend_model", { rawTask: { ...t, description: t.descriptionPreview } })] as const; }
         catch { return null; }
       }));
       if (current) setTaskRecs(Object.fromEntries(recs.filter((x) => x !== null)));
     }, (e) => { if (current) setLive({ tasks: [], error: errText(e) }); });
     return () => { current = false; };
-  }, [browseEnabled, chainId, walletAddr, filter]);
+  }, [browseEnabled, chainId, walletAddr, filter, earnRefresh]);
 
+  const closeBrief = () => { setInspection(null); setBrief(null); setBriefError(""); };
+  const browse = (mode: string, q: string) => {
+    closeBrief();
+    setFilter({ mode, q });
+  };
   const searchTasks = () => {
     const q = form.browseQuery.trim();
-    if (q.includes("/tasks/")) setInspection({ link: q });
-    else setFilter({ q, mode: filter?.mode ?? "" });
+    if (q.includes("/tasks/")) {
+      setTaskLimit(50);
+      setInspection({ link: q });
+    } else browse(filter?.mode ?? "", q);
   };
-  const closeBrief = () => { setInspection(null); setBrief(null); setBriefError(""); };
-  useEffect(() => {
+  // Never replay an old task ID against a newly selected network.
+  useLayoutEffect(() => { setInspection(null); }, [canRead, chainId, walletAddr]);
+  useLayoutEffect(() => {
     setBrief(null); setBriefError("");
-    if (!canRead) { setInspection(null); return; }
-    if (!inspection) return;
+    if (!canRead || !inspection) return;
     let current = true;
     setError(null);
     const action = "link" in inspection ? "get_task_link" : "get_task";
     void cloakIpc.taskmarketAction<TaskmarketRichTaskDetailDto>(action, inspection).then(async (task) => {
       if (!current) return;
       if (task?.id) {
+        if ("link" in inspection) {
+          setForm((p) => p.browseQuery.trim() === inspection.link ? { ...p, browseQuery: submittedQuery } : p);
+        }
         setBrief({ task, rec: null, matches: [] });
         const [rec, mp] = await Promise.all([
           cloakIpc.taskmarketAction<TaskmarketModelRecommendationDto>("recommend_model", { task }).catch(() => null),
@@ -327,7 +344,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
       } else setBriefError("No task was found.");
     }, (e) => { if (current) setBriefError(errText(e)); });
     return () => { current = false; };
-  }, [canRead, chainId, walletAddr, inspection, setError]);
+  }, [canRead, inspection, submittedQuery, setError]);
   const registerBudgetIfReward = (task: TaskmarketRichTaskSummaryDto | TaskmarketRichTaskDetailDto, harnessId: string) => {
     if (task.netRewardMicroUsd > 0) void cloakIpc.taskmarketAction("register_margin_budget", { taskId: task.id, rewardMicroUsd: task.netRewardMicroUsd, harnessId }).catch(() => {});
   };
@@ -573,7 +590,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
     );
   };
   const taskCard = (t: TaskmarketRichTaskSummaryDto, location: "live" | "highlight") => {
-    const rec = taskRecs[t.id], revWin = fmtReviewWin(t.settlement.reviewWindowSecs);
+    const rec = t.chainId === chainId ? taskRecs[t.id] : undefined, revWin = fmtReviewWin(t.settlement.reviewWindowSecs);
     const compTitle = `${plural(t.submissionCount, "submission", "submissions")} · ${plural(t.pitchCount, "pitch", "pitches")} · ${plural(t.auctionBidCount, "bid", "bids")}`;
     return (
       <SubtlePanel key={t.id} className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
@@ -645,7 +662,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
                   : !snap?.hasLegalReceipt && !(legalStatus?.acceptanceAvailable === false && legalStatus?.enforcementEnabled === false) ? <Btn id="cloak-tm-legal-btn" primary sm disabled={busy || !gate?.allowed} onClick={() => void openLegalReview()}><Scale className="mr-1 inline h-3 w-3" /><span dir="auto">Read Legal ToS…</span></Btn>
                   : <Btn sm disabled={busy} onClick={() => void act("update_config", { paused: !cfg.paused }, cfg.paused ? "Earning resumed" : "Earning paused")}>{cfg.paused ? "Resume Earning" : "Pause Earning"}</Btn>}
                 {!torRunning && cfg?.requireTor && <Btn id="cloak-tm-start-tor" sm onClick={onStartTor}>Start Tor</Btn>}
-                <Btn id="cloak-tm-refresh" ariaLabel="Refresh Taskmarket" sm disabled={busy} onClick={() => void act("snapshot")}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /></Btn>
+                <Btn id="cloak-tm-refresh" ariaLabel="Refresh Taskmarket" sm disabled={busy} onClick={() => void run(() => refresh(true))}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /></Btn>
               </div>
             </Row>
             <div role="tablist" aria-label="Taskmarket views" className="flex flex-wrap items-center gap-1 rounded-[8px] border border-hairline bg-subtle p-1">
@@ -761,12 +778,15 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
               <SectionCard title="Live Tasks" className="min-w-0 [overflow-wrap:anywhere]"
                 actions={<Btn id="cloak-tm-action-queue" sm disabled={busy || !hasVaultKey} onClick={async () => { setAqLimit(50); const r = await act<TaskmarketActionQueueDto>("action_queue", { limit: 20 }, "Loaded action queue"); if (r) setActionQueue(r); }}>Action Queue</Btn>}>
                 <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (canRead && !busy) searchTasks(); }}>
-                  <select aria-label="Task mode" className="cloak-input" value={filter?.mode ?? ""} disabled={!canRead || busy} onChange={(e) => setFilter({ mode: e.target.value, q: filter?.q ?? "" })}>
+                  <select aria-label="Task mode" className="cloak-input" value={filter?.mode ?? ""} disabled={!canRead || busy} onChange={(e) => browse(e.target.value, submittedQuery)}>
                     <option value="">All</option><option value="claim">Claim</option>
                   </select>
-                  <input aria-label="Search tasks or paste a task link" disabled={!canRead} type="search" data-testid="cloak-tm-browse-query" className="cloak-input min-w-0 flex-1 basis-[180px]" placeholder="Search or paste a task link" value={form.browseQuery} onChange={(e) => setF({ browseQuery: e.target.value })} />
+                  <input aria-label="Search tasks or paste a task link" disabled={!canRead} type="search" dir="auto" data-testid="cloak-tm-browse-query" className="cloak-input min-w-0 flex-1 basis-[180px]" placeholder="Search or paste a task link" value={form.browseQuery} onChange={(e) => { closeBrief(); setF({ browseQuery: e.target.value }); }} />
                   <button type="submit" className="cloak-btn-primary" data-testid="cloak-tm-browse-btn" disabled={!canRead || busy}>Search</button>
                 </form>
+                {browseEnabled && form.browseQuery.trim() !== submittedQuery && (!live || live.error || tasks.length > 0) && (
+                  <p dir="auto" className="text-[12px] text-sec">{submittedQuery ? <>Last search was for “<bdi>{submittedQuery}</bdi>”.</> : "No search terms applied."}</p>
+                )}
                 {actionQueue && (actionQueue.items?.length ?? 0) > 0 && (
                   <SubtlePanel className="space-y-1.5">
                     <p className="text-[12px] font-semibold tabular-nums">Pending Action Queue ({formatCount(actionQueue.items!.length)})</p>
@@ -777,9 +797,9 @@ export function LocalWorkView({ state, phase3Status, requestedTab, setTab, chatA
                 {!canRead ? <p className="text-[12px] text-sec">{gate?.reason || "Taskmarket access is unavailable."}</p> :
                   !browseEnabled ? <p className="text-[12px] text-sec">Search to see open tasks.</p> :
                   !live ? <p role="status" className="text-[12px] text-sec">Searching…</p> :
-                  live.error ? <AlertBanner tone="warn" title="Search failed" actions={<Btn sm onClick={() => setFilter({ mode: filter?.mode ?? "", q: filter?.q ?? "" })}>Retry</Btn>}>{live.error}</AlertBanner> :
-                  tasks.length === 0 ? <p role="status" className="text-[12px] text-sec">No open {filter?.mode === "claim" ? "claim " : ""}tasks on {(chainId && CHAIN_NAME[chainId]) || "this network"}{filter?.q && <> match “<bdi>{filter.q}</bdi>”</>}.</p> :
-                  <div className="space-y-2.5 max-h-[28rem] overflow-y-auto pr-1">
+                  live.error ? <AlertBanner tone="warn" title="Search failed" actions={<Btn sm onClick={() => browse(filter?.mode ?? "", submittedQuery)}>Retry</Btn>}>{live.error}</AlertBanner> :
+                  tasks.length === 0 ? <p dir="auto" role="status" className="text-[12px] text-sec">No open {filter?.mode === "claim" ? "claim " : ""}tasks on {(chainId && CHAIN_NAME[chainId]) || "this network"}{submittedQuery && <> match “<bdi>{submittedQuery}</bdi>”</>}.</p> :
+                  <div role="region" aria-label="Live task results" className="space-y-2.5 max-h-[28rem] overflow-y-auto pr-1">
                     {tasks.slice(0, taskLimit).map((t) => taskCard(t, "live"))}
                     <LoadMoreBar shown={taskLimit} total={tasks.length} onMore={() => setTaskLimit((n) => n + 50)} />
                   </div>}
