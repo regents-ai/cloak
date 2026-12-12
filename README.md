@@ -34,7 +34,9 @@ brew install --cask regents-ai/tap/regents-cloak
 
 **Five SHA-256-pinned on-demand runtime packs** (4 core + Apple-notarized **Zcash Testnet Beta**) download only when needed — with full clickable GitHub source URLs shown inline — and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
 
-In the next Mac beta, open **Settings → General → Runtime Pack Updates** when a pack needs attention. Use **Cancel** during download or verification. If installation fails, read the message before selecting **Retry**. If Cloak names a backup folder, keep it until the pack is working again.
+In the next Mac beta, open **Power Tools… → Routines** and choose **Reload routines** after restoring an unreadable list. Your draft stays in place. In **LoRA Train**, choose **Stop** in the window that started the run and wait for it to finish before starting another.
+
+For runtime packs in the same beta, open **Settings → General → Runtime Pack Updates**. Use **Cancel** during download or verification. If installation fails, read the message before selecting **Retry**. If Cloak names a backup folder, keep it until the pack is working again.
 
 | Runtime Pack | Archive | Size | Role |
 | --- | --- | :---: | --- |
