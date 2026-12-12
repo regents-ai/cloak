@@ -4,129 +4,51 @@ import type * as T from "../types/cloak";
 import {
   getPreviewConfig,
   previewRpc as basePreviewRpc,
-  setPreviewConfig as setBasePreviewConfig,
+  setPreviewConfig,
+  type PreviewConfig,
+  type PreviewOs,
+} from "./breakUiFixtures";
+import { buildTaskmarketFixtureBundle } from "../dev/taskmarketBreakUiFixtures";
+
+export {
+  getPreviewConfig as getUnifiedPreviewConfig,
+  initialPreviewTargetScreen,
   subscribePreviewEvent,
   type BreakDataset,
   type PreviewConfig,
   type PreviewDir,
   type PreviewOs,
 } from "./breakUiFixtures";
-import {
-  buildTaskmarketFixtureBundle,
-  type BreakUiDataset,
-  type BreakUiPlatform,
-  type BreakUiState,
-  type TaskmarketFixtureBundle,
-} from "../dev/taskmarketBreakUiFixtures";
 
-export { subscribePreviewEvent, type BreakDataset, type PreviewConfig, type PreviewDir, type PreviewOs };
-
-const VALID_DATASETS = new Set<BreakDataset>(["demo", "worst", "empty", "one", "huge"]);
-const VALID_OS = new Set<PreviewOs>(["windows", "linux"]);
-const VALID_DIR = new Set<PreviewDir>(["ltr", "rtl"]);
-
-function toBreakDataset(raw: string | null | undefined): BreakDataset {
-  if (raw === "1000") return "huge";
-  return raw && VALID_DATASETS.has(raw as BreakDataset) ? (raw as BreakDataset) : "demo";
+function taskmarketPreset({ dataset, os }: PreviewConfig) {
+  const bundle = buildTaskmarketFixtureBundle(dataset, os);
+  return { ...bundle, snapshot: structuredClone(bundle.snapshot) };
 }
 
-function toTaskmarketDataset(dataset: BreakDataset): BreakUiDataset {
-  return dataset === "huge" ? "1000" : dataset;
-}
+let tmBundle = taskmarketPreset(getPreviewConfig());
 
-function readUnifiedFromUrl(): { config: PreviewConfig; hasLegacyParams: boolean } {
-  if (typeof window === "undefined") {
-    return { config: { dataset: "demo", os: "windows", dir: "ltr" }, hasLegacyParams: false };
-  }
-  const sp = new URLSearchParams(window.location.search);
-  const rawData = sp.get("data");
-  const rawOs = sp.get("os") ?? sp.get("platform");
-  const rawDir = sp.get("dir");
-  return {
-    config: {
-      dataset: toBreakDataset(rawData),
-      os: rawOs && VALID_OS.has(rawOs as PreviewOs) ? (rawOs as PreviewOs) : "windows",
-      dir: rawDir && VALID_DIR.has(rawDir as PreviewDir) ? (rawDir as PreviewDir) : "ltr",
-    },
-    hasLegacyParams: rawData === "1000" || (sp.has("platform") && !sp.has("os")),
+export function setUnifiedPreviewConfig(patch: Partial<PreviewConfig> & { platform?: PreviewOs }): PreviewConfig {
+  const current = getPreviewConfig();
+  const next = {
+    dataset: patch.dataset ?? current.dataset,
+    os: patch.os ?? patch.platform ?? current.os,
+    dir: patch.dir ?? current.dir,
   };
-}
-
-function syncUrlPlatform(os: PreviewOs): void {
-  if (typeof window === "undefined") return;
-  const url = new URL(window.location.href);
-  url.searchParams.set("platform", os);
-  window.history.replaceState(null, "", url.toString());
-}
-
-export const initialPreviewTargetScreen: string | null = typeof window === "undefined"
-  ? null
-  : (() => {
-      const sp = new URLSearchParams(window.location.search);
-      return sp.get("screen") ?? (sp.has("platform") && !sp.has("os") ? "taskmarket" : null);
-    })();
-
-// Reconcile `?data=1000` or `?platform=windows|linux` URL params into `breakUiFixtures` before first RPC.
-{
-  const { config: fromUrl, hasLegacyParams } = readUnifiedFromUrl();
-  const cur = getPreviewConfig();
-  if (hasLegacyParams && (fromUrl.dataset !== cur.dataset || fromUrl.os !== cur.os || fromUrl.dir !== cur.dir)) {
-    setBasePreviewConfig(fromUrl);
-    syncUrlPlatform(fromUrl.os);
-  }
-}
-
-let tmDataset: BreakUiDataset = toTaskmarketDataset(getPreviewConfig().dataset);
-let tmPlatform: BreakUiPlatform = getPreviewConfig().os;
-let tmBundle: TaskmarketFixtureBundle = buildTaskmarketFixtureBundle(tmDataset, tmPlatform);
-let tmSnap: T.TaskmarketSnapshotDto = structuredClone(tmBundle.snapshot);
-
-function rebuildTaskmarket(dataset: BreakDataset, os: PreviewOs): void {
-  tmDataset = toTaskmarketDataset(dataset);
-  tmPlatform = os;
-  tmBundle = buildTaskmarketFixtureBundle(tmDataset, tmPlatform);
-  tmSnap = structuredClone(tmBundle.snapshot);
-}
-
-function ensureTaskmarketSynced(): PreviewConfig {
-  const cfg = getPreviewConfig();
-  if (toTaskmarketDataset(cfg.dataset) !== tmDataset || cfg.os !== tmPlatform) {
-    rebuildTaskmarket(cfg.dataset, cfg.os);
-  }
-  return cfg;
-}
-
-export function getUnifiedPreviewConfig(): PreviewConfig {
-  return ensureTaskmarketSynced();
-}
-
-export function setUnifiedPreviewConfig(patch: Partial<PreviewConfig> & { platform?: BreakUiPlatform }): PreviewConfig {
-  const cur = getPreviewConfig();
-  const nextPatch: Partial<PreviewConfig> = {
-    dataset: patch.dataset ?? cur.dataset,
-    os: patch.os ?? patch.platform ?? cur.os,
-    dir: patch.dir ?? cur.dir,
-  };
-  const next = setBasePreviewConfig(nextPatch);
-  syncUrlPlatform(next.os);
-  rebuildTaskmarket(next.dataset, next.os);
+  setPreviewConfig(next);
+  tmBundle = taskmarketPreset(next);
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("cloak-break-ui-preset-changed", {
-      detail: { dataset: tmDataset, platform: tmPlatform, dir: next.dir },
+      detail: { dataset: next.dataset === "huge" ? "1000" : next.dataset, platform: next.os, dir: next.dir },
     }));
   }
   return next;
-}
-
-export function setPreviewBreakUiState(next: BreakUiState): { appState: T.AppStateSnapshot } {
-  setUnifiedPreviewConfig({ dataset: toBreakDataset(next.dataset), os: next.platform });
-  return { appState: basePreviewRpc<T.AppStateSnapshot>("get_app_state") };
 }
 
 const defined = (o: Record<string, unknown>, skip?: Set<string>) =>
   Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== undefined && !skip?.has(k)));
 
 function handleTaskmarket(action: string, p: Record<string, unknown>, securityProfile: T.SecurityProfile, platform: PreviewOs): unknown {
+  const tmSnap = tmBundle.snapshot;
   const now = new Date().toISOString();
   tmSnap.config.securityProfile = securityProfile;
   const torOk = !tmSnap.config.requireTor || tmBundle.torRunning || Boolean(tmSnap.config.torSocksPort || tmSnap.config.torSocksUnixPath);
@@ -217,7 +139,7 @@ function handleTaskmarket(action: string, p: Record<string, unknown>, securityPr
 
 export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): TRes {
   if (cmd === "taskmarket_action") {
-    const cfg = ensureTaskmarketSynced();
+    const cfg = getPreviewConfig();
     const appState = basePreviewRpc<T.AppStateSnapshot>("get_app_state");
     return handleTaskmarket(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, appState.securityProfile, cfg.os) as TRes;
   }

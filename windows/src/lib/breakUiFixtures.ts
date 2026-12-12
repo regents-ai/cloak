@@ -4,28 +4,44 @@ import type * as SW from "../types/shieldedWallet";
 import type { ChatMessage, SavedChats } from "./chatHistory";
 import { IDLE_NETWORK_TELEMETRY } from "./networkTelemetry";
 
-export type BreakDataset = "demo" | "worst" | "empty" | "one" | "huge";
+const datasets = ["demo", "worst", "empty", "one", "huge"] as const;
+export type BreakDataset = typeof datasets[number];
 export type PreviewOs = "windows" | "linux";
 export type PreviewDir = "ltr" | "rtl";
 export interface PreviewConfig { dataset: BreakDataset; os: PreviewOs; dir: PreviewDir; }
-const VALID_DATASETS = new Set<BreakDataset>(["demo", "worst", "empty", "one", "huge"]), VALID_OS = new Set<PreviewOs>(["windows", "linux"]), VALID_DIR = new Set<PreviewDir>(["ltr", "rtl"]);
-export function readPreviewConfig(): PreviewConfig {
-  if (typeof window === "undefined") return { dataset: "demo", os: "windows", dir: "ltr" };
-  const p = new URLSearchParams(window.location.search), d = p.get("data") as BreakDataset | null, o = p.get("os") as PreviewOs | null, r = p.get("dir") as PreviewDir | null;
-  return { dataset: d && VALID_DATASETS.has(d) ? d : "demo", os: o && VALID_OS.has(o) ? o : "windows", dir: r && VALID_DIR.has(r) ? r : "ltr" };
-}
-let activeConfig: PreviewConfig = readPreviewConfig();
+
+const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+const data = params.get("data");
+const legacyPlatform = params.has("platform") && !params.has("os");
+export const initialPreviewTargetScreen = params.get("screen") ?? (legacyPlatform ? "taskmarket" : null);
+let activeConfig: PreviewConfig = {
+  dataset: data === "1000" ? "huge" : datasets.find((value) => value === data) ?? "demo",
+  os: (params.get("os") ?? params.get("platform")) === "linux" ? "linux" : "windows",
+  dir: params.get("dir") === "rtl" ? "rtl" : "ltr",
+};
 const listeners = new Map<string, Set<(payload: unknown) => void>>();
-export function setPreviewConfig(next: Partial<PreviewConfig>): PreviewConfig {
-  activeConfig = { ...activeConfig, ...next };
-  if (typeof window !== "undefined") {
-    const url = new URL(window.location.href); url.searchParams.set("data", activeConfig.dataset); url.searchParams.set("os", activeConfig.os);
-    if (activeConfig.dir === "rtl") url.searchParams.set("dir", "rtl"); else url.searchParams.delete("dir");
-    window.history.replaceState(null, "", url.toString()); document.documentElement.dir = activeConfig.dir;
-  }
-  resetMutableState(); window.setTimeout(emitDevEvents, 20); return activeConfig;
+
+function publishPreviewConfig() {
+  const { dataset, os, dir } = activeConfig;
+  const url = new URL(window.location.href);
+  url.searchParams.set("data", dataset);
+  url.searchParams.set("os", os);
+  if (dir === "rtl") url.searchParams.set("dir", dir);
+  else url.searchParams.delete("dir");
+  url.searchParams.set("platform", os);
+  window.history.replaceState(null, "", url.toString());
+  document.documentElement.dir = dir;
+  window.setTimeout(emitDevEvents, 20);
 }
+
 export const getPreviewConfig = (): PreviewConfig => activeConfig;
+
+export function setPreviewConfig(next: PreviewConfig) {
+  activeConfig = next;
+  resetMutableState();
+  publishPreviewConfig();
+}
+
 export function subscribePreviewEvent<TPayload>(eventName: string, handler: (payload: TPayload) => void): () => void {
   let set = listeners.get(eventName); if (!set) { set = new Set(); listeners.set(eventName, set); }
   const wrapped = handler as (payload: unknown) => void; set.add(wrapped);
@@ -307,6 +323,9 @@ let previewApps: T.ConnectedAppDto[] = buildApps(activeConfig);
 let previewTorRunning = activeConfig.dataset !== "empty";
 let previewMcpWired: Record<string, boolean> = { "claude-code": true };
 let previewGrants: T.PermissionGrant[] | null = null;
+
+// Only rewrite old links when a legacy value changes the default selection.
+if (data === "1000" || (legacyPlatform && activeConfig.os === "linux")) publishPreviewConfig();
 
 function buildGrants(cfg: PreviewConfig): T.PermissionGrant[] {
   if (cfg.dataset === "empty") return [];
