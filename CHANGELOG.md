@@ -4,9 +4,15 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **LM Studio add-on.** The optional [add-on](lmstudio-plugin/README.md) routes text chats through Cloak Incognito on the same computer. Replies arrive in one piece. Only local stand-ins have been exercised.
+
+## v0.10.10-beta.1 (Windows and Linux, pending publication) — 2026-12-12
+
+This candidate is under review. The [Windows and Linux downloads](README.md#windows-11--linux) are still 0.10.7-beta.1.
+
 ### Work
 
-- **Taskmarket Earn (Windows and Linux).** Earn starts on All, including bounties. Browse Highlighted Tasks or paste a task page link into search. You can omit `https://` but need the site name and full task ID. For a task on another network, switch networks before working on it. Claim is available only for eligible Claim tasks.
+- **Taskmarket Earn (Windows and Linux).** Earn starts on All, including bounties. Browse Highlighted Tasks or paste a task page link into search. You can omit `https://` but need the site name and full task ID. If you switch networks, paste the link again to reopen the brief. Only eligible, open Claim tasks offer **Prepare Claim**.
 - **Arkhai SCM (Windows and Linux).** Compare up to three quotes you supply for one fixed-term GPU rental, including fees and expiry. Keep a local review, estimate gross seller revenue or prepare an unsent Local Chat brief. No live offers, reservations, listings or payments.
 
 ### Models
@@ -19,10 +25,12 @@ All notable changes to Cloak are documented in this file.
 - **Sharing limits (Linux).** Sharing requires permission recorded at install time. Reinstall older models missing that record before sharing. Cloak checks periodically and requests a stop when it detects 24 hours or 10 GiB uploaded, whichever comes first. Cloak asks affected transfers to stop when you go offline or tighten connection settings. Final file checks can take longer than the stop timeout. If Stop cannot confirm exit within three seconds, check transfer history and restart Cloak before sharing the same model again.
 - **Model Check (Windows and Linux command line).** `cloak models check <file.gguf>` reports Verified for a matching file fingerprint. For other files it reports Flagged or Unsigned and explains any checks it skipped. This advisory scan does not block loading.
 - **Phala (Windows and Linux).** Use your own Phala key in Private Cloud. Cloak checks the gateway proof before sending and the signed receipt before showing a reply. It follows the paid-provider Tor setting. If the receipt check fails, the reply stays hidden and the provider may already have charged for the request. Paid exchanges remain unverified.
-- **LM Studio add-on.** The optional [add-on](lmstudio-plugin/README.md) routes text chats through Cloak Incognito on the same computer. Replies arrive in one piece. Only local stand-ins have been exercised.
 
 ### Desktop fixes
 
+- **Keyboard navigation.** Press Tab to reach **Skip to main content** in right-to-left windows without scrolling sideways.
+- **Reading order.** Mixed-language answers and offline translations keep punctuation with each paragraph. Code and equations read left to right in right-to-left answers.
+- **OpenFace.** A delayed download error identifies the earlier attempt and leaves refreshed results visible. Search errors and download errors appear separately.
 - **Taskmarket review (Windows and Linux).** Changing tasks, submissions or project folders clears the previous preview. Delayed replies cannot restore it. Review the new preview before applying it.
 - **Taskmarket search (Windows and Linux).** Refresh updates results for your last search without losing edits. Changing the search or network clears the old task brief.
 - **Feedback (Windows and Linux).** Editing a report during Send keeps your newer draft. Cloak keeps the full draft when only the first 8,000 characters fit. The attachment limit includes the screen image.
@@ -30,6 +38,13 @@ All notable changes to Cloak are documented in this file.
 - **Connected Apps (Windows and Linux).** Windows separates WSL2 tools and explains manual setup. The filter resets when the last WSL2 entry disappears. Connection checks clear when Cloak Incognito stops or pauses. The remote bridge explains why it needs at least one capability.
 - **Secrets & SSH Broker (Windows and Linux).** An old tunnel can no longer overwrite the next attempt’s status. Cloak distinguishes SSH startup from a verified connection. Windows and Linux save edits in order, preserve entries on failed host scans and confirm copying only after the clipboard accepts the prompt.
 - **Cloak Incognito (Windows and Linux).** The app, command help, status output and connected-app errors use the gateway’s new name. The Hermes provider accepts `cloak`, `regents-cloak` and `cloak-incognito`.
+
+### Known issues in this candidate
+
+- **Local Chat.** A server on this PC can forward requests. Cloak can misidentify photo support from the model name and send earlier photos to a different server on your next message. Start a new chat before switching servers to leave earlier photos behind.
+- **Taskmarket.** Starting from a list card can omit instructions and checks. Open **Inspect Brief**, confirm the task and network, then start work from the open brief. [Recovery steps](README.md#windows-and-linux-0107-beta1) also apply to this candidate.
+- **Windows tools.** If the same tool is installed in Windows and WSL, Taskmarket can select the wrong installation. Check the path in the copied command before running it.
+- **Offline translation.** A long translation can end early without a warning. Check the ending and translate shorter passages if needed.
 
 ## v0.10.10 (Mac Stable and Beta) — 2026-12-12
 

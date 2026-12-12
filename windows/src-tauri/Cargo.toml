@@ -1,6 +1,6 @@
 [package]
 name = "regents-cloak"
-version = "0.10.7"
+version = "0.10.10"
 description = "Regents Cloak for Windows — Private Local & Cloud AI Firewall"
 authors = ["Regents AI"]
 edition = "2024"
