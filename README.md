@@ -187,6 +187,14 @@ In **Import & Pin Local Models (GGUF & MLX)**, take these precautions on build 8
 
 **Check which model answered.** Quick Smoke Check and Extended Bench use the first model in Cloak’s discovery list, which can differ from the pin you clicked. With only one model, Run Comparison on Loopback can send both requests to it under different pin names. Try the same non-sensitive prompt directly in each model’s server, one model at a time. Confirm the model ID in the server before relying on results for Connected Apps or Taskmarket.
 
+### Local models in the next Mac beta
+
+These changes are unreleased. For build 878, follow the instructions above.
+
+- Before changing a pin, choose **Copy Recipe**. If copying fails, retry before changing the pin. Check the pasted text and save it privately. It can include device details and an earlier check result. Keep the model files separately.
+- **Import Recipe** replaces matching settings and clears the pin’s installation and verification status. The files stay on disk.
+- Declining a recommended install keeps your current model. If **Chat** is unavailable, check the message beside the model. For a missing MLX engine, finish installing the engine in Local Models. If you selected an optional adapter, select the model and check **Behavior**.
+
 ### Mac providers
 
 These additional Work providers are available only in the Mac beta. Public reads require **All modes**.
