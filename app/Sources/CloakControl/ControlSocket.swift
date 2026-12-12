@@ -116,7 +116,8 @@ public final class ControlServer: Sendable {
         let listener = socket(AF_UNIX, SOCK_STREAM, 0)
         guard listener >= 0 else { throw .system("socket") }
         _ = fcntl(listener, F_SETFD, FD_CLOEXEC)
-        let staging = path.deletingLastPathComponent().appending(path: "\(path.lastPathComponent).\(getpid())")
+        // Match the ten bytes of cloak.sock so bind and connect have the same path limit.
+        let staging = path.deletingLastPathComponent().appending(path: String(format: ".c%08x", getpid()))
         unlink(staging.path)
         let bound = withAddress(staging.path) { bind(listener, $0, $1) } == 0
         guard bound, chmod(staging.path, 0o600) == 0, listen(listener, 16) == 0,
@@ -231,7 +232,7 @@ private func writeAll(_ socket: Int32, _ data: Data) -> Bool {
 private func withAddress(_ path: String, _ body: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
     var address = sockaddr_un()
     let bytes = Array(path.utf8)
-    guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return -1 }
+    guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { errno = ENAMETOOLONG; return -1 }
     address.sun_family = sa_family_t(AF_UNIX)
     address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
     withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
