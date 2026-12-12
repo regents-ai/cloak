@@ -102,7 +102,17 @@ public struct CompatibilityVerdictDTO: Codable, Equatable, Sendable {
     public var isInstallable: Bool { status != "unsupported" }
 }
 public struct ArtifactFileEntryDTO: Codable, Equatable, Sendable, Identifiable { public let path: String; public let sizeBytes: UInt64?; public let sha256: String?; public let role: String; public var id: String { path } }
-public struct ArtifactProvenanceDTO: Codable, Equatable, Sendable { public let kind: String; public let path, repoId, revision, browserUrl: String?; public let gated: Bool? }
+public struct ArtifactProvenanceDTO: Codable, Equatable, Sendable {
+    public let kind: String
+    public let path, repoId, revision, browserUrl: String?
+    public let gated: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, path, revision, gated
+        case repoId = "repo_id"
+        case browserUrl = "browser_url"
+    }
+}
 public struct EstimatedMemoryRangeDTO: Codable, Equatable, Sendable {
     public let downloadBytesKnown: UInt64?; public let hasMissingFileSizes: Bool; public let minRamBytes, maxRamBytes: UInt64; public let assumedContextTokens: UInt32
     public let assumedKvQuant, assumedBackend: String; public let assumedConcurrency: UInt32; public let hostRamBytes: UInt64; public let hostFreeDiskBytes: UInt64?
