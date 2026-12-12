@@ -185,7 +185,8 @@ impl PinnedArtifactStore {
         profile.refresh_fingerprint(); let replaced_same = if let Some(slot) = self.data.artifacts.iter_mut().find(|a| a.artifact_id == artifact.artifact_id) {
             *slot = artifact.clone(); true
         } else { if self.data.artifacts.len() >= 200 { return Err(StudioError::InvalidRef("maximum of 200 pinned models reached".into())); } self.data.artifacts.push(artifact.clone()); false };
-        if let Some(pslot) = self.data.profiles.iter_mut().find(|p| p.profile_id == profile.profile_id) { *pslot = profile; } else { self.data.profiles.push(profile); }
+        let existing = self.data.profiles.iter_mut().find(|p| p.artifact_id == profile.artifact_id && p.profile_id == profile.profile_id);
+        if let Some(slot) = existing { *slot = profile; } else { self.data.profiles.push(profile); }
         if self.data.active_artifact_id.is_none() { self.data.active_artifact_id = Some(artifact.artifact_id); } self.save()?; Ok(!replaced_same) }
     /// Commits a downloaded artifact ONLY with a trusted `VerifiedInstallReceipt` minted by `cloak-core`.
     pub fn pin_verified_download(&mut self, mut artifact: ModelArtifact, profile: ExecutionProfile, receipt: &VerifiedInstallReceipt) -> Result<bool, StudioError> {
