@@ -269,6 +269,7 @@ struct LlamaPane: View {
                 ForEach(LocalModelCatalog.recommendedList(for: role, memoryGiB: hardware.memoryGiB, chipTier: chipTier, chipGeneration: hardware.generation)) { rec in
                     let matching = rec.builtInModelName.flatMap { name in chatDownloads.first { $0.model.name == name } }
                     let isSelected = externalSelection == nil && matching?.model.name == chosenBuiltIn
+                    let requirement = matching.flatMap { chatRequirement(for: $0, selected: isSelected) }
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: role.symbol).foregroundStyle(.tint).frame(width: roleSymbolWidth).padding(.top, 2).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
@@ -281,7 +282,9 @@ struct LlamaPane: View {
                                 } else { Self.statusPill(rec.status) }
                             }
                             Text(rec.resourceSummary).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                            if let matching, matching.fits, case .stopped = matching.state,
+                            if let requirement {
+                                Text(requirement).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            } else if let matching, matching.fits, case .stopped = matching.state,
                                let reason = matching.blocked.map(DownloadSection.text) ?? DownloadSection.note(matching) {
                                 Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
@@ -308,7 +311,8 @@ struct LlamaPane: View {
                                         if isSelected { requestedModel = nil }
                                         else { selectModel(matching.model.name) }
                                         AppDelegate.current?.openNewChat(mode: .llama)
-                                    }.controlSize(.small).disabled(matching.needsMLXEngine)
+                                    }.controlSize(.small).disabled(requirement != nil)
+                                        .tip(requirement ?? "Open Local Chat with \(rec.name).")
                                 }
                             } else if matching.isUnderWay {
                                 StatusPill(matching.stateWord.text, matching.stateWord.tone)
@@ -537,9 +541,28 @@ struct LlamaPane: View {
         } header: { Text("Apple Silicon MLX Engine") }
     }
 
+    private func chatRequirement(for download: ModelDownload, selected: Bool) -> String? {
+        if !download.fits || download.state != .installed { return nil }
+        if case .mismatch = download.verification { return nil }
+        if download.model.engine == .vmlx, Launch.supervisor.manifest.pack(.vmlx) != nil,
+           !Launch.supervisor.runtimePacks.state(for: .vmlx).isReady {
+            return "Finish installing the Apple Silicon MLX engine to chat."
+        }
+        if settings.unfilteredLocal, let adapter = download.model.unfilteredLora,
+           adapterDownloads[adapter.name]?.state != .installed {
+            let instruction = "In Behavior, install the adapter or turn off Unfiltered."
+            return selected ? instruction : "Select this model first. " + instruction
+        }
+        return nil
+    }
+
     private func modelRow(_ download: ModelDownload, chosenBuiltIn: String?, externalSelection: AppSettings.ExternalLocalSelection?, best: String?, pinned: Bool, isNew: Bool) -> some View {
+        let selected = externalSelection == nil && download.model.name == chosenBuiltIn
         let selectModel = { self.selectModel(download.model.name) }
-        return ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: pinned, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name], isNew: isNew, onOpenChat: {
+        return ModelRow(download: download, chosen: selected, best: download.model.name == best,
+                        pinned: pinned, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) },
+                        ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name],
+                        isNew: isNew, chatRequirement: chatRequirement(for: download, selected: selected), onOpenChat: {
             selectModel()
             AppDelegate.current?.openNewChat(mode: .llama)
         }, choose: selectModel)
