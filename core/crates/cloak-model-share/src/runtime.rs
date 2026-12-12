@@ -738,7 +738,7 @@ impl ShareRuntimeManager {
         share: &ActiveShareRecord,
         allow_dht: bool,
         stop: &mut watch::Receiver<bool>,
-    ) -> Result<(WorkerClientHandle, ParsedTorrentV1), (String, Option<WorkerClientHandle>)> {
+    ) -> Result<(WorkerClientHandle, ParsedTorrentV1), (String, Option<Box<WorkerClientHandle>>)> {
         let torrent_bytes = fs::read(&inst.metainfo_path).map_err(|e| (format!("missing metainfo: {e}"), None))?;
         let parsed = crate::bencode::parse_v1_torrent_bytes(&torrent_bytes).map_err(|e| (e.to_string(), None))?;
         let share_id = &share.share_id;
@@ -772,7 +772,7 @@ impl ShareRuntimeManager {
         let start = WorkerIpcRequest::StartSession { nonce, job_id: share_id.clone(), spec };
         // Policy may have revoked the journal entry between authorization and registration.
         if !share_is_active(data_dir, share_id) {
-            return Err((REVOKED_BY_POLICY.into(), Some(handle)));
+            return Err((REVOKED_BY_POLICY.into(), Some(Box::new(handle))));
         }
         let failure = match unless_stopped(stop, handle.send_request(&start)).await {
             None => "Sharing cancelled.".to_string(),
@@ -781,7 +781,7 @@ impl ShareRuntimeManager {
             Some(Err(e)) => e.to_string(),
             Some(Ok(_)) => "unexpected worker response starting seed".to_string(),
         };
-        Err((failure, Some(handle)))
+        Err((failure, Some(Box::new(handle))))
     }
 
     /// Owns one seeding session's worker until it ends: watches it, confirms the worker exited,
