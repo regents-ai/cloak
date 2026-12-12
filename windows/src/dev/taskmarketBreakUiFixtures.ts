@@ -1,36 +1,7 @@
 // Dev-only /break-ui datasets for Taskmarket (Windows + Linux Tauri desktop clients).
 // Strictly loaded behind `import.meta.env.DEV` in browser preview — never ships to production.
 import type * as T from "../types/cloak";
-
-export type BreakUiDataset = "demo" | "worst" | "empty" | "one" | "1000";
-export type BreakUiPlatform = "windows" | "linux";
-
-export interface BreakUiState {
-  dataset: BreakUiDataset;
-  platform: BreakUiPlatform;
-}
-
-const VALID_DATASETS = new Set<BreakUiDataset>(["demo", "worst", "empty", "one", "1000"]);
-const VALID_PLATFORMS = new Set<BreakUiPlatform>(["windows", "linux"]);
-
-export function readBreakUiFromUrl(): BreakUiState {
-  if (typeof window === "undefined") return { dataset: "demo", platform: "windows" };
-  const sp = new URLSearchParams(window.location.search);
-  const d = sp.get("data") as BreakUiDataset | null;
-  const p = sp.get("platform") as BreakUiPlatform | null;
-  return {
-    dataset: d && VALID_DATASETS.has(d) ? d : "demo",
-    platform: p && VALID_PLATFORMS.has(p) ? p : "windows",
-  };
-}
-
-export function writeBreakUiToUrl(next: BreakUiState): void {
-  if (typeof window === "undefined") return;
-  const url = new URL(window.location.href);
-  url.searchParams.set("data", next.dataset);
-  url.searchParams.set("platform", next.platform);
-  window.history.replaceState(null, "", url.toString());
-}
+import type { BreakDataset, PreviewOs } from "../lib/breakUiFixtures";
 
 export interface TaskmarketFixtureBundle {
   snapshot: T.TaskmarketSnapshotDto;
@@ -71,7 +42,7 @@ const LONG_DESCRIPTION = [
   "Detailed column contract: every row must include `ledger_uuid` (RFC-4122), `counterparty_legal_name` (UTF-8 NFC), `settlement_amount_micro_usd` (exact integer, never IEEE-754 float 0.30000000000000004), `reviewed_by`, and `sha256_evidence_digest`. ".repeat(5),
 ].join("\n");
 
-function platformPaths(platform: BreakUiPlatform) {
+function platformPaths(platform: PreviewOs) {
   if (platform === "linux") {
     return {
       cliPath: "/home/aleksandra-wisniewska/.local/share/regents-cloak/bin/taskmarket-cli-v2.14.0-linux-x86_64",
@@ -96,7 +67,7 @@ function platformPaths(platform: BreakUiPlatform) {
   };
 }
 
-function makeDemoBundle(platform: BreakUiPlatform): TaskmarketFixtureBundle {
+function makeDemoBundle(platform: PreviewOs): TaskmarketFixtureBundle {
   const paths = platformPaths(platform);
   const wallet = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
   const pin = "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1";
@@ -234,7 +205,7 @@ function makeDemoBundle(platform: BreakUiPlatform): TaskmarketFixtureBundle {
   };
 }
 
-function makeWorstBundle(platform: BreakUiPlatform): TaskmarketFixtureBundle {
+function makeWorstBundle(platform: PreviewOs): TaskmarketFixtureBundle {
   const paths = platformPaths(platform);
   const wallet = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
   const pin = "0xDeAdBeEf0123456789aBcDeF0123456789AbCdEf";
@@ -620,7 +591,7 @@ function makeWorstBundle(platform: BreakUiPlatform): TaskmarketFixtureBundle {
   };
 }
 
-function makeEmptyBundle(platform: BreakUiPlatform): TaskmarketFixtureBundle {
+function makeEmptyBundle(platform: PreviewOs): TaskmarketFixtureBundle {
   const paths = platformPaths(platform);
   return {
     snapshot: {
@@ -651,7 +622,7 @@ function makeEmptyBundle(platform: BreakUiPlatform): TaskmarketFixtureBundle {
   };
 }
 
-function makeOneBundle(platform: BreakUiPlatform): TaskmarketFixtureBundle {
+function makeOneBundle(platform: PreviewOs): TaskmarketFixtureBundle {
   const paths = platformPaths(platform);
   const wallet = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
   const pin = "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1";
@@ -726,7 +697,7 @@ function makeOneBundle(platform: BreakUiPlatform): TaskmarketFixtureBundle {
   };
 }
 
-function make1000Bundle(platform: BreakUiPlatform): TaskmarketFixtureBundle {
+function make1000Bundle(platform: PreviewOs): TaskmarketFixtureBundle {
   const paths = platformPaths(platform);
   const wallet = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
   const pin = "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1";
@@ -820,12 +791,12 @@ function make1000Bundle(platform: BreakUiPlatform): TaskmarketFixtureBundle {
   };
 }
 
-export function buildTaskmarketFixtureBundle(dataset: BreakUiDataset, platform: BreakUiPlatform): TaskmarketFixtureBundle {
+export function buildTaskmarketFixtureBundle(dataset: BreakDataset, platform: PreviewOs): TaskmarketFixtureBundle {
   switch (dataset) {
     case "worst": return makeWorstBundle(platform);
     case "empty": return makeEmptyBundle(platform);
     case "one": return makeOneBundle(platform);
-    case "1000": return make1000Bundle(platform);
+    case "huge": return make1000Bundle(platform);
     case "demo": default: return makeDemoBundle(platform);
   }
 }

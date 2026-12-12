@@ -4,28 +4,44 @@ import type * as SW from "../types/shieldedWallet";
 import type { ChatMessage, SavedChats } from "./chatHistory";
 import { IDLE_NETWORK_TELEMETRY } from "./networkTelemetry";
 
-export type BreakDataset = "demo" | "worst" | "empty" | "one" | "huge";
+const datasets = ["demo", "worst", "empty", "one", "huge"] as const;
+export type BreakDataset = typeof datasets[number];
 export type PreviewOs = "windows" | "linux";
 export type PreviewDir = "ltr" | "rtl";
 export interface PreviewConfig { dataset: BreakDataset; os: PreviewOs; dir: PreviewDir; }
-const VALID_DATASETS = new Set<BreakDataset>(["demo", "worst", "empty", "one", "huge"]), VALID_OS = new Set<PreviewOs>(["windows", "linux"]), VALID_DIR = new Set<PreviewDir>(["ltr", "rtl"]);
-export function readPreviewConfig(): PreviewConfig {
-  if (typeof window === "undefined") return { dataset: "demo", os: "windows", dir: "ltr" };
-  const p = new URLSearchParams(window.location.search), d = p.get("data") as BreakDataset | null, o = p.get("os") as PreviewOs | null, r = p.get("dir") as PreviewDir | null;
-  return { dataset: d && VALID_DATASETS.has(d) ? d : "demo", os: o && VALID_OS.has(o) ? o : "windows", dir: r && VALID_DIR.has(r) ? r : "ltr" };
-}
-let activeConfig: PreviewConfig = readPreviewConfig();
+
+const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+const data = params.get("data");
+const legacyPlatform = params.has("platform") && !params.has("os");
+export const initialPreviewTargetScreen = params.get("screen") ?? (legacyPlatform ? "taskmarket" : null);
+let activeConfig: PreviewConfig = {
+  dataset: data === "1000" ? "huge" : datasets.find((value) => value === data) ?? "demo",
+  os: (params.get("os") ?? params.get("platform")) === "linux" ? "linux" : "windows",
+  dir: params.get("dir") === "rtl" ? "rtl" : "ltr",
+};
 const listeners = new Map<string, Set<(payload: unknown) => void>>();
-export function setPreviewConfig(next: Partial<PreviewConfig>): PreviewConfig {
-  activeConfig = { ...activeConfig, ...next };
-  if (typeof window !== "undefined") {
-    const url = new URL(window.location.href); url.searchParams.set("data", activeConfig.dataset); url.searchParams.set("os", activeConfig.os);
-    if (activeConfig.dir === "rtl") url.searchParams.set("dir", "rtl"); else url.searchParams.delete("dir");
-    window.history.replaceState(null, "", url.toString()); document.documentElement.dir = activeConfig.dir;
-  }
-  resetMutableState(); window.setTimeout(emitDevEvents, 20); return activeConfig;
+
+function publishPreviewConfig() {
+  const { dataset, os, dir } = activeConfig;
+  const url = new URL(window.location.href);
+  url.searchParams.set("data", dataset);
+  url.searchParams.set("os", os);
+  if (dir === "rtl") url.searchParams.set("dir", dir);
+  else url.searchParams.delete("dir");
+  url.searchParams.set("platform", os);
+  window.history.replaceState(null, "", url.toString());
+  document.documentElement.dir = dir;
+  window.setTimeout(emitDevEvents, 20);
 }
+
 export const getPreviewConfig = (): PreviewConfig => activeConfig;
+
+export function setPreviewConfig(next: PreviewConfig) {
+  activeConfig = next;
+  resetMutableState();
+  publishPreviewConfig();
+}
+
 export function subscribePreviewEvent<TPayload>(eventName: string, handler: (payload: TPayload) => void): () => void {
   let set = listeners.get(eventName); if (!set) { set = new Set(); listeners.set(eventName, set); }
   const wrapped = handler as (payload: unknown) => void; set.add(wrapped);
@@ -300,59 +316,16 @@ function buildShieldedStatus(cfg: PreviewConfig): SW.ShieldedWalletStatusDto {
   };
 }
 
-function buildTaskmarketSnapshot(cfg: PreviewConfig): T.TaskmarketSnapshotDto {
-  const emptySpend: T.SpendSnapshot = { spentTodayMicroUsd: 0, reservedMicroUsd: 0, spentThisMonthMicroUsd: 0, reservedThisMonthMicroUsd: 0, corruptLedgerReason: null, quarantinedFile: null, recentReceipts: [] };
-  const base: T.TaskmarketSnapshotDto = {
-    config: { enabled: cfg.dataset !== "empty", paused: false, adapter: "directApi", baseUrl: "https://api.taskmarket.dev/api", chainId: 84532, securityProfile: cfg.dataset === "empty" ? "localOnly" : "privateCloud", requireTor: false, torSocksPort: null, requireBiometricOnFinancialOps: true, computePolicy: "localOnly", wallet: { walletAddress: cfg.dataset === "empty" ? null : "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", singleAuthoritativeComputer: true, dedicatedTaskmarketWallet: true }, grant: { rollingFeeAllowanceMicroUsd: cfg.dataset === "worst" ? 12_345_678_900_000 : 500_000, expiresAt: cfg.dataset === "worst" ? FUTURE_3D : null, maxActiveCommitments: cfg.dataset === "worst" ? 1284 : 1 }, withdrawalPins: cfg.dataset === "empty" ? {} : { "84532": { chainId: 84532, pinnedAddress: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F" } }, bundledCliPath: null, bundledCliWalletDir: null },
-    networkGate: { allowed: cfg.dataset !== "empty", securityProfile: cfg.dataset === "empty" ? "localOnly" : "privateCloud", requireTor: false, torSocksPort: null, computePolicy: "localOnly", reason: cfg.dataset === "empty" ? "Local PC only blocks marketplace network access" : null },
-    capabilities: { browse: "allowed", prepare: "allowed", claim: "ask", submit: "ask", fund: "ask", accept: "ask", reject: "ask", release: "ask", stake: "unsupported", paidBid: "unsupported", withdraw: "ownerOnly", xmtpEnabled: false },
-    walletStatus: { configured: cfg.dataset !== "empty", walletAddress: cfg.dataset === "empty" ? null : "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", keyStoredInVault: cfg.dataset !== "empty", secretBacking: cfg.os === "windows" ? "Windows DPAPI" : "Linux Secret Service" },
-    operations: [], artifacts: [], events: [], queuedNotificationIds: [], spendSnapshot: emptySpend, lastSpendPersistenceError: null, modelLeaderboard: [], playbookCount: 0,
-    platformIsolation: { platform: cfg.os, available: ["browse", "post", "review", "pureFileChecks"], note: "Pure CSV/JSON/text file checks run locally with zero host shell execution." },
-  };
-  if (cfg.dataset === "empty") return base;
-  if (cfg.dataset === "one") {
-    base.playbookCount = 1;
-    base.events = [{ id: "ev-1", kind: "task_created", taskId: "task-1", address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", chainId: 84532, createdAt: NOW_ISO, payload: {} }];
-    base.artifacts = [{ artifactId: "art-1", taskId: "task-1", fileName: "report.csv", mimeType: "text/csv", role: "deliverable", sizeBytes: 1024, frozenSha256: "e3b0c44298fc1c149afbf4c8996fb924", checkReport: { passed: true, hasUnsupported: false, results: [{ check: "csv", status: "passed", detail: "1 row" }], checkedAt: NOW_ISO }, leakScan: { passed: false, secretCount: 1, piiCount: 0, findings: ["API key"] }, verificationLevel: "localBytesChecked", createdAt: NOW_ISO }];
-    return base;
-  }
-  if (cfg.dataset === "worst" || cfg.dataset === "huge") {
-    base.playbookCount = 1284;
-    base.modelLeaderboard = [
-      { modelId: LONG_MODEL_ID, adapterId: "lora-benachrichtigungseinstellungen-v12", category: "Paramètres de confidentialité", attempts: 1284, accepted: 1200, acceptRatePct: 93.4579439, totalNetProfitMicroUsd: 12_345_678_900_000, netUsdPerHour: 12345.6789 },
-      { modelId: "inkling-mini", adapterId: null, category: "docs", attempts: 1, accepted: 0, acceptRatePct: 0, totalNetProfitMicroUsd: -42_500_000, netUsdPerHour: Number.NaN },
-    ];
-    base.artifacts = Array.from({ length: 15 }, (_, i) => ({
-      artifactId: `art-w-${i}`, taskId: "task-w1", fileName: i === 0 ? LONG_FILE_PDF : `deliverable-shard-${i}.csv`, mimeType: "application/pdf", role: "deliverable", sizeBytes: 10_485_760 * (i + 1), frozenSha256: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f",
-      checkReport: { passed: i !== 0, hasUnsupported: i === 0, results: [{ check: "schema", status: i === 0 ? "failed" : "passed", detail: LONG_URL }], checkedAt: NOW_ISO },
-      leakScan: { passed: i !== 0, secretCount: 3, piiCount: 12, findings: ["Stripe key", "AWS token", LONG_EMAIL] }, verificationLevel: "localBytesChecked", createdAt: NOW_ISO,
-    }));
-    base.operations = Array.from({ length: cfg.dataset === "huge" ? 200 : 4 }, (_, i) => ({
-      opId: `op-w-${i}`, kind: i === 0 ? "acceptSubmission" : "createTask", phase: i === 0 ? "reconciling" : i === 1 ? "failed" : "completed", chainId: 84532, taskId: `task-9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f-${i}`, workerAddress: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", submissionId: "sub-1", artifactId: "art-w-0", approvedArtifactSha256: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", idempotencyKey: `idem-${i}`, approvalSummary: `Accept submission from Aleksandra Wiśniewska-Kowalczyk (${LONG_EMAIL})`, exactEffect: `Release $12,345,678.90 escrow to ${LONG_URL}`, approvedByHuman: true, biometricVerified: true, approvedMaxMicroUsd: 12_345_678_900_000, escrowMicroUsd: 12_000_000_000_000, feeCeilingMicroUsd: 345_678_900_000, remoteIntentId: "intent_9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f_northwind", paymentOutcome: i === 0 ? "uncertain" : "confirmed", taskActionOutcome: i === 1 ? "failed" : "confirmed", indexingOutcome: "pending", refundOutcome: "notApplicable", userMessage: "Reconciling payment receipt…", lastError: i === 1 ? `RPC timeout contacting ${LONG_URL}` : null, createdAt: FUTURE_3D, updatedAt: BAD_ISO,
-    }));
-    base.events = Array.from({ length: 24 }, (_, i) => ({ id: `ev-w-${i}`, kind: i === 0 ? "submission_verified_benachrichtigungseinstellungen" : "task_updated", taskId: `9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f`, address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", chainId: 84532, createdAt: i === 0 ? FUTURE_3D : AGO_12D, payload: {} }));
-  }
-  return base;
-}
-
-function buildTasks(cfg: PreviewConfig): T.TaskmarketRichTaskSummaryDto[] {
-  if (cfg.dataset === "empty") return [];
-  if (cfg.dataset === "one") return [{ id: "task-1", referenceCode: "TM-1", title: "Audit 1 CSV file", descriptionPreview: "Check 1 column.", chainId: 84532, category: "data", tags: ["csv"], rewardMicroUsd: 5_000_000, netRewardMicroUsd: 4_500_000, estimatedWorkerUsdBonus: 0, hasSponsoredRewards: false, mode: "auction", status: "open", phase: "open", submissionCount: 1, pitchCount: 1, auctionBidCount: 1, expiryRemainingSecs: 3600, eligibility: { eligible: true, reasons: [] }, briefSafety: { flagged: false, riskLevel: "low", reasons: [] }, settlement: { requester: "0x1", requesterDisplayName: "Jo", reviewWindowSecs: 3600, maxRevisions: 1, releaseAllowed: true, escrowTxHash: null, webUrl: "https://example.com/tasks/1" } }];
-  if (cfg.dataset === "demo") return [{ id: "task-d1", referenceCode: "TM-402", title: "Verify structured CSV schema for public climate dataset", descriptionPreview: "Validate 120 rows against the JSON schema and return clean CSV.", chainId: 84532, category: "data-qa", tags: ["csv", "validation"], rewardMicroUsd: 25_000_000, netRewardMicroUsd: 22_500_000, estimatedWorkerUsdBonus: 2.5, hasSponsoredRewards: true, mode: "direct", status: "open", phase: "open", submissionCount: 2, pitchCount: 0, auctionBidCount: 0, expiryRemainingSecs: 86_400, eligibility: { eligible: true, reasons: [] }, briefSafety: { flagged: false, riskLevel: "low", reasons: [] }, settlement: { requester: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", requesterDisplayName: "Northwind Open Data", reviewWindowSecs: 86_400, maxRevisions: 2, releaseAllowed: true, escrowTxHash: "0xabc", webUrl: "https://example.com/tasks/402" } }];
-  const worstTask: T.TaskmarketRichTaskSummaryDto = { id: "task-w1", referenceCode: "TM-9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f", title: `Aleksandra Wiśniewska-Kowalczyk · ${LONG_PROJECT_NAME} · ${XSS_LITERAL}`, descriptionPreview: `${LONG_URL} — ${LONG_DESC.slice(0, 400)}`, chainId: 84532, category: "Benachrichtigungseinstellungen", tags: ["design", "frontend", "q3", "urgent", "needs-review", "compliance", "zk", "tor", "linux", "windows", "privacy", LONG_TAG], rewardMicroUsd: 12_345_678_900_000, netRewardMicroUsd: 12_345_678_900_000, estimatedWorkerUsdBonus: 1284.5, hasSponsoredRewards: true, mode: "auction", status: "open", phase: "review", submissionCount: 1284, pitchCount: 42, auctionBidCount: 1, expiryRemainingSecs: 4_622_400, eligibility: { eligible: false, reasons: [`Requester requires attestation from ${LONG_EMAIL}`, "Paramètres de confidentialité et de sécurité mismatch"] }, briefSafety: { flagged: true, riskLevel: "high", reasons: [`Untrusted URL ${LONG_URL}`] }, settlement: { requester: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", requesterDisplayName: "Christopher Alexander Montgomery III — Đặng Thị Ngọc Hân", reviewWindowSecs: 4_622_400, maxRevisions: 12, releaseAllowed: false, escrowTxHash: "0x9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", webUrl: LONG_URL } };
-  if (cfg.dataset === "huge") return [worstTask, ...Array.from({ length: 300 }, (_, i) => ({ ...worstTask, id: `task-h-${i}`, referenceCode: `TM-${i + 2}`, title: `Task #${i + 2} — Verify local dataset integrity`, auctionBidCount: i % 5, submissionCount: i }))];
-  return [worstTask];
-}
-
 // Mutable preview stores reset whenever the user flips the dev toggle
 let state: T.AppStateSnapshot = buildAppState(activeConfig);
 let aiProfile: T.AiProfileData = buildAiProfile(activeConfig);
-let tmSnap: T.TaskmarketSnapshotDto = buildTaskmarketSnapshot(activeConfig);
 let previewApps: T.ConnectedAppDto[] = buildApps(activeConfig);
 let previewTorRunning = activeConfig.dataset !== "empty";
 let previewMcpWired: Record<string, boolean> = { "claude-code": true };
 let previewGrants: T.PermissionGrant[] | null = null;
+
+// Only rewrite old links when a legacy value changes the default selection.
+if (data === "1000" || (legacyPlatform && activeConfig.os === "linux")) publishPreviewConfig();
 
 function buildGrants(cfg: PreviewConfig): T.PermissionGrant[] {
   if (cfg.dataset === "empty") return [];
@@ -364,7 +337,6 @@ function buildGrants(cfg: PreviewConfig): T.PermissionGrant[] {
 function resetMutableState() {
   state = buildAppState(activeConfig);
   aiProfile = buildAiProfile(activeConfig);
-  tmSnap = buildTaskmarketSnapshot(activeConfig);
   previewApps = buildApps(activeConfig);
   previewTorRunning = activeConfig.dataset !== "empty";
   previewMcpWired = { "claude-code": true };
@@ -559,7 +531,6 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
   if (cmd === "get_trust_proofs_snapshot") return { profile: state.securityProfile, hardware: { allowsNear: true, model: cfg.dataset === "worst" ? LONG_MODEL_ID : "deepseek-ai/DeepSeek-V3.1", nearTor: true, torRunning: true, helperInstalled: true, requireSignature: true, freshness: "tenMinutes", check: { checkedAt: cfg.dataset === "worst" ? BAD_ISO : NOW_ISO, modelServers: cfg.dataset === "worst" ? 1284 : 4, gpus: cfg.dataset === "worst" ? 1024 : 32, tlsProtocol: "TLSv1.3", tlsCipherSuite: "TLS_AES_256_GCM_SHA384", tlsKeyExchange: "X25519MLKEM768", postQuantum: true, viaTor: true }, checkStop: null, sessions: [] }, release: { version: "0.9.4", binarySha256: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", signature: { status: "signed", detail: "Verified", signer: "Regents AI", thumbprint: "9f8e7d6c5b4a" }, updateKeyId: "minisign-2026", commands: [{ label: "Verify SHA-256", command: `sha256sum ${osPath(cfg.os, "regents-cloak-0.9.4.deb")}` }] }, expiry: { state: "deposit", expiresAt: cfg.dataset === "worst" ? BAD_ISO : FUTURE_3D }, expiryCare: { status: "scheduled", detail: cfg.dataset === "worst" ? `Scheduled via systemd user timer for ${LONG_EMAIL} — ${LONG_URL}` : "Reminders scheduled", autoWithdrawBeforeExpiry: true, reminders: [{ tag: "7d", fireAt: FUTURE_3D, title: "7 days left" }] }, receipts: [] } satisfies T.TrustProofsSnapshotDto as TRes;
   if (cmd === "verify_phala") return (cfg.dataset === "worst" ? { ok: false, summary: `Phala's hardware check failed: ${LONG_URL}`, proof: WORST_PHALA_PROOF } : { ok: true, summary: "Phala gateway verified · code 9f8e7d6 · PQ-TLS", proof: WORST_PHALA_PROOF }) satisfies T.PhalaCheckResultDto as TRes;
   if (cmd === "get_provider_credentials_status") return { hasNearKey: cfg.dataset !== "empty", hasVeniceKey: cfg.dataset !== "empty", hasSurplusKey: cfg.dataset !== "empty", configuredProviders: cfg.dataset === "empty" ? [] : ["near", "phala", "venice", "surplus", "prime_inference", "openrouter"], nearSidecarAvailable: true, nearSidecarPath: osPath(cfg.os, "Cloak/sidecars/cloak-near"), senderSidecarAvailable: true, torSocksAvailable: cfg.dataset !== "empty", activeLocalServerUrl: state.localServerUrl } satisfies T.ProviderCredentialsStatusDto as TRes;
-  if (cmd === "taskmarket_action") return handleTaskmarket(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
   if (cmd === "orbio_action") return handleOrbio(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
   if (cmd === "opengradient_action") return handleOpenGradient(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
   if (cmd === "secrets_broker_action") return {
@@ -620,28 +591,6 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
   if (cmd === "list_bridge_transfers" || cmd === "smart_private_suggestions" || cmd === "ran_agent_chats" || cmd === "check_local_model_updates" || cmd === "search_rag") return [] as unknown as TRes;
   if (cmd === "check_latest_crash" || cmd === "get_active_permission_prompt") return null as unknown as TRes;
   return undefined as unknown as TRes;
-}
-
-function handleTaskmarket(action: string, p: Record<string, unknown>, cfg: PreviewConfig): unknown {
-  if (action === "browse_tasks") { const tasks = buildTasks(cfg); return { raw: { tasks }, tasks }; }
-  if (action === "build_harness_launch_plan") { const ws = String(p.workspacePath ?? "/tmp/ws"), tid = String(p.toolId ?? "claude-code"), tn = String(p.toolName ?? tid); return { toolId: tid, toolName: tn, mode: "cliTerminal", command: tid, args: [ws], cwd: ws, env: { CLOAK_TASK_ID: String(p.taskId ?? "") }, clipboardPrompt: String(p.promptSeed ?? ""), shellCommand: `cd '${ws}' && CLOAK_TASK_ID='${String(p.taskId ?? "")}' ${tid}` } satisfies T.HarnessLaunchPlanDto; }
-  if (action === "wallet_balance") return { chainId: tmSnap.config.chainId, walletAddress: tmSnap.config.wallet.walletAddress ?? "0x0", nativeSymbol: "ETH", nativeWei: cfg.dataset === "worst" ? "12345678901234567890123456" : "25000000000000000", stableSymbol: "USDC", stableMicroUsd: cfg.dataset === "worst" ? 12_345_678_900_000 : 48_200_000, rpcError: cfg.dataset === "worst" ? `RPC quorum disagreement across 3 endpoints at ${LONG_URL} (Benachrichtigungseinstellungen)` : null } satisfies T.TaskmarketWalletBalanceDto;
-  if (action === "recommend_model") return { category: "docs", modelId: cfg.dataset === "worst" ? LONG_MODEL_ID : "inkling-mini", adapterId: cfg.dataset === "worst" ? "adapter-benachrichtigungseinstellungen-v12" : null, rationale: "Local synthesis", fitsHardware: true, installed: true, missingCapability: null } satisfies T.TaskmarketModelRecommendationDto;
-  if (action === "legal_status") return { accepted: cfg.dataset !== "empty", hasLocalReceipt: cfg.dataset !== "empty", walletAddress: tmSnap.config.wallet.walletAddress, currentBundleVersion: "2026-10-draft-5", currentBundleDigest: "9f8e7d6c5b4a", localBundleDigest: "9f8e7d6c5b4a", acceptanceAvailable: cfg.dataset === "empty", enforcementEnabled: cfg.dataset === "empty", bundleStatus: cfg.dataset === "empty" ? "approved" : "draft", policies: [{ key: "Terms of Service — Paramètres de confidentialité", url: LONG_URL, version: "2026-10-draft-5", sha256: "9f8e7d6c" }] } satisfies T.TaskmarketLegalStatusDto;
-  if (action === "legal_documents") return { bundleVersion: "2026-10-draft-5", bundleDigest: "9f8e7d6c5b4a", bundleStatus: "draft", effectiveAt: null, publishedAt: NOW_ISO, acceptanceAvailable: false, enforcementEnabled: false, acceptanceStatement: "I agree to the combined Taskmarket Terms.", sections: [{ key: "Terms of Service", title: "Terms of Service", version: "2026-10-draft-5", url: LONG_URL, sha256: "sha256:9f8e7d6c", sha256Verified: true, markdown: "# Taskmarket Terms of Service\n\nPreview draft terms." }, { key: "Privacy Policy", title: "Privacy Policy", version: "2026-10-draft-5", url: LONG_URL, sha256: "sha256:9f8e7d6c", sha256Verified: true, markdown: "# Privacy Policy\n\nMinimal data policy." }], combinedMarkdown: "# Taskmarket Legal Terms & Policies\n\nVersion: 2026-10-draft-5\n\n---\n\n# Taskmarket Terms of Service\n\nPreview draft terms.", fromCache: false, versionChangedSinceCache: false, enforcementActivatedSinceCache: false } satisfies T.TaskmarketCombinedLegalDocDto;
-  if (action === "cloak_base_wallets") {
-    if (cfg.dataset === "empty") return { wallets: [], torReady: true };
-    if (cfg.dataset === "one") return { wallets: [{ kind: "taskmarket", group: "work", label: "J", address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", stableMicroUsd: 1_000_000, nativeWei: "0", balanceChecked: true }], torReady: true };
-    if (cfg.dataset === "worst") return { wallets: [{ kind: "taskmarket", group: "work", label: `Aleksandra Wiśniewska-Kowalczyk · Benachrichtigungseinstellungen · Đặng Thị Ngọc Hân (${XSS_LITERAL})`, address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", stableMicroUsd: 12_345_678_900_000, nativeWei: "0", balanceChecked: true }, { kind: "venice", group: "cloud", label: "نور الهدى عبد الرحمن · 👩🏽‍💻 Priya — Venice Base", address: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", stableMicroUsd: 37_814_200, nativeWei: "2500000000000000", balanceChecked: true }], torReady: true };
-    return { wallets: [{ kind: "taskmarket", group: "work", label: "Taskmarket Base Wallet", address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", stableMicroUsd: 14_370_000, nativeWei: "0", balanceChecked: true }, { kind: "venice", group: "cloud", label: "Venice Base Wallet", address: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", stableMicroUsd: 12_500_000, nativeWei: "2500000000000000", balanceChecked: true }], torReady: true };
-  }
-  if (action === "wire_agent_mcp") return { toolId: String(p.toolId ?? "claude-code"), toolName: "Claude Code", configPath: "~/.claude.json", summary: "Wired cloak-context MCP", mcpUrl: "http://127.0.0.1:8742/v1/context/mcp" };
-  if (action === "base_transfer_tor") { if (p.gasSponsorKind) throw new Error("Cross-wallet gas sponsorship is disabled."); return { txHash: "0xabc123def4567890abc123def4567890abc123def4567890abc123def4567890", chainId: 8453, from: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", to: String(p.to ?? ""), asset: "USDC", amountAtomic: String(p.amountAtomic ?? "10000000"), viaTor: true, gasSponsoredBy: null }; }
-  if (action === "relay_base_permit_tor") return { requestId: "0x17960969676800bf1123ebdffe17aae2f58c99cb6e2ddd6eaaa38e4112761581", status: "submitted", from: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F", to: String(p.to ?? ""), destinationChainId: 1, destinationAsset: "ETH", amountInMicroUsd: Number(p.amountMicroUsd ?? 10000000), amountOutFormatted: cfg.dataset === "worst" ? "0.037814219876" : "0.0067", viaTor: true };
-  if (action === "action_queue") return { address: tmSnap.config.wallet.walletAddress ?? undefined, items: cfg.dataset === "worst" ? [{ taskId: "task-w1", action: "review_submission", priority: "high", reason: `Pending review for ${LONG_EMAIL}` }] : [] };
-  if (action === "list_submissions") return { taskId: String(p.taskId ?? "task-w1"), count: 1, submissions: [{ submissionId: "sub-1", workerAddress: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", status: "submitted", artifactCount: 1, artifacts: [] }] };
-  if (action === "get_submission_manifest") return { taskId: String(p.taskId ?? "task-w1"), submissionId: "sub-1", artifacts: [{ key: "deliverables/result.pdf", fileName: LONG_FILE_PDF, mimeType: "application/pdf", sizeBytes: 10_485_760, role: "deliverable", sha256: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", hasSha256: true }], allArtifactsHaveSha256: true };
-  return structuredClone(tmSnap);
 }
 
 function handleOrbio(action: string, p: Record<string, unknown>, cfg: PreviewConfig): unknown {
