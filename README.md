@@ -171,7 +171,7 @@ These features are in the [source changes](CHANGELOG.md#unreleased) after the pu
 
 These changes apply to Mac, Windows and Linux.
 
-- **Taskmarket → Earn** starts with all open tasks. Check Highlighted Tasks or paste a task link into search. If the task is on another network, use Switch before working on it. Only eligible Claim tasks offer Claim.
+- **Taskmarket → Earn** starts on **All**, including bounties. Browse **Highlighted Tasks** or paste `taskmarket.dev/tasks/<id>` into search to inspect a brief. Keep the site name and full task ID. Switch to the task’s network before working on it. Only eligible, open Claim tasks can be claimed.
 - **[Arkhai SCM](INTEGRATIONS.md#arkhai-scm)** compares up to three quotes you enter (4,096 bytes total) for a fixed-term GPU rental. Use the price for the whole VM per hour, total fees and a UTC expiry. My deals keeps a local review. Sell estimates gross revenue. Agents & activity prepares an unsent Local Chat brief. Review any existing text in Chat before sending. Cloak makes no reservation, listing or payment.
 
 ### Mac providers

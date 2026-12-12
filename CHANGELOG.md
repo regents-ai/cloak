@@ -6,7 +6,7 @@ All notable changes to Cloak are documented in this file.
 
 ### Work
 
-- **Taskmarket Earn (macOS, Windows and Linux).** Earn starts with all open tasks, including bounties. See Highlighted Tasks or paste a task link into search. Links use the task ID. For a task on another network, switch networks before working on it. Claim is available only for eligible Claim tasks. On Mac, switching networks keeps the last text search and late results no longer replace a newer search.
+- **Taskmarket Earn (macOS, Windows and Linux).** Earn starts on All, including bounties. Browse Highlighted Tasks or paste a task page link into search. You can omit `https://` but need the site name and full task ID. For a task on another network, switch networks before working on it. Claim is available only for eligible Claim tasks. On Mac, switching networks keeps the last text search and late results no longer replace a newer search.
 - **Arkhai SCM (macOS, Windows and Linux).** Compare up to three quotes you supply for one fixed-term GPU rental, including fees and expiry. Keep a local review, estimate gross seller revenue or prepare an unsent Local Chat brief. No live offers, reservations, listings or payments.
 - **POIDH (macOS).** Pin a proof bounty and compare requirements across Ethereum, Base and Arbitrum. If Chat needs to open first, return to the same review and choose whether to draft a checklist. Cloak uses indexed listings and issuer comments. It neither confirms them on chain nor submits proof.
 - **IMD (macOS).** Inspect public workers, jobs and goals. Refresh to compare progress or retry a failed read while keeping the last dated snapshot. Draft an unsent status review in Local Chat. Cloak reads public data without linking a wallet or running jobs.
