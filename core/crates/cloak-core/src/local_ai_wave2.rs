@@ -293,15 +293,23 @@ pub fn evaluate_lora_promotion(base_pass_pct: f64, adapter_pass_pct: f64, base_t
     let summary = if promote { format!("Adapter improved or matched eval ({quality_delta_pct:+.1}%) at {speed_ratio:.2}x speed — safe to mount.") } else { format!("Adapter regressed ({quality_delta_pct:+.1}%, {speed_ratio:.2}x speed) — keep baseline pinned.") };
     LoraPromotionDecision { promote_recommended: promote, quality_delta_pct, speed_ratio, summary }
 }
+fn read_saved_list<T: serde::de::DeserializeOwned>(path: &Path, label: &str) -> Result<Vec<T>, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| format!("The saved {label} list is invalid. Restore a valid copy and try again.")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => Ok(Vec::new()),
+        Err(_) => Err(format!("Cloak couldn't read the saved {label} list. Check file access and try again.")),
+    }
+}
 pub struct LoraJobStore { path: PathBuf }
 impl LoraJobStore {
     pub fn new(data_dir: &Path) -> Self { Self { path: data_dir.join("lora-jobs.json") } }
-    pub fn load(&self) -> Vec<LoraTrainingJob> { fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() }
+    pub fn load(&self) -> Result<Vec<LoraTrainingJob>, String> { read_saved_list(&self.path, "training job") }
     pub fn save(&self, jobs: &[LoraTrainingJob]) -> Result<(), String> { if let Some(p) = self.path.parent() { make_owner_only_dir(p).map_err(|e| e.to_string())?; } write_owner_only_atomically(&self.path, &serde_json::to_vec_pretty(jobs).map_err(|e| e.to_string())?).map_err(|e| e.to_string()) }
     pub fn propose_job(&self, spec: LoraTrainingJobSpec) -> Result<LoraTrainingJob, String> {
         let now = Utc::now().to_rfc3339();
         let job = LoraTrainingJob { job_id: Uuid::new_v4().to_string(), status: "awaiting_approval".into(), created_at: now.clone(), updated_at: now, argv: build_mlx_lora_argv(&spec), spec, metrics: Vec::new(), best_val_loss: None, stalled_evals: 0, should_early_stop: false, qos_pause_reason: None };
-        let mut jobs = self.load(); jobs.insert(0, job.clone()); jobs.truncate(32); self.save(&jobs)?; Ok(job)
+        let mut jobs = self.load()?; jobs.insert(0, job.clone()); jobs.truncate(32); self.save(&jobs)?; Ok(job)
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LocalRoutineSpec { pub id: String, pub title: String, pub schedule_cron: String, pub prompt: String, pub allow_web_research: bool, pub enabled: bool, #[serde(default)] pub last_run_at: Option<String>, #[serde(default)] pub last_summary: Option<String>, }
@@ -324,7 +332,7 @@ pub fn is_valid_cron_5field(raw: &str) -> bool {
 pub struct LocalRoutineStore { path: PathBuf }
 impl LocalRoutineStore {
     pub fn new(data_dir: &Path) -> Self { Self { path: data_dir.join("local-routines.json") } }
-    pub fn load(&self) -> Vec<LocalRoutineSpec> { fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() }
+    pub fn load(&self) -> Result<Vec<LocalRoutineSpec>, String> { read_saved_list(&self.path, "routine") }
     pub fn save(&self, items: &[LocalRoutineSpec]) -> Result<(), String> { if let Some(p) = self.path.parent() { make_owner_only_dir(p).map_err(|e| e.to_string())?; } write_owner_only_atomically(&self.path, &serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?).map_err(|e| e.to_string()) }
     pub fn upsert(&self, mut spec: LocalRoutineSpec) -> Result<LocalRoutineSpec, String> {
         spec.title = spec.title.trim().to_string(); spec.schedule_cron = spec.schedule_cron.trim().to_string(); spec.prompt = spec.prompt.trim().to_string();
@@ -332,13 +340,13 @@ impl LocalRoutineStore {
         if !is_valid_cron_5field(&spec.schedule_cron) { return Err("Routine schedule must be a valid 5-field cron expression (e.g. '0 8 * * *').".into()); }
         if spec.prompt.is_empty() || spec.prompt.chars().count() > MAX_ROUTINE_PROMPT_CHARS { return Err(format!("Routine prompt must be 1..={MAX_ROUTINE_PROMPT_CHARS} characters.")); }
         if spec.id.trim().is_empty() { spec.id = Uuid::new_v4().to_string(); }
-        let mut items = self.load();
+        let mut items = self.load()?;
         if let Some(e) = items.iter_mut().find(|r| r.id == spec.id) { *e = spec.clone(); }
         else if items.len() >= MAX_ROUTINE_COUNT { return Err(format!("Maximum of {MAX_ROUTINE_COUNT} routines reached.")); }
         else { items.push(spec.clone()); }
         self.save(&items)?; Ok(spec)
     }
-    pub fn remove(&self, id: &str) -> Result<bool, String> { let mut items = self.load(); let before = items.len(); items.retain(|r| r.id != id); if items.len() != before { self.save(&items)?; return Ok(true); } Ok(false) }
+    pub fn remove(&self, id: &str) -> Result<bool, String> { let mut items = self.load()?; let before = items.len(); items.retain(|r| r.id != id); if items.len() != before { self.save(&items)?; return Ok(true); } Ok(false) }
 }
 // #11: Self-Qualifying Speculative Decoding (Tokenizer-Exact + A/B tok/s Gate)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SpeculativeValidation {
@@ -421,7 +429,7 @@ pub fn dispatch_local_ai_mcp_tool(data_dir: &Path, home_dir: &Path, name: &str, 
             match args.get("action").and_then(Value::as_str).unwrap_or("list") {
                 "plan" => serde_json::to_value(estimate_apple_silicon_lora_plan(args.get("modelWeightBytes").and_then(Value::as_u64).unwrap_or(4 * 1_073_741_824), args.get("contextLength").and_then(Value::as_u64).unwrap_or(4096) as u32, ram_bytes, 4 * 1_073_741_824, 16, 1, 4)).map_err(|e| e.to_string()),
                 "propose" => serde_json::to_value(store.propose_job(serde_json::from_value::<LoraTrainingJobSpec>(args.get("spec").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?)?).map_err(|e| e.to_string()),
-                _ => serde_json::to_value(store.load()).map_err(|e| e.to_string()),
+                _ => serde_json::to_value(store.load()?).map_err(|e| e.to_string()),
             }
         }
         "cloak_speculative_check" => {
@@ -434,8 +442,8 @@ pub fn dispatch_local_ai_mcp_tool(data_dir: &Path, home_dir: &Path, name: &str, 
             match args.get("action").and_then(Value::as_str).unwrap_or("list") {
                 "upsert" => serde_json::to_value(store.upsert(serde_json::from_value::<LocalRoutineSpec>(args.get("routine").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?)?).map_err(|e| e.to_string()),
                 "remove" => Ok(json!({"removed": store.remove(args.get("id").and_then(Value::as_str).ok_or("id required")?)?})),
-                "plan" => { let id = args.get("id").and_then(Value::as_str).ok_or("id required")?; let r = store.load().into_iter().find(|x| x.id == id).ok_or("routine not found")?; serde_json::to_value(plan_routine_execution(&r, profile, &[])).map_err(|e| e.to_string()) }
-                _ => serde_json::to_value(store.load()).map_err(|e| e.to_string()),
+                "plan" => { let id = args.get("id").and_then(Value::as_str).ok_or("id required")?; let r = store.load()?.into_iter().find(|x| x.id == id).ok_or("routine not found")?; serde_json::to_value(plan_routine_execution(&r, profile, &[])).map_err(|e| e.to_string()) }
+                _ => serde_json::to_value(store.load()?).map_err(|e| e.to_string()),
             }
         }
         _ => Err(format!("unknown local_ai MCP tool '{name}'")),
