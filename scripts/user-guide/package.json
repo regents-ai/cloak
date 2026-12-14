@@ -1,0 +1,15 @@
+{
+  "name": "cloak-user-guide-builder",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node ../build_user_guide.mjs",
+    "test": "node --test reader.test.mjs"
+  },
+  "dependencies": {
+    "marked": "17.0.5"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0"
+  }
+}

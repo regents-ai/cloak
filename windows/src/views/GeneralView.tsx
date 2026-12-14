@@ -20,6 +20,7 @@ import { settleAll } from "../lib/uiHelpers";
 import type { ShieldedWalletStatusDto } from "../types/shieldedWallet";
 
 const CreditsDialog = lazy(() => import("../components/CreditsDialog"));
+const UserGuideDialog = lazy(() => import("../components/UserGuideDialog"));
 const TrustProofsDialog = lazy(() => import("../components/TrustProofsDialog"));
 const SHORTCUT_PRESETS = ["Alt+Space", "Ctrl+Shift+K"];
 const NAMED_KEYS: Record<string, string> = { Space: "Space", Enter: "Enter", Tab: "Tab", Backspace: "Backspace", Delete: "Delete", Insert: "Insert", Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Escape: "Esc", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backquote: "`" };
@@ -114,7 +115,7 @@ export function GeneralView({
   onPreviewTripwire: () => Promise<void>; onOpenTour: () => void; onRestoreDefaults: () => Promise<void>; onOpenFunds: () => void; onOpenPrivateFunds: (rail?: "evm" | "zcash") => void; onAnnounce: (msg: string) => void;
   checkUpdates: boolean; onUpdatesChecked: () => void; trustProofsRequestSeq?: number; phonePairRequestSeq?: number;
 }) {
-  const [tab, setTab] = useState<SettingsTab>(requestedTab?.tab ?? "preferences"), [modal, setModal] = useState<null | "credits" | "restore" | "trust">(null);
+  const [tab, setTab] = useState<SettingsTab>(requestedTab?.tab ?? "preferences"), [modal, setModal] = useState<null | "credits" | "guide" | "restore" | "trust">(null);
   const [memory, setMemory] = useState<MemoryDto | null>(null), [kvCache, setKvCache] = useState<EncryptedKvCacheStatusDto | null>(null), [portDraft, setPortDraft] = useState(String(state.doorPort));
   const appVersion = useAppVersion("0.11.0");
   const daemonAct = useKeyedAsync(onAnnounce), kvAct = useAsyncAction(async (fn: () => Promise<void>) => fn(), onAnnounce);
@@ -231,6 +232,7 @@ export function GeneralView({
               { label: "Release", value: `v${appVersion} · ${platformLabel(state.platform)}`, mono: true },
               { label: <div><p className="text-[13.5px] font-medium text-ink">Trust &amp; Proofs</p><p className="text-[12px] text-sec" title="TEE attestation, manifest pins, 44 TLA+ models & 6 Z3 checks">Proof of what Cloak runs and sends (hardware checks, release verification, and automated safety checks).</p></div>, value: "", actions: <button type="button" className="cloak-btn-primary inline-flex shrink-0 items-center gap-1.5" onClick={() => setModal("trust")}><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />Open…</button> },
               { label: <span className="text-[13.5px] font-medium text-ink">Welcome Tour</span>, value: "", actions: <button type="button" className="cloak-btn-secondary" onClick={onOpenTour}>Open Tour…</button> },
+              { label: <div><p className="text-[13.5px] font-medium text-ink">User Guide</p><p className="text-[12px] text-sec">Available offline</p></div>, value: "", actions: <button type="button" className="cloak-btn-secondary" onClick={() => setModal("guide")}>Open Guide…</button> },
               { label: <span className="text-[13.5px] font-medium text-ink">Credits &amp; Licenses</span>, value: "", actions: <button type="button" className="cloak-btn-secondary" onClick={() => setModal("credits")}>Open Credits…</button> },
             ]} />
           </SectionCard>
@@ -274,6 +276,7 @@ export function GeneralView({
 
       <ConfirmModal open={modal === "restore"} title="Restore Defaults" confirmLabel="Restore" onClose={closeModal} body="Every setting and the port go back to their defaults, and approved folders are forgotten. Your wallets, keys, chats, connected apps, spending limits and downloaded models stay." onConfirm={() => { setModal(null); void onRestoreDefaults(); }} />
       {modal === "credits" && <Suspense fallback={<p role="status">Opening Credits…</p>}><CreditsDialog onClose={closeModal} /></Suspense>}
+      {modal === "guide" && <Suspense fallback={<p role="status">Opening Guide…</p>}><UserGuideDialog onClose={closeModal} /></Suspense>}
       {modal === "trust" && <Suspense fallback={<p role="status">Opening Trust &amp; Proofs…</p>}><TrustProofsDialog platform={state.platform} onClose={closeModal} onAnnounce={onAnnounce} /></Suspense>}
     </div>
   );

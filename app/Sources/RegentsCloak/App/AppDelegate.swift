@@ -253,6 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }()
 
+    lazy var userGuide = AppWindow { UserGuideView.window() }
     lazy var prompt: QuickPrompt = makeQuickPrompt()
     lazy var commandWheel: CommandWheelController = makeCommandWheel()
     lazy var servicesProvider = CloakServicesProvider { [unowned self] attachedText, autoPrompt in

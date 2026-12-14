@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Cloak User Guide</title>
+  <link rel="stylesheet" href="guide.css">
+  <script defer src="content.js"></script>
+  <script defer src="guide.js"></script>
+</head>
+<body>
+  <a class="skip" href="#article">Skip to guide</a>
+  <header class="topbar">
+    <a class="brand" href="#/docs/cloak/inference">Cloak <span>User Guide</span></a>
+    <span class="offline">Available offline</span>
+    <button id="menu" type="button" aria-controls="sidebar" aria-expanded="false">Contents</button>
+  </header>
+  <div class="layout">
+    <aside id="sidebar" aria-label="Guide contents">
+      <label for="search">Search all documentation</label>
+      <input id="search" type="search" placeholder="Try MLX, voice or offline" autocomplete="off" spellcheck="false">
+      <p id="search-status" class="muted" role="status" aria-live="polite"></p>
+      <nav id="chapters" aria-label="Chapters"></nav>
+    </aside>
+    <main>
+      <div class="page-tools">
+        <button id="back" type="button" aria-label="Previous guide page">← Back</button>
+        <p id="snapshot" class="muted"></p>
+      </div>
+      <article id="article" tabindex="-1" aria-labelledby="page-title"></article>
+      <footer>
+        <p>This copy is included with your app. Features can differ by platform and release. Links marked <span aria-label="online">↗</span> open your browser and may need a connection.</p>
+        <details><summary>Documentation sources</summary><p id="provenance"></p></details>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

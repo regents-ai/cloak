@@ -27,4 +27,5 @@ var/integration-review/
 __pycache__/
 web-tools/build/
 workers/orbio-incognito/node_modules/
+scripts/user-guide/node_modules/
 .DS_Store

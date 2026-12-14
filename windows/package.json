@@ -5,8 +5,8 @@
   "description": "Regents Cloak for Windows 11 — Tauri v2 Desktop Shell",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "dev": "node ../scripts/stage_user_guide.mjs --destination public/user-guide && vite",
+    "build": "node ../scripts/stage_user_guide.mjs --destination public/user-guide && tsc --noEmit && vite build",
     "test": "node tests/run-all.mjs",
     "preview": "vite preview",
     "tauri": "tauri"

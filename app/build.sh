@@ -25,6 +25,7 @@
 #     app/build.sh dev [A-Z] slim   builds isolated slim Cloak Dev[ A-Z].app + local runtime packs
 set -eu
 cd "$(dirname "$0")/.."
+node scripts/stage_user_guide.mjs --check
 
 dev=""
 dev_label="${CLOAK_DEV_LABEL:-}"
@@ -164,6 +165,7 @@ cp app/ReadinessVoice.m4a "$app/Contents/Resources/"
 cp THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
 # The release's own notes, which Chat shows once after an update (`ReleaseNotes`).
 cp app/release-notes.md "$app/Contents/Resources/"
+node scripts/stage_user_guide.mjs --destination "$app/Contents/Resources/UserGuide"
 # The dictionary names `show darkbloom` only where the app has the window.
 if [ -n "$darkbloom" ]; then
 	cp app/RegentsCloak.sdef "$app/Contents/Resources/"

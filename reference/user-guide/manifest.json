@@ -1,0 +1,634 @@
+{
+  "schema_version": 1,
+  "generated_by": "cloak-user-guide-v1",
+  "entry": "/docs/cloak/inference",
+  "docs_release": "0.11.0",
+  "snapshot_date": "2026-12-14",
+  "source": {
+    "repository": "https://github.com/regents-ai/regents",
+    "revision": "f6a7d69c7d8f430a4d94495f2e8b3fc65bc7ffaa",
+    "dirty": false,
+    "input_hashes": {
+      "platform/lib/regents/cloak/guide.ex": "df23121a852dc657834fd9d9fde86fad5ebbba1826dca432cd9157826c99f636",
+      "platform/lib/regents/cloak/guide_options.ex": "934e64fc8db1e5c8c36f73b755f1d98dfbe536259e81aecc2015b38da82bb6f1",
+      "platform/lib/regents_web/cloak.ex": "029677525b5874289b93720dbcc1ddf6fd9d4f563d6feb999f6afd6174899299",
+      "platform/lib/regents_web/cloak/guide_content.ex": "3d10f2b8402edc5ebfef558fa98e3235c029fa000c7b4a050591cd70c86501ae",
+      "platform/lib/regents_web/cloak/guides.ex": "f9ef3c1fbb1e5c487a2087d33edd3ff8135e13da07466bc9fa9aad889fa15779",
+      "platform/lib/regents_web/cloak/guides_live.ex": "2a8e63dbabf330b0eb88474b3eb5fc552cdbd1fbf4b68383654e82a7980fccf1",
+      "platform/lib/regents_web/docs/pages.ex": "664c9aed89ecc59128fc84ccccc0b05aceeb355d075ed0d6fa22673e6033a2a5",
+      "platform/lib/regents_web/public_documents.ex": "664450932b4678caf57551e3f7c309e6b2336e7f1fc37c3783b598542353cdd4",
+      "platform/priv/public/docs/cloak/apps.md": "d742be4c8edaa71efab3b8bbf17d001ce75c5b51142c1eb894aea236ff2d77bf",
+      "platform/priv/public/docs/cloak/chat.md": "0988266268a65a374346cef755ae942742a081b8324794da4096770e1bfcf5f2",
+      "platform/priv/public/docs/cloak/claude-code.md": "fe4100986061f0f11af25adbe7291db0ecb4ecc279f37ad3b625a8068b88d975",
+      "platform/priv/public/docs/cloak/cloud/akashml.md": "9c56d25593c660d297600f85d579a18e0322b4122cd1d5fba00d9d00caf12736",
+      "platform/priv/public/docs/cloak/cloud/boundless.md": "5a2d16f44693f335e8e25055be4adc836b43427f79f5f7f3119f92f5808eebd8",
+      "platform/priv/public/docs/cloak/cloud/chutes.md": "ef64c4216df2e40484fb53682f884b2701e9560873db128eb03fda7013735023",
+      "platform/priv/public/docs/cloak/cloud/deepinfra.md": "328840b5dfb2feeedfe831e4dbf906e7e7240ce4827e8bd092024d25e5ffaef4",
+      "platform/priv/public/docs/cloak/cloud/engy.md": "964efdef3150dd29ef36d451745aceb19b67a02f3f5d0ad4376d38964fd85de9",
+      "platform/priv/public/docs/cloak/cloud/malibu.md": "16ab4ce7db09866822198d5e10ddba7279bbf9f50ca05f8e25b83c5e195da948",
+      "platform/priv/public/docs/cloak/cloud/near-ai.md": "1543404f664e4da257c1baae03257f5b7fc8b537106ed5f548a7de57539da449",
+      "platform/priv/public/docs/cloak/cloud/opengradient.md": "4931e570a96421f5cb43136617f1fa786788dc3ee19a0ac624104b57c3005301",
+      "platform/priv/public/docs/cloak/cloud/openrouter.md": "4917c4582430ec119900ac35ff04dc9ef13064c7a5062028c5165ba37daa0f80",
+      "platform/priv/public/docs/cloak/cloud/orbio.md": "754d67c77aa6e198f5fd796bf35a7e3ea91bce09410057174655f637023bd541",
+      "platform/priv/public/docs/cloak/cloud/overview.md": "643cc9ea35d915617f43fd81acb8f0a5523590b59819757467688d4fc65bfeb1",
+      "platform/priv/public/docs/cloak/cloud/pearl.md": "fe183ccd396f0a18e101c7ece4eaa170ba92c66f36d53a7c4bbf22f8bba973de",
+      "platform/priv/public/docs/cloak/cloud/phala.md": "883e46f30e6ee0b358e31314dbc3c91e24217d3f8480b7b7bd4f969ca4d013f6",
+      "platform/priv/public/docs/cloak/cloud/prime.md": "05928f027a183114c8804a5110ecd338eb34a870fe929c6291b81eda4d6e966b",
+      "platform/priv/public/docs/cloak/cloud/surplus.md": "0972e26aa715af4c73efeb662b0f9baef8a45affc3f8c57c30aec2c65908481b",
+      "platform/priv/public/docs/cloak/cloud/venice.md": "0b4dce5bcf2773a9912b01373901c9a79c030bd7c4ca95877f766578ccde5d89",
+      "platform/priv/public/docs/cloak/cloud/zkapi.md": "d940cf6a6a6ec4dd89f743435aa8cc5cd36d5c435e61f4463c49b83f800a1677",
+      "platform/priv/public/docs/cloak/devices-and-mobile.md": "a5cde77f8bef38ba8394b6b28b5ebeab3a11413c2add20476ac6d5411a0c3885",
+      "platform/priv/public/docs/cloak/firewall.md": "c6cc5b7e70c9c62d0d392593bcd48c21d719969f215f367eebd9372e7d53734f",
+      "platform/priv/public/docs/cloak/inference.md": "43ae2dc19a0dd47e625cf1edb911f5828cdcb69480609985a7bbb550e7feadba",
+      "platform/priv/public/docs/cloak/install.md": "998f8f77c0a354c0a8d326e17d17c9435f7b6ec37cc575c105177b97dac0ef7b",
+      "platform/priv/public/docs/cloak/local/access.md": "4245dadbc57232688e446c0120735dacc7e0fdade0f31eb9d92767320d3e3938",
+      "platform/priv/public/docs/cloak/local/benchmarks.md": "89beebd0ab43ef766892393969b43e26b0a2274f053c9ce4c302de21cd84d979",
+      "platform/priv/public/docs/cloak/local/models.md": "377463dcd3754a47b8df318fd467fe70f4c4b77564104b7db2f698cb239c4fe7",
+      "platform/priv/public/docs/cloak/local/offline-data.md": "60d8057aaa2333792124bdd3ccdd8596388949c60f6d964e6e1ca14e355f0d2e",
+      "platform/priv/public/docs/cloak/local/openface-swarm.md": "37f8878c882b49c8ce511e7b96a2f598cf9b02e75e315a62f8df18c844cfac85",
+      "platform/priv/public/docs/cloak/local/projects.md": "89aa3ffe29bc999b8fdc8aa7dd234d0e486faab20484936581927deb446bd5a6",
+      "platform/priv/public/docs/cloak/local/secrets-broker.md": "c3a4cc48a2c1e045dbeae1bb8566b88e0f9508e1d8d6df7cf027dc0be6ad3b89",
+      "platform/priv/public/docs/cloak/local/voice-notes.md": "7f663c48d6190cc07680cc297b781888aa25703b3290c3e37b21f9382e148f15",
+      "platform/priv/public/docs/cloak/overview.md": "b62f3f1da2aabdb4521ed8355c2caba9ff79f18e2522cc45ed9972192a41dd72",
+      "platform/priv/public/docs/cloak/private/aztec-tacit.md": "ebb0309234f1918b61e711b295fc6fdce4ae418b6ce507f8048d91fbaa9f3ef3",
+      "platform/priv/public/docs/cloak/private/kohaku-pq-ethereum.md": "eba51062856ebbd305c9d956ebb10004cf22841d6223501cb11cd1ee38c88277",
+      "platform/priv/public/docs/cloak/private/overview.md": "972f93418986e8bbbe9fe21becccce1d522c72d376918743abe1e261404e2ab3",
+      "platform/priv/public/docs/cloak/private/privacy-pools-v2.md": "629f6b463e2f7a0c4a6b6a084f4e4869d2b4dfa2686345e30ce8ab4bac79ff2d",
+      "platform/priv/public/docs/cloak/private/railgun.md": "7558f91247f72728a12eb83db9db6319c3d4924b68d1c54db360fa53ca6cb764",
+      "platform/priv/public/docs/cloak/quick-controls.md": "252ff1d038e5f5abdf65a719dd78f071680c9a79d65a9eb316cf97bd6bebad30",
+      "platform/priv/public/docs/cloak/reference.md": "69fedbe5c9b42eb7e59b01d96c1b2a48aac37c73ee6d642d11035e179b4e9bef",
+      "platform/priv/public/docs/cloak/settings/overview.md": "d076a8e1dc999df48eb35e7c909cd58456dabc33d1ddc345b5f18425a5bc0da7",
+      "platform/priv/public/docs/cloak/settings/security.md": "4d7ca3ad30e362e939063eca19c5ee61823eb3b7c045fbf250087bf3e1f8fb7d",
+      "platform/priv/public/docs/cloak/trust-and-receipts.md": "a2be6af92217bb5f86b6d5ac812487fc24afda2c43cd15547be35afb925b4a7c",
+      "platform/priv/public/docs/cloak/wallets.md": "bf31e6f26957ad7d2c9c7026a3e9091c4fff8d5f0c4769d0469144c620e4595f",
+      "platform/priv/public/docs/cloak/work/antseed.md": "5e72e1bba4f1f86fc645b2684c4d19dc596d696c9dc0d917fb93996bd4855fb5",
+      "platform/priv/public/docs/cloak/work/bio-molecule.md": "c9afd7a80d34cf99c9caa528922d31c8fd27f9c6744ebb291aafefbc61fbf311",
+      "platform/priv/public/docs/cloak/work/darkbloom.md": "4db724a3af0d62f849ac126e470fcb911ccdc41cb5d77084453f28d40d4dbc7c",
+      "platform/priv/public/docs/cloak/work/ecosystem.md": "06d1d1520c7b81e6dc7b0aa9a01a32f617bc9fbbb35fc051c6d4d80be6341d58",
+      "platform/priv/public/docs/cloak/work/malibu.md": "ada31c3720b058aef46548026d490999adcc425f43848edeef82743220032a53",
+      "platform/priv/public/docs/cloak/work/taskmarket.md": "ff2505fb73881163d7138fa410e5d3a8e1c4bb8e703d2ed5f60441f3f46fa17c",
+      "platform/priv/public/docs/cloak/work/yukon.md": "5d40bce9d696dd6c1002a56c7998b01ddc10fa37010f7ddb84aed9dfcc17c46f",
+      "platform/priv/static/images/cloak/demos/demo-darkbloom.mp4": "42673543fa8791b34002744e938513f01db47af4f62c5cba7f931e5cfe855848",
+      "platform/priv/static/images/cloak/demos/demo-local-inkling.mp4": "c18abaa3e6ec855da53a7310a02ad8eed5f54b1cb2f70a0dfe76e02cae7f4555",
+      "platform/priv/static/images/cloak/demos/demo-zkapi.mp4": "b679dcc965154d4ea565d6ddc1b68f8c5a75097bb31910bba60cfbc456804892",
+      "platform/priv/static/images/cloak/guides/settings-connections.webp": "847d13a856091e4776bbbbe2f01aa0e6abe4527f195048fc2a9b814e939c1f37",
+      "platform/priv/static/images/cloak/install-window.webp": "129dd0632a4ea781727c702419d73ae2db9114db2c8830315560f151d0fe6adb"
+    },
+    "release_metadata": {
+      "release": "0.10.10",
+      "channel": "Stable",
+      "tag": "0.10.10-919",
+      "dmg_filename": "Regents-Cloak-0.10.10-919.dmg",
+      "dmg_size_mb": 111.7,
+      "dmg_size_label": "~112 MB",
+      "dmg_url": "https://github.com/regents-ai/cloak/releases/download/0.10.10-919/Regents-Cloak-0.10.10-919.dmg",
+      "dmg_sha256": "109feb4d36d7c5a81b55178a5d18ab1dad9e48e8f97d2d28242195d97217144b",
+      "extra_hashes": [
+        [
+          "Installed app binary SHA-256 (Cloak.app/Contents/MacOS/RegentsCloak)",
+          "212db7592356231b6b6aeb64eaf3cd7b14e034bf1696635d0ba780b4049ad99c"
+        ],
+        [
+          "Apple Code Signature CDHash",
+          "1abc04d1f06397a61bae0c4e7a8a0b1b070a0b02"
+        ]
+      ],
+      "team_id": "367G3Z7G3J",
+      "release_url": "https://github.com/regents-ai/cloak/releases/tag/0.10.10-919",
+      "sums_url": "https://github.com/regents-ai/cloak/releases/download/0.10.10-919/SHA256SUMS.txt"
+    },
+    "published_guides_note": "Interactive guides are separately captured published snapshots; the repository revision does not identify their deployed source."
+  },
+  "source_sha256": "d09e9dbc905ba714eda064d5dcbca557413e5fde65c583f45e81e9254442ca38",
+  "generator_inputs": {
+    "scripts/build_user_guide.mjs": "17ebecf2a1ea470c51909de10b3219c998ba8a806589336e474d3030206954af",
+    "scripts/capture_user_guide.py": "95bb15f36d3dea2904d4c7266cc7d4d7a688a62aa2ba5627e824403a66e51b0f",
+    "scripts/user-guide/index.html": "aacbf2cdb084f25a20112a134e71a761707cceb07d1ab9c0dffdeab561eec8ec",
+    "scripts/user-guide/guide.css": "3b457dce62f2a1c2136e19edcfbe53ce62d38af47c52d4066c6bc7c2bd62a24c",
+    "scripts/user-guide/guide.js": "9b19ea17637f9568b07eed693ca945a2e953b76e6a9430cd2253c64768a91eaf",
+    "scripts/user-guide/package.json": "bf23c731852105f5a9efaf0a377b1332abf2d3d93d8cd304fd2e4be8c66ecc5f",
+    "scripts/user-guide/package-lock.json": "56b61186f91cf583a6f9cf40befbfe6f4e5e816cb280f53d8ce35764ea33a89a"
+  },
+  "pages": [
+    {
+      "id": "/docs/cloak/inference",
+      "title": "Local AI on Mac, Windows & Linux",
+      "group": "Start",
+      "source_url": "https://regents.sh/docs/cloak/inference",
+      "source_kind": "repository",
+      "sha256": "43ae2dc19a0dd47e625cf1edb911f5828cdcb69480609985a7bbb550e7feadba"
+    },
+    {
+      "id": "/docs/cloak",
+      "title": "Overview & how it fits",
+      "group": "Start",
+      "source_url": "https://regents.sh/docs/cloak",
+      "source_kind": "repository",
+      "sha256": "b62f3f1da2aabdb4521ed8355c2caba9ff79f18e2522cc45ed9972192a41dd72"
+    },
+    {
+      "id": "/docs/cloak/install",
+      "title": "Install & first-time setup",
+      "group": "Start",
+      "source_url": "https://regents.sh/docs/cloak/install",
+      "source_kind": "repository",
+      "sha256": "998f8f77c0a354c0a8d326e17d17c9435f7b6ec37cc575c105177b97dac0ef7b"
+    },
+    {
+      "id": "/docs/cloak/quick-controls",
+      "title": "Menu bar, Quick Bar & Wheel",
+      "group": "Start",
+      "source_url": "https://regents.sh/docs/cloak/quick-controls",
+      "source_kind": "repository",
+      "sha256": "252ff1d038e5f5abdf65a719dd78f071680c9a79d65a9eb316cf97bd6bebad30"
+    },
+    {
+      "id": "/docs/cloak/chat",
+      "title": "Private Chat workspace",
+      "group": "Chat",
+      "source_url": "https://regents.sh/docs/cloak/chat",
+      "source_kind": "repository",
+      "sha256": "0988266268a65a374346cef755ae942742a081b8324794da4096770e1bfcf5f2"
+    },
+    {
+      "id": "/docs/cloak/local/models",
+      "title": "Models & Studio",
+      "group": "Local",
+      "source_url": "https://regents.sh/docs/cloak/local/models",
+      "source_kind": "repository",
+      "sha256": "377463dcd3754a47b8df318fd467fe70f4c4b77564104b7db2f698cb239c4fe7"
+    },
+    {
+      "id": "/docs/cloak/local/voice-notes",
+      "title": "Voice Notes",
+      "group": "Local",
+      "source_url": "https://regents.sh/docs/cloak/local/voice-notes",
+      "source_kind": "repository",
+      "sha256": "7f663c48d6190cc07680cc297b781888aa25703b3290c3e37b21f9382e148f15"
+    },
+    {
+      "id": "/docs/cloak/local/access",
+      "title": "Local Access, Library & Memory",
+      "group": "Local",
+      "source_url": "https://regents.sh/docs/cloak/local/access",
+      "source_kind": "repository",
+      "sha256": "4245dadbc57232688e446c0120735dacc7e0fdade0f31eb9d92767320d3e3938"
+    },
+    {
+      "id": "/docs/cloak/local/projects",
+      "title": "Projects",
+      "group": "Local",
+      "source_url": "https://regents.sh/docs/cloak/local/projects",
+      "source_kind": "repository",
+      "sha256": "89aa3ffe29bc999b8fdc8aa7dd234d0e486faab20484936581927deb446bd5a6"
+    },
+    {
+      "id": "/docs/cloak/local/offline-data",
+      "title": "Offline Data & backups",
+      "group": "Local",
+      "source_url": "https://regents.sh/docs/cloak/local/offline-data",
+      "source_kind": "repository",
+      "sha256": "60d8057aaa2333792124bdd3ccdd8596388949c60f6d964e6e1ca14e355f0d2e"
+    },
+    {
+      "id": "/docs/cloak/local/secrets-broker",
+      "title": "Secrets & SSH Broker",
+      "group": "Local",
+      "source_url": "https://regents.sh/docs/cloak/local/secrets-broker",
+      "source_kind": "repository",
+      "sha256": "c3a4cc48a2c1e045dbeae1bb8566b88e0f9508e1d8d6df7cf027dc0be6ad3b89"
+    },
+    {
+      "id": "/docs/cloak/local/openface-swarm",
+      "title": "OpenFace & Model Swarm",
+      "group": "Local",
+      "source_url": "https://regents.sh/docs/cloak/local/openface-swarm",
+      "source_kind": "repository",
+      "sha256": "37f8878c882b49c8ce511e7b96a2f598cf9b02e75e315a62f8df18c844cfac85"
+    },
+    {
+      "id": "/docs/cloak/local/benchmarks",
+      "title": "Cloak Benchmarks",
+      "group": "Local",
+      "source_url": "https://regents.sh/docs/cloak/local/benchmarks",
+      "source_kind": "repository",
+      "sha256": "89beebd0ab43ef766892393969b43e26b0a2274f053c9ce4c302de21cd84d979"
+    },
+    {
+      "id": "/docs/cloak/cloud",
+      "title": "Cloud AI, Credits & Bridges",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud",
+      "source_kind": "repository",
+      "sha256": "643cc9ea35d915617f43fd81acb8f0a5523590b59819757467688d4fc65bfeb1"
+    },
+    {
+      "id": "/docs/cloak/cloud/zkapi",
+      "title": "Anon Inference (zkAPI)",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/zkapi",
+      "source_kind": "repository",
+      "sha256": "d940cf6a6a6ec4dd89f743435aa8cc5cd36d5c435e61f4463c49b83f800a1677"
+    },
+    {
+      "id": "/docs/cloak/cloud/near-ai",
+      "title": "NEAR AI",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/near-ai",
+      "source_kind": "repository",
+      "sha256": "1543404f664e4da257c1baae03257f5b7fc8b537106ed5f548a7de57539da449"
+    },
+    {
+      "id": "/docs/cloak/cloud/boundless",
+      "title": "Boundless",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/boundless",
+      "source_kind": "repository",
+      "sha256": "5a2d16f44693f335e8e25055be4adc836b43427f79f5f7f3119f92f5808eebd8"
+    },
+    {
+      "id": "/docs/cloak/cloud/venice",
+      "title": "Venice",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/venice",
+      "source_kind": "repository",
+      "sha256": "0b4dce5bcf2773a9912b01373901c9a79c030bd7c4ca95877f766578ccde5d89"
+    },
+    {
+      "id": "/docs/cloak/cloud/surplus",
+      "title": "Surplus",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/surplus",
+      "source_kind": "repository",
+      "sha256": "0972e26aa715af4c73efeb662b0f9baef8a45affc3f8c57c30aec2c65908481b"
+    },
+    {
+      "id": "/docs/cloak/cloud/orbio",
+      "title": "Orbio",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/orbio",
+      "source_kind": "repository",
+      "sha256": "754d67c77aa6e198f5fd796bf35a7e3ea91bce09410057174655f637023bd541"
+    },
+    {
+      "id": "/docs/cloak/cloud/opengradient",
+      "title": "OpenGradient",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/opengradient",
+      "source_kind": "repository",
+      "sha256": "4931e570a96421f5cb43136617f1fa786788dc3ee19a0ac624104b57c3005301"
+    },
+    {
+      "id": "/docs/cloak/cloud/chutes",
+      "title": "Chutes",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/chutes",
+      "source_kind": "repository",
+      "sha256": "ef64c4216df2e40484fb53682f884b2701e9560873db128eb03fda7013735023"
+    },
+    {
+      "id": "/docs/cloak/cloud/prime",
+      "title": "Prime Intellect",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/prime",
+      "source_kind": "repository",
+      "sha256": "05928f027a183114c8804a5110ecd338eb34a870fe929c6291b81eda4d6e966b"
+    },
+    {
+      "id": "/docs/cloak/cloud/openrouter",
+      "title": "OpenRouter",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/openrouter",
+      "source_kind": "repository",
+      "sha256": "4917c4582430ec119900ac35ff04dc9ef13064c7a5062028c5165ba37daa0f80"
+    },
+    {
+      "id": "/docs/cloak/cloud/engy",
+      "title": "Engy",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/engy",
+      "source_kind": "repository",
+      "sha256": "964efdef3150dd29ef36d451745aceb19b67a02f3f5d0ad4376d38964fd85de9"
+    },
+    {
+      "id": "/docs/cloak/cloud/deepinfra",
+      "title": "DeepInfra",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/deepinfra",
+      "source_kind": "repository",
+      "sha256": "328840b5dfb2feeedfe831e4dbf906e7e7240ce4827e8bd092024d25e5ffaef4"
+    },
+    {
+      "id": "/docs/cloak/cloud/akashml",
+      "title": "AkashML",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/akashml",
+      "source_kind": "repository",
+      "sha256": "9c56d25593c660d297600f85d579a18e0322b4122cd1d5fba00d9d00caf12736"
+    },
+    {
+      "id": "/docs/cloak/cloud/phala",
+      "title": "Phala",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/phala",
+      "source_kind": "repository",
+      "sha256": "883e46f30e6ee0b358e31314dbc3c91e24217d3f8480b7b7bd4f969ca4d013f6"
+    },
+    {
+      "id": "/docs/cloak/cloud/pearl",
+      "title": "Pearl Inference (0.11.0 Beta)",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/pearl",
+      "source_kind": "repository",
+      "sha256": "fe183ccd396f0a18e101c7ece4eaa170ba92c66f36d53a7c4bbf22f8bba973de"
+    },
+    {
+      "id": "/docs/cloak/cloud/malibu",
+      "title": "Malibu (0.11.0 Beta)",
+      "group": "Cloud AI",
+      "source_url": "https://regents.sh/docs/cloak/cloud/malibu",
+      "source_kind": "repository",
+      "sha256": "16ab4ce7db09866822198d5e10ddba7279bbf9f50ca05f8e25b83c5e195da948"
+    },
+    {
+      "id": "/docs/cloak/apps",
+      "title": "Connected Apps & Cloak Incognito",
+      "group": "Apps (Cloak Incognito)",
+      "source_url": "https://regents.sh/docs/cloak/apps",
+      "source_kind": "repository",
+      "sha256": "d742be4c8edaa71efab3b8bbf17d001ce75c5b51142c1eb894aea236ff2d77bf"
+    },
+    {
+      "id": "/docs/cloak/claude-code",
+      "title": "Claude Code, Hermes & Quickstart",
+      "group": "Apps (Cloak Incognito)",
+      "source_url": "https://regents.sh/docs/cloak/claude-code",
+      "source_kind": "repository",
+      "sha256": "fe4100986061f0f11af25adbe7291db0ecb4ecc279f37ad3b625a8068b88d975"
+    },
+    {
+      "id": "/docs/cloak/firewall",
+      "title": "Private Data Mask & Guardrails",
+      "group": "Apps (Cloak Incognito)",
+      "source_url": "https://regents.sh/docs/cloak/firewall",
+      "source_kind": "repository",
+      "sha256": "c6cc5b7e70c9c62d0d392593bcd48c21d719969f215f367eebd9372e7d53734f"
+    },
+    {
+      "id": "/docs/cloak/private",
+      "title": "Private Funds & Guardrails",
+      "group": "Private (Wallet & Money)",
+      "source_url": "https://regents.sh/docs/cloak/private",
+      "source_kind": "repository",
+      "sha256": "972f93418986e8bbbe9fe21becccce1d522c72d376918743abe1e261404e2ab3"
+    },
+    {
+      "id": "/docs/cloak/private/railgun",
+      "title": "RAILGUN explained",
+      "group": "Private (Wallet & Money)",
+      "source_url": "https://regents.sh/docs/cloak/private/railgun",
+      "source_kind": "repository",
+      "sha256": "7558f91247f72728a12eb83db9db6319c3d4924b68d1c54db360fa53ca6cb764"
+    },
+    {
+      "id": "/docs/cloak/private/privacy-pools-v2",
+      "title": "Privacy Pools v2 explained",
+      "group": "Private (Wallet & Money)",
+      "source_url": "https://regents.sh/docs/cloak/private/privacy-pools-v2",
+      "source_kind": "repository",
+      "sha256": "629f6b463e2f7a0c4a6b6a084f4e4869d2b4dfa2686345e30ce8ab4bac79ff2d"
+    },
+    {
+      "id": "/docs/cloak/private/kohaku-pq-ethereum",
+      "title": "Kohaku, PQAI & Agent Money",
+      "group": "Private (Wallet & Money)",
+      "source_url": "https://regents.sh/docs/cloak/private/kohaku-pq-ethereum",
+      "source_kind": "repository",
+      "sha256": "eba51062856ebbd305c9d956ebb10004cf22841d6223501cb11cd1ee38c88277"
+    },
+    {
+      "id": "/docs/cloak/private/aztec-tacit",
+      "title": "Aztec Stage 1 & Tacit / STARFISH",
+      "group": "Private (Wallet & Money)",
+      "source_url": "https://regents.sh/docs/cloak/private/aztec-tacit",
+      "source_kind": "repository",
+      "sha256": "ebb0309234f1918b61e711b295fc6fdce4ae418b6ce507f8048d91fbaa9f3ef3"
+    },
+    {
+      "id": "/docs/cloak/wallets",
+      "title": "Wallet security & recovery",
+      "group": "Private (Wallet & Money)",
+      "source_url": "https://regents.sh/docs/cloak/wallets",
+      "source_kind": "repository",
+      "sha256": "bf31e6f26957ad7d2c9c7026a3e9091c4fff8d5f0c4769d0469144c620e4595f"
+    },
+    {
+      "id": "/docs/cloak/work/darkbloom",
+      "title": "Darkbloom: Earn when idle",
+      "group": "Work",
+      "source_url": "https://regents.sh/docs/cloak/work/darkbloom",
+      "source_kind": "repository",
+      "sha256": "4db724a3af0d62f849ac126e470fcb911ccdc41cb5d77084453f28d40d4dbc7c"
+    },
+    {
+      "id": "/docs/cloak/work/taskmarket",
+      "title": "Taskmarket: Request & Earn",
+      "group": "Work",
+      "source_url": "https://regents.sh/docs/cloak/work/taskmarket",
+      "source_kind": "repository",
+      "sha256": "ff2505fb73881163d7138fa410e5d3a8e1c4bb8e703d2ed5f60441f3f46fa17c"
+    },
+    {
+      "id": "/docs/cloak/work/antseed",
+      "title": "Antseed Colony",
+      "group": "Work",
+      "source_url": "https://regents.sh/docs/cloak/work/antseed",
+      "source_kind": "repository",
+      "sha256": "5e72e1bba4f1f86fc645b2684c4d19dc596d696c9dc0d917fb93996bd4855fb5"
+    },
+    {
+      "id": "/docs/cloak/work/bio-molecule",
+      "title": "Bio & Molecule + marimo",
+      "group": "Work",
+      "source_url": "https://regents.sh/docs/cloak/work/bio-molecule",
+      "source_kind": "repository",
+      "sha256": "c9afd7a80d34cf99c9caa528922d31c8fd27f9c6744ebb291aafefbc61fbf311"
+    },
+    {
+      "id": "/docs/cloak/work/yukon",
+      "title": "Yukon Research Workbench",
+      "group": "Work",
+      "source_url": "https://regents.sh/docs/cloak/work/yukon",
+      "source_kind": "repository",
+      "sha256": "5d40bce9d696dd6c1002a56c7998b01ddc10fa37010f7ddb84aed9dfcc17c46f"
+    },
+    {
+      "id": "/docs/cloak/work/malibu",
+      "title": "Malibu Work Host (0.11.0 Beta)",
+      "group": "Work",
+      "source_url": "https://regents.sh/docs/cloak/work/malibu",
+      "source_kind": "repository",
+      "sha256": "ada31c3720b058aef46548026d490999adcc425f43848edeef82743220032a53"
+    },
+    {
+      "id": "/docs/cloak/work/ecosystem",
+      "title": "Arkhai, IMD, POIDH & Malibu",
+      "group": "Work",
+      "source_url": "https://regents.sh/docs/cloak/work/ecosystem",
+      "source_kind": "repository",
+      "sha256": "06d1d1520c7b81e6dc7b0aa9a01a32f617bc9fbbb35fc051c6d4d80be6341d58"
+    },
+    {
+      "id": "/docs/cloak/settings/security",
+      "title": "Security Profiles & Sandboxing",
+      "group": "Settings & Reference",
+      "source_url": "https://regents.sh/docs/cloak/settings/security",
+      "source_kind": "repository",
+      "sha256": "4d7ca3ad30e362e939063eca19c5ee61823eb3b7c045fbf250087bf3e1f8fb7d"
+    },
+    {
+      "id": "/docs/cloak/settings",
+      "title": "Complete Settings reference",
+      "group": "Settings & Reference",
+      "source_url": "https://regents.sh/docs/cloak/settings",
+      "source_kind": "repository",
+      "sha256": "d076a8e1dc999df48eb35e7c909cd58456dabc33d1ddc345b5f18425a5bc0da7"
+    },
+    {
+      "id": "/docs/cloak/trust-and-receipts",
+      "title": "Trust, Receipts & Audit Roadmap",
+      "group": "Settings & Reference",
+      "source_url": "https://regents.sh/docs/cloak/trust-and-receipts",
+      "source_kind": "repository",
+      "sha256": "a2be6af92217bb5f86b6d5ac812487fc24afda2c43cd15547be35afb925b4a7c"
+    },
+    {
+      "id": "/docs/cloak/devices-and-mobile",
+      "title": "Your Devices & Mobile Companion",
+      "group": "Settings & Reference",
+      "source_url": "https://regents.sh/docs/cloak/devices-and-mobile",
+      "source_kind": "repository",
+      "sha256": "a5cde77f8bef38ba8394b6b28b5ebeab3a11413c2add20476ac6d5411a0c3885"
+    },
+    {
+      "id": "/docs/cloak/reference",
+      "title": "Architecture, CLI & proofs",
+      "group": "Settings & Reference",
+      "source_url": "https://regents.sh/docs/cloak/reference",
+      "source_kind": "repository",
+      "sha256": "69fedbe5c9b42eb7e59b01d96c1b2a48aac37c73ee6d642d11035e179b4e9bef"
+    },
+    {
+      "id": "/cloak/guides/anonymous-cloud-ai",
+      "title": "Use Cloud AI Anonymously (Vitalik's Paranoid Mode in Cloak)",
+      "group": "Walkthroughs",
+      "source_url": "https://regents.sh/cloak/guides/anonymous-cloud-ai.md",
+      "source_kind": "published_snapshot",
+      "sha256": "81aa604ad0c8d18d72cb8e8fc9d851ed36a9ed64f01f31941b96914fd401087f"
+    },
+    {
+      "id": "/cloak/guides/install-android",
+      "title": "Install Regents Mobile on Android & Pair with Cloak",
+      "group": "Walkthroughs",
+      "source_url": "https://regents.sh/cloak/guides/install-android.md",
+      "source_kind": "published_snapshot",
+      "sha256": "8a5a9e87f37d7408acaec9bd151445b3cb9ed4a5aed4742b4cccc03ac4d0a2c1"
+    },
+    {
+      "id": "/cloak/guides/earn-idle-darkbloom",
+      "title": "How to Earn Whenever Your Laptop Is Idle with Darkbloom",
+      "group": "Walkthroughs",
+      "source_url": "https://regents.sh/cloak/guides/earn-idle-darkbloom.md",
+      "source_kind": "published_snapshot",
+      "sha256": "90110872d77ae0d2d13355b0eb5bb24aa14529da1df0e50eac7eb30c5d509c8d"
+    },
+    {
+      "id": "/cloak/guides/taskmarket",
+      "title": "Use Taskmarket in Cloak: Request Tasks & Complete Work for USDC",
+      "group": "Walkthroughs",
+      "source_url": "https://regents.sh/cloak/guides/taskmarket.md",
+      "source_kind": "published_snapshot",
+      "sha256": "272e1dc2ab4184764176acff7214c855a2a80ea084293d46efaf513b296867f5"
+    },
+    {
+      "id": "/cloak/guides/taskmarket-advanced",
+      "title": "Taskmarket (Advanced): Agents, CLI, MCP, LoRA Playbooks & x402 Internals",
+      "group": "Walkthroughs",
+      "source_url": "https://regents.sh/cloak/guides/taskmarket-advanced.md",
+      "source_kind": "published_snapshot",
+      "sha256": "54473b6a72bf40b5e74b1e8b6a500a8fe7db2283e8a2082d06562d79a1705646"
+    },
+    {
+      "id": "/cloak/guides/local-ai-and-library",
+      "title": "Local AI Models & Your Private Library",
+      "group": "Walkthroughs",
+      "source_url": "https://regents.sh/cloak/guides/local-ai-and-library.md",
+      "source_kind": "published_snapshot",
+      "sha256": "b525fca28f4ebd42c03721df6567eead9c365c149061bee5308773f460fa4ca8"
+    },
+    {
+      "id": "/cloak/guides/radial-command-wheel",
+      "title": "Set Up and Use the Radial Command Wheel",
+      "group": "Walkthroughs",
+      "source_url": "https://regents.sh/cloak/guides/radial-command-wheel.md",
+      "source_kind": "published_snapshot",
+      "sha256": "33a59d5197aa0050e76b4105a9acb0a4841fc83090cc32fc53f5bfea53fad15d"
+    },
+    {
+      "id": "/cloak/guides/privacy-pools-v2-per-tx-tor",
+      "title": "Running Privacy Pools v2 in Regents Cloak (With Fresh Tor Circuits Per Tx)",
+      "group": "Walkthroughs",
+      "source_url": "https://regents.sh/cloak/guides/privacy-pools-v2-per-tx-tor.md",
+      "source_kind": "published_snapshot",
+      "sha256": "0a821bd6c3696f7d6f02e202b13d4ee12e8d959d2322477a38d2401f2e277af3"
+    }
+  ],
+  "stale_fragments": [],
+  "files": [
+    {
+      "path": "assets/images/cloak/demos/demo-darkbloom.mp4",
+      "sha256": "42673543fa8791b34002744e938513f01db47af4f62c5cba7f931e5cfe855848",
+      "bytes": 1048495
+    },
+    {
+      "path": "assets/images/cloak/demos/demo-local-inkling.mp4",
+      "sha256": "c18abaa3e6ec855da53a7310a02ad8eed5f54b1cb2f70a0dfe76e02cae7f4555",
+      "bytes": 641661
+    },
+    {
+      "path": "assets/images/cloak/demos/demo-zkapi.mp4",
+      "sha256": "b679dcc965154d4ea565d6ddc1b68f8c5a75097bb31910bba60cfbc456804892",
+      "bytes": 1365981
+    },
+    {
+      "path": "assets/images/cloak/guides/settings-connections.webp",
+      "sha256": "847d13a856091e4776bbbbe2f01aa0e6abe4527f195048fc2a9b814e939c1f37",
+      "bytes": 40676
+    },
+    {
+      "path": "assets/images/cloak/install-window.webp",
+      "sha256": "129dd0632a4ea781727c702419d73ae2db9114db2c8830315560f151d0fe6adb",
+      "bytes": 590396
+    },
+    {
+      "path": "content.js",
+      "sha256": "a9a226ceb7c65d9204795e9e39ba4afada3b09ac322ebc781175ebcc20cfaaa8",
+      "bytes": 1671617
+    },
+    {
+      "path": "guide.css",
+      "sha256": "3b457dce62f2a1c2136e19edcfbe53ce62d38af47c52d4066c6bc7c2bd62a24c",
+      "bytes": 4841
+    },
+    {
+      "path": "guide.js",
+      "sha256": "9b19ea17637f9568b07eed693ca945a2e953b76e6a9430cd2253c64768a91eaf",
+      "bytes": 5609
+    },
+    {
+      "path": "index.html",
+      "sha256": "aacbf2cdb084f25a20112a134e71a761707cceb07d1ab9c0dffdeab561eec8ec",
+      "bytes": 1965
+    }
+  ]
+}

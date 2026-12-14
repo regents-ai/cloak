@@ -11,6 +11,7 @@ struct RegentsCloakApp: App {
             .commands {
                 TextEditingCommands()
                 CommandGroup(after: .appInfo) { Button("Credits & Open Source…") { app.showCredits() } }
+                CommandGroup(replacing: .help) { Button("Cloak User Guide") { app.showUserGuide() } }
                 CommandGroup(replacing: .appSettings) { Button("Settings…") { app.showSettings() }.keyboardShortcut(",") }
                 CommandGroup(replacing: .saveItem) {
                     Button("Close") { AppWindow.closeKeySheetOrWindow() }.keyboardShortcut("w")

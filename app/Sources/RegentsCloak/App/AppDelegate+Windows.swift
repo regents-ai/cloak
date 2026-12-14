@@ -51,6 +51,7 @@ extension AppDelegate {
     func showLocalWork(tab: LocalWorkTab? = nil) { if let tab { mainSelection.localWorkTab = tab }; showMain(sphere: .localWork) }
     func showSettings() { settings.show() }
     func showCredits() { mainWindow.show(); mainSelection.activeSheet = .credits }
+    func showUserGuide() { userGuide.show() }
     func showTrustProofs() { mainWindow.show(); mainSelection.activeSheet = .trustProofs }
     func showShieldedWallet() { showShieldedWallet(rail: nil) }
     func showShieldedWallet(rail: PrivateFundsRail?) {

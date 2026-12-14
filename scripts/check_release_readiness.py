@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -224,6 +225,20 @@ def check_capability_manifest() -> list[str]:
     return []
 
 
+def check_bundled_user_guide(regents_dir: Path | None) -> list[str]:
+    """Every desktop release carries the complete, current checked-in snapshot."""
+    command = ["node", str(ROOT / "scripts/stage_user_guide.mjs"), "--check"]
+    if regents_dir:
+        command.extend(["--regents-dir", str(regents_dir)])
+    try:
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [f"Bundled user guide could not be verified: {error}"]
+    if result.returncode:
+        return [(result.stderr or result.stdout).strip() or "Bundled user guide verification failed."]
+    return []
+
+
 def print_audit_checklist(version: str, date_str: str | None, bullets: list[str], regents_dir: Path | None) -> None:
     print(f"\n=== Changelog -> Docs Audit Checklist (v{version}, {date_str or 'MISSING'}) ===")
     print("Verify EVERY changelog bullet below against both cloak and regents /docs/cloak docs")
@@ -275,6 +290,7 @@ def main() -> int:
     regents_path = Path(args.regents_dir).expanduser().resolve() if args.regents_dir else None
     if regents_path:
         errors.extend(check_regents_sync(regents_path, version, platform))
+    errors.extend(check_bundled_user_guide(regents_path))
 
     if args.audit_checklist:
         print_audit_checklist(version, date_str, bullets, regents_path)

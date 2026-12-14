@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -320,6 +321,9 @@ func TestDeclinePendingPreservesExistingPairedDevices(t *testing.T) {
 func TestOfflineAdminBindNoneRevokesWithoutSocketOrTLS(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "cloak-handoff-test")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	build := exec.Command("go", "build", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build handoff helper: %v\n%s", err, out)

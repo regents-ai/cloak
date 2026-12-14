@@ -47,6 +47,7 @@ struct DetailsView: View {
                 }
                 LabeledContent("Diagnostics") { Button("Create Report…") { showingDiagnostics = true }.controlSize(.small) }
                 LabeledContent("Welcome") { Button("Open…", action: showTour).controlSize(.small) }
+                LabeledContent("User Guide · Available offline") { Button("Open…") { AppDelegate.current.showUserGuide() }.controlSize(.small) }
                 LabeledContent("Credits") { Button("Open…") { AppDelegate.current.showCredits() }.controlSize(.small) }
             }
 
