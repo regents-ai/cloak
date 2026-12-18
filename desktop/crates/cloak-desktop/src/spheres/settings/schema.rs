@@ -43,6 +43,34 @@ use uuid::Uuid;
 
 static ACTIVE_SHORTCUTS_MIRROR: OnceLock<RwLock<Vec<GlobalHotkeySpec>>> = OnceLock::new();
 
+const PRIMARY: &str = cloak_ui_kit::pick(cfg!(target_os = "macos"), "cmd", "ctrl");
+pub(super) const FIXED_SHORTCUTS: [(&str, &[&str], &[&str]); 7] = [
+    ("New Private Chat", &[PRIMARY], &["n"]),
+    (
+        "Switch Chat Mode (Local / NEAR / Cloud / Anon)",
+        &[PRIMARY],
+        &["1", "2", "3", "4"],
+    ),
+    (
+        "Switch Workspaces (Chat → Regents)",
+        &[PRIMARY, "alt"],
+        &["1", "2", "3", "4", "5", "6", "7"],
+    ),
+    ("Toggle Chat Sidebar", &[PRIMARY, "alt"], &["s"]),
+    ("Voice Dictation", &[PRIMARY, "shift"], &["d"]),
+    ("Back / Forward", &[PRIMARY], &["[", "]"]),
+    ("Open Settings", &[PRIMARY], &[","]),
+];
+
+pub(super) fn shortcut_title(action: &str) -> &str {
+    match action {
+        "command_wheel" => "Radial Command Wheel",
+        "quick_bar" => "Quick Bar",
+        "pop_out_chat" => "Pop Out / Dock Conversation",
+        other => other,
+    }
+}
+
 fn default_shortcuts_list() -> Vec<GlobalHotkeySpec> {
     vec![
         #[cfg(not(target_os = "macos"))]
@@ -1175,43 +1203,39 @@ impl SettingsUiState {
             hold_flick_supported: action_id == "command_wheel",
         };
         spec.modifiers = spec.normalized_modifiers();
-        let mut dirty = false;
-        match spec.validate() {
-            Ok(()) => {
-                let chord = spec.canonical_chord();
-                if let Some(existing) = prefs
-                    .shortcuts
-                    .iter()
-                    .find(|s| s.action_id != action_id && s.canonical_chord() == chord)
-                {
-                    self.d.shortcut_error = Some(format!(
-                        "{} is already used by {}.",
-                        spec.display_keys,
-                        match existing.action_id.as_str() {
-                            "command_wheel" => "Radial Command Wheel",
-                            "quick_bar" => "Quick Bar",
-                            "pop_out_chat" => "Pop Out / Dock Conversation",
-                            _ => existing.action_id.as_str(),
-                        }
-                    ));
-                } else {
-                    if let Some(slot) = prefs
-                        .shortcuts
-                        .iter_mut()
-                        .find(|s| s.action_id == action_id)
-                    {
-                        *slot = spec;
-                    } else {
-                        prefs.shortcuts.push(spec);
-                    }
-                    self.d.recording_shortcut_id = None;
-                    self.d.shortcut_error = None;
-                    dirty = true;
-                }
-            }
-            Err(err) => self.d.shortcut_error = Some(err.to_string()),
+        if let Err(err) = spec.validate() {
+            self.d.shortcut_error = Some(err.to_string());
+            return false;
         }
-        dirty
+        let chord = spec.canonical_chord();
+        let fixed = FIXED_SHORTCUTS.into_iter().find_map(|(title, mods, keys)| {
+            (keys.contains(&spec.key.as_str())
+                && mods.len() == spec.modifiers.len()
+                && spec.modifiers.iter().all(|m| mods.contains(&m.as_str())))
+            .then_some(title)
+        });
+        let editable = prefs
+            .shortcuts
+            .iter()
+            .find(|s| s.action_id != action_id && s.canonical_chord() == chord)
+            .map(|s| shortcut_title(&s.action_id));
+        if let Some(title) = fixed.or(editable) {
+            self.d.shortcut_error =
+                Some(format!("{} is already used by {title}.", spec.display_keys));
+            return false;
+        }
+        if let Some(slot) = prefs
+            .shortcuts
+            .iter_mut()
+            .find(|s| s.action_id == action_id)
+        {
+            *slot = spec;
+        } else {
+            prefs.shortcuts.push(spec);
+        }
+        self.d.recording_shortcut_id = None;
+        self.d.shortcut_error = None;
+        true
     }
 
     fn commit_field_draft(&mut self, field: SettingsInputField, value: String, banner: String) {
@@ -1528,43 +1552,11 @@ impl SettingsGlobal {
         {
             return mgr.status();
         }
-        #[cfg(target_os = "macos")]
-        {
-            GlobalHotkeyBackendStatus {
-                scope: cloak_platform::GlobalHotkeyScope::Global,
-                backend_label: "macOS Carbon RegisterEventHotKey".into(),
-                status_label: "Global (macOS Carbon)".into(),
-                detail: "Active across all apps via Carbon RegisterEventHotKey.".into(),
-            }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            GlobalHotkeyBackendStatus {
-                scope: cloak_platform::GlobalHotkeyScope::Global,
-                backend_label: "Win32 RegisterHotKey".into(),
-                status_label: "Global (Windows Win32)".into(),
-                detail: "Active across all desktop windows via Win32 RegisterHotKey.".into(),
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let xdg = std::env::var("XDG_SESSION_TYPE").ok();
-            let wayland = std::env::var("WAYLAND_DISPLAY").ok();
-            let x11 = std::env::var("DISPLAY").ok();
-            cloak_platform::linux::detect_linux_hotkey_status_from_env(
-                xdg.as_deref(),
-                wayland.as_deref(),
-                x11.as_deref(),
-            )
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        {
-            GlobalHotkeyBackendStatus {
-                scope: cloak_platform::GlobalHotkeyScope::InAppOnly,
-                backend_label: "In-app fallback".into(),
-                status_label: "In-app only".into(),
-                detail: "Global hotkeys are not implemented on this host OS.".into(),
-            }
+        GlobalHotkeyBackendStatus {
+            scope: cloak_platform::GlobalHotkeyScope::InAppOnly,
+            backend_label: "Cloak".into(),
+            status_label: "In-app only".into(),
+            detail: "Shortcuts work while a Cloak window is active.".into(),
         }
     }
 
@@ -1641,7 +1633,8 @@ impl SettingsGlobal {
                     .map(|s| s.display_keys.as_str())
                     .unwrap_or(action_id);
                 ui.d.shortcut_error = Some(format!(
-                    "Shortcut '{label}' is already used by '{action_id}'."
+                    "{label} is already used by {}.",
+                    shortcut_title(action_id)
                 ));
                 if notify_parent.is_none() {
                     notify_parent = ui.parent.clone();
@@ -2515,10 +2508,10 @@ pub fn profile_wire_str(profile: SecurityProfile) -> &'static str {
     }
 }
 
-fn format_shortcut_display(mods: &[String], key: &str) -> String {
+pub(super) fn format_shortcut_display(mods: &[impl AsRef<str>], key: &str) -> String {
     let parts: Vec<&str> = mods
         .iter()
-        .map(|m| match m.as_str() {
+        .map(|m| match m.as_ref() {
             "cmd" | "super" | "meta" if cfg!(target_os = "macos") => "⌘",
             "cmd" | "super" | "meta" if cfg!(target_os = "windows") => "Win+",
             "cmd" | "super" | "meta" => "Super+",

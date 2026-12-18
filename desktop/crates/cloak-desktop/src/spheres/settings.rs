@@ -1007,9 +1007,13 @@ impl WorkspaceWindow {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let status = SettingsGlobal::hotkey_backend_status(cx);
+        let mut status = SettingsGlobal::hotkey_backend_status(cx);
         let reg_errors = SettingsGlobal::hotkey_registration_errors(cx);
-        let status_tone = if status.scope == GlobalHotkeyScope::Global {
+        if !reg_errors.is_empty() {
+            status.status_label = "Check shortcuts".into();
+            status.detail = "Some shortcuts only work inside Cloak.".into();
+        }
+        let status_tone = if status.scope == GlobalHotkeyScope::Global && reg_errors.is_empty() {
             cx.theme().green
         } else {
             cx.theme().warning
@@ -1017,14 +1021,14 @@ impl WorkspaceWindow {
         let conflict_summary = (!reg_errors.is_empty()).then(|| {
             reg_errors
                 .iter()
-                .map(|(act, msg)| format!("{act}: {msg}"))
+                .map(|(act, msg)| format!("{} — {msg}", schema::shortcut_title(act)))
                 .collect::<Vec<_>>()
                 .join(" · ")
         });
         base.when_some(conflict_summary, |el, msg| {
             el.child(notice_banner(
                 NoticeTone::SecurityOrange,
-                "OS Global Hotkey Conflict",
+                "Shortcut unavailable outside Cloak",
                 Some(msg.into()),
                 cx,
             ))
@@ -1034,7 +1038,7 @@ impl WorkspaceWindow {
             [
                 row(
                     narrow,
-                    "Global Hotkey Delivery",
+                    "Where shortcuts work",
                     &status.detail,
                     div()
                         .id("settings-hotkey-backend-status")

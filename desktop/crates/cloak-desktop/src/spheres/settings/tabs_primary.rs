@@ -2,8 +2,9 @@
 
 use super::SettingsAnchor;
 use super::schema::{
-    PaneDensityPref, RemoteHostEntry, RemoteHostProtocol, SettingsGlobal, SettingsInputField,
-    SettingsTab, SettingsUiState, effective_remote_hosts, profile_wire_str,
+    FIXED_SHORTCUTS, PaneDensityPref, RemoteHostEntry, RemoteHostProtocol, SettingsGlobal,
+    SettingsInputField, SettingsTab, SettingsUiState, effective_remote_hosts,
+    format_shortcut_display, profile_wire_str, shortcut_title,
 };
 use super::{
     BoolPrefRow, BtnStyle, group_rows, info_button, info_row, responsive_row, row, settings_pane,
@@ -1676,8 +1677,9 @@ impl WorkspaceWindow {
             ),
             cx,
         )];
-        let voice_action = if let Some(label) = action {
-            self.action_btn(
+        let mut voice_actions = row_wrap().justify_end();
+        if let Some(label) = action {
+            voice_actions = voice_actions.child(self.action_btn(
                 "settings-supertonic-download",
                 label,
                 BtnStyle::Default,
@@ -1696,22 +1698,28 @@ impl WorkspaceWindow {
                     cx.notify();
                 },
                 cx,
+            ));
+        }
+        if downloading
+            || matches!(
+                voice.pack_state,
+                VoicePackState::Paused { .. } | VoicePackState::Ready { .. }
             )
-        } else {
-            open(
+        {
+            voice_actions = voice_actions.child(open(
                 "settings-jump-voice",
                 "Voice Settings…",
                 CloakDestination::Local {
                     sub: LocalSubRoute::Voice,
                 },
                 cx,
-            )
-        };
+            ));
+        }
         voice_rows.push(info_row(
             "settings-supertonic",
             "Supertonic 3 (English)",
             "Download the English voice from Hugging Face to read answers offline.",
-            voice_action,
+            voice_actions,
             cx,
         ));
         let voice_note = match &voice.pack_state {
@@ -2270,7 +2278,7 @@ impl WorkspaceWindow {
         let sections = st.d.sections.clone();
         let shortcuts = prefs.shortcuts.clone();
         let recording = st.d.recording_shortcut_id.clone();
-        let error = st.d.shortcut_error.clone();
+        let mut error = st.d.shortcut_error.clone();
         let recorder_focus = st.focus_handle.clone();
         let fill = cx.theme().foreground.opacity(0.08);
         let muted = cx.theme().muted_foreground;
@@ -2278,7 +2286,6 @@ impl WorkspaceWindow {
             || self.is_any_break_ui_active(cx)
             || self.service.has_external_readonly_host();
         let mut global = Vec::new();
-        let mut app = Vec::new();
         let mac = cfg!(target_os = "macos");
         let keycap = |label: String| {
             div()
@@ -2292,56 +2299,36 @@ impl WorkspaceWindow {
                 .font_medium()
                 .child(label)
         };
-        let binding = |title: &'static str, apple: &str, other: &str| {
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .justify_between()
-                .gap_2()
-                .px(px(10.))
-                .py(px(10.))
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(13.))
-                        .line_height(px(16.))
-                        .child(title),
-                )
-                .child(keycap(pick(mac, apple, other).to_owned()).flex_shrink_0())
-                .into_any_element()
-        };
-        app.push(binding("New Private Chat", "⌘N", "Ctrl+N"));
-        app.push(binding(
-            "Switch Chat Mode (Local / NEAR / Cloud / Anon)",
-            "⌘1–4",
-            "Ctrl+1–4",
-        ));
-        app.push(binding(
-            "Switch Workspaces (Chat → Regents)",
-            "⌘⌥1–7",
-            "Ctrl+Alt+1–7",
-        ));
-        app.push(binding("Toggle Chat Sidebar", "⌘⌥S", "Ctrl+Alt+S"));
-        for action in ["quick_bar", "command_wheel", "pop_out_chat"] {
-            let shortcut = shortcuts.iter().find(|s| s.action_id == action);
-            let (id, title, note) = match action {
-                "quick_bar" => (
-                    "quick_bar",
-                    "Quick Bar",
-                    "Summon Cloak over any app for offline answers and opt-in clipboard actions.",
-                ),
-                "command_wheel" => (
-                    "command_wheel",
-                    "Radial Command Wheel",
-                    "Hold or tap to open a workspace or switch privacy modes.",
-                ),
-                "pop_out_chat" => (
-                    "pop_out_chat",
-                    "Pop Out / Dock Conversation",
-                    "Move the active conversation into a floating window or return it to Chat.",
-                ),
-                _ => continue,
-            };
+        let binding =
+            |title, label| super::tabs_system::label_row(title, keycap(label).flex_shrink_0());
+        let mut app: Vec<_> = FIXED_SHORTCUTS
+            .into_iter()
+            .map(|(title, mods, keys)| {
+                let first = format_shortcut_display(mods, keys[0]);
+                let label = match keys {
+                    [_, second] => format!("{first} / {}", format_shortcut_display(mods, second)),
+                    [_, .., last] => format!("{first}–{last}"),
+                    _ => first,
+                };
+                binding(title, label)
+            })
+            .collect();
+        for (id, note) in [
+            (
+                "quick_bar",
+                "Summon Cloak over any app for offline answers and opt-in clipboard actions.",
+            ),
+            (
+                "command_wheel",
+                "Hold or tap to open a workspace or switch privacy modes.",
+            ),
+            (
+                "pop_out_chat",
+                "Move the active conversation into a floating window or return it to Chat.",
+            ),
+        ] {
+            let title = shortcut_title(id);
+            let shortcut = shortcuts.iter().find(|s| s.action_id == id);
             let active = recording.as_deref() == Some(id);
             let focus = recorder_focus.clone();
             let record = self
@@ -2376,8 +2363,8 @@ impl WorkspaceWindow {
                 } else {
                     "Record Shortcut"
                 });
-            if id == "pop_out_chat" {
-                app.push(info_row(id, title, note, record, cx));
+            let item = if id == "pop_out_chat" {
+                info_row(id, title, note, record, cx)
             } else {
                 let open = self
                     .action_btn(
@@ -2460,14 +2447,30 @@ impl WorkspaceWindow {
                     });
                     controls = controls.child(h_flex().flex_wrap().gap(px(6.)).children(choices));
                 }
-                global.push(info_row(id, title, note, controls, cx));
+                info_row(id, title, note, controls, cx)
+            };
+            let item = if active && let Some(message) = error.take() {
+                v_flex()
+                    .w_full()
+                    .child(item)
+                    .child(banner(
+                        NoticeTone::SecurityOrange,
+                        "Choose another shortcut",
+                        message,
+                        cx,
+                    ))
+                    .into_any_element()
+            } else {
+                item
+            };
+            if id == "pop_out_chat" {
+                app.insert(4, item)
+            } else {
+                global.push(item)
             }
         }
-        app.push(binding("Voice Dictation", "⌘⇧D", "Ctrl+Shift+D"));
-        app.push(binding("Back / Forward", "⌘[ / ⌘]", "Ctrl+[ / Ctrl+]"));
-        app.push(binding("Open Settings", "⌘,", "Ctrl+,"));
         settings_pane("settings-pane-shortcuts")
-            .when_some(error, |el, msg| el.child(banner(NoticeTone::SecurityOrange, "Shortcut Refused", msg, cx)))
+            .when_some(error, |el, msg| el.child(banner(NoticeTone::SecurityOrange, "Couldn’t save shortcut", msg, cx)))
             .child(sections.mark(SettingsAnchor::Shortcuts,
                 settings_section("settings-group-global-shortcuts", "Global Shortcuts", None, global, cx), cx))
             .child(settings_section("settings-group-app-shortcuts","App & Chat Shortcuts",None,app,cx))
@@ -2478,8 +2481,8 @@ impl WorkspaceWindow {
                     },cx),cx)
             ],cx)))
             .child(group_rows("settings-group-guide-shortcuts",[
-                binding("Open Cloak Guide","F1","F1"),
-                binding("Close Review or Help","Esc","Esc"),
+                binding("Open Cloak Guide","F1".into()),
+                binding("Close Review or Help","Esc".into()),
             ],cx))
     }
 
