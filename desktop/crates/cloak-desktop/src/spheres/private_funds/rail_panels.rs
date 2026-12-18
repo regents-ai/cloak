@@ -1461,7 +1461,7 @@ impl WorkspaceWindow {
                 let heading = h_flex()
                     .items_start()
                     .gap(px(10.))
-                    .child(private_rail_mark(rail, 22., cx))
+                    .child(private_rail_mark(rail, 55., cx))
                     .child(
                         v_flex()
                             .flex_1()

@@ -1871,17 +1871,8 @@ impl WorkspaceWindow {
                 let text = format!("{} {} {}", schema.display_name, key.id(), schema.subtitle)
                     .to_lowercase();
                 let tile = card
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .min_w_0()
-                            .child(super::cloud_provider_mark(key, 20., cx))
-                            .child(
-                                section_heading_sm(schema.display_name.clone())
-                                    .flex_1()
-                                    .min_w_0(),
-                            ),
-                    )
+                    .child(super::cloud_provider_mark(key, true, cx))
+                    .child(section_heading_sm(schema.display_name.clone()))
                     .child(quiet_value(schema.subtitle, cx))
                     .child(row_wrap().mt_auto().children(chips))
                     .child(actions.justify_end());

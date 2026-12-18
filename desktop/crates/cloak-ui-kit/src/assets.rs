@@ -177,6 +177,11 @@ impl BrandLogo {
         }
     }
 
+    /// Use the original artwork on gallery cards, without the navigation tile.
+    pub fn gallery_mark(self, size_px: f32, is_dark: bool) -> AnyElement {
+        brand_artwork(self, size_px, size_px, is_dark)
+    }
+
     /// Rounded-square tile clip matching `BrandLogoAsset.clipsTile` in `ProviderMarks.swift`.
     pub const fn clips_tile(self) -> bool {
         matches!(
@@ -378,17 +383,9 @@ pub fn brand_logo(logo: BrandLogo, size_px: f32, is_dark: bool) -> AnyElement {
     brand_logo_sized(logo, size_px, size_px, is_dark)
 }
 
-/// Renders an official Cloak brand PNG mark with explicit width and height (for wide wordmarks
-/// such as `DarkbloomWordmark` and `ThinkingMachines`, matching `BrandLogoView(size:width:)`).
-pub fn brand_logo_sized(
-    logo: BrandLogo,
-    width_px: f32,
-    height_px: f32,
-    is_dark: bool,
-) -> AnyElement {
+fn brand_artwork(logo: BrandLogo, width_px: f32, height_px: f32, is_dark: bool) -> AnyElement {
     let fallback = logo.fallback_icon();
     let fallback_px = width_px.min(height_px);
-    let corner = (height_px * 0.22).max(3.0);
     let source: ImageSource = if logo.is_template() {
         ImageSource::Custom(Arc::new(move |window, cx| {
             let Some(img_data) = template_tinted_image(logo, is_dark, cx.svg_renderer()) else {
@@ -401,13 +398,25 @@ pub fn brand_logo_sized(
     } else {
         logo.asset_path(is_dark).into()
     };
-    let pic = img(source)
+    img(source)
         .w(px(width_px))
         .h(px(height_px))
         .flex_shrink_0()
         .object_fit(ObjectFit::Contain)
-        .with_fallback(move || lucide_icon(fallback, fallback_px).into_any_element());
+        .with_fallback(move || lucide_icon(fallback, fallback_px).into_any_element())
+        .into_any_element()
+}
 
+/// Renders an official Cloak brand PNG mark with explicit width and height (for wide wordmarks
+/// such as `DarkbloomWordmark` and `ThinkingMachines`, matching `BrandLogoView(size:width:)`).
+pub fn brand_logo_sized(
+    logo: BrandLogo,
+    width_px: f32,
+    height_px: f32,
+    is_dark: bool,
+) -> AnyElement {
+    let pic = brand_artwork(logo, width_px, height_px, is_dark);
+    let corner = (height_px * 0.22).max(3.0);
     if logo.clips_tile() {
         let mut tile = div()
             .w(px(width_px))
@@ -430,7 +439,7 @@ pub fn brand_logo_sized(
         return tile.into_any_element();
     }
 
-    pic.into_any_element()
+    pic
 }
 
 /// Renders Stable's `ZkApiCircleMark`: circular ring containing the two-facet Ethereum diamond.

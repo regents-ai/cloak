@@ -49,7 +49,8 @@ pub(super) fn gray_brand_mark(size_px: f32, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElement {
+fn cloud_provider_mark(key: CloudProviderKey, in_gallery: bool, cx: &App) -> AnyElement {
+    let size_px = if in_gallery { 50. } else { 14. };
     let is_dark = cx.theme().is_dark();
     let logo = match key {
         CloudProviderKey::Zkapi => return zk_api_circle_mark(size_px, cx),
@@ -76,7 +77,11 @@ fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElem
                 .into_any_element();
         }
     };
-    brand_logo(logo, size_px, is_dark)
+    if in_gallery {
+        logo.gallery_mark(size_px, is_dark)
+    } else {
+        brand_logo(logo, size_px, is_dark)
+    }
 }
 
 const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudProviderKey])] = {
@@ -386,7 +391,7 @@ impl WorkspaceWindow {
         };
         let (icon, label) = match target.or(active) {
             Some(key) => (
-                cloud_provider_mark(key, 14.0, cx),
+                cloud_provider_mark(key, false, cx),
                 cloud_provider_display_label(key),
             ),
             None => (

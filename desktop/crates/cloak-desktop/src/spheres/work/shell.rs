@@ -48,7 +48,14 @@ fn work_tab_brand_logo(tab: WorkTabId) -> Option<BrandLogo> {
     }
 }
 
-pub(super) fn work_tab_mark(tab: WorkTabId, size_px: f32, cx: &App) -> AnyElement {
+pub(super) fn work_gallery_mark(tab: WorkTabId, cx: &App) -> AnyElement {
+    match work_tab_brand_logo(tab) {
+        Some(logo) => logo.gallery_mark(60., cx.theme().is_dark()),
+        None => work_tab_mark(tab, 60., cx),
+    }
+}
+
+fn work_tab_mark(tab: WorkTabId, size_px: f32, cx: &App) -> AnyElement {
     let is_dark = cx.theme().is_dark();
     match work_tab_brand_logo(tab) {
         Some(logo) => brand_logo(logo, size_px, is_dark),

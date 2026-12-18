@@ -281,7 +281,7 @@ impl WorkWorkbenchView {
                         h_flex()
                             .gap_2()
                             .min_w_0()
-                            .child(super::shell::work_tab_mark(tgt, 24., cx))
+                            .child(super::shell::work_gallery_mark(tgt, cx))
                             .child(section_sub(sp.label, sp.category.label(), cx).flex_1()),
                     )
                     .child(quiet_value(sp.subtitle, cx))

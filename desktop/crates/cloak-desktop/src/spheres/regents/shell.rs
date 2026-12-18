@@ -189,9 +189,9 @@ impl RegentsWorkbenchView {
     }
 
     fn product_heading(spec: &RegentsProductSpec, in_gallery: bool, cx: &App) -> Div {
-        let (size, title, subtitle) = if in_gallery {
+        let (mark, title, subtitle) = if in_gallery {
             (
-                30.0,
+                regents_crown_mark(51., rgb(spec.accent_hex).into()),
                 section_heading_sm(spec.display_title),
                 pick(
                     spec.local_only_capable,
@@ -201,7 +201,7 @@ impl RegentsWorkbenchView {
             )
         } else {
             (
-                34.0,
+                regents_crown_tile(spec.accent_hex, 34.),
                 div().text_lg().font_semibold().child(spec.display_title),
                 spec.detail,
             )
@@ -214,7 +214,7 @@ impl RegentsWorkbenchView {
                 |row| row.w_full(),
                 |row| row.flex_1().min_w(px(224.)).max_w_full(),
             )
-            .child(regents_crown_tile(spec.accent_hex, size))
+            .child(mark)
             .child(
                 v_flex()
                     .flex_1()
