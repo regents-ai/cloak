@@ -440,7 +440,6 @@ pub fn privacy_pill(label: impl Into<SharedString>, tone: PrivacyBadgeTone, cx: 
         .px_2()
         .py_0p5()
         .gap_1()
-        .items_center()
         .rounded_full()
         .bg(
             Hsla::from(rgb(tone.accent_hex())).opacity(if cx.theme().is_dark() {
@@ -563,7 +562,6 @@ pub fn page_header(
                     .max_w_full()
                     .min_w_0()
                     .flex_wrap()
-                    .items_center()
                     .gap_2()
                     .child(right),
             )
@@ -653,7 +651,6 @@ pub fn agent_details_tooltip_view(
             .child(
                 h_flex()
                     .gap_1()
-                    .items_center()
                     .child(Icon::new(IconName::Bot).xsmall())
                     .child(
                         div()
@@ -740,15 +737,10 @@ pub fn agent_details_strip(
         format!("MCP: {}", spec.mcp_tools.join(", "))
     };
     let tip_spec = spec.clone();
-    h_flex()
-        .w_full()
-        .min_w_0()
+    wrap_bar()
         .px_2p5()
         .py_1p5()
-        .gap_2()
-        .items_center()
         .justify_between()
-        .flex_wrap()
         .rounded(px(8.))
         .bg(cx.theme().secondary)
         .border_1()
@@ -759,7 +751,6 @@ pub fn agent_details_strip(
                 .flex_1()
                 .min_w_0()
                 .gap_2()
-                .items_center()
                 .flex_wrap()
                 .tooltip(move |window, cx| {
                     agent_details_tooltip_view(&tip_spec, None, None, false, window, cx)

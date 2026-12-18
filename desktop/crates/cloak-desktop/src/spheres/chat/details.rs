@@ -55,7 +55,6 @@ pub(crate) fn render_details_drawer(
             h_flex()
                 .w_full()
                 .min_w_0()
-                .items_center()
                 .justify_between()
                 .gap_1()
                 .child(section_heading_xs("Details & Evidence"))

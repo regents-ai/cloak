@@ -465,7 +465,7 @@ pub(super) fn vrow_line(
     let row = canvas(
         move |bounds, window, cx| {
             let scale = row_scale(window);
-            let mut actions = h_flex().min_w_0().gap(px(8.)).items_center();
+            let mut actions = h_flex().min_w_0().gap(px(8.));
             if bounds.size.width >= px(400.0 * scale)
                 && let Some(button) = primary.take()
             {

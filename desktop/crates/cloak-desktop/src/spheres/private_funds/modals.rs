@@ -1438,7 +1438,7 @@ impl WorkspaceWindow {
                 cx.theme().border,
                 end_truncate(&item.spender_label, 32),
                 Some(format!("{amount} · {address}").into()),
-                h_flex().gap_1p5().items_center().child(badge).child(revoke),
+                h_flex().gap_1p5().child(badge).child(revoke),
                 cx,
             )
         };

@@ -2124,7 +2124,6 @@ fn db_warning(title: &'static str, detail: impl Into<SharedString>, cx: &App) ->
 }
 fn db_heading(title: &'static str, detail: impl Into<SharedString>, cx: &App) -> Div {
     h_flex()
-        .items_center()
         .gap_2()
         .child(brand_logo(BrandLogo::Darkbloom, 18.0, cx.theme().is_dark()))
         .child(section_sub(title, detail, cx))

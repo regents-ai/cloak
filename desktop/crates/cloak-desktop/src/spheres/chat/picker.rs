@@ -11,7 +11,7 @@ use cloak_desktop_service::{
     ConversationThread, LocalPickerModel, domains::workspace_agent::catalog::ROUTE_CATALOG,
 };
 use cloak_ui_kit::{
-    NoticeTone, end_truncate, format_bytes, format_usd_micros, notice_banner, quiet_value,
+    NoticeTone, end_truncate, format_bytes, format_usd_micros, notice_banner, quiet_value, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -64,7 +64,6 @@ pub(crate) fn render_two_part_route_picker(
             h_flex()
                 .w_full()
                 .min_w_0()
-                .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
@@ -140,13 +139,7 @@ pub(crate) fn render_two_part_route_picker(
                         .border_1()
                         .border_color(cx.theme().border)
                         .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .flex_wrap()
+                            wrap_bar().justify_between()
                                 .child(
                                     div()
                                         .text_xs()
@@ -166,13 +159,7 @@ pub(crate) fn render_two_part_route_picker(
                         .when(is_builtin_local && !has_installed_local, |el| {
                             let par_loc = parent.clone();
                             el.child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .flex_wrap()
+                                wrap_bar().justify_between()
                                     .child(
                                         div()
                                             .flex_1()
@@ -360,12 +347,7 @@ pub(crate) fn render_route_lock_banner(
                 let e_inp = excerpt_inp.clone();
                 let prev_id = thread.id.clone();
                 el.child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .flex_wrap()
+                    wrap_bar()
                         .child(
                             Input::new(&excerpt_inp)
                                 .id("chat-route-lock-excerpt")
@@ -574,12 +556,7 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
             let win_id_submit = win_id.clone();
             let import_disabled = pick_disabled || model_importing;
             el.child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
+                wrap_bar()
                     .child(
                         Input::new(&import_inp)
                             .id("chat-model-import-input")

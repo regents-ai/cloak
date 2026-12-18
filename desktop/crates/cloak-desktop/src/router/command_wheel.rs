@@ -1850,7 +1850,7 @@ fn render_command_wheel_overlay(
             (base, fg_col)
         }
     };
-    let centered = || h_flex().items_center().justify_center().gap_1();
+    let centered = || h_flex().justify_center().gap_1();
     let dot = |size, color: Hsla| div().size(px(size)).rounded_full().bg(color);
     let title = |size: Pixels, color: Hsla| div().text_size(size).font_semibold().text_color(color);
     let label_box = |id: ElementId, (x, y): (f64, f64), (w, h): (f64, f64)| {
@@ -2144,7 +2144,7 @@ fn render_quick_bar_overlay(
         "quick_bar",
         cx,
     );
-    let row = || h_flex().w_full().items_center().justify_between().gap_2();
+    let row = || h_flex().w_full().justify_between().gap_2();
     let button = |id: &'static str, label: &'static str| Button::new(id).xsmall().label(label);
     type QuickBarAction =
         fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) -> bool;
@@ -2313,18 +2313,11 @@ fn render_quick_bar_overlay(
                 .flex_wrap()
                 .child(
                     h_flex()
-                        .items_center()
                         .gap_2()
                         .child(div().text_sm().font_semibold().child("Quick Bar"))
                         .child(privacy_pill(pill_label, pill_tone, cx)),
                 )
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_1()
-                        .children(route_buttons)
-                        .child(close),
-                ),
+                .child(h_flex().gap_1().children(route_buttons).child(close)),
         )
         .child(input_el)
         .children(inline_panel)

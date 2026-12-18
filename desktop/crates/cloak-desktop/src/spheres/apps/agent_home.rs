@@ -1114,7 +1114,6 @@ fn render_draft_preview_card(
         .child(
             h_flex()
                 .justify_between()
-                .items_center()
                 .child(section_heading_xs(format!(
                     "Staged Handoff Preview: {}",
                     prev.title
@@ -1190,7 +1189,6 @@ fn render_proposal_row(
     let sub = prop.stale_reason.as_deref().unwrap_or(&prop.exact_effect);
     let mut right = h_flex()
         .gap_1()
-        .items_center()
         .child(quiet_value(format!("{status} · {cost}"), cx));
 
     let approve = |id, op, cx: &mut Context<WorkspaceWindow>| {

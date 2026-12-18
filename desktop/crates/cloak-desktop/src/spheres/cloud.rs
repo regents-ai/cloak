@@ -331,7 +331,6 @@ impl WorkspaceWindow {
                     .max_w_full()
                     .min_w_0()
                     .flex_wrap()
-                    .items_center()
                     .gap_1()
                     .p(px(2.))
                     .rounded(px(8.))
@@ -404,7 +403,6 @@ impl WorkspaceWindow {
         };
         let button = button.xsmall().child(
             h_flex()
-                .items_center()
                 .gap_1p5()
                 .child(icon)
                 .child(div().text_xs().font_medium().child(label))
@@ -444,7 +442,6 @@ impl WorkspaceWindow {
             let buttons = allowed.map(|key| Self::cloud_provider_button(ui, Some(key), cx));
             let heading = section_heading_xs(tier).text_color(cx.theme().muted_foreground);
             let header = h_flex()
-                .items_center()
                 .gap_2()
                 .child(heading)
                 .child(privacy_pill(badge, tone, cx));

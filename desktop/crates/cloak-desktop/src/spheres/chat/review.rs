@@ -280,7 +280,6 @@ fn render_staged_file_row(
                 .flex_basis(px(220.))
                 .min_w_0()
                 .gap_2()
-                .items_center()
                 .child(
                     Checkbox::new(format!("chat-staged-chk-{idx}"))
                         .checked(edit.selected)
@@ -369,7 +368,6 @@ fn render_exact_diff_panel(ui: &Entity<ChatUiState>, cx: &App) -> Stateful<Div> 
         .child(
             h_flex()
                 .w_full()
-                .items_center()
                 .justify_between()
                 .gap_2()
                 .flex_wrap()
@@ -412,7 +410,6 @@ fn render_review_action_bar(
         .border_t_1()
         .border_color(cx.theme().border)
         .gap_2()
-        .items_center()
         .flex_wrap();
     let undo = |el: Div| {
         el.child(patch_button(

@@ -1468,7 +1468,6 @@ impl YukonPanelView {
                     h_flex()
                         .w_full()
                         .gap_2()
-                        .items_center()
                         .child(bar(pt.x, x_range, point_color(pt.promoted, pt.on_frontier)))
                         .child(bar(pt.y, y_range, rgb(0xe69f00))),
                 )
@@ -1843,7 +1842,6 @@ impl YukonPanelView {
                 .w_full()
                 .min_w_0()
                 .gap_1p5()
-                .items_center()
                 .child(div().flex_1().min_w_0().child(path))
                 .child(browse);
             let inspect = act_btn(

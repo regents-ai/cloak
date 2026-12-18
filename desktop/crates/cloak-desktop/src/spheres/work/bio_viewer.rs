@@ -2131,7 +2131,6 @@ impl WorkWorkbenchView {
             let reset = BioViewerState::reset_camera;
             let zoom_controls = h_flex()
                 .gap_1()
-                .items_center()
                 .child(camera("bio-viewer-zoom-out", "−", |v| v.zoom_by(0.8)))
                 .child(camera("bio-viewer-zoom-in", "+", |v| v.zoom_by(1.25)))
                 .child(camera("bio-viewer-reset-view", "Reset View", reset));

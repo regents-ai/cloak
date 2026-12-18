@@ -598,7 +598,6 @@ impl WorkspaceWindow {
             .w_full()
             .min_w_0()
             .flex_shrink_0()
-            .items_center()
             .justify_between()
             .gap_2()
             .px(px(16.))
@@ -877,7 +876,6 @@ impl WorkspaceWindow {
                     .track_focus(&self.review_heading_focus)
                     .w_full()
                     .min_w_0()
-                    .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
@@ -971,7 +969,6 @@ impl WorkspaceWindow {
                                 h_flex()
                                     .pt_1()
                                     .gap_2()
-                                    .items_center()
                                     .flex_wrap()
                                     .child(Input::new(&self.amount_input).id("wallet-amount-input").flex_1())
                                     .child(metadata(amount_parse_status).id("wallet-amount-parse-status")),

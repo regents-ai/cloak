@@ -1934,7 +1934,6 @@ fn activity_row(ix: usize, event: &CloudActivityEvent, cx: &App) -> AnyElement {
     let subtitle = format!("{app} · {}", event.timestamp.format("%b %d · %H:%M UTC"));
     let right = h_flex()
         .gap_2()
-        .items_center()
         .child(quiet_value(status, cx))
         .child(section_heading_xs(cost));
     vlist_row(

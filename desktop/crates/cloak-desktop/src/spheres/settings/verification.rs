@@ -218,7 +218,6 @@ impl WorkspaceWindow {
                 label,
                 h_flex()
                     .gap_1()
-                    .items_center()
                     .min_w_0()
                     .min_h(px(20.))
                     .when(!note.is_empty() || value.is_none(), |el| {

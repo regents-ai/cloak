@@ -416,7 +416,6 @@ impl WorkspaceWindow {
                     .px_3()
                     .pb_3()
                     .gap_3()
-                    .items_center()
                     .flex_wrap()
                     .child(qr_code_card(format!("pf-qr-card-{key}"), matrix, 136.0, cx))
                     .child(quiet_value(

@@ -107,7 +107,6 @@ fn rail_nav_button(
         .accessibility_label(label)
         .child(
             h_flex()
-                .items_center()
                 .gap_1()
                 .child(lucide_icon(icon, 13.0))
                 .child(div().text_xs().font_medium().child(text)),
@@ -299,7 +298,6 @@ impl WorkspaceWindow {
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .items_center()
                         .gap(px(8.))
                         .child(private_rail_mark(rail, 15., cx))
                         .child(
@@ -408,7 +406,6 @@ impl WorkspaceWindow {
         }));
         let active = st.active_rail;
         let title = h_flex()
-            .items_center()
             .gap_1p5()
             .child(private_rail_mark(active, 16.0, cx))
             .child(section_heading_sm(active.spec().title));
@@ -790,7 +787,6 @@ fn rail_list_row(
         .flex_wrap()
         .justify_end()
         .gap_1p5()
-        .items_center()
         .child(details)
         .when_some(row.action_label, |actions, label| {
             let weak = window_view.clone();

@@ -364,7 +364,6 @@ fn rail_item_button(
 
     let content = h_flex()
         .w_full()
-        .items_center()
         .rounded(px(10.))
         .when(vertical, |row| {
             row.flex_col().justify_center().h(px(52.)).gap(px(3.))
@@ -1851,7 +1850,6 @@ impl WorkspaceWindow {
             .gap_1()
             .px_1()
             .py_0p5()
-            .items_center()
             .rounded(px(10.))
             .bg(cx.theme().background)
             .border_1()
@@ -2402,7 +2400,6 @@ impl WorkspaceWindow {
                 .px_3()
                 .py_1()
                 .gap_2()
-                .items_center()
                 .justify_between()
                 .bg(cx.theme().secondary)
                 .border_b_1()
@@ -2417,7 +2414,6 @@ impl WorkspaceWindow {
                         }))
                         .child(
                             h_flex()
-                                .items_center()
                                 .gap_1()
                                 .child(lucide_icon(LucideIcon::ChevronLeft, 13.0))
                                 .child(div().text_xs().font_medium().child(text)),
@@ -2549,7 +2545,6 @@ impl WorkspaceWindow {
             .child(
                 h_flex()
                     .gap_1p5()
-                    .items_center()
                     .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(dot_hex)))
                     .child(lucide_icon(icon, 12.0).text_color(cx.theme().foreground))
                     .child(
@@ -2729,7 +2724,6 @@ impl WorkspaceWindow {
                     };
                     h_flex()
                         .gap_2()
-                        .items_center()
                         .flex_wrap()
                         .child(btn)
                         .when(is_locked, |el| {
@@ -2752,7 +2746,6 @@ impl WorkspaceWindow {
                             .w_full()
                             .min_w_0()
                             .gap_3()
-                            .items_center()
                             .justify_between()
                             .flex_wrap()
                             .child(
@@ -2816,7 +2809,6 @@ impl WorkspaceWindow {
                             .child(
                                 h_flex()
                                     .gap_1p5()
-                                    .items_center()
                                     .child(
                                         Button::new("traffic-door-toggle")
                                             .xsmall()
@@ -2885,7 +2877,6 @@ impl WorkspaceWindow {
                     .px_4()
                     .py_2()
                     .gap_3()
-                    .items_center()
                     .justify_between()
                     .flex_wrap()
                     .bg(cx.theme().secondary)
@@ -2894,7 +2885,6 @@ impl WorkspaceWindow {
                     .child(
                         h_flex()
                             .gap_2()
-                            .items_center()
                             .child(regents_crown_mark(16.0, cx.theme().primary))
                             .child(
                                 v_flex()
@@ -2920,7 +2910,6 @@ impl WorkspaceWindow {
                     .child(
                         h_flex()
                             .gap_1p5()
-                            .items_center()
                             .child(
                                 Button::new("agents-pop-open-home")
                                     .xsmall()
@@ -3001,7 +2990,6 @@ impl WorkspaceWindow {
                 }))
                 .child(
                     h_flex()
-                        .items_center()
                         .gap_1()
                         .child(lucide_icon(LucideIcon::Search, 13.0))
                         .when(!compact_bar, |el| el.child(div().text_xs().child("Quick"))),
@@ -3023,7 +3011,6 @@ impl WorkspaceWindow {
                 }))
                 .child(
                     h_flex()
-                        .items_center()
                         .gap_1()
                         .child(lucide_icon(LucideIcon::Compass, 13.0))
                         .when(!compact_bar, |el| el.child(div().text_xs().child("Wheel"))),
@@ -3051,7 +3038,6 @@ impl WorkspaceWindow {
                 }))
                 .child(
                     h_flex()
-                        .items_center()
                         .gap_1p5()
                         .child(regents_crown_mark(13.0, agents_crown_color))
                         .when(!compact_bar, |el| el.child(div().text_xs().child("Agents"))),
@@ -3079,7 +3065,6 @@ impl WorkspaceWindow {
                 h_flex()
                     .min_w_0()
                     .gap_2()
-                    .items_center()
                     .flex_wrap()
                     .when(narrow_collapse, |el| {
                         el.child(
@@ -3140,7 +3125,6 @@ impl WorkspaceWindow {
                 h_flex()
                     .min_w_0()
                     .gap_1p5()
-                    .items_center()
                     .flex_wrap()
                     .child(quick_bar_btn)
                     .child(wheel_btn)

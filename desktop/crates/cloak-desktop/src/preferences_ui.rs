@@ -960,7 +960,6 @@ impl WorkspaceWindow {
                     h_flex()
                         .gap_3()
                         .flex_wrap()
-                        .items_center()
                         .child(Self::pref_checkbox(
                             format!("pref-enable-{idx}"),
                             "Enabled",
@@ -1418,7 +1417,7 @@ impl WorkspaceWindow {
             .id("chat-preferences-panel")
             .gap_2()
             .child(
-                toolbar(h_flex().gap_3().items_center().flex_wrap())
+                toolbar(h_flex().gap_3().flex_wrap())
                     .child(Self::pref_checkbox(
                         "chat-personalization-toggle",
                         "Chat personalization",
@@ -1462,7 +1461,6 @@ impl WorkspaceWindow {
                         .child(
                             h_flex()
                                 .justify_between()
-                                .items_center()
                                 .child(section_heading_xs(pick(
                                     active_juniper_run.is_some(),
                                     "Juniper demo selection",
@@ -1753,7 +1751,6 @@ fn render_provenance_bucket(
             .px_2p5()
             .py_1p5()
             .justify_between()
-            .items_center()
             .child(section_heading_xs(title))
             .child(privacy_pill(rows.len().to_string(), tone, cx)),
     );

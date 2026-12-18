@@ -1207,7 +1207,6 @@ impl WorkspaceWindow {
                 format!("http://127.0.0.1:{door_port} · {conduit_status} · {wired} wired"),
                 h_flex()
                     .gap_2()
-                    .items_center()
                     .child(quiet_value(pick(incognito_on, "On", "Paused"), cx))
                     .child(toggle),
                 cx,

@@ -241,7 +241,7 @@ where
     V: Into<SharedString>,
     S: Into<SharedString>,
 {
-    h_flex().w_full().min_w_0().gap_2().flex_wrap().children(
+    wrap_bar().children(
         rows.into_iter()
             .map(|(l, v, s)| metric_tile(l.into(), v.into(), Some(s.into()), cx)),
     )
@@ -472,7 +472,6 @@ pub fn icon_choice_btn(
         .on_click(on_click)
         .child(
             h_flex()
-                .items_center()
                 .gap_1p5()
                 .child(div().flex_shrink_0().child(crate::lucide_icon(icon, 13.0)))
                 .child(
@@ -522,7 +521,6 @@ pub fn compact_scroll_tabs<T: Copy + PartialEq + 'static>(
         .min_h(rems(2.1))
         .py_1()
         .flex_shrink_0()
-        .items_center()
         .gap_1()
         .overflow_x_scroll()
         .children(items.iter().enumerate().map(move |(ix, &(val, label))| {
@@ -541,21 +539,11 @@ pub fn col() -> Div {
 }
 
 pub fn row_wrap() -> Div {
-    h_flex()
-        .max_w_full()
-        .min_w_0()
-        .gap_1p5()
-        .items_center()
-        .flex_wrap()
+    h_flex().max_w_full().min_w_0().gap_1p5().flex_wrap()
 }
 
 pub fn wrap_bar() -> Div {
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .items_center()
-        .flex_wrap()
+    h_flex().w_full().min_w_0().gap_2().flex_wrap()
 }
 
 pub fn adaptive_row(
@@ -737,12 +725,7 @@ pub fn input_bar(
     input: Option<&Entity<InputState>>,
     action: impl IntoElement,
 ) -> Div {
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .items_center()
-        .flex_wrap()
+    wrap_bar()
         .when_some(input, |el, inp| {
             el.child(
                 div()
@@ -944,7 +927,6 @@ pub fn vlist_row(
         .h(px(height_px))
         .px_3()
         .gap_2()
-        .items_center()
         .justify_between()
         .overflow_hidden()
         .border_b_1()
@@ -968,13 +950,7 @@ pub fn vlist_row(
                     c.child(quiet_value(s, cx).min_w_0().truncate())
                 }),
         )
-        .child(
-            h_flex()
-                .flex_shrink_0()
-                .gap_1p5()
-                .items_center()
-                .child(right),
-        )
+        .child(h_flex().flex_shrink_0().gap_1p5().child(right))
 }
 
 /// Compact inline status, following Cloak's CalmStatusLabel.
@@ -988,7 +964,6 @@ pub fn status_pill(label: impl Into<SharedString>, tone: NoticeTone, cx: &App) -
     h_flex()
         .max_w_full()
         .min_w_0()
-        .items_center()
         .gap(px(5.))
         .text_xs()
         .text_color(ink)

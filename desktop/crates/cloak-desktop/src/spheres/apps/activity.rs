@@ -128,7 +128,6 @@ fn render_activity_row(
     let detail = end_truncate(&row.detail, 52);
     let right = h_flex()
         .gap_2()
-        .items_center()
         .child(quiet_value(row.outcome, cx))
         .when(row.request_id.is_none(), |el| {
             el.child(quiet_value(row.timestamp_label.clone(), cx))

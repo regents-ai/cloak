@@ -141,7 +141,6 @@ pub(super) fn label_row(title: &'static str, trailing: impl IntoElement) -> AnyE
     h_flex()
         .w_full()
         .min_w_0()
-        .items_center()
         .justify_between()
         .flex_wrap()
         .px(px(10.))
@@ -862,7 +861,6 @@ impl WorkspaceWindow {
                                 .w_full()
                                 .min_w_0()
                                 .gap(px(10.))
-                                .items_center()
                                 .child(lucide_icon(
                                     if open {
                                         LucideIcon::ChevronDown
@@ -919,7 +917,7 @@ impl WorkspaceWindow {
                 el.child(self.mount_runtime_packs_lifecycle_hook(cx)))
             .when_some(notice, |el,msg|el.child(self.render_runtime_pack_notice_banner("settings-pack-notice-dismiss",msg,cx)))
             .child(settings_section("settings-optional-packs","Optional Runtime Packs",None,rows,cx))
-            .child(h_flex().items_center().w_full().px(px(10.)).gap_2().flex_wrap()
+            .child(h_flex().w_full().px(px(10.)).gap_2().flex_wrap()
                 .child(div().flex_1().min_w_0().text_size(px(10.)).text_color(cx.theme().muted_foreground)
                     .child("All runtime packs are optional and verified against the release manifest."))
                 .child(info_button("settings-packs", "Optional Runtime Packs", "Cloak checks the files against the release manifest before installation. Expand a pack to see what it includes and how to install it.", cx))
@@ -1001,19 +999,13 @@ impl WorkspaceWindow {
                 ))
             }));
         }
-        let mut bar = h_flex()
-            .min_w_0()
-            .w_full()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(11.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(human_plural(entries.len(), "entry", "entries")),
-            );
+        let mut bar = h_flex().min_w_0().w_full().flex_wrap().gap(px(6.)).child(
+            div()
+                .flex_1()
+                .text_size(px(11.))
+                .text_color(cx.theme().muted_foreground)
+                .child(human_plural(entries.len(), "entry", "entries")),
+        );
         for (id, title, which, empty) in [
             (
                 "cover-clear-hour",
@@ -1255,7 +1247,6 @@ impl WorkspaceWindow {
                 "Persist encrypted KV cache",
                 "Keep encrypted prompt prefix caches across restarts. Shred Now removes the cached data on this device.",
                 h_flex()
-                    .items_center()
                     .gap_2()
                     .flex_wrap()
                     .child(self.action_btn(
@@ -1314,7 +1305,6 @@ impl WorkspaceWindow {
             .px(px(10.))
             .py(px(8.))
             .justify_end()
-            .items_center()
             .flex_wrap()
             .gap_2()
             .when(restore_open, |el| {
@@ -1599,7 +1589,6 @@ impl WorkspaceWindow {
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .items_center()
                     .flex_wrap()
                     .child(self.native_input(
                         SettingsInputField::DailySpendUsd,
@@ -2294,7 +2283,6 @@ impl WorkspaceWindow {
             "The port Connected Apps use. Only apps on this device can connect.",
             h_flex()
                 .gap(px(6.))
-                .items_center()
                 .child(self.native_input(SettingsInputField::DoorPort, inputs.as_ref(), false, cx))
                 .child(save),
             cx,

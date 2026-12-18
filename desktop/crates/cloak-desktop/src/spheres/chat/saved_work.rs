@@ -1487,7 +1487,6 @@ impl Render for SavedWork {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .items_center()
                     .gap_2()
                     .when(stack, |row| row.flex_col().gap_1())
                     .child(

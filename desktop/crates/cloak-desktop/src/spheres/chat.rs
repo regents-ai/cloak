@@ -479,7 +479,6 @@ impl RenderOnce for ChatSphereSurface {
                 .px_2()
                 .py_1p5()
                 .gap_1()
-                .items_center()
                 .justify_between()
                 .border_b_1()
                 .border_color(cx.theme().border)
@@ -761,7 +760,6 @@ fn render_picker_brand_strip(
         .py_1p5()
         .gap_1p5()
         .flex_wrap()
-        .items_center()
         .rounded(px(8.))
         .bg(cx.theme().secondary)
         .border_1()
@@ -807,7 +805,6 @@ fn render_picker_brand_strip(
                         })
                         .child(
                             h_flex()
-                                .items_center()
                                 .gap_1p5()
                                 .when(!allowed, |d| d.opacity(0.45))
                                 .child(chat_route_brand_mark(r.route_id, 14.0, cx))
@@ -922,7 +919,6 @@ fn render_top_workspace_bar(
         .px_3()
         .py_2()
         .gap_2()
-        .items_center()
         .justify_between()
         .flex_wrap()
         .border_b_1()
@@ -930,7 +926,6 @@ fn render_top_workspace_bar(
         .child(
             h_flex()
                 .gap_1p5()
-                .items_center()
                 .flex_wrap()
                 .min_w_0()
                 .child({
@@ -1010,7 +1005,6 @@ fn render_top_workspace_bar(
                         })
                         .child(
                             h_flex()
-                                .items_center()
                                 .gap_1p5()
                                 .child(chat_route_brand_mark(&effective_route, 14.0, cx))
                                 .child(div().text_xs().child(picker_label)),
@@ -1031,7 +1025,6 @@ fn render_top_workspace_bar(
         .child(
             h_flex()
                 .gap_1p5()
-                .items_center()
                 .flex_wrap()
                 .child({
                     let par = parent.clone();
@@ -1393,7 +1386,6 @@ fn render_center_column(
                     .w_full()
                     .min_w_0()
                     .gap_1p5()
-                    .items_center()
                     .flex_wrap()
                     .child(
                         Input::new(&folder_inp)
@@ -1548,7 +1540,6 @@ fn render_center_column(
                         .px_2p5()
                         .py_1p5()
                         .gap_2()
-                        .items_center()
                         .justify_between()
                         .flex_wrap()
                         .rounded_sm()
@@ -2036,7 +2027,6 @@ fn render_virtualized_transcript(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
-                                .items_center()
                                 .justify_between()
                                 .gap_2()
                                 .child(
@@ -2060,7 +2050,6 @@ fn render_virtualized_transcript(
                                     h_flex()
                                         .flex_shrink_0()
                                         .gap_1()
-                                        .items_center()
                                         .when(
                                             !is_user && !is_huge && !msg_for_tts.trim().is_empty(),
                                             |hdr| {
@@ -2286,13 +2275,7 @@ fn render_unified_composer(
         .border_color(cx.theme().border)
         // Composer controls row: Ask / Agent toggle, Folder & Attachment pickers, Grant chip
         .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .flex_wrap()
+            wrap_bar().justify_between()
                 .child(
                     h_flex()
                         .map(|row| if tight { row.gap(px(2.)) } else { row.gap_1() })
@@ -2493,7 +2476,6 @@ fn render_unified_composer(
                     .px_2p5()
                     .py_1()
                     .gap_2()
-                    .items_center()
                     .justify_between()
                     .rounded_sm()
                     .bg(cx.theme().background)
@@ -2636,7 +2618,6 @@ fn render_uncertain_recovery_banner(
                         .px_2()
                         .py_1()
                         .gap_2()
-                        .items_center()
                         .justify_between()
                         .flex_wrap()
                         .rounded_sm()
@@ -2960,11 +2941,7 @@ fn render_guest_check_report_excerpts(
             reason.clone(),
         ),
     };
-    let comparison = h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .flex_wrap()
+    let comparison = wrap_bar()
         .when_some(report.original.as_ref(), |row, (argv, receipt)| {
             row.child(completed(false, argv, receipt))
         })

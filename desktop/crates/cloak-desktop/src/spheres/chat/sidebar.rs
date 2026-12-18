@@ -83,7 +83,6 @@ pub(crate) fn render_thread_sidebar(
             h_flex()
                 .w_full()
                 .min_w_0()
-                .items_center()
                 .justify_between()
                 .gap_1()
                 .child(
@@ -132,7 +131,6 @@ pub(crate) fn render_thread_sidebar(
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .items_center()
                         .justify_between()
                         .gap_1()
                         .child(
@@ -239,7 +237,6 @@ pub(crate) fn render_thread_sidebar(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
-                                .items_center()
                                 .justify_between()
                                 .gap_1()
                                 .child(
@@ -291,7 +288,6 @@ pub(crate) fn render_thread_sidebar(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
-                                .items_center()
                                 .justify_between()
                                 .gap_1()
                                 .child(
@@ -318,7 +314,6 @@ pub(crate) fn render_thread_sidebar(
                                     .w_full()
                                     .min_w_0()
                                     .gap_1()
-                                    .items_center()
                                     .child(Input::new(&r_inp).id("chat-rename-input").flex_1())
                                     .child(
                                         Button::new("chat-rename-save")

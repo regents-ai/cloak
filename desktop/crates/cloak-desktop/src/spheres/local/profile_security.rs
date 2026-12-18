@@ -1083,7 +1083,6 @@ impl WorkspaceWindow {
                         .w_full()
                         .flex_wrap()
                         .gap_2()
-                        .items_center()
                         .justify_between()
                         .px_3()
                         .py_1p5()

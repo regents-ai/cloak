@@ -228,7 +228,6 @@ impl WorkspaceWindow {
         let board = h_flex()
             .min_w_0()
             .gap_1()
-            .items_center()
             .flex_wrap()
             .child(copy("fb-board-copy", "Copy Board URL", BOARD))
             .child(self.action_btn(
@@ -253,7 +252,6 @@ impl WorkspaceWindow {
             ));
         let email = h_flex()
             .gap_1()
-            .items_center()
             .child(copy("fb-email-copy", "Copy Email", EMAIL))
             .child(self.action_btn(
                 "fb-email",
@@ -432,7 +430,7 @@ impl WorkspaceWindow {
                     .child(div().id("settings-feedback-input").w_full().flex_shrink_0().child(
                         Textarea::new(&input).aria_label("Feedback & Bug Report").readonly(preview)))
                     .when_some(draft.notice,|el,msg|el.child(div().text_xs().child(msg)))
-                    .child(h_flex().w_full().gap_2().flex_wrap().items_center()
+                    .child(h_flex().w_full().gap_2().flex_wrap()
                         .child(ws.action_btn("settings-feedback-attach","Attach Images…",BtnStyle::Default,preview,
                             |this,_,cx|this.pick_feedback_files(false,cx),cx))
                         .child(ws.action_btn("settings-feedback-paste","Paste Screenshot",BtnStyle::Default,preview,
@@ -448,7 +446,7 @@ impl WorkspaceWindow {
                         .child(div().text_xs().text_color(cx.theme().muted_foreground)
                             .child(format!("{size} of 25 MB"))));
                 for (ix,(name,image)) in draft.images.iter().enumerate(){
-                    panel=panel.child(h_flex().w_full().min_w_0().gap_2().items_center()
+                    panel=panel.child(h_flex().w_full().min_w_0().gap_2()
                         .child(img(image.clone()).size(px(40.)).object_fit(ObjectFit::Contain))
                         .child(div().flex_1().min_w_0().truncate().text_sm().child(name.clone()))
                         .child(ws.action_btn(("remove-report-image",ix),"Remove",BtnStyle::Ghost,preview,

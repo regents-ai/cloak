@@ -139,7 +139,6 @@ impl Render for WorkWorkbenchView {
             .min_w_0()
             .max_w_full()
             .gap_1()
-            .items_center()
             .when(compact, cloak_ui_kit::horizontal_scroll)
             .when(!compact, |r| r.flex_wrap())
             .child(div().flex_shrink_0().child(r_btn))
@@ -288,7 +287,6 @@ impl WorkWorkbenchView {
             WorkTabId::Darkbloom => h_flex()
                 .min_w_0()
                 .flex_wrap()
-                .items_center()
                 .gap_2()
                 .child(brand_logo(BrandLogo::Darkbloom, 22.0, is_dark))
                 .child(brand_logo_sized(
@@ -299,14 +297,12 @@ impl WorkWorkbenchView {
                 )),
             WorkTabId::Bio => h_flex()
                 .min_w_0()
-                .items_center()
                 .gap_2()
                 .child(brand_logo(BrandLogo::Bio, 20.0, is_dark))
                 .child(brand_logo(BrandLogo::Molecule, 18.0, is_dark))
                 .child(div().text_lg().font_semibold().child(spec.label)),
             _ => h_flex()
                 .min_w_0()
-                .items_center()
                 .gap_2()
                 .child(work_tab_mark(spec.id, 20.0, cx))
                 .child(div().text_lg().font_semibold().child(spec.label)),
@@ -336,13 +332,7 @@ impl WorkWorkbenchView {
             .justify_between()
             .flex_wrap()
             .child(left)
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_2()
-                    .child(right_slot),
-            )
+            .child(h_flex().flex_shrink_0().gap_2().child(right_slot))
     }
 
     fn render_compact_tab_bar(&self, sess: &AppSession, cx: &mut Cx) -> impl IntoElement {
@@ -356,7 +346,6 @@ impl WorkWorkbenchView {
                 .on_click(cx.listener(move |this, _, w, cx| this.select_tab(tab, w, cx)))
                 .child(
                     h_flex()
-                        .items_center()
                         .gap_1p5()
                         .child(work_tab_mark(tab, 15.0, cx))
                         .child(div().text_xs().font_medium().child(spec.label))
@@ -366,7 +355,6 @@ impl WorkWorkbenchView {
                 );
             h_flex()
                 .flex_shrink_0()
-                .items_center()
                 .child(cloak_ui_kit::sidebar_button(b, selected, cx))
                 .children(self.render_notify_dot(spec, "work-compact", cx))
         });
@@ -376,7 +364,6 @@ impl WorkWorkbenchView {
             .min_w_0()
             .h(px(34.))
             .flex_shrink_0()
-            .items_center()
             .gap_1()
             .map(cloak_ui_kit::horizontal_scroll)
             .children(tabs)
@@ -438,7 +425,6 @@ impl WorkWorkbenchView {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .items_center()
                     .gap_2()
                     .child(work_tab_mark(tab, 16.0, cx))
                     .child(
@@ -459,7 +445,6 @@ impl WorkWorkbenchView {
             );
         h_flex()
             .w_full()
-            .items_center()
             .gap_1()
             .child(cloak_ui_kit::sidebar_button(b, selected, cx))
             .children(self.render_notify_dot(spec, prefix, cx))

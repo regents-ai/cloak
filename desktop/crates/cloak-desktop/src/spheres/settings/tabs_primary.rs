@@ -28,6 +28,7 @@ use cloak_platform::{PlatformCapabilities, TrayStatus, evaluate_signed_updater_g
 use cloak_ui_kit::{
     BreakUiMode, LucideIcon, NoticeTone, banner, format_bytes, human_plural, lucide_icon,
     middle_truncate, pick, quiet_value, row_wrap, settings_group, squircle_icon, v_choice,
+    wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -922,7 +923,6 @@ impl WorkspaceWindow {
                 .px(px(10.))
                 .py(px(12.))
                 .min_w_0()
-                .items_center()
                 .gap(px(10.))
                 .flex_wrap()
                 .child(squircle_icon(LucideIcon::Download, 0x8295a9, 0x415169, 38.))
@@ -944,7 +944,6 @@ impl WorkspaceWindow {
                         .min_w_0()
                         .w_full()
                         .gap_2()
-                        .items_center()
                         .text_color(cx.theme().link)
                         .child(lucide_icon(LucideIcon::ExternalLink, 12.))
                         .child(div().min_w_0().truncate().text_size(px(10.)).child(
@@ -965,12 +964,7 @@ impl WorkspaceWindow {
                 "Checks a separate feed for beta releases. You can switch back to Stable at any time."
             };
             update_rows.extend([
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
+                wrap_bar()
                     .px(px(10.))
                     .py(px(8.))
                     .child(
@@ -1102,7 +1096,6 @@ impl WorkspaceWindow {
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .items_center()
                     .flex_wrap()
                     .child(self.native_input(field, inputs.as_ref(), narrow, cx))
                     .child(self.action_btn(
@@ -1287,7 +1280,6 @@ impl WorkspaceWindow {
                     .px_3()
                     .py_2()
                     .gap_2p5()
-                    .items_center()
                     .justify_between()
                     .when(narrow, |el| el.flex_wrap())
                     .child(
@@ -1295,7 +1287,6 @@ impl WorkspaceWindow {
                             .flex_1()
                             .min_w_0()
                             .gap_2p5()
-                            .items_center()
                             .child(squircle_icon(sq_icon, top_rgb, bottom_rgb, 22.0))
                             .child(
                                 v_flex()
@@ -1347,7 +1338,6 @@ impl WorkspaceWindow {
                     h_flex()
                         .w_full()
                         .gap_1()
-                        .items_center()
                         .child(
                             div()
                                 .min_w_0()
@@ -1562,7 +1552,6 @@ impl WorkspaceWindow {
                     "Connected means Cloak can reach the Tor proxy.",
                     h_flex()
                         .gap_2()
-                        .items_center()
                         .child(quiet_value(tor_status, cx))
                         .when(can_cloud, |el| {
                             el.child(self.action_btn(
@@ -1939,7 +1928,6 @@ impl WorkspaceWindow {
                                         h_flex()
                                             .w_full()
                                             .min_w_0()
-                                            .items_center()
                                             .gap_1()
                                             .child(
                                                 div()
@@ -1962,7 +1950,6 @@ impl WorkspaceWindow {
                                     h.address.clone(),
                                     h_flex()
                                         .gap_2()
-                                        .items_center()
                                         .child(quiet_value(meta, cx))
                                         .children(remove),
                                     cx,
@@ -2085,7 +2072,6 @@ impl WorkspaceWindow {
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .items_center()
                         .px(px(10.))
                         .py(px(7.))
                         .gap(px(6.))
@@ -2348,7 +2334,6 @@ impl WorkspaceWindow {
             h_flex()
                 .w_full()
                 .min_w_0()
-                .items_center()
                 .justify_between()
                 .gap_2()
                 .px(px(10.))
@@ -2684,7 +2669,6 @@ impl WorkspaceWindow {
                     .w_full()
                     .px(px(10.))
                     .py(px(8.))
-                    .items_center()
                     .gap_2()
                     .flex_wrap()
                     .justify_end()

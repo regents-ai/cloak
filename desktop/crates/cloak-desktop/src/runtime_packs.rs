@@ -2012,7 +2012,7 @@ impl WorkspaceWindow {
             )
             .into_any_element();
         }
-        let mut buttons = h_flex().gap_1().items_center();
+        let mut buttons = h_flex().gap_1();
         if !view.unpublished {
             // The main workspace owns pack jobs, even when Settings has its own window.
             let request = PackRequest::CheckOrInstall {

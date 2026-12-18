@@ -119,7 +119,6 @@ fn thumbnail(selected: bool, sample: Div, cx: &App) -> Div {
     h_flex()
         .w(px(68.))
         .h(px(50.))
-        .items_center()
         .justify_center()
         .rounded(px(11.))
         .bg(linear_gradient(
@@ -212,7 +211,6 @@ impl SurfaceTheme {
             .border_color(edge)
             .child(
                 h_flex()
-                    .items_center()
                     .gap(px(6.))
                     .text_color(ink)
                     .child(
@@ -546,7 +544,6 @@ impl WorkspaceWindow {
             .accessibility_label("Sidebar behavior")
             .child(
                 h_flex()
-                    .items_center()
                     .gap(px(12.))
                     .text_size(px(13.))
                     .child(if auto {
@@ -557,7 +554,6 @@ impl WorkspaceWindow {
                     .child(
                         h_flex()
                             .size(px(20.))
-                            .items_center()
                             .justify_center()
                             .rounded_full()
                             .bg(cx.theme().foreground.opacity(0.07))
@@ -592,7 +588,6 @@ impl WorkspaceWindow {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .items_center()
                     .gap(px(5.))
                     .child(div().text_size(px(13.)).child("Customize sidebar"))
                     .child(div().flex_1())
@@ -627,7 +622,6 @@ impl WorkspaceWindow {
                     .h(px(25.))
                     .child(
                         h_flex()
-                            .items_center()
                             .gap(px(7.))
                             .text_size(px(12.))
                             .child(
@@ -661,7 +655,6 @@ impl WorkspaceWindow {
                 .px(px(10.))
                 .py(px(8.))
                 .gap(px(6.))
-                .items_center()
                 .justify_between()
                 .flex_wrap()
                 .child(div().text_size(px(13.)).child(label))
@@ -757,7 +750,6 @@ impl WorkspaceWindow {
                         .flex_shrink_0()
                         .px_2()
                         .py_1p5()
-                        .items_center()
                         .gap_2()
                         .child(WorkspaceWindow::sphere_rail_icon(
                             sphere,

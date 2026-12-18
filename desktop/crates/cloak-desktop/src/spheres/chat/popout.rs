@@ -1037,7 +1037,6 @@ impl Render for PopOutChatWindow {
                 .px_3()
                 .pt_2()
                 .gap_2()
-                .items_center()
                 .flex_wrap()
                 .child(div().flex_1().min_w_0().child(banner))
         };
@@ -1118,7 +1117,6 @@ impl Render for PopOutChatWindow {
                     .px_3()
                     .py_2()
                     .gap_2()
-                    .items_center()
                     .justify_between()
                     .flex_wrap()
                     .border_b_1()
@@ -1126,7 +1124,6 @@ impl Render for PopOutChatWindow {
                     .child(
                         h_flex()
                             .gap_2()
-                            .items_center()
                             .flex_wrap()
                             .min_w_0()
                             .child(
@@ -1140,7 +1137,6 @@ impl Render for PopOutChatWindow {
                     .child(
                         h_flex()
                             .gap_1p5()
-                            .items_center()
                             .flex_wrap()
                             .child(
                                 Button::new("popout-chat-save-toggle")
@@ -1183,7 +1179,6 @@ impl Render for PopOutChatWindow {
                 let review = thread.clone();
                 let actions = h_flex()
                     .gap_1p5()
-                    .items_center()
                     .child(return_button("popout-chat-review-return-btn").primary())
                     .child(
                         Button::new("popout-chat-review-cancel-btn")
@@ -1222,7 +1217,6 @@ impl Render for PopOutChatWindow {
                         .px_2p5()
                         .py_1p5()
                         .gap_2()
-                        .items_center()
                         .justify_between()
                         .rounded(px(8.))
                         .bg(cx.theme().secondary)
