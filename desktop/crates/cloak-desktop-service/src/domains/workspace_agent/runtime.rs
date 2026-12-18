@@ -1233,12 +1233,20 @@ fn format_user_prompt_with_attachments(
 
 fn build_openai_messages(
     included_prefs: &[String],
-    compacted_summary: Option<&str>,
-    history: &[WorkspaceMessage],
+    thread: &ConversationThread,
     prompt: &str,
     attachments: &[super::ChatAttachment],
 ) -> Vec<Value> {
-    let mut msgs = Vec::with_capacity(history.len() + 2);
+    let start = thread.context_window_start_msg_id;
+    let compacted_summary = start.and(thread.compacted_summary.as_deref());
+    let mut history = thread
+        .messages
+        .iter()
+        .filter(|m| {
+            !m.streaming && start.is_none_or(|id| m.id >= id) && !m.content.trim().is_empty()
+        })
+        .peekable();
+    let mut msgs = Vec::new();
     let mut sys_blocks: Vec<String> = Vec::new();
     if !included_prefs.is_empty() {
         sys_blocks.push(format!(
@@ -1252,8 +1260,14 @@ fn build_openai_messages(
     if !sys_blocks.is_empty() {
         msgs.push(json!({ "role": "system", "content": sys_blocks.join("\n\n") }));
     }
-    for m in history {
-        if !m.content.trim().is_empty() {
+    // Stop before the first token leaves an unanswered question in the transcript.
+    // Don't send it again as another request alongside the new one.
+    while let Some(m) = history.next() {
+        if m.role != "user"
+            || history
+                .peek()
+                .is_some_and(|reply| reply.role == "assistant")
+        {
             msgs.push(json!({ "role": m.role, "content": m.content }));
         }
     }
@@ -1270,8 +1284,7 @@ pub(crate) struct AskPrepareInput<'a> {
     pub selected_model: &'a str,
     pub prompt: &'a str,
     pub attachments: &'a [super::ChatAttachment],
-    pub history: &'a [WorkspaceMessage],
-    pub compacted_summary: Option<&'a str>,
+    pub thread: &'a ConversationThread,
     pub included_prefs: &'a [String],
     pub profile: SecurityProfile,
     pub offline: bool,
@@ -1386,8 +1399,7 @@ pub(crate) fn prepare_ask_dispatch(
                 requested_display: input.selected_model.to_owned(),
                 messages: build_openai_messages(
                     input.included_prefs,
-                    input.compacted_summary,
-                    input.history,
+                    input.thread,
                     input.prompt,
                     input.attachments,
                 ),
@@ -1530,8 +1542,7 @@ pub(crate) fn prepare_ask_dispatch(
         "model": model_id,
         "messages": build_openai_messages(
             &[],
-            input.compacted_summary,
-            input.history,
+            input.thread,
             input.prompt,
             &[],
         ),

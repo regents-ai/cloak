@@ -21,7 +21,7 @@ use super::project_commit::{ProjectCommit, ReviewState};
 use super::{
     AgentRunState, ChatAttachment, ChatGuard, ChatMode, ConversationThread, GateRecordKind,
     GuestCheckState, LocalModelChoice, MessageCompletionStatus, PersistedAttachmentRecord,
-    ProjectGrant, StagedFileEdit, StagedFileStatus, StagedPatch, TurnSubmissionOutcome,
+    ProjectGrant, RouteLock, StagedFileEdit, StagedFileStatus, StagedPatch, TurnSubmissionOutcome,
     WorkspaceAgentSnapshot, WorkspaceAgentState, WorkspaceMessage, compute_candidate_digest,
     finish_ws_update, new_empty_thread, reconstruct_thread_from_records, sha256_hex, short_now,
     validate_agent_attachments,
@@ -172,6 +172,7 @@ pub struct SavedThreadView {
     pub acked_snapshot_seq: u64,
     pub last_save_error: Option<String>,
     pub draft: String,
+    pub attachment_issue: Option<&'static str>,
     pub waiting_items: Vec<WaitingItem>,
     pub active_run_id: Option<String>,
     pub active_turn_id: Option<u64>,
@@ -266,8 +267,12 @@ pub(crate) struct PersistedPartialTurn {
     pub run_gen: u64,
     pub user_msg_id: u64,
     pub user_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_created_at: Option<String>,
     pub asst_msg_id: u64,
     pub asst_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asst_created_at: Option<String>,
     pub mode: ChatMode,
     pub stream_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -358,6 +363,10 @@ pub(crate) struct SavedChatThreadMeta {
     pub accepted_turns: Vec<AcceptedTurnRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial_turn: Option<PersistedPartialTurn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial_route: Option<RouteLock>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<SavedReview>,
     pub last_save_error: Option<String>,
@@ -574,7 +583,12 @@ impl PersistedPartialTurn {
 
     fn user_message(&self) -> WorkspaceMessage {
         let text = self.user_text.clone();
-        WorkspaceMessage::new(self.user_msg_id, "user", text, self.mode, Vec::new(), false)
+        let mut message =
+            WorkspaceMessage::new(self.user_msg_id, "user", text, self.mode, Vec::new(), false);
+        if let Some(time) = &self.user_created_at {
+            message.created_at.clone_from(time);
+        }
+        message
     }
 
     fn assistant_message(&self) -> WorkspaceMessage {
@@ -587,6 +601,9 @@ impl PersistedPartialTurn {
             Vec::new(),
             false,
         );
+        if let Some(time) = &self.asst_created_at {
+            message.created_at.clone_from(time);
+        }
         message.completion_status = self.completion_status;
         message
     }
@@ -777,7 +794,6 @@ pub(crate) fn hydrate_saved_chat_sidecars(
         meta.acknowledge_latest();
         meta.clear_active_run();
         let index = if let Some(&index) = index_by_id.get(&meta.thread_id) {
-            meta.title.clone_from(&threads[index].title);
             index
         } else if meta.saved && meta.has_persistable_state(false) {
             let title = if meta.title.trim().is_empty() {
@@ -807,6 +823,21 @@ pub(crate) fn hydrate_saved_chat_sidecars(
         advance_hydrated_run_gen(thread, &meta);
         meta.active_run_gen = thread.active_run_generation;
         restore_partial_turn_onto_thread(thread, &mut meta.partial_turn);
+        if meta.partial_turn.is_some() {
+            // A first reply can precede its transcript. Keep any later rename.
+            if meta.title_seq == Some(thread.gate_store_seq) {
+                thread.title.clone_from(&meta.title);
+            }
+            if thread.locked_route.is_none()
+                && let Some(route) = meta.partial_route.take()
+            {
+                thread.selected_route_id.clone_from(&route.route_id);
+                thread.selected_model_id.clone_from(&route.model_id);
+                thread.selected_model.clone_from(&route.model_name);
+                thread.locked_route = Some(route);
+            }
+        }
+        meta.title.clone_from(&thread.title);
         if let Some(review) = meta.review.take() {
             review.restore(thread);
         }
@@ -1001,6 +1032,8 @@ fn build_thread_view_locked(g: &ServiceInner, thread_id: &str) -> Option<SavedTh
             && (meta.latest_snapshot_seq > meta.acked_snapshot_seq || last_save_error.is_some()));
     Some(SavedThreadView {
         scope,
+        attachment_issue: validate_agent_attachments(g, &thread, &thread.attachments, &meta.draft)
+            .err(),
         thread,
         content_rev: meta.content_rev,
         draft_rev: meta.draft_rev,
@@ -1164,9 +1197,11 @@ fn capture_partial_turn_from_thread(
         run_gen,
         user_msg_id: user.id,
         user_text: user.content.clone(),
+        user_created_at: Some(user.created_at.clone()),
         asst_msg_id,
         asst_text,
-        mode: t.mode,
+        asst_created_at: asst_msg.map(|m| m.created_at.clone()),
+        mode: user.mode,
         stream_seq,
         completion_status,
         completed: false,
@@ -1364,6 +1399,9 @@ impl Sidecar {
         let wa = &g.workspace_agent;
         let thread = wa.thread_by_id(id)?;
         meta.draft_mode = Some(thread.mode);
+        let partial = meta.partial_turn.is_some();
+        meta.partial_route = thread.locked_route.as_ref().filter(|_| partial).cloned();
+        meta.title_seq = partial.then_some(thread.gate_store_seq);
         meta.review = SavedReview::capture(wa, thread);
         meta.acknowledge_latest();
         Some(Self {

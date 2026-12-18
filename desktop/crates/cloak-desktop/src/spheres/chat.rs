@@ -247,19 +247,18 @@ impl RenderOnce for ChatSphereSurface {
         let show_prefs_strip = ui.read(cx).show_prefs_strip;
         let toast_text = ui.read(cx).status_toast.as_ref().map(|(_, t)| t.clone());
 
-        let render_data = build_worst_case_data(ws.active_thread.as_ref(), break_mode)
-            .unwrap_or_else(|| {
-                let active = ws.active_thread.clone();
-                let count = active.as_deref().map_or(0, |t| t.messages.len());
-                ChatRenderData {
-                    thread_key: format!("live:{}", ws.active_thread_id),
-                    thread_summaries: ws.thread_summaries.clone(),
-                    active_thread: active,
-                    virtual_message_count: count,
-                    is_huge_virtual_10k: false,
-                    huge_patch_override: None,
-                }
-            });
+        let render_data = build_worst_case_data(break_mode).unwrap_or_else(|| {
+            let active = ws.active_thread.clone();
+            let count = active.as_deref().map_or(0, |t| t.messages.len());
+            ChatRenderData {
+                thread_key: format!("live:{}", ws.active_thread_id),
+                thread_summaries: ws.thread_summaries.clone(),
+                active_thread: active,
+                virtual_message_count: count,
+                is_huge_virtual_10k: false,
+                huge_patch_override: None,
+            }
+        });
 
         // Synchronize GPUI Kit virtualized scroller and cached DiffState (only recomputes diff
         // string when `(patch_id, candidate_digest)` actually changes!).

@@ -922,10 +922,11 @@ impl SavedWork {
                 let latest = current
                     .waiting_items
                     .iter()
-                    .find(|it| it.id == edit.item.id);
-                let changed = latest.is_none_or(|it| it.rev != edit.item.rev);
+                    .enumerate()
+                    .find(|(_, it)| it.id == edit.item.id);
+                let changed = latest.is_none_or(|(_, it)| it.rev != edit.item.rev);
                 if changed {
-                    list = list.child(if let Some(item) = latest {
+                    list = list.child(if let Some((_, item)) = latest {
                         format!(
                             "Changed in another window. Review before replacing.\n\n{}",
                             item.text
@@ -952,7 +953,8 @@ impl SavedWork {
                             cx.notify();
                         })),
                 );
-                if let Some(item) = latest {
+                if let Some((ix, item)) = latest {
+                    list = list.children(question_files(current, ix));
                     let item = item.clone();
                     let owner = scope.clone();
                     footer = footer.child(
@@ -1047,6 +1049,19 @@ impl SavedWork {
     }
 }
 
+fn question_files(current: &SavedThreadView, ix: usize) -> impl Iterator<Item = Div> + '_ {
+    current
+        .thread
+        .queued_files(ix)
+        .map(|(name, bytes, warning)| {
+            let label = format!("Attached · {name} ({})", format_bytes(bytes));
+            div().text_sm().child(match warning {
+                Some(note) => format!("{label} · {note}"),
+                None => label,
+            })
+        })
+}
+
 fn question_row(
     editor: &Entity<SavedWork>,
     current: &SavedThreadView,
@@ -1120,6 +1135,7 @@ fn question_row(
         .min_w_0()
         .gap_1()
         .child(div().text_sm().child(format!("{}. {}", ix + 1, item.text)))
+        .children(question_files(current, ix))
         .child(
             h_flex()
                 .gap_1()
@@ -1193,46 +1209,8 @@ fn attachment_list(
         })
         .collect();
     let agent = view.thread.mode == cloak_desktop_service::ChatMode::Agent;
-    if agent {
-        // Count the same escaped JSON as dispatch, including the fixed-width SHA-256.
-        const LIMIT: usize = 32 * 1024;
-        let mut bytes = 2;
-        for att in attachments.iter().filter(|a| a.supported) {
-            let name = att.filename.rsplit(['/', '\\']).next().unwrap_or_default();
-            let text = att.text_content.as_deref().unwrap_or_default();
-            if text.is_empty() {
-                if att.warning.is_none() {
-                    warnings.push(format!("{} · no readable text", middle_truncate(name, 20)));
-                }
-            } else if att.warning.is_some()
-                || text.len() as u64 != att.byte_len
-                || name.to_ascii_lowercase().ends_with(".pdf")
-                || text.starts_with("%PDF-")
-                || text
-                    .chars()
-                    .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
-            {
-                warnings.push(format!(
-                    "{} · needs complete UTF-8 text",
-                    middle_truncate(name, 20)
-                ));
-            }
-            if att.byte_len > LIMIT as u64 {
-                bytes = LIMIT + 1;
-            } else if bytes <= LIMIT {
-                bytes += usize::from(bytes > 2) + serde_json::json!({
-                    "basename": name, "sha256": "0".repeat(64), "bytes": att.byte_len, "text": text
-                })
-                .to_string()
-                .len();
-            }
-        }
-        if bytes > LIMIT {
-            warnings.push(
-                "Over Agent’s 32 KiB limit with file details. Remove files or shorten the text."
-                    .into(),
-            );
-        }
+    if let Some(issue) = view.attachment_issue {
+        warnings.push(issue.into());
     }
     let chips = h_flex()
         .w_full()
@@ -1299,7 +1277,7 @@ fn attachment_list(
         .max_h((w.viewport_size().height * 0.2).min(px(132.)))
         .overflow_y_scroll()
         .child(chips)
-        .when(agent, |el| {
+        .when(agent && view.attachment_issue.is_none(), |el| {
             el.child(
                 div()
                     .text_xs()
@@ -1440,7 +1418,9 @@ impl Render for SavedWork {
                     })),
             );
         }
-        if let Some(msg) = &self.message {
+        if let Some(msg) = &self.message
+            && Some(msg.as_str()) != v.attachment_issue
+        {
             bar = bar.child(div().min_w_0().child(end_truncate(msg, 240)));
         }
         let actions = h_flex()

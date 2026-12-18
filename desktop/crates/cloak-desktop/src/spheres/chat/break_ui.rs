@@ -145,10 +145,7 @@ pub(crate) fn build_huge_multifile_patch() -> StagedPatch {
     }
 }
 
-pub(crate) fn build_worst_case_data(
-    live_active: Option<&Arc<ConversationThread>>,
-    mode: BreakUiMode,
-) -> Option<ChatRenderData> {
+pub(crate) fn build_worst_case_data(mode: BreakUiMode) -> Option<ChatRenderData> {
     match mode {
         BreakUiMode::Normal => None,
         BreakUiMode::Empty => Some(ChatRenderData {
@@ -160,9 +157,8 @@ pub(crate) fn build_worst_case_data(
             huge_patch_override: None,
         }),
         BreakUiMode::One => {
-            let mut base = live_active?.as_ref().clone();
+            let mut base = ConversationThread::preview("Jo", ChatMode::Ask);
             base.id = "thr-breakui-one".into();
-            base.title = "Jo".into();
             base.messages = Arc::from(vec![WorkspaceMessage {
                 id: 1,
                 role: "user".into(),
@@ -173,8 +169,6 @@ pub(crate) fn build_worst_case_data(
                 created_at: "09:00:01".into(),
                 completion_status: None,
             }]);
-            base.staged_patch = None;
-            base.run_state = AgentRunState::Ready;
             let summary = base.to_sidebar_summary();
             Some(ChatRenderData {
                 thread_key: "breakui:one".into(),
@@ -186,14 +180,12 @@ pub(crate) fn build_worst_case_data(
             })
         }
         BreakUiMode::WorstCase => {
-            let mut base = live_active?.as_ref().clone();
-            base.id = "thr-breakui-worst".into();
-            base.title = format!(
+            let title = format!(
                 "{WORST_SHORT_NAME} · {WORST_ZWJ_EMOJI} · {WORST_VIETNAMESE} · {WORST_NAME} · {WORST_EMAIL} · {WORST_CJK_RTL}"
             );
-            base.saved = false;
+            let mut base = ConversationThread::preview(&title, ChatMode::Agent);
+            base.id = "thr-breakui-worst".into();
             base.pinned = true;
-            base.mode = ChatMode::Agent;
             base.selected_model_id = Some(
                 "openrouter:anthropic/claude-sonnet-4.5-20261216-extended-context-enterprise-eu"
                     .into(),
@@ -280,10 +272,11 @@ pub(crate) fn build_worst_case_data(
             })
         }
         BreakUiMode::Huge => {
-            let mut base = live_active?.as_ref().clone();
+            let mut base = ConversationThread::preview(
+                "10,000-Message Virtualized Thread · Stress Test",
+                ChatMode::Agent,
+            );
             base.id = "thr-breakui-10k".into();
-            base.title = "10,000-Message Virtualized Thread · Stress Test".into();
-            base.mode = ChatMode::Agent;
             let patch = build_huge_multifile_patch();
             base.staged_patch = Some(patch.clone());
             base.run_state = AgentRunState::ReviewReady;

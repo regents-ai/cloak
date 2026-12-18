@@ -651,6 +651,11 @@ pub struct ConversationThread {
 }
 
 impl ConversationThread {
+    /// Start a display-only preview without copying a user's conversation or project.
+    pub fn preview(title: &str, mode: ChatMode) -> Self {
+        new_empty_thread(title, mode, false, None, LocalModelChoice::unselected())
+    }
+
     pub fn active_agent_job(&self) -> Option<Uuid> {
         let (generation, id) = self.agent_job?;
         (generation == self.active_run_generation && self.run_state.is_active()).then_some(id)
@@ -804,6 +809,21 @@ impl ConversationThread {
 
     pub(crate) fn sync_queued_summary(&mut self) {
         self.queued_followup = self.queued_followups.first().cloned();
+    }
+
+    /// Display metadata in the same order as the waiting questions in this snapshot.
+    pub fn queued_files(&self, index: usize) -> impl Iterator<Item = (&str, u64, Option<&str>)> {
+        self.queued_followup_attachments
+            .get(index)
+            .into_iter()
+            .flatten()
+            .map(|file| {
+                (
+                    file.filename.as_str(),
+                    file.byte_len,
+                    file.warning.as_deref(),
+                )
+            })
     }
 
     pub(crate) fn push_queued_followup_with_attachments(
@@ -5050,20 +5070,6 @@ impl DesktopService {
                     .into()
             });
             let thread = g.workspace_agent.require_thread(thread_id)?;
-            let history: Vec<_> = thread
-                .messages
-                .iter()
-                .filter(|message| {
-                    !message.streaming
-                        && thread
-                            .context_window_start_msg_id
-                            .is_none_or(|start| message.id >= start)
-                })
-                .cloned()
-                .collect();
-            let compacted_summary = thread
-                .context_window_start_msg_id
-                .and(thread.compacted_summary.as_deref());
             let managed_llama = Arc::clone(&g.workspace_agent.managed_llama);
             let prepared = match prepare_ask_dispatch(AskPrepareInput {
                 route_id: &route_id,
@@ -5071,8 +5077,7 @@ impl DesktopService {
                 selected_model: &model_name,
                 prompt: trimmed,
                 attachments: &turn_attachments,
-                history: &history,
-                compacted_summary,
+                thread,
                 included_prefs: &transient_included_prefs,
                 profile,
                 offline,
