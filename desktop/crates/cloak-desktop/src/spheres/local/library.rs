@@ -241,7 +241,7 @@ impl ArchiveAction {
                 check()?;
                 let restored = collection.restore(&parent)?;
                 Ok(format!(
-                    "Restored to {}. Approve this folder in Memory & Projects to search it.",
+                    "Restored to {}. Use Folder in Chat to grant access before searching.",
                     restored.display()
                 ))
             }
@@ -376,10 +376,11 @@ pub(super) fn ensure_library_rag_observers(
                 rag.update(cx, |st, _| {
                     st.reset_session(live.locked, live.service_generation)
                 });
-            }
-            if live.locked {
                 local_ui_entity(&this.window_id, cx).update(cx, |s, cx| {
-                    s.on_session_locked();
+                    s.rag_renewal_notice = None;
+                    if live.locked {
+                        s.on_session_locked();
+                    }
                     cx.notify();
                 });
             }
@@ -655,7 +656,7 @@ fn run_renewal_audit_off_thread(grants: Vec<PathBuf>, active: Arc<AtomicBool>) -
         return None;
     }
     if grants.is_empty() {
-        return Some("Renewal report: 0 approved folders granted. Grant a folder in Memory & Projects first.".into());
+        return Some("No approved folders. Use Folder in Chat to grant access.".into());
     }
     let (mut ok, mut flagged, mut files, mut chunks) = (0, 0, 0, 0);
     for path in grants {
@@ -810,6 +811,7 @@ impl WorkspaceWindow {
         sig: Vec<(String, PathBuf, u64)>,
         cx: &mut Context<Self>,
     ) {
+        local_ui_entity(&self.window_id, cx).update(cx, |s, _| s.rag_renewal_notice = None);
         let rag = library_rag_entity(&self.window_id, cx);
         let exp_gen = rag.update(cx, |st, _| {
             st.cancel_all(false);
@@ -1365,13 +1367,14 @@ impl WorkspaceWindow {
         self.ensure_content_tools_observers(cx);
         let locked = self.session.read(cx).locked;
         let mode = self.break_ui_mode(cx);
-        let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let scroll = ui.rag_scroll.clone();
-        let renewal_note = ui.rag_renewal_notice.clone();
-        let filter_in = ui.rag_filter_input.clone();
+        let ui = local_ui_entity(&self.window_id, cx);
+        let filter_in = ui.read(cx).rag_filter_input.clone();
         let raw_q = read_input_raw(&filter_in, cx);
         let grants = self.active_project_grants();
         let rag = self.sync_live_rag_state(&grants, Some(&raw_q), mode, cx);
+        let ui = ui.read(cx);
+        let scroll = ui.rag_scroll.clone();
+        let renewal_note = ui.rag_renewal_notice.clone();
         let st = rag.read(cx);
         let searching = st.search.active.is_some();
         let auditing = st.renewal.active.is_some();
@@ -1489,14 +1492,13 @@ impl WorkspaceWindow {
             cx,
         ))
         .children(archive_buttons)
-        .into_any_element();
-        let empty_act = v_primary(
+        .child(v_primary(
             "library-empty-open-projects",
             "Manage Approved Folders",
             false,
             |t, cx| t.navigate_local_page(LocalPage::MemoryProjects, cx),
             cx,
-        )
+        ))
         .into_any_element();
 
         let approved = grants.len().to_string();
@@ -1524,8 +1526,7 @@ impl WorkspaceWindow {
             .child(page_header(
                 "Files & Search",
                 Some(
-                    "Local SQLite FTS5 RAG across approved folders with exact line citations, \
-                     pre-send freshness verification, and automatic secret-file exclusion."
+                    "Search approved folders on this device. Verify cited lines before sending."
                         .into(),
                 ),
                 Some(actions),
@@ -1556,8 +1557,8 @@ impl WorkspaceWindow {
                 (
                     "library-rag-empty",
                     empty_title,
-                    "Grant a project folder in Memory & Projects or clear your search filter.",
-                    Some(empty_act),
+                    "Clear your search filter or grant access using Folder in Chat.",
+                    None,
                 ),
                 "library-rag-virtual",
                 (76.0, 380.0),

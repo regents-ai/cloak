@@ -1394,7 +1394,7 @@ impl WorkspaceWindow {
         } else {
             (String::new(), 48)
         };
-        let name = end_truncate(&view.record.title, limit);
+        let name = end_truncate(&page.title, limit);
         let heading = format!("Saved Snapshot{position} · {name}");
         let next_btn = (total > 1).then(|| {
             let next_ix = (ix + 1) % total;

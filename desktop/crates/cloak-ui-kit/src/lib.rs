@@ -547,6 +547,7 @@ pub fn page_header(
         cx,
     )
     .flex_1()
+    .flex_basis(rems(17.))
     .min_w_0();
     h_flex()
         .w_full()
