@@ -793,18 +793,21 @@ impl WorkWorkbenchView {
 
     fn render_selected_row_detail(&self, row: &WorkItemRow, cx: &mut Cx) -> impl IntoElement {
         let (rd, rr) = (row.clone(), row.clone());
-        let retry = self
-            .tm
-            .pending_detail_retry
-            .as_ref()
-            .is_some_and(|r| r.row.id == row.id);
+        let live = self.break_ui_mode(cx) == BreakUiMode::Normal;
+        let retry = live
+            && self
+                .tm
+                .pending_detail_retry
+                .as_ref()
+                .is_some_and(|r| r.row.id == row.id);
         let mut bar = wrap_bar().px_3().py_2();
         if row.supports_isolated_draft && !row.flagged_untrusted {
             let cb = cx.listener(move |t, _, w, cx| t.launch_isolated_taskmarket_draft(&rd, w, cx));
-            bar = bar.child(act_btn(
+            bar = bar.child(btn(
                 "detail-isolated-draft",
                 "Open Isolated Local Chat",
                 Btn::Primary,
+                !live,
                 cb,
             ));
         }

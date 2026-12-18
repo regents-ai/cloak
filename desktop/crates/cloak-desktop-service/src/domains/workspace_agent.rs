@@ -13,8 +13,10 @@ pub mod saved_chat;
 
 use chrono::Utc;
 use cloak_core::agent_home::{DurableJob, JobState};
+use cloak_core::agents::{DetectedCodingTool, HarnessLaunchPlan, build_harness_launch_plan};
 use cloak_core::approval_contract::ApprovalBindingV3;
 use cloak_core::security_profile::SecurityProfile;
+use cloak_core::taskmarket::{IsolatedWorkspace, RichTaskDetail, create_isolated_workspace_in};
 use cloak_door::{ManagedLlamaRuntime, shutdown_near_helper};
 use cloak_preferences::{ResolveRequest, ResolvedPreferences};
 use serde::{Deserialize, Serialize};
@@ -3308,6 +3310,39 @@ impl DesktopService {
         g.workspace_agent.sync_worker_contract_for_active();
         let snap = finish_ws_update(&mut g, Some(id.clone()));
         Some((id, snap))
+    }
+
+    /// Prepares local files and an optional launch plan without starting the agent.
+    pub fn workspace_prepare_taskmarket_handoff(
+        &self,
+        task: &RichTaskDetail,
+        full_brief_flagged: bool,
+        tool: Option<&DetectedCodingTool>,
+        door_port: u16,
+    ) -> Result<(IsolatedWorkspace, Option<HarnessLaunchPlan>), String> {
+        if task.summary.brief_safety.flagged || full_brief_flagged {
+            return Err("Assignment blocked by the brief safety check.".into());
+        }
+        let db = self.db_path();
+        let dir = db
+            .parent()
+            .ok_or("Profile data directory is unavailable.")?;
+        if !self.snapshot().is_ok_and(|s| !s.locked) {
+            return Err("Unlock Cloak to prepare a workspace.".into());
+        }
+        let ws = create_isolated_workspace_in(&dir.join("taskmarket"), task)
+            .map_err(|e| e.to_string())?;
+        let plan = tool.map(|tool| {
+            build_harness_launch_plan(
+                tool,
+                &ws.workspace_path,
+                &ws.prompt_seed,
+                &ws.task_id,
+                door_port,
+                None,
+            )
+        });
+        Ok((ws, plan))
     }
 
     /// Opens a fresh, isolated **Local-only** thread for a Work sphere handoff (POIDH /

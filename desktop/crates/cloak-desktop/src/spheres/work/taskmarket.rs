@@ -1,9 +1,12 @@
-use super::state::TaskDetailIntent::{Inspect, IsolatedChat};
-use super::state::{Cx, TaskDetailIntent, WorkWorkbenchView, is_hex_id, task_url};
+use super::state::TaskDetailIntent::{AssignAgent, Inspect, IsolatedChat};
+use super::state::{
+    Cx, TaskDetailIntent, TaskmarketUiState, WorkWorkbenchView, is_hex_id, task_url,
+};
 use crate::router::cloud_settings_anchor;
 use crate::state::AppSession;
 use cloak_core::taskmarket::{TASKMARKET_NETWORKS, task_link_target, validate_taskmarket_path_id};
 use cloak_ui_kit::{
+    BreakUiMode,
     Btn::{Ghost, Primary},
     NoticeTone::SecurityOrange,
     act_btn, action_row, banner, btn, col, end_truncate, grouped_rows, human_plural,
@@ -139,7 +142,9 @@ pub(crate) fn format_expiry_short(secs: i64) -> String {
 
 impl WorkWorkbenchView {
     pub(crate) fn render_taskmarket_panel_body(&self, s: &AppSession, cx: &mut Cx) -> Div {
-        let tm = &self.tm;
+        let preview = self.break_ui_mode(cx) != BreakUiMode::Normal;
+        let preview_state = preview.then(TaskmarketUiState::default);
+        let tm = preview_state.as_ref().unwrap_or(&self.tm);
         let blocked = s.locked || !self.is_network_allowed(s);
         let mut top = col();
         if let Some(q) = &tm.pending_lookup_query {
@@ -190,14 +195,15 @@ impl WorkWorkbenchView {
                 }
             }
         }
-        let (disabled, hint) = tm.assignment_hint(sel.as_ref(), s.locked);
+        let (disabled, hint) = tm.assignment_hint(sel.as_ref(), s.locked, preview);
         let cb = cx.listener(|v, _, w, cx| v.launch_selected_taskmarket_draft(w, cx));
         let title = "Open Isolated Local Chat";
         let chat = ("tm-launch-isolated-draft", title, Primary, disabled);
         rows.push(action_row("Assign to personal agent", hint, chat, cb, cx));
         if let Some(row) = &sel {
             let label = pick(tm.tools_loaded, "Refresh Agents", "Scan Agents");
-            let scan = ("tm-scan", label, Ghost, tm.tools_busy || s.locked);
+            let scan_disabled = preview || tm.tools_busy || s.locked;
+            let scan = ("tm-scan", label, Ghost, scan_disabled);
             let refresh = |v: &mut Self, cx: &mut Cx| v.refresh_taskmarket_tools(true, cx);
             let count = human_plural(tm.detected_tools.len(), "agent", "agents");
             rows.push(v_row_btn("Detected local agents", count, scan, refresh, cx));
@@ -205,7 +211,7 @@ impl WorkWorkbenchView {
                 let row = row.clone();
                 let id = format!("tm-assign-{}", tool.as_deref().unwrap_or("other"));
                 let cb = cx.listener(move |v, _, w, cx| {
-                    v.assign_taskmarket_to_agent(row.clone(), tool.clone(), w, cx);
+                    v.open_taskmarket_row(row.clone(), AssignAgent(tool.clone()), w, cx);
                 });
                 btn(id, label, Ghost, tm.tools_busy || disabled, cb)
             };
@@ -245,7 +251,7 @@ impl WorkWorkbenchView {
             }
         }
         let label = pick(self.refresh_busy, "Loading…", "Load Highlighted");
-        let busy = blocked || self.refresh_busy;
+        let busy = preview || blocked || self.refresh_busy;
         let load = ("tm-load-highlighted-btn", label, Ghost, busy);
         let count = tm.highlighted_summary();
         let fetch = Self::load_highlighted_tasks;

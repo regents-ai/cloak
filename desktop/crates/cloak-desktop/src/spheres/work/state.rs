@@ -25,9 +25,7 @@ use crate::state::{
     AbortSlot, AppSession, CancelTask, CloakSphere, GuardToken, HostReadOnlyStore, spawn_guarded,
 };
 use crate::workspace::WorkspaceWindow;
-use cloak_core::agents::{
-    DetectedCodingTool, HarnessLaunchMode, LocalToolDetector, build_harness_launch_plan,
-};
+use cloak_core::agents::{DetectedCodingTool, HarnessLaunchMode, LocalToolDetector};
 use cloak_core::antseed_mcp::{AntseedOperationalHealthSnapshot, dispatch_antseed_mcp_tool};
 use cloak_core::app_platform::{
     DomainMcpCallContext, EgressTransport, MalibuHostJournal, MalibuHostProposal,
@@ -77,8 +75,8 @@ use cloak_core::storage::write_owner_only_atomically;
 use cloak_core::taskmarket::{
     DirectApiAdapter, RichTaskDetail, RichTaskSummary, TASKMARKET_NETWORKS, TaskFilter,
     TaskmarketAdapter, TaskmarketController, TaskmarketDispatchCtx, TaskmarketDispatchError,
-    create_isolated_workspace_in, dispatch_taskmarket_action, parse_rich_task_detail_with_context,
-    task_link_target, validate_taskmarket_path_id,
+    dispatch_taskmarket_action, parse_rich_task_detail_with_context, task_link_target,
+    validate_taskmarket_path_id,
 };
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 use cloak_platform::chrome::CloakDestination;
@@ -445,12 +443,14 @@ impl TaskmarketUiState {
         &self,
         row: Option<&WorkItemRow>,
         locked: bool,
+        preview: bool,
     ) -> (bool, &'static str) {
         let last = self
             .last_isolated_draft
             .as_ref()
             .map(|draft| &draft.task_id);
         match row {
+            _ if preview => (true, "Switch to Live to assign a task."),
             _ if locked => (true, "Unlock Cloak to assign a task."),
             None => (true, "Select a task to assign it."),
             Some(r) if r.flagged_untrusted => {
@@ -1836,13 +1836,15 @@ impl WorkWorkbenchView {
     pub(crate) fn selected_row(&self, cx: &App) -> Option<WorkItemRow> {
         let id = self.selected_item_id.as_deref()?;
         let rows = self.rows_by_tab.get(&self.active_tab)?;
-        let highlighted = if self.active_tab == WorkTabId::Taskmarket {
+        let live_market = self.active_tab == WorkTabId::Taskmarket
+            && self.break_ui_mode(cx) == BreakUiMode::Normal;
+        let highlighted = if live_market {
             self.tm.highlighted_rows.as_slice()
         } else {
             &[]
         };
         let row = rows.iter().chain(highlighted).find(|r| r.id == id)?;
-        if row.tab == WorkTabId::Taskmarket && self.break_ui_mode(cx) == BreakUiMode::Normal {
+        if live_market {
             return Some(
                 self.cached_taskmarket_detail(row)
                     .unwrap_or_else(|| row.clone()),
@@ -2287,31 +2289,19 @@ impl WorkWorkbenchView {
         );
     }
 
-    pub(crate) fn assign_taskmarket_to_agent(
-        &mut self,
-        row: WorkItemRow,
-        tool_id: Option<String>,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
-        self.open_taskmarket_row(row, TaskDetailIntent::AssignAgent(tool_id), w, cx);
-    }
-
     fn prepare_taskmarket_agent_handoff(
         &mut self,
         detail: &WorkItemRow,
         tool_id: Option<String>,
         cx: &mut Cx,
     ) {
-        if detail.flagged_untrusted {
-            return self.fail(FLAGGED_BRIEF, cx);
+        if self.session.read(cx).locked {
+            return self.fail("Unlock Cloak to prepare a workspace.", cx);
         }
-        let Some(dir) = self.unlocked_data_dir("Unlock Cloak to prepare a workspace.", cx) else {
-            return;
-        };
         let Some(rich) = self.tm.raw_detail(detail).cloned() else {
             return self.fail("Reopen this task to load the full brief.", cx);
         };
+        let full_brief_flagged = detail.flagged_untrusted;
         let tool = self
             .tm
             .detected_tools
@@ -2326,21 +2316,12 @@ impl WorkWorkbenchView {
         let requires_tap = detail.public_brief.as_ref().is_some_and(|b| b.requires_tap);
         let service = self.service.clone();
         let prepare = move || {
-            if !service.snapshot().is_ok_and(|s| !s.locked) {
-                return Err("Unlock Cloak to prepare a workspace.".into());
-            }
-            let ws = create_isolated_workspace_in(&dir.join("taskmarket"), &rich)
-                .map_err(|e| e.to_string())?;
-            let plan = tool.as_ref().map(|tool| {
-                build_harness_launch_plan(
-                    tool,
-                    &ws.workspace_path,
-                    &ws.prompt_seed,
-                    &ws.task_id,
-                    port,
-                    None,
-                )
-            });
+            let (ws, plan) = service.workspace_prepare_taskmarket_handoff(
+                &rich,
+                full_brief_flagged,
+                tool.as_ref(),
+                port,
+            )?;
             let is_gui = plan
                 .as_ref()
                 .is_some_and(|p| p.mode == HarnessLaunchMode::GuiFolder);
