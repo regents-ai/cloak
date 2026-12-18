@@ -33,11 +33,15 @@ pub enum LlamaRuntimeError {
 
 /// Locates the `llama-server` the installer carries (and in debug builds, dev overrides or PATH).
 pub fn locate_llama_server() -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) { &["llama-server.exe"] } else { &["llama-server", "cloak-rewriter-llama"] };
+    let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
     cloak_core::sidecar_integrity::locate_installed_sidecar(
         "CLOAK_LLAMA_SERVER_BIN",
-        names,
-        &["llama-runtime", "", "binaries"],
+        &[name],
+        &[
+            #[cfg(target_os = "macos")]
+            "../Helpers",
+            "llama-runtime", "", "binaries",
+        ],
         &["llama-runtime", ""],
         &[],
         true,
@@ -119,6 +123,7 @@ impl ManagedLlamaConfig {
 pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend: GpuBackend) -> Vec<String> {
     let mut args = vec![
         "--host".into(), "127.0.0.1".into(),
+        "--offline".into(), "--no-webui".into(),
         "--port".into(), port.to_string(),
         "--model".into(), cfg.weights_path.to_string_lossy().into_owned(),
         "--alias".into(), cfg.model_name.clone(),
@@ -137,7 +142,7 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
         args.extend(["--models-max".into(), "0".into(), "--models-memory-margin".into(), margin_mib.to_string()]);
     }
     if let Some(draft) = &cfg.draft_model_path { args.extend(["--model-draft".into(), draft.to_string_lossy().into_owned()]); }
-    if let Some(dmax) = cfg.draft_max { args.extend(["--draft-max".into(), dmax.max(1).to_string()]); }
+    if let Some(dmax) = cfg.draft_max { args.extend(["--spec-draft-n-max".into(), dmax.max(1).to_string()]); }
     if let Some(spec) = &cfg.spec_type { args.extend(["--spec-type".into(), spec.clone()]); }
     if let Some(ot) = &cfg.tensor_override { args.extend(["-ot".into(), ot.clone()]); }
     if cfg.engram_ssd_streaming {
@@ -333,7 +338,7 @@ impl ManagedLlamaRuntime {
         // LNX-10: When `binary` is a sandbox wrapper script outside `llama-runtime/`, fall back to bundled `llama-runtime/` for GPU backend discovery.
         let bundle_dir = binary.parent().filter(|p| p.ends_with("llama-runtime")).map(Path::to_path_buf)
             .or_else(|| locate_llama_server().and_then(|p| p.parent().filter(|d| d.ends_with("llama-runtime")).map(Path::to_path_buf)));
-        if let Some(dir) = bundle_dir {
+        if let Some(dir) = bundle_dir.filter(|_| !cfg!(target_os = "macos")) {
             for (backend, plugin) in bundled_gpu_candidates(&dir) {
                 if let Some(dev) = probe_bundled_device(&binary, backend, plugin.as_deref()).await {
                     match self.launch(&cfg, &binary, generation, backend, Some(&dev), plugin.as_deref()).await {
@@ -365,7 +370,7 @@ impl ManagedLlamaRuntime {
             let mut cmd = engine_command(binary, plugin, false);
             cmd.args(build_llama_server_args(cfg, port, backend));
             if let Some(dev) = device {
-                cmd.args(["--device", dev, "--offline", "--no-webui"]);
+                cmd.args(["--device", dev]);
                 if !backend.is_gpu_accelerated() { cmd.args(["--n-gpu-layers", "0"]); }
             }
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
@@ -473,7 +478,7 @@ mod tests {
         for flag in [
             "--mmproj", "--n-gpu-layers", "99", "--parallel", "4", "--kv-unified", "--flash-attn",
             "--cache-type-k", "q8_0", "--fit-target", "--models-max", "--models-memory-margin",
-            "--model-draft", "--draft-max", "--spec-type", "draft-dspark", "-ot", "--sleep-idle-seconds",
+            "--model-draft", "--spec-draft-n-max", "--spec-type", "draft-dspark", "-ot", "--sleep-idle-seconds",
         ] {
             assert!(args.iter().any(|a| a == flag), "missing {flag}");
         }

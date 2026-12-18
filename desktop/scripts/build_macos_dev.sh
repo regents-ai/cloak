@@ -8,10 +8,11 @@
 # - Uses shared CARGO_TARGET_DIR (/tmp/cloak-gpui-swarm-target) + lockf + sccache
 #   so desktop/target/, core/target/, and agent-worker/target/ are never created.
 # - Stages bundled helpers into exact discovery paths:
-#     Contents/Helpers/{cloak-agent,cloak-share-worker,cloak-dictate,cloak-check-host,cloak-wallet}
+#     Contents/Helpers/{cloak-agent,cloak-share-worker,llama-server,cloak-dictate,cloak-check-host,cloak-wallet}
 #     Contents/MacOS/cloak-handoff
 #     Contents/Resources/cloak-check-linux-arm64
 #     Contents/Resources/web-tools/{cloak-web,firecrawl-local}
+#     Contents/Resources/tor/{tor,libevent-2.1.7.dylib} (Apple Silicon)
 # - Signs inside-out (Helpers/sidecars first -> manifest.json SHA-256 pins -> outer .app)
 #   and removes its temporary staging directory so Spotlight indexes only one copy.
 #
@@ -41,7 +42,7 @@ Options:
   --release       Build optimized release binaries (default)
   --debug         Build unoptimized debug binaries for fast iteration
   --no-install    Stage, sign, and verify in a temp dir without writing to /Applications
-  --no-helpers    Skip building/staging bundled helpers (agent, share-worker, handoff, dictate, check-host, cloak-web, cloak-wallet)
+  --no-helpers    Skip building/staging bundled helpers, including the local model server
   --no-web-tools  Skip optional web-tools/build.py (cloak-web + firecrawl-local) build
   --with-wallet   Require building/staging cloak-wallet into Contents/Helpers/ (fail fast if unavailable)
   --no-wallet     Skip building/staging cloak-wallet (overrides --release default and CLOAK_WALLET_BIN)
@@ -139,6 +140,12 @@ WALLET_TARGET_DIR="${CLOAK_WALLET_TARGET_DIR:-/tmp/cloak-gpui-wallet-target}"
 BUILD_LOCK="${CLOAK_GPUI_BUILD_LOCK:-/tmp/cloak-gpui-build.lock}"
 TOOLCHAIN="${CLOAK_GPUI_TOOLCHAIN:-1.100.1}"
 
+# GPUI Kit requires macOS 15. Build the helpers and app for the same target.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+if [ "${MACOSX_DEPLOYMENT_TARGET%%.*}" -lt 15 ]; then
+  MACOSX_DEPLOYMENT_TARGET=15.0
+fi
+
 BUNDLE_WALLET=0
 WALLET_REQUIRED=0
 WALLET_STATUS="pending"
@@ -212,11 +219,44 @@ if [ "$BUILD_PROFILE" = "release" ]; then
   PROFILE_ARGS=(--release)
 fi
 
+# Share the pins and offline inputs with the Swift build. Keep each CMake
+# tree beside its own checkout so switching revisions never reuses old paths.
+mac_source() {
+  lockf -k "$BUILD_LOCK" python3 -B - "$ROOT" "$CARGO_TARGET_DIR" "$1" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
+import fetch_sources as pins
+
+name = sys.argv[3]
+pin = next(s for s in json.loads(pins.SOURCES.read_text())["sources"] if s["name"] == name)
+local = pins.DEST / name
+cache = Path(sys.argv[2]).resolve() / name
+if pin["kind"] == "file":
+    target = local if pins.file_path(pin, local).exists() else cache
+    pins.fetch_file(pin, target)
+    print(pins.file_path(pin, target))
+else:
+    src = cache / pin["commit"] / "src"
+    if (src / ".git").exists():
+        pins.check_git(pin, src)
+    else:
+        if (local / ".git").exists() and pins.run("git", "rev-parse", "HEAD", cwd=local) == pin["commit"]:
+            pin["url"] = local.as_uri()
+        pins.fetch_git(pin, src)
+    print(src)
+PY
+}
+
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   echo "==> Building cloak-share-worker (${BUILD_PROFILE})"
   run_cargo "$ROOT/core" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} -p cloak-model-share --bin cloak-share-worker
   echo "==> Building cloak-agent (${BUILD_PROFILE})"
   run_cargo "$ROOT/agent-worker" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-agent
+  echo "==> Building llama-server (Metal)"
+  LLAMA_SRC="$(mac_source llama.cpp)"
+  LLAMA_BUILD="$(dirname "$LLAMA_SRC")/build"
+  lockf -k "$BUILD_LOCK" "$ROOT/llama-worker/build-llama.sh" --server "$LLAMA_SRC" "$LLAMA_BUILD"
 fi
 
 BIN_DIR="${CARGO_TARGET_DIR}/${BUILD_PROFILE}"
@@ -264,12 +304,6 @@ trap cleanup EXIT
 
 STAGE_APP="${STAGE_ROOT}/${DISPLAY_NAME}.app"
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Helpers" "$STAGE_APP/Contents/Resources"
-
-# GPUI Kit requires macOS 15. Keep Swift, Rust, Shortcuts and the bundle in sync.
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
-if [ "${MACOSX_DEPLOYMENT_TARGET%%.*}" -lt 15 ]; then
-  MACOSX_DEPLOYMENT_TARGET=15.0
-fi
 
 build_desktop_with_automation() {
   local sdk swiftc toolchain triple xcode_build
@@ -341,7 +375,9 @@ WEB_TOOLS_STATUS="skipped (--no-helpers)"
 # receives --codesign-identity when building with a Developer ID certificate.
 SIGN_IDENTITY="${CLOAK_SIGN_IDENTITY:-}"
 SIGN_MODE="adhoc"
-AVAILABLE_IDS="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+if [ -z "$SIGN_IDENTITY" ]; then
+  AVAILABLE_IDS="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+fi
 
 if [ -z "$SIGN_IDENTITY" ] && [ -f "$ROOT/app/release.json" ]; then
   RELEASE_ID="$(plutil -extract identity raw "$ROOT/app/release.json" 2>/dev/null || true)"
@@ -385,10 +421,13 @@ sign_target() {
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   install -m 0755 "$AGENT_BIN" "$STAGE_APP/Contents/Helpers/cloak-agent"
   install -m 0755 "$SHARE_BIN" "$STAGE_APP/Contents/Helpers/cloak-share-worker"
+  install -m 0755 "$LLAMA_BUILD/bin/llama-server" "$STAGE_APP/Contents/Helpers/llama-server"
+  (cd "$LLAMA_SRC" && cat LICENSE licenses/LICENSE-jsonhpp vendor/cpp-httplib/LICENSE vendor/hash/*/LICENSE*) \
+    > "$STAGE_APP/Contents/Resources/llama-licenses.txt"
   if [ "$BUILD_PROFILE" = "release" ]; then
     strip -x "$STAGE_APP/Contents/Helpers/cloak-agent" "$STAGE_APP/Contents/Helpers/cloak-share-worker"
   fi
-  STAGED_HELPERS+=("cloak-agent" "cloak-share-worker")
+  STAGED_HELPERS+=("cloak-agent" "cloak-share-worker" "llama-server")
 fi
 
 # Build or stage Phone Companion sidecar (`cloak-handoff`) into Contents/MacOS/cloak-handoff,
@@ -529,13 +568,15 @@ if [ -n "$WEB_TOOLS_SRC" ]; then
   STAGED_WEB_TOOLS=1
 fi
 
-TOR_SRC=""
-for tor_cand in "${CLOAK_TOR_DIR:-}" "$ROOT/host/.build/tor" "/Applications/Cloak.app/Contents/Resources/tor"; do
-  if [ -n "$tor_cand" ] && [ -f "$tor_cand/tor" ] && [ -f "$tor_cand/libevent-2.1.7.dylib" ]; then
-    TOR_SRC="$tor_cand"
-    break
-  fi
-done
+TOR_SRC="${CLOAK_TOR_DIR:-}"
+if [ -z "$TOR_SRC" ] && [ "$BUNDLE_HELPERS" -eq 1 ] && [ "$(uname -m)" = arm64 ]; then
+  TOR_SRC="$STAGE_ROOT/tor"
+  mkdir -p "$TOR_SRC"
+  TOR_ARCHIVE="$(mac_source tor)"
+  tar -xzf "$TOR_ARCHIVE" -C "$TOR_SRC" --strip-components 1 tor/tor tor/libevent-2.1.7.dylib
+  tar -xOf "$TOR_ARCHIVE" docs/tor.txt docs/libevent.txt docs/openssl.txt \
+    > "$STAGE_APP/Contents/Resources/tor-licenses.txt"
+fi
 if [ -n "$TOR_SRC" ]; then
   mkdir -p "$STAGE_APP/Contents/Resources/tor"
   install -m 0755 "$TOR_SRC/libevent-2.1.7.dylib" "$STAGE_APP/Contents/Resources/tor/libevent-2.1.7.dylib"
@@ -609,7 +650,7 @@ if [ -n "$WALLET_CANDIDATE" ]; then
 fi
 
 echo "==> Helper staging summary:"
-echo "    cloak-agent / cloak-share-worker : $([ "$BUNDLE_HELPERS" -eq 1 ] && echo 'staged -> Contents/Helpers/' || echo 'skipped (--no-helpers)')"
+echo "    Agent, share and model helpers   : $([ "$BUNDLE_HELPERS" -eq 1 ] && echo 'staged -> Contents/Helpers/' || echo 'skipped (--no-helpers)')"
 echo "    cloak-wallet                     : ${WALLET_STATUS}"
 echo "    cloak-handoff                    : ${HANDOFF_STATUS}"
 echo "    cloak-dictate                    : ${DICTATE_STATUS}"
@@ -617,6 +658,7 @@ echo "    cloak-check-host                 : ${CHECK_HOST_STATUS}"
 echo "    cloak-web + firecrawl-local      : ${WEB_TOOLS_STATUS}"
 
 cp "$ICON_SRC" "$STAGE_APP/Contents/Resources/AppIcon.icns"
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE_APP/Contents/Resources/"
 if [ -d "$ROOT/agent-worker/THIRD_PARTY_LICENSES/nanocode" ]; then
   mkdir -p "$STAGE_APP/Contents/Resources/Nanocode-Licenses"
   for lic in LICENSE-APACHE LICENSE-MIT; do

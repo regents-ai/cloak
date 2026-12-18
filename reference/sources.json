@@ -78,7 +78,7 @@
       "ref": "b13368",
       "commit": "7b923e60af99239b876f33c192b736623ab573cf",
       "full_history": false,
-      "role": "llama.cpp v1.2.0 points to b13368. Cloak uses the same revision for the macOS Metal worker, its image decoder and the Linux and Windows local servers."
+      "role": "llama.cpp v1.2.0 points to b13368. Cloak uses the same revision for the macOS Metal worker, its image decoder and the macOS, Linux and Windows local servers."
     },
     {
       "name": "mpp",

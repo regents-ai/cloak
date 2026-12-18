@@ -829,6 +829,7 @@ const BUNDLE_HELPER_DIRS: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
             &["../Helpers", "Helpers", "agent-worker", "binaries", "."],
         ),
         ("cloak-share-worker", HELPERS),
+        ("llama-server", HELPERS),
         ("cloak-dictate", HELPERS),
         ("cloak-handoff", &[".", "../Helpers", "Helpers", "binaries"]),
         (
