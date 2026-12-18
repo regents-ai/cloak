@@ -323,10 +323,12 @@ fn render_tools_cloud_tab(thread: &ConversationThread, cx: &App) -> Div {
                     el.child(muted_xs("No tool events yet.", cx))
                 })
                 .children(thread.tool_chronology.iter().rev().take(12).map(|item| {
-                    muted_xs(
-                        format!("[{}] {}: {}", item.timestamp, item.kind, item.detail),
-                        cx,
-                    )
+                    let detail = if item.kind == "storage_error" {
+                        super::saved_work::storage_guidance(&item.detail)
+                    } else {
+                        &item.detail
+                    };
+                    muted_xs(format!("[{}] {}: {detail}", item.timestamp, item.kind), cx)
                 })),
         )
 }
@@ -401,7 +403,7 @@ fn render_storage_guest_tab(view_ctx: &ChatViewCtx<'_>, cx: &App) -> Div {
                         .text_xs()
                         .font_medium()
                         .text_color(cx.theme().danger)
-                        .child(format!("Storage error: {err}")),
+                        .child(super::saved_work::storage_guidance(err)),
                 )
             }),
         )

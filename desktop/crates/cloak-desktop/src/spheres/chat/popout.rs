@@ -1160,11 +1160,11 @@ impl Render for PopOutChatWindow {
                             ),
                     ),
             )
-            .when_some(thread.persistence_error.clone(), |el, err| {
+            .when_some(thread.persistence_error.as_deref(), |el, err| {
                 el.child(notice(
                     NoticeTone::ErrorRed,
-                    "Encrypted chat history error",
-                    err,
+                    "Chat storage needs attention",
+                    super::saved_work::storage_guidance(err).into(),
                 ))
             })
             .when_some(pending_review_detail, |el, detail| {

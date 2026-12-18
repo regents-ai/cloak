@@ -1865,7 +1865,45 @@ fn same_version(view: &SavedThreadView, old: &SavedThreadView) -> bool {
 }
 
 fn save_failed(v: &SavedThreadView) -> bool {
-    v.last_save_error.is_some() || v.thread.persistence_error.is_some()
+    save_error(v).is_some()
+}
+
+fn save_error(v: &SavedThreadView) -> Option<&str> {
+    v.last_save_error
+        .as_deref()
+        .or(v.thread.persistence_error.as_deref())
+}
+
+// Storage diagnostics may contain local paths and development-only key options.
+pub(crate) fn storage_guidance(error: &str) -> &'static str {
+    let error = error.to_ascii_lowercase();
+    if error.contains("master key not found") || error.contains("authentication failed") {
+        "Cloak couldn’t unlock the saved copy. Keep the files and check the original account or backup."
+    } else if error.contains("keyring")
+        || error.contains("keychain")
+        || error.contains("secret service")
+    {
+        if cfg!(target_os = "macos") {
+            "Cloak can’t access your Mac’s Keychain. Unlock it and retry."
+        } else {
+            "Cloak can’t access your system keyring. Unlock it and retry."
+        }
+    } else if error.contains("ram limit") {
+        "This temporary chat is full. Export it or turn on chat saving before continuing."
+    } else if error.contains("file recovery records") {
+        "The chat was deleted, but some file recovery records remain."
+    } else if error.contains("could not read") || error.contains("unreadable") {
+        "Cloak couldn’t read all saved chat data. Keep the original files and check your backup."
+    } else if error.contains("permission denied")
+        || error.contains("read-only")
+        || error.contains("access is denied")
+    {
+        "Cloak can’t write to its data folder. Check folder permissions and retry."
+    } else if error.contains("no space") || error.contains("disk full") {
+        "There’s no room to save. Free up disk space and retry."
+    } else {
+        "Cloak couldn’t update chat storage. Retry or save a copy before quitting."
+    }
 }
 
 // Voluntary Quit is a decision about every window, including conversations no
@@ -2192,8 +2230,8 @@ fn quit_dialog(
                 if !items.missing.is_empty() {
                     body = body.child("A conversation is no longer available.");
                 }
-                if items.conversations.values().any(save_failed) {
-                    body = body.child("Cloak couldn’t finish updating storage. Check free space and folder permissions, then retry.");
+                if !locked && let Some(error) = items.conversations.values().find_map(save_error) {
+                    body = body.child(storage_guidance(error));
                 }
                 if locked {
                     body = body.child("Unlock Cloak to review your work or save a copy.");

@@ -146,7 +146,7 @@ pub(crate) fn render_thread_sidebar(
                                     cx.theme().muted_foreground
                                 })
                                 .child(if active_save_error.is_some() {
-                                    "This chat: Save error (RAM)"
+                                    "This chat · Save error"
                                 } else if active_saved {
                                     "This chat: Encrypted"
                                 } else {

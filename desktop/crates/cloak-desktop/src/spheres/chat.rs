@@ -1502,12 +1502,12 @@ fn render_center_column(
         )
         // Per-thread persistence/delete error banner (NEVER hide save errors behind "Encrypted")
         .when_some(
-            thread.and_then(|t| t.persistence_error.clone()),
+            thread.and_then(|t| t.persistence_error.as_deref()),
             |el, err_msg| {
                 el.child(notice_banner(
                     NoticeTone::ErrorRed,
-                    "Encrypted chat history error — check storage permissions",
-                    Some(err_msg.into()),
+                    "Chat storage needs attention",
+                    Some(saved_work::storage_guidance(err_msg).into()),
                     cx,
                 ))
             },
@@ -1539,11 +1539,11 @@ fn render_center_column(
             ))
         })
         // Store-level cold-restart load error banner (kept distinct from healthy active threads)
-        .when_some(ws.storage_load_error.clone(), |el, load_err| {
+        .when_some(ws.storage_load_error.as_deref(), |el, load_err| {
             el.child(notice_banner(
                 NoticeTone::SecurityOrange,
-                "Could not load one or more earlier saved chats from disk",
-                Some(load_err.into()),
+                "Saved history needs attention",
+                Some(saved_work::storage_guidance(load_err).into()),
                 cx,
             ))
         })

@@ -926,15 +926,14 @@ impl WorkspaceWindow {
             .rev()
             .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
             .map(|m| m.content.clone());
-        let error_text = if !is_running {
+        let error_text = if let Some(error) = &t.persistence_error {
+            Some(crate::spheres::chat::saved_work::storage_guidance(error).into())
+        } else if !is_running {
             match &t.run_state {
                 AgentRunState::NeedsReview { reason }
                 | AgentRunState::Reconciling { reason }
                 | AgentRunState::AwaitingApproval { reason } => Some(reason.clone()),
-                _ => t
-                    .route_change_prompt
-                    .clone()
-                    .or_else(|| t.persistence_error.clone()),
+                _ => t.route_change_prompt.clone(),
             }
         } else {
             None
