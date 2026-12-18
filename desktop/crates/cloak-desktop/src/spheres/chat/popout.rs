@@ -18,6 +18,7 @@ use cloak_desktop_service::{
 };
 use cloak_ui_kit::{
     NoticeTone, PrivacyBadgeTone, end_truncate, middle_truncate, notice_banner, privacy_pill,
+    quiet_value,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -1255,15 +1256,13 @@ impl Render for PopOutChatWindow {
                     .overflow_hidden()
                     .map(|area| {
                         if msg_count == 0 {
-                            area.items_center().justify_center().child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(concat!(
-                                        "Popped-out conversation stays bound to this thread ",
-                                        "even when the main window switches chats or spheres.",
-                                    )),
-                            )
+                            area.items_center().justify_center().child(quiet_value(
+                                concat!(
+                                    "Popped-out conversation stays bound to this thread ",
+                                    "even when the main window switches chats or spheres.",
+                                ),
+                                cx,
+                            ))
                         } else {
                             area.child(
                                 MessageScroller::new(

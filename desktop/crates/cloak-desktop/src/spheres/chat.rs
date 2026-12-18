@@ -230,12 +230,7 @@ impl RenderOnce for ChatSphereSurface {
                 .items_center()
                 .justify_center()
                 .bg(cx.theme().background)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Cloak is locked."),
-                )
+                .child(quiet_value("Cloak is locked.", cx))
                 .into_any_element();
         }
         let break_mode = break_ui_mode_for(&win_id, cx);
@@ -1111,14 +1106,13 @@ fn render_top_workspace_bar(
                 .child({
                     let par = parent.clone();
                     let tid = active_tid.clone();
-                    let mut btn = Button::new("chat-toolbar-popout-toggle")
-                        .xsmall()
+                    let label = if is_popped_out {
+                        format!("Dock ({popout_hotkey})")
+                    } else {
+                        format!("Pop Out ({popout_hotkey})")
+                    };
+                    self::state::toggle_xsmall_btn("chat-toolbar-popout-toggle", label, is_popped_out)
                         .disabled(tid.is_empty())
-                        .label(if is_popped_out {
-                            format!("Dock ({popout_hotkey})")
-                        } else {
-                            format!("Pop Out ({popout_hotkey})")
-                        })
                         .tooltip(if is_popped_out {
                             format!("Return conversation to Main Window ({popout_hotkey})")
                         } else {
@@ -1133,13 +1127,7 @@ fn render_top_workspace_bar(
                             par.update(cx, |v, cx| {
                                 let _ = popout::execute_popout_command(v, cmd, window, cx);
                             });
-                        });
-                    btn = if is_popped_out {
-                        btn.primary()
-                    } else {
-                        btn.ghost()
-                    };
-                    btn
+                        })
                 })
                 .child({
                     let par = parent.clone();
@@ -1214,21 +1202,13 @@ fn render_top_workspace_bar(
                 })
                 .child({
                     let ui_c = ui.clone();
-                    let mut btn = Button::new("chat-details-toggle")
-                        .xsmall()
-                        .label("Details")
+                    self::state::toggle_xsmall_btn("chat-details-toggle", "Details", details_open)
                         .on_click(move |_, _, cx| {
                             ui_c.update(cx, |u, cx| {
                                 u.details_open = !u.details_open;
                                 cx.notify();
                             });
-                        });
-                    btn = if details_open {
-                        btn.primary()
-                    } else {
-                        btn.ghost()
-                    };
-                    btn
+                        })
                 })
                 .when(SHOW_BREAK_UI, |row| {
                         let svc = service.clone();
@@ -1997,15 +1977,13 @@ fn render_virtualized_transcript(
         .w_full()
         .gap_1()
         .when(is_huge, |el| {
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "Virtualized transcript: {} (zero pagination footers)",
-                        human_plural(total, "message", "messages")
-                    )),
-            )
+            el.child(quiet_value(
+                format!(
+                    "Virtualized transcript: {} (zero pagination footers)",
+                    human_plural(total, "message", "messages")
+                ),
+                cx,
+            ))
         })
         .child(
             MessageScroller::new(
@@ -2118,10 +2096,11 @@ fn render_virtualized_transcript(
                                                     "Read reply aloud offline with Supertonic 3"
                                                         .to_owned()
                                                 };
-                                                let mut b = Button::new(format!(
-                                                    "chat-read-aloud-{mid}"
-                                                ))
-                                                .xsmall()
+                                                let b = self::state::toggle_xsmall_btn(
+                                                    format!("chat-read-aloud-{mid}"),
+                                                    lbl,
+                                                    is_synth || is_playing,
+                                                )
                                                 .disabled(
                                                     pack_downloading
                                                         || (runtime_missing
@@ -2129,7 +2108,6 @@ fn render_virtualized_transcript(
                                                             && !is_playing),
                                                 )
                                                 .tooltip(tip)
-                                                .label(lbl)
                                                 .on_click(move |_, _, cx| {
                                                     if is_synth || is_playing {
                                                         let _ = svc_tts.voice_stop_playback();
@@ -2153,11 +2131,6 @@ fn render_virtualized_transcript(
                                                     }
                                                     par_tts.update(cx, |_, cx| cx.notify());
                                                 });
-                                                b = if is_synth || is_playing {
-                                                    b.primary()
-                                                } else {
-                                                    b.ghost()
-                                                };
                                                 hdr.child(b)
                                             },
                                         )
@@ -2177,7 +2150,7 @@ fn render_virtualized_transcript(
                                 ),
                         )
                         .child(if preparing {
-                            state::muted_xs("Preparing a reply…", cx).into_any_element()
+                            quiet_value("Preparing a reply…", cx).into_any_element()
                         } else if is_huge {
                             div()
                                 .w_full()
@@ -2802,20 +2775,15 @@ fn render_guest_check_comparison_card(
                 .child({
                     let svc = service.clone();
                     let par = parent.clone();
-                    let mut btn = Button::new("chat-guest-toggle-compare")
-                        .xsmall()
-                        .label(pick(compare_on, "Comparing both", "Proposed only"))
-                        .on_click(move |_, _, cx| {
-                            let _ =
-                                svc.workspace_set_guest_check_options(active_recipe, !compare_on);
-                            par.update(cx, |_, cx| cx.notify());
-                        });
-                    btn = if compare_on {
-                        btn.primary()
-                    } else {
-                        btn.ghost()
-                    };
-                    btn
+                    self::state::toggle_xsmall_btn(
+                        "chat-guest-toggle-compare",
+                        pick(compare_on, "Comparing both", "Proposed only"),
+                        compare_on,
+                    )
+                    .on_click(move |_, _, cx| {
+                        let _ = svc.workspace_set_guest_check_options(active_recipe, !compare_on);
+                        par.update(cx, |_, cx| cx.notify());
+                    })
                 }),
         )
         .child(h_flex().w_full().gap_1().flex_wrap().children(
@@ -2824,27 +2792,23 @@ fn render_guest_check_comparison_card(
                 let par = parent.clone();
                 let incompatible = (recipe.uses_node() && !has_js)
                     || (recipe == CheckRecipe::Notebook && !has_notebook);
-                let mut btn = Button::new(format!("chat-guest-recipe-{recipe:?}"))
-                    .xsmall()
-                    .disabled(incompatible)
-                    .label(recipe.label())
-                    .on_click(move |_, _, cx| {
-                        let _ = svc.workspace_set_guest_check_options(recipe, compare_on);
-                        par.update(cx, |_, cx| cx.notify());
-                    });
-                if incompatible {
-                    btn = btn.tooltip(if recipe.uses_node() {
+                self::state::toggle_xsmall_btn(
+                    format!("chat-guest-recipe-{recipe:?}"),
+                    recipe.label(),
+                    active_recipe == recipe,
+                )
+                .disabled(incompatible)
+                .on_click(move |_, _, cx| {
+                    let _ = svc.workspace_set_guest_check_options(recipe, compare_on);
+                    par.update(cx, |_, cx| cx.notify());
+                })
+                .when(incompatible, |btn| {
+                    btn.tooltip(if recipe.uses_node() {
                         "Requires a selected JavaScript file (.js, .mjs, .cjs)."
                     } else {
                         "Requires a selected notebook.py file."
-                    });
-                }
-                btn = if active_recipe == recipe {
-                    btn.primary()
-                } else {
-                    btn.ghost()
-                };
-                btn
+                    })
+                })
             }),
         ))
         .when(active_recipe == CheckRecipe::Find, |card| {

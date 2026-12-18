@@ -3,10 +3,10 @@
 //! tombstoned delete, and clear saved vs unsaved badges (`PRD §4.1, §11.1`).
 
 use super::popout::{self, PopOutCommand};
-use super::state::ChatViewCtx;
+use super::state::{ChatViewCtx, toggle_xsmall_btn};
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::{ChatMode, ConversationThread, ThreadSidebarSummary};
-use cloak_ui_kit::{end_truncate, human_plural};
+use cloak_ui_kit::{end_truncate, human_plural, quiet_value};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -172,16 +172,14 @@ pub(crate) fn render_thread_sidebar(
                                 })
                         }),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if default_saved {
-                            "New chats default: Encrypted"
-                        } else {
-                            "New chats default: Unsaved (RAM)"
-                        }),
-                ),
+                .child(quiet_value(
+                    if default_saved {
+                        "New chats default: Encrypted"
+                    } else {
+                        "New chats default: Unsaved (RAM)"
+                    },
+                    cx,
+                )),
         )
         .child(
             v_flex()
@@ -360,30 +358,22 @@ pub(crate) fn render_thread_sidebar(
                                     .flex_wrap()
                                     .child({
                                         let par_pop = parent.clone();
-                                        let mut btn = Button::new(format!("chat-thread-popout-{tid_pop}"))
-                                            .xsmall()
-                                            .label(if is_popped_out {
-                                                "Focus Window"
-                                            } else {
-                                                "Pop Out"
-                                            })
-                                            .on_click(move |_, window, cx| {
-                                                let tid_c = tid_pop.clone();
-                                                par_pop.update(cx, |ws, cx| {
-                                                    let _ = popout::execute_popout_command(
-                                                        ws,
-                                                        PopOutCommand::PopOutOrFocus(tid_c),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
+                                        toggle_xsmall_btn(
+                                            format!("chat-thread-popout-{tid_pop}"),
+                                            if is_popped_out { "Focus Window" } else { "Pop Out" },
+                                            is_popped_out,
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            let tid_c = tid_pop.clone();
+                                            par_pop.update(cx, |ws, cx| {
+                                                let _ = popout::execute_popout_command(
+                                                    ws,
+                                                    PopOutCommand::PopOutOrFocus(tid_c),
+                                                    window,
+                                                    cx,
+                                                );
                                             });
-                                        btn = if is_popped_out {
-                                            btn.primary()
-                                        } else {
-                                            btn.ghost()
-                                        };
-                                        btn
+                                        })
                                     })
                                     .child(
                                         Button::new("chat-thread-pin")

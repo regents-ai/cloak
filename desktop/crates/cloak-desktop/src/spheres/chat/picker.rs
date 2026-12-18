@@ -5,11 +5,14 @@
 
 use super::state::{
     ChatViewCtx, begin_chat_model_import, finish_chat_model_import, is_chat_model_importing,
+    toggle_xsmall_btn,
 };
 use cloak_desktop_service::{
     ConversationThread, LocalPickerModel, domains::workspace_agent::catalog::ROUTE_CATALOG,
 };
-use cloak_ui_kit::{NoticeTone, end_truncate, format_bytes, format_usd_micros, notice_banner};
+use cloak_ui_kit::{
+    NoticeTone, end_truncate, format_bytes, format_usd_micros, notice_banner, quiet_value,
+};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -74,14 +77,10 @@ pub(crate) fn render_two_part_route_picker(
                                 .font_semibold()
                                 .child("Model & Route Picker (20+1 routes)"),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(
-                                    "Choose where inference runs. Changing routes after turn 1 starts a fresh chat.",
-                                ),
-                        ),
+                        .child(quiet_value(
+                            "Choose where inference runs. Changing routes after turn 1 starts a fresh chat.",
+                            cx,
+                        )),
                 )
                 .child({
                     let ui_c = ui.clone();
@@ -107,17 +106,13 @@ pub(crate) fn render_two_part_route_picker(
                     let active = selected_group == grp;
                     let ui_c = ui.clone();
                     let grp_owned = grp.to_owned();
-                    let mut btn = Button::new(format!("chat-picker-grp-{grp}"))
-                        .xsmall()
-                        .label(grp)
+                    toggle_xsmall_btn(format!("chat-picker-grp-{grp}"), grp, active)
                         .on_click(move |_, _, cx| {
                             ui_c.update(cx, |u, cx| {
                                 u.picker_group = grp_owned.clone();
                                 cx.notify();
                             });
-                        });
-                    btn = if active { btn.primary() } else { btn.ghost() };
-                    btn
+                        })
                 })),
         )
         // Part 2: Routes & Models inside selected group
@@ -158,23 +153,16 @@ pub(crate) fn render_two_part_route_picker(
                                         .font_semibold()
                                         .child(route.display_name),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(if allowed {
-                                            format!("{tags} · {}", route.destination_host)
-                                        } else {
-                                            format!("Blocked in current profile · {tags}")
-                                        }),
-                                ),
+                                .child(quiet_value(
+                                    if allowed {
+                                        format!("{tags} · {}", route.destination_host)
+                                    } else {
+                                        format!("Blocked in current profile · {tags}")
+                                    },
+                                    cx,
+                                )),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(route.retention_summary),
-                        )
+                        .child(quiet_value(route.retention_summary, cx))
                         .when(is_builtin_local && !has_installed_local, |el| {
                             let par_loc = parent.clone();
                             el.child(
@@ -248,27 +236,25 @@ pub(crate) fn render_two_part_route_picker(
                                             format_usd_micros(m.input_micro_usd_per_1k)
                                         )
                                     };
-                                    let mut b =
-                                        Button::new(format!("pick-{}-{}", route.route_id, m.id))
-                                            .xsmall()
-                                            .label(format!("{} · {cost_note}", m.display_name))
-                                            .disabled(!allowed)
-                                            .on_click(move |_, _, cx| {
-                                                let _ = svc
-                                                    .workspace_request_route_change_with_id(
-                                                        &rid,
-                                                        Some(&mid),
-                                                        &mname,
-                                                        is_cloud,
-                                                    );
-                                                ui_c.update(cx, |u, cx| {
-                                                    u.picker_open = false;
-                                                    cx.notify();
-                                                });
-                                                par.update(cx, |_, cx| cx.notify());
-                                            });
-                                    b = if is_sel { b.primary() } else { b.ghost() };
-                                    b
+                                    toggle_xsmall_btn(
+                                        format!("pick-{}-{}", route.route_id, m.id),
+                                        format!("{} · {cost_note}", m.display_name),
+                                        is_sel,
+                                    )
+                                    .disabled(!allowed)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = svc.workspace_request_route_change_with_id(
+                                            &rid,
+                                            Some(&mid),
+                                            &mname,
+                                            is_cloud,
+                                        );
+                                        ui_c.update(cx, |u, cx| {
+                                            u.picker_open = false;
+                                            cx.notify();
+                                        });
+                                        par.update(cx, |_, cx| cx.notify());
+                                    })
                                 }))
                                 .into_any_element()
                         })
@@ -321,9 +307,7 @@ fn render_live_local_model_buttons(
             let ui_c = ui.clone();
             let mid = m.model_id.clone();
             let mname = m.display_name.clone();
-            let mut b = Button::new(format!("pick-local-{}", m.model_id))
-                .xsmall()
-                .label(label)
+            toggle_xsmall_btn(format!("pick-local-{}", m.model_id), label, is_sel)
                 .disabled(!allowed)
                 .on_click(move |_, _, cx| {
                     let _ = svc.workspace_request_route_change_with_id(
@@ -337,9 +321,7 @@ fn render_live_local_model_buttons(
                         cx.notify();
                     });
                     par.update(cx, |_, cx| cx.notify());
-                });
-            b = if is_sel { b.primary() } else { b.ghost() };
-            b
+                })
         }))
 }
 
@@ -451,29 +433,25 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
         .w_full()
         .min_w_0()
         .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!(
-                    "Recommended curated model: {} [{}] ({}) · Size: {} · Available disk: {}",
-                    rec.display_name,
-                    rec.model_id,
-                    rec.quant_label,
-                    format_bytes(rec.size_bytes),
-                    format_bytes(rec.available_disk_bytes),
-                )),
-        )
+        .child(quiet_value(
+            format!(
+                "Recommended curated model: {} [{}] ({}) · Size: {} · Available disk: {}",
+                rec.display_name,
+                rec.model_id,
+                rec.quant_label,
+                format_bytes(rec.size_bytes),
+                format_bytes(rec.available_disk_bytes),
+            ),
+            cx,
+        ))
         .when(!rec.alternative_models.is_empty(), |el| {
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "Also curated in Local → Models: {}",
-                        rec.alternative_models.join(" · ")
-                    )),
-            )
+            el.child(quiet_value(
+                format!(
+                    "Also curated in Local → Models: {}",
+                    rec.alternative_models.join(" · ")
+                ),
+                cx,
+            ))
         })
         // Full clickable wrapped source URL (PRD §4.2 & §4.3)
         .child({
@@ -488,12 +466,10 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
                 .bg(cx.theme().background)
                 .border_1()
                 .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("Source URL ({}):", rec.sha256_prefix)),
-                )
+                .child(quiet_value(
+                    format!("Source URL ({}):", rec.sha256_prefix),
+                    cx,
+                ))
                 .child(
                     div()
                         .w_full()
@@ -583,12 +559,7 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
                 }),
         )
         .when(offline, |el| {
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(rec.offline_blocked_reason),
-            )
+            el.child(quiet_value(rec.offline_blocked_reason, cx))
         })
         .when(show_import, |el| {
             let svc = service.clone();

@@ -5,7 +5,7 @@ use cloak_desktop_service::{
     FlushSaveResult, MessageCompletionStatus, SaveAckScope, SavedThreadView, ServiceEventKind,
     StartTurnError, WaitingItem, WaitingItemError,
 };
-use cloak_ui_kit::{INPUT_MAX_LONG, end_truncate, format_bytes, middle_truncate};
+use cloak_ui_kit::{INPUT_MAX_LONG, end_truncate, format_bytes, middle_truncate, quiet_value};
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -829,12 +829,7 @@ impl SavedWork {
                 v_flex()
                     .min_w_0()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(label),
-                    )
+                    .child(quiet_value(label, cx))
                     .child(if text.is_empty() {
                         "(empty)".to_owned()
                     } else {
@@ -1278,12 +1273,7 @@ fn attachment_list(
         .overflow_y_scroll()
         .child(chips)
         .when(agent && view.attachment_issue.is_none(), |el| {
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Read-only copy · for this turn"),
-            )
+            el.child(quiet_value("Read-only copy · for this turn", cx))
         })
         .when(!warnings.is_empty(), |el| {
             el.child(

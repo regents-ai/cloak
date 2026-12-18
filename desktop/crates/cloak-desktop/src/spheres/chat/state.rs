@@ -7,9 +7,10 @@ use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::domains::voice::VoiceDomainSnapshot;
 use cloak_desktop_service::{DesktopService, WorkspaceAgentSnapshot, WorkspaceMessage};
+pub(crate) use cloak_ui_kit::quiet_value as muted_xs;
 use cloak_ui_kit::{INPUT_MAX_NAME, INPUT_MAX_PATH, capped_input, ensure_global_window_eviction};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    Sizable as _,
     button::{Button, ButtonVariants as _},
     diff::{DiffFile, DiffMode, DiffState},
     input::{InputState, TextareaState},
@@ -122,14 +123,6 @@ pub(crate) fn finish_chat_model_import(window_id: &str, import_gen: u64, cx: &mu
             entry.model_importing = false;
         }
     });
-}
-
-/// Reusable small muted helper label across Chat submodules.
-pub(crate) fn muted_xs(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(text.into())
 }
 
 /// Reusable active/inactive `xsmall` toggle button across Chat submodules.
