@@ -100,7 +100,7 @@ missing_vm_artifacts() {
   [[ -f "$ROOT/guest/build/Image" ]] || m+=("guest/build/Image"); [[ -f "$ROOT/guest/build/initrd.gz" ]] || m+=("guest/build/initrd.gz")
   [[ -x "$ROOT/host/.build/tor/tor" ]] || m+=("host/.build/tor/tor"); [[ "${#m[@]}" -eq 0 ]] || printf '%s\n' "${m[*]}"
 }
-run_vm_pytest() { run_step "vm" "$1" uv run --with pytest==8.4.2 pytest -v "${@:2}" || true; }
+run_vm_pytest() { run_step "vm" "$1" uv run --with pytest==9.2.0 pytest -v "${@:2}" || true; }
 run_layer_vm() {
   command -v uv >/dev/null 2>&1 || { record_step "vm" "prerequisites" "FAIL" 0 "uv not found on PATH"; return; }
   local missing; missing="$(missing_vm_artifacts)"

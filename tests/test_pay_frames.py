@@ -8,7 +8,7 @@ refuses it, so nothing leaves the Mac, and every read of the chain fails.
     llama-worker/install.sh
     guest/build.sh
     host/build.sh
-    uv run --with pytest==8.4.2 pytest tests/test_pay_frames.py
+    uv run --with pytest==9.2.0 pytest tests/test_pay_frames.py
 
 The payer's first read of its address makes its Ethereum key, here on the
 temporary disk only.
