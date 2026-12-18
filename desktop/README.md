@@ -1,16 +1,28 @@
-# Cloak GPUI Kit Desktop Pilot (`desktop/`)
+# Cloak desktop for GPUI
 
-Isolated Rust `1.100.1` workspace implementing **Changes A, B, and C** of the GPUI Kit desktop refactor specification:
+This Rust workspace contains the desktop app in development. See the [Cloak README](../README.md) for public installers. A screen in this branch can show a draft, a preview or a working integration. Check the operation and its result before treating it as complete.
 
-- **Change A (Baseline & Shell):** `gpui-kit = "~1.0"` (locked to `1.0.0` in `desktop/Cargo.lock`, features `gpui-pre`, `component`, `assets`, `x11`; dev `test-support`), separate `desktop/rust-toolchain.toml`, Cloak sphere navigation (`Chat`, `Local`, `Cloud`, `Apps / Agent Home`, `Private Funds`, `Work`, `Regents`, `Settings`), offline fixtures (`p1`, `p2`, `p3`, `p4`), and concurrent large streaming chat replay.
-- **Change B (`wallet/clear-sign-core`):** Pure local leaf crate (MSRV `1.89`, zero network/prover/signer/OS/GUI dependencies) for checked `U256` decimal parsing/formatting, RFC 8785 JCS digests + `ApprovalBindingV3` decision-signing payloads, local EVM/Safe v1.4.1 `MultiSendCallOnly` decoding, structured plan diffs, and audience-specific projections.
-- **Change C (`cloak-desktop-service` + `cloak-desktop`):** UI-agnostic Rust application service with SQLite WAL host ledger, dev-only fake custody worker (`feature = "fixture-pilot"`, unreachable in release builds), 7-step durable execution & recovery protocol, `ApprovalBindingV3` execution-time revalidation, `MemoryGovernor` single-prover quiescence coordination, lifecycle teardown, and full Decision Demo UI.
-- **Change D (Read-Only Host Integration & Benchmarks):** Single-owner OS lock (`SingleInstanceLock` + second-launch activation handoff), zero-write `--readonly-host-dir` inspection (`CloakConfig`, `SignedCatalog::bundled()`, `scan_installed_models`, `OFFLINE_DATASETS_JSON`), global sphere shortcuts (`⌘⌥1`..`⌘⌥7` / `Ctrl+Alt+1`..`7`, `⌘,` / `Ctrl+,`), strict `cloak://` / `cloak-dev://` deep-link router with OAuth token redaction, platform-agnostic Tray/Menu actions, SecurityProfile/Offline update gates, redacted OS notifications, and `--perf-bench-json` real-OS frame + 20-cycle RSS measurement harness.
-- **Portable Preferences (`core/crates/cloak-preferences` + Onefold v0.2.1):** MIT-licensed Onefold v0.2.1 pinned (`rev = "9b671c32c292d06d084922d4826898bd54b3d253"`, notice retained) providing in-memory guide frontmatter parsing with zero external apps required, budget-aware single-injection agent preference resolution, read-only Onefold folder import (excluding `references/` by default), filtered external-app sharing with exact-effect JCS digest binding + Doctor verification + marker-preserving removal, and the end-to-end **Juniper Pottery** offline fixture across **Local → AI Profile**, **Chat / Agent**, and **Connected Apps**.
+**Choose the launch mode first.** A normal launch opens the persistent user data directory, acquires the single-instance lock and can use real local state. For a demo, use the `--fixture-pilot` command below with the matching build feature. That mode uses a temporary directory unless you supply `--db-dir`. Keep it separate from real app data. See the [entry point](crates/cloak-desktop/src/main.rs).
 
-> **Scope & Safety Boundary:** The pilot binary runs exclusively on an isolated temporary directory with offline fixtures. It opens no production data directory, starts no CloakDoor listener, makes no network requests, touches no OS key store, and cannot sign or broadcast live transactions.
+## Four modes in this branch
 
----
+**Local AI** handles documents and proposed edits. **Private Cloud AI** adds a provider and a disclosure decision. **P2P, Onchain and AI Apps** covers compute offers, paid work and research tools. **Desktop Wallet** handles balances, approvals and recovery. Connecting a model through Cloak Incognito grants no wallet authority.
+
+The [desktop interface](crates/cloak-desktop) calls the [shared service](crates/cloak-desktop-service). [Platform hooks](crates/cloak-platform) and [UI controls](crates/cloak-ui-kit) live separately. When checking support, distinguish an implemented path from a preview and from a public release. A provider card can exist before the chat transport works.
+
+## Follow a task through the app
+
+- **Check a contract.** In Files & Search, work from an approved folder. The built-in [Renewal Review recipe](crates/cloak-desktop-service/src/domains/kv_cache.rs) helps revisit the same questions across documents. Reopen the cited text after a file changes.
+- **Control what carries over.** Choose **Just this chat** for temporary [AI Profile preferences](crates/cloak-desktop-service/src/domains/preferences.rs). Review any context you share with another service.
+- **Review an edit.** The [Nanocode workspace](crates/cloak-desktop/src/spheres/chat.rs) separates a proposal from an applied edit. In the [offline agent demo](crates/cloak-desktop-service/src/preferences.rs), `read_file` and `propose_patch` produce a proposal. Review its diff before choosing **Apply**. If the source changed, inspect a new proposal. The [project write code](crates/cloak-desktop-service/src/domains/workspace_agent/project_commit.rs) checks the target before writing.
+- **Evaluate work.** In [Taskmarket](crates/cloak-desktop/src/spheres/work/taskmarket.rs), **Open Isolated Local Chat** prepares a draft. Review the acceptance test, evidence and likely costs. A draft leaves the task unclaimed.
+- **Follow a payment.** Open the simulated transfer below. If a result is unknown, check the original status before retrying. Approval, submission and confirmation are distinct events.
+
+## Check the outcome
+
+For a task such as improving search speed, identify the acceptance test first. Include model calls, hardware, failed attempts, network fees and review time when you compare the cost of two approaches. Count results that pass the test.
+
+Check the outcome of each step independently. An Antseed offer can come from cached data. A local Yukon trial is still unpublished. A [wallet review](crates/cloak-desktop-service/src/domains/wallet_review.rs) can remain unresolved after approval. Preserve the attempt ID and check its status before retrying. See [wallet recovery](../docs/wallet-security.md).
 
 ## Build, Run & Test
 
@@ -36,7 +48,7 @@ cargo +1.100.1 run --locked -p cloak-desktop --features fixture-pilot -- \
 
 ---
 
-## Decision Demo Walkthrough (Changes A–C)
+## Fixture walkthrough
 
 1. Launch with `--fixture-pilot`. The global Agent Home inbox shows strictly redacted rows (`"Wallet review requested"`) — zero amounts, recipients, addresses, or caller notes.
 2. Open **`p1` (rev 7)**: inspect caller identity, network (`Offline Fixture`), recipient (`Test account B`, full selectable synthetic address), amount (`25 Demo USD`), separate fee asset (`Demo ETH`), `"Simulation unavailable"`, and disclosure (*"Who can see this?"*). Confirm there is **no execution button** (preview-only), then click **Decline** (or trigger **Simulate Rev 8 Mutation** first).
@@ -48,10 +60,10 @@ cargo +1.100.1 run --locked -p cloak-desktop --features fixture-pilot -- \
 
 ---
 
-## Platform Verification Matrix
+## Original pilot verification
 
 | Platform | Build & Unit/UI Tests | Native Window Smoke | Status |
 |---|---|---|---|
-| macOS (Apple Silicon) | Executed locally via `cargo +1.100.1 test --locked --workspace` | Executed locally via `--smoke-window-json` | Verified in this PR |
+| macOS (Apple Silicon) | Executed locally via `cargo +1.100.1 test --locked --workspace` | Executed locally via `--smoke-window-json` | Recorded for the original pilot |
 | Windows 11 (MSVC) | Pending native Windows runner | Pending native Windows runner | **NOT RUN** |
 | Linux (X11 & Wayland + Vulkan) | Pending native Linux runner | Pending native Linux runner | **NOT RUN** |

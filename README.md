@@ -7,41 +7,50 @@
 [![Latest Release](https://img.shields.io/github/v/release/regents-ai/cloak?label=release)](https://github.com/regents-ai/cloak/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Regents Cloak** is a free, open-source (MIT) desktop app for private local and cloud AI — native SwiftUI on **macOS** (Apple Silicon `vmlx-swift` MLX, `nanoattention`, and Metal `llama.cpp` + `libmtmd` vision) and shared-Rust **Tauri v2** desktop shells for **Windows 11** and **Linux** (`core/crates/{cloak-core,cloak-door,cloak-cli,cloak-ffi}`). Route Claude Code, Codex, Grok Build, OpenCode, Goose, Pi, Antigravity, and any OpenAI/Anthropic coding agent through a localhost secret-redaction gateway (Cloak Incognito, `127.0.0.1:8742`), or step up to hardware-attested TEE, Tor, and zkAPI cloud rails behind an enforceable 3-tier **Security Profile**.
+Cloak is an open-source desktop app for working with AI on your own computer. Ask about a document offline, send a selected passage to a cloud model or prepare work for someone else to review.
 
-[Website](https://regents.sh/cloak) · [Pricing](https://regents.sh/pricing) · [Claude Code Quickstart](https://regents.sh/docs/cloak/claude-code) · [Reference Docs](https://regents.sh/docs/cloak/reference) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
+[Download Cloak](https://regents.sh/cloak/download) · [Getting started](https://regents.sh/docs/cloak) · [Connect Claude Code](https://regents.sh/docs/cloak/claude-code) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
-![Regents Cloak](docs/media/cloak-hero.jpg)
+> **GPUI development branch.** See the [desktop guide](desktop/README.md) for the Rust app, its data directory and the isolated demo. The installers below are public releases and can differ from this branch.
 
-> **Desktop releases**
-> - **macOS** synchronized **0.11.5 (Stable + Beta)** supersedes `0.11.4 (1496)` with Cloak Agent v1 (native `llama-worker` structured tool calling across all 10/10 `.llama` models + live `PolicyEpoch` sync), Taskmarket 10x Workbench (Action-Graph readiness, native virtualized scrolling, and state-machine fixes), Privacy Shield / `mcp-proxy` / `mcp-bridge` / coding agent wirer hardening, and `50` Everystate TLA+ models (`233` configs). Mainnet locks remain active on Aztec, PQAI, SEAL, Tacit, and Zama previews.
-> - **Upgrading from 0.10.8 (774), 0.10.10 (919), or 0.11.0 (1188)?** In **All modes**, choose **Check for Updates…** in the Cloak menu. See [Mac update instructions](docs/release.md#updating-cloak-on-macos) for offline installation and future previews.
-> - **Windows 11** offers [0.11.1 Beta](https://github.com/regents-ai/cloak/releases/tag/windows-0.11.1) Setup and MSI installers (signed for in-app updates via `windows/beta-update.json`).
-> - **Linux** offers [0.11.1 Beta](https://github.com/regents-ai/cloak/releases/tag/linux-0.11.1) as DEB and RPM packages for x64 and ARM64, plus an AppImage for x64.
-> - **Common Desktop Release Contract (macOS, Windows 11 & Linux):** Cloak is built as one cross-platform desktop product over shared Rust crates (`cloak-core`, `cloak-door`, `cloak-cli`, `cloak-ffi`), with each platform's release tag and verified capabilities tracked independently in `reference/capability-manifest.v1.json`. Hardware- or OS-bound exceptions (e.g., Apple Silicon MLX / `Virtualization.framework` vs. Windows Hyper-V / AppContainer vs. Linux `bubblewrap` / Landlock) are labeled per OS rather than claimed equivalent. Check your platform's exact release tag before relying on unreleased `main` commits in [CHANGELOG.md](CHANGELOG.md).
-> - **Security & beta notice:** Regents Cloak is **beta software** and has not yet undergone an independent third-party security audit. Formal verification (`formal/`) runs **50 Everystate TLA+ models (233 configs)**, **6 decisive OpenShell Z3 containment checks**, and **13 Lean 4 `CloakPPv2` theorems (`0` `sorryAx`)** during development/CI (not at runtime and not a substitute for an external audit). Keep wallet balances small, back up or withdraw funds before wiping your machine, and read [Wallet Security, Recovery & 30-Day zkAPI Limit](docs/wallet-security.md) ([web copy](https://regents.sh/docs/cloak/wallets)).
+## Try it with one document
+
+Install a [local model](https://regents.sh/docs/cloak/local/models) and its runtime while connected. Choose a model that fits your memory and disk space. Once both are ready, local chat works offline without a Cloak account, subscription or wallet.
+
+Start a local chat and paste a sample clause.
+
+> This agreement renews annually unless either party gives at least 30 days’ written notice before the renewal date.
+
+Ask **“How much notice is required? Quote the passage and tell me what’s missing.”** Check that the answer includes written notice, the 30-day minimum and the missing renewal date. For your own documents, [approve a folder](https://regents.sh/docs/cloak/local/access) and check the passage against the latest file.
+
+![Cloak desktop workspace](docs/media/cloak-hero.jpg)
+
+## Four modes
+
+| Mode | What to try |
+| --- | --- |
+| [Local AI](https://regents.sh/docs/cloak/local/projects) | Work with your own files. Select a project and check which sources the model used. |
+| [Private Cloud AI](https://regents.sh/docs/cloak/cloud) | Get a second opinion in a fresh chat. Share only the excerpt you need. Check who can read it, retention terms and price. |
+| P2P, Onchain and AI Apps | [Connect a coding tool](https://regents.sh/docs/cloak/apps), [compare compute offers](https://regents.sh/docs/cloak/work/antseed) or [inspect a job](https://regents.sh/docs/cloak/work/taskmarket). Count retries, fees and review time before committing. |
+| [Desktop Wallet](https://regents.sh/docs/cloak/wallets) | Review the network, recipient, amount and fees. If the result is unclear, check the original transaction before retrying. |
+
+**Before funding a wallet**, read the [Private Funds guide](https://regents.sh/docs/cloak/private). On Mac, `.cloakvault` backs up supported operating wallets. The shielded EVM wallet requires its separate 12-word phrase. Zcash uses 24 words and a birthday height. Keep recovery material offline. Cloak has not completed an independent security audit.
 
 ## Install
 
+Use the [download page](https://regents.sh/cloak/download) to find your platform’s installer. The Mac app uses SwiftUI. The Windows and Linux beta installers use Tauri. Features vary by build.
+
 ### macOS (Apple Silicon, macOS 26+; macOS 27+ for optional Darkbloom Earn)
 
-**[Mac 0.11.1 (1277)](https://github.com/regents-ai/cloak/releases/tag/0.11.1-1277)** is available through both Stable and Beta. Keep your preferred channel.
+On Mac, choose **Cloak → Check for Updates**. **Settings → General → Update Channel** lets you choose Stable or Beta. If checks are paused, use a signed disk image. After restarting, check the installed version against your chosen release.
 
-**Update Cloak on Mac.** In **All modes**, choose **Check for Updates…** in the Cloak menu (or **Settings → General → Check Now**).
-- Choose **Install Update**, then **Install and Relaunch**. Confirm **0.11.1 (1277)** in **Settings → General**.
-- If a skipped release does not reappear, use the signed disk image below.
-
-**Update channels.** Under **Settings → General → Update Channel**, choose **Beta** for previews or **Stable** for public releases. Changing channels won’t downgrade Cloak.
-
-**Homebrew** installs 0.11.1 (1277) and puts the `cloak` CLI on `PATH`.
+**Homebrew** installs the app and adds the `cloak` command to your path.
 
 ```sh
 brew install --cask regents-ai/tap/regents-cloak
 ```
 
-**Manual installation.** Download [`Regents-Cloak-0.11.1-1277.dmg`](https://github.com/regents-ai/cloak/releases/download/0.11.1-1277/Regents-Cloak-0.11.1-1277.dmg) and [SHA256SUMS.txt](https://github.com/regents-ai/cloak/releases/download/0.11.1-1277/SHA256SUMS.txt) on a connected Mac. Transfer both files if needed. Verify the image before opening it. Quit Cloak, copy it to Applications, then reopen it.
-
-**Offline installation.** **Local only** and **Anon only** pause in-app update checks. To keep your connection profile, transfer the disk image and checksum from a connected Mac and verify the image before opening it. **Strict Offline Session** behavior is release-specific: `0.10.x` Stable kept it separate from Sparkle checks in **All modes**, whereas `0.11.0` Beta (`app/Sources/RegentsCloak/Updates.swift`) explicitly pauses clearnet update checks while Strict Offline Session is enforced (see `reference/capability-manifest.v1.json`).
+**Manual or offline installation.** Download the disk image and `SHA256SUMS.txt` from the same [Mac release](https://github.com/regents-ai/cloak/releases). Transfer both if needed. Verify the image before opening it, quit Cloak, then copy the app to Applications.
 
 **Five SHA-256-pinned on-demand runtime packs** (4 core + Apple-notarized **Zcash Testnet Beta**) download only when needed — with full clickable GitHub source URLs shown inline — and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
 
@@ -53,10 +62,10 @@ brew install --cask regents-ai/tap/regents-cloak
 | **Zcash Shielded Wallet Runtime (`anon_funds_zcash`)** | `Cloak-Runtime-anon-funds-zcash-*.tar.gz` | ~6 MB | Apple-notarized standalone arm64 Rust Zcash worker (`cloak-zcash-wallet`, isolated 24-word ZIP-32 custody, SQLCipher + Orchard/Sapling) downloaded inline over Tor for **Zcash Private Funds (Testnet Beta)** (never bundled inside `Cloak.app`) |
 | **Orbio Incognito Runtime (`orbio_incognito`)** | `Cloak-Runtime-orbio-incognito-*.tar.gz` | ~44 MB | Apple-notarized sandboxed zero-network worker for attested Orbio Incognito E2EE inference (never bundled inside `Cloak.app`; `PROD_EXCLUSION_OK` enforced) |
 
-Match the image to `SHA256SUMS.txt` for your exact release. The example uses the versioned 1277 disk image. After installation, compare **Fingerprint** and **Apple Signature** in **Settings → Status & Proofs** with the app binary hash and CDHash in that release’s `checksums.json`.
+Replace the example filename below with the image you downloaded. Compare the hash with the matching entry in `SHA256SUMS.txt`. If it differs, stop. After installation, compare **Fingerprint** and **Apple Signature** in **Settings → Status & Proofs** with the binary hash and CDHash in that release’s `checksums.json`.
 
 ```sh
-dmg="$HOME/Downloads/Regents-Cloak-0.11.1-1277.dmg"
+dmg="$HOME/Downloads/Regents-Cloak-VERSION-BUILD.dmg"
 shasum -a 256 "$dmg"
 codesign --verify --strict --verbose=2 "$dmg"
 codesign -dvv "$dmg"
@@ -71,13 +80,13 @@ Both the DMG and `Cloak.app` are signed with Apple Developer ID (team `367G3Z7G3
 
 ### Windows 11 & Linux
 
-Choose Setup or MSI from [Windows 0.11.1 Beta](https://github.com/regents-ai/cloak/releases/tag/windows-0.11.1). On Linux, select the [0.11.1 Beta package](https://github.com/regents-ai/cloak/releases/tag/linux-0.11.1) for your processor. Quit Cloak and install the DEB or RPM with your package manager. For the x64 AppImage, save the new file separately. In its file properties, allow it to run as a program. Keep the previous copy until the new one opens. Reopen the old copy if needed.
+From the [download page](https://regents.sh/cloak/download), choose Setup or MSI for Windows 11. On Linux, choose the package for your distribution and CPU. Compare its checksum with the file published alongside that installer. See the [platform requirements](https://regents.sh/docs/cloak/install) before installing.
 
 For current per-platform capabilities and status tiers, see [reference/capability-manifest.v1.json](reference/capability-manifest.v1.json) and [GitHub Releases](https://github.com/regents-ai/cloak/releases) (the original `2026-12-07` Phase 1–4 architecture plan is preserved as a historical snapshot in [docs/windows-plan.md](docs/windows-plan.md)).
 
 ## Cost & Payment Methods
 
-Regents Cloak is `$0` (MIT open source) for Local, which runs offline on your machine with no account or subscription; optional cloud modes pay providers directly (see [regents.sh/pricing](https://regents.sh/pricing)):
+Local chat runs on your hardware. Cloud providers and networks set their own charges. Budget for the whole job, including retries. A failed or interrupted reply can still be billed. Check [pricing](https://regents.sh/pricing) and the provider’s current terms.
 
 | Rail / Feature | Cost | Payment method |
 | --- | --- | --- |
@@ -112,9 +121,11 @@ When you press **Start** (or run `cloak start`), Cloak launches bundled Tor (`0.
   <img src="docs/media/cloak-startup.png" width="460" alt="Cloak 5-step verified startup checklist" />
 </p>
 
-## Modes
+<a id="modes"></a>
 
-Each conversation locks its mode on turn 1. The **Guarantees** pill at the bottom of Chat's sidebar sums up the chat's active protections; press it for the full live list.
+## Chat routes and local hosting
+
+In the released Mac app, the first turn sets the route for that conversation. The **Guarantees** pill at the bottom of Chat's sidebar sums up the chat's active protections; press it for the full live list.
 
 | Mode | Where inference runs | What leaves your machine | Payment / auth | What can still link requests |
 | --- | --- | --- | --- | --- |
@@ -128,15 +139,18 @@ Each conversation locks its mode on turn 1. The **Guarantees** pill at the botto
 
 ## Features
 
-- **Best Local Models, Model Swarm (`OpenFace v0.4.0`), `managedMlxServe`, marimo Notebooks & Consolidated Benchmarks FFI** — Hardware-matched **Best Local Models** onboarding (`Qwen4-35B-A3B` Everyday MoE, `Inkling 2 Mini`, `Qwen 3.8 Flash Next`), Local Model Studio (bounded HTTP `Range` Hugging Face inspection, Pareto GGUF ranking, side-by-side pinning & evals, Apple Silicon QLoRA planner, scrubbed JSONL data recipes), **Stage 1B `managedMlxServe`** opt-in Apple Silicon MLX engine selector across Chat, Cloak Incognito, and Quick Bar (strict binding engine selection with zero silent fallback; default remains `vmlx-worker`; signed pack binary awaits release staging), **Model Swarm** (`OpenFace v0.4.0` Wave B2 + Pirate Face Spotlight with Tor `.onion` snapshots, HF cache export, CoW cross-seeding, official-org & typosquat guards, selective quant binding, and confined P2P seeding on macOS/Linux/Windows AppContainer), **marimo Notebooks** (`Local → Files → Notebooks`, `SourceOnly` default, `.ipynb` importer, LCS inline diffs, and `BioEmu2-MLX` starter on macOS), **Cloak Local Benchmarks V1** (`Local → Benchmarks` + cross-platform `cloak bench` CLI backed by shared Rust `cloak-core::benchmarks` via `cloak-ffi`, running 100% offline loopback `speed-mem-v1` & 12-case `tool-call-v1` suites with automatic secret/path/IP blocking sanitizer, Ed25519 `cloak-bench/1` receipts, and opt-in `PrivateCloud`-only submission), 8-way parallel downloads, AEAD-encrypted KV prefix cache, pure-Swift MLX (`vmlx-swift` + `MLXVLM`), `nanoattention` DFlash 2, Metal/CUDA/Vulkan `llama.cpp` + `libmtmd` vision, loopback `127.0.0.1` auto-discovery, and `Cloak Mesh` SSE streaming & mobile companion pairing (`handoff/`).
-- **19 Inference Routes (`1` Local + `18` Cloud Routes across `17` Cloud Provider Groups)** — Unified provider catalog (`reference/provider-catalog.v1.json`, `reference/capability-manifest.v1.json`), responsive 4-column **Cloud Providers** gallery with multi-type notch filters (`Private Cloud`, `ZK`, `Direct`, `Gateway`), real company marks (`ProviderMarks` / `ProviderLogos`) + circle-framed ETH mark for `zkAPI`, and 2-part Chat Provider + Model picker covering **Local AI**, **Anon Inference (`zkAPI`)**, **NEAR AI TEE**, **Phala ACI TEE**, **Orbio Suite** (`Incognito` E2EE + `Gateway`, sealed PKCE), **Chutes (`SN64` standard HTTPS; `ML-KEM-768` E2EE not yet wired and blocks requests if enabled, macOS/Linux)**, **OpenGradient** (`OHTTP` + Base `$OPG` x402 + Touch ID & receipt polling), **Venice**, **Boundless (Tempo MPP)**, **Surplus (`:zdr`)**, **Pearl v2** (`Global` / strict `Enterprise EU` / HTTPS custom residency, dynamic `GET /models` metadata/parameters, strict `422` capability guards, macOS SSE streaming with 4 MiB line cap, pre-stream retry, Validated JSON repair, vision picker, Touch ID tool approvals & spend controls), **Malibu** (OpenAI-compat Apple Silicon MLX network), **Prime Inference**, **OpenRouter**, **Engy (SN53)**, **DeepInfra**, and **AkashML**, plus offline EVM wallet creation/import, Strict Offline Mode funding/bridge/swap parity, Gateway overdraft checks, CCTP fee floors, and 12-pair Cross-Rail Bridging.
-- **Native Secrets & SSH Broker (`nearai/op-broker`, MIT) & Windows AppContainer Sandbox (`cloak-win-sandbox`)** — Cross-OS biometric broker across macOS (Touch ID/Login Password), Windows (Named Pipes + Windows Hello), and Linux (`SO_PEERCRED` Unix sockets + Polkit/PAM) for 1Password secrets (`op-remote`), Git commit signing (`git-ssh-sign`), OpenSSH 8.9+ hostbound timed SSH approvals, and hardened reverse SSH tunnels to cloud VMs — plus shared Windows AppContainer confinement (`core/crates/cloak-win-sandbox`, per-worker SIDs, WFP network scoping, handle-pinned non-reparse Modify-only ACLs, pre-resume kernel token verification, and kill-on-close Job Objects across Privacy Pools v2, Orbio Incognito, Offline Media, and `cloak-share-worker`).
-- **Cloak Private Funds *(beta / dev-gated components)*** — Unified **EVM Shielded** and **Zcash (ZEC, Testnet Beta)** private wallet with `SM-1`–`SM-7` anti-footgun guardrails. Privacy Pools v2 (Base, Ethereum, Sepolia) ships behind a local Beta Terms gate + on-demand Apple-notarized `anon_funds_ppv2` Runtime Pack with an interactive Pool Explorer, live privacy advisor, incremental `.state2` checkpoints, bulk-only ASP firewall over fresh per-tx rotating Tor circuits, hardened CCIP-Read SSRF/64 KiB-capped Base/L2 Tor ENS `.eth` resolution (including RAILGUN ENS over Tor), inbound note discovery, unified ETH recovery, strict Chainlink oracle checks (`1h` `ETH/USD`, `24h` `USDC/USD`, zero synthetic `$1.00` fallback), and Windows/Linux RAILGUN mainnet-lock & owner-auth `exportViewingKey` parity. **Zcash Private Funds** ([guide](docs/zcash-wallet.md)) adds an isolated 24-word ZIP-32 shielded-only wallet (`utest1…` Unified Addresses, SQLCipher DB encryption, Tor-first `lightwalletd`/`Zaino` routing, durable pre-broadcast journal + `outcomeUnknown` reconciliation, and inert plain-text memos via on-demand `anon_funds_zcash`; Mainnet compile-time locked until Phase 4 audit). **Dev-gated previews** (compiled only with `-D CLOAK_DEV` / `--features dev-private-funds`, strictly excluded from production builds): **Aztec Stage 1A–1C** (send/inspect, encrypted backup/restore, `CloakNoRedirectDelegate` 3xx refusal, DM-1 sandbox tests) and **Tacit & STARFISH Phase 2B** (Tor-only live STARFISH V2 & 4-chain ERC-8810 RPC, sandboxed Swarm runner, vanity salt miner, PQ audit, archive I/O, and `AnonCloud` clearnet/Tor policy gates). Funded Sepolia and Base checks, physical Ledger and Trezor checks, and an independent third-party audit are still pending.
-- **Work & Scientific Workbenches *(platform scope tracked per OS in `reference/capability-manifest.v1.json`)*** — **Taskmarket** (macOS, Windows, Linux: finding, isolated-chat drafting, and requesting USDC agent tasks), **Yukon Research Workbench** (macOS, Windows, Linux: cross-platform read-only challenge explorer, lossless frontier/Pareto charts, offline Privacy Shield preflight, and 4 Local Context `cloak_yukon_*` MCP tools with strict home-confined `O_NOFOLLOW` checkout guards), **POIDH** (macOS + shared Rust M2: on-chain v3 bounty verification, local proof preflight, `pendingWithdrawals`, external-link confirmation, and 4 read-only `cloak_poidh_*` MCP tools), **Arkhai SCM** (macOS Alkahest escrow cockpit + 5 MCP tools; Windows/Linux local quote planner), **Darkbloom Earn** (macOS 27+ idle Apple Silicon serving), **Antseed** (macOS Colony/Network + Stage 5 Personal Agent Home integration; Windows/Linux Network comparison), **Malibu** (macOS Apple Silicon MLX host workbench built on shared `WorkHostPrimitives`), **Pearl v2** (macOS prepaid USD inference workspace), **Bio & Molecule v2** (macOS literature-only Bio Protocol, honest non-ZK Molecule Labs data rooms, 3D Metal PDB viewer with multi-MODEL `BioEmu2` RMSD, hardware gauge, IP X-Ray airlock & drop guards, Evidence Workbench, safe file I/O, LCS notebook diffs, `BioEmu2-MLX` + marimo), and **IMD Swarm** (macOS public worker/job/goal explorer + `cloak_imd_*` MCP tools & offline cache).
-- **Connected Apps (Cloak Incognito), Personal Agent Home Stage 3, `85` Live MCP Tools & Consolidation Roadmap** — Localhost (`127.0.0.1:8742`) gateway with **Personal Agent Home Stage 3** (`PolicyEpoch` authority kernel, live `PolicyDimensions` sync, owner-only `0600` SHA-256 staged handoff drafts, Proposals Inbox in `Connected Apps → Agent Home`, `cloak home` CLI with `--proposal-hash` + `--epoch` guards, and Windows/Linux `agent_home_action` IPC), unified `app_platform` (**`85` live production MCP tools** plus `2` local Regents helpers across `13` domains in `reference/mcp-authz-matrix.v1.json`, `remoteAllowedByDefault: false`), 1-Click Connect across 14+ tools, **Private Data Mask** + `NewmeanPII` (blocks on error), corrupt-ledger-quarantining **Spend Guardrails** & **Shielded Grant Ledger**, `cloak capabilities --json` + machine-generated `reference/capability-manifest.v1.json` / `reference/contracts-manifest.v1.json` (distinguishing `enforced` live memory/offline gates from `implemented` consolidation contracts such as `ApprovalBindingV3`, RFC 8785 JCS authoritative policy hashing, `MemoryGovernor` 5-tier work leases, `ObservationReceiptV2`, property-matched `route_eligibility.rs` failover, and `pin_updates.rs` TUF metadata validation), 10-pane Rex-style Settings, Regents Crown geometry, 2-Ring Radial Command Wheel, Quick Bar (`⌥Space`), and direct redacted Sentinel feedback.
-- **Formal Verification & Trust Proofs (`formal/`)** — **50 Everystate TLA+ state-machine models (233 configs)** with safety invariants, temporal liveness, and planted-bug checks, **6 decisive OpenShell Z3 containment checks** (`0` undecided), and **13 Lean 4 `CloakPPv2` theorems** (`0` `sorryAx`), surfaced in **Settings → Status & Proofs** and `cloak trust status` / `cloak trust verify`.
+For availability by operating system and build, start with the [capability manifest](reference/capability-manifest.v1.json). A provider listed in the [catalog](reference/provider-catalog.v1.json) may require a key, a runtime or a particular platform.
+
+- **Local AI.** [Choose a model](https://regents.sh/docs/cloak/local/models), reuse an existing local server or browse [OpenFace](https://regents.sh/docs/cloak/local/openface-swarm). Compare results on your own workload with [Cloak Benchmarks](https://regents.sh/cloak/benchmarks).
+- **Project context.** Use [Local Access](https://regents.sh/docs/cloak/local/access) for approved folders, files and preferences. Review [secrets and SSH permissions](https://regents.sh/docs/cloak/local/secrets-broker) separately.
+- **Cloud requests.** Compare [providers](https://regents.sh/docs/cloak/cloud) by content visibility, account linkage, retention and cost. [Masking](https://regents.sh/docs/cloak/firewall) can miss details. Check the outgoing text.
+- **Work and research.** Read the acceptance test in a [Taskmarket brief](https://regents.sh/docs/cloak/work/taskmarket), check [bounty evidence](https://regents.sh/docs/cloak/work/poidh) or compare [Yukon trials](https://regents.sh/docs/cloak/work/yukon). Check the submission status separately from the local draft.
+- **Wallets.** Consult the [recovery checklist](docs/wallet-security.md) for each wallet. Review the limits of [Privacy Pools](https://regents.sh/docs/cloak/private/privacy-pools-v2), [RAILGUN](https://regents.sh/docs/cloak/private/railgun) and the [Zcash testnet beta](docs/zcash-wallet.md).
+- **Evidence.** Review [what receipts establish](https://regents.sh/docs/cloak/trust-and-receipts) and check the result against the original task. The [formal verification suite](formal/README.md) covers 50 TLA+ models across 233 configurations.
 
 ## Connected Apps (Cloak Incognito) & Claude Code Quickstart
+
+Cloak checks the requests a tool sends to `http://127.0.0.1:8742`. The tool may also contact other services directly. Start with a harmless prompt, verify its destination in Cloak and review the client’s folder permissions separately.
 
 > Full step-by-step setup guide (1-Click Connect, key rotation/revocation, `ANTHROPIC_API_KEY` vs `ANTHROPIC_AUTH_TOKEN`, Claude model alias mapping, `curl` & Firewall tests, and `cloak` CLI): **[regents.sh/docs/cloak/claude-code](https://regents.sh/docs/cloak/claude-code)**.
 
@@ -181,6 +195,8 @@ curl http://127.0.0.1:8742/v1/chat/completions \
 The unreleased [LM Studio add-on](lmstudio-plugin/README.md) routes text chats through Cloak Incognito on the same computer. Replies arrive in one piece. The add-on has been checked with local stand-ins. Use inside LM Studio remains unverified.
 
 ## Desktop release notes
+
+This development branch builds on the **0.11.5** source release. See the [changelog](CHANGELOG.md) for changes since then, including the GPUI desktop work.
 
 [Mac 0.10.9 Beta](CHANGELOG.md#v0109-beta--2026-12-12) introduced separate update feeds. [Check your channel](docs/release.md#updating-cloak-on-macos) before the next preview. Windows and Linux follow separately.
 
@@ -271,7 +287,7 @@ These additional Work providers are available on Mac builds 878 and 919. Public 
 
 These notes cover Mac 0.10.10 and upcoming Windows and Linux updates. For the versions available today, see [GitHub Releases](https://github.com/regents-ai/cloak/releases).
 
-- **OpenFace** shows the exact revision and files before downloading on all three platforms. HTTPS is the default. Optional peer transfers require the sharing helper on Mac and Linux. On Mac, check the name and full bundle ID before confirming an upload. Linux sharing requires Landlock ABI 4 or later. Windows uses HTTPS. See [model sharing requirements](INTEGRATIONS.md#openface-modeltorrent--librqbit-unified-model-sharing).
+- **OpenFace** shows the exact revision and files before downloading on all three platforms. HTTPS is the default. Optional peer transfers require the sharing helper on Mac and Linux. On Mac, check the name and full bundle ID before confirming an upload. Linux sharing requires Landlock ABI 4 or later. Windows uses HTTPS. See [model sharing requirements](INTEGRATIONS.md#openface-modeltorrent--librqbit-unified-model-sharing--model-swarm).
 - **Local Models** keeps the saved list available if Refresh List fails. Check Updates groups publisher changes by model. If a publisher omits file hashes, Cloak says the check is incomplete. On Mac, Verify checks your files against the version in Cloak. Repair keeps your installed copy until every replacement file passes. You can cancel or retry a failed repair.
 - **Mac Local Access** opens Library for folder search. If you type while Memory loads or restore a checkpoint with unsaved edits, review your draft before choosing Save Memory. Time Machine can back up these files.
 - **Phala** accepts your own key. On Mac 0.10.10, open **Cloud → Phala** in All modes. **Check** verifies the gateway and its public code. It cannot verify the model. Cloak checks the gateway proof and signed reply receipt. A failed receipt check hides the reply even if the provider has already charged for it. Paid exchanges remain unverified. [Phala integration](INTEGRATIONS.md#phala-private-ai-gateway)

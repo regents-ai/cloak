@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
+
 - On Mac, the toolbar now refreshes after a Shortcut starts or pauses connected apps or changes cover traffic.
 - When offline media search stops on Windows Server, Cloak suggests searching indexed text in Library or opening the collection on Windows 11.
 - Settings now reads startup registration on Windows and Linux. The expiry test alert reports blocked notifications without changing receipts.
