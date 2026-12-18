@@ -135,6 +135,25 @@ pub struct AgentSessionSnapshot {
     pub last_timings: Option<TurnTimings>,
 }
 
+impl AgentSessionSnapshot {
+    pub fn progress_label(&self) -> Option<&str> {
+        let label = match self.progress_stage? {
+            ProgressStage::StartingModel => "Starting the model…",
+            ProgressStage::WaitingForModel => "Waiting for the model…",
+            ProgressStage::ReadingFile => "Reading a project file…",
+            ProgressStage::ProposingPatch => "Preparing changes for review…",
+            ProgressStage::SelectingPassages => "Selecting relevant passages…",
+            ProgressStage::Answering => "Writing the answer…",
+        };
+        Some(
+            self.progress_detail
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(label),
+        )
+    }
+}
+
 /// Configurable bounds and runtime overrides for `AgentService`.
 #[derive(Debug, Clone)]
 pub struct AgentServiceConfig {

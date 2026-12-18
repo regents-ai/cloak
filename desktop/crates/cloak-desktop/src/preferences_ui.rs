@@ -80,7 +80,6 @@ struct ProposalCardSpec {
     title: SharedString,
     tier_note: String,
     input: Option<Entity<InputState>>,
-    save_label: &'static str,
 }
 
 fn profile_card(
@@ -443,7 +442,6 @@ impl WorkspaceWindow {
                         title: "Save this preference?".into(),
                         tier_note,
                         input: Some(self.candidate_input.clone()),
-                        save_label: "Save preference",
                     },
                     move |this, action, w, cx| match action {
                         ProposalAction::Save => this.save_pending_candidate(cid, w, cx),
@@ -471,7 +469,6 @@ impl WorkspaceWindow {
                         title: format!("Review full-length proposal · {}", pg.title).into(),
                         tier_note,
                         input: edit_inp.clone(),
-                        save_label: "Save full entry",
                     },
                     move |this, action, w, cx| {
                         if this.proposal_blocked(cx) {
@@ -670,7 +667,7 @@ impl WorkspaceWindow {
         let id = |suffix: &str| format!("{}-{suffix}", spec.prefix);
         let button = |action| {
             let (suffix, label, style) = match action {
-                ProposalAction::Save => ("save", spec.save_label, Btn::Primary),
+                ProposalAction::Save => ("save", "Save for Agent", Btn::Primary),
                 ProposalAction::ChatOnly => ("just-this-chat", "Just this chat", Btn::Ghost),
                 ProposalAction::Dismiss => ("dismiss", "Dismiss", Btn::Ghost),
             };
@@ -695,6 +692,15 @@ impl WorkspaceWindow {
             .when_some(spec.input, |el, inp| {
                 el.child(Input::new(&inp).id(id("input")).w_full())
             })
+            .when(
+                !self.prefs.read(cx).doc.agent_personalization_enabled,
+                |el| {
+                    el.child(quiet_value(
+                        "Saving for Agent turns on local Agent personalization.",
+                        cx,
+                    ))
+                },
+            )
             .child(
                 row_wrap()
                     .gap_2()

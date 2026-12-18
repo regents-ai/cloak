@@ -116,17 +116,31 @@ pub(crate) fn render_review_card(
     let can_apply = selected_count > 0 && !has_conflict && patch.approval_binding.is_some();
     let can_undo = !patch.undo_records.is_empty();
     let is_sample = grant.is_some_and(|g| g.disposable_sample);
+    let window = view_ctx.parent.read(cx);
+    let needs_new_edit = (has_any_pending || has_conflict)
+        && patch.approval_binding.is_none()
+        && !window.is_any_break_ui_active(cx)
+        && patch.preference_revision != window.prefs.read(cx).doc.revision_counter;
     let needs_review_again = has_conflict
         || matches!(thread.run_state, AgentRunState::NeedsReview { .. })
         || matches!(thread.review_state, Some(ReviewState::Conflict(_)))
         || (has_any_pending && patch.approval_binding.is_none());
 
-    let status = review_status_banner(
-        thread,
-        patch,
-        (selected_count, has_conflict, has_any_pending, can_undo),
-        cx,
-    );
+    let status = if needs_new_edit {
+        banner(
+            NoticeTone::SecurityOrange,
+            "Preferences changed",
+            "Discard the pending changes and request a new edit.",
+            cx,
+        )
+    } else {
+        review_status_banner(
+            thread,
+            patch,
+            (selected_count, has_conflict, has_any_pending, can_undo),
+            cx,
+        )
+    };
     let file_rows = patch.edits.iter().enumerate().map(|(index, edit)| {
         let open = before_after_path == Some(edit.rel_path.as_str());
         col()
@@ -175,7 +189,7 @@ pub(crate) fn render_review_card(
         .when(show_exact, |el| el.child(render_exact_diff_panel(ui, cx)))
         // Share the outer scroll so a wheel event never advances two lists at once.
         .child(col().gap_1().children(file_rows))
-        .when(grant.is_some(), |el| {
+        .when(grant.is_some() && !needs_new_edit, |el| {
             el.child(render_guest_check_section(
                 thread, patch, grant, view_ctx, cx,
             ))
@@ -183,6 +197,7 @@ pub(crate) fn render_review_card(
         .child(render_review_action_bar(
             view_ctx,
             grant.is_some(),
+            needs_new_edit,
             (
                 selected_count,
                 can_apply,
@@ -335,6 +350,7 @@ fn render_exact_diff_panel(ui: &Entity<ChatUiState>, cx: &App) -> Stateful<Div> 
 fn render_review_action_bar(
     view_ctx: &ChatViewCtx<'_>,
     connected: bool,
+    needs_new_edit: bool,
     flags: (usize, bool, bool, bool, bool),
     cx: &App,
 ) -> Div {
@@ -353,6 +369,16 @@ fn render_review_action_bar(
         .gap_2()
         .items_center()
         .flex_wrap();
+    let undo = |el: Div| {
+        el.child(patch_button(
+            view_ctx,
+            small("chat-review-undo", "Undo").ghost(),
+            |service| patch_message(service.workspace_undo_last_apply(), "Undo refused"),
+        ))
+    };
+    if needs_new_edit {
+        return row.child(discard).when(can_undo, undo);
+    }
     if !connected {
         let ui = view_ctx.ui.clone();
         return row
@@ -383,13 +409,7 @@ fn render_review_action_bar(
         DesktopService::workspace_request_guest_check,
     ))
     .child(discard)
-    .when(can_undo, |el| {
-        el.child(patch_button(
-            view_ctx,
-            small("chat-review-undo", "Undo").ghost(),
-            |service| patch_message(service.workspace_undo_last_apply(), "Undo refused"),
-        ))
-    })
+    .when(can_undo, undo)
     .when(needs_review_again, |el| {
         el.child(patch_button(
             view_ctx,

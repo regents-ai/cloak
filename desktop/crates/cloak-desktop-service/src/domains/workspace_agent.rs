@@ -495,6 +495,13 @@ pub enum UsageKind {
     Unavailable,
 }
 
+/// A matching host-composed user message reached the local model. No preference text is kept here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnefoldDelivery {
+    pub revision: u64,
+    pub count: usize,
+}
+
 /// Per-turn observed/estimated receipt surfaced in Chat -> Details.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnReceipt {
@@ -515,6 +522,8 @@ pub struct TurnReceipt {
     pub output_tokens: Option<u64>,
     pub cost_micros: Option<u64>,
     pub verification_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onefold: Option<OnefoldDelivery>,
 }
 
 /// Per-message terminal status for incomplete assistant replies.
@@ -2241,8 +2250,9 @@ impl WorkspaceAgentState {
             {
                 if cancel.is_none() && patch.has_pending_edits() {
                     thread.run_state = AgentRunState::NeedsReview {
-                        reason: "Preferences were updated or revoked. Review again in a new chat."
-                            .into(),
+                        reason:
+                            "Preferences changed. Discard this proposal and request a new edit."
+                                .into(),
                     };
                 }
                 thread.cancel_pending_guest_check(true);
@@ -3813,7 +3823,9 @@ impl DesktopService {
         let has_live =
             mode == ChatMode::Ask && g.workspace_agent.active_cancels.contains_key(&active_id);
         let mut stop_ack_gen = 0u64;
+        let mut mode_changed = false;
         if let Some(t) = g.workspace_agent.active_thread_mut() {
+            mode_changed = t.mode != mode && t.saved;
             t.mode = mode;
             t.pending_mode_upgrade_prompt = None;
             if mode == ChatMode::Ask {
@@ -3833,6 +3845,9 @@ impl DesktopService {
         if mode == ChatMode::Ask {
             g.workspace_agent
                 .cancel_guest_check_for_thread(&active_id, "switched_to_ask");
+        }
+        if mode_changed {
+            saved_chat::thread_changed(&mut g, &active_id);
         }
         finish_ws_update(&mut g, Some(active_id))
     }
@@ -4193,8 +4208,10 @@ impl DesktopService {
                 "Choose the original project folder or discard the saved proposal first.".into(),
             ));
         }
-        let replaced =
-            thread.is_some_and(|t| t.staged_patch.is_some() && t.recovered_folder.is_none());
+        let changed = thread.is_some_and(|t| {
+            (t.mode != ChatMode::Agent && t.saved)
+                || (t.staged_patch.is_some() && t.recovered_folder.is_none())
+        });
         bind_project_grant_locked(
             &mut g,
             grant,
@@ -4202,8 +4219,8 @@ impl DesktopService {
             format!("Granted explicit scoped access to folder '{name}' (secret files excluded)."),
         );
         let id = g.workspace_agent.active_thread_id.clone();
-        if replaced {
-            saved_chat::review_changed(&mut g, &id);
+        if changed {
+            saved_chat::thread_changed(&mut g, &id);
         }
         Ok(finish_ws_update(&mut g, Some(id)))
     }
@@ -4325,7 +4342,7 @@ impl DesktopService {
             wa.cancel_guest_check_for_thread(tid, "grant_revoked");
         }
         for (tid, _) in affected {
-            saved_chat::review_changed(&mut g, &tid);
+            saved_chat::thread_changed(&mut g, &tid);
         }
         finish_ws_update(&mut g, None)
     }
@@ -5091,11 +5108,7 @@ impl DesktopService {
         let Some(grant) = grant_opt else {
             return Ok(reject(
                 &mut g,
-                concat!(
-                    "Choose a project folder (or Try a sample in fixture mode) first ",
-                    "so Agent has an explicit, scoped folder grant. Your draft was preserved."
-                )
-                .to_owned(),
+                "Choose a project folder to give Agent access. Your draft was preserved.".into(),
                 None,
                 restore_unsent,
             ));
@@ -5241,6 +5254,11 @@ impl DesktopService {
                     ));
                 }
                 t.retry_agent_job = None;
+                let onefold = (prompt != trimmed && !pref_audit.included_items.is_empty())
+                    .then_some(OnefoldDelivery {
+                        revision: pref_rev,
+                        count: pref_audit.included_items.len(),
+                    });
                 let (mut g, run_gen, user_msg, asst_msg_id, cancel, dispatched_attachments, snap) =
                     dispatch(g, &model_name, pref_audit, None)?;
                 let prompt = g
@@ -5268,6 +5286,7 @@ impl DesktopService {
                         user_msg,
                         asst_msg_id,
                         pref_rev,
+                        onefold,
                         prepared,
                         cancel,
                         managed_llama,
@@ -5304,6 +5323,7 @@ impl DesktopService {
                     input_tokens: None,
                     output_tokens: None,
                     cost_micros: Some(0),
+                    onefold: None,
                     verification_status: "Disposable sample fixture preview (no model invoked)"
                         .into(),
                 };
@@ -5567,16 +5587,14 @@ impl DesktopService {
         {
             return Ok(g.workspace_agent.snapshot(g.meta.policy_epoch));
         }
-        if recovering
-            && existing_patch
-                .as_ref()
-                .is_some_and(|p| p.preference_revision != g.preferences.revision_counter)
-        {
+        let revision = existing_patch
+            .as_ref()
+            .map_or(g.preferences.revision_counter, |p| p.preference_revision);
+        if !pending.is_empty() && revision != g.preferences.revision_counter {
             return Err(ServiceError::Runtime(
                 "Preferences changed since the proposal. Discard it and request a new edit.".into(),
             ));
         }
-        let revision = g.preferences.revision_counter;
         let policy_snap = build_policy_snapshot(&g.meta)?;
         if g.workspace_agent
             .current_grant(&grant.id, grant.generation)
@@ -5665,7 +5683,7 @@ impl DesktopService {
                 ops.retain(|id| id != &op);
             }
         }
-        saved_chat::review_changed(&mut g, &active_id);
+        saved_chat::thread_changed(&mut g, &active_id);
         Ok(finish_ws_update(&mut g, Some(active_id)))
     }
 
@@ -5785,7 +5803,7 @@ impl DesktopService {
         if digest_changed {
             g.workspace_agent
                 .cancel_guest_check_for_thread(&active_id, "selection_changed");
-            saved_chat::review_changed(&mut g, &active_id);
+            saved_chat::thread_changed(&mut g, &active_id);
         }
         g.workspace_agent.snapshot(policy_epoch)
     }
@@ -6571,7 +6589,7 @@ impl DesktopService {
         } else {
             return Ok(g.workspace_agent.snapshot(g.meta.policy_epoch));
         }
-        saved_chat::review_changed(&mut g, &active_id);
+        saved_chat::thread_changed(&mut g, &active_id);
         Ok(finish_ws_update(&mut g, Some(active_id)))
     }
 
@@ -6836,7 +6854,7 @@ impl DesktopService {
             t.log_event("discard", "Discarded the proposed changes.");
             t.updated_at = short_now();
         }
-        saved_chat::review_changed(&mut g, &active_id);
+        saved_chat::thread_changed(&mut g, &active_id);
         finish_ws_update(&mut g, Some(active_id))
     }
 

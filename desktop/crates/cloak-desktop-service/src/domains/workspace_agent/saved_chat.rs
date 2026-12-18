@@ -344,6 +344,8 @@ pub(crate) struct SavedChatThreadMeta {
     pub thread_id: String,
     pub title: String,
     pub saved: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_mode: Option<ChatMode>,
     pub content_rev: u64,
     pub draft_rev: u64,
     pub stream_seq: u64,
@@ -796,6 +798,9 @@ pub(crate) fn hydrate_saved_chat_sidecars(
             continue;
         };
         let thread = Arc::make_mut(&mut threads[index]);
+        if let Some(mode) = meta.draft_mode {
+            thread.mode = mode;
+        }
         meta.sync_draft(thread);
         thread.saved |= meta.saved;
         advance_hydrated_run_gen(thread, &meta);
@@ -1347,7 +1352,9 @@ impl Sidecar {
         }
         let mut meta = meta.clone();
         let wa = &g.workspace_agent;
-        meta.review = SavedReview::capture(wa, wa.thread_by_id(id)?);
+        let thread = wa.thread_by_id(id)?;
+        meta.draft_mode = Some(thread.mode);
+        meta.review = SavedReview::capture(wa, thread);
         meta.acknowledge_latest();
         Some(Self {
             scope,
@@ -1404,7 +1411,7 @@ impl Sidecar {
     }
 }
 
-pub(super) fn review_changed(g: &mut ServiceInner, id: &str) {
+pub(super) fn thread_changed(g: &mut ServiceInner, id: &str) {
     if let Some(meta) = g.workspace_agent.saved_chat_meta.get_mut(id) {
         meta.content_changed();
         request_sidecar(g, id);

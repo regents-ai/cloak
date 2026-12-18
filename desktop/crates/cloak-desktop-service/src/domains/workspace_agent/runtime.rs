@@ -70,9 +70,9 @@ use uuid::Uuid;
 use super::catalog::{LocalPickerModel, RouteCatalogDef, curated_catalog, route_by_id};
 use super::saved_chat::{self, RunTerminalKind};
 use super::{
-    AgentRunState, ConversationThread, GuestCheckState, MessageCompletionStatus, ProjectGrant,
-    StagedFileEdit, StagedFileStatus, StagedPatch, TurnReceipt, UsageKind, WorkspaceAgentState,
-    WorkspaceMessage, build_unified_diff, build_workspace_approval_binding,
+    AgentRunState, ConversationThread, GuestCheckState, MessageCompletionStatus, OnefoldDelivery,
+    ProjectGrant, StagedFileEdit, StagedFileStatus, StagedPatch, TurnReceipt, UsageKind,
+    WorkspaceAgentState, WorkspaceMessage, build_unified_diff, build_workspace_approval_binding,
     compute_candidate_digest, restore_unsent_draft, sha256_hex, short_now,
 };
 use crate::runtime_bridge::RuntimeBridge;
@@ -3088,6 +3088,7 @@ fn build_honest_receipt(r: ReceiptBuildInput<'_>) -> TurnReceipt {
             _ => r.obs_cost,
         },
         verification_status: r.verification_override.unwrap_or(default_status),
+        onefold: None,
     }
 }
 
@@ -3196,6 +3197,8 @@ fn restore_failed_turn(
 
 #[derive(Clone, Default)]
 struct ObservedAgentMeta {
+    expected_prompt: Option<String>,
+    preferences_sent: bool,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     observed_model: Option<String>,
@@ -3211,19 +3214,27 @@ struct ObservingLocalUpstream {
 }
 
 impl ObservingLocalUpstream {
-    fn new(inner: LoopbackUpstreamAdapter, service: OffRuntimeServiceHandle) -> Self {
+    fn new(
+        inner: LoopbackUpstreamAdapter,
+        service: OffRuntimeServiceHandle,
+        expected_prompt: Option<String>,
+    ) -> Self {
         Self {
             inner,
             service,
-            meta: Mutex::new(ObservedAgentMeta::default()),
+            meta: Mutex::new(ObservedAgentMeta {
+                expected_prompt,
+                ..Default::default()
+            }),
         }
     }
 
-    fn record_completion_json(&self, raw: &[u8]) {
+    fn record_completion_json(&self, raw: &[u8], preferences_sent: bool) {
         let Ok(v) = serde_json::from_slice::<Value>(raw) else {
             return;
         };
         let Ok(mut m) = self.meta.lock() else { return };
+        m.preferences_sent |= preferences_sent;
         if let Some(model) = reply_model(&v) {
             m.observed_model = Some(model);
         }
@@ -3259,8 +3270,29 @@ impl UpstreamAdapter for ObservingLocalUpstream {
                 .service
                 .get()
                 .apply_local_inference_request_policy(&openai_body);
+            // Inspect only the first request, after policy has shaped it. Later tool
+            // calls may repeat the original message as history or quote it in output.
+            let expected = self
+                .meta
+                .lock()
+                .ok()
+                .and_then(|mut m| m.expected_prompt.take());
+            let sent = expected.is_some_and(|digest| {
+                let Ok(request) = serde_json::from_slice::<Value>(&body) else {
+                    return false;
+                };
+                request["messages"].as_array().is_some_and(|messages| {
+                    messages
+                        .iter()
+                        .filter(|m| m["role"] == "user")
+                        .filter_map(|m| m["content"].as_str())
+                        .filter(|text| sha256_hex(text.as_bytes()) == digest)
+                        .count()
+                        == 1
+                })
+            });
             let bytes = self.inner.complete(route, body, identity).await?;
-            self.record_completion_json(&bytes);
+            self.record_completion_json(&bytes, sent);
             Ok(bytes)
         })
     }
@@ -3372,6 +3404,7 @@ pub(crate) struct AgentTurnTask {
     pub user_msg: WorkspaceMessage,
     pub asst_msg_id: u64,
     pub pref_rev: u64,
+    pub onefold: Option<OnefoldDelivery>,
     pub prepared: PreparedAgentDispatch,
     pub cancel: ActiveRunCancel,
     pub managed_llama: Arc<ManagedLlamaRuntime>,
@@ -3453,7 +3486,12 @@ async fn execute_agent_inner(
             ));
         }
     };
-    let observing_upstream = Arc::new(ObservingLocalUpstream::new(loopback, service.clone()));
+    let expected_prompt = task.onefold.map(|_| sha256_hex(prompt.as_bytes()));
+    let observing_upstream = Arc::new(ObservingLocalUpstream::new(
+        loopback,
+        service.clone(),
+        expected_prompt,
+    ));
     let door_cfg = CloakConfig {
         default_route: DoorRoute::Local,
         ..CloakConfig::default()
@@ -3521,8 +3559,7 @@ async fn execute_agent_inner(
             let snap = ag_obs.observe();
             if snap.revision != last_rev {
                 last_rev = snap.revision;
-                if let Some(stage) = snap.progress_stage {
-                    let detail = snap.progress_detail.unwrap_or_else(|| format!("{stage:?}"));
+                if let Some(detail) = snap.progress_label() {
                     step = step.saturating_add(1).min(99);
                     set_thread_activity(&t_obs, detail, step);
                 }
@@ -3746,7 +3783,7 @@ fn commit_agent_success(
         _ => raw_reply_text,
     };
     let citations = snap.sources_read.clone();
-    let receipt = build_honest_receipt(ReceiptBuildInput {
+    let mut receipt = build_honest_receipt(ReceiptBuildInput {
         turn_id: format!("turn-{}", target.asst_msg_id),
         route_id: &task.route_id,
         requested_model: &task.prepared.model_label,
@@ -3758,6 +3795,9 @@ fn commit_agent_success(
         text_lens: (task.user_msg.content.len(), reply_text.len()),
         verification_override: None,
     });
+    if obs.preferences_sent {
+        receipt.onefold = task.onefold;
+    }
     t.turn_receipts.push(receipt.clone());
     if !citations.is_empty() {
         t.log_event(

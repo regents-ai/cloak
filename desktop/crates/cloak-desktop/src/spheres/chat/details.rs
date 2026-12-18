@@ -306,15 +306,27 @@ fn render_tools_cloud_tab(thread: &ConversationThread, cx: &App) -> Div {
                 let host_suffix = r
                     .served_host
                     .as_deref()
+                    .filter(|h| !r.verification_status.contains(h))
                     .map(|h| format!(" · {h}"))
                     .unwrap_or_default();
-                detail_entry(format!("{model_line} · {}", r.timestamp), cx).child(muted_xs(
-                    format!(
-                        "{}{host_suffix} · {usage_line} · {cost_line}",
-                        r.verification_status
-                    ),
-                    cx,
-                ))
+                detail_entry(format!("{model_line} · {}", r.timestamp), cx)
+                    .when_some(r.onefold, |el, delivery| {
+                        let items = human_plural(delivery.count, "preference", "preferences");
+                        el.child(muted_xs(
+                            format!(
+                                "Onefold sent {items} to the local model · revision {}",
+                                delivery.revision
+                            ),
+                            cx,
+                        ))
+                    })
+                    .child(muted_xs(
+                        format!(
+                            "{}{host_suffix} · {usage_line} · {cost_line}",
+                            r.verification_status
+                        ),
+                        cx,
+                    ))
             })),
         )
         .child(
